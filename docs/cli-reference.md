@@ -99,8 +99,10 @@ Behaviour notes:
 - A desktop run opens a native window (`video.width` × `video.height` from the
   config, default `1280` × `720`) and drives the simulation with a wall-clock
   accumulator in 2 ms fixed physics substeps (capped at 100 ms per frame while
-  retaining catch-up backlog). `Escape` closes the window. `--screenshot` exits
-  after the first captured frame.
+  retaining catch-up backlog). At the results screen, wait for the finish
+  animation and result music to complete. Press `Enter` or `Space` to race
+  again with the same setup, or `Escape` to exit. `--screenshot` exits after
+  the captured frame.
 - Desktop runs load the track's authored BGM and race cues from the local pack
   and play them through the system default output device according to the
   `audio.*` settings; `--headless` and `--screenshot` never open an audio
@@ -112,8 +114,13 @@ Behaviour notes:
 - Unimplemented native runtime features are rejected explicitly with actionable
   errors rather than silently ignored: team/item/speed-solo/RP/bokbulbok race
   modes. `video.antialiasing` supports `off`, `fxaa`, and `smaa`; `--ghost best`
-  and explicit `.ksv` paths are real playback/recording modes, and missing or
-  corrupt `.ksv` files fail loudly with the file path.
+  enables local best ghost playback. An explicit `.ksv` path starts a
+  playback challenge and reports missing or corrupt files with their path.
+- The local best uses the readable PB when one of its JSON or KSV files is
+  damaged. The desktop window title and stderr report the issue. Finish an
+  eligible race to recover the active record. Damaged files are preserved
+  beside the originals with a `.corrupt-N` suffix. Performance equipment
+  and external courses disable record saving.
 - Desktop control profiles, speed grades, supported modes, video settings, and
   YAML templates are documented in
   [tutorial/configuration.md](../tutorial/configuration.md).
@@ -219,6 +226,9 @@ summary shape is printed by the desktop runner when the window exits.
 | `section` | integer | Current route section index. |
 | `ticks` | integer | Total ticks processed, including countdown ticks. |
 | `elapsed_ms` | integer | Driving time in milliseconds, excluding countdown (driving ticks × `16` in headless mode; accumulated 2 ms substep time in desktop mode). |
+| `best_ms` | integer or null | Local PB time in milliseconds, or the target time of an explicit ghost challenge. |
+| `new_record` | boolean | Whether this run successfully saved a faster local PB. |
+| `record_notice` | optional string | Record eligibility, file recovery, or save diagnostics when present. |
 | `position` | array of 3 numbers | World-space `[x, y, z]` kart position. |
 | `velocity` | array of 3 numbers | World-space `[x, y, z]` velocity. |
 | `distance` | number | Continuous course distance along the route. |

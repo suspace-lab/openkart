@@ -476,10 +476,11 @@ impl AudioEngine {
         self.output.is_some()
     }
 
-    pub fn finish_cue_complete(&self) -> bool {
+    pub fn result_music_complete(&self) -> bool {
         self.output
             .as_ref()
-            .and_then(|output| output.finish.as_ref())
+            .filter(|output| output.playing_result_music)
+            .and_then(|output| output.bgm.as_ref())
             .is_none_or(Player::empty)
     }
 
@@ -816,6 +817,7 @@ struct AudioOutput {
     exceed_active: bool,
     bank: AudioBank,
     bgm: Option<Player>,
+    playing_result_music: bool,
     motor: Option<Player>,
     drift: Option<Player>,
     road: Option<Player>,
@@ -847,6 +849,7 @@ impl AudioOutput {
             _device: device,
             bank,
             bgm,
+            playing_result_music: false,
             motor,
             drift: None,
             road: None,
@@ -1103,6 +1106,7 @@ impl AudioOutput {
                 self.road_spacing_last_time_ms = None;
                 self.last_collision = None;
                 stop_player(&mut self.bgm);
+                self.playing_result_music = false;
                 stop_player(&mut self.finish);
                 for voice in self.one_shots.drain(..) {
                     voice.stop();
@@ -1122,6 +1126,7 @@ impl AudioOutput {
                     FinishOutcome::MissedTarget => ClipKind::Lose,
                 };
                 stop_player(&mut self.bgm);
+                self.playing_result_music = true;
                 self.bgm = self
                     .bank
                     .clip(kind)
@@ -2563,7 +2568,11 @@ mod tests {
             rodio::mixer::mixer(1.try_into().unwrap(), 8_000.try_into().unwrap());
         let clip = SamplesBuffer::new(samples.channels(), samples.sample_rate(), vec![0.5; 72_000]);
         let mut bank = AudioBank::default();
-        bank.clips.insert(ClipKind::Finish, clip);
+        bank.clips.insert(ClipKind::Win, clip);
+        bank.clips.insert(
+            ClipKind::Finish,
+            SamplesBuffer::new(samples.channels(), samples.sample_rate(), vec![0.5; 400]),
+        );
         let mut audio = AudioEngine {
             config: AudioConfig::default(),
             director: AudioDirector::default(),
@@ -2602,16 +2611,25 @@ mod tests {
         audio.update(&AudioFrame {
             phase: 3,
             finished: true,
+            finish_outcome: Some(FinishOutcome::BeatTarget),
             ..AudioFrame::default()
         });
-        assert!(!presentation.presented(FinishStage::Finish, false, audio.finish_cue_complete()));
-        assert!(samples.by_ref().take(800).any(|sample| sample > 0.));
+        assert!(!presentation.presented(FinishStage::Finish, false, audio.result_music_complete()));
+        assert!(samples.by_ref().take(800).filter(|sample| *sample > 0.).count() > 400);
+        assert!(audio
+            .output
+            .as_ref()
+            .unwrap()
+            .finish
+            .as_ref()
+            .unwrap()
+            .empty());
 
         audio.set_paused(true);
         assert!(presentation
             .stage_frame(false, 25_000., SimulationClock::MAX_FRAME_ADVANCE_MS)
             .is_none());
-        assert!(!audio.finish_cue_complete());
+        assert!(!audio.result_music_complete());
         let mut now = finish_time;
         let mut saw_results = false;
         let mut lifecycle_complete = false;
@@ -2667,12 +2685,12 @@ mod tests {
             assert!(!presentation.presented(
                 FinishStage::from_race(true, input.phase),
                 lifecycle_complete,
-                audio.finish_cue_complete()
+                audio.result_music_complete()
             ));
             samples.by_ref().take(800).for_each(drop);
         }
         assert!(saw_results && lifecycle_complete);
-        assert!(!audio.finish_cue_complete());
+        assert!(!audio.result_music_complete());
         let remainder = samples
             .by_ref()
             .take(16_000)
@@ -2682,7 +2700,7 @@ mod tests {
             remainder > 0 && remainder <= 8_000,
             "only the tail of one cue remains"
         );
-        assert!(audio.finish_cue_complete());
+        assert!(audio.result_music_complete());
         assert!(presentation.presented(FinishStage::Results, lifecycle_complete, true));
         audio.stop();
         assert_eq!(audio.status(), &AudioStatus::Stopped);

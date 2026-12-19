@@ -295,58 +295,128 @@ impl CompetitionIdentity {
         self.load_at(&self.path()?)
     }
 
-    pub fn load_best_record(&self) -> Result<Option<StoredRecord>, String> {
-        self.load_best_record_in(&ghost_root()?)
-    }
-
     fn load_best_record_in(&self, root: &Path) -> Result<Option<StoredRecord>, String> {
-        let path = self.path_in(root)?;
-        let record_path = path.with_extension("json");
-        let record = self.load_json_at(&record_path)?;
-        match self.load_at(&path) {
-            Ok(ghost) => {
-                let ghost_record = ghost.as_ref().map(record_from_ghost).transpose()?;
-                Ok(faster_record(record, ghost_record))
-            }
-            Err(error) if record.is_some() => {
-                eprintln!("best ghost unavailable: {error}");
-                Ok(record)
-            }
-            Err(error) => Err(error),
+        let (record, issues) = self.read_best_record_in(root)?;
+        for issue in issues {
+            eprintln!("{issue}");
         }
+        Ok(record)
     }
 
-    fn load_json_at(&self, path: &Path) -> Result<Option<StoredRecord>, String> {
-        match fs::read(path) {
-            Ok(bytes) => {
-                let invalid = |err: &dyn std::fmt::Display| {
-                    format!("{}: invalid saved best record: {err}", path.display())
-                };
-                let record: StoredRecord =
-                    serde_json::from_slice(&bytes).map_err(|err| invalid(&err))?;
-                if record.physics != self.physics {
-                    return Err(invalid(&"incompatible physics version"));
-                }
-                validate_record(&record).map_err(|err| invalid(&err))?;
-                Ok(Some(record))
+    pub fn read_best_record(&self) -> Result<(Option<StoredRecord>, Vec<String>), String> {
+        self.read_best_record_in(&ghost_root()?)
+    }
+
+    fn read_best_record_in(
+        &self,
+        root: &Path,
+    ) -> Result<(Option<StoredRecord>, Vec<String>), String> {
+        let path = self.path_in(root)?;
+        let mut issues = Vec::new();
+        let mut read = |result| match result {
+            Ok(record) => record,
+            Err(error) => {
+                issues.push(error);
+                None
             }
-            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(err) => Err(format!("{}: {err}", path.display())),
-        }
+        };
+        let record = read(
+            self.load_json_at(&path.with_extension("json"))
+                .map_err(|err| err.message),
+        );
+        let ghost = read(
+            self.load_at(&path)
+                .and_then(|ghost| ghost.as_ref().map(record_from_ghost).transpose()),
+        );
+        Ok((faster_record(record, ghost), issues))
+    }
+
+    fn load_json_at(&self, path: &Path) -> Result<Option<StoredRecord>, BestReadError> {
+        read_saved(path, fs::read(path), |bytes| {
+            let record: StoredRecord = serde_json::from_slice(bytes)
+                .map_err(|err| format!("invalid saved best record: {err}"))?;
+            if record.physics != self.physics {
+                return Err("incompatible saved best record physics version".into());
+            }
+            validate_record(&record)?;
+            Ok(record)
+        })
     }
 
     fn load_at(&self, path: &Path) -> Result<Option<GhostPlayback>, String> {
-        match read_ksv(path) {
-            Ok(bytes) => {
-                let playback = GhostPlayback::from_ksv_bytes(&bytes)
-                    .map_err(|err| format!("{}: invalid saved best ghost: {err}", path.display()))?;
-                self.admit(path, &playback, true)?;
-                Ok(Some(playback))
-            }
-            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(err) => Err(format!("{}: {err}", path.display())),
-        }
+        self.read_ghost_at(path).map_err(|err| err.message)
     }
+
+    fn read_ghost_at(&self, path: &Path) -> Result<Option<GhostPlayback>, BestReadError> {
+        read_saved(path, read_ksv(path), |bytes| {
+            let playback = GhostPlayback::from_ksv_bytes(bytes)
+                .map_err(|err| format!("invalid saved best ghost: {err}"))?;
+            self.admit(path, &playback, true)?;
+            Ok(playback)
+        })
+    }
+}
+
+#[derive(Debug)]
+struct BestReadError {
+    message: String,
+    invalid: bool,
+}
+
+fn read_saved<T>(
+    path: &Path,
+    bytes: io::Result<Vec<u8>>,
+    decode: impl FnOnce(&[u8]) -> Result<T, String>,
+) -> Result<Option<T>, BestReadError> {
+    let (message, invalid) = match bytes {
+        Ok(bytes) => match decode(&bytes) {
+            Ok(value) => return Ok(Some(value)),
+            Err(err) => (err, true),
+        },
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => (err.to_string(), false),
+    };
+    Err(BestReadError {
+        message: format!("{message} ({})", path.display()),
+        invalid,
+    })
+}
+
+/// Called with the competition lock held. Link before unlinking so a failed
+/// recovery always leaves the original bytes at one or both names.
+fn recover_saved<T>(
+    path: &Path,
+    result: Result<Option<T>, BestReadError>,
+    notices: &mut Vec<String>,
+) -> Result<Option<T>, String> {
+    let error = match result {
+        Ok(value) => return Ok(value),
+        Err(error) if !error.invalid => return Err(error.message),
+        Err(error) => error.message,
+    };
+    let backup = (1..)
+        .map(|index| {
+            path.with_extension(format!(
+                "{}.corrupt-{index}",
+                path.extension().unwrap_or_default().to_string_lossy()
+            ))
+        })
+        .find_map(|backup| match fs::hard_link(path, &backup) {
+            Ok(()) => Some(Ok(backup)),
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => None,
+            Err(err) => Some(Err(format!("{error}; cannot preserve damaged file: {err}"))),
+        })
+        .expect("backup name search is unbounded")?;
+    #[cfg(unix)]
+    fs::File::open(path.parent().expect("best directory"))
+        .and_then(|dir| dir.sync_all())
+        .map_err(|err| format!("{error}; cannot sync backup {}: {err}", backup.display()))?;
+    fs::remove_file(path).map_err(|err| format!("{error}; cannot remove damaged entry: {err}"))?;
+    notices.push(format!(
+        "{error}; original preserved at {}",
+        backup.display()
+    ));
+    Ok(None)
 }
 
 fn decode_payload(payload: &[u8]) -> Result<(Value, f64), String> {
@@ -919,7 +989,7 @@ fn compare_record_and_replace(
     #[cfg(unix)]
     let directory_boundary = directory_sync_boundary(root).map_err(with_path)?;
     fs::create_dir_all(parent).map_err(with_path)?;
-    let incumbent = identity.load_json_at(&path)?;
+    let incumbent = identity.load_json_at(&path).map_err(|err| err.message)?;
     if incumbent.is_some_and(|best| best.best_time_ms <= record.best_time_ms) {
         return Ok(false);
     }
@@ -1091,6 +1161,7 @@ pub struct SavedBest {
     pub ghost_saved: bool,
     pub ghost_time_ms: i64,
     pub ghost_error: Option<String>,
+    pub recovery: Vec<String>,
     pub metadata: RecordMetadata,
 }
 
@@ -1202,12 +1273,15 @@ impl BestRecorder {
             metadata: self.competition.record_metadata.clone().unwrap_or_default(),
         };
         let _lock = lock_best(&self.competition, root)?;
-        let json = self
-            .competition
-            .load_json_at(&path.with_extension("json"))?;
-        let old_ghost = self.competition.load_at(&path);
+        let mut recovery = Vec::new();
+        let record_path = path.with_extension("json");
+        let json = recover_saved(
+            &record_path,
+            self.competition.load_json_at(&record_path),
+            &mut recovery,
+        )?;
+        let old_ghost = recover_saved(&path, self.competition.read_ghost_at(&path), &mut recovery);
         if json.is_none() {
-            // With no readable record to fall back to, preserve a damaged legacy best.
             if let Err(error) = &old_ghost {
                 return Err(error.clone());
             }
@@ -1222,6 +1296,14 @@ impl BestRecorder {
         let new_record = incumbent
             .as_ref()
             .is_none_or(|best| best.best_time_ms > best_time_ms_u32);
+        let best = if new_record {
+            record
+        } else {
+            incumbent.expect("incumbent beat candidate")
+        };
+        // Commit the PB independently before writing optional playback. A
+        // failed JSON write must not install a faster ghost behind the receipt.
+        let record_written = compare_record_and_replace(&self.competition, root, &best)?;
         let mut sample_count = 0;
         let ghost_attempt = (|| {
             old_ghost?;
@@ -1252,23 +1334,16 @@ impl BestRecorder {
                 (false, Some(error))
             }
         };
-        let best = if new_record {
-            record
-        } else {
-            incumbent.expect("incumbent beat candidate")
-        };
-        // KSV is installed first. If JSON persistence is interrupted, the
-        // next read can recover the faster result and its metadata from KSV.
-        compare_record_and_replace(&self.competition, root, &best)?;
         Ok(SavedBest {
             path,
             best_time_ms: i64::from(best.best_time_ms),
             metadata: best.metadata,
             samples: sample_count,
-            new_record,
+            new_record: new_record && record_written,
             ghost_saved,
             ghost_time_ms: best_time_ms,
             ghost_error,
+            recovery,
         })
     }
 
@@ -1354,6 +1429,21 @@ mod tests {
         .clone();
         identity.encode(&mut info).unwrap();
         encode_ksv_bytes(&info, 1500.).unwrap()
+    }
+
+    #[test]
+    fn track_variants_and_practice_use_separate_record_paths() {
+        let base = competition().with_current_physics();
+        let mut variant = base.clone();
+        variant.track = "village_R01:alternate".into();
+        let mut practice = base.clone();
+        practice.mode = RaceMode::InfiniteBoost;
+        let root = Path::new("ghosts");
+        let normal_path = base.path_in(root).unwrap();
+        assert_ne!(variant.path_in(root).unwrap(), normal_path);
+        assert_ne!(practice.path_in(root).unwrap(), normal_path);
+        let alternate = GhostPlayback::from_ksv_bytes(&candidate(&variant, 2000)).unwrap();
+        assert!(base.admit(&normal_path, &alternate, true).is_err());
     }
 
     #[test]
@@ -1518,15 +1608,86 @@ mod tests {
             1000
         );
         fs::write(path.with_extension("json"), b"damaged JSON").unwrap();
-        assert!(recorder.save_in(temp.path(), 900, stamp_stream()).is_err());
+        let (best, issues) = identity.read_best_record_in(temp.path()).unwrap();
+        assert_eq!(best.unwrap().best_time_ms, 1000);
+        assert!(issues[0].contains("invalid saved best record"));
+        let slower = recorder.save_in(temp.path(), 1100, stamp_stream()).unwrap();
+        assert!(!slower.new_record);
+        assert_eq!(slower.best_time_ms, 1000);
         assert_eq!(
-            fs::read(path.with_extension("json")).unwrap(),
+            fs::read(path.with_extension("json.corrupt-1")).unwrap(),
             b"damaged JSON"
         );
         assert_eq!(
             identity.load_at(&path).unwrap().unwrap().best_time_ms(),
             1000
         );
+        let faster = recorder.save_in(temp.path(), 900, stamp_stream()).unwrap();
+        assert!(faster.new_record);
+        assert_eq!(
+            identity
+                .load_best_record_in(temp.path())
+                .unwrap()
+                .unwrap()
+                .best_time_ms,
+            900
+        );
+    }
+
+    #[test]
+    fn corrupt_ksv_is_preserved_with_or_without_a_json_pb() {
+        let temp = TempDir::new("corrupt-ksv-recovery");
+        let identity = competition().with_current_physics();
+        let recorder = BestRecorder::new(identity.clone(), "village_R01");
+        let path = identity.path_in(temp.path()).unwrap();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, b"first bad ghost").unwrap();
+        let saved = recorder
+            .save_in(temp.path(), 3000, Err("no samples".into()))
+            .unwrap();
+        assert!(saved.new_record && saved.recovery[0].contains("invalid saved best ghost"));
+        fs::write(&path, b"second bad ghost").unwrap();
+        assert_eq!(
+            identity
+                .read_best_record_in(temp.path())
+                .unwrap()
+                .0
+                .unwrap()
+                .best_time_ms,
+            3000
+        );
+        let slower = recorder
+            .save_in(temp.path(), 3500, Err("no samples".into()))
+            .unwrap();
+        assert!(!slower.new_record);
+        assert_eq!(slower.best_time_ms, 3000);
+        assert_eq!(
+            fs::read(path.with_extension("ksv.corrupt-1")).unwrap(),
+            b"first bad ghost"
+        );
+        assert_eq!(
+            fs::read(path.with_extension("ksv.corrupt-2")).unwrap(),
+            b"second bad ghost"
+        );
+    }
+
+    #[test]
+    fn inaccessible_json_does_not_install_candidate_ghost() {
+        let temp = TempDir::new("failed-json-save");
+        let identity = competition().with_current_physics();
+        let path = identity.path_in(temp.path()).unwrap();
+        fs::create_dir_all(path.with_extension("json")).unwrap();
+        let incumbent = candidate(&identity, 3000);
+        fs::write(&path, &incumbent).unwrap();
+        let result = BestRecorder::new(identity, "village_R01").save_in(
+            temp.path(),
+            1000,
+            Ok(vec![
+                0., 0., 0., 0., 10000., 0., 0., 0., 0., 10., 1., 1., 1., 10000., 0., 0., 0., 0.,
+            ]),
+        );
+        assert!(result.is_err());
+        assert_eq!(fs::read(path).unwrap(), incumbent);
     }
 
     #[test]

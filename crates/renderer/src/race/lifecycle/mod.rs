@@ -15,6 +15,7 @@ pub const STATE: usize = 15;
 pub(crate) const INITIAL_EFFECTIVE_TIME_MS: f64 = 10_000.;
 /// Disable records for the entire admitted race, including its retries.
 pub const RESTRICT_RACE_RECORDS: u32 = 21;
+pub const SET_RACE_RECORD_TARGET: u32 = 22;
 /// The lifecycle remains resident on the race Entity. Clock/input and native
 /// driver owners are borrowed separately during simulation; none is detached.
 #[derive(Component)]
@@ -185,6 +186,21 @@ fn ordinary_finish_plan_uses_lifecycle_time_and_keeps_assisted_best() {
     assert!(life.ordinary_finish_frame().unwrap().lifecycle_complete);
     life.command(1, &[]).unwrap();
     assert!(life.ordinary_finish_frame().is_none());
+}
+
+#[cfg(test)]
+#[test]
+fn result_retry_uses_the_committed_target() {
+    let mut life = Lifecycle::new(Some(62_000.), false);
+    life.command(1, &[]).unwrap();
+    life.command(SET_RACE_RECORD_TARGET, &[59_000.]).unwrap();
+    life.set(0, 3);
+    life.set(3, 76_000);
+    life.set(4, 60_000);
+    life.command(2, &[79_002., 3., 3., 2., 2.]).unwrap();
+    let finish = life.ordinary_finish_frame().unwrap();
+    assert_eq!(finish.results.unwrap().whole_race_best_ms, 59_000.);
+    assert_eq!(finish.record_at_ms, None);
 }
 
 #[cfg(test)]
@@ -423,7 +439,7 @@ impl Clock {
             0 | 1 | 5 | RESTRICT_RACE_RECORDS => 0,
             20 => args.len().min(1),
             10 | 11 | 13 => 2,
-            12 | 14 => 1,
+            12 | 14 | SET_RACE_RECORD_TARGET => 1,
             2 => 5,
             3 => {
                 if !(args.len() == 1 || args.len() == 2 && (args[1] == 0. || args[1] == 1.)) {
@@ -647,6 +663,13 @@ impl Clock {
             }
             RESTRICT_RACE_RECORDS => {
                 self.records = RecordEligibility::Restricted;
+            }
+            SET_RACE_RECORD_TARGET => {
+                if !(0. ..=f64::from(u32::MAX)).contains(&args[0]) {
+                    return Err("Invalid race record target");
+                }
+                self.state[12] = args[0];
+                self.state[13] = f64::from(args[0] > 0.);
             }
             _ => unreachable!(),
         }
