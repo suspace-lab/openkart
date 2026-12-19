@@ -123,6 +123,7 @@ pub fn driving_camera_profile(grade: f64) -> Result<f64> {
 
 pub fn apply(operation: &str, input: &Value) -> Result<Value> {
     match operation {
+        "equipmentCatalog" => crate::equipment::catalog::query(input),
         "prepareRaceLoadout" => {
             serde_json::from_value::<race_equipment::RaceLoadout>(input.clone())
                 .map_err(|err| format!("invalid race loadout: {err}"))?

@@ -42,8 +42,8 @@ commands qualify those numbers with the corresponding ItemTable tag.
 | --- | --- | --- | --- |
 | `--skid-mark` | `skidMarkId` | `skid-marks` | 27 `skidMark` |
 | `--exhaust` | `partsBoosterEffect12Id` | `exhausts` | 78 `partsBoosterEffect12` |
-| `--tail-light` | `partsTailLampId` | `tail-lights` | V1 69 `partsTailLamp`, Xun 77 `partsTailLamp12` |
-| `--wrap` | `partsCoatingId` | `wraps` | V1 68 `partsCoating`, Xun 76 `partsCoating12` |
+| `--tail-light` | `partsTailLampId` or `partsTailLamp12Id` | `tail-lights` | V1 69 `partsTailLamp`, Xun 77 `partsTailLamp12` |
+| `--wrap` | `partsCoatingId` or `partsCoating12Id` | `wraps` | V1 68 `partsCoating`, Xun 76 `partsCoating12` |
 
 In `~/.openkart/config.yaml`, use `loadout.default` for a baseline and
 `loadout.byKart` for overrides keyed by the kart model ID. Each supplied slot
@@ -59,8 +59,8 @@ loadout:
   byKart:
     whiteKnightXUN:
       partsBoosterEffect12Id: 26
-      partsTailLampId: partsTailLamp12:2
-      partsCoatingId: partsCoating12:17
+      partsTailLamp12Id: 2
+      partsCoating12Id: 17
 ```
 
 The equivalent P3563 CN command is:
@@ -78,6 +78,42 @@ Coating selects the original environment-map texture and applies it to the autho
 model batches, including a scrolling window for animated atlases. Missing primary
 cosmetic assets report the stock fallback. Vehicle grade, slot locks, and authored
 mounts govern compatibility. The special coating indices 0 and 255 are unsupported.
+
+In P3563 CN, 3 is 彩虹印迹 (texture token `무지개`), 26 is 迅 泡泡流光加速器特效
+(`12main2_신버블스파클부스터`), `partsTailLamp12:2` is 迅 白色车灯部件
+(ARGB `255 255 255 255`), and `partsCoating12:17` is 迅 极光红车膜
+(`effect/envMap/env20.png`). The tail light changes the authored trails.
+The lighting drawn in the stock body texture retains its authored color.
+
+## Other equipment
+
+`openkart list equipment <category>` reads the active pack's ItemTable and shop
+names. Examples include `pet`, `flyingPet`, `plate`, `uniform`, `goggle`,
+`balloon`, `partsEngine12`, and `tuneEnginePatch`. The numeric X/V1 SKU listed
+for each slot pairs with the score and rarity fields in the X/V1 selection below.
+
+The same JSON and YAML loadouts accept these fields:
+
+- `characterId` selects an authored rider by item ID or localized name.
+  `--character` takes precedence. `kartId` aliases `kartItemId`.
+- `colorId` sets the palette on the car and rider. `--rider-color` can
+  supersede it on the rider for the current run.
+- `plateId`, `decalId`, and `uniformId` choose the authored plate texture,
+  kart-specific decal and rider-specific costume. The desktop composes the plate
+  texture and preserves the kart's fixed plate restriction. Per-plate text fonts
+  are outside the current desktop texture path.
+- `goggleId`, `headBandId`, `headPhoneId`, `handGearLId`, `balloonId`, and
+  `auraId` use the authored scenes and rider or vehicle mounts.
+- `petId` and `flyingPetId` accept IDs and localized names. They use the
+  existing explicit-build path keyed by `kartItemId`.
+- `plantParts` accepts `engine`, `handle`, `wheel`, and `booster` on supported
+  legacy karts. The pack's `enchantMaterials` definitions supply the Time Attack
+  numeric attributes and any tail-lamp color. The old Plant `envmap` selector
+  and the P2626 explicit-build path are unavailable.
+
+`specialKitId`, `rpLucciBonusId`, and `ridColorId` resolve against the same
+catalog. Desktop solo races reject these selections because their consumers
+require Item Race, the rider reward ledger, or the rider-name UI, respectively.
 
 An X or V1 kart accepts `xV1Parts` with any of `engine`, `handle`, `wheel`,
 and `booster`. Each entry carries the mounted part's `family`, `slot`,
@@ -160,6 +196,18 @@ Desktop uses the audited type table for the wave when the body omits it.
 Launcher snapshot inputs already carry their stock normalization.
 
 ## Web integration
+
+`openkart_resources::equipment::RaceEquipmentSelection` is the shared JSON
+selection. The resource parameter operation `equipmentCatalog` accepts a
+decoded `base` ItemTable, optional `localized` ItemTable, optional `titles`
+rows (`category`, `itemId`, `name`) and an ItemTable `category` tag.
+Without `item` it lists rows. With `item` and optional `engineGrade` it resolves
+one row. Web should keep ownership, expiration and garage serial checks before
+using the resolver. Translate the selected cosmetic rows into Web's existing
+vehicle presentation and pass physical equipment to `prepareRaceLoadout`.
+A Web host needs to carry the frozen selection in its room and replay
+appearance payloads to share the result with other drivers.
+
 
 For the shared vehicle renderer, pass `driver.equipment.equipped?.skidMark?.internalId`
 as `skidMark` in the existing `RaceVehiclePlan` constructor options. It is a

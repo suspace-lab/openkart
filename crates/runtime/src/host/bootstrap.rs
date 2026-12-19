@@ -1579,8 +1579,16 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
     // clean-room speed baseline descriptors and the kart's authored engine grade.
     let param_tree = load_kart_parameter_tree(client, kart_root)?;
     let mut presentation = vehicle::presentation(&param_tree)?;
-    if let Some(color) = &cosmetics.tail_light {
-        for field in ["tailLampColorSource", "teamTailLampColorSource", "shortTrailTailLampColorSource"] {
+    if let Some(color) = cosmetics
+        .tail_light
+        .as_ref()
+        .or_else(|| equipment.and_then(|gear| gear.plant_tail_light.as_ref()))
+    {
+        for field in [
+            "tailLampColorSource",
+            "teamTailLampColorSource",
+            "shortTrailTailLampColorSource",
+        ] {
             presentation[field] = color.as_str().into();
         }
     }

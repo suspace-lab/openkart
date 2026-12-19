@@ -176,6 +176,26 @@ impl Catalog {
         self.paints.palette.get(&id).copied()
     }
 
+    pub fn resolve_item(
+        &self,
+        kind: AssetKind,
+        selection: &openkart_resources::equipment::EquipmentItem,
+    ) -> Result<String, String> {
+        use openkart_resources::equipment::EquipmentItem;
+        let id = match selection {
+            EquipmentItem::Id(id) => *id,
+            EquipmentItem::Name(value) => match value.trim().parse() {
+                Ok(id) => id,
+                Err(_) => return self.resolve(kind, value),
+            },
+        };
+        let name = self
+            .paints
+            .actor_name(kind, id.into())
+            .ok_or_else(|| format!("unknown {} item {id} in this pack", kind.label()))?;
+        self.resolve(kind, name)
+    }
+
     pub fn entries(&self, kind: AssetKind) -> &[AssetEntry] {
         match kind {
             AssetKind::Track => &self.tracks,

@@ -42,6 +42,8 @@ pub struct RaceEquipment {
     pub xun_progression: Option<XunProgression>,
     pub x_v1_parts: Option<Xv1Parts>,
     pub xun_parts: Option<XunParts>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plant_parts: Option<Map<String, Value>>,
     pub exceed: Option<ExceedChange>,
     pub flying_pet_stats: Option<Map<String, Value>>,
     /// Launcher snapshots derive launch forces from their own factors.
@@ -398,6 +400,11 @@ impl RaceLoadout {
         {
             return Err("X/V1 parts do not match the selected vehicle's engine grade".into());
         }
+        if self.equipment.plant_parts.is_some()
+            && !vehicle.engine_grade.is_some_and(|grade| grade <= 6)
+        {
+            return Err("plant parts require a legacy catalog kart".into());
+        }
         if self.equipment.xun_progression.is_some() && vehicle.engine_grade != Some(9) {
             return Err(
                 "Xun progression does not match the selected vehicle's engine grade".into(),
@@ -585,7 +592,18 @@ pub fn compose_race_equipment(
     if !spec.is_object() {
         return Err("missing race equipment base spec".into());
     }
-    let equipped_parts = if let Some(parts) = &build.x_v1_parts {
+    let equipped_parts = if let Some(parts) = &build.plant_parts {
+        if build.x_v1_parts.is_some()
+            || build.xun_parts.is_some()
+            || build.exceed.is_some()
+            || build.xun_progression.is_some()
+        {
+            return Err("plant parts are incompatible with modern garage parts".into());
+        }
+        Some(super::garage_parts(
+            &json!({"spec": spec, "family": "legacy", "build": parts}),
+        )?)
+    } else if let Some(parts) = &build.x_v1_parts {
         if build.xun_parts.is_some()
             || build.exceed.is_some()
             || build.classic_progression.is_some()

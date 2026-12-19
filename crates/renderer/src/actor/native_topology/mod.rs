@@ -798,6 +798,110 @@ pub(crate) fn hud_rider_topology(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct DecorationMount<'a> {
+    pub node: u32,
+    pub decoration: &'a crate::DriverDecoration,
+    pub balloon: Option<[u32; 3]>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn driver_decoration_mounts<'a>(
+    skeleton: &mut Vec<f64>,
+    config: &mut Value,
+    kart: &AssetGraph,
+    character: &AssetGraph,
+    hide_rider: bool,
+    decorations: &'a [crate::DriverDecoration],
+) -> R<Vec<DecorationMount<'a>>> {
+    use crate::DriverDecorationSlot::*;
+    let mut mounts = Vec::new();
+    for decoration in decorations {
+        if hide_rider && decoration.slot != Balloon {
+            return Err(format!("{:?} requires a visible rider", decoration.slot));
+        }
+        let model = |index: usize, id| -> R<u32> {
+            config["models"][index]["nodes"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|row| row[0] == id)
+                .and_then(|row| row[1].as_u64())
+                .map(|node| node as u32)
+                .ok_or_else(|| {
+                    format!(
+                        "{:?} attachment is incompatible with the model",
+                        decoration.slot
+                    )
+                })
+        };
+        let character_root = character.root_id().ok_or("rider model has no root")?;
+        let kart_root = kart.root_id().ok_or("kart model has no root")?;
+        let mut builder = Builder {
+            graph: kart,
+            skeleton: std::mem::take(skeleton),
+            objects: BTreeMap::new(),
+            bindings: Vec::new(),
+            face_nodes: Vec::new(),
+        };
+        let mut balloon = None;
+        let identity = actor_math::wide(actor_math::ID);
+        let node = match decoration.slot {
+            Aura => {
+                let parent = model(1, character_root)?;
+                let kart = model(0, kart_root)?;
+                let mount = builder.node(parent as i32, true, true, identity)?;
+                config["auraPositions"] = json!([[mount, parent, kart]]);
+                mount
+            }
+            Balloon => {
+                let parent = model(0, kart_root)?;
+                let root = CharacterNode::read(kart, kart_root)?.children()?;
+                let rear = |index| {
+                    CharacterNode::read(
+                        kart,
+                        root.id(index, "balloon requires rear-wheel mounts")?,
+                    )?
+                    .local_matrix()
+                };
+                let (left, right) = (rear(4)?, rear(5)?);
+                let mut local = actor_math::wide(actor_math::ID);
+                for axis in 12..15 {
+                    local[axis] = ((left[axis] as f32 + right[axis] as f32) * 0.5) as f64;
+                }
+                let anchor = builder.node(parent as i32, true, true, local)?;
+                let swing = builder.node(anchor as i32, true, true, identity)?;
+                let model = builder.node(swing as i32, true, true, identity)?;
+                balloon = Some([anchor, swing, model]);
+                model
+            }
+            slot => {
+                let [branch, leaf] = match slot {
+                    Goggle => [3, 0],
+                    HeadBand => [3, 3],
+                    HeadPhone => [3, 4],
+                    HandGearL => [4, 0],
+                    Balloon | Aura => unreachable!(),
+                };
+                let branch = CharacterNode::read(character, character_root)?
+                    .children()?
+                    .id(branch, "rider decoration branch is missing")?;
+                let node = CharacterNode::read(character, branch)?
+                    .children()?
+                    .id(leaf, "rider decoration socket is missing")?;
+                model(1, node)?
+            }
+        };
+        *skeleton = builder.skeleton;
+        mounts.push(DecorationMount {
+            node,
+            decoration,
+            balloon,
+        });
+    }
+    Ok(mounts)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn append_driver_pets(
     skeleton: &mut Vec<f64>,
     config: &mut Value,

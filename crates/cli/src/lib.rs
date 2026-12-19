@@ -8,8 +8,8 @@ use config::{
     CliOverrides, InitOptions, ResolvedConfig,
 };
 use openkart_runtime::{
-    list_cosmetics, AntialiasingMode, AssetEntry, AssetKind, Catalog, CosmeticSlot, DesktopOptions,
-    EquipmentItem, Race, RaceEquipmentSelection, RaceOptions, Region,
+    list_equipment, AntialiasingMode, AssetEntry, AssetKind, Catalog, DesktopOptions,
+    EquipmentItem, EquipmentSlot, Race, RaceEquipmentSelection, RaceOptions, Region,
 };
 use std::path::{Path, PathBuf};
 
@@ -127,7 +127,6 @@ pub struct RunArgs {
     /// Coating item ID or localized name
     #[arg(long)]
     pub wrap: Option<String>,
-
 }
 
 #[derive(Debug, Subcommand)]
@@ -146,6 +145,13 @@ pub enum ListKind {
     TailLights(ListArgs),
     /// List coatings
     Wraps(ListArgs),
+    /// List records in an original ItemTable equipment category
+    Equipment {
+        /// ItemTable tag such as plate, pet, goggle or partsEngine12
+        category: EquipmentSlot,
+        #[command(flatten)]
+        args: ListArgs,
+    },
 }
 
 impl ListKind {
@@ -158,21 +164,27 @@ impl ListKind {
         }
     }
 
-    fn cosmetic_slot(&self) -> Option<CosmeticSlot> {
+    fn equipment_slot(&self) -> Option<EquipmentSlot> {
         match self {
-            Self::SkidMarks(_) => Some(CosmeticSlot::SkidMark),
-            Self::Exhausts(_) => Some(CosmeticSlot::Exhaust),
-            Self::TailLights(_) => Some(CosmeticSlot::TailLight),
-            Self::Wraps(_) => Some(CosmeticSlot::Wrap),
+            Self::SkidMarks(_) => Some(EquipmentSlot::SkidMark),
+            Self::Exhausts(_) => Some(EquipmentSlot::Exhaust),
+            Self::TailLights(_) => Some(EquipmentSlot::TailLight),
+            Self::Wraps(_) => Some(EquipmentSlot::Wrap),
+            Self::Equipment { category, .. } => Some(*category),
             _ => None,
         }
     }
 
     fn args(&self) -> &ListArgs {
         match self {
-            Self::Tracks(args) | Self::Karts(args) | Self::Characters(args)
-            | Self::SkidMarks(args) | Self::Exhausts(args) | Self::TailLights(args)
-            | Self::Wraps(args) => args,
+            Self::Tracks(args)
+            | Self::Karts(args)
+            | Self::Characters(args)
+            | Self::SkidMarks(args)
+            | Self::Exhausts(args)
+            | Self::TailLights(args)
+            | Self::Wraps(args)
+            | Self::Equipment { args, .. } => args,
         }
     }
 }
@@ -321,8 +333,8 @@ fn run_list(
         }
     };
     let pack_error = |err| format!("cannot read local pack {}: {err}", client.display());
-    let rows = if let Some(slot) = kind.cosmetic_slot() {
-        list_cosmetics(&client, region, slot).map_err(pack_error)?
+    let rows = if let Some(slot) = kind.equipment_slot() {
+        list_equipment(&client, region, slot).map_err(pack_error)?
     } else {
         let catalog = Catalog::load_with_region(&client, region).map_err(pack_error)?;
         catalog.entries(kind.asset_kind().expect("asset list kind")).to_vec()
@@ -419,16 +431,42 @@ fn run_race(config_flag: Option<&Path>, args: RunArgs) -> Result<(), String> {
         request.track.as_deref(),
         &client,
     )?;
-    let kart = select_asset(&catalog, AssetKind::Kart, request.kart.as_deref(), &client)?;
-    let character = select_asset(
-        &catalog,
-        AssetKind::Character,
-        request.character.as_deref(),
-        &client,
-    )?;
+    let per_race = args
+        .race_equipment
+        .as_ref()
+        .map(|path| {
+            let bytes = std::fs::read(path).map_err(|err| format!("{}: {err}", path.display()))?;
+            serde_json::from_slice::<RaceEquipmentSelection>(&bytes)
+                .map_err(|err| format!("{}: {err}", path.display()))
+        })
+        .transpose()?
+        .unwrap_or_default();
+    let configured_kart = resolved
+        .loadout
+        .as_ref()
+        .and_then(|loadout| loadout.default.kart_item_id);
+    let kart = match (
+        args.kart.as_ref(),
+        per_race.kart_item_id.or(configured_kart),
+    ) {
+        (None, Some(id)) => catalog.resolve_item(AssetKind::Kart, &EquipmentItem::Id(id))?,
+        _ => select_asset(&catalog, AssetKind::Kart, request.kart.as_deref(), &client)?,
+    };
+    let mut equipment = race_loadout(&resolved, &args, &kart, per_race)?;
+    let character = match (args.character.as_ref(), equipment.character_id.as_ref()) {
+        (None, Some(item)) => catalog.resolve_item(AssetKind::Character, item)?,
+        _ => {
+            equipment.character_id = None;
+            select_asset(
+                &catalog,
+                AssetKind::Character,
+                request.character.as_deref(),
+                &client,
+            )?
+        }
+    };
     let speed = catalog.resolve_speed(request.speed.map(|grade| grade.as_str()))?;
     let laps = request.laps.unwrap_or_else(|| catalog.default_laps(&track));
-    let equipment = race_loadout(&resolved, &args, &kart)?;
     let mut race = Race::load_with_race_inputs(
         &client,
         &track,
@@ -489,20 +527,23 @@ fn race_loadout(
     resolved: &ResolvedConfig,
     args: &RunArgs,
     kart: &str,
+    per_race: RaceEquipmentSelection,
 ) -> Result<RaceEquipmentSelection, String> {
-    let persistent = resolved.loadout.as_ref().map(|loadout| loadout.for_kart(kart))
-        .transpose()?.unwrap_or_default();
-    let per_race = args.race_equipment.as_ref().map(|path| {
-        let bytes = std::fs::read(path).map_err(|err| format!("{}: {err}", path.display()))?;
-        serde_json::from_slice(&bytes).map_err(|err| format!("{}: {err}", path.display()))
-    }).transpose()?.unwrap_or_default();
-    Ok(persistent.overlay(per_race).overlay(RaceEquipmentSelection {
-        skid_mark_id: args.skid_mark.clone().map(EquipmentItem::Name),
-        parts_booster_effect12_id: args.exhaust.clone().map(EquipmentItem::Name),
-        parts_tail_lamp_id: args.tail_light.clone().map(EquipmentItem::Name),
-        parts_coating_id: args.wrap.clone().map(EquipmentItem::Name),
-        ..Default::default()
-    }))
+    let persistent = resolved
+        .loadout
+        .as_ref()
+        .map(|loadout| loadout.for_kart(kart))
+        .transpose()?
+        .unwrap_or_default();
+    Ok(persistent
+        .overlay(per_race)
+        .overlay(RaceEquipmentSelection {
+            skid_mark_id: args.skid_mark.clone().map(EquipmentItem::Name),
+            parts_booster_effect12_id: args.exhaust.clone().map(EquipmentItem::Name),
+            parts_tail_lamp_id: args.tail_light.clone().map(EquipmentItem::Name),
+            parts_coating_id: args.wrap.clone().map(EquipmentItem::Name),
+            ..Default::default()
+        }))
 }
 
 fn select_asset(
