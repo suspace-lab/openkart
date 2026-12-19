@@ -338,8 +338,12 @@ impl<K: crate::app_runtime::Kernel> DriverKernel<'_, K> {
         self.kernel
             .route(|p| p.validate_driver_bindings(&surfaces, event_count))?;
         if !self.driver.surfaces_bound {
-            let index = self.kernel.route(|phase| phase.surface(self.driver.actor))?;
-            let initial = surfaces.get(index).ok_or("Unregistered native route surface ID")?;
+            let index = self
+                .kernel
+                .route(|phase| phase.surface(self.driver.actor))?;
+            let initial = surfaces
+                .get(index)
+                .ok_or("Unregistered native route surface ID")?;
             self.driver.route_presentation.initialize(initial);
         }
         // Binding IDs never grants permission to consume mode-specific tags.
@@ -610,6 +614,10 @@ impl<K: crate::app_runtime::Kernel> DriverKernel<'_, K> {
         self.driver.elapsed = 0.;
         self.driver.camera_mode = 0;
         self.driver.finish_motion = 0;
+        // Retry owns the resident track state as well as the numerical kart
+        // image: rebase moving-road clocks and rearm every track event before
+        // the fresh route pose is exposed to the host.
+        self.reset_track_render()?;
         let position = self.position()?;
         self.driver.previous.copy_from_slice(&position);
         self.kernel

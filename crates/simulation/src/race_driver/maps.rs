@@ -179,7 +179,9 @@ impl Item {
     fn begin<K: Kernel>(&mut self, driver: &mut MapContext<'_, K>, time: f64) -> Result<()> {
         self.call(driver.kernel(), MapCommand::StartEffect, time, 0.)?;
         self.affect_anchor = self.kart_anchor(driver, self.kind != MapItemKind::Banana)?;
-        driver.kernel().scene_play(self.affect_scene, time)?;
+        if !self.models.is_empty() {
+            driver.kernel().scene_play(self.affect_scene, time)?;
+        }
         self.affect(driver, true)?;
         self.notify(driver, 7., time, 1.);
         for column in 0..4 {
@@ -218,6 +220,9 @@ impl Item {
             ]);
         }
         if self.is_force_zone() {
+            return Ok(());
+        }
+        if self.models.is_empty() {
             return Ok(());
         }
         let basis = driver

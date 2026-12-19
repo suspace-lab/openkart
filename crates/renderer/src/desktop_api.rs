@@ -14,10 +14,23 @@ pub struct DriverPets<'a> {
     pub head: DriverPetModel<'a>,
 }
 
+pub struct DriverLinkedCharacter<'a> {
+    pub model: &'a resources::ResourceAsset,
+    pub clips: &'a [&'a resources::ResourceAsset],
+    pub motions: &'a [[i32; 5]],
+    pub body_texture: u32,
+    pub face_texture: u32,
+    pub face_textures: &'a [[u32; 2]],
+    pub always: bool,
+}
+
 /// Authored wheel/animation options for compiling a driver actor topology.
 #[derive(Clone, Debug)]
 pub struct DriverActorOptions {
     pub normal_uv_scale: f64,
+    pub character_scale: f64,
+    pub reverse: bool,
+    pub hide_character: bool,
     pub wheel_fixed: bool,
     pub ignore_wheel_steer: bool,
     pub ext_wheel_type: u32,
@@ -34,6 +47,9 @@ impl Default for DriverActorOptions {
     fn default() -> Self {
         Self {
             normal_uv_scale: 0.3,
+            character_scale: 1.0,
+            reverse: false,
+            hide_character: false,
             wheel_fixed: false,
             ignore_wheel_steer: false,
             ext_wheel_type: 0,
@@ -65,18 +81,28 @@ impl BevyRenderer {
     /// Build a character-only HUD view from the active driver's admitted
     /// character, paint textures and clips. The HUD owns its animation clock.
     pub fn create_classic_rider_portrait(
-        &mut self, session: u32, driver_view: u32,
-        character: &resources::ResourceAsset, clips: &[&resources::ResourceAsset],
-        motions: &[[i32; 5]], textures: [u32; 3], options: &DriverActorOptions,
+        &mut self,
+        session: u32,
+        driver_view: u32,
+        character: &resources::ResourceAsset,
+        clips: &[&resources::ResourceAsset],
+        motions: &[[i32; 5]],
+        textures: [u32; 3],
+        options: &DriverActorOptions,
     ) -> Result<u32, RuntimeError> {
         let view = self.create_view()?;
         let result = (|| {
             self.map_create(view, session, false)?;
             self.map_gpu_skin(view, true)?;
             self.map_specialize_shaders(view, true)?;
-            let borrow = |slot| world_scene::borrow_immutable_texture(
-                &mut *self.main_world()?, view, driver_view, slot,
-            );
+            let borrow = |slot| {
+                world_scene::borrow_immutable_texture(
+                    &mut *self.main_world()?,
+                    view,
+                    driver_view,
+                    slot,
+                )
+            };
             let [toon, suit, face] = textures;
             let portrait_textures = [borrow(toon)?, borrow(suit)?, borrow(face)?];
             let mut options = options.clone();
@@ -84,26 +110,41 @@ impl BevyRenderer {
                 *slot = borrow(*slot)?;
             }
             let (skeleton, config) = actor_native_topology::hud_rider_topology(
-                &character.graph, portrait_textures, &options, clips.len(), motions,
-            ).map_err(RuntimeError::from)?;
+                &character.graph,
+                portrait_textures,
+                &options,
+                clips.len(),
+                motions,
+            )
+            .map_err(RuntimeError::from)?;
             let handles = std::iter::once(character.handle())
-                .chain(clips.iter().map(|clip| clip.handle())).collect::<Vec<_>>();
+                .chain(clips.iter().map(|clip| clip.handle()))
+                .collect::<Vec<_>>();
             self.map_raw_actor(view, &handles, &skeleton, &config.to_string())?;
             self.map_hud_portrait(view)?;
             Ok(view)
         })();
-        if result.is_err() { let _ = self.remove_view(view); }
+        if result.is_err() {
+            let _ = self.remove_view(view);
+        }
         result
     }
 
     pub fn prepare_classic_rider_portrait(
-        &mut self, view: u32, driver_view: u32, actor: u32, time: f64, aa: bool,
+        &mut self,
+        view: u32,
+        driver_view: u32,
+        actor: u32,
+        time: f64,
+        aa: bool,
     ) -> Result<(), RuntimeError> {
         use openkart_race_hud::rider_portrait;
         let input = {
             let world = self.main_world()?;
             let driver = world_scene::actor(&world, driver_view, actor as usize)?;
-            rider_portrait::motion(Some(driver.input[..12].try_into().expect("driver motion words")))
+            rider_portrait::motion(Some(
+                driver.input[..12].try_into().expect("driver motion words"),
+            ))
         };
         self.map_hud_prepare(view, time, &rider_portrait::camera(), &input, aa)
     }
@@ -147,8 +188,10 @@ impl BevyRenderer {
         textures: [u32; 4],
         options: &DriverActorOptions,
     ) -> Result<u32, RuntimeError> {
-        self.map_race_driver_actor(view, kart, character, clips, motions, textures, options, None)
-            .map(|(actor, _)| actor)
+        self.map_race_driver_actor(
+            view, kart, character, clips, motions, textures, options, None,
+        )
+        .map(|(actor, _)| actor)
     }
 
     /// Register the desktop driver and return the authored kart object to
@@ -162,10 +205,15 @@ impl BevyRenderer {
         motions: &[[i32; 5]],
         textures: [u32; 4],
         options: &DriverActorOptions,
-        animation: Option<(&crate::race_vehicle::KartAnimationPlan, &[resources::ResourceAsset])>,
+        animation: Option<(
+            &crate::race_vehicle::KartAnimationPlan,
+            &[resources::ResourceAsset],
+        )>,
     ) -> Result<(u32, std::collections::BTreeMap<u16, u32>), RuntimeError> {
-        self.map_race_driver_actor_mounts(view, kart, character, clips, motions, textures, options, animation)
-            .map(|(actor, nodes, _)| (actor, nodes))
+        self.map_race_driver_actor_mounts(
+            view, kart, character, clips, motions, textures, options, animation,
+        )
+        .map(|(actor, nodes, _)| (actor, nodes))
     }
 
     /// Also returns the model placement node outside the authored ReKart
@@ -179,9 +227,14 @@ impl BevyRenderer {
         motions: &[[i32; 5]],
         textures: [u32; 4],
         options: &DriverActorOptions,
-        animation: Option<(&crate::race_vehicle::KartAnimationPlan, &[resources::ResourceAsset])>,
+        animation: Option<(
+            &crate::race_vehicle::KartAnimationPlan,
+            &[resources::ResourceAsset],
+        )>,
     ) -> Result<(u32, std::collections::BTreeMap<u16, u32>, u32), RuntimeError> {
-        self.map_race_driver_actor_with_pets(view, kart, character, clips, motions, textures, options, animation, None, None)
+        self.map_race_driver_actor_with_pets(
+            view, kart, character, clips, motions, textures, options, animation, None, None,
+        )
     }
 
     pub fn map_race_driver_actor_with_pets(
@@ -193,9 +246,34 @@ impl BevyRenderer {
         motions: &[[i32; 5]],
         textures: [u32; 4],
         options: &DriverActorOptions,
-        animation: Option<(&crate::race_vehicle::KartAnimationPlan, &[resources::ResourceAsset])>,
+        animation: Option<(
+            &crate::race_vehicle::KartAnimationPlan,
+            &[resources::ResourceAsset],
+        )>,
         pets: Option<&DriverPets<'_>>,
         flying: Option<&DriverPetModel<'_>>,
+    ) -> Result<(u32, std::collections::BTreeMap<u16, u32>, u32), RuntimeError> {
+        self.map_race_driver_actor_with_pets_and_linked(
+            view, kart, character, clips, motions, textures, options, animation, pets, flying, None,
+        )
+    }
+
+    pub fn map_race_driver_actor_with_pets_and_linked(
+        &mut self,
+        view: u32,
+        kart: &resources::ResourceAsset,
+        character: &resources::ResourceAsset,
+        clips: &[&resources::ResourceAsset],
+        motions: &[[i32; 5]],
+        textures: [u32; 4],
+        options: &DriverActorOptions,
+        animation: Option<(
+            &crate::race_vehicle::KartAnimationPlan,
+            &[resources::ResourceAsset],
+        )>,
+        pets: Option<&DriverPets<'_>>,
+        flying: Option<&DriverPetModel<'_>>,
+        linked: Option<&DriverLinkedCharacter<'_>>,
     ) -> Result<(u32, std::collections::BTreeMap<u16, u32>, u32), RuntimeError> {
         if clips.is_empty() {
             return Err(RuntimeError::message(
@@ -209,33 +287,67 @@ impl BevyRenderer {
             options,
             clips.len(),
             motions,
+            linked.map(|linked| actor_native_topology::LinkedCharacterTopology {
+                graph: &linked.model.graph,
+                body_texture: linked.body_texture,
+                face_texture: linked.face_texture,
+                face_textures: linked.face_textures,
+                clip_count: linked.clips.len(),
+                motions: linked.motions,
+                always: linked.always,
+            }),
         )
         .map_err(|err| RuntimeError::message(&err))?;
         let mut handles = Vec::with_capacity(2 + clips.len());
         handles.push(kart.handle());
         handles.push(character.handle());
         handles.extend(clips.iter().map(|clip| clip.handle()));
+        if let Some(linked) = linked {
+            handles.push(linked.model.handle());
+            handles.extend(linked.clips.iter().map(|clip| clip.handle()));
+        }
         let nodes: std::collections::BTreeMap<u16, u32> = config["models"][0]["nodes"]
-            .as_array().expect("Driver topology includes kart nodes")
-            .iter().map(|row| (row[0].as_u64().unwrap() as u16, row[1].as_u64().unwrap() as u32))
+            .as_array()
+            .expect("Driver topology includes kart nodes")
+            .iter()
+            .map(|row| {
+                (
+                    row[0].as_u64().unwrap() as u16,
+                    row[1].as_u64().unwrap() as u32,
+                )
+            })
             .collect();
         if let Some((plan, clips)) = animation {
-            let slots: Vec<_> = clips.iter().map(|clip| {
-                let slot = handles.len() as i32;
-                handles.push(clip.handle());
-                slot
-            }).collect();
-            config["models"][0]["animation"] = plan.actor_config(&slots, |id| nodes.get(&id).copied());
+            let slots: Vec<_> = clips
+                .iter()
+                .map(|clip| {
+                    let slot = handles.len() as i32;
+                    handles.push(clip.handle());
+                    slot
+                })
+                .collect();
+            config["models"][0]["animation"] =
+                plan.actor_config(&slots, |id| nodes.get(&id).copied());
         }
         if let Some(pets) = pets {
-            actor_native_topology::append_driver_pets(&mut skeleton, &mut config, &character.graph, pets, &mut handles)
-                .map_err(|err| RuntimeError::message(&err))?;
+            actor_native_topology::append_driver_pets(
+                &mut skeleton,
+                &mut config,
+                &character.graph,
+                pets,
+                &mut handles,
+            )
+            .map_err(|err| RuntimeError::message(&err))?;
         }
         if let Some(flying) = flying {
-            let mut row = actor_native_topology::append_pet_model(&mut skeleton, root, flying, &mut handles)
-                .map_err(|err| RuntimeError::message(&err))?;
+            let mut row =
+                actor_native_topology::append_pet_model(&mut skeleton, root, flying, &mut handles)
+                    .map_err(|err| RuntimeError::message(&err))?;
             row["flyingFollower"] = true.into();
-            config["models"].as_array_mut().expect("Driver models").push(row);
+            config["models"]
+                .as_array_mut()
+                .expect("Driver models")
+                .push(row);
         }
         let actor = self.map_raw_actor(view, &handles, &skeleton, &config.to_string())?;
         Ok((actor, nodes, root))
@@ -267,6 +379,7 @@ impl BevyRenderer {
             options,
             clips.len(),
             motions,
+            None,
         )
         .map_err(|err| RuntimeError::message(&err))?;
         let config = ghost_driver_config(config);
@@ -392,7 +505,10 @@ impl BevyRenderer {
 
     /// Read back a Port render target in the exact presented top-down
     /// orientation (matching `PRESENT` and `surface_region::Presenter`).
-    pub fn read_presented_rgba(&mut self, target: u32) -> Result<([u32; 2], Vec<u8>), RuntimeError> {
+    pub fn read_presented_rgba(
+        &mut self,
+        target: u32,
+    ) -> Result<([u32; 2], Vec<u8>), RuntimeError> {
         self.with_port(|port, device, queue| port.read_rgba(device.wgpu_device(), queue, target))
     }
 
@@ -420,7 +536,10 @@ impl BevyRenderer {
 }
 
 fn ghost_driver_config(mut config: serde_json::Value) -> serde_json::Value {
-    if let Some(models) = config.get_mut("models").and_then(|value| value.as_array_mut()) {
+    if let Some(models) = config
+        .get_mut("models")
+        .and_then(|value| value.as_array_mut())
+    {
         for model in models {
             let Some(nodes) = model.get("nodes").and_then(|value| value.as_array()) else {
                 continue;
@@ -487,7 +606,16 @@ impl HeadlessRaceHost {
         offset: u32,
         count: u32,
     ) -> Result<Vec<f64>, RuntimeError> {
-        simulation::buffer(&mut self.world, session, domain, kind, id, offset, count, None)
+        simulation::buffer(
+            &mut self.world,
+            session,
+            domain,
+            kind,
+            id,
+            offset,
+            count,
+            None,
+        )
     }
 
     pub fn simulation_write(

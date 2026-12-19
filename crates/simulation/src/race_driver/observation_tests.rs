@@ -145,6 +145,25 @@ fn checkpoint_reset_restarts_rail_capture_only_on_rail_surfaces() {
         }
     });
 }
+
+#[test]
+fn retry_reinitializes_track_events_and_route_presentation_from_the_start_surface() {
+    let mut world = bevy_ecs::world::World::new();
+    core::in_world(&mut world, || {
+        let mut driver = route_fixture(0.);
+        driver
+            .configure_capabilities(&bindings(&[""]).to_string())
+            .unwrap();
+        driver.route_presentation.accept_tag("norain:in:next");
+        driver.route_presentation.accept_tag("nosnow:in:next");
+        driver.route_presentation.accept_tag("lensflare:in:next");
+        assert_ne!(driver.route_presentation, RoutePresentation::default());
+
+        driver.restart().unwrap();
+        assert_eq!(driver.route_presentation, RoutePresentation::default());
+    });
+}
+
 #[test]
 fn track_binding_manifest_is_complete_validated_and_preserves_previous_configuration_on_error() {
     let mut world = bevy_ecs::world::World::new();

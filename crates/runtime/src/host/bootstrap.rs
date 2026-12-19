@@ -66,6 +66,7 @@ pub struct BootstrappedRace {
     pub(crate) pet: Option<super::race_equipment::RacePetModel>,
     pub(crate) flying_pet: Option<super::race_equipment::RacePetModel>,
     pub(crate) skid_mark: Option<String>,
+    pub(crate) linked_character: Option<crate::assets::KartLinkedCharacter>,
 }
 
 fn f32_round(value: f64) -> f64 {
@@ -875,7 +876,12 @@ fn install_authored_track_scene<E: RaceEngine>(
     let mut pose_set: HashSet<u16> = HashSet::new();
     let mut track_object_poses: Vec<[u16; 2]> = Vec::new();
 
-    for key in ["obstacles", "events", "dummyVisualRoots"] {
+    for key in [
+        "obstacles",
+        "events",
+        "dummyVisualRoots",
+        "mapItemDescriptors",
+    ] {
         if let Some(entries) = features[key].as_array() {
             for entry in entries {
                 let render_root = object_id_field(entry, "renderRootObjectId", key)?;
@@ -1006,6 +1012,73 @@ fn kart_bounds_footprint(kart_graph: &AssetGraph, spec: &Value) -> ([f64; 2], f6
     )
 }
 
+fn validate_deferred_road_bindings(collision: &Value) -> Result<(), String> {
+    let deferred = collision["summary"]["deferredTriangles"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    if deferred.is_empty() {
+        return Ok(());
+    }
+    let declarations = collision["declarations"]
+        .as_array()
+        .ok_or("track collision summary has no road declarations")?;
+    let nodes = collision["nodes"]
+        .as_array()
+        .ok_or("track collision summary has no road nodes")?;
+    let node_by_index: HashMap<usize, &Value> = nodes
+        .iter()
+        .filter_map(|node| node["index"].as_u64().map(|index| (index as usize, node)))
+        .collect();
+    let mut checked = HashSet::new();
+    for triangle in deferred {
+        let descriptor = triangle["descriptor"]
+            .as_u64()
+            .map(|index| index as usize)
+            .ok_or("deferred road triangle has no descriptor index")?;
+        let mesh = triangle["mesh"]
+            .as_u64()
+            .map(|index| index as usize)
+            .ok_or("deferred road triangle has no mesh index")?;
+        if !checked.insert((descriptor, mesh)) {
+            continue;
+        }
+        let declaration = declarations
+            .get(descriptor)
+            .ok_or("deferred road triangle references a missing declaration")?;
+        let mesh_node = node_by_index
+            .get(&mesh)
+            .copied()
+            .ok_or("deferred road triangle references a missing mesh node")?;
+        let mesh_name = mesh_node["name"].as_str().unwrap_or("<unnamed>");
+        let mut lineage = Vec::new();
+        let mut current = Some(mesh);
+        while let Some(index) = current {
+            let node = node_by_index
+                .get(&index)
+                .copied()
+                .ok_or("deferred road lineage references a missing node")?;
+            lineage.push(json!({
+                "className": node["className"],
+                "prsKind": if node["prs"] == true { "prs" } else { "other" },
+                "vis": node["visibility"],
+                "path": node["path"],
+            }));
+            current = node["parent"].as_u64().map(|parent| parent as usize);
+        }
+        let issue = track_summary::rules(
+            "roadBindingIssue",
+            &json!({"road": declaration["road"], "lineage": lineage}),
+        )?;
+        if let Some(reason) = issue.as_str() {
+            return Err(format!(
+                "Track road admission rejected mesh {mesh_name} (descriptor {descriptor}): {reason}"
+            ));
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn bootstrap_race<E: RaceEngine>(
     engine: &mut E,
     client: &mut Client<'_>,
@@ -1031,6 +1104,7 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
     let route = &summary["route"];
     let collision = &summary["collision"];
     let collision_summary = &collision["summary"];
+    validate_deferred_road_bindings(&collision)?;
     let declarations = collision["declarations"]
         .as_array()
         .map(Vec::as_slice)
@@ -1039,7 +1113,22 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
         RaceMode::ItemSolo | RaceMode::ItemTeam => "item",
         _ => "time-attack",
     };
-    let features = track_admission::runtime_features(track_graph, mode_tag)?;
+    let features = track_admission::runtime_features_for_track(track_graph, mode_tag, track_root)?;
+    if let Some(record) = features["admissionLedger"]["records"]
+        .as_array()
+        .and_then(|records| records.iter().find(|record| record["decision"] == "block"))
+    {
+        return Err(format!(
+            "Track admission rejected {} {}: {}",
+            record["occurrence"]["className"]
+                .as_str()
+                .unwrap_or("object"),
+            record["occurrence"]["name"].as_str().unwrap_or("<unnamed>"),
+            record["reason"]
+                .as_str()
+                .unwrap_or("unsupported runtime owner"),
+        ));
+    }
     let admitted_events = features["events"]
         .as_array()
         .map(Vec::as_slice)
@@ -1049,7 +1138,15 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
         .map(Vec::as_slice)
         .unwrap_or(&[]);
     let obstacle_capacity = features["obstacleCapacity"].as_u64().unwrap_or(0) as usize;
-    let map_item_count = features["mapItems"].as_u64().unwrap_or(0) as usize;
+    let map_item_descriptors = features["mapItemDescriptors"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let map_item_count = if mode_tag == "item" {
+        features["mapItems"].as_u64().unwrap_or(0) as usize
+    } else {
+        map_item_descriptors.len()
+    };
     let deferred_triangles = collision_summary["deferredTriangles"]
         .as_array()
         .map(Vec::as_slice)
@@ -1317,7 +1414,9 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
     let first_section = json_f64(&route["firstSection"], 0.0) as usize;
     let last_section = json_f64(&route["lastSection"], first_section as f64) as usize;
     let kart_id = kart_root.rsplit('/').next().unwrap_or(kart_root);
-    let (character_animation_type, grade) = client.kart_animation_and_grade(kart_id)?;
+    let kart_presentation = client.kart_animation_and_grade(kart_id)?;
+    let character_animation_type = kart_presentation.animation_type;
+    let grade = kart_presentation.grade;
     let engine_grade = equipment
         .and_then(|equipment| equipment.engine_grade.map(f64::from))
         .or(grade)
@@ -1563,6 +1662,9 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
 
     let driver_options = DriverActorOptions {
         normal_uv_scale: if modern_layout { 0.3 } else { 0.5 },
+        character_scale: json_f64(&presentation["onCharacterSize"], 1.0),
+        reverse: presentation["reverse"].as_bool().unwrap_or(false),
+        hide_character: kart_presentation.hide_character,
         wheel_fixed: presentation["wheelFixed"].as_bool().unwrap_or(false),
         ignore_wheel_steer: presentation["ignoreWheelSteer"].as_bool().unwrap_or(false),
         ext_wheel_type: json_f64(&presentation["extWheelType"], 0.0) as u32,
@@ -1723,6 +1825,78 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
             spawn_position,
         )?;
     let mut matrix_cache: HashMap<u32, [f64; 16]> = HashMap::new();
+
+    let mut map_item_rows = Vec::with_capacity(map_item_count);
+    let mut map_item_lifetimes = Vec::with_capacity(map_item_count);
+    if mode_tag != "item" {
+        for item in map_item_descriptors {
+            let kind = item["kind"].as_str().ok_or("map item kind missing")?;
+            let kind_id = match kind {
+                "banana" => 1.,
+                "waterMine" => 2.,
+                "mine" => 3.,
+                "forceZone" => 4.,
+                _ => return Err(format!("unsupported admitted map item {kind}")),
+            };
+            let root_object = object_id_field(item, "renderRootObjectId", "map item")?;
+            let root_node = require_scene_node(&object_to_node, root_object, "map item root")?;
+            let matrix = read_scene_client_matrix(
+                engine,
+                session,
+                track_scene,
+                track_scene_nodes,
+                root_node,
+                &mut matrix_cache,
+            )?;
+            let bounds = read_scene_client_bounds(
+                engine,
+                session,
+                track_scene,
+                track_scene_nodes,
+                root_node,
+            )?;
+            let radius = obstacle_radius_from_bounds(&bounds);
+            if !radius.is_finite() || radius <= 0. {
+                return Err(format!(
+                    "track map item {} has no usable authored collision bounds",
+                    item["name"].as_str().unwrap_or("<unnamed>")
+                ));
+            }
+            let mut row = Vec::with_capacity(24);
+            row.extend_from_slice(&[
+                kind_id,
+                radius,
+                if kind == "waterMine" { radius } else { 0. },
+                f64::from(track_scene),
+                f64::from(root_node),
+            ]);
+            row.extend_from_slice(&matrix);
+            row.extend_from_slice(&[f64::from(track_scene), f64::from(root_node), 0.]);
+            map_item_rows.push(row);
+
+            let mut life = vec![0.; 32];
+            match kind {
+                "forceZone" => {
+                    life[2] = 500.;
+                    life[4] = 3000.;
+                }
+                "banana" | "mine" | "waterMine" => {
+                    life[2] = 3000.;
+                    life[3] = 3000.;
+                }
+                _ => unreachable!(),
+            }
+            map_item_lifetimes.push(life);
+        }
+    }
+    if map_item_rows.len() != map_item_count {
+        return Err("admitted map-item count disagrees with configured rows".into());
+    }
+    for (index, life) in map_item_lifetimes.iter().enumerate() {
+        engine
+            .simulation_write(session, 11, index as u32, 0, 0, life)
+            .map_err(|err| err.to_string())?;
+    }
 
     // Dynamic track capability upload: moving roads, animated obstacles and
     // event scene bindings share one geometry arena and the authored scene.
@@ -2506,6 +2680,10 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
     packet.extend_from_slice(&event_rows);
     // Trailing map-item section: admitted view count followed by authored rows.
     packet.push(map_item_count as f64);
+    for row in &map_item_rows {
+        packet.push(row.len() as f64);
+        packet.extend_from_slice(row);
+    }
 
     engine
         .race_native_configure(session, race, &packet)
@@ -2592,6 +2770,7 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
         pet,
         flying_pet,
         skid_mark: equipment.and_then(|row| row.skid_mark.clone()),
+        linked_character: kart_presentation.linked_character,
     })
 }
 
@@ -2616,6 +2795,34 @@ mod tests {
                 assert_eq!(*value, 0.0, "word {index}");
             }
         }
+    }
+
+    #[test]
+    fn deferred_movable_roads_require_supported_transform_lineage() {
+        let collision = |path| {
+            json!({
+                "summary": {"deferredTriangles": [{"descriptor": 0, "mesh": 1}]},
+                "declarations": [{
+                    "road": {
+                        "name": "road",
+                        "text": "",
+                        "children": [],
+                        "attributes": [
+                            {"name": "surface", "value": "BSroad"},
+                            {"name": "movable", "value": "true"}
+                        ]
+                    }
+                }],
+                "nodes": [
+                    {"index": 0, "parent": null, "name": "placement", "className": "Relement", "prs": true, "visibility": false, "path": false},
+                    {"index": 1, "parent": 0, "name": "mesh", "className": "ReTriList", "prs": false, "visibility": false, "path": path}
+                ]
+            })
+        };
+        assert!(validate_deferred_road_bindings(&collision(false)).is_ok());
+        assert!(validate_deferred_road_bindings(&collision(true))
+            .unwrap_err()
+            .contains("unsupported visibility/path controller"));
     }
 
     #[test]

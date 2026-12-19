@@ -421,6 +421,32 @@ impl<E: RaceEngine> NativeSession<E> {
                 obs.velocity = [vel[0], vel[1], vel[2]];
             }
         }
+        if self.step_track_scene && self.track_scene_nodes > 0 {
+            let mut values = Vec::with_capacity(36);
+            values.extend_from_slice(&[self.track_scene_nodes as f64, 0.0, 0.0, 1.0]);
+            values.extend_from_slice(&CLIENT_TO_WORLD_TRACK_MATRIX);
+            values.extend_from_slice(&[
+                1.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                1.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                1.0,
+                0.0,
+                obs.position[0],
+                obs.position[1],
+                obs.position[2],
+                1.0,
+            ]);
+            self.engine
+                .simulation_scene_resource(self.session, self.track_scene, 8, &values)
+                .map_err(|err| err.to_string())?;
+        }
         let _ = self.engine.race_frame_acknowledge(
             self.session,
             self.race,
