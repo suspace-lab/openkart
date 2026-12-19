@@ -136,6 +136,8 @@ struct UiHud {
     presentation_nodes: HudPresentationNodes,
     pause_buttons: PauseButtons,
     panels: panels::Panels,
+    dashboard_source: Option<String>,
+    dashboard_clock: Option<(u32, u32)>,
     layout: DisplayLayout,
 }
 

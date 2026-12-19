@@ -360,6 +360,10 @@ impl RaceHud {
 
     pub fn reset(&mut self) {
         if let Some(boost) = &mut self.retained_boost { boost.reset(); }
+        if let Some(dashboard) = &mut self.dashboard {
+            dashboard.reset();
+        }
+        self.dashboard_patches.clear();
         self.cache.clear();
         self.last_gauge_ratio = 0.35;
         self.last_horizontal.clear();

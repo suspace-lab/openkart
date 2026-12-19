@@ -53,6 +53,7 @@ enum Owner {
 #[derive(Clone)]
 pub struct Dashboard {
     owner: Owner,
+    initial_owner: Owner,
     ids: BTreeMap<String, u32>,
     marker_bounds: BTreeMap<String, [f64; 8]>,
     panels: BTreeMap<String, u32>,
@@ -207,11 +208,18 @@ impl Dashboard {
             panels: panel_nodes,
             panel_paint,
             marker_bounds,
+            initial_owner: owner.clone(),
             owner,
             ids,
             last_boost: None,
             last_tick: None,
         }))
+    }
+
+    pub(crate) fn reset(&mut self) {
+        self.owner = self.initial_owner.clone();
+        self.last_boost = None;
+        self.last_tick = None;
     }
     pub fn panel_node(&self, name: &str) -> Option<u32> {
         self.panels.get(name).copied()
@@ -356,6 +364,52 @@ mod tests {
         assert!(patches
             .iter()
             .any(|p| p.node == 3 && p.kind == AttributeKind::Visible && p.value == "true"));
+    }
+
+    #[test]
+    fn x_dashboard_retry_restores_idle_without_playing_release() {
+        let path = "gui_/tachometer/dual/tacho.bml";
+        let rows = [
+            "xgen_bg1", "xgen_bg2", "xgen_bg3",
+            "indiBoostBar", "indiBoostMask1", "indiBoostMask2", "indiBoostMask3",
+            "teamBoostBar", "teamBoostMask1", "teamBoostMask2", "teamBoostMask3",
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(index, name)| {
+            json!({"id":index+1, "kind":if index < 3 {"Play1SPanel"} else {"Graduation"},
+                "attrs":[["name",name],["hudSourceTemplate",path],
+                         ["visible", if matches!(index,1|2) {"false"} else {"true"}]]})
+        })
+        .collect::<Vec<_>>();
+        let mut dashboard = Dashboard::bind(&json!({"nodes":rows}), Some(path), &[])
+            .unwrap()
+            .unwrap();
+        let mut input = Input {
+            frame_tick_ms: 17808,
+            source_tick_ms: 17808,
+            display_speed: 161.2,
+            auto_charge_low_speed: 160.,
+            ..Default::default()
+        };
+        assert_eq!(dashboard.plan(&input, false).unwrap().1[0].name, "xgen_bg2");
+
+        dashboard.reset();
+        input.frame_tick_ms = 10000;
+        input.source_tick_ms = 10000;
+        input.display_speed = 0.;
+        let (patches, plays) = dashboard.plan(&input, false).unwrap();
+        assert!(plays.is_empty());
+        for (id, visible) in [(1, "true"), (2, "false"), (3, "false")] {
+            assert!(patches.iter().any(|patch| {
+                patch.node == id && patch.kind == AttributeKind::Visible && patch.value == visible
+            }));
+        }
+
+        input.frame_tick_ms = 17808;
+        input.source_tick_ms = 17808;
+        input.display_speed = 161.2;
+        assert_eq!(dashboard.plan(&input, false).unwrap().1[0].name, "xgen_bg2");
     }
 
     #[test]

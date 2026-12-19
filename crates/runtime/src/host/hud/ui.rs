@@ -348,7 +348,8 @@ pub(super) fn load_ui_hud(
         &pack,
         &doc.stage_path,
     )?;
-    let dashboard = if modern_layout && tachometer.is_some() {
+    let tachometer = tachometer.filter(|_| modern_layout);
+    let dashboard = if tachometer.is_some() {
         openkart_race_hud::dashboard::Dashboard::bind(
             &doc.source,
             tachometer,
@@ -380,12 +381,23 @@ pub(super) fn load_ui_hud(
         client,
         session,
         &doc.source,
-        if modern_layout { tachometer } else { None },
+        tachometer,
         tree_id,
         doc.logical_size,
     )?;
+    let dashboard_source = tachometer.map(|path| {
+        let nodes: Vec<_> = doc.source["nodes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|row| openkart_race_hud::document::row_attr(row, "hudSourceTemplate") == Some(path))
+            .collect();
+        json!({"nodes": nodes}).to_string()
+    });
     Ok(UiHud {
         panels,
+        dashboard_source,
+        dashboard_clock: None,
         tree_id,
 
         minimap_bounds,
@@ -595,6 +607,21 @@ impl UiHud {
         total_laps: u32,
         gauge_full: bool,
     ) -> Result<bool, String> {
+        let dashboard_clock = (obs.revision.generation, obs.dashboard.frame_tick_ms);
+        if let Some((source, (_, last_tick))) = self
+            .dashboard_source
+            .as_ref()
+            .zip(self.dashboard_clock)
+            .filter(|&(_, (generation, tick))| {
+                generation != dashboard_clock.0 || dashboard_clock.1 < tick
+            })
+        {
+            // Restore authored visibility and the Play1S clocks before sampling
+            // the new race epoch. Retry reuses this HUD and the same views.
+            renderer.ui_tree_patch(self.tree_id, source).map_err(msg)?;
+            self.panels.reset(renderer, last_tick)?;
+            self.hud.reset();
+        }
         self.layout = DisplayLayout::from_metrics(
             metrics.physical,
             metrics.scale_factor,
@@ -629,7 +656,7 @@ impl UiHud {
                 .or_default()
                 .insert(patch.attribute_name().to_owned(), patch.value.clone());
         }
-        self.panels.advance(renderer, plan.dashboard_plays, obs.dashboard.frame_tick_ms as f64)?;
+        self.panels.advance(renderer, plan.dashboard_plays, f64::from(dashboard_clock.1))?;
         let horizontal_by_node: BTreeMap<u32, f64> =
             plan.horizontal_offsets.iter().copied().collect();
         let mut node_ids: BTreeSet<u32> = attrs_by_node.keys().copied().collect();
@@ -654,6 +681,7 @@ impl UiHud {
                 .ui_tree_patch(self.tree_id, &patch.to_string())
                 .map_err(msg)?;
         }
+        self.dashboard_clock = Some(dashboard_clock);
 
         let frame = self.layout.frame();
         let tree_id = self.tree_id;
