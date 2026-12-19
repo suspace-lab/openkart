@@ -29,6 +29,21 @@ pub(crate) enum AssetKind {
     Character,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct KartLinkedCharacter {
+    pub name: String,
+    pub animation_type: u8,
+    pub always: bool,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct KartPresentationMetadata {
+    pub animation_type: u8,
+    pub grade: Option<f64>,
+    pub hide_character: bool,
+    pub linked_character: Option<KartLinkedCharacter>,
+}
+
 impl AssetKind {
     fn label(self) -> &'static str {
         match self {
@@ -140,8 +155,12 @@ enum PackIndex {
 impl PackIndex {
     fn identify(digest: &str, region: &str) -> Self {
         match (digest, region) {
-            ("b825fb27a17ed4e4a3d26478fa9f531d11f8028e844b99d1c0a86ba0cb82bda6", "cn") => Self::P2626Cn,
-            ("a6295409b6f479cac3558e7659cb4d3e23f57d15d297eb1a37e7ff6c4fe64cd1", "cn") => Self::P3563Cn,
+            ("b825fb27a17ed4e4a3d26478fa9f531d11f8028e844b99d1c0a86ba0cb82bda6", "cn") => {
+                Self::P2626Cn
+            }
+            ("a6295409b6f479cac3558e7659cb4d3e23f57d15d297eb1a37e7ff6c4fe64cd1", "cn") => {
+                Self::P3563Cn
+            }
             _ => Self::Other,
         }
     }
@@ -256,9 +275,7 @@ impl<'a> Client<'a> {
             }
         }
         if modern && classic {
-            return Err(
-                "pack supplemental archives mix classic and modern resource roots".into(),
-            );
+            return Err("pack supplemental archives mix classic and modern resource roots".into());
         }
         if modern {
             return Ok(true);
@@ -290,10 +307,12 @@ impl<'a> Client<'a> {
     pub(crate) fn kart_animation_and_grade(
         &mut self,
         kart: &str,
-    ) -> Result<(u8, Option<f64>), String> {
+    ) -> Result<KartPresentationMetadata, String> {
         let region = self.pack_region.clone();
         let mut animation = None;
         let mut grade = None;
+        let mut hide_character = false;
+        let mut linked_character = None;
         let mut candidates = Vec::new();
         for root in ["etc_", "etc"] {
             for ext in ["kml", "xml", "bml"] {
@@ -315,20 +334,30 @@ impl<'a> Client<'a> {
                 continue;
             };
             grade = grade.or_else(|| kart_grade_in_table(&root, kart));
-            if let Some(value) =
-                kart_in_table(&root, kart).and_then(|node| table_attr(node, "characterAniType"))
-            {
+            let kart_row = kart_in_table(&root, kart);
+            if let Some(value) = kart_row.and_then(|node| table_attr(node, "characterAniType")) {
                 animation.get_or_insert(
                     value
                         .parse::<u8>()
                         .map_err(|_| format!("Invalid characterAniType {value}"))?,
                 );
             }
+            if let Some(kart_row) = kart_row {
+                hide_character |= matches!(table_attr(kart_row, "hideChar"), Some("true" | "1"));
+                if linked_character.is_none() {
+                    linked_character = linked_character_in_table(&root, kart_row)?;
+                }
+            }
             if grade.is_some() && animation.is_some() {
                 break;
             }
         }
-        Ok((animation.unwrap_or(0), grade))
+        Ok(KartPresentationMetadata {
+            animation_type: animation.unwrap_or(0),
+            grade,
+            hide_character,
+            linked_character,
+        })
     }
 
     pub(crate) fn find(&mut self, path: &str) -> Result<Option<Vec<u8>>, String> {
@@ -346,14 +375,25 @@ impl<'a> Client<'a> {
             Ok(())
         };
         for mount in self.mounts()? {
-            let Some(relative) = mount_relative(&mount.mount_path, path) else { continue };
+            let Some(relative) = mount_relative(&mount.mount_path, path) else {
+                continue;
+            };
             let archive = self.archive_for(&mount)?;
-            if archive.entries().any(|entry| entry.eq_ignore_ascii_case(relative)) {
-                let bytes = archive.read(relative).map_err(|error| format!("{path}: {error}"))?;
+            if archive
+                .entries()
+                .any(|entry| entry.eq_ignore_ascii_case(relative))
+            {
+                let bytes = archive
+                    .read(relative)
+                    .map_err(|error| format!("{path}: {error}"))?;
                 let source_name = mount.file_name;
-                insert(ExactPackFile { bytes, source_kind: "rho",
+                insert(ExactPackFile {
+                    bytes,
+                    source_kind: "rho",
                     container: format!("rho:{}", source_name.to_ascii_lowercase()),
-                    source_name, authoritative: true })?;
+                    source_name,
+                    authoritative: true,
+                })?;
             }
         }
         if self.is_p2626() {
@@ -371,9 +411,17 @@ impl<'a> Client<'a> {
         self.ensure_rho5()?;
         for container in self.rho5.iter_mut().flatten() {
             if let Some(source_name) = container.archive.source_name(path).map(str::to_owned) {
-                let bytes = container.archive.read(path).map_err(|error| format!("{path}: {error}"))?;
-                insert(ExactPackFile { bytes, source_kind: "rho5", source_name,
-                    container: format!("rho5:{}", container.name), authoritative: container.absence_authoritative })?;
+                let bytes = container
+                    .archive
+                    .read(path)
+                    .map_err(|error| format!("{path}: {error}"))?;
+                insert(ExactPackFile {
+                    bytes,
+                    source_kind: "rho5",
+                    source_name,
+                    container: format!("rho5:{}", container.name),
+                    authoritative: container.absence_authoritative,
+                })?;
             }
         }
         Ok(found)
@@ -476,10 +524,13 @@ impl<'a> Client<'a> {
 
     pub(crate) fn read_track(&mut self, id: &str) -> Result<AssetRead, String> {
         if let Some((id, variant)) = id.split_once(':') {
-            let candidates = AssetKind::Track.roots().iter()
+            let candidates = AssetKind::Track
+                .roots()
+                .iter()
                 .map(|root| format!("{root}/{id}/{variant}.1s"))
                 .collect::<Vec<_>>();
-            return self.find_first_with_provenance(&candidates)?
+            return self
+                .find_first_with_provenance(&candidates)?
                 .ok_or_else(|| format!("Missing authored track variant {id}:{variant}"));
         }
         self.read_asset_with_provenance(AssetKind::Track, id)
@@ -496,12 +547,15 @@ impl<'a> Client<'a> {
                 Some((_, name)) => name,
                 None => id,
             };
-            let candidates = model_files(&self.pack_region).iter()
+            let candidates = model_files(&self.pack_region)
+                .iter()
                 .map(|file| format!("{root}/{name}/{file}"))
                 .collect::<Vec<_>>();
             if let Some(asset) = self.find_first(&candidates)? {
                 if selected.is_some() {
-                    return Err(format!("ambiguous P2626 kart {id:?}; choose kart/{id} or kart_/{id}"));
+                    return Err(format!(
+                        "ambiguous P2626 kart {id:?}; choose kart/{id} or kart_/{id}"
+                    ));
                 }
                 selected = Some(asset);
             }
@@ -585,7 +639,9 @@ impl<'a> Client<'a> {
         let mounts = self.mounts()?;
         let mut candidates = Vec::new();
         for mount in mounts {
-            let Some(relative) = mount_relative(&mount.mount_path, path) else { continue };
+            let Some(relative) = mount_relative(&mount.mount_path, path) else {
+                continue;
+            };
             candidates.push((mount, relative));
         }
         candidates.sort_by_key(|(mount, _)| std::cmp::Reverse(mount.mount_path.len()));
@@ -593,16 +649,24 @@ impl<'a> Client<'a> {
         let mut found = None;
         for (mount, relative) in candidates {
             let archive = self.archive_for(&mount)?;
-            if !archive.entries().any(|entry| entry.eq_ignore_ascii_case(relative)) {
+            if !archive
+                .entries()
+                .any(|entry| entry.eq_ignore_ascii_case(relative))
+            {
                 continue;
             }
-            let bytes = archive.read(relative).map_err(|err| format!("{path}: {err}"))?;
+            let bytes = archive
+                .read(relative)
+                .map_err(|err| format!("{path}: {err}"))?;
             if !verify_owners {
                 return Ok(Some(bytes));
             }
             if let Some((previous, owner)) = &found {
                 if *previous != bytes {
-                    return Err(format!("{path}: conflicting declared mounts {owner} and {}", mount.file_name));
+                    return Err(format!(
+                        "{path}: conflicting declared mounts {owner} and {}",
+                        mount.file_name
+                    ));
                 }
             } else {
                 found = Some((bytes, mount.file_name));
@@ -621,10 +685,15 @@ impl<'a> Client<'a> {
         }
         if self.p2626_toon.is_none() {
             let file = self.directory.join(PART);
-            verify_pack_file(&file, "beff3273cfd48b6f94005a3acaa7b90cef5baef6294eae8ba5cf90b85f471368")?;
+            verify_pack_file(
+                &file,
+                "beff3273cfd48b6f94005a3acaa7b90cef5baef6294eae8ba5cf90b85f471368",
+            )?;
             let mut archive = Rho5Archive::open(&[file], Some("cn"))?;
             let bytes = archive.read(PATH)?;
-            if format!("{:x}", Sha256::digest(&bytes)) != "624d55a6b0982ee131d68e0cb393daf8296c27ab0dfb567d123acf2067778b6c" {
+            if format!("{:x}", Sha256::digest(&bytes))
+                != "624d55a6b0982ee131d68e0cb393daf8296c27ab0dfb567d123acf2067778b6c"
+            {
                 return Err(format!("{PART}: unexpected member digest for {PATH}"));
             }
             self.p2626_toon = Some(bytes);
@@ -667,7 +736,11 @@ impl<'a> Client<'a> {
             let filename = self.directory.join(&mount.file_name);
             let archive = RhoArchive::open(&filename, mount.key, mount.media_size, mount.data_hash)
                 .map_err(|err| format!("{}: {err}", filename.display()))?;
-            let archive = if self.is_p2626() { archive.with_legacy_payload() } else { archive };
+            let archive = if self.is_p2626() {
+                archive.with_legacy_payload()
+            } else {
+                archive
+            };
             self.archives.insert(key.clone(), archive);
         }
         Ok(self.archives.get_mut(&key).expect("archive was inserted"))
@@ -717,11 +790,7 @@ impl<'a> Client<'a> {
         Ok(())
     }
 
-    fn scan_asset_file(
-        &mut self,
-        kind: AssetKind,
-        id: &str,
-    ) -> Result<Option<AssetRead>, String> {
+    fn scan_asset_file(&mut self, kind: AssetKind, id: &str) -> Result<Option<AssetRead>, String> {
         let mut names = Vec::new();
         let mounts = self.mounts()?;
         for root in kind.roots() {
@@ -785,7 +854,11 @@ impl<'a> Client<'a> {
         let mut seen = HashSet::new();
         let qualified = self.is_p2626() && kind == AssetKind::Kart;
         let mut add = |root: &str, id: &str| {
-            let id = if qualified { format!("{root}/{id}") } else { id.to_owned() };
+            let id = if qualified {
+                format!("{root}/{id}")
+            } else {
+                id.to_owned()
+            };
             push_unique(&mut ids, &mut seen, &id);
         };
         let mounts = self.mounts()?;
@@ -892,7 +965,10 @@ impl<'a> Client<'a> {
 fn verify_pack_file(path: &Path, expected: &str) -> Result<(), String> {
     let check = || -> std::io::Result<_> {
         let mut hash = Sha256::new();
-        std::io::copy(&mut File::open(path)?.take(512 * 1024 * 1024 + 1), &mut hash)?;
+        std::io::copy(
+            &mut File::open(path)?.take(512 * 1024 * 1024 + 1),
+            &mut hash,
+        )?;
         Ok(hash.finalize())
     };
     let actual = check().map_err(|err| format!("{}: {err}", path.display()))?;
@@ -922,7 +998,9 @@ fn layout_of_root(mount_path: &str) -> Option<bool> {
 
 pub(crate) fn parse_pack_document(bytes: &[u8]) -> Option<serde_json::Value> {
     if bytes.starts_with(&[0xFF, 0xFE]) {
-        return text_xml(bytes).ok().and_then(|doc| doc.get("root").cloned());
+        return text_xml(bytes)
+            .ok()
+            .and_then(|doc| doc.get("root").cloned());
     }
     let body = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
     let start = body
@@ -961,6 +1039,52 @@ fn kart_grade_in_table(root: &serde_json::Value, kart: &str) -> Option<f64> {
         .and_then(|node| table_attr(node, "engineGrade"))
         .and_then(parse_decimal_number)
         .filter(|grade| grade.is_finite() && grade.fract() == 0. && (0. ..=9.).contains(grade))
+}
+
+fn linked_character_in_table(
+    root: &serde_json::Value,
+    kart_row: &serde_json::Value,
+) -> Result<Option<KartLinkedCharacter>, String> {
+    let Some(value) = table_attr(kart_row, "linkCharacterId")
+        .filter(|value| !value.trim().is_empty() && *value != "0")
+    else {
+        return Ok(None);
+    };
+    let id = value
+        .parse::<u16>()
+        .map_err(|_| "Invalid linkCharacterId in item table")?;
+    let character = root["children"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|row| {
+            row["name"] == "character"
+                && table_attr(row, "id").and_then(|value| value.parse::<u16>().ok()) == Some(id)
+        })
+        .ok_or("linked character item is missing from item table")?;
+    let name = table_attr(character, "name")
+        .map(str::trim)
+        .filter(|name| {
+            !name.is_empty()
+                && name
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+        })
+        .ok_or("linked character item has no model name")?
+        .to_owned();
+    let animation_type = table_attr(character, "characterAniType")
+        .map(str::parse::<u8>)
+        .transpose()
+        .map_err(|_| "Invalid linked character animation type")?
+        .unwrap_or(0);
+    Ok(Some(KartLinkedCharacter {
+        name,
+        animation_type,
+        always: matches!(
+            table_attr(kart_row, "alwaysLinkCharacter"),
+            Some("true" | "1")
+        ),
+    }))
 }
 
 fn asset_candidates(kind: AssetKind, id: &str, region: &str) -> Vec<String> {
@@ -1080,9 +1204,11 @@ fn mount_relative<'a>(prefix: &str, path: &'a str) -> Option<&'a str> {
     if prefix.is_empty() {
         return Some(path);
     }
-    (path.get(..prefix.len()).is_some_and(|value| value.eq_ignore_ascii_case(prefix))
+    (path
+        .get(..prefix.len())
+        .is_some_and(|value| value.eq_ignore_ascii_case(prefix))
         && path.as_bytes().get(prefix.len()) == Some(&b'/'))
-        .then(|| &path[prefix.len() + 1..])
+    .then(|| &path[prefix.len() + 1..])
 }
 
 fn mount_relevant(mount_path: &str, dir: &str) -> bool {
@@ -1199,22 +1325,36 @@ mod tests {
         assert_eq!(client.resource_version().unwrap(), "p2626");
         assert!(!client.pause_bitmap_baked_labels());
         assert!(client
-            .read_kart("kart/cotton_9th").unwrap().0.starts_with("kart/"));
+            .read_kart("kart/cotton_9th")
+            .unwrap()
+            .0
+            .starts_with("kart/"));
         let table = client.find_exact("etc_/itemTable.kml").unwrap().unwrap();
         assert_eq!(table.source_name, "character_erini.rho.gz");
-        assert_eq!(format!("{:x}", Sha256::digest(&table.bytes)),
-            "ea2faf2034c92ae2490eb741b6c0c3cbc1c9897bf5711d41edb7d904c01136bb");
-        assert_eq!(client.find("etc_/itemTable.kml").unwrap().unwrap(), table.bytes);
+        assert_eq!(
+            format!("{:x}", Sha256::digest(&table.bytes)),
+            "ea2faf2034c92ae2490eb741b6c0c3cbc1c9897bf5711d41edb7d904c01136bb"
+        );
+        assert_eq!(
+            client.find("etc_/itemTable.kml").unwrap().unwrap(),
+            table.bytes
+        );
         let toon = client.find_exact("etc_/toon.png").unwrap().unwrap();
         assert_eq!(toon.source_name, "DataPack1_00000.rho5");
         assert!(!toon.authoritative);
         assert!(client.find("etc/toon.png").unwrap().is_none());
         assert_eq!(client.find("etc_/toon.png").unwrap().unwrap(), toon.bytes);
-        assert!(verify_pack_file(&Path::new(&dir).join("DataPack1_00001.rho5"),
-            "beff3273cfd48b6f94005a3acaa7b90cef5baef6294eae8ba5cf90b85f471368")
-            .unwrap_err().contains("unexpected archive digest"));
+        assert!(verify_pack_file(
+            &Path::new(&dir).join("DataPack1_00001.rho5"),
+            "beff3273cfd48b6f94005a3acaa7b90cef5baef6294eae8ba5cf90b85f471368"
+        )
+        .unwrap_err()
+        .contains("unexpected archive digest"));
         client.index = PackIndex::Other;
-        assert!(client.modern_layout().unwrap_err().contains("mixes classic and modern"));
+        assert!(client
+            .modern_layout()
+            .unwrap_err()
+            .contains("mixes classic and modern"));
     }
 
     #[test]
@@ -1222,15 +1362,16 @@ mod tests {
         let digest = "b825fb27a17ed4e4a3d26478fa9f531d11f8028e844b99d1c0a86ba0cb82bda6";
         assert_eq!(PackIndex::identify(digest, "cn"), PackIndex::P2626Cn);
         assert_eq!(PackIndex::identify(digest, "tw"), PackIndex::Other);
-        assert_eq!(PackIndex::identify(&digest.replace('b', "0"), "cn"), PackIndex::Other);
+        assert_eq!(
+            PackIndex::identify(&digest.replace('b', "0"), "cn"),
+            PackIndex::Other
+        );
     }
 
     #[test]
     fn ui_override_checks_all_regional_variants_before_shared_and_plain_files() {
-        let candidates = ui_override_candidates(
-            &strings(&["gui_/meter@cn.png", "gui/meter.png"]),
-            "kr",
-        );
+        let candidates =
+            ui_override_candidates(&strings(&["gui_/meter@cn.png", "gui/meter.png"]), "kr");
         assert_eq!(
             candidates,
             strings(&[
@@ -1244,7 +1385,10 @@ mod tests {
         );
         assert_eq!(
             ui_override_candidates(&strings(&["stage_/common/action/start@zz.1s"]), "zz"),
-            strings(&["stage_/common/action/start@zz.1s", "stage_/common/action/start.1s"])
+            strings(&[
+                "stage_/common/action/start@zz.1s",
+                "stage_/common/action/start.1s"
+            ])
         );
     }
 
@@ -1394,14 +1538,61 @@ mod tests {
     }
 
     #[test]
+    fn kart_item_table_resolves_linked_character_and_hidden_rider_flags() {
+        let table = serde_json::json!({
+            "name": "itemtable",
+            "children": [
+                {"name": "kart", "attributes": [
+                    {"name": "id", "value": "944"},
+                    {"name": "name", "value": "goldenball9"},
+                    {"name": "characterAniType", "value": "2"},
+                    {"name": "hideChar", "value": "true"},
+                    {"name": "linkCharacterId", "value": "17"},
+                    {"name": "alwaysLinkCharacter", "value": "1"}
+                ]},
+                {"name": "character", "attributes": [
+                    {"name": "id", "value": "17"},
+                    {"name": "name", "value": "bb9"},
+                    {"name": "characterAniType", "value": "3"}
+                ]}
+            ]
+        });
+        let kart = kart_in_table(&table, "goldenball9").unwrap();
+        assert_eq!(table_attr(kart, "hideChar"), Some("true"));
+        assert_eq!(
+            linked_character_in_table(&table, kart).unwrap(),
+            Some(KartLinkedCharacter {
+                name: "bb9".into(),
+                animation_type: 3,
+                always: true,
+            })
+        );
+    }
+
+    #[test]
     fn complete_data_pack_matches_reference_exact_part_counts() {
         assert!(is_complete_data_pack("DataPack1", &[0, 1]));
-        assert!(is_complete_data_pack("datapack2", &(0..22).collect::<Vec<_>>()));
-        assert!(is_complete_data_pack("datapack3", &(0..32).collect::<Vec<_>>()));
-        assert!(is_complete_data_pack("datapack4", &(0..7).collect::<Vec<_>>()));
+        assert!(is_complete_data_pack(
+            "datapack2",
+            &(0..22).collect::<Vec<_>>()
+        ));
+        assert!(is_complete_data_pack(
+            "datapack3",
+            &(0..32).collect::<Vec<_>>()
+        ));
+        assert!(is_complete_data_pack(
+            "datapack4",
+            &(0..7).collect::<Vec<_>>()
+        ));
         // Exact reference contract: DataPack4 complete count is 7, not 8.
-        assert!(!is_complete_data_pack("datapack4", &(0..8).collect::<Vec<_>>()));
-        assert!(!is_complete_data_pack("datapack4", &(0..6).collect::<Vec<_>>()));
+        assert!(!is_complete_data_pack(
+            "datapack4",
+            &(0..8).collect::<Vec<_>>()
+        ));
+        assert!(!is_complete_data_pack(
+            "datapack4",
+            &(0..6).collect::<Vec<_>>()
+        ));
         assert!(!is_complete_data_pack("datapack1", &[0, 2]));
         assert!(!is_complete_data_pack("custompack", &[0, 1]));
     }

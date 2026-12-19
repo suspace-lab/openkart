@@ -309,6 +309,29 @@ impl Event {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::Events;
+    use crate::app_runtime::LegacyKernel;
+
+    #[test]
+    fn reset_clears_active_pending_and_expired_event_state() {
+        let mut world = bevy_ecs::world::World::new();
+        crate::app_runtime::in_world(&mut world, || {
+            let mut events = Events {
+                active: vec![0],
+                pending: vec![1],
+                expired: vec![7],
+                ..Events::default()
+            };
+            events.reset(&mut LegacyKernel).unwrap();
+            assert!(events.active.is_empty());
+            assert!(events.pending.is_empty());
+            assert!(events.expired.is_empty());
+        });
+    }
+}
 // Deferred optimization (event-source-borrow): retain ordered native scene reads, all model
 // points, and f32 center/radius/motion math. Deduplicated matrices/SIMD
 // are not yet measured; require initial/degenerate/scaled points, unsigned throttle,

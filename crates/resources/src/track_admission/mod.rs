@@ -272,6 +272,13 @@ fn collect_invisible_nodes(
 /// admitted only for item modes; TimeAttack and Speed modes keep zero map
 /// items even when the track authors item cubes.
 pub fn runtime_features(graph: &AssetGraph, mode: &str) -> Result<Value> {
+    runtime_features_for_track(graph, mode, "")
+}
+
+/// Builds desktop race features for a concrete track identity. The identity is
+/// needed because the legacy shared TimeAttack stage only enabled the authored
+/// factory force-zone map item for `factory_I02`.
+pub fn runtime_features_for_track(graph: &AssetGraph, mode: &str, track_id: &str) -> Result<Value> {
     let course = graph
         .root_course()
         .ok_or("track has no course container for runtime admission")?;
@@ -279,9 +286,15 @@ pub fn runtime_features(graph: &AssetGraph, mode: &str) -> Result<Value> {
     let mut obstacles = Vec::new();
     let mut dummy_visual_roots = Vec::new();
     let mut invisible_nodes = Vec::new();
+    let mut map_item_descriptors = Vec::new();
+    let mut map_item_occurrences = Vec::new();
     let mut item_cubes = 0usize;
     let omit = runtime_omission(mode, false);
-    for id in course.placement_ids() {
+    let factory_track = track_id
+        .rsplit(['/', '\\'])
+        .next()
+        .is_some_and(|id| id.eq_ignore_ascii_case("factory_I02"));
+    for (index, id) in course.placement_ids().enumerate() {
         let Some(placement) = graph.track_placement(id) else {
             continue;
         };
@@ -301,6 +314,22 @@ pub fn runtime_features(graph: &AssetGraph, mode: &str) -> Result<Value> {
         let Some(root_id) = placement.object() else {
             continue;
         };
+        let map_kind = match property.movable_type {
+            Some("banana" | "mine" | "waterMine") if shared(mode) => property.movable_type,
+            Some("forceZone") if factory_track && shared(mode) => property.movable_type,
+            _ => None,
+        };
+        if let Some(kind) = map_kind {
+            collect_invisible_nodes(graph, root_id, false, &mut invisible_nodes);
+            map_item_occurrences.push(json!(index));
+            map_item_descriptors.push(json!({
+                "kind": kind,
+                "name": placement.name,
+                "placementIndex": index,
+                "placementObjectId": id,
+                "renderRootObjectId": root_id,
+            }));
+        }
         match property.movable_type {
             Some("event") => {
                 if let Some((admission, binding_object_ids, model_points)) =
@@ -349,6 +378,21 @@ pub fn runtime_features(graph: &AssetGraph, mode: &str) -> Result<Value> {
         .iter()
         .filter_map(|row| row["admission"]["collisionTriangleCount"].as_u64())
         .sum();
+    let path = if track_id.is_empty() {
+        "track_/runtime/track.1s".to_owned()
+    } else {
+        format!("{}/track.1s", track_id.trim_end_matches(['/', '\\']))
+    };
+    let admission_ledger = run_graph(
+        graph,
+        "admissionLedger",
+        &json!({
+            "mode": mode,
+            "provenance": {"logicalPath": path},
+            "options": {"courseSound": false, "coinItems": false},
+            "mapItems": map_item_occurrences,
+        }),
+    )?;
     Ok(json!({
         "sceneObjectId": course.scene_id(),
         "events": events,
@@ -356,6 +400,8 @@ pub fn runtime_features(graph: &AssetGraph, mode: &str) -> Result<Value> {
         "dummyVisualRoots": dummy_visual_roots,
         "invisibleNodes": invisible_nodes,
         "mapItems": if item_mode { item_cubes } else { 0 },
+        "mapItemDescriptors": map_item_descriptors,
+        "admissionLedger": admission_ledger,
         "itemCubes": item_cubes,
         "eventCount": events.len(),
         "obstacleCapacity": obstacle_capacity,

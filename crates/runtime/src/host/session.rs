@@ -249,13 +249,18 @@ impl<E: RaceEngine> NativeSession<E> {
     /// Forward a menu pause to the native lifecycle and request a fresh frame.
     pub(crate) fn toggle_menu_pause(&mut self, now_ms: f64) -> Result<(), String> {
         let control = [0., now_ms, 0., self.last.time_ms, 0., 1.];
-        let reply = self.engine
+        let reply = self
+            .engine
             .race_frame_control_binary(self.session, self.race, &control)
             .map_err(|err| err.to_string())?;
         let mut obs = decode_control_reply(&reply, &self.last)?;
         obs.velocity = self.last.velocity;
         let _ = self.engine.race_frame_acknowledge(
-            self.session, self.race, obs.revision.generation, obs.revision.simulation, true,
+            self.session,
+            self.race,
+            obs.revision.generation,
+            obs.revision.simulation,
+            true,
         );
         self.last = obs;
         Ok(())
@@ -360,6 +365,32 @@ impl<E: RaceEngine> NativeSession<E> {
             if vel.len() == 3 {
                 obs.velocity = [vel[0], vel[1], vel[2]];
             }
+        }
+        if self.step_track_scene && self.track_scene_nodes > 0 {
+            let mut values = Vec::with_capacity(36);
+            values.extend_from_slice(&[self.track_scene_nodes as f64, 0.0, 0.0, 1.0]);
+            values.extend_from_slice(&CLIENT_TO_WORLD_TRACK_MATRIX);
+            values.extend_from_slice(&[
+                1.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                1.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                1.0,
+                0.0,
+                obs.position[0],
+                obs.position[1],
+                obs.position[2],
+                1.0,
+            ]);
+            self.engine
+                .simulation_scene_resource(self.session, self.track_scene, 8, &values)
+                .map_err(|err| err.to_string())?;
         }
         let _ = self.engine.race_frame_acknowledge(
             self.session,
@@ -537,7 +568,11 @@ fn decode_race_reply_with_feedback(
         elapsed_ms: elapsed_ms.max(0.0),
         phase,
         countdown_step,
-        countdown_start_ms: openkart_race_hud::presentation::CountdownDisplay::scheduled_start(phase, countdown_step, life[2]),
+        countdown_start_ms: openkart_race_hud::presentation::CountdownDisplay::scheduled_start(
+            phase,
+            countdown_step,
+            life[2],
+        ),
         countdown_seconds,
         best_lap_ms: life[5].max(0.0),
         results: results_from_actions(&reply[46..base]),

@@ -928,6 +928,14 @@ fn native_event_geometry_matches_legacy_triangles_and_failures() {
 }
 
 fn parsed_admission_course(surfaces: Option<&[&str]>) -> AssetGraph {
+    parsed_admission_course_with_map_item(surfaces, "banana", true)
+}
+
+fn parsed_admission_course_with_map_item(
+    surfaces: Option<&[&str]>,
+    kind: &str,
+    only_item: bool,
+) -> AssetGraph {
     fn string(bytes: &mut Vec<u8>, value: &str) {
         bytes.extend((value.encode_utf16().count() as u32).to_le_bytes());
         for unit in value.encode_utf16() {
@@ -1006,11 +1014,18 @@ fn parsed_admission_course(surfaces: Option<&[&str]>) -> AssetGraph {
         property(&mut bytes, 41, "sound", &[("filename", "sample.wav")]);
         bytes.extend([0; 15 * 4]);
         object(&mut bytes, 0x2e6105e0, 8, "movable_sample");
+        let map_kind = format!("{kind}\0suffix");
         property(
             &mut bytes,
             42,
             "object",
-            &[("type", "banana\0suffix"), ("onlyItemGame", "TrUe\0suffix")],
+            &[
+                ("type", &map_kind),
+                (
+                    "onlyItemGame",
+                    if only_item { "TrUe\0suffix" } else { "false" },
+                ),
+            ],
         );
         bytes.extend([0; 15 * 4]);
         reference(&mut bytes, 2);
@@ -2297,18 +2312,19 @@ fn selection_metadata_excludes_scene_geometry_and_keeps_occurrence_positions() {
 
 #[test]
 fn runtime_features_report_admitted_events_obstacles_and_mode_map_items() {
-    let events = runtime_features(&parsed_event_course(false, &[0, 1, 2], 0x8000_0000, true), "time-attack")
-        .unwrap();
+    let events = runtime_features(
+        &parsed_event_course(false, &[0, 1, 2], 0x8000_0000, true),
+        "time-attack",
+    )
+    .unwrap();
     assert_eq!(events["eventCount"], json!(1));
     assert_eq!(events["events"].as_array().unwrap().len(), 1);
     assert_eq!(events["events"][0]["name"], json!("event placement"));
     assert_eq!(events["events"][0]["admission"]["status"], json!("parsed"));
-    assert!(
-        !events["events"][0]["admission"]["triangleBindings"]
-            .as_array()
-            .unwrap()
-            .is_empty()
-    );
+    assert!(!events["events"][0]["admission"]["triangleBindings"]
+        .as_array()
+        .unwrap()
+        .is_empty());
     assert_eq!(events["obstacles"].as_array().unwrap().len(), 0);
     assert_eq!(events["obstacleCapacity"], json!(0));
     assert_eq!(events["mapItems"], json!(0));
@@ -2330,7 +2346,10 @@ fn runtime_features_report_admitted_events_obstacles_and_mode_map_items() {
     let features = runtime_features(&obstacle, "time-attack").unwrap();
     assert_eq!(features["eventCount"], json!(0));
     assert_eq!(features["obstacles"].as_array().unwrap().len(), 1);
-    assert_eq!(features["obstacles"][0]["admission"]["status"], json!("admit"));
+    assert_eq!(
+        features["obstacles"][0]["admission"]["status"],
+        json!("admit")
+    );
     assert!(features["obstacleCapacity"].as_u64().unwrap() > 0);
     assert_eq!(features["mapItems"], json!(0));
     // Item-mode admission keeps track-authored item cube counts while still
@@ -2339,4 +2358,44 @@ fn runtime_features_report_admitted_events_obstacles_and_mode_map_items() {
     assert_eq!(item["obstacleCapacity"], json!(0));
     assert_eq!(item["mapItems"], json!(0));
     assert_eq!(item["itemCubes"], json!(0));
+}
+
+#[test]
+fn runtime_features_admit_shared_map_items_and_factory_force_zone_by_track() {
+    let banana = parsed_admission_course_with_map_item(Some(&[]), "banana", false);
+    let features = runtime_features_for_track(&banana, "time-attack", "factory_I02").unwrap();
+    assert_eq!(features["mapItemDescriptors"].as_array().unwrap().len(), 1);
+    assert_eq!(features["mapItemDescriptors"][0]["kind"], json!("banana"));
+    assert!(features["admissionLedger"]["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|record| record["reason"] == "map-item-runtime-admitted"));
+
+    let force_zone = parsed_admission_course_with_map_item(Some(&[]), "forceZone", false);
+    let enabled =
+        runtime_features_for_track(&force_zone, "time-attack", "course/factory_I02").unwrap();
+    assert_eq!(enabled["mapItemDescriptors"].as_array().unwrap().len(), 1);
+    assert_eq!(enabled["mapItemDescriptors"][0]["kind"], json!("forceZone"));
+    assert!(enabled["admissionLedger"]["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|record| record["reason"] == "map-force-zone-admitted"));
+
+    let disabled =
+        runtime_features_for_track(&force_zone, "time-attack", "course/factory_I01").unwrap();
+    assert!(disabled["mapItemDescriptors"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    assert!(disabled["admissionLedger"]["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|record| record["reason"] == "excluded-nonboost-item-runtime"));
+
+    let item_only = parsed_admission_course_with_map_item(Some(&[]), "banana", true);
+    let omitted = runtime_features_for_track(&item_only, "time-attack", "factory_I02").unwrap();
+    assert!(omitted["mapItemDescriptors"].as_array().unwrap().is_empty());
 }

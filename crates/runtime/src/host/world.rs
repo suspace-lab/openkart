@@ -26,14 +26,16 @@ use openkart_renderer::{
     },
     race_track_events::{RaceTrackEventPlan, TrackEventTemplate, TRACK_EVENT_TEXTURE_ROOT},
     race_vehicle::{
-        BoostBlurPlan, BoosterSource, DrivingFxAssets, DrivingFxPlan,
-        EffectDraw, RaceVehicleOptions, RaceVehiclePlan, SurfaceEffect, SurfaceTexture,
+        BoostBlurPlan, BoosterSource, DrivingFxAssets, DrivingFxPlan, EffectDraw,
+        RaceVehicleOptions, RaceVehiclePlan, SurfaceEffect, SurfaceTexture,
     },
     resources::ResourceAsset,
-    BevyRenderer, RuntimeError,
+    BevyRenderer, DriverLinkedCharacter, RuntimeError,
 };
 use openkart_resources::scene_settings;
-use openkart_resources::track_config::{p2626_advertisement_directories, P2626_ADVERTISEMENT_CONFIG};
+use openkart_resources::track_config::{
+    p2626_advertisement_directories, P2626_ADVERTISEMENT_CONFIG,
+};
 use serde::Deserialize;
 use std::{
     collections::{BTreeSet, HashMap},
@@ -127,6 +129,16 @@ struct WorldGhost {
     sampler: GhostSampler,
 }
 
+struct LinkedCharacterActorAssets {
+    model: ResourceAsset,
+    clips: Vec<ResourceAsset>,
+    motions: Vec<[i32; 5]>,
+    body_texture: u32,
+    face_texture: u32,
+    face_textures: Vec<[u32; 2]>,
+    always: bool,
+}
+
 pub struct WorldScene {
     session: u32,
     race: u32,
@@ -150,7 +162,11 @@ impl WorldScene {
         (self.size == size).then_some(self.target)
     }
 
-    pub(crate) fn pause_hit(&self, renderer: &mut BevyRenderer, position: [f64; 2]) -> Result<Option<openkart_race_hud::presentation::PauseIntent>, String> {
+    pub(crate) fn pause_hit(
+        &self,
+        renderer: &mut BevyRenderer,
+        position: [f64; 2],
+    ) -> Result<Option<openkart_race_hud::presentation::PauseIntent>, String> {
         self.hud.pause_hit(renderer, position)
     }
 
@@ -174,11 +190,15 @@ impl WorldScene {
         let character_root = parent(&visuals.character.path)?;
 
         let settings = scene_settings(&visuals.track.graph).unwrap_or_default();
-        let RaceWorldLook { camera_far, clear_color, fog } = RaceWorldLook::from_scene(&settings);
+        let RaceWorldLook {
+            camera_far,
+            clear_color,
+            fog,
+        } = RaceWorldLook::from_scene(&settings);
 
         let kart = ResourceAsset::from_graph(visuals.kart.graph, visuals.kart.len).map_err(msg)?;
-        let character =
-            ResourceAsset::from_graph(visuals.character.graph, visuals.character.len).map_err(msg)?;
+        let character = ResourceAsset::from_graph(visuals.character.graph, visuals.character.len)
+            .map_err(msg)?;
 
         let size = renderer.surface_size();
         let target = renderer
@@ -225,34 +245,65 @@ impl WorldScene {
         let mut track_bindings =
             uploader.scene_bindings(&boot.track_variant, directories, &mut missing)?;
         if uploader.client.is_p2626() {
-            let missing_ads = missing.iter()
-                .filter(|name| name.rsplit(['/', '\\']).next().is_some_and(|stem| stem.starts_with("ad_")))
+            let missing_ads = missing
+                .iter()
+                .filter(|name| {
+                    name.rsplit(['/', '\\'])
+                        .next()
+                        .is_some_and(|stem| stem.starts_with("ad_"))
+                })
                 .collect::<Vec<_>>();
             if !missing_ads.is_empty() {
-                return Err(format!("P2626 missing authored advertisement textures {missing_ads:?}"));
+                return Err(format!(
+                    "P2626 missing authored advertisement textures {missing_ads:?}"
+                ));
             }
         }
         track_bindings.extend([-3.0, f64::from(boot.track_scene)]);
         uploader
             .renderer
-            .map_raw_source(view, &boot.track_variant, &CLIENT_TO_WORLD_TRACK, &track_bindings)
+            .map_raw_source(
+                view,
+                &boot.track_variant,
+                &CLIENT_TO_WORLD_TRACK,
+                &track_bindings,
+            )
             .map_err(|err| format!("{}: {err}", visuals.track.path))?;
 
-        let track_event_plan = RaceTrackEventPlan::from_admission(&boot.admitted_events).map_err(msg)?;
+        let track_event_plan =
+            RaceTrackEventPlan::from_admission(&boot.admitted_events).map_err(msg)?;
         let mut event_templates = Vec::new();
         let mut missing_templates = BTreeSet::new();
         for path in track_event_plan.paths() {
-            let file = uploader.client.find_exact(path)?.ok_or_else(|| format!("Missing track event template {path}"))?;
-            let asset = ResourceAsset::new("track", &file.bytes).map_err(|error| format!("{path}: {error}"))?;
-            let bindings = uploader.scene_bindings(&asset, &[TRACK_EVENT_TEXTURE_ROOT.into()], &mut missing_templates)?;
+            let file = uploader
+                .client
+                .find_exact(path)?
+                .ok_or_else(|| format!("Missing track event template {path}"))?;
+            let asset = ResourceAsset::new("track", &file.bytes)
+                .map_err(|error| format!("{path}: {error}"))?;
+            let bindings = uploader.scene_bindings(
+                &asset,
+                &[TRACK_EVENT_TEXTURE_ROOT.into()],
+                &mut missing_templates,
+            )?;
             event_templates.push((asset, bindings));
         }
         if !missing_templates.is_empty() {
-            return Err(format!("Missing track event template textures {missing_templates:?}"));
+            return Err(format!(
+                "Missing track event template textures {missing_templates:?}"
+            ));
         }
-        let track_event_bank = uploader.renderer.map_race_event_templates(
-            view, track_event_plan, &event_templates.iter().map(|(asset, textures)| TrackEventTemplate {asset, textures}).collect::<Vec<_>>(),
-        ).map_err(msg)?;
+        let track_event_bank = uploader
+            .renderer
+            .map_race_event_templates(
+                view,
+                track_event_plan,
+                &event_templates
+                    .iter()
+                    .map(|(asset, textures)| TrackEventTemplate { asset, textures })
+                    .collect::<Vec<_>>(),
+            )
+            .map_err(msg)?;
 
         let (kart_tex, kart_path) = uploader.layered_actor(
             &format!("{kart_root}/0.png"),
@@ -344,9 +395,108 @@ impl WorldScene {
             };
             options.face_textures.push([id, texture]);
         }
+        let linked_actor_assets = if let Some(linked) = &boot.linked_character {
+            let (path, bytes) = uploader.client.read_character(&linked.name)?;
+            let model =
+                ResourceAsset::new("model", &bytes).map_err(|error| format!("{path}: {error}"))?;
+            let linked_root = parent(&path)?;
+            let (body_texture, _) = uploader.layered_actor(
+                &format!("{linked_root}/0.png"),
+                &[
+                    format!("{linked_root}/1.png"),
+                    format!("{linked_root}/body.dds"),
+                    format!("{linked_root}/body.tga"),
+                ],
+                None,
+                None,
+            )?;
+            let split_face = [
+                format!("{linked_root}/f00_1.png"),
+                format!("{linked_root}/f00_1.tga"),
+            ];
+            let face_texture = if uploader.client.find_first(&split_face)?.is_some() {
+                uploader
+                    .layered_actor(&format!("{linked_root}/f00_0.png"), &split_face, None, None)?
+                    .0
+            } else {
+                uploader
+                    .required(
+                        &[
+                            format!("{linked_root}/f00_0.tga"),
+                            format!("{linked_root}/f00_0.png"),
+                            format!("{linked_root}/f00.tga"),
+                            format!("{linked_root}/f00.png"),
+                        ],
+                        TextureSampler::repeat_linear(),
+                    )?
+                    .0
+            };
+            let (clips, motions, _, _) = openkart_race_hud::character_motion::bind_character(
+                linked_root,
+                linked.animation_type,
+                |asset_path| {
+                    uploader
+                        .client
+                        .find(asset_path)?
+                        .map(|bytes| ResourceAsset::new("characterAnimation", &bytes).map_err(msg))
+                        .transpose()
+                },
+            )?;
+            let mut face_textures = Vec::new();
+            let mut face_ids = BTreeSet::new();
+            for clip in &clips {
+                face_ids.extend(clip.character_faces().map_err(msg)?.iter().copied());
+            }
+            for id in face_ids.into_iter().filter(|id| *id != 0) {
+                let stem = format!("{linked_root}/f{id:02}");
+                let detail = [format!("{stem}_1.png"), format!("{stem}_1.tga")];
+                let texture = if uploader.client.find_first(&detail)?.is_some() {
+                    uploader
+                        .layered_actor(&format!("{stem}_0.png"), &detail, None, None)?
+                        .0
+                } else {
+                    uploader
+                        .first(
+                            &[format!("{stem}.png"), format!("{stem}.tga")],
+                            TextureSampler::repeat_linear(),
+                        )?
+                        .map(|(texture, _)| texture)
+                        .unwrap_or(face_texture)
+                };
+                face_textures.push([id, texture]);
+            }
+            Some(LinkedCharacterActorAssets {
+                model,
+                clips,
+                motions,
+                body_texture,
+                face_texture,
+                face_textures,
+                always: linked.always,
+            })
+        } else {
+            None
+        };
         let clip_refs: Vec<&ResourceAsset> = clips.iter().collect();
+        let linked_clip_refs: Vec<&ResourceAsset> = linked_actor_assets
+            .as_ref()
+            .map(|assets| assets.clips.iter().collect())
+            .unwrap_or_default();
+        let linked_actor = linked_actor_assets
+            .as_ref()
+            .map(|assets| DriverLinkedCharacter {
+                model: &assets.model,
+                clips: &linked_clip_refs,
+                motions: &assets.motions,
+                body_texture: assets.body_texture,
+                face_texture: assets.face_texture,
+                face_textures: &assets.face_textures,
+                always: assets.always,
+            });
         let effects = RaceVehiclePlan::from_model(
-            &kart, kart_root, &boot.vehicle_presentation,
+            &kart,
+            kart_root,
+            &boot.vehicle_presentation,
             RaceVehicleOptions {
                 grade: boot.engine_grade,
                 single_rear_wheel: boot.single_rear_wheel,
@@ -357,18 +507,39 @@ impl WorldScene {
         let (surfaces, boosters, kart_clips) =
             uploader.race_vehicle_resources(&effects, &mut missing)?;
         let driving = DrivingFxPlan::from_model(
-            &kart, &boot.vehicle_presentation, boot.engine_grade, boot.road_dust.clone(),
+            &kart,
+            &boot.vehicle_presentation,
+            boot.engine_grade,
+            boot.road_dust.clone(),
         )?;
         let driving_assets = uploader.load_driving_fx(&driving, &mut missing)?;
-        let pet = boot.pet.as_ref().map(|pet| {
-            super::race_pet::OrdinaryPetAssets::load(uploader.renderer, view, uploader.client, pet)
-        }).transpose()?;
-        let flying = boot.flying_pet.as_ref().map(|pet| {
-            super::race_pet::FlyingPetAssets::load(uploader.renderer, view, uploader.client, pet)
-        }).transpose()?;
+        let pet = boot
+            .pet
+            .as_ref()
+            .map(|pet| {
+                super::race_pet::OrdinaryPetAssets::load(
+                    uploader.renderer,
+                    view,
+                    uploader.client,
+                    pet,
+                )
+            })
+            .transpose()?;
+        let flying = boot
+            .flying_pet
+            .as_ref()
+            .map(|pet| {
+                super::race_pet::FlyingPetAssets::load(
+                    uploader.renderer,
+                    view,
+                    uploader.client,
+                    pet,
+                )
+            })
+            .transpose()?;
         let (driver_actor, nodes, driving_root) = uploader
             .renderer
-            .map_race_driver_actor_with_pets(
+            .map_race_driver_actor_with_pets_and_linked(
                 view,
                 &kart,
                 &character,
@@ -377,12 +548,21 @@ impl WorldScene {
                 [toon, kart_tex, suit_tex, face_tex],
                 &options,
                 Some((&effects.animation, &kart_clips)),
-                pet.as_ref().map(super::race_pet::OrdinaryPetAssets::models).as_ref(),
-                flying.as_ref().map(super::race_pet::FlyingPetAssets::model).as_ref(),
+                pet.as_ref()
+                    .map(super::race_pet::OrdinaryPetAssets::models)
+                    .as_ref(),
+                flying
+                    .as_ref()
+                    .map(super::race_pet::FlyingPetAssets::model)
+                    .as_ref(),
+                linked_actor.as_ref(),
             )
             .map_err(msg)?;
 
-        uploader.renderer.map_race_event_bank(track_event_bank, driving_root).map_err(msg)?;
+        uploader
+            .renderer
+            .map_race_event_bank(track_event_bank, driving_root)
+            .map_err(msg)?;
 
         let ghost_marker = ghost.is_some();
         let mut world_ghost = None;
@@ -411,12 +591,24 @@ impl WorldScene {
             world_ghost = Some(WorldGhost { owner, sampler });
         }
 
-        effects.bind(uploader.renderer, view, &surfaces, &boosters, 0,
-            |object| nodes.get(&object).copied()).map_err(msg)?;
-        uploader.renderer.map_local_driving_fx(
-            view, &kart, &driving, &driving_assets, driving_root, |object| nodes.get(&object).copied(),
-            boot.charger_ms, 0,
-        ).map_err(msg)?;
+        effects
+            .bind(uploader.renderer, view, &surfaces, &boosters, 0, |object| {
+                nodes.get(&object).copied()
+            })
+            .map_err(msg)?;
+        uploader
+            .renderer
+            .map_local_driving_fx(
+                view,
+                &kart,
+                &driving,
+                &driving_assets,
+                driving_root,
+                |object| nodes.get(&object).copied(),
+                boot.charger_ms,
+                0,
+            )
+            .map_err(msg)?;
 
         let mut config = None;
         for extension in ["bml", "xml"] {
@@ -430,33 +622,71 @@ impl WorldScene {
         }
         let model = visuals.track.path.rsplit('/').next().unwrap();
         let cameras = RaceCameraPlan::from_track(
-            &boot.track_variant, model, config.as_ref(), &boot.section_surfaces,
-        ).map_err(msg)?;
-        let ready = uploader.client.find(READY_CAMERA_PATH)?
+            &boot.track_variant,
+            model,
+            config.as_ref(),
+            &boot.section_surfaces,
+        )
+        .map_err(msg)?;
+        let ready = uploader
+            .client
+            .find(READY_CAMERA_PATH)?
             .ok_or_else(|| format!("Missing authored camera {READY_CAMERA_PATH}"))?;
         let ready = ResourceAsset::new("scene", &ready).map_err(msg)?;
-        uploader.renderer.map_authored_race_cameras(
-            view, &cameras, &ready, boot.track_scene,
-            |object| boot.track_object_nodes.get(&object).copied(),
-            Some(camera_far), Some(boot.race),
-        ).map_err(msg)?;
+        uploader
+            .renderer
+            .map_authored_race_cameras(
+                view,
+                &cameras,
+                &ready,
+                boot.track_scene,
+                |object| boot.track_object_nodes.get(&object).copied(),
+                Some(camera_far),
+                Some(boot.race),
+            )
+            .map_err(msg)?;
         let environment = RaceEnvironmentPlan::from_track(
-            &boot.track_variant, model, config.as_ref(), visuals.track.absence_authoritative,
+            &boot.track_variant,
+            model,
+            config.as_ref(),
+            visuals.track.absence_authoritative,
             &boot.section_surfaces,
         )?;
         let mut environment_textures = Vec::new();
         for image in environment.images() {
             let path = image.path(boot.modern_layout);
-            let file = uploader.client.find_exact(path)?.ok_or_else(|| format!("Missing race environment texture {path}"))?;
-            image.validate_source(boot.modern_layout, file.source_kind, &file.source_name, &file.container, file.authoritative)
+            let file = uploader
+                .client
+                .find_exact(path)?
+                .ok_or_else(|| format!("Missing race environment texture {path}"))?;
+            image
+                .validate_source(
+                    boot.modern_layout,
+                    file.source_kind,
+                    &file.source_name,
+                    &file.container,
+                    file.authoritative,
+                )
                 .map_err(|err| format!("{path}: {err}"))?;
-            let (layout, pixels) = image.decode_for_layout(boot.modern_layout, &file.bytes)
+            let (layout, pixels) = image
+                .decode_for_layout(boot.modern_layout, &file.bytes)
                 .map_err(|err| format!("{path}: {err}"))?;
-            environment_textures.push(uploader.renderer.map_texture(view, &layout, &pixels).map_err(msg)?);
+            environment_textures.push(
+                uploader
+                    .renderer
+                    .map_texture(view, &layout, &pixels)
+                    .map_err(msg)?,
+            );
         }
-        uploader.renderer.map_race_environment(view, &environment, &environment_textures, 0, false).map_err(msg)?;
+        uploader
+            .renderer
+            .map_race_environment(view, &environment, &environment_textures, 0, false)
+            .map_err(msg)?;
         if diagnostics {
-            eprintln!("race environment {}", serde_json::to_string(&environment).map_err(|err| err.to_string())?);
+            eprintln!(
+                "race environment {}",
+                serde_json::to_string(&environment).map_err(|err| err.to_string())?
+            );
         }
 
         let blur_plan = if video.boost_blur {
@@ -465,11 +695,19 @@ impl WorldScene {
             None
         };
         let has_blur = if let Some(blur) = blur_plan {
-            let masks = blur.layers.iter().map(|layer| {
-                uploader.required(&[layer.path.into()], TextureSampler::clamp_linear())
-                    .map(|(slot, _)| slot)
-            }).collect::<Result<Vec<_>, _>>()?;
-            uploader.renderer.map_blur(view, &masks, &blur.binding(true)).map_err(msg)?;
+            let masks = blur
+                .layers
+                .iter()
+                .map(|layer| {
+                    uploader
+                        .required(&[layer.path.into()], TextureSampler::clamp_linear())
+                        .map(|(slot, _)| slot)
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            uploader
+                .renderer
+                .map_blur(view, &masks, &blur.binding(true))
+                .map_err(msg)?;
             true
         } else {
             false
@@ -498,18 +736,31 @@ impl WorldScene {
                 path: boot.tachometer.as_deref(),
                 nine_faces: boot.dashboard_faces,
                 manual_dual_boost: boot.manual_dual_boost,
-                item_slot: boot.vehicle_presentation["itemSlotName"].as_str().unwrap_or_default(),
-                boost_gauge: boot.vehicle_presentation["boostGaugeName"].as_str().unwrap_or_default(),
+                item_slot: boot.vehicle_presentation["itemSlotName"]
+                    .as_str()
+                    .unwrap_or_default(),
+                boost_gauge: boot.vehicle_presentation["boostGaugeName"]
+                    .as_str()
+                    .unwrap_or_default(),
             },
             boot.minimap,
-            openkart_race_hud::scene::minimap_marker_tint(None, visuals.kart_paint.map(|paint| paint.primary)),
+            openkart_race_hud::scene::minimap_marker_tint(
+                None,
+                visuals.kart_paint.map(|paint| paint.primary),
+            ),
             diagnostics,
             ghost_marker,
         )?;
         hud.set_ghost_owner(world_ghost.as_ref().map(|ghost| ghost.owner));
         if hud.has_classic_rider() {
             match renderer.create_classic_rider_portrait(
-                boot.session, view, &character, &clip_refs, &motions, [toon, suit_tex, face_tex], &options,
+                boot.session,
+                view,
+                &character,
+                &clip_refs,
+                &motions,
+                [toon, suit_tex, face_tex],
+                &options,
             ) {
                 Ok(portrait) => hud.bind_classic_rider(portrait),
                 Err(err) => {
@@ -599,7 +850,10 @@ impl WorldScene {
             pet.prepare(frame.pet_clock(obs.revision.generation, obs.countdown_step))?;
         }
         let time_ms = frame.world_time_ms(render_remainder_ms);
-        let outline_aa = frame.passes.iter().any(|pass| matches!(pass, FramePass::Antialiasing { .. }));
+        let outline_aa = frame
+            .passes
+            .iter()
+            .any(|pass| matches!(pass, FramePass::Antialiasing { .. }));
         let viewport = [
             width.into(),
             height.into(),
@@ -647,7 +901,8 @@ impl WorldScene {
                         frame.hud,
                         outline_aa,
                     )?;
-                    self.hud.emit_overlays(self.target, &frame.hud_layers, &mut commands)?;
+                    self.hud
+                        .emit_overlays(self.target, &frame.hud_layers, &mut commands)?;
                     hud_prepared = true;
                 }
                 FramePass::NativeUi { .. } => {
@@ -663,14 +918,30 @@ impl WorldScene {
                             total_laps,
                         )?;
                     }
-                    self.hud.emit_tree(self.target, &mut commands, &mut floats, &mut semantics);
+                    self.hud
+                        .emit_tree(self.target, &mut commands, &mut floats, &mut semantics);
                 }
                 FramePass::WarpBars { height } | FramePass::FinishBars { height } => {
                     let white_image = white_image.ok_or("Missing desktop letterbox image")?;
-                    append_warp_bars(self.target, white_image, self.size, height, &mut commands, &mut bytes)?;
+                    append_warp_bars(
+                        self.target,
+                        white_image,
+                        self.size,
+                        height,
+                        &mut commands,
+                        &mut bytes,
+                    )?;
                 }
                 FramePass::Present => {
-                    renderer.port_frame(time_ms.max(0.0), &commands, &floats, &bytes, self.target, &semantics, 0)?;
+                    renderer.port_frame(
+                        time_ms.max(0.0),
+                        &commands,
+                        &floats,
+                        &bytes,
+                        self.target,
+                        &semantics,
+                        0,
+                    )?;
                 }
                 _ => return Err("Normal-race pass has no desktop encoder".into()),
             }
@@ -691,7 +962,9 @@ impl WorldScene {
 
     pub(crate) fn rider_motion(&self, renderer: &mut BevyRenderer) -> Result<(u32, u32), String> {
         if self.diagnostics {
-            let poses = renderer.map_actor_state(self.view, self.driver_actor, 13).map_err(msg)?;
+            let poses = renderer
+                .map_actor_state(self.view, self.driver_actor, 13)
+                .map_err(msg)?;
             if !poses.is_empty() {
                 eprintln!("pet poses {poses:?}");
             }
@@ -711,7 +984,9 @@ impl WorldScene {
         use sha2::{Digest, Sha256};
         let mut bytes = Sha256::new();
         for kind in [1, 2, 5] {
-            let words = renderer.map_actor_state(self.view, self.driver_actor, kind).map_err(msg)?;
+            let words = renderer
+                .map_actor_state(self.view, self.driver_actor, kind)
+                .map_err(msg)?;
             if words.is_empty() {
                 return Err(format!("Missing rider pose diagnostic kind {kind}"));
             }
@@ -740,16 +1015,28 @@ impl WorldScene {
     pub(crate) fn course_audio_plan(
         &self,
         admitted: &[serde_json::Value],
-    ) -> Result<(u32, openkart_renderer::race_course_audio::RaceCourseAudioPlan), String> {
-        let plan = openkart_renderer::race_course_audio::RaceCourseAudioPlan::from_admission(admitted, self.rain_sound)
-            .map_err(msg)?;
+    ) -> Result<
+        (
+            u32,
+            openkart_renderer::race_course_audio::RaceCourseAudioPlan,
+        ),
+        String,
+    > {
+        let plan = openkart_renderer::race_course_audio::RaceCourseAudioPlan::from_admission(
+            admitted,
+            self.rain_sound,
+        )
+        .map_err(msg)?;
         Ok((self.view, plan))
     }
 
     pub(crate) fn race_vehicle_evidence(&self, renderer: &BevyRenderer) -> Result<String, String> {
         let raw = renderer.race_vehicle_evidence(self.view).map_err(msg)?;
-        let Some(frame) = &self.frame_evidence else { return Ok(raw) };
-        let mut evidence: serde_json::Value = serde_json::from_str(&raw).map_err(|err| err.to_string())?;
+        let Some(frame) = &self.frame_evidence else {
+            return Ok(raw);
+        };
+        let mut evidence: serde_json::Value =
+            serde_json::from_str(&raw).map_err(|err| err.to_string())?;
         evidence["framePresentation"] = frame.clone();
         Ok(evidence.to_string())
     }
@@ -777,24 +1064,43 @@ impl WorldScene {
         self.pet.take();
         let portrait = self.hud.classic_rider_view();
         self.hud.dispose(renderer);
-        let owners = self.diagnostics.then(|| renderer.view_owned_race_resources(self.view));
+        let owners = self
+            .diagnostics
+            .then(|| renderer.view_owned_race_resources(self.view));
         let _ = renderer.remove_view(self.view);
         let _ = renderer.port_remove(2, self.target);
         if let Some(before) = pets_before.filter(|&count| count > 0) {
-            eprintln!("capture resident pet release before={before} after={:?}", pet_count(renderer));
+            eprintln!(
+                "capture resident pet release before={before} after={:?}",
+                pet_count(renderer)
+            );
         }
         if let Some(Ok((scenes, effects))) = owners {
             if let Some(view) = portrait {
-                let verified = renderer.view_release_verified(view, &[], &[]).unwrap_or(false);
+                let verified = renderer
+                    .view_release_verified(view, &[], &[])
+                    .unwrap_or(false);
                 eprintln!("capture classic rider release view={view} verified={verified}");
             }
-            let released = renderer.view_release_verified(self.view, &scenes, &effects).unwrap_or(false);
-            eprintln!("capture race vehicle release owners={} verified={released}", scenes.len());
+            let released = renderer
+                .view_release_verified(self.view, &scenes, &effects)
+                .unwrap_or(false);
+            eprintln!(
+                "capture race vehicle release owners={} verified={released}",
+                scenes.len()
+            );
             let images = [self.target, white_image.unwrap_or(self.target)];
             let images_released = renderer.port_images_released(&images).unwrap_or(false);
-            eprintln!("capture normal race frame release view={} images={images:?} verified={}", self.view, released && images_released);
+            eprintln!(
+                "capture normal race frame release view={} images={images:?} verified={}",
+                self.view,
+                released && images_released
+            );
             if let Some(tree) = tree {
-                eprintln!("capture pause HUD tree={tree} released={}", renderer.ui_tree_geometry(tree).is_err());
+                eprintln!(
+                    "capture pause HUD tree={tree} released={}",
+                    renderer.ui_tree_geometry(tree).is_err()
+                );
             }
         }
     }
@@ -819,9 +1125,18 @@ impl TextureUploader<'_, '_> {
         let mut spark = None;
         let mut cloud = None;
         for texture in &plan.textures {
-            let Some(slot) = self.driving_texture(texture, missing)? else { continue };
-            let count = if texture.effect == SurfaceEffect::TailLamp { plan.tail_nodes.len() } else { 1 };
-            let mut draws = self.renderer.map_race_vehicle_surfaces(self.view, &vec![(texture.effect, slot); count]).map_err(msg)?;
+            let Some(slot) = self.driving_texture(texture, missing)? else {
+                continue;
+            };
+            let count = if texture.effect == SurfaceEffect::TailLamp {
+                plan.tail_nodes.len()
+            } else {
+                1
+            };
+            let mut draws = self
+                .renderer
+                .map_race_vehicle_surfaces(self.view, &vec![(texture.effect, slot); count])
+                .map_err(msg)?;
             match texture.effect {
                 SurfaceEffect::ZetAir => assets.wind = draws.pop(),
                 SurfaceEffect::Exhaust => assets.exhaust = draws.pop(),
@@ -836,9 +1151,10 @@ impl TextureUploader<'_, '_> {
             if let Some(bytes) = self.client.find(path)? {
                 for lamp in plan.lamp_textures(&bytes).map_err(msg)? {
                     if let Some(slot) = self.driving_texture(&lamp.texture, missing)? {
-                        let draw = self.renderer.map_race_vehicle_surfaces(
-                            self.view, &[(lamp.texture.effect, slot)],
-                        ).map_err(msg)?[0];
+                        let draw = self
+                            .renderer
+                            .map_race_vehicle_surfaces(self.view, &[(lamp.texture.effect, slot)])
+                            .map_err(msg)?[0];
                         assets.lamps.push((lamp, draw));
                     }
                 }
@@ -854,22 +1170,34 @@ impl TextureUploader<'_, '_> {
                 missing.insert(request.path.clone());
                 continue;
             };
-            let asset = ResourceAsset::new("scene", &bytes).map_err(|err| format!("{}: {err}", request.path))?;
+            let asset = ResourceAsset::new("scene", &bytes)
+                .map_err(|err| format!("{}: {err}", request.path))?;
             let textures = self.scene_bindings(&asset, &request.texture_directories(), missing)?;
-            let scene = self.renderer.map_driving_scene(self.view, request, &asset, &textures)
+            let scene = self
+                .renderer
+                .map_driving_scene(self.view, request, &asset, &textures)
                 .map_err(|err| format!("{}: {err}", request.path))?;
             assets.scenes.push(scene);
         }
         Ok(assets)
     }
 
-    fn driving_texture(&mut self, texture: &SurfaceTexture, missing: &mut BTreeSet<String>) -> Result<Option<u32>, String> {
+    fn driving_texture(
+        &mut self,
+        texture: &SurfaceTexture,
+        missing: &mut BTreeSet<String>,
+    ) -> Result<Option<u32>, String> {
         let Some((path, bytes)) = self.client.find_first(&texture.paths)? else {
             missing.extend(texture.paths.iter().cloned());
             return Ok(None);
         };
-        let (layout, rgba) = texture.decode(&bytes).map_err(|err| format!("{path}: {err}"))?;
-        self.renderer.map_texture(self.view, &layout, &rgba).map(Some).map_err(msg)
+        let (layout, rgba) = texture
+            .decode(&bytes)
+            .map_err(|err| format!("{path}: {err}"))?;
+        self.renderer
+            .map_texture(self.view, &layout, &rgba)
+            .map(Some)
+            .map_err(msg)
     }
 
     fn race_vehicle_resources(
@@ -881,18 +1209,29 @@ impl TextureUploader<'_, '_> {
         for texture in plan.surfaces() {
             let (path, bytes) = if texture.require_unique_source {
                 let (path, bytes) = texture.resolve(|path| {
-                    self.client.find_exact(path).map(|source| source.map(|file| file.bytes))
+                    self.client
+                        .find_exact(path)
+                        .map(|source| source.map(|file| file.bytes))
                 })?;
                 (path.to_owned(), bytes)
             } else {
-                self.client.find_first(&texture.paths)?
+                self.client
+                    .find_first(&texture.paths)?
                     .ok_or_else(|| format!("Missing race texture {}", texture.paths.join(" or ")))?
             };
-            let (layout, rgba) = texture.decode(&bytes).map_err(|err| format!("{path}: {err}"))?;
-            let slot = self.renderer.map_texture(self.view, &layout, &rgba).map_err(msg)?;
+            let (layout, rgba) = texture
+                .decode(&bytes)
+                .map_err(|err| format!("{path}: {err}"))?;
+            let slot = self
+                .renderer
+                .map_texture(self.view, &layout, &rgba)
+                .map_err(msg)?;
             textures.push((texture.effect, slot));
         }
-        let surfaces = self.renderer.map_race_vehicle_surfaces(self.view, &textures).map_err(msg)?;
+        let surfaces = self
+            .renderer
+            .map_race_vehicle_surfaces(self.view, &textures)
+            .map_err(msg)?;
         let mut boosters = Vec::new();
         let mut scenes = HashMap::new();
         for request in plan.boosters.iter().filter(|_| plan.drift.is_some()) {
@@ -900,8 +1239,14 @@ impl TextureUploader<'_, '_> {
                 if !scenes.contains_key(path) {
                     let loaded = if let Some(bytes) = self.client.find(path)? {
                         let asset = ResourceAsset::new("scene", &bytes).map_err(msg)?;
-                        let variant = request.scene_variant(&asset).map_err(|err| format!("{path}: {err}"))?;
-                        let bindings = self.scene_bindings(&variant, &request.texture_directories(path), missing)?;
+                        let variant = request
+                            .scene_variant(&asset)
+                            .map_err(|err| format!("{path}: {err}"))?;
+                        let bindings = self.scene_bindings(
+                            &variant,
+                            &request.texture_directories(path),
+                            missing,
+                        )?;
                         Some((variant, bindings))
                     } else {
                         None
@@ -909,7 +1254,9 @@ impl TextureUploader<'_, '_> {
                     scenes.insert(path.clone(), loaded);
                 }
                 if let Some((asset, bindings)) = &scenes[path] {
-                    let source = self.renderer.map_race_vehicle_booster(self.view, request, path, asset, bindings)
+                    let source = self
+                        .renderer
+                        .map_race_vehicle_booster(self.view, request, path, asset, bindings)
                         .map_err(|err| format!("{path}: {err}"))?;
                     boosters.push(source);
                     break;
@@ -918,8 +1265,13 @@ impl TextureUploader<'_, '_> {
         }
         let mut clips = Vec::new();
         for paths in &plan.animation.paths {
-            let Some((path, bytes)) = self.client.find_first(paths)? else { break };
-            clips.push(ResourceAsset::new("kartAnimation", &bytes).map_err(|err| format!("{path}: {err}"))?);
+            let Some((path, bytes)) = self.client.find_first(paths)? else {
+                break;
+            };
+            clips.push(
+                ResourceAsset::new("kartAnimation", &bytes)
+                    .map_err(|err| format!("{path}: {err}"))?,
+            );
         }
         Ok((surfaces, boosters, clips))
     }
@@ -957,8 +1309,10 @@ impl TextureUploader<'_, '_> {
                 *slot
             } else {
                 let allow_explicit = directories != [TRACK_EVENT_TEXTURE_ROOT]
-                    || name.replace('\\', "/").rsplit_once('/').is_some_and(|(dir, _)|
-                        dir.eq_ignore_ascii_case(TRACK_EVENT_TEXTURE_ROOT));
+                    || name
+                        .replace('\\', "/")
+                        .rsplit_once('/')
+                        .is_some_and(|(dir, _)| dir.eq_ignore_ascii_case(TRACK_EVENT_TEXTURE_ROOT));
                 let candidates = scene_texture_candidates(&name, directories, allow_explicit);
                 let slot = self.first(&candidates, sampler)?.map(|(slot, _)| slot);
                 if slot.is_none() {
@@ -986,8 +1340,14 @@ impl TextureUploader<'_, '_> {
             self.plate_loaded = true;
             self.plate = load_common_plate(self.client);
         }
-        let (size, rgba, path) =
-            compose_layered_actor(self.client, mask, detail, alternate, paint, self.plate.as_ref())?;
+        let (size, rgba, path) = compose_layered_actor(
+            self.client,
+            mask,
+            detail,
+            alternate,
+            paint,
+            self.plate.as_ref(),
+        )?;
         let sampler = TextureSampler::repeat_linear();
         let id = self.upload_rgba(size, &rgba, sampler)?;
         self.resident
@@ -1010,18 +1370,14 @@ impl TextureUploader<'_, '_> {
         sampler: TextureSampler,
     ) -> Result<Option<(u32, String)>, String> {
         for path in candidates {
-            if let Some(id) = self
-                .resident
-                .get(&(path.to_ascii_lowercase(), sampler))
-            {
+            if let Some(id) = self.resident.get(&(path.to_ascii_lowercase(), sampler)) {
                 return Ok(Some((*id, path.clone())));
             }
         }
         let Some((path, bytes)) = self.client.find_first(candidates)? else {
             return Ok(None);
         };
-        let decoded =
-            decode_texture(&path, &bytes).map_err(|err| format!("{path}: {err}"))?;
+        let decoded = decode_texture(&path, &bytes).map_err(|err| format!("{path}: {err}"))?;
         let (layout, payload) = pack_texture(&decoded, sampler);
         let id = self
             .renderer
@@ -1034,9 +1390,15 @@ impl TextureUploader<'_, '_> {
 }
 
 pub(crate) fn track_texture_directories(
-    client: &mut Client<'_>, track_root: &str, track_id: &str, diagnostics: bool,
+    client: &mut Client<'_>,
+    track_root: &str,
+    track_id: &str,
+    diagnostics: bool,
 ) -> Result<Vec<String>, String> {
-    let theme = track_id.split('_').next().unwrap_or_default()
+    let theme = track_id
+        .split('_')
+        .next()
+        .unwrap_or_default()
         .trim_end_matches(|ch: char| ch.is_ascii_digit());
     let mut directories = vec![
         track_root.to_owned(),
@@ -1055,7 +1417,8 @@ pub(crate) fn track_texture_directories(
 
 fn advertisement_directories(client: &mut Client<'_>, theme: &str) -> Result<Vec<String>, String> {
     if client.is_p2626() {
-        let source = client.find_exact(P2626_ADVERTISEMENT_CONFIG)?
+        let source = client
+            .find_exact(P2626_ADVERTISEMENT_CONFIG)?
             .ok_or_else(|| format!("Missing {P2626_ADVERTISEMENT_CONFIG}"))?;
         if !source.authoritative {
             return Err(format!("Unverified {P2626_ADVERTISEMENT_CONFIG}"));

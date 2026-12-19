@@ -10,8 +10,8 @@ use crate::{
 };
 use openkart_renderer::{race_vehicle::RoadDust, resources::ResourceAsset, DriverActorOptions};
 use openkart_resources::{
-    binary_xml, parameters, resource_number, road, text_xml,
-    track_admission, track_config, track_summary, vehicle, AssetGraph, Reader,
+    binary_xml, parameters, resource_number, road, text_xml, track_admission, track_config,
+    track_summary, vehicle, AssetGraph, Reader,
 };
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -63,6 +63,7 @@ pub struct BootstrappedRace {
     pub(crate) pet: Option<super::race_equipment::RacePetModel>,
     pub(crate) flying_pet: Option<super::race_equipment::RacePetModel>,
     pub(crate) skid_mark: Option<String>,
+    pub(crate) linked_character: Option<crate::assets::KartLinkedCharacter>,
 }
 
 fn f32_round(value: f64) -> f64 {
@@ -147,7 +148,10 @@ fn route_normalize(v: [f64; 3]) -> [f64; 3] {
 
 fn project_section_distance(position: [f64; 3], section: &Value) -> f64 {
     let f = f32_round;
-    let frames = section["frames"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+    let frames = section["frames"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
     if frames.is_empty() {
         return 0.0;
     }
@@ -168,10 +172,11 @@ fn project_section_distance(position: [f64; 3], section: &Value) -> f64 {
     let mut distance = 0.0;
     let mut index = 0usize;
     while index + 1 < end {
-        distance = f(distance + f(route_distance(
-            frame_position(&frames[index]),
-            frame_position(&frames[index + 1]),
-        )));
+        distance = f(distance
+            + f(route_distance(
+                frame_position(&frames[index]),
+                frame_position(&frames[index + 1]),
+            )));
         index += 1;
     }
     let local = if end == frames.len() {
@@ -180,10 +185,7 @@ fn project_section_distance(position: [f64; 3], section: &Value) -> f64 {
             frame_forward(&frames[index]),
         )
     } else {
-        let edge = route_sub(
-            frame_position(&frames[end]),
-            frame_position(&frames[index]),
-        );
+        let edge = route_sub(frame_position(&frames[end]), frame_position(&frames[index]));
         if route_len(edge) > 0.10000000149011612 {
             let local = route_dot(
                 route_sub(position, frame_position(&frames[index])),
@@ -284,10 +286,7 @@ fn load_rail_config(client: &mut Client<'_>, track_root: &str) -> Result<Option<
         return Ok(None);
     };
     let root = parse_xml_bytes(&path, &bytes)?;
-    Ok(Some(track_config::run(
-        "rail",
-        &json!({"root": root}),
-    )?))
+    Ok(Some(track_config::run("rail", &json!({"root": root}))?))
 }
 
 fn rail_row(rail_config: &Option<Value>, id: &str) -> Result<[f64; 4], String> {
@@ -296,10 +295,7 @@ fn rail_row(rail_config: &Option<Value>, id: &str) -> Result<[f64; 4], String> {
             "track rail descriptor \"{id}\" requires the shared rail configuration table"
         ));
     };
-    let selected = track_config::run(
-        "selectRail",
-        &json!({"config": config, "id": id}),
-    )?;
+    let selected = track_config::run("selectRail", &json!({"config": config, "id": id}))?;
     // Reference `selectRailConfig`: use the matched record when present, else
     // fall back to `config.defaultConfig` authored by `parseRailConfig`.
     let record = if let Some(index) = selected["index"].as_u64() {
@@ -423,7 +419,11 @@ pub(crate) fn parse_pack_table_root(path: &str, bytes: &[u8]) -> Result<Value, S
     let body = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
     if body.starts_with(&[0xFF, 0xFE]) {
         return text_xml(body)
-            .and_then(|doc| doc.get("root").cloned().ok_or_else(|| "missing XML root".into()))
+            .and_then(|doc| {
+                doc.get("root")
+                    .cloned()
+                    .ok_or_else(|| "missing XML root".into())
+            })
             .map_err(|err| format!("{path}: {err}"));
     }
     let start = body
@@ -432,8 +432,7 @@ pub(crate) fn parse_pack_table_root(path: &str, bytes: &[u8]) -> Result<Value, S
         .map(|index| &body[index..])
         .unwrap_or(body);
     if start.starts_with(b"<?xml") || start.starts_with(b"<") {
-        return openkart_resources::text_archive_xml(body)
-            .map_err(|err| format!("{path}: {err}"));
+        return openkart_resources::text_archive_xml(body).map_err(|err| format!("{path}: {err}"));
     }
     let mut reader = Reader::new(bytes, 4_000_000);
     let root = binary_xml(&mut reader).map_err(|err| format!("{path}: {err}"))?;
@@ -452,7 +451,10 @@ pub(crate) fn table_attr<'a>(node: &'a Value, name: &str) -> Option<&'a str> {
 /// Resolves the pack item identity `(kartId, internalId)` for a kart asset id
 /// from the pack's authoritative item table, matching the reference legacy
 /// stock lookup contract.
-pub(crate) fn kart_item_identity(client: &mut Client<'_>, kart: &str) -> Result<Option<(u16, String)>, String> {
+pub(crate) fn kart_item_identity(
+    client: &mut Client<'_>,
+    kart: &str,
+) -> Result<Option<(u16, String)>, String> {
     let region = client.pack_region().to_ascii_lowercase();
     let mut candidates = Vec::new();
     for root in ["etc_", "etc"] {
@@ -491,8 +493,7 @@ pub(crate) fn kart_item_identity(client: &mut Client<'_>, kart: &str) -> Result<
             if !name.eq_ignore_ascii_case(kart) {
                 continue;
             }
-            let Some(id) = table_attr(node, "id")
-                .and_then(|id| id.trim().parse::<u16>().ok())
+            let Some(id) = table_attr(node, "id").and_then(|id| id.trim().parse::<u16>().ok())
             else {
                 return Err(format!(
                     "{candidate}: kart \"{kart}\" has no valid numeric item id"
@@ -612,11 +613,16 @@ fn read_scene_client_matrix<E: RaceEngine>(
         return Ok(matrix);
     }
     let words = engine
-        .simulation_scene_resource(session, scene, 0, &[node_count as f64, f64::from(node), 0.0, 0.0])
+        .simulation_scene_resource(
+            session,
+            scene,
+            0,
+            &[node_count as f64, f64::from(node), 0.0, 0.0],
+        )
         .map_err(|err| err.to_string())?;
-    let matrix: [f64; 16] = words
-        .try_into()
-        .map_err(|_| format!("scene {scene} node {node} did not return a 16-float client matrix"))?;
+    let matrix: [f64; 16] = words.try_into().map_err(|_| {
+        format!("scene {scene} node {node} did not return a 16-float client matrix")
+    })?;
     cache.insert(node, matrix);
     Ok(matrix)
 }
@@ -629,7 +635,12 @@ fn read_scene_client_bounds<E: RaceEngine>(
     node: u32,
 ) -> Result<[f64; 7], String> {
     let words = engine
-        .simulation_scene_resource(session, scene, 2, &[node_count as f64, f64::from(node), 0.0, 0.0])
+        .simulation_scene_resource(
+            session,
+            scene,
+            2,
+            &[node_count as f64, f64::from(node), 0.0, 0.0],
+        )
         .map_err(|err| err.to_string())?;
     words
         .try_into()
@@ -672,7 +683,10 @@ fn step_scene_at<E: RaceEngine>(
 }
 
 fn map_event_texture_roots(
-    client: &mut Client<'_>, graph: &AssetGraph, events: &[Value], directories: &[String],
+    client: &mut Client<'_>,
+    graph: &AssetGraph,
+    events: &[Value],
+    directories: &[String],
     absence_authoritative: bool,
 ) -> Result<Vec<u16>, String> {
     use track_summary::{EventTextureObservation, EventTextureStatus as Status};
@@ -726,7 +740,12 @@ fn install_authored_track_scene<E: RaceEngine>(
     let mut pose_set: HashSet<u16> = HashSet::new();
     let mut track_object_poses: Vec<[u16; 2]> = Vec::new();
 
-    for key in ["obstacles", "events", "dummyVisualRoots"] {
+    for key in [
+        "obstacles",
+        "events",
+        "dummyVisualRoots",
+        "mapItemDescriptors",
+    ] {
         if let Some(entries) = features[key].as_array() {
             for entry in entries {
                 let render_root = object_id_field(entry, "renderRootObjectId", key)?;
@@ -857,6 +876,73 @@ fn kart_bounds_footprint(kart_graph: &AssetGraph, spec: &Value) -> ([f64; 2], f6
     )
 }
 
+fn validate_deferred_road_bindings(collision: &Value) -> Result<(), String> {
+    let deferred = collision["summary"]["deferredTriangles"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    if deferred.is_empty() {
+        return Ok(());
+    }
+    let declarations = collision["declarations"]
+        .as_array()
+        .ok_or("track collision summary has no road declarations")?;
+    let nodes = collision["nodes"]
+        .as_array()
+        .ok_or("track collision summary has no road nodes")?;
+    let node_by_index: HashMap<usize, &Value> = nodes
+        .iter()
+        .filter_map(|node| node["index"].as_u64().map(|index| (index as usize, node)))
+        .collect();
+    let mut checked = HashSet::new();
+    for triangle in deferred {
+        let descriptor = triangle["descriptor"]
+            .as_u64()
+            .map(|index| index as usize)
+            .ok_or("deferred road triangle has no descriptor index")?;
+        let mesh = triangle["mesh"]
+            .as_u64()
+            .map(|index| index as usize)
+            .ok_or("deferred road triangle has no mesh index")?;
+        if !checked.insert((descriptor, mesh)) {
+            continue;
+        }
+        let declaration = declarations
+            .get(descriptor)
+            .ok_or("deferred road triangle references a missing declaration")?;
+        let mesh_node = node_by_index
+            .get(&mesh)
+            .copied()
+            .ok_or("deferred road triangle references a missing mesh node")?;
+        let mesh_name = mesh_node["name"].as_str().unwrap_or("<unnamed>");
+        let mut lineage = Vec::new();
+        let mut current = Some(mesh);
+        while let Some(index) = current {
+            let node = node_by_index
+                .get(&index)
+                .copied()
+                .ok_or("deferred road lineage references a missing node")?;
+            lineage.push(json!({
+                "className": node["className"],
+                "prsKind": if node["prs"] == true { "prs" } else { "other" },
+                "vis": node["visibility"],
+                "path": node["path"],
+            }));
+            current = node["parent"].as_u64().map(|parent| parent as usize);
+        }
+        let issue = track_summary::rules(
+            "roadBindingIssue",
+            &json!({"road": declaration["road"], "lineage": lineage}),
+        )?;
+        if let Some(reason) = issue.as_str() {
+            return Err(format!(
+                "Track road admission rejected mesh {mesh_name} (descriptor {descriptor}): {reason}"
+            ));
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn bootstrap_race<E: RaceEngine>(
     engine: &mut E,
     client: &mut Client<'_>,
@@ -881,6 +967,7 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
     let route = &summary["route"];
     let collision = &summary["collision"];
     let collision_summary = &collision["summary"];
+    validate_deferred_road_bindings(&collision)?;
     let declarations = collision["declarations"]
         .as_array()
         .map(Vec::as_slice)
@@ -889,7 +976,22 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
         RaceMode::ItemSolo | RaceMode::ItemTeam => "item",
         _ => "time-attack",
     };
-    let features = track_admission::runtime_features(track_graph, mode_tag)?;
+    let features = track_admission::runtime_features_for_track(track_graph, mode_tag, track_root)?;
+    if let Some(record) = features["admissionLedger"]["records"]
+        .as_array()
+        .and_then(|records| records.iter().find(|record| record["decision"] == "block"))
+    {
+        return Err(format!(
+            "Track admission rejected {} {}: {}",
+            record["occurrence"]["className"]
+                .as_str()
+                .unwrap_or("object"),
+            record["occurrence"]["name"].as_str().unwrap_or("<unnamed>"),
+            record["reason"]
+                .as_str()
+                .unwrap_or("unsupported runtime owner"),
+        ));
+    }
     let admitted_events = features["events"]
         .as_array()
         .map(Vec::as_slice)
@@ -899,7 +1001,15 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
         .map(Vec::as_slice)
         .unwrap_or(&[]);
     let obstacle_capacity = features["obstacleCapacity"].as_u64().unwrap_or(0) as usize;
-    let map_item_count = features["mapItems"].as_u64().unwrap_or(0) as usize;
+    let map_item_descriptors = features["mapItemDescriptors"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let map_item_count = if mode_tag == "item" {
+        features["mapItems"].as_u64().unwrap_or(0) as usize
+    } else {
+        map_item_descriptors.len()
+    };
     let deferred_triangles = collision_summary["deferredTriangles"]
         .as_array()
         .map(Vec::as_slice)
@@ -1004,9 +1114,7 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
             road_dust.push(RoadDust::from_declaration(road_dust.len(), road_node));
         }
         let id = intern_road(surface, movable, rail);
-        let aux = if tri["auxiliaryDirection"].is_object()
-            || tri["auxiliaryDirection"].is_array()
-        {
+        let aux = if tri["auxiliaryDirection"].is_object() || tri["auxiliaryDirection"].is_array() {
             vec3(&tri["auxiliaryDirection"])
         } else {
             [0.0, 1.0, 0.0]
@@ -1112,7 +1220,10 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
     };
 
     for section in sections_json {
-        let frames = section["frames"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+        let frames = section["frames"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
         let frame_start = frame_words.len() / 9;
         for frame in frames {
             frame_words.extend_from_slice(&vec3(&frame["position"]));
@@ -1166,7 +1277,9 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
     let first_section = json_f64(&route["firstSection"], 0.0) as usize;
     let last_section = json_f64(&route["lastSection"], first_section as f64) as usize;
     let kart_id = kart_root.rsplit('/').next().unwrap_or(kart_root);
-    let (character_animation_type, grade) = client.kart_animation_and_grade(kart_id)?;
+    let kart_presentation = client.kart_animation_and_grade(kart_id)?;
+    let character_animation_type = kart_presentation.animation_type;
+    let grade = kart_presentation.grade;
     let engine_grade = equipment
         .and_then(|equipment| equipment.engine_grade.map(f64::from))
         .or(grade)
@@ -1215,7 +1328,12 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
     let spawn_right = track_right_axis(spawn_forward, spawn_up);
     let mut spawn_position = vec3(&start_pose["position"]);
     // Ray-snap spawn position downward onto the authored road collision surface.
-    if let Some(hit_y) = raycast_down_road(&road_verts, spawn_position[0], spawn_position[1] + 10.0, spawn_position[2]) {
+    if let Some(hit_y) = raycast_down_road(
+        &road_verts,
+        spawn_position[0],
+        spawn_position[1] + 10.0,
+        spawn_position[2],
+    ) {
         spawn_position[1] = f32_round(hit_y);
     }
 
@@ -1244,7 +1362,9 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
     let tachometer_type = presentation["tachometerType"].as_str().unwrap_or_default();
     let tachometer_name = presentation["tachometerName"].as_str().unwrap_or_default();
     let tachometer = openkart_race_hud::tachometer::template(
-        tachometer_type, tachometer_name, engine_grade as u16,
+        tachometer_type,
+        tachometer_name,
+        engine_grade as u16,
     );
     let dashboard_faces = (tachometer_type == "NineTacho")
         .then(|| openkart_race_hud::tachometer::nine_face_textures(tachometer_name))
@@ -1266,10 +1386,15 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
     )?;
     let mut spec = resolved["spec"].clone();
     if let Some(fields) = p872_stock {
-        spec.as_object_mut().ok_or("missing vehicle parameter object")?.extend(fields.clone());
+        spec.as_object_mut()
+            .ok_or("missing vehicle parameter object")?
+            .extend(fields.clone());
     }
     if let Some(row) = equipment.filter(|_| param_tree["body"]["name"].as_str().is_none()) {
-        return Err(format!("kart item {} has no authored BodyParam", row.item_id));
+        return Err(format!(
+            "kart item {} has no authored BodyParam",
+            row.item_id
+        ));
     }
     let stock_exceed = spec["defaultExceedType"].as_f64();
     let (source, stock_wave) = match stock_exceed {
@@ -1294,12 +1419,26 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
     } else {
         None
     };
-    let stock_kart = equipment.map(|row| (row.item_id, row.internal_id.as_str()))
-        .or_else(|| stock_catalog.as_ref().map(|(id, model)| (*id, model.as_str())));
+    let stock_kart = equipment
+        .map(|row| (row.item_id, row.internal_id.as_str()))
+        .or_else(|| {
+            stock_catalog
+                .as_ref()
+                .map(|(id, model)| (*id, model.as_str()))
+        });
     spec = parameters::prepare_speed_equipment_for_kart(
-        spec, &param_tree["body"]["attributes"], equipment.map(|row| &row.build), source, equipment_mode, stock_kart,
+        spec,
+        &param_tree["body"]["attributes"],
+        equipment.map(|row| &row.build),
+        source,
+        equipment_mode,
+        stock_kart,
     )?;
-    if let Some(wave) = stock_wave.filter(|_| presentation["exceedWaveType"].as_str().is_none_or(str::is_empty)) {
+    if let Some(wave) = stock_wave.filter(|_| {
+        presentation["exceedWaveType"]
+            .as_str()
+            .is_none_or(str::is_empty)
+    }) {
         presentation["exceedWaveType"] = wave.into();
     }
     if let Some(equipment) = equipment {
@@ -1336,6 +1475,9 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
 
     let driver_options = DriverActorOptions {
         normal_uv_scale: if modern_layout { 0.3 } else { 0.5 },
+        character_scale: json_f64(&presentation["onCharacterSize"], 1.0),
+        reverse: presentation["reverse"].as_bool().unwrap_or(false),
+        hide_character: kart_presentation.hide_character,
         wheel_fixed: presentation["wheelFixed"].as_bool().unwrap_or(false),
         ignore_wheel_steer: presentation["ignoreWheelSteer"].as_bool().unwrap_or(false),
         ext_wheel_type: json_f64(&presentation["extWheelType"], 0.0) as u32,
@@ -1473,7 +1615,11 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
 
     let matrix_only = if let Some(directories) = track_textures {
         map_event_texture_roots(
-            client, track_graph, admitted_events, directories, track_absence_authoritative,
+            client,
+            track_graph,
+            admitted_events,
+            directories,
+            track_absence_authoritative,
         )?
     } else {
         Vec::new()
@@ -1492,6 +1638,78 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
             spawn_position,
         )?;
     let mut matrix_cache: HashMap<u32, [f64; 16]> = HashMap::new();
+
+    let mut map_item_rows = Vec::with_capacity(map_item_count);
+    let mut map_item_lifetimes = Vec::with_capacity(map_item_count);
+    if mode_tag != "item" {
+        for item in map_item_descriptors {
+            let kind = item["kind"].as_str().ok_or("map item kind missing")?;
+            let kind_id = match kind {
+                "banana" => 1.,
+                "waterMine" => 2.,
+                "mine" => 3.,
+                "forceZone" => 4.,
+                _ => return Err(format!("unsupported admitted map item {kind}")),
+            };
+            let root_object = object_id_field(item, "renderRootObjectId", "map item")?;
+            let root_node = require_scene_node(&object_to_node, root_object, "map item root")?;
+            let matrix = read_scene_client_matrix(
+                engine,
+                session,
+                track_scene,
+                track_scene_nodes,
+                root_node,
+                &mut matrix_cache,
+            )?;
+            let bounds = read_scene_client_bounds(
+                engine,
+                session,
+                track_scene,
+                track_scene_nodes,
+                root_node,
+            )?;
+            let radius = obstacle_radius_from_bounds(&bounds);
+            if !radius.is_finite() || radius <= 0. {
+                return Err(format!(
+                    "track map item {} has no usable authored collision bounds",
+                    item["name"].as_str().unwrap_or("<unnamed>")
+                ));
+            }
+            let mut row = Vec::with_capacity(24);
+            row.extend_from_slice(&[
+                kind_id,
+                radius,
+                if kind == "waterMine" { radius } else { 0. },
+                f64::from(track_scene),
+                f64::from(root_node),
+            ]);
+            row.extend_from_slice(&matrix);
+            row.extend_from_slice(&[f64::from(track_scene), f64::from(root_node), 0.]);
+            map_item_rows.push(row);
+
+            let mut life = vec![0.; 32];
+            match kind {
+                "forceZone" => {
+                    life[2] = 500.;
+                    life[4] = 3000.;
+                }
+                "banana" | "mine" | "waterMine" => {
+                    life[2] = 3000.;
+                    life[3] = 3000.;
+                }
+                _ => unreachable!(),
+            }
+            map_item_lifetimes.push(life);
+        }
+    }
+    if map_item_rows.len() != map_item_count {
+        return Err("admitted map-item count disagrees with configured rows".into());
+    }
+    for (index, life) in map_item_lifetimes.iter().enumerate() {
+        engine
+            .simulation_write(session, 11, index as u32, 0, 0, life)
+            .map_err(|err| err.to_string())?;
+    }
 
     // Dynamic track capability upload: moving roads, animated obstacles and
     // event scene bindings share one geometry arena and the authored scene.
@@ -1524,8 +1742,10 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
         None
     };
     if !dynamic_capacities.is_empty() {
-        let capacity_words: Vec<f64> =
-            dynamic_capacities.iter().map(|count| f64::from(*count)).collect();
+        let capacity_words: Vec<f64> = dynamic_capacities
+            .iter()
+            .map(|count| f64::from(*count))
+            .collect();
         engine
             .simulation_write(session, 7, 0, 0, 0, &capacity_words)
             .map_err(|err| err.to_string())?;
@@ -1550,7 +1770,9 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
         for node in collision_nodes {
             if let (Some(index), Some(object)) = (
                 node["index"].as_u64(),
-                node["object"].as_u64().and_then(|id| u16::try_from(id).ok()),
+                node["object"]
+                    .as_u64()
+                    .and_then(|id| u16::try_from(id).ok()),
             ) {
                 mesh_to_object.insert(index as usize, object);
             }
@@ -1561,7 +1783,11 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
                 continue;
             };
             let entry = moving_vertex_table.entry(mesh).or_default();
-            for row in group["vertices"].as_array().map(Vec::as_slice).unwrap_or(&[]) {
+            for row in group["vertices"]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or(&[])
+            {
                 let Some(pair) = row.as_array().filter(|p| p.len() == 2) else {
                     continue;
                 };
@@ -1582,7 +1808,8 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
         for (index, triangle) in deferred_triangles.iter().enumerate() {
             let mesh_idx = triangle["mesh"]
                 .as_u64()
-                .ok_or("moving road triangle missing mesh index")? as usize;
+                .ok_or("moving road triangle missing mesh index")?
+                as usize;
             let object_id = mesh_to_object
                 .get(&mesh_idx)
                 .copied()
@@ -1599,7 +1826,8 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
             for corner in 0..3 {
                 let v_idx = indices[corner]
                     .as_u64()
-                    .ok_or("moving road triangle index invalid")? as usize;
+                    .ok_or("moving road triangle index invalid")?
+                    as usize;
                 let vertex = verts.get(&v_idx).copied().ok_or_else(|| {
                     format!("moving road mesh {mesh_idx} missing local vertex {v_idx}")
                 })?;
@@ -1622,7 +1850,8 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
             let a = dynamic_point(local_tri[0], &matrix);
             let b = dynamic_point(local_tri[1], &matrix);
             let c = dynamic_point(local_tri[2], &matrix);
-            let normal = obstacle_triangle_normal(a, b, c).unwrap_or_else(|| vec3(&triangle["normal"]));
+            let normal =
+                obstacle_triangle_normal(a, b, c).unwrap_or_else(|| vec3(&triangle["normal"]));
             let center = dynamic_centroid(a, b, c);
             let base = index * 18;
             geometry[base..base + 3].copy_from_slice(&a);
@@ -1670,7 +1899,10 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
         let root_bounds =
             read_scene_client_bounds(engine, session, track_scene, track_scene_nodes, root_node)?;
         let radius = obstacle_radius_from_bounds(&root_bounds);
-        let bindings = admission["bindings"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+        let bindings = admission["bindings"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
         let count = bindings.len();
         let vel_factor = json_f64(&admission["velFactor"], 1.0);
         let press_mode = match admission["pressMode"].as_str() {
@@ -1685,8 +1917,7 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
         let mut center_sum = [0.0; 3];
         for (index, binding) in bindings.iter().enumerate() {
             let binding_obj = object_id_field(binding, "nodeObjectId", "obstacle binding")?;
-            let node_id =
-                require_scene_node(&object_to_node, binding_obj, "obstacle binding")?;
+            let node_id = require_scene_node(&object_to_node, binding_obj, "obstacle binding")?;
             let local_a = vec3(&binding["localA"]);
             let local_b = vec3(&binding["localB"]);
             let local_c = vec3(&binding["localC"]);
@@ -1696,7 +1927,10 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
                 .chain(&local_c)
                 .any(|v| !v.is_finite())
             {
-                return Err(format!("obstacle {} local vertex is not finite", obstacle["name"]));
+                return Err(format!(
+                    "obstacle {} local vertex is not finite",
+                    obstacle["name"]
+                ));
             }
             let local_base = index * 9;
             local[local_base..local_base + 3].copy_from_slice(&local_a);
@@ -1715,7 +1949,8 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
             let a = dynamic_point(local_a, &matrix);
             let b = dynamic_point(local_b, &matrix);
             let c = dynamic_point(local_c, &matrix);
-            let normal = obstacle_triangle_normal(a, b, c).unwrap_or_else(|| vec3(&binding["normal"]));
+            let normal =
+                obstacle_triangle_normal(a, b, c).unwrap_or_else(|| vec3(&binding["normal"]));
             let motion = vec3(&binding["motion"]);
             let tri_center = dynamic_centroid(a, b, c);
             for axis in 0..3 {
@@ -1745,7 +1980,12 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
             engine,
             session,
             "dynamic_bind_scene",
-            &[f64::from(id), f64::from(track_scene), f64::from(root_node), 1.0],
+            &[
+                f64::from(id),
+                f64::from(track_scene),
+                f64::from(root_node),
+                1.0,
+            ],
         )?;
         if count > 0 {
             engine
@@ -1852,7 +2092,10 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
     a[293] = if team_mode { 1.0 } else { 0.0 }; // TEAM_BOOSTER
     a[294] = 0.0; // SLIP_MODE_DRAG
     a[295] = 0.0; // SLIP_MODE
-    a[296] = if mapped["instantWallChargeGradual"].as_bool().unwrap_or(false) {
+    a[296] = if mapped["instantWallChargeGradual"]
+        .as_bool()
+        .unwrap_or(false)
+    {
         1.0
     } else {
         0.0
@@ -1934,10 +2177,7 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
     } else {
         0.0
     };
-    a[344] = if mapped["speedGaugeUsesDraftTick"]
-        .as_bool()
-        .unwrap_or(false)
-    {
+    a[344] = if mapped["speedGaugeUsesDraftTick"].as_bool().unwrap_or(false) {
         1.0
     } else {
         0.0
@@ -1987,12 +2227,7 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
         .map_err(|err| err.to_string())?;
     if equipment.is_some() {
         engine
-            .race_lifecycle_command(
-                session,
-                race,
-                openkart_renderer::RESTRICT_RACE_RECORDS,
-                &[],
-            )
+            .race_lifecycle_command(session, race, openkart_renderer::RESTRICT_RACE_RECORDS, &[])
             .map_err(|err| err.to_string())?;
     }
 
@@ -2188,10 +2423,15 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
     }
     let event_row_count = event_rows.len() / 5;
     let (dual_auto, dual_auto_arm) = super::race_equipment::dual_boost_policy(
-        mode, grade, modern_layout, kart_id, equipment.map(|row| row.item_id),
+        mode,
+        grade,
+        modern_layout,
+        kart_id,
+        equipment.map(|row| row.item_id),
     );
     let mut packet = Vec::with_capacity(43 + (rail_rows.len() + event_row_count) * 5);
-    let obstacle_packet_handle = configured_obstacles.map_or(-1.0, |(snapshot, _, _)| f64::from(snapshot));
+    let obstacle_packet_handle =
+        configured_obstacles.map_or(-1.0, |(snapshot, _, _)| f64::from(snapshot));
     // [0..4]: actor=0, obstacle=snapshot|-1, poseRevision=0, checkFramerate=0
     packet.extend_from_slice(&[0.0, obstacle_packet_handle, 0.0, 0.0]);
     // Outer driver packet (38 header words + rail_rows * 5)
@@ -2214,12 +2454,23 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
         f64::from(dual_auto),
         0.0, // teamGaugeQueueLen
         0.0, // teamGaugeQueueHead
-        1.0, 1.0, 1.0, // visualScaleA
-        0.0, 0.0, // visualScaleTransitionAnchor
-        1.0, 1.0, 1.0, // eventScalePrimary
-        1.0, 1.0, 1.0, // eventScaleSecondary
-        1.0, 1.0, 1.0, // eventScaleTarget
-        1.0, 1.0, 1.0, // eventScaleStart
+        1.0,
+        1.0,
+        1.0, // visualScaleA
+        0.0,
+        0.0, // visualScaleTransitionAnchor
+        1.0,
+        1.0,
+        1.0, // eventScalePrimary
+        1.0,
+        1.0,
+        1.0, // eventScaleSecondary
+        1.0,
+        1.0,
+        1.0, // eventScaleTarget
+        1.0,
+        1.0,
+        1.0, // eventScaleStart
         0.0, // scaleResetPending
         rail_rows.len() as f64,
         event_row_count as f64,
@@ -2230,6 +2481,10 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
     packet.extend_from_slice(&event_rows);
     // Trailing map-item section: admitted view count followed by authored rows.
     packet.push(map_item_count as f64);
+    for row in &map_item_rows {
+        packet.push(row.len() as f64);
+        packet.extend_from_slice(row);
+    }
 
     engine
         .race_native_configure(session, race, &packet)
@@ -2269,11 +2524,17 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
         || map_item_count > 0;
     let (pet, flying_pet) = equipment.map_or((None, None), |equipment| {
         let display = parameters::race_pet_presentation(
-            equipment.pet.is_some(), equipment.flying_pet.is_some(), true, true,
+            equipment.pet.is_some(),
+            equipment.flying_pet.is_some(),
+            true,
+            true,
         );
         (
             equipment.pet.clone().filter(|_| display.rider_pet),
-            equipment.flying_pet.clone().filter(|_| display.flying_follower),
+            equipment
+                .flying_pet
+                .clone()
+                .filter(|_| display.flying_follower),
         )
     });
 
@@ -2288,7 +2549,8 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
         charger_ms: a[324],
         road_dust,
         section_surfaces,
-        single_rear_wheel: driver_options.motorcycle && json_f64(&mapped["effectSetupSelectorByte"], 1.) == 1.,
+        single_rear_wheel: driver_options.motorcycle
+            && json_f64(&mapped["effectSetupSelectorByte"], 1.) == 1.,
         driver_options,
         modern_layout,
         tachometer,
@@ -2305,6 +2567,7 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
         pet,
         flying_pet,
         skid_mark: equipment.and_then(|row| row.skid_mark.clone()),
+        linked_character: kart_presentation.linked_character,
     })
 }
 
@@ -2329,6 +2592,34 @@ mod tests {
                 assert_eq!(*value, 0.0, "word {index}");
             }
         }
+    }
+
+    #[test]
+    fn deferred_movable_roads_require_supported_transform_lineage() {
+        let collision = |path| {
+            json!({
+                "summary": {"deferredTriangles": [{"descriptor": 0, "mesh": 1}]},
+                "declarations": [{
+                    "road": {
+                        "name": "road",
+                        "text": "",
+                        "children": [],
+                        "attributes": [
+                            {"name": "surface", "value": "BSroad"},
+                            {"name": "movable", "value": "true"}
+                        ]
+                    }
+                }],
+                "nodes": [
+                    {"index": 0, "parent": null, "name": "placement", "className": "Relement", "prs": true, "visibility": false, "path": false},
+                    {"index": 1, "parent": 0, "name": "mesh", "className": "ReTriList", "prs": false, "visibility": false, "path": path}
+                ]
+            })
+        };
+        assert!(validate_deferred_road_bindings(&collision(false)).is_ok());
+        assert!(validate_deferred_road_bindings(&collision(true))
+            .unwrap_err()
+            .contains("unsupported visibility/path controller"));
     }
 
     #[test]
@@ -2412,5 +2703,4 @@ mod tests {
         let missing_default = json!({"records": []});
         assert!(rail_row(&Some(missing_default), "donarispeed").is_err());
     }
-
 }

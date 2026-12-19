@@ -438,6 +438,7 @@ pub(crate) fn driver_topology(
     options: &crate::DriverActorOptions,
     clip_count: usize,
     motions: &[[i32; 5]],
+    linked: Option<LinkedCharacterTopology<'_>>,
 ) -> R<(Vec<f64>, Value, u32)> {
     let [toon, body, suit, face] = textures;
     let identity = actor_math::wide(actor_math::ID);
@@ -566,10 +567,23 @@ pub(crate) fn driver_topology(
     builder.face_nodes.clear();
     builder.graph = character;
     let character_root = object_id(&character.root["root"])?;
-    builder.authored(character_root, seat, false, 0)?;
+    if !options.character_scale.is_finite() || options.character_scale <= 0. {
+        return Err("Invalid authored character scale".into());
+    }
+    let mut character_local = identity;
+    character_local[0] = options.character_scale;
+    character_local[5] = options.character_scale;
+    character_local[10] = options.character_scale;
+    let character_mount = builder.node(
+        seat as i32,
+        !options.hide_character && linked.as_ref().is_none_or(|linked| !linked.always),
+        true,
+        character_local,
+    )?;
+    builder.authored(character_root, character_mount, false, 0)?;
     let driver = builder.objects[&character_root];
 
-    let config = json!({
+    let mut config = json!({
         "toonTexture": toon,
         "wheels": wheel_wire,
         "models": [
@@ -586,13 +600,73 @@ pub(crate) fn driver_topology(
             driving_character(&builder, 1, driver, suit, face, options, clip_count, motions),
         ]
     });
+    if let Some(linked) = linked {
+        let linked_mount = builder.node(seat as i32, linked.always, true, character_local)?;
+        let linked_root = object_id(&linked.graph.root["root"])?;
+        builder.graph = linked.graph;
+        builder.objects.clear();
+        builder.bindings.clear();
+        builder.face_nodes.clear();
+        builder.authored(linked_root, linked_mount, false, 0)?;
+        let linked_driver = builder.objects[&linked_root];
+        let mut linked_options = options.clone();
+        linked_options.face_textures = linked.face_textures.to_vec();
+        let asset = 2 + clip_count;
+        let mut linked_model = driving_character(
+            &builder,
+            asset,
+            linked_driver,
+            linked.body_texture,
+            linked.face_texture,
+            &linked_options,
+            linked.clip_count,
+            linked.motions,
+        );
+        linked_model["transition"]["control"] = json!({
+            "kind": "linked",
+            "alwaysLinked": linked.always,
+        });
+        config["models"]
+            .as_array_mut()
+            .expect("driver models")
+            .push(linked_model);
+        config["linked"] = json!({
+            "normalPrefixNodes": [character_mount],
+            "linkedMountNode": linked_mount,
+            "linkedCharacterNode": linked_driver,
+            "alwaysLinked": linked.always,
+            "mode": if linked.always { 3 } else { 0 },
+            "previousState": 0,
+            "deadline": 0,
+            "shadowEnabled": !linked.always,
+            "speedRace": true,
+            "resetMode": if linked.always { 3 } else { 0 },
+        });
+    }
     Ok((builder.skeleton, config, outer))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct LinkedCharacterTopology<'a> {
+    pub graph: &'a AssetGraph,
+    pub body_texture: u32,
+    pub face_texture: u32,
+    pub face_textures: &'a [[u32; 2]],
+    pub clip_count: usize,
+    pub motions: &'a [[i32; 5]],
+    pub always: bool,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn driving_character(
-    builder: &Builder<'_>, asset: usize, outline: u32, suit: u32, face: u32,
-    options: &crate::DriverActorOptions, clip_count: usize, motions: &[[i32; 5]],
+    builder: &Builder<'_>,
+    asset: usize,
+    outline: u32,
+    suit: u32,
+    face: u32,
+    options: &crate::DriverActorOptions,
+    clip_count: usize,
+    motions: &[[i32; 5]],
 ) -> Value {
     let clip_indices: Vec<usize> = (0..clip_count).map(|i| i + asset + 1).collect();
     let motion_rows: Vec<Value> = if motions.is_empty() {
@@ -619,7 +693,7 @@ fn driving_character(
         "faceNodes": builder.face_nodes, "nodes": builder.bindings, "outlineRoot": outline,
         "transition": {
             "clips": clip_indices, "source": 0, "initialState": initial_state,
-            "motions": motion_rows, "control": control,
+            "motions": motion_rows, "control": control, "reverse": options.reverse,
         }
     });
     if !options.award_motions.is_empty() {
@@ -632,23 +706,39 @@ fn driving_character(
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn hud_rider_topology(
-    character: &AssetGraph, [toon, suit, face]: [u32; 3], options: &crate::DriverActorOptions,
-    clip_count: usize, motions: &[[i32; 5]],
+    character: &AssetGraph,
+    [toon, suit, face]: [u32; 3],
+    options: &crate::DriverActorOptions,
+    clip_count: usize,
+    motions: &[[i32; 5]],
 ) -> R<(Vec<f64>, Value)> {
     let mut builder = Builder {
-        graph: character, skeleton: vec![0.], objects: BTreeMap::new(),
-        bindings: vec![], face_nodes: vec![],
+        graph: character,
+        skeleton: vec![0.],
+        objects: BTreeMap::new(),
+        bindings: vec![],
+        face_nodes: vec![],
     };
     let identity = actor_math::wide(actor_math::ID);
     let placement = builder.node(-1, true, false, identity)?;
-    let outer = builder.node(placement as i32, true, true, [
-        1., 0., 0., 0., 0., 0., -1., 0., 0., 1., 0., 0., 0., 0., 0., 1.,
-    ])?;
+    let outer = builder.node(
+        placement as i32,
+        true,
+        true,
+        [
+            1., 0., 0., 0., 0., 0., -1., 0., 0., 1., 0., 0., 0., 0., 0., 1.,
+        ],
+    )?;
     let culling = builder.node(outer as i32, true, false, identity)?;
     let root = object_id(&character.root["root"])?;
     builder.authored(root, culling, false, 0)?;
-    let model = driving_character(&builder, 0, culling, suit, face, options, clip_count, motions);
-    Ok((builder.skeleton, json!({"toonTexture": toon, "models": [model]})))
+    let model = driving_character(
+        &builder, 0, culling, suit, face, options, clip_count, motions,
+    );
+    Ok((
+        builder.skeleton,
+        json!({"toonTexture": toon, "models": [model]}),
+    ))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -659,20 +749,35 @@ pub(crate) fn append_driver_pets(
     pets: &crate::DriverPets<'_>,
     handles: &mut Vec<u32>,
 ) -> R<()> {
-    let driver = config["models"][1]["outlineRoot"].as_u64().ok_or("Missing driver node")? as u32;
+    let driver = config["models"][1]["outlineRoot"]
+        .as_u64()
+        .ok_or("Missing driver node")? as u32;
     let seat = skeleton[1 + driver as usize * 19] as u32;
     let root = object_id(&character.root["root"])?;
-    let head = CharacterNode::read(character, root)?.children()?.id(3, "Pet head branch unavailable")?;
-    let socket = CharacterNode::read(character, head)?.children()?.id(5, "Pet head socket unavailable")?;
-    let socket = config["models"][1]["nodes"].as_array().and_then(|nodes| {
-        nodes.iter().find(|node| node[0] == socket).and_then(|node| node[1].as_u64())
-    }).ok_or("Pet head socket not mapped")? as u32;
+    let head = CharacterNode::read(character, root)?
+        .children()?
+        .id(3, "Pet head branch unavailable")?;
+    let socket = CharacterNode::read(character, head)?
+        .children()?
+        .id(5, "Pet head socket unavailable")?;
+    let socket = config["models"][1]["nodes"]
+        .as_array()
+        .and_then(|nodes| {
+            nodes
+                .iter()
+                .find(|node| node[0] == socket)
+                .and_then(|node| node[1].as_u64())
+        })
+        .ok_or("Pet head socket not mapped")? as u32;
     let mut ground = append_pet_model(skeleton, driver, &pets.ground, handles)?;
     ground["racePet"] = json!({
         "headAnimation": pets.head.animation, "character": driver, "socket": socket, "mount": seat
     });
     let head = append_pet_model(skeleton, socket, &pets.head, handles)?;
-    config["models"].as_array_mut().ok_or("Missing driver models")?.extend([ground, head]);
+    config["models"]
+        .as_array_mut()
+        .ok_or("Missing driver models")?
+        .extend([ground, head]);
     Ok(())
 }
 
@@ -685,13 +790,24 @@ pub(crate) fn append_pet_model(
 ) -> R<Value> {
     let identity = actor_math::wide(actor_math::ID);
     let graph = &part.model.graph;
-    let mut builder = Builder { graph, skeleton: std::mem::take(skeleton), objects: BTreeMap::new(), bindings: vec![], face_nodes: vec![] };
+    let mut builder = Builder {
+        graph,
+        skeleton: std::mem::take(skeleton),
+        objects: BTreeMap::new(),
+        bindings: vec![],
+        face_nodes: vec![],
+    };
     let root = object_id(&graph.root["root"])?;
     let source = CharacterNode::read(graph, root)?;
     if source.class() != Some("RePet2") {
         return Err("Driver Pet root must be RePet2".into());
     }
-    let model_root = builder.node(parent as i32, source.enabled()?, true, source.local_matrix()?)?;
+    let model_root = builder.node(
+        parent as i32,
+        source.enabled()?,
+        true,
+        source.local_matrix()?,
+    )?;
     builder.bindings.push(json!([root, model_root, -1, -1]));
     let children = source.children()?;
     let skin = children.id(0, "Driver Pet has no primary skin")?;
@@ -704,14 +820,18 @@ pub(crate) fn append_pet_model(
     for i in 1..=2 {
         let holder = children.id(i, "Driver Pet has no rigid holder")?;
         let child = CharacterNode::read(graph, holder)?.children()?;
-        if i == 2 && child.len() == 0 { continue; }
+        if i == 2 && child.len() == 0 {
+            continue;
+        }
         let leaf = child.id(0, "Driver Pet has no rigid attachment")?;
         if CharacterNode::read(graph, leaf)?.class() != Some("ReToonRigid") {
             return Err("Driver Pet rigid attachment class".into());
         }
         let binding = builder.bindings.len();
         builder.authored(leaf, model_root, i == 1, 0)?;
-        if i == 2 { builder.bindings[binding][3] = (-1).into(); }
+        if i == 2 {
+            builder.bindings[binding][3] = (-1).into();
+        }
     }
     if children.len() > 3 {
         let head = children.id(3, "Driver Pet has no head branch")?;
@@ -1011,7 +1131,13 @@ mod driver_topology_tests {
             root: json!({"root": {"$object": 1}}),
             objects: BTreeMap::from([(
                 1,
-                node("Relement", "character", [0.0, 0.0, 0.0], [1.0, 1.0, 1.0], vec![]),
+                node(
+                    "Relement",
+                    "character",
+                    [0.0, 0.0, 0.0],
+                    [1.0, 1.0, 1.0],
+                    vec![],
+                ),
             )])
             .into(),
             fields: BTreeMap::new(),
@@ -1040,7 +1166,13 @@ mod driver_topology_tests {
             ),
             (
                 2,
-                node("ReToonRigid", "body", [0.0, 0.0, 0.0], [1.0, 1.0, 1.0], vec![]),
+                node(
+                    "ReToonRigid",
+                    "body",
+                    [0.0, 0.0, 0.0],
+                    [1.0, 1.0, 1.0],
+                    vec![],
+                ),
             ),
             (
                 3,
@@ -1064,39 +1196,93 @@ mod driver_topology_tests {
             ),
             (
                 4,
-                node("Relement", "wheel0_mount", [0.0, 0.0, 0.0], [1.0, 1.0, 1.0], vec![11]),
+                node(
+                    "Relement",
+                    "wheel0_mount",
+                    [0.0, 0.0, 0.0],
+                    [1.0, 1.0, 1.0],
+                    vec![11],
+                ),
             ),
             (
                 11,
-                node("ReToonRigid", "wheel0", [1.0, 0.0, 0.0], [1.0, 1.0, 1.0], vec![]),
+                node(
+                    "ReToonRigid",
+                    "wheel0",
+                    [1.0, 0.0, 0.0],
+                    [1.0, 1.0, 1.0],
+                    vec![],
+                ),
             ),
             (
                 5,
-                node("Relement", "wheel1_mount", [0.0, 0.0, 0.0], [1.0, 1.0, 1.0], vec![12]),
+                node(
+                    "Relement",
+                    "wheel1_mount",
+                    [0.0, 0.0, 0.0],
+                    [1.0, 1.0, 1.0],
+                    vec![12],
+                ),
             ),
             (
                 12,
-                node("ReToonRigid", "wheel1", [-1.0, 0.0, 0.0], [1.0, 1.0, 1.0], vec![]),
+                node(
+                    "ReToonRigid",
+                    "wheel1",
+                    [-1.0, 0.0, 0.0],
+                    [1.0, 1.0, 1.0],
+                    vec![],
+                ),
             ),
             (
                 6,
-                node("Relement", "wheel2_mount", [0.0, 0.0, 0.0], [1.0, 1.0, 1.0], vec![13]),
+                node(
+                    "Relement",
+                    "wheel2_mount",
+                    [0.0, 0.0, 0.0],
+                    [1.0, 1.0, 1.0],
+                    vec![13],
+                ),
             ),
             (
                 13,
-                node("ReToonRigid", "wheel2", [1.0, -2.0, 0.0], [1.0, 1.0, 1.0], vec![]),
+                node(
+                    "ReToonRigid",
+                    "wheel2",
+                    [1.0, -2.0, 0.0],
+                    [1.0, 1.0, 1.0],
+                    vec![],
+                ),
             ),
             (
                 7,
-                node("Relement", "wheel3_mount", [0.0, 0.0, 0.0], [1.0, 1.0, 1.0], vec![14]),
+                node(
+                    "Relement",
+                    "wheel3_mount",
+                    [0.0, 0.0, 0.0],
+                    [1.0, 1.0, 1.0],
+                    vec![14],
+                ),
             ),
             (
                 14,
-                node("ReToonRigid", "wheel3", [-1.0, -2.0, 0.0], [1.0, 1.0, 1.0], vec![]),
+                node(
+                    "ReToonRigid",
+                    "wheel3",
+                    [-1.0, -2.0, 0.0],
+                    [1.0, 1.0, 1.0],
+                    vec![],
+                ),
             ),
             (
                 8,
-                node("Relement", "rider_seat", [0.0, 0.0, 0.5], [1.0, 1.0, 1.0], vec![]),
+                node(
+                    "Relement",
+                    "rider_seat",
+                    [0.0, 0.0, 0.5],
+                    [1.0, 1.0, 1.0],
+                    vec![],
+                ),
             ),
             (
                 9,
@@ -1134,7 +1320,7 @@ mod driver_topology_tests {
         let character = minimal_character();
         let options = crate::DriverActorOptions::default();
         let (_skeleton, config, _) =
-            driver_topology(&kart, &character, [1, 2, 3, 4], &options, 1, &[]).unwrap();
+            driver_topology(&kart, &character, [1, 2, 3, 4], &options, 1, &[], None).unwrap();
         let wheels = config["wheels"].as_array().unwrap();
         let kart_nodes = config["models"][0]["nodes"].as_array().unwrap();
         let node_for_object = |obj: u64| -> f64 {
@@ -1174,13 +1360,70 @@ mod driver_topology_tests {
         let character = minimal_character();
         let options = crate::DriverActorOptions::default();
         let bad_mount = minimal_kart("ReToonRigid", "ReToonRigid");
-        let err = driver_topology(&bad_mount, &character, [1, 2, 3, 4], &options, 1, &[])
+        let err = driver_topology(&bad_mount, &character, [1, 2, 3, 4], &options, 1, &[], None)
             .unwrap_err();
         assert!(err.contains("Relement"), "{err}");
 
         let bad_handle = minimal_kart("Relement", "Relement");
-        let err = driver_topology(&bad_handle, &character, [1, 2, 3, 4], &options, 1, &[])
-            .unwrap_err();
+        let err = driver_topology(
+            &bad_handle,
+            &character,
+            [1, 2, 3, 4],
+            &options,
+            1,
+            &[],
+            None,
+        )
+        .unwrap_err();
         assert!(err.contains("ReToonRigid"), "{err}");
+    }
+
+    #[test]
+    fn driver_topology_consumes_vehicle_rider_presentation_and_linked_character() {
+        let kart = minimal_kart("Relement", "ReToonRigid");
+        let character = minimal_character();
+        let options = crate::DriverActorOptions {
+            character_scale: 0.75,
+            reverse: true,
+            hide_character: true,
+            ..Default::default()
+        };
+        let (_skeleton, config, _) = driver_topology(
+            &kart,
+            &character,
+            [1, 2, 3, 4],
+            &options,
+            1,
+            &[],
+            Some(LinkedCharacterTopology {
+                graph: &character,
+                body_texture: 5,
+                face_texture: 6,
+                face_textures: &[],
+                clip_count: 1,
+                motions: &[],
+                always: true,
+            }),
+        )
+        .unwrap();
+
+        assert_eq!(config["models"][1]["transition"]["reverse"], true);
+        assert_eq!(
+            config["models"][2]["transition"]["control"]["kind"],
+            "linked"
+        );
+        assert_eq!(
+            config["models"][2]["transition"]["control"]["alwaysLinked"],
+            true
+        );
+        assert_eq!(config["linked"]["alwaysLinked"], true);
+        assert_eq!(config["linked"]["mode"], 3);
+        let normal_mount = config["linked"]["normalPrefixNodes"][0].as_u64().unwrap() as usize;
+        let parent = 1 + normal_mount * 19;
+        let skeleton = _skeleton;
+        assert_eq!(skeleton[parent + 1], 0.0);
+        assert_eq!(skeleton[parent + 3], 0.75);
+        assert_eq!(skeleton[parent + 8], 0.75);
+        assert_eq!(skeleton[parent + 13], 0.75);
     }
 }
