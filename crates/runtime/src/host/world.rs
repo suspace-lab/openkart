@@ -354,6 +354,23 @@ impl WorldScene {
         self.hud.pause_hit(renderer, position)
     }
 
+    pub(crate) fn set_pause_interaction(
+        &mut self,
+        hover: Option<openkart_race_hud::presentation::PauseIntent>,
+        pressed: Option<openkart_race_hud::presentation::PauseIntent>,
+        focus: Option<openkart_race_hud::presentation::PauseIntent>,
+    ) {
+        self.hud.set_pause_interaction(hover, pressed, focus);
+    }
+
+    pub(crate) fn next_pause_focus(
+        &self,
+        current: Option<openkart_race_hud::presentation::PauseIntent>,
+        direction: i8,
+    ) -> Option<openkart_race_hud::presentation::PauseIntent> {
+        self.hud.next_pause_focus(current, direction)
+    }
+
     pub(crate) fn load(
         renderer: &mut BevyRenderer,
         client: &mut Client<'_>,
