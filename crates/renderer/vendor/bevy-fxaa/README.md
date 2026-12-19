@@ -13,4 +13,4 @@ without this boundary adaptation, a transparent pixel emits color over black.
 
 This is consumed by the existing shared-device Rust Port, rather than installing
 the official Core2d/Core3d camera graph plugin. See
-[integration and A/B](../../../docs/BEVY_FXAA.md).
+[render graph integration](../../../../docs/architecture.md#render-graph-and-single-submission-owner).
