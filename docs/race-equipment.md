@@ -427,7 +427,12 @@ The report defaults to `/tmp/openkart-vehicle-sweep.md`.
 `OPENKART_TEST_VEHICLE_REPORT` changes the output path,
 `OPENKART_TEST_VEHICLE_LEDGER` exports the observed diagnostic keys, and
 `OPENKART_TEST_VEHICLE_ID` selects one ItemTable ID for reproduction.
-With no pack configured, both tests return before loading resources.
+The P3563 short-trail test also removes a short-trail binding on a real model
+while retaining a normal tail lamp at the same node. The sweep tests skip
+resource loading when the corresponding pack is unavailable.
 The checked-in vehicle baseline uses a pack, an exact comma-separated set of
 ItemTable IDs, and a diagnostic key. New diagnostics and unclassified
 attributes or named mounts fail the scan.
+
+See [P3563 and P872 vehicle sweep findings](vehicle-sweep-gaps.md) for the
+original-pack evidence and diagnostic counts.

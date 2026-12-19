@@ -404,21 +404,26 @@ pub(crate) fn compose_layered_actor(
             .flatten();
         if let Some((alt_path, alt_bytes)) = alternate {
             let (alt_size, alt) = decode_image(alt_path, &alt_bytes)?;
-            if alt_size != size {
+            if alt_size == size {
+                let [second, second_high] = secondary.unwrap_or([primary, highlight]);
+                textures::compose_kart(
+                    &mask_rgba,
+                    &detail,
+                    &alt,
+                    primary,
+                    highlight,
+                    second,
+                    second_high,
+                )?
+            } else if secondary == Some([0, 0]) {
+                // Some legacy karts ship an incompatible optional overlay
+                // without a secondary palette. The primary layers still fit.
+                textures::compose_character(&mask_rgba, &detail, primary, highlight)?
+            } else {
                 return Err(format!(
                     "{alt_path} has different dimensions from the kart body"
                 ));
             }
-            let [second, second_high] = secondary.unwrap_or([primary, highlight]);
-            textures::compose_kart(
-                &mask_rgba,
-                &detail,
-                &alt,
-                primary,
-                highlight,
-                second,
-                second_high,
-            )?
         } else {
             textures::compose_character(&mask_rgba, &detail, primary, highlight)?
         }
