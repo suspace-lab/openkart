@@ -39,6 +39,7 @@ pub struct DriverActorOptions {
     pub ext_steers: [String; 2],
     pub motorcycle: bool,
     pub character_animation_type: u8,
+    pub legacy_reflection: Option<u32>,
     pub award_motions: Vec<[i32; 5]>,
     pub face_textures: Vec<[u32; 2]>,
 }
@@ -58,6 +59,7 @@ impl Default for DriverActorOptions {
             ext_steers: ["extsteer0".into(), "extsteer1".into()],
             motorcycle: false,
             character_animation_type: 0,
+            legacy_reflection: None,
             award_motions: Vec::new(),
             face_textures: Vec::new(),
         }

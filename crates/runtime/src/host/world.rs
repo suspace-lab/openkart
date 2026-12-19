@@ -4,15 +4,15 @@
 //! `map_native_view_prepare`, `map_blur`, FXAA, `WORLD_WITH_DEPTH_RESOLVE`)
 //! and `HudRenderer` (`hud_scene` + `ui_tree`).
 use crate::{
-    assets::Client,
+    assets::{shared_kart_folder, Client},
     host::{
         bootstrap::BootstrappedRace,
         ghost::{GhostPlayback, GhostSampler},
         hud::HudRenderer,
         session::FrameObservation,
         textures::{
-            compose_layered_actor, decode_texture, load_common_plate, pack_rgba_texture,
-            pack_texture, scene_texture_candidates, TextureSampler,
+            compose_layered_actor, decode_texture, load_common_plate, load_fixed_plate,
+            pack_rgba_texture, pack_texture, scene_texture_candidates, TextureSampler,
         },
     },
     options::AntialiasingMode,
@@ -37,6 +37,7 @@ use openkart_resources::track_config::{
     p2626_advertisement_directories, P2626_ADVERTISEMENT_CONFIG,
 };
 use serde::Deserialize;
+use serde_json::Value;
 use std::{
     collections::{BTreeSet, HashMap},
     path::Path,
@@ -188,17 +189,47 @@ impl TextureUploader<'_, '_> {
         kart_paint: Option<ActorPaint>,
         character_paint: Option<ActorPaint>,
         mut options: openkart_renderer::DriverActorOptions,
+        presentation: &Value,
     ) -> Result<DriverAppearance, String> {
         let uploader = self;
-        let (kart_tex, kart_path) = uploader.layered_actor(
-            &format!("{kart_root}/0.png"),
-            &[
-                format!("{kart_root}/1.png"),
-                format!("{kart_root}/body.dds"),
-                format!("{kart_root}/body.tga"),
-            ],
-            Some(&format!("{kart_root}/2.png")),
+        let shared = shared_kart_folder(kart_root, presentation["addModelFolder"].as_str())?;
+        let own_mask = format!("{kart_root}/0.png");
+        let own_overlay = format!("{kart_root}/2.png");
+        let mut mask = own_mask;
+        let mut overlay = own_overlay;
+        let mut details = ["1.png", "body.dds", "body.tga"]
+            .map(|name| format!("{kart_root}/{name}"))
+            .to_vec();
+        if let Some(shared) = &shared {
+            for (path, filename) in [(&mut mask, "0.png"), (&mut overlay, "2.png")] {
+                let candidates = [path.clone(), format!("{shared}/{filename}")];
+                if let Some((found, _)) = uploader.client.find_first(&candidates)? {
+                    *path = found;
+                }
+            }
+            details
+                .extend(["1.png", "body.dds", "body.tga"].map(|name| format!("{shared}/{name}")));
+        }
+        let fixed_plate = presentation["fixedPlateModel"]
+            .as_str()
+            .map(|name| load_fixed_plate(uploader.client, name))
+            .transpose()?
+            .flatten();
+        let secondary = presentation.is_object().then(|| {
+            ["secondColorSource", "secondHighColorSource"].map(|field| {
+                presentation[field]
+                    .as_str()
+                    .and_then(crate::discovery::parse_argb)
+                    .unwrap_or(0)
+            })
+        });
+        let (kart_tex, kart_path) = uploader.layered_actor_with_plate(
+            &mask,
+            &details,
+            Some(&overlay),
             kart_paint,
+            fixed_plate.as_ref(),
+            secondary,
         )?;
         let (suit_tex, suit_path) = uploader.layered_actor(
             &format!("{character_root}/0.png"),
@@ -246,6 +277,20 @@ impl TextureUploader<'_, '_> {
                 },
             )?;
         options.award_motions = award;
+        if uploader.client.resource_version()? == "p872" && presentation["envMap"] == 1 {
+            let sampler = TextureSampler::from_authored(
+                Some(1),
+                Some(1),
+                Some(1),
+                Some(2),
+                Some(0),
+                Some(1),
+                false,
+            );
+            options.legacy_reflection = uploader
+                .first(&["etc/env.png".into()], sampler)?
+                .map(|(texture, _)| texture);
+        }
         let mut faces = BTreeSet::new();
         for clip in &clips {
             faces.extend(clip.character_faces().map_err(msg)?.iter().copied());
@@ -333,10 +378,7 @@ impl WorldScene {
             ghost.observed_finish_ms = None;
             ghost.sampler.reset()?;
             renderer
-                .ghost_owner_sample(
-                    ghost.owner,
-                    ghost.sampler.effective_time_ms(0.),
-                )
+                .ghost_owner_sample(ghost.owner, ghost.sampler.effective_time_ms(0.))
                 .map_err(msg)?;
         }
         Ok(())
@@ -524,6 +566,7 @@ impl WorldScene {
             visuals.kart_paint,
             visuals.character_paint,
             boot.driver_options.clone(),
+            &boot.vehicle_presentation,
         )?;
         let (kart_path, suit_path, face_path, clip_paths) = paths;
         let linked_actor_assets = if let Some(linked) = &boot.linked_character {
@@ -635,8 +678,12 @@ impl WorldScene {
                 ..Default::default()
             },
         )?;
+        let shared_kart = shared_kart_folder(
+            kart_root,
+            boot.vehicle_presentation["addModelFolder"].as_str(),
+        )?;
         let (surfaces, boosters, kart_clips) =
-            uploader.race_vehicle_resources(&effects, &mut missing)?;
+            uploader.race_vehicle_resources(&effects, shared_kart.as_deref(), &mut missing)?;
         let driving = DrivingFxPlan::from_model(
             &kart,
             &boot.vehicle_presentation,
@@ -778,6 +825,7 @@ impl WorldScene {
                         kart_paint.or(visuals.kart_paint),
                         character_paint.or(visuals.character_paint),
                         driver_options,
+                        &Value::Null,
                     )?;
                     let refs: Vec<_> = actor.clips.iter().collect();
                     let [body, suit, face] = actor.textures;
@@ -1097,7 +1145,10 @@ impl WorldScene {
         bytes: &mut Vec<u8>,
     ) -> Result<(), RuntimeError> {
         use openkart_race_hud::display_filter::DisplayFilter;
-        if !matches!(self.video.display_filter, DisplayFilter::Crt | DisplayFilter::CrtHeavy) {
+        if !matches!(
+            self.video.display_filter,
+            DisplayFilter::Crt | DisplayFilter::CrtHeavy
+        ) {
             return Ok(());
         }
         let [width, height] = self.size;
@@ -1117,7 +1168,8 @@ impl WorldScene {
             [0., 0., 1., 1.],
             [1., 1., 1., 1.],
             [0., 0., f64::from(width), f64::from(height)],
-        ).ok_or_else(|| RuntimeError::from("Invalid CRT overlay geometry"))?;
+        )
+        .ok_or_else(|| RuntimeError::from("Invalid CRT overlay geometry"))?;
         let mut row = [0; 40];
         row[..5].copy_from_slice(&[12, self.target, image, 1, bytes.len() as u32]);
         row[9] = 1; // Multiply the already composited scene and HUD by the CRT mask.
@@ -1570,6 +1622,7 @@ impl TextureUploader<'_, '_> {
     fn race_vehicle_resources(
         &mut self,
         plan: &RaceVehiclePlan,
+        shared_kart: Option<&str>,
         missing: &mut BTreeSet<String>,
     ) -> Result<(Vec<EffectDraw>, Vec<BoosterSource>, Vec<ResourceAsset>), String> {
         let mut textures = Vec::new();
@@ -1631,8 +1684,13 @@ impl TextureUploader<'_, '_> {
             }
         }
         let mut clips = Vec::new();
-        for paths in &plan.animation.paths {
-            let Some((path, bytes)) = self.client.find_first(paths)? else {
+        for [own, common] in &plan.animation.paths {
+            let mut paths = vec![own.clone()];
+            if let Some((shared, (_, file))) = shared_kart.zip(own.rsplit_once('/')) {
+                paths.push(format!("{shared}/{file}"));
+            }
+            paths.push(common.clone());
+            let Some((path, bytes)) = self.client.find_first(&paths)? else {
                 break;
             };
             clips.push(
@@ -1703,6 +1761,18 @@ impl TextureUploader<'_, '_> {
         alternate: Option<&str>,
         paint: Option<ActorPaint>,
     ) -> Result<(u32, String), String> {
+        self.layered_actor_with_plate(mask, detail, alternate, paint, None, None)
+    }
+
+    fn layered_actor_with_plate(
+        &mut self,
+        mask: &str,
+        detail: &[String],
+        alternate: Option<&str>,
+        paint: Option<ActorPaint>,
+        fixed_plate: Option<&([u32; 2], Vec<u8>)>,
+        secondary: Option<[u32; 2]>,
+    ) -> Result<(u32, String), String> {
         if !self.plate_loaded {
             self.plate_loaded = true;
             self.plate = load_common_plate(self.client);
@@ -1713,7 +1783,8 @@ impl TextureUploader<'_, '_> {
             detail,
             alternate,
             paint,
-            self.plate.as_ref(),
+            fixed_plate.or(self.plate.as_ref()),
+            secondary,
         )?;
         let sampler = TextureSampler::repeat_linear();
         let id = self.upload_rgba(size, &rgba, sampler)?;

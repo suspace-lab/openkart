@@ -280,6 +280,8 @@ impl Race {
         if kart_id != kart && !client.is_p2626() {
             return Err(format!("invalid asset ID: {kart:?}"));
         }
+        // 有意忽略：P2626.XParts.SpeedAdjust 和 PPCarXParts.dat 的 slotValue
+        // 属于原 PP 改装与库存；桌面只准入已合成的原装 P2626 计时规格。
         if client.is_p2626() && (options.mode != RaceMode::TimeAttack || equipment.is_some()) {
             return Err("P2626 admits stock vehicles in ordinary time attack only".into());
         }

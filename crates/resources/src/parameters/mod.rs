@@ -231,12 +231,23 @@ pub fn apply(operation: &str, input: &Value) -> Result<Value> {
                 input["spec"].clone()
             } else {
                 let attributes = &parameters["body"]["attributes"];
-                crate::body_spec::body_spec(
-                    attributes,
-                    &baseline.fields_json(),
-                    input["speedOnly"].as_bool().unwrap_or(baseline.drift_only),
-                    input["sharedStartTime"].as_bool().unwrap_or(false),
-                )?
+                let fields = baseline.fields_json();
+                let speed_only = input["speedOnly"].as_bool().unwrap_or(baseline.drift_only);
+                if input["p3563Launcher"].as_bool() == Some(true) {
+                    crate::body_spec::launcher_body_spec(
+                        attributes,
+                        &fields,
+                        speed_only,
+                        parameters["body"]["name"].is_null(),
+                    )?
+                } else {
+                    crate::body_spec::body_spec(
+                        attributes,
+                        &fields,
+                        speed_only,
+                        input["sharedStartTime"].as_bool().unwrap_or(false),
+                    )?
+                }
             };
             let presentation = if input["presentation"].is_object() {
                 input["presentation"].clone()
@@ -330,6 +341,7 @@ pub fn apply(operation: &str, input: &Value) -> Result<Value> {
             for name in [
                 "chargerSystemBoosterUseCount",
                 "chargerSystemUseTime",
+                "effectSetupSelectorByte",
                 "dualBoosterTickMin",
                 "dualBoosterTickMax",
                 "dualMulAccelFactor",

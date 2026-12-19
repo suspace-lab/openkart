@@ -21,6 +21,18 @@ fn attr<'a>(node: &'a Value, name: &str) -> Option<&'a str> {
         .and_then(|a| a.iter().find(|v| v["name"] == name))
         .and_then(|v| v["value"].as_str())
 }
+pub(super) fn xun_part_delta(root: &Value, category: u16, item: u8) -> Result<f64> {
+    let group = unique(children(root, "partsValue"), "xun parts values")?;
+    let rows = children(group, "parts")
+        .into_iter()
+        .filter(|node| {
+            attr(node, "partsCatId").and_then(|text| text.parse().ok()) == Some(category)
+                && attr(node, "partsItemId").and_then(|text| text.parse().ok()) == Some(item)
+        })
+        .collect();
+    value(unique(rows, "xun part value")?, "value", "", false)
+}
+
 fn text_number(text: &str, integer: bool) -> Result<f64> {
     if text.trim_matches(is_unicode_space).is_empty() {
         return Err("empty parameter table number".into());

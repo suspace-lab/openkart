@@ -38,10 +38,15 @@ const PET_FIELDS: [(&str, &str); 9] = [
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct RaceEquipment {
     pub factory_abilities: Vec<u16>,
+    /// Original TuneAbilityList from the selected desktop resource pack.
+    #[serde(skip)]
+    pub factory_ability_table: Option<Value>,
     pub classic_progression: Option<ClassicProgression>,
     pub xun_progression: Option<XunProgression>,
     pub x_v1_parts: Option<Xv1Parts>,
     pub xun_parts: Option<XunParts>,
+    #[serde(skip)]
+    pub xun_part_table: Option<Value>,
     pub exceed: Option<ExceedChange>,
     pub flying_pet_stats: Option<Map<String, Value>>,
     /// Launcher snapshots derive launch forces from their own factors.
@@ -214,17 +219,25 @@ impl XunParts {
         .filter_map(|(slot, id)| Some((slot, id?)))
     }
 
-    fn apply(&self, spec: &Value) -> Result<Value> {
+    fn apply(&self, spec: &Value, table: Option<&Value>) -> Result<Value> {
         if spec["defaultExceedType"].as_f64().unwrap_or(0.) <= 0. {
             return Err("Xun parts require a stock grade-9 specification".into());
         }
         let mut build = Map::new();
         for (slot, id) in self.installed() {
             super::part_value(f64::from(id))?;
-            build.insert(
-                slot.into(),
-                json!({"family": "xun", "slot": slot, "itemId": id}),
-            );
+            let mut part = json!({"family": "xun", "slot": slot, "itemId": id});
+            if let Some(table) = table {
+                let category = match slot {
+                    "engine" => 72,
+                    "handle" => 73,
+                    "wheel" => 74,
+                    _ => 75,
+                };
+                part["xunPartDelta"] =
+                    super::score_tables::xun_part_delta(table, category, id)?.into();
+            }
+            build.insert(slot.into(), part);
         }
         super::garage_parts(&json!({"spec": spec, "grade": 9, "family": "xun", "build": build}))
     }
@@ -555,12 +568,12 @@ pub fn flying_pet_stats(localized_definition: &Value) -> Result<Map<String, Valu
     Ok(result.as_object().unwrap().clone())
 }
 
-fn factory_abilities(spec: &mut Value, abilities: &[u16]) -> Result<()> {
-    if abilities.len() > 3 {
+fn factory_abilities(spec: &mut Value, build: &RaceEquipment) -> Result<()> {
+    if build.factory_abilities.len() > 3 {
         return Err("a race build can have at most three physical factory abilities".into());
     }
     let mut groups = BTreeSet::new();
-    for &id in abilities {
+    for &id in &build.factory_abilities {
         let group = id / 100;
         let tier = id % 100;
         if !(1..=9).contains(&group) || !(1..=3).contains(&tier) {
@@ -569,8 +582,21 @@ fn factory_abilities(spec: &mut Value, abilities: &[u16]) -> Result<()> {
         if !groups.insert(group) {
             return Err(format!("duplicate physical factory ability group {group}"));
         }
-        let (field, deltas) = FACTORY_FIELDS[usize::from(group - 1)];
-        add(spec, field, deltas[usize::from(tier - 1)])?;
+        if let Some(table) = &build.factory_ability_table {
+            let deltas = super::enchant::race_ability_deltas(table, group, tier)?;
+            for (field, delta) in deltas.as_object().ok_or("invalid race enchant deltas")? {
+                if FACTORY_FIELDS.iter().any(|(known, _)| field == known) {
+                    add(
+                        spec,
+                        field,
+                        delta.as_f64().ok_or("invalid race enchant delta")?,
+                    )?;
+                }
+            }
+        } else {
+            let (field, deltas) = FACTORY_FIELDS[usize::from(group - 1)];
+            add(spec, field, deltas[usize::from(tier - 1)])?;
+        }
     }
     Ok(())
 }
@@ -600,7 +626,7 @@ pub fn compose_race_equipment(
         build
             .xun_parts
             .as_ref()
-            .map(|parts| parts.apply(spec))
+            .map(|parts| parts.apply(spec, build.xun_part_table.as_ref()))
             .transpose()?
     };
     let parts_spec = equipped_parts.as_ref().unwrap_or(spec);
@@ -627,7 +653,7 @@ pub fn compose_race_equipment(
     } else {
         tunable.clone()
     };
-    factory_abilities(&mut result, &build.factory_abilities)?;
+    factory_abilities(&mut result, build)?;
     for field in ["normalBoosterTime", "teamBoosterTime"] {
         if spec[field].as_f64() == Some(2_000_000.) {
             result[field] = spec[field].clone();
@@ -982,6 +1008,75 @@ mod tests {
             run(&stock, &selection).unwrap()["normalBoosterTime"],
             2_000_000.
         );
+    }
+
+    #[test]
+    fn p3563_launcher_recomputes_modified_start_force_from_authored_enchant() {
+        let body = json!([
+            {"name":"ForwardAccelForce", "value":"154"},
+            {"name":"StartForwardAccelFactorSpeed", "value":"1.7"},
+        ]);
+        let baseline = crate::static_tables::speed_baselines::require_json("cn", 7).unwrap();
+        let stock =
+            crate::body_spec::launcher_body_spec(&body, &baseline["fields"], false, false).unwrap();
+        let make_table = |delta: &str| {
+            json!({"name":"TuneAbilityList", "children":[
+                {"name":"TuneGroup", "attributes":[{"name":"id","value":"2"}],"children":[
+                    {"name":"Tune","attributes":[{"name":"id","value":"3"}],"children":[
+                        {"name":"EnchanterAddSpec","attributes":[{"name":"forwardAccel","value":delta}]}
+                    ]}
+                ]}
+            ]})
+        };
+        let make_build = |delta| RaceEquipment {
+            factory_abilities: vec![203],
+            factory_ability_table: Some(make_table(delta)),
+            launcher_start_factors: Some(crate::body_spec::launcher_start_factors(&body).unwrap()),
+            ..Default::default()
+        };
+        assert_eq!(stock["startForwardAccelSpeed"], f64::from(3745.588_f32));
+        let modified = compose_race_equipment(&stock, &body, &make_build("3.5")).unwrap();
+        assert_eq!(modified["forwardAccel"], 2307.5);
+        assert_eq!(modified["startForwardAccelSpeed"], f64::from(3751.538_f32));
+        let changed_table = compose_race_equipment(&stock, &body, &make_build("4.5")).unwrap();
+        assert_eq!(changed_table["forwardAccel"], 2308.5);
+        assert_eq!(
+            changed_table["startForwardAccelSpeed"],
+            f64::from(3753.238_f32)
+        );
+    }
+
+    #[test]
+    fn xun_slots_use_the_pack_parts_value_rows() {
+        let mut stock = json!({
+            "defaultExceedType": 4, "defaultEngineType": 1, "defaultHandleType": 1,
+            "defaultWheelType": 1, "defaultBoosterType": 1, "partsLocks": [0,0,0,0,0,0],
+            "transAccelFactor": 1.5, "steerConstraint": 24., "driftEscapeForce": 4200.,
+            "normalBoosterTime": 3000.,
+        });
+        xun_body_stock(&mut stock).unwrap();
+        let rows = [(72, "0.6"), (73, "0.5"), (74, "500"), (75, "120")].map(|(category, value)| {
+            json!({"name":"parts","attributes":[
+                {"name":"partsCatId","value":category.to_string()},
+                {"name":"partsItemId","value":"2"},
+                {"name":"value","value":value},
+            ]})
+        });
+        let build = RaceEquipment {
+            xun_parts: Some(XunParts {
+                engine: Some(2),
+                handle: Some(2),
+                wheel: Some(2),
+                booster: Some(2),
+            }),
+            xun_part_table: Some(json!({"children":[{"name":"partsValue","children":rows}]})),
+            ..Default::default()
+        };
+        let modified = compose_race_equipment(&stock, &json!([]), &build).unwrap();
+        assert_eq!(modified["transAccelFactor"], f64::from(2.1_f32));
+        assert_eq!(modified["steerConstraint"], 24.5);
+        assert_eq!(modified["driftEscapeForce"], 4700.);
+        assert_eq!(modified["normalBoosterTime"], 3120.);
     }
 
     #[test]

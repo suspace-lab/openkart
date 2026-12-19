@@ -16,6 +16,7 @@ pub struct RaceEquipmentSelection {
     pub kart_item_id: u16,
     #[serde(default)]
     pub factory_abilities: Vec<u16>,
+    // 有意忽略：legacyParts.AddSpec / SetSpec 属于旧工厂部件，桌面没有旧工厂装备入口。
     pub classic_progression: Option<ClassicProgression>,
     pub xun_progression: Option<XunProgressionSelection>,
     pub x_v1_parts: Option<Xv1PartSelection>,
@@ -37,6 +38,8 @@ pub(crate) struct ResolvedRaceEquipment {
     pub item_id: u16,
     pub internal_id: String,
     pub engine_grade: Option<u16>,
+    pub player_enchant_count: usize,
+    pub fixed_plate_id: Option<u16>,
     pub build: RaceEquipment,
     pub pet: Option<RacePetModel>,
     pub flying_pet: Option<RacePetModel>,
@@ -134,6 +137,8 @@ pub(super) fn dual_boost_policy(
     modern: bool,
     model: &str,
     item_id: Option<u16>,
+    body_auto: bool,
+    option_auto: bool,
 ) -> (bool, bool) {
     let enabled = modern
         && grade >= 7.
@@ -146,7 +151,14 @@ pub(super) fn dual_boost_policy(
         );
     let manual =
         grade == 7. && model.eq_ignore_ascii_case("protoXM") && item_id.is_none_or(|id| id == 1097);
-    (enabled, enabled && !manual)
+    let forced = grade == 7. && matches!(item_id, Some(1096 | 1106));
+    // The stage consumes both the classifier state and the eligibility to arm.
+    // A true P3563 body bit can arm with the player option off.
+    let automatic = option_auto || body_auto;
+    (
+        enabled && automatic,
+        enabled && (forced || body_auto || option_auto && !manual),
+    )
 }
 
 fn row_in<'a>(table: &'a Value, kind: &str, id: u16) -> Result<Option<&'a Value>, String> {
@@ -308,6 +320,79 @@ fn xun_progression(
     })
 }
 
+fn default_factory_abilities(row: &ItemRow<'_>) -> Result<Vec<u16>, String> {
+    let mut default_abilities = Vec::new();
+    if let Some(text) = row
+        .attr("defaultEnchant")
+        .filter(|text| !text.trim().is_empty())
+    {
+        for value in text.split(',') {
+            let id = value
+                .trim()
+                .parse::<u16>()
+                .map_err(|_| "invalid authored default enchant")?;
+            if id != 0 {
+                default_abilities.push(id);
+            }
+        }
+    }
+    Ok(default_abilities)
+}
+
+pub(super) fn fixed_plate_model(
+    client: &mut Client<'_>,
+    id: u16,
+) -> Result<Option<String>, String> {
+    let base = item_table(client, false)?.unwrap_or(Value::Null);
+    let local = item_table(client, true)?.unwrap_or(Value::Null);
+    let row = ItemRow {
+        base: row_in(&base, "plate", id)?,
+        localized: row_in(&local, "plate", id)?,
+    };
+    Ok(row
+        .attr("name")
+        .filter(|name| model_token(name))
+        .map(str::to_owned))
+}
+
+pub(super) fn stock_factory_abilities(
+    client: &mut Client<'_>,
+    item_id: u16,
+    model: &str,
+) -> Result<Vec<u16>, String> {
+    let base = item_table(client, false)?.unwrap_or(Value::Null);
+    let local = item_table(client, true)?.unwrap_or(Value::Null);
+    let row = ItemRow {
+        base: row_in(&base, "kart", item_id)?,
+        localized: row_in(&local, "kart", item_id)?,
+    };
+    if row
+        .attr("name")
+        .is_some_and(|name| name.trim().eq_ignore_ascii_case(model))
+    {
+        default_factory_abilities(&row)
+    } else {
+        Ok(Vec::new())
+    }
+}
+
+pub(super) fn enchant_socket_count(authored: Option<&str>) -> Result<usize, String> {
+    match authored.map(str::trim) {
+        None | Some("" | "0" | "3") => Ok(3),
+        Some("2") => Ok(2),
+        Some(value) => Err(format!("invalid BodyParam defaultSocket {value}")),
+    }
+}
+
+pub(super) fn enchant_table(client: &mut Client<'_>) -> Result<Option<Value>, String> {
+    let candidates = ["bml", "xml"]
+        .map(|extension| format!("zeta_/{}/enchant/enchant.{extension}", client.pack_region()));
+    client
+        .find_first(&candidates)?
+        .map(|(path, bytes)| parse_pack_table_root(&path, &bytes))
+        .transpose()
+}
+
 pub(crate) fn resolve(
     client: &mut Client<'_>,
     kart: &str,
@@ -338,21 +423,7 @@ pub(crate) fn resolve(
         .map(str::parse)
         .transpose()
         .map_err(|_| "invalid kart engine grade")?;
-    let mut default_abilities = Vec::new();
-    if let Some(text) = row
-        .attr("defaultEnchant")
-        .filter(|text| !text.trim().is_empty())
-    {
-        for value in text.split(',') {
-            let id = value
-                .trim()
-                .parse::<u16>()
-                .map_err(|_| "invalid authored default enchant")?;
-            if id != 0 {
-                default_abilities.push(id);
-            }
-        }
-    }
+    let default_abilities = default_factory_abilities(&row)?;
     if !selection.factory_abilities.is_empty()
         && (!default_abilities.is_empty() || !matches!(row.attr("enchant"), Some("true" | "1")))
     {
@@ -431,10 +502,27 @@ pub(crate) fn resolve(
     } else {
         None
     };
+    let xun_part_table = if selection
+        .xun_parts
+        .as_ref()
+        .is_some_and(|parts| parts.installed().next().is_some())
+    {
+        let path = format!("zeta_/{}/engine/partsConst.xml", client.pack_region());
+        let bytes = client
+            .find(&path)?
+            .ok_or_else(|| format!("missing Xun kart parts table {path}"))?;
+        Some(parse_pack_table_root(&path, &bytes)?)
+    } else {
+        None
+    };
     Ok(ResolvedRaceEquipment {
         item_id: selection.kart_item_id,
         internal_id,
         engine_grade,
+        player_enchant_count: selection.factory_abilities.len(),
+        fixed_plate_id: row
+            .attr("fixedPlateId")
+            .and_then(|value| value.trim().parse().ok()),
         pet,
         flying_pet,
         skid_mark,
@@ -456,9 +544,10 @@ pub(crate) fn resolve(
                 .map(|slots| x_v1_parts(client, engine_grade, slots))
                 .transpose()?,
             xun_parts: selection.xun_parts,
+            xun_part_table,
             exceed: selection.exceed.map(|exceed| exceed.change),
             flying_pet_stats,
-            launcher_start_factors: None,
+            ..RaceEquipment::default()
         },
     })
 }
@@ -491,21 +580,94 @@ mod tests {
     }
 
     #[test]
+    fn equipment_uses_authored_factory_abilities_and_socket_count() {
+        let base = json!({"attributes":[{"name":"defaultEnchant","value":"703, 0,603"}]});
+        let row = ItemRow {
+            base: Some(&base),
+            localized: None,
+        };
+        assert_eq!(default_factory_abilities(&row).unwrap(), [703, 603]);
+        assert_eq!(enchant_socket_count(Some("2")).unwrap(), 2);
+        assert_eq!(enchant_socket_count(None).unwrap(), 3);
+    }
+
+    #[test]
+    fn p3563_dual_eligibility_matches_stage_ready_cases() {
+        // Native stage at the start of the ready window, at 200 km/h.
+        // See P3563_DRIVING_ALIGNMENT.md and native-dual.json.
+        for mode in [RaceMode::TimeAttack, RaceMode::InfiniteBoost] {
+            assert_eq!(
+                dual_boost_policy(mode, 8., true, "v1", Some(1305), false, true),
+                (true, true)
+            );
+            assert_eq!(
+                dual_boost_policy(mode, 8., true, "v1", Some(1305), false, false),
+                (false, false)
+            );
+            assert_eq!(
+                dual_boost_policy(mode, 8., true, "v1", Some(1305), true, false),
+                (true, true)
+            );
+        }
+        assert_eq!(
+            dual_boost_policy(RaceMode::ItemSolo, 8., true, "v1", Some(1305), true, true),
+            (false, false)
+        );
+        // Standard P2626 1204 records a false body bit and a true global option.
+        assert_eq!(
+            dual_boost_policy(
+                RaceMode::TimeAttack,
+                7.,
+                true,
+                "standard",
+                Some(1204),
+                false,
+                true
+            ),
+            (true, true)
+        );
+    }
+
+    #[test]
     fn automatic_dual_boost_arms_only_for_eligible_models() {
         assert_eq!(
-            dual_boost_policy(RaceMode::TimeAttack, 7., true, "protoXA", Some(1096)),
+            dual_boost_policy(
+                RaceMode::TimeAttack,
+                7.,
+                true,
+                "protoXA",
+                Some(1096),
+                false,
+                true
+            ),
             (true, true)
         );
         assert_eq!(
-            dual_boost_policy(RaceMode::TimeAttack, 7., true, "protoXA", Some(1106)),
+            dual_boost_policy(
+                RaceMode::TimeAttack,
+                7.,
+                true,
+                "protoXA",
+                Some(1106),
+                false,
+                true
+            ),
             (true, true)
         );
         assert_eq!(
-            dual_boost_policy(RaceMode::InfiniteBoost, 7., true, "protoXM", Some(1097)),
+            dual_boost_policy(
+                RaceMode::InfiniteBoost,
+                7.,
+                true,
+                "protoXM",
+                Some(1097),
+                false,
+                true
+            ),
             (true, false)
         );
         assert_eq!(
-            dual_boost_policy(RaceMode::TimeAttack, 6., true, "unknown", None),
+            dual_boost_policy(RaceMode::TimeAttack, 6., true, "unknown", None, false, true),
             (false, false)
         );
     }
