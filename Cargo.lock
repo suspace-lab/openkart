@@ -3272,6 +3272,7 @@ name = "openkart-runtime"
 version = "2.0.0"
 dependencies = [
  "ab_glyph",
+ "bevy_ecs",
  "claxon",
  "fs2",
  "hound",

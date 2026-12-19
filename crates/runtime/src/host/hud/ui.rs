@@ -1135,6 +1135,253 @@ mod tests {
             .unwrap();
     }
 
+    #[test]
+    fn shadow_rank_badge_refreshes_suffix_uv_across_live_rank_changes() {
+        use openkart_native_ui::{tree, tree_paint};
+        use openkart_race_hud::{
+            AttributeKind, DisplayLayout, HudInput, HudStyle, RaceHud,
+            orchestrator::{OverlayNodes, PackNodes},
+            rank::ghost_race_rows,
+        };
+
+        let character = |panel_width: f64,
+                         glyph_width: f64,
+                         glyph_height: f64,
+                         row_width: f64,
+                         font_characters: &str| {
+            json!({
+                "left": 0,
+                "top": 0,
+                "right": panel_width,
+                "fontWidth": glyph_width,
+                "fontHeight": glyph_height,
+                "fontX": 0,
+                "fontY": 0,
+                "spaceOffset": 0,
+                "centerAlign": false,
+                "rightAlign": false,
+                "rowWidth": row_width,
+                "fontCharacters": font_characters
+            })
+        };
+        let source = json!({
+            "root": 1,
+            "defaults": {},
+            "nodes": [
+                {"id":1,"kind":"Window","attrs":[["windowSize","1024 768"]],"children":[2],"meta":{}},
+                {"id":2,"kind":"Container","attrs":[["name","ScreenUI"],["windowRect","fullscreen"]],"children":[3],"meta":{}},
+                {"id":3,"kind":"Container","attrs":[
+                    ["name","openkartRankGroup"],["leftTopWH","0 0 229 80"],
+                    ["align","vcenter"],["adjust","0 -200"]
+                ],"children":[4,5],"meta":{}},
+                {"id":4,"kind":"CharPanel","attrs":[
+                    ["name","openkartRankNumber"],["leftTopWH","24 2 64 80"],
+                    ["texture","big_num"],["fontSize","64 80"],["fontStr","0123456789"],
+                    ["fontPos","0 0"],["text","1"],["allowVertical","true"]
+                ],"children":[],"meta":{
+                    "images":{"big_num":"rank_number_source"},
+                    "imageSizes":{"big_num":[512,160]},
+                    "character":character(64.,64.,80.,512.,"0123456789")
+                }},
+                {"id":5,"kind":"CharPanel","attrs":[
+                    ["name","openkartRankSuffix"],["leftTopWH","83 2 40 28"],
+                    ["texture","st"],["fontSize","40 28"],["fontStr","1230"],
+                    ["fontPos","0 0"],["text","1"],["align","bottom"]
+                ],"children":[],"meta":{
+                    "images":{"st":"rank_suffix_source"},
+                    "imageSizes":{"st":[160,28]},
+                    "character":character(40.,40.,28.,800.,"1230")
+                }}
+            ]
+        });
+        let mut world = bevy_ecs::world::World::new();
+        let tree_id = tree::create(&mut world, &source.to_string()).unwrap();
+        let viewport = [1024., 768., 1024., 768., 1., 0., 0., 0., 1.];
+        let mut frame =
+            tree_paint::advance(&mut world, tree_id, 0., &viewport, &[0; 3], &[]).unwrap();
+        if frame[2] != 0. {
+            let requests: Vec<Value> =
+                serde_json::from_str(&tree_paint::requests(&world, tree_id).unwrap()).unwrap();
+            let response = requests
+                .iter()
+                .map(|request| {
+                    let key = request["key"].as_str().unwrap();
+                    let (image, [width, height]) = match key {
+                        "rank_number_source" => (1001, [512, 160]),
+                        "rank_suffix_source" => (1002, [160, 28]),
+                        _ => panic!("unexpected rank badge source {key}"),
+                    };
+                    json!({
+                        "key":key,"image":image,"width":width,"height":height,
+                        "imageWidth":width,"imageHeight":height,"x":0,"y":0,"premultiplied":0
+                    })
+                })
+                .collect::<Vec<_>>();
+            tree_paint::resolve(&mut world, tree_id, &json!(response).to_string(), &[], &[])
+                .unwrap();
+            frame = tree_paint::advance(&mut world, tree_id, 0., &viewport, &[0; 3], &[]).unwrap();
+        }
+        assert_eq!(
+            frame[2], 0.,
+            "rank images should be resident before cycling"
+        );
+
+        let mut hud = RaceHud::new(
+            HudStyle::Modern,
+            PackNodes::default(),
+            OverlayNodes {
+                rank_number: Some(4),
+                rank_suffix: Some(5),
+                ..Default::default()
+            },
+            Vec::new(),
+        );
+        let layout = DisplayLayout::from_metrics([1024, 768], 1., [1024., 768.], false);
+        let mut node_values = HudNodeValues::default();
+        let mut latest_time = 0.;
+        let mut last_suffix_code = None;
+        for (tick, expected_rank) in [1_u32, 2, 3, 4, 1, 5, 6, 7, 8].into_iter().enumerate() {
+            let mut rank_order = vec![expected_rank];
+            rank_order.extend((1..=8).filter(|rank| *rank != expected_rank));
+            let progress = rank_order
+                .iter()
+                .map(|rank| (10. - f64::from(*rank), None))
+                .collect::<Vec<_>>();
+            let rank = ghost_race_rows(&progress)
+                .into_iter()
+                .find(|(slot, _, _)| *slot == 0)
+                .unwrap()
+                .2;
+            assert_eq!(rank, expected_rank, "simulation rank at sample {tick}");
+            let suffix_code = openkart_race_hud::format::rank_suffix_code(expected_rank);
+            let suffix_changed = last_suffix_code != Some(suffix_code);
+
+            let plan = hud
+                .plan(
+                    &HudInput {
+                        rank,
+                        time_ms: f64::from((tick as u32 + 1) * 16),
+                        ..Default::default()
+                    },
+                    &layout,
+                )
+                .unwrap();
+            for patch in plan.patches {
+                assert_eq!(patch.kind, AttributeKind::Text);
+                node_values
+                    .pending_attrs
+                    .insert((patch.node, patch.attribute_name()), patch.value);
+            }
+            let mut submitted = None;
+            node_values
+                .submit(BTreeMap::new(), |wire| {
+                    let patch: Value = serde_json::from_str(wire).unwrap();
+                    let rows = patch["nodes"].as_array().unwrap();
+                    assert_eq!(
+                        rows.len(),
+                        1 + usize::from(suffix_changed),
+                        "rank nodes must patch according to changed glyphs at sample {tick}: {patch}"
+                    );
+                    assert_eq!(
+                        rows.iter().find(|row| row["id"] == 4).unwrap()["attrsPatch"]["text"],
+                        expected_rank.to_string()
+                    );
+                    let suffix_row = rows.iter().find(|row| row["id"] == 5);
+                    if suffix_changed {
+                        assert_eq!(suffix_row.unwrap()["attrsPatch"]["text"], suffix_code);
+                    } else {
+                        assert!(suffix_row.is_none(), "unchanged suffix should stay cached");
+                    }
+                    tree::patch(&mut world, tree_id, wire)?;
+                    submitted = Some(patch);
+                    Ok(())
+                })
+                .unwrap();
+            assert!(
+                submitted.is_some(),
+                "rank change at sample {tick} must patch"
+            );
+            last_suffix_code = Some(suffix_code);
+
+            latest_time = f64::from((tick as u32 + 1) * 16);
+            frame = tree_paint::advance(&mut world, tree_id, latest_time, &viewport, &[0; 3], &[])
+                .unwrap();
+            assert_eq!(frame[2], 0.);
+            let snapshot = tree_paint::snapshot(&world, tree_id, frame[1] as u32, 0).unwrap();
+            let batches = snapshot.batches();
+            let number = batches
+                .iter()
+                .find(|batch| batch.image == 1001)
+                .expect("rank number render command");
+            assert_eq!(number.bytes.len(), openkart_native_ui::quads::STRIDE);
+            let number_vertices = openkart_native_ui::quads::expand(&number.bytes).unwrap();
+            let number_index = expected_rank as usize;
+            let number_u0 = (number_index % 8) as f32 * 64. / 512.;
+            let number_u1 = number_u0 + 64. / 512.;
+            let number_v0 = (number_index / 8) as f32 * 80. / 160.;
+            let number_v1 = number_v0 + 80. / 160.;
+            assert_eq!(
+                [
+                    number_vertices[2],
+                    number_vertices[3],
+                    number_vertices[26],
+                    number_vertices[27],
+                ],
+                [number_u0, number_v0, number_u1, number_v1],
+                "rank digit UV must follow its cell in the original 512x160 atlas"
+            );
+            assert_eq!(
+                [
+                    number_vertices[0],
+                    number_vertices[1],
+                    number_vertices[12],
+                    number_vertices[13],
+                    number_vertices[24],
+                    number_vertices[25],
+                    number_vertices[36],
+                    number_vertices[37],
+                ],
+                [24., 146., 88., 146., 88., 226., 24., 226.],
+                "rank digit must keep its authored position and 64x80 extent"
+            );
+
+            let suffix = batches
+                .iter()
+                .find(|batch| batch.image == 1002)
+                .expect("suffix render command");
+            assert_eq!(suffix.bytes.len(), openkart_native_ui::quads::STRIDE);
+            let vertices = openkart_native_ui::quads::expand(&suffix.bytes).unwrap();
+            let glyph_index = match suffix_code {
+                "1" => 0,
+                "2" => 1,
+                "3" => 2,
+                "0" => 3,
+                _ => unreachable!(),
+            };
+            let u0 = glyph_index as f32 * 40. / 160.;
+            let u1 = (glyph_index + 1) as f32 * 40. / 160.;
+            assert_eq!(
+                [vertices[2], vertices[3], vertices[26], vertices[27]],
+                [u0, 0., u1, 1.]
+            );
+            assert_eq!(
+                [
+                    vertices[0],
+                    vertices[1],
+                    vertices[12],
+                    vertices[13],
+                    vertices[24],
+                    vertices[25],
+                    vertices[36],
+                    vertices[37],
+                ],
+                [83., 196., 123., 196., 123., 224., 83., 224.],
+                "suffix must keep its authored bottom alignment and 40x28 extent"
+            );
+        }
+        assert_eq!(latest_time, 144.);
+    }
+
     use openkart_native_ui::{
         host_tree::{compile_and_resolve_bounds, FlatTreeBuilder},
         quads::{self, json_f64_array},

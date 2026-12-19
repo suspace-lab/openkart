@@ -119,14 +119,21 @@ mod tests {
 
     #[test]
     fn rank_bindings_follow_ordinal_and_classic_rules() {
-        assert_eq!(rank_suffix(1), "st");
-        assert_eq!(rank_suffix_code(1), "1");
-        assert_eq!(rank_suffix_code(2), "2");
-        assert_eq!(rank_suffix_code(3), "3");
+        for (rank, suffix, code) in [
+            (1, "st", "1"),
+            (2, "nd", "2"),
+            (3, "rd", "3"),
+            (4, "th", "0"),
+            (5, "th", "0"),
+            (6, "th", "0"),
+            (7, "th", "0"),
+            (8, "th", "0"),
+        ] {
+            assert_eq!(rank_suffix(rank), suffix);
+            assert_eq!(rank_suffix_code(rank), code);
+        }
         assert_eq!(rank_suffix_code(11), "0");
         assert_eq!(rank_suffix_code(21), "1");
-        assert_eq!(rank_suffix(2), "nd");
-        assert_eq!(rank_suffix(3), "rd");
         assert_eq!(rank_suffix(11), "th");
         assert_eq!(rank_suffix(21), "st");
         assert_eq!(classic_rank_digit(1), "0");

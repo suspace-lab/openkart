@@ -372,7 +372,7 @@ fn append_overlay_hud_nodes(
                 "CharPanel",
                 &[
                     ("name", "openkartRankNumber"),
-                    ("windowRect", "24 145 88 225"),
+                    ("leftTopWH", "24 2 64 80"),
                     ("texture", "big_num"),
                     ("alphaBlend", "true"),
                     ("fontSize", "64 80"),
@@ -387,12 +387,13 @@ fn append_overlay_hud_nodes(
                 "CharPanel",
                 &[
                     ("name", "openkartRankSuffix"),
-                    ("windowRect", "83 147 123 175"),
+                    ("leftTopWH", "83 2 40 28"),
                     ("texture", "st"),
                     ("alphaBlend", "true"),
                     ("fontSize", "40 28"),
                     ("fontStr", "1230"),
                     ("fontPos", "0 0"),
+                    ("align", "bottom"),
                     ("text", "1"),
                 ],
                 Vec::new(),
@@ -400,7 +401,12 @@ fn append_overlay_hud_nodes(
         ];
         children.push(hud_xml_node(
             "Container",
-            &[("name", "openkartRankGroup"), ("windowRect", "0 0 300 300")],
+            &[
+                ("name", "openkartRankGroup"),
+                ("leftTopWH", "0 0 229 80"),
+                ("align", "vcenter"),
+                ("adjust", "0 -200"),
+            ],
             rank_children,
         ));
     }
@@ -1526,6 +1532,51 @@ pub fn build_solo_hud_document_with_ghost_count(
 mod tests {
     use super::*;
     use crate::assets::AuthoredAssetError;
+
+    #[test]
+    fn modern_rank_overlay_matches_the_p3563_rank_board_geometry_and_glyph_cells() {
+        let mut root = hud_xml_node(
+            "Window",
+            &[],
+            vec![hud_xml_node(
+                "Container",
+                &[("name", "ScreenUI"), ("windowRect", "fullscreen")],
+                Vec::new(),
+            )],
+        );
+        append_overlay_hud_nodes(&mut root, true, SlotStyle::Modern, &[]);
+        let screen = find_xml_mut(&mut root, "ScreenUI").unwrap();
+        let group = screen["children"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|node| xml_attr(node, "name") == Some("openkartRankGroup"))
+            .unwrap();
+        assert_eq!(xml_attr(group, "leftTopWH"), Some("0 0 229 80"));
+        assert_eq!(xml_attr(group, "align"), Some("vcenter"));
+        assert_eq!(xml_attr(group, "adjust"), Some("0 -200"));
+
+        let children = group["children"].as_array().unwrap();
+        let number = children
+            .iter()
+            .find(|node| xml_attr(node, "name") == Some("openkartRankNumber"))
+            .unwrap();
+        assert_eq!(xml_attr(number, "leftTopWH"), Some("24 2 64 80"));
+        assert_eq!(xml_attr(number, "texture"), Some("big_num"));
+        assert_eq!(xml_attr(number, "fontSize"), Some("64 80"));
+        assert_eq!(xml_attr(number, "fontStr"), Some("0123456789"));
+        assert_eq!(xml_attr(number, "allowVertical"), Some("true"));
+
+        let suffix = children
+            .iter()
+            .find(|node| xml_attr(node, "name") == Some("openkartRankSuffix"))
+            .unwrap();
+        assert_eq!(xml_attr(suffix, "leftTopWH"), Some("83 2 40 28"));
+        assert_eq!(xml_attr(suffix, "align"), Some("bottom"));
+        assert_eq!(xml_attr(suffix, "texture"), Some("st"));
+        assert_eq!(xml_attr(suffix, "fontSize"), Some("40 28"));
+        assert_eq!(xml_attr(suffix, "fontStr"), Some("1230"));
+    }
 
     #[test]
     fn p3563_vehicle_art_selects_the_authored_slot_and_boost_families() {
