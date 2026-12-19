@@ -306,7 +306,11 @@ pub(super) fn load_ui_hud(
     }
     doc.source["resources"]["assets"] = Value::Object(assets_map);
     let finish = doc.pack_nodes.finish_nodes();
-    for action in [doc.overlay_nodes.countdown, finish.banner, finish.record].into_iter().flatten() {
+    for action in [doc.overlay_nodes.countdown, finish.banner, finish.record]
+        .into_iter()
+        .flatten()
+        .chain(doc.lap_action_nodes.values().copied())
+    {
         let nodes = doc.source["nodes"]
             .as_array_mut()
             .ok_or("Missing HUD rows")?;
@@ -426,7 +430,8 @@ pub(super) fn load_ui_hud(
         dashboard_clock: None,
         manual_dual_boost: vehicle.manual_dual_boost,
         tree_id,
-
+        lap_action_nodes: doc.lap_action_nodes,
+        active_lap_action: None,
         minimap_bounds,
         minimap_physical: None,
         classic_rank_list,
@@ -624,6 +629,33 @@ where
 }
 
 impl UiHud {
+    pub(super) fn update_lap_action(
+        &mut self,
+        renderer: &mut BevyRenderer,
+        action: Option<(&str, f64)>,
+    ) -> Result<(), String> {
+        let next =
+            action.and_then(|(name, start)| self.lap_action_nodes.get(name).map(|&id| (id, start)));
+        if self.active_lap_action == next {
+            return Ok(());
+        }
+        let mut rows = Vec::new();
+        if let Some((id, _)) = self
+            .active_lap_action
+            .filter(|old| next.is_none_or(|next| old.0 != next.0))
+        {
+            rows.push(json!({"id": id, "attrsPatch": {"visible": "false"}}));
+        }
+        if let Some((id, start)) = next {
+            rows.push(json!({"id": id, "attrsPatch": {"visible": "true", "nativeControlStartMs": start.to_string()}}));
+        }
+        renderer
+            .ui_tree_patch(self.tree_id, &json!({"nodes": rows}).to_string())
+            .map_err(msg)?;
+        self.active_lap_action = next;
+        Ok(())
+    }
+
     pub(super) fn update(
         &mut self,
         renderer: &mut BevyRenderer,

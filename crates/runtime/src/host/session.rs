@@ -65,6 +65,9 @@ pub struct FrameObservation {
     pub slot_count: u32,
     pub slot_disabled: [bool; 3],
     pub finished: bool,
+    pub finish_outcome: Option<openkart_race_hud::finish::FinishOutcome>,
+    pub lap_action: Option<(&'static str, f64)>,
+    pub wrong_way_since: Option<f64>,
     pub revision: FrameRevision,
 }
 
@@ -103,6 +106,9 @@ impl Default for FrameObservation {
             slot_count: 2,
             slot_disabled: [false; 3],
             finished: false,
+            finish_outcome: None,
+            lap_action: None,
+            wrong_way_since: None,
             revision: FrameRevision::default(),
         }
     }
@@ -313,7 +319,7 @@ impl<E: RaceEngine> NativeSession<E> {
             .engine
             .race_engine_advance_binary(self.session, self.race, self.request_id, &packet)
             .map_err(|err| err.to_string())?;
-        let mut obs = decode_race_reply(&reply)?;
+        let mut obs = decode_race_reply_with_feedback(&reply, &self.last)?;
         obs.gauge_full_revision = obs.gauge_full.then_some(obs.revision.simulation);
         if obs.finished && obs.revision.generation == self.last.revision.generation {
             obs.results = obs.results.or(self.last.results);
@@ -389,6 +395,7 @@ impl<E: RaceEngine> NativeSession<E> {
             obs.revision.simulation,
             true,
         );
+        obs.wrong_way_since = None;
         self.pending_cancel = true;
         self.last = obs;
         Ok(&self.last)
@@ -420,6 +427,9 @@ impl<E: RaceEngine> NativeSession<E> {
                 frame.collision = raw[1].max(0.0);
                 frame.steering_collision = raw[2].max(0.0);
                 frame.boost_state = raw[3].max(0.0) as u32;
+                frame.dual_boost = raw[4] as u32;
+                frame.charger = raw[7] != 0.;
+                frame.exceed = raw[8] != 0.;
                 frame.drifting = raw[5] != 0.0;
                 let triangle = raw[6];
                 if triangle >= 0.0 && triangle.is_finite() {
@@ -442,13 +452,20 @@ fn decode_control_reply(
     reply: &[f64],
     previous: &FrameObservation,
 ) -> Result<FrameObservation, String> {
-    let mut obs = decode_race_reply(reply)?;
+    let mut obs = decode_race_reply_with_feedback(reply, previous)?;
     // A control reply may still expose the previous step's receipt at a new revision.
     obs.gauge_full_revision = previous.gauge_full_revision.filter(|_| obs.gauge_full);
     Ok(obs)
 }
 
 fn decode_race_reply(reply: &[f64]) -> Result<FrameObservation, String> {
+    decode_race_reply_with_feedback(reply, &FrameObservation::default())
+}
+
+fn decode_race_reply_with_feedback(
+    reply: &[f64],
+    previous: &FrameObservation,
+) -> Result<FrameObservation, String> {
     if reply.len() < 46 {
         return Err(format!(
             "truncated race binary reply ({} words)",
@@ -469,6 +486,43 @@ fn decode_race_reply(reply: &[f64]) -> Result<FrameObservation, String> {
     let p = &reply[base..];
     let phase = life[0] as u32;
     let countdown_step = life[1] as u32;
+    let same_race = p[2] as u32 == previous.revision.generation;
+    let mut lap_action = previous
+        .lap_action
+        .filter(|_| same_race && !matches!(phase, 3 | 4));
+    let mut wrong_way_since = previous.wrong_way_since.filter(|_| same_race);
+    let mut finish_outcome = previous.finish_outcome.filter(|_| same_race);
+    for action in reply[46..base].chunks_exact(5) {
+        use openkart_race_hud::finish::FinishOutcome;
+        match action[0] {
+            10. => {
+                finish_outcome = Some(if action[1] != 0. {
+                    FinishOutcome::BeatTarget
+                } else {
+                    FinishOutcome::MissedTarget
+                })
+            }
+            11. => lap_action = Some(("finallap", p[5])),
+            12. => {
+                let name = match action[1] {
+                    2. => "2lap",
+                    3. => "3lap",
+                    4. => "4lap",
+                    5. => "5lap",
+                    _ => continue,
+                };
+                lap_action = Some((name, p[5]));
+            }
+            _ => {}
+        }
+    }
+    let effects = p
+        .get(74usize.saturating_add(p[71] as usize)..)
+        .and_then(|tail| tail.get(..(p[72] as usize).saturating_mul(6)))
+        .ok_or("truncated projected frame effects")?;
+    for effect in effects.chunks_exact(6).filter(|effect| effect[0] == 11.) {
+        wrong_way_since = (effect[2] == 1.).then_some(effect[1]);
+    }
     let countdown_seconds = if phase <= 1 {
         4u32.saturating_sub(countdown_step).clamp(0, 3)
     } else {
@@ -515,6 +569,9 @@ fn decode_race_reply(reply: &[f64]) -> Result<FrameObservation, String> {
             (mask & (1 << 25)) != 0,
         ],
         finished,
+        finish_outcome,
+        lap_action,
+        wrong_way_since: wrong_way_since.filter(|_| !finished),
         revision: FrameRevision {
             generation: p[2] as u32,
             simulation: p[3] as u32,
@@ -538,6 +595,62 @@ pub(super) fn results_from_actions(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn projected_feedback_survives_followup_frames_and_clears_on_exit_or_retry() {
+        let mut entry = vec![0.; 46];
+        entry[45] = 1.;
+        entry.extend([12., 2., 0., 0., 0.]);
+        let mut frame = [0.; 74];
+        frame[2] = 1.;
+        frame[5] = 700.;
+        frame[71] = 1.;
+        frame[72] = 2.;
+        entry.extend(frame);
+        entry.extend([123., 4., 600., 0., 0., 0., 0., 11., 650., 1., 0., 0., 0.]);
+        let obs = decode_race_reply(&entry).unwrap();
+        assert_eq!(obs.lap_action, Some(("2lap", 700.)));
+        assert_eq!(obs.wrong_way_since, Some(650.));
+
+        let mut next = vec![0.; 46];
+        frame[71] = 0.;
+        frame[72] = 0.;
+        next.extend(frame);
+        let retained = decode_race_reply_with_feedback(&next, &obs).unwrap();
+        assert_eq!(retained.lap_action, obs.lap_action);
+        assert_eq!(retained.wrong_way_since, obs.wrong_way_since);
+
+        next[46 + 72] = 1.;
+        assert!(decode_race_reply_with_feedback(&next, &obs).is_err());
+        next.extend([11., 800., 0., 0., 0., 0.]);
+        let cleared = decode_race_reply_with_feedback(&next, &obs).unwrap();
+        assert_eq!(cleared.wrong_way_since, None);
+        next[46 + 2] = 2.;
+        let retried = decode_race_reply_with_feedback(&next, &obs).unwrap();
+        assert_eq!(retried.lap_action, None);
+    }
+
+    #[test]
+    fn final_lap_and_finish_music_use_the_lifecycle_actions() {
+        use openkart_race_hud::finish::FinishOutcome;
+        let mut reply = vec![0.; 125];
+        reply[45] = 1.;
+        reply[46] = 11.;
+        reply[51 + 5] = 2500.;
+        let final_lap = decode_race_reply(&reply).unwrap();
+        assert_eq!(final_lap.lap_action, Some(("finallap", 2500.)));
+
+        reply[6] = 3.;
+        reply[46] = 10.;
+        reply[47] = 1.;
+        let finish = decode_race_reply_with_feedback(&reply, &final_lap).unwrap();
+        assert_eq!(finish.lap_action, None);
+        assert_eq!(finish.finish_outcome, Some(FinishOutcome::BeatTarget));
+
+        reply[47] = 0.;
+        let finish = decode_race_reply(&reply).unwrap();
+        assert_eq!(finish.finish_outcome, Some(FinishOutcome::MissedTarget));
+    }
 
     #[test]
     fn control_replies_keep_the_producing_gauge_revision() {

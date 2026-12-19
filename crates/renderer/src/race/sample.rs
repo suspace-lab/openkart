@@ -99,7 +99,7 @@ pub(crate) fn live_actor_motion(v: &[f64], flags: &[f64], packet: &[f64]) -> [f6
         v[32 + 35],
         flags[6],
         packet[6],
-        0.,
+        f64::from(v[281] != 0.),
         flags[22],
         v[32 + 59],
         packet[13],
@@ -261,15 +261,18 @@ mod tests {
             let packet = [0.; 31];
             numbers[32 + 52] = 12.;
             numbers[387] = 0.7;
+            numbers[281] = 1.;
             numbers[32 + 25] = transient;
             numbers[32 + 31] = envelope;
             let live = live_actor_motion(&numbers, &flags, &packet);
             let mut archived = sample();
             archived[31] = 12.;
             archived[33] = transient;
+            archived[37] = 1.;
             archived[51] = 0.7;
             let (actor, _) = prepare(&archived, &camera(), &[800., 600.]).unwrap();
             assert_eq!(live[..3], actor[..3]);
+            assert_eq!(live[6], actor[6]);
             assert_eq!(live[2], transient);
             assert_ne!(live[2], envelope);
         }

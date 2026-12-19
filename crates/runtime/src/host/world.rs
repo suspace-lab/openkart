@@ -21,7 +21,9 @@ use crate::{
 use openkart_renderer::{
     race_camera_binding::{RaceCameraPlan, READY_CAMERA_PATH},
     race_environment::RaceEnvironmentPlan,
-    race_frame_presentation::{append_warp_bars, FrameCapabilities, FramePass, FrameSettings, RaceWorldLook},
+    race_frame_presentation::{
+        append_warp_bars, ActionWindows, FrameCapabilities, FramePass, FrameSettings, RaceWorldLook,
+    },
     race_track_events::{RaceTrackEventPlan, TrackEventTemplate, TRACK_EVENT_TEXTURE_ROOT},
     race_vehicle::{
         BoostBlurPlan, BoosterSource, DrivingFxAssets, DrivingFxPlan,
@@ -579,6 +581,7 @@ impl WorldScene {
                 smaa: true,
                 hud_depth: true,
                 race_hud: white_image.is_some(),
+                action_windows: white_image.is_some(),
                 packed_pause_menu: self.hud.has_pause_menu(),
                 warp_bars: white_image.is_some(),
                 finish_bars: white_image.is_some(),
@@ -632,8 +635,10 @@ impl WorldScene {
                 continue;
             }
             match pass {
-                FramePass::Hud { .. } => {
-                    self.hud.prepare(renderer, client, obs, &frame, time_ms, metrics, total_laps)?;
+                FramePass::Hud { actions, .. } => {
+                    self.hud.prepare(
+                        renderer, client, obs, &frame, actions, time_ms, metrics, total_laps,
+                    )?;
                     self.hud.prepare_classic_rider(
                         renderer,
                         (self.view, self.driver_actor),
@@ -647,7 +652,16 @@ impl WorldScene {
                 }
                 FramePass::NativeUi { .. } => {
                     if !hud_prepared {
-                        self.hud.prepare(renderer, client, obs, &frame, time_ms, metrics, total_laps)?;
+                        self.hud.prepare(
+                            renderer,
+                            client,
+                            obs,
+                            &frame,
+                            ActionWindows::Hidden,
+                            time_ms,
+                            metrics,
+                            total_laps,
+                        )?;
                     }
                     self.hud.emit_tree(self.target, &mut commands, &mut floats, &mut semantics);
                 }

@@ -225,6 +225,28 @@ pub(super) fn load_classic_finish(
     load_classic_action(renderer, client, session, "finish", openkart_race_hud::assets::CLASSIC_FINISH_SCENES)
 }
 
+pub(super) fn load_feedback_action(
+    renderer: &mut BevyRenderer,
+    client: &mut Client<'_>,
+    session: u32,
+    name: &str,
+) -> Option<ClassicAction> {
+    let localized = format!("stage_/common/action/{name}@zz.1s");
+    let plain = format!("stage_/common/action/{name}.1s");
+    let paths = if name == "wrongway" {
+        [&*plain, &*localized]
+    } else {
+        [&*localized, &*plain]
+    };
+    match load_classic_action(renderer, client, session, name, &paths) {
+        Ok(action) => Some(action),
+        Err(error) => {
+            eprintln!("race action {name} unavailable: {error}");
+            None
+        }
+    }
+}
+
 fn load_classic_action(
     renderer: &mut BevyRenderer,
     client: &mut Client<'_>,
@@ -290,6 +312,19 @@ impl ClassicAction {
         let now = presentation.timing.time_ms;
         let start = presentation.finish.and_then(|finish| finish.classic_action_start(now, self.duration));
         self.update(renderer, now, start)
+    }
+
+    pub(super) fn update_feedback(
+        &mut self,
+        renderer: &mut BevyRenderer,
+        now: f64,
+        start: Option<f64>,
+    ) -> Result<(), String> {
+        self.update(
+            renderer,
+            now,
+            start.filter(|&start| now >= start && now < start + self.duration),
+        )
     }
 
     fn update(&mut self, renderer: &mut BevyRenderer, now: f64, start: Option<f64>) -> Result<(), String> {

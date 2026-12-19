@@ -657,6 +657,10 @@ impl Desktop {
         let mut audio = AudioEngine::load(
             client,
             &self.race.ids[0],
+            boot.vehicle_presentation["engineSound"]
+                .as_str()
+                .unwrap_or_default(),
+            boot.engine_grade,
             self.audio_config.clone(),
             self.screenshot.is_some() && !self.capture_script.audio,
         );

@@ -24,6 +24,8 @@ fn has_frame(table: &Value, name: &str) -> bool {
     })
 }
 
+pub const LAP_ACTIONS: [&str; 5] = ["finallap", "2lap", "3lap", "4lap", "5lap"];
+
 pub struct HudUiDocument {
     pub stage_path: String,
     pub solo_boost_template: Option<&'static str>,
@@ -43,6 +45,7 @@ pub struct HudUiDocument {
     pub asset_tokens: Vec<String>,
     pub pack_nodes: PackNodes,
     pub overlay_nodes: OverlayNodes,
+    pub lap_action_nodes: BTreeMap<&'static str, u32>,
     pub screen_groups: Vec<ScreenGroupMeta>,
     pub presentation_nodes: HudPresentationNodes,
     pub pause_buttons: crate::presentation::PauseButtons,
@@ -728,10 +731,13 @@ pub fn build_solo_hud_document_with_vehicle_art(
         let windows = actions["children"]
             .as_array_mut()
             .ok_or_else(|| format!("{path}: missing action windows"))?;
-        windows.retain(|node| node["name"] == "ControlWindow" && matches!(
-            xml_attr(node, "name"),
-            Some("start@zz" | "finish@zz" | "newRecord@zz")
-        ));
+        windows.retain(|node| {
+            node["name"] == "ControlWindow"
+                && xml_attr(node, "name").is_some_and(|name| {
+                    matches!(name, "start@zz" | "finish@zz" | "newRecord@zz")
+                        || LAP_ACTIONS.contains(&name.trim_end_matches("@zz"))
+                })
+        });
         if windows.iter().filter(|node| xml_attr(node, "name") == Some("start@zz")).count() != 1 {
             return Err(format!("{path}: expected one start action window").into());
         }
@@ -739,6 +745,12 @@ pub fn build_solo_hud_document_with_vehicle_art(
             let name = match xml_attr(window, "name") {
                 Some("finish@zz") => "openkartFinishWindow",
                 Some("newRecord@zz") => "openkartRecordWindow",
+                Some(name) if LAP_ACTIONS.contains(&name.trim_end_matches("@zz")) => {
+                    let name = name.trim_end_matches("@zz").to_owned();
+                    set_xml_attr(window, "visible", "false");
+                    set_xml_attr(window, "name", &name);
+                    continue;
+                }
                 _ => continue,
             };
             set_xml_attr(window, "name", name);
@@ -1056,6 +1068,20 @@ pub fn build_solo_hud_document_with_vehicle_art(
             });
         }
     }
+    let lap_action_nodes: BTreeMap<_, _> = LAP_ACTIONS
+        .into_iter()
+        .filter_map(|name| builder.first_named(name).map(|node| (name, node)))
+        .filter(|_| modern_layout)
+        .collect();
+    for (&name, &node) in &lap_action_nodes {
+        screen_groups.push(ScreenGroupMeta {
+            node,
+            name: name.into(),
+            ancestors: builder.ancestors(node),
+            anchor: Some("center"),
+            requirement: Requirement::Optional,
+        });
+    }
     let countdown = builder.first_named("start@zz");
     let pause = builder.first_named("pause");
     let presentation_nodes = HudPresentationNodes {
@@ -1332,6 +1358,7 @@ pub fn build_solo_hud_document_with_vehicle_art(
         asset_tokens,
         pack_nodes,
         overlay_nodes,
+        lap_action_nodes,
         screen_groups,
         presentation_nodes,
         pause_buttons,

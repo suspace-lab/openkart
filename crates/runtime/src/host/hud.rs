@@ -26,7 +26,7 @@ use openkart_race_hud::{
     DisplayLayout, HudGroup, HudInput, HudStyle, RaceHud, Rect,
 };
 use openkart_renderer::{
-    race_frame_presentation::NormalRaceFrame, resources::ResourceAsset, BevyRenderer, RuntimeError,
+    race_frame_presentation::{ActionWindows, NormalRaceFrame}, resources::ResourceAsset, BevyRenderer, RuntimeError,
 };
 use openkart_resources::{binary_xml, text_xml, Reader};
 use serde::Deserialize;
@@ -115,6 +115,8 @@ struct MinimapHud {
 
 struct UiHud {
     tree_id: u32,
+    lap_action_nodes: BTreeMap<&'static str, u32>,
+    active_lap_action: Option<(u32, f64)>,
 
     minimap_bounds: Option<[f64; 4]>,
     minimap_physical: Option<[f64; 4]>,
@@ -164,6 +166,8 @@ pub struct HudRenderer {
     last_gauge_full_revision: Option<u32>,
     classic_start: Option<scene::ClassicAction>,
     classic_finish: Option<scene::ClassicAction>,
+    lap_scenes: BTreeMap<&'static str, scene::ClassicAction>,
+    wrong_way: Option<scene::ClassicAction>,
     classic_rider: Option<ClassicRider>,
 }
 
@@ -294,6 +298,19 @@ impl HudRenderer {
         } else {
             Some(scene::load_classic_finish(renderer, client, session)?)
         };
+        let wrong_way = scene::load_feedback_action(renderer, client, session, "wrongway");
+        let lap_scenes = if modern_layout {
+            BTreeMap::new()
+        } else {
+            openkart_race_hud::document::LAP_ACTIONS
+                .into_iter()
+                .filter(|&name| name != "5lap")
+                .filter_map(|name| {
+                    scene::load_feedback_action(renderer, client, session, name)
+                        .map(|scene| (name, scene))
+                })
+                .collect()
+        };
         if diagnostics {
             eprintln!(
                 "hud loaded: minimap={} minimap_bounds={:?} boost={} ui=true",
@@ -311,6 +328,8 @@ impl HudRenderer {
             last_gauge_full_revision: None,
             classic_start,
             classic_finish,
+            lap_scenes,
+            wrong_way,
             classic_rider: None,
         })
     }
@@ -325,6 +344,7 @@ impl HudRenderer {
         client: &mut Client<'_>,
         obs: &FrameObservation,
         frame: &NormalRaceFrame,
+        actions: ActionWindows,
         time_ms: f64,
         metrics: ViewportMetrics,
         total_laps: u32,
@@ -338,7 +358,29 @@ impl HudRenderer {
         if let Some(finish) = &mut self.classic_finish {
             finish.update_finish(renderer, presentation)?;
         }
+        let now = presentation.timing.time_ms;
+        let lap_action = obs
+            .lap_action
+            .filter(|_| actions == ActionWindows::Visible && !obs.finished);
+        for (name, scene) in &mut self.lap_scenes {
+            scene.update_feedback(
+                renderer,
+                now,
+                lap_action
+                    .filter(|(active, _)| active == name)
+                    .map(|(_, start)| start),
+            )?;
+        }
+        if let Some(wrong_way) = &mut self.wrong_way {
+            wrong_way.update_feedback(
+                renderer,
+                now,
+                obs.wrong_way_since
+                    .filter(|_| actions != ActionWindows::Hidden),
+            )?;
+        }
         if let Some(ui) = &mut self.ui {
+            ui.update_lap_action(renderer, lap_action)?;
             request_gauge_full = ui.update(
                 renderer,
                 client,
@@ -443,6 +485,9 @@ impl HudRenderer {
                 }
             }
         }
+        for action in self.lap_scenes.values().chain(self.wrong_way.iter()) {
+            action.emit(target, &ui.layout, commands);
+        }
         Ok(())
     }
 
@@ -476,6 +521,12 @@ impl HudRenderer {
         }
         if let Some(finish) = self.classic_finish.take() {
             finish.dispose(renderer);
+        }
+        for action in std::mem::take(&mut self.lap_scenes)
+            .into_values()
+            .chain(self.wrong_way.take())
+        {
+            action.dispose(renderer);
         }
         if let Some(boost) = self.boost.take() {
             let _ = renderer.hud_scene_remove(boost.group_id);

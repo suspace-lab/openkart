@@ -10,6 +10,7 @@
 use crate::assets::{parse_pack_document, Client};
 use crate::host::session::FrameObservation;
 use crate::options::AudioConfig;
+use openkart_race_hud::finish::{FinishOutcome, ResultMusic, ResultMusicBank};
 use rodio::{
     buffer::SamplesBuffer, mixer::Mixer, DeviceSinkBuilder, MixerDeviceSink, Player, Source,
 };
@@ -164,6 +165,13 @@ pub struct AudioFrame {
     pub speed_kmh: f64,
     pub drifting: bool,
     pub boost_state: u32,
+    pub dual_boost: u32,
+    pub charger: bool,
+    pub exceed: bool,
+    pub time_ms: u32,
+    pub race_generation: u32,
+    pub finish_outcome: Option<FinishOutcome>,
+    pub wrong_way_since: Option<f64>,
     pub collision: f64,
     pub steering_collision: f64,
     pub road_sound: Option<String>,
@@ -182,17 +190,16 @@ impl AudioFrame {
             speed: obs.speed_kmh.max(0.0),
             speed_kmh: obs.speed_kmh.max(0.0),
             drifting: false,
-            boost_state: 0,
-            collision: 0.0,
-            steering_collision: 0.0,
-            road_sound: None,
+            time_ms: obs.time_ms as u32,
+            race_generation: obs.revision.generation,
+            finish_outcome: obs.finish_outcome,
+            wrong_way_since: obs.wrong_way_since,
             countdown_step: obs.countdown_step,
             phase: obs.phase,
             lap: obs.lap,
             total_laps,
             finished: obs.finished,
-            paused: false,
-            reset: false,
+            ..Self::default()
         }
     }
 }
@@ -207,20 +214,24 @@ pub enum AudioEvent {
     Finish,
     DriftStart,
     DriftStop,
-    BoostStart,
-    Collision { strength: f64 },
+    ResultMusic(FinishOutcome),
+    WrongWay(bool),
+    Collision { strength: f64, time_ms: u32 },
+    SteeringCollision { gain: f64 },
+    Retry,
     Reset,
 }
 
 /// Pure transition planner shared by the desktop engine and unit tests.
 #[derive(Debug, Clone, Default)]
 pub struct AudioDirector {
+    race_generation: Option<u32>,
     prev_countdown_step: u32,
     prev_phase: u32,
     prev_lap: u32,
     prev_finished: bool,
     prev_drifting: bool,
-    prev_boost: bool,
+    wrong_way_since: Option<f64>,
     go_played: bool,
 }
 
@@ -228,14 +239,26 @@ impl AudioDirector {
     /// Emit a single reset cue while keeping race-level progress tracking.
     pub fn force_reset(&mut self) -> Vec<AudioEvent> {
         self.prev_drifting = false;
-        self.prev_boost = false;
+        self.wrong_way_since = None;
         vec![AudioEvent::Reset]
     }
 
     pub fn frame(&mut self, frame: &AudioFrame) -> Vec<AudioEvent> {
         let mut events = Vec::new();
+        if self
+            .race_generation
+            .is_some_and(|generation| generation != frame.race_generation)
+        {
+            *self = Self::default();
+            events.push(AudioEvent::Retry);
+        }
+        self.race_generation = Some(frame.race_generation);
         if frame.reset {
-            events.push(AudioEvent::Reset);
+            events.extend(self.force_reset());
+        }
+        if frame.wrong_way_since != self.wrong_way_since {
+            events.push(AudioEvent::WrongWay(frame.wrong_way_since.is_some()));
+            self.wrong_way_since = frame.wrong_way_since;
         }
         if frame.countdown_step > self.prev_countdown_step {
             let previous = self.prev_countdown_step;
@@ -254,6 +277,9 @@ impl AudioDirector {
         }
         if frame.finished && !self.prev_finished {
             events.push(AudioEvent::Finish);
+            if let Some(outcome) = frame.finish_outcome {
+                events.push(AudioEvent::ResultMusic(outcome));
+            }
         } else if frame.lap > self.prev_lap && frame.lap > 1 && !frame.finished {
             if frame.total_laps > 0 && frame.lap >= frame.total_laps {
                 events.push(AudioEvent::FinalLap);
@@ -261,7 +287,6 @@ impl AudioDirector {
                 events.push(AudioEvent::Lap);
             }
         }
-        let boost_active = matches!(frame.boost_state, 1 | 2 | 3 | 4 | 13 | 14 | 15 | 18);
         if !frame.reset {
             if frame.drifting != self.prev_drifting {
                 events.push(if frame.drifting {
@@ -270,13 +295,15 @@ impl AudioDirector {
                     AudioEvent::DriftStop
                 });
             }
-            if boost_active && !self.prev_boost {
-                events.push(AudioEvent::BoostStart);
-            }
-            let collision = frame.collision.max(frame.steering_collision * 0.5).max(0.0);
-            if collision > 0.0 {
+            if frame.collision > 0.0 {
                 events.push(AudioEvent::Collision {
-                    strength: collision,
+                    strength: frame.collision,
+                    time_ms: frame.time_ms,
+                });
+            }
+            if frame.steering_collision > 0.0 {
+                events.push(AudioEvent::SteeringCollision {
+                    gain: frame.steering_collision,
                 });
             }
         }
@@ -285,7 +312,6 @@ impl AudioDirector {
         self.prev_lap = frame.lap;
         self.prev_finished = frame.finished;
         self.prev_drifting = frame.drifting;
-        self.prev_boost = boost_active;
         events
     }
 }
@@ -328,6 +354,8 @@ impl AudioEngine {
     pub(crate) fn load(
         client: &mut Client<'_>,
         track_id: &str,
+        engine: &str,
+        grade: u16,
         config: AudioConfig,
         headless: bool,
     ) -> Self {
@@ -345,7 +373,7 @@ impl AudioEngine {
             };
         }
         Self::from_bank(
-            AudioBank::load(client, track_id),
+            AudioBank::load(client, track_id, engine, grade),
             track_id,
             config,
             open_output,
@@ -415,7 +443,6 @@ impl AudioEngine {
         if self.output.is_none() {
             return;
         }
-        let events = self.director.frame(frame);
         let Some(output) = self.output.as_mut() else {
             return;
         };
@@ -425,8 +452,11 @@ impl AudioEngine {
         }
         output.set_paused(false);
         output.update_frame(frame, &self.config);
-        for event in events {
+        for event in self.director.frame(frame) {
             output.play_event(&event, &self.config);
+        }
+        if !frame.reset {
+            output.update_propulsion(frame, self.config.fx_gain());
         }
     }
 
@@ -480,7 +510,14 @@ enum ClipKind {
     Finish,
     Motor,
     Drift,
-    Boost,
+    Boost(u32),
+    DualReady,
+    DualBoost,
+    Charger,
+    Exceed,
+    WrongWay,
+    Win,
+    Lose,
     Collision,
     Reset,
 }
@@ -496,8 +533,9 @@ struct AudioBank {
 }
 
 impl AudioBank {
-    fn load(client: &mut Client<'_>, track_id: &str) -> Self {
+    fn load(client: &mut Client<'_>, track_id: &str, engine: &str, grade: u16) -> Self {
         let mut bank = Self::default();
+        let booster_delivery = !["castle_I01", "nymph_I01", "nymph_I02"].contains(&track_id);
         let metadata = load_track_metadata(client, track_id, &mut bank.issues);
         let mut entries = Vec::new();
         for prefix in [
@@ -550,11 +588,75 @@ impl AudioBank {
             (ClipKind::Finish, paths.finish.as_deref()),
             (ClipKind::Motor, paths.motor.as_deref()),
             (ClipKind::Drift, paths.drift.as_deref()),
-            (ClipKind::Boost, paths.boost.as_deref()),
+            (
+                ClipKind::WrongWay,
+                find_fixed(
+                    &entries,
+                    &["sound_/fx/etc/wrongway.flac", "sound_/fx/etc/wrongway.ogg"],
+                )
+                .as_deref(),
+            ),
             (ClipKind::Collision, paths.collision.as_deref()),
             (ClipKind::Reset, paths.reset.as_deref()),
         ] {
             if let Some(clip) = path.and_then(|path| load_clip(client, path, &mut bank.issues)) {
+                bank.clips.insert(kind, clip);
+            }
+        }
+        let engine_path = |name: &str| format!("sound_/fx/kart/engine_{engine}/{name}.ogg");
+        let common_path = |name: &str| format!("sound_/fx/kart/engine_common/{name}.ogg");
+        let effects = [
+            (ClipKind::Boost(1), "boosterStart", true),
+            (ClipKind::Boost(2), "boosterDrift", true),
+            (ClipKind::Boost(3), "booster", true),
+            (ClipKind::Boost(13), "boosterZone", true),
+            (ClipKind::Boost(14), "boosterJumpZone", true),
+            (ClipKind::Boost(15), "boosterDelivery", booster_delivery),
+            (ClipKind::Boost(18), "boosterPlay", true),
+            (ClipKind::DualReady, "dualBoosterReady", grade >= 7),
+            (ClipKind::DualBoost, "dualBooster", grade >= 7),
+            (ClipKind::Charger, "charger", grade == 9),
+            (ClipKind::Exceed, "exceed", grade >= 8),
+        ];
+        for (kind, name, _) in effects.into_iter().filter(|(_, _, enabled)| *enabled) {
+            let selected =
+                find_fixed(&entries, &[&engine_path(name), &common_path(name)]).or_else(|| {
+                    (kind == ClipKind::Boost(1))
+                        .then(|| paths.boost.clone())
+                        .flatten()
+                });
+            if let Some(clip) = selected.and_then(|path| load_clip(client, &path, &mut bank.issues))
+            {
+                bank.clips.insert(kind, clip);
+            }
+        }
+        let music_bank = if client.is_p3563() {
+            ResultMusicBank::P3563
+        } else {
+            ResultMusicBank::Classic
+        };
+        for (outcome, kind) in [
+            (FinishOutcome::BeatTarget, ClipKind::Win),
+            (FinishOutcome::MissedTarget, ClipKind::Lose),
+        ] {
+            let path = match outcome.cue(music_bank).music {
+                ResultMusic::Exact { path } => find_fixed(&entries, &[path]),
+                ResultMusic::Numbered {
+                    directory,
+                    prefix,
+                    extension,
+                } => entries
+                    .iter()
+                    .find(|path| {
+                        canonical_path(path)
+                            .strip_prefix(&format!("{directory}/{prefix}"))
+                            .is_some_and(|name| {
+                                !name.contains('/') && name.ends_with(&format!(".{extension}"))
+                            })
+                    })
+                    .cloned(),
+            };
+            if let Some(clip) = path.and_then(|path| load_clip(client, &path, &mut bank.issues)) {
                 bank.clips.insert(kind, clip);
             }
         }
@@ -647,6 +749,18 @@ struct AudioOutput {
     _device: Option<MixerDeviceSink>,
     one_shots: Vec<Player>,
     finish: Option<Player>,
+    wrong_way: Option<Player>,
+    collision: Option<Player>,
+    last_collision: Option<u32>,
+    boost: Option<Player>,
+    boost_state: u32,
+    dual: Option<Player>,
+    dual_mode: u8,
+    dual_state: u32,
+    charger: Option<Player>,
+    charger_active: bool,
+    exceed: Option<Player>,
+    exceed_active: bool,
     bank: AudioBank,
     bgm: Option<Player>,
     motor: Option<Player>,
@@ -677,6 +791,18 @@ impl AudioOutput {
             paused: false,
             one_shots: Vec::new(),
             finish: None,
+            wrong_way: None,
+            collision: None,
+            last_collision: None,
+            boost: None,
+            boost_state: 0,
+            dual: None,
+            dual_mode: 0,
+            dual_state: 0,
+            charger: None,
+            charger_active: false,
+            exceed: None,
+            exceed_active: false,
         }
     }
 
@@ -693,6 +819,12 @@ impl AudioOutput {
             .chain(self.road.iter())
             .chain(self.one_shots.iter())
             .chain(self.finish.iter())
+            .chain(self.wrong_way.iter())
+            .chain(self.collision.iter())
+            .chain(self.boost.iter())
+            .chain(self.dual.iter())
+            .chain(self.charger.iter())
+            .chain(self.exceed.iter())
         {
             if paused {
                 player.pause();
@@ -709,6 +841,12 @@ impl AudioOutput {
             player.set_volume(bgm_gain);
         }
         let fx = config.fx_gain();
+        if self.motor.is_none() {
+            self.motor = self
+                .bank
+                .clip(ClipKind::Motor)
+                .map(|clip| new_loop_player(&self.mixer, clip));
+        }
         if let Some(player) = &self.motor {
             if fx > 0.0 {
                 let speed = frame.speed.max(0.0);
@@ -769,41 +907,163 @@ impl AudioOutput {
         }
     }
 
+    fn update_propulsion(&mut self, frame: &AudioFrame, gain: f32) {
+        let state = frame.boost_state;
+        let dual = frame.dual_boost;
+        if state != self.boost_state || dual != self.dual_state {
+            if state != self.boost_state
+                && state != 10
+                && !(self.boost_state == 10 && matches!(state, 3 | 4) && dual == 4)
+            {
+                stop_player(&mut self.boost);
+                let clip = self
+                    .bank
+                    .clip(ClipKind::Boost(if state == 4 { 3 } else { state }));
+                self.boost = clip.map(|clip| {
+                    // Normal nitro has a sustained voice. The other states use their authored cues.
+                    let player = if matches!(state, 3 | 4) {
+                        new_loop_player(&self.mixer, clip)
+                    } else {
+                        new_clip_player(&self.mixer, clip, gain * BOOST_MIX)
+                    };
+                    player.set_volume(gain * BOOST_MIX);
+                    player
+                });
+            }
+            if state == 10 && self.dual_mode != 3 {
+                stop_player(&mut self.dual);
+                self.dual = self.voice(ClipKind::DualBoost, gain * BOOST_MIX);
+                self.dual_mode = if self.dual.is_some() { 3 } else { 0 };
+            } else if state != 10 {
+                if self.dual_mode == 3 {
+                    stop_player(&mut self.dual);
+                    self.dual_mode = 0;
+                }
+                if dual == 6 && self.dual_mode == 0 {
+                    self.dual = self.voice(ClipKind::DualReady, gain * BOOST_MIX);
+                    self.dual_mode = u8::from(self.dual.is_some());
+                }
+            }
+            self.boost_state = state;
+            self.dual_state = dual;
+        }
+        if frame.charger != self.charger_active {
+            stop_player(&mut self.charger);
+            self.charger = frame
+                .charger
+                .then(|| self.voice(ClipKind::Charger, gain * BOOST_MIX))
+                .flatten();
+            self.charger_active = frame.charger;
+        }
+        if frame.exceed != self.exceed_active {
+            stop_player(&mut self.exceed);
+            self.exceed = frame
+                .exceed
+                .then(|| self.voice(ClipKind::Exceed, gain * BOOST_MIX))
+                .flatten();
+            self.exceed_active = frame.exceed;
+        }
+    }
+
+    fn clear_feedback(&mut self) {
+        for slot in [
+            &mut self.boost,
+            &mut self.dual,
+            &mut self.charger,
+            &mut self.exceed,
+            &mut self.collision,
+            &mut self.wrong_way,
+        ] {
+            stop_player(slot);
+        }
+        self.boost_state = 0;
+        self.dual_state = 0;
+        self.dual_mode = 0;
+        self.charger_active = false;
+        self.exceed_active = false;
+    }
+
     fn play_event(&mut self, event: &AudioEvent, config: &AudioConfig) {
         let fx = config.fx_gain();
-        if fx <= 0.0 {
-            return;
-        }
-        match event {
+        match *event {
+            AudioEvent::Retry => {
+                self.clear_feedback();
+                self.last_collision = None;
+                stop_player(&mut self.bgm);
+                stop_player(&mut self.finish);
+                for voice in self.one_shots.drain(..) {
+                    voice.stop();
+                }
+                self.bgm = self.bank.bgm.as_ref().map(|clip| {
+                    let player = new_loop_player(&self.mixer, clip);
+                    player.set_volume(config.bgm_gain());
+                    player
+                });
+            }
+            AudioEvent::ResultMusic(outcome) => {
+                let kind = match outcome {
+                    FinishOutcome::BeatTarget => ClipKind::Win,
+                    FinishOutcome::MissedTarget => ClipKind::Lose,
+                };
+                if let Some(player) = self.voice(kind, config.bgm_gain()) {
+                    stop_player(&mut self.bgm);
+                    self.bgm = Some(player);
+                }
+            }
             AudioEvent::CountdownBeep => self.play_clip(ClipKind::Countdown, fx),
             AudioEvent::CountdownGo => self.play_clip(ClipKind::Go, fx),
             AudioEvent::Lap => self.play_clip(ClipKind::Lap, fx),
             AudioEvent::FinalLap => self.play_clip(ClipKind::FinalLap, fx),
             AudioEvent::Finish => self.play_clip(ClipKind::Finish, fx),
-            AudioEvent::BoostStart => self.play_clip(ClipKind::Boost, fx * BOOST_MIX),
-            AudioEvent::Collision { strength } => {
-                let gain = ((strength * 0.1) as f32).clamp(0.1, 1.0) * fx * COLLISION_MIX;
-                self.play_clip(ClipKind::Collision, gain.clamp(0.0, 1.0));
+            AudioEvent::WrongWay(active) => {
+                stop_player(&mut self.wrong_way);
+                if active {
+                    self.wrong_way = self.voice(ClipKind::WrongWay, fx);
+                }
             }
-            AudioEvent::Reset => self.play_clip(ClipKind::Reset, fx),
+            AudioEvent::Collision { strength, time_ms } => {
+                if self.collision.as_ref().is_none_or(Player::empty)
+                    && self
+                        .last_collision
+                        .is_none_or(|last| time_ms.wrapping_sub(last) > 2000)
+                {
+                    let gain = (strength * 0.1).clamp(0.1, 1.0) as f32 * fx * COLLISION_MIX;
+                    self.collision = self.voice(ClipKind::Collision, gain);
+                    if self.collision.is_some() {
+                        self.last_collision = Some(time_ms);
+                    }
+                }
+            }
+            AudioEvent::SteeringCollision { gain } => {
+                if fx > 0.0 {
+                    stop_player(&mut self.motor);
+                    self.play_clip(ClipKind::Collision, gain as f32 * fx * COLLISION_MIX);
+                }
+            }
+            AudioEvent::Reset => {
+                self.clear_feedback();
+                self.play_clip(ClipKind::Reset, fx);
+            }
             AudioEvent::DriftStart | AudioEvent::DriftStop => {}
         }
     }
 
-    fn play_clip(&mut self, kind: ClipKind, gain: f32) {
+    fn voice(&self, kind: ClipKind, gain: f32) -> Option<Player> {
         if gain <= 0.0 {
-            return;
+            return None;
         }
-        let Some(clip) = self.bank.clip(kind) else {
-            return;
-        };
-        let player = Player::connect_new(&self.mixer);
-        player.set_volume(gain.min(1.0));
-        player.append(clip.clone());
-        if kind == ClipKind::Finish {
-            self.finish = Some(player);
-        } else {
-            self.one_shots.push(player);
+        self.bank
+            .clip(kind)
+            .map(|clip| new_clip_player(&self.mixer, clip, gain))
+    }
+
+    fn play_clip(&mut self, kind: ClipKind, gain: f32) {
+        if let Some(player) = self.voice(kind, gain) {
+            if kind == ClipKind::Finish {
+                self.finish = Some(player);
+            } else {
+                self.one_shots.push(player);
+            }
         }
     }
 
@@ -816,6 +1076,12 @@ impl AudioOutput {
             .chain(self.road.iter())
             .chain(self.one_shots.iter())
             .chain(self.finish.iter())
+            .chain(self.wrong_way.iter())
+            .chain(self.collision.iter())
+            .chain(self.boost.iter())
+            .chain(self.dual.iter())
+            .chain(self.charger.iter())
+            .chain(self.exceed.iter())
         {
             player.stop();
         }
@@ -828,6 +1094,19 @@ fn open_output(bank: AudioBank) -> Result<AudioOutput, String> {
         .map_err(|err| err.to_string())?;
     opened.log_on_drop(false);
     Ok(AudioOutput::new(opened.mixer().clone(), Some(opened), bank))
+}
+
+fn stop_player(slot: &mut Option<Player>) {
+    if let Some(player) = slot.take() {
+        player.stop();
+    }
+}
+
+fn new_clip_player(mixer: &Mixer, clip: &SamplesBuffer, gain: f32) -> Player {
+    let player = Player::connect_new(mixer);
+    player.set_volume(gain.min(1.0));
+    player.append(clip.clone());
+    player
 }
 
 fn new_loop_player(mixer: &Mixer, clip: &SamplesBuffer) -> Player {
@@ -1474,7 +1753,7 @@ mod tests {
     }
 
     #[test]
-    fn director_emits_countdown_lap_finish_drift_boost_and_collision_edges() {
+    fn director_emits_countdown_lap_finish_drift_and_collision_edges() {
         let mut director = AudioDirector::default();
         let frame = |step: u32, phase: u32| AudioFrame {
             countdown_step: step,
@@ -1517,17 +1796,136 @@ mod tests {
         assert_eq!(director.frame(&drifting), vec![AudioEvent::DriftStart]);
         drifting.drifting = false;
         assert_eq!(director.frame(&drifting), vec![AudioEvent::DriftStop]);
-        drifting.boost_state = 1;
-        assert_eq!(director.frame(&drifting), vec![AudioEvent::BoostStart]);
         assert!(director.frame(&drifting).is_empty());
         drifting.collision = 15.0;
         assert_eq!(
             director.frame(&drifting),
-            vec![AudioEvent::Collision { strength: 15.0 }]
+            vec![AudioEvent::Collision {
+                strength: 15.0,
+                time_ms: 0
+            }]
         );
         drifting.collision = 0.0;
         drifting.reset = true;
         assert_eq!(director.frame(&drifting), vec![AudioEvent::Reset]);
+    }
+
+    #[test]
+    fn retry_rearms_go_without_rearming_it_on_checkpoint_reset() {
+        let mut director = AudioDirector::default();
+        let mut frame = AudioFrame {
+            countdown_step: 4,
+            phase: 2,
+            ..AudioFrame::default()
+        };
+        assert_eq!(director.frame(&frame), [AudioEvent::CountdownGo]);
+        frame.reset = true;
+        assert_eq!(director.frame(&frame), [AudioEvent::Reset]);
+        frame.race_generation += 1;
+        frame.countdown_step = 1;
+        frame.phase = 1;
+        assert_eq!(
+            director.frame(&frame),
+            [
+                AudioEvent::Retry,
+                AudioEvent::Reset,
+                AudioEvent::CountdownBeep
+            ]
+        );
+        frame.reset = false;
+        frame.countdown_step = 4;
+        frame.phase = 2;
+        assert_eq!(director.frame(&frame), [AudioEvent::CountdownGo]);
+    }
+
+    #[test]
+    fn collision_voice_requires_both_cooldown_and_an_idle_slot() {
+        let (mixer, samples) = rodio::mixer::mixer(1.try_into().unwrap(), 8000.try_into().unwrap());
+        let clip = SamplesBuffer::new(samples.channels(), samples.sample_rate(), vec![0.5; 8]);
+        let mut bank = AudioBank::default();
+        bank.clips.insert(ClipKind::Collision, clip.clone());
+        bank.clips.insert(ClipKind::Motor, clip);
+        let mut output = AudioOutput::new(mixer, None, bank);
+        let config = AudioConfig::default();
+        let hit = |time_ms| AudioEvent::Collision {
+            strength: 5.,
+            time_ms,
+        };
+        output.play_event(&hit(100), &config);
+        assert_eq!(output.last_collision, Some(100));
+        output.play_event(&hit(2201), &config);
+        assert_eq!(output.last_collision, Some(100));
+        stop_player(&mut output.collision);
+        output.play_event(&hit(2100), &config);
+        assert!(output.collision.is_none());
+        output.play_event(&hit(2101), &config);
+        assert_eq!(output.last_collision, Some(2101));
+        output.play_event(&AudioEvent::SteeringCollision { gain: 0.5 }, &config);
+        assert!(output.motor.is_none());
+        assert_eq!(output.one_shots.len(), 1);
+        assert_eq!(output.last_collision, Some(2101));
+    }
+
+    #[test]
+    fn propulsion_owns_each_sound_until_its_state_changes() {
+        let (mixer, samples) = rodio::mixer::mixer(1.try_into().unwrap(), 8000.try_into().unwrap());
+        let clip = SamplesBuffer::new(samples.channels(), samples.sample_rate(), vec![0.5; 8]);
+        let mut bank = AudioBank::default();
+        for kind in [
+            ClipKind::Boost(3),
+            ClipKind::DualReady,
+            ClipKind::DualBoost,
+            ClipKind::Charger,
+            ClipKind::Exceed,
+        ] {
+            bank.clips.insert(kind, clip.clone());
+        }
+        let mut output = AudioOutput::new(mixer, None, bank);
+        let mut frame = AudioFrame {
+            boost_state: 4,
+            dual_boost: 6,
+            charger: true,
+            exceed: true,
+            ..AudioFrame::default()
+        };
+        output.update_propulsion(&frame, 1.);
+        assert!(output.boost.is_some() && output.charger.is_some() && output.exceed.is_some());
+        assert_eq!(output.dual_mode, 1);
+        frame.boost_state = 10;
+        frame.dual_boost = 4;
+        output.update_propulsion(&frame, 1.);
+        assert_eq!(output.dual_mode, 3);
+        output.update_propulsion(&AudioFrame::default(), 1.);
+        assert!(output.boost.is_none() && output.charger.is_none() && output.exceed.is_none());
+        assert!(output.dual.is_none());
+    }
+
+    #[test]
+    fn result_music_replaces_track_music_with_fx_disabled() {
+        let (mixer, mut samples) =
+            rodio::mixer::mixer(1.try_into().unwrap(), 8000.try_into().unwrap());
+        let clip =
+            |value| SamplesBuffer::new(samples.channels(), samples.sample_rate(), vec![value; 80]);
+        let mut bank = AudioBank {
+            bgm: Some(clip(0.1)),
+            ..AudioBank::default()
+        };
+        bank.clips.insert(ClipKind::Win, clip(0.25));
+        bank.clips.insert(ClipKind::Lose, clip(0.5));
+        let mut output = AudioOutput::new(mixer, None, bank);
+        let config = AudioConfig {
+            fx_enabled: false,
+            ..AudioConfig::default()
+        };
+        output.play_event(
+            &AudioEvent::ResultMusic(FinishOutcome::MissedTarget),
+            &config,
+        );
+        let rendered: Vec<_> = samples.by_ref().take(240).collect();
+        assert!(rendered.contains(&(0.5 * config.bgm_gain())));
+        assert!(!rendered.contains(&(0.1 * config.bgm_gain())));
+        assert!(output.bgm.as_ref().unwrap().empty());
+        assert!(output.finish.is_none());
     }
 
     #[test]
@@ -1583,9 +1981,14 @@ mod tests {
         let pack = std::env::var("OPENKART_TEST_PACK").expect("set OPENKART_TEST_PACK");
         let track = std::env::var("OPENKART_TEST_TRACK").unwrap_or_else(|_| "village_R01".into());
         let mut client = Client::open(std::path::Path::new(&pack)).unwrap();
-        let mut bank = AudioBank::load(&mut client, &track);
+        let mut bank = AudioBank::load(&mut client, &track, "", 0);
         bank.validate_minimum(&AudioConfig::default(), &track);
         assert!(bank.issues.is_empty(), "{pack}: {:?}", bank.issues);
+        if client.is_p3563() || client.resource_version().unwrap() == "p872" {
+            for kind in [ClipKind::WrongWay, ClipKind::Win, ClipKind::Lose] {
+                assert!(bank.clip(kind).is_some(), "{pack}: missing {kind:?}");
+            }
+        }
         assert!(!bank.road_configs.is_empty());
         assert!(!bank.road_clips.is_empty());
     }
@@ -1596,7 +1999,8 @@ mod tests {
         let pack = std::env::var("OPENKART_TEST_PACK").expect("set OPENKART_TEST_PACK");
         let track = std::env::var("OPENKART_TEST_TRACK").unwrap_or_else(|_| "village_R01".into());
         let mut client = Client::open(std::path::Path::new(&pack)).unwrap();
-        let mut engine = AudioEngine::load(&mut client, &track, AudioConfig::default(), false);
+        let mut engine =
+            AudioEngine::load(&mut client, &track, "", 0, AudioConfig::default(), false);
         assert_eq!(engine.status(), &AudioStatus::Active);
         assert!(engine.has_output());
         engine.stop();
