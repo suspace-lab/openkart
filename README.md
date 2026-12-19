@@ -37,10 +37,6 @@ throttle and prints a JSON summary.
 openkart run --headless --ticks 300
 ```
 
-P872 classic stock grades can use an authorized local stock JSON file.
-Without a matching entry, runs use the client baseline and cannot read or
-save best records. See the [P872 input guide](docs/p872-stock.md).
-
 ## Runtime features
 
 - Desktop audio plays track background music (BGM) and race sound effects from

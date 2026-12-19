@@ -29,9 +29,6 @@ openkart run --track YOUR_TRACK --kart YOUR_KART --character YOUR_CHARACTER
 openkart run --headless --ticks 300
 ```
 
-P872 的部分经典档位可读取你有权使用的本地 stock JSON。缺少匹配记录时，
-使用客户端基础参数，且不读取或保存最佳纪录。见 [P872 输入指南](docs/p872-stock.md)。
-
 ## 运行功能
 
 - 桌面模式通过系统音频输出播放本地资源包中的赛道背景音乐（BGM）和比赛音效。
