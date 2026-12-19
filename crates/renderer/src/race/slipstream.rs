@@ -1,5 +1,6 @@
 //! Original peer trail/slipstream and catch-up policy state in the Main World.
 use bevy::prelude::*;
+use openkart_simulation::peer_driving;
 use serde_json::{json, Value};
 
 use crate::RuntimeError;
@@ -69,6 +70,46 @@ impl Slipstream {
         };
         matches.then_some((self.presentation_visible, self.hud_active))
     }
+
+    pub(crate) fn belongs_to_race(&self, session: u32, race: u32) -> bool {
+        self.driver == Some((session, race))
+            || self
+                .presentation
+                .as_ref()
+                .is_some_and(|(owner, handle, _)| (*owner, *handle) == (session, race))
+    }
+
+    fn authored_parameters(
+        &self,
+        world: &mut impl crate::race_modes::ModeContext,
+    ) -> Result<Option<peer_driving::Parameters>, RuntimeError> {
+        let Some((session, race)) = self.driver else {
+            return Ok(None);
+        };
+        world.validate_driver(session, race)?;
+        let words = world
+            .buffer(
+                1,
+                0,
+                0,
+                peer_driving::CONFIG_OFFSET,
+                peer_driving::CONFIG_LEN,
+                None,
+            )
+            .map_err(err)?;
+        Ok(peer_driving::Parameters::decode(&words))
+    }
+
+    fn publish_scale(
+        world: &mut impl crate::race_modes::ModeContext,
+        scale: f64,
+    ) -> Result<(), RuntimeError> {
+        world
+            .buffer(1, 0, 0, peer_driving::DRAFT_SCALE, 1, Some(&[scale]))
+            .map_err(err)?;
+        Ok(())
+    }
+
     pub fn snapshot(&self) -> Value {
         json!({"chargeMs":self.charge_ms,"history":self.history.iter().map(|(id,rows)|json!([id,rows.iter().map(|p|value(*p)).collect::<Vec<_>>()])).collect::<Vec<_>>(),"chargeStart":self.charge_start,"activeStart":self.active_start,"cooldownStart":self.cooldown_start,"presentationVisible":self.presentation_visible,"hudActive":self.hud_active})
     }
@@ -102,13 +143,21 @@ impl Slipstream {
                 return Ok(Value::Null);
             }
             "bind-driver" => {
-                self.driver = Some((
+                let binding = (
                     number_or_zero(&c["session"]) as u32,
                     number_or_zero(&c["race"]) as u32,
-                ));
+                );
+                world.validate_driver(binding.0, binding.1)?;
+                if self.driver.is_some_and(|old| old != binding) {
+                    return Err(err("Draft driver cannot change owner"));
+                }
+                self.driver = Some(binding);
                 return Ok(Value::Null);
             }
             "reset" => {
+                if self.authored_parameters(world)?.is_some() {
+                    Self::publish_scale(world, 1.)?;
+                }
                 self.history.clear();
                 self.charge_start = None;
                 self.active_start = None;
@@ -164,10 +213,10 @@ impl Slipstream {
             "update" => {}
             _ => return Err(err("Unknown slipstream command")),
         }
+        let authored = self.authored_parameters(world)?;
         let mut position = point(&c["position"]);
         let mut speed = number_or_zero(&c["speed"]);
-        if let Some((session, race)) = self.driver {
-            world.validate_driver(session, race)?;
+        if self.driver.is_some() {
             let body = world
                 .buffer(1, 0, 0, 0, 6, None)
                 .map_err(|s| RuntimeError::message(s))?;
@@ -175,13 +224,45 @@ impl Slipstream {
             speed = crate::race_transfer::number_hypot3(body[3], body[4], body[5]) * 3.6;
         }
         let time = number_or_zero(&c["time"]);
-        let duration = number_or_zero(&c["duration"]);
-        let multiplier = number_or_zero(&c["multiplier"]);
+        let (duration, multiplier) = if let Some(params) = authored {
+            let tick = world
+                .buffer(1, 0, 0, peer_driving::DRAFT_TICK, 1, None)
+                .map_err(err)?[0];
+            (tick, params.draft_multiplier)
+        } else {
+            (
+                c["duration"].as_f64().unwrap_or(0.),
+                c["multiplier"].as_f64().unwrap_or(1.),
+            )
+        };
+        let scale = self.advance(
+            time,
+            position,
+            speed,
+            &peers,
+            (duration, multiplier),
+            boolean_or_false(&c["suspended"]),
+        );
+        if authored.is_some() {
+            Self::publish_scale(world, scale)?;
+        }
+        Ok(json!(scale))
+    }
+
+    fn advance(
+        &mut self,
+        time: f64,
+        position: [f64; 3],
+        speed: f64,
+        peers: &[Value],
+        (duration, multiplier): (f64, f64),
+        suspended: bool,
+    ) -> f64 {
         self.hud_active = self.active_start.is_some();
         self.history
             .retain(|(id, _)| peers.iter().any(|p| text_or_empty(&p["playerId"]) == id));
         let mut following = false;
-        for peer in &peers {
+        for peer in peers {
             let p = point(&peer["position"]);
             let forward = point(&peer["forward"]);
             if !p.iter().chain(forward.iter()).all(|v| v.is_finite()) {
@@ -225,7 +306,7 @@ impl Slipstream {
             || duration <= 0.
             || multiplier <= 1.
             || multiplier > 4.
-            || boolean_or_false(&c["suspended"])
+            || suspended
             || speed < 100.
         {
             following = false;
@@ -239,13 +320,13 @@ impl Slipstream {
                 self.active_start = None;
                 self.cooldown_start = Some(time);
             } else {
-                return Ok(json!(f(multiplier)));
+                return f(multiplier);
             }
         }
         if following {
             if self.cooldown_start.is_some_and(|v| time < v + 3000.) {
                 self.presentation_visible = false;
-                return Ok(json!(1.));
+                return 1.;
             }
             self.presentation_visible = true;
             let start = *self.charge_start.get_or_insert(time);
@@ -256,19 +337,106 @@ impl Slipstream {
                     self.presentation_visible = false;
                     self.hud_active = true;
                 }
-                return Ok(json!(f(multiplier)));
+                return f(multiplier);
             }
-            return Ok(json!(1.));
+            return 1.;
         }
         self.charge_start = None;
         self.presentation_visible = false;
-        Ok(json!(1.))
+        1.
     }
 }
 
 #[cfg(test)]
 mod presentation_tests {
     use super::*;
+    use openkart_simulation::app_runtime as core;
+    use openkart_simulation::app_runtime::Kernel;
+
+    #[test]
+    fn per_kart_draft_changes_longitudinal_force_only_inside_burst() {
+        for multiplier in [f(1.10), f(1.15), 1.] {
+            let mut world = World::new();
+            world.init_resource::<crate::simulation::Owner>();
+            world.init_resource::<crate::race_lifecycle::Sessions>();
+            let session = crate::simulation::begin(&mut world).unwrap();
+            let race = crate::race_lifecycle::create(&mut world, session, &[], true).unwrap();
+            assert_eq!(
+                core::batch_in_world(&mut world, &[51], &[1., 2., 0., 0., 0., 0.]).unwrap(),
+                [0.]
+            );
+            let mut kart = [0.; 512];
+            kart[5] = 40.;
+            kart[9] = 1.;
+            kart[72] = 2000.; // live forward acceleration
+            kart[71] = 1.; // drive scale
+            kart[196] = 1.; // average ground normal Y
+            kart[384] = 1.; // throttle
+            kart[peer_driving::DRAFT_SCALE] = 1.;
+            kart[peer_driving::DRAFT_TICK] = 2000.;
+            kart[peer_driving::CONFIG_OFFSET..][..peer_driving::CONFIG_LEN].copy_from_slice(
+                &peer_driving::Parameters {
+                    draft_multiplier: multiplier,
+                    ..Default::default()
+                }
+                .encode(),
+            );
+            core::buffer_in_world(&mut world, 1, 0, 0, 0, kart.len(), Some(&kart)).unwrap();
+            let mut packet = [0.; 43];
+            packet[1] = -1.;
+            crate::race_lifecycle::closed::configure(&mut world, session, race, &packet).unwrap();
+            let mode = crate::race_modes::create(&mut world, "slipstream", "{}").unwrap();
+            crate::race_modes::invoke(
+                &mut world,
+                mode,
+                &json!({"op":"bind-driver","session":session,"race":race}),
+            )
+            .unwrap();
+
+            let advance = |world: &mut World, time, x, suspended| {
+                let (state, scale) = crate::race_modes::invoke(world, mode, &json!({
+                    "op":"update","time":time,"suspended":suspended,
+                    "peers":[{"playerId":"lead","position":{"x":x,"y":0,"z":0},"forward":{"x":1,"y":0,"z":0}}]
+                })).unwrap();
+                let force = core::with_kernel(world, |kernel| {
+                    kernel.buffer(1, 0, 0, 128, 3, Some(&[0.; 3]))?;
+                    kernel.command(8, 0.002, 0)?;
+                    Ok(kernel.buffer(1, 0, 0, 130, 1, None)?[0])
+                })
+                .unwrap();
+                assert_eq!(force, f(2000. * scale.as_f64().unwrap()));
+                (state, scale)
+            };
+
+            assert_eq!(advance(&mut world, 100, 0, false).1, json!(1.));
+            let (charging, scale) = advance(&mut world, 200, 10, false);
+            assert_eq!(charging["presentationVisible"], multiplier > 1.);
+            assert_eq!(scale, json!(1.));
+            assert_eq!(advance(&mut world, 2700, 10, false).1, json!(1.));
+            assert_eq!(advance(&mut world, 2701, 10, false).1, json!(multiplier));
+            let (burst, scale) = advance(&mut world, 4701, 10, false);
+            assert_eq!(burst["hudActive"], multiplier > 1.);
+            assert_eq!(scale, json!(multiplier));
+            let (expiry, scale) = advance(&mut world, 4702, 10, false);
+            assert_eq!(expiry["hudActive"], multiplier > 1.);
+            assert_eq!(scale, json!(1.));
+            assert_eq!(advance(&mut world, 4703, 10, false).0["hudActive"], false);
+
+            advance(&mut world, 7702, 10, false);
+            assert_eq!(advance(&mut world, 10203, 10, false).1, json!(multiplier));
+            crate::race_modes::invoke(&mut world, mode, &json!({"op":"reset"})).unwrap();
+            assert_eq!(
+                core::buffer_in_world(&mut world, 1, 0, 0, peer_driving::DRAFT_SCALE, 1, None)
+                    .unwrap(),
+                [1.]
+            );
+            let (reset, scale) = advance(&mut world, 10204, 10, false);
+            assert_eq!(reset["presentationVisible"], false);
+            assert_eq!(reset["hudActive"], false);
+            assert_eq!(scale, json!(1.));
+        }
+    }
+
     #[test]
     fn draft_inputs_match_session_and_subject_without_copying_state() {
         let mut local = Slipstream::new(&json!({})).unwrap();

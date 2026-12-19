@@ -9,7 +9,7 @@ use crate::{
     scenario_ai::{overlap, pair_is_closing, pair_response_with_normal, PairBody},
 };
 pub(crate) mod relay_contact;
-use openkart_simulation::{app_runtime as core, race_driver::DriverKernel};
+use openkart_simulation::{app_runtime as core, peer_driving, race_driver::DriverKernel};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -90,8 +90,32 @@ pub struct Configuration {
     pub fleet: u32,
     pub history: u32,
     pub giant_handles: Vec<u32>,
-    ordinary: f64,
-    charger: f64,
+    ordinary: Option<f64>,
+    charger: Option<f64>,
+}
+
+impl Configuration {
+    fn balance(&self, kernel: &mut impl core::Kernel) -> Result<f64> {
+        let authored = peer_driving::Parameters::decode(&get_native(
+            kernel,
+            0,
+            peer_driving::CONFIG_OFFSET,
+            peer_driving::CONFIG_LEN,
+        )?)
+        .unwrap_or_default();
+        let charger_active = get_native(kernel, 1, 17, 1)?[0] != 0.;
+        let charger = self.charger.unwrap_or(authored.charger_balance);
+        // The reference kart-pair owner uses 1 as the no-override value.
+        Ok(if charger_active && charger != 1. {
+            charger
+        } else {
+            self.ordinary.unwrap_or(authored.ordinary_balance)
+        })
+    }
+}
+
+fn scale_impulse(impulse: V, contact: f64, balance: f64, framerate: f64) -> V {
+    impulse.scale(contact).scale(f(balance)).scale(framerate)
 }
 pub struct Pairing {
     pub config: Configuration,
@@ -113,8 +137,8 @@ impl Pairing {
             .map_err(|_| "Invalid native collision bindings")?;
         if config.fleet == 0
             || config.history == 0
-            || !config.ordinary.is_finite()
-            || !config.charger.is_finite()
+            || config.ordinary.is_some_and(|v| !v.is_finite())
+            || config.charger.is_some_and(|v| !v.is_finite())
         {
             return Err("Invalid native collision policy");
         }
@@ -201,12 +225,7 @@ impl Pairing {
 
         let shape = get_native(driver.kernel(), 0, 256, 3)?;
         let collision_scale = driver.collision_scale();
-        let balance =
-            if get_native(driver.kernel(), 1, 17, 1)?[0] != 0. && self.config.charger != 1. {
-                self.config.charger
-            } else {
-                self.config.ordinary
-            };
+        let balance = self.config.balance(driver.kernel())?;
         let rows = frame
             .remote
             .rows(self.roundtrip)
@@ -370,29 +389,16 @@ impl Pairing {
                         .remote
                         .apply_impulse(
                             &row.id,
-                            other_linear
-                                .scale(row.contact_scale)
-                                .scale(f(balance))
-                                .scale(framerate)
+                            scale_impulse(other_linear, row.contact_scale, balance, framerate)
                                 .values(),
-                            other_angular
-                                .scale(row.contact_scale)
-                                .scale(f(balance))
-                                .scale(framerate)
+                            scale_impulse(other_angular, row.contact_scale, balance, framerate)
                                 .values(),
                         )
                         .map_err(|_| "Native relay impulse rejected")?;
                 }
-                let linear = linear
-                    .scale(row.contact_scale)
-                    .scale(f(balance))
-                    .scale(framerate)
-                    .course();
-                let angular = angular
-                    .scale(row.contact_scale)
-                    .scale(f(balance))
-                    .scale(framerate)
-                    .course();
+                let linear = scale_impulse(linear, row.contact_scale, balance, framerate).course();
+                let angular =
+                    scale_impulse(angular, row.contact_scale, balance, framerate).course();
                 let mut impulse = linear.values().to_vec();
                 impulse.extend(angular.values());
                 put_native(driver.kernel(), 0, 400, &impulse)?;
@@ -543,4 +549,56 @@ fn local_body<K: core::Kernel>(
             1.,
         ],
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn per_kart_collision_balances_change_the_pair_impulse() {
+        let pairing = Pairing::new(&json!({"fleet":1,"history":2,"giantHandles":[]})).unwrap();
+        let make_body = |x, speed| PairBody {
+            position: V::new(x, 0., 0.),
+            matrix: [1., 0., 0., 0., 1., 0., 0., 0., 1.],
+            velocity: V::new(speed, 0., 0.),
+            angular: V::new(0., 0., 0.),
+            mass: 100.,
+            half: [0.75, 1., 1.],
+        };
+        let local = make_body(0., 10.);
+        let remote = make_body(1., 0.);
+        assert!(overlap(&local, &remote));
+        let (linear, _, _) =
+            pair_response_with_normal(&local, &remote, [0.75, 1.], [0.75, 1.], None);
+        assert_ne!(linear.x, 0.);
+        let mut world = bevy::prelude::World::new();
+        core::prepare_world(&mut world);
+        let mut impulse = |words: &[f64], charger: bool| {
+            core::with_kernel(&mut world, |kernel| {
+                put_native(kernel, 0, peer_driving::CONFIG_OFFSET, words)?;
+                put_native(kernel, 1, 17, &[f64::from(charger)])?;
+                let balance = pairing.config.balance(kernel)?;
+                Ok(scale_impulse(linear, 1., balance, 1.).x)
+            })
+            .unwrap()
+        };
+        let first = peer_driving::Parameters {
+            ordinary_balance: f(0.9),
+            charger_balance: f(0.6),
+            ..Default::default()
+        }
+        .encode();
+        let second = peer_driving::Parameters {
+            ordinary_balance: f(0.98),
+            ..Default::default()
+        }
+        .encode();
+        assert_eq!(impulse(&first, false), f(linear.x * f(0.9)));
+        assert_eq!(impulse(&first, true), f(linear.x * f(0.6)));
+        assert_eq!(impulse(&second, false), f(linear.x * f(0.98)));
+        assert_eq!(impulse(&second, true), impulse(&second, false));
+        assert_eq!(impulse(&[0.; peer_driving::CONFIG_LEN], false), linear.x);
+        assert_eq!(impulse(&[0.; peer_driving::CONFIG_LEN], true), linear.x);
+    }
 }

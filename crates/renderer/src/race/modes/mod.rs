@@ -151,6 +151,7 @@ pub(crate) fn release_race(world: &mut World, session: u32, race: u32) {
                 race: r,
                 ..
             } if (*s, *r) == (session, race) => Some(handle),
+            Mode::Slipstream(stream) if stream.belongs_to_race(session, race) => Some(handle),
             _ => None,
         })
         .collect();
@@ -316,11 +317,18 @@ pub fn create_packed(
     Ok(id)
 }
 pub fn drop_owner(world: &mut World, id: u32) {
-    if let Some(Mode::Bound { consumer, .. }) = world
+    let mode = world
         .get_resource_mut::<ModeOwners>()
-        .and_then(|mut owners| owners.states.remove(&id))
-    {
-        world.despawn(consumer);
+        .and_then(|mut owners| owners.states.remove(&id));
+    match mode {
+        Some(Mode::Bound { consumer, .. }) => {
+            world.despawn(consumer);
+        }
+        Some(Mode::Slipstream(mut stream)) => {
+            // A race already torn down has no scale register left to clear.
+            let _ = stream.command(world, &json!({"op":"reset"}));
+        }
+        _ => {}
     }
     openkart_simulation::app_runtime::flush_entity_retirements(world);
 }
