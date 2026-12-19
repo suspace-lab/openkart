@@ -9,7 +9,18 @@ pub const EQUIPMENT_SLOTS: [&str; 2] = ["goggle", "uniform"];
 const CN_ROW_INSET: f64 = 24. - 20.;
 
 pub fn bounds(list: [f64; 4], layout: &DisplayLayout) -> [f64; 4] {
-    layout.project_rect(Rect::new(list[0] + CN_ROW_INSET, list[1], SIZE, SIZE), 0.)
+    bounds_with_offset(list, layout, 0.)
+}
+
+pub fn bounds_with_offset(
+    list: [f64; 4],
+    layout: &DisplayLayout,
+    horizontal_offset: f64,
+) -> [f64; 4] {
+    layout.project_rect(
+        Rect::new(list[0] + CN_ROW_INSET, list[1], SIZE, SIZE),
+        horizontal_offset,
+    )
 }
 
 pub(crate) fn valid_rect(rect: [f64; 4]) -> bool {
@@ -197,6 +208,16 @@ mod tests {
         assert!(visible(true, true));
         assert!(!visible(true, false));
         assert!(!visible(false, true));
+    }
+
+    #[test]
+    fn widescreen_group_offset_moves_the_local_portrait_with_its_rank_list() {
+        let list = [30., 135., 200., 500.];
+        let layout = DisplayLayout::from_metrics([1600, 900], 1., [1024., 768.], true);
+        let base = bounds(list, &layout);
+        let shifted = bounds_with_offset(list, &layout, 20.);
+        assert_eq!(shifted[0], base[0] + 20. * layout.ratio);
+        assert_eq!(shifted[1..], base[1..]);
     }
 
     #[test]

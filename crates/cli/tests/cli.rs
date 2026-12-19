@@ -253,6 +253,8 @@ fn config_show_on_missing_file_reports_builtin_defaults() {
     assert_eq!(shown["video"]["antialiasing"].as_str(), Some("off"));
     assert_eq!(shown["video"]["boost_blur"].as_bool(), Some(false));
     assert_eq!(shown["video"]["adaptive_fov"].as_bool(), Some(false));
+    assert_eq!(shown["video"]["z7_head_effect"].as_bool(), Some(true));
+    assert_eq!(shown["video"]["display_filter"].as_str(), Some("off"));
     let audio = AudioConfig::default();
     assert_eq!(
         shown["audio"]["bgm_enabled"].as_bool(),

@@ -433,6 +433,8 @@ fn run_race(config_flag: Option<&Path>, args: RunArgs) -> Result<(), String> {
                 antialiasing,
                 boost_blur: request.video.boost_blur,
                 adaptive_fov: request.video.adaptive_fov,
+                z7_head_effect: request.video.z7_head_effect,
+                display_filter: request.video.display_filter,
                 controls,
                 audio: request.audio.clone(),
             },

@@ -236,6 +236,7 @@ pub fn advance(
                 clocked |= fading
                     || n.a("nativeNoticeBlink").is_some() && n.is("nativeNoticeBlinkEnabled")
                     || n.presentation.scroll_owner != 0 && n.a("scrollArrowBlink").is_some()
+                    || n.a("hudSkipPaint").is_some()
                     || l.control_window.is_some()
                     || n.kind == "StateButton"
                         && n.a("idleBlink").is_some()

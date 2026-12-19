@@ -1311,7 +1311,8 @@ pub(crate) fn compile(
     }
     let button_images = get("autoLoadImage").or(get("autoLoadNoDisable"));
     for auto in [button_images, board_states].into_iter().flatten() {
-        for state in 1..5 {
+        let last_state = if kind == "BlinkButton" { 5 } else { 4 };
+        for state in 1..=last_state {
             tokens.insert(image_state(auto, state));
         }
     }

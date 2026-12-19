@@ -76,6 +76,8 @@ pub(super) fn run(
             antialiasing: options.antialiasing,
             boost_blur: options.boost_blur,
             adaptive_fov: options.adaptive_fov,
+            z7_head_effect: options.z7_head_effect,
+            display_filter: options.display_filter,
         },
         audio_config: options.audio,
         audio: None,

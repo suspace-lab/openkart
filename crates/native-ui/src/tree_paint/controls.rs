@@ -136,7 +136,7 @@ impl PaintState {
             .and_then(|id| t.fade_starts.get(&id).copied().flatten())
             .map(|start| ((time - start) / 150.).clamp(0., 1.));
         let opacity = control_opacity * fade.unwrap_or(1.) * n.n("hudOpacity", 1.);
-        if n.presentation.skip_paint {
+        if n.presentation.skip_paint || n.a("hudSkipPaint") == Some("true") {
             return Ok(());
         }
         let base = n.frame();
@@ -610,7 +610,11 @@ impl PaintState {
             }
         }
         if let Some(images) = n.a("autoLoadImage").or(n.a("autoLoadNoDisable")) {
-            let ordinary = Self::image_state(images, state + 1);
+            let ordinary = if n.kind == "BlinkButton" && n.a("hudBlink") == Some("true") {
+                Self::image_state(images, 5)
+            } else {
+                Self::image_state(images, state + 1)
+            };
             let token = if crate::tree_source::selected_tab(n) {
                 n.a("activeButtonImage").unwrap_or(&ordinary)
             } else {

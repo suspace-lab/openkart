@@ -197,6 +197,8 @@ pub struct SlotIconNodes {
     pub item14: Option<u32>,
     pub item_disabled6: Option<u32>,
     pub item_disabled14: Option<u32>,
+    #[serde(default)]
+    pub extra_items: BTreeMap<i32, u32>,
 }
 
 impl SlotIconNodes {
@@ -207,17 +209,19 @@ impl SlotIconNodes {
             SlotIcon::Item(14) => self.item14,
             SlotIcon::Item(-6) => self.item_disabled6,
             SlotIcon::Item(-14) => self.item_disabled14,
-            _ => None,
+            SlotIcon::Item(id) => self.extra_items.get(&id).copied(),
         }
     }
 
-    pub(crate) fn all(&self) -> [Option<u32>; 4] {
-        [
+    pub(crate) fn all(&self) -> Vec<Option<u32>> {
+        let mut nodes = vec![
             self.item6,
             self.item14,
             self.item_disabled6,
             self.item_disabled14,
-        ]
+        ];
+        nodes.extend(self.extra_items.values().copied().map(Some));
+        nodes
     }
 }
 
@@ -274,6 +278,8 @@ pub enum AttributeKind {
     FillY,
     OffsetX,
     Opacity,
+    BlinkFrame,
+    SkipPaint,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -297,6 +303,8 @@ impl NodePatch {
             AttributeKind::FillY => "hudFillY",
             AttributeKind::OffsetX => "hudOffsetX",
             AttributeKind::Opacity => "hudOpacity",
+            AttributeKind::BlinkFrame => "hudBlink",
+            AttributeKind::SkipPaint => "hudSkipPaint",
         }
     }
 }
@@ -885,12 +893,14 @@ mod tests {
                         item14: Some(111),
                         item_disabled6: Some(112),
                         item_disabled14: Some(113),
+                        ..Default::default()
                     },
                     SlotIconNodes {
                         item6: Some(120),
                         item14: Some(121),
                         item_disabled6: Some(122),
                         item_disabled14: Some(123),
+                        ..Default::default()
                     },
                 ],
                 countdown: Some(200),
@@ -990,6 +1000,18 @@ mod tests {
         // Second identical frame emits no duplicate cache entries.
         let plan2 = hud.plan(&input, &layout).unwrap();
         assert!(plan2.patches.is_empty());
+    }
+
+    #[test]
+    fn dynamic_slot_icon_bindings_support_arbitrary_and_disabled_items() {
+        let nodes = SlotIconNodes {
+            extra_items: BTreeMap::from([(31, 301), (-31, 302)]),
+            ..Default::default()
+        };
+        assert_eq!(nodes.for_icon(SlotIcon::Item(31)), Some(301));
+        assert_eq!(nodes.for_icon(SlotIcon::Item(-31)), Some(302));
+        assert!(nodes.all().contains(&Some(301)));
+        assert!(nodes.all().contains(&Some(302)));
     }
 
     #[test]

@@ -170,6 +170,7 @@ impl Binding {
             ]
             .into_iter()
             .flatten()
+            .chain(icons.extra_items.values().copied())
         }))
         .chain(self.groups.iter().map(|group| group.node))
         .chain(self.rank_board.iter().flat_map(rank::Board::nodes));
@@ -1517,7 +1518,7 @@ mod tests {
     #[test]
     fn historical_flat_dashboard_does_not_start_a_full_gauge_drain() {
         let template = "gui_/tachometer/v1/tacho.bml";
-        let rows = [(1, "kmh"), (2, "indiBoostGauge"), (3, "indiBoostFullFrame")].map(|(id, name)| {
+        let rows = [(1, "kmh"), (2, "indiBoostGauge"), (3, "indiBoostFullFrame"), (4, "boostFeatures")].map(|(id, name)| {
             json!({"id": id,
                 "kind":"Panel","attrs":[["name",name],["hudSourceTemplate",template]],"children":[]})
         });

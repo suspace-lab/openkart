@@ -223,10 +223,10 @@ pub fn scene_updates(
     updates
 }
 
-/// Use the selected paint's base when equipped, otherwise the actor's default
-/// base paint. With neither value, keep the authored marker material.
-pub fn minimap_marker_tint(selected_base: Option<u32>, factory_base: Option<u32>) -> Option<u32> {
-    selected_base.or(factory_base).map(|value| value & 0x00ff_ffff)
+/// Use the selected paint's rank color when equipped, otherwise the actor's
+/// default rank color. With neither value, keep the authored marker material.
+pub fn minimap_marker_tint(selected_rank: Option<u32>, factory_rank: Option<u32>) -> Option<u32> {
+    selected_rank.or(factory_rank).map(|value| value & 0x00ff_ffff)
 }
 
 pub fn minimap_tint_words(tint: Option<u32>) -> [f64; 2] {
@@ -256,15 +256,15 @@ mod tests {
     use crate::commands::emit_commands;
 
     #[test]
-    fn minimap_uses_selected_or_factory_base_even_when_rank_differs() {
+    fn minimap_uses_selected_or_factory_rank_color() {
         let (selected_base, selected_rank) = (0xff12_3456, 0xff44_5566);
-        let (factory_base, factory_rank) = (0xffab_cdef, 0xff12_3456);
-        let tint = minimap_marker_tint(Some(selected_base), Some(factory_base));
-        assert_eq!(tint, Some(0x12_3456));
-        assert_ne!(minimap_tint_words(tint), minimap_tint_words(Some(selected_rank)));
-        let tint = minimap_marker_tint(None, Some(factory_base));
-        assert_eq!(tint, Some(0xab_cdef));
-        assert_ne!(minimap_tint_words(tint), minimap_tint_words(Some(factory_rank)));
+        let (factory_base, factory_rank) = (0xffab_cdef, 0xff77_8899);
+        let tint = minimap_marker_tint(Some(selected_rank), Some(factory_rank));
+        assert_eq!(tint, Some(0x44_5566));
+        let tint = minimap_marker_tint(None, Some(factory_rank));
+        assert_eq!(tint, Some(0x77_8899));
+        assert_ne!(tint, Some(selected_base & 0x00ff_ffff));
+        assert_ne!(tint, Some(factory_base & 0x00ff_ffff));
         assert_eq!(minimap_marker_tint(None, None), None);
         assert_eq!(minimap_tint_words(None), [0., f64::from(0xff_ffff)]);
         assert_eq!(minimap_tint_words(Some(0xff00_0000)), [1., 0.]);

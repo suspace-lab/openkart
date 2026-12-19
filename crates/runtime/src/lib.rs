@@ -9,6 +9,7 @@ pub mod options;
 
 pub use controls::{ControlBindings, ControlsConfig, KeyCode, ResolvedControls};
 pub use discovery::{ActorPaint, AssetEntry, AssetKind, Catalog};
+pub use openkart_race_hud::display_filter::DisplayFilter;
 pub use host::race_equipment::{ExceedSelection, RaceEquipmentSelection};
 pub use host::{
     action, AudioAssetPaths, AudioDirector, AudioEngine, AudioEvent, AudioFrame, AudioStatus,
@@ -89,6 +90,8 @@ pub struct DesktopOptions {
     pub antialiasing: AntialiasingMode,
     pub boost_blur: bool,
     pub adaptive_fov: bool,
+    pub z7_head_effect: bool,
+    pub display_filter: DisplayFilter,
     pub controls: ControlBindings,
     pub audio: AudioConfig,
 }
@@ -102,6 +105,8 @@ impl DesktopOptions {
             antialiasing: AntialiasingMode::Off,
             boost_blur: false,
             adaptive_fov: false,
+            z7_head_effect: true,
+            display_filter: DisplayFilter::Off,
             controls: ControlBindings::default(),
             audio: AudioConfig::default(),
         }
@@ -760,6 +765,8 @@ mod tests {
         assert_eq!(opts.antialiasing, AntialiasingMode::Off);
         assert!(!opts.boost_blur);
         assert!(!opts.adaptive_fov);
+        assert!(opts.z7_head_effect);
+        assert_eq!(opts.display_filter, DisplayFilter::Off);
         assert_eq!(opts.audio, AudioConfig::default());
         assert!(opts.audio.bgm_enabled);
         assert!(opts.audio.fx_enabled);

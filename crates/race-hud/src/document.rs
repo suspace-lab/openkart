@@ -1,4 +1,4 @@
-use crate::assets::{overlay_images, AuthoredSource, ImageAsset, Requirement};
+use crate::assets::{AuthoredSource, ImageAsset, Requirement};
 use crate::pause_menu;
 use crate::presentation::HudPresentationNodes;
 use crate::{HudStyle, OverlayNodes, PackNodes, Rect, SlotDefinitions, SlotIconNodes, SlotSpec, SlotStyle};
@@ -10,6 +10,7 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 pub struct ScreenGroupMeta {
     pub node: u32,
+    pub bounds_node: Option<(u32, Vec<u32>)>,
     pub name: String,
     pub requirement: Requirement,
     pub ancestors: Vec<u32>,
@@ -59,6 +60,22 @@ pub struct VehicleHudArt {
 }
 
 impl VehicleHudArt {
+    pub fn p2626(tachometer: Option<&str>) -> Self {
+        use crate::retained_boost::{BASE_SOLO_TEMPLATE, NINE_SOLO_TEMPLATE};
+        let template = tachometer.unwrap_or_default().to_ascii_lowercase();
+        let folder = template
+            .strip_prefix("gui_/tachometer/")
+            .and_then(|path| path.strip_suffix("/tacho.bml"));
+        Self {
+            slot_frame: None,
+            solo_boost_template: Some(if matches!(folder, Some("nine" | "nine_lodi")) {
+                NINE_SOLO_TEMPLATE
+            } else {
+                BASE_SOLO_TEMPLATE
+            }),
+        }
+    }
+
     pub fn p3563(tachometer: Option<&str>, item_slot: &str, boost_gauge: &str) -> Self {
         use crate::retained_boost::{
             BASE_SOLO_TEMPLATE, NINE_SOLO_TEMPLATE, TRANSFORMER_SOLO_TEMPLATE,
@@ -278,7 +295,12 @@ fn hud_rect_string(rect: Rect) -> String {
     )
 }
 
-fn append_overlay_hud_nodes(root: &mut Value, modern_layout: bool, slot_style: SlotStyle) {
+fn append_overlay_hud_nodes(
+    root: &mut Value,
+    modern_layout: bool,
+    slot_style: SlotStyle,
+    slot_item_ids: &[u32],
+) {
     let Some(screen) = find_xml_mut(root, "ScreenUI") else {
         return;
     };
@@ -316,6 +338,24 @@ fn append_overlay_hud_nodes(root: &mut Value, modern_layout: bool, slot_style: S
                 ],
                 Vec::new(),
             ));
+        }
+        let mut item_ids = BTreeSet::from([6, 14]);
+        item_ids.extend(slot_item_ids.iter().copied().filter(|id| *id > 0));
+        for id in item_ids.into_iter().filter(|id| !matches!(id, 6 | 14)) {
+            for (disabled, prefix) in [(false, "Item"), (true, "Itemd")] {
+                let texture = format!("openkart_item{}{id}", if disabled { "d" } else { "" });
+                slot_children.push(hud_xml_node(
+                    "Panel",
+                    &[
+                        ("name", &format!("openkartSlot{index}{prefix}{id}")),
+                        ("windowRect", &hud_rect_string(layout.icon)),
+                        ("texture", &texture),
+                        ("visible", "false"),
+                        ("alphaBlend", "true"),
+                    ],
+                    Vec::new(),
+                ));
+            }
         }
         slot_nodes.extend(slot_children);
     }
@@ -503,7 +543,11 @@ fn pause_button_mut<'a>(node: &'a mut Value, field: &str, key: &str) -> Option<&
 }
 
 fn p2626_slot_frame_index(tachometer: &str) -> Option<usize> {
-    match tachometer {
+    let path = tachometer.to_ascii_lowercase();
+    if path.contains("tachometer디셉티콘") || path.contains("tachometer오토봇") {
+        return Some(7);
+    }
+    match path.as_str() {
         "gui_/tachometer/nine/tacho.bml" => Some(8),
         "gui_/tachometer/nine_lodi/tacho.bml" => Some(9),
         "gui_/tachometer/dual/tacho.bml" => Some(10),
@@ -555,12 +599,34 @@ pub fn build_solo_hud_document_with_tachometer(
 
 pub fn build_solo_hud_document_with_vehicle_art(
     pack: &str,
+    load: impl FnMut(&[String]) -> Result<Option<(String, Value)>, String>,
+    modern_layout: bool,
+    bitmap_baked_labels: bool,
+    ghost_roster: bool,
+    tachometer: Option<&str>,
+    art: VehicleHudArt,
+) -> Result<HudUiDocument, Box<dyn std::error::Error>> {
+    build_solo_hud_document_with_vehicle_art_and_items(
+        pack,
+        load,
+        modern_layout,
+        bitmap_baked_labels,
+        ghost_roster,
+        tachometer,
+        art,
+        &[],
+    )
+}
+
+pub fn build_solo_hud_document_with_vehicle_art_and_items(
+    pack: &str,
     mut load: impl FnMut(&[String]) -> Result<Option<(String, Value)>, String>,
     modern_layout: bool,
     bitmap_baked_labels: bool,
     ghost_roster: bool,
     tachometer: Option<&str>,
     art: VehicleHudArt,
+    slot_item_ids: &[u32],
 ) -> Result<HudUiDocument, Box<dyn std::error::Error>> {
     let early_monocoque = modern_layout && pack == "p2626";
     let mut load = |paths: &[String]| {
@@ -861,7 +927,12 @@ pub fn build_solo_hud_document_with_vehicle_art(
     } else {
         HudStyle::from_modern_layout(modern_layout).slot_style()
     };
-    append_overlay_hud_nodes(&mut root, modern_layout && !early_monocoque, slot_style);
+    append_overlay_hud_nodes(
+        &mut root,
+        modern_layout && !early_monocoque,
+        slot_style,
+        slot_item_ids,
+    );
     if !modern_layout {
         classic_finish_overlays(&mut root, logical_size[0])
             .map_err(|err| format!("{stage_path}: classic result: {err}"))?;
@@ -1023,8 +1094,20 @@ pub fn build_solo_hud_document_with_vehicle_art(
                         "openkartSlotsGroup" | "openkartRankGroup" => Some("left"),
                         _ => None,
                     };
+                    let bounds_node = if name == "lefttimeinfo" {
+                        builder.nodes.iter().find_map(|row| {
+                            let id = row["id"].as_u64()? as u32;
+                            let texture = row_attr(row, "texture")?;
+                            (matches!(texture, "timeback" | "scenarioBox")
+                                && builder.ancestors(id).contains(&node))
+                                .then(|| (id, builder.ancestors(id)))
+                        })
+                    } else {
+                        None
+                    };
                     Some(ScreenGroupMeta {
                         node,
+                        bounds_node,
                         requirement: if matches!(
                             name.as_str(),
                             "minimap"
@@ -1061,6 +1144,7 @@ pub fn build_solo_hud_document_with_vehicle_art(
         if let Some(node) = node.filter(|node| !screen_groups.iter().any(|meta| meta.node == *node)) {
             screen_groups.push(ScreenGroupMeta {
                 node,
+                bounds_node: None,
                 name: name.into(),
                 ancestors: builder.ancestors(node),
                 anchor: Some("center"),
@@ -1076,6 +1160,7 @@ pub fn build_solo_hud_document_with_vehicle_art(
     for (&name, &node) in &lap_action_nodes {
         screen_groups.push(ScreenGroupMeta {
             node,
+            bounds_node: None,
             name: name.into(),
             ancestors: builder.ancestors(node),
             anchor: Some("center"),
@@ -1103,6 +1188,7 @@ pub fn build_solo_hud_document_with_vehicle_art(
     if let Some(node) = countdown {
         screen_groups.push(ScreenGroupMeta {
             node,
+            bounds_node: None,
             name: "countdown".into(),
             ancestors: builder.ancestors(node),
             anchor: Some("center"),
@@ -1119,6 +1205,18 @@ pub fn build_solo_hud_document_with_vehicle_art(
             item14: builder.first_named(&format!("openkartSlot{i}Item14")),
             item_disabled6: builder.first_named(&format!("openkartSlot{i}Itemd6")),
             item_disabled14: builder.first_named(&format!("openkartSlot{i}Itemd14")),
+            extra_items: slot_item_ids
+                .iter()
+                .copied()
+                .filter(|id| *id <= i32::MAX as u32 && !matches!(*id, 6 | 14))
+                .flat_map(|id| {
+                    [
+                        (id as i32, builder.first_named(&format!("openkartSlot{i}Item{id}"))),
+                        (-(id as i32), builder.first_named(&format!("openkartSlot{i}Itemd{id}"))),
+                    ]
+                })
+                .filter_map(|(item, node)| node.map(|node| (item, node)))
+                .collect(),
         })
         .collect();
     let overlay_nodes = OverlayNodes {
@@ -1158,9 +1256,13 @@ pub fn build_solo_hud_document_with_vehicle_art(
         result_best,
     };
 
-    let mut images = overlay_images(&slot_frame, modern_layout);
+    let mut images = crate::assets::overlay_images_with_items(
+        &slot_frame,
+        modern_layout,
+        slot_item_ids,
+    );
     if early_monocoque && !ghost_roster {
-        images.retain(|image| !matches!(image.token, "big_num" | "st"));
+        images.retain(|image| !matches!(image.token.as_str(), "big_num" | "st"));
     }
     let core_nodes = [
         pack_nodes.lap,
@@ -1308,7 +1410,7 @@ pub fn build_solo_hud_document_with_vehicle_art(
         .filter(|token| {
             !images
                 .iter()
-                .any(|image| image.token == token && image.requirement == Requirement::Required)
+                .any(|image| image.token.as_str() == token.as_str() && image.requirement == Requirement::Required)
         })
         .collect();
     let skin = if unified_legacy {
@@ -1400,6 +1502,28 @@ mod tests {
             assert_eq!(art.slot_frame, Some("transformer"));
             assert_eq!(art.solo_boost_template, Some(TRANSFORMER_SOLO_TEMPLATE));
         }
+    }
+
+    #[test]
+    fn p2626_vehicle_art_keeps_a_separate_solo_boost_and_selects_transformer_frame() {
+        use crate::retained_boost::{BASE_SOLO_TEMPLATE, NINE_SOLO_TEMPLATE};
+        assert_eq!(
+            VehicleHudArt::p2626(Some("gui_/tachometer/nine/tacho.bml")).solo_boost_template,
+            Some(NINE_SOLO_TEMPLATE)
+        );
+        assert_eq!(
+            VehicleHudArt::p2626(Some("stage_/speedIndiGame/tachometer.bml"))
+                .solo_boost_template,
+            Some(BASE_SOLO_TEMPLATE)
+        );
+        assert_eq!(
+            p2626_slot_frame_index("stage_/speedIndiGame/tachometer디셉티콘.bml"),
+            Some(7)
+        );
+        assert_eq!(
+            p2626_slot_frame_index("stage_/speedIndiGame/tachometer오토봇.bml"),
+            Some(7)
+        );
     }
 
     #[test]
