@@ -1,8 +1,9 @@
-//! Validated stock parameter overrides supplied by the caller.
+//! Validated stock parameter overrides and embedded legacy time-attack tables.
 use crate::Result;
 use serde::Deserialize;
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::OnceLock;
 
 const FIELDS: [&str; 25] = [
     "mass",
@@ -105,6 +106,152 @@ impl P872Stock {
     }
 }
 
+static EMBEDDED_P872: OnceLock<Result<P872Stock>> = OnceLock::new();
+
+fn embedded_p872() -> Result<&'static P872Stock> {
+    // Source values verified against webkart-retro d98c1749's
+    // engine/resources/src/parameters/p872_time_attack_stock.json.
+    EMBEDDED_P872
+        .get_or_init(|| P872Stock::parse(include_bytes!("p872_time_attack_stock.json")))
+        .as_ref()
+        .map_err(Clone::clone)
+}
+
+/// The original P872 time-attack table. Returns `None` for identities that are
+/// not present in the source table; callers can then keep the clean-room
+/// baseline and its existing ghost restriction.
+pub fn p872_fields(id: u16, model: &str, selector: u8) -> Result<Option<Map<String, Value>>> {
+    Ok(embedded_p872()?.fields_for(id, model, selector))
+}
+
+#[derive(Deserialize)]
+struct LegacyStockFile {
+    p1141: LegacyStockTable,
+    p1616: LegacyStockTable,
+}
+
+#[derive(Deserialize)]
+struct LegacyStockTable {
+    fields: Vec<String>,
+    vehicles: Vec<(u16, String, [Vec<f64>; 3])>,
+}
+
+impl LegacyStockTable {
+    fn validate(&self) -> Result<()> {
+        if self.fields.is_empty()
+            || self.fields.iter().any(|field| field.is_empty())
+            || self.fields.iter().collect::<BTreeSet<_>>().len() != self.fields.len()
+        {
+            return Err("legacy stock schema has empty or duplicate fields".into());
+        }
+        let mut previous_id = None;
+        for (id, model, specs) in &self.vehicles {
+            if model.trim().is_empty() || model.trim() != model {
+                return Err(format!("invalid legacy stock identity for item {id}"));
+            }
+            if previous_id.is_some_and(|previous| previous >= *id) {
+                return Err(format!(
+                    "legacy stock item ids are not strictly ordered at {id}"
+                ));
+            }
+            previous_id = Some(*id);
+            for (selector, spec) in specs.iter().enumerate() {
+                if spec.len() != self.fields.len() {
+                    return Err(format!(
+                        "item {id} selector {} has {} values for {} fields",
+                        selector + 1,
+                        spec.len(),
+                        self.fields.len()
+                    ));
+                }
+                if spec.iter().any(|value| !(*value as f32).is_finite()) {
+                    return Err(format!(
+                        "item {id} selector {} has an invalid float32 value",
+                        selector + 1
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn fields_for(&self, id: u16, model: &str, selector: usize) -> Option<Map<String, Value>> {
+        let index = self.vehicles.binary_search_by_key(&id, |row| row.0).ok()?;
+        let (_, expected_model, specs) = &self.vehicles[index];
+        if !expected_model.eq_ignore_ascii_case(model) {
+            return None;
+        }
+        let spec = specs.get(selector)?;
+        Some(
+            self.fields
+                .iter()
+                .cloned()
+                .zip(
+                    spec.iter()
+                        .map(|value| Value::from(f64::from(*value as f32))),
+                )
+                .collect(),
+        )
+    }
+}
+
+static LEGACY_STOCK: OnceLock<Result<LegacyStockFile>> = OnceLock::new();
+static P2626_STOCK: OnceLock<Result<LegacyStockTable>> = OnceLock::new();
+
+fn legacy_stock() -> Result<&'static LegacyStockFile> {
+    // Source values verified against webkart-retro d98c1749's
+    // engine/resources/src/parameters/legacy_time_attack.json.
+    LEGACY_STOCK
+        .get_or_init(|| {
+            let tables: LegacyStockFile =
+                serde_json::from_str(include_str!("legacy_time_attack.json"))
+                    .map_err(|error| error.to_string())?;
+            tables.p1141.validate()?;
+            tables.p1616.validate()?;
+            Ok(tables)
+        })
+        .as_ref()
+        .map_err(Clone::clone)
+}
+
+fn p2626_stock() -> Result<&'static LegacyStockTable> {
+    // Source values verified against webkart-retro d98c1749's
+    // engine/resources/src/parameters/p2626_stock.json.
+    P2626_STOCK
+        .get_or_init(|| {
+            let table: LegacyStockTable = serde_json::from_str(include_str!("p2626_stock.json"))
+                .map_err(|error| error.to_string())?;
+            table.validate()?;
+            Ok(table)
+        })
+        .as_ref()
+        .map_err(Clone::clone)
+}
+
+/// Resolve one legacy TA stock row. `selector` is the zero-based S1/S2/S3
+/// index for P1141, P1616, and P2626; P872 uses its 1..=4 license selector.
+pub fn legacy_time_attack_fields(
+    profile: &str,
+    id: u16,
+    internal_id: &str,
+    selector: u8,
+) -> Result<Option<Map<String, Value>>> {
+    let result = match profile {
+        "p872" => p872_fields(id, internal_id, selector)?,
+        "p1141" | "p1616" | "p2626" => {
+            let index = usize::from(selector);
+            match profile {
+                "p1141" => legacy_stock()?.p1141.fields_for(id, internal_id, index),
+                "p1616" => legacy_stock()?.p1616.fields_for(id, internal_id, index),
+                "p2626" => p2626_stock()?.fields_for(id, internal_id, index),
+                _ => unreachable!(),
+            }
+        }
+        _ => return Err(format!("unknown legacy stock profile {profile:?}")),
+    };
+    Ok(result)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -150,5 +297,31 @@ mod tests {
         assert!(parse(&data).is_err());
         data["vehicles"][0][2][0].as_array_mut().unwrap().pop();
         assert!(parse(&data).is_err());
+    }
+
+    #[test]
+    fn embedded_legacy_tables_match_the_reference_vehicle_rows() {
+        let p872 = p872_fields(82, "cotton6", 1).unwrap().unwrap();
+        assert_eq!(p872["startForwardAccelSpeed"], 2000.0);
+        assert_eq!(
+            p872_fields(82, "cotton6", 4).unwrap().unwrap()["startForwardAccelSpeed"],
+            2700.0
+        );
+
+        let p1141 = legacy_time_attack_fields("p1141", 544, "monster10", 0)
+            .unwrap()
+            .unwrap();
+        assert_eq!(p1141["cornerDrawFactor"], f64::from(0.271_f32));
+        assert_eq!(p1141["transAccelFactor"], f64::from(1.71_f32));
+        assert!(legacy_time_attack_fields("p1141", 544, "cotton13", 0)
+            .unwrap()
+            .is_none());
+
+        let tables = legacy_stock().unwrap();
+        assert_eq!(tables.p1141.vehicles.len(), 79);
+        assert_eq!(tables.p1616.vehicles.len(), 259);
+        let p2626 = p2626_stock().unwrap();
+        assert_eq!(p2626.fields.len(), 47);
+        assert_eq!(p2626.vehicles.len(), 347);
     }
 }

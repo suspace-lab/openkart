@@ -13,10 +13,9 @@ mod score_tables;
 pub use exceed_stock::P3563_EXCEED_RULES_SHA256;
 pub use race_equipment::{
     compose_race_equipment, flying_pet_stats, follow_flying_pet, prepare_speed_equipment,
-    prepare_speed_equipment_for_kart,
-    race_pet_presentation, xun_body_stock, ClassicProgression, EquipmentRaceMode, ExceedChange,
-    RaceEquipment, RaceStockSource, XunParts, XunProgression, XunProgressionSelection,
-    Xv1PartSelection, Xv1Parts, FLYING_PET_OFFSET,
+    prepare_speed_equipment_for_kart, race_pet_presentation, xun_body_stock, ClassicProgression,
+    EquipmentRaceMode, ExceedChange, RaceEquipment, RaceStockSource, XunParts, XunProgression,
+    XunProgressionSelection, Xv1PartSelection, Xv1Parts, FLYING_PET_OFFSET,
 };
 pub use race_pet::{FlyingPetMotion, RacePetClock, RacePetCommand, RacePetCountdown};
 
@@ -124,8 +123,11 @@ pub fn driving_camera_profile(grade: f64) -> Result<f64> {
 
 pub fn apply(operation: &str, input: &Value) -> Result<Value> {
     match operation {
-        "prepareRaceLoadout" => serde_json::from_value::<race_equipment::RaceLoadout>(input.clone())
-            .map_err(|err| format!("invalid race loadout: {err}"))?.prepare(),
+        "prepareRaceLoadout" => {
+            serde_json::from_value::<race_equipment::RaceLoadout>(input.clone())
+                .map_err(|err| format!("invalid race loadout: {err}"))?
+                .prepare()
+        }
         "stepRacePetCountdown" => {
             #[derive(serde::Deserialize)]
             #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -137,7 +139,9 @@ pub fn apply(operation: &str, input: &Value) -> Result<Value> {
             }
             let mut frame: Frame = serde_json::from_value(input.clone())
                 .map_err(|err| format!("invalid pet countdown frame: {err}"))?;
-            if frame.item_id == 0 { return Err("missing ordinary-pet item ID".into()); }
+            if frame.item_id == 0 {
+                return Err("missing ordinary-pet item ID".into());
+            }
             let commands = frame.state.step(frame.item_id, frame.clock)?;
             Ok(json!({"state": frame.state, "commands": commands}))
         }
@@ -155,29 +159,48 @@ pub fn apply(operation: &str, input: &Value) -> Result<Value> {
             }
             let mut frame: Frame = serde_json::from_value(input.clone())
                 .map_err(|err| format!("invalid flying-pet frame: {err}"))?;
-            frame.state.accept_revision(frame.generation, frame.pose_revision)?;
-            let pose = frame.state.step(frame.anchor, frame.time_ms, frame.paused)?;
+            frame
+                .state
+                .accept_revision(frame.generation, frame.pose_revision)?;
+            let pose = frame
+                .state
+                .step(frame.anchor, frame.time_ms, frame.paused)?;
             Ok(json!({"state": frame.state, "pose": pose}))
         }
         "racePetPresentation" => {
-            let field = |name| input[name].as_bool().ok_or_else(|| format!("missing boolean {name}"));
+            let field = |name| {
+                input[name]
+                    .as_bool()
+                    .ok_or_else(|| format!("missing boolean {name}"))
+            };
             Ok(json!(race_pet_presentation(
-                field("ordinaryAdmitted")?, field("flyingAdmitted")?,
-                field("localDriver")?, field("visible")?,
+                field("ordinaryAdmitted")?,
+                field("flyingAdmitted")?,
+                field("localDriver")?,
+                field("visible")?,
             )))
         }
         "raceFlyingPetFollow" => {
             let vector = |name: &str| -> Result<[f32; 3]> {
                 let value = serde_json::from_value::<[f32; 3]>(input[name].clone())
                     .map_err(|err| format!("invalid pet {name}: {err}"))?;
-                if value.iter().any(|v| !v.is_finite()) { return Err(format!("non-finite pet {name}")); }
+                if value.iter().any(|v| !v.is_finite()) {
+                    return Err(format!("non-finite pet {name}"));
+                }
                 Ok(value)
             };
             let delta = numeric(input, "deltaMs")?;
-            if !bounded(delta, 0., u32::MAX as f64) { return Err("invalid pet follow delta".into()); }
+            if !bounded(delta, 0., u32::MAX as f64) {
+                return Err("invalid pet follow delta".into());
+            }
             let mut position = vector("position")?;
             let mut velocity = vector("velocity")?;
-            follow_flying_pet(&mut position, &mut velocity, vector("target")?, delta as u32);
+            follow_flying_pet(
+                &mut position,
+                &mut velocity,
+                vector("target")?,
+                delta as u32,
+            );
             Ok(json!({"position": position, "velocity": velocity, "offset": FLYING_PET_OFFSET}))
         }
         "raceEquipment" => {
@@ -266,12 +289,12 @@ pub fn apply(operation: &str, input: &Value) -> Result<Value> {
         "spatialProfileId" => Err(
             "spatial profile qualification table is not embedded in this clean-room build".into(),
         ),
-        "spatialRequireGeometry" => {
-            Err("spatial geometry qualification table is not embedded in this clean-room build".into())
-        }
-        "spatialMask" => Err(
-            "spatial mask qualification table is not embedded in this clean-room build".into(),
+        "spatialRequireGeometry" => Err(
+            "spatial geometry qualification table is not embedded in this clean-room build".into(),
         ),
+        "spatialMask" => {
+            Err("spatial mask qualification table is not embedded in this clean-room build".into())
+        }
         "spatialTrackResources" => {
             Err("spatial track resource table is not embedded in this clean-room build".into())
         }
@@ -370,30 +393,33 @@ pub fn apply(operation: &str, input: &Value) -> Result<Value> {
                 }
                 out["speedGaugeUsesDraftTick"] = (grade == 6. || grade == 7.).into();
             }
-            out["inputProfile"] = (if grade == 3. {
-                "p1141"
-            } else if grade > 3. {
-                "p1141-later"
-            } else {
-                "default"
-            })
-            .into();
-            out["drivingCameraProfile"] = driving_camera_profile(grade)?.into();
-            out["p872Transform"] = (grade <= 3.).into();
-            out["p872Physics"] = (grade <= 3.).into();
+            let input_profile = match input["inputProfile"].as_str() {
+                Some(profile @ ("default" | "p1141" | "p1141-later")) => profile,
+                Some(profile) => return Err(format!("unsupported input profile {profile:?}")),
+                None if driving_grade == 3. => "p1141",
+                None if driving_grade > 3. => "p1141-later",
+                None => "default",
+            };
+            out["inputProfile"] = input_profile.into();
+            out["drivingCameraProfile"] = driving_camera_profile(driving_grade)?.into();
+            out["p872Transform"] = (driving_grade <= 3.).into();
+            out["p872Physics"] = (driving_grade <= 3.).into();
             out["useDriftBooster"] = true.into();
-            out["airborneDriftRequest"] = (grade != 4. && grade != 5.).into();
-            out["hwContactEnabled"] = (grade < 4. || grade > 7.).into();
-            out["transformForceFollowsAnimation"] = (grade == 4. || grade == 5.).into();
-            out["dualBoosterSpeedRecoveryRearm"] = (grade >= 7. && grade <= 9.).into();
-            out["instantGaugeRechargeOnDepletion"] = (grade == 8. || grade == 9.).into();
-            out["instantWallChargeGradual"] = (grade == 8. || grade == 9.).into();
+            out["airborneDriftRequest"] = (driving_grade != 4. && driving_grade != 5.).into();
+            out["hwContactEnabled"] = (driving_grade < 4. || driving_grade > 7.).into();
+            out["transformForceFollowsAnimation"] =
+                (driving_grade == 4. || driving_grade == 5.).into();
+            out["dualBoosterSpeedRecoveryRearm"] =
+                (driving_grade >= 7. && driving_grade <= 9.).into();
+            out["instantGaugeRechargeOnDepletion"] =
+                (driving_grade == 8. || driving_grade == 9.).into();
+            out["instantWallChargeGradual"] = (driving_grade == 8. || driving_grade == 9.).into();
             let spring = rounded(rounded(rounded(numeric(p, "mass")?) * 58.80000305175781) * 0.5);
             out["suspensionSpring"] = spring.into();
             out["suspensionPositiveDamping"] = 0.into();
             out["suspensionNegativeDamping"] = rounded(spring * 0.20000000298023224).into();
-            out["chargerEnabled"] = (grade == 9.).into();
-            out["dualBoosterEnabled"] = (grade > 6.).into();
+            out["chargerEnabled"] = (driving_grade == 9.).into();
+            out["dualBoosterEnabled"] = (driving_grade > 6.).into();
             let extended = p["useExtendedAfterBooster"]
                 .as_f64()
                 .is_some_and(|flag| flag != 0.);
@@ -833,7 +859,11 @@ mod capability_gate_tests {
                 6 | 7 => 2,
                 _ => 3,
             };
-            assert_eq!(out["drivingCameraProfile"], json!(camera as f64), "grade {grade}");
+            assert_eq!(
+                out["drivingCameraProfile"],
+                json!(camera as f64),
+                "grade {grade}"
+            );
             assert_eq!(out["p872Transform"], json!(grade <= 3), "grade {grade}");
             assert_eq!(out["p872Physics"], json!(grade <= 3), "grade {grade}");
             assert_eq!(out["useDriftBooster"], json!(true), "grade {grade}");
@@ -849,20 +879,75 @@ mod capability_gate_tests {
     }
 
     #[test]
+    fn driving_grade_and_explicit_input_identity_override_resource_grade() {
+        let ht_plus = mapped(3.0, "p3553", Some(5.0), false);
+        assert_eq!(ht_plus["p872Physics"], json!(false));
+        assert_eq!(ht_plus["p872Transform"], json!(false));
+        assert_eq!(ht_plus["inputProfile"], json!("p1141-later"));
+        assert_eq!(ht_plus["drivingCameraProfile"], json!(1.0));
+        assert_eq!(ht_plus["airborneDriftRequest"], json!(false));
+        assert_eq!(ht_plus["transformForceFollowsAnimation"], json!(true));
+
+        let frozen_sr = apply(
+            "kartMapping",
+            &json!({
+                "parameters": {"mass": 100.0, "useTransformBooster": 0.0, "motorcycleType": 0.0},
+                "presentation": {"autoChargeLowSpeed": 0.0, "driftGaugeReset": false, "wheelPosition": 0.8},
+                "engineGrade": 3.0,
+                "drivingGrade": 3.0,
+                "inputProfile": "default"
+            }),
+        )
+        .unwrap();
+        assert_eq!(frozen_sr["inputProfile"], json!("default"));
+
+        let invalid = json!({
+            "parameters": {"mass": 100.0, "useTransformBooster": 0.0, "motorcycleType": 0.0},
+            "presentation": {"autoChargeLowSpeed": 0.0, "driftGaugeReset": false, "wheelPosition": 0.8},
+            "engineGrade": 3.0,
+            "inputProfile": "unknown"
+        });
+        assert!(apply("kartMapping", &invalid).is_err());
+    }
+
+    #[test]
     fn static_speed_baseline_rows_cover_channels_and_feed_driver_resolution() {
-        let standard = apply("staticSpeedBaseline", &json!({"version":"cn","speedType":7})).unwrap();
+        let standard = apply(
+            "staticSpeedBaseline",
+            &json!({"version":"cn","speedType":7}),
+        )
+        .unwrap();
         assert_eq!(standard["fields"]["forwardAccel"], json!(2150.0));
         assert_eq!(standard["fields"]["dragFactor"], json!(0.75));
         assert_eq!(standard["fields"]["maxSteerDeg"], json!(10.0));
         assert_eq!(standard["driftMaxGaugeFromSpeedTypeOnly"], json!(false));
         for speed in 0..=8u8 {
-            assert!(apply("staticSpeedBaseline", &json!({"version":"cn","speedType":speed})).is_ok());
+            assert!(apply(
+                "staticSpeedBaseline",
+                &json!({"version":"cn","speedType":speed})
+            )
+            .is_ok());
         }
         for speed in 0..=5u8 {
-            assert!(apply("staticSpeedBaseline", &json!({"version":"cn-retro","speedType":speed})).is_ok());
-            assert!(apply("staticSpeedBaseline", &json!({"version":"kr-retro","speedType":speed})).is_ok());
+            assert!(apply(
+                "staticSpeedBaseline",
+                &json!({"version":"cn-retro","speedType":speed})
+            )
+            .is_ok());
+            assert!(apply(
+                "staticSpeedBaseline",
+                &json!({"version":"kr-retro","speedType":speed})
+            )
+            .is_ok());
         }
-        assert!(apply("staticSpeedBaseline", &json!({"version":"cn","speedType":9})).is_ok() == false);
+        assert!(
+            apply(
+                "staticSpeedBaseline",
+                &json!({"version":"cn","speedType":9})
+            )
+            .is_ok()
+                == false
+        );
         let resolved = apply(
             "staticDriverParameters",
             &json!({
@@ -883,8 +968,14 @@ mod capability_gate_tests {
         )
         .unwrap();
         assert_eq!(resolved["spec"]["forwardAccel"], json!(2150.0));
-        assert_eq!(resolved["physicsParams"]["inputProfile"], json!("p1141-later"));
-        assert_eq!(resolved["physicsParams"]["drivingCameraProfile"], json!(2.0));
+        assert_eq!(
+            resolved["physicsParams"]["inputProfile"],
+            json!("p1141-later")
+        );
+        assert_eq!(
+            resolved["physicsParams"]["drivingCameraProfile"],
+            json!(2.0)
+        );
         assert!(!resolved["physicsParams"]["draftTick"].is_null());
         assert_eq!(resolved["physicsParams"]["p872Physics"], json!(false));
     }
@@ -895,14 +986,8 @@ mod capability_gate_tests {
             ("spatialMask", json!({"version":"p3553"})),
             ("spatialRequireGeometry", json!({"version":"p3553"})),
             ("spatialTrackResources", json!({"version":"p3553"})),
-            (
-                "staticLegacyResolve",
-                json!({"kartId":1,"speedType":4}),
-            ),
-            (
-                "staticP3553Resolve",
-                json!({"kartId":1,"speedType":7}),
-            ),
+            ("staticLegacyResolve", json!({"kartId":1,"speedType":4})),
+            ("staticP3553Resolve", json!({"kartId":1,"speedType":7})),
         ] {
             let error = apply(operation, &input).unwrap_err();
             assert!(
@@ -923,13 +1008,9 @@ mod capability_gate_tests {
         )
         .unwrap();
         assert_eq!(
-            apply(
-                "csvCatalogLookup",
-                &json!({"name": catalog, "key": "1:4"})
-            )
-            .unwrap()["values"]["forwardAccel"],
+            apply("csvCatalogLookup", &json!({"name": catalog, "key": "1:4"})).unwrap()["values"]
+                ["forwardAccel"],
             json!(2700.0)
         );
     }
-
 }

@@ -160,7 +160,7 @@ channel's switch to `false` or its volume to `0.0` mutes that channel.
 | `controls.active` | string | `default` | Name of the profile to use. Must match a key under `controls.profiles`. Overridden for one run by `--controls <PROFILE>`. |
 | `controls.profiles` | mapping of profile name to action bindings | `default` profile | One or more named control profiles. |
 
-Each profile binds these seven actions:
+Each profile binds these nine actions:
 
 | Action | Meaning |
 | --- | --- |
@@ -170,6 +170,8 @@ Each profile binds these seven actions:
 | `right` | Steer right |
 | `drift` | Drift / charge a mini-turbo |
 | `boost` | Request boost |
+| `reorder` | Reorder available boost slots |
+| `instant` | Trigger an available instant boost / exceed charge |
 | `reset` | Restart the current race |
 
 Each action accepts either a single key string or a list of key strings:
@@ -179,16 +181,23 @@ controls:
   active: default
   profiles:
     default:
-      accelerate: Up                    # single key string
-      brake: [Down]                     # list with one key
-      left: Left
-      right: Right
-      drift: [ShiftLeft, ShiftRight]    # either Shift key
-      boost: Ctrl                       # side-agnostic alias: binds both Ctrl keys
+      accelerate: [Up, O]               # current key plus legacy alternate
+      brake: [Down, L]
+      left: [Left, K]
+      right: [Right, Semicolon]
+      drift: [ShiftLeft, ShiftRight, W]
+      boost: [ControlLeft, ControlRight, A]
+      reorder: [AltRight, S]
+      instant: [Space, X]
       reset: R
 ```
 
-Quit is not a rebindable action; `Escape` closes the desktop window.
+The built-in `default` profile includes the classic keyboard layout and its
+legacy alternate keys. The `wasd` profile remains available; its `instant`
+action uses `X` because `Space` is its boost key, and slot reordering uses
+`AltRight` because `S` is its brake key. `Escape` is reserved for
+pause and prompt handling, and a key cannot be assigned to more than one
+action in the same profile.
 
 ## Keyboard key reference
 
@@ -206,7 +215,7 @@ case-insensitive short aliases for convenience. Matching is case-insensitive, so
 | `Right` | `ArrowRight` | Right arrow. |
 | `Space` | `Space` | Space bar. |
 | `Enter` | `Enter` | Enter / Return. |
-| `Esc` | `Escape` | Escape key (also closes the desktop window). |
+| `Esc` | `Escape` | Reserved for pause and prompt handling; it cannot be bound to a driving action. |
 | `Tab` | `Tab` | Tab key. |
 | `LShift` | `ShiftLeft` | Left Shift. |
 | `RShift` | `ShiftRight` | Right Shift. |
@@ -218,10 +227,10 @@ case-insensitive short aliases for convenience. Matching is case-insensitive, so
 | `RAlt` | `AltRight` | Right Alt / Option. |
 | `Alt` | binds both `AltLeft` and `AltRight` | Side-agnostic alias. |
 
-If the same key is bound to two actions in one profile, avoid relying on the
-order of resolution; give each action a distinct key. Use the canonical
-`KeyboardEvent.code` spellings when you need to distinguish left from right
-modifiers (`ShiftLeft` versus `ShiftRight`, and so on).
+The configuration is rejected if a key is assigned to more than one action in
+the same profile. Use the canonical `KeyboardEvent.code` spellings when you
+need to distinguish left from right modifiers (`ShiftLeft` versus
+`ShiftRight`, and so on).
 
 ## Speed grades
 
@@ -236,12 +245,12 @@ Every speed token is matched case-insensitively and can be set with
 | omitted | auto | OpenKart chooses a suitable grade from the local pack automatically (`standard` for modern packs, `l1` / first classic grade for classic packs). |
 
 The exact top speed, acceleration, and handling values combine clean-room speed
-channel baselines with your local pack's tuning data. Classic P872 packs also
-apply embedded P872 legacy time-attack stock overrides for classic license
-selectors `1`–`4` (`beginner`, `l3`, `l2`, `l1`); later legacy stock tables
-(such as P1141/P1616/P2626) are not embedded and fail loudly if requested. If
-you request a grade that is not available for the selected pack, OpenKart
-reports the accepted tokens and exits non-zero. Because `--speed` overrides
+channel baselines with your local pack's tuning data. P872 selectors `1`–`4`
+(`beginner`, `l3`, `l2`, `l1`) and P1141/P1616/P2626 S1–S3 time-attack stock
+tables are embedded and applied when the local item identity matches. For P872,
+an explicitly supplied `--p872-stock` row overrides the embedded row. If you
+request a grade that is not available for the selected pack, OpenKart reports
+the accepted tokens and exits non-zero. Because `--speed` overrides
 `defaults.speed`, you can keep a favorite grade in the YAML file and switch for
 a single race:
 

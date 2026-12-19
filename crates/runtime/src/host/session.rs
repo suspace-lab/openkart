@@ -68,6 +68,8 @@ pub struct FrameObservation {
     pub finish_outcome: Option<openkart_race_hud::finish::FinishOutcome>,
     pub lap_action: Option<(&'static str, f64)>,
     pub wrong_way_since: Option<f64>,
+    /// Engine action 17: a successful reset, including automatic recovery.
+    pub reset_kart_action: bool,
     pub revision: FrameRevision,
 }
 
@@ -109,6 +111,7 @@ impl Default for FrameObservation {
             finish_outcome: None,
             lap_action: None,
             wrong_way_since: None,
+            reset_kart_action: false,
             revision: FrameRevision::default(),
         }
     }
@@ -127,16 +130,28 @@ impl FrameObservation {
 pub struct SimulationClock {
     sim_ms: f64,
     accumulator_ms: f64,
+    max_frame_advance_ms: f64,
 }
 
 impl SimulationClock {
     pub const SUBSTEP_MS: f64 = 2.0;
-    pub const MAX_FRAME_ADVANCE_MS: f64 = 100.0;
+    pub const MAX_FRAME_ADVANCE_MS: f64 = 500.0;
 
     pub fn new() -> Self {
+        Self::with_max_frame_advance(Self::MAX_FRAME_ADVANCE_MS)
+    }
+
+    pub fn with_max_frame_advance(max_frame_advance_ms: f64) -> Self {
         Self {
             sim_ms: 0.0,
             accumulator_ms: 0.0,
+            max_frame_advance_ms: if max_frame_advance_ms.is_finite()
+                && max_frame_advance_ms >= Self::SUBSTEP_MS
+            {
+                max_frame_advance_ms
+            } else {
+                Self::MAX_FRAME_ADVANCE_MS
+            },
         }
     }
 
@@ -146,6 +161,10 @@ impl SimulationClock {
 
     pub fn accumulator_ms(&self) -> f64 {
         self.accumulator_ms
+    }
+
+    pub fn max_frame_advance_ms(&self) -> f64 {
+        self.max_frame_advance_ms
     }
 
     /// Bounded device-time input for interpolation. Backlog remains in the
@@ -161,7 +180,7 @@ impl SimulationClock {
         if elapsed_ms.is_finite() && elapsed_ms > 0.0 {
             self.accumulator_ms += elapsed_ms;
         }
-        let budget = self.accumulator_ms.min(Self::MAX_FRAME_ADVANCE_MS);
+        let budget = self.accumulator_ms.min(self.max_frame_advance_ms);
         let steps = (budget / Self::SUBSTEP_MS).floor();
         if steps <= 0.0 {
             return None;
@@ -249,13 +268,18 @@ impl<E: RaceEngine> NativeSession<E> {
     /// Forward a menu pause to the native lifecycle and request a fresh frame.
     pub(crate) fn toggle_menu_pause(&mut self, now_ms: f64) -> Result<(), String> {
         let control = [0., now_ms, 0., self.last.time_ms, 0., 1.];
-        let reply = self.engine
+        let reply = self
+            .engine
             .race_frame_control_binary(self.session, self.race, &control)
             .map_err(|err| err.to_string())?;
         let mut obs = decode_control_reply(&reply, &self.last)?;
         obs.velocity = self.last.velocity;
         let _ = self.engine.race_frame_acknowledge(
-            self.session, self.race, obs.revision.generation, obs.revision.simulation, true,
+            self.session,
+            self.race,
+            obs.revision.generation,
+            obs.revision.simulation,
+            true,
         );
         self.last = obs;
         Ok(())
@@ -492,6 +516,7 @@ fn decode_race_reply_with_feedback(
         .filter(|_| same_race && !matches!(phase, 3 | 4));
     let mut wrong_way_since = previous.wrong_way_since.filter(|_| same_race);
     let mut finish_outcome = previous.finish_outcome.filter(|_| same_race);
+    let mut reset_kart_action = false;
     for action in reply[46..base].chunks_exact(5) {
         use openkart_race_hud::finish::FinishOutcome;
         match action[0] {
@@ -513,6 +538,7 @@ fn decode_race_reply_with_feedback(
                 };
                 lap_action = Some((name, p[5]));
             }
+            17. => reset_kart_action = true,
             _ => {}
         }
     }
@@ -522,6 +548,9 @@ fn decode_race_reply_with_feedback(
         .ok_or("truncated projected frame effects")?;
     for effect in effects.chunks_exact(6).filter(|effect| effect[0] == 11.) {
         wrong_way_since = (effect[2] == 1.).then_some(effect[1]);
+    }
+    if reset_kart_action {
+        wrong_way_since = None;
     }
     let countdown_seconds = if phase <= 1 {
         4u32.saturating_sub(countdown_step).clamp(0, 3)
@@ -537,7 +566,11 @@ fn decode_race_reply_with_feedback(
         elapsed_ms: elapsed_ms.max(0.0),
         phase,
         countdown_step,
-        countdown_start_ms: openkart_race_hud::presentation::CountdownDisplay::scheduled_start(phase, countdown_step, life[2]),
+        countdown_start_ms: openkart_race_hud::presentation::CountdownDisplay::scheduled_start(
+            phase,
+            countdown_step,
+            life[2],
+        ),
         countdown_seconds,
         best_lap_ms: life[5].max(0.0),
         results: results_from_actions(&reply[46..base]),
@@ -572,6 +605,7 @@ fn decode_race_reply_with_feedback(
         finish_outcome,
         lap_action,
         wrong_way_since: wrong_way_since.filter(|_| !finished),
+        reset_kart_action,
         revision: FrameRevision {
             generation: p[2] as u32,
             simulation: p[3] as u32,
@@ -674,6 +708,20 @@ mod tests {
     }
 
     #[test]
+    fn reset_action_17_restores_the_automatic_reset_cue_and_clears_wrong_way() {
+        let previous = FrameObservation {
+            wrong_way_since: Some(650.0),
+            ..Default::default()
+        };
+        let mut reply = vec![0.0; 46 + 5 + 74];
+        reply[45] = 1.0;
+        reply[46] = 17.0;
+        let observation = decode_race_reply_with_feedback(&reply, &previous).unwrap();
+        assert!(observation.reset_kart_action);
+        assert_eq!(observation.wrong_way_since, None);
+    }
+
+    #[test]
     fn simulation_clock_preserves_all_elapsed_time_across_high_refresh_and_hitches() {
         let mut clock = SimulationClock::new();
         // 144 Hz: 144 frames * (1000 / 144) ms = 1000 ms wall time.
@@ -686,13 +734,17 @@ mod tests {
         assert!(clock.accumulator_ms() < SimulationClock::SUBSTEP_MS);
         assert_eq!(clock.render_remainder_ms(), clock.accumulator_ms());
 
-        // 180 ms slow-frame hitch: capped to 100 ms in one frame, remaining 80 ms carried forward.
-        let mut hitch = SimulationClock::new();
-        assert_eq!(hitch.accumulate(180.0), Some(100.0));
-        assert!((hitch.accumulator_ms() - 80.0).abs() < 1e-9);
-        assert_eq!(hitch.render_remainder_ms(), SimulationClock::SUBSTEP_MS);
-        assert_eq!(hitch.accumulate(16.0), Some(196.0));
-        assert!(hitch.accumulator_ms() < 1e-9);
+        // HT+ catches up at most 500 ms; P872 keeps the original 1000 ms budget.
+        let mut ht = SimulationClock::with_max_frame_advance(500.0);
+        assert_eq!(ht.accumulate(700.0), Some(500.0));
+        assert_eq!(ht.accumulator_ms(), 200.0);
+        assert_eq!(ht.accumulate(16.0), Some(716.0));
+        assert!(ht.accumulator_ms() < 1e-9);
+
+        let mut p872 = SimulationClock::with_max_frame_advance(1000.0);
+        assert_eq!(p872.accumulate(1200.0), Some(1000.0));
+        assert_eq!(p872.accumulator_ms(), 200.0);
+        assert_eq!(p872.max_frame_advance_ms(), 1000.0);
     }
 }
 
