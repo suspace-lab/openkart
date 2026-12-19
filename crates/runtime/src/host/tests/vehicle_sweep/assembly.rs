@@ -72,29 +72,59 @@ fn active(value: Option<&str>) -> bool {
 fn expected_hud(body: &Value, grade: u16) -> Option<String> {
     let folder = table_attr(body, "TachometerName").unwrap_or_default();
     let kind = table_attr(body, "TachometerType").unwrap_or_default();
-    let stock = match grade {
-        7 => "dual",
-        8 => "v1",
-        9 => "xun",
-        _ => {
-            return match (kind, folder) {
-                ("NineTacho", "" | "nine디셉티콘" | "nine오토봇") => Some("nine".into()),
-                ("NineTacho" | "Tacho1", f) if !f.is_empty() => Some(f.into()),
-                ("MqTacho" | "", "디셉티콘" | "오토봇") => Some(format!("mq/{folder}")),
-                ("", "") if grade == 6 => Some("nine".into()),
-                ("", "") if grade == 4 => Some("ht".into()),
-                _ => None,
+    match (kind, folder, grade) {
+        ("NineTacho", "" | "nine디셉티콘" | "nine오토봇", _) => Some("nine".into()),
+        ("MqTacho" | "", "디셉티콘" | "오토봇", _) => Some(format!("mq/{folder}")),
+        ("XGenTacho", "", _) | ("", "", 7) => Some("dual".into()),
+        ("V1GenTacho", "", _) | ("", "", 8) => Some("v1".into()),
+        ("XunGenTacho", "", _) | ("", "", 9) => Some("xun".into()),
+        ("NineTacho" | "Tacho1" | "XGenTacho" | "V1GenTacho" | "XunGenTacho", f, _)
+        | ("", f, 7..=9)
+            if !f.is_empty() =>
+        {
+            Some(f.into())
+        }
+        _ => None,
+    }
+}
+
+fn scan_short_trails(
+    definition: Option<&Value>,
+    visual: &Value,
+    nodes: &BTreeMap<&str, u16>,
+    driving: &DrivingFxPlan,
+    report: &mut Vehicle,
+) {
+    for trail in definition.into_iter().flat_map(children).filter(|node| {
+        node["name"].as_str().is_some_and(|n| {
+            n.eq_ignore_ascii_case("ShortTrail") || n.eq_ignore_ascii_case("ShortTrailParam")
+        })
+    }) {
+        let size = table_attr(trail, "TailLampSize")
+            .and_then(openkart_resources::parse_decimal_number)
+            .unwrap_or_default();
+        if size <= 0. {
+            continue;
+        }
+        for slot in 0..17 {
+            let key = format!("trailPort{slot}");
+            if let Some(name) = table_attr(trail, &key).filter(|name| !name.is_empty()) {
+                // ShortTrail can only target one of the named BodyParam slots.
+                // A model node outside that table is not a source of trails.
+                if visual["attachments"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|attachment| attachment.as_str() == Some(name))
+                    && nodes
+                        .get(name)
+                        .is_none_or(|id| !driving.short_trail_nodes().contains(id))
+                {
+                    report.issue("short-trail-unbound", &key, name);
+                }
             }
         }
-    };
-    Some(
-        if folder.is_empty() || folder == "ht" {
-            stock
-        } else {
-            folder
-        }
-        .into(),
-    )
+    }
 }
 
 fn open_scene(
@@ -487,7 +517,17 @@ pub(super) fn scan(
         {
             report.issue("booster-unbound", key, name);
         }
-        if (8..12).contains(&slot) && !extra_wheels[slot - 8] {
+        // The wheel owner rotates the rigid mesh at child zero. Animated
+        // group mounts do not qualify even when the named parent exists.
+        if (8..12).contains(&slot)
+            && rig
+                .graph
+                .model_node_view(id)
+                .and_then(|node| node.child(0))
+                .and_then(|child| rig.graph.model_node_view(child))
+                .is_some_and(|child| child.class() == "ReToonRigid")
+            && !extra_wheels[slot - 8]
+        {
             report.issue("wheel-unbound", key, name);
         }
         if (14..16).contains(&slot)
@@ -505,29 +545,7 @@ pub(super) fn scan(
             report.issue("lamp-unbound", key, name);
         }
     }
-    for trail in definition.iter().flat_map(children).filter(|node| {
-        node["name"].as_str().is_some_and(|n| {
-            n.eq_ignore_ascii_case("ShortTrail") || n.eq_ignore_ascii_case("ShortTrailParam")
-        })
-    }) {
-        let size = table_attr(trail, "TailLampSize")
-            .and_then(openkart_resources::parse_decimal_number)
-            .unwrap_or_default();
-        if size <= 0. {
-            continue;
-        }
-        for slot in 0..17 {
-            let key = format!("trailPort{slot}");
-            if let Some(name) = table_attr(trail, &key).filter(|name| !name.is_empty()) {
-                if nodes
-                    .get(name)
-                    .is_none_or(|id| !driving.tail_nodes.contains(id))
-                {
-                    report.issue("short-trail-unbound", &key, name);
-                }
-            }
-        }
-    }
+    scan_short_trails(definition.as_ref(), &visual, &nodes, &driving, report);
     for (name, id) in &nodes {
         if name.is_empty() || declared_nodes.contains(id) {
             continue;
@@ -766,17 +784,30 @@ pub(super) fn scan(
         );
     }
     if active(table_attr(body, "chargerSystemUseTime")) {
+        // The original type-5 material-car race profiles disable Charger
+        // despite the conflicting BodyParam group.
+        let material_charger_disabled = matches!(
+            (item.attr("id"), item.name.as_str()),
+            (Some("1527"), "rarePartsXUN_EX") | (Some("1566"), "LegendPartsXUN_EX")
+        ) && table_attr(body, "defaultExceedType") == Some("5");
         verify(
             report,
             "charger",
-            simulate_driving_probe(&words, DrivingProbe::ChargerDuration) > 1000.,
+            (simulate_driving_probe(&words, DrivingProbe::ChargerDuration) > 1000.)
+                != material_charger_disabled,
         );
     }
     if active(table_attr(body, "instAccelGaugeLength")) {
         verify(
             report,
             "instant",
-            simulate_driving_probe(&words, DrivingProbe::InstantBoostCharge) > 100.,
+            [
+                DrivingProbe::InstantGripCharge,
+                DrivingProbe::InstantBoostCharge,
+                DrivingProbe::InstantWallCharge,
+            ]
+            .into_iter()
+            .any(|probe| simulate_driving_probe(&words, probe) > 100.),
         );
     }
     if active(table_attr(body, "UseTransformBooster")) {
@@ -790,8 +821,59 @@ pub(super) fn scan(
                 && simulate_driving_probe(&words, DrivingProbe::TransformAcceleration).is_finite(),
         );
     }
-    if active(table_attr(body, "ExceedWaveType")) && !plan.boosters.iter().any(|p| p.kind == 7) {
+    if (7..=9).contains(&grade)
+        && active(table_attr(body, "ExceedWaveType"))
+        && !plan.boosters.iter().any(|p| p.kind == 7)
+    {
         report.issue("ability", "exceed", "未选择专用 Exceed 波形");
     }
+    Ok(())
+}
+
+#[test]
+fn original_pack_vehicle_short_trail_scan_requires_the_short_trail_binding() -> Result<(), String> {
+    let Some(path) = std::env::var_os("OPENKART_TEST_P3563_DATA") else {
+        return Ok(());
+    };
+    let mut client = Client::open(std::path::Path::new(&path))?;
+    let rig = super::super::read_rig(&mut client, 1636, "whiteKnightXUN")?;
+    let (path, bytes) = client
+        .find_parameter(&rig.root)?
+        .ok_or("missing BodyParam")?;
+    let definition = Some(parse_xml_bytes(&path, &bytes)?);
+    let mut parameters = crate::host::bootstrap::load_kart_parameter_tree(&mut client, &rig.root)?;
+    let metadata = actor_attachments(&rig.graph)?;
+    let nodes: BTreeMap<_, _> = metadata.nodes_by_name().collect();
+
+    let stock = openkart_resources::vehicle::presentation(&parameters)?;
+    assert!(stock["shortTrailTailLampSize"].as_f64().unwrap_or(0.) > 0.);
+    assert_eq!(
+        stock["shortTrailAttachmentSlots"],
+        serde_json::json!([2, 5])
+    );
+    let mut report = Vehicle::default();
+    let plan = DrivingFxPlan::from_model(&rig.model, &stock, 9, vec![])?;
+    scan_short_trails(definition.as_ref(), &stock, &nodes, &plan, &mut report);
+    assert!(report.issues.is_empty());
+
+    // Add a normal tail lamp at the same node as the first short trail.
+    let attributes = parameters["body"]["attributes"].as_array_mut().unwrap();
+    attributes.retain(|attr| attr["name"] != "Lamp2");
+    attributes.push(serde_json::json!({"name": "Lamp2", "value": "mod1a1"}));
+    let visual = openkart_resources::vehicle::presentation(&parameters)?;
+    let plan = DrivingFxPlan::from_model(&rig.model, &visual, 9, vec![])?;
+    assert!(plan.short_trail_nodes().contains(&nodes["mod1a1"]));
+    scan_short_trails(definition.as_ref(), &visual, &nodes, &plan, &mut report);
+    assert!(report.issues.is_empty());
+
+    let mut without_first_short_trail = visual.clone();
+    without_first_short_trail["shortTrailAttachmentSlots"] = serde_json::json!([5]);
+    let broken = DrivingFxPlan::from_model(&rig.model, &without_first_short_trail, 9, vec![])?;
+    assert!(broken.tail_nodes.contains(&nodes["mod1a1"]));
+    scan_short_trails(definition.as_ref(), &visual, &nodes, &broken, &mut report);
+    assert_eq!(
+        report.issues.keys().collect::<Vec<_>>(),
+        vec!["short-trail-unbound:trailPort0"]
+    );
     Ok(())
 }

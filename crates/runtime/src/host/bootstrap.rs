@@ -901,37 +901,26 @@ pub(super) fn load_kart_parameter_tree(
         }));
     };
     let root = parse_xml_bytes(&path, &bytes)?;
-    let find_child = |tag: &str| {
-        if root["name"]
-            .as_str()
-            .is_some_and(|n| n.eq_ignore_ascii_case(tag))
-        {
+    let find_child = |tags: &[&str]| {
+        let matches_tag = |name: &Value| {
+            name.as_str()
+                .is_some_and(|n| tags.iter().any(|tag| n.eq_ignore_ascii_case(tag)))
+        };
+        if matches_tag(&root["name"]) {
             return root.clone();
         }
         root["children"]
             .as_array()
             .into_iter()
             .flatten()
-            .find(|child| {
-                child["name"]
-                    .as_str()
-                    .is_some_and(|n| n.eq_ignore_ascii_case(tag))
-            })
+            .find(|child| matches_tag(&child["name"]))
             .cloned()
             .unwrap_or_else(|| json!({"attributes": []}))
     };
-    let body = if root["name"]
-        .as_str()
-        .is_some_and(|n| n.eq_ignore_ascii_case("BodyParam"))
-    {
-        root.clone()
-    } else {
-        find_child("BodyParam")
-    };
     Ok(json!({
-        "body": body,
-        "shortTrail": find_child("ShortTrailParam"),
-        "tailLampTeam": find_child("TailLampTeamParam"),
+        "body": find_child(&["BodyParam"]),
+        "shortTrail": find_child(&["ShortTrail", "ShortTrailParam"]),
+        "tailLampTeam": find_child(&["TailLampTeam", "TailLampTeamParam"]),
     }))
 }
 

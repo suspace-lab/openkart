@@ -78,6 +78,10 @@ pub struct DrivingFxPlan {
 }
 
 impl DrivingFxPlan {
+    pub fn short_trail_nodes(&self) -> &[u16] {
+        &self.tail_nodes[self.tail.normal_record_count..]
+    }
+
     pub fn from_model(
         kart: &ResourceAsset,
         visual: &Value,
