@@ -1,0 +1,47 @@
+[
+  {
+    "offset": [
+      2.5,
+      0,
+      0
+    ],
+    "up": 0.5,
+    "contact": false
+  },
+  {
+    "offset": [
+      2.5,
+      0,
+      0
+    ],
+    "up": 0.75,
+    "contact": true
+  },
+  {
+    "offset": [
+      0,
+      0,
+      2.500000238418579
+    ],
+    "up": 1,
+    "contact": false
+  },
+  {
+    "offset": [
+      0,
+      1.5,
+      2
+    ],
+    "up": 1,
+    "contact": true
+  },
+  {
+    "offset": [
+      0,
+      0,
+      0
+    ],
+    "up": -1,
+    "contact": false
+  }
+]

@@ -1,0 +1,692 @@
+//! Map item handlers and pose effects, in coordinator order.
+use super::*;
+use crate::app_runtime::Kernel;
+use crate::kart::layout::{kart_word, Flag, RuntimeField};
+use crate::track::native::{MapCommand, MapObservation};
+use crate::track::MapItemKind;
+type M = [f64; 16];
+fn identity() -> M {
+    [
+        1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.,
+    ]
+}
+
+/// The map handlers borrow only their actual authority. The ordered map list
+/// stays in Driver for the entire stage, including callbacks and failed items.
+pub(super) struct MapContext<'a, K: Kernel> {
+    pub kernel: &'a mut K,
+    pub events: &'a mut Vec<f64>,
+    pub affect_basis: &'a mut Option<M>,
+    pub interaction: &'a bool,
+}
+impl<K: Kernel> MapContext<'_, K> {
+    fn kernel(&mut self) -> &mut K {
+        self.kernel
+    }
+    fn values(&mut self, offset: usize, count: usize) -> Result<Vec<f64>> {
+        values_with(self.kernel, offset, count)
+    }
+    fn flag(&mut self, id: Flag) -> Result<bool> {
+        flag_with(self.kernel, id)
+    }
+    fn set_flag(&mut self, id: Flag, value: bool) -> Result<()> {
+        set_flag_with(self.kernel, id, value)
+    }
+    fn kart_anchor(&mut self, upright: bool) -> Result<M> {
+        kart_anchor_with(self.kernel, upright)
+    }
+    fn apply_affect_sample(&mut self, anchor: M, basis: M, kind: MapItemKind) -> Result<()> {
+        apply_affect_sample_with(self.kernel, self.affect_basis, anchor, basis, kind as u32)
+    }
+}
+
+#[derive(Clone)]
+struct PendingContact {
+    token: u32,
+    at: f64,
+    velocity: [f64; 3],
+    water: bool,
+}
+#[derive(Clone)]
+pub(super) struct Item {
+    id: u32,
+    kind: MapItemKind,
+    radius: f64,
+    water_radius: f64,
+    source: Option<(u32, u32)>,
+    pub anchor: M,
+    pub affect_anchor: M,
+    pub affect_scene: u32,
+    fired: u32,
+    pub models: Vec<(u32, u32)>,
+    authoritative: bool,
+    contact_token: u32,
+    pending: Option<PendingContact>,
+}
+impl Item {
+    pub(super) fn is_force_zone(&self) -> bool {
+        self.kind == MapItemKind::ForceZone
+    }
+    pub(super) fn kind(&self) -> MapItemKind {
+        self.kind
+    }
+    pub fn parse_with<K: Kernel>(kernel: &mut K, id: u32, row: &[f64]) -> Result<Self> {
+        if row.len() < 24
+            || row.iter().any(|v| !v.is_finite())
+            || row[1] <= 0.
+            || row[23] < 0.
+            || row[23] > 32.
+            || row[23].fract() != 0.
+            || row.len() != 24 + row[23] as usize * 2
+        {
+            return Err("Invalid native map-item configuration");
+        }
+        let item = Self {
+            id,
+            kind: MapItemKind::from_word(row[0]).ok_or("Unknown native map-item kind")?,
+            radius: row[1],
+            water_radius: row[2],
+            source: (row[3] >= 0.).then_some((row[3] as u32, row[4] as u32)),
+            anchor: row[5..21].try_into().unwrap(),
+            affect_anchor: identity(),
+            affect_scene: row[21] as u32,
+            fired: row[22] as u32,
+            models: row[24..]
+                .chunks_exact(2)
+                .map(|v| (v[0] as u32, v[1] as u32))
+                .collect(),
+            authoritative: false,
+            contact_token: 0,
+            pending: None,
+        };
+        if !item.is_force_zone()
+            && kernel
+                .scene_client_matrix(item.affect_scene, item.fired)
+                .is_none()
+        {
+            return Err("Foreign native map-item motion");
+        }
+        Ok(item)
+    }
+    fn call<K: Kernel>(
+        &self,
+        kernel: &mut K,
+        command: MapCommand,
+        time: f64,
+        value: f64,
+    ) -> Result<i32> {
+        kernel.route(|track| track.apply_map_command(self.id, command, time, value))
+    }
+    pub fn state<K: Kernel>(&self, kernel: &mut K) -> Result<MapObservation> {
+        kernel.route(|track| track.map_observation(self.id))
+    }
+    fn map_pose<K: Kernel>(&mut self, kernel: &mut K) -> Result<()> {
+        if let Some((scene, node)) = self.source {
+            self.anchor = kernel
+                .scene_client_matrix(scene, node)
+                .ok_or("Stale map-item placement source")?;
+        }
+        Ok(())
+    }
+    fn notify<K: Kernel>(&self, driver: &mut MapContext<'_, K>, kind: f64, at: f64, value: f64) {
+        driver
+            .events
+            .extend([kind, at, self.id as f64, value, 0., 0.]);
+    }
+    fn transition<K: Kernel>(
+        &mut self,
+        driver: &mut MapContext<'_, K>,
+        phase: u32,
+        time: f64,
+    ) -> Result<()> {
+        if self.call(driver.kernel(), MapCommand::EndEffectOnExit, 0., 0.)? != 0 {
+            self.end(driver, time)?;
+        }
+        self.call(driver.kernel(), MapCommand::SetPhase, time, phase as f64)?;
+        if phase == 1 {
+            self.map_pose(driver.kernel())?;
+        }
+        if let Some((_, scene)) = self.models.iter().find(|m| m.0 == phase) {
+            driver.kernel().scene_play(*scene, time)?;
+        }
+        self.notify(driver, 6., time, phase as f64);
+        Ok(())
+    }
+    fn affect<K: Kernel>(&self, driver: &mut MapContext<'_, K>, active: bool) -> Result<()> {
+        if self.is_force_zone() {
+            return Ok(());
+        }
+        driver.set_flag(
+            if self.kind == MapItemKind::Banana {
+                Flag::DriveSteeringSuppressed
+            } else {
+                Flag::FullPhysicsBypass
+            },
+            active,
+        )?;
+        let at = driver.values(RuntimeField::CurrentUpdateMs.word(), 1)?[0];
+        driver
+            .events
+            .extend([2., at, (!active) as u8 as f64, 0., 0., 0.]);
+        if !active {
+            *driver.affect_basis = None;
+        }
+        Ok(())
+    }
+    fn kart_anchor<K: Kernel>(&self, driver: &mut MapContext<'_, K>, upright: bool) -> Result<M> {
+        driver.kart_anchor(upright)
+    }
+    fn begin<K: Kernel>(&mut self, driver: &mut MapContext<'_, K>, time: f64) -> Result<()> {
+        self.call(driver.kernel(), MapCommand::StartEffect, time, 0.)?;
+        self.affect_anchor = self.kart_anchor(driver, self.kind != MapItemKind::Banana)?;
+        driver.kernel().scene_play(self.affect_scene, time)?;
+        self.affect(driver, true)?;
+        self.notify(driver, 7., time, 1.);
+        for column in 0..4 {
+            let at = column * 4;
+            driver.events.extend([
+                8.,
+                self.id as f64,
+                column as f64,
+                self.affect_anchor[at],
+                self.affect_anchor[at + 1],
+                self.affect_anchor[at + 2],
+            ]);
+        }
+        Ok(())
+    }
+    fn end<K: Kernel>(&mut self, driver: &mut MapContext<'_, K>, time: f64) -> Result<()> {
+        if self.call(driver.kernel(), MapCommand::StopEffect, 0., 0.)? != 0 {
+            self.affect(driver, false)?;
+            self.notify(driver, 7., time, 0.);
+        }
+        Ok(())
+    }
+    fn motion<K: Kernel>(&mut self, driver: &mut MapContext<'_, K>, time: f64) -> Result<()> {
+        if matches!(self.kind, MapItemKind::Banana | MapItemKind::ForceZone) {
+            self.affect_anchor = self.kart_anchor(driver, self.is_force_zone())?;
+        }
+        for column in 0..4 {
+            let at = column * 4;
+            driver.events.extend([
+                8.,
+                self.id as f64,
+                column as f64,
+                self.affect_anchor[at],
+                self.affect_anchor[at + 1],
+                self.affect_anchor[at + 2],
+            ]);
+        }
+        if self.is_force_zone() {
+            return Ok(());
+        }
+        let basis = driver
+            .kernel()
+            .scene_sample(self.affect_scene, self.fired, time)?;
+        // Shared f64 pose multiplication used by dynamic item effects.
+        driver.apply_affect_sample(self.affect_anchor, basis, self.kind)?;
+        Ok(())
+    }
+    fn update_affect<K: Kernel>(
+        &mut self,
+        driver: &mut MapContext<'_, K>,
+        time: f64,
+    ) -> Result<()> {
+        let result = self.call(driver.kernel(), MapCommand::SampleEffect, time, 0.)?;
+        if result == 0 {
+            return Ok(());
+        }
+        let timing = driver
+            .kernel()
+            .route(|track| Ok(track.map_effect_timing()))?;
+        self.motion(driver, timing.sample)?;
+        if result == 2 {
+            self.end(driver, timing.end)?;
+        }
+        Ok(())
+    }
+    pub fn slot12<K: Kernel>(&mut self, driver: &mut MapContext<'_, K>, time: f64) -> Result<()> {
+        let code = self.call(driver.kernel(), MapCommand::PrepareTick, time, 0.)?;
+        if code == 0 {
+            return Ok(());
+        }
+        if code == 2 {
+            if let Some((_, scene)) = self.models.iter().find(|m| m.0 == 1) {
+                driver.kernel().scene_play(*scene, time)?;
+            }
+            self.notify(driver, 6., time, 1.);
+        }
+        if code != 3 {
+            let mut iterations = 0;
+            while self.call(driver.kernel(), MapCommand::CheckExpiry, 0., 0.)? != 0 {
+                iterations += 1;
+                if iterations > 4096 {
+                    return Err("Native map-item transition budget");
+                }
+                let at = driver.kernel().route(|track| Ok(track.map_phase_end()))?;
+                self.update_affect(driver, at)?;
+                if self.state(driver.kernel())?.phase == 1. {
+                    self.map_pose(driver.kernel())?;
+                }
+                let phase = self.call(driver.kernel(), MapCommand::AdvancePhase, at, 0.)?;
+                if phase != 0 {
+                    self.transition(driver, phase as u32, at)?;
+                }
+            }
+            self.update_affect(driver, time)?;
+        }
+        if self.state(driver.kernel())?.phase == 1. {
+            self.map_pose(driver.kernel())?;
+        }
+        Ok(())
+    }
+    fn overlaps<K: Kernel>(
+        &self,
+        driver: &mut MapContext<'_, K>,
+        radius: f64,
+        orientation: bool,
+    ) -> Result<bool> {
+        let v = driver.values(kart_word::POSITION, 18)?;
+        let m = self.anchor;
+        let f = crate::f;
+        let x = f(v[0] - m[12]);
+        let y = f(-v[2] - m[13]);
+        let z = if self.is_force_zone() {
+            0.
+        } else {
+            f(v[1] - m[14])
+        };
+        let distance = f(f(f(f(x * x) + f(y * y)) + f(z * z)).sqrt());
+        let up = if self.kind == MapItemKind::HiddenMine {
+            // Hidden-mine placement normalizes each authored column before
+            // contact reads column 2; the authored meshes carry a 0.6 scale
+            // factor in that column.
+            let [x, y, z] = m[8..11].try_into().unwrap();
+            let norm = f(f(f(f(x * x) + f(y * y)) + f(z * z)).sqrt());
+            if norm != 0. {
+                [f(x / norm), f(y / norm), f(z / norm)]
+            } else {
+                [0.; 3]
+            }
+        } else {
+            [m[8], m[9], m[10]]
+        };
+        let align = f(f(f(v[15] * up[0]) + f(-v[17] * up[1])) + f(v[16] * up[2]));
+        Ok(distance <= radius && (!orientation || align > 0.5))
+    }
+    pub fn slot13<K: Kernel>(&mut self, driver: &mut MapContext<'_, K>, time: f64) -> Result<()> {
+        if self.pending.is_some() {
+            return Ok(());
+        }
+        let decision = self.call(driver.kernel(), MapCommand::ContactPolicy, time, 0.)?;
+        let can_affect = !driver.flag(Flag::FullPhysicsBypass)? && *driver.interaction;
+        if decision == 1 {
+            if can_affect && self.overlaps(driver, self.water_radius, false)? {
+                self.call(driver.kernel(), MapCommand::RegisterWaterContact, 0., 0.)?;
+                self.contact(driver, time, true)?;
+            }
+            return Ok(());
+        }
+        if decision & 2 == 0
+            || !self.overlaps(driver, self.radius, decision & 8 != 0)?
+            || decision & 4 != 0 && driver.flag(Flag::DriveSteeringSuppressed)?
+        {
+            return Ok(());
+        }
+        if can_affect && decision & 16 != 0 {
+            return self.contact(driver, time, false);
+        }
+        let phase = self.call(
+            driver.kernel(),
+            MapCommand::ContactPhase,
+            0.,
+            can_affect as u8 as f64,
+        )?;
+        self.transition(driver, phase as u32, time)?;
+        if phase == 2 && decision & 8 != 0 {
+            self.begin(driver, time)?;
+        }
+        Ok(())
+    }
+    fn contact<K: Kernel>(
+        &mut self,
+        driver: &mut MapContext<'_, K>,
+        at: f64,
+        water: bool,
+    ) -> Result<()> {
+        let velocity = driver.values(kart_word::VELOCITY, 3)?.try_into().unwrap();
+        self.contact_token = self.contact_token.wrapping_add(1).max(1);
+        self.pending = Some(PendingContact {
+            token: self.contact_token,
+            at,
+            velocity,
+            water,
+        });
+        if !self.authoritative {
+            self.resolve(driver, self.contact_token, "hit", at)?;
+        }
+        Ok(())
+    }
+    pub(super) fn authority(&mut self, enabled: bool) {
+        self.authoritative = enabled;
+        self.invalidate_contact();
+    }
+    pub(super) fn invalidate_contact(&mut self) {
+        self.pending = None;
+        self.contact_token = self.contact_token.wrapping_add(1).max(1);
+    }
+    pub(super) fn pending(&self) -> Option<serde_json::Value> {
+        self.pending.as_ref().map(|p|serde_json::json!({"index":self.id,"token":p.token,"time":p.at,"entryVelocity":p.velocity}))
+    }
+    pub(super) fn resolve<K: Kernel>(
+        &mut self,
+        driver: &mut MapContext<'_, K>,
+        token: u32,
+        outcome: &str,
+        at: f64,
+    ) -> Result<bool> {
+        if self.pending.as_ref().is_none_or(|p| p.token != token) {
+            return Ok(false);
+        }
+        if !at.is_finite() || !["hit", "eat", "shield", "escape", "ignore"].contains(&outcome) {
+            return Err("Invalid authoritative map contact result");
+        }
+        let contact = self.pending.take().unwrap();
+        if outcome == "ignore" {
+            return Ok(true);
+        }
+        if contact.water {
+            if outcome == "hit" || outcome == "escape" {
+                self.begin(driver, at)?;
+            }
+            return Ok(true);
+        }
+        if outcome == "hit" {
+            self.transition(driver, 2, at)?;
+            if self.is_force_zone() {
+                let life = driver
+                    .kernel
+                    .route(|track| track.map_contact_lifetime(self.id))?;
+                driver.kernel.physics(|p| {
+                    p.force_zone(at, life, contact.velocity);
+                    Ok(())
+                })?;
+            }
+            self.begin(driver, at)?;
+        } else {
+            let phase = if self.kind == MapItemKind::HiddenMine {
+                // Hidden mines have a two-way contact callback: all rejected
+                // hits follow the shield phase rather than the mine eat branch.
+                7
+            } else if outcome == "eat" {
+                if matches!(self.kind, MapItemKind::Banana | MapItemKind::ForceZone) {
+                    3
+                } else {
+                    4
+                }
+            } else if self.kind == MapItemKind::Banana {
+                5
+            } else if self.is_force_zone() {
+                4
+            } else {
+                7
+            };
+            self.transition(driver, phase, at)?;
+        }
+        Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app_runtime::{self as core, KernelParams};
+    use bevy_ecs::{system::SystemState, world::World};
+
+    fn item(id: u32) -> Item {
+        Item {
+            id,
+            kind: MapItemKind::WaterMine,
+            radius: 2.,
+            water_radius: 2.,
+            source: None,
+            anchor: identity(),
+            affect_anchor: identity(),
+            affect_scene: 0,
+            fired: 0,
+            models: Vec::new(),
+            authoritative: false,
+            contact_token: 0,
+            pending: None,
+        }
+    }
+
+    #[test]
+    fn resident_map_stages_keep_order_and_partial_results_without_taking_owners() {
+        let mut world = World::new();
+        let mut driver = core::in_world(&mut world, || {
+            core::prepare();
+            assert_eq!(crate::track::track_configure(1, 0, 0, 0, 0, 3), 0);
+            // Water's initial slot13 changes phase without starting a motion
+            // asset. Missing map 99 then fails before map two is visited.
+            core::buffer(3, 10, 0, 8, 1, Some(&[2.])).unwrap();
+            Driver::new(&[0.; 38], 0, None).unwrap()
+        });
+        driver.maps = vec![item(0), item(99), item(2)];
+        let pointer = driver.maps.as_ptr();
+        let mut state = SystemState::<KernelParams>::new(&mut world);
+        let mut kernel = state.get_mut(&mut world);
+        assert!(!crate::ecs_storage::app_scope_active());
+        assert_eq!(
+            driver.with_kernel(&mut kernel).map_handlers(100., false),
+            Err("Native map-item rule rejected")
+        );
+        assert_eq!(driver.maps.as_ptr(), pointer);
+        assert_eq!(driver.maps.len(), 3);
+        assert_eq!(driver.events, [6., 100., 0., 1., 0., 0.]);
+        assert_eq!(
+            kernel.buffer(3, 10, 0, 0, 4, None).unwrap(),
+            [1., 100., 1., 100.]
+        );
+        assert_eq!(
+            kernel.buffer(3, 10, 2, 0, 4, None).unwrap(),
+            [1., 0., 0., 0.]
+        );
+
+        assert_eq!(
+            driver.with_kernel(&mut kernel).map_handlers(101., true),
+            Err("Native map-item rule rejected")
+        );
+        assert_eq!(driver.maps.as_ptr(), pointer);
+        assert_eq!(
+            driver.events,
+            [6., 100., 0., 1., 0., 0., 6., 101., 0., 2., 0., 0.]
+        );
+        assert_eq!(
+            kernel.buffer(3, 10, 0, 0, 4, None).unwrap(),
+            [2., 101., 1., 101.]
+        );
+        assert_eq!(
+            kernel.buffer(3, 10, 2, 0, 4, None).unwrap(),
+            [1., 0., 0., 0.]
+        );
+
+        driver.maps[1].id = 1;
+        driver
+            .with_kernel(&mut kernel)
+            .map_handlers(102., false)
+            .unwrap();
+        assert_eq!(driver.maps.as_ptr(), pointer);
+        assert_eq!(
+            driver.events[12..],
+            [6., 102., 1., 1., 0., 0., 6., 102., 2., 1., 0., 0.]
+        );
+        assert_eq!(
+            kernel.buffer(3, 10, 2, 0, 4, None).unwrap(),
+            [1., 102., 1., 102.]
+        );
+        assert!(driver.affect_basis.is_none());
+        assert!(driver.interaction);
+        assert!(!crate::ecs_storage::app_scope_active());
+    }
+    #[test]
+    #[cfg(any(test, feature = "test-fixtures"))]
+    fn authority_contact_captures_entry_once_and_ignores_stale_or_duplicate_reply() {
+        let mut world = World::new();
+        core::in_world(&mut world, || {
+            core::prepare();
+            assert_eq!(crate::track::track_configure(1, 0, 0, 0, 0, 1), 0);
+            let mut kernel = core::LegacyKernel;
+            let mut row = item(0);
+            row.kind = MapItemKind::ForceZone;
+            row.authority(true);
+            kernel
+                .buffer(3, 10, 0, 0, 9, Some(&[1., 0., 1., 0., 0., 0., 0., 0., 4.]))
+                .unwrap();
+            kernel.buffer(1, 0, 0, 3, 3, Some(&[12., 0., -4.])).unwrap();
+            let mut events = vec![];
+            let mut basis = None;
+            let mut context = MapContext {
+                kernel: &mut kernel,
+                events: &mut events,
+                affect_basis: &mut basis,
+                interaction: &true,
+            };
+            row.slot13(&mut context, 100.).unwrap();
+            let first = row.pending().unwrap();
+            context
+                .kernel
+                .buffer(1, 0, 0, 3, 3, Some(&[0., 0., 99.]))
+                .unwrap();
+            row.slot13(&mut context, 500.).unwrap();
+            assert_eq!(row.pending(), Some(first.clone()));
+            assert_eq!(first["entryVelocity"], serde_json::json!([12., 0., -4.]));
+            let token = first["token"].as_u64().unwrap() as u32;
+            assert!(!row
+                .resolve(&mut context, token + 1, "shield", 200.)
+                .unwrap());
+            assert!(row.resolve(&mut context, token, "shield", 200.).unwrap());
+            let state = row.state(context.kernel).unwrap();
+            assert_eq!(state.phase, 4.);
+            assert_eq!(context.kernel.buffer(3, 10, 0, 3, 1, None).unwrap(), [200.]);
+            assert!(!row.resolve(&mut context, token, "hit", 200.).unwrap());
+            row.authority(true);
+            assert!(row.pending().is_none());
+        });
+    }
+
+    #[test]
+    fn hidden_mine_uses_placed_axis_and_rearms_at_the_shield_deadline() {
+        let mut world = World::new();
+        core::in_world(&mut world, || {
+            core::prepare();
+            assert_eq!(crate::track::track_configure(1, 0, 0, 0, 0, 1), 0);
+            let mut kernel = core::LegacyKernel;
+            let mut mine = item(0);
+            mine.kind = MapItemKind::HiddenMine;
+            mine.radius = 2.5;
+            mine.anchor[10] = f64::from(0.59999996_f32);
+            mine.authority(true);
+            kernel.buffer(3, 10, 0, 8, 1, Some(&[5.])).unwrap();
+            kernel
+                .buffer(
+                    3,
+                    11,
+                    0,
+                    0,
+                    8,
+                    Some(&[1500., 60_000., 2000., 1500., 1500., 1500., 1500., 1500.]),
+                )
+                .unwrap();
+            kernel
+                .buffer(1, 0, 0, kart_word::POSITION, 3, Some(&[2.5, 0., 0.]))
+                .unwrap();
+            let mut events = vec![];
+            let mut basis = None;
+            let mut context = MapContext {
+                kernel: &mut kernel,
+                events: &mut events,
+                affect_basis: &mut basis,
+                interaction: &true,
+            };
+            mine.slot12(&mut context, 100.).unwrap();
+            let vectors: Vec<([f64; 3], f64, bool)> = serde_json::from_str::<serde_json::Value>(
+                include_str!("../../tests/fixtures/hidden-mine-contact.json"),
+            )
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| {
+                (
+                    serde_json::from_value(row["offset"].clone()).unwrap(),
+                    row["up"].as_f64().unwrap(),
+                    row["contact"].as_bool().unwrap(),
+                )
+            })
+            .collect();
+            for ([x, y, z], up, contact) in vectors {
+                put_with(context.kernel, kart_word::POSITION, &[x, z, -y]).unwrap();
+                put_with(context.kernel, kart_word::UP, &[0., up, 0.]).unwrap();
+                assert_eq!(mine.overlaps(&mut context, 2.5, true).unwrap(), contact);
+            }
+            put_with(context.kernel, kart_word::POSITION, &[2.5, 0., 0.]).unwrap();
+            put_with(context.kernel, kart_word::UP, &[0., 0.5, 0.]).unwrap();
+            mine.slot13(&mut context, 101.).unwrap();
+            assert!(mine.pending.is_none());
+            put_with(context.kernel, kart_word::UP, &[0., 0.75, 0.]).unwrap();
+            mine.slot13(&mut context, 102.).unwrap();
+            let token = mine.pending.as_ref().unwrap().token;
+            assert!(mine.resolve(&mut context, token, "shield", 102.).unwrap());
+            assert_eq!(mine.state(context.kernel).unwrap().phase, 7.);
+            mine.slot12(&mut context, 1601.).unwrap();
+            assert_eq!(mine.state(context.kernel).unwrap().phase, 7.);
+            mine.slot12(&mut context, 1602.).unwrap();
+            assert_eq!(mine.state(context.kernel).unwrap().phase, 1.);
+            assert!(!mine.resolve(&mut context, token, "hit", 1602.).unwrap());
+            assert_eq!(
+                events,
+                [6., 100., 0., 1., 0., 0., 6., 102., 0., 7., 0., 0., 6., 1602., 0., 1., 0., 0.]
+            );
+        });
+    }
+
+    #[test]
+    fn hidden_mine_scales_visual_posture_without_scaling_the_launch() {
+        let mut world = World::new();
+        core::in_world(&mut world, || {
+            core::prepare();
+            let mut kernel = core::LegacyKernel;
+            let driving_basis = [1., 0., 0., 0., 0., 1., 0., 1., 0.];
+            put_with(&mut kernel, kart_word::RIGHT, &driving_basis).unwrap();
+            put_with(&mut kernel, kart_word::VELOCITY, &[8., 4., -2., 1., 2., 3.]).unwrap();
+            let launch = f64::from(6.2666597_f32);
+            let mut motion = identity();
+            motion[14] = launch;
+            let mut visual = None;
+            apply_affect_sample_with(
+                &mut kernel,
+                &mut visual,
+                identity(),
+                motion,
+                MapItemKind::HiddenMine as u32,
+            )
+            .unwrap();
+            assert_eq!(
+                values_with(&mut kernel, kart_word::POSITION, 3).unwrap(),
+                [0., launch, 0.]
+            );
+            assert_eq!(
+                values_with(&mut kernel, kart_word::RIGHT, 9).unwrap(),
+                driving_basis
+            );
+            assert_eq!(
+                values_with(&mut kernel, kart_word::VELOCITY, 6).unwrap(),
+                [0.; 6]
+            );
+            let visual = visual.unwrap();
+            assert_eq!([visual[0], visual[5], visual[10]], [1.5; 3]);
+            assert_eq!(visual[12..15], [0.; 3]);
+        });
+    }
+}

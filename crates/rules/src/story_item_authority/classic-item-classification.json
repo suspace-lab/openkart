@@ -1,0 +1,29 @@
+{
+  "devil": [2, 23, 38],
+  "rocket": [7, 32, 33],
+  "aimed": [5, 7, 32],
+  "gearRocket": [7, 33],
+  "routeBomb": [9, 20, 27, 34, 44, 47],
+  "timerBomb": [13, 21, 28, 35],
+  "rollingBomb": [19, 22, 29],
+  "infectedBomb": [27, 28, 29, 44],
+  "strokeExtra": [4, 37],
+  "waterAngel": [4, 9, 13, 19, 20, 21, 22, 29, 37],
+  "spatialExtra": [0, 1, 43, 8, 17, 25, 37, 45, 46],
+  "specialProtection": [3, 26],
+  "allProtection": [24, 46],
+  "protectionCases": [
+    {"item": 2, "shield": false, "independent": false, "mode": "special"},
+    {"item": 3, "shield": false, "independent": true, "mode": "special"},
+    {"item": 26, "shield": true, "independent": false, "mode": "special"},
+    {"item": 7, "shield": false, "independent": false, "mode": "none"},
+    {"item": 7, "shield": true, "independent": false, "mode": "all"},
+    {"item": 7, "shield": true, "independent": true, "mode": "special"},
+    {"item": 24, "shield": false, "independent": false, "mode": "all"},
+    {"item": 24, "shield": false, "independent": true, "mode": "none"},
+    {"item": 46, "shield": false, "independent": false, "mode": "all"},
+    {"item": 46, "shield": true, "independent": true, "mode": "special"},
+    {"item": -1, "shield": false, "independent": true, "mode": "none"},
+    {"item": -1, "shield": true, "independent": true, "mode": "special"}
+  ]
+}

@@ -1,0 +1,24 @@
+[package]
+name = "openkart-rules"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "CPU race rules, item authorities and AI decisions"
+
+[features]
+test-fixtures = ["openkart-simulation/test-fixtures"]
+
+[dependencies]
+openkart-replay = { path = "../replay" }
+bevy_ecs = { workspace = true }
+openkart-resources = { path = "../resources" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+openkart-simulation = { path = "../simulation", features = ["app-world"] }
+
+[dev-dependencies]
+openkart-simulation = { path = "../simulation", features = ["test-fixtures"] }
+
+[lints]
+workspace = true

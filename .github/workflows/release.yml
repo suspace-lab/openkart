@@ -1,0 +1,114 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            archive: tar.gz
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            archive: tar.gz
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            archive: zip
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            archive: tar.gz
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache Cargo build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libasound2-dev libx11-dev libxkbcommon-dev libxkbcommon-x11-dev
+
+      - name: Build release binary
+        run: cargo build --release --locked -p openkart-cli --target ${{ matrix.target }}
+
+      - name: Package archive (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          name="openkart-${GITHUB_REF_NAME}-${{ matrix.target }}"
+          mkdir -p "dist/$name/docs"
+          cp "target/${{ matrix.target }}/release/openkart" "dist/$name/openkart"
+          cp README.md LICENSE-MIT LICENSE-APACHE THIRD-PARTY-NOTICES.md "dist/$name/"
+          cp docs/p872-stock.md "dist/$name/docs/"
+          cp crates/renderer/vendor/bevy-fxaa/LICENSE-MIT "dist/$name/LICENSE-bevy-MIT"
+          cp crates/renderer/vendor/bevy-fxaa/LICENSE-APACHE "dist/$name/LICENSE-bevy-APACHE"
+          cp crates/renderer/vendor/zlib-1.3.2/LICENSE "dist/$name/LICENSE-zlib"
+          tar -czf "dist/$name.tar.gz" -C dist "$name"
+
+      - name: Package archive (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $name = "openkart-${env:GITHUB_REF_NAME}-${{ matrix.target }}"
+          New-Item -ItemType Directory -Force -Path "dist/$name/docs" | Out-Null
+          Copy-Item "target/${{ matrix.target }}/release/openkart.exe" "dist/$name/openkart.exe"
+          Copy-Item "README.md","LICENSE-MIT","LICENSE-APACHE","THIRD-PARTY-NOTICES.md" "dist/$name/"
+          Copy-Item "docs/p872-stock.md" "dist/$name/docs/"
+          Copy-Item "crates/renderer/vendor/bevy-fxaa/LICENSE-MIT" "dist/$name/LICENSE-bevy-MIT"
+          Copy-Item "crates/renderer/vendor/bevy-fxaa/LICENSE-APACHE" "dist/$name/LICENSE-bevy-APACHE"
+          Copy-Item "crates/renderer/vendor/zlib-1.3.2/LICENSE" "dist/$name/LICENSE-zlib"
+          Compress-Archive -Path "dist/$name/*" -DestinationPath "dist/$name.zip"
+
+      - name: Upload release archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: openkart-${{ matrix.target }}
+          path: dist/*.${{ matrix.archive }}
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download release archives
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          pattern: openkart-*
+          merge-multiple: true
+
+      - name: Generate SHA-256 checksums
+        run: |
+          cd dist
+          sha256sum *.tar.gz *.zip > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "OpenKart $GITHUB_REF_NAME" \
+            --generate-notes

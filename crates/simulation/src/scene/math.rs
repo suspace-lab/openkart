@@ -1,0 +1,457 @@
+//! Column-major f64 matrices; preserve the renderer's expression order.
+use crate::{f, V};
+pub type M = [f64; 16];
+pub const IDENTITY: M = [
+    1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.,
+];
+pub fn multiply(a: M, b: M) -> M {
+    // Multiply and accumulate in column-major order with this exact grouping.
+    // Reassociation or fused multiply-add changes matrices, inverses, obstacle
+    // trajectories and rendered pixels.
+    std::array::from_fn(|i| {
+        let row = i % 4;
+        let col = i / 4 * 4;
+        a[row] * b[col]
+            + a[row + 4] * b[col + 1]
+            + a[row + 8] * b[col + 2]
+            + a[row + 12] * b[col + 3]
+    })
+}
+fn determinant(e: &[f64], n: usize) -> f64 {
+    if n == 1 {
+        return e[0];
+    }
+    let mut value = 0.;
+    for column in 0..n {
+        let mut minor = [0.; 9];
+        let mut next = 0;
+        for c in 0..n {
+            if c == column {
+                continue;
+            }
+            for row in 1..n {
+                minor[next] = e[c * n + row];
+                next += 1;
+            }
+        }
+        value += (if column % 2 == 1 { -1. } else { 1. })
+            * e[column * n]
+            * determinant(&minor[..next], n - 1);
+    }
+    value
+}
+pub fn inverse(e: M) -> M {
+    // Invert with ordered recursive cofactors, starting each determinant at
+    // +0, then divide each signed cofactor by the determinant. This preserves
+    // signed zeros, ULP behavior in billboard locals, and singular/NaN results;
+    // unrolled or SIMD replacements need exact-bit equivalence.
+    let det = determinant(&e, 4);
+    if det == 0. {
+        return [0.; 16];
+    }
+    let mut out = [0.; 16];
+    for column in 0..4 {
+        for row in 0..4 {
+            let mut minor = [0.; 9];
+            let mut next = 0;
+            for c in 0..4 {
+                if c == row {
+                    continue;
+                }
+                for r in 0..4 {
+                    if r != column {
+                        minor[next] = e[c * 4 + r];
+                        next += 1;
+                    }
+                }
+            }
+            out[column * 4 + row] =
+                (if (column + row) % 2 == 1 { -1. } else { 1. }) * determinant(&minor, 3) / det;
+        }
+    }
+    out
+}
+
+pub fn dot(a: V, b: V) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+pub fn add(a: V, b: V) -> V {
+    std::array::from_fn(|i| a[i] + b[i])
+}
+pub fn sub(a: V, b: V) -> V {
+    std::array::from_fn(|i| a[i] - b[i])
+}
+pub fn scale(a: V, s: f64) -> V {
+    a.map(|x| x * s)
+}
+pub fn normalize(a: V) -> V {
+    let length = dot(a, a).sqrt();
+    scale(a, 1. / if length == 0. { 1. } else { length })
+}
+fn cross(a: V, b: V) -> V {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+fn restore(b: [V; 3], a: V) -> V {
+    add(add(scale(b[0], a[0]), scale(b[1], a[1])), scale(b[2], a[2]))
+}
+fn basis_matrix(b: [V; 3], p: V) -> M {
+    [
+        b[0][0], b[0][1], b[0][2], 0., b[1][0], b[1][1], b[1][2], 0., b[2][0], b[2][1], b[2][2],
+        0., p[0], p[1], p[2], 1.,
+    ]
+}
+fn billboard_parts(matrix: M) -> ([V; 3], V, [V; 3]) {
+    let b = [
+        [matrix[0], matrix[1], matrix[2]],
+        [matrix[4], matrix[5], matrix[6]],
+        [matrix[8], matrix[9], matrix[10]],
+    ];
+    let p = [matrix[12], matrix[13], matrix[14]];
+    let mut u = b;
+    if u.iter().any(|a| dot(*a, *a).sqrt() != 1.) {
+        u = b.map(|a| scale(a, 1. / dot(a, a).sqrt()));
+    }
+    (b, p, u)
+}
+pub fn billboard_request(matrix: M, mode: f64, camera: [V; 4]) -> Option<[f64; 3]> {
+    let (_, p, u) = billboard_parts(matrix);
+    if mode == 3.0 {
+        let delta = sub(camera[3], p);
+        let x = dot(delta, u[0]);
+        let z = dot(delta, u[2]);
+        let length = (x * x + z * z).sqrt();
+        if length < 9.999999960041972e-13 {
+            return None;
+        }
+        return Some([x / length, if z >= 0. { 1. } else { 0. }, 3.]);
+    }
+    if mode == 5.0 {
+        let delta = sub(camera[3], p);
+        if dot(delta, delta) < 0.009999999776482582 {
+            return None;
+        }
+        let value = dot(camera[2], normalize(delta));
+        if value < 0.9999989867210388 {
+            return Some([value, 0., 5.]);
+        }
+    }
+    None
+}
+pub fn billboard(matrix: M, mode: f64, camera: [V; 4], trig: [f64; 2]) -> M {
+    let (b, p, u) = billboard_parts(matrix);
+    if mode == 3.0 {
+        let delta = sub(camera[3], p);
+        let x = dot(delta, u[0]);
+        let z = dot(delta, u[2]);
+        let len = (x * x + z * z).sqrt();
+        if len < 9.999999960041972e-13 {
+            return matrix;
+        }
+        let [c, s] = trig;
+        return basis_matrix(
+            [
+                add(scale(b[0], c), scale(b[2], -s)),
+                b[1],
+                add(scale(b[0], s), scale(b[2], c)),
+            ],
+            p,
+        );
+    }
+    if mode == 5.0 {
+        let delta = sub(camera[3], p);
+        if dot(delta, delta) < 0.009999999776482582 {
+            return matrix;
+        }
+        let delta = normalize(delta);
+        let d = dot(camera[2], delta);
+        let mut axes = [camera[0], camera[1], scale(delta, -1.)];
+        if d < 0.9999989867210388 {
+            let [x, y, z] = cross(delta, camera[2]);
+            let [c, s] = trig;
+            let t = 1. - c;
+            let rot = [
+                [x * x * t + c, z * s + x * y * t, x * z * t - y * s],
+                [x * y * t - z * s, y * y * t + c, x * s + y * z * t],
+                [y * s + x * z * t, y * z * t - x * s, z * z * t + c],
+            ];
+            for axis in &mut axes[..2] {
+                let input = *axis;
+                *axis = rot.map(|row| dot(input, row));
+            }
+        }
+        return basis_matrix(axes.map(|a| restore(b, u.map(|v| dot(v, a)))), p);
+    }
+    if mode != 1.0 && mode != 4.0 {
+        return basis_matrix(u, p);
+    }
+    let scratch = scale(camera[0], -1.);
+    let mut r = [
+        if mode == 4.0 { scratch } else { camera[2] },
+        camera[1],
+        if mode == 4.0 { camera[2] } else { scratch },
+    ]
+    .map(|a| u.map(|v| dot(v, a)));
+    if mode == 1.0 {
+        let (back, up, right) = (r[0], r[1], r[2]);
+        let length = (up[2] * up[2] + right[2] * right[2]).sqrt();
+        if length > 9.999999974752427e-7 {
+            r[0] = scale(add(scale(up, up[2]), scale(right, right[2])), 1. / length);
+            r[1] = scale(sub(scale(up, right[2]), scale(right, up[2])), 1. / length);
+        } else {
+            r[0] = right;
+        }
+        r[2] = scale(back, -1.);
+    }
+    basis_matrix(r.map(|a| restore(b, a)), p)
+}
+pub type Bounds = [f64; 7]; // 0 unset, 1 ordinary, 2 canonical, 3 invalid, 4 nonfinite.
+pub type Plane = [f64; 4];
+pub fn fdot(a: V, b: V) -> f64 {
+    f(f(f(a[0] * b[0]) + f(a[1] * b[1])) + f(a[2] * b[2]))
+}
+pub fn component(p: V, x: f64, y: f64, z: f64, t: f64) -> f64 {
+    f(f(f(f(f(p[0]) * f(x)) + f(f(p[1]) * f(y))) + f(f(p[2]) * f(z))) + f(t))
+}
+pub fn transform_bounds(bounds: [f64; 6], matrix: M) -> Bounds {
+    let marker = (bounds[0] as f32).to_bits();
+    if marker == 7136238 {
+        return [2., 0., 0., 0., 0., 0., 0.];
+    }
+    if marker == 2123789977 {
+        return [3., 0., 0., 0., 0., 0., 0.];
+    }
+    if bounds.iter().any(|x| !x.is_finite()) {
+        return [4., 0., 0., 0., 0., 0., 0.];
+    }
+    let mut out = [1., 0., 0., 0., 0., 0., 0.];
+    for corner in 0..8 {
+        let p = std::array::from_fn(|axis| {
+            f(bounds[axis + if corner & (1 << axis) != 0 { 3 } else { 0 }])
+        });
+        let point: V = std::array::from_fn(|axis| {
+            component(
+                p,
+                matrix[axis],
+                matrix[axis + 4],
+                matrix[axis + 8],
+                matrix[axis + 12],
+            )
+        });
+        for axis in 0..3 {
+            if corner == 0 || point[axis] < out[axis + 1] {
+                out[axis + 1] = point[axis];
+            }
+            if corner == 0 || point[axis] > out[axis + 4] {
+                out[axis + 4] = point[axis];
+            }
+        }
+    }
+    out
+}
+pub fn merge_bounds(left: Bounds, right: Bounds) -> Bounds {
+    if left[0] == 2. || right[0] == 3. {
+        return left;
+    }
+    if left[0] == 3. || right[0] == 2. {
+        return right;
+    }
+    if left[0] != 1. || right[0] != 1. {
+        return left;
+    }
+    let mut out = left;
+    for axis in 0..3 {
+        if right[axis + 1] < left[axis + 1] {
+            out[axis + 1] = right[axis + 1];
+        }
+        if right[axis + 4] > left[axis + 4] {
+            out[axis + 4] = right[axis + 4];
+        }
+    }
+    out
+}
+pub fn classify(bounds: Bounds, planes: &[Plane]) -> i32 {
+    if bounds[0] == 3. {
+        return 0;
+    }
+    if bounds[0] != 1. {
+        return 1;
+    }
+    let mut inside = 0;
+    for plane in planes {
+        let near: V = std::array::from_fn(|a| bounds[a + if plane[a] <= 0. { 4 } else { 1 }]);
+        let far: V = std::array::from_fn(|a| bounds[a + if plane[a] <= 0. { 1 } else { 4 }]);
+        let n = [plane[0], plane[1], plane[2]];
+        if (f(fdot(n, near) + plane[3]) as f32).to_bits() as i32 > 0 {
+            return 0;
+        }
+        let d = f(fdot(n, far) + plane[3]);
+        if !d.is_nan() && d <= 0. {
+            inside += 1;
+        }
+    }
+    if inside == planes.len() {
+        3
+    } else {
+        1
+    }
+}
+pub fn camera_planes(matrix: M, vertical: f64, aspect: f64, near: f64, far: f64) -> [Plane; 6] {
+    let horizontal = f(vertical * f(aspect));
+    let (near, far) = (f(near), f(far));
+    let eye = [matrix[12], matrix[13], matrix[14]].map(f);
+    // Follow cameras retain their authored, slightly non-orthonormal basis.
+    // Transform the plane normals by the inverse transpose, and anchor the
+    // side planes at the eye so their offsets are independent of the far clip.
+    let normals = normal_matrix(matrix);
+    let inputs = [
+        ([0., 0., 1.], near),
+        ([0., 0., -1.], -far),
+        ([1., 0., horizontal], 0.),
+        ([-1., 0., horizontal], 0.),
+        ([0., -1., vertical], 0.),
+        ([0., 1., vertical], 0.),
+    ];
+    inputs.map(|(n, offset)| {
+        let len = f(fdot(n, n).sqrt());
+        let n = if len == 0. {
+            [1.; 3]
+        } else {
+            n.map(|x| f(x / len))
+        };
+        let normal: V =
+            std::array::from_fn(|a| component(n, normals[a], normals[a + 3], normals[a + 6], 0.));
+        [
+            normal[0],
+            normal[1],
+            normal[2],
+            f(offset - fdot(normal, eye)),
+        ]
+    })
+}
+
+#[cfg(test)]
+mod inverse_order_tests {
+    use super::*;
+
+    #[test]
+    fn inverse_matches_independent_number_order_and_ieee_contract() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../tests/fixtures/native-scene-inverse-order.json"
+        ))
+        .unwrap();
+        let decode = |value: &serde_json::Value| {
+            let value = value.as_str().unwrap();
+            if value == "NaN" {
+                f64::NAN
+            } else {
+                f64::from_bits(u64::from_str_radix(value, 16).unwrap())
+            }
+        };
+        for sample in fixture["samples"].as_array().unwrap() {
+            let input: M = std::array::from_fn(|i| decode(&sample["input"][i]));
+            let actual = inverse(input);
+            for (index, value) in actual.iter().enumerate() {
+                let expected = decode(&sample["expected"][index]);
+                if expected.is_nan() {
+                    assert!(value.is_nan(), "{} [{index}] NaN", sample["name"]);
+                } else {
+                    assert_eq!(
+                        value.to_bits(),
+                        expected.to_bits(),
+                        "{} [{index}] bits",
+                        sample["name"]
+                    );
+                }
+            }
+        }
+    }
+}
+#[cfg(test)]
+mod camera_plane_tests {
+    use super::*;
+
+    #[test]
+    fn long_far_clip_does_not_cull_a_visible_booster_below_the_camera() {
+        // Follow-camera pose and tail-flame bounds from the corrected Drift start.
+        let camera = [
+            1.001368, 0., 0., 0., 0., 0.9689123, -0.2477429, 0., 0., 0.2474044, 0.9702377, 0.,
+            70.383675, 29.84999, -393.62802, 1.,
+        ];
+        let flame = [1., 69.6969, 26.6404, -398.331, 70.5592, 27.5027, -398.0416];
+        let below = [1., 69.6969, 23.6404, -398.331, 70.5592, 24.5027, -398.0416];
+        let distant = [1., 69., 29., -1000., 71., 30., -999.];
+        let short = camera_planes(camera, 0.5813405, 4. / 3., 1.5, 250.);
+        let long = camera_planes(camera, 0.5813405, 4. / 3., 1.5, 4200.);
+
+        assert_eq!(short[2..], long[2..]);
+        assert_eq!(classify(flame, &long), 3);
+        assert_eq!(classify(below, &long), 0);
+        assert_eq!(classify(distant, &short), 0);
+        assert_ne!(classify(distant, &long), 0);
+    }
+}
+pub fn normal_matrix(e: M) -> [f64; 9] {
+    let (t, n, r, s, a, o, c, l, z) = (e[0], e[1], e[2], e[4], e[5], e[6], e[8], e[9], e[10]);
+    let h = z * a - o * l;
+    let d = o * c - z * s;
+    let g = l * s - a * c;
+    let det = t * h + n * d + r * g;
+    if det == 0. {
+        return [0.; 9];
+    }
+    let b = 1. / det;
+    [
+        h * b,
+        d * b,
+        g * b,
+        (r * l - z * n) * b,
+        (z * t - r * c) * b,
+        (n * c - l * t) * b,
+        (o * n - r * a) * b,
+        (r * s - o * t) * b,
+        (a * t - n * s) * b,
+    ]
+}
+pub fn black_volume(input: &[f64], world: M, normal: [f64; 9], eye: V) -> ([Plane; 5], usize) {
+    let local_n = [input[12], input[13], input[14]];
+    let n = normalize(std::array::from_fn(|a| {
+        normal[a] * local_n[0] + normal[a + 3] * local_n[1] + normal[a + 6] * local_n[2]
+    }))
+    .map(f);
+    let vertices: [V; 4] = std::array::from_fn(|i| {
+        let p = [input[i * 3], input[i * 3 + 1], input[i * 3 + 2]];
+        let w = 1. / (world[3] * p[0] + world[7] * p[1] + world[11] * p[2] + world[15]);
+        std::array::from_fn(|a| {
+            f((world[a] * p[0] + world[a + 4] * p[1] + world[a + 8] * p[2] + world[a + 12]) * w)
+        })
+    });
+    let from = std::array::from_fn(|a| f(vertices[0][a] - eye[a]));
+    let front = fdot(from, n) < 0.;
+    let base = if front { n } else { n.map(|x| f(-x)) };
+    let mut planes = [[0.; 4]; 5];
+    planes[0] = [base[0], base[1], base[2], f(-fdot(vertices[0], base))];
+    let mut count = 1;
+    for edge in 0..4 {
+        if input[15 + edge] == 0. {
+            continue;
+        }
+        let start = if front { edge } else { (edge + 1) & 3 };
+        let end = if front { (edge + 1) & 3 } else { edge };
+        let a: V = std::array::from_fn(|j| f(vertices[start][j] - eye[j]));
+        let b: V = std::array::from_fn(|j| f(vertices[end][j] - vertices[start][j]));
+        let n = crate::cross(a, b);
+        let len = f(fdot(n, n).sqrt());
+        let n = if len == 0. {
+            [1.; 3]
+        } else {
+            n.map(|x| f(x / len))
+        };
+        planes[count] = [n[0], n[1], n[2], f(-fdot(vertices[start], n))];
+        count += 1;
+    }
+    (planes, count)
+}

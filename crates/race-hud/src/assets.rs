@@ -1,0 +1,212 @@
+//! Requirements shared by desktop and WASM HUD asset adapters.
+use std::fmt;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Requirement {
+    Required,
+    Optional,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AssetError {
+    pub pack: String,
+    pub component: String,
+    pub path: String,
+    pub reason: String,
+}
+
+impl fmt::Display for AssetError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{} HUD {} [{}]: {}",
+            self.pack, self.component, self.path, self.reason
+        )
+    }
+}
+
+impl std::error::Error for AssetError {}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AuthoredSource {
+    pub layout: &'static str,
+    pub widget: String,
+    pub template: String,
+    pub token: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AuthoredAssetError {
+    pub pack: String,
+    pub source: AuthoredSource,
+    pub reason: String,
+}
+
+impl fmt::Display for AuthoredAssetError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{} HUD {} widget {} [{} in {}]: {}",
+            self.pack,
+            self.source.layout,
+            self.source.widget,
+            self.source.token,
+            self.source.template,
+            self.reason
+        )
+    }
+}
+
+impl std::error::Error for AuthoredAssetError {}
+
+impl AuthoredSource {
+    pub fn resolve<T>(
+        &self,
+        pack: &str,
+        outcome: Result<Option<T>, String>,
+    ) -> Result<T, AuthoredAssetError> {
+        match outcome {
+            Ok(Some(value)) => Ok(value),
+            outcome => Err(AuthoredAssetError {
+                pack: pack.to_owned(),
+                source: self.clone(),
+                reason: outcome
+                    .err()
+                    .unwrap_or_else(|| "required asset or node is missing".into()),
+            }),
+        }
+    }
+}
+
+/// Optional assets may be absent. A present but malformed asset is always an
+/// error, so a damaged pack can be distinguished from an authored omission.
+pub fn resolve<T>(
+    requirement: Requirement,
+    pack: &str,
+    component: &str,
+    path: &str,
+    outcome: Result<Option<T>, String>,
+) -> Result<Option<T>, AssetError> {
+    let error = |reason| AssetError {
+        pack: pack.to_owned(),
+        component: component.to_owned(),
+        path: path.to_owned(),
+        reason,
+    };
+    match outcome {
+        Ok(Some(value)) => Ok(Some(value)),
+        Ok(None) if requirement == Requirement::Optional => Ok(None),
+        Ok(None) => Err(error("required asset or geometry is missing".into())),
+        Err(reason) => Err(error(reason)),
+    }
+}
+
+pub struct ImageAsset {
+    pub token: &'static str,
+    pub candidates: Vec<String>,
+    pub requirement: Requirement,
+}
+
+pub fn overlay_images(slot_frame: &str, modern: bool) -> Vec<ImageAsset> {
+    let mut assets = vec![ImageAsset {
+        token: "openkart_slot_frame",
+        candidates: vec![
+            slot_frame.to_owned(),
+            slot_frame.replacen("item/", "item_/", 1),
+        ],
+        requirement: Requirement::Required,
+    }];
+    for (token, asset) in [
+        ("openkart_item6", "item6"),
+        ("openkart_item14", "item14"),
+        ("openkart_itemd6", "itemd6"),
+        ("openkart_itemd14", "itemd14"),
+    ] {
+        assets.push(ImageAsset {
+            token,
+            candidates: vec![
+                format!("item/slot/{asset}.png"),
+                format!("item_/slot/{asset}.png"),
+            ],
+            requirement: if modern && asset.starts_with("itemd") {
+                Requirement::Optional
+            } else {
+                Requirement::Required
+            },
+        });
+    }
+    if modern {
+        assets.extend([
+            ImageAsset {
+                token: "big_num",
+                candidates: vec![
+                    "stage_/speedIndiGame/big_num.png".into(),
+                    "stage_/common/big_num.png".into(),
+                ],
+                requirement: Requirement::Required,
+            },
+            ImageAsset {
+                token: "st",
+                candidates: vec!["stage_/speedIndiGame/st.png".into()],
+                requirement: Requirement::Required,
+            },
+        ]);
+    }
+    assets
+}
+
+pub const CLASSIC_FINISH_SCENES: &[&str] = &["stage_/common/action/finish@zz.1s"];
+
+/// An unnamed surface uses the material color. Named scene textures are
+/// authored dependencies of the selected scene variant.
+pub fn scene_texture(name: Option<&str>) -> Requirement {
+    if name.is_some_and(|name| !name.is_empty()) {
+        Requirement::Required
+    } else {
+        Requirement::Optional
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn required_assets_identify_missing_and_malformed_bindings_for_both_families() {
+        for (pack, modern) in [("p3553", true), ("p872", false)] {
+            let assets = overlay_images("item/slot/slot.png", modern);
+            let slot = &assets[0];
+            let path = &slot.candidates[0];
+            let missing =
+                resolve::<()>(slot.requirement, pack, slot.token, path, Ok(None)).unwrap_err();
+            assert_eq!(
+                (
+                    missing.pack.as_str(),
+                    missing.component.as_str(),
+                    missing.path.as_str()
+                ),
+                (pack, slot.token, path.as_str())
+            );
+            let malformed = resolve::<()>(
+                slot.requirement,
+                pack,
+                slot.token,
+                path,
+                Err("truncated image".into()),
+            )
+            .unwrap_err();
+            assert_eq!(malformed.reason, "truncated image");
+            assert_eq!(scene_texture(None), Requirement::Optional);
+            assert_eq!(scene_texture(Some("gauge")), Requirement::Required);
+            let optional = resolve::<()>(
+                Requirement::Optional,
+                pack,
+                "variant",
+                "optional.dds",
+                Ok(None),
+            )
+            .unwrap();
+            assert!(optional.is_none());
+        }
+    }
+}

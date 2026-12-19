@@ -1,0 +1,483 @@
+# Configuration and Controls
+
+**English** | [简体中文](configuration.zh-CN.md)
+
+OpenKart keeps persistent settings in one small YAML file,
+`~/.openkart/config.yaml`. Everything you change for a single run stays on the
+command line. This guide documents every config section, every accepted speed
+grade and mode, the complete key-name reference, and copy-pasteable templates.
+
+## Where the config file lives
+
+The active config path is resolved in this order:
+
+1. `--config <PATH>` on the command line (global; works before or after a
+   subcommand).
+2. The `OPENKART_CONFIG` environment variable, when non-empty.
+3. `~/.openkart/config.yaml` (`$HOME/.openkart/config.yaml` on macOS and Linux,
+   `%USERPROFILE%\.openkart\config.yaml` on Windows).
+
+```sh
+# Show which file OpenKart will use
+openkart config path
+
+# Read or write an alternative file
+openkart --config /path/to/my-config.yaml config show
+OPENKART_CONFIG=/path/to/my-config.yaml openkart list tracks
+```
+
+Create the default file with `openkart config init --client /path/to/Data`. It
+creates parent directories and refuses to overwrite an existing file unless
+`--force` is passed. The stored client path is absolute; relative `client`
+paths that you edit into the YAML later are resolved against the directory that
+contains the config file.
+
+`auto` detects the locale from the pack. Use `--region` with `run` or
+`list` for a one-time override, or set it with `config init --region kr`.
+
+## Resolution precedence
+
+Values are always resolved as **CLI flags > config file > built-in defaults**.
+
+| Setting | CLI flag | YAML key | Built-in default |
+| --- | --- | --- | --- |
+| Client pack | `--client <PATH>` | `client` | none |
+| `region` | `auto`, `cn`, `kr`, `tw`, `en`, `zz` | `auto` | Selects the resource locale for the HUD, countdown, and display names. Missing explicit variants fall back to shared (`@zz`) and unlocalized files. Classic grades use `kr-retro` for Korean locale and `cn-retro` otherwise. Modern grades use `cn`. Values are case-insensitive. |
+| Region | `--region <REGION>` | `region` | `auto` |
+| Track | `--track <ID_OR_NAME>` | `defaults.track` | first local track |
+| Kart | `--kart <ID_OR_NAME>` | `defaults.kart` | first local kart |
+| Character | `--character <ID_OR_NAME>` | `defaults.character` | first local character |
+| Speed grade | `--speed <GRADE>` | `defaults.speed` | auto-selected from pack |
+| Mode | `--mode <MODE>` | `defaults.mode` | `time-attack` |
+| Ghost | `--ghost <VALUE>` | `defaults.ghost` | `off` |
+| Controls profile | `--controls <PROFILE>` | `controls.active` | `default` |
+| Laps | `--laps <N>` | not stored in YAML | read from track asset, else `3` |
+| Window size | none | `video.width`, `video.height` | `1280` × `720` |
+
+If a CLI flag is omitted, the YAML value applies; if the YAML key is omitted or
+the file does not exist yet, the built-in default applies.
+
+## Complete config schema
+
+Every section and key is optional except that runs need a client pack from
+either `client` or `--client`. Missing keys keep their built-in defaults. This
+is the complete annotated shape:
+
+```yaml
+client: /path/to/Data
+region: auto
+
+defaults:
+  track: your_track_id          # asset ID or localized display name
+  kart: your_kart_id            # asset ID or localized display name
+  character: your_character_id  # asset ID or localized display name
+  speed: standard               # optional; auto-selected from pack when omitted
+  mode: time-attack             # default: time-attack
+  ghost: off                    # default: off
+
+video:
+  width: 1280
+  height: 720
+  fullscreen: false
+  antialiasing: off             # off | fxaa | smaa
+  boost_blur: true
+  adaptive_fov: false
+
+audio:
+  bgm_enabled: true             # loop the track's authored BGM
+  bgm_volume: 0.7               # background music volume, 0.0–1.0
+  fx_enabled: true              # countdown, engine, drift, boost, collision, lap/finish cues
+  fx_volume: 0.8                # sound effect volume, 0.0–1.0
+  road_sound: true              # authored surface loop (requires fx_enabled)
+
+controls:
+  active: default
+  profiles:
+    default:
+      accelerate: [Up]
+      brake: [Down]
+      left: [Left]
+      right: [Right]
+      drift: [Shift]
+      boost: [Ctrl]
+      reset: [R]
+```
+
+### `client`
+
+| Key | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `client` | path string | none | Path to your local `Data` directory containing `aaa.pk` and its archives. Relative paths are resolved against the config file's directory. Overridden by `--client <PATH>`. |
+
+### `defaults`
+
+| Key | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `defaults.track` | string | none (first local track) | Track asset ID (case-insensitive) or localized display name from your pack. |
+| `defaults.kart` | string | none (first local kart) | Kart asset ID or localized display name. |
+| `defaults.character` | string | none (first local character) | Character asset ID or localized display name. |
+| `defaults.speed` | enum | omitted (auto-selected from pack) | One of `standard`, `s0`, `s1`, `s2`, `s3`, `s4`, `s5`, `infinite`, `s8`, `rookie`, `beginner`, `l3`, `l2`, `l1`, `pro`. See [speed grades](#speed-grades). |
+| `defaults.mode` | enum | `time-attack` | Supported: `time-attack`, `infinite-boost`. (`speed-solo`, `speed-team`, `item-solo`, `item-team`, RP, and item/bokbulbok modes are currently rejected as unimplemented.) See [race modes](#race-modes). |
+| `defaults.ghost` | enum or path | `off` | `off`, `best` (local best ghost store), or a path ending in `.ksv` for explicit ghost playback. See [ghosts](#ghosts). |
+
+### `video`
+
+| Key | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `video.width` | integer > 0 | `1280` | Desktop window width in pixels. |
+| `video.height` | integer > 0 | `720` | Desktop window height in pixels. |
+| `video.fullscreen` | boolean | `false` | Start the desktop window in fullscreen mode when `true`. |
+| `video.antialiasing` | enum | `off` | `off`, `fxaa`, or `smaa` (native three-pass SMAA post-process). |
+| `video.boost_blur` | boolean | `true` | Enable the boost speed-blur presentation effect. |
+| `video.adaptive_fov` | boolean | `false` | Enable adaptive field-of-view adjustment. |
+
+### `audio`
+
+Native desktop audio plays the track's authored background music and race
+sound effects from the local pack. Track BGM is resolved from track metadata
+(`bgmTheme`, `theme`, folder prefix, then `texTheme`) under
+`sound_/bgm/<theme>`; race cues are resolved from `sound_/fx/kart`,
+`sound_/fx/etc`, and `sound_/fx/road`. Output uses the default system audio
+device. `--headless` runs and `--screenshot` captures never open an audio
+device, and a desktop run with no available output device degrades silently
+instead of failing.
+
+| Key | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `audio.bgm_enabled` | boolean | `true` | Loop the track's authored background music. |
+| `audio.bgm_volume` | number, `0.0`–`1.0` | `0.7` | Background music volume. |
+| `audio.fx_enabled` | boolean | `true` | Play countdown, engine, drift, boost, collision, reset, and lap/finish cues. |
+| `audio.fx_volume` | number, `0.0`–`1.0` | `0.8` | Sound effect volume. |
+| `audio.road_sound` | boolean | `true` | Play authored road-surface loops; also requires `audio.fx_enabled` and non-zero `audio.fx_volume`. |
+
+Values outside `0.0`–`1.0` (or non-finite values) are invalid. Setting a
+channel's switch to `false` or its volume to `0.0` mutes that channel.
+
+### `controls`
+
+| Key | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `controls.active` | string | `default` | Name of the profile to use. Must match a key under `controls.profiles`. Overridden for one run by `--controls <PROFILE>`. |
+| `controls.profiles` | mapping of profile name to action bindings | `default` profile | One or more named control profiles. |
+
+Each profile binds these seven actions:
+
+| Action | Meaning |
+| --- | --- |
+| `accelerate` | Throttle / accelerate |
+| `brake` | Brake / reverse |
+| `left` | Steer left |
+| `right` | Steer right |
+| `drift` | Drift / charge a mini-turbo |
+| `boost` | Request boost |
+| `reset` | Restart the current race |
+
+Each action accepts either a single key string or a list of key strings:
+
+```yaml
+controls:
+  active: default
+  profiles:
+    default:
+      accelerate: Up                    # single key string
+      brake: [Down]                     # list with one key
+      left: Left
+      right: Right
+      drift: [ShiftLeft, ShiftRight]    # either Shift key
+      boost: Ctrl                       # side-agnostic alias: binds both Ctrl keys
+      reset: R
+```
+
+Quit is not a rebindable action; `Escape` closes the desktop window.
+
+## Keyboard key reference
+
+Key names follow the W3C UI Events `KeyboardEvent.code` naming, plus
+case-insensitive short aliases for convenience. Matching is case-insensitive, so
+`w`, `W`, `keyw`, and `KeyW` all refer to the same physical key.
+
+| Intuitive alias | `KeyboardEvent.code` | Notes |
+| --- | --- | --- |
+| `A`–`Z` (for example `W`, `R`) | `KeyA`–`KeyZ` (for example `KeyW`, `KeyR`) | Letter keys by physical position; `W` is the alias for `KeyW`, `R` for `KeyR`. |
+| `0`–`9` | `Digit0`–`Digit9` | Top-row digit keys. |
+| `Up` | `ArrowUp` | Up arrow. |
+| `Down` | `ArrowDown` | Down arrow. |
+| `Left` | `ArrowLeft` | Left arrow. |
+| `Right` | `ArrowRight` | Right arrow. |
+| `Space` | `Space` | Space bar. |
+| `Enter` | `Enter` | Enter / Return. |
+| `Esc` | `Escape` | Escape key (also closes the desktop window). |
+| `Tab` | `Tab` | Tab key. |
+| `LShift` | `ShiftLeft` | Left Shift. |
+| `RShift` | `ShiftRight` | Right Shift. |
+| `Shift` | binds both `ShiftLeft` and `ShiftRight` | Side-agnostic alias. |
+| `LCtrl` | `ControlLeft` | Left Ctrl. |
+| `RCtrl` | `ControlRight` | Right Ctrl. |
+| `Ctrl` | binds both `ControlLeft` and `ControlRight` | Side-agnostic alias. |
+| `LAlt` | `AltLeft` | Left Alt / Option. |
+| `RAlt` | `AltRight` | Right Alt / Option. |
+| `Alt` | binds both `AltLeft` and `AltRight` | Side-agnostic alias. |
+
+If the same key is bound to two actions in one profile, avoid relying on the
+order of resolution; give each action a distinct key. Use the canonical
+`KeyboardEvent.code` spellings when you need to distinguish left from right
+modifiers (`ShiftLeft` versus `ShiftRight`, and so on).
+
+## Speed grades
+
+Every speed token is matched case-insensitively and can be set with
+`defaults.speed` (persistent) or `--speed` (one run).
+
+| Grade | Family / Pack | Guidance |
+| --- | --- | --- |
+| `standard` | modern (`cn`) | Balanced everyday preset (`speedType=7`). Recommended default for modern packs. |
+| `s0`, `s1`, `s2`, `s3`, `s4`, `s5`, `infinite`, `s8` | modern (`cn`) | Complete modern speed channel set: `s0`–`s3` cover the core ascending ladder (`speedType=3,0,1,2`), `s4` (`4`) and `s5` (`5`) expose snapshot-only baselines, `infinite` (`6`) selects the authored infinite-boost speed baseline (`driftMaxGauge=1`, `normalBoosterTime=2000000`), and `s8` (`8`) selects the S8 channel. |
+| `rookie`, `beginner`, `l3`, `l2`, `l1`, `pro` | classic (`cn-retro` / `kr-retro`) | Six-step classic retro license ladder (`speedType=0..5`, ascending from `rookie` through `beginner`, `l3`, `l2`, `l1` to `pro`). Classic packs resolve on `kr-retro` for Korean packs and `cn-retro` otherwise. |
+| omitted | auto | OpenKart chooses a suitable grade from the local pack automatically (`standard` for modern packs, `l1` / first classic grade for classic packs). |
+
+The exact top speed, acceleration, and handling values combine clean-room speed
+channel baselines with your local pack's tuning data. Classic P872 packs also
+apply embedded P872 legacy time-attack stock overrides for classic license
+selectors `1`–`4` (`beginner`, `l3`, `l2`, `l1`); later legacy stock tables
+(such as P1141/P1616/P2626) are not embedded and fail loudly if requested. If
+you request a grade that is not available for the selected pack, OpenKart
+reports the accepted tokens and exits non-zero. Because `--speed` overrides
+`defaults.speed`, you can keep a favorite grade in the YAML file and switch for
+a single race:
+
+```sh
+openkart run --speed s2
+openkart run --speed rookie --mode time-attack
+```
+
+## Race modes
+
+Set the mode with `defaults.mode` or `--mode <MODE>` (case-insensitive). The
+default is `time-attack`.
+
+| Mode | Status | Description |
+| --- | --- | --- |
+| `time-attack` | Supported | Solo timed run focused on lap and section times; no items. |
+| `infinite-boost` | Supported | Solo boost-focused run (`driftMaxGauge=1`, preserving authored boost duration and tuning). |
+| `speed-solo` | Rejected (unimplemented) | Parsed by config/CLI, but rejected at launch until solo race rivals/rules (and RP modes) are wired. |
+| `speed-team` | Rejected (unimplemented) | Parsed by config/CLI, but rejected at launch until team speed rules are wired. |
+| `item-solo` | Rejected (unimplemented) | Parsed by config/CLI, but rejected at launch until item/bokbulbok rules are wired. |
+| `item-team` | Rejected (unimplemented) | Parsed by config/CLI, but rejected at launch until team item/bokbulbok rules are wired. |
+
+## Ghosts
+
+Ghost playback is wired into the native runtime:
+
+| Value | Status | Meaning |
+| --- | --- | --- |
+| `off` | Supported | No ghost (built-in default). |
+| `best` | Supported | Loads the local best for the pack layout, track, speed, lap count, and mode. A completed recording within the 600-second recording budget replaces the best only when it is faster. Saves live in `~/.openkart/ghosts/<pack-layout>/<track>/<speed>/<laps>/<mode>/best.ksv`. Set `OPENKART_GHOST_DIR` to override the store root. |
+| `<PATH.ksv>` | Supported | Plays the recording as a translucent kart and minimap marker. Missing files, malformed replays, and competition mismatches report the file path. |
+
+Legacy KSV files remain available through explicit playback. OpenKart checks
+the track and speed whenever the replay carries those fields. The previous
+three-part store path remains readable as an explicit file. Only files with
+the full competition identity qualify for the current best store.
+
+Ghost playback samples the recorded pose, transform, wheel steering/spin, and
+animation state at the current race `elapsed_ms` each tick. `--ghost off`
+disables any ghost value set in a config file for that run.
+
+## Why laps are not in `config.yaml`
+
+Lap counts are intentionally **not** part of the YAML schema. Every track asset
+already contains its own authored race length, so OpenKart reads the lap count
+from the track file at load time and falls back to `3` only when the track does
+not provide one. Keeping laps out of `config.yaml` means your config stays
+portable: switching tracks never forces you to edit the config, and a track's
+authored length is respected by default.
+
+For a one-off custom race length, use the CLI-only override:
+
+```sh
+openkart run --laps 5
+```
+
+`--laps` accepts an integer of `1` or more. Because it is not a YAML key, do
+not add `defaults.laps` or a top-level `laps` entry to new config files; use
+`--laps` instead.
+
+## Copy-pasteable templates
+
+Save any of these as `~/.openkart/config.yaml` (or pass it with `--config`).
+Replace `/path/to/Data` and the asset selectors with values from
+`openkart list`.
+
+### Arrow-key setup
+
+```yaml
+# ~/.openkart/config.yaml — arrow keys, Shift drift, Ctrl boost, R reset
+client: /path/to/Data
+
+defaults:
+  track: your_track_id
+  kart: your_kart_id
+  character: your_character_id
+  speed: standard
+  mode: time-attack
+  ghost: off
+
+video:
+  width: 1280
+  height: 720
+  fullscreen: false
+  antialiasing: off
+  boost_blur: true
+  adaptive_fov: false
+
+audio:
+  bgm_enabled: true
+  bgm_volume: 0.7
+  fx_enabled: true
+  fx_volume: 0.8
+  road_sound: true
+
+controls:
+  active: arrows
+  profiles:
+    arrows:
+      accelerate: Up
+      brake: Down
+      left: Left
+      right: Right
+      drift: [ShiftLeft, ShiftRight]
+      boost: [ControlLeft, ControlRight]
+      reset: R
+```
+
+### WASD setup
+
+```yaml
+# ~/.openkart/config.yaml — W/A/S/D driving, Space boost, Shift drift
+client: /path/to/Data
+
+defaults:
+  track: your_track_id
+  kart: your_kart_id
+  character: your_character_id
+  speed: standard
+  mode: time-attack
+  ghost: off
+
+video:
+  width: 1280
+  height: 720
+  fullscreen: false
+  antialiasing: off
+  boost_blur: true
+  adaptive_fov: false
+
+audio:
+  bgm_enabled: true
+  bgm_volume: 0.7
+  fx_enabled: true
+  fx_volume: 0.8
+  road_sound: true
+
+controls:
+  active: wasd
+  profiles:
+    wasd:
+      accelerate: W
+      brake: S
+      left: A
+      right: D
+      drift: Shift
+      boost: Space
+      reset: R
+```
+
+### Multi-profile setup
+
+Keep as many named profiles as you like under `controls.profiles` and switch
+the persistent choice with `controls.active`, or switch for one run with
+`--controls <PROFILE>`:
+
+```yaml
+# ~/.openkart/config.yaml — three profiles, WASD active by default
+client: /path/to/Data
+
+defaults:
+  track: your_track_id
+  kart: your_kart_id
+  character: your_character_id
+  speed: standard
+  mode: time-attack
+  ghost: off
+
+video:
+  width: 1280
+  height: 720
+  fullscreen: false
+  antialiasing: off
+  boost_blur: true
+  adaptive_fov: false
+
+audio:
+  bgm_enabled: true
+  bgm_volume: 0.7
+  fx_enabled: true
+  fx_volume: 0.8
+  road_sound: true
+
+controls:
+  active: wasd
+  profiles:
+    arrows:
+      accelerate: Up
+      brake: Down
+      left: Left
+      right: Right
+      drift: Shift
+      boost: Ctrl
+      reset: R
+    wasd:
+      accelerate: W
+      brake: S
+      left: A
+      right: D
+      drift: Shift
+      boost: Space
+      reset: R
+    left_handed:
+      accelerate: I
+      brake: K
+      left: J
+      right: L
+      drift: [LShift, RShift]
+      boost: Space
+      reset: O
+```
+
+```sh
+# Use the arrow profile for one race without editing the file
+openkart run --controls arrows
+
+# Use the left-handed profile and save it as the persistent active profile
+# (edit controls.active in the YAML file)
+openkart run --controls left_handed
+```
+
+## Validation and troubleshooting
+
+- Config errors include the config file path so you can find the bad line
+  quickly. Run `openkart config show` to print the effective config path and
+  resolved values.
+- `video.width` and `video.height` must be greater than zero.
+- `audio.bgm_volume` and `audio.fx_volume` must be finite numbers between `0.0` and `1.0`; `false` switches and `0.0` volumes are valid mute settings.
+- `video.antialiasing` must be `off`, `fxaa`, or `smaa`.
+- `defaults.speed`, `defaults.mode`, and `--controls` must name a supported
+  value or profile; invalid values produce a non-zero exit and an explanatory
+  message.
+- `--ticks` requires `--headless`; `--screenshot` conflicts with `--headless`.
+- Malformed YAML (wrong indentation, unclosed list, tabs) is rejected with the
+  file path and parser location.
+- If a selector matches no local asset, see
+  [Troubleshooting missing assets](getting-started.md#6-troubleshooting-missing-assets).
+
+For every flag and exit code, see the [CLI reference](../docs/cli-reference.md).

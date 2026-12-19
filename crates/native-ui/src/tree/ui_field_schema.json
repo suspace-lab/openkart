@@ -1,0 +1,17 @@
+{
+  "maxFieldRows": 4096,
+  "maxStringUnits": 1048576,
+  "textLayoutBlockers": [
+    {"kind": "", "attribute": "nativeTextWidth", "values": ["true"]},
+    {"kind": "", "attribute": "autoSizing", "values": ["true", "height"]},
+    {"kind": "ToolTipWindow", "attribute": "vertAutoSizing", "values": ["true"]}
+  ],
+  "fields": [
+    {"code": 0, "attribute": "defaultVal", "kind": "Graduation", "excludeKind": "", "textSafe": false, "typed": true, "metadata": []},
+    {"code": 1, "attribute": "text", "kind": "", "excludeKind": "Graduation", "textSafe": true, "typed": true, "metadata": ["layoutText", "translatedText", "displayText"]},
+    {"code": 2, "attribute": "uvRect", "kind": "Graduation", "excludeKind": "", "textSafe": false, "typed": false, "metadata": []},
+    {"code": 3, "attribute": "textColor2", "kind": "", "excludeKind": "", "textSafe": true, "typed": true, "metadata": []},
+    {"code": 4, "attribute": "visible", "kind": "", "excludeKind": "", "textSafe": false, "typed": true, "metadata": []},
+    {"code": 5, "attribute": "textColor", "kind": "", "excludeKind": "", "textSafe": true, "typed": true, "metadata": []}
+  ]
+}

@@ -1,0 +1,268 @@
+//! Desktop resource and countdown inputs for the shared resident pet rigs.
+use super::{
+    race_equipment::RacePetModel,
+    textures::{pack_rgba_texture, TextureSampler},
+};
+use crate::assets::Client;
+use openkart_renderer::{
+    resources::{ResourceAsset, ResourcePetAnimation},
+    BevyRenderer, DriverPetModel, DriverPets, RuntimeError,
+};
+use openkart_resources::{
+    image_codecs::decode_png,
+    parameters::{RacePetClock, RacePetCommand, RacePetCountdown},
+    textures::compose_character,
+};
+use std::collections::BTreeSet;
+
+fn find(
+    client: &mut Client<'_>,
+    pet: &RacePetModel,
+    name: &str,
+) -> Result<Option<Vec<u8>>, String> {
+    for root in &pet.folders {
+        if let Some(bytes) = client.find(&format!("{root}/{name}"))? {
+            return Ok(Some(bytes));
+        }
+    }
+    Ok(None)
+}
+
+fn required(client: &mut Client<'_>, pet: &RacePetModel, name: &str) -> Result<Vec<u8>, String> {
+    find(client, pet, name)?.ok_or_else(|| format!("pet {} is missing {name}", pet.id))
+}
+
+fn texture(
+    renderer: &mut BevyRenderer,
+    view: u32,
+    client: &mut Client<'_>,
+    pet: &RacePetModel,
+    mask: Option<&str>,
+    detail: &str,
+) -> Result<Option<u32>, String> {
+    let Some(bytes) = find(client, pet, detail)? else {
+        return Ok(None);
+    };
+    let (width, height, mut pixels) = decode_png(&bytes)?;
+    if let Some(mask) = mask {
+        match find(client, pet, mask)? {
+            Some(mask)
+                if mask.get(24..26) == Some(&[8, 6]) && bytes.get(24..26) == Some(&[8, 6]) =>
+            {
+                let (w, h, base) = decode_png(&mask)?;
+                if (w, h) == (width, height) {
+                    pixels = compose_character(&base, &pixels, 0, 0)?;
+                } else if detail != "1.png" {
+                    return Ok(None);
+                }
+            }
+            _ if detail != "1.png" => return Ok(None),
+            _ => {}
+        }
+    }
+    let sampler = TextureSampler {
+        min_filter: 1003,
+        mag_filter: 1003,
+        ..TextureSampler::repeat_linear()
+    };
+    let layout = pack_rgba_texture([width, height], &pixels, sampler);
+    renderer
+        .map_texture(view, &layout, &pixels)
+        .map(Some)
+        .map_err(|err| err.to_string())
+}
+
+fn textures(
+    renderer: &mut BevyRenderer,
+    view: u32,
+    client: &mut Client<'_>,
+    pet: &RacePetModel,
+    face_ids: impl IntoIterator<Item = u32>,
+) -> Result<(u32, Vec<[u32; 2]>), String> {
+    let body = texture(renderer, view, client, pet, Some("0.png"), "1.png")?
+        .ok_or_else(|| format!("pet {} is missing body texture", pet.id))?;
+    let split_faces = find(client, pet, "f00_0.png")?.is_some();
+    let mut faces = Vec::new();
+    for id in face_ids {
+        let mask = format!("f{id:02}_0.png");
+        let detail = if split_faces {
+            format!("f{id:02}_1.png")
+        } else {
+            format!("f{id:02}.png")
+        };
+        if let Some(tex) = texture(
+            renderer,
+            view,
+            client,
+            pet,
+            split_faces.then_some(mask.as_str()),
+            &detail,
+        )? {
+            faces.push([id, tex]);
+        }
+    }
+    Ok((body, faces))
+}
+
+pub(super) struct FlyingPetAssets {
+    model: ResourceAsset,
+    idle: ResourcePetAnimation,
+    body: u32,
+    faces: Vec<[u32; 2]>,
+}
+
+impl FlyingPetAssets {
+    pub fn load(
+        renderer: &mut BevyRenderer,
+        view: u32,
+        client: &mut Client<'_>,
+        pet: &RacePetModel,
+    ) -> Result<Self, String> {
+        let model = ResourceAsset::new("model", &required(client, pet, "model.1s")?)
+            .map_err(|err| err.to_string())?;
+        let sequence =
+            ResourceAsset::new("petSequence", &required(client, pet, "unequipped/f08.1s")?)
+                .map_err(|err| err.to_string())?;
+        let idle = ResourcePetAnimation::new(sequence.handle()).map_err(|err| err.to_string())?;
+        let (body, faces) = textures(
+            renderer,
+            view,
+            client,
+            pet,
+            sequence.pet_faces().map_err(|err| err.to_string())?,
+        )?;
+        Ok(Self {
+            model,
+            idle,
+            body,
+            faces,
+        })
+    }
+
+    pub fn model(&self) -> DriverPetModel<'_> {
+        DriverPetModel {
+            model: &self.model,
+            animation: self.idle.handle(),
+            body_texture: self.body,
+            faces: &self.faces,
+        }
+    }
+}
+
+pub(super) struct OrdinaryPetAssets {
+    pub presentation: OrdinaryPet,
+    ground: ResourceAsset,
+    head: ResourceAsset,
+    head_animation: ResourcePetAnimation,
+    body: u32,
+    faces: Vec<[u32; 2]>,
+}
+
+impl OrdinaryPetAssets {
+    pub fn load(
+        renderer: &mut BevyRenderer,
+        view: u32,
+        client: &mut Client<'_>,
+        pet: &RacePetModel,
+    ) -> Result<Self, String> {
+        let ground = ResourceAsset::new("model", &required(client, pet, "model.1s")?)
+            .map_err(|err| err.to_string())?;
+        let head = ResourceAsset::new("model", &required(client, pet, "model2.1s")?)
+            .map_err(|err| err.to_string())?;
+        let mut face_ids = BTreeSet::new();
+        let mut animation = |directory: &str,
+                             motions: &[u32],
+                             required_motions: &[u32]|
+         -> Result<ResourcePetAnimation, String> {
+            let path = |motion| format!("{directory}/f{motion:02}.1s");
+            let sequence =
+                ResourceAsset::new("petSequence", &required(client, pet, &path(motions[0]))?)
+                    .map_err(|err| err.to_string())?;
+            let owner =
+                ResourcePetAnimation::new(sequence.handle()).map_err(|err| err.to_string())?;
+            for &motion in motions {
+                let other;
+                let sequence = if motion == motions[0] {
+                    &sequence
+                } else if let Some(bytes) = find(client, pet, &path(motion))? {
+                    other =
+                        ResourceAsset::new("petSequence", &bytes).map_err(|err| err.to_string())?;
+                    &other
+                } else if required_motions.contains(&motion) {
+                    return Err(format!("pet {} is missing {}", pet.id, path(motion)));
+                } else {
+                    continue;
+                };
+                face_ids.extend(sequence.pet_faces().map_err(|err| err.to_string())?);
+                owner
+                    .register_motion(motion, sequence.handle())
+                    .map_err(|err| err.to_string())?;
+            }
+            Ok(owner)
+        };
+        let ground_animation = animation(
+            "unequipped",
+            &[0, 10, 1, 11, 21, 20, 8, 6, 5, 7, 12, 13, 30],
+            &[30],
+        )?;
+        let head_animation = animation(
+            "equipped",
+            &[40, 41, 42, 45, 46, 47, 48, 49, 50, 51, 52, 53],
+            &[],
+        )?;
+        let (body, faces) = textures(renderer, view, client, pet, face_ids)?;
+        ground_animation
+            .race_begin(1, u32::from(pet.id))
+            .map_err(|err| err.to_string())?;
+        Ok(Self {
+            presentation: OrdinaryPet {
+                ground_animation,
+                id: pet.id,
+                countdown: RacePetCountdown::default(),
+            },
+            ground,
+            head,
+            head_animation,
+            body,
+            faces,
+        })
+    }
+
+    pub fn models(&self) -> DriverPets<'_> {
+        let model = |model, animation| DriverPetModel {
+            model,
+            animation,
+            body_texture: self.body,
+            faces: &self.faces,
+        };
+        DriverPets {
+            ground: model(&self.ground, self.presentation.ground_animation.handle()),
+            head: model(&self.head, self.head_animation.handle()),
+        }
+    }
+}
+
+pub(super) struct OrdinaryPet {
+    ground_animation: ResourcePetAnimation,
+    id: u16,
+    countdown: RacePetCountdown,
+}
+
+impl OrdinaryPet {
+    pub fn prepare(&mut self, clock: RacePetClock) -> Result<(), RuntimeError> {
+        for command in self.countdown.step(self.id, clock)? {
+            match command {
+                RacePetCommand::Begin { generation, seed } => {
+                    self.ground_animation.race_begin(generation, seed)?
+                }
+                RacePetCommand::Jump { generation, at } => {
+                    self.ground_animation.race_event(generation, 1, 1, at)?
+                }
+                RacePetCommand::Land { generation } => {
+                    self.ground_animation.race_event(generation, 2, 2, 0)?
+                }
+            };
+        }
+        Ok(())
+    }
+}

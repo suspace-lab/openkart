@@ -1,0 +1,537 @@
+//! Resident replay/remote pose bindings. Resource identities cross once; frame
+//! transforms, controller inputs and booster clocks remain in the same World.
+use super::{error, frame, resolve_camera, ModelRead};
+use crate::RuntimeError;
+use bevy::prelude::*;
+use openkart_simulation::app_runtime as core;
+pub struct Participants {
+    bindings: Vec<[u32; 3]>,
+    effects: Vec<(usize, crate::race_fx::BoosterTimeline)>,
+    hidden: std::collections::BTreeSet<u32>,
+    pub(super) shadows: Vec<(usize, usize, usize, usize, [f64; 4], bool)>,
+    players: std::collections::BTreeMap<u32, String>,
+}
+impl Participants {
+    pub(super) fn contains(&self, actor: usize) -> bool {
+        self.bindings.iter().any(|row| row[0] as usize == actor)
+    }
+    pub(super) fn local_roster(&self, count: usize) -> bool {
+        count > 1
+            && self.bindings.len() == count - 1
+            && self.bindings.iter().all(|row| row[0] > 0)
+            && (1..count as u32).all(|actor| self.bindings.iter().any(|row| row[0] == actor))
+    }
+    pub fn reset(&mut self) {
+        self.hidden.clear();
+        for (_, timeline) in &mut self.effects {
+            timeline.reset();
+        }
+    }
+    pub(super) fn visible(&mut self, actor: u32, visible: bool) -> Result<(), &'static str> {
+        if !self.bindings.iter().any(|row| row[0] == actor) {
+            return Err("Unbound participant visibility");
+        };
+        if visible {
+            self.hidden.remove(&actor);
+        } else {
+            self.hidden.insert(actor);
+        }
+        Ok(())
+    }
+}
+pub(super) fn prepare_timelines(
+    instance: &mut super::SceneInstance,
+    scenes: &mut super::preparation::Scenes<'_, '_, '_>,
+    time: u32,
+) -> Result<(), &'static str> {
+    let super::SceneInstance {
+        participants,
+        actors,
+        race_enabled,
+        race_paused,
+        race_sampled,
+        race_head_effect,
+        sources,
+        geometries,
+        materials,
+        animations,
+        controllers,
+        morphs,
+        ..
+    } = instance;
+    if *race_enabled && *race_paused && !*race_sampled {
+        return Ok(());
+    }
+    let Some(participants) = participants.as_mut() else {
+        return Ok(());
+    };
+    let mut columns = crate::race_fx::BoosterColumns {
+        actors,
+        head_effect: *race_head_effect,
+        sources,
+        geometries,
+        materials,
+        animations,
+        controllers,
+        morphs,
+    };
+    for (actor, timeline) in &mut participants.effects {
+        let input = scenes.actor(columns.actors[*actor])?.input;
+        let visible = input[41] != 0.;
+        timeline.prepare_columns(
+            &mut columns,
+            scenes,
+            time,
+            if visible { input[43] as u32 } else { 0 },
+            if visible { input[42] as u32 } else { 0 },
+            visible && input[4] != 0.,
+            input[47] != 0.,
+            true,
+        )?;
+    }
+    Ok(())
+}
+pub fn local_roster(model: &impl ModelRead) -> bool {
+    let model = model.read();
+    model
+        .instance
+        .participants
+        .as_ref()
+        .is_some_and(|p| p.local_roster(model.instance.actors.len()))
+}
+fn validate_binding_wire(bindings: &[u32], effects: &[f64]) -> Result<(), &'static str> {
+    if bindings.is_empty() || bindings.len() % 3 != 0 || bindings.len() / 3 > 8 {
+        return Err("Participant binding layout");
+    }
+    if effects.len() % 22 != 0 {
+        return Err("Participant effect layout");
+    }
+    // The same per-actor limit applies to local and remote booster timelines.
+    // One shadow belongs to each actor; a full roster must not share one
+    // actor's resource budget. Keep both packet and individual owner bounds.
+    let count = bindings.len() / 3;
+    if effects.len() / 22 > count * (crate::race_fx::MAX_BOOSTER_SOURCES + 1) {
+        return Err("Participant effect packet budget");
+    }
+    if effects.iter().any(|v| !v.is_finite()) {
+        return Err("Non-finite participant effect");
+    }
+    let owners = bindings
+        .chunks_exact(3)
+        .map(|row| row[0])
+        .collect::<std::collections::BTreeSet<_>>();
+    let mut counts = std::collections::BTreeMap::<u32, (usize, usize)>::new();
+    for row in effects.chunks_exact(22) {
+        if row[0] < 0.
+            || row[0].fract() != 0.
+            || row[0] > u32::MAX as f64
+            || !owners.contains(&(row[0] as u32))
+        {
+            return Err("Participant effect owner");
+        }
+        let counter = counts.entry(row[0] as u32).or_default();
+        if row[2] == 0. {
+            counter.1 += 1;
+            if counter.1 > 1 {
+                return Err("Duplicate participant shadow owner");
+            }
+        } else {
+            counter.0 += 1;
+            if counter.0 > crate::race_fx::MAX_BOOSTER_SOURCES {
+                return Err("Participant booster budget");
+            }
+        }
+    }
+    Ok(())
+}
+pub fn participants(
+    world: &mut World,
+    view: u32,
+    bindings: &[u32],
+    effects: &[f64],
+    source: &str,
+) -> Result<(), RuntimeError> {
+    let model = crate::world_scene::get_model(world, view)
+        .ok_or_else(|| error("Stale participant view"))?;
+    crate::simulation::validate(world, model.session)?;
+    if model.view.sealed {
+        return Err(error("Participant binding after view seal"));
+    }
+    if model.instance.participants.is_some() {
+        return Err(error("Participants already bound"));
+    }
+    validate_binding_wire(bindings, effects).map_err(|message| {
+        error(&format!(
+            "{message} (actors={}, effectRows={})",
+            bindings.len() / 3,
+            effects.len() / 22
+        ))
+    })?;
+    let mut owned = std::collections::BTreeSet::new();
+    let mut poses = std::collections::BTreeSet::new();
+    for row in bindings.chunks_exact(3) {
+        if row[0] as usize >= model.instance.actors.len()
+            || row[1] == 0
+            || row[2] > 15
+            || !owned.insert(row[0])
+            || !poses.insert(row[1])
+        {
+            return Err(error("Participant actor/pose binding"));
+        }
+    }
+    if source.len() > 2048 {
+        return Err(error("Participant player binding budget"));
+    }
+    let names: Vec<(u32, String)> =
+        serde_json::from_str(source).map_err(|_| error("Participant player binding JSON"))?;
+    let mut players = std::collections::BTreeMap::new();
+    for (actor, name) in names {
+        if !owned.contains(&actor)
+            || name.is_empty()
+            || name.len() > 128
+            || players.values().any(|old| old == &name)
+            || players.insert(actor, name).is_some()
+        {
+            return Err(error("Participant player identity binding"));
+        }
+    }
+    let mut by_actor = std::collections::BTreeMap::<usize, Vec<f64>>::new();
+    let mut sources = std::collections::BTreeSet::new();
+    let mut shadows = vec![];
+    for row in effects.chunks_exact(22) {
+        if row[1] < 0. || row[1].fract() != 0. {
+            return Err(error("Participant effect source"));
+        }
+        if row[2] == 0. {
+            let actor = row[0] as usize;
+            let geometry = row[1] as usize;
+            let node = row[3] as usize;
+            let draw = super::draw_binding(&model, row[4], geometry).map_err(error)?;
+            if row[3..5].iter().any(|v| *v < 0. || v.fract() != 0.)
+                || geometry >= model.instance.geometries.len()
+                || draw >= model.instance.draws.len()
+                || node >= super::actor(world, view, actor)?.matrices.len()
+                || model.instance.draws[draw].geometry != geometry
+                || model.instance.geometries[geometry].vertices.len() != 36
+                || model.instance.geometries[geometry].indices.len() != 6
+                || ![0., 1.].contains(&row[5])
+                || row[10..].iter().any(|v| *v != 0.)
+                || shadows
+                    .iter()
+                    .any(|r: &(usize, usize, usize, usize, [f64; 4], bool)| {
+                        r.1 == geometry || r.2 == draw
+                    })
+            {
+                return Err(error("Participant shadow binding"));
+            }
+            shadows.push((
+                actor,
+                geometry,
+                draw,
+                node,
+                row[6..10].try_into().unwrap(),
+                row[5] != 0.,
+            ));
+        } else {
+            if !sources.insert(row[1] as usize) {
+                return Err(error("Duplicate participant source"));
+            }
+            by_actor
+                .entry(row[0] as usize)
+                .or_default()
+                .extend(&row[1..]);
+        }
+    }
+    let timelines = by_actor
+        .into_iter()
+        .map(|(actor, rows)| {
+            crate::race_fx::BoosterTimeline::read(
+                &model,
+                actor,
+                &rows,
+                super::actor(world, view, actor)
+                    .map_err(|_| "Stale participant actor")?
+                    .matrices
+                    .len(),
+            )
+            .map(|timeline| (actor, timeline))
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(error)?;
+    let model = crate::world_scene::get_native_model_mut(world, view).unwrap();
+    super::mark_display_effect_sources(
+        model.instance,
+        timelines
+            .iter()
+            .flat_map(|(_, timeline)| timeline.sources()),
+    );
+    for (_, timeline) in &timelines {
+        for source in timeline.sources() {
+            model.instance.sources[source].visible = false;
+        }
+    }
+    for &(_, geometry, _, _, _, _) in &shadows {
+        model.instance.geometries[geometry].dynamic = true;
+    }
+    model.instance.participants = Some(Participants {
+        bindings: bindings
+            .chunks_exact(3)
+            .map(|row| row.try_into().unwrap())
+            .collect(),
+        effects: timelines,
+        hidden: Default::default(),
+        shadows,
+        players,
+    });
+    Ok(())
+}
+pub fn participant_prepare(
+    world: &mut World,
+    view: u32,
+    time: f64,
+    camera: &[f64],
+    viewport: &[f64],
+) -> Result<(), RuntimeError> {
+    let resolved = resolve_camera(world, view, camera)?;
+    super::validate_view_frame(time, &resolved)?;
+    if ![2, 3].contains(&viewport.len())
+        || viewport[..2]
+            .iter()
+            .any(|v| !v.is_finite() || *v <= 0. || *v > 4096.)
+        || viewport.len() == 3 && ![0., 1.].contains(&viewport[2])
+    {
+        return Err(error("Participant viewport"));
+    }
+    let model = crate::world_scene::get_model(world, view)
+        .ok_or_else(|| error("Stale participant view"))?;
+    crate::simulation::validate(world, model.session)?;
+    if model.instance.participants.is_none() {
+        return Err(error("Unbound participant view"));
+    }
+    let model = crate::world_scene::get_native_model_mut(world, view).unwrap();
+    model.view.viewport.copy_from_slice(&viewport[..2]);
+    if viewport.len() == 3 {
+        model.instance.race_head_effect = viewport[2] != 0.;
+    }
+    frame(world, view, time, camera)?;
+    world.resource_mut::<crate::views::Handles>().active = Some(view);
+    Ok(())
+}
+// Optimization note (participant-input-scratch): keep owned, validated bootstrap IDs
+// and per-frame input staging so an unsampled/stale rider cannot partially
+// publish actor inputs. Scratch reuse and packed ECS queries are NOT_MEASURED;
+// require seek/reset, retained snapshots, multi-rider ordering and CPU/GPU A/B.
+
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct ParticipantPreparation<'w, 's> {
+    index: Res<'w, crate::views::Handles>,
+    models: Query<
+        'w,
+        's,
+        (
+            &'static super::Model,
+            &'static super::SceneAssets,
+            &'static super::SceneInstance,
+            &'static super::ViewPacket,
+        ),
+    >,
+    actors: Query<'w, 's, &'static mut crate::actor_model::Actor>,
+    drivers: crate::race_lifecycle::DriverParams<'w, 's>,
+    replay: crate::replay_runtime::MutableReplayPresentationParams<'w>,
+    modes: crate::race_modes::ModeParams<'w, 's>,
+    scenes: Query<'w, 's, &'static mut core::SceneColumns>,
+    scene_index: Option<Res<'w, core::SceneIndex>>,
+    publications: ResMut<'w, crate::gpu_publication::Queue>,
+}
+impl ParticipantPreparation<'_, '_> {
+    pub(crate) fn refresh(&mut self, view: u32, time: u32) -> Result<(), RuntimeError> {
+        let entity = *self
+            .index
+            .models
+            .get(&view)
+            .ok_or_else(|| error("Stale participant view"))?;
+        let (identity, assets, instance, packet) = self
+            .models
+            .get(entity)
+            .map_err(|_| error("Stale participant view"))?;
+        if instance.race_enabled && instance.race_paused && !instance.race_sampled {
+            return Ok(());
+        }
+        let Some(participants) = &instance.participants else {
+            return Ok(());
+        };
+        let session = identity.session;
+        let bindings = participants.bindings.clone();
+        let players = participants.players.clone();
+        for [_, pose, _] in &bindings {
+            let available = if pose & 0x80000000 != 0 {
+                self.drivers
+                    .ai_pose(session, pose & 0x7fffffff, &self.modes)
+                    .is_some()
+            } else {
+                self.replay
+                    .actor_pose(*pose, &self.modes, &self.drivers)
+                    .is_some()
+            };
+            if !available {
+                return Err(error("Stale or unsampled participant pose"));
+            }
+        }
+        let mut inputs = Vec::with_capacity(bindings.len());
+        for [actor, pose, flags] in bindings {
+            // Resolve the resident effect before consuming presentation history.
+            // AI/scenario and replay own different pose families; each composes
+            // the same sampled effect through its own admitted presentation path.
+            let affect = players
+                .get(&actor)
+                .and_then(|player| {
+                    self.drivers
+                        .item_actor_affect_binding(session, player, time as f64)
+                })
+                .and_then(|(scene, node, elapsed)| {
+                    let entity = self.scene_index.as_ref()?.entity(scene)?;
+                    self.scenes
+                        .get_mut(entity)
+                        .ok()?
+                        .instance()
+                        .sample_authored_motion(node, elapsed)
+                        .ok()
+                });
+            let mut input = if pose & 0x80000000 != 0 {
+                self.drivers.ai_actor_input(
+                    session,
+                    pose & 0x7fffffff,
+                    time,
+                    affect,
+                    &mut self.modes,
+                )
+            } else {
+                let mut input = self
+                    .replay
+                    .actor_input_mode(pose, time, flags & 2 == 0, &self.modes, &self.drivers)
+                    .ok_or_else(|| error("Unadmitted participant presentation"))?;
+                if let Some(affect) = affect {
+                    self.replay
+                        .apply_actor_affect(pose, &mut input, affect, &self.modes, &self.drivers)
+                        .ok_or_else(|| error("Participant item-affect pose unavailable"))?;
+                }
+                Some(input)
+            }
+            .ok_or_else(|| error("Unadmitted participant presentation"))?;
+            input[6] = (flags & 1) as f64;
+            if flags & 8 != 0 {
+                input[47] = if flags & 4 != 0 { 1. } else { 0. };
+            }
+            inputs.push((actor, input));
+        }
+        if !inputs.is_empty() {
+            self.publications.mark(
+                entity,
+                super::ModelRef {
+                    session,
+                    assets,
+                    instance,
+                    view: packet,
+                }
+                .preparation_domains(),
+            );
+        }
+        for (actor, mut input) in inputs {
+            if participants.hidden.contains(&actor) {
+                input[41] = 0.;
+            }
+            let actor = *instance
+                .actors
+                .get(actor as usize)
+                .ok_or_else(|| error("Stale actor"))?;
+            self.actors
+                .get_mut(actor)
+                .map_err(|_| error("Stale actor"))?
+                .input = input;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod binding_budget_tests {
+    use super::validate_binding_wire;
+
+    fn bindings(actors: u32) -> Vec<u32> {
+        (1..=actors).flat_map(|actor| [actor, actor, 0]).collect()
+    }
+    fn effects(actor: u32, count: usize, shadow: bool) -> Vec<f64> {
+        let mut values = vec![0.; count * 22];
+        for (index, row) in values.chunks_exact_mut(22).enumerate() {
+            row[0] = actor as f64;
+            row[1] = index as f64;
+            row[2] = if shadow { 0. } else { 1. };
+            if !shadow {
+                for slot in [6, 11, 16, 21] {
+                    row[slot] = 1.;
+                }
+            }
+        }
+        values
+    }
+    #[test]
+    fn full_roster_keeps_each_actors_effect_budget() {
+        let mut rows = vec![];
+        for actor in 1..=7 {
+            rows.extend(effects(actor, 24, false));
+            rows.extend(effects(actor, 1, true));
+        }
+        assert_eq!(rows.len() / 22, 175);
+        assert_eq!(validate_binding_wire(&bindings(7), &rows), Ok(()));
+        let mut maximum = vec![];
+        for actor in 1..=8 {
+            maximum.extend(effects(actor, crate::race_fx::MAX_BOOSTER_SOURCES, false));
+            maximum.extend(effects(actor, 1, true));
+        }
+        assert_eq!(validate_binding_wire(&bindings(8), &maximum), Ok(()));
+    }
+    #[test]
+    fn another_actors_unused_budget_does_not_allow_oversized_timeline() {
+        assert_eq!(
+            validate_binding_wire(&bindings(2), &effects(1, 129, false)),
+            Err("Participant booster budget")
+        );
+        assert_eq!(
+            validate_binding_wire(&bindings(2), &effects(1, 2, true)),
+            Err("Duplicate participant shadow owner")
+        );
+        assert_eq!(
+            validate_binding_wire(&bindings(2), &effects(3, 1, false)),
+            Err("Participant effect owner")
+        );
+    }
+    #[test]
+    fn malformed_or_nonfinite_wire_is_never_accepted() {
+        assert_eq!(
+            validate_binding_wire(&bindings(9), &[]),
+            Err("Participant binding layout")
+        );
+        assert_eq!(
+            validate_binding_wire(&[1, 1], &[]),
+            Err("Participant binding layout")
+        );
+        assert_eq!(
+            validate_binding_wire(&bindings(1), &[0.]),
+            Err("Participant effect layout")
+        );
+        let mut invalid = effects(1, 1, false);
+        invalid[21] = f64::NAN;
+        assert_eq!(
+            validate_binding_wire(&bindings(1), &invalid),
+            Err("Non-finite participant effect")
+        );
+    }
+    #[test]
+    fn packet_budget_is_bounded_by_its_admitted_roster() {
+        assert_eq!(
+            validate_binding_wire(&bindings(2), &effects(1, 259, false)),
+            Err("Participant effect packet budget")
+        );
+        assert_eq!(validate_binding_wire(&bindings(1), &[]), Ok(()));
+    }
+}

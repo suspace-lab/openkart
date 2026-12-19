@@ -1,0 +1,1836 @@
+//! Native desktop audio: pack-authored background music and race effects.
+//!
+//! Asset paths are resolved from the local pack the same way the reference
+//! client resolves them: BGM from track metadata (`bgmTheme` / `theme` /
+//! folder prefix / `texTheme`) under `sound_/bgm/<theme>`, and race cues from
+//! `sound_/fx/etc`, `sound_/fx/kart`, and `sound_/fx/road`. Playback uses
+//! `rodio` over the platform default device and degrades to an inert engine
+//! when running headless, muted, or without an available output device.
+
+use crate::assets::{parse_pack_document, Client};
+use crate::host::session::FrameObservation;
+use crate::options::AudioConfig;
+use rodio::{
+    buffer::SamplesBuffer, mixer::Mixer, DeviceSinkBuilder, MixerDeviceSink, Player, Source,
+};
+use serde_json::Value;
+use std::{
+    collections::BTreeMap,
+    panic::{catch_unwind, AssertUnwindSafe},
+};
+
+/// Ordered BGM theme vocabulary used when a track has no explicit `bgmTheme`.
+pub const MUSIC_THEMES: &[&str] = &[
+    "steam",
+    "forest",
+    "desert",
+    "village",
+    "ice",
+    "tomb",
+    "mine",
+    "northeu",
+    "factory",
+    "pirate",
+    "fairy",
+    "moonhill",
+    "gold",
+    "china",
+    "castle",
+    "nymph",
+    "mechanic",
+    "xyy",
+    "wkc",
+    "brodi",
+    "park",
+    "beach",
+    "transFormer",
+    "jurassic",
+    "world",
+    "nemo",
+    "sword",
+    "god",
+    "abyss",
+    "camelot",
+    "olympos",
+    "korea",
+    "mabi",
+    "maple",
+    "fengshen",
+];
+
+pub const COUNTDOWN_NUMBER_PATH: &str = "sound_/fx/etc/count_n.flac";
+pub const COUNTDOWN_GO_PATH: &str = "sound_/fx/etc/count_go.flac";
+pub const LAP_CUE_PATH: &str = "sound_/fx/etc/lab_count.flac";
+pub const FINAL_LAP_CUE_PATH: &str = "sound_/fx/etc/final_lab.flac";
+pub const FINISH_CUE_PATH: &str = "sound_/fx/etc/race_over.flac";
+pub const FINISH_CUE_FALLBACK_PATH: &str = "sound_/fx/etc/ro_count.flac";
+pub const MOTOR_SOUND_PATH: &str = "sound_/fx/kart/engine_common/motor.ogg";
+pub const DRIFT_SOUND_PATH: &str = "sound_/fx/kart/drift.ogg";
+pub const BOOST_SOUND_PATH: &str = "sound_/fx/kart/engine_common/boosterStart.ogg";
+pub const COLLISION_SOUND_PATH: &str = "sound_/fx/kart/crash.ogg";
+pub const RESET_SOUND_PATH: &str = "sound_/fx/etc/reset.flac";
+pub const ROAD_CONFIG_PATH: &str = "sound_/fx/road/road.bml";
+
+const MOTOR_MIX: f32 = 0.55;
+const DRIFT_MIX: f32 = 0.45;
+const ROAD_MIX: f32 = 0.65;
+const BOOST_MIX: f32 = 0.9;
+const COLLISION_MIX: f32 = 0.8;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TrackAudioMetadata {
+    pub folder: Option<String>,
+    pub theme: Option<String>,
+    pub tex_theme: Option<String>,
+    pub bgm_theme: Option<String>,
+}
+
+impl TrackAudioMetadata {
+    /// Read the authored audio fields for `track_id` (matched by ID or folder)
+    /// from a decoded track-list document.
+    pub fn from_track_list(root: &Value, track_id: &str) -> Self {
+        let needle = track_id.trim();
+        if needle.is_empty() {
+            return Self::default();
+        }
+        for node in root["children"].as_array().into_iter().flatten() {
+            if node["name"].as_str() != Some("track") {
+                continue;
+            }
+            let attr = |key: &str| {
+                node_attr(node, key)
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .map(str::to_owned)
+            };
+            let id = attr("id");
+            let folder = attr("folder");
+            if [id.as_deref(), folder.as_deref()]
+                .into_iter()
+                .flatten()
+                .any(|value| value.eq_ignore_ascii_case(needle))
+            {
+                return Self {
+                    folder,
+                    theme: attr("theme"),
+                    tex_theme: attr("texTheme"),
+                    bgm_theme: attr("bgmTheme"),
+                };
+            }
+        }
+        Self::default()
+    }
+}
+
+/// A resolved background-music theme and pack path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedBgm {
+    pub theme: String,
+    pub path: String,
+}
+
+/// Resolved pack paths for every authored audio category used by a race.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AudioAssetPaths {
+    pub bgm: Option<String>,
+    pub countdown: Option<String>,
+    pub go: Option<String>,
+    pub lap: Option<String>,
+    pub final_lap: Option<String>,
+    pub finish: Option<String>,
+    pub motor: Option<String>,
+    pub drift: Option<String>,
+    pub boost: Option<String>,
+    pub collision: Option<String>,
+    pub reset: Option<String>,
+    pub road_config: Option<String>,
+    pub road_sounds: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct RoadSoundConfig {
+    pub name: String,
+    pub filename: String,
+    pub spacing: bool,
+    pub spacing_len: f64,
+    pub volume0: f64,
+    pub volume100: f64,
+}
+
+/// One frame of audio-relevant simulation state.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AudioFrame {
+    pub speed: f64,
+    pub speed_kmh: f64,
+    pub drifting: bool,
+    pub boost_state: u32,
+    pub collision: f64,
+    pub steering_collision: f64,
+    pub road_sound: Option<String>,
+    pub countdown_step: u32,
+    pub phase: u32,
+    pub lap: u32,
+    pub total_laps: u32,
+    pub finished: bool,
+    pub paused: bool,
+    pub reset: bool,
+}
+
+impl AudioFrame {
+    pub fn from_observation(obs: &FrameObservation, total_laps: u32) -> Self {
+        Self {
+            speed: obs.speed_kmh.max(0.0),
+            speed_kmh: obs.speed_kmh.max(0.0),
+            drifting: false,
+            boost_state: 0,
+            collision: 0.0,
+            steering_collision: 0.0,
+            road_sound: None,
+            countdown_step: obs.countdown_step,
+            phase: obs.phase,
+            lap: obs.lap,
+            total_laps,
+            finished: obs.finished,
+            paused: false,
+            reset: false,
+        }
+    }
+}
+
+/// Discrete one-shot sound cues derived from state transitions.
+#[derive(Debug, Clone, PartialEq)]
+pub enum AudioEvent {
+    CountdownBeep,
+    CountdownGo,
+    Lap,
+    FinalLap,
+    Finish,
+    DriftStart,
+    DriftStop,
+    BoostStart,
+    Collision { strength: f64 },
+    Reset,
+}
+
+/// Pure transition planner shared by the desktop engine and unit tests.
+#[derive(Debug, Clone, Default)]
+pub struct AudioDirector {
+    prev_countdown_step: u32,
+    prev_phase: u32,
+    prev_lap: u32,
+    prev_finished: bool,
+    prev_drifting: bool,
+    prev_boost: bool,
+    go_played: bool,
+}
+
+impl AudioDirector {
+    /// Emit a single reset cue while keeping race-level progress tracking.
+    pub fn force_reset(&mut self) -> Vec<AudioEvent> {
+        self.prev_drifting = false;
+        self.prev_boost = false;
+        vec![AudioEvent::Reset]
+    }
+
+    pub fn frame(&mut self, frame: &AudioFrame) -> Vec<AudioEvent> {
+        let mut events = Vec::new();
+        if frame.reset {
+            events.push(AudioEvent::Reset);
+        }
+        if frame.countdown_step > self.prev_countdown_step {
+            let previous = self.prev_countdown_step;
+            let current = frame.countdown_step;
+            if previous < 3 && (1..=3).contains(&current) {
+                events.push(AudioEvent::CountdownBeep);
+            }
+            if current >= 4 && !self.go_played {
+                events.push(AudioEvent::CountdownGo);
+                self.go_played = true;
+            }
+        }
+        if frame.phase >= 2 && self.prev_phase <= 1 && !self.go_played {
+            events.push(AudioEvent::CountdownGo);
+            self.go_played = true;
+        }
+        if frame.finished && !self.prev_finished {
+            events.push(AudioEvent::Finish);
+        } else if frame.lap > self.prev_lap && frame.lap > 1 && !frame.finished {
+            if frame.total_laps > 0 && frame.lap >= frame.total_laps {
+                events.push(AudioEvent::FinalLap);
+            } else {
+                events.push(AudioEvent::Lap);
+            }
+        }
+        let boost_active = matches!(frame.boost_state, 1 | 2 | 3 | 4 | 13 | 14 | 15 | 18);
+        if !frame.reset {
+            if frame.drifting != self.prev_drifting {
+                events.push(if frame.drifting {
+                    AudioEvent::DriftStart
+                } else {
+                    AudioEvent::DriftStop
+                });
+            }
+            if boost_active && !self.prev_boost {
+                events.push(AudioEvent::BoostStart);
+            }
+            let collision = frame.collision.max(frame.steering_collision * 0.5).max(0.0);
+            if collision > 0.0 {
+                events.push(AudioEvent::Collision {
+                    strength: collision,
+                });
+            }
+        }
+        self.prev_countdown_step = frame.countdown_step;
+        self.prev_phase = frame.phase;
+        self.prev_lap = frame.lap;
+        self.prev_finished = frame.finished;
+        self.prev_drifting = frame.drifting;
+        self.prev_boost = boost_active;
+        events
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AudioStatus {
+    Active,
+    Disabled,
+    Headless,
+    Stopped,
+    Unavailable(String),
+    Degraded {
+        assets: Vec<String>,
+        device: Option<String>,
+    },
+}
+
+/// Native audio engine with graceful degradation on every failure path.
+pub struct AudioEngine {
+    config: AudioConfig,
+    director: AudioDirector,
+    output: Option<AudioOutput>,
+    status: AudioStatus,
+    missing_optional: Vec<String>,
+    course: Option<course::CoursePlayback>,
+}
+
+impl AudioEngine {
+    pub fn headless(config: AudioConfig) -> Self {
+        Self {
+            config,
+            director: AudioDirector::default(),
+            output: None,
+            status: AudioStatus::Headless,
+            missing_optional: Vec::new(),
+            course: None,
+        }
+    }
+
+    pub(crate) fn load(
+        client: &mut Client<'_>,
+        track_id: &str,
+        config: AudioConfig,
+        headless: bool,
+    ) -> Self {
+        if headless {
+            return Self::headless(config);
+        }
+        if !config.output_enabled() {
+            return Self {
+                config,
+                director: AudioDirector::default(),
+                output: None,
+                status: AudioStatus::Disabled,
+                missing_optional: Vec::new(),
+                course: None,
+            };
+        }
+        Self::from_bank(
+            AudioBank::load(client, track_id),
+            track_id,
+            config,
+            open_output,
+        )
+    }
+
+    fn from_bank(
+        mut bank: AudioBank,
+        track_id: &str,
+        config: AudioConfig,
+        open: impl FnOnce(AudioBank) -> Result<AudioOutput, String>,
+    ) -> Self {
+        bank.validate_minimum(&config, track_id);
+        let issues = std::mem::take(&mut bank.issues);
+        let missing_optional = std::mem::take(&mut bank.missing_optional);
+        let (output, device_error) = if bank.has_enabled_audio(&config) {
+            match open(bank) {
+                Ok(output) => (Some(output), None),
+                Err(err) => (None, Some(err)),
+            }
+        } else {
+            (None, None)
+        };
+        let status = match (issues.is_empty(), device_error) {
+            (true, None) => AudioStatus::Active,
+            (true, Some(err)) => AudioStatus::Unavailable(err),
+            (false, device) => AudioStatus::Degraded {
+                assets: issues,
+                device,
+            },
+        };
+        Self {
+            config,
+            director: AudioDirector::default(),
+            output,
+            status,
+            missing_optional,
+            course: None,
+        }
+    }
+
+    pub fn status(&self) -> &AudioStatus {
+        &self.status
+    }
+
+    pub fn missing_optional_assets(&self) -> &[String] {
+        &self.missing_optional
+    }
+
+    pub fn config(&self) -> &AudioConfig {
+        &self.config
+    }
+
+    /// True only when a real output device is open and ready.
+    pub fn has_output(&self) -> bool {
+        self.output.is_some()
+    }
+
+    pub fn finish_cue_complete(&self) -> bool {
+        self.output
+            .as_ref()
+            .and_then(|output| output.finish.as_ref())
+            .is_none_or(Player::empty)
+    }
+
+    pub fn update(&mut self, frame: &AudioFrame) {
+        if self.output.is_none() {
+            return;
+        }
+        let events = self.director.frame(frame);
+        let Some(output) = self.output.as_mut() else {
+            return;
+        };
+        if frame.paused {
+            output.set_paused(true);
+            return;
+        }
+        output.set_paused(false);
+        output.update_frame(frame, &self.config);
+        for event in events {
+            output.play_event(&event, &self.config);
+        }
+    }
+
+    pub fn set_paused(&mut self, paused: bool) {
+        if paused {
+            if let Some(course) = &mut self.course {
+                course.stop_sources();
+            }
+        }
+        if let Some(output) = self.output.as_mut() {
+            output.set_paused(paused);
+        }
+    }
+
+    pub fn reset(&mut self) {
+        if self.output.is_none() {
+            return;
+        }
+        let events = self.director.force_reset();
+        if let Some(output) = self.output.as_mut() {
+            output.set_paused(false);
+            for event in events {
+                output.play_event(&event, &self.config);
+            }
+        }
+    }
+
+    pub fn stop(&mut self) {
+        self.course = None;
+        if let Some(mut output) = self.output.take() {
+            output.stop();
+        }
+        if self.status != AudioStatus::Headless && self.status != AudioStatus::Disabled {
+            self.status = AudioStatus::Stopped;
+        }
+    }
+}
+
+impl Drop for AudioEngine {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum ClipKind {
+    Countdown,
+    Go,
+    Lap,
+    FinalLap,
+    Finish,
+    Motor,
+    Drift,
+    Boost,
+    Collision,
+    Reset,
+}
+
+#[derive(Default)]
+struct AudioBank {
+    bgm: Option<SamplesBuffer>,
+    clips: BTreeMap<ClipKind, SamplesBuffer>,
+    road_configs: Vec<RoadSoundConfig>,
+    road_clips: BTreeMap<String, SamplesBuffer>,
+    issues: Vec<String>,
+    missing_optional: Vec<String>,
+}
+
+impl AudioBank {
+    fn load(client: &mut Client<'_>, track_id: &str) -> Self {
+        let mut bank = Self::default();
+        let metadata = load_track_metadata(client, track_id, &mut bank.issues);
+        let mut entries = Vec::new();
+        for prefix in [
+            "sound_/bgm",
+            "sound_/fx/kart",
+            "sound_/fx/etc",
+            "sound_/fx/road",
+        ] {
+            match client.entries_with_prefix(prefix) {
+                Ok(found) => entries.extend(found),
+                Err(err) => bank
+                    .issues
+                    .push(format!("{prefix}: enumerate audio: {err}")),
+            }
+        }
+        let mut paths = resolve_audio_paths(&entries, track_id, &metadata);
+        if let Some(path) = paths.road_config.as_deref() {
+            if let Some(bytes) = read_audio(client, path, &mut bank.issues) {
+                match parse_road_sound_config(&bytes) {
+                    Ok(configs) => bank.road_configs = configs,
+                    Err(err) => bank.issues.push(format!("{path}: {err}")),
+                }
+            }
+        }
+        if paths.road_config.is_none() {
+            bank.missing_optional.push(ROAD_CONFIG_PATH.into());
+        }
+        for (path, fallback) in [
+            (&paths.lap, LAP_CUE_PATH),
+            (&paths.final_lap, FINAL_LAP_CUE_PATH),
+            (&paths.drift, DRIFT_SOUND_PATH),
+            (&paths.boost, BOOST_SOUND_PATH),
+            (&paths.collision, COLLISION_SOUND_PATH),
+            (&paths.reset, RESET_SOUND_PATH),
+        ] {
+            if path.is_none() {
+                bank.missing_optional.push(fallback.into());
+            }
+        }
+        paths.road_sounds = resolve_road_sound_paths(&entries, &bank.road_configs);
+        bank.bgm = paths
+            .bgm
+            .as_deref()
+            .and_then(|path| load_clip(client, path, &mut bank.issues));
+        for (kind, path) in [
+            (ClipKind::Countdown, paths.countdown.as_deref()),
+            (ClipKind::Go, paths.go.as_deref()),
+            (ClipKind::Lap, paths.lap.as_deref()),
+            (ClipKind::FinalLap, paths.final_lap.as_deref()),
+            (ClipKind::Finish, paths.finish.as_deref()),
+            (ClipKind::Motor, paths.motor.as_deref()),
+            (ClipKind::Drift, paths.drift.as_deref()),
+            (ClipKind::Boost, paths.boost.as_deref()),
+            (ClipKind::Collision, paths.collision.as_deref()),
+            (ClipKind::Reset, paths.reset.as_deref()),
+        ] {
+            if let Some(clip) = path.and_then(|path| load_clip(client, path, &mut bank.issues)) {
+                bank.clips.insert(kind, clip);
+            }
+        }
+        for config in &bank.road_configs {
+            if let Some(path) = paths.road_sounds.get(&config.name) {
+                if let Some(clip) = load_clip(client, path, &mut bank.issues) {
+                    bank.road_clips.insert(config.name.clone(), clip);
+                }
+            } else {
+                bank.missing_optional
+                    .push(format!("sound_/fx/road/{}", config.filename));
+            }
+        }
+        bank
+    }
+
+    fn validate_minimum(&mut self, config: &AudioConfig, track: &str) {
+        if config.bgm_gain() > 0.0 && self.bgm.is_none() {
+            self.issues
+                .push(format!("sound_/bgm: no playable music for {track}"));
+        }
+        if config.fx_gain() > 0.0 {
+            for (kind, path) in [
+                (ClipKind::Countdown, COUNTDOWN_NUMBER_PATH),
+                (ClipKind::Go, COUNTDOWN_GO_PATH),
+                (ClipKind::Finish, FINISH_CUE_PATH),
+                (ClipKind::Motor, MOTOR_SOUND_PATH),
+            ] {
+                if self.clip(kind).is_none() {
+                    self.issues
+                        .push(format!("{path}: required race cue or loop unavailable"));
+                }
+            }
+        }
+    }
+
+    fn has_enabled_audio(&self, config: &AudioConfig) -> bool {
+        (config.bgm_gain() > 0.0 && self.bgm.is_some())
+            || (config.fx_gain() > 0.0 && (!self.clips.is_empty() || !self.road_clips.is_empty()))
+    }
+
+    fn clip(&self, kind: ClipKind) -> Option<&SamplesBuffer> {
+        self.clips.get(&kind)
+    }
+
+    fn road_config(&self, name: &str) -> Option<&RoadSoundConfig> {
+        self.road_configs.iter().find(|config| config.name == name)
+    }
+}
+
+fn read_audio(client: &mut Client<'_>, path: &str, issues: &mut Vec<String>) -> Option<Vec<u8>> {
+    match client.find(path) {
+        Ok(Some(bytes)) => Some(bytes),
+        Ok(None) => {
+            issues.push(format!("{path}: listed audio asset is missing"));
+            None
+        }
+        Err(err) => {
+            issues.push(format!("{path}: read audio: {err}"));
+            None
+        }
+    }
+}
+
+mod decode;
+mod course;
+use decode::decode_clip;
+
+fn load_clip(
+    client: &mut Client<'_>,
+    path: &str,
+    issues: &mut Vec<String>,
+) -> Option<SamplesBuffer> {
+    let bytes = read_audio(client, path, issues)?;
+    decode_bank_clip(path, bytes, issues)
+}
+
+fn decode_bank_clip(path: &str, bytes: Vec<u8>, issues: &mut Vec<String>) -> Option<SamplesBuffer> {
+    match decode_clip(path, bytes) {
+        Ok(clip) => Some(clip),
+        Err(err) => {
+            issues.push(err);
+            None
+        }
+    }
+}
+
+struct AudioOutput {
+    mixer: Mixer,
+    _device: Option<MixerDeviceSink>,
+    one_shots: Vec<Player>,
+    finish: Option<Player>,
+    bank: AudioBank,
+    bgm: Option<Player>,
+    motor: Option<Player>,
+    drift: Option<Player>,
+    road: Option<Player>,
+    road_name: Option<String>,
+    paused: bool,
+}
+
+impl AudioOutput {
+    fn new(mixer: Mixer, device: Option<MixerDeviceSink>, bank: AudioBank) -> Self {
+        let bgm = bank.bgm.as_ref().map(|clip| new_loop_player(&mixer, clip));
+        let motor = bank
+            .clip(ClipKind::Motor)
+            .map(|clip| new_loop_player(&mixer, clip));
+        let drift = bank
+            .clip(ClipKind::Drift)
+            .map(|clip| new_loop_player(&mixer, clip));
+        Self {
+            mixer,
+            _device: device,
+            bank,
+            bgm,
+            motor,
+            drift,
+            road: None,
+            road_name: None,
+            paused: false,
+            one_shots: Vec::new(),
+            finish: None,
+        }
+    }
+
+    fn set_paused(&mut self, paused: bool) {
+        if self.paused == paused {
+            return;
+        }
+        self.paused = paused;
+        for player in self
+            .bgm
+            .iter()
+            .chain(self.motor.iter())
+            .chain(self.drift.iter())
+            .chain(self.road.iter())
+            .chain(self.one_shots.iter())
+            .chain(self.finish.iter())
+        {
+            if paused {
+                player.pause();
+            } else {
+                player.play();
+            }
+        }
+    }
+
+    fn update_frame(&mut self, frame: &AudioFrame, config: &AudioConfig) {
+        self.one_shots.retain(|player| !player.empty());
+        let bgm_gain = config.bgm_gain();
+        if let Some(player) = &self.bgm {
+            player.set_volume(bgm_gain);
+        }
+        let fx = config.fx_gain();
+        if let Some(player) = &self.motor {
+            if fx > 0.0 {
+                let speed = frame.speed.max(0.0);
+                let pitch = if speed < 128.0 {
+                    speed * 0.01171875 + 0.25
+                } else {
+                    1.5
+                };
+                let volume = if speed < 64.0 {
+                    speed * 0.01171875 + 0.25
+                } else {
+                    1.0
+                };
+                player.set_speed(pitch.clamp(0.25, 1.5) as f32);
+                player.set_volume((volume as f32 * fx * MOTOR_MIX).clamp(0.0, 1.0));
+            } else {
+                player.set_volume(0.0);
+            }
+        }
+        if let Some(player) = &self.drift {
+            let gain = if frame.drifting && fx > 0.0 {
+                fx * DRIFT_MIX
+            } else {
+                0.0
+            };
+            player.set_volume(gain.clamp(0.0, 1.0));
+        }
+        self.update_road(frame, config, fx);
+    }
+
+    fn update_road(&mut self, frame: &AudioFrame, config: &AudioConfig, fx: f32) {
+        let wanted = if config.road_sound_enabled() && fx > 0.0 {
+            frame.road_sound.as_deref()
+        } else {
+            None
+        };
+        if self.road_name.as_deref() != wanted {
+            if let Some(player) = self.road.take() {
+                player.stop();
+            }
+            self.road_name = wanted.map(str::to_owned);
+            if let Some(name) = wanted {
+                if let Some(bytes) = self.bank.road_clips.get(name) {
+                    self.road = Some(new_loop_player(&self.mixer, bytes));
+                }
+            }
+        }
+        if let (Some(name), Some(player)) = (wanted, &self.road) {
+            let level = self
+                .bank
+                .road_config(name)
+                .map(|config| road_volume_level(config, frame.speed.max(0.0)))
+                .unwrap_or(0.0);
+            let gain = (level as f32 * fx * ROAD_MIX).clamp(0.0, 1.0);
+            player.set_volume(gain);
+        } else if let Some(player) = &self.road {
+            player.set_volume(0.0);
+        }
+    }
+
+    fn play_event(&mut self, event: &AudioEvent, config: &AudioConfig) {
+        let fx = config.fx_gain();
+        if fx <= 0.0 {
+            return;
+        }
+        match event {
+            AudioEvent::CountdownBeep => self.play_clip(ClipKind::Countdown, fx),
+            AudioEvent::CountdownGo => self.play_clip(ClipKind::Go, fx),
+            AudioEvent::Lap => self.play_clip(ClipKind::Lap, fx),
+            AudioEvent::FinalLap => self.play_clip(ClipKind::FinalLap, fx),
+            AudioEvent::Finish => self.play_clip(ClipKind::Finish, fx),
+            AudioEvent::BoostStart => self.play_clip(ClipKind::Boost, fx * BOOST_MIX),
+            AudioEvent::Collision { strength } => {
+                let gain = ((strength * 0.1) as f32).clamp(0.1, 1.0) * fx * COLLISION_MIX;
+                self.play_clip(ClipKind::Collision, gain.clamp(0.0, 1.0));
+            }
+            AudioEvent::Reset => self.play_clip(ClipKind::Reset, fx),
+            AudioEvent::DriftStart | AudioEvent::DriftStop => {}
+        }
+    }
+
+    fn play_clip(&mut self, kind: ClipKind, gain: f32) {
+        if gain <= 0.0 {
+            return;
+        }
+        let Some(clip) = self.bank.clip(kind) else {
+            return;
+        };
+        let player = Player::connect_new(&self.mixer);
+        player.set_volume(gain.min(1.0));
+        player.append(clip.clone());
+        if kind == ClipKind::Finish {
+            self.finish = Some(player);
+        } else {
+            self.one_shots.push(player);
+        }
+    }
+
+    fn stop(&mut self) {
+        for player in self
+            .bgm
+            .iter()
+            .chain(self.motor.iter())
+            .chain(self.drift.iter())
+            .chain(self.road.iter())
+            .chain(self.one_shots.iter())
+            .chain(self.finish.iter())
+        {
+            player.stop();
+        }
+    }
+}
+
+fn open_output(bank: AudioBank) -> Result<AudioOutput, String> {
+    let mut opened = catch_unwind(AssertUnwindSafe(DeviceSinkBuilder::open_default_sink))
+        .map_err(|_| "audio device initialisation failed".to_owned())?
+        .map_err(|err| err.to_string())?;
+    opened.log_on_drop(false);
+    Ok(AudioOutput::new(opened.mixer().clone(), Some(opened), bank))
+}
+
+fn new_loop_player(mixer: &Mixer, clip: &SamplesBuffer) -> Player {
+    let player = Player::connect_new(mixer);
+    player.append(clip.clone().repeat_infinite());
+    player.set_volume(0.0);
+    player
+}
+
+fn node_attr<'a>(node: &'a Value, key: &str) -> Option<&'a str> {
+    node["attributes"]
+        .as_array()?
+        .iter()
+        .find(|attribute| attribute["name"].as_str() == Some(key))
+        .and_then(|attribute| attribute["value"].as_str())
+}
+
+fn canonical_path(path: &str) -> String {
+    path.replace('\\', "/").trim_matches('/').to_owned()
+}
+
+fn file_name(path: &str) -> String {
+    canonical_path(path)
+        .rsplit('/')
+        .next()
+        .unwrap_or("")
+        .to_owned()
+}
+
+fn file_stem(path: &str) -> String {
+    let name = file_name(path);
+    name.rsplit_once('.')
+        .map(|(stem, _)| stem.to_owned())
+        .unwrap_or(name)
+}
+
+fn find_fixed(entries: &[String], candidates: &[&str]) -> Option<String> {
+    for candidate in candidates {
+        let wanted = canonical_path(candidate);
+        if let Some(found) = entries
+            .iter()
+            .find(|path| canonical_path(path).eq_ignore_ascii_case(&wanted))
+        {
+            return Some(canonical_path(found));
+        }
+    }
+    None
+}
+
+fn valid_theme(theme: &str) -> Option<String> {
+    let trimmed = theme.trim();
+    if trimmed.is_empty()
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.contains("..")
+        || !trimmed.chars().all(|character| {
+            character.is_ascii_alphanumeric() || character == '_' || character == '-'
+        })
+    {
+        return None;
+    }
+    Some(trimmed.to_owned())
+}
+
+fn theme_prefix(folder: &str) -> Option<&'static str> {
+    let lower = folder.to_ascii_lowercase();
+    MUSIC_THEMES
+        .iter()
+        .find(|theme| lower.starts_with(&theme.to_ascii_lowercase()))
+        .copied()
+}
+
+fn theme_from_texture(texture: &str) -> Option<&'static str> {
+    texture.split('|').find_map(|part| {
+        let part = part.trim();
+        MUSIC_THEMES
+            .iter()
+            .find(|theme| theme.eq_ignore_ascii_case(part))
+            .copied()
+    })
+}
+
+/// Resolve the BGM theme from track metadata using the reference precedence:
+/// `bgmTheme`, `theme`, folder/id prefix, then the first `texTheme` entry.
+pub fn resolve_track_theme(track_id: &str, metadata: &TrackAudioMetadata) -> Option<String> {
+    let folder = metadata
+        .folder
+        .as_deref()
+        .map(str::trim)
+        .filter(|folder| !folder.is_empty())
+        .unwrap_or(track_id);
+    let explicit = metadata
+        .bgm_theme
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .and_then(valid_theme)
+        .or_else(|| {
+            metadata
+                .theme
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .and_then(valid_theme)
+        });
+    if explicit.is_some() {
+        return explicit;
+    }
+    if let Some(theme) = theme_prefix(folder).or_else(|| theme_prefix(track_id)) {
+        return Some(theme.to_owned());
+    }
+    metadata
+        .tex_theme
+        .as_deref()
+        .and_then(theme_from_texture)
+        .map(str::to_owned)
+}
+
+fn select_theme_bgm(entries: &[String], theme: &str) -> Option<String> {
+    let theme = valid_theme(theme)?;
+    let prefix = format!("sound_/bgm/{}/", theme.to_ascii_lowercase());
+    let mut paths: Vec<String> = entries
+        .iter()
+        .filter(|path| {
+            let lower = canonical_path(path).to_ascii_lowercase();
+            lower.starts_with(&prefix)
+                && lower.ends_with(".ogg")
+                && !lower[prefix.len()..].contains('/')
+        })
+        .map(|path| canonical_path(path))
+        .collect();
+    paths.sort_by_key(|path| path.to_ascii_lowercase());
+    paths.dedup_by(|left, right| left.eq_ignore_ascii_case(right));
+    let theme_lower = theme.to_ascii_lowercase();
+    paths
+        .iter()
+        .find(|path| {
+            file_stem(path)
+                .to_ascii_lowercase()
+                .starts_with(&theme_lower)
+        })
+        .or_else(|| paths.first())
+        .cloned()
+}
+
+/// Resolve the track's first available BGM file, trying `<theme>` then
+/// `<theme>2` as the reference client does.
+pub fn resolve_bgm(
+    entries: &[String],
+    track_id: &str,
+    metadata: &TrackAudioMetadata,
+) -> Option<ResolvedBgm> {
+    let theme = resolve_track_theme(track_id, metadata)?;
+    for candidate in [theme.clone(), format!("{theme}2")] {
+        if let Some(path) = select_theme_bgm(entries, &candidate) {
+            return Some(ResolvedBgm {
+                theme: candidate,
+                path,
+            });
+        }
+    }
+    None
+}
+
+/// Resolve every fixed BGM/SFX pack path from a list of pack entry paths.
+/// Road-surface clips are resolved separately once `road.bml` is parsed.
+pub fn resolve_audio_paths(
+    entries: &[String],
+    track_id: &str,
+    metadata: &TrackAudioMetadata,
+) -> AudioAssetPaths {
+    AudioAssetPaths {
+        bgm: resolve_bgm(entries, track_id, metadata).map(|bgm| bgm.path),
+        countdown: find_fixed(
+            entries,
+            &[COUNTDOWN_NUMBER_PATH, "sound_/fx/etc/count_n.ogg"],
+        ),
+        go: find_fixed(entries, &[COUNTDOWN_GO_PATH, "sound_/fx/etc/count_go.ogg"]),
+        lap: find_fixed(entries, &[LAP_CUE_PATH, "sound_/fx/etc/lab_count.ogg"]),
+        final_lap: find_fixed(
+            entries,
+            &[FINAL_LAP_CUE_PATH, "sound_/fx/etc/final_lab.ogg"],
+        ),
+        finish: find_fixed(
+            entries,
+            &[
+                FINISH_CUE_PATH,
+                FINISH_CUE_FALLBACK_PATH,
+                "sound_/fx/etc/race_over.ogg",
+                "sound_/fx/etc/ro_count.ogg",
+            ],
+        ),
+        motor: find_fixed(entries, &[MOTOR_SOUND_PATH]),
+        drift: find_fixed(entries, &[DRIFT_SOUND_PATH]),
+        boost: find_fixed(
+            entries,
+            &[BOOST_SOUND_PATH, "sound_/fx/kart/engine_common/booster.ogg"],
+        ),
+        collision: find_fixed(
+            entries,
+            &[COLLISION_SOUND_PATH, "sound_/fx/kart/collide.ogg"],
+        ),
+        reset: find_fixed(entries, &[RESET_SOUND_PATH, "sound_/fx/etc/reset.ogg"]),
+        road_config: find_fixed(entries, &[ROAD_CONFIG_PATH, "sound_/fx/road/road.xml"]),
+        road_sounds: BTreeMap::new(),
+    }
+}
+
+/// Parse authored `road.bml`/XML bytes into road sound descriptors.
+pub fn parse_road_sound_config(bytes: &[u8]) -> Result<Vec<RoadSoundConfig>, String> {
+    let root = parse_pack_document(bytes)
+        .ok_or_else(|| "road sound configuration could not be decoded".to_owned())?;
+    parse_road_sound_root(&root)
+}
+
+/// Parse the decoded road sound document root.
+pub fn parse_road_sound_root(root: &Value) -> Result<Vec<RoadSoundConfig>, String> {
+    if root["name"].as_str() != Some("road") {
+        return Err(format!(
+            "road sound root {} is not road",
+            root["name"].as_str().unwrap_or("")
+        ));
+    }
+    let mut out = Vec::new();
+    for node in root["children"]
+        .as_array()
+        .ok_or_else(|| "road sound children are invalid".to_owned())?
+    {
+        if node["name"].as_str() != Some("sound") {
+            return Err(format!(
+                "road sound child {} is not sound",
+                node["name"].as_str().unwrap_or("")
+            ));
+        }
+        let required = |name: &str| {
+            node_attr(node, name)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned)
+                .ok_or_else(|| format!("road sound {name} is missing"))
+        };
+        let number = |name: &str, fallback: f64| -> Result<f64, String> {
+            match node_attr(node, name) {
+                None => Ok(fallback),
+                Some(text) => text
+                    .trim()
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|value| value.is_finite())
+                    .ok_or_else(|| format!("road sound {name} is not finite")),
+            }
+        };
+        let name = required("name")?;
+        let filename = required("filename")?;
+        if filename.contains('/') || filename.contains('\\') || filename.contains("..") {
+            return Err(format!("road sound filename {filename} is unsafe"));
+        }
+        let spacing = match node_attr(node, "spacing").unwrap_or("false") {
+            "true" => true,
+            "false" => false,
+            _ => return Err("road sound spacing is not bool".into()),
+        };
+        out.push(RoadSoundConfig {
+            name,
+            filename,
+            spacing,
+            spacing_len: number("spacingLen", 5.0)?,
+            volume0: number("volume0", 0.0)?,
+            volume100: number("volume100", 1.0)?,
+        });
+    }
+    Ok(out)
+}
+
+/// Resolve descriptor filenames against pack entries under `sound_/fx/road/`.
+pub fn resolve_road_sound_paths(
+    entries: &[String],
+    configs: &[RoadSoundConfig],
+) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    for config in configs {
+        for extension in ["flac", "ogg", "wav"] {
+            let wanted = format!("sound_/fx/road/{}.{}", config.filename, extension);
+            if let Some(found) = find_fixed(entries, &[&wanted]) {
+                out.insert(config.name.clone(), found);
+                break;
+            }
+        }
+    }
+    out
+}
+
+fn road_volume_level(config: &RoadSoundConfig, speed: f64) -> f64 {
+    let speed = if speed.is_finite() {
+        speed.max(0.0)
+    } else {
+        0.0
+    };
+    if speed >= config.volume0 {
+        if speed < config.volume100 {
+            if config.volume100 > config.volume0 {
+                (speed - config.volume0) / (config.volume100 - config.volume0)
+            } else {
+                1.0
+            }
+        } else {
+            1.0
+        }
+    } else {
+        0.0
+    }
+}
+
+fn track_metadata_candidates() -> Vec<String> {
+    let mut out = Vec::new();
+    for root in ["track_/common", "track/common"] {
+        for name in ["track@zz", "track", "track@cn", "track@us", "track@id"] {
+            for extension in ["bml", "xml", "kml"] {
+                out.push(format!("{root}/{name}.{extension}"));
+            }
+        }
+    }
+    out
+}
+
+fn load_track_metadata(
+    client: &mut Client<'_>,
+    track_id: &str,
+    issues: &mut Vec<String>,
+) -> TrackAudioMetadata {
+    for candidate in track_metadata_candidates() {
+        let bytes = match client.find(&candidate) {
+            Ok(Some(bytes)) => bytes,
+            Ok(None) => continue,
+            Err(err) => {
+                issues.push(format!("{candidate}: read track audio metadata: {err}"));
+                continue;
+            }
+        };
+        let Some(root) = parse_pack_document(&bytes) else {
+            issues.push(format!("{candidate}: invalid track audio metadata"));
+            continue;
+        };
+        let metadata = TrackAudioMetadata::from_track_list(&root, track_id);
+        if metadata != TrackAudioMetadata::default() {
+            return metadata;
+        }
+    }
+    TrackAudioMetadata::default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::host::session::FrameObservation;
+    use serde_json::json;
+
+    fn strings(values: &[&str]) -> Vec<String> {
+        values.iter().map(|value| (*value).to_owned()).collect()
+    }
+
+    fn track_node(id: &str, attrs: &[(&str, &str)]) -> Value {
+        let mut attributes: Vec<Value> = vec![json!({"name": "id", "value": id})];
+        for (name, value) in attrs {
+            attributes.push(json!({"name": name, "value": value}));
+        }
+        json!({"name": "track", "text": "", "children": [], "attributes": attributes})
+    }
+
+    #[test]
+    fn audio_config_defaults_are_enabled_with_sensible_volumes() {
+        let config = AudioConfig::default();
+        assert!(config.bgm_enabled);
+        assert!(config.fx_enabled);
+        assert!(config.road_sound);
+        assert!((0.0..=1.0).contains(&config.bgm_volume));
+        assert!((0.0..=1.0).contains(&config.fx_volume));
+        assert!(config.bgm_volume > 0.0);
+        assert!(config.fx_volume > 0.0);
+        assert!(config.validate().is_ok());
+        assert!(config.ensure_supported().is_ok());
+        assert!(config.output_enabled());
+        assert_eq!(config.bgm_gain(), config.bgm_volume as f32);
+        assert_eq!(config.fx_gain(), config.fx_volume as f32);
+    }
+
+    #[test]
+    fn audio_config_rejects_invalid_volumes_and_clamps_gains() {
+        for bad in [-0.1, 1.1, f64::NAN, f64::INFINITY] {
+            assert!(AudioConfig {
+                bgm_volume: bad,
+                ..AudioConfig::default()
+            }
+            .validate()
+            .is_err());
+            assert!(AudioConfig {
+                fx_volume: bad,
+                ..AudioConfig::default()
+            }
+            .validate()
+            .is_err());
+        }
+        assert_eq!(crate::options::clamp_audio_volume(-1.0), 0.0);
+        assert_eq!(crate::options::clamp_audio_volume(2.0), 1.0);
+        assert_eq!(crate::options::clamp_audio_volume(f64::NAN), 0.0);
+        assert_eq!(crate::options::clamp_audio_volume(0.25), 0.25);
+        let muted = AudioConfig {
+            bgm_enabled: false,
+            fx_enabled: false,
+            road_sound: true,
+            ..AudioConfig::default()
+        };
+        assert_eq!(muted.bgm_gain(), 0.0);
+        assert_eq!(muted.fx_gain(), 0.0);
+        assert!(!muted.road_sound_enabled());
+        assert!(!muted.output_enabled());
+        let zero = AudioConfig {
+            bgm_enabled: true,
+            bgm_volume: 0.0,
+            fx_enabled: true,
+            fx_volume: 0.0,
+            road_sound: true,
+        };
+        assert!(!zero.output_enabled());
+        assert!(!zero.road_sound_enabled());
+        let oversized = AudioConfig {
+            bgm_volume: 4.0,
+            fx_volume: 4.0,
+            ..AudioConfig::default()
+        };
+        assert_eq!(oversized.bgm_gain(), 1.0);
+        assert_eq!(oversized.fx_gain(), 1.0);
+        assert!(oversized.validate().is_err());
+    }
+
+    #[test]
+    fn track_theme_resolution_follows_metadata_then_prefix_then_texture() {
+        let root = json!({
+            "name": "trackList",
+            "children": [
+                track_node("explicit_R01", &[("bgmTheme", "village"), ("texTheme", "forest")]),
+                track_node("themeOnly_R01", &[("theme", "ice")]),
+                track_node("forest_R01", &[]),
+                track_node("custom_R01", &[("texTheme", "china|desert")]),
+                track_node("remapped_R01", &[("folder", "pirate_I01")]),
+                track_node("unsafe_R01", &[("bgmTheme", "../escape")]),
+            ],
+        });
+        let meta = TrackAudioMetadata::from_track_list(&root, "explicit_R01");
+        assert_eq!(
+            resolve_track_theme("explicit_R01", &meta).as_deref(),
+            Some("village")
+        );
+        let meta = TrackAudioMetadata::from_track_list(&root, "themeOnly_R01");
+        assert_eq!(
+            resolve_track_theme("themeOnly_R01", &meta).as_deref(),
+            Some("ice")
+        );
+        let meta = TrackAudioMetadata::from_track_list(&root, "forest_R01");
+        assert_eq!(
+            resolve_track_theme("forest_R01", &meta).as_deref(),
+            Some("forest")
+        );
+        let meta = TrackAudioMetadata::from_track_list(&root, "custom_R01");
+        assert_eq!(
+            resolve_track_theme("custom_R01", &meta).as_deref(),
+            Some("china")
+        );
+        let meta = TrackAudioMetadata::from_track_list(&root, "remapped_R01");
+        assert_eq!(
+            resolve_track_theme("remapped_R01", &meta).as_deref(),
+            Some("pirate")
+        );
+        let meta = TrackAudioMetadata::from_track_list(&root, "unsafe_R01");
+        assert_eq!(resolve_track_theme("unsafe_R01", &meta), None);
+        let meta = TrackAudioMetadata::from_track_list(&root, "missing_R01");
+        assert_eq!(meta, TrackAudioMetadata::default());
+    }
+
+    #[test]
+    fn bgm_and_sfx_paths_resolve_on_modern_and_classic_entry_layouts() {
+        let entries = strings(&[
+            "sound_/bgm/village/facelift_01.ogg",
+            "sound_/bgm/village/village_01.ogg",
+            "sound_/bgm/village/village_02.ogg",
+            "sound_/bgm/village2/village_03_re.ogg",
+            "sound_/bgm/forest/forest_01.ogg",
+            "sound_/bgm/forest2/forest_02_re.ogg",
+            "sound_/fx/etc/count_n.flac",
+            "sound_/fx/etc/count_go.flac",
+            "sound_/fx/etc/lab_count.flac",
+            "sound_/fx/etc/final_lab.flac",
+            "sound_/fx/etc/race_over.flac",
+            "sound_/fx/etc/ro_count.flac",
+            "sound_/fx/etc/reset.flac",
+            "sound_/fx/kart/crash.ogg",
+            "sound_/fx/kart/drift.ogg",
+            "sound_/fx/kart/engine_common/motor.ogg",
+            "sound_/fx/kart/engine_common/boosterStart.ogg",
+            "sound_/fx/kart/engine_common/booster.ogg",
+            "sound_/fx/road/road.bml",
+            "sound_/fx/road/dirt.flac",
+            "sound_/fx/road/ice.flac",
+        ]);
+        let modern = TrackAudioMetadata::from_track_list(
+            &json!({
+                "name": "trackList",
+                "children": [track_node("village_R01", &[("folder", "village_R01")])],
+            }),
+            "village_R01",
+        );
+        let paths = resolve_audio_paths(&entries, "village_R01", &modern);
+        assert_eq!(
+            paths.bgm.as_deref(),
+            Some("sound_/bgm/village/village_01.ogg")
+        );
+        assert_eq!(
+            paths.countdown.as_deref(),
+            Some("sound_/fx/etc/count_n.flac")
+        );
+        assert_eq!(paths.go.as_deref(), Some("sound_/fx/etc/count_go.flac"));
+        assert_eq!(paths.lap.as_deref(), Some("sound_/fx/etc/lab_count.flac"));
+        assert_eq!(
+            paths.final_lap.as_deref(),
+            Some("sound_/fx/etc/final_lab.flac")
+        );
+        assert_eq!(
+            paths.finish.as_deref(),
+            Some("sound_/fx/etc/race_over.flac")
+        );
+        assert_eq!(
+            paths.motor.as_deref(),
+            Some("sound_/fx/kart/engine_common/motor.ogg")
+        );
+        assert_eq!(paths.drift.as_deref(), Some("sound_/fx/kart/drift.ogg"));
+        assert_eq!(
+            paths.boost.as_deref(),
+            Some("sound_/fx/kart/engine_common/boosterStart.ogg")
+        );
+        assert_eq!(paths.collision.as_deref(), Some("sound_/fx/kart/crash.ogg"));
+        assert_eq!(paths.reset.as_deref(), Some("sound_/fx/etc/reset.flac"));
+        assert_eq!(
+            paths.road_config.as_deref(),
+            Some("sound_/fx/road/road.bml")
+        );
+
+        // Classic packs only author folder metadata for a few tracks; the
+        // theme falls back to the track ID prefix and <theme>2 candidates.
+        let classic = resolve_audio_paths(&entries, "forest_R01", &TrackAudioMetadata::default());
+        assert_eq!(
+            classic.bgm.as_deref(),
+            Some("sound_/bgm/forest/forest_01.ogg")
+        );
+        let secondary = resolve_bgm(
+            &strings(&[
+                "sound_/bgm/village2/village_03_re.ogg",
+                "sound_/bgm/forest2/forest_02_re.ogg",
+            ]),
+            "village_R01",
+            &TrackAudioMetadata::default(),
+        )
+        .unwrap();
+        assert_eq!(secondary.theme, "village2");
+        assert_eq!(secondary.path, "sound_/bgm/village2/village_03_re.ogg");
+    }
+
+    #[test]
+    fn road_sound_config_parses_and_resolves_authored_paths() {
+        let root = json!({
+            "name": "road",
+            "children": [
+                {
+                    "name": "sound",
+                    "attributes": [
+                        {"name": "name", "value": "dirt"},
+                        {"name": "filename", "value": "dirt"},
+                        {"name": "spacing", "value": "false"},
+                        {"name": "volume0", "value": "20"},
+                        {"name": "volume100", "value": "100"}
+                    ]
+                },
+                {
+                    "name": "sound",
+                    "attributes": [
+                        {"name": "name", "value": "ice"},
+                        {"name": "filename", "value": "ice"},
+                        {"name": "spacing", "value": "true"},
+                        {"name": "spacingLen", "value": "1"},
+                        {"name": "volume100", "value": "80"}
+                    ]
+                }
+            ]
+        });
+        let configs = parse_road_sound_root(&root).unwrap();
+        assert_eq!(configs.len(), 2);
+        assert_eq!(configs[0].name, "dirt");
+        assert!(!configs[0].spacing);
+        assert_eq!(configs[0].volume0, 20.0);
+        assert_eq!(configs[0].volume100, 100.0);
+        assert!(configs[1].spacing);
+        assert_eq!(configs[1].spacing_len, 1.0);
+        assert_eq!(configs[1].volume0, 0.0);
+        assert_eq!(configs[1].volume100, 80.0);
+        let entries = strings(&[
+            "sound_/fx/road/road.bml",
+            "sound_/fx/road/dirt.flac",
+            "sound_/fx/road/ice.flac",
+        ]);
+        let paths = resolve_road_sound_paths(&entries, &configs);
+        assert_eq!(
+            paths.get("dirt").map(String::as_str),
+            Some("sound_/fx/road/dirt.flac")
+        );
+        assert_eq!(
+            paths.get("ice").map(String::as_str),
+            Some("sound_/fx/road/ice.flac")
+        );
+        assert!(parse_road_sound_root(&json!({"name": "other", "children": []})).is_err());
+        assert!(parse_road_sound_root(&json!({
+            "name": "road",
+            "children": [{"name": "sound", "attributes": [
+                {"name": "name", "value": "x"},
+                {"name": "filename", "value": "../x"}
+            ]}]
+        }))
+        .is_err());
+    }
+
+    #[test]
+    fn road_volume_follows_speed_between_authored_thresholds() {
+        let config = RoadSoundConfig {
+            name: "dirt".into(),
+            filename: "dirt".into(),
+            spacing: false,
+            spacing_len: 5.0,
+            volume0: 20.0,
+            volume100: 100.0,
+        };
+        assert_eq!(road_volume_level(&config, 0.0), 0.0);
+        assert_eq!(road_volume_level(&config, 20.0), 0.0);
+        assert!((road_volume_level(&config, 60.0) - 0.5).abs() < 1e-9);
+        assert_eq!(road_volume_level(&config, 100.0), 1.0);
+        assert_eq!(road_volume_level(&config, 200.0), 1.0);
+    }
+
+    #[test]
+    fn director_emits_countdown_lap_finish_drift_boost_and_collision_edges() {
+        let mut director = AudioDirector::default();
+        let frame = |step: u32, phase: u32| AudioFrame {
+            countdown_step: step,
+            phase,
+            total_laps: 3,
+            lap: 1,
+            ..AudioFrame::default()
+        };
+        assert!(director.frame(&frame(0, 1)).is_empty());
+        assert_eq!(
+            director.frame(&frame(1, 1)),
+            vec![AudioEvent::CountdownBeep]
+        );
+        assert_eq!(
+            director.frame(&frame(2, 1)),
+            vec![AudioEvent::CountdownBeep]
+        );
+        assert_eq!(
+            director.frame(&frame(3, 1)),
+            vec![AudioEvent::CountdownBeep]
+        );
+        assert_eq!(director.frame(&frame(4, 2)), vec![AudioEvent::CountdownGo]);
+        assert!(director.frame(&frame(4, 2)).is_empty());
+
+        let mut lap2 = frame(4, 2);
+        lap2.lap = 2;
+        assert_eq!(director.frame(&lap2), vec![AudioEvent::Lap]);
+        let mut lap3 = frame(4, 2);
+        lap3.lap = 3;
+        assert_eq!(director.frame(&lap3), vec![AudioEvent::FinalLap]);
+        let mut finished = frame(4, 2);
+        finished.lap = 3;
+        finished.finished = true;
+        assert_eq!(director.frame(&finished), vec![AudioEvent::Finish]);
+        assert!(director.frame(&finished).is_empty());
+
+        let mut drifting = frame(4, 2);
+        drifting.lap = 3;
+        drifting.drifting = true;
+        assert_eq!(director.frame(&drifting), vec![AudioEvent::DriftStart]);
+        drifting.drifting = false;
+        assert_eq!(director.frame(&drifting), vec![AudioEvent::DriftStop]);
+        drifting.boost_state = 1;
+        assert_eq!(director.frame(&drifting), vec![AudioEvent::BoostStart]);
+        assert!(director.frame(&drifting).is_empty());
+        drifting.collision = 15.0;
+        assert_eq!(
+            director.frame(&drifting),
+            vec![AudioEvent::Collision { strength: 15.0 }]
+        );
+        drifting.collision = 0.0;
+        drifting.reset = true;
+        assert_eq!(director.frame(&drifting), vec![AudioEvent::Reset]);
+    }
+
+    #[test]
+    fn audio_frame_reads_observation_fields() {
+        let mut obs = FrameObservation::default();
+        obs.speed_kmh = 185.0;
+        obs.countdown_step = 2;
+        obs.phase = 1;
+        obs.lap = 2;
+        obs.finished = false;
+        let frame = AudioFrame::from_observation(&obs, 3);
+        assert_eq!(frame.speed_kmh, 185.0);
+        assert_eq!(frame.countdown_step, 2);
+        assert_eq!(frame.phase, 1);
+        assert_eq!(frame.lap, 2);
+        assert_eq!(frame.total_laps, 3);
+        assert!(!frame.paused);
+    }
+
+    #[test]
+    fn headless_engine_is_inert_and_safe_to_update_pause_reset_and_stop() {
+        let mut engine = AudioEngine::headless(AudioConfig::default());
+        assert_eq!(engine.status(), &AudioStatus::Headless);
+        assert!(!engine.has_output());
+        let mut frame = AudioFrame {
+            speed: 120.0,
+            speed_kmh: 210.0,
+            drifting: true,
+            boost_state: 1,
+            collision: 20.0,
+            countdown_step: 4,
+            phase: 2,
+            lap: 2,
+            total_laps: 3,
+            ..AudioFrame::default()
+        };
+        engine.update(&frame);
+        frame.reset = true;
+        frame.paused = true;
+        engine.update(&frame);
+        engine.set_paused(true);
+        engine.set_paused(false);
+        engine.reset();
+        assert_eq!(engine.status(), &AudioStatus::Headless);
+        engine.stop();
+        assert_eq!(engine.status(), &AudioStatus::Headless);
+        assert!(!engine.has_output());
+    }
+
+    #[test]
+    #[ignore = "set OPENKART_TEST_PACK to a local Data pack"]
+    fn local_pack_audio_bank_resolves_and_decodes() {
+        let pack = std::env::var("OPENKART_TEST_PACK").expect("set OPENKART_TEST_PACK");
+        let track = std::env::var("OPENKART_TEST_TRACK").unwrap_or_else(|_| "village_R01".into());
+        let mut client = Client::open(std::path::Path::new(&pack)).unwrap();
+        let mut bank = AudioBank::load(&mut client, &track);
+        bank.validate_minimum(&AudioConfig::default(), &track);
+        assert!(bank.issues.is_empty(), "{pack}: {:?}", bank.issues);
+        assert!(!bank.road_configs.is_empty());
+        assert!(!bank.road_clips.is_empty());
+    }
+
+    #[test]
+    #[ignore = "requires a real audio output device and OPENKART_TEST_PACK"]
+    fn local_pack_engine_opens_output_when_requested() {
+        let pack = std::env::var("OPENKART_TEST_PACK").expect("set OPENKART_TEST_PACK");
+        let track = std::env::var("OPENKART_TEST_TRACK").unwrap_or_else(|_| "village_R01".into());
+        let mut client = Client::open(std::path::Path::new(&pack)).unwrap();
+        let mut engine = AudioEngine::load(&mut client, &track, AudioConfig::default(), false);
+        assert_eq!(engine.status(), &AudioStatus::Active);
+        assert!(engine.has_output());
+        engine.stop();
+        assert!(!engine.has_output());
+    }
+
+    #[test]
+    fn one_finish_event_drives_results_rider_and_cue_through_delayed_frames() {
+        use crate::host::session::{results_from_actions, SimulationClock};
+        use openkart_race_hud::{
+            finish::{FinishPresentation, FinishStage},
+            AttributeKind, DisplayLayout, HudInput, HudStyle, OverlayNodes, PackNodes, RaceHud,
+        };
+        use openkart_renderer::{finish_test_fixture::Rider, HeadlessRaceHost};
+
+        let mut host = HeadlessRaceHost::new();
+        let session = host.simulation_begin().unwrap();
+        let race = host
+            .race_lifecycle_create(session, &[72_000.], true)
+            .unwrap();
+        let mut tick = |time, lap| {
+            host.race_lifecycle_command(session, race, 2, &[time, lap, lap, 3., 3.])
+                .unwrap()
+        };
+        for time in [0., 1_000., 2_000., 3_000., 24_000., 45_000.] {
+            tick(
+                time,
+                if time >= 45_000. {
+                    3.
+                } else if time >= 24_000. {
+                    2.
+                } else {
+                    1.
+                },
+            );
+        }
+        let finish_time = 67_230.;
+        let event = tick(finish_time, 4.);
+        assert!(event[16..].chunks_exact(5).any(|action| action[0] == 8.));
+        let won = event[16..]
+            .chunks_exact(5)
+            .find(|action| action[0] == 10.)
+            .unwrap()[1]
+            != 0.;
+        // The resident driver consumes the finish action and enters phase 3.
+        let finish = host.race_lifecycle_command(session, race, 5, &[]).unwrap();
+        assert_eq!(finish[1], 3.);
+
+        let mut rider = Rider::new(1);
+        rider.advance(66_000, None);
+        assert_eq!(rider.advance(finish_time as u32, Some(won)), (12, 22.));
+
+        let (mixer, mut samples) =
+            rodio::mixer::mixer(1.try_into().unwrap(), 8_000.try_into().unwrap());
+        let clip = SamplesBuffer::new(samples.channels(), samples.sample_rate(), vec![0.5; 72_000]);
+        let mut bank = AudioBank::default();
+        bank.clips.insert(ClipKind::Finish, clip);
+        let mut audio = AudioEngine {
+            config: AudioConfig::default(),
+            director: AudioDirector::default(),
+            output: Some(AudioOutput::new(mixer, None, bank)),
+            status: AudioStatus::Active,
+            missing_optional: Vec::new(),
+            course: None,
+        };
+        let mut presentation = FinishPresentation::default();
+        presentation.stage_finish_event();
+        let mut hud = RaceHud::new(
+            HudStyle::Classic,
+            PackNodes {
+                finish_panel: Some(1),
+                result_panel: Some(2),
+                result_time: [Some(3), Some(4), Some(5)],
+                ..PackNodes::default()
+            },
+            OverlayNodes::default(),
+            Vec::new(),
+        );
+        let layout = DisplayLayout::from_metrics([800, 600], 1., [800., 600.], true);
+        let visible = |plan: &openkart_race_hud::HudFramePlan, node| {
+            plan.patches.iter().any(|patch| {
+                patch.node == node && patch.kind == AttributeKind::Visible && patch.value == "true"
+            })
+        };
+        let mut input = HudInput {
+            phase: 3,
+            finished: true,
+            lap: 3,
+            total_laps: 3,
+            ..HudInput::default()
+        };
+        assert!(visible(&hud.plan(&input, &layout).unwrap(), 1));
+        audio.update(&AudioFrame {
+            phase: 3,
+            finished: true,
+            ..AudioFrame::default()
+        });
+        assert!(!presentation.presented(FinishStage::Finish, false, audio.finish_cue_complete()));
+        assert!(samples.by_ref().take(800).any(|sample| sample > 0.));
+
+        audio.set_paused(true);
+        assert!(presentation
+            .stage_frame(false, 25_000., SimulationClock::MAX_FRAME_ADVANCE_MS)
+            .is_none());
+        assert!(!audio.finish_cue_complete());
+        let mut now = finish_time;
+        let mut saw_results = false;
+        let mut lifecycle_complete = false;
+        let mut tick = |time| {
+            host.race_lifecycle_command(session, race, 2, &[time, 4., 4., 3., 3.])
+                .unwrap()
+        };
+        let budget = SimulationClock::MAX_FRAME_ADVANCE_MS;
+        for frame in 1..=81 {
+            let wall_delta = if frame == 1 { 25_000. } else { 100. };
+            let step = presentation.stage_frame(true, wall_delta, budget).unwrap();
+            assert_eq!(step, 100.);
+            // A failed surface submission retries the staged pose and uses no extra time.
+            assert!(presentation.stage_frame(true, wall_delta, budget).is_none());
+            now += step;
+            let life = tick(now);
+            input.phase = life[1] as u32;
+            let actions = &life[16..];
+            let result = results_from_actions(actions);
+            input.results = result.or(input.results);
+            let pose = rider.advance(now as u32, None);
+            if frame == 60 {
+                assert_eq!(
+                    pose,
+                    (12, 22.),
+                    "alternate finish motion still runs after six seconds"
+                );
+            } else if frame == 64 {
+                assert_eq!(
+                    pose,
+                    (3, 10.),
+                    "rider returns to idle after the finish motion"
+                );
+            }
+            let plan = hud.plan(&input, &layout).unwrap();
+            if let Some(result) = result {
+                assert_eq!(result.finish_ms, 64_230.);
+                assert!(visible(&plan, 2));
+                assert!(plan
+                    .patches
+                    .iter()
+                    .any(|patch| patch.node == 4 && patch.value == "04"));
+                saw_results = true;
+            }
+            lifecycle_complete |= actions.chunks_exact(5).any(|action| action[0] == 14.);
+            assert_eq!(lifecycle_complete, frame == 81);
+            audio.update(&AudioFrame {
+                phase: input.phase,
+                finished: true,
+                ..AudioFrame::default()
+            });
+            assert!(!presentation.presented(
+                FinishStage::from_race(true, input.phase),
+                lifecycle_complete,
+                audio.finish_cue_complete()
+            ));
+            samples.by_ref().take(800).for_each(drop);
+        }
+        assert!(saw_results && lifecycle_complete);
+        assert!(!audio.finish_cue_complete());
+        let remainder = samples
+            .by_ref()
+            .take(16_000)
+            .filter(|sample| *sample > 0.)
+            .count();
+        assert!(
+            remainder > 0 && remainder <= 8_000,
+            "only the tail of one cue remains"
+        );
+        assert!(audio.finish_cue_complete());
+        assert!(presentation.presented(FinishStage::Results, lifecycle_complete, true));
+        audio.stop();
+        assert_eq!(audio.status(), &AudioStatus::Stopped);
+    }
+
+    #[test]
+    fn unavailable_device_or_missing_audio_degrades_without_panicking() {
+        let mut bank = AudioBank::default();
+        bank.validate_minimum(&AudioConfig::default(), "test_R01");
+        assert!(bank.issues.iter().any(|err| err.contains(FINISH_CUE_PATH)));
+        assert!(!bank.has_enabled_audio(&AudioConfig::default()));
+        assert!(decode_clip("sound_/bad.flac", b"broken".to_vec())
+            .err()
+            .unwrap()
+            .contains("sound_/bad.flac"));
+        assert!(bank.clip(ClipKind::Motor).is_none());
+        assert!(bank.road_config("missing").is_none());
+        // A disabled config never opens a device even on the desktop path.
+        let mut engine = AudioEngine::headless(AudioConfig {
+            bgm_enabled: false,
+            fx_enabled: false,
+            road_sound: false,
+            ..AudioConfig::default()
+        });
+        engine.update(&AudioFrame::default());
+        assert_eq!(engine.status(), &AudioStatus::Headless);
+    }
+
+    #[test]
+    fn truncated_wav_cannot_satisfy_required_bank_validation() {
+        let mut wave = Vec::from(&b"RIFF"[..]);
+        wave.extend(44_u32.to_le_bytes());
+        wave.extend(b"WAVEfmt ");
+        wave.extend(16_u32.to_le_bytes());
+        wave.extend(1_u16.to_le_bytes()); // integer PCM
+        wave.extend(1_u16.to_le_bytes()); // mono
+        wave.extend(8000_u32.to_le_bytes());
+        wave.extend(16000_u32.to_le_bytes());
+        wave.extend(2_u16.to_le_bytes()); // frame stride
+        wave.extend(16_u16.to_le_bytes());
+        wave.extend(b"data");
+        wave.extend(8_u32.to_le_bytes()); // four samples
+        wave.extend([1, 2, 3, 4, 5, 6, 7, 8]);
+        let path = "sound_/fx/etc/race_over.wav";
+        assert_eq!(decode_clip(path, wave.clone()).unwrap().count(), 4);
+        wave.truncate(wave.len() - 4);
+        let error = decode_clip(path, wave.clone()).err().unwrap();
+        assert!(error.contains(path), "{error}");
+
+        let mut bank = AudioBank::default();
+        let clip = decode_bank_clip(path, wave, &mut bank.issues);
+        assert!(clip.is_none());
+        let engine = AudioEngine::from_bank(bank, "test_R01", AudioConfig::default(), |_| {
+            panic!("an empty bank must not open a device")
+        });
+        let AudioStatus::Degraded { assets, .. } = engine.status() else {
+            panic!("unexpected audio status {:?}", engine.status())
+        };
+        assert!(assets.iter().any(|issue| issue.contains(path)));
+        assert!(assets.iter().any(|issue| issue.contains(FINISH_CUE_PATH)));
+    }
+}

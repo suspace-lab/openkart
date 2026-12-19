@@ -1,0 +1,383 @@
+use crate::*;
+
+impl BevyRenderer {
+    pub fn race_coordinator_command(
+        &mut self,
+        session: u32,
+        id: u32,
+        op: u32,
+        values: &[f64],
+    ) -> Result<Vec<f64>, RuntimeError> {
+        race_lifecycle::coordinator_command(&mut *self.main_world()?, session, id, op, values)
+    }
+    pub fn race_source_input(
+        &mut self,
+        session: u32,
+        cancel: bool,
+        values: &[f64],
+    ) -> Result<Vec<u32>, RuntimeError> {
+        presentation_rules::sources(&mut *self.main_world()?, session, cancel, values)
+    }
+    pub fn race_capabilities_configure(
+        &mut self,
+        session: u32,
+        id: u32,
+        source: &str,
+    ) -> Result<(), RuntimeError> {
+        race_lifecycle::closed::configure_capabilities(
+            &mut *self.main_world()?,
+            session,
+            id,
+            source,
+        )
+    }
+    pub fn race_frame_snapshot(
+        &mut self,
+        session: u32,
+        id: u32,
+        time: f64,
+    ) -> Result<String, RuntimeError> {
+        let frame = race_frame::read_driver(&mut *self.main_world()?, session, id, time)?;
+        serde_json::to_string(&frame)
+            .map_err(|_| RuntimeError::message("Full observation serialization"))
+    }
+    pub fn race_frame_reference(
+        &mut self,
+        session: u32,
+        id: u32,
+    ) -> Result<Vec<f64>, RuntimeError> {
+        race_lifecycle::closed::with_driver(&mut *self.main_world()?, session, id, |driver| {
+            let (original, kernel) = driver.parts();
+            let mut reference = original.clone();
+            reference.with_kernel(kernel).snapshot()
+        })
+    }
+    pub fn race_multiplayer_configure(
+        &mut self,
+        session: u32,
+        id: u32,
+        source: &str,
+        values: &[f64],
+    ) -> Result<(), RuntimeError> {
+        race_lifecycle::closed::configure_multiplayer(
+            &mut *self.main_world()?,
+            session,
+            id,
+            source,
+            values,
+        )
+    }
+    pub fn race_multiplayer_command(
+        &mut self,
+        session: u32,
+        id: u32,
+        source: &str,
+    ) -> Result<String, RuntimeError> {
+        race_lifecycle::closed::command_multiplayer(&mut *self.main_world()?, session, id, source)
+    }
+    pub fn race_multiplayer_advance(
+        &mut self,
+        session: u32,
+        id: u32,
+        values: &[f64],
+    ) -> Result<String, RuntimeError> {
+        race_lifecycle::closed::advance_multiplayer(&mut *self.main_world()?, session, id, values)
+    }
+    pub fn race_rule_command(
+        &mut self,
+        session: u32,
+        id: u32,
+        source: &str,
+    ) -> Result<String, RuntimeError> {
+        race_lifecycle::closed::command_rule(&mut *self.main_world()?, session, id, source)
+    }
+    pub fn race_rule_configure(
+        &mut self,
+        session: u32,
+        id: u32,
+        source: &str,
+    ) -> Result<(), RuntimeError> {
+        race_lifecycle::closed::configure_rule(&mut *self.main_world()?, session, id, source)
+    }
+    pub fn race_frame_configure(
+        &mut self,
+        session: u32,
+        id: u32,
+        source: &str,
+    ) -> Result<(), RuntimeError> {
+        race_frame::configure(&mut *self.main_world()?, session, id, source)
+    }
+    pub fn race_engine_begin(
+        &mut self,
+        session: u32,
+        id: u32,
+        request: u32,
+    ) -> Result<String, RuntimeError> {
+        engine_frame::begin(&mut *self.main_world()?, session, id, request)
+    }
+    pub fn race_engine_simulate(
+        &mut self,
+        session: u32,
+        id: u32,
+        values: &[f64],
+    ) -> Result<String, RuntimeError> {
+        engine_frame::simulate(&mut *self.main_world()?, session, id, values, false)
+    }
+    pub fn race_engine_prepare(&mut self, session: u32, id: u32) -> Result<(), RuntimeError> {
+        engine_frame::prepare(&mut *self.main_world()?, session, id)
+    }
+    pub fn race_engine_finish(&mut self, session: u32, id: u32) -> Result<(), RuntimeError> {
+        engine_frame::finish(&mut *self.main_world()?, session, id)
+    }
+    pub fn race_engine_advance(
+        &mut self,
+        session: u32,
+        id: u32,
+        request: u32,
+        values: &[f64],
+    ) -> Result<String, RuntimeError> {
+        engine_frame::advance(&mut *self.main_world()?, session, id, request, values)
+    }
+    pub fn race_engine_advance_binary(
+        &mut self,
+        session: u32,
+        id: u32,
+        request: u32,
+        values: &[f64],
+    ) -> Result<Vec<f64>, RuntimeError> {
+        engine_frame::advance_binary(&mut *self.main_world()?, session, id, request, values)
+    }
+    pub fn race_engine_multiplayer_advance(
+        &mut self,
+        session: u32,
+        id: u32,
+        request: u32,
+        values: &[f64],
+    ) -> Result<String, RuntimeError> {
+        engine_frame::advance_multiplayer(&mut *self.main_world()?, session, id, request, values)
+    }
+    pub fn race_engine_multiplayer_advance_binary(
+        &mut self,
+        session: u32,
+        id: u32,
+        request: u32,
+        values: &[f64],
+    ) -> Result<Vec<f64>, RuntimeError> {
+        engine_frame::advance_multiplayer_binary(
+            &mut *self.main_world()?,
+            session,
+            id,
+            request,
+            values,
+        )
+    }
+    pub fn race_engine_present(
+        &mut self,
+        session: u32,
+        id: u32,
+        generation: u32,
+        simulation: u32,
+        presentation: u32,
+    ) -> Result<String, RuntimeError> {
+        engine_frame::present(
+            &mut *self.main_world()?,
+            session,
+            id,
+            engine_frame::Revision {
+                generation,
+                simulation,
+                presentation,
+            },
+        )
+    }
+    pub fn race_frame_advance(
+        &mut self,
+        session: u32,
+        id: u32,
+        values: &[f64],
+    ) -> Result<String, RuntimeError> {
+        race_frame::frame(&mut *self.main_world()?, session, id, values, false)
+    }
+    pub fn race_frame_control(
+        &mut self,
+        session: u32,
+        id: u32,
+        values: &[f64],
+    ) -> Result<String, RuntimeError> {
+        engine_schedule::control(&mut *self.main_world()?, session, id, values)
+    }
+    pub fn race_frame_control_binary(
+        &mut self,
+        session: u32,
+        id: u32,
+        values: &[f64],
+    ) -> Result<Vec<f64>, RuntimeError> {
+        engine_schedule::control_binary(&mut *self.main_world()?, session, id, values)
+    }
+    pub fn race_frame_take_sideband(
+        &mut self,
+        session: u32,
+        id: u32,
+    ) -> Result<Option<String>, RuntimeError> {
+        race_frame::take_sideband(&mut *self.main_world()?, session, id)
+    }
+    pub fn race_ai_bind(
+        &mut self,
+        session: u32,
+        id: u32,
+        source: &str,
+        paths: &[f64],
+    ) -> Result<(), RuntimeError> {
+        race_lifecycle::closed::bind_ai(&mut *self.main_world()?, session, id, source, paths)
+    }
+    pub fn race_audio_configure(
+        &mut self,
+        session: u32,
+        id: u32,
+        source: &str,
+    ) -> Result<(), RuntimeError> {
+        race_audio::configure(&mut *self.main_world()?, session, id, source)
+    }
+    pub fn race_audio_frame(
+        &mut self,
+        session: u32,
+        id: u32,
+        values: &[f64],
+    ) -> Result<Vec<f64>, RuntimeError> {
+        race_audio::frame(&mut *self.main_world()?, session, id, values)
+    }
+    pub fn race_audio_extract(&mut self, session: u32) -> Result<Vec<f64>, RuntimeError> {
+        let world = &mut *self.main_world()?;
+        crate::simulation::validate(world, session)?;
+        let input = crate::physics_observation::audio(world)?;
+        Ok(crate::physics_observation::audio_words(&input))
+    }
+    pub fn replay_local_source(
+        &mut self,
+        session: u32,
+        id: u32,
+        values: &[f64],
+    ) -> Result<String, RuntimeError> {
+        replay_local::read(&mut *self.main_world()?, session, id, values)
+    }
+    pub fn race_recording_bind(
+        &mut self,
+        session: u32,
+        id: u32,
+        recorder: u32,
+    ) -> Result<(), RuntimeError> {
+        race_lifecycle::closed::bind_recording(&mut *self.main_world()?, session, id, recorder)
+    }
+    pub fn race_sound_rules(
+        &mut self,
+        session: u32,
+        op: u32,
+        values: &[f64],
+    ) -> Result<Vec<f64>, RuntimeError> {
+        presentation_rules::sound(&mut *self.main_world()?, session, op, values)
+    }
+    pub fn race_native_configure(
+        &mut self,
+        session: u32,
+        id: u32,
+        values: &[f64],
+    ) -> Result<(), RuntimeError> {
+        race_lifecycle::closed::configure(&mut *self.main_world()?, session, id, values)
+    }
+    pub fn race_native_advance(
+        &mut self,
+        session: u32,
+        id: u32,
+        values: &[f64],
+    ) -> Result<Vec<f64>, RuntimeError> {
+        race_lifecycle::closed::advance(&mut *self.main_world()?, session, id, values)
+    }
+    pub fn race_native_control(
+        &mut self,
+        session: u32,
+        id: u32,
+        values: &[f64],
+    ) -> Result<Vec<f64>, RuntimeError> {
+        race_lifecycle::closed::control(&mut *self.main_world()?, session, id, values)
+    }
+    pub fn race_input_command(
+        &mut self,
+        session: u32,
+        id: u32,
+        op: u32,
+        values: &[f64],
+    ) -> Result<Vec<f64>, RuntimeError> {
+        race_lifecycle::input_command(&mut *self.main_world()?, session, id, op, values)
+    }
+    pub fn race_driver_admit(&mut self, session: u32, race: u32) -> Result<(), RuntimeError> {
+        race_lifecycle::claim_driving(&mut *self.main_world()?, session, race)
+            .map_err(RuntimeError::message)
+    }
+    pub fn race_frame_acknowledge(
+        &mut self,
+        session: u32,
+        race: u32,
+        generation: u32,
+        simulation: u32,
+        accepted: bool,
+    ) -> Result<bool, RuntimeError> {
+        let mut world = self.main_world()?;
+        race_lifecycle::validate_frame_owner(&world, session, race)?;
+        Ok(race_frame::acknowledge(
+            &mut world, session, race, generation, simulation, accepted,
+        ))
+    }
+    pub fn race_lifecycle_create(
+        &mut self,
+        session: u32,
+        best: &[f64],
+        skip: bool,
+    ) -> Result<u32, RuntimeError> {
+        race_lifecycle::create(&mut *self.main_world()?, session, best, skip)
+    }
+    pub fn race_lifecycle_command(
+        &mut self,
+        session: u32,
+        id: u32,
+        op: u32,
+        values: &[f64],
+    ) -> Result<Vec<f64>, RuntimeError> {
+        race_lifecycle::command(&mut *self.main_world()?, session, id, op, values)
+    }
+    pub fn race_practice_presentation(
+        &mut self,
+        session: u32,
+        race: u32,
+        time: f64,
+    ) -> Result<String, RuntimeError> {
+        race_practice_view::read(&mut *self.main_world()?, session, race, time)
+    }
+    pub fn race_practice_capture(
+        &mut self,
+        session: u32,
+        race: u32,
+        time: f64,
+        allow_paused: bool,
+    ) -> Result<String, RuntimeError> {
+        let mut world_guard = self.main_world()?;
+        let world = &mut *world_guard;
+        let id = race_lifecycle::practice::command(
+            world,
+            session,
+            race,
+            15,
+            &[time, allow_paused as u8 as f64],
+        )?[0];
+        let result = (|| {
+            let presentation = race_practice_view::value(world, session, race, time)?;
+            let mut value = race_lifecycle::practice::describe(world, session, race, id)?;
+            value["presentation"] = presentation;
+            serde_json::to_string(&value)
+                .map_err(|_| RuntimeError::message("Practice capture serialization failed"))
+        })();
+        if result.is_err() {
+            let _ = race_lifecycle::practice::command(world, session, race, 17, &[id]);
+        }
+        result
+    }
+}

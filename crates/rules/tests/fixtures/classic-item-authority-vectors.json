@@ -1,0 +1,6085 @@
+{
+  "schema": 1,
+  "specialSlot": [
+    {
+      "id": "special-shield-protects-on-cast",
+      "skill": 1,
+      "stock": 1,
+      "opponents": ["npc-b", "finished", "npc-a"],
+      "targets": ["local"],
+      "protectionUntil": 6700
+    },
+    {
+      "id": "dynamite-targets-unfinished-npcs-in-roster-order",
+      "skill": 2,
+      "stock": 2,
+      "opponents": ["npc-b", "finished", "npc-a"],
+      "targets": ["npc-b", "npc-a"],
+      "impactAt": 4150
+    },
+    {
+      "id": "hammer-honors-use-and-set",
+      "skill": 3,
+      "stock": 1,
+      "opponents": ["npc-b"],
+      "targets": ["npc-b"],
+      "impactAt": 4080
+    },
+    {
+      "id": "super-magnet-resolves-at-its-authored-deadline",
+      "skill": 4,
+      "stock": 1,
+      "opponents": ["npc-a"],
+      "targets": ["npc-a"],
+      "impactAt": 4230
+    },
+    {
+      "id": "silence-is-an-independent-skill",
+      "skill": 5,
+      "stock": 1,
+      "opponents": ["npc-a"],
+      "targets": ["npc-a"],
+      "impactAt": 4270
+    },
+    {
+      "id": "no-charge-for-an-empty-target-list",
+      "skill": 2,
+      "stock": 1,
+      "opponents": ["finished"],
+      "targets": []
+    },
+    {
+      "id": "empty-kit",
+      "skill": 1,
+      "stock": 0,
+      "opponents": ["npc-b"],
+      "targets": []
+    },
+    {
+      "id": "press-is-pet-only",
+      "skill": 6,
+      "stock": 1,
+      "opponents": ["npc-b"],
+      "targets": []
+    }
+  ],
+  "equipment": [
+    {
+      "id": "ordinary-cloud",
+      "operation": "acquire",
+      "item": 0,
+      "draws": [],
+      "expected": {
+        "item": 0
+      }
+    },
+    {
+      "id": "grove-cloud-before-kart-cloud",
+      "operation": "acquire",
+      "item": 0,
+      "kart": 10028,
+      "theme": "grove",
+      "level": 2,
+      "draws": [
+        {
+          "limit": 100,
+          "value": 99
+        }
+      ],
+      "expected": {
+        "item": 43
+      }
+    },
+    {
+      "id": "cloud-kart-fallback",
+      "operation": "acquire",
+      "item": 0,
+      "kart": 10028,
+      "theme": "grove",
+      "level": 1,
+      "draws": [
+        {
+          "limit": 100,
+          "value": 99
+        }
+      ],
+      "expected": {
+        "item": 1
+      }
+    },
+    {
+      "id": "dunes-devil-only-authored-level",
+      "operation": "acquire",
+      "item": 2,
+      "theme": "dunes",
+      "level": 3,
+      "draws": [
+        {
+          "limit": 100,
+          "value": 99
+        }
+      ],
+      "expected": {
+        "item": 38
+      }
+    },
+    {
+      "id": "dunes-devil-level-two",
+      "operation": "acquire",
+      "item": 2,
+      "theme": "dunes",
+      "level": 2,
+      "draws": [],
+      "expected": {
+        "item": 2
+      }
+    },
+    {
+      "id": "area-ufo-theme-hit",
+      "operation": "acquire",
+      "item": 3,
+      "kart": 10186,
+      "theme": "bay",
+      "level": 2,
+      "draws": [
+        {
+          "limit": 100,
+          "value": 45
+        }
+      ],
+      "expected": {
+        "item": 26
+      }
+    },
+    {
+      "id": "area-ufo-theme-miss-falls-through-to-kart-ufo",
+      "operation": "acquire",
+      "item": 3,
+      "kart": 10186,
+      "theme": "bay",
+      "level": 2,
+      "draws": [
+        {
+          "limit": 100,
+          "value": 46
+        },
+        {
+          "limit": 100,
+          "value": 16
+        }
+      ],
+      "expected": {
+        "item": 36
+      }
+    },
+    {
+      "id": "area-ufo-and-kart-ufo-boundary",
+      "operation": "acquire",
+      "item": 3,
+      "kart": 10186,
+      "theme": "bay",
+      "level": 2,
+      "draws": [
+        {
+          "limit": 100,
+          "value": 46
+        },
+        {
+          "limit": 100,
+          "value": 17
+        }
+      ],
+      "expected": {
+        "item": 3
+      }
+    },
+    {
+      "id": "meadow-magnet-becomes-siren",
+      "operation": "acquire",
+      "item": 5,
+      "theme": "meadow",
+      "level": 3,
+      "draws": [
+        {
+          "limit": 100,
+          "value": 17
+        }
+      ],
+      "expected": {
+        "item": 24
+      }
+    },
+    {
+      "id": "meadow-magnet-boundary",
+      "operation": "acquire",
+      "item": 5,
+      "theme": "meadow",
+      "level": 3,
+      "draws": [
+        {
+          "limit": 100,
+          "value": 18
+        }
+      ],
+      "expected": {
+        "item": 5
+      }
+    },
+    {
+      "id": "workshop-banana-becomes-force-zone",
+      "operation": "acquire",
+      "item": 8,
+      "kart": 10044,
+      "theme": "workshop",
+      "level": 3,
+      "draws": [
+        {
+          "limit": 100,
+          "value": 27
+        }
+      ],
+      "expected": {
+        "item": 25
+      }
+    },
+    {
+      "id": "workshop-banana-miss-kart-mine",
+      "operation": "acquire",
+      "item": 8,
+      "kart": 10044,
+      "theme": "workshop",
+      "level": 3,
+      "draws": [
+        {
+          "limit": 100,
+          "value": 28
+        },
+        {
+          "limit": 100,
+          "value": 99
+        }
+      ],
+      "expected": {
+        "item": 17
+      }
+    },
+    {
+      "id": "level-conversion-before-kart-conversion",
+      "operation": "acquire",
+      "item": 13,
+      "kart": 10042,
+      "level": 1,
+      "draws": [
+        {
+          "limit": 100,
+          "value": 99
+        },
+        {
+          "limit": 100,
+          "value": 99
+        }
+      ],
+      "expected": {
+        "item": 20
+      }
+    },
+    {
+      "id": "kart-conversion-without-level-rule",
+      "operation": "acquire",
+      "item": 13,
+      "kart": 10042,
+      "level": 2,
+      "draws": [
+        {
+          "limit": 100,
+          "value": 99
+        }
+      ],
+      "expected": {
+        "item": 21
+      }
+    },
+    {
+      "id": "animal-booster-success",
+      "operation": "acquire",
+      "item": 6,
+      "kart": 10080,
+      "draws": [
+        {
+          "limit": 100,
+          "value": 54
+        }
+      ],
+      "expected": {
+        "item": 31
+      }
+    },
+    {
+      "id": "animal-booster-boundary",
+      "operation": "acquire",
+      "item": 6,
+      "kart": 10080,
+      "draws": [
+        {
+          "limit": 100,
+          "value": 55
+        }
+      ],
+      "expected": {
+        "item": 6
+      }
+    },
+    {
+      "id": "negative-animal-rate-consumes-no-draw",
+      "operation": "acquire",
+      "item": 6,
+      "kart": 10056,
+      "draws": [],
+      "expected": {
+        "item": 6
+      }
+    },
+    {
+      "id": "kart-dual-rocket-priority",
+      "operation": "defend",
+      "item": 7,
+      "kart": 10085,
+      "pet": 11003,
+      "draws": [
+        {
+          "limit": 100,
+          "value": 99
+        }
+      ],
+      "expected": {
+        "response": {
+          "phase": "Shield",
+          "source": "kart"
+        }
+      }
+    },
+    {
+      "id": "pet-rocket-protection",
+      "operation": "defend",
+      "item": 7,
+      "pet": 11003,
+      "draws": [
+        {
+          "limit": 100,
+          "value": 22
+        }
+      ],
+      "expected": {
+        "response": {
+          "phase": "SpecialShield",
+          "source": "pet"
+        }
+      }
+    },
+    {
+      "id": "pet-rocket-boundary",
+      "operation": "defend",
+      "item": 7,
+      "pet": 11003,
+      "draws": [
+        {
+          "limit": 100,
+          "value": 23
+        }
+      ],
+      "expected": {
+        "response": null
+      }
+    },
+    {
+      "id": "pet-waterfly-priority",
+      "operation": "defend",
+      "item": 4,
+      "pet": 11005,
+      "kart": 10064,
+      "draws": [
+        {
+          "limit": 100,
+          "value": 25
+        }
+      ],
+      "expected": {
+        "response": {
+          "phase": "SpecialShield",
+          "source": "pet"
+        }
+      }
+    },
+    {
+      "id": "waterfly-pet-falls-through-to-water-angel",
+      "operation": "defend",
+      "item": 4,
+      "pet": 11005,
+      "kart": 10064,
+      "draws": [
+        {
+          "limit": 100,
+          "value": 26
+        },
+        {
+          "limit": 100,
+          "value": 99
+        }
+      ],
+      "expected": {
+        "response": {
+          "phase": "EscapeAffect",
+          "source": "kart"
+        }
+      }
+    },
+    {
+      "id": "water-angel-self-bomb-affect",
+      "operation": "defend",
+      "item": 29,
+      "kart": 10064,
+      "draws": [
+        {
+          "limit": 100,
+          "value": 99
+        }
+      ],
+      "expected": {
+        "response": {
+          "phase": "Affect",
+          "source": "kart"
+        }
+      }
+    },
+    {
+      "id": "pet-rolling-bomb",
+      "operation": "defend",
+      "item": 37,
+      "pet": 11035,
+      "draws": [
+        {
+          "limit": 100,
+          "value": 42
+        }
+      ],
+      "expected": {
+        "response": {
+          "phase": "Shield",
+          "source": "pet"
+        }
+      }
+    },
+    {
+      "id": "standard-banana-chance-boundary",
+      "operation": "defend",
+      "item": 8,
+      "kart": 10062,
+      "draws": [
+        {
+          "limit": 100,
+          "value": 56
+        }
+      ],
+      "expected": {
+        "response": null
+      }
+    },
+    {
+      "id": "ice-banana-protection",
+      "operation": "defend",
+      "item": 8,
+      "kart": 10032,
+      "iceTheme": true,
+      "draws": [
+        {
+          "limit": 100,
+          "value": 99
+        }
+      ],
+      "expected": {
+        "response": {
+          "phase": "Eat",
+          "source": "kart"
+        }
+      }
+    },
+    {
+      "id": "ice-banana-ordinary-track",
+      "operation": "defend",
+      "item": 8,
+      "kart": 10032,
+      "draws": [],
+      "expected": {
+        "response": null
+      }
+    },
+    {
+      "id": "devil-resistance",
+      "operation": "defend",
+      "item": 2,
+      "kart": 10075,
+      "draws": [
+        {
+          "limit": 100,
+          "value": 99
+        }
+      ],
+      "expected": {
+        "response": {
+          "phase": "Escape",
+          "source": "kart"
+        }
+      }
+    },
+    {
+      "id": "reverse-devil-resistance",
+      "operation": "defend",
+      "item": 38,
+      "kart": 10075,
+      "draws": [
+        {
+          "limit": 100,
+          "value": 99
+        }
+      ],
+      "expected": {
+        "response": {
+          "phase": "Escape",
+          "source": "kart"
+        }
+      }
+    },
+    {
+      "id": "mine-coins-before-resistance",
+      "operation": "mine",
+      "item": 17,
+      "kart": 10071,
+      "character": 12016,
+      "bonusCard": true,
+      "draws": [
+        {
+          "limit": 100,
+          "value": 99
+        },
+        {
+          "limit": 100,
+          "value": 99
+        }
+      ],
+      "expected": {
+        "response": {
+          "phase": "Eat",
+          "source": "kart"
+        },
+        "coins": 6
+      }
+    },
+    {
+      "id": "mine-resistance-following-missing-coin-rate",
+      "operation": "mine",
+      "item": 17,
+      "kart": 10071,
+      "character": 12016,
+      "draws": [
+        {
+          "limit": 100,
+          "value": 99
+        },
+        {
+          "limit": 100,
+          "value": 99
+        }
+      ],
+      "expected": {
+        "response": {
+          "phase": "Eat",
+          "source": "kart"
+        },
+        "coins": 0
+      }
+    },
+    {
+      "id": "mine-resistance-miss",
+      "operation": "mine",
+      "item": 17,
+      "kart": 10062,
+      "character": 12016,
+      "bonusCard": true,
+      "draws": [
+        {
+          "limit": 100,
+          "value": 70
+        }
+      ],
+      "expected": {
+        "response": null,
+        "coins": 0
+      }
+    },
+    {
+      "id": "unplaced-force-zone-allows-coins",
+      "operation": "forceZone",
+      "item": 25,
+      "kart": 10153,
+      "character": 12016,
+      "bonusCard": true,
+      "draws": [
+        {
+          "limit": 100,
+          "value": 99
+        },
+        {
+          "limit": 100,
+          "value": 99
+        }
+      ],
+      "expected": {
+        "response": {
+          "phase": "Eat",
+          "source": "kart"
+        },
+        "coins": 8
+      }
+    },
+    {
+      "id": "placed-force-zone-skips-coin-draw",
+      "operation": "forceZone",
+      "item": 25,
+      "kart": 10153,
+      "character": 12016,
+      "bonusCard": true,
+      "mapPlaced": true,
+      "draws": [
+        {
+          "limit": 100,
+          "value": 99
+        }
+      ],
+      "expected": {
+        "response": {
+          "phase": "Eat",
+          "source": "kart"
+        },
+        "coins": 0
+      }
+    },
+    {
+      "id": "ufo-reward-card-must-be-equipped",
+      "operation": "coin",
+      "item": 3,
+      "character": 12010,
+      "draws": [],
+      "expected": {
+        "coins": 0
+      }
+    },
+    {
+      "id": "ufo-reward-card-reward",
+      "operation": "coin",
+      "item": 3,
+      "character": 12010,
+      "bonusCard": true,
+      "draws": [
+        {
+          "limit": 100,
+          "value": 99
+        }
+      ],
+      "expected": {
+        "coins": 12
+      }
+    },
+    {
+      "id": "magnet-firing-gain",
+      "operation": "firingGift",
+      "item": 5,
+      "kart": 10108,
+      "draws": [
+        {
+          "limit": 100,
+          "value": 36
+        }
+      ],
+      "expected": {
+        "item": 6
+      }
+    },
+    {
+      "id": "magnet-firing-gain-boundary",
+      "operation": "firingGift",
+      "item": 5,
+      "kart": 10108,
+      "draws": [
+        {
+          "limit": 100,
+          "value": 37
+        }
+      ],
+      "expected": {
+        "item": null
+      }
+    },
+    {
+      "id": "rocket-firing-gain",
+      "operation": "firingGift",
+      "item": 7,
+      "kart": 10241,
+      "draws": [
+        {
+          "limit": 100,
+          "value": 53
+        }
+      ],
+      "expected": {
+        "item": 31
+      }
+    },
+    {
+      "id": "disabled-rocket-firing-gain",
+      "operation": "firingGift",
+      "item": 7,
+      "kart": 10243,
+      "draws": [],
+      "expected": {
+        "item": null
+      }
+    },
+    {
+      "id": "ufo-received-gain",
+      "operation": "firedGift",
+      "item": 3,
+      "kart": 10031,
+      "draws": [
+        {
+          "limit": 100,
+          "value": 99
+        }
+      ],
+      "expected": {
+        "item": 10
+      }
+    },
+    {
+      "id": "devil-received-gain",
+      "operation": "firedGift",
+      "item": 2,
+      "kart": 10083,
+      "draws": [
+        {
+          "limit": 100,
+          "value": 51
+        }
+      ],
+      "expected": {
+        "item": 6
+      }
+    },
+    {
+      "id": "devil-received-gain-boundary",
+      "operation": "firedGift",
+      "item": 2,
+      "kart": 10083,
+      "draws": [
+        {
+          "limit": 100,
+          "value": 52
+        }
+      ],
+      "expected": {
+        "item": null
+      }
+    },
+    {
+      "id": "individual-highrank-draw-0",
+      "operation": "cubeWeight",
+      "item": 0,
+      "profile": "individual",
+      "rank": "highrank",
+      "draws": [
+        {
+          "limit": 100,
+          "value": 0
+        }
+      ],
+      "expected": {
+        "item": 0
+      }
+    },
+    {
+      "id": "individual-highrank-draw-46",
+      "operation": "cubeWeight",
+      "item": 0,
+      "profile": "individual",
+      "rank": "highrank",
+      "draws": [
+        {
+          "limit": 100,
+          "value": 46
+        }
+      ],
+      "expected": {
+        "item": 0
+      }
+    },
+    {
+      "id": "individual-highrank-draw-47",
+      "operation": "cubeWeight",
+      "item": 0,
+      "profile": "individual",
+      "rank": "highrank",
+      "draws": [
+        {
+          "limit": 100,
+          "value": 47
+        }
+      ],
+      "expected": {
+        "item": 8
+      }
+    },
+    {
+      "id": "individual-highrank-draw-99",
+      "operation": "cubeWeight",
+      "item": 0,
+      "profile": "individual",
+      "rank": "highrank",
+      "draws": [
+        {
+          "limit": 100,
+          "value": 99
+        }
+      ],
+      "expected": {
+        "item": 10
+      }
+    },
+    {
+      "id": "individual-midrank-draw-0",
+      "operation": "cubeWeight",
+      "item": 0,
+      "profile": "individual",
+      "rank": "midrank",
+      "draws": [
+        {
+          "limit": 100,
+          "value": 0
+        }
+      ],
+      "expected": {
+        "item": 7
+      }
+    },
+    {
+      "id": "individual-midrank-draw-26",
+      "operation": "cubeWeight",
+      "item": 0,
+      "profile": "individual",
+      "rank": "midrank",
+      "draws": [
+        {
+          "limit": 100,
+          "value": 26
+        }
+      ],
+      "expected": {
+        "item": 7
+      }
+    },
+    {
+      "id": "individual-midrank-draw-27",
+      "operation": "cubeWeight",
+      "item": 0,
+      "profile": "individual",
+      "rank": "midrank",
+      "draws": [
+        {
+          "limit": 100,
+          "value": 27
+        }
+      ],
+      "expected": {
+        "item": 4
+      }
+    },
+    {
+      "id": "individual-midrank-draw-99",
+      "operation": "cubeWeight",
+      "item": 0,
+      "profile": "individual",
+      "rank": "midrank",
+      "draws": [
+        {
+          "limit": 100,
+          "value": 99
+        }
+      ],
+      "expected": {
+        "item": 3
+      }
+    },
+    {
+      "id": "individual-lowrank-draw-0",
+      "operation": "cubeWeight",
+      "item": 0,
+      "profile": "individual",
+      "rank": "lowrank",
+      "draws": [
+        {
+          "limit": 100,
+          "value": 0
+        }
+      ],
+      "expected": {
+        "item": 4
+      }
+    },
+    {
+      "id": "individual-lowrank-draw-15",
+      "operation": "cubeWeight",
+      "item": 0,
+      "profile": "individual",
+      "rank": "lowrank",
+      "draws": [
+        {
+          "limit": 100,
+          "value": 15
+        }
+      ],
+      "expected": {
+        "item": 4
+      }
+    },
+    {
+      "id": "individual-lowrank-draw-16",
+      "operation": "cubeWeight",
+      "item": 0,
+      "profile": "individual",
+      "rank": "lowrank",
+      "draws": [
+        {
+          "limit": 100,
+          "value": 16
+        }
+      ],
+      "expected": {
+        "item": 5
+      }
+    },
+    {
+      "id": "individual-lowrank-draw-99",
+      "operation": "cubeWeight",
+      "item": 0,
+      "profile": "individual",
+      "rank": "lowrank",
+      "draws": [
+        {
+          "limit": 100,
+          "value": 99
+        }
+      ],
+      "expected": {
+        "item": 2
+      }
+    },
+    {
+      "id": "team-highrank-draw-0",
+      "operation": "cubeWeight",
+      "item": 0,
+      "profile": "team",
+      "rank": "highrank",
+      "draws": [
+        {
+          "limit": 100,
+          "value": 0
+        }
+      ],
+      "expected": {
+        "item": 0
+      }
+    },
+    {
+      "id": "team-highrank-draw-53",
+      "operation": "cubeWeight",
+      "item": 0,
+      "profile": "team",
+      "rank": "highrank",
+      "draws": [
+        {
+          "limit": 100,
+          "value": 53
+        }
+      ],
+      "expected": {
+        "item": 0
+      }
+    },
+    {
+      "id": "team-highrank-draw-54",
+      "operation": "cubeWeight",
+      "item": 0,
+      "profile": "team",
+      "rank": "highrank",
+      "draws": [
+        {
+          "limit": 100,
+          "value": 54
+        }
+      ],
+      "expected": {
+        "item": 8
+      }
+    },
+    {
+      "id": "team-highrank-draw-99",
+      "operation": "cubeWeight",
+      "item": 0,
+      "profile": "team",
+      "rank": "highrank",
+      "draws": [
+        {
+          "limit": 100,
+          "value": 99
+        }
+      ],
+      "expected": {
+        "item": 10
+      }
+    },
+    {
+      "id": "team-midrank-draw-0",
+      "operation": "cubeWeight",
+      "item": 0,
+      "profile": "team",
+      "rank": "midrank",
+      "draws": [
+        {
+          "limit": 100,
+          "value": 0
+        }
+      ],
+      "expected": {
+        "item": 7
+      }
+    },
+    {
+      "id": "team-midrank-draw-28",
+      "operation": "cubeWeight",
+      "item": 0,
+      "profile": "team",
+      "rank": "midrank",
+      "draws": [
+        {
+          "limit": 100,
+          "value": 28
+        }
+      ],
+      "expected": {
+        "item": 7
+      }
+    },
+    {
+      "id": "team-midrank-draw-29",
+      "operation": "cubeWeight",
+      "item": 0,
+      "profile": "team",
+      "rank": "midrank",
+      "draws": [
+        {
+          "limit": 100,
+          "value": 29
+        }
+      ],
+      "expected": {
+        "item": 4
+      }
+    },
+    {
+      "id": "team-midrank-draw-99",
+      "operation": "cubeWeight",
+      "item": 0,
+      "profile": "team",
+      "rank": "midrank",
+      "draws": [
+        {
+          "limit": 100,
+          "value": 99
+        }
+      ],
+      "expected": {
+        "item": 13
+      }
+    },
+    {
+      "id": "team-lowrank-draw-0",
+      "operation": "cubeWeight",
+      "item": 0,
+      "profile": "team",
+      "rank": "lowrank",
+      "draws": [
+        {
+          "limit": 100,
+          "value": 0
+        }
+      ],
+      "expected": {
+        "item": 4
+      }
+    },
+    {
+      "id": "team-lowrank-draw-12",
+      "operation": "cubeWeight",
+      "item": 0,
+      "profile": "team",
+      "rank": "lowrank",
+      "draws": [
+        {
+          "limit": 100,
+          "value": 12
+        }
+      ],
+      "expected": {
+        "item": 4
+      }
+    },
+    {
+      "id": "team-lowrank-draw-13",
+      "operation": "cubeWeight",
+      "item": 0,
+      "profile": "team",
+      "rank": "lowrank",
+      "draws": [
+        {
+          "limit": 100,
+          "value": 13
+        }
+      ],
+      "expected": {
+        "item": 5
+      }
+    },
+    {
+      "id": "team-lowrank-draw-99",
+      "operation": "cubeWeight",
+      "item": 0,
+      "profile": "team",
+      "rank": "lowrank",
+      "draws": [
+        {
+          "limit": 100,
+          "value": 99
+        }
+      ],
+      "expected": {
+        "item": 12
+      }
+    }
+  ],
+  "cubeCollect": [
+    {
+      "id": "collect-rolled-infected-water-bomb",
+      "enchantAbilities": [{ "groupId": 110, "tier": 1 }],
+      "mode": "individual",
+      "track": "dunes_test",
+      "level": 3,
+      "kart": 10544,
+      "leaderGap": 400,
+      "position": [0, 0, 0],
+      "initialSlots": [-1, -1],
+      "steps": [{
+        "time": 1000,
+        "draws": [{ "limit": 100, "value": 74 }, { "limit": 100, "value": 99 }],
+        "expected": { "item": 27, "slots": [27, -1], "slotReadyAt": [1500, 0], "cubeReadyAt": 3000 }
+      }]
+    },
+    {
+      "id": "collect-rolled-banana-to-water-mine",
+      "enchantAbilities": [{ "groupId": 115, "tier": 1 }],
+      "mode": "individual",
+      "track": "dunes_test",
+      "level": 3,
+      "kart": 10544,
+      "leaderGap": 0,
+      "position": [0, 0, 0],
+      "initialSlots": [-1, -1],
+      "steps": [{
+        "time": 1000,
+        "draws": [{ "limit": 100, "value": 59 }, { "limit": 100, "value": 99 }],
+        "expected": { "item": 37, "slots": [37, -1], "slotReadyAt": [1500, 0], "cubeReadyAt": 3000 }
+      }]
+    },
+    {
+      "id": "collect-grove-at-radius-and-bonus-threshold",
+      "mode": "individual",
+      "track": "grove_test",
+      "level": 3,
+      "kart": 10273,
+      "leaderGap": 0,
+      "position": [
+        2,
+        0,
+        0
+      ],
+      "initialSlots": [
+        -1,
+        -1
+      ],
+      "steps": [
+        {
+          "time": 1000,
+          "draws": [
+            {
+              "limit": 100,
+              "value": 46
+            },
+            {
+              "limit": 100,
+              "value": 99
+            },
+            {
+              "limit": 100,
+              "value": 12
+            }
+          ],
+          "expected": {
+            "item": 43,
+            "slots": [
+              43,
+              -1
+            ],
+            "slotReadyAt": [
+              1500,
+              0
+            ],
+            "cubeReadyAt": 3000,
+            "bonus": 11
+          }
+        },
+        {
+          "time": 3000,
+          "draws": [
+            {
+              "limit": 100,
+              "value": 47
+            },
+            {
+              "limit": 100,
+              "value": 13
+            }
+          ],
+          "expected": {
+            "item": 8,
+            "slots": [
+              43,
+              8
+            ],
+            "slotReadyAt": [
+              1500,
+              3500
+            ],
+            "cubeReadyAt": 5000
+          }
+        }
+      ]
+    },
+    {
+      "id": "collect-kart-cloud-conversion-at-level-one",
+      "mode": "individual",
+      "track": "grove_test",
+      "level": 1,
+      "kart": 10028,
+      "leaderGap": 0,
+      "position": [
+        0,
+        0,
+        0
+      ],
+      "initialSlots": [
+        -1,
+        -1
+      ],
+      "steps": [
+        {
+          "time": 1000,
+          "draws": [
+            {
+              "limit": 100,
+              "value": 0
+            },
+            {
+              "limit": 100,
+              "value": 99
+            }
+          ],
+          "expected": {
+            "item": 1,
+            "slots": [
+              1,
+              -1
+            ],
+            "slotReadyAt": [
+              1500,
+              0
+            ],
+            "cubeReadyAt": 3000
+          }
+        }
+      ]
+    },
+    {
+      "id": "collect-team-high-rank-at-gap-299",
+      "mode": "team",
+      "track": "dunes_test",
+      "level": 3,
+      "kart": 0,
+      "leaderGap": 299,
+      "position": [
+        0,
+        0,
+        0
+      ],
+      "initialSlots": [
+        -1,
+        -1
+      ],
+      "steps": [
+        {
+          "time": 1000,
+          "draws": [
+            {
+              "limit": 100,
+              "value": 54
+            }
+          ],
+          "expected": {
+            "item": 8,
+            "slots": [
+              8,
+              -1
+            ],
+            "slotReadyAt": [
+              1500,
+              0
+            ],
+            "cubeReadyAt": 3000
+          }
+        }
+      ]
+    },
+    {
+      "id": "collect-team-mid-rank-at-gap-300",
+      "mode": "team",
+      "track": "dunes_test",
+      "level": 3,
+      "kart": 0,
+      "leaderGap": 300,
+      "position": [
+        0,
+        0,
+        0
+      ],
+      "initialSlots": [
+        -1,
+        -1
+      ],
+      "steps": [
+        {
+          "time": 1000,
+          "draws": [
+            {
+              "limit": 100,
+              "value": 29
+            }
+          ],
+          "expected": {
+            "item": 4,
+            "slots": [
+              4,
+              -1
+            ],
+            "slotReadyAt": [
+              1500,
+              0
+            ],
+            "cubeReadyAt": 3000
+          }
+        }
+      ]
+    },
+    {
+      "id": "collect-individual-mid-rank-at-gap-499",
+      "mode": "individual",
+      "track": "dunes_test",
+      "level": 3,
+      "kart": 0,
+      "leaderGap": 499,
+      "position": [
+        0,
+        0,
+        0
+      ],
+      "initialSlots": [
+        -1,
+        -1
+      ],
+      "steps": [
+        {
+          "time": 1000,
+          "draws": [
+            {
+              "limit": 100,
+              "value": 26
+            }
+          ],
+          "expected": {
+            "item": 7,
+            "slots": [
+              7,
+              -1
+            ],
+            "slotReadyAt": [
+              1500,
+              0
+            ],
+            "cubeReadyAt": 3000
+          }
+        }
+      ]
+    },
+    {
+      "id": "collect-team-low-rank-at-gap-500",
+      "mode": "team",
+      "track": "dunes_test",
+      "level": 3,
+      "kart": 0,
+      "leaderGap": 500,
+      "position": [
+        0,
+        0,
+        0
+      ],
+      "initialSlots": [
+        -1,
+        -1
+      ],
+      "steps": [
+        {
+          "time": 1000,
+          "draws": [
+            {
+              "limit": 100,
+              "value": 99
+            }
+          ],
+          "expected": {
+            "item": 12,
+            "slots": [
+              12,
+              -1
+            ],
+            "slotReadyAt": [
+              1500,
+              0
+            ],
+            "cubeReadyAt": 3000
+          }
+        }
+      ]
+    },
+    {
+      "id": "collect-full-inventory-eats-cube-without-drawing",
+      "mode": "individual",
+      "track": "grove_test",
+      "level": 3,
+      "kart": 10273,
+      "leaderGap": 0,
+      "position": [
+        0,
+        0,
+        0
+      ],
+      "initialSlots": [
+        7,
+        10
+      ],
+      "steps": [
+        {
+          "time": 1000,
+          "draws": [],
+          "expected": {
+            "item": -1,
+            "slots": [
+              7,
+              10
+            ],
+            "slotReadyAt": [
+              0,
+              0
+            ],
+            "cubeReadyAt": 3000
+          }
+        },
+        {
+          "time": 3000,
+          "draws": [],
+          "expected": {
+            "item": -1,
+            "slots": [
+              7,
+              10
+            ],
+            "slotReadyAt": [
+              0,
+              0
+            ],
+            "cubeReadyAt": 5000
+          }
+        }
+      ]
+    }
+  ],
+  "protection": [
+    {
+      "id": "single-use-shields-before-angel",
+      "steps": [
+        {
+          "operation": "register",
+          "player": "local",
+          "item": 10,
+          "instance": 10,
+          "time": 0,
+          "life": 1000
+        },
+        {
+          "operation": "register",
+          "player": "local",
+          "item": 18,
+          "instance": 11,
+          "time": 0,
+          "life": 1000
+        },
+        {
+          "operation": "register",
+          "player": "local",
+          "item": 40,
+          "instance": 12,
+          "time": 0,
+          "life": 1000
+        },
+        {
+          "operation": "hit",
+          "player": "local",
+          "item": 7,
+          "time": 10,
+          "expectedMode": "all",
+          "expectedDefense": {
+            "item": 10,
+            "instance": 10
+          },
+          "hasShield": true
+        },
+        {
+          "operation": "hit",
+          "player": "local",
+          "item": 7,
+          "time": 11,
+          "expectedMode": "all",
+          "expectedDefense": {
+            "item": 18,
+            "instance": 11
+          },
+          "hasShield": true
+        },
+        {
+          "operation": "hit",
+          "player": "local",
+          "item": 7,
+          "time": 12,
+          "expectedMode": "all",
+          "expectedDefense": {
+            "item": 40,
+            "instance": 12
+          },
+          "hasShield": true
+        },
+        {
+          "operation": "hit",
+          "player": "local",
+          "item": 7,
+          "time": 13,
+          "expectedMode": "all",
+          "expectedDefense": {
+            "item": 40,
+            "instance": 12
+          },
+          "hasShield": true
+        }
+      ],
+      "expected": [
+        {
+          "player": "local",
+          "item": 40,
+          "instance": 12,
+          "until": 1000
+        }
+      ]
+    },
+    {
+      "id": "independent-and-devil-state-special-only",
+      "steps": [
+        {
+          "operation": "register",
+          "player": "local",
+          "item": 10,
+          "instance": 1,
+          "time": 0,
+          "life": 1000
+        },
+        {
+          "operation": "register",
+          "player": "local",
+          "item": 40,
+          "instance": 2,
+          "time": 0,
+          "life": 1000
+        },
+        {
+          "operation": "hit",
+          "player": "local",
+          "item": 7,
+          "time": 10,
+          "expectedMode": "none",
+          "expectedDefense": null,
+          "independent": true
+        },
+        {
+          "operation": "hit",
+          "player": "local",
+          "item": 7,
+          "time": 11,
+          "expectedMode": "special",
+          "expectedDefense": {
+            "item": 40,
+            "instance": 2
+          },
+          "independent": true,
+          "hasShield": true
+        },
+        {
+          "operation": "hit",
+          "player": "local",
+          "item": 2,
+          "time": 12,
+          "expectedMode": "special",
+          "expectedDefense": {
+            "item": 40,
+            "instance": 2
+          }
+        },
+        {
+          "operation": "hit",
+          "player": "local",
+          "item": 7,
+          "time": 13,
+          "expectedMode": "all",
+          "expectedDefense": {
+            "item": 10,
+            "instance": 1
+          },
+          "hasShield": true
+        }
+      ],
+      "expected": [
+        {
+          "player": "local",
+          "item": 40,
+          "instance": 2,
+          "until": 1000
+        }
+      ]
+    },
+    {
+      "id": "expiry-is-exclusive-and-duplicate-registration-keeps-earliest",
+      "steps": [
+        {
+          "operation": "register",
+          "player": "local",
+          "item": 10,
+          "instance": 1,
+          "time": 0,
+          "life": 30
+        },
+        {
+          "operation": "register",
+          "player": "local",
+          "item": 18,
+          "instance": 1,
+          "time": 1,
+          "life": 300
+        },
+        {
+          "operation": "register",
+          "player": "opponent",
+          "item": 40,
+          "instance": 2,
+          "time": 0,
+          "life": 200
+        },
+        {
+          "operation": "hit",
+          "player": "local",
+          "item": 7,
+          "time": 30,
+          "expectedMode": "all",
+          "expectedDefense": null,
+          "hasShield": true
+        },
+        {
+          "operation": "hit",
+          "player": "opponent",
+          "item": 7,
+          "time": 30,
+          "expectedMode": "all",
+          "expectedDefense": {
+            "item": 40,
+            "instance": 2
+          },
+          "hasShield": true
+        }
+      ],
+      "expected": [
+        {
+          "player": "opponent",
+          "item": 40,
+          "instance": 2,
+          "until": 200
+        }
+      ]
+    },
+    {
+      "id": "distinct-participants-may-own-the-same-instance-number",
+      "steps": [
+        {
+          "operation": "register",
+          "player": "local",
+          "item": 10,
+          "instance": 1,
+          "time": 0,
+          "life": 100
+        },
+        {
+          "operation": "register",
+          "player": "opponent",
+          "item": 18,
+          "instance": 1,
+          "time": 0,
+          "life": 100
+        },
+        {
+          "operation": "hit",
+          "player": "local",
+          "item": 7,
+          "time": 20,
+          "expectedMode": "all",
+          "expectedDefense": {
+            "item": 10,
+            "instance": 1
+          },
+          "hasShield": true
+        },
+        {
+          "operation": "hit",
+          "player": "opponent",
+          "item": 7,
+          "time": 20,
+          "expectedMode": "all",
+          "expectedDefense": {
+            "item": 18,
+            "instance": 1
+          },
+          "hasShield": true
+        }
+      ],
+      "expected": []
+    }
+  ],
+  "siren": [
+    {
+      "id": "siren-exclusive-expiry",
+      "steps": [
+        {
+          "operation": "cast",
+          "time": 1000,
+          "player": "local",
+          "instance": 1
+        },
+        {
+          "operation": "source",
+          "time": 1000,
+          "instance": 1,
+          "owner": "local"
+        },
+        {
+          "operation": "source",
+          "time": 5999,
+          "instance": 1,
+          "owner": "local"
+        },
+        {
+          "operation": "source",
+          "time": 6000,
+          "instance": 1,
+          "owner": null
+        }
+      ]
+    },
+    {
+      "id": "older-overlap-cast-disables-current-owner",
+      "steps": [
+        {
+          "operation": "cast",
+          "time": 1000,
+          "player": "local",
+          "instance": 1
+        },
+        {
+          "operation": "cast",
+          "time": 2000,
+          "player": "local",
+          "instance": 2
+        },
+        {
+          "operation": "source",
+          "time": 5999,
+          "instance": 2,
+          "owner": "local"
+        },
+        {
+          "operation": "source",
+          "time": 6000,
+          "instance": 1,
+          "owner": null
+        },
+        {
+          "operation": "source",
+          "time": 6000,
+          "instance": 2,
+          "owner": null
+        },
+        {
+          "operation": "cast",
+          "time": 6001,
+          "player": "local",
+          "instance": 3
+        },
+        {
+          "operation": "source",
+          "time": 6001,
+          "instance": 3,
+          "owner": "local"
+        },
+        {
+          "operation": "source",
+          "time": 7000,
+          "instance": 3,
+          "owner": null
+        }
+      ]
+    },
+    {
+      "id": "siren-timers-are-scoped-by-owner",
+      "steps": [
+        {
+          "operation": "cast",
+          "time": 1000,
+          "player": "local",
+          "instance": 1
+        },
+        {
+          "operation": "cast",
+          "time": 2000,
+          "player": "opponent",
+          "instance": 2
+        },
+        {
+          "operation": "source",
+          "time": 6000,
+          "instance": 1,
+          "owner": null
+        },
+        {
+          "operation": "source",
+          "time": 6000,
+          "instance": 2,
+          "owner": "opponent"
+        },
+        {
+          "operation": "source",
+          "time": 6999,
+          "instance": 2,
+          "owner": "opponent"
+        },
+        {
+          "operation": "source",
+          "time": 7000,
+          "instance": 2,
+          "owner": null
+        }
+      ]
+    }
+  ],
+  "sirenContact": [
+    {
+      "id": "siren-touching-boxes-and-affect-reentry",
+      "castAt": 1000,
+      "targetPosition": [
+        2.0,
+        0.0,
+        0.0
+      ],
+      "contacts": [
+        {
+          "time": 1000,
+          "event": {
+            "action": "hit",
+            "item": 24,
+            "playerId": "local",
+            "eventId": 2,
+            "atMs": 1000,
+            "position": [
+              2.0,
+              0.0,
+              0.0
+            ],
+            "targets": [
+              "enemy"
+            ],
+            "slots": [
+              -1,
+              -1
+            ],
+            "defense": null,
+            "defenseInstance": null
+          },
+          "protections": [],
+          "until": 3000
+        },
+        {
+          "time": 3000,
+          "event": {
+            "action": "hit",
+            "item": 24,
+            "playerId": "local",
+            "eventId": 3,
+            "atMs": 3000,
+            "position": [
+              2.0,
+              0.0,
+              0.0
+            ],
+            "targets": [
+              "enemy"
+            ],
+            "slots": [
+              -1,
+              -1
+            ],
+            "defense": null,
+            "defenseInstance": null
+          },
+          "protections": [],
+          "until": 5000
+        },
+        {
+          "time": 5999,
+          "event": {
+            "action": "hit",
+            "item": 24,
+            "playerId": "local",
+            "eventId": 4,
+            "atMs": 5999,
+            "position": [
+              2.0,
+              0.0,
+              0.0
+            ],
+            "targets": [
+              "enemy"
+            ],
+            "slots": [
+              -1,
+              -1
+            ],
+            "defense": null,
+            "defenseInstance": null
+          },
+          "protections": [],
+          "until": 7999
+        }
+      ]
+    },
+    {
+      "id": "siren-consumes-shield-before-same-tick-hit",
+      "castAt": 1000,
+      "targetPosition": [
+        2.0,
+        0.0,
+        0.0
+      ],
+      "protection": {
+        "item": 10,
+        "instance": 90,
+        "life": 2000
+      },
+      "contacts": [
+        {
+          "time": 1100,
+          "event": {
+            "action": "blocked",
+            "item": 24,
+            "playerId": "local",
+            "eventId": 2,
+            "atMs": 1100,
+            "position": [
+              2.0,
+              0.0,
+              0.0
+            ],
+            "targets": [
+              "enemy"
+            ],
+            "slots": [
+              -1,
+              -1
+            ],
+            "defense": 10,
+            "defenseInstance": 90
+          },
+          "protections": [],
+          "until": null
+        },
+        {
+          "time": 1100,
+          "event": {
+            "action": "hit",
+            "item": 24,
+            "playerId": "local",
+            "eventId": 3,
+            "atMs": 1100,
+            "position": [
+              2.0,
+              0.0,
+              0.0
+            ],
+            "targets": [
+              "enemy"
+            ],
+            "slots": [
+              -1,
+              -1
+            ],
+            "defense": null,
+            "defenseInstance": null
+          },
+          "protections": [],
+          "until": 3100
+        }
+      ]
+    },
+    {
+      "id": "siren-gold-shield-persists-until-expiration",
+      "castAt": 1000,
+      "targetPosition": [
+        2.0,
+        0.0,
+        0.0
+      ],
+      "protection": {
+        "item": 36,
+        "instance": 91,
+        "life": 4000
+      },
+      "contacts": [
+        {
+          "time": 1100,
+          "event": {
+            "action": "blocked",
+            "item": 24,
+            "playerId": "local",
+            "eventId": 2,
+            "atMs": 1100,
+            "position": [
+              2.0,
+              0.0,
+              0.0
+            ],
+            "targets": [
+              "enemy"
+            ],
+            "slots": [
+              -1,
+              -1
+            ],
+            "defense": 36,
+            "defenseInstance": 91
+          },
+          "protections": [
+            {
+              "player": "enemy",
+              "item": 36,
+              "instance": 91,
+              "until": 5000
+            }
+          ],
+          "until": null
+        },
+        {
+          "time": 4999,
+          "event": {
+            "action": "blocked",
+            "item": 24,
+            "playerId": "local",
+            "eventId": 3,
+            "atMs": 4999,
+            "position": [
+              2.0,
+              0.0,
+              0.0
+            ],
+            "targets": [
+              "enemy"
+            ],
+            "slots": [
+              -1,
+              -1
+            ],
+            "defense": 36,
+            "defenseInstance": 91
+          },
+          "protections": [
+            {
+              "player": "enemy",
+              "item": 36,
+              "instance": 91,
+              "until": 5000
+            }
+          ],
+          "until": null
+        },
+        {
+          "time": 5000,
+          "event": {
+            "action": "hit",
+            "item": 24,
+            "playerId": "local",
+            "eventId": 4,
+            "atMs": 5000,
+            "position": [
+              2.0,
+              0.0,
+              0.0
+            ],
+            "targets": [
+              "enemy"
+            ],
+            "slots": [
+              -1,
+              -1
+            ],
+            "defense": null,
+            "defenseInstance": null
+          },
+          "protections": [],
+          "until": 7000
+        }
+      ]
+    }
+  ],
+  "inventoryLock": [
+    {
+      "id": "infected-item-27-finite-inventory-lock",
+      "steps": [
+        {
+          "operation": "hit",
+          "time": 1000,
+          "item": 27,
+          "instance": 1
+        },
+        {
+          "operation": "inventory",
+          "time": 999,
+          "blocked": false
+        },
+        {
+          "operation": "inventory",
+          "time": 1000,
+          "blocked": true
+        },
+        {
+          "operation": "inventory",
+          "time": 5999,
+          "blocked": true
+        },
+        {
+          "operation": "inventory",
+          "time": 6000,
+          "blocked": false
+        },
+        {
+          "operation": "inventory",
+          "time": 8000,
+          "blocked": false
+        }
+      ]
+    },
+    {
+      "id": "infected-item-28-finite-inventory-lock",
+      "steps": [
+        {
+          "operation": "hit",
+          "time": 1000,
+          "item": 28,
+          "instance": 1
+        },
+        {
+          "operation": "inventory",
+          "time": 999,
+          "blocked": false
+        },
+        {
+          "operation": "inventory",
+          "time": 1000,
+          "blocked": true
+        },
+        {
+          "operation": "inventory",
+          "time": 5999,
+          "blocked": true
+        },
+        {
+          "operation": "inventory",
+          "time": 6000,
+          "blocked": false
+        },
+        {
+          "operation": "inventory",
+          "time": 8000,
+          "blocked": false
+        }
+      ]
+    },
+    {
+      "id": "infected-item-29-finite-inventory-lock",
+      "steps": [
+        {
+          "operation": "hit",
+          "time": 1000,
+          "item": 29,
+          "instance": 1
+        },
+        {
+          "operation": "inventory",
+          "time": 999,
+          "blocked": false
+        },
+        {
+          "operation": "inventory",
+          "time": 1000,
+          "blocked": true
+        },
+        {
+          "operation": "inventory",
+          "time": 5999,
+          "blocked": true
+        },
+        {
+          "operation": "inventory",
+          "time": 6000,
+          "blocked": false
+        },
+        {
+          "operation": "inventory",
+          "time": 8000,
+          "blocked": false
+        }
+      ]
+    },
+    {
+      "id": "infected-item-44-finite-inventory-lock",
+      "steps": [
+        {
+          "operation": "hit",
+          "time": 1000,
+          "item": 44,
+          "instance": 1
+        },
+        {
+          "operation": "inventory",
+          "time": 999,
+          "blocked": false
+        },
+        {
+          "operation": "inventory",
+          "time": 1000,
+          "blocked": true
+        },
+        {
+          "operation": "inventory",
+          "time": 5999,
+          "blocked": true
+        },
+        {
+          "operation": "inventory",
+          "time": 6000,
+          "blocked": false
+        },
+        {
+          "operation": "inventory",
+          "time": 8000,
+          "blocked": false
+        }
+      ]
+    },
+    {
+      "id": "inventory-lock-earliest-instance-exits-independently",
+      "steps": [
+        {
+          "operation": "hit",
+          "time": 1000,
+          "item": 27,
+          "instance": 1
+        },
+        {
+          "operation": "hit",
+          "time": 2000,
+          "item": 44,
+          "instance": 2
+        },
+        {
+          "operation": "inventory",
+          "time": 6000,
+          "blocked": true
+        },
+        {
+          "operation": "inventory",
+          "time": 6999,
+          "blocked": true
+        },
+        {
+          "operation": "inventory",
+          "time": 7000,
+          "blocked": false
+        }
+      ]
+    },
+    {
+      "id": "ordinary-water-bomb-has-no-post-affect-lock",
+      "steps": [
+        {
+          "operation": "hit",
+          "time": 1000,
+          "item": 9,
+          "instance": 1
+        },
+        {
+          "operation": "inventory",
+          "time": 1000,
+          "blocked": false
+        },
+        {
+          "operation": "inventory",
+          "time": 3000,
+          "blocked": false
+        }
+      ]
+    }
+  ],
+  "ufoCancel": [
+    {
+      "id": "emp-match-receiver-not-caster",
+      "targets": [
+        "first"
+      ],
+      "initial": {
+        "areas": [
+          {
+            "owner": "caster",
+            "target": "first",
+            "id": 1,
+            "until": 4000
+          },
+          {
+            "owner": "caster",
+            "target": "second",
+            "id": 2,
+            "until": 5000
+          },
+          {
+            "owner": "first",
+            "target": "third",
+            "id": 3,
+            "until": 4500
+          }
+        ],
+        "children": [
+          {
+            "target": "first",
+            "owner": "caster",
+            "id": 1,
+            "at": 1000,
+            "until": 2000
+          },
+          {
+            "target": "second",
+            "owner": "caster",
+            "id": 2,
+            "at": 1100,
+            "until": 2100
+          },
+          {
+            "target": "third",
+            "owner": "first",
+            "id": 3,
+            "at": 1200,
+            "until": 2200
+          }
+        ],
+        "shots": [
+          {
+            "item": 3,
+            "id": 3,
+            "targets": [
+              "first",
+              "second",
+              "first",
+              "third"
+            ]
+          },
+          {
+            "item": 26,
+            "id": 4,
+            "targets": [
+              "first",
+              "second"
+            ]
+          },
+          {
+            "item": 2,
+            "id": 5,
+            "targets": [
+              "first",
+              "second"
+            ]
+          },
+          {
+            "item": 4,
+            "id": 6,
+            "targets": [
+              "first",
+              "third"
+            ]
+          }
+        ]
+      },
+      "expected": {
+        "areas": [
+          {
+            "owner": "caster",
+            "target": "second",
+            "id": 2,
+            "until": 5000
+          },
+          {
+            "owner": "first",
+            "target": "third",
+            "id": 3,
+            "until": 4500
+          }
+        ],
+        "children": [
+          {
+            "target": "second",
+            "owner": "caster",
+            "id": 2,
+            "at": 1100,
+            "until": 2100
+          },
+          {
+            "target": "third",
+            "owner": "first",
+            "id": 3,
+            "at": 1200,
+            "until": 2200
+          }
+        ],
+        "shots": [
+          {
+            "item": 3,
+            "id": 3,
+            "targets": [
+              "second",
+              "third"
+            ]
+          },
+          {
+            "item": 26,
+            "id": 4,
+            "targets": [
+              "second"
+            ]
+          },
+          {
+            "item": 2,
+            "id": 5,
+            "targets": [
+              "first",
+              "second"
+            ]
+          },
+          {
+            "item": 4,
+            "id": 6,
+            "targets": [
+              "first",
+              "third"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "emp-clears-multiple-receivers",
+      "targets": [
+        "second",
+        "first",
+        "unknown"
+      ],
+      "initial": {
+        "areas": [
+          {
+            "owner": "caster",
+            "target": "first",
+            "id": 1,
+            "until": 4000
+          },
+          {
+            "owner": "caster",
+            "target": "second",
+            "id": 2,
+            "until": 5000
+          },
+          {
+            "owner": "first",
+            "target": "third",
+            "id": 3,
+            "until": 4500
+          }
+        ],
+        "children": [
+          {
+            "target": "first",
+            "owner": "caster",
+            "id": 1,
+            "at": 1000,
+            "until": 2000
+          },
+          {
+            "target": "second",
+            "owner": "caster",
+            "id": 2,
+            "at": 1100,
+            "until": 2100
+          },
+          {
+            "target": "third",
+            "owner": "first",
+            "id": 3,
+            "at": 1200,
+            "until": 2200
+          }
+        ],
+        "shots": [
+          {
+            "item": 3,
+            "id": 3,
+            "targets": [
+              "first",
+              "second",
+              "first",
+              "third"
+            ]
+          },
+          {
+            "item": 26,
+            "id": 4,
+            "targets": [
+              "first",
+              "second"
+            ]
+          },
+          {
+            "item": 2,
+            "id": 5,
+            "targets": [
+              "first",
+              "second"
+            ]
+          },
+          {
+            "item": 4,
+            "id": 6,
+            "targets": [
+              "first",
+              "third"
+            ]
+          }
+        ]
+      },
+      "expected": {
+        "areas": [
+          {
+            "owner": "first",
+            "target": "third",
+            "id": 3,
+            "until": 4500
+          }
+        ],
+        "children": [
+          {
+            "target": "third",
+            "owner": "first",
+            "id": 3,
+            "at": 1200,
+            "until": 2200
+          }
+        ],
+        "shots": [
+          {
+            "item": 3,
+            "id": 3,
+            "targets": [
+              "third"
+            ]
+          },
+          {
+            "item": 26,
+            "id": 4,
+            "targets": []
+          },
+          {
+            "item": 2,
+            "id": 5,
+            "targets": [
+              "first",
+              "second"
+            ]
+          },
+          {
+            "item": 4,
+            "id": 6,
+            "targets": [
+              "first",
+              "third"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "emp-empty-target-list",
+      "targets": [],
+      "initial": {
+        "areas": [
+          {
+            "owner": "caster",
+            "target": "first",
+            "id": 1,
+            "until": 4000
+          },
+          {
+            "owner": "caster",
+            "target": "second",
+            "id": 2,
+            "until": 5000
+          },
+          {
+            "owner": "first",
+            "target": "third",
+            "id": 3,
+            "until": 4500
+          }
+        ],
+        "children": [
+          {
+            "target": "first",
+            "owner": "caster",
+            "id": 1,
+            "at": 1000,
+            "until": 2000
+          },
+          {
+            "target": "second",
+            "owner": "caster",
+            "id": 2,
+            "at": 1100,
+            "until": 2100
+          },
+          {
+            "target": "third",
+            "owner": "first",
+            "id": 3,
+            "at": 1200,
+            "until": 2200
+          }
+        ],
+        "shots": [
+          {
+            "item": 3,
+            "id": 3,
+            "targets": [
+              "first",
+              "second",
+              "first",
+              "third"
+            ]
+          },
+          {
+            "item": 26,
+            "id": 4,
+            "targets": [
+              "first",
+              "second"
+            ]
+          },
+          {
+            "item": 2,
+            "id": 5,
+            "targets": [
+              "first",
+              "second"
+            ]
+          },
+          {
+            "item": 4,
+            "id": 6,
+            "targets": [
+              "first",
+              "third"
+            ]
+          }
+        ]
+      },
+      "expected": {
+        "areas": [
+          {
+            "owner": "caster",
+            "target": "first",
+            "id": 1,
+            "until": 4000
+          },
+          {
+            "owner": "caster",
+            "target": "second",
+            "id": 2,
+            "until": 5000
+          },
+          {
+            "owner": "first",
+            "target": "third",
+            "id": 3,
+            "until": 4500
+          }
+        ],
+        "children": [
+          {
+            "target": "first",
+            "owner": "caster",
+            "id": 1,
+            "at": 1000,
+            "until": 2000
+          },
+          {
+            "target": "second",
+            "owner": "caster",
+            "id": 2,
+            "at": 1100,
+            "until": 2100
+          },
+          {
+            "target": "third",
+            "owner": "first",
+            "id": 3,
+            "at": 1200,
+            "until": 2200
+          }
+        ],
+        "shots": [
+          {
+            "item": 3,
+            "id": 3,
+            "targets": [
+              "first",
+              "second",
+              "first",
+              "third"
+            ]
+          },
+          {
+            "item": 26,
+            "id": 4,
+            "targets": [
+              "first",
+              "second"
+            ]
+          },
+          {
+            "item": 2,
+            "id": 5,
+            "targets": [
+              "first",
+              "second"
+            ]
+          },
+          {
+            "item": 4,
+            "id": 6,
+            "targets": [
+              "first",
+              "third"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "emp-missing-ufo-state",
+      "targets": [
+        "second"
+      ],
+      "initial": {
+        "areas": [],
+        "children": [],
+        "shots": []
+      },
+      "expected": {
+        "areas": [],
+        "children": [],
+        "shots": []
+      }
+    }
+  ],
+  "ufoRadius": [
+    {
+      "id": "area-ufo-inclusive-radius",
+      "center": [
+        0,
+        0,
+        0
+      ],
+      "point": [
+        300,
+        0,
+        0
+      ],
+      "radius": 300,
+      "inside": true
+    },
+    {
+      "id": "area-ufo-outside-by-one-f32-step",
+      "center": [
+        0,
+        0,
+        0
+      ],
+      "point": [
+        300.0000305175781,
+        0,
+        0
+      ],
+      "radius": 300,
+      "inside": false
+    },
+    {
+      "id": "area-ufo-three-axis-contact",
+      "center": [
+        100,
+        -50,
+        12
+      ],
+      "point": [
+        102,
+        -47,
+        18
+      ],
+      "radius": 7,
+      "inside": true
+    },
+    {
+      "id": "area-ufo-three-axis-clearance",
+      "center": [
+        100,
+        -50,
+        12
+      ],
+      "point": [
+        102,
+        -47,
+        18
+      ],
+      "radius": 6.5,
+      "inside": false
+    },
+    {
+      "id": "area-ufo-exact-origin-at-zero-radius",
+      "center": [
+        500000,
+        -500000,
+        500000
+      ],
+      "point": [
+        500000,
+        -500000,
+        500000
+      ],
+      "radius": 0,
+      "inside": true
+    }
+  ],
+  "timedCast": [
+    {
+      "id": "shield-cast",
+      "item": 10,
+      "time": 1500,
+      "defenderKart": 0,
+      "protections": [],
+      "draws": [],
+      "protectionWindows": [
+        {
+          "player": "local",
+          "item": 10,
+          "instance": 1,
+          "until": 3500
+        }
+      ],
+      "expected": {
+        "slots": [
+          -1,
+          -1
+        ],
+        "protections": [
+          10
+        ],
+        "events": [
+          {
+            "action": "cast",
+            "item": 10,
+            "targets": [
+              "local"
+            ],
+            "at": 1500,
+            "instance": 1
+          }
+        ]
+      }
+    },
+    {
+      "id": "super-shield-cast",
+      "item": 18,
+      "time": 1500,
+      "defenderKart": 0,
+      "protections": [],
+      "draws": [],
+      "protectionWindows": [
+        {
+          "player": "local",
+          "item": 18,
+          "instance": 1,
+          "until": 3500
+        }
+      ],
+      "expected": {
+        "slots": [
+          -1,
+          -1
+        ],
+        "protections": [
+          18
+        ],
+        "events": [
+          {
+            "action": "cast",
+            "item": 18,
+            "targets": [
+              "local"
+            ],
+            "at": 1500,
+            "instance": 1
+          }
+        ]
+      }
+    },
+    {
+      "id": "gold-shield-cast",
+      "item": 36,
+      "time": 1500,
+      "defenderKart": 0,
+      "protections": [],
+      "draws": [],
+      "protectionWindows": [
+        {
+          "player": "local",
+          "item": 36,
+          "instance": 1,
+          "until": 5500
+        }
+      ],
+      "expected": {
+        "slots": [
+          -1,
+          -1
+        ],
+        "protections": [
+          36
+        ],
+        "events": [
+          {
+            "action": "cast",
+            "item": 36,
+            "targets": [
+              "local"
+            ],
+            "at": 1500,
+            "instance": 1
+          }
+        ]
+      }
+    },
+    {
+      "id": "water-angel-individual-cast",
+      "item": 11,
+      "time": 1500,
+      "defenderKart": 0,
+      "protections": [],
+      "draws": [],
+      "protectionWindows": [
+        {
+          "player": "local",
+          "item": 11,
+          "instance": 1,
+          "until": 5500
+        }
+      ],
+      "expected": {
+        "slots": [
+          -1,
+          -1
+        ],
+        "protections": [
+          11
+        ],
+        "events": [
+          {
+            "action": "cast",
+            "item": 11,
+            "targets": [
+              "local"
+            ],
+            "at": 1500,
+            "instance": 1
+          }
+        ]
+      }
+    },
+    {
+      "id": "water-angel-team-cast",
+      "item": 11,
+      "time": 1500,
+      "defenderKart": 0,
+      "protections": [],
+      "draws": [],
+      "team": true,
+      "protectionWindows": [
+        {
+          "player": "local",
+          "item": 11,
+          "instance": 1,
+          "until": 5500
+        },
+        {
+          "player": "ally",
+          "item": 11,
+          "instance": 1,
+          "until": 5500
+        }
+      ],
+      "expected": {
+        "slots": [
+          -1,
+          -1
+        ],
+        "protections": [
+          11,
+          11
+        ],
+        "events": [
+          {
+            "action": "cast",
+            "item": 11,
+            "targets": [
+              "local",
+              "ally"
+            ],
+            "at": 1500,
+            "instance": 1
+          }
+        ]
+      }
+    },
+    {
+      "id": "water-angel-excludes-finished-racers",
+      "item": 11,
+      "time": 1500,
+      "defenderKart": 0,
+      "protections": [],
+      "draws": [],
+      "team": true,
+      "finished": [
+        "enemy",
+        "ally"
+      ],
+      "protectionWindows": [
+        {
+          "player": "local",
+          "item": 11,
+          "instance": 1,
+          "until": 5500
+        }
+      ],
+      "expected": {
+        "slots": [
+          -1,
+          -1
+        ],
+        "protections": [
+          11
+        ],
+        "events": [
+          {
+            "action": "cast",
+            "item": 11,
+            "targets": [
+              "local"
+            ],
+            "at": 1500,
+            "instance": 1
+          }
+        ]
+      }
+    },
+    {
+      "id": "devil-original-cast",
+      "item": 2,
+      "time": 1500,
+      "due": 2500,
+      "defenderKart": 0,
+      "protections": [],
+      "draws": [],
+      "expected": {
+        "slots": [
+          -1,
+          -1
+        ],
+        "protections": [],
+        "events": [
+          {
+            "action": "cast",
+            "item": 2,
+            "targets": [
+              "enemy"
+            ],
+            "at": 1500
+          },
+          {
+            "action": "hit",
+            "item": 2,
+            "targets": [
+              "enemy"
+            ],
+            "at": 2500
+          }
+        ]
+      }
+    },
+    {
+      "id": "devil-reverse-cast",
+      "item": 23,
+      "time": 1500,
+      "due": 2500,
+      "defenderKart": 0,
+      "protections": [],
+      "draws": [],
+      "expected": {
+        "slots": [
+          -1,
+          -1
+        ],
+        "protections": [],
+        "events": [
+          {
+            "action": "cast",
+            "item": 23,
+            "targets": [
+              "enemy"
+            ],
+            "at": 1500
+          },
+          {
+            "action": "hit",
+            "item": 23,
+            "targets": [
+              "enemy"
+            ],
+            "at": 2500
+          }
+        ]
+      }
+    },
+    {
+      "id": "devil-regional-cast",
+      "item": 38,
+      "time": 1500,
+      "due": 2500,
+      "defenderKart": 0,
+      "protections": [],
+      "draws": [],
+      "expected": {
+        "slots": [
+          -1,
+          -1
+        ],
+        "protections": [],
+        "events": [
+          {
+            "action": "cast",
+            "item": 38,
+            "targets": [
+              "enemy"
+            ],
+            "at": 1500
+          },
+          {
+            "action": "hit",
+            "item": 38,
+            "targets": [
+              "enemy"
+            ],
+            "at": 2500
+          }
+        ]
+      }
+    },
+    {
+      "id": "devil-ordinary-shield-stays",
+      "item": 2,
+      "time": 1500,
+      "due": 2500,
+      "defenderKart": 0,
+      "protections": [
+        10
+      ],
+      "draws": [],
+      "expected": {
+        "slots": [
+          -1,
+          -1
+        ],
+        "protections": [
+          10
+        ],
+        "events": [
+          {
+            "action": "cast",
+            "item": 2,
+            "targets": [
+              "enemy"
+            ],
+            "at": 1500
+          },
+          {
+            "action": "hit",
+            "item": 2,
+            "targets": [
+              "enemy"
+            ],
+            "at": 2500
+          }
+        ]
+      }
+    },
+    {
+      "id": "devil-super-shield-stays",
+      "item": 23,
+      "time": 1500,
+      "due": 2500,
+      "defenderKart": 0,
+      "protections": [
+        18
+      ],
+      "draws": [],
+      "expected": {
+        "slots": [
+          -1,
+          -1
+        ],
+        "protections": [
+          18
+        ],
+        "events": [
+          {
+            "action": "cast",
+            "item": 23,
+            "targets": [
+              "enemy"
+            ],
+            "at": 1500
+          },
+          {
+            "action": "hit",
+            "item": 23,
+            "targets": [
+              "enemy"
+            ],
+            "at": 2500
+          }
+        ]
+      }
+    },
+    {
+      "id": "devil-independent-shield-blocks",
+      "item": 38,
+      "time": 1500,
+      "due": 2500,
+      "defenderKart": 0,
+      "protections": [
+        40
+      ],
+      "draws": [],
+      "expected": {
+        "slots": [
+          -1,
+          -1
+        ],
+        "protections": [
+          40
+        ],
+        "events": [
+          {
+            "action": "cast",
+            "item": 38,
+            "targets": [
+              "enemy"
+            ],
+            "at": 1500
+          },
+          {
+            "action": "blocked",
+            "item": 38,
+            "targets": [
+              "enemy"
+            ],
+            "at": 2500,
+            "defense": 40
+          }
+        ]
+      }
+    },
+    {
+      "id": "devil-independent-shield-priority",
+      "item": 2,
+      "time": 1500,
+      "due": 2500,
+      "defenderKart": 0,
+      "protections": [
+        10,
+        40
+      ],
+      "draws": [],
+      "expected": {
+        "slots": [
+          -1,
+          -1
+        ],
+        "protections": [
+          10,
+          40
+        ],
+        "events": [
+          {
+            "action": "cast",
+            "item": 2,
+            "targets": [
+              "enemy"
+            ],
+            "at": 1500
+          },
+          {
+            "action": "blocked",
+            "item": 2,
+            "targets": [
+              "enemy"
+            ],
+            "at": 2500,
+            "defense": 40
+          }
+        ]
+      }
+    },
+    {
+      "id": "devil-kart-escape-before-independent-shield",
+      "item": 23,
+      "time": 1500,
+      "due": 2500,
+      "defenderKart": 10075,
+      "protections": [
+        10,
+        40
+      ],
+      "draws": [
+        {
+          "limit": 100,
+          "value": 99
+        }
+      ],
+      "expected": {
+        "slots": [
+          -1,
+          -1
+        ],
+        "protections": [
+          10,
+          40
+        ],
+        "events": [
+          {
+            "action": "cast",
+            "item": 23,
+            "targets": [
+              "enemy"
+            ],
+            "at": 1500
+          },
+          {
+            "action": "blocked",
+            "item": 23,
+            "targets": [
+              "enemy"
+            ],
+            "at": 2500,
+            "response": {
+              "phase": "Escape",
+              "source": "kart"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "ufo-headband-success-skips-bonus-card-draw",
+      "item": 3,
+      "time": 1500,
+      "due": 3000,
+      "defenderKart": 0,
+      "defenderCharacter": 12010,
+      "defenderHeadBand": 13003,
+      "bonusCard": true,
+      "protections": [
+        10
+      ],
+      "draws": [
+        {
+          "limit": 100,
+          "value": 56
+        }
+      ],
+      "expected": {
+        "slots": [
+          -1,
+          -1
+        ],
+        "protections": [
+          10
+        ],
+        "events": [
+          {
+            "action": "cast",
+            "item": 3,
+            "targets": [
+              "enemy"
+            ],
+            "at": 1500,
+            "instance": 1
+          },
+          {
+            "action": "hit",
+            "item": 3,
+            "targets": [
+              "enemy"
+            ],
+            "at": 3000,
+            "instance": 1,
+            "gear": {
+              "kind": "headBand",
+              "success": true
+            }
+          }
+        ]
+      },
+      "protectionWindows": [
+        {
+          "player": "enemy",
+          "item": 10,
+          "instance": 100,
+          "until": 10500
+        }
+      ]
+    },
+    {
+      "id": "ufo-headband-miss-uses-bonus-card",
+      "item": 3,
+      "time": 1500,
+      "due": 3000,
+      "defenderKart": 0,
+      "defenderCharacter": 12010,
+      "defenderHeadBand": 13003,
+      "bonusCard": true,
+      "protections": [
+        10
+      ],
+      "draws": [
+        {
+          "limit": 100,
+          "value": 57
+        },
+        {
+          "limit": 100,
+          "value": 0
+        }
+      ],
+      "expected": {
+        "slots": [
+          -1,
+          -1
+        ],
+        "protections": [
+          10
+        ],
+        "events": [
+          {
+            "action": "cast",
+            "item": 3,
+            "targets": [
+              "enemy"
+            ],
+            "at": 1500,
+            "instance": 1
+          },
+          {
+            "action": "hit",
+            "item": 3,
+            "targets": [
+              "enemy"
+            ],
+            "at": 3000,
+            "instance": 1,
+            "gear": {
+              "kind": "headBand",
+              "success": false
+            },
+            "bonus": 12.0
+          }
+        ]
+      },
+      "protectionWindows": [
+        {
+          "player": "enemy",
+          "item": 10,
+          "instance": 100,
+          "until": 10500
+        }
+      ]
+    },
+    {
+      "id": "ufo-headband-miss-without-bonus-card",
+      "item": 3,
+      "time": 1500,
+      "due": 3000,
+      "defenderKart": 0,
+      "defenderCharacter": 12010,
+      "defenderHeadBand": 13003,
+      "bonusCard": false,
+      "protections": [
+        10
+      ],
+      "draws": [
+        {
+          "limit": 100,
+          "value": 57
+        }
+      ],
+      "expected": {
+        "slots": [
+          -1,
+          -1
+        ],
+        "protections": [
+          10
+        ],
+        "events": [
+          {
+            "action": "cast",
+            "item": 3,
+            "targets": [
+              "enemy"
+            ],
+            "at": 1500,
+            "instance": 1
+          },
+          {
+            "action": "hit",
+            "item": 3,
+            "targets": [
+              "enemy"
+            ],
+            "at": 3000,
+            "instance": 1,
+            "gear": {
+              "kind": "headBand",
+              "success": false
+            }
+          }
+        ]
+      },
+      "protectionWindows": [
+        {
+          "player": "enemy",
+          "item": 10,
+          "instance": 100,
+          "until": 10500
+        }
+      ]
+    }
+  ],
+  "magnetAim": [
+    {
+      "id": "magnet-aim-and-release",
+      "steps": [
+        {
+          "action": "aim-begin",
+          "expected": {
+            "action": "aim",
+            "item": 5,
+            "slots": [
+              10,
+              -1
+            ],
+            "targets": [],
+            "held": true,
+            "shots": 0
+          }
+        },
+        {
+          "action": "aim-release",
+          "expected": {
+            "action": "cast",
+            "item": 5,
+            "slots": [
+              10,
+              -1
+            ],
+            "targets": [
+              "enemy"
+            ],
+            "held": false,
+            "shots": 1
+          },
+          "targetId": "enemy"
+        }
+      ]
+    },
+    {
+      "id": "magnet-aim-cancel",
+      "steps": [
+        {
+          "action": "aim-begin",
+          "expected": {
+            "action": "aim",
+            "item": 5,
+            "slots": [
+              10,
+              -1
+            ],
+            "targets": [],
+            "held": true,
+            "shots": 0
+          }
+        },
+        {
+          "action": "aim-cancel",
+          "expected": {
+            "action": "sync",
+            "item": -1,
+            "slots": [
+              10,
+              -1
+            ],
+            "targets": [],
+            "held": false,
+            "shots": 0
+          }
+        }
+      ]
+    },
+    {
+      "id": "magnet-release-without-target",
+      "steps": [
+        {
+          "action": "aim-begin",
+          "expected": {
+            "action": "aim",
+            "item": 5,
+            "slots": [
+              10,
+              -1
+            ],
+            "targets": [],
+            "held": true,
+            "shots": 0
+          }
+        },
+        {
+          "action": "aim-release",
+          "expected": {
+            "action": "misfire",
+            "item": 5,
+            "slots": [
+              10,
+              -1
+            ],
+            "targets": [],
+            "held": false,
+            "shots": 0
+          }
+        }
+      ]
+    },
+    {
+      "id": "magnet-cannot-target-own-kart",
+      "steps": [
+        {
+          "action": "aim-begin",
+          "expected": {
+            "action": "aim",
+            "item": 5,
+            "slots": [
+              10,
+              -1
+            ],
+            "targets": [],
+            "held": true,
+            "shots": 0
+          }
+        },
+        {
+          "action": "aim-release",
+          "expected": {
+            "action": "misfire",
+            "item": 5,
+            "slots": [
+              10,
+              -1
+            ],
+            "targets": [],
+            "held": false,
+            "shots": 0
+          },
+          "targetId": "local"
+        }
+      ]
+    },
+    {
+      "id": "magnet-single-use-keeps-next-slot",
+      "steps": [
+        {
+          "action": "use",
+          "expected": {
+            "action": "cast",
+            "item": 5,
+            "slots": [
+              10,
+              -1
+            ],
+            "targets": [
+              "enemy"
+            ],
+            "held": false,
+            "shots": 1
+          },
+          "targetId": "enemy"
+        }
+      ]
+    }
+  ],
+  "mapContact": [
+    {
+      "id": "wind-map-contact",
+      "item": 25,
+      "at": 1000,
+      "position": [
+        0,
+        0,
+        0
+      ],
+      "radius": 8,
+      "kart": 0,
+      "shield": null,
+      "draws": [],
+      "expected": {
+        "action": "hit",
+        "item": 25,
+        "mapItem": 0,
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "targets": [
+          "local"
+        ],
+        "slots": [
+          10,
+          7
+        ],
+        "ready": 4500,
+        "protections": []
+      }
+    },
+    {
+      "id": "wind-contact-at-inclusive-radius",
+      "item": 25,
+      "at": 1000,
+      "position": [
+        8,
+        0,
+        0
+      ],
+      "radius": 8,
+      "kart": 0,
+      "shield": null,
+      "draws": [],
+      "expected": {
+        "action": "hit",
+        "item": 25,
+        "mapItem": 0,
+        "position": [
+          8,
+          0,
+          0
+        ],
+        "targets": [
+          "local"
+        ],
+        "slots": [
+          10,
+          7
+        ],
+        "ready": 4500,
+        "protections": []
+      }
+    },
+    {
+      "id": "wind-shield-immediate-disappear",
+      "item": 25,
+      "at": 1000,
+      "position": [
+        0,
+        0,
+        0
+      ],
+      "radius": 8,
+      "kart": 0,
+      "shield": 10,
+      "draws": [],
+      "expected": {
+        "action": "blocked",
+        "item": 25,
+        "mapItem": 0,
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "targets": [
+          "local"
+        ],
+        "slots": [
+          10,
+          7
+        ],
+        "ready": 4000,
+        "protections": [],
+        "defense": 10
+      }
+    },
+    {
+      "id": "wind-equipped-immunity",
+      "item": 25,
+      "at": 1000,
+      "position": [
+        0,
+        0,
+        0
+      ],
+      "radius": 8,
+      "kart": 10153,
+      "shield": null,
+      "draws": [
+        {
+          "limit": 100,
+          "value": 0
+        }
+      ],
+      "expected": {
+        "action": "blocked",
+        "item": 25,
+        "mapItem": 0,
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "targets": [
+          "local"
+        ],
+        "slots": [
+          10,
+          7
+        ],
+        "ready": 4000,
+        "protections": [],
+        "response": {
+          "phase": "Eat",
+          "source": "kart"
+        }
+      }
+    },
+    {
+      "id": "mine-contact-and-after-boost",
+      "item": 17,
+      "at": 1000,
+      "position": [
+        0,
+        0,
+        0
+      ],
+      "radius": 8,
+      "kart": 0,
+      "shield": null,
+      "draws": [],
+      "expected": {
+        "action": "hit",
+        "item": 17,
+        "mapItem": 0,
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "targets": [
+          "local"
+        ],
+        "slots": [
+          10,
+          7
+        ],
+        "ready": 5500,
+        "protections": []
+      }
+    },
+    {
+      "id": "mine-equipped-defense-after-coin-check",
+      "item": 17,
+      "at": 1000,
+      "position": [
+        0,
+        0,
+        0
+      ],
+      "radius": 8,
+      "kart": 10071,
+      "shield": null,
+      "draws": [
+        {
+          "limit": 100,
+          "value": 0
+        },
+        {
+          "limit": 100,
+          "value": 99
+        }
+      ],
+      "expected": {
+        "action": "blocked",
+        "item": 17,
+        "mapItem": 0,
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "targets": [
+          "local"
+        ],
+        "slots": [
+          10,
+          7
+        ],
+        "ready": 4000,
+        "protections": [],
+        "response": {
+          "phase": "Eat",
+          "source": "kart"
+        }
+      }
+    },
+    {
+      "id": "mine-eating-rewards-bonus-card",
+      "item": 17,
+      "at": 1000,
+      "position": [
+        0,
+        0,
+        0
+      ],
+      "radius": 8,
+      "kart": 10071,
+      "shield": null,
+      "draws": [
+        {
+          "limit": 100,
+          "value": 0
+        },
+        {
+          "limit": 100,
+          "value": 99
+        }
+      ],
+      "expected": {
+        "action": "blocked",
+        "item": 17,
+        "mapItem": 0,
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "targets": [
+          "local"
+        ],
+        "slots": [
+          10,
+          7
+        ],
+        "ready": 4000,
+        "protections": [],
+        "response": {
+          "phase": "Eat",
+          "source": "kart"
+        },
+        "bonus": 6
+      },
+      "character": 12016,
+      "bonusCard": true
+    }
+  ],
+  "areaContact": [
+    {
+      "id": "area-refresh-and-parent-expiry",
+      "sourceUntil": 1300,
+      "steps": [
+        {
+          "at": 1000,
+          "position": [
+            10,
+            0,
+            0
+          ],
+          "active": true,
+          "parents": 1,
+          "childUntil": 2000,
+          "hit": true
+        },
+        {
+          "at": 1099,
+          "position": [
+            10,
+            0,
+            0
+          ],
+          "active": true,
+          "parents": 1,
+          "childUntil": 2000,
+          "hit": false
+        },
+        {
+          "at": 1100,
+          "position": [
+            10,
+            0,
+            0
+          ],
+          "active": true,
+          "parents": 1,
+          "childUntil": 2100,
+          "hit": true
+        },
+        {
+          "at": 1200,
+          "position": [
+            10,
+            0,
+            0
+          ],
+          "active": false,
+          "parents": 1,
+          "childUntil": 2100,
+          "hit": false
+        },
+        {
+          "at": 1300,
+          "position": [
+            10,
+            0,
+            0
+          ],
+          "active": true,
+          "parents": 0,
+          "childUntil": 2100,
+          "hit": false
+        },
+        {
+          "at": 2099,
+          "position": [
+            10,
+            0,
+            0
+          ],
+          "active": true,
+          "parents": 0,
+          "childUntil": 2100,
+          "hit": false
+        },
+        {
+          "at": 2100,
+          "position": [
+            10,
+            0,
+            0
+          ],
+          "active": true,
+          "parents": 0,
+          "childUntil": 0,
+          "hit": false
+        }
+      ]
+    },
+    {
+      "id": "area-contact-moves-in-and-out",
+      "sourceUntil": 1400,
+      "steps": [
+        {
+          "at": 1000,
+          "position": [
+            11,
+            0,
+            0
+          ],
+          "active": true,
+          "parents": 1,
+          "childUntil": 0,
+          "hit": false
+        },
+        {
+          "at": 1050,
+          "position": [
+            10,
+            0,
+            0
+          ],
+          "active": true,
+          "parents": 1,
+          "childUntil": 2050,
+          "hit": true
+        },
+        {
+          "at": 1150,
+          "position": [
+            11,
+            0,
+            0
+          ],
+          "active": true,
+          "parents": 1,
+          "childUntil": 2050,
+          "hit": false
+        },
+        {
+          "at": 1250,
+          "position": [
+            9,
+            0,
+            0
+          ],
+          "active": true,
+          "parents": 1,
+          "childUntil": 2250,
+          "hit": true
+        },
+        {
+          "at": 1400,
+          "position": [
+            9,
+            0,
+            0
+          ],
+          "active": true,
+          "parents": 0,
+          "childUntil": 2250,
+          "hit": false
+        }
+      ]
+    }
+  ],
+  "blastWindows": [
+    {
+      "id": "rolling-water-late-contacts",
+      "item": 19,
+      "castAt": 1000,
+      "position": [
+        60,
+        0,
+        0
+      ],
+      "source": [
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        1,
+        0
+      ],
+      "basis": [
+        1,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        1
+      ],
+      "slots": [
+        10,
+        -1
+      ],
+      "steps": [
+        {
+          "at": 2999,
+          "local": [
+            100,
+            0,
+            0
+          ],
+          "enemy": [
+            100,
+            0,
+            0
+          ],
+          "hits": [],
+          "shots": 1
+        },
+        {
+          "at": 3000,
+          "local": [
+            100,
+            0,
+            0
+          ],
+          "enemy": [
+            100,
+            0,
+            0
+          ],
+          "hits": [],
+          "shots": 1
+        },
+        {
+          "at": 3050,
+          "local": [
+            100,
+            0,
+            0
+          ],
+          "enemy": [
+            60,
+            0,
+            0
+          ],
+          "hits": [
+            "enemy"
+          ],
+          "shots": 1
+        },
+        {
+          "at": 3100,
+          "local": [
+            60,
+            0,
+            0
+          ],
+          "enemy": [
+            60,
+            0,
+            0
+          ],
+          "hits": [
+            "local"
+          ],
+          "shots": 1
+        },
+        {
+          "at": 3150,
+          "local": [
+            60,
+            0,
+            0
+          ],
+          "enemy": [
+            60,
+            0,
+            0
+          ],
+          "hits": [],
+          "shots": 1
+        },
+        {
+          "at": 4000,
+          "local": [
+            60,
+            0,
+            0
+          ],
+          "enemy": [
+            60,
+            0,
+            0
+          ],
+          "hits": [],
+          "shots": 0
+        }
+      ]
+    },
+    {
+      "id": "rolling-cola-late-contacts",
+      "item": 22,
+      "castAt": 1000,
+      "position": [
+        60,
+        0,
+        0
+      ],
+      "source": [
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        1,
+        0
+      ],
+      "basis": [
+        1,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        1
+      ],
+      "slots": [
+        10,
+        -1
+      ],
+      "steps": [
+        {
+          "at": 2999,
+          "local": [
+            100,
+            0,
+            0
+          ],
+          "enemy": [
+            100,
+            0,
+            0
+          ],
+          "hits": [],
+          "shots": 1
+        },
+        {
+          "at": 3000,
+          "local": [
+            100,
+            0,
+            0
+          ],
+          "enemy": [
+            100,
+            0,
+            0
+          ],
+          "hits": [],
+          "shots": 1
+        },
+        {
+          "at": 3050,
+          "local": [
+            100,
+            0,
+            0
+          ],
+          "enemy": [
+            60,
+            0,
+            0
+          ],
+          "hits": [
+            "enemy"
+          ],
+          "shots": 1
+        },
+        {
+          "at": 3100,
+          "local": [
+            60,
+            0,
+            0
+          ],
+          "enemy": [
+            60,
+            0,
+            0
+          ],
+          "hits": [
+            "local"
+          ],
+          "shots": 1
+        },
+        {
+          "at": 3150,
+          "local": [
+            60,
+            0,
+            0
+          ],
+          "enemy": [
+            60,
+            0,
+            0
+          ],
+          "hits": [],
+          "shots": 1
+        },
+        {
+          "at": 4000,
+          "local": [
+            60,
+            0,
+            0
+          ],
+          "enemy": [
+            60,
+            0,
+            0
+          ],
+          "hits": [],
+          "shots": 0
+        }
+      ]
+    },
+    {
+      "id": "rolling-infected-late-contacts",
+      "item": 29,
+      "castAt": 1000,
+      "position": [
+        60,
+        0,
+        0
+      ],
+      "source": [
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        1,
+        0
+      ],
+      "basis": [
+        1,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        1
+      ],
+      "slots": [
+        10,
+        -1
+      ],
+      "steps": [
+        {
+          "at": 2999,
+          "local": [
+            100,
+            0,
+            0
+          ],
+          "enemy": [
+            100,
+            0,
+            0
+          ],
+          "hits": [],
+          "shots": 1
+        },
+        {
+          "at": 3000,
+          "local": [
+            100,
+            0,
+            0
+          ],
+          "enemy": [
+            100,
+            0,
+            0
+          ],
+          "hits": [],
+          "shots": 1
+        },
+        {
+          "at": 3050,
+          "local": [
+            100,
+            0,
+            0
+          ],
+          "enemy": [
+            60,
+            0,
+            0
+          ],
+          "hits": [
+            "enemy"
+          ],
+          "shots": 1
+        },
+        {
+          "at": 3100,
+          "local": [
+            60,
+            0,
+            0
+          ],
+          "enemy": [
+            60,
+            0,
+            0
+          ],
+          "hits": [
+            "local"
+          ],
+          "shots": 1
+        },
+        {
+          "at": 3150,
+          "local": [
+            60,
+            0,
+            0
+          ],
+          "enemy": [
+            60,
+            0,
+            0
+          ],
+          "hits": [],
+          "shots": 1
+        },
+        {
+          "at": 4000,
+          "local": [
+            60,
+            0,
+            0
+          ],
+          "enemy": [
+            60,
+            0,
+            0
+          ],
+          "hits": [],
+          "shots": 0
+        }
+      ]
+    },
+    {
+      "id": "timer-water-freezes-at-detonation",
+      "item": 13,
+      "castAt": 1000,
+      "position": [
+        60,
+        0,
+        0
+      ],
+      "timer": true,
+      "slots": [
+        10,
+        -1
+      ],
+      "steps": [
+        {
+          "at": 3999,
+          "local": [
+            60,
+            0,
+            0
+          ],
+          "enemy": [
+            100,
+            0,
+            0
+          ],
+          "hits": [],
+          "shots": 1
+        },
+        {
+          "at": 4000,
+          "local": [
+            60,
+            0,
+            0
+          ],
+          "enemy": [
+            100,
+            0,
+            0
+          ],
+          "hits": [
+            "local"
+          ],
+          "shots": 1,
+          "resolved": true
+        },
+        {
+          "at": 4050,
+          "local": [
+            100,
+            0,
+            0
+          ],
+          "enemy": [
+            60,
+            0,
+            0
+          ],
+          "hits": [
+            "enemy"
+          ],
+          "shots": 1
+        },
+        {
+          "at": 4100,
+          "local": [
+            60,
+            0,
+            0
+          ],
+          "enemy": [
+            60,
+            0,
+            0
+          ],
+          "hits": [],
+          "shots": 1
+        },
+        {
+          "at": 5000,
+          "local": [
+            60,
+            0,
+            0
+          ],
+          "enemy": [
+            60,
+            0,
+            0
+          ],
+          "hits": [],
+          "shots": 0
+        }
+      ]
+    },
+    {
+      "id": "timer-cola-freezes-at-detonation",
+      "item": 21,
+      "castAt": 1000,
+      "position": [
+        60,
+        0,
+        0
+      ],
+      "timer": true,
+      "slots": [
+        10,
+        -1
+      ],
+      "steps": [
+        {
+          "at": 3999,
+          "local": [
+            60,
+            0,
+            0
+          ],
+          "enemy": [
+            100,
+            0,
+            0
+          ],
+          "hits": [],
+          "shots": 1
+        },
+        {
+          "at": 4000,
+          "local": [
+            60,
+            0,
+            0
+          ],
+          "enemy": [
+            100,
+            0,
+            0
+          ],
+          "hits": [
+            "local"
+          ],
+          "shots": 1,
+          "resolved": true
+        },
+        {
+          "at": 4050,
+          "local": [
+            100,
+            0,
+            0
+          ],
+          "enemy": [
+            60,
+            0,
+            0
+          ],
+          "hits": [
+            "enemy"
+          ],
+          "shots": 1
+        },
+        {
+          "at": 4100,
+          "local": [
+            60,
+            0,
+            0
+          ],
+          "enemy": [
+            60,
+            0,
+            0
+          ],
+          "hits": [],
+          "shots": 1
+        },
+        {
+          "at": 5000,
+          "local": [
+            60,
+            0,
+            0
+          ],
+          "enemy": [
+            60,
+            0,
+            0
+          ],
+          "hits": [],
+          "shots": 0
+        }
+      ]
+    },
+    {
+      "id": "timer-infected-freezes-at-detonation",
+      "item": 28,
+      "castAt": 1000,
+      "position": [
+        60,
+        0,
+        0
+      ],
+      "timer": true,
+      "slots": [
+        10,
+        -1
+      ],
+      "steps": [
+        {
+          "at": 3999,
+          "local": [
+            60,
+            0,
+            0
+          ],
+          "enemy": [
+            100,
+            0,
+            0
+          ],
+          "hits": [],
+          "shots": 1
+        },
+        {
+          "at": 4000,
+          "local": [
+            60,
+            0,
+            0
+          ],
+          "enemy": [
+            100,
+            0,
+            0
+          ],
+          "hits": [
+            "local"
+          ],
+          "shots": 1,
+          "resolved": true
+        },
+        {
+          "at": 4050,
+          "local": [
+            100,
+            0,
+            0
+          ],
+          "enemy": [
+            60,
+            0,
+            0
+          ],
+          "hits": [
+            "enemy"
+          ],
+          "shots": 1
+        },
+        {
+          "at": 4100,
+          "local": [
+            60,
+            0,
+            0
+          ],
+          "enemy": [
+            60,
+            0,
+            0
+          ],
+          "hits": [],
+          "shots": 1
+        },
+        {
+          "at": 5000,
+          "local": [
+            60,
+            0,
+            0
+          ],
+          "enemy": [
+            60,
+            0,
+            0
+          ],
+          "hits": [],
+          "shots": 0
+        }
+      ]
+    },
+    {
+      "id": "timer-frost-freezes-at-detonation",
+      "item": 35,
+      "castAt": 1000,
+      "position": [
+        60,
+        0,
+        0
+      ],
+      "timer": true,
+      "slots": [
+        10,
+        -1
+      ],
+      "steps": [
+        {
+          "at": 3999,
+          "local": [
+            60,
+            0,
+            0
+          ],
+          "enemy": [
+            100,
+            0,
+            0
+          ],
+          "hits": [],
+          "shots": 1
+        },
+        {
+          "at": 4000,
+          "local": [
+            60,
+            0,
+            0
+          ],
+          "enemy": [
+            100,
+            0,
+            0
+          ],
+          "hits": [
+            "local"
+          ],
+          "shots": 1,
+          "resolved": true
+        },
+        {
+          "at": 4050,
+          "local": [
+            100,
+            0,
+            0
+          ],
+          "enemy": [
+            60,
+            0,
+            0
+          ],
+          "hits": [
+            "enemy"
+          ],
+          "shots": 1
+        },
+        {
+          "at": 4100,
+          "local": [
+            60,
+            0,
+            0
+          ],
+          "enemy": [
+            60,
+            0,
+            0
+          ],
+          "hits": [],
+          "shots": 1
+        },
+        {
+          "at": 5000,
+          "local": [
+            60,
+            0,
+            0
+          ],
+          "enemy": [
+            60,
+            0,
+            0
+          ],
+          "hits": [],
+          "shots": 0
+        }
+      ]
+    },
+    {
+      "id": "rolling-simultaneous-contacts-follow-roster",
+      "item": 19,
+      "castAt": 1000,
+      "position": [
+        60,
+        0,
+        0
+      ],
+      "source": [
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        1,
+        0
+      ],
+      "basis": [
+        1,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        1
+      ],
+      "slots": [
+        10,
+        -1
+      ],
+      "steps": [
+        {
+          "at": 3000,
+          "local": [
+            60,
+            0,
+            0
+          ],
+          "enemy": [
+            60,
+            0,
+            0
+          ],
+          "hits": [
+            "local",
+            "enemy"
+          ],
+          "shots": 1
+        },
+        {
+          "at": 3001,
+          "local": [
+            60,
+            0,
+            0
+          ],
+          "enemy": [
+            60,
+            0,
+            0
+          ],
+          "hits": [],
+          "shots": 1
+        },
+        {
+          "at": 4000,
+          "local": [
+            60,
+            0,
+            0
+          ],
+          "enemy": [
+            60,
+            0,
+            0
+          ],
+          "hits": [],
+          "shots": 0
+        }
+      ]
+    },
+    {
+      "id": "water-mine-triggers-and-deduplicates",
+      "item": 37,
+      "castAt": 0,
+      "position": [
+        0,
+        0,
+        0
+      ],
+      "slots": [
+        10,
+        -1
+      ],
+      "planted": true,
+      "due": 1000,
+      "until": 4000,
+      "steps": [
+        {
+          "at": 1000,
+          "local": [
+            3,
+            0,
+            0
+          ],
+          "enemy": [
+            11,
+            0,
+            0
+          ],
+          "hits": [],
+          "shots": 1,
+          "explodes": false
+        },
+        {
+          "at": 1100,
+          "local": [
+            2,
+            0,
+            0
+          ],
+          "enemy": [
+            11,
+            0,
+            0
+          ],
+          "hits": [
+            "local"
+          ],
+          "shots": 1,
+          "explodes": true
+        },
+        {
+          "at": 1200,
+          "local": [
+            2,
+            0,
+            0
+          ],
+          "enemy": [
+            10,
+            0,
+            0
+          ],
+          "hits": [
+            "enemy"
+          ],
+          "shots": 1,
+          "explodes": false
+        },
+        {
+          "at": 1250,
+          "local": [
+            2,
+            0,
+            0
+          ],
+          "enemy": [
+            10,
+            0,
+            0
+          ],
+          "hits": [],
+          "shots": 1,
+          "explodes": false
+        },
+        {
+          "at": 2100,
+          "local": [
+            2,
+            0,
+            0
+          ],
+          "enemy": [
+            10,
+            0,
+            0
+          ],
+          "hits": [],
+          "shots": 0,
+          "explodes": false
+        }
+      ]
+    },
+    {
+      "id": "route-bomb-consumes-the-first-blast",
+      "item": 9,
+      "castAt": 0,
+      "position": [
+        0,
+        0,
+        0
+      ],
+      "slots": [
+        10,
+        -1
+      ],
+      "planted": true,
+      "due": 1000,
+      "until": 2000,
+      "steps": [
+        {
+          "at": 1000,
+          "local": [
+            30,
+            0,
+            0
+          ],
+          "enemy": [
+            30,
+            0,
+            0
+          ],
+          "hits": [],
+          "shots": 1,
+          "explodes": false
+        },
+        {
+          "at": 1050,
+          "local": [
+            30,
+            0,
+            0
+          ],
+          "enemy": [
+            0,
+            0,
+            0
+          ],
+          "hits": [
+            "enemy"
+          ],
+          "shots": 0,
+          "explodes": false
+        },
+        {
+          "at": 1100,
+          "local": [
+            0,
+            0,
+            0
+          ],
+          "enemy": [
+            0,
+            0,
+            0
+          ],
+          "hits": [],
+          "shots": 0,
+          "explodes": false
+        }
+      ]
+    },
+    {
+      "id": "route-water-bomb-can-hit-its-own-caster",
+      "item": 9,
+      "castAt": 1000,
+      "position": [
+        200,
+        0,
+        0
+      ],
+      "slots": [
+        10,
+        -1
+      ],
+      "steps": [
+        {
+          "at": 1999,
+          "local": [
+            200,
+            0,
+            0
+          ],
+          "enemy": [
+            210,
+            0,
+            0
+          ],
+          "hits": [],
+          "shots": 1
+        },
+        {
+          "at": 2000,
+          "local": [
+            200,
+            0,
+            0
+          ],
+          "enemy": [
+            210,
+            0,
+            0
+          ],
+          "hits": [
+            "local",
+            "enemy"
+          ],
+          "shots": 0
+        },
+        {
+          "at": 2001,
+          "local": [
+            200,
+            0,
+            0
+          ],
+          "enemy": [
+            200,
+            0,
+            0
+          ],
+          "hits": [],
+          "shots": 0
+        }
+      ]
+    },
+    {
+      "id": "route-water-bomb-one-f32-step-outside-radius",
+      "item": 9,
+      "castAt": 1000,
+      "position": [
+        200,
+        0,
+        0
+      ],
+      "slots": [
+        10,
+        -1
+      ],
+      "steps": [
+        {
+          "at": 2000,
+          "local": [
+            210.00001525878906,
+            0,
+            0
+          ],
+          "enemy": [
+            210,
+            0,
+            0
+          ],
+          "hits": [
+            "enemy"
+          ],
+          "shots": 0
+        }
+      ]
+    },
+    {
+      "id": "route-cola-bomb-hits-without-inventory-lock",
+      "item": 20,
+      "castAt": 1000,
+      "position": [
+        200,
+        0,
+        0
+      ],
+      "slots": [
+        10,
+        -1
+      ],
+      "steps": [
+        {
+          "at": 1999,
+          "local": [
+            200,
+            0,
+            0
+          ],
+          "enemy": [
+            210,
+            0,
+            0
+          ],
+          "hits": [],
+          "shots": 1,
+          "locked": false
+        },
+        {
+          "at": 2000,
+          "local": [
+            200,
+            0,
+            0
+          ],
+          "enemy": [
+            210,
+            0,
+            0
+          ],
+          "hits": [
+            "local",
+            "enemy"
+          ],
+          "shots": 0,
+          "locked": false
+        }
+      ]
+    },
+    {
+      "id": "route-infected-bomb-unlocks-the-next-slot-after-self-hit",
+      "item": 27,
+      "castAt": 1000,
+      "position": [
+        200,
+        0,
+        0
+      ],
+      "slots": [
+        10,
+        -1
+      ],
+      "steps": [
+        {
+          "at": 1999,
+          "local": [
+            200,
+            0,
+            0
+          ],
+          "enemy": [
+            211,
+            0,
+            0
+          ],
+          "hits": [],
+          "shots": 1,
+          "locked": false
+        },
+        {
+          "at": 2000,
+          "local": [
+            200,
+            0,
+            0
+          ],
+          "enemy": [
+            211,
+            0,
+            0
+          ],
+          "hits": [
+            "local"
+          ],
+          "shots": 0,
+          "locked": true
+        },
+        {
+          "at": 6999,
+          "local": [
+            200,
+            0,
+            0
+          ],
+          "enemy": [
+            211,
+            0,
+            0
+          ],
+          "hits": [],
+          "shots": 0,
+          "locked": true
+        },
+        {
+          "at": 7000,
+          "local": [
+            200,
+            0,
+            0
+          ],
+          "enemy": [
+            211,
+            0,
+            0
+          ],
+          "hits": [],
+          "shots": 0,
+          "locked": false,
+          "nextShield": {
+            "player": "local",
+            "item": 10,
+            "instance": 3,
+            "until": 9000
+          }
+        }
+      ]
+    },
+    {
+      "id": "route-snow-bomb-cannot-hit-at-the-end-of-set",
+      "item": 34,
+      "castAt": 1000,
+      "position": [
+        200,
+        0,
+        0
+      ],
+      "slots": [
+        10,
+        -1
+      ],
+      "steps": [
+        {
+          "at": 2000,
+          "local": [
+            211,
+            0,
+            0
+          ],
+          "enemy": [
+            211,
+            0,
+            0
+          ],
+          "hits": [],
+          "shots": 1,
+          "locked": false
+        },
+        {
+          "at": 2999,
+          "local": [
+            211,
+            0,
+            0
+          ],
+          "enemy": [
+            211,
+            0,
+            0
+          ],
+          "hits": [],
+          "shots": 1,
+          "locked": false
+        },
+        {
+          "at": 3000,
+          "local": [
+            200,
+            0,
+            0
+          ],
+          "enemy": [
+            210,
+            0,
+            0
+          ],
+          "hits": [],
+          "shots": 0,
+          "locked": false
+        }
+      ]
+    },
+    {
+      "id": "route-pumpkin-bomb-late-self-hit-starts-its-own-inventory-lock",
+      "item": 44,
+      "castAt": 1000,
+      "position": [
+        200,
+        0,
+        0
+      ],
+      "slots": [
+        10,
+        -1
+      ],
+      "steps": [
+        {
+          "at": 2000,
+          "local": [
+            211,
+            0,
+            0
+          ],
+          "enemy": [
+            211,
+            0,
+            0
+          ],
+          "hits": [],
+          "shots": 1,
+          "locked": false
+        },
+        {
+          "at": 2999,
+          "local": [
+            200,
+            0,
+            0
+          ],
+          "enemy": [
+            211,
+            0,
+            0
+          ],
+          "hits": [
+            "local"
+          ],
+          "shots": 0,
+          "locked": true
+        },
+        {
+          "at": 7998,
+          "local": [
+            200,
+            0,
+            0
+          ],
+          "enemy": [
+            211,
+            0,
+            0
+          ],
+          "hits": [],
+          "shots": 0,
+          "locked": true
+        },
+        {
+          "at": 7999,
+          "local": [
+            200,
+            0,
+            0
+          ],
+          "enemy": [
+            211,
+            0,
+            0
+          ],
+          "hits": [],
+          "shots": 0,
+          "locked": false,
+          "nextShield": {
+            "player": "local",
+            "item": 10,
+            "instance": 3,
+            "until": 9999
+          }
+        }
+      ]
+    }
+  ],
+  "groundContact": [
+    {
+      "id": "mine-chooses-first-contact-only",
+      "item": 17,
+      "local": [
+        0,
+        0,
+        0
+      ],
+      "enemy": [
+        0,
+        0,
+        0
+      ],
+      "targets": [
+        "local"
+      ]
+    },
+    {
+      "id": "duck-mine-chooses-first-contact-only",
+      "item": 45,
+      "local": [
+        0,
+        0,
+        0
+      ],
+      "enemy": [
+        0,
+        0,
+        0
+      ],
+      "targets": [
+        "local"
+      ]
+    },
+    {
+      "id": "mine-skips-first-racer-outside-radius",
+      "item": 17,
+      "local": [
+        100,
+        0,
+        0
+      ],
+      "enemy": [
+        0,
+        0,
+        0
+      ],
+      "targets": [
+        "enemy"
+      ]
+    }
+  ],
+  "enchant": [
+    {
+      "id": "enchant-defense-rolled-devil",
+      "operation": "defense",
+      "tunes": [{ "groupId": 104, "tier": 1 }],
+      "item": 2,
+      "context": "itemGame",
+      "draws": [{ "limit": 100, "value": 99 }],
+      "expected": { "phase": "Escape" }
+    },
+    {
+      "id": "enchant-defense-rolled-drr-mine",
+      "operation": "defense",
+      "tunes": [{ "groupId": 104, "tier": 1 }],
+      "item": 23,
+      "context": "itemGame",
+      "draws": [{ "limit": 100, "value": 99 }],
+      "expected": { "phase": "Escape" }
+    },
+    {
+      "id": "enchant-defense-rolled-new-devil",
+      "operation": "defense",
+      "tunes": [{ "groupId": 104, "tier": 1 }],
+      "item": 38,
+      "context": "itemGame",
+      "draws": [{ "limit": 100, "value": 99 }],
+      "expected": { "phase": "Escape" }
+    },
+    {
+      "id": "enchant-devil-defense-does-not-block-rockets",
+      "operation": "defense",
+      "tunes": [{ "groupId": 104, "tier": 1 }],
+      "item": 7,
+      "context": "itemGame",
+      "draws": [],
+      "expected": { "phase": null }
+    },
+    {
+      "id": "enchant-devil-defense-does-not-block-special-skills",
+      "operation": "defense",
+      "tunes": [{ "groupId": 104, "tier": 1 }],
+      "item": -1,
+      "context": "itemGame",
+      "draws": [],
+      "expected": { "phase": null }
+    },
+    {
+      "id": "enchant-defense-rolled-water-fly-escape",
+      "operation": "defense",
+      "tunes": [{ "groupId": 116, "tier": 1 }],
+      "item": 4,
+      "context": "itemGame",
+      "draws": [{ "limit": 100, "value": 99 }],
+      "expected": { "phase": "EscapeAffect" }
+    },
+    {
+      "id": "enchant-shield-water-bomb-tier2",
+      "operation": "shield",
+      "tunes": [
+        {
+          "groupId": 1,
+          "tier": 3
+        },
+        {
+          "groupId": 101,
+          "tier": 2
+        }
+      ],
+      "item": 9,
+      "context": "itemGame",
+      "draws": [
+        {
+          "limit": 100,
+          "value": 10
+        }
+      ],
+      "expected": {
+        "blocked": true
+      }
+    },
+    {
+      "id": "enchant-shield-tune-order-second-roll",
+      "operation": "shield",
+      "tunes": [
+        {
+          "groupId": 101,
+          "tier": 1
+        },
+        {
+          "groupId": 120,
+          "tier": 1
+        }
+      ],
+      "item": 9,
+      "context": "aiGame",
+      "draws": [
+        {
+          "limit": 100,
+          "value": 15
+        },
+        {
+          "limit": 100,
+          "value": 20
+        }
+      ],
+      "expected": {
+        "blocked": true
+      }
+    },
+    {
+      "id": "enchant-shield-ai-only-gated-in-item-game",
+      "operation": "shield",
+      "tunes": [
+        {
+          "groupId": 119,
+          "tier": 3
+        }
+      ],
+      "item": 4,
+      "context": "itemGame",
+      "draws": [],
+      "expected": {
+        "blocked": false
+      }
+    },
+    {
+      "id": "enchant-water-escape-water-bomb",
+      "operation": "defense",
+      "tunes": [
+        {
+          "groupId": 116,
+          "tier": 1
+        }
+      ],
+      "item": 9,
+      "context": "itemGame",
+      "draws": [
+        {
+          "limit": 100,
+          "value": 0
+        }
+      ],
+      "expected": {
+        "phase": "EscapeAffect"
+      }
+    },
+    {
+      "id": "enchant-water-escape-ignores-unauthored-tier",
+      "operation": "waterEscape",
+      "tunes": [
+        {
+          "groupId": 116,
+          "tier": 3
+        }
+      ],
+      "item": 9,
+      "context": "itemGame",
+      "draws": [],
+      "expected": {
+        "escaped": false
+      }
+    },
+    {
+      "id": "enchant-acquire-rocket-to-gold",
+      "operation": "acquire",
+      "tunes": [
+        {
+          "groupId": 111,
+          "tier": 3
+        }
+      ],
+      "item": 7,
+      "context": "itemGame",
+      "draws": [
+        {
+          "limit": 100,
+          "value": 0
+        }
+      ],
+      "expected": {
+        "gain": 32
+      }
+    },
+    {
+      "id": "enchant-fired-banana-booster",
+      "operation": "fired",
+      "tunes": [
+        {
+          "groupId": 109,
+          "tier": 3
+        }
+      ],
+      "item": 8,
+      "context": "itemGame",
+      "draws": [
+        {
+          "limit": 100,
+          "value": 0
+        }
+      ],
+      "expected": {
+        "gain": 6
+      }
+    },
+    {
+      "id": "enchant-firing-magnet-booster",
+      "operation": "firing",
+      "tunes": [
+        {
+          "groupId": 108,
+          "tier": 2
+        }
+      ],
+      "item": 5,
+      "context": "itemGame",
+      "draws": [
+        {
+          "limit": 100,
+          "value": 24
+        }
+      ],
+      "expected": {
+        "gain": 6
+      }
+    },
+    {
+      "id": "enchant-cube-lucci-tier2",
+      "operation": "coin",
+      "tunes": [
+        {
+          "groupId": 103,
+          "tier": 2
+        }
+      ],
+      "item": 0,
+      "context": "itemGame",
+      "draws": [
+        {
+          "limit": 100,
+          "value": 10
+        }
+      ],
+      "expected": {
+        "coins": 20
+      }
+    },
+    {
+      "id": "enchant-two-rocket",
+      "operation": "twoRocket",
+      "tunes": [
+        {
+          "groupId": 117,
+          "tier": 3
+        }
+      ],
+      "item": 7,
+      "context": "itemGame",
+      "draws": [],
+      "expected": {
+        "count": 2
+      }
+    },
+    {
+      "id": "enchant-two-rocket-ignores-unauthored-tier",
+      "operation": "twoRocket",
+      "tunes": [
+        {
+          "groupId": 117,
+          "tier": 1
+        }
+      ],
+      "item": 7,
+      "context": "itemGame",
+      "draws": [],
+      "expected": {
+        "count": 1
+      }
+    },
+    {
+      "id": "enchant-two-rocket-absent",
+      "operation": "twoRocket",
+      "tunes": [],
+      "item": 7,
+      "context": "itemGame",
+      "draws": [],
+      "expected": {
+        "count": 1
+      }
+    },
+    {
+      "id": "enchant-defense-tune-order-water-escape",
+      "operation": "shield",
+      "tunes": [
+        {
+          "groupId": 1,
+          "tier": 3
+        },
+        {
+          "groupId": 101,
+          "tier": 2
+        },
+        {
+          "groupId": 116,
+          "tier": 1
+        }
+      ],
+      "item": 9,
+      "context": "itemGame",
+      "draws": [
+        {
+          "limit": 100,
+          "value": 15
+        },
+        {
+          "limit": 100,
+          "value": 0
+        }
+      ],
+      "expected": {
+        "blocked": true
+      }
+    }
+  ]
+}

@@ -1,0 +1,25 @@
+[package]
+name = "openkart-native-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Pure NativeUI tree, layout, paint, text, widget, and dialect engine"
+
+[lib]
+crate-type = ["rlib"]
+
+[features]
+default = []
+wasm-js-math = ["dep:js-sys"]
+
+[dependencies]
+bevy_ecs = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys = { version = "=0.3.107", optional = true }
+
+[lints]
+workspace = true

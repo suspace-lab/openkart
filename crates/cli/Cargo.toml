@@ -1,0 +1,17 @@
+[package]
+name = "openkart-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "openkart"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4.5", features = ["derive"] }
+openkart-runtime = { path = "../runtime" }
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml.workspace = true

@@ -1,0 +1,227 @@
+{
+  "scope": "Finite original P872 arithmetic prefix 8fa259..8fa26d including complete original truncation helper86d3f4. Explicit old/next duration, elapsed, caller frame and declared PCW24/53/64; not actual process FPCW or animation lifecycle. Production expectation is compared only to declared PCW24 samples, consistent with original device creation flags and the Direct3D default contract, without claiming captured main-thread CW.",
+  "analysisArtifactSHA256": "fbd6eeca74f87e0386901d46727012b973e712669701790c96f08b35758d3861",
+  "sourceExeSHA256": "19f5c645c0722ab74184950bf2a7003efb7cbf7ca18aaea84ace9056574389dd",
+  "contracts": [
+    {
+      "address": "0x8fa259",
+      "length": 20,
+      "sha256": "85632820a16022feb76cb14049df9450675b25f15858a2312b1b87e320a9637b"
+    },
+    {
+      "address": "0x86d3f4",
+      "length": 117,
+      "sha256": "5333b186c02836974c6f792303aeb2c00d856316b93ccbbe65f51def6ae661b4"
+    },
+    {
+      "address": "0x9d46c4",
+      "length": 4,
+      "sha256": "e00e5eb9444182f352323374ef4e08ebcb784725fdd4fd612d7730540b3e0c8c"
+    }
+  ],
+  "cases": [
+    {
+      "declaredControlWord": "0x7f",
+      "oldDuration": 666,
+      "nextDuration": 666,
+      "elapsed": 166,
+      "reverseElapsed": 500,
+      "reached": "0x8fa26d",
+      "controlWordAfter": "0x7f"
+    },
+    {
+      "declaredControlWord": "0x7f",
+      "oldDuration": 666,
+      "nextDuration": 666,
+      "elapsed": 0,
+      "reverseElapsed": 666,
+      "reached": "0x8fa26d",
+      "controlWordAfter": "0x7f"
+    },
+    {
+      "declaredControlWord": "0x7f",
+      "oldDuration": 666,
+      "nextDuration": 666,
+      "elapsed": 665,
+      "reverseElapsed": 0,
+      "reached": "0x8fa26d",
+      "controlWordAfter": "0x7f"
+    },
+    {
+      "declaredControlWord": "0x7f",
+      "oldDuration": 700,
+      "nextDuration": 1000,
+      "elapsed": 175,
+      "reverseElapsed": 750,
+      "reached": "0x8fa26d",
+      "controlWordAfter": "0x7f"
+    },
+    {
+      "declaredControlWord": "0x7f",
+      "oldDuration": 1000,
+      "nextDuration": 700,
+      "elapsed": 100,
+      "reverseElapsed": 630,
+      "reached": "0x8fa26d",
+      "controlWordAfter": "0x7f"
+    },
+    {
+      "declaredControlWord": "0x7f",
+      "oldDuration": 700,
+      "nextDuration": 666,
+      "elapsed": 166,
+      "reverseElapsed": 508,
+      "reached": "0x8fa26d",
+      "controlWordAfter": "0x7f"
+    },
+    {
+      "declaredControlWord": "0x27f",
+      "oldDuration": 666,
+      "nextDuration": 666,
+      "elapsed": 166,
+      "reverseElapsed": 499,
+      "reached": "0x8fa26d",
+      "controlWordAfter": "0x27f"
+    },
+    {
+      "declaredControlWord": "0x27f",
+      "oldDuration": 666,
+      "nextDuration": 666,
+      "elapsed": 0,
+      "reverseElapsed": 666,
+      "reached": "0x8fa26d",
+      "controlWordAfter": "0x27f"
+    },
+    {
+      "declaredControlWord": "0x27f",
+      "oldDuration": 666,
+      "nextDuration": 666,
+      "elapsed": 665,
+      "reverseElapsed": 1,
+      "reached": "0x8fa26d",
+      "controlWordAfter": "0x27f"
+    },
+    {
+      "declaredControlWord": "0x27f",
+      "oldDuration": 700,
+      "nextDuration": 1000,
+      "elapsed": 175,
+      "reverseElapsed": 750,
+      "reached": "0x8fa26d",
+      "controlWordAfter": "0x27f"
+    },
+    {
+      "declaredControlWord": "0x27f",
+      "oldDuration": 1000,
+      "nextDuration": 700,
+      "elapsed": 100,
+      "reverseElapsed": 630,
+      "reached": "0x8fa26d",
+      "controlWordAfter": "0x27f"
+    },
+    {
+      "declaredControlWord": "0x27f",
+      "oldDuration": 700,
+      "nextDuration": 666,
+      "elapsed": 166,
+      "reverseElapsed": 508,
+      "reached": "0x8fa26d",
+      "controlWordAfter": "0x27f"
+    },
+    {
+      "declaredControlWord": "0x37f",
+      "oldDuration": 666,
+      "nextDuration": 666,
+      "elapsed": 166,
+      "reverseElapsed": 500,
+      "reached": "0x8fa26d",
+      "controlWordAfter": "0x37f"
+    },
+    {
+      "declaredControlWord": "0x37f",
+      "oldDuration": 666,
+      "nextDuration": 666,
+      "elapsed": 0,
+      "reverseElapsed": 666,
+      "reached": "0x8fa26d",
+      "controlWordAfter": "0x37f"
+    },
+    {
+      "declaredControlWord": "0x37f",
+      "oldDuration": 666,
+      "nextDuration": 666,
+      "elapsed": 665,
+      "reverseElapsed": 0,
+      "reached": "0x8fa26d",
+      "controlWordAfter": "0x37f"
+    },
+    {
+      "declaredControlWord": "0x37f",
+      "oldDuration": 700,
+      "nextDuration": 1000,
+      "elapsed": 175,
+      "reverseElapsed": 750,
+      "reached": "0x8fa26d",
+      "controlWordAfter": "0x37f"
+    },
+    {
+      "declaredControlWord": "0x37f",
+      "oldDuration": 1000,
+      "nextDuration": 700,
+      "elapsed": 100,
+      "reverseElapsed": 630,
+      "reached": "0x8fa26d",
+      "controlWordAfter": "0x37f"
+    },
+    {
+      "declaredControlWord": "0x37f",
+      "oldDuration": 700,
+      "nextDuration": 666,
+      "elapsed": 166,
+      "reverseElapsed": 508,
+      "reached": "0x8fa26d",
+      "controlWordAfter": "0x37f"
+    }
+  ],
+  "deviceCreate": {
+    "scope": "Original main-module device-create static call chain only. First call pushes behavior flags0x80; failure fallback pushes0x20. Neither contains FPU-preserve bit0x2. Captured IAT target is inside retained d3d9 module, not an observation of current thread CW or runtime device creation.",
+    "analysisArtifactSHA256": "fbd6eeca74f87e0386901d46727012b973e712669701790c96f08b35758d3861",
+    "contracts": [
+      {
+        "label": "device-create",
+        "address": "0x8e1dd0",
+        "length": 132,
+        "sha256": "1488c58440139ab5a47fc2c24812fe84bb928ef9bfae24b98e4e08a0c8573e53"
+      },
+      {
+        "label": "d3d-create",
+        "address": "0x8e1690",
+        "length": 72,
+        "sha256": "cdf6e90bb7b17e6ec51480bba8bfb8a9fbcbb08f5a3b8a8f867a900d5b226577"
+      },
+      {
+        "label": "reverse-prefix",
+        "address": "0x8fa202",
+        "length": 107,
+        "sha256": "ee86da4abf963621f71b2721fa16245a702860ed8c33a4fc75104182236415de"
+      },
+      {
+        "label": "duration-getter",
+        "address": "0x60b860",
+        "length": 17,
+        "sha256": "d3bc3e852e9ca92d62e0d140c341815bf8b7b6e7b043f9f8b0a5c45665694124"
+      }
+    ],
+    "behaviorFlags": [
+      128,
+      32
+    ],
+    "fpuPreserveMask": 2,
+    "direct3DDefault": "single precision round-to-nearest per Microsoft D3DCREATE; actual native main-thread CW and subsequent changes remain unobserved",
+    "reference": {
+      "title": "Microsoft Learn D3DCREATE",
+      "url": "https://learn.microsoft.com/en-us/windows/win32/direct3d9/d3dcreate",
+      "supports": "Without FPU_PRESERVE Direct3D defaults to single-precision round-to-nearest. Does not prove live P872 main-thread CW or every later change."
+    }
+  }
+}

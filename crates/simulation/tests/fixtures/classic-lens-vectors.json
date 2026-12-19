@@ -1,0 +1,180 @@
+{
+  "schema": 1,
+  "scope": "Classic lens transform and rail interpolation vectors with explicit state, animation-slot, motion-mode, and tick inputs.",
+  "ticks": [
+    434179670,
+    434179686,
+    434179702,
+    434180702
+  ],
+  "cases": [
+    {
+      "label": "classic-state-0-slot-0-motion-0",
+      "nativeState": 0,
+      "webState": 0,
+      "animationSlot": 0,
+      "motionMode": 0,
+      "frames": [
+        {
+          "fov": 75.0
+        },
+        {
+          "fov": 75.0
+        },
+        {
+          "fov": 75.0
+        },
+        {
+          "fov": 75.0
+        }
+      ]
+    },
+    {
+      "label": "classic-state-3-slot-0-motion-0",
+      "nativeState": 1,
+      "webState": 3,
+      "animationSlot": 0,
+      "motionMode": 0,
+      "frames": [
+        {
+          "fov": 75.0
+        },
+        {
+          "fov": 75.56000518798828
+        },
+        {
+          "fov": 76.11104583740234
+        },
+        {
+          "fov": 110.0
+        }
+      ]
+    },
+    {
+      "label": "classic-state-3-slot-1-motion-0",
+      "nativeState": 1,
+      "webState": 3,
+      "animationSlot": 1,
+      "motionMode": 0,
+      "frames": [
+        {
+          "fov": 75.0
+        },
+        {
+          "fov": 75.0
+        },
+        {
+          "fov": 75.0
+        },
+        {
+          "fov": 75.0
+        }
+      ]
+    },
+    {
+      "label": "classic-state-3-slot-2-motion-0",
+      "nativeState": 1,
+      "webState": 3,
+      "animationSlot": 2,
+      "motionMode": 0,
+      "frames": [
+        {
+          "fov": 75.0
+        },
+        {
+          "fov": 75.56000518798828
+        },
+        {
+          "fov": 76.11104583740234
+        },
+        {
+          "fov": 110.0
+        }
+      ]
+    },
+    {
+      "label": "classic-state-4-slot-1-motion-0",
+      "nativeState": 2,
+      "webState": 4,
+      "animationSlot": 1,
+      "motionMode": 0,
+      "frames": [
+        {
+          "fov": 75.0
+        },
+        {
+          "fov": 75.0
+        },
+        {
+          "fov": 75.0
+        },
+        {
+          "fov": 75.0
+        }
+      ]
+    },
+    {
+      "label": "classic-state-2-slot-1-motion-0",
+      "nativeState": 3,
+      "webState": 2,
+      "animationSlot": 1,
+      "motionMode": 0,
+      "frames": [
+        {
+          "fov": 75.0
+        },
+        {
+          "fov": 75.56000518798828
+        },
+        {
+          "fov": 76.11104583740234
+        },
+        {
+          "fov": 110.0
+        }
+      ]
+    },
+    {
+      "label": "classic-state-0-slot-0-motion-2",
+      "nativeState": 0,
+      "webState": 0,
+      "animationSlot": 0,
+      "motionMode": 2,
+      "frames": [
+        {
+          "fov": 75.0
+        },
+        {
+          "fov": 76.1199951171875
+        },
+        {
+          "fov": 77.20415496826172
+        },
+        {
+          "fov": 110.0
+        }
+      ]
+    },
+    {
+      "label": "classic-state-3-slot-0-motion-2",
+      "nativeState": 1,
+      "webState": 3,
+      "animationSlot": 0,
+      "motionMode": 2,
+      "frames": [
+        {
+          "fov": 75.0
+        },
+        {
+          "fov": 75.88888549804688
+        },
+        {
+          "fov": 76.76197052001953
+        },
+        {
+          "fov": 125.0
+        }
+      ]
+    }
+  ]
+}

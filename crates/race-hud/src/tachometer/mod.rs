@@ -1,0 +1,450 @@
+//! Named dashboard patches. Hosts own authored node identities and textures.
+mod alpha;
+mod charger;
+pub use charger::ChargeInput;
+mod flat;
+mod xgen;
+use alpha::ALPHA;
+pub use flat::*;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+pub use xgen::*;
+type Flags = BTreeMap<String, bool>;
+
+#[derive(Clone, Default, Serialize, Deserialize, Debug, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Input {
+    #[serde(alias = "tickMs")]
+    pub frame_tick_ms: u32,
+    pub source_tick_ms: u32,
+    pub wall_clock_ms: u32,
+    pub charger: ChargeInput,
+    pub display_speed: f64,
+    pub auto_charge_low_speed: f64,
+    pub draft_on: bool,
+    pub inc_gauge: bool,
+    pub state_code: u32,
+    pub animation_state: u32,
+    pub normal_booster: Option<(u32, u32)>,
+    pub dual_booster_state: Option<u32>,
+    pub dual_booster_mode: u32,
+    pub main_ratio: f64,
+    pub team_ratio: f64,
+    pub team_booster: bool,
+    pub team_settled_at_ms: u32,
+    pub drain: Option<u32>,
+    pub manual: bool,
+    pub instant_ratio: f64,
+    pub wall_compensation_ratio: f64,
+    pub wall_compensation_event_id: u32,
+    pub instant_interpolation_ms: f64,
+    pub booster_unlimited: bool,
+    pub collision: Collision,
+    pub exceed: Exceed,
+}
+#[derive(Default, Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct Commands {
+    pub visibility: Flags,
+    pub text: BTreeMap<String, String>,
+    pub values: BTreeMap<String, f64>,
+    pub alpha: BTreeMap<String, u32>,
+    pub fills: BTreeMap<String, f64>,
+    pub markers: BTreeMap<String, f64>,
+    pub play: Vec<Play>,
+}
+#[derive(Clone, PartialEq, Eq, Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct Play {
+    pub name: String,
+    pub duration_ms: u32,
+    pub source_tick_ms: u32,
+}
+impl Commands {
+    fn set(&mut self, key: &str, v: bool) {
+        self.visibility.insert(key.into(), v);
+    }
+    fn play(&mut self, key: &str, time: u32) {
+        self.play.push(Play {
+            name: key.into(),
+            duration_ms: 0,
+            source_tick_ms: time,
+        });
+    }
+    fn speed(&mut self, i: &Input, xun: bool, pad: bool) -> Result<&'static str, String> {
+        if !i.display_speed.is_finite()
+            || i.display_speed < 0.
+            || !i.auto_charge_low_speed.is_finite()
+            || i.auto_charge_low_speed < 0.
+        {
+            return Err("Invalid displaySpeed/autoChargeLowSpeed".into());
+        }
+        let layer = if xun && i.display_speed >= 300. {
+            "kmh3"
+        } else if i.display_speed >= i.auto_charge_low_speed {
+            "kmh2"
+        } else {
+            "kmh"
+        };
+        self.set("kmh", layer == "kmh");
+        self.set("kmh2", layer == "kmh2");
+        if xun {
+            self.set("kmh3", layer == "kmh3")
+        }
+        self.text.insert(
+            layer.into(),
+            if pad {
+                crate::format_speed_text(i.display_speed)
+            } else {
+                (i.display_speed as i64).to_string()
+            },
+        );
+        Ok(layer)
+    }
+}
+pub fn classic(speed: f64, w: f64, h: f64) -> Result<(String, [f64; 4]), String> {
+    if !speed.is_finite() || w <= 0. || h <= 0. || !(w + h).is_finite() {
+        return Err("Invalid classic speed or viewport".into());
+    }
+    let s = (w / 800.).min(h / 600.);
+    Ok((
+        crate::format_speed_text(speed),
+        [speed as f32 as f64, s, w - 800. * s, h - 600. * s],
+    ))
+}
+#[derive(Clone, Default, Serialize, Deserialize, Debug)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Nine {
+    pub anchor_ms: u32,
+    pub side_effect_visible: bool,
+}
+impl Nine {
+    pub fn update(&mut self, i: &Input) -> Result<Commands, String> {
+        let mut c = Commands::default();
+        let fast = c.speed(i, false, true)? == "kmh2";
+        let now = i.frame_tick_ms;
+        c.set("draftOn", i.draft_on);
+        c.set("incGaugeOn", i.inc_gauge);
+        if !fast {
+            *self = Self::default();
+            for k in [
+                "bg2",
+                "transformerFace",
+                "sideBar",
+                "sideEffect",
+                "side1",
+                "side2",
+                "side3",
+                "side4",
+                "side5",
+            ] {
+                c.set(k, false)
+            }
+        } else {
+            if self.anchor_ms == 0 {
+                self.anchor_ms = now
+            }
+            if self.anchor_ms != 0 {
+                let step = (1..5)
+                    .find(|n| now < self.anchor_ms.wrapping_add(n * 100))
+                    .unwrap_or(5);
+                for n in 1..=5 {
+                    c.set(&format!("side{n}"), n == step)
+                }
+                for k in ["bg2", "transformerFace", "sideEffect"] {
+                    c.set(k, step == 5);
+                }
+                if step == 5 {
+                    if !self.side_effect_visible {
+                        c.play("sideEffect", 0)
+                    }
+                    self.side_effect_visible = true;
+                }
+            }
+        }
+        Ok(c)
+    }
+}
+#[derive(Clone, Serialize, Deserialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct Tacho1 {
+    pub mode: u8,
+    pub value: f64,
+    pub rect: [u8; 4],
+    pub boost_on: bool,
+    pub duration_ms: u32,
+    pub entered_at_ms: u32,
+    pub pulse_at_ms: u32,
+}
+const EMPTY: [u8; 4] = [2, 0, 4, 2];
+impl Default for Tacho1 {
+    fn default() -> Self {
+        Self {
+            mode: 0,
+            value: 0.,
+            rect: EMPTY,
+            boost_on: false,
+            duration_ms: 0,
+            entered_at_ms: 0,
+            pulse_at_ms: 0,
+        }
+    }
+}
+impl Tacho1 {
+    fn approach(&mut self, target: f64) {
+        let v = (self.value + ((target - self.value) as f32 * 0.25) as f64) as f32;
+        self.value = if target == 0. && v < 10. {
+            0.
+        } else if target > 0. && v >= 280. {
+            300.
+        } else {
+            v as f64
+        };
+        self.rect = if self.value >= 300. {
+            [0, 1, 2, 3]
+        } else if v > 180. {
+            [0, 3, 2, 5]
+        } else if v > 90. {
+            [0, 0, 2, 2]
+        } else {
+            EMPTY
+        };
+    }
+    pub fn reset(&mut self, now: u32) {
+        self.idle(now);
+        self.duration_ms = 0;
+    }
+    fn idle(&mut self, now: u32) {
+        self.mode = 0;
+        self.boost_on = false;
+        self.entered_at_ms = now;
+        if self.value < 10. {
+            self.value = 0.;
+            self.rect = EMPTY
+        }
+    }
+    pub fn update(&mut self, frame: u32, source: u32, code: u32, duration: Option<u32>) {
+        if let Some(d) = duration {
+            self.mode = 1;
+            self.value = 300.;
+            self.duration_ms = d;
+            self.entered_at_ms = source;
+            self.pulse_at_ms = source;
+        }
+        match self.mode {
+            1 => {
+                if frame.wrapping_sub(self.pulse_at_ms) > 60 {
+                    self.boost_on = !self.boost_on;
+                    self.pulse_at_ms = frame
+                }
+                self.approach(0.);
+                if code == 2 {
+                    self.mode = 2;
+                    self.boost_on = true;
+                    self.entered_at_ms = source;
+                }
+            }
+            2 => {
+                if frame.wrapping_sub(self.entered_at_ms) > self.duration_ms {
+                    self.idle(frame)
+                }
+            }
+            _ => {
+                if self.value < 300. {
+                    self.approach(300.)
+                }
+            }
+        }
+    }
+}
+#[derive(Clone, Default, Serialize, Deserialize, Debug)]
+struct Road {
+    anchor: u32,
+    layer: u8,
+}
+impl Road {
+    fn update(&mut self, i: &Input, c: &mut Commands) {
+        let v = i.display_speed as f32;
+        let interval = if v < 1. {
+            self.layer = 1;
+            0
+        } else if v == 1. || v == 250. {
+            0
+        } else if v < 100. {
+            1000
+        } else if v < 150. {
+            700
+        } else if v < 200. {
+            500
+        } else if v < 250. {
+            300
+        } else {
+            200
+        };
+        if interval != 0 && self.anchor.wrapping_add(interval) < i.frame_tick_ms {
+            self.anchor = i.frame_tick_ms;
+            if self.layer != 0 {
+                self.layer = self.layer % 3 + 1
+            }
+        }
+        if self.layer != 0 {
+            for n in 1..=3 {
+                c.set(&format!("blinkRoad{n}"), n == self.layer)
+            }
+        }
+    }
+}
+
+/// Resolve the authored vehicle dashboard. MQ uses the stage template.
+pub fn template(kind: &str, folder: &str, grade: u16) -> Option<String> {
+    let kind = if kind.is_empty() || folder == "ht" {
+        match grade {
+            7 => "XGenTacho",
+            8 => "V1GenTacho",
+            9 => "XunGenTacho",
+            _ => kind,
+        }
+    } else {
+        kind
+    };
+    let dir = match (kind, folder) {
+        ("NineTacho", name) if name.is_empty() || name.starts_with("nine") && !name.is_ascii() => {
+            "nine"
+        }
+        ("XGenTacho", "") => "dual",
+        ("V1GenTacho", "") => "v1",
+        ("XunGenTacho", "") => "xun",
+        ("NineTacho" | "XGenTacho" | "V1GenTacho" | "XunGenTacho" | "Tacho1", name) => name,
+        _ => return None,
+    };
+    Some(format!("gui_/tachometer/{dir}/tacho.bml"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn nine_thresholds_rearm_and_edge_play() {
+        let mut n = Nine::default();
+        let mut i = Input {
+            display_speed: 99.9,
+            auto_charge_low_speed: 99.,
+            ..Input::default()
+        };
+        for (tick, step, events) in [
+            (1, 1, 0),
+            (100, 1, 0),
+            (101, 2, 0),
+            (400, 4, 0),
+            (401, 5, 1),
+            (402, 5, 0),
+        ] {
+            i.frame_tick_ms = tick;
+            let c = n.update(&i).unwrap();
+            assert!(c.visibility[&format!("side{step}")]);
+            assert_eq!(c.text["kmh2"], "099");
+            assert_eq!(c.play.len(), events);
+        }
+        i.display_speed = 98.;
+        let c = n.update(&i).unwrap();
+        assert!(!c.visibility["sideEffect"]);
+        assert_eq!(n.anchor_ms, 0);
+    }
+    #[test]
+    fn bike_wraps_and_expires_strictly_after_duration() {
+        let mut t = Tacho1::default();
+        t.update(u32::MAX, u32::MAX, 0, Some(80));
+        assert_eq!(t.value, 225.);
+        t.update(60, 60, 2, None);
+        assert!(t.boost_on);
+        assert_eq!(t.value, 168.75);
+        t.update(140, 140, 0, None);
+        assert_eq!(t.mode, 2);
+        t.update(141, 141, 0, None);
+        assert_eq!(t.mode, 0);
+        assert_eq!(
+            classic(12.8, 1600., 900.).unwrap(),
+            ("012".into(), [12.8f32 as f64, 1.5, 400., 0.])
+        );
+    }
+    #[test]
+    fn flat_uses_independent_speed_threshold_and_interpolated_wall_charge() {
+        let mut f = Flat::new(FlatSpec {
+            xun: true,
+            visible: Flags::from([
+                ("bg_engineIcon1".into(), true),
+                ("indiBoostFullFrame".into(), false),
+            ]),
+            ..Default::default()
+        });
+        let mut i = Input {
+            display_speed: 300.,
+            auto_charge_low_speed: 320.,
+            frame_tick_ms: 1,
+            instant_interpolation_ms: 100.,
+            drain: Some(1),
+            ..Default::default()
+        };
+        let c = f.update(&i).unwrap();
+        assert!(c.commands.visibility["bg_engineIcon1"]);
+        assert_eq!(c.commands.text["kmh3"], "300");
+        i.drain = None;
+        i.instant_ratio = 1.;
+        i.wall_compensation_event_id = 1;
+        i.frame_tick_ms = 2;
+        assert_eq!(f.update(&i).unwrap().instant_ratio, 0.);
+        i.frame_tick_ms = 52;
+        assert_eq!(f.update(&i).unwrap().instant_ratio, 0.5);
+        i.frame_tick_ms = 1001;
+        assert!(!f.update(&i).unwrap().commands.visibility["indiBoostFullFrame"]);
+        assert_eq!(
+            clip(0.5, false, true, [0., 10., 1., 5., 0., 1.]),
+            [5., 3., 0.5]
+        );
+    }
+    #[test]
+    fn xgen_release_mask_drain_and_settlement() {
+        let gauge = |length| GaugeSpec {
+            degree: 360.,
+            full_length_ms: length,
+            mask_minimum: 0.,
+            mask_maximum: 120.,
+            masks: vec![0.; 3],
+            bar: 0.,
+            gauge_visible: true,
+            frame_visible: false,
+        };
+        let mut x = Xgen::new(XSpec {
+            individual: gauge(500),
+            team: gauge(1000),
+            alarm_blink_time_ms: 100.,
+            visible: Flags::from([
+                ("xgen_bg1".into(), true),
+                ("xgen_bg2".into(), false),
+                ("xgen_bg3".into(), false),
+            ]),
+        });
+        let mut i = Input {
+            frame_tick_ms: 100,
+            display_speed: 100.,
+            auto_charge_low_speed: 100.,
+            drain: Some(100),
+            team_settled_at_ms: 100,
+            ..Default::default()
+        };
+        let c = x.update(&i).unwrap();
+        assert!(!c.visibility["indiBoostMask2"]);
+        assert_eq!(c.play[0].name, "xgen_bg2");
+        i.drain = None;
+        i.display_speed = 0.;
+        i.frame_tick_ms = 350;
+        let c = x.update(&i).unwrap();
+        assert_eq!(c.values["indiBoostBar"], 180.);
+        assert_eq!(c.values["teamBoostMask1"], 270.);
+        assert!(c.visibility["indiBoostMask2"]);
+        i.frame_tick_ms = 784;
+        assert!(x.update(&i).unwrap().visibility["xgen_bg3"]);
+        i.frame_tick_ms = 785;
+        assert!(x.update(&i).unwrap().visibility["xgen_bg1"]);
+    }
+}

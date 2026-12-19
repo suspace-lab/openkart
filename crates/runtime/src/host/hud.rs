@@ -1,0 +1,482 @@
+//! Thin HUD host adapter marshaling local `--client` pack assets into
+//! `crates/renderer`'s `hud_scene` (minimap) and `ui_tree` (`NativeUI`), while
+//! delegating CSS color parsing, quad encoding, dialect/include expansion,
+//! authored bitmap-font rasterization, and layout-bounds decoding to
+//! `openkart-native-ui`.
+use crate::{
+    assets::Client,
+    host::{
+        bootstrap::MinimapProjection,
+        session::FrameObservation,
+        textures::{decode_image, decode_texture, pack_texture, TextureSampler},
+        world::ViewportMetrics,
+    },
+};
+use openkart_native_ui::{
+    host_tree::resolve_node_bounds,
+    quads::{
+        encode_fill_request, encode_image_request, encode_solid_response, encode_source_response,
+    },
+    raster::{encode_text_request, FontBank},
+};
+use openkart_race_hud::{
+    document::ScreenGroupMeta,
+    presentation::{HudPresentation, HudPresentationNodes, PauseButtons, PauseIntent},
+    scene::{minimap_rect, scene_updates, MarkerPose, MinimapFrame, SceneUpdate},
+    DisplayLayout, HudGroup, HudInput, HudStyle, RaceHud, Rect,
+};
+use openkart_renderer::{resources::ResourceAsset, BevyRenderer, RuntimeError};
+use openkart_resources::{binary_xml, text_xml, Reader};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+const MAX_REQUEST_ROUNDS: usize = 8;
+
+const IDENTITY_PARENT: [f64; 17] = [
+    1.0, 0.0, 0.0, 0.0, //
+    0.0, 1.0, 0.0, 0.0, //
+    0.0, 0.0, 1.0, 0.0, //
+    0.0, 0.0, 0.0, 1.0, //
+    0.0,
+];
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SceneManifest {
+    nodes: Vec<ManifestNode>,
+    textures: Vec<TextureBinding>,
+    #[serde(default)]
+    root_object: Option<u16>,
+    #[serde(default)]
+    duration: f64,
+    #[serde(default)]
+    authored_camera: Option<AuthoredCamera>,
+}
+
+#[derive(Deserialize)]
+struct ManifestNode {
+    node: usize,
+    object: u16,
+    name: String,
+    #[serde(default)]
+    parent: i32,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AuthoredCamera {
+    object: u16,
+    #[serde(default)]
+    projection_mode: Option<u64>,
+    #[serde(default)]
+    field_of_view_degrees: Option<Value>,
+    #[serde(default)]
+    near_clip: Option<Value>,
+    #[serde(default)]
+    far_clip: Option<Value>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TextureBinding {
+    node: u32,
+    name: Option<String>,
+    address_u: Option<u32>,
+    address_v: Option<u32>,
+    min_filter: Option<u32>,
+    mag_filter: Option<u32>,
+    mip_filter: Option<u32>,
+    max_anisotropy: Option<u32>,
+}
+
+impl TextureBinding {
+    fn sampler(&self) -> TextureSampler {
+        TextureSampler::from_authored(
+            self.address_u,
+            self.address_v,
+            self.min_filter,
+            self.mag_filter,
+            self.mip_filter,
+            self.max_anisotropy,
+            false,
+        )
+    }
+}
+
+struct MinimapHud {
+    group_id: u32,
+    views: [u32; 2],
+    window_rect: [f64; 4],
+    local_tint: Option<u32>,
+}
+
+struct UiHud {
+    tree_id: u32,
+
+    minimap_bounds: Option<[f64; 4]>,
+    minimap_physical: Option<[f64; 4]>,
+    classic_rank_list: Option<[f64; 4]>,
+    classic_rank_digit: Option<[f64; 4]>,
+    logical_size: [f64; 2],
+    pack: String,
+    stage_path: String,
+    optional_sources: BTreeSet<String>,
+    required_sources: BTreeMap<String, openkart_race_hud::assets::AuthoredSource>,
+    roots: Vec<String>,
+    fonts: FontBank,
+    white_image: u32,
+    uploaded_images: HashMap<String, (u32, [u32; 2])>,
+    resolved_keys: BTreeMap<String, Value>,
+    version: u32,
+    barriers: u32,
+    hud: RaceHud,
+    presentation_nodes: HudPresentationNodes,
+    pause_buttons: PauseButtons,
+    panels: panels::Panels,
+    layout: DisplayLayout,
+}
+
+struct BoostHud {
+    widgets: Vec<u32>,
+    group_id: u32,
+    views: Vec<u32>,
+}
+
+pub struct HudRenderer {
+    minimap: Option<MinimapHud>,
+    ui: Option<UiHud>,
+    ghost_owner: Option<u32>,
+    boost: Option<BoostHud>,
+    classic_start: Option<scene::ClassicAction>,
+    classic_finish: Option<scene::ClassicAction>,
+    classic_rider: Option<ClassicRider>,
+}
+
+struct ClassicRider {
+    view: u32,
+    frame: Option<openkart_race_hud::rider_portrait::FrameStamp>,
+    rect: Option<[f64; 4]>,
+}
+
+impl HudRenderer {
+    pub(crate) fn has_classic_rider(&self) -> bool {
+        self.ui.as_ref().is_some_and(|ui| ui.classic_rank_list.is_some())
+    }
+
+    pub(crate) fn bind_classic_rider(&mut self, view: u32) {
+        self.classic_rider = Some(ClassicRider { view, frame: None, rect: None });
+    }
+
+    pub(crate) fn prepare_classic_rider(
+        &mut self, renderer: &mut BevyRenderer, driver: (u32, u32), generation: u32,
+        time: f64, presentation: HudPresentation, aa: bool,
+    ) -> Result<(), String> {
+        use openkart_race_hud::rider_portrait;
+        let (Some(rider), Some(ui)) = (&mut self.classic_rider, &self.ui) else { return Ok(()) };
+        rider.rect = None;
+        if !rider_portrait::visible(presentation.screen_visible, true) { return Ok(()); }
+        let stamp = rider_portrait::FrameStamp { generation, time_ms: time.max(0.), antialiasing: aa }
+            .sampled(rider.frame);
+        let (reset, prepare) = stamp.update_from(rider.frame);
+        if reset {
+            renderer.map_command(rider.view, 0, stamp.time_ms, 0.).map_err(msg)?;
+        }
+        if prepare {
+            renderer.prepare_classic_rider_portrait(rider.view, driver.0, driver.1, stamp.time_ms, aa).map_err(msg)?;
+            rider.frame = Some(stamp);
+        }
+        rider.rect = ui.classic_rank_list.map(|bounds| rider_portrait::bounds(bounds, &ui.layout));
+        Ok(())
+    }
+
+    pub(crate) fn classic_rider_evidence(&self, renderer: &mut BevyRenderer) -> Result<Value, String> {
+        let (Some(rider), Some(ui)) = (&self.classic_rider, &self.ui) else { return Ok(Value::Null) };
+        let digit = ui.classic_rank_digit.map(|[x,y,w,h]| ui.layout.project_rect(Rect::new(x,y,w,h), 0.));
+        Ok(json!({"rankList": ui.classic_rank_list, "myRank": digit, "portrait": rider.rect,
+            "frame": rider.frame, "motion": renderer.map_actor_state(rider.view, 0, 5).map_err(msg)?}))
+    }
+
+    pub(crate) fn classic_rider_view(&self) -> Option<u32> {
+        self.classic_rider.as_ref().map(|rider| rider.view)
+    }
+    pub(crate) fn tree_id(&self) -> Option<u32> {
+        self.ui.as_ref().map(|ui| ui.tree_id)
+    }
+
+    pub(crate) fn has_pause_menu(&self) -> bool {
+        self.ui.as_ref().is_some_and(|ui| ui.presentation_nodes.pause.is_some())
+    }
+
+    pub(crate) fn pause_hit(&self, renderer: &mut BevyRenderer, [x, y]: [f64; 2]) -> Result<Option<PauseIntent>, String> {
+        let Some(ui) = &self.ui else { return Ok(None) };
+        let hit = renderer.ui_tree_hit(ui.tree_id, x / ui.layout.ratio, y / ui.layout.ratio, 1).map_err(msg)?;
+        Ok(ui.pause_buttons.intent(hit))
+    }
+
+    pub(crate) fn pause_geometry(&self, renderer: &mut BevyRenderer) -> Result<serde_json::Value, String> {
+        let Some(ui) = &self.ui else { return Ok(Value::Null) };
+        let geometry = renderer.ui_tree_geometry(ui.tree_id).map_err(msg)?;
+        let bounds = |node: Option<u32>| node.and_then(|node| {
+            openkart_native_ui::tree::decode_geometry_bounds(&geometry, node)
+                .map(|rect| rect.map(|v| v * ui.layout.ratio))
+        });
+        Ok(json!({"retry":bounds(ui.pause_buttons.retry),"leave":bounds(ui.pause_buttons.leave),"resume":bounds(ui.pause_buttons.resume)}))
+    }
+
+    pub(crate) fn frame_white_image(&self) -> Option<u32> {
+        self.ui.as_ref().map(|ui| ui.white_image)
+    }
+
+    pub(crate) fn load(
+        renderer: &mut BevyRenderer,
+        client: &mut Client<'_>,
+        session: u32,
+        track_root: &str,
+        modern_layout: bool,
+        tachometer: Option<&str>,
+        minimap_proj: Option<MinimapProjection>,
+        minimap_tint: Option<u32>,
+        diagnostics: bool,
+        ghost_marker: bool,
+    ) -> Result<Self, String> {
+        let ui = load_ui_hud(renderer, client, session, modern_layout, tachometer, ghost_marker, diagnostics)
+            .map_err(|err| format!("failed to load HUD UI: {err}"))?;
+        let minimap = match minimap_proj {
+            Some(proj) => {
+                let window_rect = ui.minimap_bounds.ok_or_else(|| {
+                    "failed to load HUD minimap: minimap bounds missing in compiled UI tree"
+                        .to_string()
+                })?;
+                Some(
+                    load_minimap_hud(
+                        renderer,
+                        client,
+                        session,
+                        track_root,
+                        proj,
+                        window_rect,
+                        minimap_tint,
+                        ghost_marker,
+                    )
+                    .map_err(|err| format!("failed to load HUD minimap: {err}"))?,
+                )
+            }
+            None => None,
+        };
+        let boost = if ui.hud.dashboard_owns_boost() || ui.hud.has_retained_boost() {
+            None
+        } else {
+            load_boost_hud(renderer, client, session, modern_layout, diagnostics)
+                .map_err(|err| format!("failed to load HUD boost gauge: {err}"))?
+        };
+        let classic_start = if modern_layout {
+            None
+        } else {
+            Some(scene::load_classic_start(renderer, client, session)?)
+        };
+        let classic_finish = if modern_layout {
+            None
+        } else {
+            Some(scene::load_classic_finish(renderer, client, session)?)
+        };
+        if diagnostics {
+            eprintln!(
+                "hud loaded: minimap={} minimap_bounds={:?} boost={} ui=true",
+                minimap.is_some(),
+                minimap.as_ref().map(|m| m.window_rect),
+                boost.is_some(),
+            );
+            eprintln!("capture HUD minimap paint={:?}", minimap_tint);
+        }
+        Ok(Self {
+            minimap,
+            ui: Some(ui),
+            ghost_owner: None,
+            boost,
+            classic_start,
+            classic_finish,
+            classic_rider: None,
+        })
+    }
+
+    pub(crate) fn set_ghost_owner(&mut self, owner: Option<u32>) {
+        self.ghost_owner = owner;
+    }
+
+    pub(crate) fn prepare(
+        &mut self,
+        renderer: &mut BevyRenderer,
+        client: &mut Client<'_>,
+        obs: &FrameObservation,
+        presentation: HudPresentation,
+        time_ms: f64,
+        metrics: ViewportMetrics,
+        total_laps: u32,
+    ) -> Result<(), String> {
+        let mut request_gauge_full = false;
+        if let Some(start) = &mut self.classic_start {
+            start.update_start(renderer, presentation)?;
+        }
+        if let Some(finish) = &mut self.classic_finish {
+            finish.update_finish(renderer, presentation)?;
+        }
+        if let Some(ui) = &mut self.ui {
+            request_gauge_full = ui.update(renderer, client, obs, presentation, metrics, total_laps)?;
+            if let Some(minimap) = &mut self.minimap {
+                if let Some(bounds) = ui.minimap_bounds {
+                    minimap.window_rect = bounds;
+                }
+            }
+        }
+        let minimap = self.minimap.as_ref().map(|map| MinimapFrame {
+            group: map.group_id,
+            ghost: self.ghost_owner,
+            tint: map.local_tint,
+            local: MarkerPose {
+                position: obs.position,
+                right: obs.right,
+                forward: obs.forward,
+                up: obs.up,
+            },
+        });
+        for update in scene_updates(
+            self.boost.as_ref().map(|boost| boost.group_id),
+            request_gauge_full,
+            minimap,
+            time_ms,
+        ) {
+            match update {
+                SceneUpdate::Markers {
+                    group,
+                    handles,
+                    payload,
+                } => renderer
+                    .hud_scene_markers(group, &handles, &payload)
+                    .map_err(msg)?,
+                SceneUpdate::Command {
+                    group,
+                    operation,
+                    time_ms,
+                } => renderer
+                    .hud_scene_command(group, operation, time_ms, 0.0)
+                    .map_err(msg)?,
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn emit_overlays(
+        &self,
+        target: u32,
+        layers: &[openkart_race_hud::commands::HudLayer],
+        commands: &mut Vec<u32>,
+    ) -> Result<(), String> {
+        use openkart_race_hud::{commands::*, scene::boost_rect};
+        let Some(ui) = self.ui.as_ref() else {
+            return Ok(());
+        };
+        let physical = ui.layout.physical.map(|value| value as u32);
+        for layer in layers {
+            match layer {
+                HudLayer::ClassicFinish => {
+                    if let Some(action) = &self.classic_finish {
+                        action.emit(target, &ui.layout, commands);
+                    }
+                }
+                HudLayer::ClassicStart => {
+                    if let Some(action) = &self.classic_start {
+                        action.emit(target, &ui.layout, commands);
+                    }
+                }
+                HudLayer::Minimap => {
+                    if let Some(map) = &self.minimap {
+                        let rect = match ui.minimap_physical {
+                            Some(rect) => rect,
+                            None => minimap_rect(&ui.layout, map.window_rect)?,
+                        };
+                        emit_scene(target, map.group_id, physical, rect, commands);
+                    }
+                }
+                HudLayer::Boost => {
+                    if let Some(boost) = &self.boost {
+                        emit_scene(target, boost.group_id, physical, boost_rect(&ui.layout), commands);
+                    }
+                }
+                HudLayer::Portrait => {
+                    if let Some((view, rect)) = self.classic_rider.as_ref()
+                        .and_then(|rider| rider.rect.map(|rect| (rider.view, rect))) {
+                        emit_rider_portrait(target, view, physical, rect, commands);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn emit_tree(
+        &self, target: u32, commands: &mut Vec<u32>, floats: &mut Vec<f32>, semantics: &mut Vec<u8>,
+    ) {
+        use openkart_race_hud::commands::{retained_layers, RetainedLayer};
+        let Some(ui) = self.ui.as_ref().filter(|ui| ui.version > 0) else {
+            return;
+        };
+        for layer in retained_layers(ui.barriers) {
+            match layer {
+                RetainedLayer::Ui { segment } => {
+                    let mut row = [0; 40];
+                    row[..6].copy_from_slice(&[17, target, ui.tree_id, ui.version, segment, 0]);
+                    commands.extend(row);
+                }
+                RetainedLayer::Panel { segment } => {
+                    ui.panels.emit(segment, target, &ui.layout, commands, floats, semantics);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn dispose(&mut self, renderer: &mut BevyRenderer) {
+        if let Some(rider) = self.classic_rider.take() {
+            let _ = renderer.remove_view(rider.view);
+        }
+        if let Some(start) = self.classic_start.take() {
+            start.dispose(renderer);
+        }
+        if let Some(finish) = self.classic_finish.take() {
+            finish.dispose(renderer);
+        }
+        if let Some(boost) = self.boost.take() {
+            let _ = renderer.hud_scene_remove(boost.group_id);
+            for widget in boost.widgets {
+                let _ = renderer.ui_widget_command(17, &[f64::from(widget)]);
+            }
+            for view in boost.views {
+                let _ = renderer.remove_view(view);
+            }
+        }
+        if let Some(minimap) = self.minimap.take() {
+            let _ = renderer.hud_scene_remove(minimap.group_id);
+            for view in minimap.views {
+                let _ = renderer.remove_view(view);
+            }
+        }
+        if let Some(mut ui) = self.ui.take() {
+            ui.panels.dispose(renderer);
+            let _ = renderer.ui_tree_remove(ui.tree_id);
+            let _ = renderer.port_remove(2, ui.white_image);
+            for (img, _) in ui.uploaded_images.into_values() {
+                let _ = renderer.port_remove(2, img);
+            }
+        }
+    }
+}
+
+fn msg(err: RuntimeError) -> String {
+    err.to_string()
+}
+
+mod panels;
+mod scene;
+mod ui;
+use scene::{load_boost_hud, load_minimap_hud};
+use ui::load_ui_hud;

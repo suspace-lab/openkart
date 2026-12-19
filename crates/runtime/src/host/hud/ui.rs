@@ -1,0 +1,1375 @@
+use super::*;
+use openkart_race_hud::assets::{resolve, Requirement};
+use openkart_race_hud::document::build_solo_hud_document;
+fn load_bml_xml(
+    client: &mut Client<'_>,
+    candidates: &[String],
+) -> Result<Option<(String, Value)>, String> {
+    let Some((path, bytes)) = client
+        .find_ui(candidates)
+        .map_err(|err| format!("{}: {err}", candidates.join(" | ")))?
+    else {
+        return Ok(None);
+    };
+    let root = if path.to_ascii_lowercase().ends_with(".xml")
+        || bytes.starts_with(&[0xFF, 0xFE])
+        || bytes.starts_with(b"<")
+    {
+        text_xml(&bytes).map_err(|e| format!("{path}: {e}"))?["root"].clone()
+    } else {
+        let mut reader = Reader::new(&bytes, 1_000_000);
+        let root = binary_xml(&mut reader).map_err(|e| format!("{path}: {e}"))?;
+        reader.finish().map_err(|e| format!("{path}: {e}"))?;
+        root
+    };
+    Ok(Some((path, root)))
+}
+
+fn upload_dashboard_aliases(
+    renderer: &mut BevyRenderer,
+    source: &mut Value,
+    path: &str,
+    assets: &mut serde_json::Map<String, Value>,
+    images: &mut HashMap<String, (u32, [u32; 2])>,
+    diagnostics: bool,
+) -> Result<(), String> {
+    let aliases = openkart_race_hud::document::dashboard_paint_metadata(source, path)?;
+    if diagnostics {
+        eprintln!("capture dashboard sampler template={path} aliases={aliases:?}");
+    }
+    for alias in aliases {
+        if images.contains_key(&alias.id) {
+            continue;
+        }
+        let &(image, [w, h]) = images
+            .get(&alias.source_key)
+            .ok_or_else(|| format!("{path}: missing dashboard texture {}", alias.token))?;
+        let sampler = renderer.port_image_alias_with_address(image, alias.filter, alias.address_mode)
+            .map_err(msg)?;
+        assets.insert(alias.id.clone(), json!({"id": alias.id, "width": w, "height": h}));
+        images.insert(alias.id, (sampler, [w, h]));
+    }
+    Ok(())
+}
+
+fn load_pack_fonts(client: &mut Client<'_>, modern_layout: bool) -> Result<FontBank, String> {
+    let mut font_candidates: Vec<String> = if modern_layout {
+        vec![
+            "font_/font@cn.bml".into(),
+            "font_/font@zz.bml".into(),
+            "font_/font.bml".into(),
+            "gui_/font@cn.bml".into(),
+            "gui_/font.bml".into(),
+            "font/font@cn.bml".into(),
+            "font/font.bml".into(),
+        ]
+    } else {
+        vec![
+            "font_/font@cn.bml".into(),
+            "font/font@cn.bml".into(),
+            "font_/font.bml".into(),
+            "font/font.bml".into(),
+            "gui_/font@cn.bml".into(),
+            "gui/font@cn.bml".into(),
+            "gui/font.bml".into(),
+        ]
+    };
+    font_candidates.insert(0, "gui_/font/font@zz.bml".into());
+    // These HUD families can use authored image atlases instead of a font bank.
+    // An actual text request still requires its named bitmap font.
+    let Some((font_path, xml)) = load_bml_xml(client, &font_candidates)? else {
+        return Ok(FontBank::new());
+    };
+    let font_dir = font_path
+        .rsplit_once('/')
+        .map(|(dir, _)| dir.to_owned())
+        .unwrap_or_default();
+    let search_dirs = [
+        font_dir,
+        "font_".into(),
+        "font".into(),
+        "gui_".into(),
+        "gui".into(),
+    ];
+    FontBank::load_from_xml(&xml, |file| {
+        let normalized = file.trim().replace('\\', "/");
+        let trimmed = normalized.trim_start_matches('/');
+        let mut candidates = Vec::new();
+        if trimmed.contains('/') {
+            candidates.push(trimmed.to_owned());
+        }
+        for dir in &search_dirs {
+            if !dir.is_empty() {
+                candidates.push(format!("{dir}/{trimmed}"));
+            }
+        }
+        Ok(client.find_ui(&candidates)?.map(|(_, bytes)| bytes))
+    })
+    .map_err(|err| format!("{font_path}: {err}"))
+}
+
+fn resolve_explicit_image_into(
+    renderer: &mut BevyRenderer,
+    client: &mut Client<'_>,
+    uploaded_images: &mut HashMap<String, (u32, [u32; 2])>,
+    token: &str,
+    candidates: &[String],
+) -> Result<Option<(u32, [u32; 2])>, String> {
+    let key = token.to_ascii_lowercase();
+    if let Some(&hit) = uploaded_images.get(&key) {
+        return Ok(Some(hit));
+    }
+    let Some((path, bytes)) = client.find_ui(candidates)? else {
+        return Ok(None);
+    };
+    let (size, rgba) = decode_image(&path, &bytes).map_err(|err| format!("{path}: {err}"))?;
+    let id = renderer
+        .port_image(size[0], size[1], &[1001, 1001, 1006, 1006], &rgba, false)
+        .map_err(msg)?;
+    uploaded_images.insert(key, (id, size));
+    Ok(Some((id, size)))
+}
+
+fn resolve_hud_groups(
+    renderer: &mut BevyRenderer,
+    tree_id: u32,
+    metas: &[ScreenGroupMeta],
+    logical_size: [f64; 2],
+    pack: &str,
+    path: &str,
+) -> Result<Vec<HudGroup>, String> {
+    let geometry = renderer
+        .ui_tree_geometry(tree_id)
+        .map_err(msg)
+        .map_err(|err| format!("{pack} HUD groups [{path}]: {err}"))?;
+    let mut groups = Vec::new();
+    for meta in metas {
+        let bounds = resolve_node_bounds(
+            &geometry,
+            meta.node,
+            &meta.ancestors,
+            logical_size,
+            |id, parent| renderer.ui_tree_rectangle(tree_id, id, parent, "").ok(),
+        )
+        .filter(|rect| rect.iter().all(|v| v.is_finite()) && rect[2] > 0. && rect[3] > 0.);
+        if let Some(bounds) = resolve(meta.requirement, pack, &meta.name, path, Ok(bounds))
+            .map_err(|err| err.to_string())?
+        {
+            groups.push(HudGroup {
+                node: meta.node,
+                authored_rect: Rect::new(bounds[0], bounds[1], bounds[2], bounds[3]),
+                anchor: meta.anchor,
+            });
+        }
+    }
+    Ok(groups)
+}
+
+fn vehicle_document(
+    client: &mut Client<'_>,
+    pack: &str,
+    modern_layout: bool,
+    tachometer: Option<&str>,
+    ghost_roster: bool,
+) -> Result<openkart_race_hud::document::HudUiDocument, String> {
+    let bitmap_baked_labels = client.pause_bitmap_baked_labels();
+    build_solo_hud_document(
+        pack,
+        |paths| {
+            if paths
+                .first()
+                .is_some_and(|s| s == "stage_/speedIndiGame/tachometer.bml")
+            {
+                if let Some(path) = tachometer {
+                    return load_bml_xml(client, &[path.to_owned()]);
+                }
+            }
+            load_bml_xml(client, paths)
+        },
+        modern_layout,
+        bitmap_baked_labels,
+        ghost_roster,
+    )
+    .map_err(|err| format!("{pack} HUD template: {err}"))
+}
+
+pub(super) fn load_ui_hud(
+    renderer: &mut BevyRenderer,
+    client: &mut Client<'_>,
+    session: u32,
+    modern_layout: bool,
+    tachometer: Option<&str>,
+    ghost_roster: bool,
+    diagnostics: bool,
+) -> Result<UiHud, String> {
+    let pack = client.resource_version()?.to_owned();
+    let mut doc = vehicle_document(client, &pack, modern_layout, tachometer, ghost_roster)?;
+    let region = client.region().to_owned();
+    let pack_region = client.pack_region().to_owned();
+    let pause_text_sources = doc.bind_pause_text(&region, &pack_region, |paths| {
+        load_bml_xml(client, paths)
+    })?;
+    if diagnostics {
+        eprintln!("capture pause text region={region} sources={pause_text_sources:?}");
+    }
+    let fonts = load_pack_fonts(client, modern_layout)
+        .map_err(|err| format!("{pack} HUD bitmap fonts: {err}"))?;
+    if let Err(error) = doc.bind_pause_text_bitmap_fonts(&fonts) {
+        eprintln!("{pack}: {error}");
+    }
+
+    let mut uploaded_images: HashMap<String, (u32, [u32; 2])> = HashMap::new();
+    let mut assets_map = serde_json::Map::new();
+    for image in &doc.images {
+        let result = resolve_explicit_image_into(
+            renderer,
+            client,
+            &mut uploaded_images,
+            image.token,
+            &image.candidates,
+        );
+        if let Some((_, [w, h])) = resolve(
+            image.requirement,
+            &pack,
+            image.token,
+            &image.candidates.join(" | "),
+            result,
+        )
+        .map_err(|err| err.to_string())?
+        {
+            assets_map.insert(
+                image.token.to_owned(),
+                json!({"id": image.token, "width": w, "height": h}),
+            );
+        }
+    }
+    for token in &doc.asset_tokens {
+        if doc.images.iter().any(|image| image.token == token) || assets_map.contains_key(token) {
+            continue;
+        }
+        let result =
+            resolve_pack_image_into(renderer, client, &doc.roots, &mut uploaded_images, token);
+        let resolved = match doc.required_sources.get(&token.to_ascii_lowercase()) {
+            Some(source) => Some(
+                source
+                    .resolve(&pack, result)
+                    .map_err(|err| err.to_string())?,
+            ),
+            None => resolve(
+                Requirement::Optional,
+                &pack,
+                "authored UI source",
+                token,
+                result,
+            )
+            .map_err(|err| err.to_string())?,
+        };
+        if let Some((_, [w, h])) = resolved {
+            assets_map.insert(token.clone(), json!({"id": token, "width": w, "height": h}));
+        }
+    }
+    if let Some(path) = tachometer.filter(|_| modern_layout) {
+        upload_dashboard_aliases(
+            renderer,
+            &mut doc.source,
+            path,
+            &mut assets_map,
+            &mut uploaded_images,
+            diagnostics,
+        )?;
+    }
+    doc.source["resources"]["assets"] = Value::Object(assets_map);
+    let finish = doc.pack_nodes.finish_nodes();
+    for action in [doc.overlay_nodes.countdown, finish.banner, finish.record].into_iter().flatten() {
+        let nodes = doc.source["nodes"]
+            .as_array_mut()
+            .ok_or("Missing HUD rows")?;
+        let panel_ids = nodes
+            .iter()
+            .find(|row| row["id"] == action)
+            .and_then(|row| row["children"].as_array())
+            .ok_or("Missing action panels")?
+            .clone();
+        for row in nodes {
+            if panel_ids.contains(&row["id"]) {
+                let Some(pack) = openkart_race_hud::document::row_attr(row, "panelAnimPack") else {
+                    if matches!(row["kind"].as_str(), Some("TonPanel" | "TonCharPanel")) {
+                        return Err("Missing action panel animation".into());
+                    }
+                    continue;
+                };
+                let path = format!("gui_/winmation/{pack}.bml");
+                let (_, animation) = load_bml_xml(client, std::slice::from_ref(&path))?
+                    .ok_or_else(|| format!("Missing action animation {path}"))?;
+                row["meta"]["panelAnimation"] = animation;
+            }
+        }
+    }
+    let tree_id = renderer
+        .ui_tree_create(&doc.source.to_string())
+        .map_err(msg)?;
+    if diagnostics {
+        eprintln!("capture HUD display nodes {:?} pauseButtons={:?} finish={finish:?}", doc.presentation_nodes, doc.pause_buttons);
+    }
+
+    let white_image = renderer
+        .port_image(
+            1,
+            1,
+            &[1001, 1001, 1006, 1006],
+            &[255, 255, 255, 255],
+            false,
+        )
+        .map_err(msg)?;
+
+    let minimap_bounds = resolve_hud_node_bounds(
+        renderer,
+        tree_id,
+        doc.minimap_node,
+        &doc.minimap_ancestors,
+        doc.logical_size,
+    )
+    .map_err(|err| format!("{pack} HUD minimap [{}]: {err}", doc.stage_path))?;
+    let classic_rank_list = match &doc.classic_rank_list {
+        Some((node, ancestors)) if pack == "p872" => {
+            resolve_hud_node_bounds(renderer, tree_id, Some(*node), ancestors, doc.logical_size)?
+        }
+        _ => None,
+    };
+    let classic_rank_digit = if classic_rank_list.is_some() {
+        resolve_hud_node_bounds(renderer, tree_id, doc.pack_nodes.classic_rank,
+            &doc.classic_rank_digit_ancestors, doc.logical_size)?
+    } else { None };
+    let groups = resolve_hud_groups(
+        renderer,
+        tree_id,
+        &doc.screen_groups,
+        doc.logical_size,
+        &pack,
+        &doc.stage_path,
+    )?;
+    let dashboard = if modern_layout && tachometer.is_some() {
+        openkart_race_hud::dashboard::Dashboard::bind(
+            &doc.source,
+            tachometer,
+            &renderer.ui_tree_geometry(tree_id).map_err(msg)?,
+        )?
+    } else {
+        None
+    };
+    let style = HudStyle::from_modern_layout(modern_layout);
+    let mut hud = RaceHud::new(style, doc.pack_nodes, doc.overlay_nodes, groups);
+    if let Some(dashboard) = dashboard {
+        hud.bind_dashboard(dashboard);
+    }
+    if let Some(boost) = openkart_race_hud::retained_boost::RetainedNineBoost::bind(
+        &doc.source, &renderer.ui_tree_geometry(tree_id).map_err(msg)?,
+    )? {
+        if diagnostics {
+            eprintln!("capture retained boost template={}",
+                openkart_race_hud::retained_boost::NINE_SOLO_TEMPLATE);
+        }
+        hud.bind_retained_boost(boost);
+    }
+    hud.slot_definitions = doc.slots;
+    hud.slot_style = doc.slot_style;
+    let layout = DisplayLayout::from_metrics([1, 1], 1.0, doc.logical_size, true);
+
+    let panels = panels::Panels::load(
+        renderer,
+        client,
+        session,
+        &doc.source,
+        if modern_layout { tachometer } else { None },
+        tree_id,
+        doc.logical_size,
+    )?;
+    Ok(UiHud {
+        panels,
+        tree_id,
+
+        minimap_bounds,
+        minimap_physical: None,
+        classic_rank_list,
+        classic_rank_digit,
+        logical_size: doc.logical_size,
+        pack,
+        stage_path: doc.stage_path,
+        optional_sources: doc.optional_sources,
+        required_sources: doc.required_sources,
+        roots: doc.roots,
+        fonts,
+        white_image,
+        uploaded_images,
+        resolved_keys: BTreeMap::new(),
+        version: 0,
+        barriers: 0,
+        hud,
+        presentation_nodes: doc.presentation_nodes,
+        pause_buttons: doc.pause_buttons,
+        layout,
+    })
+}
+
+trait UiAssetHost {
+    fn resolve_image(&mut self, token: &str) -> Result<Option<(u32, [u32; 2])>, String>;
+    fn upload_raster(
+        &mut self,
+        cache_key: &str,
+        size: [u32; 2],
+        rgba: &[u8],
+    ) -> Result<u32, String>;
+}
+
+struct PackUiAssetHost<'a, 'b> {
+    renderer: &'a mut BevyRenderer,
+    client: &'a mut Client<'b>,
+    roots: &'a [String],
+    pack: &'a str,
+    optional_sources: &'a BTreeSet<String>,
+    required_sources: &'a BTreeMap<String, openkart_race_hud::assets::AuthoredSource>,
+    uploaded_images: &'a mut HashMap<String, (u32, [u32; 2])>,
+}
+
+impl UiAssetHost for PackUiAssetHost<'_, '_> {
+    fn resolve_image(&mut self, token: &str) -> Result<Option<(u32, [u32; 2])>, String> {
+        let requirement = if self.optional_sources.contains(&token.to_ascii_lowercase()) {
+            Requirement::Optional
+        } else {
+            Requirement::Required
+        };
+        let result = resolve_pack_image_into(
+            self.renderer,
+            self.client,
+            self.roots,
+            self.uploaded_images,
+            token,
+        );
+        if let Some(source) = self.required_sources.get(&token.to_ascii_lowercase()) {
+            return source
+                .resolve(self.pack, result)
+                .map(Some)
+                .map_err(|err| err.to_string());
+        }
+        resolve(
+            requirement,
+            self.pack,
+            "NativeUI image source",
+            token,
+            result,
+        )
+        .map_err(|err| err.to_string())
+    }
+
+    fn upload_raster(
+        &mut self,
+        cache_key: &str,
+        [w, h]: [u32; 2],
+        rgba: &[u8],
+    ) -> Result<u32, String> {
+        if let Some(&(id, _)) = self.uploaded_images.get(cache_key) {
+            return Ok(id);
+        }
+        let id = self
+            .renderer
+            .port_image(w, h, &[1001, 1001, 1006, 1006], rgba, false)
+            .map_err(msg)?;
+        if self.uploaded_images.len() < 2048 {
+            self.uploaded_images
+                .insert(cache_key.to_owned(), (id, [w, h]));
+        }
+        Ok(id)
+    }
+}
+
+/// Dispatches a single NativeUI asset/raster request row through shared
+/// `openkart-native-ui` encoders and the host's resource callbacks.
+fn dispatch_ui_request<H: UiAssetHost>(
+    req_index: u32,
+    row: &Value,
+    white_image: u32,
+    fonts: &FontBank,
+    resolved_keys: &mut BTreeMap<String, Value>,
+    asset_rows: &mut Vec<u32>,
+    asset_bytes: &mut Vec<u8>,
+    host: &mut H,
+) -> Result<Value, String> {
+    let key = row["key"].as_str().unwrap_or_default();
+    let kind = row["kind"].as_str().unwrap_or_default();
+    if matches!(kind, "solid" | "source") {
+        if let Some(cached) = resolved_keys.get(key) {
+            return Ok(cached.clone());
+        }
+    }
+    let resolved = match kind {
+        "solid" => {
+            let style = row["style"].as_str().unwrap_or_default();
+            encode_solid_response(key, white_image, style)?
+        }
+        "source" => {
+            let source_token = row["source"].as_str().unwrap_or(key);
+            if let Some((img, size)) = host.resolve_image(source_token)? {
+                encode_source_response(key, img, size, [1.0, 1.0, 1.0, 1.0])
+            } else {
+                encode_source_response(key, white_image, [1, 1], [0.0, 0.0, 0.0, 0.0])
+            }
+        }
+        "image" => {
+            let source_token = row["source"].as_str().unwrap_or_default();
+            if let Some((img, [iw, ih])) = host.resolve_image(source_token)? {
+                if let Some(quad) = encode_image_request(row, f64::from(iw), f64::from(ih)) {
+                    let offset = asset_bytes.len() as u32;
+                    asset_bytes.extend_from_slice(&quad);
+                    asset_rows.extend_from_slice(&[req_index, img, 0, offset, quad.len() as u32]);
+                }
+            }
+            json!({"key": key, "image": Value::Null, "allocations": []})
+        }
+        "fill" => {
+            if let Some(quad) = encode_fill_request(row)? {
+                let offset = asset_bytes.len() as u32;
+                asset_bytes.extend_from_slice(&quad);
+                asset_rows.extend_from_slice(&[
+                    req_index,
+                    white_image,
+                    0,
+                    offset,
+                    quad.len() as u32,
+                ]);
+            }
+            json!({"key": key, "image": Value::Null, "allocations": []})
+        }
+        "text" => {
+            if let Some((img, quad)) =
+                encode_text_request(row, fonts, |k, sz, rgba| host.upload_raster(k, sz, rgba))?
+            {
+                let offset = asset_bytes.len() as u32;
+                asset_bytes.extend_from_slice(&quad);
+                asset_rows.extend_from_slice(&[req_index, img, 0, offset, quad.len() as u32]);
+            }
+            json!({"key": key, "image": Value::Null, "allocations": []})
+        }
+        other => {
+            return Err(format!(
+                "unsupported UI asset request kind {other:?} (key={key:?})"
+            ));
+        }
+    };
+    if matches!(kind, "solid" | "source") {
+        resolved_keys.insert(key.to_owned(), resolved.clone());
+    }
+    Ok(resolved)
+}
+
+enum RequestRound {
+    Converged { version: u32, barriers: u32 },
+    Fulfilled { pending: usize },
+}
+
+/// Runs the bounded UI frame / asset request convergence loop, returning an
+/// explicit error if pending requests fail to converge within `max_rounds`.
+fn run_request_convergence<F>(max_rounds: usize, mut run_round: F) -> Result<(u32, u32), String>
+where
+    F: FnMut() -> Result<RequestRound, String>,
+{
+    let mut last_pending = 0usize;
+    for _ in 0..max_rounds {
+        match run_round()? {
+            RequestRound::Converged { version, barriers } => return Ok((version, barriers)),
+            RequestRound::Fulfilled { pending } => last_pending = pending,
+        }
+    }
+    Err(format!(
+        "UI asset requests did not converge after {max_rounds} iterations ({last_pending} pending)"
+    ))
+}
+
+impl UiHud {
+    pub(super) fn update(
+        &mut self,
+        renderer: &mut BevyRenderer,
+        client: &mut Client<'_>,
+        obs: &FrameObservation,
+        presentation: HudPresentation,
+        metrics: ViewportMetrics,
+        total_laps: u32,
+    ) -> Result<bool, String> {
+        self.layout = DisplayLayout::from_metrics(
+            metrics.physical,
+            metrics.scale_factor,
+            self.logical_size,
+            true,
+        );
+        let input = HudInput {
+            best_lap_ms: obs.best_lap_ms,
+            results: obs.results,
+            lap: obs.lap,
+            total_laps,
+            speed_kmh: obs.speed_kmh,
+            gauge_ratio: obs.gauge_ratio,
+            gauge_full: obs.gauge_full,
+            slot_reordered: obs.slot_reordered,
+            slot_window_start_ms: obs.slot_window_start_ms,
+            slots: obs.slots,
+            slot_disabled: obs.slot_disabled,
+            slot_count: obs.slot_count as usize,
+            finished: obs.finished,
+            ..HudInput::default()
+        };
+        let plan = self.hud.plan_solo_presented(
+            input, &obs.dashboard, &self.layout, presentation, self.presentation_nodes,
+        )?;
+        self.minimap_physical = plan.minimap_rect;
+
+        let mut attrs_by_node: BTreeMap<u32, BTreeMap<String, String>> = BTreeMap::new();
+        for patch in &plan.patches {
+            attrs_by_node
+                .entry(patch.node)
+                .or_default()
+                .insert(patch.attribute_name().to_owned(), patch.value.clone());
+        }
+        self.panels.advance(renderer, plan.dashboard_plays, obs.dashboard.frame_tick_ms as f64)?;
+        let horizontal_by_node: BTreeMap<u32, f64> =
+            plan.horizontal_offsets.iter().copied().collect();
+        let mut node_ids: BTreeSet<u32> = attrs_by_node.keys().copied().collect();
+        node_ids.extend(horizontal_by_node.keys().copied());
+        if !node_ids.is_empty() {
+            let rows: Vec<Value> = node_ids
+                .into_iter()
+                .map(|id| {
+                    let mut row = serde_json::Map::new();
+                    row.insert("id".to_owned(), json!(id));
+                    if let Some(attrs) = attrs_by_node.get(&id) {
+                        row.insert("attrsPatch".to_owned(), json!(attrs));
+                    }
+                    if let Some(offset) = horizontal_by_node.get(&id) {
+                        row.insert("metaPatch".to_owned(), json!({"horizontal": offset}));
+                    }
+                    Value::Object(row)
+                })
+                .collect();
+            let patch = json!({"nodes": rows});
+            renderer
+                .ui_tree_patch(self.tree_id, &patch.to_string())
+                .map_err(msg)?;
+        }
+
+        let frame = self.layout.frame();
+        let tree_id = self.tree_id;
+        let white_image = self.white_image;
+        let roots = &self.roots;
+        let fonts = &self.fonts;
+        let uploaded_images = &mut self.uploaded_images;
+        let resolved_keys = &mut self.resolved_keys;
+
+        let (version, barriers) = run_request_convergence(MAX_REQUEST_ROUNDS, || {
+            let status = renderer
+                .ui_tree_frame(tree_id, presentation.timing.time_ms, &frame, &[0, 0, 0], &[])
+                .map_err(msg)?;
+            let version = status.get(1).copied().unwrap_or(0.0) as u32;
+            let pending = status.get(2).copied().unwrap_or(0.0) as usize;
+            let barriers = status.get(3).copied().unwrap_or(0.0) as u32;
+            if pending == 0 {
+                return Ok(RequestRound::Converged { version, barriers });
+            }
+            let req_text = renderer.ui_tree_requests(tree_id).map_err(msg)?;
+            let reqs: Value =
+                serde_json::from_str(&req_text).map_err(|e| format!("ui requests json: {e}"))?;
+            let rows = reqs
+                .as_array()
+                .ok_or_else(|| "ui_tree_requests payload was not a JSON array".to_string())?;
+            let mut responses = Vec::with_capacity(rows.len());
+            let mut asset_rows: Vec<u32> = Vec::new();
+            let mut asset_bytes: Vec<u8> = Vec::new();
+            let mut host = PackUiAssetHost {
+                renderer,
+                client,
+                roots,
+                pack: &self.pack,
+                optional_sources: &self.optional_sources,
+                required_sources: &self.required_sources,
+                uploaded_images,
+            };
+            for (req_index, row) in rows.iter().enumerate() {
+                let resolved = dispatch_ui_request(
+                    req_index as u32,
+                    row,
+                    white_image,
+                    fonts,
+                    resolved_keys,
+                    &mut asset_rows,
+                    &mut asset_bytes,
+                    &mut host,
+                )
+                .map_err(|err| format!("{} HUD draw [{}]: {err}", self.pack, self.stage_path))?;
+                responses.push(resolved);
+            }
+            host.renderer
+                .ui_tree_assets(
+                    tree_id,
+                    &Value::Array(responses).to_string(),
+                    &asset_rows,
+                    &asset_bytes,
+                )
+                .map_err(msg)?;
+            Ok(RequestRound::Fulfilled { pending })
+        })?;
+
+        self.panels
+            .prepare(renderer, tree_id, version, &self.hud)?;
+        self.version = version;
+        self.barriers = barriers;
+        Ok(plan.request_gauge_full)
+    }
+}
+
+fn pack_image_key(token: &str) -> String {
+    token.trim().replace('\\', "/").to_ascii_lowercase()
+}
+
+fn resolve_pack_image_into(
+    renderer: &mut BevyRenderer,
+    client: &mut Client<'_>,
+    roots: &[String],
+    uploaded_images: &mut HashMap<String, (u32, [u32; 2])>,
+    token: &str,
+) -> Result<Option<(u32, [u32; 2])>, String> {
+    let cache_key = pack_image_key(token);
+    if cache_key.is_empty() {
+        return Ok(None);
+    }
+    if let Some(&hit) = uploaded_images.get(&cache_key) {
+        return Ok(Some(hit));
+    }
+    let normalized = token.trim().replace('\\', "/");
+    let mut candidates = Vec::new();
+    let trimmed = normalized.trim_start_matches('/');
+    if trimmed.contains('/') {
+        if std::path::Path::new(trimmed).extension().is_some() {
+            candidates.push(trimmed.to_owned());
+        } else {
+            for ext in ["png", "dds", "tga"] {
+                candidates.push(format!("{trimmed}.{ext}"));
+            }
+        }
+    }
+    for root in roots {
+        if std::path::Path::new(trimmed).extension().is_some() {
+            candidates.push(format!("{root}/{trimmed}"));
+        } else {
+            for ext in ["png", "dds", "tga"] {
+                candidates.push(format!("{root}/{trimmed}.{ext}"));
+            }
+        }
+    }
+    let Some((path, bytes)) = client.find_ui(&candidates)? else {
+        return Ok(None);
+    };
+    let (size, rgba) = decode_image(&path, &bytes).map_err(|err| format!("{path}: {err}"))?;
+    let id = renderer
+        .port_image(size[0], size[1], &[1001, 1001, 1006, 1006], &rgba, false)
+        .map_err(msg)?;
+    uploaded_images.insert(cache_key, (id, size));
+    Ok(Some((id, size)))
+}
+
+fn resolve_hud_node_bounds(
+    renderer: &mut BevyRenderer,
+    tree_id: u32,
+    node: Option<u32>,
+    ancestors: &[u32],
+    logical_size: [f64; 2],
+) -> Result<Option<[f64; 4]>, String> {
+    let Some(target) = node else {
+        return Ok(None);
+    };
+    let geometry = renderer.ui_tree_geometry(tree_id).map_err(msg)?;
+    Ok(resolve_node_bounds(
+        &geometry,
+        target,
+        ancestors,
+        logical_size,
+        |id, parent| renderer.ui_tree_rectangle(tree_id, id, parent, "").ok(),
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use openkart_native_ui::{
+        host_tree::{compile_and_resolve_bounds, FlatTreeBuilder},
+        quads::{self, json_f64_array},
+        raster::BitmapFont,
+    };
+
+    fn synthetic_bitmap_font() -> BitmapFont {
+        // 3x3 single-bit glyphs for '1' and 'A'.
+        let bmx = vec![0x92u8, 0x00, 0x7A, 0x01];
+        let mut bmh = Vec::new();
+        bmh.extend_from_slice(&2u16.to_le_bytes());
+        bmh.extend_from_slice(&3u32.to_le_bytes());
+        bmh.extend_from_slice(&3u32.to_le_bytes());
+        bmh.extend_from_slice(&1u32.to_le_bytes());
+        bmh.extend_from_slice(&(b'1' as u16).to_le_bytes());
+        bmh.extend_from_slice(&(b'1' as u16).to_le_bytes());
+        bmh.push(3u8);
+        bmh.extend_from_slice(&0u32.to_le_bytes());
+        bmh.extend_from_slice(&(b'A' as u16).to_le_bytes());
+        bmh.extend_from_slice(&(b'A' as u16).to_le_bytes());
+        bmh.push(3u8);
+        bmh.extend_from_slice(&2u32.to_le_bytes());
+        bmh.extend_from_slice(&(bmx.len() as u32).to_le_bytes());
+        BitmapFont::from_bmh_bmx(&bmh, &bmx).unwrap()
+    }
+
+    struct TestUiAssetHost {
+        next_raster_id: u32,
+    }
+
+    impl UiAssetHost for TestUiAssetHost {
+        fn resolve_image(&mut self, _token: &str) -> Result<Option<(u32, [u32; 2])>, String> {
+            Ok(None)
+        }
+
+        fn upload_raster(
+            &mut self,
+            _cache_key: &str,
+            _size: [u32; 2],
+            _rgba: &[u8],
+        ) -> Result<u32, String> {
+            let id = self.next_raster_id;
+            self.next_raster_id += 1;
+            Ok(id)
+        }
+    }
+
+    #[test]
+    fn dispatch_handles_solid_fill_authored_text_and_rejects_unknown_or_missing_font() {
+        let mut fonts = FontBank::new();
+        fonts.insert_bitmap(
+            "hud",
+            BitmapFont::filter_outline(synthetic_bitmap_font(), 1, 2),
+        );
+        let mut cache = BTreeMap::new();
+        let mut rows = Vec::new();
+        let mut bytes = Vec::new();
+        let mut host = TestUiAssetHost { next_raster_id: 77 };
+
+        // Solid with CSS rgba alpha 1.0 must stay opaque (1.0, not 1/255).
+        let solid_req =
+            json!({"kind": "solid", "key": "@solid:red", "style": "rgba(255, 0, 0, 1)"});
+        let solid = dispatch_ui_request(
+            0, &solid_req, 99, &fonts, &mut cache, &mut rows, &mut bytes, &mut host,
+        )
+        .unwrap();
+        assert_eq!(
+            json_f64_array::<4>(&solid["color"]).unwrap(),
+            [1.0, 0.0, 0.0, 1.0]
+        );
+
+        // Solid with named CSS color `white`.
+        let white_req = json!({"kind": "solid", "key": "@solid:white", "style": "white"});
+        let white = dispatch_ui_request(
+            1, &white_req, 99, &fonts, &mut cache, &mut rows, &mut bytes, &mut host,
+        )
+        .unwrap();
+        assert_eq!(
+            json_f64_array::<4>(&white["color"]).unwrap(),
+            [1.0, 1.0, 1.0, 1.0]
+        );
+
+        // Fill request with rgba(255, 0, 0, 0.5).
+        let fill_req = json!({
+            "kind": "fill",
+            "key": "fill-1",
+            "source": "rgba(255, 0, 0, 0.5)",
+            "args": [0.0, 0.0, 20.0, 10.0],
+            "matrix": [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+            "clip": [0.0, 0.0, 800.0, 600.0],
+            "alpha": 1.0,
+        });
+        dispatch_ui_request(
+            2, &fill_req, 99, &fonts, &mut cache, &mut rows, &mut bytes, &mut host,
+        )
+        .unwrap();
+        assert_eq!(rows.len(), 5);
+        let fill_verts = quads::expand(&bytes).unwrap();
+        assert!((fill_verts[7] - 0.5).abs() < 1e-6);
+
+        // Text request with authored bitmap font succeeds and uploads valid quad.
+        let text_req = json!({
+            "kind": "text",
+            "key": "text-1",
+            "args": [5.0, 6.0, 30.0],
+            "matrix": [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+            "clip": [0.0, 0.0, 800.0, 600.0],
+            "alpha": 1.0,
+            "extra": {"font": "hud", "text": "A1", "fill": "white", "outline": "black"},
+        });
+        dispatch_ui_request(
+            3, &text_req, 99, &fonts, &mut cache, &mut rows, &mut bytes, &mut host,
+        )
+        .unwrap();
+        assert_eq!(rows.len(), 10);
+        assert_eq!(rows[6], 77);
+
+        // Missing font fails loudly (no 5x7 fallback).
+        let missing_font_req = json!({
+            "kind": "text",
+            "key": "text-missing",
+            "args": [0.0, 0.0, 20.0],
+            "matrix": [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+            "clip": [0.0, 0.0, 800.0, 600.0],
+            "alpha": 1.0,
+            "extra": {"font": "unloaded", "text": "A1", "fill": "white", "outline": "black"},
+        });
+        let font_err = dispatch_ui_request(
+            4,
+            &missing_font_req,
+            99,
+            &fonts,
+            &mut cache,
+            &mut rows,
+            &mut bytes,
+            &mut host,
+        )
+        .unwrap_err();
+        assert!(
+            font_err.contains("missing authored UI bitmap font"),
+            "{font_err}"
+        );
+
+        // Unknown request kind fails loudly instead of silently returning empty allocations.
+        let unknown_req = json!({"kind": "mystery", "key": "k-unknown"});
+        let unknown_err = dispatch_ui_request(
+            5,
+            &unknown_req,
+            99,
+            &fonts,
+            &mut cache,
+            &mut rows,
+            &mut bytes,
+            &mut host,
+        )
+        .unwrap_err();
+        assert!(
+            unknown_err.contains("unsupported UI asset request kind"),
+            "{unknown_err}"
+        );
+    }
+
+    #[test]
+    fn non_convergent_request_loop_returns_error() {
+        let mut calls = 0usize;
+        let err = run_request_convergence(MAX_REQUEST_ROUNDS, || {
+            calls += 1;
+            Ok(RequestRound::Fulfilled { pending: 3 })
+        })
+        .unwrap_err();
+        assert_eq!(calls, MAX_REQUEST_ROUNDS);
+        assert!(err.contains("did not converge"), "{err}");
+    }
+
+    fn minimap_capture_rect(
+        physical: [u32; 2],
+        logical: [f64; 2],
+        bounds: [f64; 4],
+    ) -> (f64, f64, f64, f64) {
+        let layout = DisplayLayout::from_metrics(physical, 1., logical, true);
+        let rect = Rect::new(bounds[0], bounds[1], bounds[2], bounds[3]);
+        let shift = if layout.adaptive {
+            openkart_race_hud::adaptive_hud_offset(
+                rect,
+                layout.canvas_width,
+                0.,
+                Some("minimap"),
+                logical[0],
+            )
+            .unwrap()
+        } else {
+            0.
+        };
+        let [x, y, w, h] = layout.project_rect(rect, shift);
+        (x, y, w, h)
+    }
+
+    fn verify_minimap_route_and_sky_pixels(
+        rgba: &[u8],
+        width: u32,
+        height: u32,
+        logical_ui: [f64; 2],
+        minimap_rect: [f64; 4],
+        marker_rgb: [u8; 3],
+    ) -> Result<(), String> {
+        let w = width as usize;
+        let h = height as usize;
+        if rgba.len() != w * h * 4 {
+            return Err(format!(
+                "unexpected RGBA buffer length {} for {width}x{height}",
+                rgba.len()
+            ));
+        }
+        let pixel = |x: usize, y: usize| -> [f64; 3] {
+            let at = (y * w + x) * 4;
+            [
+                f64::from(rgba[at]),
+                f64::from(rgba[at + 1]),
+                f64::from(rgba[at + 2]),
+            ]
+        };
+
+        // 1. Verify right-horizon scenery (not blank sky) in upper-right quadrant.
+        let mut green_trees = 0usize;
+        let mut warm_buildings = 0usize;
+        for y in (h * 12 / 100)..(h * 32 / 100) {
+            for x in (w * 55 / 100)..(w * 95 / 100) {
+                let [r, g, b] = pixel(x, y);
+                if g > b + 15.0 && g > 80.0 {
+                    green_trees += 1;
+                }
+                if r > b + 20.0 && r > 120.0 {
+                    warm_buildings += 1;
+                }
+            }
+        }
+        if !(green_trees > 200 && warm_buildings > 200) {
+            return Err(format!(
+                "right horizon missing scenery (green_trees={green_trees}, warm_buildings={warm_buildings})"
+            ));
+        }
+
+        // 2. Locate the colored player marker and white route in the authored viewport.
+        let (left, top, mw, mh) = minimap_capture_rect([width, height], logical_ui, minimap_rect);
+        let x0 = (left.round().max(0.0) as usize).min(w.saturating_sub(1));
+        let y0 = (top.round().max(0.0) as usize).min(h.saturating_sub(1));
+        let x1 = ((left + mw).round() as usize).min(w);
+        let y1 = ((top + mh).round() as usize).min(h);
+        if !(x1 > x0 + 16 && y1 > y0 + 16) {
+            return Err("minimap rect too small".into());
+        }
+
+        let mut marker_count = 0usize;
+        let mut marker_x_sum = 0usize;
+        let mut marker_y_sum = 0usize;
+        let marker_rgb = marker_rgb.map(f64::from);
+        for y in y0..y1 {
+            for x in x0..x1 {
+                if pixel(x, y) == marker_rgb {
+                    marker_count += 1;
+                    marker_x_sum += x - x0;
+                    marker_y_sum += y - y0;
+                }
+            }
+        }
+        if marker_count <= 100 {
+            return Err(format!(
+                "minimap player marker missing (marker_count={marker_count})"
+            ));
+        }
+        let cx = marker_x_sum / marker_count;
+        let cy = marker_y_sum / marker_count;
+        let box_w = x1 - x0;
+        let box_h = y1 - y0;
+
+        let scan_y = y0 + cy.saturating_sub(box_h * 18 / 100);
+        let luma = |x: usize| {
+            let [r, g, b] = pixel(x, scan_y);
+            0.299 * r + 0.587 * g + 0.114 * b
+        };
+        let on_route_max = ((x0 + cx.saturating_sub(box_w / 10))
+            ..(x0 + (cx + box_w / 10).min(box_w)))
+            .map(luma)
+            .fold(0.0_f64, f64::max);
+        let mut off_route_samples: Vec<f64> = ((x0 + 4)
+            ..(x0 + cx.saturating_sub(box_w / 4).max(8)))
+            .map(luma)
+            .collect();
+        off_route_samples.sort_by(|a, b| a.total_cmp(b));
+        let off_route_p25 = off_route_samples
+            .get(off_route_samples.len() / 4)
+            .copied()
+            .unwrap_or(0.0);
+        let contrast = on_route_max - off_route_p25;
+        if contrast <= 40.0 {
+            return Err(format!(
+                "white track outline missing in minimap viewport (on_route={on_route_max:.1}, off_route={off_route_p25:.1}, delta={contrast:.1})"
+            ));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn minimap_pixel_regression_helper_detects_white_route_and_rejects_black_minimap() {
+        let logical_ui = [800.0, 600.0];
+        let xml = json!({
+            "name": "Window",
+            "attributes": [
+                {"name": "name", "value": "root"},
+                {"name": "windowRect", "value": "0 0 800 600"}
+            ],
+            "children": [
+                {
+                    "name": "Window",
+                    "attributes": [
+                        {"name": "name", "value": "minimap"},
+                        {"name": "windowRect", "value": "560 200 760 400"},
+                        {"name": "visible", "value": "false"}
+                    ],
+                    "children": []
+                }
+            ]
+        });
+        let mut builder = FlatTreeBuilder::new();
+        let root_id = builder.emit(&xml, None);
+        let minimap_id = builder.first_named("minimap").unwrap();
+        let ancestors = builder.ancestors(minimap_id);
+        let source = json!({
+            "root": root_id,
+            "sourceRows": true,
+            "coordinateSpace": {"width": 800, "height": 600},
+            "resources": {"frames": Value::Null, "assets": {}},
+            "defaults": {},
+            "nodes": builder.nodes,
+        });
+        let minimap_rect =
+            compile_and_resolve_bounds(&source, minimap_id, &ancestors, logical_ui).unwrap();
+
+        let width = 320u32;
+        let height = 180u32;
+        let mut rgba = vec![40u8; (width * height * 4) as usize];
+        for px in rgba.chunks_exact_mut(4) {
+            px[3] = 255;
+        }
+        for y in (height * 12 / 100)..(height * 32 / 100) {
+            for x in (width * 55 / 100)..(width * 75 / 100) {
+                let at = ((y * width + x) * 4) as usize;
+                rgba[at..at + 4].copy_from_slice(&[40, 170, 50, 255]);
+            }
+            for x in (width * 75 / 100)..(width * 95 / 100) {
+                let at = ((y * width + x) * 4) as usize;
+                rgba[at..at + 4].copy_from_slice(&[210, 160, 90, 255]);
+            }
+        }
+        let (left, top, mw, mh) = minimap_capture_rect([width, height], logical_ui, minimap_rect);
+        let x0 = left.round() as u32;
+        let y0 = top.round() as u32;
+        let cx = x0 + (mw * 0.5).round() as u32;
+        let cy = y0 + (mh * 0.5).round() as u32;
+        let marker_rgb = [240, 30, 20];
+        for y in (cy - 6)..(cy + 6) {
+            for x in (cx - 6)..(cx + 6) {
+                let at = ((y * width + x) * 4) as usize;
+                rgba[at..at + 4].copy_from_slice(&[240, 30, 20, 255]);
+            }
+        }
+        // Blank/black minimap without route must be rejected.
+        assert!(verify_minimap_route_and_sky_pixels(
+            &rgba,
+            width,
+            height,
+            logical_ui,
+            minimap_rect,
+            marker_rgb,
+        )
+        .is_err());
+
+        // Paint white route outline inside the compiled minimap bounds -> must pass.
+        for y in y0..(y0 + mh.round() as u32) {
+            for x in (cx - 3)..(cx + 3) {
+                if y >= cy - 6 && y < cy + 6 && x >= cx - 6 && x < cx + 6 {
+                    continue;
+                }
+                let at = ((y * width + x) * 4) as usize;
+                rgba[at..at + 4].copy_from_slice(&[115, 115, 115, 255]);
+            }
+        }
+        verify_minimap_route_and_sky_pixels(
+            &rgba,
+            width,
+            height,
+            logical_ui,
+            minimap_rect,
+            marker_rgb,
+        )
+        .unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires OPENKART_VERIFY_CAPTURE_* and OPENKART_TEST_*_DATA env vars"]
+    fn captured_release_screenshots_verify_sky_and_minimap_route() {
+        for (capture_env, pack_env, modern_layout, kart) in [
+            (
+                "OPENKART_VERIFY_CAPTURE_P3563",
+                "OPENKART_TEST_P3563_DATA",
+                true,
+                "dragonSaberX",
+            ),
+            (
+                "OPENKART_VERIFY_CAPTURE_P872",
+                "OPENKART_TEST_P872_DATA",
+                false,
+                "practiceR4",
+            ),
+        ] {
+            let capture_path = std::env::var(capture_env).unwrap_or_else(|_| {
+                panic!(
+                    "missing required env var {capture_env}; set both {capture_env} and {pack_env} before running with --ignored"
+                )
+            });
+            let pack_path = std::env::var(pack_env).unwrap_or_else(|_| {
+                panic!(
+                    "missing required env var {pack_env}; set both {capture_env} and {pack_env} before running with --ignored"
+                )
+            });
+
+            let mut client = Client::open(std::path::Path::new(&pack_path))
+                .unwrap_or_else(|e| panic!("open pack {pack_path}: {e}"));
+            let pack = client.resource_version().unwrap().to_owned();
+            let doc = openkart_race_hud::document::build_hud_ui_document(
+                &pack,
+                |paths| load_bml_xml(&mut client, paths),
+                modern_layout,
+            )
+            .unwrap_or_else(|e| panic!("build HUD UI document for {pack_path}: {e}"));
+            let minimap_node = doc
+                .minimap_node
+                .unwrap_or_else(|| panic!("minimap node missing in {pack_path}"));
+            let minimap_rect = compile_and_resolve_bounds(
+                &doc.source,
+                minimap_node,
+                &doc.minimap_ancestors,
+                doc.logical_size,
+            )
+            .unwrap_or_else(|e| panic!("resolve minimap bounds for {pack_path}: {e}"));
+            let [_, r, g, b] = crate::discovery::PaintTable::load(&mut client)
+                .paint(crate::AssetKind::Kart, kart)
+                .expect("capture kart paint missing")
+                .primary
+                .to_be_bytes();
+
+            let bytes =
+                std::fs::read(&capture_path).unwrap_or_else(|e| panic!("read {capture_path}: {e}"));
+            let (w, h, rgba) = openkart_resources::image_codecs::decode_png(&bytes)
+                .unwrap_or_else(|e| panic!("decode {capture_path}: {e}"));
+            verify_minimap_route_and_sky_pixels(&rgba, w, h, doc.logical_size, minimap_rect, [r, g, b])
+                .unwrap_or_else(|e| panic!("{capture_env} ({capture_path}): {e}"));
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn vehicle_dashboard_templates_bind_and_advance() {
+    let dir = std::env::var("OPENKART_TEST_P3563_DATA").unwrap();
+    let mut client = Client::open(std::path::Path::new(&dir)).unwrap();
+    let pack = client.resource_version().unwrap().to_owned();
+    for folder in ["ht", "nine", "dual", "v1", "xun"] {
+        let path = format!("gui_/tachometer/{folder}/tacho.bml");
+        let doc = vehicle_document(&mut client, &pack, true, Some(&path), false)
+            .unwrap_or_else(|e| panic!("{folder}: {e}"));
+        let panel_names = doc.source["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| r["kind"] == "Play1SPanel")
+            .filter_map(|r| openkart_race_hud::document::row_attr(r, "name"))
+            .collect::<BTreeSet<_>>();
+        if folder == "dual" {
+            // The transformation cards are hidden at load time but need the
+            // same intrinsic camera extent as the initially visible card.
+            for name in ["xgen_bg1", "xgen_bg2", "xgen_bg3"] {
+                let row = doc.source["nodes"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|r| openkart_race_hud::document::row_attr(r, "name") == Some(name))
+                    .unwrap();
+                let id = row["id"].as_u64().unwrap() as u32;
+                let bounds = openkart_native_ui::host_tree::compile_and_resolve_bounds(
+                    &doc.source,
+                    id,
+                    &[id],
+                    doc.logical_size,
+                )
+                .unwrap();
+                assert_eq!(bounds[2..], [256., 256.], "{name}");
+            }
+        }
+        let mut dashboard = openkart_race_hud::dashboard::Dashboard::bind(&doc.source, Some(&path), &[])
+            .unwrap()
+            .unwrap();
+        let mut obs = FrameObservation::default();
+        obs.dashboard.display_speed = 120.;
+        obs.dashboard.auto_charge_low_speed = 110.;
+        obs.dashboard.dual_booster_state = Some(0);
+        let mut patches = Vec::new();
+        for tick in [1, 401, 501, 1001] {
+            obs.dashboard.frame_tick_ms = tick;
+            let (rows, events) = dashboard.plan(&obs.dashboard, tick == 1).unwrap();
+            patches.extend(rows);
+            for event in &events {
+                assert!(
+                    panel_names.contains(event.name.as_str()),
+                    "{folder}: {}",
+                    event.name
+                );
+            }
+            if folder == "nine" {
+                assert_eq!(
+                    events.iter().any(|event| event.name == "sideEffect"),
+                    tick == 401
+                );
+            }
+        }
+        assert!(
+            patches
+                .iter()
+                .any(|row| row.attribute_name() == "text" && row.value == "120"),
+            "{folder} speed"
+        );
+        assert_eq!(
+            dashboard.owns_boost(),
+            matches!(folder, "dual" | "v1" | "xun"),
+            "{folder}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P2626_DATA"]
+fn p2626_binds_rank_only_for_a_roster_with_authored_glyph_cells() {
+    let path = std::env::var("OPENKART_TEST_P2626_DATA").unwrap();
+    let mut client = Client::open(std::path::Path::new(&path)).unwrap();
+    for roster in [false, true] {
+        let doc = vehicle_document(&mut client, "p2626", true,
+            Some("gui_/tachometer/nine/tacho.bml"), roster).unwrap();
+        let rows = doc.source["nodes"].as_array().unwrap();
+        let glyph = |id: Option<u32>| {
+            id.and_then(|id| rows.iter().find(|r| r["id"] == id))
+                .and_then(|row| openkart_race_hud::document::row_attr(row, "fontSize"))
+        };
+        assert_eq!(glyph(doc.overlay_nodes.rank_number), roster.then_some("43 52"));
+        assert_eq!(glyph(doc.overlay_nodes.rank_suffix), roster.then_some("27 20"));
+        assert!(doc.pack_nodes.lap.is_some());
+        assert!(doc.pack_nodes.total_lap.is_some());
+    }
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P2626_DATA"]
+fn p2626_retains_minimap_decorations_and_localizes_tab_from_the_pack() {
+    let path = std::env::var("OPENKART_TEST_P2626_DATA").unwrap();
+    let mut client = Client::open(std::path::Path::new(&path)).unwrap();
+    let mut doc = vehicle_document(&mut client, "p2626", true, Some("gui_/tachometer/nine/tacho.bml"), false).unwrap();
+    doc.bind_pause_text("cn", "cn", |paths| load_bml_xml(&mut client, paths)).unwrap();
+    let rows = doc.source["nodes"].as_array().unwrap();
+    let row_attr = openkart_race_hud::document::row_attr;
+    let selected = |name| rows.iter().find(|row| row_attr(row, "name") == Some(name)).unwrap();
+    let minimap = selected("minimap");
+    assert_ne!(row_attr(minimap, "visible"), Some("false"));
+    assert_eq!(row_attr(minimap, "windowSize"), Some("180 180"));
+    assert_eq!(row_attr(minimap, "adjust"), Some("17 0"));
+    assert_eq!(row_attr(minimap, "align"), Some("right;vcenter"));
+    assert_eq!(selected("minimapTab")["meta"]["displayText"], "Tab");
+    assert!(rows.iter().any(|row| row_attr(row, "frame") == Some("ShineLine")));
+}

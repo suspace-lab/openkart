@@ -1,0 +1,22 @@
+[package]
+name = "openkart-resources"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Pure resource decoding, asset graphs, image codecs, track admission, and vehicle parameter tables"
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+flate2 = { workspace = true }
+sha2 = { workspace = true }
+ryu-js = { workspace = true }
+smallvec = "=1.16.4"
+openkart-archive = { path = "../archive" }
+
+[lints]
+workspace = true

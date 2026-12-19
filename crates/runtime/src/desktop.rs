@@ -1,0 +1,1467 @@
+//! Minimal native desktop platform shell: winit window, keyboard edge
+//! routing, and swapchain present driving the shared `NativeSession` and
+//! `WorldScene` over `BevyRenderer`.
+use super::{DesktopOptions, Outcome, Race, Summary, TICK_MS};
+use crate::{
+    assets::Client,
+    host::{
+        action, bootstrap::bootstrap_race, ghost::BestRecorder, session::SimulationClock,
+        world::{track_texture_directories, ViewportMetrics}, AudioEngine, InputEdge, NativeSession, VideoSettings, WorldScene,
+    },
+    AudioConfig, GhostMode,
+};
+use openkart_race_hud::finish::FinishStage;
+use openkart_race_hud::presentation::{PauseCommand, PauseIntent, PausePointer};
+use openkart_renderer::{
+    race_display_handoff::{
+        FixedRaceDraw, NormalRaceDisplay, RaceBackdrop, RaceDisplayAction, RaceDisplayEvent,
+        RaceDisplayPrompt, RaceDisplayPromptIntent, RaceDisplayUpdate,
+    },
+    BevyGpuReplacement, BevyRenderer,
+};
+use std::{
+    collections::HashSet,
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+use winit::{
+    application::ApplicationHandler,
+    dpi::{LogicalSize, PhysicalSize},
+    event::{ElementState, MouseButton, WindowEvent},
+    event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
+    keyboard::{KeyCode, PhysicalKey},
+    window::{Fullscreen, Window, WindowId},
+};
+
+mod notice;
+
+const MAX_BACKBUFFER_DIM: u32 = 4096;
+
+fn clamp_physical_size(width: u32, height: u32) -> [u32; 2] {
+    [
+        width.min(MAX_BACKBUFFER_DIM),
+        height.min(MAX_BACKBUFFER_DIM),
+    ]
+}
+
+fn sanitized_scale_factor(scale_factor: f64) -> f64 {
+    if scale_factor.is_finite() && scale_factor > 0.0 {
+        scale_factor
+    } else {
+        1.0
+    }
+}
+
+pub(super) fn run(
+    mut race: Race,
+    options: DesktopOptions,
+    screenshot: Option<PathBuf>,
+) -> Result<Summary, String> {
+    let assets = race.visuals.take().ok_or("Missing desktop race assets")?;
+    let capture_script = CaptureScript::from_env(screenshot.is_some())?;
+    let mut app = Desktop {
+        race,
+        assets: Some(assets),
+        session: None,
+        entry_renderer: None,
+        world: None,
+        window: None,
+        input: DesktopInput::new(options.controls),
+        logical_size: [options.width, options.height],
+        physical_size: [options.width, options.height],
+        scale_factor: 1.0,
+        fullscreen: options.fullscreen,
+        video: VideoSettings {
+            antialiasing: options.antialiasing,
+            boost_blur: options.boost_blur,
+            adaptive_fov: options.adaptive_fov,
+        },
+        audio_config: options.audio,
+        audio: None,
+        audio_reset_pending: false,
+        screenshot,
+        capture_script,
+        last_wall: Instant::now(),
+        display: NormalRaceDisplay::new(false),
+        clock: SimulationClock::new(),
+        ticks: 0,
+        occluded: false,
+        ghost_recorder: None,
+        pointer: None,
+        pause_pointer: PausePointer::default(),
+        failure: None,
+        display_title: None,
+        painted_notice: None,
+        capture_retry_pending: false,
+        released_observation: None,
+        result: None,
+    };
+    let event_loop = EventLoop::new().map_err(|err| err.to_string())?;
+    event_loop
+        .run_app(&mut app)
+        .map_err(|err| err.to_string())?;
+    if let Some(result) = app.result {
+        return result;
+    }
+    let summary = app.build_summary(Outcome::Quit);
+    Ok(summary)
+}
+
+const ACTION_SLOTS: [u32; 6] = [
+    action::LEFT,
+    action::RIGHT,
+    action::FORWARD,
+    action::BRAKE,
+    action::DRIFT,
+    action::BOOST,
+];
+
+struct DesktopInput {
+    controls: super::ControlBindings,
+    keys: HashSet<KeyCode>,
+    action_state: [bool; 6],
+    pending_edges: Vec<InputEdge>,
+}
+
+impl DesktopInput {
+    fn new(controls: super::ControlBindings) -> Self {
+        Self {
+            controls,
+            keys: HashSet::new(),
+            action_state: [false; 6],
+            pending_edges: Vec::new(),
+        }
+    }
+
+    fn action_bindings(&self) -> [&HashSet<KeyCode>; 6] {
+        [
+            &self.controls.left,
+            &self.controls.right,
+            &self.controls.accelerate,
+            &self.controls.brake,
+            &self.controls.drift,
+            &self.controls.boost,
+        ]
+    }
+
+    fn is_pause_key(&self, key: KeyCode) -> bool {
+        matches!(key, KeyCode::Pause | KeyCode::F10)
+            && !self.controls.reset.contains(&key)
+            && self.action_bindings().iter().all(|keys| !keys.contains(&key))
+    }
+
+    fn sync_action_edges(&mut self) {
+        let active = self.action_bindings().map(|keys| keys.iter().any(|k| self.keys.contains(k)));
+        for (slot, pressed) in active.into_iter().enumerate() {
+            if pressed != self.action_state[slot] {
+                self.action_state[slot] = pressed;
+                self.pending_edges.push(InputEdge {
+                    action: ACTION_SLOTS[slot],
+                    down: pressed,
+                });
+            }
+        }
+    }
+
+    fn press(&mut self, key: KeyCode, repeat: bool) {
+        if repeat {
+            return;
+        }
+        self.keys.insert(key);
+        self.sync_action_edges();
+    }
+
+    fn release(&mut self, key: KeyCode) {
+        self.keys.remove(&key);
+        self.sync_action_edges();
+    }
+
+    /// Clear all held keys, active action slots, and queued edges on manual reset
+    /// so held throttle/steering cannot resume until freshly pressed.
+    fn clear_for_reset(&mut self) {
+        self.keys.clear();
+        self.action_state = [false; 6];
+        self.pending_edges.clear();
+    }
+
+    fn take_edges(&mut self) -> Vec<InputEdge> {
+        std::mem::take(&mut self.pending_edges)
+    }
+
+    fn has_pending_edges(&self) -> bool {
+        !self.pending_edges.is_empty()
+    }
+}
+
+struct Desktop {
+    race: Race,
+    assets: Option<super::VisualAssets>,
+    session: Option<NativeSession<BevyRenderer>>,
+    entry_renderer: Option<BevyRenderer>,
+    world: Option<WorldScene>,
+    window: Option<Arc<Window>>,
+    input: DesktopInput,
+    logical_size: [u32; 2],
+    physical_size: [u32; 2],
+    scale_factor: f64,
+    fullscreen: bool,
+    video: VideoSettings,
+    audio_config: AudioConfig,
+    audio: Option<AudioEngine>,
+    audio_reset_pending: bool,
+    screenshot: Option<PathBuf>,
+    capture_script: CaptureScript,
+    last_wall: Instant,
+    display: NormalRaceDisplay,
+    clock: SimulationClock,
+    ticks: u32,
+    occluded: bool,
+    ghost_recorder: Option<BestRecorder>,
+    pointer: Option<[f64; 2]>,
+    pause_pointer: PausePointer,
+    failure: Option<String>,
+    display_title: Option<(Option<&'static str>, Option<RaceDisplayPrompt>)>,
+    painted_notice: Option<(openkart_renderer::race_display_handoff::RaceDisplayNotice, [u32; 2])>,
+    capture_retry_pending: bool,
+    released_observation: Option<crate::host::FrameObservation>,
+    result: Option<Result<Summary, String>>,
+}
+
+#[derive(Default)]
+struct CaptureScript {
+    ticks: u32,
+    forward: Vec<(u32, u32)>,
+    reverse: Vec<(u32, u32)>,
+    left: Vec<(u32, u32)>,
+    right: Vec<(u32, u32)>,
+    reset_tick: Option<u32>,
+    finish_tick: Option<u32>,
+    drift: Vec<(u32, u32)>,
+    boost: Vec<(u32, u32)>,
+    draw: Vec<(u32, u32)>,
+    pause: Option<(u32, u32)>,
+    focus_loss: Vec<(u32, u32)>,
+    pause_click: Option<(u32, [f64; 2])>,
+    display_fault: Option<CaptureDisplayFault>,
+    fail_replacement: bool,
+    audit_rider: bool,
+    audit_finish: bool,
+    audio: bool,
+    #[cfg(feature = "capture-placement")]
+    placements: Vec<CapturePlacement>,
+}
+
+#[derive(Clone, Copy)]
+enum CaptureDisplayFault {
+    Resource,
+    ResourceRetry,
+    Surface(u32),
+    Device(u32),
+}
+
+#[cfg(feature = "capture-placement")]
+#[derive(serde::Deserialize)]
+struct CapturePlacement {
+    tick: u32,
+    section: u32,
+    pose: [f64; 9],
+}
+
+fn parse_capture_range(value: &str) -> Option<(u32, u32)> {
+    let value = value.trim();
+    if value.is_empty() {
+        return None;
+    }
+    let (start, end) = value
+        .split_once(':')
+        .map_or((value, ""), |(start, end)| (start, end));
+    let start = start.trim().parse::<u32>().ok()?;
+    let end = if end.trim().is_empty() {
+        u32::MAX
+    } else {
+        end.trim().parse::<u32>().ok()?
+    };
+    Some((start, end))
+}
+
+impl CaptureScript {
+    fn from_env(capture: bool) -> Result<Self, String> {
+        if !capture {
+            return Ok(Self::default());
+        }
+        let ranges = |name| {
+            std::env::var(name)
+                .unwrap_or_default()
+                .split(',')
+                .filter_map(parse_capture_range)
+                .collect::<Vec<_>>()
+        };
+        let ticks = std::env::var("OPENKART_CAPTURE_TICKS")
+            .ok()
+            .and_then(|value| value.trim().parse::<u32>().ok())
+            .filter(|ticks| *ticks > 0)
+            .unwrap_or(8);
+        let placement_path = std::env::var_os("OPENKART_CAPTURE_PLACEMENT");
+        let pause_click = std::env::var("OPENKART_CAPTURE_PAUSE_CLICK").ok().map(|value| {
+            let parts: Vec<_> = value.split(':').collect();
+            let [tick, x, y] = parts.as_slice() else { return Err("Expected pause click tick:x:y") };
+            let tick = tick.parse::<u32>().map_err(|_| "Invalid pause click tick")?;
+            let x = x.parse::<f64>().map_err(|_| "Invalid pause click x")?;
+            let y = y.parse::<f64>().map_err(|_| "Invalid pause click y")?;
+            if tick == 0 || tick > ticks || !x.is_finite() || !y.is_finite() {
+                return Err("Pause click out of capture bounds");
+            }
+            Ok((tick, [x, y]))
+        }).transpose()?;
+        let (display_fault, fail_replacement) = match std::env::var("OPENKART_CAPTURE_DISPLAY_FAULT") {
+            Err(_) => (None, false),
+            Ok(value) if value == "resource" => (Some(CaptureDisplayFault::Resource), false),
+            Ok(value) if value == "resource-retry" => (Some(CaptureDisplayFault::ResourceRetry), false),
+            Ok(value) => {
+                let (kind, tick) = value.split_once(':').ok_or("Expected display fault kind:tick")?;
+                let tick = tick.parse::<u32>().map_err(|_| "Invalid capture display fault tick")?;
+                if tick > ticks {
+                    return Err("Capture display fault is outside the capture".into());
+                }
+                match kind {
+                    "surface" => (Some(CaptureDisplayFault::Surface(tick)), false),
+                    "device" => (Some(CaptureDisplayFault::Device(tick)), false),
+                    "replacement" => (Some(CaptureDisplayFault::Device(tick)), true),
+                    _ => return Err("Unknown capture display fault".into()),
+                }
+            }
+        };
+        #[cfg(not(feature = "capture-placement"))]
+        if placement_path.is_some() {
+            return Err("Capture placement requires the capture-placement feature".into());
+        }
+        #[cfg(feature = "capture-placement")]
+        let placements = if let Some(path) = placement_path {
+            let data = std::fs::read(path).map_err(|err| format!("Capture placement: {err}"))?;
+            let placements: Vec<CapturePlacement> = serde_json::from_slice(&data)
+                .map_err(|err| format!("Capture placement: {err}"))?;
+            if placements.iter().any(|p| p.tick == 0 || p.tick > ticks)
+                || placements.windows(2).any(|pair| pair[0].tick >= pair[1].tick)
+            {
+                return Err("Capture placements must use unique increasing ticks within the capture".into());
+            }
+            placements
+        } else {
+            Vec::new()
+        };
+        Ok(Self {
+            ticks,
+            forward: ranges("OPENKART_CAPTURE_FORWARD"),
+            reverse: ranges("OPENKART_CAPTURE_REVERSE"),
+            right: ranges("OPENKART_CAPTURE_RIGHT"),
+            finish_tick: ranges("OPENKART_CAPTURE_FINISH")
+                .first()
+                .map(|(tick, _)| *tick),
+            reset_tick: ranges("OPENKART_CAPTURE_RESET")
+                .first()
+                .map(|(tick, _)| *tick),
+            left: ranges("OPENKART_CAPTURE_LEFT"),
+            drift: ranges("OPENKART_CAPTURE_DRIFT"),
+            boost: ranges("OPENKART_CAPTURE_BOOST"),
+            draw: ranges("OPENKART_CAPTURE_DRAW"),
+            pause: ranges("OPENKART_CAPTURE_PAUSE")
+                .into_iter()
+                .find(|&(start, end)| start < end && start <= ticks),
+            focus_loss: ranges("OPENKART_CAPTURE_FOCUS_LOSS"),
+            pause_click,
+            display_fault,
+            fail_replacement,
+            audit_rider: std::env::var("OPENKART_CAPTURE_RIDER_CHECK").as_deref() == Ok("1"),
+            audit_finish: std::env::var("OPENKART_CAPTURE_FINISH_FRAME").as_deref() == Ok("1"),
+            audio: std::env::var("OPENKART_CAPTURE_AUDIO").as_deref() == Ok("1"),
+            #[cfg(feature = "capture-placement")]
+            placements,
+        })
+    }
+
+    fn action_states(&self, tick: u32) -> [bool; 6] {
+        let active = |ranges: &[(u32, u32)]| {
+            ranges
+                .iter()
+                .any(|&(start, end)| tick >= start && tick < end)
+        };
+        [
+            active(&self.left),
+            active(&self.right),
+            active(&self.forward),
+            active(&self.reverse),
+            active(&self.drift),
+            active(&self.boost),
+        ]
+    }
+}
+
+fn race_pause(
+    session: &mut NativeSession<BevyRenderer>,
+    ghost: &mut Option<BestRecorder>,
+    now: f64,
+    intent: PauseIntent,
+) -> Result<Option<PauseCommand>, String> {
+    let command = session.engine.normal_race_pause_command(session.session, session.race, intent)
+        .map_err(|error| error.to_string())?;
+    match command {
+        Some(PauseCommand::Pause | PauseCommand::Resume) => session.toggle_menu_pause(now)?,
+        Some(PauseCommand::CancelInput) => session.cancel_inputs(),
+        Some(PauseCommand::Retry) => {
+            if let Some(ghost) = ghost { ghost.cancel(session); }
+            session.restart(now)?;
+        }
+        _ => {}
+    }
+    Ok(command)
+}
+
+fn display_event(
+    display: &mut NormalRaceDisplay,
+    event: RaceDisplayEvent,
+    diagnostics: bool,
+) -> RaceDisplayUpdate {
+    let update = display.event(event);
+    if diagnostics {
+        eprintln!(
+            "capture race display event={event:?} {}",
+            serde_json::to_string(&update).expect("serializable display protocol")
+        );
+    }
+    update
+}
+
+impl Desktop {
+    fn pause_input(&mut self, intent: PauseIntent) -> Result<Option<Outcome>, String> {
+        let plan = self.display.plan();
+        if !plan.input_active || !matches!(plan.action, RaceDisplayAction::Draw { advance_clock: true }) {
+            return Ok(None);
+        }
+        let Some(session) = self.session.as_mut() else { return Ok(None) };
+        let command = race_pause(session, &mut self.ghost_recorder, self.clock.sim_ms(), intent)?;
+        if command.is_some() {
+            self.input.clear_for_reset();
+            self.pause_pointer.press(None);
+            if command == Some(PauseCommand::Retry) {
+                self.audio_reset_pending = true;
+                self.send_display(RaceDisplayEvent::RaceRestarted);
+            }
+            if let Some(window) = &self.window { window.request_redraw(); }
+        }
+        Ok((command == Some(PauseCommand::Leave)).then_some(Outcome::Quit))
+    }
+
+    fn activity(&mut self, event: RaceDisplayEvent) -> Result<(), String> {
+        let update = display_event(&mut self.display, event, self.capture_script.ticks > 0);
+        if !update.plan.input_active {
+            self.input.clear_for_reset();
+            self.pause_pointer.press(None);
+        }
+        if update.suspend_input {
+            if let Some(session) = self.session.as_mut() {
+                let command = race_pause(
+                    session, &mut self.ghost_recorder, self.clock.sim_ms(),
+                    PauseIntent::Suspend,
+                )?;
+                if self.capture_script.ticks > 0 {
+                    eprintln!("capture activity command={command:?} phase={} race_ms={}", session.last.phase, session.last.time_ms);
+                }
+            }
+        }
+        self.apply_display(update);
+        if let Some(window) = &self.window { window.request_redraw(); }
+        Ok(())
+    }
+
+    fn open_window(&mut self, event_loop: &ActiveEventLoop) -> Result<(), String> {
+        self.send_display(RaceDisplayEvent::BeginEntry { previous_owns_simulation: false });
+        let plan = self.display.plan();
+        let [width, height] = self.logical_size;
+        let mut attributes = Window::default_attributes()
+            .with_title(plan.notice_text.unwrap_or("OpenKart"))
+            .with_inner_size(LogicalSize::new(width, height))
+            .with_max_inner_size(PhysicalSize::new(MAX_BACKBUFFER_DIM, MAX_BACKBUFFER_DIM));
+        if self.fullscreen {
+            attributes = attributes.with_fullscreen(Some(Fullscreen::Borderless(None)));
+        }
+        let window = Arc::new(
+            event_loop
+                .create_window(attributes)
+                .map_err(|err| err.to_string())?,
+        );
+        self.scale_factor = sanitized_scale_factor(window.scale_factor());
+        let PhysicalSize { width, height } = window.inner_size();
+        self.physical_size = clamp_physical_size(width, height);
+        self.window = Some(window.clone());
+        self.update_surface_availability();
+        window.request_redraw();
+        Ok(())
+    }
+
+    fn open_candidate(&mut self, attempt: u32) {
+        let window = self.window.as_ref().unwrap().clone();
+        let result = if let Some(renderer) = self.entry_renderer.take() {
+            if renderer.gpu_lost() {
+                self.entry_renderer = Some(renderer);
+                self.send_display(RaceDisplayEvent::DeviceLost);
+                window.request_redraw();
+                return;
+            }
+            Ok(renderer)
+        } else {
+            pollster::block_on(BevyRenderer::create_desktop(window.clone(), self.physical_size))
+        };
+        let renderer = match result {
+            Ok(renderer) => renderer,
+            Err(error) => {
+                self.display_failure(RaceDisplayEvent::DeviceFailed, error.to_string());
+                return;
+            }
+        };
+        self.entry_renderer = Some(renderer);
+        self.paint_display_notice();
+        let renderer = self.entry_renderer.take().unwrap();
+
+        let fault = self.capture_script.display_fault;
+        if matches!(fault, Some(CaptureDisplayFault::Resource | CaptureDisplayFault::ResourceRetry)) {
+            self.capture_script.display_fault = None;
+            let retryable = matches!(fault, Some(CaptureDisplayFault::ResourceRetry));
+            self.entry_renderer = Some(renderer);
+            self.capture_retry_pending = retryable;
+            self.display_failure(
+                RaceDisplayEvent::ResourceFailed { attempt, retryable },
+                "Capture-injected race resource failure".into(),
+            );
+            return;
+        }
+        let directory = self.race.directory.clone();
+        let mut client = match Client::open_with_region(&directory, self.race.region) {
+            Ok(client) => client,
+            Err(error) => {
+                self.entry_renderer = Some(renderer);
+                self.display_failure(RaceDisplayEvent::ResourceFailed { attempt, retryable: true }, error);
+                return;
+            }
+        };
+        match self.load_candidate(renderer, &mut client) {
+            Ok(()) => {
+                self.failure = None;
+                self.send_display(RaceDisplayEvent::ResourcesReady { attempt });
+                window.request_redraw();
+            }
+            Err(error) => self.display_failure(RaceDisplayEvent::ResourceFailed { attempt, retryable: false }, error),
+        }
+    }
+
+    fn build_candidate(
+        &mut self,
+        renderer: &mut BevyRenderer,
+        client: &mut Client<'_>,
+    ) -> Result<(crate::host::bootstrap::BootstrappedRace, WorldScene, Option<BestRecorder>), String> {
+        let diagnostics = self.capture_script.ticks > 0;
+        if diagnostics {
+            renderer
+                .scene_evidence_capture(true)
+                .map_err(|err| err.to_string())?;
+        }
+
+        let visuals = self.assets.take().ok_or("Missing race assets")?;
+        let track_root = visuals
+            .track
+            .path
+            .rsplit_once('/')
+            .map(|(root, _)| root)
+            .unwrap_or("")
+            .to_owned();
+        let kart_root = visuals
+            .kart
+            .path
+            .rsplit_once('/')
+            .map(|(root, _)| root)
+            .unwrap_or("")
+            .to_owned();
+
+        let track_textures = track_texture_directories(
+            client, &track_root, &self.race.ids[0], self.screenshot.is_some(),
+        )?;
+        let boot = bootstrap_race(
+            renderer,
+            client,
+            &visuals.track.graph,
+            visuals.track.len,
+            visuals.track.absence_authoritative,
+            &visuals.kart.graph,
+            &track_root,
+            &kart_root,
+            self.race.laps,
+            self.race.speed,
+            self.race.mode,
+            false,
+            self.race.previous_best_ms,
+            self.race.p872_stock.as_ref(),
+            self.race.equipment.as_ref(),
+            Some(&track_textures),
+        )?;
+
+        let ghost_playback = self.race.ghost_playback.clone();
+        let ghost_recorder = if self.race.ghost_mode == GhostMode::Best {
+            Some(BestRecorder::new(
+                self.race.competition.clone(),
+                &self.race.ids[0],
+            ))
+        } else {
+            None
+        };
+        let world = WorldScene::load(
+            renderer,
+            client,
+            visuals,
+            &boot,
+            self.video,
+            self.screenshot.is_some(),
+            ghost_playback,
+            &track_textures,
+        )?;
+
+        Ok((boot, world, ghost_recorder))
+    }
+
+    fn load_candidate(&mut self, mut renderer: BevyRenderer, client: &mut Client<'_>) -> Result<(), String> {
+        let (boot, mut world, ghost_recorder) = match self.build_candidate(&mut renderer, client) {
+            Ok(candidate) => candidate,
+            Err(error) => {
+                let _ = renderer.simulation_cancel_entry();
+                self.entry_renderer = Some(renderer);
+                return Err(error);
+            }
+        };
+        let mut session = NativeSession::new(
+            renderer,
+            boot.session,
+            boot.race,
+            self.race.laps,
+            boot.spawn_position,
+            boot.track_scene,
+            boot.track_scene_nodes,
+            false,
+            boot.road_sounds,
+        );
+        if let Err(error) = session.begin() {
+            world.dispose(&mut session.engine);
+            session.end();
+            self.entry_renderer = Some(session.engine);
+            return Err(error);
+        }
+
+        let mut audio = AudioEngine::load(
+            client,
+            &self.race.ids[0],
+            self.audio_config.clone(),
+            self.screenshot.is_some() && !self.capture_script.audio,
+        );
+        if audio.has_output() {
+            let result = world.course_audio_plan(&boot.admitted_events).and_then(|(view, plan)| audio.load_course(
+                client, &mut session.engine, view, &plan, boot.track_scene,
+                |object| boot.track_object_nodes.get(&object).copied(), self.capture_script.audio,
+            ));
+            if let Err(err) = result {
+                eprintln!("course audio unavailable: {err}");
+            }
+        }
+        match audio.status() {
+            crate::host::audio::AudioStatus::Degraded { assets, device } => {
+                eprintln!("audio degraded: {}", assets.join("; "));
+                if let Some(err) = device {
+                    eprintln!("audio output unavailable: {err}");
+                }
+            }
+            crate::host::audio::AudioStatus::Unavailable(err) => {
+                eprintln!("audio output unavailable: {err}")
+            }
+            _ => {}
+        }
+        self.audio = Some(audio);
+
+        self.last_wall = Instant::now();
+        self.clock = SimulationClock::new();
+        self.ticks = 0;
+        self.session = Some(session);
+        self.world = Some(world);
+        self.ghost_recorder = ghost_recorder;
+        Ok(())
+    }
+
+    fn build_summary(&self, outcome: Outcome) -> Summary {
+        let observation = self.session.as_ref().map(|session| &session.last)
+            .or(self.released_observation.as_ref());
+        self.race.summary_from_observation(
+            outcome,
+            observation.unwrap_or(&crate::host::FrameObservation::default()),
+            self.ticks,
+        )
+    }
+
+    fn send_display(&mut self, event: RaceDisplayEvent) {
+        let update = display_event(&mut self.display, event, self.capture_script.ticks > 0);
+        self.apply_display(update);
+    }
+
+    fn apply_display(&mut self, update: RaceDisplayUpdate) {
+        if update.release_candidate {
+            self.release_candidate();
+        }
+        self.sync_display_notice();
+    }
+
+    fn sync_display_notice(&mut self) {
+        let Some(window) = &self.window else { return };
+        let plan = self.display.plan();
+        let current = (plan.notice_text, plan.prompt);
+        if self.display_title == Some(current) {
+            return;
+        }
+        self.display_title = Some(current);
+        self.painted_notice = None;
+        let title = plan.notice_text.unwrap_or("OpenKart");
+        if let Some(hint) = plan.prompt_text {
+            window.set_title(&format!("{title} — {hint}"));
+        } else {
+            window.set_title(title);
+        }
+        window.request_redraw();
+    }
+
+    fn paint_display_notice(&mut self) -> bool {
+        if self.occluded || self.physical_size.contains(&0) {
+            return false;
+        }
+        let plan = self.display.plan();
+        let Some(notice) = plan.notice else { return false };
+        let key = (notice, self.physical_size);
+        if self.painted_notice == Some(key) {
+            return true;
+        }
+        let backdrop = self.world.as_ref().filter(|_| plan.backdrop == RaceBackdrop::RetainRace)
+            .and_then(|world| world.notice_backdrop(self.physical_size));
+        let renderer = self.entry_renderer.as_mut()
+            .or_else(|| self.session.as_mut().map(|session| &mut session.engine));
+        let Some(renderer) = renderer else { return false };
+        let capture = plan.prompt.and(self.screenshot.as_ref()).map(|path| path.with_extension("notice.png"));
+        match notice::draw(renderer, self.physical_size, plan, backdrop, capture.as_deref()) {
+            Ok(true) => {
+                self.painted_notice = Some(key);
+                if self.capture_script.ticks > 0 {
+                    eprintln!("capture race notice presented {notice:?} path={capture:?}");
+                }
+                true
+            }
+            Ok(false) => false,
+            Err(error) => {
+                eprintln!("race notice uses the window title: {error}");
+                false
+            }
+        }
+    }
+
+    fn display_failure(&mut self, event: RaceDisplayEvent, error: String) {
+        self.send_display(event);
+        let plan = self.display.plan();
+        if let Some(notice) = plan.notice_text {
+            eprintln!("{notice}: {error}");
+        }
+        self.failure = (plan.prompt != Some(RaceDisplayPrompt::RetryOrLeave)).then_some(error);
+    }
+
+    fn close_race(&mut self, event_loop: &ActiveEventLoop, outcome: Outcome) {
+        self.send_display(RaceDisplayEvent::Exit);
+        if self.display.plan().action == RaceDisplayAction::Exit {
+            let result = match self.failure.take() {
+                Some(error) => Err(self.display.plan().notice_text
+                    .map_or_else(|| error.clone(), |title| format!("{title}: {error}"))),
+                None => Ok(outcome),
+            };
+            self.stop(event_loop, result);
+        }
+    }
+
+    fn release_candidate(&mut self) {
+        let mut audio = self.audio.take();
+        if let Some(mut session) = self.session.take() {
+            if let Some(audio) = audio.as_mut() {
+                if let Err(err) = audio.release_course(&mut session.engine) {
+                    eprintln!("course audio release: {err}");
+                }
+                audio.stop();
+            }
+            if let Some(recorder) = self.ghost_recorder.as_mut() {
+                recorder.cancel(&mut session);
+            }
+            if let Some(mut world) = self.world.take() {
+                world.dispose(&mut session.engine);
+            }
+            session.end();
+            self.released_observation = Some(session.last.clone());
+            self.entry_renderer = Some(session.engine);
+        }
+        self.ghost_recorder = None;
+    }
+
+    fn stop(&mut self, event_loop: &ActiveEventLoop, result: Result<Outcome, String>) {
+        if self.result.is_none() {
+            self.result = Some(result.map(|outcome| self.build_summary(outcome)));
+            self.release_candidate();
+            self.entry_renderer.take();
+            self.window.take();
+        }
+        event_loop.exit();
+    }
+
+    fn viewport_metrics(&self) -> ViewportMetrics {
+        ViewportMetrics::from_physical(self.physical_size, self.scale_factor)
+    }
+
+    fn update_surface_availability(&mut self) {
+        let available = !self.physical_size.contains(&0) && !self.occluded;
+        self.send_display(RaceDisplayEvent::SurfaceAvailable { available });
+        if let Some(window) = &self.window { window.request_redraw(); }
+        if !available {
+            self.painted_notice = None;
+            if let Some(audio) = &mut self.audio {
+                audio.set_paused(true);
+            }
+        }
+    }
+
+    fn restore_display_device(&mut self) {
+        let window = self.window.as_ref().unwrap().clone();
+        if self.session.is_some() {
+            // Replacing the desktop swapchain leaves the old drawable
+            // unavailable. The race observation still stays frozen.
+            self.send_display(RaceDisplayEvent::BackdropUnavailable { backdrop: RaceBackdrop::RetainRace });
+        }
+        let renderer = self.session.as_mut().map(|session| &mut session.engine)
+            .or(self.entry_renderer.as_mut());
+        let Some(renderer) = renderer else { return };
+        let result = renderer.gpu_retire_lost().and_then(|()| {
+            if self.capture_script.fail_replacement {
+                return Err("Capture-injected GPU replacement failure".into());
+            }
+            let device = pollster::block_on(BevyGpuReplacement::create_desktop(window.clone(), self.physical_size))?;
+            renderer.restore_gpu(device)
+        });
+        match result {
+            Ok(()) => {
+                self.send_display(RaceDisplayEvent::DeviceRestored);
+                window.request_redraw();
+            }
+            Err(error) => self.display_failure(RaceDisplayEvent::DeviceFailed, error.to_string()),
+        }
+    }
+
+    fn draw(&mut self) -> Result<Option<Outcome>, String> {
+        let metrics = self.viewport_metrics();
+        let diagnostics = self.capture_script.ticks > 0;
+        if self.session.as_ref().is_some_and(|session| session.engine.gpu_lost())
+            && self.display.plan().action != RaceDisplayAction::RestoreDevice
+        {
+            self.send_display(RaceDisplayEvent::DeviceLost);
+            if let Some(audio) = &mut self.audio {
+                audio.set_paused(true);
+            }
+        }
+        if self.display.plan().action == RaceDisplayAction::RestoreDevice {
+            self.restore_display_device();
+        }
+        if self.display.plan().notice == Some(openkart_renderer::race_display_handoff::RaceDisplayNotice::RecoveringGraphics) {
+            self.paint_display_notice();
+        }
+        let Some(session) = self.session.as_mut() else {
+            return Ok(None);
+        };
+        let Some(draw_clock) = self.display.plan().fixed_draw(session.last.phase) else {
+            return Ok(None);
+        };
+        let advance_clock = draw_clock == FixedRaceDraw::Advance;
+        let world = self.world.as_mut().unwrap();
+        world
+            .resize(&mut session.engine, self.physical_size)
+            .map_err(|err| err.to_string())?;
+
+        let capture = self.screenshot.is_some();
+        let now = Instant::now();
+        let elapsed_ms = now.saturating_duration_since(self.last_wall).as_secs_f64() * 1000.0;
+        self.last_wall = now;
+
+        if draw_clock == FixedRaceDraw::Prime {
+            let sim_ms = self.clock.sim_ms();
+            let primed = session.advance(sim_ms, &[])?;
+            if diagnostics {
+                eprintln!(
+                    "capture race display prime tick={} sim_ms={sim_ms} race_ms={} phase={} generation={}",
+                    self.ticks, primed.time_ms, primed.phase, primed.revision.generation
+                );
+            }
+        } else if capture && advance_clock {
+            // Advance a deterministic settling interval so suspension rests
+            // cleanly on the road surface before capturing the frame. Env
+            // ranges optionally script held inputs for release screenshots.
+            let script = &self.capture_script;
+            let from_tick = self.ticks;
+            let last_tick = match script.display_fault {
+                Some(CaptureDisplayFault::Surface(tick) | CaptureDisplayFault::Device(tick)) => tick,
+                _ => script.ticks,
+            };
+            let mut state = if from_tick == 0 { [false; 6] } else { script.action_states(from_tick) };
+            #[cfg(feature = "capture-placement")]
+            let mut placements = script.placements.iter().filter(|p| p.tick > from_tick).peekable();
+            let mut client = Client::open_with_region(&self.race.directory, self.race.region)?;
+            let mut finish_picture_at = None;
+            for tick in (from_tick + 1)..=last_tick {
+                let next = script.action_states(tick);
+                let mut edges = Vec::new();
+                for (slot, action) in ACTION_SLOTS.iter().enumerate() {
+                    if next[slot] != state[slot] {
+                        edges.push(InputEdge {
+                            action: *action,
+                            down: next[slot],
+                        });
+                    }
+                }
+                state = next;
+                let sim_ms = self.clock.step_fixed(f64::from(TICK_MS));
+                self.ticks += 1;
+                let focus_edge = script.focus_loss.iter().any(|&(start, end)| tick == start || tick == end);
+                if focus_edge {
+                    let focused = !script.focus_loss.iter().any(|&(start, end)| tick >= start && tick < end);
+                    let event = RaceDisplayEvent::FocusChanged { focused };
+                    let update = display_event(&mut self.display, event, diagnostics);
+                    let command = if update.suspend_input {
+                        race_pause(session, &mut self.ghost_recorder, sim_ms, PauseIntent::Suspend)?
+                    } else { None };
+                    eprintln!("capture focus fixture tick={tick} focused={focused} command={command:?} phase={} race_ms={}",
+                        session.last.phase, session.last.time_ms);
+                    edges.clear();
+                }
+                let pause_edge = script.pause.is_some_and(|(start, end)| tick == start || tick == end);
+                if pause_edge {
+                    race_pause(session, &mut self.ghost_recorder, sim_ms, PauseIntent::Toggle)?;
+                }
+                if let Some((_, xy)) = script.pause_click.filter(|&(at, _)| at == tick) {
+                    let hit = world.pause_hit(&mut session.engine, xy)?;
+                    self.pause_pointer.press(hit);
+                    let intent = self.pause_pointer.release(hit);
+                    let command = if let Some(intent) = intent {
+                        race_pause(session, &mut self.ghost_recorder, sim_ms, intent)?
+                    } else { None };
+                    eprintln!("capture pause click tick={tick} point={xy:?} intent={intent:?} command={command:?}");
+                    if command == Some(PauseCommand::Leave) { return Ok(Some(Outcome::Quit)); }
+                    if command == Some(PauseCommand::Retry) {
+                        self.audio_reset_pending = true;
+                        self.send_display(RaceDisplayEvent::RaceRestarted);
+                        return Ok(None);
+                    }
+                }
+                let previous_slots = session.last.slots;
+                let was_finished = session.last.finished;
+                if script.finish_tick == Some(tick) {
+                    // Start the capture immediately after the last route gate.
+                    // The real lifecycle still owns the result and rider motion.
+                    session
+                        .engine
+                        .simulation_write(
+                            session.session,
+                            3,
+                            6,
+                            0,
+                            1,
+                            &[f64::from(self.race.laps) + 1.],
+                        )
+                        .map_err(|err| err.to_string())?;
+                    eprintln!("capture finish fixture tick={tick} injects final route progress");
+                }
+                #[cfg(feature = "capture-placement")]
+                if placements.peek().is_some_and(|placement| placement.tick == tick) {
+                    let placement = placements.next().unwrap();
+                    let mut values = [0.; 12];
+                    values[..9].copy_from_slice(&placement.pose);
+                    values[9] = placement.section.into();
+                    session.engine.race_automation_teleport(session.session, session.race, &values)
+                        .map_err(|err| err.to_string())?;
+                    eprintln!("capture positioning fixture tick={tick} section={} pose={:?}", placement.section, placement.pose);
+                }
+                session.advance(sim_ms, &edges)?;
+                let impact = session.audio_frame(self.race.laps, false, false);
+                let just_finished = !was_finished && session.last.finished;
+                if just_finished && script.audit_finish {
+                    finish_picture_at = Some(tick + 20);
+                }
+                let reset = script.reset_tick == Some(tick);
+                if reset {
+                    session.request_reset(sim_ms)?;
+                }
+                if script.audio {
+                    if let Some(audio) = self.audio.as_mut().filter(|audio| audio.has_output()) {
+                        audio.update_course(&mut session.engine, &session.last, reset)?;
+                    }
+                }
+                if tick < last_tick
+                    && (tick % 30 == 0
+                        || script.draw.iter().any(|&(start, end)| tick >= start && tick < end)
+                        || previous_slots != session.last.slots
+                        || !edges.is_empty()
+                        || pause_edge
+                        || impact.collision > 15.0
+                        || impact.steering_collision > 15.0
+                        || just_finished
+                        || finish_picture_at == Some(tick)
+                        || reset)
+                {
+                    let finish = world
+                        .draw(
+                            &mut session.engine,
+                            &mut client,
+                            &session.last,
+                            0.,
+                            self.race.laps,
+                            metrics,
+                        )
+                        .map_err(|err| err.to_string())?;
+                    if finish_picture_at == Some(tick) {
+                        if let (Some(path), Some(frame)) = (&self.screenshot, finish) {
+                            let path = path.with_extension("finish.png");
+                            world.save_png(&mut session.engine, &path).map_err(|err| err.to_string())?;
+                            eprintln!("capture finish authored frame {} {frame:?}", path.display());
+                        }
+                    }
+                    if script.audit_rider && (pause_edge || session.last.phase == 5) {
+                        let pose = world.rider_pose(&mut session.engine)?;
+                        world.draw(&mut session.engine, &mut client, &session.last,
+                            0., self.race.laps, metrics)
+                            .map_err(|err| err.to_string())?;
+                        world.verify_rider_pose(&mut session.engine, &pose, tick, session.last.time_ms)?;
+                    }
+                    let (motion, face) = world.rider_motion(&mut session.engine)?;
+                    eprintln!("capture checkpoint tick={tick} phase={} boost={} speed={:.1} section={} slots={:?} reset={reset} rider_motion={motion} rider_face={face} finished={} raw_ms={sim_ms} race_ms={}", session.last.phase, session.last.booster_state, session.last.speed_kmh, session.last.section, session.last.slots, session.last.finished, session.last.time_ms);
+                    eprintln!("capture race vehicle tick={tick} boost={} {}", session.last.booster_state,
+                        world.race_vehicle_evidence(&session.engine)?);
+                }
+            }
+        } else if !advance_clock {
+            // Entry and recovery submit the current lifecycle observation.
+        } else if session.last.finished {
+            // A failed submission retries the same lifecycle and rider pose.
+            // Finish frames never drain driving backlog or occluded wall time.
+            if let Some(step) =
+                self.display.finish_step(elapsed_ms, SimulationClock::MAX_FRAME_ADVANCE_MS)
+            {
+                let sim_ms = self.clock.step_fixed(step);
+                session.advance(sim_ms, &[])?;
+            }
+        } else if let Some(sim_ms) = self.clock.accumulate(elapsed_ms) {
+            let edges = self.input.take_edges();
+            self.ticks += 1;
+            session.advance(sim_ms, &edges)?;
+            if session.last.finished {
+                self.display.stage_finish_event();
+            }
+        } else if self.input.has_pending_edges() || session.has_pending_cancel() {
+            let edges = self.input.take_edges();
+            session.advance(self.clock.sim_ms(), &edges)?;
+            if session.last.finished {
+                self.display.stage_finish_event();
+            }
+        }
+
+        let finished_obs = session.last.clone();
+        if let Some(recorder) = self.ghost_recorder.as_mut() {
+            if finished_obs.finished {
+                if let Some(saved) = recorder.finish_and_save(session)? {
+                    self.race.ghost.status = "saved new best ghost".into();
+                    self.race.ghost.track = Some(self.race.ids[0].clone());
+                    self.race.ghost.best_time_ms = Some(saved.best_time_ms);
+                    self.race.ghost.samples = Some(saved.samples);
+                }
+            } else if let Err(err) = recorder.arm_before_start(session, &finished_obs) {
+                return Err(err);
+            }
+        }
+        let obs = finished_obs;
+        if let Some(fault) = self.capture_script.display_fault {
+            let (tick, device) = match fault {
+                CaptureDisplayFault::Surface(tick) => (tick, false),
+                CaptureDisplayFault::Device(tick) => (tick, true),
+                CaptureDisplayFault::Resource | CaptureDisplayFault::ResourceRetry => unreachable!("resource fault handled before loading"),
+            };
+            if self.ticks == tick {
+                self.capture_script.display_fault = None;
+                eprintln!("capture race display injection tick={tick} race_ms={} phase={} device={device}", obs.time_ms, obs.phase);
+                if device {
+                    session.engine.force_device_loss().map_err(|err| err.to_string())?;
+                }
+                let event = if device { RaceDisplayEvent::DeviceLost } else { RaceDisplayEvent::SurfaceRetry };
+                display_event(&mut self.display, event, diagnostics);
+                if let Some(audio) = &mut self.audio {
+                    audio.set_paused(true);
+                }
+                return Ok(None);
+            }
+        }
+        let render_remainder_ms = if capture {
+            0.
+        } else {
+            draw_clock.render_remainder_ms(self.clock.render_remainder_ms())
+        };
+        let mut client = Client::open_with_region(&self.race.directory, self.race.region)?;
+        let draw_res = world.draw(
+            &mut session.engine,
+            &mut client,
+            &obs,
+            render_remainder_ms,
+            self.race.laps,
+            metrics,
+        );
+        let finish = match draw_res {
+            Ok(finish) => finish,
+            Err(err) if err.is_surface_retry() || session.engine.gpu_lost() => {
+                let event = if session.engine.gpu_lost() {
+                    RaceDisplayEvent::DeviceLost
+                } else {
+                    RaceDisplayEvent::SurfaceRetry
+                };
+                display_event(&mut self.display, event, diagnostics);
+                if let Some(audio) = &mut self.audio {
+                    audio.set_paused(true);
+                }
+                return Ok(None);
+            }
+            Err(err) => return Err(err.to_string()),
+        };
+        if capture && self.capture_script.audit_rider && self.ticks == 0 {
+            let pose = world.rider_pose(&mut session.engine)?;
+            world.draw(&mut session.engine, &mut client, &obs, render_remainder_ms, self.race.laps, metrics)
+                .map_err(|err| err.to_string())?;
+            world.verify_rider_pose(&mut session.engine, &pose, self.ticks, obs.time_ms)?;
+        }
+        if !advance_clock {
+            self.last_wall = Instant::now();
+            if let Some(window) = &self.window {
+                window.request_redraw();
+            }
+            if capture {
+                eprintln!(
+                    "capture race display held frame tick={} race_ms={} phase={} gpu_epoch={}",
+                    self.ticks, obs.time_ms, obs.phase, session.engine.gpu_epoch()
+                );
+            }
+        }
+
+        let reset = std::mem::take(&mut self.audio_reset_pending);
+        if self.audio.as_ref().is_some_and(AudioEngine::has_output) {
+            let frame = session.audio_frame(self.race.laps, obs.phase == 5, reset);
+            if let Some(audio) = self.audio.as_mut() {
+                audio.update_course(&mut session.engine, &obs, reset)?;
+                audio.update(&frame);
+            }
+        }
+        let event = if let Some(finish) = finish {
+            RaceDisplayEvent::FinishPresented {
+                stage: finish.stage,
+                results_visible: finish.stage == FinishStage::Results && finish.results.is_some(),
+                lifecycle_complete: finish.lifecycle_complete,
+                cue_complete: self.audio.as_ref().is_none_or(AudioEngine::finish_cue_complete),
+                settlement_complete: true,
+            }
+        } else {
+            RaceDisplayEvent::FramePresented
+        };
+        let update = display_event(&mut self.display, event, diagnostics && (!advance_clock || finish.is_some()));
+        let complete = update.plan.action == RaceDisplayAction::Exit;
+        let capture_path = (self.ticks >= self.capture_script.ticks).then(|| self.screenshot.take()).flatten();
+        if let Some(path) = capture_path {
+            eprintln!("capture race vehicle tick={} boost={} {}", self.ticks, obs.booster_state,
+                world.race_vehicle_evidence(&session.engine)?);
+            eprintln!(
+                "capture telemetry phase={} step={} speed_kmh={:.1} gauge={:.4}",
+                obs.phase, obs.countdown_step, obs.speed_kmh, obs.gauge_ratio
+            );
+            world
+                .save_png(&mut session.engine, &path)
+                .map_err(|err| err.to_string())?;
+            eprintln!(
+                "{} capture {} physical={}x{} logical={:.0}x{:.0} dpr={:.2}",
+                session.engine.backend(),
+                path.display(),
+                metrics.physical[0],
+                metrics.physical[1],
+                metrics.logical[0],
+                metrics.logical[1],
+                metrics.scale_factor,
+            );
+            eprintln!(
+                "{}",
+                session
+                    .engine
+                    .scene_resource_stats()
+                    .map_err(|err| err.to_string())?
+            );
+            self.apply_display(update);
+            return Ok(Some(if complete { Outcome::Finished } else { Outcome::Quit }));
+        }
+        if update.release_candidate || !advance_clock {
+            self.apply_display(update);
+        }
+        Ok(complete.then_some(Outcome::Finished))
+    }
+}
+
+impl ApplicationHandler for Desktop {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.window.is_none() {
+            if let Err(err) = self.open_window(event_loop) {
+                self.stop(event_loop, Err(err));
+            }
+        }
+    }
+
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        if !self.window.as_ref().is_some_and(|window| window.id() == id) {
+            return;
+        }
+        let result = match event {
+            WindowEvent::CloseRequested => Ok(Some(Outcome::Quit)),
+            WindowEvent::Resized(size) => {
+                self.physical_size = clamp_physical_size(size.width, size.height);
+                self.update_surface_availability();
+                Ok(None)
+            }
+            WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                self.scale_factor = sanitized_scale_factor(scale_factor);
+                if let Some(window) = self.window.as_ref() {
+                    let PhysicalSize { width, height } = window.inner_size();
+                    self.physical_size = clamp_physical_size(width, height);
+                }
+                self.update_surface_availability();
+                Ok(None)
+            }
+            WindowEvent::Occluded(value) => {
+                self.occluded = value;
+                self.update_surface_availability();
+                self.activity(RaceDisplayEvent::VisibilityChanged { visible: !value }).map(|()| None)
+            }
+            WindowEvent::Focused(focused) =>
+                self.activity(RaceDisplayEvent::FocusChanged { focused }).map(|()| None),
+            WindowEvent::CursorMoved { position, .. } => {
+                self.pointer = Some([position.x, position.y]);
+                Ok(None)
+            }
+            WindowEvent::CursorLeft { .. } => {
+                self.pointer = None;
+                self.pause_pointer.press(None);
+                Ok(None)
+            }
+            WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => (|| {
+                if !self.display.plan().input_active || self.display.plan().prompt.is_some() {
+                    return Ok(None);
+                }
+                let hit = match (&self.world, &mut self.session, self.pointer) {
+                    (Some(world), Some(session), Some(pointer)) => world.pause_hit(&mut session.engine, pointer)?,
+                    _ => None,
+                };
+                if state == ElementState::Pressed {
+                    self.pause_pointer.press(hit);
+                } else if let Some(intent) = self.pause_pointer.release(hit) {
+                    return self.pause_input(intent);
+                }
+                Ok(None)
+            })(),
+            WindowEvent::KeyboardInput { event, .. } => {
+                let PhysicalKey::Code(key) = event.physical_key else {
+                    return;
+                };
+                let plan = self.display.plan();
+                if !plan.input_active {
+                    return;
+                }
+                if plan.prompt.is_some() {
+                    if event.state == ElementState::Pressed && !event.repeat {
+                        let intent = match key {
+                            KeyCode::Enter | KeyCode::NumpadEnter => RaceDisplayPromptIntent::Accept,
+                            KeyCode::Escape => RaceDisplayPromptIntent::Dismiss,
+                            _ => return,
+                        };
+                        self.send_display(RaceDisplayEvent::PromptInput { intent });
+                        if self.display.plan().action == RaceDisplayAction::Exit {
+                            self.close_race(event_loop, Outcome::Quit);
+                        }
+                        if let Some(window) = &self.window { window.request_redraw(); }
+                    }
+                    return;
+                }
+                match event.state {
+                    ElementState::Pressed => {
+                        if self
+                            .session
+                            .as_ref()
+                            .is_some_and(|session| session.last.finished)
+                        {
+                            if matches!(
+                                key,
+                                KeyCode::Escape
+                                    | KeyCode::Enter
+                                    | KeyCode::NumpadEnter
+                                    | KeyCode::Space
+                            ) {
+                                let update = display_event(&mut self.display, RaceDisplayEvent::DismissResults {
+                                    cue_complete: self.audio.as_ref().is_none_or(AudioEngine::finish_cue_complete),
+                                    settlement_complete: true,
+                                }, self.capture_script.ticks > 0);
+                                let exit = update.plan.action == RaceDisplayAction::Exit;
+                                self.apply_display(update);
+                                Ok(exit.then_some(Outcome::Finished))
+                            } else {
+                                Ok(None)
+                            }
+                        } else if key == KeyCode::Escape && !event.repeat {
+                            self.pause_input(PauseIntent::Escape)
+                        } else if self.input.is_pause_key(key) && !event.repeat {
+                            self.pause_input(PauseIntent::Toggle)
+                        } else if self.input.controls.reset.contains(&key) && !event.repeat {
+                            if !matches!(self.display.plan().action, RaceDisplayAction::Draw { advance_clock: true }) {
+                                return;
+                            }
+                            self.input.clear_for_reset();
+                            self.audio_reset_pending = true;
+                            if let Some(session) = self.session.as_mut() {
+                                session.request_reset(self.clock.sim_ms()).map(|_| None)
+                            } else {
+                                Ok(None)
+                            }
+                        } else {
+                            if matches!(self.display.plan().action, RaceDisplayAction::Draw { advance_clock: true }) {
+                                self.input.press(key, event.repeat);
+                            }
+                            Ok(None)
+                        }
+                    }
+                    ElementState::Released => {
+                        self.input.release(key);
+                        Ok(None)
+                    }
+                }
+            }
+            WindowEvent::RedrawRequested => match self.display.plan().action {
+                RaceDisplayAction::LoadResources { attempt } => {
+                    self.open_candidate(attempt);
+                    Ok(None)
+                }
+                RaceDisplayAction::RestoreDevice if self.entry_renderer.is_some() => {
+                    self.restore_display_device();
+                    Ok(None)
+                }
+                _ if self.display.plan().prompt.is_some() => {
+                    self.paint_display_notice();
+                    if self.capture_script.ticks > 0 && !self.occluded && !self.physical_size.contains(&0) {
+                        if self.capture_retry_pending {
+                            self.send_display(RaceDisplayEvent::PromptInput { intent: RaceDisplayPromptIntent::Accept });
+                            self.capture_retry_pending = self.display.plan().prompt.is_some();
+                        } else if self.display.plan().prompt == Some(RaceDisplayPrompt::Dismiss) {
+                            self.close_race(event_loop, Outcome::Quit);
+                        }
+                    }
+                    Ok(None)
+                }
+                _ if self.session.is_some() => self.draw(),
+                _ => Ok(None),
+            },
+            _ => Ok(None),
+        };
+        match result {
+            Ok(None) => self.sync_display_notice(),
+            Ok(Some(outcome)) => self.close_race(event_loop, outcome),
+            Err(err) if self.display.plan().action == RaceDisplayAction::Exit => {
+                self.stop(event_loop, Err(err));
+            }
+            Err(err) => self.display_failure(RaceDisplayEvent::FrameFailed, err),
+        }
+    }
+
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        if self.display.plan().prompt.is_some() {
+            event_loop.set_control_flow(ControlFlow::Wait);
+            return;
+        }
+        if let Some(window) = self
+            .window
+            .as_ref()
+            .filter(|_| !self.occluded && !self.physical_size.contains(&0))
+        {
+            let now = Instant::now();
+            let elapsed_ms = now.saturating_duration_since(self.last_wall).as_secs_f64() * 1000.0;
+            if self.screenshot.is_some()
+                || self.clock.accumulator_ms() + elapsed_ms >= SimulationClock::SUBSTEP_MS
+                || self.input.has_pending_edges()
+                || self.audio_reset_pending
+                || self
+                    .session
+                    .as_ref()
+                    .is_some_and(NativeSession::has_pending_cancel)
+            {
+                window.request_redraw();
+            }
+            let interval = if self
+                .session
+                .as_ref()
+                .is_some_and(|session| session.last.finished)
+            {
+                16
+            } else {
+                2
+            };
+            event_loop.set_control_flow(ControlFlow::WaitUntil(
+                now + Duration::from_millis(interval),
+            ));
+        } else {
+            event_loop.set_control_flow(ControlFlow::Wait);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn manual_reset_clears_held_keys_action_state_and_pending_edges() {
+        let mut input = DesktopInput::new(super::super::ControlBindings::default());
+        input.press(KeyCode::ArrowUp, false);
+        input.press(KeyCode::ShiftLeft, false);
+        assert!(input.action_state[2]); // FORWARD
+        assert!(input.action_state[4]); // DRIFT
+        assert_eq!(input.pending_edges.len(), 2);
+
+        input.clear_for_reset();
+        assert!(input.keys.is_empty());
+        assert_eq!(input.action_state, [false; 6]);
+        assert!(input.pending_edges.is_empty());
+
+        // OS key-repeat for a physically held key must not resurrect held throttle after reset.
+        input.press(KeyCode::ArrowUp, true);
+        assert!(!input.action_state[2]);
+        assert!(input.pending_edges.is_empty());
+
+        // A fresh non-repeat press after releasing re-engages throttle normally.
+        input.press(KeyCode::ArrowUp, false);
+        assert!(input.action_state[2]);
+        assert_eq!(input.pending_edges.len(), 1);
+    }
+
+    #[test]
+    fn hidpi_physical_size_clamps_to_backbuffer_budget_and_sanitizes_dpr() {
+        assert_eq!(clamp_physical_size(2560, 1440), [2560, 1440]);
+        assert_eq!(clamp_physical_size(5120, 2880), [4096, 2880]);
+        assert_eq!(sanitized_scale_factor(2.0), 2.0);
+        assert_eq!(sanitized_scale_factor(0.0), 1.0);
+        assert_eq!(sanitized_scale_factor(f64::NAN), 1.0);
+    }
+}

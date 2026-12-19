@@ -1,0 +1,512 @@
+use crate::assets::Client;
+use crate::host::bootstrap::{parse_pack_table_root, table_attr};
+use openkart_resources::parameters::{
+    flying_pet_stats, ClassicProgression, ExceedChange, RaceEquipment, RaceStockSource, XunParts,
+    XunProgression, XunProgressionSelection, Xv1PartSelection, Xv1Parts, P3563_EXCEED_RULES_SHA256,
+};
+use serde::Deserialize;
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+
+/// Explicit local race loadout tied to a catalog item, even when several
+/// ItemKart identities reuse the same model.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RaceEquipmentSelection {
+    pub kart_item_id: u16,
+    #[serde(default)]
+    pub factory_abilities: Vec<u16>,
+    pub classic_progression: Option<ClassicProgression>,
+    pub xun_progression: Option<XunProgressionSelection>,
+    pub x_v1_parts: Option<Xv1PartSelection>,
+    pub xun_parts: Option<XunParts>,
+    pub exceed: Option<ExceedSelection>,
+    pub pet_id: Option<u16>,
+    pub flying_pet_id: Option<u16>,
+    pub skid_mark_id: Option<u16>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ExceedSelection {
+    pub upgrade_level: u8,
+    pub change: ExceedChange,
+}
+
+pub(crate) struct ResolvedRaceEquipment {
+    pub item_id: u16,
+    pub internal_id: String,
+    pub engine_grade: Option<u16>,
+    pub build: RaceEquipment,
+    pub pet: Option<RacePetModel>,
+    pub flying_pet: Option<RacePetModel>,
+    pub skid_mark: Option<String>,
+    pub exceed_wave: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct RacePetModel {
+    pub id: u16,
+    pub folders: Vec<String>,
+}
+
+fn model_token(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, b'_' | b'-'))
+}
+
+fn pet_model(
+    client: &mut Client<'_>,
+    row: ItemRow<'_>,
+    kind: &str,
+    id: u16,
+) -> Result<RacePetModel, String> {
+    let name = row
+        .attr("name")
+        .filter(|name| model_token(name))
+        .filter(|_| id != 0)
+        .ok_or_else(|| format!("{kind} item {id} is unavailable in this pack"))?;
+    let path = format!("{kind}_/{name}/param.bml");
+    let bytes = client
+        .find(&path)?
+        .ok_or_else(|| format!("missing {kind} model definition {path}"))?;
+    let definition = parse_pack_table_root(&path, &bytes)?;
+    let mut folders = vec![format!("{kind}_/{name}")];
+    for folder in table_attr(&definition, "addModelFolder")
+        .unwrap_or("")
+        .split(',')
+        .map(str::trim)
+        .filter(|folder| !folder.is_empty())
+    {
+        if !model_token(folder) {
+            return Err(format!("invalid {kind} model folder {folder}"));
+        }
+        folders.push(format!("{kind}_/{folder}"));
+    }
+    Ok(RacePetModel { id, folders })
+}
+
+fn item_table(client: &mut Client<'_>, localized: bool) -> Result<Option<Value>, String> {
+    let name = if localized {
+        format!("itemTable@{}", client.region().to_ascii_lowercase())
+    } else {
+        "itemTable".to_owned()
+    };
+    for root in ["etc_", "etc"] {
+        for extension in ["kml", "xml", "bml"] {
+            let path = format!("{root}/{name}.{extension}");
+            if let Some(bytes) = client.find(&path)? {
+                return Ok(Some(parse_pack_table_root(&path, &bytes)?));
+            }
+        }
+    }
+    Ok(None)
+}
+
+struct ItemRow<'a> {
+    base: Option<&'a Value>,
+    localized: Option<&'a Value>,
+}
+
+impl<'a> ItemRow<'a> {
+    fn attr(&self, name: &str) -> Option<&'a str> {
+        let base = match (
+            self.localized.and_then(|row| table_attr(row, "name")),
+            self.base.and_then(|row| table_attr(row, "name")),
+        ) {
+            (Some(local), Some(base)) if !local.trim().eq_ignore_ascii_case(base.trim()) => None,
+            _ => self.base,
+        };
+        self.localized
+            .and_then(|row| table_attr(row, name))
+            .or_else(|| base.and_then(|row| table_attr(row, name)))
+    }
+}
+
+/// Automatic arm policy follows the admitted speed race and vehicle identity.
+/// The X prototype with manual arming is identified by both its grade-7
+/// catalog row and its authored model in the P3563 pack.
+pub(super) fn dual_boost_policy(
+    mode: crate::RaceMode,
+    grade: f64,
+    modern: bool,
+    model: &str,
+    item_id: Option<u16>,
+) -> (bool, bool) {
+    let enabled = modern
+        && grade >= 7.
+        && matches!(
+            mode,
+            crate::RaceMode::TimeAttack
+                | crate::RaceMode::InfiniteBoost
+                | crate::RaceMode::SpeedSolo
+                | crate::RaceMode::SpeedTeam
+        );
+    let manual =
+        grade == 7. && model.eq_ignore_ascii_case("protoXM") && item_id.is_none_or(|id| id == 1097);
+    (enabled, enabled && !manual)
+}
+
+fn row_in<'a>(table: &'a Value, kind: &str, id: u16) -> Result<Option<&'a Value>, String> {
+    let mut matches = table["children"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|row| {
+            row["name"] == kind && table_attr(row, "id").and_then(|s| s.parse().ok()) == Some(id)
+        });
+    let first = matches.next();
+    if matches.next().is_some() {
+        return Err(format!("ambiguous {kind} item {id}"));
+    }
+    Ok(first)
+}
+
+fn exceed_wave(
+    client: &mut Client<'_>,
+    row: &ItemRow<'_>,
+    kart_id: u16,
+    grade: Option<u16>,
+    selection: &ExceedSelection,
+) -> Result<String, String> {
+    let rarity = row
+        .attr("uniqueLevel")
+        .and_then(|level| level.parse::<usize>().ok())
+        .and_then(|level| {
+            [
+                "Unique", "Legend", "Rare", "Normal", "Special", "Ultimate", "Epic",
+            ]
+            .get(level.checked_sub(1)?)
+        })
+        .ok_or("Exceed requires a catalog kart rarity")?;
+    if grade != Some(9) || selection.upgrade_level != 5 || row.attr("kartType") == Some("1") {
+        return Err("Exceed change requires an eligible level-5 grade-9 speed kart".into());
+    }
+    let path = "zeta_/cn/engine/exceedTypeChange.xml";
+    let bytes = client
+        .find(path)?
+        .ok_or("this pack does not contain Exceed change rules")?;
+    let root = parse_pack_table_root(path, &bytes)?;
+    let group = |name: &str| {
+        root["children"]
+            .as_array()
+            .and_then(|children| children.iter().find(|node| node["name"] == name))
+            .and_then(|node| node["children"].as_array())
+            .ok_or_else(|| format!("Exceed rules missing {name}"))
+    };
+    if !group("exceedTypeChangeFee")?
+        .iter()
+        .any(|node| node["name"] == *rarity)
+        || group("unableExceedTypeChange")?
+            .iter()
+            .any(|node| table_attr(node, "id").and_then(|id| id.parse().ok()) == Some(kart_id))
+    {
+        return Err(format!(
+            "Exceed change is prohibited for kart item {kart_id}"
+        ));
+    }
+    let row = group("exceedTypeList")?
+        .iter()
+        .find(|node| {
+            table_attr(node, "id").and_then(|id| id.parse().ok()) == Some(selection.change.type_id)
+        })
+        .ok_or("unknown Exceed type in the local pack")?;
+    let number =
+        |name: &str| table_attr(row, name).and_then(openkart_resources::parse_decimal_number);
+    let stat = |name: &str| selection.change.fields.get(name).and_then(Value::as_f64);
+    if !number("chargeInstAccelGaugeByWall")
+        .zip(stat("chargeInstAccelGaugeByWall"))
+        .is_some_and(|(a, b)| a as f32 == b as f32)
+        || !number("chargerSystemboosterUseCount")
+            .zip(stat("chargerSystemBoosterUseCount"))
+            .is_some_and(|(a, b)| a == b)
+        || !number("accelGaugeMinUsable")
+            .zip(stat("instAccelGaugeLength"))
+            .zip(stat("instAccelGaugeMinUsable"))
+            .is_some_and(|((percent, total), minimum)| {
+                total > 0. && (total * percent / 100. - minimum).abs() < 0.001
+            })
+    {
+        return Err("Exceed driving profile disagrees with the local pack".into());
+    }
+    table_attr(row, "exceedWaveType")
+        .filter(|name| model_token(name))
+        .map(str::to_owned)
+        .ok_or_else(|| "Exceed type has no authored effect identity".into())
+}
+
+fn x_v1_parts(
+    client: &mut Client<'_>,
+    engine_grade: Option<u16>,
+    slots: Xv1PartSelection,
+) -> Result<Xv1Parts, String> {
+    let engine_grade = engine_grade
+        .filter(|grade| matches!(grade, 7 | 8))
+        .ok_or("only a grade-7 or grade-8 catalog item can equip X/V1 parts")?;
+    let rules_directory = format!("zeta_/{}/parts", client.pack_region());
+    let mut load = |file| {
+        let path = format!("{rules_directory}/{file}");
+        let file = client
+            .find_exact(&path)?
+            .ok_or_else(|| format!("missing authored X/V1 parts table {path}"))?;
+        parse_pack_table_root(&path, &file.bytes)
+    };
+    Ok(Xv1Parts {
+        engine_grade,
+        slots,
+        parts_const: load("partsConst.xml")?,
+        parts_params: load("partsParams.xml")?,
+    })
+}
+
+pub(super) fn xun_body_source(
+    client: &mut Client<'_>,
+    stock_type: f64,
+) -> Result<(RaceStockSource, Option<String>), String> {
+    if client.pack_region() == "cn" && (1. ..=10.).contains(&stock_type) && stock_type.fract() == 0.
+    {
+        let path = "zeta_/cn/engine/exceedTypeChange.xml";
+        let rules = client.find_exact(path)?.filter(|file| {
+            format!("{:x}", Sha256::digest(&file.bytes)) == P3563_EXCEED_RULES_SHA256
+        });
+        if let Some(rules) = rules {
+            let root = parse_pack_table_root(path, &rules.bytes)?;
+            let list = root["children"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|node| node["name"] == "exceedTypeList")
+                .ok_or("audited Exceed rules have no type list")?;
+            let wave = row_in(list, "exceedType", stock_type as u16)?
+                .and_then(|row| table_attr(row, "exceedWaveType"))
+                .filter(|name| model_token(name))
+                .map(str::to_owned);
+            return Ok((RaceStockSource::P3563XunBody, wave));
+        }
+    }
+    Ok((RaceStockSource::XunBody, None))
+}
+
+fn xun_progression(
+    client: &mut Client<'_>,
+    selection: XunProgressionSelection,
+) -> Result<XunProgression, String> {
+    let region = client.pack_region().to_owned();
+    let mut load = |suffix| {
+        let path = format!("zeta_/{region}/{suffix}");
+        let file = client
+            .find_exact(&path)?
+            .ok_or_else(|| format!("missing authored Xun progression table {path}"))?;
+        parse_pack_table_root(&path, &file.bytes)
+    };
+    Ok(XunProgression {
+        selection,
+        tuning: load("engine/kart12TuningData.xml")?,
+        abilities: load("enchant/enchant.xml")?,
+    })
+}
+
+pub(crate) fn resolve(
+    client: &mut Client<'_>,
+    kart: &str,
+    selection: RaceEquipmentSelection,
+) -> Result<ResolvedRaceEquipment, String> {
+    let base = item_table(client, false)?.ok_or("pack has no item table for race equipment")?;
+    let local = item_table(client, true)?.unwrap_or(Value::Null);
+    let item = |kind: &str, id| -> Result<ItemRow<'_>, String> {
+        Ok(ItemRow {
+            base: row_in(&base, kind, id)?,
+            localized: row_in(&local, kind, id)?,
+        })
+    };
+    let row = item("kart", selection.kart_item_id)?;
+    let internal_id = row
+        .attr("name")
+        .map(str::trim)
+        .filter(|id| id.eq_ignore_ascii_case(kart))
+        .ok_or_else(|| {
+            format!(
+                "kart item {} does not resolve to model {kart}",
+                selection.kart_item_id
+            )
+        })?
+        .to_owned();
+    let engine_grade: Option<u16> = row
+        .attr("engineGrade")
+        .map(str::parse)
+        .transpose()
+        .map_err(|_| "invalid kart engine grade")?;
+    let mut default_abilities = Vec::new();
+    if let Some(text) = row
+        .attr("defaultEnchant")
+        .filter(|text| !text.trim().is_empty())
+    {
+        for value in text.split(',') {
+            let id = value
+                .trim()
+                .parse::<u16>()
+                .map_err(|_| "invalid authored default enchant")?;
+            if id != 0 {
+                default_abilities.push(id);
+            }
+        }
+    }
+    if !selection.factory_abilities.is_empty()
+        && (!default_abilities.is_empty() || !matches!(row.attr("enchant"), Some("true" | "1")))
+    {
+        return Err(format!(
+            "kart item {} does not support a player enchant socket",
+            selection.kart_item_id
+        ));
+    }
+    if selection.classic_progression.is_some() && !engine_grade.is_some_and(|grade| grade <= 6) {
+        return Err("this catalog item has no supported classic progression".into());
+    }
+    if let Some(progression) = &selection.xun_progression {
+        if engine_grade != Some(9) || row.attr("kartType") == Some("1") {
+            return Err("Xun speed skills require an eligible grade-9 speed kart".into());
+        }
+        if selection
+            .exceed
+            .as_ref()
+            .is_some_and(|change| change.upgrade_level != progression.level)
+        {
+            return Err("Exceed change does not match the selected Xun progression level".into());
+        }
+    }
+
+    if let Some(parts) = &selection.xun_parts {
+        if engine_grade != Some(9) {
+            return Err("only a grade-9 catalog item can equip Xun parts".into());
+        }
+        for (slot, id) in parts.installed() {
+            let kind = format!("parts{}{}12", slot[..1].to_ascii_uppercase(), &slot[1..]);
+            let part = item(&kind, u16::from(id))?;
+            if part.attr("name").is_none()
+                || !matches!(part.attr("uniqueLevel"), Some("1" | "2" | "3" | "4"))
+            {
+                return Err(format!("Xun {slot} part {id} is unavailable in this pack"));
+            }
+        }
+    }
+
+    let exceed_wave = selection
+        .exceed
+        .as_ref()
+        .map(|exceed| exceed_wave(client, &row, selection.kart_item_id, engine_grade, exceed))
+        .transpose()?;
+    let pet = selection
+        .pet_id
+        .map(|id| pet_model(client, item("pet", id)?, "pet", id))
+        .transpose()?;
+    let flying_pet = selection
+        .flying_pet_id
+        .map(|id| pet_model(client, item("flyingPet", id)?, "flyingPet", id))
+        .transpose()?;
+    let skid_mark = selection
+        .skid_mark_id
+        .map(|id| {
+            item("skidMark", id)?
+                .attr("name")
+                .filter(|name| id != 0 && !name.is_empty())
+                .map(str::to_owned)
+                .ok_or_else(|| format!("skid mark item {id} is unavailable in this pack"))
+        })
+        .transpose()?;
+    let flying_pet_stats = if let Some(pet) = &flying_pet {
+        let path = format!(
+            "{}/param@{}.bml",
+            pet.folders[0],
+            client.region().to_ascii_lowercase()
+        );
+        let bytes = client.find(&path)?.ok_or_else(|| {
+            format!(
+                "flying-pet item {} has no localized physics definition at {path}",
+                pet.id
+            )
+        })?;
+        Some(flying_pet_stats(&parse_pack_table_root(&path, &bytes)?)?)
+    } else {
+        None
+    };
+    Ok(ResolvedRaceEquipment {
+        item_id: selection.kart_item_id,
+        internal_id,
+        engine_grade,
+        pet,
+        flying_pet,
+        skid_mark,
+        exceed_wave,
+        build: RaceEquipment {
+            factory_abilities: if selection.factory_abilities.is_empty() {
+                default_abilities
+            } else {
+                selection.factory_abilities
+            },
+            classic_progression: selection.classic_progression,
+            xun_progression: selection
+                .xun_progression
+                .map(|selection| xun_progression(client, selection))
+                .transpose()?,
+            x_v1_parts: selection
+                .x_v1_parts
+                .filter(|slots| !slots.is_empty())
+                .map(|slots| x_v1_parts(client, engine_grade, slots))
+                .transpose()?,
+            xun_parts: selection.xun_parts,
+            exceed: selection.exceed.map(|exceed| exceed.change),
+            flying_pet_stats,
+            launcher_start_factors: None,
+        },
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::RaceMode;
+    use serde_json::json;
+
+    #[test]
+    fn localized_rebinding_cannot_inherit_a_different_model_grade_or_equipment() {
+        let base = json!({"attributes": [
+            {"name": "name", "value": "tank1"},
+            {"name": "engineGrade", "value": "5"},
+            {"name": "enchant", "value": "true"},
+        ]});
+        let local = json!({"attributes": [{"name": "name", "value": "formula15"}]});
+        let original = ItemRow {
+            base: Some(&base),
+            localized: None,
+        };
+        let rebound = ItemRow {
+            localized: Some(&local),
+            ..original
+        };
+        assert_eq!(rebound.attr("name"), Some("formula15"));
+        assert_eq!(rebound.attr("engineGrade"), None);
+        assert_eq!(rebound.attr("enchant"), None);
+    }
+
+    #[test]
+    fn automatic_dual_boost_arms_only_for_eligible_models() {
+        assert_eq!(
+            dual_boost_policy(RaceMode::TimeAttack, 7., true, "protoXA", Some(1096)),
+            (true, true)
+        );
+        assert_eq!(
+            dual_boost_policy(RaceMode::TimeAttack, 7., true, "protoXA", Some(1106)),
+            (true, true)
+        );
+        assert_eq!(
+            dual_boost_policy(RaceMode::InfiniteBoost, 7., true, "protoXM", Some(1097)),
+            (true, false)
+        );
+        assert_eq!(
+            dual_boost_policy(RaceMode::TimeAttack, 6., true, "unknown", None),
+            (false, false)
+        );
+    }
+}

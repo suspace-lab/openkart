@@ -1,0 +1,374 @@
+//! Main AI item effects, owned by the admitted Driver. Caller snapshots are
+//! observations only. The Vec preserves deterministic insertion order and staged f32
+//! multiplication/division when independent frost/tombstone/beam hits overlap.
+#[cfg(test)]
+use super::frame_word;
+use super::{DriverKernel, Result};
+#[cfg(test)]
+use crate::kart::layout::kart_word;
+use crate::kart::layout::{Flag, RuntimeField};
+use crate::{app_runtime::Kernel, f};
+
+#[derive(Clone)]
+struct Frost {
+    until: f64,
+    factor: f64,
+}
+#[derive(Clone)]
+struct Lock {
+    until: f64,
+    lock_until: f64,
+    flatten: bool,
+}
+#[derive(Clone, Default)]
+pub(super) struct Effects {
+    robot_until: Option<f64>,
+    frost: Vec<(u32, Frost)>,
+    locks: Vec<(u32, Lock)>,
+    locked: bool,
+    flattened: bool,
+}
+
+/// The three authored drag multipliers shared by player and path AI receipts.
+pub fn ai_item_drag_multiplier(name: &str) -> Option<f64> {
+    match name {
+        "frost" => Some(2.),
+        "tombStone" => Some(6.),
+        "robotBeam" => Some(3.),
+        _ => None,
+    }
+}
+
+impl<K: Kernel> DriverKernel<'_, K> {
+    pub fn item_contact_state(&mut self) -> Result<(bool, bool)> {
+        let interaction = self.driver.interaction;
+        self.kernel.physics(|phase| {
+            Ok((
+                !phase.flag(Flag::FullPhysicsBypass) && interaction,
+                phase.flag(Flag::DriveSteeringSuppressed),
+            ))
+        })
+    }
+    pub fn item_recovery_boost(&mut self) -> Result<()> {
+        self.kernel.physics(|phase| {
+            phase.item_recovery_boost();
+            Ok(())
+        })
+    }
+    pub fn local_item_frost_factor(&self) -> f64 {
+        self.driver
+            .local_item_effects
+            .frost
+            .iter()
+            .fold(1., |factor, (_, row)| factor * row.factor)
+    }
+    pub fn local_item_effects_state(&self) -> [f64; 6] {
+        let state = &self.driver.local_item_effects;
+        [
+            self.local_item_frost_factor(),
+            state.frost.len() as f64,
+            state.locks.len() as f64,
+            state.robot_until.is_some() as u8 as f64,
+            state.locked as u8 as f64,
+            state.flattened as u8 as f64,
+        ]
+    }
+    fn local_item_body_scale(&mut self, scale: f64, animate: bool) -> Result<()> {
+        self.driver.packet.set_target_scale(f(scale));
+        self.put(RuntimeField::EventScaleAnchorMs.word(), &[0.])?; // eventScaleAnchorMs
+        self.put(RuntimeField::EventScaleMode.word(), &[animate as u8 as f64])?; // eventScaleMode
+        if !animate {
+            self.driver.packet.set_current_scales(f(scale));
+        }
+        Ok(())
+    }
+    fn local_item_flatten(&mut self) -> Result<()> {
+        self.driver.set_visual_scale([f(1.2), f(1.2), f(0.2)]);
+        let time = self.values(RuntimeField::CurrentUpdateMs.word(), 1)?[0];
+        self.driver.events.extend([1., time, 1., 0., 0., 0.]);
+        Ok(())
+    }
+    pub fn local_item_hit(
+        &mut self,
+        name: &str,
+        event: u32,
+        until: f64,
+        at: Option<f64>,
+    ) -> Result<()> {
+        if !until.is_finite() {
+            return Err("Invalid native item effect deadline");
+        }
+        if name == "press" && at.is_none_or(|v| !v.is_finite()) {
+            return Err("Press effect requires a valid hit time.");
+        }
+        if name == "robotBeam" {
+            self.local_item_body_scale(f(0.3), false)?;
+            self.driver.local_item_effects.robot_until = Some(until);
+        }
+        if let Some(factor) = ai_item_drag_multiplier(name) {
+            if !self
+                .driver
+                .local_item_effects
+                .frost
+                .iter()
+                .any(|(id, _)| *id == event)
+            {
+                let drag = self.values(RuntimeField::LiveDragFactor.word(), 1)?[0];
+                self.put(RuntimeField::LiveDragFactor.word(), &[f(drag * factor)])?;
+            }
+            let rows = &mut self.driver.local_item_effects.frost;
+            let row = Frost { until, factor };
+            if let Some((_, value)) = rows.iter_mut().find(|(id, _)| *id == event) {
+                *value = row;
+            } else {
+                rows.push((event, row));
+            }
+            return Ok(());
+        }
+        if ![
+            "hammer",
+            "press",
+            "movingUfo",
+            "piratebomb",
+            "robotBeamContact",
+            "spaceCraftAttackSucc",
+        ]
+        .contains(&name)
+        {
+            return Ok(());
+        }
+        if name == "robotBeamContact" {
+            let (driver, kernel) = self.parts();
+            kernel.physics(|phase| {
+                driver.packet.hard_press(phase, &mut driver.events);
+                Ok(())
+            })?;
+        }
+        let lock_until = if name == "press" {
+            let at = at.unwrap();
+            at + ((until - at) / 2.).floor() + 1.
+        } else {
+            until
+        };
+        let row = Lock {
+            until,
+            lock_until,
+            flatten: name == "hammer" || name == "press",
+        };
+        let rows = &mut self.driver.local_item_effects.locks;
+        if let Some((_, value)) = rows.iter_mut().find(|(id, _)| *id == event) {
+            *value = row;
+        } else {
+            rows.push((event, row));
+        }
+        Ok(())
+    }
+    pub fn local_item_update(&mut self, now: f64) -> Result<()> {
+        if !now.is_finite() {
+            return Err("Invalid native item effect clock");
+        }
+        self.expire_local_items(now)
+    }
+    fn expire_local_items(&mut self, now: f64) -> Result<()> {
+        if self
+            .driver
+            .local_item_effects
+            .robot_until
+            .is_some_and(|until| now >= until)
+        {
+            self.local_item_body_scale(1., true)?;
+            self.driver.local_item_effects.robot_until = None;
+        }
+        let factors: Vec<f64> = self
+            .driver
+            .local_item_effects
+            .frost
+            .iter()
+            .filter(|(_, row)| now >= row.until)
+            .map(|(_, row)| row.factor)
+            .collect();
+        for factor in factors {
+            let drag = self.values(RuntimeField::LiveDragFactor.word(), 1)?[0];
+            self.put(RuntimeField::LiveDragFactor.word(), &[f(drag / factor)])?;
+        }
+        let state = &mut self.driver.local_item_effects;
+        state.frost.retain(|(_, row)| now < row.until);
+        state.locks.retain(|(_, row)| now < row.until);
+        let locked = state.locks.iter().any(|(_, row)| now < row.lock_until);
+        let flattened = state
+            .locks
+            .iter()
+            .any(|(_, row)| row.flatten && now < row.lock_until);
+        if locked != state.locked {
+            self.set_flag(Flag::FullPhysicsBypass, locked)?; // fullPhysicsBypass
+            self.driver.local_item_effects.locked = locked;
+        }
+        if flattened != self.driver.local_item_effects.flattened {
+            if flattened {
+                self.local_item_flatten()?;
+            } else {
+                self.set_flag(Flag::VisualScaleRestorePending, true)?;
+            } // existing visual restore curve
+            self.driver.local_item_effects.flattened = flattened;
+        }
+        Ok(())
+    }
+    pub fn dispose_local_items(&mut self) -> Result<()> {
+        if self.driver.local_item_effects.robot_until.is_some() {
+            self.local_item_body_scale(1., false)?;
+            self.driver.local_item_effects.robot_until = None;
+        }
+        self.driver.local_item_effects.locks.clear();
+        self.expire_local_items(f64::INFINITY)
+    }
+}
+
+#[cfg(all(test, feature = "app-world"))]
+mod tests {
+    use super::*;
+    use crate::{app_runtime as core, race_driver::Driver};
+    #[cfg(any(test, feature = "test-fixtures"))]
+    fn driver_test(run: impl FnOnce(&mut DriverKernel<'_, core::LegacyKernel>)) {
+        let mut world = bevy_ecs::world::World::new();
+        core::in_world(&mut world, || {
+            core::prepare();
+            assert_eq!(crate::track::track_configure(1, 2, 0, 0, 0, 0), 0);
+            core::buffer(1, 0, 0, 73, 1, Some(&[3.]))?;
+            let mut packet = [0.; 38];
+            packet[18..21].fill(1.);
+            packet[23..35].fill(1.);
+            let mut driver = Driver::new(&packet, 0, None)?;
+            let mut kernel = core::LegacyKernel;
+            run(&mut driver.with_kernel(&mut kernel));
+            Ok::<(), &'static str>(())
+        })
+        .unwrap();
+    }
+    #[test]
+    fn stacking_refresh_expiry_and_disposal_mutate_the_current_native_drag() {
+        driver_test(|d| {
+            d.local_item_hit("frost", 1, 2000., None).unwrap();
+            d.local_item_hit("frost", 1, 2200., None).unwrap();
+            assert_eq!(
+                d.values(RuntimeField::LiveDragFactor.word(), 1).unwrap()[0],
+                6.
+            );
+            d.local_item_hit("tombStone", 2, 3000., None).unwrap();
+            assert_eq!(
+                d.values(RuntimeField::LiveDragFactor.word(), 1).unwrap()[0],
+                36.
+            );
+            assert_eq!(d.local_item_frost_factor(), 12.);
+            d.local_item_update(2000.).unwrap();
+            assert_eq!(
+                d.values(RuntimeField::LiveDragFactor.word(), 1).unwrap()[0],
+                36.
+            );
+            // Another owner can change drag while frost is active. Leave divides
+            // that current value, rather than restoring an old captured base.
+            d.put(RuntimeField::LiveDragFactor.word(), &[48.]).unwrap();
+            d.local_item_update(2200.).unwrap();
+            assert_eq!(
+                d.values(RuntimeField::LiveDragFactor.word(), 1).unwrap()[0],
+                24.
+            );
+            assert_eq!(d.local_item_frost_factor(), 6.);
+            d.dispose_local_items().unwrap();
+            assert_eq!(
+                d.values(RuntimeField::LiveDragFactor.word(), 1).unwrap()[0],
+                4.
+            );
+            assert_eq!(d.local_item_effects_state(), [1., 0., 0., 0., 0., 0.]);
+            d.dispose_local_items().unwrap();
+            assert_eq!(
+                d.values(RuntimeField::LiveDragFactor.word(), 1).unwrap()[0],
+                4.
+            );
+        });
+    }
+    #[test]
+    fn hammer_overlaps_other_locks_and_press_releases_after_its_half_window() {
+        driver_test(|d| {
+            assert!(d.local_item_hit("press", 9, 3000., None).is_err());
+            d.local_item_hit("press", 1, 3000., Some(1000.)).unwrap();
+            d.local_item_hit("movingUfo", 2, 4000., None).unwrap();
+            d.local_item_update(1000.).unwrap();
+            assert!(d.flag(Flag::FullPhysicsBypass).unwrap());
+            assert_eq!(
+                &d.packet.as_wire()[frame_word::VISUAL_X..frame_word::HAS_TRANSITION_ANCHOR],
+                &[f(1.2), f(1.2), f(0.2)]
+            );
+            d.local_item_update(2000.).unwrap();
+            assert!(!d.flag(Flag::VisualScaleRestorePending).unwrap());
+            d.local_item_update(2001.).unwrap();
+            assert!(
+                d.flag(Flag::FullPhysicsBypass).unwrap(),
+                "UFO still holds the bypass"
+            );
+            assert!(
+                d.flag(Flag::VisualScaleRestorePending).unwrap(),
+                "press leaves its existing restore curve pending"
+            );
+            d.local_item_hit("hammer", 3, 5000., None).unwrap();
+            d.local_item_update(4000.).unwrap();
+            assert!(d.flag(Flag::FullPhysicsBypass).unwrap());
+            d.local_item_update(5000.).unwrap();
+            assert!(!d.flag(Flag::FullPhysicsBypass).unwrap());
+            assert_eq!(d.local_item_effects_state(), [1., 0., 0., 0., 0., 0.]);
+        });
+    }
+    #[test]
+    fn beam_uses_existing_event_restore_and_contact_reuses_native_hard_press() {
+        driver_test(|d| {
+            d.local_item_hit("robotBeam", 1, 5000., Some(1000.))
+                .unwrap();
+            assert_eq!(
+                &d.packet.as_wire()[frame_word::PRIMARY_SCALE..frame_word::START_SCALE],
+                &[f(0.3); 9]
+            );
+            assert_eq!(
+                d.values(RuntimeField::LiveDragFactor.word(), 1).unwrap()[0],
+                9.
+            );
+            d.local_item_update(4999.).unwrap();
+            assert_eq!(
+                d.values(RuntimeField::EventScaleMode.word(), 1).unwrap()[0],
+                0.
+            );
+            d.local_item_update(5000.).unwrap();
+            assert_eq!(
+                d.values(RuntimeField::EventScaleMode.word(), 1).unwrap()[0],
+                1.
+            );
+            assert_eq!(
+                &d.packet.as_wire()[frame_word::TARGET_SCALE..frame_word::START_SCALE],
+                &[1.; 3]
+            );
+            assert_eq!(
+                &d.packet.as_wire()[frame_word::PRIMARY_SCALE..frame_word::SECONDARY_SCALE],
+                &[f(0.3); 3]
+            );
+            assert_eq!(
+                d.values(RuntimeField::LiveDragFactor.word(), 1).unwrap()[0],
+                3.
+            );
+            d.put(kart_word::VELOCITY, &[10., 20., 30., 1., 2., 3.])
+                .unwrap();
+            d.local_item_hit("robotBeamContact", 2, 7000., Some(5100.))
+                .unwrap();
+            assert_eq!(d.values(kart_word::VELOCITY, 6).unwrap(), vec![0.; 6]);
+            assert_eq!(
+                d.values(RuntimeField::ObstacleSuppressionRemainingMs.word(), 2)
+                    .unwrap(),
+                vec![500., 1.]
+            );
+            assert!(d.flag(Flag::ObstacleSuppressionLatch).unwrap());
+            assert!(d.flag(Flag::PressProtected1C0).unwrap());
+            assert!(d.events.chunks_exact(6).any(|event| event[0] == 2.));
+            d.local_item_update(5100.).unwrap();
+            assert!(d.flag(Flag::FullPhysicsBypass).unwrap());
+            d.dispose_local_items().unwrap();
+            assert!(!d.flag(Flag::FullPhysicsBypass).unwrap());
+        });
+    }
+}

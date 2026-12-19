@@ -1,0 +1,11 @@
+[package]
+name = "openkart-race-hud"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+openkart-native-ui = {path="../native-ui"}
+serde_json.workspace = true
+serde.workspace = true

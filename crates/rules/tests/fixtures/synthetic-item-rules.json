@@ -1,0 +1,906 @@
+{
+  "definitions": {
+    "10": {
+      "states": [
+        {
+          "name": "Use",
+          "life": 2000
+        }
+      ]
+    },
+    "11": {
+      "states": [
+        {
+          "name": "Affect",
+          "life": 4000
+        }
+      ]
+    },
+    "13": {
+      "states": [
+        {
+          "name": "Use",
+          "life": 3000
+        },
+        {
+          "name": "Set",
+          "life": 1000,
+          "size": 10
+        }
+      ]
+    },
+    "17": {
+      "states": [
+        {
+          "name": "Set",
+          "life": 1225,
+          "size": 3
+        },
+        {
+          "name": "Affect",
+          "life": 3250
+        },
+        {
+          "name": "AfterBoost",
+          "life": 1250
+        },
+        {
+          "name": "Eat",
+          "life": 3000
+        },
+        {
+          "name": "EatBonus",
+          "life": 3000
+        }
+      ]
+    },
+    "18": {
+      "states": [
+        {
+          "name": "Use",
+          "life": 2000
+        }
+      ]
+    },
+    "19": {
+      "states": [
+        {
+          "name": "Use",
+          "life": 2000
+        },
+        {
+          "name": "Set",
+          "life": 1000,
+          "size": 10
+        }
+      ]
+    },
+    "2": {
+      "states": [
+        {
+          "name": "Use",
+          "life": 1375
+        },
+        {
+          "name": "Preaffect",
+          "life": 1000
+        }
+      ]
+    },
+    "20": {
+      "states": [
+        {
+          "name": "Use",
+          "life": 1000
+        },
+        {
+          "name": "Set",
+          "life": 1000,
+          "size": 10
+        }
+      ]
+    },
+    "21": {
+      "states": [
+        {
+          "name": "Use",
+          "life": 3000
+        },
+        {
+          "name": "Set",
+          "life": 1000,
+          "size": 10
+        }
+      ]
+    },
+    "22": {
+      "states": [
+        {
+          "name": "Use",
+          "life": 2000
+        },
+        {
+          "name": "Set",
+          "life": 1000,
+          "size": 10
+        }
+      ]
+    },
+    "23": {
+      "states": [
+        {
+          "name": "Use",
+          "life": 1375
+        },
+        {
+          "name": "Preaffect",
+          "life": 1000
+        }
+      ]
+    },
+    "24": {
+      "states": [
+        {
+          "name": "Use",
+          "life": 5000
+        },
+        {
+          "name": "Affect",
+          "life": 2000
+        }
+      ]
+    },
+    "25": {
+      "states": [
+        {
+          "name": "Affect",
+          "life": 500
+        },
+        {
+          "name": "Disappear",
+          "life": 3000
+        },
+        {
+          "name": "Eat",
+          "life": 3000
+        }
+      ]
+    },
+    "26": {
+      "states": [
+        {
+          "name": "Affect",
+          "life": 1400,
+          "size": 10
+        },
+        {
+          "name": "AreaAffect",
+          "life": 1000
+        }
+      ]
+    },
+    "27": {
+      "states": [
+        {
+          "name": "Use",
+          "life": 1000
+        },
+        {
+          "name": "Set",
+          "life": 1000,
+          "size": 10
+        },
+        {
+          "name": "Affect",
+          "life": 1850
+        },
+        {
+          "name": "PostAffect",
+          "life": 5150
+        }
+      ]
+    },
+    "28": {
+      "states": [
+        {
+          "name": "Use",
+          "life": 3000
+        },
+        {
+          "name": "Set",
+          "life": 1000,
+          "size": 10
+        },
+        {
+          "name": "Affect",
+          "life": 1850
+        },
+        {
+          "name": "PostAffect",
+          "life": 5150
+        }
+      ]
+    },
+    "29": {
+      "states": [
+        {
+          "name": "Use",
+          "life": 2000
+        },
+        {
+          "name": "Set",
+          "life": 1000,
+          "size": 10
+        },
+        {
+          "name": "Affect",
+          "life": 1850
+        },
+        {
+          "name": "PostAffect",
+          "life": 5150
+        }
+      ]
+    },
+    "3": {
+      "states": [
+        {
+          "name": "Use",
+          "life": 1500
+        },
+        {
+          "name": "Set",
+          "life": 700
+        }
+      ]
+    },
+    "34": {
+      "states": [
+        {
+          "name": "Use",
+          "life": 1000
+        },
+        {
+          "name": "Set",
+          "life": 1000,
+          "size": 10
+        }
+      ]
+    },
+    "35": {
+      "states": [
+        {
+          "name": "Use",
+          "life": 3000
+        },
+        {
+          "name": "Set",
+          "life": 1000,
+          "size": 10
+        }
+      ]
+    },
+    "36": {
+      "states": [
+        {
+          "name": "Affect",
+          "life": 4000
+        }
+      ]
+    },
+    "37": {
+      "states": [
+        {
+          "name": "Set",
+          "life": 900,
+          "size": 2
+        },
+        {
+          "name": "Explode",
+          "life": 1000,
+          "size": 10
+        }
+      ]
+    },
+    "38": {
+      "states": [
+        {
+          "name": "Use",
+          "life": 1375
+        },
+        {
+          "name": "Preaffect",
+          "life": 1000
+        }
+      ]
+    },
+    "44": {
+      "states": [
+        {
+          "name": "Use",
+          "life": 1000
+        },
+        {
+          "name": "Set",
+          "life": 1000,
+          "size": 10
+        },
+        {
+          "name": "Affect",
+          "life": 1850
+        },
+        {
+          "name": "PostAffect",
+          "life": 5150
+        }
+      ]
+    },
+    "9": {
+      "states": [
+        {
+          "name": "Use",
+          "life": 1000
+        },
+        {
+          "name": "Set",
+          "life": 1000,
+          "size": 10
+        }
+      ]
+    },
+    "cube": {
+      "states": [
+        {
+          "name": "Stay",
+          "life": 0,
+          "size": 2
+        },
+        {
+          "name": "Eaten",
+          "life": 2000
+        }
+      ]
+    }
+  },
+  "skills": {
+    "1": {
+      "states": [
+        {
+          "name": "Affect",
+          "life": 5700
+        }
+      ]
+    },
+    "2": {
+      "states": [
+        {
+          "name": "Use",
+          "life": 1300
+        },
+        {
+          "name": "Set",
+          "life": 1850
+        }
+      ]
+    },
+    "3": {
+      "states": [
+        {
+          "name": "Use",
+          "life": 1240
+        },
+        {
+          "name": "Set",
+          "life": 1840
+        }
+      ]
+    },
+    "4": {
+      "states": [
+        {
+          "name": "Use",
+          "life": 1410
+        },
+        {
+          "name": "Set",
+          "life": 1820
+        }
+      ]
+    },
+    "5": {
+      "states": [
+        {
+          "name": "Use",
+          "life": 1550
+        },
+        {
+          "name": "Set",
+          "life": 1720
+        }
+      ]
+    }
+  },
+  "weights": {
+    "individual": [
+      {
+        "id": 0,
+        "highrank": 47
+      },
+      {
+        "id": 8,
+        "highrank": 24
+      },
+      {
+        "id": 7,
+        "midrank": 27
+      },
+      {
+        "id": 4,
+        "midrank": 31,
+        "lowrank": 16
+      },
+      {
+        "id": 9,
+        "midrank": 25
+      },
+      {
+        "id": 5,
+        "lowrank": 42
+      },
+      {
+        "id": 10,
+        "highrank": 29
+      },
+      {
+        "id": 3,
+        "midrank": 17
+      },
+      {
+        "id": 2,
+        "lowrank": 42
+      }
+    ],
+    "team": [
+      {
+        "id": 0,
+        "highrank": 54
+      },
+      {
+        "id": 8,
+        "highrank": 19
+      },
+      {
+        "id": 7,
+        "midrank": 29
+      },
+      {
+        "id": 4,
+        "midrank": 43,
+        "lowrank": 13
+      },
+      {
+        "id": 5,
+        "lowrank": 46
+      },
+      {
+        "id": 10,
+        "highrank": 27
+      },
+      {
+        "id": 13,
+        "midrank": 28
+      },
+      {
+        "id": 12,
+        "lowrank": 41
+      }
+    ]
+  },
+  "capabilities": {
+    "kart": {
+      "10085": {
+        "useTwoRocket": 100
+      },
+      "10064": {
+        "waterAngel": 100
+      },
+      "10062": {
+        "banana": 56,
+        "mine": 63
+      },
+      "10032": {
+        "iceBanana": 100
+      },
+      "10075": {
+        "devil": 100
+      },
+      "10071": {
+        "eatMine": 100,
+        "mine": 100
+      },
+      "10153": {
+        "eatForceZone": 100,
+        "forceZone": 100
+      },
+      "10273": {
+        "lucciItemCube": 13
+      }
+    },
+    "pet": {
+      "11003": {
+        "rocket": 23
+      },
+      "11005": {
+        "waterfly": 26
+      },
+      "11035": {
+        "waterBomb": 43
+      }
+    }
+  },
+  "gear": {
+    "headBand": {
+      "13003": {
+        "probability": 57
+      }
+    }
+  },
+  "coins": {
+    "amounts": {
+      "mine": 6,
+      "ufo": 12,
+      "forceZone": 8,
+      "cube": 11
+    },
+    "character": {
+      "12016": {
+        "lucciMineBonusCard": 100,
+        "lucciForceZoneBonusCard": 100
+      },
+      "12010": {
+        "lucciUfoBonusCard": 100
+      }
+    }
+  },
+  "cloudTransforms": {
+    "themes": {
+      "grove": {
+        "2": {
+          "item": 43,
+          "probability": 100
+        },
+        "3": {
+          "item": 43,
+          "probability": 100
+        }
+      }
+    },
+    "karts": {
+      "10028": {
+        "item": 1,
+        "probability": 100
+      }
+    }
+  },
+  "transforms": {
+    "themes": {
+      "2": {
+        "dunes": {
+          "3": {
+            "item": 38,
+            "probability": 100
+          }
+        }
+      },
+      "3": {
+        "bay": {
+          "2": {
+            "item": 26,
+            "probability": 46
+          }
+        }
+      },
+      "5": {
+        "meadow": {
+          "3": {
+            "item": 24,
+            "probability": 18
+          }
+        }
+      },
+      "8": {
+        "workshop": {
+          "3": {
+            "item": 25,
+            "probability": 28
+          }
+        }
+      }
+    },
+    "levels": {
+      "13": {
+        "1": {
+          "item": 9,
+          "probability": 100
+        }
+      }
+    },
+    "karts": {
+      "3": {
+        "10186": {
+          "item": 36,
+          "probability": 17
+        }
+      },
+      "8": {
+        "10044": {
+          "item": 17,
+          "probability": 100
+        }
+      },
+      "9": {
+        "10042": {
+          "item": 20,
+          "probability": 100
+        }
+      },
+      "13": {
+        "10042": {
+          "item": 21,
+          "probability": 100
+        }
+      }
+    }
+  },
+  "animalBoosters": {
+    "10080": {
+      "item": 31,
+      "probability": 55
+    },
+    "10056": {
+      "item": 31,
+      "probability": -1
+    }
+  },
+  "firingGains": {
+    "1": {
+      "5": {
+        "10108": {
+          "item": 6,
+          "probability": 37
+        }
+      },
+      "7": {
+        "10241": {
+          "item": 31,
+          "probability": 54
+        },
+        "10243": {
+          "item": 31,
+          "probability": 0
+        }
+      }
+    }
+  },
+  "firedGains": {
+    "3": {
+      "10031": {
+        "item": 10,
+        "probability": 100
+      }
+    },
+    "2": {
+      "10083": {
+        "item": 6,
+        "probability": 52
+      }
+    }
+  },
+  "enchant": {
+    "groups": [
+      {
+        "id": 101,
+        "tiers": [
+          {
+            "tier": 1,
+            "effects": [
+              {
+                "type": "shield",
+                "prob": 14,
+                "item": 9
+              }
+            ]
+          },
+          {
+            "tier": 2,
+            "effects": [
+              {
+                "type": "shield",
+                "prob": 13,
+                "item": 9
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": 103,
+        "tiers": [
+          {
+            "tier": 2,
+            "effects": [
+              {
+                "type": "coin",
+                "prob": 23
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": 104,
+        "tiers": [
+          {
+            "tier": 1,
+            "effects": [
+              {
+                "type": "shield",
+                "prob": 100,
+                "item": 2
+              },
+              {
+                "type": "shield",
+                "prob": 100,
+                "item": 23
+              },
+              {
+                "type": "shield",
+                "prob": 100,
+                "item": 38
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": 108,
+        "tiers": [
+          {
+            "tier": 2,
+            "effects": [
+              {
+                "type": "firingGain",
+                "prob": 32,
+                "item": 5,
+                "gain": 6
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": 109,
+        "tiers": [
+          {
+            "tier": 3,
+            "effects": [
+              {
+                "type": "firedGain",
+                "prob": 30,
+                "item": 8,
+                "gain": 6
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": 110,
+        "tiers": [
+          {
+            "tier": 1,
+            "effects": [
+              {
+                "type": "gain",
+                "prob": 100,
+                "item": 9,
+                "gain": 27
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": 111,
+        "tiers": [
+          {
+            "tier": 3,
+            "effects": [
+              {
+                "type": "gain",
+                "prob": 38,
+                "item": 7,
+                "gain": 32
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": 115,
+        "tiers": [
+          {
+            "tier": 1,
+            "effects": [
+              {
+                "type": "gain",
+                "prob": 100,
+                "item": 8,
+                "gain": 37
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": 116,
+        "tiers": [
+          {
+            "tier": 1,
+            "effects": [
+              {
+                "type": "waterEscape",
+                "prob": 100
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": 117,
+        "tiers": [
+          {
+            "tier": 3,
+            "effects": [
+              {
+                "type": "twoRocket"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": 119,
+        "tiers": [
+          {
+            "tier": 3,
+            "effects": [
+              {
+                "type": "shield",
+                "prob": 45,
+                "item": 4,
+                "gameType": "aiGame"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": 120,
+        "tiers": [
+          {
+            "tier": 1,
+            "effects": [
+              {
+                "type": "shield",
+                "prob": 41,
+                "item": 9,
+                "gameType": "aiGame"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

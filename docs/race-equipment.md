@@ -1,0 +1,238 @@
+# Local race equipment
+
+`openkart --client <Data> --kart <model> --ghost off --race-equipment <loadout.json>`
+uses the same selected equipment in the window and the headless runner. The file
+describes a local loadout against the pack's own item table. `kartItemId` must
+resolve to the requested model. The output includes the committed `kart_item_id`.
+
+```json
+{
+  "kartItemId": 82,
+  "factoryAbilities": [203, 501],
+  "classicProgression": { "level": 3, "points": [10, 0, 0, 0] },
+  "flyingPetId": 60
+}
+```
+
+These IDs are examples from the CN P3563 table. Use `{"kartItemId":82}` to
+remove the optional equipment. A vehicle with authored default factory
+abilities retains those abilities and cannot take a player socket. Classic
+point allocation uses the existing points budget. The selected flying pet
+must have a localized physics definition in the active pack. The loadout is
+per race. Equipped runs have no best-ghost or record access.
+
+Time Attack and Infinite Boost support physical factory groups 1–9, classic
+point allocation and localized flying-pet stat deltas. The desktop also
+accepts ordinary pets from category 21 and flying pets from category 52. Their
+IDs are independent and stack with vehicle equipment. Omit `petId` or
+`flyingPetId` to remove the corresponding companion. Ordinary pets use the
+rider's two authored attachment models. Flying pets use the local driver's
+following model and idle animation. The headless runner applies the same
+physics regardless of model visibility.
+
+Desktop Time Attack and Infinite Boost accept `skidMarkId` from the active
+pack's skid mark item table. The draw plan uses the item's internal name.
+Omit the field for the factory trail. The equipped trail replaces only the
+skid surface. The existing rear-wheel positions, shadow, drift smoke, and
+booster bindings stay in the same vehicle plan.
+
+An X or V1 kart accepts `xV1Parts` with any of `engine`, `handle`, `wheel`,
+and `booster`. Each entry carries the mounted part's `family`, `slot`,
+`itemId`, `value`, and `grade`. For example, P3563 CN X item 1170 can use:
+
+```json
+{
+  "kartItemId": 1170,
+  "xV1Parts": {
+    "booster": { "family": "x", "slot": "booster", "itemId": 1, "value": 1080, "grade": 1 }
+  }
+}
+```
+
+X is engine grade 7, SKU 1. V1 is engine grade 8, SKU 2. The desktop
+reads `zeta_/<pack region>/parts/partsParams.xml` and `partsConst.xml` from
+the vehicle's pack. Rust checks categories 63–66, the SKU's authored field,
+the grade's minimum, maximum and score step, and the original BodyParam
+slot lock. P2626's X table supplies a shared `defaultSection`; P3563 lists
+each generation and field. Part rarity 1/2/3/4 means unique/legend/rare/normal.
+Omit an entry to keep its stock parameter. Restart retains the admitted build.
+
+On compatible Xun cars, `xunParts` accepts the `engine`, `handle`, `wheel`,
+and `booster` ItemTable IDs from their specific part categories. Omit a slot
+to keep its authored stock part. The following P3563 loadout combines the
+engine and booster with both pets.
+
+```json
+{
+  "kartItemId": 1518,
+  "xunParts": { "engine": 30, "booster": 30 },
+  "petId": 3,
+  "flyingPetId": 60
+}
+```
+
+`exceed: {upgradeLevel, change: {typeId, fields}}` takes a resolved Exceed
+profile from the caller's driving-rules provider. The raw client table
+supplies eligibility, type, wave, gauge percentage, wall charge and Charger
+count. The complete `fields` profile supplies the remaining physics values.
+The desktop validates level 5, the target ItemKart, and the values it can
+cross-check against the pack. Omit `exceed` to restore the stock type. The
+local file represents an already equipped build. Garage transactions,
+inventory, socket consumables and cosmetics have separate entry points.
+
+CN P3563 grade-9 speed karts also accept already-admitted `xunProgression`:
+
+```json
+{
+  "kartItemId": 1518,
+  "xunProgression": {
+    "level": 5,
+    "research": 4,
+    "skills": [{ "id": 1, "points": 5 }, { "id": 4, "points": 5 }, { "id": 7, "points": 5 }]
+  }
+}
+```
+
+The three records use skill IDs 1–9, or ID 0 for an empty slot. Research
+states 1, 2, 3 and 4 represent the first row only, rows 1 and 2, rows 1
+and 3, and all rows. Rust checks uniqueness, the five-point cap per skill,
+the level's total budget, and research admission. The desktop loads
+`kart12TuningData.xml` and `enchant.xml` from the active pack and uses the
+authored `EnchanterAddSpec` fields for driving. The `UiValue` children are
+for garage presentation. An explicit Exceed transfer and a supplied
+progression must have the same upgrade level. Omit `xunProgression` or
+clear the three slots to remove the skill effects. Garage leveling, research
+fees and inventory are host transactions outside this file format.
+
+For the audited CN P3563 Exceed rule table, an original BodyParam's missing
+stock Exceed fields are completed for types 1–10 from matching Launcher
+driving profiles. Explicit BodyParam entries take precedence. For 1527
+`rarePartsXUN_EX` and 1566 `LegendPartsXUN_EX` in stock type 5, the original
+type rule and both Launcher rows take precedence for the conflicting Charger
+fields. In ordinary Time Attack, stock type 4 on 1605 `keraunosXUN` uses the
+Launcher's 200 km/h wall gate. Its BodyParam records 160 km/h, and the race
+spec retains its authored recovery flag. Both exceptions require the selected
+ItemKart ID and model. A type transfer uses its separate admitted profile.
+Desktop uses the audited type table for the wave when the body omits it.
+Launcher snapshot inputs already carry their stock normalization.
+
+## Web integration
+
+For the shared vehicle renderer, pass `driver.equipment.equipped?.skidMark?.internalId`
+as `skidMark` in the existing `RaceVehiclePlan` constructor options. It is a
+visual option, independent of the physics loadout below. Mount the equipment
+pack using the existing loader and read `resources().surfaces`. If a row's
+`requireUniqueSource` is true, resolve all its `paths` with exact canonical
+lookup. Require one entry across the full list and pass its bytes to
+`decode_surface` at the same surface index. The chosen entry must have a
+supported PNG payload. Missing, ambiguous, or unsupported textures fail
+admission. Without an equipped trail, omit `skidMark` and keep the factory
+surface.
+
+In the ordinary local individual speed path, Infinite Boost changes the
+driving parameters before the vehicle plan is bound. It uses the same
+effect attachments, surface indices, animation bindings, and view cleanup
+as ordinary boost. Keep the mode eligibility checks and the `loadDriver`
+fallback for linked characters or separate booster appearance. Keep the
+resource scope around the plan, surfaces and booster scenes, and release the
+bound view on race exit.
+
+For the shared vehicle on Drift PBR, install the existing view PBR config
+before `raceVehicleSurfaces` in `BevyTrackWorld.upload`, then bind the
+plan with `bindRaceVehicle`. Rust reads the same PBR config to apply a
+0.55 contact-shadow opacity multiplier and add 0.015 m of world Y
+clearance on top of the native projection. Classic views keep the
+original shadow. Web can lift the Drift PBR exclusion on the supported
+ordinary shared-vehicle path without passing new options. The existing
+`appendRaceContactShadow` adjustment still serves legacy or participant
+draws that bypass the shared plan. Keep it out of the shared upload so
+the shadow gets one offset and one opacity multiplier.
+
+Call `resource_parameter("prepareRaceLoadout", JSON.stringify(input))` once
+per admitted local speed-race loadout. It returns `{vehicle, spec,
+petPresentation}`. Bind `spec` to the race and retain the original, immutable
+speed stock for retry, equip and unequip. Use these inputs in the Web adapter.
+
+| Input | Web source |
+| --- | --- |
+| `vehicle`, `stockVehicle` | `vehicle` comes from the exact selected ItemKart row and the selected serial. `stockVehicle` identifies the actual numeric source. Each carries `catalog`, `region`, `itemId`, `internalId`, and `serial`. Use a stable catalog token from the asset owner and the authored locale. All five fields must match. P3563 CN `571/tank1` and the imported `571/formula15` differ. `1096/protoXA` and `1106/protoXA` remain distinct. |
+| `stockSource`, `spec`, `bodyAttributes` | Pass the selected speed baseline and `body.attributes`. Select `stock` for an already-resolved Launcher snapshot or a BodyParam after its stock overrides. Select `xunBody` for a speed-composed original Xun BodyParam before stock parts, or `p3563XunBody` for that same raw path with the verified CN P3563 Exceed rules. The latter requires CN and engine grade 9 on both vehicle identities. |
+| `mode` | `time-attack` for ordinary practice and `infinite-boost` for infinite practice. The latter sets the one-point gauge after composition. The speed grade remains part of the chosen stock. |
+| `equipment` | Pass admitted `factoryAbilities`, `classicProgression`, `xV1Parts`, `xunParts`, `xunProgression`, `exceed`, and optionally `launcherStartFactors`. Use the pack's part `itemId` for each admitted Xun slot. For an Exceed change send the single full `exceedTypes[typeId]` entry as `exceed.fields`. Launcher snapshots pass their two authored start factors in item/speed order. |
+| `ordinaryPet` | Use the ItemTable category 21 row admitted through `petId` and `equipped.pet`. Its identity carries `catalog`, `region`, `category`, `itemId`, `internalId`. |
+| `flyingPet` | Use an admitted ItemTable category 52 row from `flyingPetId`. Pass `{selected, definitionOwner, definition}`. The first two use the pet identity fields and must match. `definition` is the decoded localized `flyingPet_/<internalId>/param@<region>.bml` root and its attributes. Category 52 needs a separate Web equipment adapter that rehydrates `flyingPetId` and validates ownership, availability and locale, then sets `equipped.flyingPet`. |
+| `localDriver`, `visible` | Use the admitted actor role and its resolved visibility. The returned `riderPet` and `flyingFollower` flags choose the visual bindings. Physics remains independent of display visibility for the local driver. |
+
+Rust applies raw Xun stock if requested, then replaceable parts and Exceed,
+followed by vehicle progression, factory groups, the localized flying-pet deltas,
+and the mode rule. Route around the equivalent existing Web calculations
+for this path. A normalized `flyingPetStats` field is accepted by the older
+`raceEquipment` API. `prepareRaceLoadout` resolves it from the checked pet
+definition and rejects a second stat input. Authored BodyParam launch force
+retains the ordinary garage policy. Launcher snapshots derive changes using
+the supplied factors. Remove a companion or part by omitting its field and
+composing from the same stock.
+
+For Xun progression, send `{selection: {level, research, skills}, tuning,
+abilities}` as `equipment.xunProgression`. Take `level` and `skills` from the
+admitted instance's frozen `GarageBuild.progression`, and `research` from
+its committed `kart12SkillResearch` record. If a replay or remote summary
+lacks research status, use that host's existing admission path until its
+snapshot carries the necessary data. Pass the decoded roots of
+`zeta_/cn/engine/kart12TuningData.xml` and `zeta_/cn/enchant/enchant.xml`.
+Supply engine grade 9 on both vehicle identities and submit the speed stock
+before any progression or factory overlays. Keep the Web Item Race choice at
+the existing race-mode boundary.
+
+For X/V1, send `equipment.xV1Parts` as `{engineGrade, slots, partsConst,
+partsParams}`. Take `engineGrade` from the same admitted ItemKart as
+`vehicle` and include it in both `vehicle` and `stockVehicle` identities.
+`slots` are the five-field records read from the local
+`riderGarageBuild` or the matching `garageBuildFromSummary`. `partsConst`
+and `partsParams` are the decoded roots of the two authored XML files from
+that pack. Use `stockSource: "stock"` with the speed-resolved spec inside
+`FrozenVehicleBuild.forSpeed`, after BodyParam, speed and per-vehicle stock
+overrides. Route `prepareRaceLoadout` from the browser parameter bridge to
+the OpenKart renderer's resource parameter entry point. Use the return
+value in place of that path's `applyGarageBuild` and factory/pet overlays.
+The four slots replace `transAccelFactor`, `steerConstraint`,
+`driftEscapeForce`, and `normalBoosterTime`, respectively. Factory and pet
+effects are composed afterward. Preserve the existing Web Item Race path,
+where modern garage performance parts are excluded, and resolve inventory
+ownership and selected serial before calling Rust.
+
+For a local practice loadout excluded from records, call
+`race_lifecycle_command(session, race, 21, [])` once after creating its race
+lifecycle. The renderer exports the opcode as `RESTRICT_RACE_RECORDS`.
+The restriction survives retry and the temporary assisted-state setter
+(operation 20). The shared finish frame still reports the finish time, with
+no new record. Use a fresh lifecycle when changing the admitted loadout.
+
+For ordinary pet animation, initialize `race_begin(1, petId)` when creating
+the native animation owner. Feed `stepRacePetCountdown` with its returned
+state, the item ID, and `clock: {generation, phase, countdownStep,
+countdownStartMs}` before preparing the actor. Use the accepted race
+revision, the lifecycle phase and `countdownSubstate`, and the scheduled
+GO time minus 3000 ms translated into the actor's animation clock. Match
+`begin`, `jump`, and `land` commands to the existing animation owner's
+`race_begin(generation, seed)`, `race_event(generation, 1, 1, at)`, and
+`race_event(generation, 2, 2, 0)` entry points. Use this path in place of
+the existing host countdown callbacks for that actor. Rust chooses the
+correct countdown number and suppresses transitions while paused.
+
+For a flying pet in the normal race view, attach the `RePet2` model to the
+kart's converted placement root and set `flyingFollower: true` on the raw
+pet model. `prepareNativeView` supplies the race clock and resets the spring
+after a checkpoint pose revision. A host without that binding can call
+`stepRaceFlyingPet` with the current parent world matrix as 16 column-major
+affine words, the effective `timeMs`, `generation`, `poseRevision`, `paused`,
+and the last returned `state`. Apply `pose.local` to the mounted model. The
+Rust operation derives the world target, freezes the spring during pause,
+and snaps on a new generation or checkpoint revision. Use one follow owner.
+Actor diagnostic state `13` returns seven numbers per bound model
+`[category, node, visible, x, y, z, face]`.
+
+Legacy Plant parts, X/V1 parts, Xun skills, item abilities, and race HUD and
+effect integration for equipment still need their host adapters. Web garage
+admission must expose category 52 before the race hook can receive an
+equipped flying pet.

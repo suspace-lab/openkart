@@ -1,0 +1,2277 @@
+{
+  "sourceCommit": "8bc209772c85a482c19a55c13a9ed0cbda1a3746",
+  "sourceHashes": {
+    "engine/src/physics/kart-outputs.ts": "6d039ae2e7861f1fd7be015f486639722118d4327d8b5ccf24cb1806d6a12001",
+    "engine/src/physics/kart-changes.ts": "4ba38684f4117603662f2a8d9b2eb45983783a9377355d7502cfefa71b9885a9"
+  },
+  "cases": [
+    {
+      "id": "hud-0",
+      "numbers": {
+        "7": 0,
+        "12": 0,
+        "13": 1234.9,
+        "15": 0,
+        "19": 9000,
+        "35": 0,
+        "37": 0,
+        "38": 0,
+        "48": 0,
+        "50": 0,
+        "57": 0,
+        "83": 0,
+        "88": 1,
+        "89": 1
+      },
+      "constants": {
+        "276": 0,
+        "292": 1,
+        "300": 0,
+        "301": 0,
+        "314": 0,
+        "320": 1200.9000244140625,
+        "323": 3,
+        "324": 5000.2998046875,
+        "413": 4000
+      },
+      "flags": [],
+      "normalBooster": false,
+      "expected": {
+        "speed": {
+          "displaySpeed": 0,
+          "layerThreshold": 0
+        },
+        "incGauge": false,
+        "draftOn": false,
+        "stateCode": 0,
+        "animationState": 0,
+        "dualBoosterMode": 0,
+        "dualBoosterState": 0,
+        "driftMaxGauge": 1,
+        "teamSettledAtMs": 0,
+        "collision": {
+          "crash": true,
+          "charging": false,
+          "timerEnabled": false,
+          "collisionAnchorMs": 0,
+          "refillAnchorMs": 1234,
+          "cooldownMs": 1200
+        },
+        "exceed": {
+          "active": false,
+          "usable": true,
+          "usableThresholdRatio": 0,
+          "full": true
+        },
+        "charger": {
+          "count": 0,
+          "capacity": 3,
+          "active": false,
+          "durationMs": 5000
+        },
+        "normalBooster": null
+      }
+    },
+    {
+      "id": "hud-1",
+      "numbers": {
+        "7": 0.3333333432674408,
+        "12": 0.10000000149011612,
+        "13": 0,
+        "15": 4321.9,
+        "19": 9001,
+        "35": 1,
+        "37": 3,
+        "38": 1,
+        "48": 1,
+        "50": 1,
+        "57": 17.299999237060547,
+        "83": 4400.9,
+        "88": 2,
+        "89": 1.2000000476837158
+      },
+      "constants": {
+        "276": 60.099998474121094,
+        "292": 1000.0999755859375,
+        "300": 80,
+        "301": 10.100000381469727,
+        "314": 0.30000001192092896,
+        "320": 1200.9000244140625,
+        "323": 3,
+        "324": 5000.2998046875,
+        "413": 4001
+      },
+      "flags": [
+        6
+      ],
+      "normalBooster": true,
+      "expected": {
+        "speed": {
+          "displaySpeed": 17.299999237060547,
+          "layerThreshold": 80
+        },
+        "incGauge": false,
+        "draftOn": true,
+        "stateCode": 1,
+        "animationState": 1,
+        "dualBoosterMode": 3,
+        "dualBoosterState": 1,
+        "driftMaxGauge": 1000.0999755859375,
+        "teamSettledAtMs": 4400,
+        "collision": {
+          "crash": false,
+          "charging": true,
+          "timerEnabled": true,
+          "collisionAnchorMs": 4321,
+          "refillAnchorMs": 0,
+          "cooldownMs": 1200
+        },
+        "exceed": {
+          "active": true,
+          "usable": true,
+          "usableThresholdRatio": 0.029702970758080482,
+          "full": false
+        },
+        "charger": {
+          "count": 1,
+          "capacity": 3,
+          "active": false,
+          "durationMs": 6000
+        },
+        "normalBooster": {
+          "atMs": 9001,
+          "durationMs": 4001
+        }
+      }
+    },
+    {
+      "id": "hud-2",
+      "numbers": {
+        "7": 0.6666666865348816,
+        "12": 0.10000000149011612,
+        "13": 0,
+        "15": 0,
+        "19": 9002,
+        "35": 2,
+        "37": 0,
+        "38": 2,
+        "48": 2,
+        "50": 2,
+        "57": 34.599998474121094,
+        "83": 4400.9,
+        "88": 1,
+        "89": 1.399999976158142
+      },
+      "constants": {
+        "276": 60.099998474121094,
+        "292": 1000.0999755859375,
+        "300": 0,
+        "301": 10.100000381469727,
+        "314": 0.6000000238418579,
+        "320": 1200.9000244140625,
+        "323": 3,
+        "324": 5000.2998046875,
+        "413": 4002
+      },
+      "flags": [
+        7
+      ],
+      "normalBooster": false,
+      "expected": {
+        "speed": {
+          "displaySpeed": 34.599998474121094,
+          "layerThreshold": 0
+        },
+        "incGauge": true,
+        "draftOn": false,
+        "stateCode": 2,
+        "animationState": 2,
+        "dualBoosterMode": 0,
+        "dualBoosterState": 2,
+        "driftMaxGauge": 1000.0999755859375,
+        "teamSettledAtMs": 4400,
+        "collision": {
+          "crash": false,
+          "charging": false,
+          "timerEnabled": true,
+          "collisionAnchorMs": 0,
+          "refillAnchorMs": 0,
+          "cooldownMs": 1200
+        },
+        "exceed": {
+          "active": false,
+          "usable": true,
+          "usableThresholdRatio": 0.059405941516160965,
+          "full": false
+        },
+        "charger": {
+          "count": 2,
+          "capacity": 3,
+          "active": false,
+          "durationMs": 7000
+        },
+        "normalBooster": null
+      }
+    },
+    {
+      "id": "hud-3",
+      "numbers": {
+        "7": 0,
+        "12": 0,
+        "13": 0,
+        "15": 4321.9,
+        "19": 9003,
+        "35": 3,
+        "37": 3,
+        "38": 3,
+        "48": 3,
+        "50": 0,
+        "57": 51.900001525878906,
+        "83": 4400.9,
+        "88": 2,
+        "89": 1.7999999523162842
+      },
+      "constants": {
+        "276": 60.099998474121094,
+        "292": 1000.0999755859375,
+        "300": 80,
+        "301": 10.100000381469727,
+        "314": 0.8999999761581421,
+        "320": 1200.9000244140625,
+        "323": 3,
+        "324": 5000.2998046875,
+        "413": 4003
+      },
+      "flags": [
+        6,
+        7
+      ],
+      "normalBooster": true,
+      "expected": {
+        "speed": {
+          "displaySpeed": 51.900001525878906,
+          "layerThreshold": 80
+        },
+        "incGauge": true,
+        "draftOn": true,
+        "stateCode": 3,
+        "animationState": 0,
+        "dualBoosterMode": 3,
+        "dualBoosterState": 3,
+        "driftMaxGauge": 1000.0999755859375,
+        "teamSettledAtMs": 4400,
+        "collision": {
+          "crash": false,
+          "charging": true,
+          "timerEnabled": false,
+          "collisionAnchorMs": 4321,
+          "refillAnchorMs": 0,
+          "cooldownMs": 1200
+        },
+        "exceed": {
+          "active": true,
+          "usable": false,
+          "usableThresholdRatio": 0.089108906686306,
+          "full": false
+        },
+        "charger": {
+          "count": 3,
+          "capacity": 3,
+          "active": false,
+          "durationMs": 9000
+        },
+        "normalBooster": {
+          "atMs": 9003,
+          "durationMs": 4003
+        }
+      }
+    },
+    {
+      "id": "hud-4",
+      "numbers": {
+        "7": 1.3333333730697632,
+        "12": 0.10000000149011612,
+        "13": 1234.9,
+        "15": 0,
+        "19": 9004,
+        "35": 0,
+        "37": 0,
+        "38": 0,
+        "48": 0,
+        "50": 1,
+        "57": 0,
+        "83": 0,
+        "88": 1,
+        "89": 1
+      },
+      "constants": {
+        "276": 0,
+        "292": 1,
+        "300": 0,
+        "301": 10.100000381469727,
+        "314": 1.2000000476837158,
+        "320": 1200.9000244140625,
+        "323": 3,
+        "324": 5000.2998046875,
+        "413": 4004
+      },
+      "flags": [
+        17
+      ],
+      "normalBooster": false,
+      "expected": {
+        "speed": {
+          "displaySpeed": 0,
+          "layerThreshold": 0
+        },
+        "incGauge": false,
+        "draftOn": false,
+        "stateCode": 0,
+        "animationState": 1,
+        "dualBoosterMode": 0,
+        "dualBoosterState": 0,
+        "driftMaxGauge": 1,
+        "teamSettledAtMs": 0,
+        "collision": {
+          "crash": true,
+          "charging": false,
+          "timerEnabled": true,
+          "collisionAnchorMs": 0,
+          "refillAnchorMs": 1234,
+          "cooldownMs": 1200
+        },
+        "exceed": {
+          "active": false,
+          "usable": true,
+          "usableThresholdRatio": 0.11881188303232193,
+          "full": false
+        },
+        "charger": {
+          "count": 0,
+          "capacity": 3,
+          "active": true,
+          "durationMs": 5000
+        },
+        "normalBooster": null
+      }
+    },
+    {
+      "id": "hud-5",
+      "numbers": {
+        "7": 1.6666666269302368,
+        "12": 0.10000000149011612,
+        "13": 0,
+        "15": 4321.9,
+        "19": 9005,
+        "35": 1,
+        "37": 3,
+        "38": 1,
+        "48": 1,
+        "50": 2,
+        "57": 86.5,
+        "83": 4400.9,
+        "88": 2,
+        "89": 1.2000000476837158
+      },
+      "constants": {
+        "276": 60.099998474121094,
+        "292": 1000.0999755859375,
+        "300": 80,
+        "301": 0,
+        "314": 1.5,
+        "320": 1200.9000244140625,
+        "323": 3,
+        "324": 5000.2998046875,
+        "413": 4005
+      },
+      "flags": [
+        6,
+        17
+      ],
+      "normalBooster": true,
+      "expected": {
+        "speed": {
+          "displaySpeed": 86.5,
+          "layerThreshold": 80
+        },
+        "incGauge": false,
+        "draftOn": true,
+        "stateCode": 1,
+        "animationState": 2,
+        "dualBoosterMode": 3,
+        "dualBoosterState": 1,
+        "driftMaxGauge": 1000.0999755859375,
+        "teamSettledAtMs": 4400,
+        "collision": {
+          "crash": true,
+          "charging": true,
+          "timerEnabled": true,
+          "collisionAnchorMs": 4321,
+          "refillAnchorMs": 0,
+          "cooldownMs": 1200
+        },
+        "exceed": {
+          "active": true,
+          "usable": true,
+          "usableThresholdRatio": 0,
+          "full": false
+        },
+        "charger": {
+          "count": 1,
+          "capacity": 3,
+          "active": true,
+          "durationMs": 6000
+        },
+        "normalBooster": {
+          "atMs": 9005,
+          "durationMs": 4005
+        }
+      }
+    },
+    {
+      "id": "hud-6",
+      "numbers": {
+        "7": 0,
+        "12": 0,
+        "13": 0,
+        "15": 0,
+        "19": 9006,
+        "35": 2,
+        "37": 0,
+        "38": 2,
+        "48": 2,
+        "50": 0,
+        "57": 103.80000305175781,
+        "83": 4400.9,
+        "88": 1,
+        "89": 1.399999976158142
+      },
+      "constants": {
+        "276": 60.099998474121094,
+        "292": 1000.0999755859375,
+        "300": 0,
+        "301": 10.100000381469727,
+        "314": 1.7999999523162842,
+        "320": 1200.9000244140625,
+        "323": 3,
+        "324": 5000.2998046875,
+        "413": 4006
+      },
+      "flags": [
+        7,
+        17
+      ],
+      "normalBooster": false,
+      "expected": {
+        "speed": {
+          "displaySpeed": 103.80000305175781,
+          "layerThreshold": 0
+        },
+        "incGauge": true,
+        "draftOn": false,
+        "stateCode": 2,
+        "animationState": 0,
+        "dualBoosterMode": 0,
+        "dualBoosterState": 2,
+        "driftMaxGauge": 1000.0999755859375,
+        "teamSettledAtMs": 4400,
+        "collision": {
+          "crash": true,
+          "charging": false,
+          "timerEnabled": false,
+          "collisionAnchorMs": 0,
+          "refillAnchorMs": 0,
+          "cooldownMs": 1200
+        },
+        "exceed": {
+          "active": false,
+          "usable": false,
+          "usableThresholdRatio": 0.178217813372612,
+          "full": false
+        },
+        "charger": {
+          "count": 2,
+          "capacity": 3,
+          "active": true,
+          "durationMs": 7000
+        },
+        "normalBooster": null
+      }
+    },
+    {
+      "id": "hud-7",
+      "numbers": {
+        "7": 2.3333332538604736,
+        "12": 0.10000000149011612,
+        "13": 0,
+        "15": 4321.9,
+        "19": 9007,
+        "35": 3,
+        "37": 3,
+        "38": 3,
+        "48": 3,
+        "50": 1,
+        "57": 121.0999984741211,
+        "83": 4400.9,
+        "88": 2,
+        "89": 1.7999999523162842
+      },
+      "constants": {
+        "276": 60.099998474121094,
+        "292": 1000.0999755859375,
+        "300": 80,
+        "301": 10.100000381469727,
+        "314": 2.0999999046325684,
+        "320": 1200.9000244140625,
+        "323": 3,
+        "324": 5000.2998046875,
+        "413": 4007
+      },
+      "flags": [
+        6,
+        7,
+        17
+      ],
+      "normalBooster": true,
+      "expected": {
+        "speed": {
+          "displaySpeed": 121.0999984741211,
+          "layerThreshold": 80
+        },
+        "incGauge": true,
+        "draftOn": true,
+        "stateCode": 3,
+        "animationState": 1,
+        "dualBoosterMode": 3,
+        "dualBoosterState": 3,
+        "driftMaxGauge": 1000.0999755859375,
+        "teamSettledAtMs": 4400,
+        "collision": {
+          "crash": true,
+          "charging": true,
+          "timerEnabled": true,
+          "collisionAnchorMs": 4321,
+          "refillAnchorMs": 0,
+          "cooldownMs": 1200
+        },
+        "exceed": {
+          "active": true,
+          "usable": true,
+          "usableThresholdRatio": 0.20792077481746674,
+          "full": false
+        },
+        "charger": {
+          "count": 3,
+          "capacity": 3,
+          "active": true,
+          "durationMs": 9000
+        },
+        "normalBooster": {
+          "atMs": 9007,
+          "durationMs": 4007
+        }
+      }
+    },
+    {
+      "id": "hud-8",
+      "numbers": {
+        "7": 2.6666667461395264,
+        "12": 0.10000000149011612,
+        "13": 1234.9,
+        "15": 0,
+        "19": 9008,
+        "35": 0,
+        "37": 0,
+        "38": 0,
+        "48": 0,
+        "50": 2,
+        "57": 0,
+        "83": 0,
+        "88": 1,
+        "89": 1
+      },
+      "constants": {
+        "276": 0,
+        "292": 1,
+        "300": 0,
+        "301": 10.100000381469727,
+        "314": 2.4000000953674316,
+        "320": 1200.9000244140625,
+        "323": 3,
+        "324": 5000.2998046875,
+        "413": 4008
+      },
+      "flags": [],
+      "normalBooster": false,
+      "expected": {
+        "speed": {
+          "displaySpeed": 0,
+          "layerThreshold": 0
+        },
+        "incGauge": false,
+        "draftOn": false,
+        "stateCode": 0,
+        "animationState": 2,
+        "dualBoosterMode": 0,
+        "dualBoosterState": 0,
+        "driftMaxGauge": 1,
+        "teamSettledAtMs": 0,
+        "collision": {
+          "crash": true,
+          "charging": false,
+          "timerEnabled": true,
+          "collisionAnchorMs": 0,
+          "refillAnchorMs": 1234,
+          "cooldownMs": 1200
+        },
+        "exceed": {
+          "active": false,
+          "usable": true,
+          "usableThresholdRatio": 0.23762376606464386,
+          "full": false
+        },
+        "charger": {
+          "count": 0,
+          "capacity": 3,
+          "active": false,
+          "durationMs": 5000
+        },
+        "normalBooster": null
+      }
+    },
+    {
+      "id": "hud-9",
+      "numbers": {
+        "7": 0,
+        "12": 0,
+        "13": 0,
+        "15": 4321.9,
+        "19": 9009,
+        "35": 1,
+        "37": 3,
+        "38": 1,
+        "48": 1,
+        "50": 0,
+        "57": 155.6999969482422,
+        "83": 4400.9,
+        "88": 2,
+        "89": 1.2000000476837158
+      },
+      "constants": {
+        "276": 60.099998474121094,
+        "292": 1000.0999755859375,
+        "300": 80,
+        "301": 10.100000381469727,
+        "314": 2.700000047683716,
+        "320": 1200.9000244140625,
+        "323": 3,
+        "324": 5000.2998046875,
+        "413": 4009
+      },
+      "flags": [
+        6
+      ],
+      "normalBooster": true,
+      "expected": {
+        "speed": {
+          "displaySpeed": 155.6999969482422,
+          "layerThreshold": 80
+        },
+        "incGauge": false,
+        "draftOn": true,
+        "stateCode": 1,
+        "animationState": 0,
+        "dualBoosterMode": 3,
+        "dualBoosterState": 1,
+        "driftMaxGauge": 1000.0999755859375,
+        "teamSettledAtMs": 4400,
+        "collision": {
+          "crash": true,
+          "charging": true,
+          "timerEnabled": false,
+          "collisionAnchorMs": 4321,
+          "refillAnchorMs": 0,
+          "cooldownMs": 1200
+        },
+        "exceed": {
+          "active": true,
+          "usable": false,
+          "usableThresholdRatio": 0.2673267126083374,
+          "full": false
+        },
+        "charger": {
+          "count": 1,
+          "capacity": 3,
+          "active": false,
+          "durationMs": 6000
+        },
+        "normalBooster": {
+          "atMs": 9009,
+          "durationMs": 4009
+        }
+      }
+    },
+    {
+      "id": "hud-10",
+      "numbers": {
+        "7": 3.3333332538604736,
+        "12": 0.10000000149011612,
+        "13": 0,
+        "15": 0,
+        "19": 9010,
+        "35": 2,
+        "37": 0,
+        "38": 2,
+        "48": 2,
+        "50": 1,
+        "57": 173,
+        "83": 4400.9,
+        "88": 1,
+        "89": 1.399999976158142
+      },
+      "constants": {
+        "276": 60.099998474121094,
+        "292": 1000.0999755859375,
+        "300": 0,
+        "301": 0,
+        "314": 3,
+        "320": 1200.9000244140625,
+        "323": 3,
+        "324": 5000.2998046875,
+        "413": 4010
+      },
+      "flags": [
+        7
+      ],
+      "normalBooster": false,
+      "expected": {
+        "speed": {
+          "displaySpeed": 173,
+          "layerThreshold": 0
+        },
+        "incGauge": true,
+        "draftOn": false,
+        "stateCode": 2,
+        "animationState": 1,
+        "dualBoosterMode": 0,
+        "dualBoosterState": 2,
+        "driftMaxGauge": 1000.0999755859375,
+        "teamSettledAtMs": 4400,
+        "collision": {
+          "crash": true,
+          "charging": false,
+          "timerEnabled": true,
+          "collisionAnchorMs": 0,
+          "refillAnchorMs": 0,
+          "cooldownMs": 1200
+        },
+        "exceed": {
+          "active": false,
+          "usable": true,
+          "usableThresholdRatio": 0,
+          "full": false
+        },
+        "charger": {
+          "count": 2,
+          "capacity": 3,
+          "active": false,
+          "durationMs": 7000
+        },
+        "normalBooster": null
+      }
+    },
+    {
+      "id": "hud-11",
+      "numbers": {
+        "7": 3.6666667461395264,
+        "12": 0.10000000149011612,
+        "13": 0,
+        "15": 4321.9,
+        "19": 9011,
+        "35": 3,
+        "37": 3,
+        "38": 3,
+        "48": 3,
+        "50": 2,
+        "57": 190.3000030517578,
+        "83": 4400.9,
+        "88": 2,
+        "89": 1.7999999523162842
+      },
+      "constants": {
+        "276": 60.099998474121094,
+        "292": 1000.0999755859375,
+        "300": 80,
+        "301": 10.100000381469727,
+        "314": 3.299999952316284,
+        "320": 1200.9000244140625,
+        "323": 3,
+        "324": 5000.2998046875,
+        "413": 4011
+      },
+      "flags": [
+        6,
+        7
+      ],
+      "normalBooster": true,
+      "expected": {
+        "speed": {
+          "displaySpeed": 190.3000030517578,
+          "layerThreshold": 80
+        },
+        "incGauge": true,
+        "draftOn": true,
+        "stateCode": 3,
+        "animationState": 2,
+        "dualBoosterMode": 3,
+        "dualBoosterState": 3,
+        "driftMaxGauge": 1000.0999755859375,
+        "teamSettledAtMs": 4400,
+        "collision": {
+          "crash": true,
+          "charging": true,
+          "timerEnabled": true,
+          "collisionAnchorMs": 4321,
+          "refillAnchorMs": 0,
+          "cooldownMs": 1200
+        },
+        "exceed": {
+          "active": true,
+          "usable": true,
+          "usableThresholdRatio": 0.32673266530036926,
+          "full": false
+        },
+        "charger": {
+          "count": 3,
+          "capacity": 3,
+          "active": false,
+          "durationMs": 9000
+        },
+        "normalBooster": {
+          "atMs": 9011,
+          "durationMs": 4011
+        }
+      }
+    },
+    {
+      "id": "hud-12",
+      "numbers": {
+        "7": 0,
+        "12": 0,
+        "13": 1234.9,
+        "15": 0,
+        "19": 9012,
+        "35": 0,
+        "37": 0,
+        "38": 0,
+        "48": 0,
+        "50": 0,
+        "57": 0,
+        "83": 0,
+        "88": 1,
+        "89": 1
+      },
+      "constants": {
+        "276": 0,
+        "292": 1,
+        "300": 0,
+        "301": 10.100000381469727,
+        "314": 3.5999999046325684,
+        "320": 1200.9000244140625,
+        "323": 3,
+        "324": 5000.2998046875,
+        "413": 4012
+      },
+      "flags": [
+        17
+      ],
+      "normalBooster": false,
+      "expected": {
+        "speed": {
+          "displaySpeed": 0,
+          "layerThreshold": 0
+        },
+        "incGauge": false,
+        "draftOn": false,
+        "stateCode": 0,
+        "animationState": 0,
+        "dualBoosterMode": 0,
+        "dualBoosterState": 0,
+        "driftMaxGauge": 1,
+        "teamSettledAtMs": 0,
+        "collision": {
+          "crash": true,
+          "charging": false,
+          "timerEnabled": false,
+          "collisionAnchorMs": 0,
+          "refillAnchorMs": 1234,
+          "cooldownMs": 1200
+        },
+        "exceed": {
+          "active": false,
+          "usable": false,
+          "usableThresholdRatio": 0.356435626745224,
+          "full": false
+        },
+        "charger": {
+          "count": 0,
+          "capacity": 3,
+          "active": true,
+          "durationMs": 5000
+        },
+        "normalBooster": null
+      }
+    },
+    {
+      "id": "hud-13",
+      "numbers": {
+        "7": 4.333333492279053,
+        "12": 0.10000000149011612,
+        "13": 0,
+        "15": 4321.9,
+        "19": 9013,
+        "35": 1,
+        "37": 3,
+        "38": 1,
+        "48": 1,
+        "50": 1,
+        "57": 224.89999389648438,
+        "83": 4400.9,
+        "88": 2,
+        "89": 1.2000000476837158
+      },
+      "constants": {
+        "276": 60.099998474121094,
+        "292": 1000.0999755859375,
+        "300": 80,
+        "301": 10.100000381469727,
+        "314": 3.9000000953674316,
+        "320": 1200.9000244140625,
+        "323": 3,
+        "324": 5000.2998046875,
+        "413": 4013
+      },
+      "flags": [
+        6,
+        17
+      ],
+      "normalBooster": true,
+      "expected": {
+        "speed": {
+          "displaySpeed": 224.89999389648438,
+          "layerThreshold": 80
+        },
+        "incGauge": false,
+        "draftOn": true,
+        "stateCode": 1,
+        "animationState": 1,
+        "dualBoosterMode": 3,
+        "dualBoosterState": 1,
+        "driftMaxGauge": 1000.0999755859375,
+        "teamSettledAtMs": 4400,
+        "collision": {
+          "crash": true,
+          "charging": true,
+          "timerEnabled": true,
+          "collisionAnchorMs": 4321,
+          "refillAnchorMs": 0,
+          "cooldownMs": 1200
+        },
+        "exceed": {
+          "active": true,
+          "usable": true,
+          "usableThresholdRatio": 0.3861386179924011,
+          "full": false
+        },
+        "charger": {
+          "count": 1,
+          "capacity": 3,
+          "active": true,
+          "durationMs": 6000
+        },
+        "normalBooster": {
+          "atMs": 9013,
+          "durationMs": 4013
+        }
+      }
+    },
+    {
+      "id": "hud-14",
+      "numbers": {
+        "7": 4.666666507720947,
+        "12": 0.10000000149011612,
+        "13": 0,
+        "15": 0,
+        "19": 9014,
+        "35": 2,
+        "37": 0,
+        "38": 2,
+        "48": 2,
+        "50": 2,
+        "57": 242.1999969482422,
+        "83": 4400.9,
+        "88": 1,
+        "89": 1.399999976158142
+      },
+      "constants": {
+        "276": 60.099998474121094,
+        "292": 1000.0999755859375,
+        "300": 0,
+        "301": 10.100000381469727,
+        "314": 4.199999809265137,
+        "320": 1200.9000244140625,
+        "323": 3,
+        "324": 5000.2998046875,
+        "413": 4014
+      },
+      "flags": [
+        7,
+        17
+      ],
+      "normalBooster": false,
+      "expected": {
+        "speed": {
+          "displaySpeed": 242.1999969482422,
+          "layerThreshold": 0
+        },
+        "incGauge": true,
+        "draftOn": false,
+        "stateCode": 2,
+        "animationState": 2,
+        "dualBoosterMode": 0,
+        "dualBoosterState": 2,
+        "driftMaxGauge": 1000.0999755859375,
+        "teamSettledAtMs": 4400,
+        "collision": {
+          "crash": true,
+          "charging": false,
+          "timerEnabled": true,
+          "collisionAnchorMs": 0,
+          "refillAnchorMs": 0,
+          "cooldownMs": 1200
+        },
+        "exceed": {
+          "active": false,
+          "usable": true,
+          "usableThresholdRatio": 0.41584154963493347,
+          "full": false
+        },
+        "charger": {
+          "count": 2,
+          "capacity": 3,
+          "active": true,
+          "durationMs": 7000
+        },
+        "normalBooster": null
+      }
+    },
+    {
+      "id": "hud-15",
+      "numbers": {
+        "7": 0,
+        "12": 0,
+        "13": 0,
+        "15": 4321.9,
+        "19": 9015,
+        "35": 3,
+        "37": 3,
+        "38": 3,
+        "48": 3,
+        "50": 0,
+        "57": 259.5,
+        "83": 4400.9,
+        "88": 2,
+        "89": 1.7999999523162842
+      },
+      "constants": {
+        "276": 60.099998474121094,
+        "292": 1000.0999755859375,
+        "300": 80,
+        "301": 0,
+        "314": 4.5,
+        "320": 1200.9000244140625,
+        "323": 3,
+        "324": 5000.2998046875,
+        "413": 4015
+      },
+      "flags": [
+        6,
+        7,
+        17
+      ],
+      "normalBooster": true,
+      "expected": {
+        "speed": {
+          "displaySpeed": 259.5,
+          "layerThreshold": 80
+        },
+        "incGauge": true,
+        "draftOn": true,
+        "stateCode": 3,
+        "animationState": 0,
+        "dualBoosterMode": 3,
+        "dualBoosterState": 3,
+        "driftMaxGauge": 1000.0999755859375,
+        "teamSettledAtMs": 4400,
+        "collision": {
+          "crash": true,
+          "charging": true,
+          "timerEnabled": false,
+          "collisionAnchorMs": 4321,
+          "refillAnchorMs": 0,
+          "cooldownMs": 1200
+        },
+        "exceed": {
+          "active": true,
+          "usable": false,
+          "usableThresholdRatio": 0,
+          "full": true
+        },
+        "charger": {
+          "count": 3,
+          "capacity": 3,
+          "active": true,
+          "durationMs": 9000
+        },
+        "normalBooster": {
+          "atMs": 9015,
+          "durationMs": 4015
+        }
+      }
+    },
+    {
+      "id": "hud-16",
+      "numbers": {
+        "7": 5.333333492279053,
+        "12": 0.10000000149011612,
+        "13": 1234.9,
+        "15": 0,
+        "19": 9016,
+        "35": 0,
+        "37": 0,
+        "38": 0,
+        "48": 0,
+        "50": 1,
+        "57": 0,
+        "83": 0,
+        "88": 1,
+        "89": 1
+      },
+      "constants": {
+        "276": 0,
+        "292": 1,
+        "300": 0,
+        "301": 10.100000381469727,
+        "314": 4.800000190734863,
+        "320": 1200.9000244140625,
+        "323": 3,
+        "324": 5000.2998046875,
+        "413": 4016
+      },
+      "flags": [],
+      "normalBooster": false,
+      "expected": {
+        "speed": {
+          "displaySpeed": 0,
+          "layerThreshold": 0
+        },
+        "incGauge": false,
+        "draftOn": false,
+        "stateCode": 0,
+        "animationState": 1,
+        "dualBoosterMode": 0,
+        "dualBoosterState": 0,
+        "driftMaxGauge": 1,
+        "teamSettledAtMs": 0,
+        "collision": {
+          "crash": true,
+          "charging": false,
+          "timerEnabled": true,
+          "collisionAnchorMs": 0,
+          "refillAnchorMs": 1234,
+          "cooldownMs": 1200
+        },
+        "exceed": {
+          "active": false,
+          "usable": true,
+          "usableThresholdRatio": 0.4752475321292877,
+          "full": false
+        },
+        "charger": {
+          "count": 0,
+          "capacity": 3,
+          "active": false,
+          "durationMs": 5000
+        },
+        "normalBooster": null
+      }
+    },
+    {
+      "id": "hud-17",
+      "numbers": {
+        "7": 5.666666507720947,
+        "12": 0.10000000149011612,
+        "13": 0,
+        "15": 4321.9,
+        "19": 9017,
+        "35": 1,
+        "37": 3,
+        "38": 1,
+        "48": 1,
+        "50": 2,
+        "57": 294.1000061035156,
+        "83": 4400.9,
+        "88": 2,
+        "89": 1.2000000476837158
+      },
+      "constants": {
+        "276": 60.099998474121094,
+        "292": 1000.0999755859375,
+        "300": 80,
+        "301": 10.100000381469727,
+        "314": 5.099999904632568,
+        "320": 1200.9000244140625,
+        "323": 3,
+        "324": 5000.2998046875,
+        "413": 4017
+      },
+      "flags": [
+        6
+      ],
+      "normalBooster": true,
+      "expected": {
+        "speed": {
+          "displaySpeed": 294.1000061035156,
+          "layerThreshold": 80
+        },
+        "incGauge": false,
+        "draftOn": true,
+        "stateCode": 1,
+        "animationState": 2,
+        "dualBoosterMode": 3,
+        "dualBoosterState": 1,
+        "driftMaxGauge": 1000.0999755859375,
+        "teamSettledAtMs": 4400,
+        "collision": {
+          "crash": true,
+          "charging": true,
+          "timerEnabled": true,
+          "collisionAnchorMs": 4321,
+          "refillAnchorMs": 0,
+          "cooldownMs": 1200
+        },
+        "exceed": {
+          "active": true,
+          "usable": true,
+          "usableThresholdRatio": 0.5049504637718201,
+          "full": false
+        },
+        "charger": {
+          "count": 1,
+          "capacity": 3,
+          "active": false,
+          "durationMs": 6000
+        },
+        "normalBooster": {
+          "atMs": 9017,
+          "durationMs": 4017
+        }
+      }
+    },
+    {
+      "id": "hud-18",
+      "numbers": {
+        "7": 0,
+        "12": 0,
+        "13": 0,
+        "15": 0,
+        "19": 9018,
+        "35": 2,
+        "37": 0,
+        "38": 2,
+        "48": 2,
+        "50": 0,
+        "57": 311.3999938964844,
+        "83": 4400.9,
+        "88": 1,
+        "89": 1.399999976158142
+      },
+      "constants": {
+        "276": 60.099998474121094,
+        "292": 1000.0999755859375,
+        "300": 0,
+        "301": 10.100000381469727,
+        "314": 5.400000095367432,
+        "320": 1200.9000244140625,
+        "323": 3,
+        "324": 5000.2998046875,
+        "413": 4018
+      },
+      "flags": [
+        7
+      ],
+      "normalBooster": false,
+      "expected": {
+        "speed": {
+          "displaySpeed": 311.3999938964844,
+          "layerThreshold": 0
+        },
+        "incGauge": true,
+        "draftOn": false,
+        "stateCode": 2,
+        "animationState": 0,
+        "dualBoosterMode": 0,
+        "dualBoosterState": 2,
+        "driftMaxGauge": 1000.0999755859375,
+        "teamSettledAtMs": 4400,
+        "collision": {
+          "crash": true,
+          "charging": false,
+          "timerEnabled": false,
+          "collisionAnchorMs": 0,
+          "refillAnchorMs": 0,
+          "cooldownMs": 1200
+        },
+        "exceed": {
+          "active": false,
+          "usable": false,
+          "usableThresholdRatio": 0.5346534252166748,
+          "full": false
+        },
+        "charger": {
+          "count": 2,
+          "capacity": 3,
+          "active": false,
+          "durationMs": 7000
+        },
+        "normalBooster": null
+      }
+    },
+    {
+      "id": "hud-19",
+      "numbers": {
+        "7": 6.333333492279053,
+        "12": 0.10000000149011612,
+        "13": 0,
+        "15": 4321.9,
+        "19": 9019,
+        "35": 3,
+        "37": 3,
+        "38": 3,
+        "48": 3,
+        "50": 1,
+        "57": 328.70001220703125,
+        "83": 4400.9,
+        "88": 2,
+        "89": 1.7999999523162842
+      },
+      "constants": {
+        "276": 60.099998474121094,
+        "292": 1000.0999755859375,
+        "300": 80,
+        "301": 10.100000381469727,
+        "314": 5.699999809265137,
+        "320": 1200.9000244140625,
+        "323": 3,
+        "324": 5000.2998046875,
+        "413": 4019
+      },
+      "flags": [
+        6,
+        7
+      ],
+      "normalBooster": true,
+      "expected": {
+        "speed": {
+          "displaySpeed": 328.70001220703125,
+          "layerThreshold": 80
+        },
+        "incGauge": true,
+        "draftOn": true,
+        "stateCode": 3,
+        "animationState": 1,
+        "dualBoosterMode": 3,
+        "dualBoosterState": 3,
+        "driftMaxGauge": 1000.0999755859375,
+        "teamSettledAtMs": 4400,
+        "collision": {
+          "crash": true,
+          "charging": true,
+          "timerEnabled": true,
+          "collisionAnchorMs": 4321,
+          "refillAnchorMs": 0,
+          "cooldownMs": 1200
+        },
+        "exceed": {
+          "active": true,
+          "usable": true,
+          "usableThresholdRatio": 0.5643563866615295,
+          "full": false
+        },
+        "charger": {
+          "count": 3,
+          "capacity": 3,
+          "active": false,
+          "durationMs": 9000
+        },
+        "normalBooster": {
+          "atMs": 9019,
+          "durationMs": 4019
+        }
+      }
+    },
+    {
+      "id": "hud-20",
+      "numbers": {
+        "7": 6.666666507720947,
+        "12": 0.10000000149011612,
+        "13": 1234.9,
+        "15": 0,
+        "19": 9020,
+        "35": 0,
+        "37": 0,
+        "38": 0,
+        "48": 0,
+        "50": 2,
+        "57": 0,
+        "83": 0,
+        "88": 1,
+        "89": 1
+      },
+      "constants": {
+        "276": 0,
+        "292": 1,
+        "300": 0,
+        "301": 0,
+        "314": 6,
+        "320": 1200.9000244140625,
+        "323": 3,
+        "324": 5000.2998046875,
+        "413": 4020
+      },
+      "flags": [
+        17
+      ],
+      "normalBooster": false,
+      "expected": {
+        "speed": {
+          "displaySpeed": 0,
+          "layerThreshold": 0
+        },
+        "incGauge": false,
+        "draftOn": false,
+        "stateCode": 0,
+        "animationState": 2,
+        "dualBoosterMode": 0,
+        "dualBoosterState": 0,
+        "driftMaxGauge": 1,
+        "teamSettledAtMs": 0,
+        "collision": {
+          "crash": true,
+          "charging": false,
+          "timerEnabled": true,
+          "collisionAnchorMs": 0,
+          "refillAnchorMs": 1234,
+          "cooldownMs": 1200
+        },
+        "exceed": {
+          "active": false,
+          "usable": true,
+          "usableThresholdRatio": 0,
+          "full": false
+        },
+        "charger": {
+          "count": 0,
+          "capacity": 3,
+          "active": true,
+          "durationMs": 5000
+        },
+        "normalBooster": null
+      }
+    },
+    {
+      "id": "hud-21",
+      "numbers": {
+        "7": 0,
+        "12": 0,
+        "13": 0,
+        "15": 4321.9,
+        "19": 9021,
+        "35": 1,
+        "37": 3,
+        "38": 1,
+        "48": 1,
+        "50": 0,
+        "57": 363.29998779296875,
+        "83": 4400.9,
+        "88": 2,
+        "89": 1.2000000476837158
+      },
+      "constants": {
+        "276": 60.099998474121094,
+        "292": 1000.0999755859375,
+        "300": 80,
+        "301": 10.100000381469727,
+        "314": 6.300000190734863,
+        "320": 1200.9000244140625,
+        "323": 3,
+        "324": 5000.2998046875,
+        "413": 4021
+      },
+      "flags": [
+        6,
+        17
+      ],
+      "normalBooster": true,
+      "expected": {
+        "speed": {
+          "displaySpeed": 363.29998779296875,
+          "layerThreshold": 80
+        },
+        "incGauge": false,
+        "draftOn": true,
+        "stateCode": 1,
+        "animationState": 0,
+        "dualBoosterMode": 3,
+        "dualBoosterState": 1,
+        "driftMaxGauge": 1000.0999755859375,
+        "teamSettledAtMs": 4400,
+        "collision": {
+          "crash": true,
+          "charging": true,
+          "timerEnabled": false,
+          "collisionAnchorMs": 4321,
+          "refillAnchorMs": 0,
+          "cooldownMs": 1200
+        },
+        "exceed": {
+          "active": true,
+          "usable": false,
+          "usableThresholdRatio": 0.6237623691558838,
+          "full": false
+        },
+        "charger": {
+          "count": 1,
+          "capacity": 3,
+          "active": true,
+          "durationMs": 6000
+        },
+        "normalBooster": {
+          "atMs": 9021,
+          "durationMs": 4021
+        }
+      }
+    },
+    {
+      "id": "hud-22",
+      "numbers": {
+        "7": 7.333333492279053,
+        "12": 0.10000000149011612,
+        "13": 0,
+        "15": 0,
+        "19": 9022,
+        "35": 2,
+        "37": 0,
+        "38": 2,
+        "48": 2,
+        "50": 1,
+        "57": 380.6000061035156,
+        "83": 4400.9,
+        "88": 1,
+        "89": 1.399999976158142
+      },
+      "constants": {
+        "276": 60.099998474121094,
+        "292": 1000.0999755859375,
+        "300": 0,
+        "301": 10.100000381469727,
+        "314": 6.599999904632568,
+        "320": 1200.9000244140625,
+        "323": 3,
+        "324": 5000.2998046875,
+        "413": 4022
+      },
+      "flags": [
+        7,
+        17
+      ],
+      "normalBooster": false,
+      "expected": {
+        "speed": {
+          "displaySpeed": 380.6000061035156,
+          "layerThreshold": 0
+        },
+        "incGauge": true,
+        "draftOn": false,
+        "stateCode": 2,
+        "animationState": 1,
+        "dualBoosterMode": 0,
+        "dualBoosterState": 2,
+        "driftMaxGauge": 1000.0999755859375,
+        "teamSettledAtMs": 4400,
+        "collision": {
+          "crash": true,
+          "charging": false,
+          "timerEnabled": true,
+          "collisionAnchorMs": 0,
+          "refillAnchorMs": 0,
+          "cooldownMs": 1200
+        },
+        "exceed": {
+          "active": false,
+          "usable": true,
+          "usableThresholdRatio": 0.6534653306007385,
+          "full": false
+        },
+        "charger": {
+          "count": 2,
+          "capacity": 3,
+          "active": true,
+          "durationMs": 7000
+        },
+        "normalBooster": null
+      }
+    },
+    {
+      "id": "hud-23",
+      "numbers": {
+        "7": 7.666666507720947,
+        "12": 0.10000000149011612,
+        "13": 0,
+        "15": 4321.9,
+        "19": 9023,
+        "35": 3,
+        "37": 3,
+        "38": 3,
+        "48": 3,
+        "50": 2,
+        "57": 397.8999938964844,
+        "83": 4400.9,
+        "88": 2,
+        "89": 1.7999999523162842
+      },
+      "constants": {
+        "276": 60.099998474121094,
+        "292": 1000.0999755859375,
+        "300": 80,
+        "301": 10.100000381469727,
+        "314": 6.900000095367432,
+        "320": 1200.9000244140625,
+        "323": 3,
+        "324": 5000.2998046875,
+        "413": 4023
+      },
+      "flags": [
+        6,
+        7,
+        17
+      ],
+      "normalBooster": true,
+      "expected": {
+        "speed": {
+          "displaySpeed": 397.8999938964844,
+          "layerThreshold": 80
+        },
+        "incGauge": true,
+        "draftOn": true,
+        "stateCode": 3,
+        "animationState": 2,
+        "dualBoosterMode": 3,
+        "dualBoosterState": 3,
+        "driftMaxGauge": 1000.0999755859375,
+        "teamSettledAtMs": 4400,
+        "collision": {
+          "crash": true,
+          "charging": true,
+          "timerEnabled": true,
+          "collisionAnchorMs": 4321,
+          "refillAnchorMs": 0,
+          "cooldownMs": 1200
+        },
+        "exceed": {
+          "active": true,
+          "usable": true,
+          "usableThresholdRatio": 0.6831682920455933,
+          "full": false
+        },
+        "charger": {
+          "count": 3,
+          "capacity": 3,
+          "active": true,
+          "durationMs": 9000
+        },
+        "normalBooster": {
+          "atMs": 9023,
+          "durationMs": 4023
+        }
+      }
+    },
+    {
+      "id": "hud-24",
+      "numbers": {
+        "7": 0,
+        "12": 0,
+        "13": 1234.9,
+        "15": 0,
+        "19": 9024,
+        "35": 0,
+        "37": 0,
+        "38": 0,
+        "48": 0,
+        "50": 0,
+        "57": 0,
+        "83": 0,
+        "88": 1,
+        "89": 1
+      },
+      "constants": {
+        "276": 0,
+        "292": 1,
+        "300": 0,
+        "301": 10.100000381469727,
+        "314": 7.199999809265137,
+        "320": 1200.9000244140625,
+        "323": 3,
+        "324": 5000.2998046875,
+        "413": 4024
+      },
+      "flags": [],
+      "normalBooster": false,
+      "expected": {
+        "speed": {
+          "displaySpeed": 0,
+          "layerThreshold": 0
+        },
+        "incGauge": false,
+        "draftOn": false,
+        "stateCode": 0,
+        "animationState": 0,
+        "dualBoosterMode": 0,
+        "dualBoosterState": 0,
+        "driftMaxGauge": 1,
+        "teamSettledAtMs": 0,
+        "collision": {
+          "crash": true,
+          "charging": false,
+          "timerEnabled": false,
+          "collisionAnchorMs": 0,
+          "refillAnchorMs": 1234,
+          "cooldownMs": 1200
+        },
+        "exceed": {
+          "active": false,
+          "usable": false,
+          "usableThresholdRatio": 0.712871253490448,
+          "full": false
+        },
+        "charger": {
+          "count": 0,
+          "capacity": 3,
+          "active": false,
+          "durationMs": 5000
+        },
+        "normalBooster": null
+      }
+    },
+    {
+      "id": "hud-25",
+      "numbers": {
+        "7": 8.333333015441895,
+        "12": 0.10000000149011612,
+        "13": 0,
+        "15": 4321.9,
+        "19": 9025,
+        "35": 1,
+        "37": 3,
+        "38": 1,
+        "48": 1,
+        "50": 1,
+        "57": 432.5,
+        "83": 4400.9,
+        "88": 2,
+        "89": 1.2000000476837158
+      },
+      "constants": {
+        "276": 60.099998474121094,
+        "292": 1000.0999755859375,
+        "300": 80,
+        "301": 0,
+        "314": 7.5,
+        "320": 1200.9000244140625,
+        "323": 3,
+        "324": 5000.2998046875,
+        "413": 4025
+      },
+      "flags": [
+        6
+      ],
+      "normalBooster": true,
+      "expected": {
+        "speed": {
+          "displaySpeed": 432.5,
+          "layerThreshold": 80
+        },
+        "incGauge": false,
+        "draftOn": true,
+        "stateCode": 1,
+        "animationState": 1,
+        "dualBoosterMode": 3,
+        "dualBoosterState": 1,
+        "driftMaxGauge": 1000.0999755859375,
+        "teamSettledAtMs": 4400,
+        "collision": {
+          "crash": true,
+          "charging": true,
+          "timerEnabled": true,
+          "collisionAnchorMs": 4321,
+          "refillAnchorMs": 0,
+          "cooldownMs": 1200
+        },
+        "exceed": {
+          "active": true,
+          "usable": true,
+          "usableThresholdRatio": 0,
+          "full": false
+        },
+        "charger": {
+          "count": 1,
+          "capacity": 3,
+          "active": false,
+          "durationMs": 6000
+        },
+        "normalBooster": {
+          "atMs": 9025,
+          "durationMs": 4025
+        }
+      }
+    },
+    {
+      "id": "hud-26",
+      "numbers": {
+        "7": 8.666666984558105,
+        "12": 0.10000000149011612,
+        "13": 0,
+        "15": 0,
+        "19": 9026,
+        "35": 2,
+        "37": 0,
+        "38": 2,
+        "48": 2,
+        "50": 2,
+        "57": 449.79998779296875,
+        "83": 4400.9,
+        "88": 1,
+        "89": 1.399999976158142
+      },
+      "constants": {
+        "276": 60.099998474121094,
+        "292": 1000.0999755859375,
+        "300": 0,
+        "301": 10.100000381469727,
+        "314": 7.800000190734863,
+        "320": 1200.9000244140625,
+        "323": 3,
+        "324": 5000.2998046875,
+        "413": 4026
+      },
+      "flags": [
+        7
+      ],
+      "normalBooster": false,
+      "expected": {
+        "speed": {
+          "displaySpeed": 449.79998779296875,
+          "layerThreshold": 0
+        },
+        "incGauge": true,
+        "draftOn": false,
+        "stateCode": 2,
+        "animationState": 2,
+        "dualBoosterMode": 0,
+        "dualBoosterState": 2,
+        "driftMaxGauge": 1000.0999755859375,
+        "teamSettledAtMs": 4400,
+        "collision": {
+          "crash": true,
+          "charging": false,
+          "timerEnabled": true,
+          "collisionAnchorMs": 0,
+          "refillAnchorMs": 0,
+          "cooldownMs": 1200
+        },
+        "exceed": {
+          "active": false,
+          "usable": true,
+          "usableThresholdRatio": 0.7722772359848022,
+          "full": false
+        },
+        "charger": {
+          "count": 2,
+          "capacity": 3,
+          "active": false,
+          "durationMs": 7000
+        },
+        "normalBooster": null
+      }
+    },
+    {
+      "id": "hud-27",
+      "numbers": {
+        "7": 0,
+        "12": 0,
+        "13": 0,
+        "15": 4321.9,
+        "19": 9027,
+        "35": 3,
+        "37": 3,
+        "38": 3,
+        "48": 3,
+        "50": 0,
+        "57": 467.1000061035156,
+        "83": 4400.9,
+        "88": 2,
+        "89": 1.7999999523162842
+      },
+      "constants": {
+        "276": 60.099998474121094,
+        "292": 1000.0999755859375,
+        "300": 80,
+        "301": 10.100000381469727,
+        "314": 8.100000381469727,
+        "320": 1200.9000244140625,
+        "323": 3,
+        "324": 5000.2998046875,
+        "413": 4027
+      },
+      "flags": [
+        6,
+        7
+      ],
+      "normalBooster": true,
+      "expected": {
+        "speed": {
+          "displaySpeed": 467.1000061035156,
+          "layerThreshold": 80
+        },
+        "incGauge": true,
+        "draftOn": true,
+        "stateCode": 3,
+        "animationState": 0,
+        "dualBoosterMode": 3,
+        "dualBoosterState": 3,
+        "driftMaxGauge": 1000.0999755859375,
+        "teamSettledAtMs": 4400,
+        "collision": {
+          "crash": true,
+          "charging": true,
+          "timerEnabled": false,
+          "collisionAnchorMs": 4321,
+          "refillAnchorMs": 0,
+          "cooldownMs": 1200
+        },
+        "exceed": {
+          "active": true,
+          "usable": false,
+          "usableThresholdRatio": 0.801980197429657,
+          "full": false
+        },
+        "charger": {
+          "count": 3,
+          "capacity": 3,
+          "active": false,
+          "durationMs": 9000
+        },
+        "normalBooster": {
+          "atMs": 9027,
+          "durationMs": 4027
+        }
+      }
+    },
+    {
+      "id": "hud-28",
+      "numbers": {
+        "7": 9.333333015441895,
+        "12": 0.10000000149011612,
+        "13": 1234.9,
+        "15": 0,
+        "19": 9028,
+        "35": 0,
+        "37": 0,
+        "38": 0,
+        "48": 0,
+        "50": 1,
+        "57": 0,
+        "83": 0,
+        "88": 1,
+        "89": 1
+      },
+      "constants": {
+        "276": 0,
+        "292": 1,
+        "300": 0,
+        "301": 10.100000381469727,
+        "314": 8.399999618530273,
+        "320": 1200.9000244140625,
+        "323": 3,
+        "324": 5000.2998046875,
+        "413": 4028
+      },
+      "flags": [
+        17
+      ],
+      "normalBooster": false,
+      "expected": {
+        "speed": {
+          "displaySpeed": 0,
+          "layerThreshold": 0
+        },
+        "incGauge": false,
+        "draftOn": false,
+        "stateCode": 0,
+        "animationState": 1,
+        "dualBoosterMode": 0,
+        "dualBoosterState": 0,
+        "driftMaxGauge": 1,
+        "teamSettledAtMs": 0,
+        "collision": {
+          "crash": true,
+          "charging": false,
+          "timerEnabled": true,
+          "collisionAnchorMs": 0,
+          "refillAnchorMs": 1234,
+          "cooldownMs": 1200
+        },
+        "exceed": {
+          "active": false,
+          "usable": true,
+          "usableThresholdRatio": 0.8316830992698669,
+          "full": false
+        },
+        "charger": {
+          "count": 0,
+          "capacity": 3,
+          "active": true,
+          "durationMs": 5000
+        },
+        "normalBooster": null
+      }
+    },
+    {
+      "id": "hud-29",
+      "numbers": {
+        "7": 9.666666984558105,
+        "12": 0.10000000149011612,
+        "13": 0,
+        "15": 4321.9,
+        "19": 9029,
+        "35": 1,
+        "37": 3,
+        "38": 1,
+        "48": 1,
+        "50": 2,
+        "57": 501.70001220703125,
+        "83": 4400.9,
+        "88": 2,
+        "89": 1.2000000476837158
+      },
+      "constants": {
+        "276": 60.099998474121094,
+        "292": 1000.0999755859375,
+        "300": 80,
+        "301": 10.100000381469727,
+        "314": 8.699999809265137,
+        "320": 1200.9000244140625,
+        "323": 3,
+        "324": 5000.2998046875,
+        "413": 4029
+      },
+      "flags": [
+        6,
+        17
+      ],
+      "normalBooster": true,
+      "expected": {
+        "speed": {
+          "displaySpeed": 501.70001220703125,
+          "layerThreshold": 80
+        },
+        "incGauge": false,
+        "draftOn": true,
+        "stateCode": 1,
+        "animationState": 2,
+        "dualBoosterMode": 3,
+        "dualBoosterState": 1,
+        "driftMaxGauge": 1000.0999755859375,
+        "teamSettledAtMs": 4400,
+        "collision": {
+          "crash": true,
+          "charging": true,
+          "timerEnabled": true,
+          "collisionAnchorMs": 4321,
+          "refillAnchorMs": 0,
+          "cooldownMs": 1200
+        },
+        "exceed": {
+          "active": true,
+          "usable": true,
+          "usableThresholdRatio": 0.8613860607147217,
+          "full": false
+        },
+        "charger": {
+          "count": 1,
+          "capacity": 3,
+          "active": true,
+          "durationMs": 6000
+        },
+        "normalBooster": {
+          "atMs": 9029,
+          "durationMs": 4029
+        }
+      }
+    },
+    {
+      "id": "hud-30",
+      "numbers": {
+        "7": 0,
+        "12": 0,
+        "13": 0,
+        "15": 0,
+        "19": 9030,
+        "35": 2,
+        "37": 0,
+        "38": 2,
+        "48": 2,
+        "50": 0,
+        "57": 519,
+        "83": 4400.9,
+        "88": 1,
+        "89": 1.399999976158142
+      },
+      "constants": {
+        "276": 60.099998474121094,
+        "292": 1000.0999755859375,
+        "300": 0,
+        "301": 0,
+        "314": 9,
+        "320": 1200.9000244140625,
+        "323": 3,
+        "324": 5000.2998046875,
+        "413": 4030
+      },
+      "flags": [
+        7,
+        17
+      ],
+      "normalBooster": false,
+      "expected": {
+        "speed": {
+          "displaySpeed": 519,
+          "layerThreshold": 0
+        },
+        "incGauge": true,
+        "draftOn": false,
+        "stateCode": 2,
+        "animationState": 0,
+        "dualBoosterMode": 0,
+        "dualBoosterState": 2,
+        "driftMaxGauge": 1000.0999755859375,
+        "teamSettledAtMs": 4400,
+        "collision": {
+          "crash": true,
+          "charging": false,
+          "timerEnabled": false,
+          "collisionAnchorMs": 0,
+          "refillAnchorMs": 0,
+          "cooldownMs": 1200
+        },
+        "exceed": {
+          "active": false,
+          "usable": false,
+          "usableThresholdRatio": 0,
+          "full": true
+        },
+        "charger": {
+          "count": 2,
+          "capacity": 3,
+          "active": true,
+          "durationMs": 7000
+        },
+        "normalBooster": null
+      }
+    },
+    {
+      "id": "hud-31",
+      "numbers": {
+        "7": 10.333333015441895,
+        "12": 0.10000000149011612,
+        "13": 0,
+        "15": 4321.9,
+        "19": 9031,
+        "35": 3,
+        "37": 3,
+        "38": 3,
+        "48": 3,
+        "50": 1,
+        "57": 536.2999877929688,
+        "83": 4400.9,
+        "88": 2,
+        "89": 1.7999999523162842
+      },
+      "constants": {
+        "276": 60.099998474121094,
+        "292": 1000.0999755859375,
+        "300": 80,
+        "301": 10.100000381469727,
+        "314": 9.300000190734863,
+        "320": 1200.9000244140625,
+        "323": 3,
+        "324": 5000.2998046875,
+        "413": 4031
+      },
+      "flags": [
+        6,
+        7,
+        17
+      ],
+      "normalBooster": true,
+      "expected": {
+        "speed": {
+          "displaySpeed": 536.2999877929688,
+          "layerThreshold": 80
+        },
+        "incGauge": true,
+        "draftOn": true,
+        "stateCode": 3,
+        "animationState": 1,
+        "dualBoosterMode": 3,
+        "dualBoosterState": 3,
+        "driftMaxGauge": 1000.0999755859375,
+        "teamSettledAtMs": 4400,
+        "collision": {
+          "crash": true,
+          "charging": true,
+          "timerEnabled": true,
+          "collisionAnchorMs": 4321,
+          "refillAnchorMs": 0,
+          "cooldownMs": 1200
+        },
+        "exceed": {
+          "active": true,
+          "usable": true,
+          "usableThresholdRatio": 0.9207920432090759,
+          "full": false
+        },
+        "charger": {
+          "count": 3,
+          "capacity": 3,
+          "active": true,
+          "durationMs": 9000
+        },
+        "normalBooster": {
+          "atMs": 9031,
+          "durationMs": 4031
+        }
+      }
+    }
+  ]
+}

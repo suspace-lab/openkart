@@ -1,0 +1,991 @@
+//! Live local-pack discovery of asset IDs and localized display names.
+//!
+//! Nothing in this module contains asset IDs or localized names. Every ID is
+//! discovered by scanning the user's local `Data` directory, and every display
+//! name comes from localized tables inside that same directory when present.
+use crate::assets::{AssetKind as PackKind, Client};
+use crate::options::{Region, SpeedGrade};
+use openkart_resources::{binary_xml, text_archive_xml, text_xml, Reader};
+use serde::Serialize;
+use serde_json::Value;
+use std::collections::HashMap;
+use std::path::Path;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AssetKind {
+    Track,
+    Kart,
+    Character,
+}
+
+impl AssetKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Track => "track",
+            Self::Kart => "kart",
+            Self::Character => "character",
+        }
+    }
+
+    pub fn plural(self) -> &'static str {
+        match self {
+            Self::Track => "tracks",
+            Self::Kart => "karts",
+            Self::Character => "characters",
+        }
+    }
+
+    /// Item-list category used by the local pack's item table for this kind.
+    fn item_category(self) -> Option<&'static str> {
+        match self {
+            Self::Character => Some("1"),
+            Self::Kart => Some("3"),
+            Self::Track => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AssetEntry {
+    pub id: String,
+    pub name: Option<String>,
+}
+
+impl AssetEntry {
+    pub fn display_name(&self) -> &str {
+        self.name.as_deref().unwrap_or(&self.id)
+    }
+}
+
+/// Asset IDs and localized display names read from one local `Data` pack.
+pub struct Catalog {
+    tracks: Vec<AssetEntry>,
+    karts: Vec<AssetEntry>,
+    characters: Vec<AssetEntry>,
+    track_laps: HashMap<String, u32>,
+    modern: bool,
+    p2626: bool,
+    paints: PaintTable,
+}
+
+impl Catalog {
+    pub fn load(directory: &Path) -> Result<Self, String> {
+        Self::load_with_region(directory, Region::Auto)
+    }
+
+    pub fn load_with_region(directory: &Path, region: Region) -> Result<Self, String> {
+        let mut client = Client::open_with_region(directory, region)?;
+        let locales = region_order(client.region(), client.region_override().is_some());
+
+        let track_ids = client.available_ids(PackKind::Track)?;
+        let kart_ids = client.available_ids(PackKind::Kart)?;
+        let character_ids = client.available_ids(PackKind::Character)?;
+
+        let track_names = load_track_names(&mut client, &locales);
+        let track_laps = load_track_laps(&mut client);
+        let item_names = load_item_names(&mut client, &locales);
+        let mut item_ids = HashMap::new();
+        let mut paints = PaintTable::default();
+        for root in item_table_roots(&mut client) {
+            collect_item_table(&root, &mut item_ids);
+            paints.collect(&root);
+        }
+        paints.finish();
+        let modern = client.modern_layout()?;
+        let p2626 = client.is_p2626();
+
+        let name_for = |kind: AssetKind, id: &str| -> Option<String> {
+            let id = id.rsplit('/').next()?;
+            match kind {
+                AssetKind::Track => track_names.get(&id.to_ascii_lowercase()).cloned(),
+                AssetKind::Kart | AssetKind::Character => {
+                    let category = kind.item_category()?;
+                    let item_id = item_ids.get(&(kind, id.to_ascii_lowercase()))?;
+                    let key = (category.to_owned(), item_id.clone());
+                    item_names.get(&key).cloned()
+                }
+            }
+        };
+
+        Ok(Self {
+            tracks: build_entries(track_ids, |id| name_for(AssetKind::Track, id)),
+            karts: build_entries(kart_ids, |id| name_for(AssetKind::Kart, id)),
+            characters: build_entries(character_ids, |id| name_for(AssetKind::Character, id)),
+            track_laps,
+            modern,
+            p2626,
+            paints,
+        })
+    }
+
+    /// Authored lap count from the pack's track catalog for this track ID.
+    pub fn track_laps(&self, track: &str) -> Option<u32> {
+        self.track_laps
+            .get(&track.trim().to_ascii_lowercase())
+            .copied()
+    }
+
+    /// Track-authored laps with the documented fallback of three.
+    pub fn default_laps(&self, track: &str) -> u32 {
+        self.track_laps(track).unwrap_or(3)
+    }
+
+    pub fn modern_pack(&self) -> bool {
+        self.modern
+    }
+
+    pub fn speed_grades(&self) -> Vec<SpeedGrade> {
+        SpeedGrade::available_for_pack(self.modern).into_iter()
+            .filter(|grade| !self.p2626 || grade.p2626_time_attack())
+            .collect()
+    }
+
+    pub fn default_speed(&self) -> SpeedGrade {
+        SpeedGrade::default_for_pack(self.modern)
+    }
+
+    pub fn resolve_speed(&self, requested: Option<&str>) -> Result<SpeedGrade, String> {
+        let available = self.speed_grades();
+        let Some(requested) = requested else {
+            return Ok(self.default_speed());
+        };
+        let grade = SpeedGrade::parse(requested)?;
+        if available.contains(&grade) {
+            return Ok(grade);
+        }
+        let supported = available
+            .iter()
+            .map(|grade| grade.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        Err(format!(
+            "speed grade \"{}\" is not available in this local pack; supported speed grades for this pack: {} (auto default: {})",
+            grade.as_str(),
+            supported,
+            self.default_speed().as_str()
+        ))
+    }
+
+    pub fn actor_paint(&self, kind: AssetKind, id: &str) -> Option<ActorPaint> {
+        self.paints.paint(kind, id)
+    }
+
+    pub fn palette_color(&self, id: u32) -> Option<ActorPaint> {
+        self.paints.palette.get(&id).copied()
+    }
+
+    pub fn entries(&self, kind: AssetKind) -> &[AssetEntry] {
+        match kind {
+            AssetKind::Track => &self.tracks,
+            AssetKind::Kart => &self.karts,
+            AssetKind::Character => &self.characters,
+        }
+    }
+
+    /// Resolve an exact asset ID (case-insensitive) or a localized display
+    /// name from the local pack to the canonical asset ID.
+    pub fn resolve(&self, kind: AssetKind, query: &str) -> Result<String, String> {
+        let query = query.trim();
+        if query.is_empty() {
+            return Err(format!("{} selector must not be empty", kind.label()));
+        }
+        if let (AssetKind::Track, Some((track, variant))) = (kind, query.split_once(':')) {
+            if variant.is_empty() || !variant.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-') {
+                return Err(format!("Invalid track model stem {variant:?}"));
+            }
+            let track = self.resolve(kind, track)?;
+            return Ok(format!("{track}:{}", variant.to_ascii_lowercase()));
+        }
+        let entries = self.entries(kind);
+        if let Some(entry) = entries
+            .iter()
+            .find(|entry| entry.id.eq_ignore_ascii_case(query))
+        {
+            return Ok(entry.id.clone());
+        }
+        if self.p2626 && kind == AssetKind::Kart {
+            let mut matches = entries.iter()
+                .filter(|entry| entry.id.rsplit('/').next().is_some_and(|id| id.eq_ignore_ascii_case(query))
+                    || entry.name.as_deref().is_some_and(|name| name.eq_ignore_ascii_case(query)));
+            if let Some(entry) = matches.next() {
+                if let Some(other) = matches.next() {
+                    return Err(format!("ambiguous P2626 kart {query:?}; choose {} or {}", entry.id, other.id));
+                }
+                return Ok(entry.id.clone());
+            }
+        }
+        if let Some(entry) = entries.iter().find(|entry| {
+            entry
+                .name
+                .as_deref()
+                .is_some_and(|name| name.eq_ignore_ascii_case(query))
+        }) {
+            return Ok(entry.id.clone());
+        }
+        let examples = entries
+            .iter()
+            .take(8)
+            .map(|entry| match &entry.name {
+                Some(name) => format!("{} ({name})", entry.id),
+                None => entry.id.clone(),
+            })
+            .collect::<Vec<_>>();
+        let hint = if examples.is_empty() {
+            format!("no {} assets were found in the local pack", kind.label())
+        } else {
+            format!(
+                "no {} asset matched \"{query}\"; examples from the local pack: {}",
+                kind.label(),
+                examples.join(", ")
+            )
+        };
+        Err(format!(
+            "{hint}; run `openkart list {} --client <PATH>` to list every local ID and display name",
+            kind.plural()
+        ))
+    }
+}
+
+fn build_entries(
+    ids: Vec<String>,
+    mut name_for: impl FnMut(&str) -> Option<String>,
+) -> Vec<AssetEntry> {
+    let mut entries: Vec<AssetEntry> = ids
+        .into_iter()
+        .map(|id| {
+            let name = name_for(&id).filter(|name| !name.trim().is_empty());
+            AssetEntry { id, name }
+        })
+        .collect();
+    entries.sort_by(|a, b| {
+        a.id.to_ascii_lowercase()
+            .cmp(&b.id.to_ascii_lowercase())
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    entries
+}
+
+fn parse_document(bytes: &[u8]) -> Option<Value> {
+    if bytes.starts_with(&[0xFF, 0xFE]) {
+        let document = text_xml(bytes).ok()?;
+        return document.get("root").cloned();
+    }
+    let body = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    let start = body
+        .iter()
+        .position(|byte| !byte.is_ascii_whitespace())
+        .map(|index| &body[index..])
+        .unwrap_or(body);
+    if start.starts_with(b"<?xml") || start.starts_with(b"<") {
+        return text_archive_xml(body).ok();
+    }
+    let mut reader = Reader::new(bytes, 4_000_000);
+    let root = binary_xml(&mut reader).ok()?;
+    if reader.finish().is_err() {
+        return None;
+    }
+    Some(root)
+}
+
+fn read_first_document(client: &mut Client<'_>, candidates: &[String]) -> Option<Value> {
+    for candidate in candidates {
+        let Ok(Some(bytes)) = client.find(candidate) else {
+            continue;
+        };
+        if let Some(root) = parse_document(&bytes) {
+            return Some(root);
+        }
+    }
+    None
+}
+
+fn region_order(region: &str, explicit: bool) -> Vec<String> {
+    let mut locales = Vec::new();
+    if !region.is_empty() && region != "unknown" {
+        locales.push(region.to_ascii_lowercase());
+    }
+    let fallbacks: &[&str] = if explicit {
+        &["zz"]
+    } else {
+        &["cn", "us", "id", "zz"]
+    };
+    for fallback in fallbacks {
+        if !locales.iter().any(|locale| locale == fallback) {
+            locales.push((*fallback).to_owned());
+        }
+    }
+    locales
+}
+
+fn track_locale_candidates(locales: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    let suffixes = locales.iter().map(|locale| format!("@{locale}"));
+    for suffix in suffixes.chain([String::new()]) {
+        for root in ["track_/common", "track/common"] {
+            for extension in ["bml", "xml", "kml"] {
+                out.push(format!("{root}/trackLocale{suffix}.{extension}"));
+            }
+        }
+    }
+    out
+}
+
+fn item_table_base_candidates() -> Vec<String> {
+    let mut out = Vec::new();
+    for root in ["etc_", "etc"] {
+        for extension in ["kml", "xml", "bml"] {
+            out.push(format!("{root}/itemTable.{extension}"));
+        }
+    }
+    out
+}
+
+fn item_table_overlay_candidates(locales: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for locale in locales {
+        for root in ["etc_", "etc"] {
+            for extension in ["xml", "kml", "bml"] {
+                out.push(format!("{root}/itemTable@{locale}.{extension}"));
+            }
+        }
+    }
+    out
+}
+
+fn item_list_candidates(locales: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for locale in locales {
+        for root in ["zeta_", "zeta"] {
+            for extension in ["kml", "xml", "bml"] {
+                out.push(format!("{root}/{locale}/shop/data/item.{extension}"));
+                out.push(format!("{root}/shop/data/item@{locale}.{extension}"));
+            }
+        }
+    }
+    for root in ["zeta_", "zeta"] {
+        for extension in ["kml", "xml", "bml"] {
+            out.push(format!("{root}/shop/data/item.{extension}"));
+        }
+    }
+    out
+}
+
+fn item_table_roots(client: &mut Client<'_>) -> Vec<Value> {
+    let mut roots = Vec::new();
+    if let Some(root) = read_first_document(client, &item_table_base_candidates()) {
+        roots.push(root);
+    }
+    let explicit = client.region_override().is_some();
+    let mut locales = region_order(client.region(), explicit);
+    if explicit {
+        // Apply the selected overlay last so it wins over the shared overlay.
+        locales.reverse();
+    } else {
+        locales.truncate(1);
+    }
+    let overlay_candidates = item_table_overlay_candidates(&locales);
+    // Overlays are small and additive; read all matching variants if present.
+    for candidate in overlay_candidates {
+        let Ok(Some(bytes)) = client.find(&candidate) else {
+            continue;
+        };
+        if let Some(root) = parse_document(&bytes) {
+            roots.push(root);
+        }
+    }
+    roots
+}
+
+pub(crate) fn attr<'a>(node: &'a Value, key: &str) -> Option<&'a str> {
+    node["attributes"].as_array()?.iter().find_map(|attribute| {
+        (attribute["name"].as_str() == Some(key))
+            .then(|| attribute["value"].as_str())
+            .flatten()
+    })
+}
+
+fn child_nodes<'a>(root: &'a Value, name: &'a str) -> impl Iterator<Item = &'a Value> + 'a {
+    root["children"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(move |child| child["name"].as_str() == Some(name))
+}
+
+pub(crate) fn collect_track_locale(root: &Value, out: &mut HashMap<String, String>) {
+    for track in child_nodes(root, "track") {
+        let (Some(id), Some(name)) = (attr(track, "id"), attr(track, "name")) else {
+            continue;
+        };
+        let name = name.trim();
+        if !id.is_empty() && !name.is_empty() {
+            out.insert(id.to_ascii_lowercase(), name.to_owned());
+        }
+    }
+}
+
+pub(crate) fn collect_item_table(root: &Value, out: &mut HashMap<(AssetKind, String), String>) {
+    for (node_name, kind) in [
+        ("character", AssetKind::Character),
+        ("kart", AssetKind::Kart),
+    ] {
+        for node in child_nodes(root, node_name) {
+            let (Some(id), Some(name)) = (attr(node, "id"), attr(node, "name")) else {
+                continue;
+            };
+            let name = name.trim();
+            if !id.is_empty() && !name.is_empty() {
+                out.insert((kind, name.to_ascii_lowercase()), id.to_owned());
+            }
+        }
+    }
+}
+
+pub(crate) fn collect_item_names(root: &Value, out: &mut HashMap<(String, String), String>) {
+    for item in child_nodes(root, "item") {
+        let (Some(category), Some(id), Some(name)) = (
+            attr(item, "itemCatId"),
+            attr(item, "itemId"),
+            attr(item, "itemName"),
+        ) else {
+            continue;
+        };
+        let name = name.trim();
+        if !category.is_empty() && !id.is_empty() && !name.is_empty() {
+            out.entry((category.to_owned(), id.to_owned()))
+                .or_insert_with(|| name.to_owned());
+        }
+    }
+}
+
+fn load_track_names(client: &mut Client<'_>, locales: &[String]) -> HashMap<String, String> {
+    let Some(root) = read_first_document(client, &track_locale_candidates(locales)) else {
+        return HashMap::new();
+    };
+    let mut names = HashMap::new();
+    collect_track_locale(&root, &mut names);
+    names
+}
+
+fn load_item_names(client: &mut Client<'_>, locales: &[String]) -> HashMap<(String, String), String> {
+    let Some(root) = read_first_document(client, &item_list_candidates(locales)) else {
+        return HashMap::new();
+    };
+    let mut names = HashMap::new();
+    collect_item_names(&root, &mut names);
+    names
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ActorPaint {
+    pub primary: u32,
+    pub highlight: u32,
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct PaintTable {
+    palette: HashMap<u32, ActorPaint>,
+    actors: HashMap<(AssetKind, String), u32>,
+    fallback: Option<ActorPaint>,
+}
+
+impl PaintTable {
+    pub(crate) fn load(client: &mut Client<'_>) -> Self {
+        let mut table = Self::default();
+        for root in item_table_roots(client) {
+            table.collect(&root);
+        }
+        table.finish();
+        table
+    }
+
+    fn collect(&mut self, root: &Value) {
+        for color in child_nodes(root, "color") {
+            let (Some(id), Some(base), Some(high)) = (
+                attr(color, "id").and_then(parse_u32),
+                attr(color, "base").and_then(parse_argb),
+                attr(color, "high").and_then(parse_argb),
+            ) else {
+                continue;
+            };
+            self.palette.insert(
+                id,
+                ActorPaint {
+                    primary: base,
+                    highlight: high,
+                },
+            );
+        }
+        for (node_name, kind) in [
+            ("character", AssetKind::Character),
+            ("kart", AssetKind::Kart),
+        ] {
+            for node in child_nodes(root, node_name) {
+                let (Some(name), Some(color_id)) = (
+                    attr(node, "name"),
+                    attr(node, "orgColorId").and_then(parse_u32),
+                ) else {
+                    continue;
+                };
+                self.actors
+                    .insert((kind, name.to_ascii_lowercase()), color_id);
+            }
+        }
+    }
+
+    fn finish(&mut self) {
+        self.fallback = self
+            .palette
+            .get(&2)
+            .or_else(|| self.palette.get(&1))
+            .copied();
+    }
+
+    pub(crate) fn paint(&self, kind: AssetKind, id: &str) -> Option<ActorPaint> {
+        self.actors
+            .get(&(kind, id.to_ascii_lowercase()))
+            .and_then(|color_id| self.palette.get(color_id))
+            .copied()
+            .or(self.fallback)
+    }
+}
+
+fn parse_u32(text: &str) -> Option<u32> {
+    text.trim().parse().ok()
+}
+
+fn parse_argb(text: &str) -> Option<u32> {
+    let values: Vec<u32> = text
+        .split_whitespace()
+        .map(|value| value.parse().ok())
+        .collect::<Option<Vec<_>>>()?;
+    if values.len() != 4 || values.iter().any(|value| *value > 255) {
+        return None;
+    }
+    Some((values[0] << 24) | (values[1] << 16) | (values[2] << 8) | values[3])
+}
+
+fn track_table_candidates() -> Vec<String> {
+    let mut out = Vec::new();
+    for root in ["track_/common", "track/common"] {
+        for name in ["track", "track@zz", "track@cn", "track@us", "track@id"] {
+            for extension in ["bml", "xml", "kml"] {
+                out.push(format!("{root}/{name}.{extension}"));
+            }
+        }
+    }
+    out
+}
+
+fn collect_track_laps(root: &Value, out: &mut HashMap<String, u32>) {
+    for track in child_nodes(root, "track") {
+        let Some(laps) = attr(track, "laps").and_then(|value| value.trim().parse::<u32>().ok())
+        else {
+            continue;
+        };
+        if laps == 0 {
+            continue;
+        }
+        for key in ["id", "folder"] {
+            if let Some(value) = attr(track, key).filter(|value| !value.trim().is_empty()) {
+                out.insert(value.trim().to_ascii_lowercase(), laps);
+            }
+        }
+    }
+}
+
+fn load_track_laps(client: &mut Client<'_>) -> HashMap<String, u32> {
+    let mut laps = HashMap::new();
+    for candidate in track_table_candidates() {
+        let Ok(Some(bytes)) = client.find(&candidate) else {
+            continue;
+        };
+        if let Some(root) = parse_document(&bytes) {
+            collect_track_laps(&root, &mut laps);
+        }
+    }
+    laps
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn node(name: &str, attributes: &[(&str, &str)], children: Vec<Value>) -> Value {
+        json!({
+            "name": name,
+            "text": "",
+            "attributes": attributes
+                .iter()
+                .map(|(name, value)| json!({"name": name, "value": value}))
+                .collect::<Vec<_>>(),
+            "children": children,
+        })
+    }
+
+    #[test]
+    fn track_locale_maps_ids_to_localized_names() {
+        let root = node(
+            "trackList",
+            &[],
+            vec![
+                node(
+                    "track",
+                    &[("id", "Alpha_R01"), ("name", "Alpha Speedway")],
+                    vec![],
+                ),
+                node("track", &[("id", "beta_I01")], vec![]),
+            ],
+        );
+        let mut names = HashMap::new();
+        collect_track_locale(&root, &mut names);
+        assert_eq!(
+            names.get("alpha_r01").map(String::as_str),
+            Some("Alpha Speedway")
+        );
+        assert_eq!(names.len(), 1);
+    }
+
+    #[test]
+    fn item_tables_map_asset_names_to_item_ids_by_kind() {
+        let root = node(
+            "itemtable",
+            &[],
+            vec![
+                node(
+                    "character",
+                    &[("id", "7"), ("name", "hero"), ("orgColorId", "1")],
+                    vec![],
+                ),
+                node("kart", &[("id", "42"), ("name", "PracticeKart")], vec![]),
+            ],
+        );
+        let mut ids = HashMap::new();
+        collect_item_table(&root, &mut ids);
+        assert_eq!(
+            ids.get(&(AssetKind::Character, "hero".into()))
+                .map(String::as_str),
+            Some("7")
+        );
+        assert_eq!(
+            ids.get(&(AssetKind::Kart, "practicekart".into()))
+                .map(String::as_str),
+            Some("42")
+        );
+    }
+
+    #[test]
+    fn item_lists_keep_categories_separate() {
+        let root = node(
+            "itemList",
+            &[],
+            vec![
+                node(
+                    "item",
+                    &[("itemCatId", "1"), ("itemId", "42"), ("itemName", "Driver")],
+                    vec![],
+                ),
+                node(
+                    "item",
+                    &[("itemCatId", "3"), ("itemId", "42"), ("itemName", "Kart")],
+                    vec![],
+                ),
+            ],
+        );
+        let mut names = HashMap::new();
+        collect_item_names(&root, &mut names);
+        assert_eq!(
+            names.get(&("1".into(), "42".into())).map(String::as_str),
+            Some("Driver")
+        );
+        assert_eq!(
+            names.get(&("3".into(), "42".into())).map(String::as_str),
+            Some("Kart")
+        );
+    }
+
+    #[test]
+    fn entries_sort_case_insensitively_and_fall_back_to_ids() {
+        let entries = build_entries(vec!["Zeta".into(), "alpha".into(), "Beta".into()], |id| {
+            (id == "alpha").then(|| "Alpha Name".into())
+        });
+        assert_eq!(
+            entries
+                .iter()
+                .map(|entry| entry.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["alpha", "Beta", "Zeta"]
+        );
+        assert_eq!(entries[0].display_name(), "Alpha Name");
+        assert_eq!(entries[1].display_name(), "Beta");
+    }
+
+    #[test]
+    fn resolve_accepts_ids_and_localized_names_case_insensitively() {
+        let catalog = test_catalog(
+            vec![AssetEntry {
+                id: "sample_R01".into(),
+                name: Some("Sample Speedway".into()),
+            }],
+            vec![AssetEntry {
+                id: "sampleKart".into(),
+                name: None,
+            }],
+            vec![AssetEntry {
+                id: "sampleDriver".into(),
+                name: Some("Sample Driver".into()),
+            }],
+        );
+        assert_eq!(
+            catalog.resolve(AssetKind::Track, "SAMPLE_R01").unwrap(),
+            "sample_R01"
+        );
+        assert_eq!(
+            catalog
+                .resolve(AssetKind::Track, "sample speedway")
+                .unwrap(),
+            "sample_R01"
+        );
+        assert_eq!(
+            catalog
+                .resolve(AssetKind::Character, "Sample Driver")
+                .unwrap(),
+            "sampleDriver"
+        );
+        assert_eq!(
+            catalog.resolve(AssetKind::Kart, "samplekart").unwrap(),
+            "sampleKart"
+        );
+        let err = catalog.resolve(AssetKind::Track, "missing").unwrap_err();
+        assert!(err.contains("openkart list tracks"));
+        assert!(err.contains("sample_R01"));
+        let empty = test_catalog(vec![], vec![], vec![]);
+        let err = empty.resolve(AssetKind::Kart, "anything").unwrap_err();
+        assert!(err.contains("no kart assets were found"));
+    }
+
+    #[test]
+    fn entries_keep_a_stable_json_shape_with_null_names() {
+        let entries = vec![AssetEntry {
+            id: "alpha".into(),
+            name: None,
+        }];
+        assert_eq!(
+            serde_json::to_string(&entries).unwrap(),
+            r#"[{"id":"alpha","name":null}]"#
+        );
+    }
+
+    #[test]
+    fn candidate_paths_cover_both_underscored_and_plain_pack_roots() {
+        let locales = region_order("cn", true);
+        let tracks = track_locale_candidates(&locales);
+        assert!(tracks.contains(&"track_/common/trackLocale@cn.bml".to_owned()));
+        assert!(tracks.contains(&"track/common/trackLocale@cn.xml".to_owned()));
+        let tables = item_table_base_candidates();
+        assert!(tables.contains(&"etc_/itemTable.kml".to_owned()));
+        assert!(tables.contains(&"etc/itemTable.bml".to_owned()));
+        let items = item_list_candidates(&locales);
+        assert!(items.contains(&"zeta_/cn/shop/data/item.bml".to_owned()));
+        assert!(items.contains(&"zeta/cn/shop/data/item.kml".to_owned()));
+    }
+
+    fn test_catalog(
+        tracks: Vec<AssetEntry>,
+        karts: Vec<AssetEntry>,
+        characters: Vec<AssetEntry>,
+    ) -> Catalog {
+        Catalog {
+            tracks,
+            karts,
+            characters,
+            track_laps: HashMap::new(),
+            modern: true,
+            p2626: false,
+            paints: PaintTable::default(),
+        }
+    }
+
+    #[test]
+    fn p2626_namespaces_and_speed_offers_are_distinct() {
+        let kart = |id: &str| AssetEntry { id: id.into(), name: None };
+        let catalog = Catalog {
+            p2626: true,
+            ..test_catalog(vec![], vec![kart("kart/test"), kart("kart_/test"), kart("kart/stock")], vec![])
+        };
+        assert!(catalog.resolve(AssetKind::Kart, "test").unwrap_err().contains("ambiguous"));
+        assert_eq!(catalog.resolve(AssetKind::Kart, "kart/test").unwrap(), "kart/test");
+        assert_eq!(catalog.resolve(AssetKind::Kart, "kart_/test").unwrap(), "kart_/test");
+        assert_eq!(catalog.resolve(AssetKind::Kart, "stock").unwrap(), "kart/stock");
+        assert_eq!(catalog.default_speed(), SpeedGrade::Standard);
+        assert_eq!(catalog.speed_grades().len(), 5);
+        assert!(catalog.resolve_speed(Some("s4")).is_err());
+    }
+
+    #[test]
+    fn track_table_laps_are_indexed_by_id_and_folder() {
+        let root = node(
+            "trackList",
+            &[],
+            vec![
+                node(
+                    "track",
+                    &[
+                        ("id", "village_R01"),
+                        ("folder", "village_R01"),
+                        ("laps", "2"),
+                    ],
+                    vec![],
+                ),
+                node("track", &[("id", "bad"), ("laps", "0")], vec![]),
+                node("track", &[("id", "missingLaps")], vec![]),
+            ],
+        );
+        let mut laps = HashMap::new();
+        collect_track_laps(&root, &mut laps);
+        assert_eq!(laps.get("village_r01"), Some(&2));
+        assert_eq!(laps.len(), 1);
+    }
+
+    #[test]
+    fn actor_paint_uses_authored_org_color_id_and_palette_bytes() {
+        let root = node(
+            "itemtable",
+            &[],
+            vec![
+                node(
+                    "color",
+                    &[
+                        ("id", "1"),
+                        ("base", "255 232 39 6"),
+                        ("high", "255 255 186 0"),
+                    ],
+                    vec![],
+                ),
+                node(
+                    "color",
+                    &[
+                        ("id", "27"),
+                        ("base", "255 150 15 18"),
+                        ("high", "255 230 0 0"),
+                    ],
+                    vec![],
+                ),
+                node(
+                    "character",
+                    &[("id", "1"), ("name", "bazzi"), ("orgColorId", "1")],
+                    vec![],
+                ),
+                node(
+                    "kart",
+                    &[
+                        ("id", "1170"),
+                        ("name", "dragonSaberX"),
+                        ("orgColorId", "27"),
+                    ],
+                    vec![],
+                ),
+            ],
+        );
+        let mut paints = PaintTable::default();
+        paints.collect(&root);
+        paints.finish();
+        assert_eq!(
+            paints.paint(AssetKind::Character, "Bazzi"),
+            Some(ActorPaint {
+                primary: 0xffe82706,
+                highlight: 0xffffba00,
+            })
+        );
+        assert_eq!(
+            paints.paint(AssetKind::Kart, "dragonSaberX"),
+            Some(ActorPaint {
+                primary: 0xff960f12,
+                highlight: 0xffe60000,
+            })
+        );
+        assert_eq!(
+            paints.paint(AssetKind::Kart, "unknown"),
+            Some(ActorPaint {
+                primary: 0xffe82706,
+                highlight: 0xffffba00,
+            })
+        );
+        assert_eq!(parse_argb("255 232 39 6"), Some(0xffe82706));
+        assert_eq!(parse_argb("255 232 39"), None);
+        assert_eq!(parse_argb("256 0 0 0"), None);
+    }
+
+    #[test]
+    fn pack_speed_resolution_uses_layout_and_reports_supported_grades() {
+        let catalog = test_catalog(vec![], vec![], vec![]);
+        assert_eq!(catalog.default_speed(), SpeedGrade::Standard);
+        assert_eq!(catalog.resolve_speed(None).unwrap(), SpeedGrade::Standard);
+        assert_eq!(catalog.resolve_speed(Some("S3")).unwrap(), SpeedGrade::S3);
+        let error = catalog.resolve_speed(Some("l1")).unwrap_err();
+        assert!(
+            error.contains("not available in this local pack"),
+            "{error}"
+        );
+        assert!(error.contains("standard"), "{error}");
+        assert!(error.contains("s3"), "{error}");
+        assert!(error.contains("auto default: standard"), "{error}");
+
+        let classic = Catalog {
+            modern: false,
+            ..test_catalog(vec![], vec![], vec![])
+        };
+        assert_eq!(classic.default_speed(), SpeedGrade::L1);
+        assert_eq!(classic.resolve_speed(None).unwrap(), SpeedGrade::L1);
+        assert_eq!(
+            classic.resolve_speed(Some("rookie")).unwrap(),
+            SpeedGrade::Rookie
+        );
+        let error = classic.resolve_speed(Some("standard")).unwrap_err();
+        assert!(error.contains("rookie"), "{error}");
+        assert!(error.contains("auto default: l1"), "{error}");
+    }
+
+    #[test]
+    fn track_default_laps_fall_back_to_three() {
+        let mut catalog = test_catalog(vec![], vec![], vec![]);
+        catalog.track_laps.insert("village_r01".into(), 2);
+        assert_eq!(catalog.track_laps("village_R01"), Some(2));
+        assert_eq!(catalog.default_laps("village_R01"), 2);
+        assert_eq!(catalog.default_laps("missing"), 3);
+    }
+
+    #[test]
+    fn xml_documents_and_binary_documents_share_the_same_node_shape() {
+        let xml = "\u{feff}<?xml version='1.0' encoding='UTF-16'?><trackList><track id='a' name='A'/></trackList>";
+        let utf16: Vec<u8> = xml.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let root = parse_document(&utf16).unwrap();
+        assert_eq!(root["name"], "trackList");
+
+        fn put_string(out: &mut Vec<u8>, text: &str) {
+            let units: Vec<u16> = text.encode_utf16().collect();
+            out.extend_from_slice(&(units.len() as u32).to_le_bytes());
+            for unit in units {
+                out.extend_from_slice(&unit.to_le_bytes());
+            }
+        }
+        let mut binary = Vec::new();
+        put_string(&mut binary, "trackList");
+        put_string(&mut binary, "");
+        binary.extend_from_slice(&0u32.to_le_bytes());
+        binary.extend_from_slice(&1u32.to_le_bytes());
+        put_string(&mut binary, "track");
+        put_string(&mut binary, "");
+        binary.extend_from_slice(&(2u32).to_le_bytes());
+        put_string(&mut binary, "id");
+        put_string(&mut binary, "a");
+        put_string(&mut binary, "name");
+        put_string(&mut binary, "A");
+        binary.extend_from_slice(&0u32.to_le_bytes());
+        let root = parse_document(&binary).unwrap();
+        let mut names = HashMap::new();
+        collect_track_locale(&root, &mut names);
+        assert_eq!(names.get("a").map(String::as_str), Some("A"));
+    }
+}

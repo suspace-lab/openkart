@@ -1,0 +1,21 @@
+[package]
+name = "openkart-archive"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "RHO/RHO5 archive decryption, hashing, compression, and application resource library indexing"
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+flate2 = { workspace = true }
+md5 = { workspace = true }
+sha2 = { workspace = true }
+ruzstd = "=0.8.3"
+
+[lints]
+workspace = true

@@ -1,0 +1,748 @@
+//! OpenKart command-line interface: persistent config, local-pack listing,
+//! display-name resolution, and native/headless race execution.
+pub mod config;
+
+use clap::{Args, Parser, Subcommand};
+use config::{
+    active_config_path, ensure_supported_ghost, ensure_supported_mode, init_config, Antialiasing,
+    CliOverrides, InitOptions, ResolvedConfig,
+};
+use openkart_runtime::{
+    AntialiasingMode, AssetEntry, AssetKind, Catalog, DesktopOptions, Race, RaceOptions, Region,
+};
+use std::path::{Path, PathBuf};
+
+/// Run an OpenKart race using a local Data pack.
+#[derive(Debug, Parser)]
+#[command(
+    name = "openkart",
+    version,
+    about = "Run and explore OpenKart races using a local Data pack",
+    arg_required_else_help = true
+)]
+pub struct Cli {
+    /// Path to the YAML config file (default: ~/.openkart/config.yaml or OPENKART_CONFIG)
+    #[arg(long = "config", global = true, value_name = "PATH")]
+    pub config_path: Option<PathBuf>,
+
+    #[command(subcommand)]
+    pub command: Option<Command>,
+
+    /// Shorthand for `openkart run` when no subcommand is given
+    #[command(flatten)]
+    pub run: RunArgs,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum Command {
+    /// Run a race from the local pack
+    Run(RunArgs),
+    /// List tracks, karts, or characters discovered in the local pack
+    List {
+        /// Pack resource locale (auto, cn, kr, tw, en, zz)
+        #[arg(long, global = true, value_name = "REGION")]
+        region: Option<Region>,
+        #[command(subcommand)]
+        kind: ListKind,
+    },
+    /// Create, inspect, or locate the persistent config file
+    Config {
+        #[command(subcommand)]
+        command: ConfigCommand,
+    },
+}
+
+#[derive(Debug, Args)]
+pub struct RunArgs {
+    /// Local Data directory containing aaa.pk and its archives
+    #[arg(long, value_name = "PATH")]
+    pub client: Option<PathBuf>,
+    /// Pack resource locale (auto, cn, kr, tw, en, zz)
+    #[arg(long, value_name = "REGION")]
+    pub region: Option<Region>,
+    /// Track asset ID or localized display name from the local pack
+    #[arg(long, value_name = "TRACK")]
+    pub track: Option<String>,
+    /// Kart asset ID or localized display name from the local pack
+    #[arg(long, value_name = "KART")]
+    pub kart: Option<String>,
+    /// Character asset ID or localized display name from the local pack
+    #[arg(long, value_name = "CHARACTER")]
+    pub character: Option<String>,
+    /// ItemTable color ID for the selected rider's suit and portrait.
+    #[arg(long, value_name = "ID")]
+    pub rider_color: Option<u32>,
+    /// Number of laps (CLI-only override; defaults to the track's authored lap count)
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
+    pub laps: Option<u32>,
+    /// Speed grade (standard, s0, s1, s2, s3, s4, s5, infinite, s8, beginner, l1, l2, l3, pro, rookie); classic grades resolve cn-retro or kr-retro from the selected region; auto-selects when omitted
+    #[arg(long, value_name = "GRADE")]
+    pub speed: Option<String>,
+    /// Race mode (time-attack, infinite-boost)
+    #[arg(long, value_name = "MODE")]
+    pub mode: Option<String>,
+    /// Ghost replay: "off", "best" (local best store), or a path to a .ksv file
+    #[arg(long, value_name = "GHOST")]
+    pub ghost: Option<String>,
+    /// Named controls profile from the config file or built-ins
+    #[arg(long, value_name = "PROFILE")]
+    pub controls: Option<String>,
+    /// Override window width in logical pixels
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..=4096))]
+    pub width: Option<u32>,
+    /// Override window height in logical pixels
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..=4096))]
+    pub height: Option<u32>,
+    /// Override the configured window to fullscreen
+    #[arg(long, conflicts_with = "windowed")]
+    pub fullscreen: bool,
+    /// Override the configured window to windowed mode
+    #[arg(long, conflicts_with = "fullscreen")]
+    pub windowed: bool,
+    /// Run a fixed-tick simulation with scripted throttle and no window
+    #[arg(long)]
+    pub headless: bool,
+    /// Maximum number of headless ticks, including countdown (requires --headless)
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
+    pub ticks: Option<u32>,
+    /// Save the first rendered desktop frame as PNG and exit
+    #[arg(long, value_name = "PATH", conflicts_with = "headless")]
+    pub screenshot: Option<PathBuf>,
+    /// Authorized local P872 stock JSON for beginner/l3/l2/l1 physics
+    #[arg(long, value_name = "PATH")]
+    pub p872_stock: Option<PathBuf>,
+    /// JSON loadout keyed by catalog kartItemId (requires ghost mode off).
+    #[arg(long, value_name = "PATH")]
+    pub race_equipment: Option<PathBuf>,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ListKind {
+    /// List available tracks
+    Tracks(ListArgs),
+    /// List available karts
+    Karts(ListArgs),
+    /// List available characters
+    Characters(ListArgs),
+}
+
+impl ListKind {
+    fn asset_kind(&self) -> AssetKind {
+        match self {
+            Self::Tracks(_) => AssetKind::Track,
+            Self::Karts(_) => AssetKind::Kart,
+            Self::Characters(_) => AssetKind::Character,
+        }
+    }
+
+    fn args(&self) -> &ListArgs {
+        match self {
+            Self::Tracks(args) | Self::Karts(args) | Self::Characters(args) => args,
+        }
+    }
+}
+
+#[derive(Debug, Args)]
+pub struct ListArgs {
+    /// Local Data directory containing aaa.pk and its archives
+    #[arg(long, value_name = "PATH")]
+    pub client: Option<PathBuf>,
+    /// Filter by asset ID or localized display name (case-insensitive)
+    #[arg(long, value_name = "QUERY")]
+    pub search: Option<String>,
+    /// Print machine-readable JSON
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ConfigCommand {
+    /// Write a new config file (creates parent directories)
+    Init(ConfigInitArgs),
+    /// Print the effective config path and resolved values
+    Show,
+    /// Print the active config file path
+    Path,
+}
+
+#[derive(Debug, Args)]
+pub struct ConfigInitArgs {
+    /// Local Data directory containing aaa.pk and its archives
+    #[arg(long, value_name = "PATH")]
+    pub client: PathBuf,
+    /// Pack resource locale (auto, cn, kr, tw, en, zz)
+    #[arg(long, value_name = "REGION")]
+    pub region: Option<Region>,
+    /// Default track asset ID or display name
+    #[arg(long, value_name = "TRACK")]
+    pub track: Option<String>,
+    /// Default kart asset ID or display name
+    #[arg(long, value_name = "KART")]
+    pub kart: Option<String>,
+    /// Default character asset ID or display name
+    #[arg(long, value_name = "CHARACTER")]
+    pub character: Option<String>,
+    /// Default speed grade (standard, s0, s1, s2, s3, s4, s5, infinite, s8, beginner, l1, l2, l3, pro, rookie, auto)
+    #[arg(long, value_name = "GRADE")]
+    pub speed: Option<String>,
+    /// Default race mode (time-attack, infinite-boost)
+    #[arg(long, value_name = "MODE")]
+    pub mode: Option<String>,
+    /// Default ghost replay: "off", "best", or a .ksv file path
+    #[arg(long, value_name = "GHOST")]
+    pub ghost: Option<String>,
+    /// Default active controls profile
+    #[arg(long, value_name = "PROFILE")]
+    pub controls: Option<String>,
+    /// Default window width in logical pixels
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..=4096))]
+    pub width: Option<u32>,
+    /// Default window height in logical pixels
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..=4096))]
+    pub height: Option<u32>,
+    /// Start the desktop window in fullscreen
+    #[arg(long)]
+    pub fullscreen: bool,
+    /// Default antialiasing mode (off, fxaa, smaa)
+    #[arg(long, value_name = "MODE")]
+    pub antialiasing: Option<String>,
+    /// Overwrite an existing config file
+    #[arg(long)]
+    pub force: bool,
+}
+
+pub fn execute(cli: Cli) -> Result<(), String> {
+    let Cli {
+        config_path,
+        command,
+        run,
+    } = cli;
+    match command {
+        Some(Command::Run(args)) => run_race(config_path.as_deref(), args),
+        Some(Command::List { kind, region }) => run_list(config_path.as_deref(), &kind, region),
+        Some(Command::Config { command }) => run_config(config_path.as_deref(), command),
+        None => run_race(config_path.as_deref(), run),
+    }
+}
+
+fn no_client_error() -> String {
+    "no client pack configured: pass --client <PATH> or run `openkart config init --client <PATH>`"
+        .to_owned()
+}
+
+fn run_config(config_flag: Option<&Path>, command: ConfigCommand) -> Result<(), String> {
+    let path = active_config_path(config_flag)?;
+    match command {
+        ConfigCommand::Path => {
+            println!("{}", path.display());
+            Ok(())
+        }
+        ConfigCommand::Show => {
+            let resolved = ResolvedConfig::load(&path)?;
+            print!("{}", resolved.show_yaml()?);
+            Ok(())
+        }
+        ConfigCommand::Init(args) => {
+            let options = InitOptions {
+                client: args.client,
+                region: args.region,
+                track: args.track,
+                kart: args.kart,
+                character: args.character,
+                speed: args.speed,
+                mode: args.mode,
+                ghost: args.ghost,
+                controls: args.controls,
+                width: args.width,
+                height: args.height,
+                fullscreen: Some(args.fullscreen).filter(|value| *value),
+                antialiasing: args.antialiasing,
+                force: args.force,
+            };
+            init_config(&path, &options)?;
+            println!("wrote {}", path.display());
+            Ok(())
+        }
+    }
+}
+
+fn run_list(
+    config_flag: Option<&Path>,
+    kind: &ListKind,
+    region: Option<Region>,
+) -> Result<(), String> {
+    let args = kind.args();
+    let (client, region) = match (&args.client, region) {
+        (Some(client), Some(region)) => (client.clone(), region),
+        _ => {
+            let path = active_config_path(config_flag)?;
+            let resolved = ResolvedConfig::load(&path)?;
+            let client = args
+                .client
+                .clone()
+                .or(resolved.client)
+                .ok_or_else(no_client_error)?;
+            (client, region.unwrap_or(resolved.region))
+        }
+    };
+    let catalog = Catalog::load_with_region(&client, region)
+        .map_err(|err| format!("cannot read local pack {}: {err}", client.display()))?;
+    let entries = filter_entries(catalog.entries(kind.asset_kind()), args.search.as_deref());
+    if args.json {
+        println!(
+            "{}",
+            serde_json::to_string(&entries).map_err(|err| err.to_string())?
+        );
+    } else {
+        print!("{}", render_list(&entries));
+    }
+    Ok(())
+}
+
+fn filter_entries<'a>(entries: &'a [AssetEntry], search: Option<&str>) -> Vec<&'a AssetEntry> {
+    let query = search
+        .map(str::trim)
+        .filter(|query| !query.is_empty())
+        .map(str::to_lowercase);
+    match query {
+        Some(query) => entries
+            .iter()
+            .filter(|entry| {
+                entry.id.to_lowercase().contains(&query)
+                    || entry
+                        .name
+                        .as_deref()
+                        .is_some_and(|name| name.to_lowercase().contains(&query))
+            })
+            .collect(),
+        None => entries.iter().collect(),
+    }
+}
+
+fn render_list(entries: &[&AssetEntry]) -> String {
+    let width = entries
+        .iter()
+        .map(|entry| entry.id.len())
+        .max()
+        .unwrap_or(0);
+    let mut out = String::new();
+    for entry in entries {
+        match &entry.name {
+            Some(name) => out.push_str(&format!("{:<width$}  {name}\n", entry.id)),
+            None => out.push_str(&format!("{}\n", entry.id)),
+        }
+    }
+    out
+}
+
+fn run_race(config_flag: Option<&Path>, args: RunArgs) -> Result<(), String> {
+    if args.ticks.is_some() && !args.headless {
+        return Err("--ticks requires --headless".into());
+    }
+    let config_path = active_config_path(config_flag)?;
+    let resolved = ResolvedConfig::load(&config_path)?;
+    let fullscreen = if args.fullscreen {
+        Some(true)
+    } else if args.windowed {
+        Some(false)
+    } else {
+        None
+    };
+    let request = resolved.with_cli_overrides(&CliOverrides {
+        client: args.client.as_deref(),
+        region: args.region,
+        track: args.track.as_deref(),
+        kart: args.kart.as_deref(),
+        character: args.character.as_deref(),
+        laps: args.laps,
+        speed: args.speed.as_deref(),
+        mode: args.mode.as_deref(),
+        ghost: args.ghost.as_deref(),
+        controls: args.controls.as_deref(),
+        width: args.width,
+        height: args.height,
+        fullscreen,
+    })?;
+    let mode = ensure_supported_mode(request.mode)?;
+    ensure_supported_ghost(&request.ghost)?;
+    if let openkart_runtime::GhostMode::Path(path) = &request.ghost {
+        openkart_runtime::host::ghost::GhostPlayback::from_file(path)?;
+    }
+    let antialiasing = request.video.antialiasing.ensure_supported()?;
+    request.audio.ensure_supported()?;
+    let client = request.client.clone().ok_or_else(no_client_error)?;
+    let catalog = Catalog::load_with_region(&client, request.region)
+        .map_err(|err| format!("cannot read local pack {}: {err}", client.display()))?;
+    let track = select_asset(
+        &catalog,
+        AssetKind::Track,
+        request.track.as_deref(),
+        &client,
+    )?;
+    let kart = select_asset(&catalog, AssetKind::Kart, request.kart.as_deref(), &client)?;
+    let character = select_asset(
+        &catalog,
+        AssetKind::Character,
+        request.character.as_deref(),
+        &client,
+    )?;
+    let speed = catalog.resolve_speed(request.speed.map(|grade| grade.as_str()))?;
+    let laps = request.laps.unwrap_or_else(|| catalog.default_laps(&track));
+    let equipment = args.race_equipment.as_ref().map(|path| {
+        let bytes = std::fs::read(path).map_err(|err| format!("{}: {err}", path.display()))?;
+        serde_json::from_slice(&bytes).map_err(|err| format!("{}: {err}", path.display()))
+    }).transpose()?;
+    let mut race = Race::load_with_race_inputs(
+        &client,
+        &track,
+        &kart,
+        &character,
+        RaceOptions {
+            laps,
+            speed,
+            mode,
+            ghost: request.ghost.clone(),
+        },
+        request.region,
+        equipment,
+        args.p872_stock.as_deref(),
+    )?;
+    if let Some(warning) = race.physics_warning() {
+        eprintln!("openkart: warning: {warning}");
+    }
+    if let Some(id) = args.rider_color {
+        let paint = catalog.palette_color(id)
+            .ok_or_else(|| format!("rider color {id} is unavailable in this client pack"))?;
+        race.set_rider_paint(paint);
+    }
+    let summary = if args.headless {
+        race.run_headless(args.ticks.unwrap_or(300))?
+    } else {
+        let controls = request.controls.active_bindings()?;
+        let antialiasing = match antialiasing {
+            Antialiasing::Off => AntialiasingMode::Off,
+            Antialiasing::Fxaa => AntialiasingMode::Fxaa,
+            Antialiasing::Smaa => AntialiasingMode::Smaa,
+        };
+        race.run_desktop_with_options(
+            DesktopOptions {
+                width: request.video.width,
+                height: request.video.height,
+                fullscreen: request.video.fullscreen,
+                antialiasing,
+                boost_blur: request.video.boost_blur,
+                adaptive_fov: request.video.adaptive_fov,
+                controls,
+                audio: request.audio.clone(),
+            },
+            args.screenshot,
+        )?
+    };
+    println!(
+        "{}",
+        serde_json::to_string(&summary).map_err(|err| err.to_string())?
+    );
+    Ok(())
+}
+
+fn select_asset(
+    catalog: &Catalog,
+    kind: AssetKind,
+    configured: Option<&str>,
+    client: &Path,
+) -> Result<String, String> {
+    if let Some(value) = configured {
+        return catalog.resolve(kind, value);
+    }
+    catalog
+        .entries(kind)
+        .first()
+        .map(|entry| entry.id.clone())
+        .ok_or_else(|| {
+            format!(
+                "no {} assets were found in {}; run `openkart list {} --client {}` to inspect the pack",
+                kind.label(),
+                client.display(),
+                kind.plural(),
+                client.display()
+            )
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser;
+
+    fn parse(argv: &[&str]) -> Cli {
+        Cli::try_parse_from(argv).unwrap()
+    }
+
+    #[test]
+    fn top_level_shorthand_parses_run_flags() {
+        let cli = parse(&[
+            "openkart",
+            "--client",
+            "/packs/Data",
+            "--track",
+            "myTrack",
+            "--kart",
+            "myKart",
+            "--character",
+            "myDriver",
+            "--laps",
+            "5",
+            "--speed",
+            "S2",
+            "--mode",
+            "speed-solo",
+            "--ghost",
+            "best",
+            "--controls",
+            "wasd",
+            "--width",
+            "1600",
+            "--height",
+            "900",
+            "--fullscreen",
+            "--headless",
+            "--ticks",
+            "120",
+        ]);
+        assert!(cli.command.is_none());
+        assert_eq!(cli.config_path, None);
+        assert_eq!(cli.run.client, Some(PathBuf::from("/packs/Data")));
+        assert_eq!(cli.run.track.as_deref(), Some("myTrack"));
+        assert_eq!(cli.run.kart.as_deref(), Some("myKart"));
+        assert_eq!(cli.run.character.as_deref(), Some("myDriver"));
+        assert_eq!(cli.run.laps, Some(5));
+        assert_eq!(cli.run.speed.as_deref(), Some("S2"));
+        assert_eq!(cli.run.mode.as_deref(), Some("speed-solo"));
+        assert_eq!(cli.run.ghost.as_deref(), Some("best"));
+        assert_eq!(cli.run.controls.as_deref(), Some("wasd"));
+        assert_eq!(cli.run.width, Some(1600));
+        assert_eq!(cli.run.height, Some(900));
+        assert!(cli.run.fullscreen);
+        assert!(cli.run.headless);
+        assert_eq!(cli.run.ticks, Some(120));
+    }
+
+    #[test]
+    fn explicit_run_subcommand_parses_the_same_flags() {
+        let cli = parse(&[
+            "openkart",
+            "run",
+            "--client",
+            "/packs/Data",
+            "--track",
+            "myTrack",
+            "--headless",
+        ]);
+        match cli.command {
+            Some(Command::Run(args)) => {
+                assert_eq!(args.client, Some(PathBuf::from("/packs/Data")));
+                assert_eq!(args.track.as_deref(), Some("myTrack"));
+                assert!(args.headless);
+                assert_eq!(args.laps, None);
+            }
+            other => panic!("expected run subcommand, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn global_config_flag_works_before_and_after_subcommands() {
+        let before = parse(&["openkart", "--config", "/tmp/ok.yaml", "config", "show"]);
+        assert_eq!(before.config_path, Some(PathBuf::from("/tmp/ok.yaml")));
+        assert!(matches!(
+            before.command,
+            Some(Command::Config {
+                command: ConfigCommand::Show
+            })
+        ));
+        let after = parse(&["openkart", "config", "path", "--config", "/tmp/ok.yaml"]);
+        assert_eq!(after.config_path, Some(PathBuf::from("/tmp/ok.yaml")));
+        assert!(matches!(
+            after.command,
+            Some(Command::Config {
+                command: ConfigCommand::Path
+            })
+        ));
+    }
+
+    #[test]
+    fn parses_a_mixed_case_region_for_each_command() {
+        let cli = parse(&["openkart", "run", "--region", "KR"]);
+        assert!(matches!(cli.command, Some(Command::Run(args)) if args.region == Some(Region::Kr)));
+        for argv in [
+            ["openkart", "list", "--region", "Tw", "tracks"],
+            ["openkart", "list", "tracks", "--region", "Tw"],
+        ] {
+            assert!(matches!(
+                parse(&argv).command,
+                Some(Command::List { region: Some(Region::Tw), .. })
+            ));
+        }
+        let cli = parse(&["openkart", "config", "init", "--client", "Data", "--region", "EN"]);
+        assert!(matches!(
+            cli.command,
+            Some(Command::Config { command: ConfigCommand::Init(args) })
+                if args.region == Some(Region::En)
+        ));
+        let error = Cli::try_parse_from(["openkart", "list", "karts", "--region", "unknown"])
+            .unwrap_err();
+        assert!(error.to_string().contains("invalid region"));
+    }
+
+    #[test]
+    fn list_subcommands_parse_client_search_and_json_flags() {
+        for (name, expected) in [
+            ("tracks", AssetKind::Track),
+            ("karts", AssetKind::Kart),
+            ("characters", AssetKind::Character),
+        ] {
+            let cli = parse(&[
+                "openkart",
+                "list",
+                name,
+                "--client",
+                "/packs/Data",
+                "--search",
+                "hero",
+                "--json",
+            ]);
+            match cli.command {
+                Some(Command::List { kind, .. }) => {
+                    assert_eq!(kind.asset_kind(), expected);
+                    let args = kind.args();
+                    assert_eq!(args.client, Some(PathBuf::from("/packs/Data")));
+                    assert_eq!(args.search.as_deref(), Some("hero"));
+                    assert!(args.json);
+                }
+                other => panic!("expected list subcommand, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn config_init_parses_all_options_and_requires_client() {
+        let cli = parse(&[
+            "openkart",
+            "--config",
+            "/tmp/ok.yaml",
+            "config",
+            "init",
+            "--client",
+            "/packs/Data",
+            "--track",
+            "myTrack",
+            "--kart",
+            "myKart",
+            "--character",
+            "myDriver",
+            "--speed",
+            "standard",
+            "--mode",
+            "time-attack",
+            "--ghost",
+            "off",
+            "--controls",
+            "wasd",
+            "--width",
+            "1440",
+            "--height",
+            "810",
+            "--fullscreen",
+            "--antialiasing",
+            "fxaa",
+            "--force",
+        ]);
+        match cli.command {
+            Some(Command::Config {
+                command: ConfigCommand::Init(args),
+            }) => {
+                assert_eq!(args.client, PathBuf::from("/packs/Data"));
+                assert_eq!(args.track.as_deref(), Some("myTrack"));
+                assert_eq!(args.kart.as_deref(), Some("myKart"));
+                assert_eq!(args.character.as_deref(), Some("myDriver"));
+                assert_eq!(args.speed.as_deref(), Some("standard"));
+                assert_eq!(args.mode.as_deref(), Some("time-attack"));
+                assert_eq!(args.ghost.as_deref(), Some("off"));
+                assert_eq!(args.controls.as_deref(), Some("wasd"));
+                assert_eq!(args.width, Some(1440));
+                assert_eq!(args.height, Some(810));
+                assert!(args.fullscreen);
+                assert_eq!(args.antialiasing.as_deref(), Some("fxaa"));
+                assert!(args.force);
+            }
+            other => panic!("expected config init, got {other:?}"),
+        }
+        assert!(
+            Cli::try_parse_from(["openkart", "config", "init"]).is_err(),
+            "config init must require --client"
+        );
+    }
+
+    #[test]
+    fn zero_laps_zero_ticks_and_removed_config_laps_are_rejected_by_clap() {
+        assert!(Cli::try_parse_from(["openkart", "--laps", "0"]).is_err());
+        assert!(Cli::try_parse_from(["openkart", "--headless", "--ticks", "0"]).is_err());
+        assert!(Cli::try_parse_from(["openkart", "--width", "0"]).is_err());
+        assert!(Cli::try_parse_from([
+            "openkart", "config", "init", "--client", "/p", "--laps", "4"
+        ])
+        .is_err());
+        assert!(Cli::try_parse_from([
+            "openkart", "config", "init", "--client", "/p", "--width", "0"
+        ])
+        .is_err());
+    }
+
+    #[test]
+    fn filtering_matches_ids_and_display_names_case_insensitively() {
+        let entries = vec![
+            AssetEntry {
+                id: "alpha_R01".into(),
+                name: Some("Alpha Speedway".into()),
+            },
+            AssetEntry {
+                id: "beta_I01".into(),
+                name: None,
+            },
+        ];
+        assert_eq!(filter_entries(&entries, None).len(), 2);
+        assert_eq!(filter_entries(&entries, Some("")).len(), 2);
+        let by_id = filter_entries(&entries, Some("ALPHA"));
+        assert_eq!(by_id.len(), 1);
+        assert_eq!(by_id[0].id, "alpha_R01");
+        let by_name = filter_entries(&entries, Some("speedway"));
+        assert_eq!(by_name.len(), 1);
+        assert_eq!(by_name[0].id, "alpha_R01");
+        let by_fallback_id = filter_entries(&entries, Some("BETA"));
+        assert_eq!(by_fallback_id.len(), 1);
+        assert_eq!(by_fallback_id[0].id, "beta_I01");
+        assert!(filter_entries(&entries, Some("missing")).is_empty());
+    }
+
+    #[test]
+    fn list_rendering_is_aligned_and_falls_back_to_ids() {
+        let entries = vec![
+            AssetEntry {
+                id: "alpha_R01".into(),
+                name: Some("Alpha Speedway".into()),
+            },
+            AssetEntry {
+                id: "b".into(),
+                name: None,
+            },
+        ];
+        let refs: Vec<&AssetEntry> = entries.iter().collect();
+        assert_eq!(render_list(&refs), "alpha_R01  Alpha Speedway\nb\n");
+    }
+
+    #[test]
+    fn missing_client_error_points_to_both_setup_paths() {
+        let error = no_client_error();
+        assert!(error.contains("--client <PATH>"));
+        assert!(error.contains("openkart config init --client <PATH>"));
+    }
+}

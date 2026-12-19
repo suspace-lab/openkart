@@ -1,0 +1,821 @@
+use super::*;
+
+/// The rendering consumer reads the numerical owner in this same Main World.
+pub(crate) fn kart_prepare(
+    world: &mut World,
+    view: u32,
+    time: u32,
+    packet: &[f64],
+    external: &[f64],
+) -> Result<Vec<f64>, RuntimeError> {
+    use openkart_simulation::app_runtime as core;
+    if packet.len() != 31
+        || packet.iter().any(|v| !v.is_finite())
+        || packet[0] <= 0.
+        || packet[1] <= 0.
+        || packet[0] > 4096.
+        || packet[1] > 4096.
+        || ![0., 1.].contains(&packet[3])
+        || ![0., 1.].contains(&packet[4])
+        || ![0., 1.].contains(&packet[5])
+    {
+        return Err(error("Invalid resident kart packet"));
+    }
+    let native = {
+        let session = get_model(world, view)
+            .ok_or_else(|| error("Stale kart map"))?
+            .session;
+        crate::race_lifecycle::closed::presentation(world, session, time)
+    };
+    if native.is_some() {
+        let session = get_model(world, view).unwrap().session;
+        let placements = crate::race_lifecycle::closed::placements(world, session)?;
+        let coins = crate::race_lifecycle::closed::coin_placements(world, session)?;
+        if !coins.is_empty() {
+            apply_coin_placements(world, view, &coins)?;
+        }
+        let model = get_model_mut(world, view).unwrap();
+        for (scene, parent, visible) in placements {
+            for source in &mut model.instance.sources {
+                if !source.retired && source.scene == scene {
+                    source.parent = parent;
+                    source.visible = visible;
+                }
+            }
+        }
+    }
+    let mut owned_packet = [0.; 31];
+    owned_packet.copy_from_slice(packet);
+    if let Some(p) = &native {
+        owned_packet[3] = (p.mode == 1) as u8 as f64;
+        owned_packet[4] = p.paused as u8 as f64;
+        owned_packet[5] = p.visible as u8 as f64;
+        owned_packet[6] = p.visual_mode;
+        owned_packet[7..10].copy_from_slice(&p.scale);
+        owned_packet[10..13].copy_from_slice(&p.secondary);
+        owned_packet[13] = p.finish as f64;
+        owned_packet[15..31].copy_from_slice(&p.affect);
+    }
+    let packet = &owned_packet;
+    if native.is_none() && packet[3] == 0. {
+        validate_frame(time as f64, external)?;
+    } else if native.is_none() && !external.is_empty() {
+        return Err(error("Native follow accepts no host camera"));
+    }
+    let model = get_model(world, view).ok_or_else(|| error("Stale kart map"))?;
+    if model.instance.actors.len() != 1 && !local_roster(&model) {
+        return Err(error("Resident kart requires one admitted actor"));
+    }
+    simulation::validate(world, model.session)?;
+    let v = core::buffer_in_world(world, 1, 0, 0, 0, 512, None).map_err(error)?;
+    let flags = core::buffer_in_world(world, 1, 1, 0, 0, 35, None).map_err(error)?;
+    if v[..18].iter().any(|v| !v.is_finite()) {
+        return Err(error("Invalid numerical kart pose"));
+    }
+    let f = |x: f64| (x as f32) as f64;
+    let r = &v[9..12];
+    let fw = &v[12..15];
+    let up = &v[15..18];
+    let matrix = [
+        r[0], -r[2], r[1], 0., -fw[0], fw[2], -fw[1], 0., up[0], -up[2], up[1], 0., 0., 0., 0., 1.,
+    ];
+    let mut affect = [0.; 16];
+    affect.copy_from_slice(&packet[15..31]);
+    let m = core::matrix_multiply(matrix, affect);
+    let scale = &packet[7..10];
+    let root = [
+        f(m[0] * scale[0]),
+        f(m[2] * scale[0]),
+        -f(m[1] * scale[0]),
+        0.,
+        f(m[8] * scale[1]),
+        f(m[10] * scale[1]),
+        -f(m[9] * scale[1]),
+        0.,
+        -f(m[4] * scale[2]),
+        -f(m[6] * scale[2]),
+        f(m[5] * scale[2]),
+        0.,
+        v[0],
+        v[1],
+        v[2],
+        1.,
+    ];
+    let mut actor = [0.; 64];
+    actor[..11].copy_from_slice(&crate::race_sample::live_actor_motion(&v, &flags, packet));
+    actor[12..28].copy_from_slice(&root);
+    actor[28..31].copy_from_slice(&v[3..6]);
+    actor[31..35].copy_from_slice(&v[210..214]);
+    actor[35] = v[32 + 24];
+    actor[36] = v[224];
+    actor[37] = 0.;
+    actor[38] = 1.;
+    actor[39] = 1.;
+    actor[40] = 1.;
+    actor[41] = packet[5];
+    actor[42] = v[426];
+    actor[43] = v[424];
+    actor[44] = v[425];
+    actor[46] = 1.;
+    if actor.iter().any(|v| !v.is_finite()) {
+        return Err(error("Invalid numerical actor inputs"));
+    }
+    if packet[4] != 0. {
+        actor[..12].copy_from_slice(&super::actor(world, view, 0)?.input[..12]);
+    }
+    actor_mut(world, view, 0)?
+        .prepare_kart_animations(time, &actor)
+        .map_err(error)?;
+    let projection = match (|| -> Result<Vec<f64>, RuntimeError> {
+        if native.as_ref().is_some_and(|p| p.follow_reset) {
+            let instance = &mut get_model_mut(world, view).unwrap().instance;
+            instance.follow.reset();
+            instance.race_camera_frame.clear();
+        }
+        let camera_key = native.as_ref().map(|p| {
+            [
+                time as f64,
+                p.pose_revision as f64,
+                p.mode as f64,
+                p.paused as u8 as f64,
+                packet[2],
+                get_model(world, view).unwrap().instance.follow.adaptive_fov as u8 as f64,
+                p.fairy_fov.unwrap_or(-1.),
+            ]
+        });
+        let cached = camera_key
+            .map(|key| {
+                get_model(world, view)
+                    .unwrap()
+                    .instance
+                    .race_camera_frame
+                    .sample(key, packet[0] / packet[1])
+            })
+            .transpose()
+            .map_err(error)?
+            .flatten();
+        let projection = if let Some((projection, _)) = cached {
+            projection.to_vec()
+        } else {
+            let mut camera = [0.; 36];
+            camera[..3].copy_from_slice(&v[..3]);
+            camera[3..6].copy_from_slice(r);
+            camera[6..9].copy_from_slice(fw);
+            camera[9..12].copy_from_slice(up);
+            camera[12..15].copy_from_slice(&v[3..6]);
+            camera[15] = v[32 + 63];
+            camera[16] = v[222];
+            camera[17] = v[281];
+            camera[18] = flags[18];
+            camera[19] = flags[19];
+            camera[20..23].copy_from_slice(&v[195..198]);
+            camera[23] = v[32 + 20];
+            camera[24] = v[32 + 35];
+            camera[25] = flags[6];
+            camera[26] = if (v[265] != 0. || v[266] != 0.)
+                && super::actor(world, view, 0)?.entering_transform()
+            {
+                1.
+            } else {
+                0.
+            };
+            camera[27..30].copy_from_slice(&packet[10..13]);
+            camera[30] = packet[0] / packet[1];
+            camera[31] = packet[2];
+            camera[33] = if native.is_some() { 1. } else { 0. };
+            camera[34] = 1.;
+            camera[35] = v[348];
+            let surface = if native.as_ref().is_some_and(|p| p.mode == 1) {
+                let session = get_model(world, view).unwrap().session;
+                crate::race_lifecycle::closed::camera_surface(world, session)?
+            } else {
+                String::new()
+            };
+            if let Some(presentation) = native.as_ref().filter(|p| p.mode == 1 && !p.paused) {
+                let position = effects_owner::effects_camera(
+                    world,
+                    view,
+                    time as f64,
+                    &surface,
+                    &camera[..12],
+                    camera[35],
+                    presentation.ordinary_solo,
+                )?;
+                camera[..3].copy_from_slice(&position);
+            }
+            let projection = if native.as_ref().is_some_and(|p| p.mode != 1) {
+                let mode = native.as_ref().unwrap().mode;
+                let mut camera_owner =
+                    std::mem::take(&mut get_model_mut(world, view).unwrap().instance.race_camera);
+                let result = camera_owner.frame(
+                    world,
+                    mode,
+                    time,
+                    &v,
+                    packet[12],
+                    packet[0] / packet[1],
+                    packet[2],
+                    packet[4] != 0.,
+                );
+                get_model_mut(world, view).unwrap().instance.race_camera = camera_owner;
+                result.map_err(error)?
+            } else if packet[3] != 0. {
+                let paused_follow = if packet[4] != 0.
+                    && get_model(world, view).unwrap().instance.follow.camera.len() == 53
+                {
+                    Some(
+                        get_model(world, view)
+                            .unwrap()
+                            .instance
+                            .follow
+                            .camera
+                            .clone(),
+                    )
+                } else {
+                    None
+                };
+                if let Some(previous) = paused_follow {
+                    if native.is_some() {
+                        let resized = crate::actor_camera::refit_race_projection(
+                            &previous,
+                            packet[0] / packet[1],
+                        )
+                        .map_err(error)?
+                        .to_vec();
+                        get_model_mut(world, view).unwrap().instance.follow.camera =
+                            resized.clone();
+                        resized
+                    } else {
+                        previous
+                    }
+                } else {
+                    let group = usize::from(camera[35] != 0.);
+                    let shared = world
+                        .get_resource::<crate::actor_camera::ProcessHeights>()
+                        .map_or(false, |heights| heights.0[group]);
+                    let follow = &mut get_model_mut(world, view).unwrap().instance.follow;
+                    if native.is_some() {
+                        follow.height_following = shared;
+                    }
+                    let frame = follow
+                        .frame_with_fairy(
+                            time,
+                            &camera,
+                            &surface,
+                            native.as_ref().and_then(|p| p.fairy_fov),
+                        )
+                        .map_err(error)?
+                        .to_vec();
+                    let height_following = follow.height_following;
+                    if native.is_some() {
+                        world.init_resource::<crate::actor_camera::ProcessHeights>();
+                        world
+                            .resource_mut::<crate::actor_camera::ProcessHeights>()
+                            .0[group] = height_following;
+                    }
+                    frame
+                }
+            } else {
+                external.to_vec()
+            };
+            if let Some(key) = camera_key {
+                let instance = get_model_mut(world, view).unwrap().instance;
+                let fov = if native.as_ref().unwrap().mode != 1 {
+                    instance.race_camera.fov
+                } else {
+                    instance.follow.vertical_fov
+                };
+                instance
+                    .race_camera_frame
+                    .remember(key, &projection, fov)
+                    .map_err(error)?;
+            }
+            projection
+        };
+        Ok(projection)
+    })() {
+        Ok(projection) => projection,
+        Err(error) => {
+            if let Ok(actor_ref) = actor_mut(world, view, 0) {
+                actor_ref.clear_prepared_kart_animations();
+            }
+            return Err(error);
+        }
+    };
+    if let Some(p) = &native {
+        if get_model(world, view).unwrap().instance.race_pose_revision != p.pose_revision {
+            actor_mut(world, view, 0)?.reset_flying_follower();
+        }
+        let model = get_model_mut(world, view).unwrap();
+        model.instance.race_enabled = true;
+        model.instance.race_paused = p.paused;
+        model.instance.race_sampled = false;
+        model.instance.race_pose_revision = p.pose_revision;
+        model.instance.race_head_effect = packet[14] != 0.;
+    }
+    if let Err(error) = actor_prepare(world, view, time as f64, &projection, &actor, &packet[..2]) {
+        if let Ok(actor_ref) = actor_mut(world, view, 0) {
+            actor_ref.clear_prepared_kart_animations();
+        }
+        return Err(error);
+    }
+    if native.is_some() && packet[4] == 0. {
+        if let Some(slot) = super::actor(world, view, 0)?.kart_animation_slot() {
+            core::buffer_in_world(world, 1, 0, 0, 82, 1, Some(&[slot as f64])).map_err(error)?;
+        }
+    }
+    let model = get_model(world, view).unwrap();
+    let mut out = projection;
+    out.push(if native.as_ref().is_some_and(|p| p.mode != 1) {
+        model.instance.race_camera.fov
+    } else if packet[3] != 0. {
+        model.instance.follow.vertical_fov
+    } else {
+        0.
+    });
+    out.extend([
+        r[0], r[1], r[2], 0., up[0], up[1], up[2], 0., fw[0], fw[1], fw[2], 0., v[0], v[1], v[2],
+        1.,
+    ]);
+    if let Some(fx) = &model.instance.race_fx {
+        out.push(fx.drift.random as f64);
+    }
+    Ok(out)
+}
+pub(crate) fn race_camera(
+    world: &mut World,
+    view: u32,
+    values: &[f64],
+) -> Result<(), RuntimeError> {
+    let valid_camera = |slice: &[f64]| {
+        slice.len() == 5
+            && slice.iter().all(|v| v.is_finite())
+            && slice[0] >= 0.
+            && slice[1] >= 0.
+            && slice[3] > 0.
+            && slice[4] > slice[3]
+    };
+    if (values.len() != 5 && values.len() != 10)
+        || !valid_camera(&values[..5])
+        || (values.len() == 10 && !valid_camera(&values[5..10]))
+    {
+        return Err(error("Invalid native ready camera"));
+    }
+    let check_source = |world: &mut World, slice: &[f64], message: &'static str| {
+        let valid = core::scenes::matrix(world, slice[0] as u32, slice[1] as u32).is_some();
+        if valid {
+            Ok((
+                slice[0] as u32,
+                slice[1] as u32,
+                slice[2..5].try_into().unwrap(),
+            ))
+        } else {
+            Err(error(message))
+        }
+    };
+    let ready = check_source(world, &values[..5], "Stale native ready camera source")?;
+    let warp = if values.len() == 10 {
+        Some(check_source(
+            world,
+            &values[5..10],
+            "Stale native warp camera source",
+        )?)
+    } else {
+        None
+    };
+    let model = get_model_mut(world, view).ok_or_else(|| error("Stale map"))?;
+    model.instance.race_camera.ready = Some(ready);
+    model.instance.race_camera.warp = warp;
+    Ok(())
+}
+pub(crate) fn native_prepare(
+    world: &mut World,
+    view: u32,
+    time: u32,
+    viewport: &[f64],
+) -> Result<Vec<f64>, RuntimeError> {
+    if viewport.len() != 6
+        || viewport.iter().any(|v| !v.is_finite())
+        || ![0., 1.].contains(&viewport[3])
+        || ![0., 1.].contains(&viewport[4])
+        || ![0., 1.].contains(&viewport[5])
+    {
+        return Err(error("Invalid native viewport packet"));
+    }
+    let model = get_model(world, view).ok_or_else(|| error("Stale native map"))?;
+    if !crate::race_lifecycle::has_native(world, model.session) {
+        return Err(error("Native map has no driving owner"));
+    }
+    let mut packet = [0.; 31];
+    packet[..3].copy_from_slice(&viewport[..3]);
+    packet[2] = model.instance.race_camera.viewport_far(viewport[2]).map_err(error)?;
+    packet[3] = 1.;
+    packet[5] = 1.;
+    packet[14] = viewport[3];
+    get_model_mut(world, view).unwrap().instance.race_outline_aa = viewport[4] != 0.;
+    get_model_mut(world, view)
+        .unwrap()
+        .instance
+        .follow
+        .adaptive_fov = viewport[5] != 0.;
+    let out = kart_prepare(world, view, time, &packet, &[])?;
+    let mut camera = out[..54].to_vec();
+    if out.len() > 70 {
+        camera.push(out[70]);
+    }
+    Ok(camera)
+}
+/// Presentation observation only. Session/camera authority stays inside the
+/// successful native preparation; no host matrix/actor mirrors are needed.
+pub(crate) fn native_view_prepare(
+    world: &mut World,
+    view: u32,
+    time: u32,
+    viewport: &[f64],
+) -> Result<Vec<f64>, RuntimeError> {
+    let trace_forward = viewport.len() == 7 && viewport[6] == 1.;
+    let viewport = if trace_forward {
+        &viewport[..6]
+    } else {
+        viewport
+    };
+    let prepared = native_prepare(world, view, time, viewport)?;
+    let mut observation = crate::race_sample::camera_observation(&prepared[..53], prepared[53])
+        .map_err(error)?
+        .to_vec();
+    if trace_forward {
+        // A filtered follow basis can be non-orthonormal. Trace the drawn
+        // forward column exactly, without round-tripping the quaternion.
+        observation.extend([-prepared[40], -prepared[41], -prepared[42]]);
+    }
+    Ok(observation)
+}
+pub(crate) fn race_camera_restore(
+    world: &mut World,
+    view: u32,
+    camera: &[f64],
+) -> Result<(), RuntimeError> {
+    if camera.len() < 10 {
+        return Err(error("Invalid restored race camera"));
+    }
+    let projection =
+        crate::race_sample::camera_projection(&camera[..10], &[4., 3.]).map_err(error)?;
+    let session = get_model(world, view)
+        .ok_or_else(|| error("Stale restored camera view"))?
+        .session;
+    simulation::validate(world, session)?;
+    if !crate::race_lifecycle::has_native(world, session) {
+        return Err(error("Restored camera has no native Session"));
+    }
+    let instance = get_model_mut(world, view).unwrap().instance;
+    // A practice capture appends the native Follow owner's complete state after
+    // the archived scalar observation. Restore it after the projection so the
+    // resumed frame keeps the actual smoothed driving lens and filter inputs.
+    let follow = if camera.len() == 10 {
+        None
+    } else {
+        let mut candidate = instance.follow.clone();
+        candidate
+            .restore_practice_state(&camera[10..])
+            .map_err(error)?;
+        Some(candidate)
+    };
+    crate::race_camera_frame::restore(instance, &projection, camera[7]);
+    let height = follow.as_ref().map(|follow| follow.practice_height_latch());
+    if let Some(follow) = follow {
+        instance.follow = follow;
+    }
+    if let Some((group, height_following)) = height {
+        world.init_resource::<crate::actor_camera::ProcessHeights>();
+        world
+            .resource_mut::<crate::actor_camera::ProcessHeights>()
+            .0[group] = height_following;
+    }
+    Ok(())
+}
+/// Archived display sampling never enters the live Session's simulation,
+/// follow camera filters or consumable gameplay event path.
+pub(crate) fn race_sample_prepare(
+    world: &mut World,
+    view: u32,
+    time: f64,
+    sample: &[f64],
+    camera: &[f64],
+    viewport: &[f64],
+) -> Result<Vec<f64>, RuntimeError> {
+    let (actor, projection) =
+        crate::race_sample::prepare(sample, camera, viewport).map_err(error)?;
+    validate_frame(time, &projection)?;
+    let previous = {
+        let model = get_model(world, view).ok_or_else(|| error("Stale race sample view"))?;
+        simulation::validate(world, model.session)?;
+        if !crate::race_lifecycle::has_native(world, model.session) {
+            return Err(error("Race sample has no native Session"));
+        }
+        let model = get_model_mut(world, view).unwrap();
+        let previous = (
+            model.instance.race_enabled,
+            model.instance.race_paused,
+            model.instance.camera_owner,
+            model.instance.race_sampled,
+        );
+        model.instance.race_enabled = true;
+        model.instance.race_paused = true;
+        model.instance.race_sampled = true;
+        model.instance.camera_owner = None;
+        previous
+    };
+    let result = actor_prepare(world, view, time, &projection, &actor, viewport);
+    {
+        let model = get_model_mut(world, view).ok_or_else(|| error("Stale race sample view"))?;
+        model.instance.race_enabled = previous.0;
+        model.instance.race_paused = previous.1;
+        model.instance.camera_owner = previous.2;
+        model.instance.race_sampled = previous.3;
+        if result.is_ok() {
+            model.instance.race_rider_time = Some(time as u32);
+        }
+    }
+    result?;
+    Ok(
+        crate::race_sample::camera_observation(&projection, camera[7])
+            .map_err(error)?
+            .to_vec(),
+    )
+}
+pub(crate) fn race_fx(world: &mut World, view: u32, values: &[f64]) -> Result<(), RuntimeError> {
+    let actor_nodes = actor(world, view, 0)
+        .map(|actor| actor.matrices.len())
+        .unwrap_or(0);
+    let mut model = get_model_mut(world, view).ok_or_else(|| error("Stale FX view"))?;
+    if model.instance.race_fx.is_some() {
+        return Err(error("Native FX already configured"));
+    }
+    // FX installation can clear geometry or change static membership before
+    // a later validation fails. Invalidate the derived GPU layout first.
+    model.view.resource_generation = model.view.resource_generation.wrapping_add(1);
+    model.instance.race_fx =
+        Some(crate::race_fx::Fx::parse(&mut model, values, actor_nodes).map_err(error)?);
+    Ok(())
+}
+pub(crate) fn race_shadow(
+    world: &mut World,
+    view: u32,
+    values: &[f64],
+    lift: f32,
+) -> Result<(), RuntimeError> {
+    if values.len() != 8
+        || values.iter().any(|v| !v.is_finite())
+        || values[..3].iter().any(|v| *v < 0. || v.fract() != 0.)
+        || ![0., 1.].contains(&values[7])
+    {
+        return Err(error("Invalid native shadow configuration"));
+    }
+    let actor_nodes = actor(world, view, 0)
+        .map(|actor| actor.matrices.len())
+        .unwrap_or(0);
+    let model = get_model_mut(world, view).ok_or_else(|| error("Stale shadow view"))?;
+    let geometry = values[0] as usize;
+    let draw = draw_binding(&model, values[1], geometry).map_err(error)?;
+    let node = values[2] as usize;
+    if geometry >= model.instance.geometries.len()
+        || draw >= model.instance.draws.len()
+        || (model.instance.actors.len() != 1 && !local_roster(&model))
+        || node >= actor_nodes
+        || model.instance.geometries[geometry].vertices.len() != 36
+    {
+        return Err(error("Native shadow references rejected"));
+    }
+    if !model.instance.geometries[geometry].dynamic {
+        model.view.resource_generation = model.view.resource_generation.wrapping_add(1);
+    }
+    model.instance.geometries[geometry].dynamic = true;
+    model.instance.race_shadow = Some(super::ownership::RaceShadow {
+        geometry,
+        draw,
+        node,
+        rect: values[3..7].try_into().unwrap(),
+        enabled: values[7] != 0.,
+        lift,
+    });
+    Ok(())
+}
+pub(crate) fn actor_nodes(
+    world: &World,
+    view: u32,
+    actor: u32,
+    nodes: &[u32],
+) -> Result<Vec<f64>, RuntimeError> {
+    if nodes.first() == Some(&crate::actor_native_topology::QUERY) {
+        return crate::actor_native_topology::query(world, view, actor, nodes)
+            .map_err(|err| error(&err));
+    }
+    if nodes.len() > 64 {
+        return Err(error("Attachment snapshot budget"));
+    }
+    let model = get_model(world, view).ok_or_else(|| error("Stale attachment view"))?;
+    simulation::validate(world, model.session)?;
+    let actor =
+        super::actor(world, view, actor as usize).map_err(|_| error("Stale attachment actor"))?;
+    if nodes.iter().any(|id| *id as usize >= actor.matrices.len()) {
+        return Err(error("Attachment node ID"));
+    }
+    Ok(nodes
+        .iter()
+        .flat_map(|id| actor.matrices[*id as usize])
+        .collect())
+}
+pub(crate) fn actor_prepare(
+    world: &mut World,
+    view: u32,
+    time: f64,
+    camera: &[f64],
+    inputs: &[f64],
+    viewport: &[f64],
+) -> Result<(), RuntimeError> {
+    let resolved = resolve_camera(world, view, camera)?;
+    validate_view_frame(time, &resolved)?;
+    if viewport.len() != 2
+        || viewport
+            .iter()
+            .any(|v| !v.is_finite() || *v <= 0. || *v > 4096.)
+    {
+        return Err(error("Invalid resident logical viewport"));
+    }
+    let m = model(world, view)?;
+    if (inputs.len() != m.instance.actors.len() * 64 && !(inputs.len() == 64 && local_roster(&m)))
+        || inputs.iter().any(|v| !v.is_finite())
+    {
+        return Err(error("Invalid actor input batch"));
+    }
+    let session = m.session;
+    simulation::validate(world, session)?;
+    set_actor_inputs(world, view, inputs, viewport)?;
+    frame(world, view, time, camera)?;
+    activate_prepared_world(world, view).map_err(error)?;
+    Ok(())
+}
+pub(crate) fn hud_portrait(world: &mut World, view: u32) -> Result<(), RuntimeError> {
+    edit(world, view, |m| {
+        if m.instance.actors.len() != 1 || !m.instance.sources.is_empty() {
+            return Err("HUD portrait requires one character actor");
+        }
+        m.instance.role = m.instance.role.as_hud_portrait();
+        Ok(())
+    })
+}
+pub(crate) fn hud_prepare(
+    world: &mut World,
+    view: u32,
+    time: f64,
+    camera: &[f64],
+    inputs: &[f64],
+    antialiasing: bool,
+) -> Result<(), RuntimeError> {
+    let resolved = resolve_camera(world, view, camera)?;
+    validate_view_frame(time, &resolved)?;
+    if inputs.len() != 64 || inputs.iter().any(|v| !v.is_finite()) {
+        return Err(error("Invalid HUD portrait motion"));
+    }
+    let active = world.resource::<views::Handles>().active;
+    let m = get_model(world, view).ok_or_else(|| error("Stale HUD portrait"))?;
+    if !m.instance.role.is_hud_portrait()
+        || active == Some(view)
+        || !active
+            .and_then(|id| get_model(world, id))
+            .is_some_and(|a| a.session == m.session)
+    {
+        return Err(error("Foreign HUD portrait session"));
+    }
+    {
+        let model = get_model_mut(world, view).unwrap();
+        model.instance.race_enabled = true;
+        model.instance.race_outline_aa = antialiasing;
+    }
+    let result = actor_prepare(world, view, time, camera, inputs, &[67., 67.]);
+    world.resource_mut::<views::Handles>().active = active;
+    result
+}
+pub(crate) fn follow_prepare(
+    world: &mut World,
+    view: u32,
+    time: u32,
+    camera: &[f64],
+    inputs: &[f64],
+    surface: &str,
+    viewport: &[f64],
+) -> Result<(), RuntimeError> {
+    if viewport.len() != 2
+        || viewport
+            .iter()
+            .any(|v| !v.is_finite() || *v <= 0. || *v > 4096.)
+    {
+        return Err(error("Invalid resident logical viewport"));
+    }
+    let m = get_model(world, view).ok_or_else(|| error("Stale map"))?;
+    simulation::validate(world, m.session)?;
+    if inputs.len() != m.instance.actors.len() * 64
+        || inputs.iter().any(|v| !v.is_finite())
+        || camera.len() != 36
+        || camera.iter().any(|v| !v.is_finite())
+        || surface.len() > 1024
+    {
+        return Err(error("Invalid follow frame"));
+    }
+    let projection = get_model_mut(world, view)
+        .unwrap()
+        .instance
+        .follow
+        .frame(time, camera, surface)
+        .map_err(error)?;
+    actor_prepare(world, view, time as f64, &projection, inputs, viewport)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::race_lifecycle;
+
+    #[test]
+    fn paused_and_unpaused_follow_camera_prepare_keep_projection_and_aspect() {
+        let session = 1;
+        let mut world = World::new();
+        world.insert_resource(crate::simulation::Owner {
+            generation: session,
+            active: true,
+            ..Default::default()
+        });
+        world.init_resource::<race_lifecycle::Sessions>();
+        world.init_resource::<crate::race_modes::ModeOwners>();
+        world.init_resource::<views::Handles>();
+        world.init_resource::<crate::gpu_publication::Queue>();
+        core::in_world(&mut world, || {
+            core::prepare();
+            core::batch(&[51], &[1., 2., 0., 0., 0., 0.]).unwrap();
+        });
+        let race = race_lifecycle::create(&mut world, session, &[], true).unwrap();
+        crate::engine_frame::commit(&mut world, session, race, true).unwrap();
+        let mut config = vec![0.; 43];
+        config[1] = -1.;
+        race_lifecycle::closed::configure(&mut world, session, race, &config).unwrap();
+        race_lifecycle::edit_driver_local(&mut world, session, race, |driver| {
+            driver.camera_mode = 1;
+            Ok(())
+        })
+        .unwrap();
+        let view = views::create_view(&mut world).unwrap();
+        crate::world_scene::create(&mut world, view, session, false).unwrap();
+        crate::world_scene::append_actor(
+            &mut world,
+            view,
+            crate::actor_model::actor_component_tests::actor(),
+        )
+        .unwrap();
+        let source = [40., 50., 60., 0., 0., 0., 1., 63., 0.5, 250.];
+        let archived = crate::race_sample::camera_projection(&source, &[4., 3.]).unwrap();
+        // op 8 installs a valid paused lifecycle snapshot (resume phase 2).
+        let mut snapshot = vec![0.; 17];
+        snapshot[0] = 2.;
+        race_lifecycle::command(&mut world, session, race, 8, &snapshot).unwrap();
+        let instance = &mut get_model_mut(&mut world, view).unwrap().instance;
+        instance.follow.camera = archived.to_vec();
+        instance.follow.vertical_fov = source[7];
+        assert!(instance.race_camera.viewport_far(0.).is_err());
+        instance.race_camera.default_far = Some(1800.);
+        instance.race_camera.reset();
+        assert_eq!(instance.race_camera.viewport_far(0.).unwrap(), 1800.);
+        assert_eq!(instance.race_camera.viewport_far(250.).unwrap(), 250.);
+        let viewport = [800., 600., 0., 1., 0., 0.];
+        let paused = native_prepare(&mut world, view, 100, &viewport).unwrap();
+        assert_eq!(paused.len(), 54);
+        assert_eq!(
+            paused[..53],
+            archived,
+            "paused preparation keeps the archived follow projection"
+        );
+        assert_eq!(
+            get_model(&world, view).unwrap().instance.follow.camera,
+            archived.to_vec()
+        );
+        let wide_viewport = [1600., 600., 250., 1., 0., 0.];
+        let wide = crate::actor_camera::refit_race_projection(&archived, 1600. / 600.).unwrap();
+        let paused_wide = native_prepare(&mut world, view, 101, &wide_viewport).unwrap();
+        assert_eq!(paused_wide[..53], wide);
+        assert_eq!(
+            get_model(&world, view).unwrap().instance.follow.camera,
+            wide.to_vec()
+        );
+        race_lifecycle::command(&mut world, session, race, 3, &[0.]).unwrap();
+        let live = native_prepare(&mut world, view, 100, &viewport).unwrap();
+        assert_eq!(live.len(), 54);
+        assert!(live[..53].iter().all(|value| value.is_finite()));
+        assert_ne!(
+            live[..53],
+            paused[..53],
+            "unpaused preparation advances the follow camera"
+        );
+        let source = crate::race_sample::camera_observation(&live[..53], live[53]).unwrap();
+        assert!((source[9] - 1800.).abs() < 1.);
+        core::in_world(&mut world, core::reset);
+    }
+}

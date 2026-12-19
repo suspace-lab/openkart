@@ -1,0 +1,34 @@
+[package]
+name = "openkart-runtime"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[features]
+capture-placement = ["openkart-renderer/diagnostics"]
+
+[dependencies]
+ab_glyph = "0.2"
+openkart-archive = { path = "../archive" }
+openkart-native-ui = { path = "../native-ui" }
+openkart-race-hud = { path = "../race-hud" }
+openkart-resources = { path = "../resources" }
+openkart-renderer = { path = "../renderer" }
+openkart-replay = { path = "../replay" }
+pollster.workspace = true
+rodio.workspace = true
+hound.workspace = true
+lewton.workspace = true
+claxon.workspace = true
+symphonia-core.workspace = true
+symphonia-bundle-mp3.workspace = true
+winit.workspace = true
+sha2.workspace = true
+openkart-simulation = { path = "../simulation", features = ["app-world"] }
+serde.workspace = true
+serde_json.workspace = true
+fs2 = "0.4.3"
+
+[dev-dependencies]
+openkart-renderer = { path = "../renderer", features = ["test-fixtures"] }

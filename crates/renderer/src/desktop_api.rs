@@ -1,0 +1,642 @@
+//! Minimal native-host entry points over the shared `BevyRenderer` and
+//! CPU `World` subsystems. No ad-hoc camera, HUD, or physics stubs live here.
+use crate::*;
+
+pub struct DriverPetModel<'a> {
+    pub model: &'a resources::ResourceAsset,
+    pub animation: u32,
+    pub body_texture: u32,
+    pub faces: &'a [[u32; 2]],
+}
+
+pub struct DriverPets<'a> {
+    pub ground: DriverPetModel<'a>,
+    pub head: DriverPetModel<'a>,
+}
+
+/// Authored wheel/animation options for compiling a driver actor topology.
+#[derive(Clone, Debug)]
+pub struct DriverActorOptions {
+    pub normal_uv_scale: f64,
+    pub wheel_fixed: bool,
+    pub ignore_wheel_steer: bool,
+    pub ext_wheel_type: u32,
+    pub ext_wheel_speed: f64,
+    pub ext_wheels: [String; 2],
+    pub ext_steers: [String; 2],
+    pub motorcycle: bool,
+    pub character_animation_type: u8,
+    pub award_motions: Vec<[i32; 5]>,
+    pub face_textures: Vec<[u32; 2]>,
+}
+
+impl Default for DriverActorOptions {
+    fn default() -> Self {
+        Self {
+            normal_uv_scale: 0.3,
+            wheel_fixed: false,
+            ignore_wheel_steer: false,
+            ext_wheel_type: 0,
+            ext_wheel_speed: 0.,
+            ext_wheels: ["extwheel0".into(), "extwheel1".into()],
+            ext_steers: ["extsteer0".into(), "extsteer1".into()],
+            motorcycle: false,
+            character_animation_type: 0,
+            award_motions: Vec::new(),
+            face_textures: Vec::new(),
+        }
+    }
+}
+
+impl BevyGpuReplacement {
+    /// Creates a replacement device for the supplied owned window, typically an
+    /// `Arc<winit::window::Window>`. Call after retiring the lost device.
+    pub async fn create_desktop(
+        window: impl Into<wgpu::SurfaceTarget<'static>>,
+        size: [u32; 2],
+    ) -> Result<Self, RuntimeError> {
+        Ok(Self {
+            gpu: gpu_device::create_desktop(window.into(), size).await?,
+        })
+    }
+}
+
+impl BevyRenderer {
+    /// Build a character-only HUD view from the active driver's admitted
+    /// character, paint textures and clips. The HUD owns its animation clock.
+    pub fn create_classic_rider_portrait(
+        &mut self, session: u32, driver_view: u32,
+        character: &resources::ResourceAsset, clips: &[&resources::ResourceAsset],
+        motions: &[[i32; 5]], textures: [u32; 3], options: &DriverActorOptions,
+    ) -> Result<u32, RuntimeError> {
+        let view = self.create_view()?;
+        let result = (|| {
+            self.map_create(view, session, false)?;
+            self.map_gpu_skin(view, true)?;
+            self.map_specialize_shaders(view, true)?;
+            let borrow = |slot| world_scene::borrow_immutable_texture(
+                &mut *self.main_world()?, view, driver_view, slot,
+            );
+            let [toon, suit, face] = textures;
+            let portrait_textures = [borrow(toon)?, borrow(suit)?, borrow(face)?];
+            let mut options = options.clone();
+            for [_, slot] in &mut options.face_textures {
+                *slot = borrow(*slot)?;
+            }
+            let (skeleton, config) = actor_native_topology::hud_rider_topology(
+                &character.graph, portrait_textures, &options, clips.len(), motions,
+            ).map_err(RuntimeError::from)?;
+            let handles = std::iter::once(character.handle())
+                .chain(clips.iter().map(|clip| clip.handle())).collect::<Vec<_>>();
+            self.map_raw_actor(view, &handles, &skeleton, &config.to_string())?;
+            self.map_hud_portrait(view)?;
+            Ok(view)
+        })();
+        if result.is_err() { let _ = self.remove_view(view); }
+        result
+    }
+
+    pub fn prepare_classic_rider_portrait(
+        &mut self, view: u32, driver_view: u32, actor: u32, time: f64, aa: bool,
+    ) -> Result<(), RuntimeError> {
+        use openkart_race_hud::rider_portrait;
+        let input = {
+            let world = self.main_world()?;
+            let driver = world_scene::actor(&world, driver_view, actor as usize)?;
+            rider_portrait::motion(Some(driver.input[..12].try_into().expect("driver motion words")))
+        };
+        self.map_hud_prepare(view, time, &rider_portrait::camera(), &input, aa)
+    }
+    /// Adopts the shared Bevy App and renders to a native surface. The caller
+    /// owns the event loop and drives resize, frame and device recovery calls.
+    /// Initialize and drive the runtime on the same thread.
+    pub async fn create_desktop(
+        window: impl Into<wgpu::SurfaceTarget<'static>>,
+        size: [u32; 2],
+    ) -> Result<Self, RuntimeError> {
+        if APP_STARTED.swap(true, Ordering::Relaxed) {
+            return Err(RuntimeError::message(
+                "Bevy App requires a fresh process after disposal",
+            ));
+        }
+        let replacement = match BevyGpuReplacement::create_desktop(window, size).await {
+            Ok(replacement) => replacement,
+            Err(error) => {
+                APP_STARTED.store(false, Ordering::Relaxed);
+                return Err(error);
+            }
+        };
+        Self::from_gpu(replacement.gpu).await
+    }
+
+    /// Current native swapchain surface extent in physical pixels.
+    pub fn surface_size(&self) -> [u32; 2] {
+        [self.config.width, self.config.height]
+    }
+
+    /// Compile and register a kart + rider actor in the shared world scene,
+    /// converting Z-up authored coordinates to Y-up world space and binding
+    /// real wheel suspension/steering and character animation clips.
+    pub fn map_driver_actor(
+        &mut self,
+        view: u32,
+        kart: &resources::ResourceAsset,
+        character: &resources::ResourceAsset,
+        clips: &[&resources::ResourceAsset],
+        motions: &[[i32; 5]],
+        textures: [u32; 4],
+        options: &DriverActorOptions,
+    ) -> Result<u32, RuntimeError> {
+        self.map_race_driver_actor(view, kart, character, clips, motions, textures, options, None)
+            .map(|(actor, _)| actor)
+    }
+
+    /// Register the desktop driver and return the authored kart object to
+    /// resident actor node mapping consumed by the shared vehicle plan.
+    pub fn map_race_driver_actor(
+        &mut self,
+        view: u32,
+        kart: &resources::ResourceAsset,
+        character: &resources::ResourceAsset,
+        clips: &[&resources::ResourceAsset],
+        motions: &[[i32; 5]],
+        textures: [u32; 4],
+        options: &DriverActorOptions,
+        animation: Option<(&crate::race_vehicle::KartAnimationPlan, &[resources::ResourceAsset])>,
+    ) -> Result<(u32, std::collections::BTreeMap<u16, u32>), RuntimeError> {
+        self.map_race_driver_actor_mounts(view, kart, character, clips, motions, textures, options, animation)
+            .map(|(actor, nodes, _)| (actor, nodes))
+    }
+
+    /// Also returns the model placement node outside the authored ReKart
+    /// hierarchy. The vehicle-level effects use that same root as Web.
+    pub fn map_race_driver_actor_mounts(
+        &mut self,
+        view: u32,
+        kart: &resources::ResourceAsset,
+        character: &resources::ResourceAsset,
+        clips: &[&resources::ResourceAsset],
+        motions: &[[i32; 5]],
+        textures: [u32; 4],
+        options: &DriverActorOptions,
+        animation: Option<(&crate::race_vehicle::KartAnimationPlan, &[resources::ResourceAsset])>,
+    ) -> Result<(u32, std::collections::BTreeMap<u16, u32>, u32), RuntimeError> {
+        self.map_race_driver_actor_with_pets(view, kart, character, clips, motions, textures, options, animation, None, None)
+    }
+
+    pub fn map_race_driver_actor_with_pets(
+        &mut self,
+        view: u32,
+        kart: &resources::ResourceAsset,
+        character: &resources::ResourceAsset,
+        clips: &[&resources::ResourceAsset],
+        motions: &[[i32; 5]],
+        textures: [u32; 4],
+        options: &DriverActorOptions,
+        animation: Option<(&crate::race_vehicle::KartAnimationPlan, &[resources::ResourceAsset])>,
+        pets: Option<&DriverPets<'_>>,
+        flying: Option<&DriverPetModel<'_>>,
+    ) -> Result<(u32, std::collections::BTreeMap<u16, u32>, u32), RuntimeError> {
+        if clips.is_empty() {
+            return Err(RuntimeError::message(
+                "Driver actor requires at least one animation clip",
+            ));
+        }
+        let (mut skeleton, mut config, root) = actor_native_topology::driver_topology(
+            &kart.graph,
+            &character.graph,
+            textures,
+            options,
+            clips.len(),
+            motions,
+        )
+        .map_err(|err| RuntimeError::message(&err))?;
+        let mut handles = Vec::with_capacity(2 + clips.len());
+        handles.push(kart.handle());
+        handles.push(character.handle());
+        handles.extend(clips.iter().map(|clip| clip.handle()));
+        let nodes: std::collections::BTreeMap<u16, u32> = config["models"][0]["nodes"]
+            .as_array().expect("Driver topology includes kart nodes")
+            .iter().map(|row| (row[0].as_u64().unwrap() as u16, row[1].as_u64().unwrap() as u32))
+            .collect();
+        if let Some((plan, clips)) = animation {
+            let slots: Vec<_> = clips.iter().map(|clip| {
+                let slot = handles.len() as i32;
+                handles.push(clip.handle());
+                slot
+            }).collect();
+            config["models"][0]["animation"] = plan.actor_config(&slots, |id| nodes.get(&id).copied());
+        }
+        if let Some(pets) = pets {
+            actor_native_topology::append_driver_pets(&mut skeleton, &mut config, &character.graph, pets, &mut handles)
+                .map_err(|err| RuntimeError::message(&err))?;
+        }
+        if let Some(flying) = flying {
+            let mut row = actor_native_topology::append_pet_model(&mut skeleton, root, flying, &mut handles)
+                .map_err(|err| RuntimeError::message(&err))?;
+            row["flyingFollower"] = true.into();
+            config["models"].as_array_mut().expect("Driver models").push(row);
+        }
+        let actor = self.map_raw_actor(view, &handles, &skeleton, &config.to_string())?;
+        Ok((actor, nodes, root))
+    }
+
+    /// Compile and register a translucent ghost kart + rider actor in the
+    /// shared world scene. It reuses the authored driver topology, wheels and
+    /// animation clips, with every drawable node marked `ghost` so the real
+    /// material ghost blend path renders the translucent appearance.
+    pub fn map_ghost_driver_actor(
+        &mut self,
+        view: u32,
+        kart: &resources::ResourceAsset,
+        character: &resources::ResourceAsset,
+        clips: &[&resources::ResourceAsset],
+        motions: &[[i32; 5]],
+        textures: [u32; 4],
+        options: &DriverActorOptions,
+    ) -> Result<u32, RuntimeError> {
+        if clips.is_empty() {
+            return Err(RuntimeError::message(
+                "Ghost actor requires at least one animation clip",
+            ));
+        }
+        let (skeleton, config, _) = actor_native_topology::driver_topology(
+            &kart.graph,
+            &character.graph,
+            textures,
+            options,
+            clips.len(),
+            motions,
+        )
+        .map_err(|err| RuntimeError::message(&err))?;
+        let config = ghost_driver_config(config);
+        let mut handles = Vec::with_capacity(2 + clips.len());
+        handles.push(kart.handle());
+        handles.push(character.handle());
+        handles.extend(clips.iter().map(|clip| clip.handle()));
+        self.map_raw_actor(view, &handles, &skeleton, &config.to_string())
+    }
+
+    /// Create the native replay pose owner used by ghost actors and minimap
+    /// markers. `words` are the raw nine-field KSV stamp stream.
+    pub fn ghost_owner_create(&mut self, words: &[f64]) -> Result<u32, RuntimeError> {
+        let mut world = self.main_world()?;
+        replay_runtime::create(&mut world, 2, words, "")
+    }
+
+    pub fn ghost_owner_sample(&mut self, owner: u32, time_ms: f64) -> Result<(), RuntimeError> {
+        let mut world = self.main_world()?;
+        replay_runtime::command(&mut world, owner, 0, &[time_ms], "native").map(|_| ())
+    }
+
+    pub fn ghost_owner_pose(&mut self, owner: u32) -> Option<([f64; 3], [[f64; 3]; 3])> {
+        let world = self.main_world().ok()?;
+        replay_runtime::pose(&world, owner)
+    }
+
+    pub fn ghost_owner_remove(&mut self, owner: u32) {
+        if let Ok(mut world) = self.main_world() {
+            let _ = replay_runtime::remove(&mut world, owner);
+        }
+    }
+
+    pub fn recording_create(&mut self, ceiling: f64) -> Result<u32, RuntimeError> {
+        let mut world = self.main_world()?;
+        let created = crate::recording::command(&mut world, 0, 0, &[ceiling])?;
+        created
+            .first()
+            .copied()
+            .map(|value| value as u32)
+            .ok_or_else(|| RuntimeError::message("Recorder identity missing"))
+    }
+
+    pub fn recording_command(
+        &mut self,
+        recorder: u32,
+        op: u32,
+        values: &[f64],
+    ) -> Result<Vec<f64>, RuntimeError> {
+        let mut world = self.main_world()?;
+        crate::recording::command(&mut world, recorder, op, values)
+    }
+
+    pub fn recording_bind(
+        &mut self,
+        session: u32,
+        race: u32,
+        recorder: u32,
+    ) -> Result<(), RuntimeError> {
+        race_lifecycle::closed::bind_recording(&mut *self.main_world()?, session, race, recorder)
+    }
+
+    /// Read back a Port render target in the exact presented top-down
+    /// orientation (matching `PRESENT` and `surface_region::Presenter`).
+    pub fn read_presented_rgba(&mut self, target: u32) -> Result<([u32; 2], Vec<u8>), RuntimeError> {
+        self.with_port(|port, device, queue| port.read_rgba(device.wgpu_device(), queue, target))
+    }
+
+    /// Save a Port render target as an RGBA PNG in the exact presented
+    /// top-down orientation.
+    pub fn save_presented_png(
+        &mut self,
+        target: u32,
+        path: &std::path::Path,
+    ) -> Result<(), RuntimeError> {
+        let ([width, height], pixels) = self.read_presented_rgba(target)?;
+        let file =
+            std::fs::File::create(path).map_err(|err| RuntimeError::message(&err.to_string()))?;
+        let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), width, height);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder
+            .write_header()
+            .and_then(|mut writer| {
+                writer.write_image_data(&pixels)?;
+                writer.finish()
+            })
+            .map_err(|err| RuntimeError::message(&err.to_string()))
+    }
+}
+
+fn ghost_driver_config(mut config: serde_json::Value) -> serde_json::Value {
+    if let Some(models) = config.get_mut("models").and_then(|value| value.as_array_mut()) {
+        for model in models {
+            let Some(nodes) = model.get("nodes").and_then(|value| value.as_array()) else {
+                continue;
+            };
+            let appearances: Vec<serde_json::Value> = nodes
+                .iter()
+                .filter_map(|binding| binding.get(0).cloned())
+                .map(|object| serde_json::json!([object, {"ghost": true}]))
+                .collect();
+            model["appearances"] = serde_json::Value::Array(appearances);
+        }
+    }
+    config
+}
+
+/// Pure CPU `World` host exposing the exact same shared simulation and race
+/// lifecycle orchestrator APIs as `BevyRenderer`, so headless execution and
+/// native desktop sessions share one identical engine pipeline.
+pub struct HeadlessRaceHost {
+    world: World,
+}
+
+impl Default for HeadlessRaceHost {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl HeadlessRaceHost {
+    pub fn new() -> Self {
+        let mut world = World::new();
+        world.init_resource::<views::Handles>();
+        world.init_resource::<simulation::Owner>();
+        world.init_resource::<gpu_publication::Queue>();
+        world.init_resource::<actor_model::PoseCollector>();
+        simulation::initialize(&mut world);
+        world.init_resource::<race_lifecycle::Sessions>();
+        Self { world }
+    }
+
+    pub fn simulation_begin(&mut self) -> Result<u32, RuntimeError> {
+        simulation::begin(&mut self.world)
+    }
+
+    pub fn simulation_end(&mut self, session: u32) -> Result<(), RuntimeError> {
+        simulation::end(&mut self.world, session)
+    }
+
+    pub fn simulation_batch(
+        &mut self,
+        session: u32,
+        ops: &[u32],
+        args: &[f64],
+    ) -> Result<Vec<f64>, RuntimeError> {
+        simulation::batch(&mut self.world, session, ops, args)
+    }
+
+    pub fn simulation_read(
+        &mut self,
+        session: u32,
+        domain: u32,
+        kind: u32,
+        id: u32,
+        offset: u32,
+        count: u32,
+    ) -> Result<Vec<f64>, RuntimeError> {
+        simulation::buffer(&mut self.world, session, domain, kind, id, offset, count, None)
+    }
+
+    pub fn simulation_write(
+        &mut self,
+        session: u32,
+        domain: u32,
+        kind: u32,
+        id: u32,
+        offset: u32,
+        values: &[f64],
+    ) -> Result<(), RuntimeError> {
+        simulation::buffer(
+            &mut self.world,
+            session,
+            domain,
+            kind,
+            id,
+            offset,
+            values.len() as u32,
+            Some(values),
+        )?;
+        Ok(())
+    }
+
+    pub fn simulation_scene_resource(
+        &mut self,
+        session: u32,
+        scene: u32,
+        op: u32,
+        values: &[f64],
+    ) -> Result<Vec<f64>, RuntimeError> {
+        asset_core_scene::access(&mut self.world, session, scene, op, values)
+    }
+
+    pub fn simulation_raw_scene(
+        &mut self,
+        session: u32,
+        asset: &resources::ResourceAsset,
+        roots: &[u32],
+    ) -> Result<String, RuntimeError> {
+        asset_core_scene::create(&mut self.world, session, asset, roots)
+    }
+
+    pub fn race_lifecycle_create(
+        &mut self,
+        session: u32,
+        best: &[f64],
+        skip: bool,
+    ) -> Result<u32, RuntimeError> {
+        race_lifecycle::create(&mut self.world, session, best, skip)
+    }
+
+    pub fn race_lifecycle_command(
+        &mut self,
+        session: u32,
+        id: u32,
+        op: u32,
+        values: &[f64],
+    ) -> Result<Vec<f64>, RuntimeError> {
+        race_lifecycle::command(&mut self.world, session, id, op, values)
+    }
+
+    pub fn race_native_configure(
+        &mut self,
+        session: u32,
+        id: u32,
+        values: &[f64],
+    ) -> Result<(), RuntimeError> {
+        race_lifecycle::closed::configure(&mut self.world, session, id, values)
+    }
+
+    pub fn race_capabilities_configure(
+        &mut self,
+        session: u32,
+        id: u32,
+        source: &str,
+    ) -> Result<(), RuntimeError> {
+        race_lifecycle::closed::configure_capabilities(&mut self.world, session, id, source)
+    }
+
+    pub fn race_frame_configure(
+        &mut self,
+        session: u32,
+        id: u32,
+        source: &str,
+    ) -> Result<(), RuntimeError> {
+        race_frame::configure(&mut self.world, session, id, source)
+    }
+
+    pub fn race_input_command(
+        &mut self,
+        session: u32,
+        id: u32,
+        op: u32,
+        values: &[f64],
+    ) -> Result<Vec<f64>, RuntimeError> {
+        race_lifecycle::input_command(&mut self.world, session, id, op, values)
+    }
+
+    pub fn race_engine_advance_binary(
+        &mut self,
+        session: u32,
+        id: u32,
+        request: u32,
+        values: &[f64],
+    ) -> Result<Vec<f64>, RuntimeError> {
+        engine_frame::advance_binary(&mut self.world, session, id, request, values)
+    }
+
+    pub fn race_frame_control_binary(
+        &mut self,
+        session: u32,
+        id: u32,
+        values: &[f64],
+    ) -> Result<Vec<f64>, RuntimeError> {
+        engine_schedule::control_binary(&mut self.world, session, id, values)
+    }
+
+    pub fn race_frame_acknowledge(
+        &mut self,
+        session: u32,
+        race: u32,
+        generation: u32,
+        simulation: u32,
+        accepted: bool,
+    ) -> Result<bool, RuntimeError> {
+        race_lifecycle::validate_frame_owner(&self.world, session, race)?;
+        Ok(race_frame::acknowledge(
+            &mut self.world,
+            session,
+            race,
+            generation,
+            simulation,
+            accepted,
+        ))
+    }
+
+    pub fn race_engine_present(
+        &mut self,
+        session: u32,
+        id: u32,
+        generation: u32,
+        simulation: u32,
+        presentation: u32,
+    ) -> Result<String, RuntimeError> {
+        engine_frame::present(
+            &mut self.world,
+            session,
+            id,
+            engine_frame::Revision {
+                generation,
+                simulation,
+                presentation,
+            },
+        )
+    }
+    pub fn race_audio_extract(&mut self, session: u32) -> Result<Vec<f64>, RuntimeError> {
+        crate::simulation::validate(&self.world, session)?;
+        let input = crate::physics_observation::audio(&mut self.world)?;
+        Ok(crate::physics_observation::audio_words(&input))
+    }
+
+    pub fn recording_create(&mut self, ceiling: f64) -> Result<u32, RuntimeError> {
+        let created = crate::recording::command(&mut self.world, 0, 0, &[ceiling])?;
+        created
+            .first()
+            .copied()
+            .map(|value| value as u32)
+            .ok_or_else(|| RuntimeError::message("Recorder identity missing"))
+    }
+
+    pub fn recording_command(
+        &mut self,
+        recorder: u32,
+        op: u32,
+        values: &[f64],
+    ) -> Result<Vec<f64>, RuntimeError> {
+        crate::recording::command(&mut self.world, recorder, op, values)
+    }
+
+    pub fn recording_bind(
+        &mut self,
+        session: u32,
+        race: u32,
+        recorder: u32,
+    ) -> Result<(), RuntimeError> {
+        race_lifecycle::closed::bind_recording(&mut self.world, session, race, recorder)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ghost_driver_config;
+    use serde_json::json;
+
+    #[test]
+    fn ghost_actor_config_marks_every_drawable_node_translucent() {
+        let config = json!({
+            "models": [
+                {"kind": "kart", "nodes": [[101, 0, 1, 2], [102, 0, 3, -1]]},
+                {"kind": "character", "nodes": [[201, 1, 0, -1]]}
+            ]
+        });
+        let ghost = ghost_driver_config(config);
+        let kart = ghost["models"][0]["appearances"].as_array().unwrap();
+        let character = ghost["models"][1]["appearances"].as_array().unwrap();
+        assert_eq!(kart.len(), 2);
+        assert_eq!(character.len(), 1);
+        assert_eq!(kart[0], json!([101, {"ghost": true}]));
+        assert_eq!(kart[1], json!([102, {"ghost": true}]));
+        assert_eq!(character[0], json!([201, {"ghost": true}]));
+    }
+}

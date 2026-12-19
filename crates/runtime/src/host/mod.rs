@@ -1,0 +1,21 @@
+//! Thin shared host abstraction over `crates/renderer`'s real simulation,
+//! race lifecycle orchestrator, driving camera, world scene, and HUD subsystems.
+pub(crate) mod audio;
+pub(crate) mod bootstrap;
+pub(crate) mod engine;
+pub mod ghost;
+pub(crate) mod hud;
+pub(crate) mod race_equipment;
+mod race_pet;
+pub(crate) mod session;
+pub(crate) mod textures;
+pub(crate) mod world;
+
+pub use audio::{
+    AudioAssetPaths, AudioDirector, AudioEngine, AudioEvent, AudioFrame, AudioStatus,
+    RoadSoundConfig, TrackAudioMetadata,
+};
+pub use bootstrap::BootstrappedRace;
+pub use engine::RaceEngine;
+pub use session::{action, FrameObservation, FrameRevision, InputEdge, NativeSession};
+pub use world::{VideoSettings, WorldScene};

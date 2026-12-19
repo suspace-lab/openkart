@@ -1,0 +1,253 @@
+# Development Guide
+
+This guide covers building OpenKart from source, running the workspace test
+suite, passing the source cleanliness gate, and understanding the three-platform
+CI and release workflows. OpenKart is a pure-Rust workspace with Bevy 0.17.3 and
+wgpu 26.0.1 as its rendering stack.
+
+## Prerequisites
+
+Install Rust 1.89 or newer with Cargo (the workspace pins `rust-version = "1.89"`
+and dependencies in `Cargo.toml` and `Cargo.lock`). Platform build requirements:
+
+- **macOS**: Xcode command-line tools. Metal is used at runtime.
+- **Windows**: Rust MSVC toolchain, Visual Studio C++ Build Tools, and a
+  Direct3D 12 / Vulkan capable GPU driver. The `cc` build dependency compiles a
+  small C helper, so a working MSVC C toolchain is required.
+- **Linux**: `pkg-config`, X11, xkbcommon, and ALSA development headers, and a
+  Vulkan driver or software fallback for desktop rendering. On Debian/Ubuntu:
+
+```sh
+sudo apt-get update
+sudo apt-get install -y pkg-config libasound2-dev libx11-dev libxkbcommon-dev libxkbcommon-x11-dev
+```
+
+## Build from source
+
+```sh
+# Fast debug build of the CLI
+cargo build -p openkart-cli
+
+# Optimized release binary: target/release/openkart
+cargo build --release -p openkart-cli
+
+# Run the locally built binary
+cargo run -p openkart-cli -- --help
+```
+
+The release workflow builds with `--locked` so `Cargo.lock` is honored. When
+you intentionally change dependencies, update `Cargo.lock` and commit it with
+the manifest change.
+
+You can also build individual crates:
+
+```sh
+cargo build -p openkart-archive
+cargo build -p openkart-resources
+cargo build -p openkart-native-ui
+cargo build -p openkart-simulation
+cargo build -p openkart-rules
+cargo build -p openkart-replay
+cargo build -p openkart-renderer
+cargo build -p openkart-runtime
+```
+
+## Workspace tests
+
+```sh
+cargo test --workspace
+```
+
+The suite runs entirely on synthetic fixtures and requires no external game
+pack or GPU. Tests cover archive decoding, resource parsing, simulation
+determinism, rules and item authority, replay/ghost sampling, native UI layout
+and paint, renderer asset/scene behavior, and runtime/CLI behavior. Focused runs
+are useful while iterating:
+
+```sh
+cargo test -p openkart-rules
+cargo test -p openkart-renderer
+cargo test -p openkart-cli
+```
+
+Rules and renderer tests load JSON fixtures from `crates/rules/tests/fixtures/`
+and `crates/renderer/tests/fixtures/`. Their filenames use neutral profile names
+(`classic-*`, `standard-*`, `modern-*`) instead of legacy patch numbers; keep
+that convention when adding fixtures, and update `include_str!` / path
+references in the same change when a fixture is renamed.
+
+The renderer also has an optional `diagnostics` feature for trace spans:
+
+```sh
+cargo test -p openkart-renderer --features diagnostics
+```
+
+## Source cleanliness gate
+
+Repository text is checked by a neutral scanner at
+`tools/audit-cleanliness.py`. Run it locally with details or in strict mode:
+
+```sh
+# Show each finding with file, line, and category
+python3 tools/audit-cleanliness.py --details
+
+# CI gate: exit non-zero if any finding remains
+python3 tools/audit-cleanliness.py --strict
+```
+
+The script prints a finding count per crate bucket plus a workspace total and
+exits `0` only when `--strict` sees a total of zero. The scanner covers `.rs`,
+`.toml`, `.md`, `.yml`, `.yaml`, and `.json` repository files (skipping `.git`,
+`target`, caches, and virtual environments). It reports:
+
+- **hex-chain**: six-to-eight digit hexadecimal values immediately followed by a
+  call-chain arrow.
+- **struct-offset**: literal byte-offset expressions using the plus-hex form.
+- **residue**: leftover browser/script-runtime rewrite vocabulary.
+- **private-org**: private repository/organization identifiers.
+- **cjk**: CJK characters in non-test production Rust files, with an allowlist
+  for three format-required surface tokens in the road and collision modules.
+
+Important details:
+
+- CJK scanning applies to non-test production `.rs` files only. Test code,
+  fixture paths, and documentation are not flagged for containing Chinese text,
+  so legitimate bilingual documentation such as `*.zh-CN.md` passes
+  `--strict` cleanly while production Rust code remains strictly checked.
+- Write code comments and production identifiers in neutral English. Avoid
+  literal offset chains or legacy runtime vocabulary in production source and in
+  documentation.
+- Documentation and fixtures must respect the BYOA compliance boundary: never
+  include third-party game titles, publishers, proprietary brand names, official
+  asset download links, or copyrighted asset/track/kart/character name tables.
+  Refer to a user-supplied local asset directory (`--client <Data>`) instead.
+- Existing fixture contents are synthetic/self-describing evidence data. Rename
+  neutral fixture files carefully and update every `include_str!` and path
+  reference in the same commit.
+
+Run both gates before committing:
+
+```sh
+cargo test --workspace
+python3 tools/audit-cleanliness.py --strict
+```
+
+## Three-platform CI and release workflow
+
+### CI (`.github/workflows/ci.yml`)
+
+Triggers: pushes to `main` and all pull requests. Permissions are limited to
+`contents: read`.
+
+Jobs:
+
+1. **`test`** — matrix across `ubuntu-latest`, `macos-latest`, and
+   `windows-latest`:
+   - checkout the repository;
+   - install the stable Rust toolchain with `dtolnay/rust-toolchain@stable`;
+   - restore Cargo build artifacts with `Swatinem/rust-cache@v2`;
+   - on Linux only, install `pkg-config`, `libasound2-dev`, `libx11-dev`,
+     `libxkbcommon-dev`, and `libxkbcommon-x11-dev`;
+   - run `cargo test --workspace`.
+2. **`cleanliness`** — runs on `ubuntu-latest`:
+   - checkout the repository;
+   - run `python3 tools/audit-cleanliness.py --strict`.
+
+### Release (`.github/workflows/release.yml`)
+
+Triggers: pushing a tag matching `v*`. Permissions: `contents: write` so the
+publish job can create a GitHub Release.
+
+Build matrix:
+
+| Runner | Rust target | Archive |
+| --- | --- | --- |
+| `macos-latest` | `aarch64-apple-darwin` | `.tar.gz` |
+| `macos-latest` | `x86_64-apple-darwin` | `.tar.gz` |
+| `windows-latest` | `x86_64-pc-windows-msvc` | `.zip` |
+| `ubuntu-latest` | `x86_64-unknown-linux-gnu` | `.tar.gz` |
+
+The `build` job:
+
+1. Checks out the repo, installs the Rust toolchain with the target triple,
+   restores the Cargo cache, and installs the Linux GUI dependencies on the
+   Ubuntu runner.
+2. Runs `cargo build --release --locked -p openkart-cli --target <target>`.
+3. Packages the binary together with `README.md`, `LICENSE-MIT`, and
+   `LICENSE-APACHE` (`.tar.gz` on Unix, `.zip` on Windows) and uploads the
+   archive as a workflow artifact.
+
+The `publish` job waits for all build artifacts, downloads them, generates
+`SHA256SUMS.txt` for all archives, and creates the GitHub Release for the tag
+with `gh release create --generate-notes`.
+
+### Reproducing CI locally
+
+```sh
+# Tests (all platforms)
+cargo test --workspace
+
+# Cleanliness gate (Linux/macOS; Python 3)
+python3 tools/audit-cleanliness.py --strict
+
+# Linux dependency install (Debian/Ubuntu)
+sudo apt-get install -y pkg-config libasound2-dev libx11-dev libxkbcommon-dev libxkbcommon-x11-dev
+
+# Cross-target release build example (add the target first)
+rustup target add x86_64-unknown-linux-gnu
+cargo build --release --locked -p openkart-cli --target x86_64-unknown-linux-gnu
+```
+
+### Cutting a release
+
+1. Ensure `main` is green on all three CI platforms and the cleanliness job.
+2. Update version metadata if needed, commit, and tag with a `v*` tag, for
+   example `git tag v0.1.0`.
+3. Push the tag: `git push origin v0.1.0`.
+4. Wait for the release workflow; verify all four archives and
+   `SHA256SUMS.txt` are attached to the release.
+5. Download an archive, verify its checksum, and run `openkart --version`.
+
+## Repository layout
+
+```text
+.
+├── .github/workflows/       CI and release workflows
+├── Cargo.toml               workspace members, pinned dependencies, lints
+├── Cargo.lock               committed dependency lockfile
+├── README.md                English overview
+├── README.zh-CN.md          简体中文 overview
+├── LICENSE-MIT / LICENSE-APACHE
+├── crates/
+│   ├── archive/             read-only pack/archive decoding
+│   ├── resources/           resource parsing, track/vehicle tables
+│   ├── native-ui/           native UI tree/layout/paint compute
+│   ├── simulation/          fixed-tick kart simulation
+│   ├── rules/               race modes, items, abilities, ghosts
+│   ├── replay/              KSV replay and ghost sampling
+│   ├── renderer/            Bevy/wgpu render graph and asset residency
+│   ├── runtime/             race session, window/input, headless runner
+│   └── cli/                 `openkart` binary and config management
+├── tutorial/                user-facing guides (English + 简体中文)
+├── docs/                    architecture, CLI reference, development
+└── tools/audit-cleanliness.py
+```
+
+## Documentation workflow
+
+- User-facing guides are bilingual pairs: `tutorial/<name>.md` and
+  `tutorial/<name>.zh-CN.md`, each with the top language switcher
+  `English | 简体中文`. Update both languages together.
+- Developer references in `docs/` are English; keep terminology and config/CLI
+  examples in sync with `tutorial/configuration.md`.
+- Commands in docs use placeholder selectors (`YOUR_TRACK`, `YOUR_KART`,
+  `YOUR_CHARACTER`, `your_track_id`, and so on). Do not paste real third-party
+  asset names or tables into examples or fixtures.
+- Check generated Markdown renders cleanly and run
+  `python3 tools/audit-cleanliness.py --strict` after documentation edits.
+
+## License
+
+OpenKart is dual-licensed under `MIT OR Apache-2.0`. By contributing, you agree
+that your contributions are licensed under the same terms. See
+[LICENSE-MIT](../LICENSE-MIT) and [LICENSE-APACHE](../LICENSE-APACHE).

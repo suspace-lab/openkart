@@ -1,0 +1,590 @@
+//! Thin shared race session driving `crates/renderer`'s real
+//! `race/lifecycle/orchestrator` and binary hot-frame protocol over any
+//! `RaceEngine` (`BevyRenderer` or `HeadlessRaceHost`).
+use crate::host::audio::AudioFrame;
+use crate::host::engine::RaceEngine;
+
+/// Input action codes matching `crates/renderer/src/race/input.rs`.
+pub mod action {
+    pub const LEFT: u32 = 0;
+    pub const RIGHT: u32 = 1;
+    pub const FORWARD: u32 = 2;
+    pub const BRAKE: u32 = 3;
+    pub const DRIFT: u32 = 4;
+    pub const BOOST: u32 = 5;
+    pub const SWAP_SLOT: u32 = 6;
+    pub const INSTANT_BOOST: u32 = 8;
+    pub const RESET: u32 = 11;
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct InputEdge {
+    pub action: u32,
+    pub down: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FrameRevision {
+    pub generation: u32,
+    pub simulation: u32,
+    pub presentation: u32,
+}
+
+#[derive(Clone, Debug)]
+pub struct FrameObservation {
+    pub time_ms: f64,
+    pub elapsed_ms: f64,
+    pub phase: u32,
+    pub countdown_step: u32,
+    pub countdown_start_ms: Option<f64>,
+    pub countdown_seconds: u32,
+    pub best_lap_ms: f64,
+    pub results: Option<openkart_race_hud::orchestrator::RaceResults>,
+    pub results_complete: bool,
+    pub section: u32,
+    pub lap: u32,
+    pub local_distance: f64,
+    pub completed_distance: f64,
+    pub continuous_distance: f64,
+    pub position: [f64; 3],
+    pub velocity: [f64; 3],
+    pub forward: [f64; 3],
+    pub right: [f64; 3],
+    pub up: [f64; 3],
+    pub booster_state: u32,
+    pub dashboard: openkart_race_hud::tachometer::Input,
+    pub speed_kmh: f64,
+    pub gauge_ratio: f64,
+    pub wheel_contact: bool,
+    pub slots: [f64; 3],
+    pub gauge_full: bool,
+    pub slot_reordered: bool,
+    pub slot_window_start_ms: f64,
+    pub slot_count: u32,
+    pub slot_disabled: [bool; 3],
+    pub finished: bool,
+    pub revision: FrameRevision,
+}
+
+impl Default for FrameObservation {
+    fn default() -> Self {
+        Self {
+            time_ms: 0.0,
+            elapsed_ms: 0.0,
+            phase: 0,
+            countdown_step: 0,
+            countdown_start_ms: None,
+            countdown_seconds: 3,
+            best_lap_ms: 0.0,
+            results: None,
+            results_complete: false,
+            section: 0,
+            lap: 1,
+            local_distance: 0.0,
+            completed_distance: 0.0,
+            continuous_distance: 0.0,
+            position: [0.0; 3],
+            velocity: [0.0; 3],
+            forward: [0.0, 0.0, 1.0],
+            right: [1.0, 0.0, 0.0],
+            up: [0.0, 1.0, 0.0],
+            booster_state: 0,
+            dashboard: Default::default(),
+            speed_kmh: 0.0,
+            gauge_ratio: 0.0,
+            wheel_contact: false,
+            slots: [-1.0; 3],
+            gauge_full: false,
+            slot_reordered: false,
+            slot_window_start_ms: -1.,
+            slot_count: 2,
+            slot_disabled: [false; 3],
+            finished: false,
+            revision: FrameRevision::default(),
+        }
+    }
+}
+
+/// Bounded wall-clock accumulator driving the race engine at its native 2 ms
+/// substep granularity without silently discarding catch-up time.
+#[derive(Clone, Copy, Debug)]
+pub struct SimulationClock {
+    sim_ms: f64,
+    accumulator_ms: f64,
+}
+
+impl SimulationClock {
+    pub const SUBSTEP_MS: f64 = 2.0;
+    pub const MAX_FRAME_ADVANCE_MS: f64 = 100.0;
+
+    pub fn new() -> Self {
+        Self {
+            sim_ms: 0.0,
+            accumulator_ms: 0.0,
+        }
+    }
+
+    pub fn sim_ms(&self) -> f64 {
+        self.sim_ms
+    }
+
+    pub fn accumulator_ms(&self) -> f64 {
+        self.accumulator_ms
+    }
+
+    /// Bounded device-time input for interpolation. Backlog remains in the
+    /// accumulator until it can be submitted to the simulation.
+    pub fn render_remainder_ms(&self) -> f64 {
+        self.accumulator_ms.min(Self::SUBSTEP_MS)
+    }
+
+    /// Accumulate real wall-clock milliseconds and drain whole 2 ms substeps
+    /// up to `MAX_FRAME_ADVANCE_MS` per frame, retaining any remaining backlog
+    /// for subsequent frames rather than dropping elapsed time.
+    pub fn accumulate(&mut self, elapsed_ms: f64) -> Option<f64> {
+        if elapsed_ms.is_finite() && elapsed_ms > 0.0 {
+            self.accumulator_ms += elapsed_ms;
+        }
+        let budget = self.accumulator_ms.min(Self::MAX_FRAME_ADVANCE_MS);
+        let steps = (budget / Self::SUBSTEP_MS).floor();
+        if steps <= 0.0 {
+            return None;
+        }
+        let advance = steps * Self::SUBSTEP_MS;
+        self.accumulator_ms = (self.accumulator_ms - advance).max(0.0);
+        self.sim_ms += advance;
+        Some(self.sim_ms)
+    }
+
+    /// Advance deterministically by a fixed step (used for headless/screenshot settling).
+    pub fn step_fixed(&mut self, dt_ms: f64) -> f64 {
+        if dt_ms.is_finite() && dt_ms > 0.0 {
+            self.sim_ms += dt_ms;
+        }
+        self.sim_ms
+    }
+}
+
+impl Default for SimulationClock {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+const CLIENT_TO_WORLD_TRACK_MATRIX: [f64; 16] = [
+    1.0, 0.0, 0.0, 0.0, //
+    0.0, 0.0, -1.0, 0.0, //
+    0.0, 1.0, 0.0, 0.0, //
+    0.0, 0.0, 0.0, 1.0, //
+];
+
+pub struct NativeSession<E: RaceEngine> {
+    pub engine: E,
+    pub session: u32,
+    pub race: u32,
+    pub total_laps: u32,
+    pub track_scene: u32,
+    pub track_scene_nodes: usize,
+    step_track_scene: bool,
+    request_id: u32,
+    pending_cancel: bool,
+    road_sounds: Vec<Option<String>>,
+    pub last: FrameObservation,
+}
+
+impl<E: RaceEngine> NativeSession<E> {
+    pub fn new(
+        engine: E,
+        session: u32,
+        race: u32,
+        total_laps: u32,
+        spawn_position: [f64; 3],
+        track_scene: u32,
+        track_scene_nodes: usize,
+        step_track_scene: bool,
+        road_sounds: Vec<Option<String>>,
+    ) -> Self {
+        let mut last = FrameObservation::default();
+        last.position = spawn_position;
+        Self {
+            engine,
+            session,
+            race,
+            total_laps,
+            track_scene,
+            track_scene_nodes,
+            step_track_scene,
+            request_id: 0,
+            pending_cancel: false,
+            road_sounds,
+            last,
+        }
+    }
+
+    /// Mark that held engine input should be cancelled on the next advance.
+    pub fn cancel_inputs(&mut self) {
+        self.pending_cancel = true;
+    }
+
+    pub fn has_pending_cancel(&self) -> bool {
+        self.pending_cancel
+    }
+
+    /// Forward a menu pause to the native lifecycle and request a fresh frame.
+    pub(crate) fn toggle_menu_pause(&mut self, now_ms: f64) -> Result<(), String> {
+        let control = [0., now_ms, 0., self.last.time_ms, 0., 1.];
+        let reply = self.engine
+            .race_frame_control_binary(self.session, self.race, &control)
+            .map_err(|err| err.to_string())?;
+        let mut obs = decode_race_reply(&reply)?;
+        obs.velocity = self.last.velocity;
+        let _ = self.engine.race_frame_acknowledge(
+            self.session, self.race, obs.revision.generation, obs.revision.simulation, true,
+        );
+        self.last = obs;
+        Ok(())
+    }
+
+    /// Begin the race lifecycle (countdown → racing).
+    pub fn begin(&mut self) -> Result<(), String> {
+        self.engine
+            .race_lifecycle_command(self.session, self.race, 1, &[])
+            .map_err(|err| err.to_string())?;
+        Ok(())
+    }
+
+    /// Advance one race frame through the shared orchestrator binary hot path,
+    /// acknowledging delivery and recording presentation revision.
+    pub fn advance(
+        &mut self,
+        now_ms: f64,
+        edges: &[InputEdge],
+    ) -> Result<&FrameObservation, String> {
+        if self.step_track_scene && self.track_scene_nodes > 0 {
+            let mut values = Vec::with_capacity(36);
+            values.extend_from_slice(&[self.track_scene_nodes as f64, 0.0, now_ms.max(0.0), 1.0]);
+            values.extend_from_slice(&CLIENT_TO_WORLD_TRACK_MATRIX);
+            values.extend_from_slice(&[
+                1.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                1.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                1.0,
+                0.0,
+                self.last.position[0],
+                self.last.position[1],
+                self.last.position[2],
+                1.0,
+            ]);
+            self.engine
+                .simulation_scene_resource(self.session, self.track_scene, 8, &values)
+                .map_err(|err| err.to_string())?;
+        }
+        self.request_id = self
+            .request_id
+            .checked_add(1)
+            .ok_or("race frame request counter exhausted")?;
+        let cancel = std::mem::take(&mut self.pending_cancel);
+        let mut packet = Vec::with_capacity(3 + edges.len() * 2);
+        packet.push(now_ms);
+        packet.push(if cancel { 1.0 } else { 0.0 }); // cancel held input when reset requested
+        packet.push(0.0); // acknowledged mask
+        for edge in edges {
+            packet.push(f64::from(edge.action));
+            packet.push(if edge.down { 1.0 } else { 0.0 });
+        }
+        let reply = self
+            .engine
+            .race_engine_advance_binary(self.session, self.race, self.request_id, &packet)
+            .map_err(|err| err.to_string())?;
+        let mut obs = decode_race_reply(&reply)?;
+        if obs.finished && obs.revision.generation == self.last.revision.generation {
+            obs.results = obs.results.or(self.last.results);
+        }
+        if let Ok(vel) = self.engine.simulation_read(self.session, 1, 0, 0, 3, 3) {
+            if vel.len() == 3 {
+                obs.velocity = [vel[0], vel[1], vel[2]];
+            }
+        }
+        let _ = self.engine.race_frame_acknowledge(
+            self.session,
+            self.race,
+            obs.revision.generation,
+            obs.revision.simulation,
+            true,
+        );
+        let _ = self.engine.race_engine_present(
+            self.session,
+            self.race,
+            obs.revision.generation,
+            obs.revision.simulation,
+            obs.revision.presentation,
+        );
+        self.last = obs;
+        Ok(&self.last)
+    }
+
+    /// Perform the shared engine's golden restart (reusing the admitted driver
+    /// and returning cleanly to the start grid without recreating physics).
+    pub fn restart(&mut self, now_ms: f64) -> Result<&FrameObservation, String> {
+        let control = [3.0, now_ms, 0.0, now_ms, 0.0];
+        let reply = self
+            .engine
+            .race_frame_control_binary(self.session, self.race, &control)
+            .map_err(|err| err.to_string())?;
+        let mut obs = decode_race_reply(&reply)?;
+        if let Ok(vel) = self.engine.simulation_read(self.session, 1, 0, 0, 3, 3) {
+            if vel.len() == 3 {
+                obs.velocity = [vel[0], vel[1], vel[2]];
+            }
+        }
+        let _ = self.engine.race_frame_acknowledge(
+            self.session,
+            self.race,
+            obs.revision.generation,
+            obs.revision.simulation,
+            true,
+        );
+        self.last = obs;
+        Ok(&self.last)
+    }
+
+    /// Request an in-race checkpoint reset (R key) and schedule cancellation
+    /// of any held engine input on the next advance frame.
+    pub fn request_reset(&mut self, now_ms: f64) -> Result<&FrameObservation, String> {
+        // Reset does not advance the lifecycle. Reuse the effective timestamp
+        // just observed so the reset frame stays on the same display clock.
+        let control = [2.0, now_ms, 1.0, self.last.time_ms, 0.0];
+        let reply = self
+            .engine
+            .race_frame_control_binary(self.session, self.race, &control)
+            .map_err(|err| err.to_string())?;
+        let mut obs = decode_race_reply(&reply)?;
+        if let Ok(vel) = self.engine.simulation_read(self.session, 1, 0, 0, 3, 3) {
+            if vel.len() == 3 {
+                obs.velocity = [vel[0], vel[1], vel[2]];
+            }
+        }
+        let _ = self.engine.race_frame_acknowledge(
+            self.session,
+            self.race,
+            obs.revision.generation,
+            obs.revision.simulation,
+            true,
+        );
+        self.pending_cancel = true;
+        self.last = obs;
+        Ok(&self.last)
+    }
+
+    /// Read the current kart's 4 wheel grounded flags from `a[218..222]` for
+    /// telemetry / driving verification.
+    pub fn wheel_hits(&mut self) -> [bool; 4] {
+        match self.engine.simulation_read(self.session, 1, 0, 0, 218, 4) {
+            Ok(words) if words.len() == 4 => [
+                words[0] != 0.0,
+                words[1] != 0.0,
+                words[2] != 0.0,
+                words[3] != 0.0,
+            ],
+            _ => [false; 4],
+        }
+    }
+
+    /// Build the audio-driving frame from the latest race observation plus
+    /// the audio edges acknowledged by the shared physics planner.
+    pub fn audio_frame(&mut self, total_laps: u32, paused: bool, reset: bool) -> AudioFrame {
+        let mut frame = AudioFrame::from_observation(&self.last, total_laps);
+        frame.paused = paused;
+        frame.reset = reset;
+        if let Ok(raw) = self.engine.race_audio_extract(self.session) {
+            if raw.len() >= 12 {
+                frame.speed = raw[0].max(0.0);
+                frame.collision = raw[1].max(0.0);
+                frame.steering_collision = raw[2].max(0.0);
+                frame.boost_state = raw[3].max(0.0) as u32;
+                frame.drifting = raw[5] != 0.0;
+                let triangle = raw[6];
+                if triangle >= 0.0 && triangle.is_finite() {
+                    if let Some(Some(name)) = self.road_sounds.get(triangle as usize) {
+                        frame.road_sound = Some(name.clone());
+                    }
+                }
+            }
+        }
+        frame
+    }
+
+    /// End the simulation session cleanly.
+    pub fn end(&mut self) {
+        let _ = self.engine.simulation_end(self.session);
+    }
+}
+
+fn decode_race_reply(reply: &[f64]) -> Result<FrameObservation, String> {
+    if reply.len() < 46 {
+        return Err(format!(
+            "truncated race binary reply ({} words)",
+            reply.len()
+        ));
+    }
+    let elapsed_ms = reply[5];
+    let life = &reply[6..21];
+    let action_count = reply[45] as usize;
+    let base = 46 + action_count * 5;
+    if reply.len() < base + 74 {
+        return Err(format!(
+            "truncated projected frame ({} < {})",
+            reply.len(),
+            base + 74
+        ));
+    }
+    let p = &reply[base..];
+    let phase = life[0] as u32;
+    let countdown_step = life[1] as u32;
+    let countdown_seconds = if phase <= 1 {
+        4u32.saturating_sub(countdown_step).clamp(0, 3)
+    } else {
+        0
+    };
+    let mask = p[6] as u32;
+    let finished = phase == 3 || phase == 4 || life[3] > 0.0;
+    let route_lap = (p[9] as u32).max(1);
+    let life_lap = life[6] as u32;
+    Ok(FrameObservation {
+        time_ms: p[5],
+        elapsed_ms: elapsed_ms.max(0.0),
+        phase,
+        countdown_step,
+        countdown_start_ms: openkart_race_hud::presentation::CountdownDisplay::scheduled_start(phase, countdown_step, life[2]),
+        countdown_seconds,
+        best_lap_ms: life[5].max(0.0),
+        results: results_from_actions(&reply[46..base]),
+        results_complete: life[11] != 0.,
+        section: p[8] as u32,
+        lap: life_lap.max(route_lap),
+        local_distance: p[10],
+        completed_distance: p[11],
+        continuous_distance: p[12],
+        position: [p[13], p[14], p[15]],
+        velocity: [0.0; 3],
+        forward: [p[16], p[17], p[18]],
+        right: [p[19], p[20], p[21]],
+        up: [p[22], p[23], p[24]],
+        booster_state: p[31] as u32,
+        dashboard: projected_dashboard(p, mask),
+        speed_kmh: p[40].max(0.0),
+        gauge_ratio: p[41].clamp(0.0, 1.0),
+        wheel_contact: (mask & 1) != 0,
+        slots: [p[47], p[48], p[49]],
+        gauge_full: mask & (1 << 22) != 0,
+        slot_reordered: mask & (1 << 20) != 0,
+        slot_window_start_ms: p[50],
+        slot_count: (p[7] as u32).clamp(1, 3),
+        slot_disabled: [
+            (mask & (1 << 23)) != 0,
+            (mask & (1 << 24)) != 0,
+            (mask & (1 << 25)) != 0,
+        ],
+        finished,
+        revision: FrameRevision {
+            generation: p[2] as u32,
+            simulation: p[3] as u32,
+            presentation: p[4] as u32,
+        },
+    })
+}
+
+pub(super) fn results_from_actions(
+    actions: &[f64],
+) -> Option<openkart_race_hud::orchestrator::RaceResults> {
+    actions
+        .chunks_exact(5)
+        .find(|action| action[0] == 13.)
+        .map(|action| openkart_race_hud::orchestrator::RaceResults {
+            finish_ms: action[1],
+            whole_race_best_ms: action[3],
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn simulation_clock_preserves_all_elapsed_time_across_high_refresh_and_hitches() {
+        let mut clock = SimulationClock::new();
+        // 144 Hz: 144 frames * (1000 / 144) ms = 1000 ms wall time.
+        let frame_144hz = 1000.0 / 144.0;
+        for _ in 0..144 {
+            let _ = clock.accumulate(frame_144hz);
+        }
+        let total = clock.sim_ms() + clock.accumulator_ms();
+        assert!((total - 1000.0).abs() < 1e-9, "dropped wall time: {total}");
+        assert!(clock.accumulator_ms() < SimulationClock::SUBSTEP_MS);
+        assert_eq!(clock.render_remainder_ms(), clock.accumulator_ms());
+
+        // 180 ms slow-frame hitch: capped to 100 ms in one frame, remaining 80 ms carried forward.
+        let mut hitch = SimulationClock::new();
+        assert_eq!(hitch.accumulate(180.0), Some(100.0));
+        assert!((hitch.accumulator_ms() - 80.0).abs() < 1e-9);
+        assert_eq!(hitch.render_remainder_ms(), SimulationClock::SUBSTEP_MS);
+        assert_eq!(hitch.accumulate(16.0), Some(196.0));
+        assert!(hitch.accumulator_ms() < 1e-9);
+    }
+}
+
+// Fixed projected-frame prefix, validated by decode_race_reply.
+fn projected_dashboard(p: &[f64], mask: u32) -> openkart_race_hud::tachometer::Input {
+    use openkart_race_hud::tachometer::{Collision, Exceed, Input};
+    let flag = |n: u32| mask & (1u32 << n) != 0;
+    Input {
+        frame_tick_ms: p[5] as u32,
+        source_tick_ms: p[5] as u32,
+        state_code: p[31] as u32,
+        display_speed: p[40].max(0.),
+        main_ratio: p[41],
+        instant_ratio: p[42],
+        wall_compensation_event_id: p[43] as u32,
+        instant_interpolation_ms: p[44],
+        team_ratio: p[45],
+        team_booster: flag(7),
+        auto_charge_low_speed: p[51],
+        inc_gauge: flag(9),
+        draft_on: flag(10),
+        animation_state: p[52] as u32,
+        dual_booster_mode: p[53] as u32,
+        dual_booster_state: Some(p[54] as u32),
+        booster_unlimited: p[55] as f32 == 1.,
+        team_settled_at_ms: p[56] as u32,
+        collision: Collision {
+            crash: flag(11),
+            charging: flag(12),
+            timer_enabled: flag(13),
+            collision_anchor_ms: p[57] as u32,
+            refill_anchor_ms: p[58] as u32,
+            cooldown_ms: p[59] as u32,
+        },
+        exceed: Exceed {
+            active: flag(1),
+            usable: flag(14),
+            full: flag(15),
+            usable_threshold_ratio: Some(p[60]),
+        },
+        wall_clock_ms: p[5] as u32,
+        charger: openkart_race_hud::tachometer::ChargeInput {
+            count: p[61] as u32,
+            capacity: p[62] as u32,
+            active: flag(16),
+            duration_ms: p[63] as u32,
+        },
+        normal_booster: flag(17).then_some((p[64] as u32, p[65] as u32)),
+        ..Input::default()
+    }
+}

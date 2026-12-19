@@ -1,0 +1,243 @@
+# CLI Reference
+
+The `openkart` executable is a native Rust command-line tool. It manages the
+persistent YAML config, discovers assets in a user-supplied local `Data`
+directory, resolves selectors to asset IDs, and starts either a native desktop
+race or a deterministic headless run.
+
+## Synopsis
+
+```text
+openkart [--config <PATH>] run [OPTIONS]
+openkart [--config <PATH>] [OPTIONS]                  # shorthand for `run`
+openkart [--config <PATH>] list <tracks|karts|characters> [OPTIONS]
+openkart [--config <PATH>] config init --client <PATH> [OPTIONS]
+openkart [--config <PATH>] config show
+openkart [--config <PATH>] config path
+openkart --help
+openkart --version
+```
+
+`--config <PATH>` is a global option and may appear before or after a
+subcommand. `openkart` with no arguments prints help and exits with the clap
+usage code.
+
+## Global options and config lookup
+
+| Option | Meaning |
+| --- | --- |
+| `--config <PATH>` | Use this YAML config file instead of the default. |
+| `-h`, `--help` | Print help and exit `0`. |
+| `-V`, `--version` | Print version and exit `0`. |
+
+The active config path is resolved in this order:
+
+1. `--config <PATH>`
+2. `OPENKART_CONFIG` environment variable (when non-empty)
+3. `~/.openkart/config.yaml` (or `%USERPROFILE%\.openkart\config.yaml` on Windows)
+
+Config values are resolved as **CLI flags > config file > built-in defaults**.
+Relative `client` paths in the YAML file are resolved against the directory
+containing the config file. See the
+[configuration guide](../tutorial/configuration.md) for every YAML key and
+default.
+
+## `openkart run`
+
+Runs a race from the local pack. `openkart [OPTIONS]` without a subcommand is
+the same as `openkart run [OPTIONS]`.
+
+```sh
+openkart run --track YOUR_TRACK --kart YOUR_KART --character YOUR_CHARACTER
+openkart --speed s2 --mode infinite-boost --controls wasd
+openkart run --headless --ticks 300 --track YOUR_TRACK
+```
+
+| Option | Value | Default / fallback | Meaning |
+| --- | --- | --- | --- |
+| `--region <REGION>` | Pack resource locale | Config `region`, then `auto` | Selects localized HUD assets, countdown, and display names. Classic speed grades use `kr-retro` for Korean locale and `cn-retro` otherwise. Modern grades use `cn`. |
+| `--client <PATH>` | Local `Data` directory | Config `client` | Directory containing `aaa.pk` and its archives. Reads in place, read-only. |
+| `--track <ID_OR_NAME>` | Asset ID (case-insensitive) or localized display name | Config `defaults.track`, else first local track | Track selector. |
+| `--kart <ID_OR_NAME>` | Asset ID or localized display name | Config `defaults.kart`, else first local kart | Kart selector. |
+| `--character <ID_OR_NAME>` | Asset ID or localized display name | Config `defaults.character`, else first local character | Character selector. |
+| `--speed <GRADE>` | `standard`, `s0`, `s1`, `s2`, `s3`, `s4`, `s5`, `infinite`, `s8`, `rookie`, `beginner`, `l3`, `l2`, `l1`, `pro` (case-insensitive) | Config `defaults.speed`, else auto-selected from pack | Speed grade. Modern packs expose `standard`, `s0`–`s5`, `infinite`, `s8` (`cn` channel); classic packs expose `rookie`, `beginner`, `l3`, `l2`, `l1`, `pro` (region-aware: `kr-retro` for Korean packs, `cn-retro` otherwise; P872 selectors `1`–`4` can use a local stock table). |
+| `--mode <MODE>` | `time-attack`, `infinite-boost` (case-insensitive; `speed-solo`, `speed-team`, `item-solo`, `item-team`, RP, and item/bokbulbok modes are currently rejected as unimplemented) | Config `defaults.mode`, else `time-attack` | Race mode. |
+| `--ghost <VALUE>` | `off`, `best`, or a `<PATH.ksv>` file | Config `defaults.ghost`, else `off` | Ghost policy. `best` loads/records the local best ghost at `~/.openkart/ghosts/<pack-layout>/<track>/<speed>/<laps>/<mode>/best.ksv` (override the root with `OPENKART_GHOST_DIR`). Explicit KSV playback validates available track and speed metadata against the race. |
+| `--controls <PROFILE>` | Named profile from `controls.profiles` | Config `controls.active`, else `default` | Select a control profile for this run. |
+| `--laps <N>` | Integer `>= 1` | Read from the track asset (fallback `3`) | One-off lap-count override. Never stored in YAML. |
+| `--p872-stock <PATH>` | Authorized local stock JSON | none | Supplies exact stock overrides for P872 `beginner`, `l3`, `l2`, and `l1`. See the [input format](p872-stock.md). |
+| `--headless` | flag | off | Run the fixed-tick simulation with scripted full throttle and no window or GPU. |
+| `--ticks <N>` | Integer `>= 1` | `300` | Maximum headless ticks, including countdown. Requires `--headless`. |
+| `--screenshot <PATH>` | PNG output path | none | Save the first native GPU frame as PNG, print render diagnostics to stderr, and exit. Conflicts with `--headless`. |
+
+Behaviour notes:
+
+- If a selector is omitted and absent from the config file, OpenKart uses the
+  first available asset of that kind in the local pack. If the pack has no
+  assets of that kind, it exits with an error.
+- Selectors are matched against asset IDs case-insensitively, then against
+  localized display names case-insensitively. Unknown selectors report local
+  examples and point to `openkart list`.
+- P872 stock speeds use the client's `BodyParam` and shared speed baseline when
+  there is no matching local stock row. The CLI warns, reports
+  `physics_source: "p872_client_baseline"`, and disables ghost and best record
+  access for that race. A matching local row reports
+  `physics_source: "p872_local_stock"`.
+- Headless mode applies full throttle after the countdown and advances the
+  deterministic simulation clock by 16 ms per driving tick. It exits with
+  `finished` when the route finishes or `tick_limit` when the tick budget is
+  exhausted.
+- A desktop run opens a native window (`video.width` × `video.height` from the
+  config, default `1280` × `720`) and drives the simulation with a wall-clock
+  accumulator in 2 ms fixed physics substeps (capped at 100 ms per frame while
+  retaining catch-up backlog). `Escape` closes the window. `--screenshot` exits
+  after the first captured frame.
+- Desktop runs load the track's authored BGM and race cues from the local pack
+  and play them through the system default output device according to the
+  `audio.*` settings; `--headless` and `--screenshot` never open an audio
+  device, and a missing output device degrades silently.
+- Unimplemented native runtime features are rejected explicitly with actionable
+  errors rather than silently ignored: team/item/speed-solo/RP/bokbulbok race
+  modes. `video.antialiasing` supports `off`, `fxaa`, and `smaa`; `--ghost best`
+  and explicit `.ksv` paths are real playback/recording modes, and missing or
+  corrupt `.ksv` files fail loudly with the file path.
+- Desktop control profiles, speed grades, supported modes, video settings, and
+  YAML templates are documented in
+  [tutorial/configuration.md](../tutorial/configuration.md).
+
+## `openkart list`
+
+```sh
+openkart list tracks     [--client <PATH>] [--region <REGION>] [--search <QUERY>] [--json]
+openkart list karts      [--client <PATH>] [--region <REGION>] [--search <QUERY>] [--json]
+openkart list characters [--client <PATH>] [--region <REGION>] [--search <QUERY>] [--json]
+```
+
+Lists every asset discovered in the local pack. Nothing is hardcoded in the
+binary: IDs are scanned from the `Data` directory and localized names are read
+from the string and item tables inside that pack when available.
+
+| Option | Meaning |
+| --- | --- |
+| `--client <PATH>` | Local `Data` directory. Falls back to config `client`. |
+| `--region <REGION>` | Locale for display names. Falls back to config `region`, then `auto`. |
+| `--search <QUERY>` | Case-insensitive substring filter matching asset IDs and localized display names. |
+| `--json` | Print a machine-readable JSON array instead of aligned text rows. |
+
+Human output prints one asset per line. When a localized display name exists it
+is printed after the ID, aligned to the widest ID in the result; otherwise the
+row contains the ID only. Results are sorted by ID.
+
+With `--json`, stdout is a single-line JSON array of objects:
+
+```json
+[{"id":"your_asset_id","name":"Localized display name"}]
+```
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `id` | string | Canonical asset ID discovered in the local pack. |
+| `name` | string or `null` | Localized display name from the pack's own tables, or `null` when unavailable. |
+
+Region values are case-insensitive. `auto` detects the locale from the pack.
+For `cn`, `kr`, `tw`, `en`, and `zz`, OpenKart checks the selected locale
+first, followed by shared (`@zz`) and unlocalized files.
+
+## `openkart config`
+
+| Command | Behavior |
+| --- | --- |
+| `openkart config init --client <PATH> [--track <ID>] [--kart <ID>] [--character <ID>] [--force]` | Writes the active config file, creating parent directories. Stores the client path as an absolute path. Refuses to overwrite an existing file unless `--force` is passed. |
+| `openkart config show` | Prints the active config path and all resolved values (config values merged with built-in defaults) as YAML. Also works when the file does not exist yet. |
+| `openkart config path` | Prints the active config file path and nothing else. |
+
+`config init` options:
+
+| Option | Required | Meaning |
+| --- | --- | --- |
+| `--client <PATH>` | yes | Local `Data` directory. Must not be empty. Relative paths are stored as absolute paths. |
+| `--region <REGION>` | no | Write the top-level `region` setting. Defaults to `auto` for a new file and keeps the existing region with `--force` when omitted. |
+| `--track <ID>` | no | Default track selector. |
+| `--kart <ID>` | no | Default kart selector. |
+| `--character <ID>` | no | Default character selector. |
+| `--force` | no | Overwrite an existing config file. |
+| `--config <PATH>` | no (global) | Write to a specific config path instead of the default. |
+
+All other persistent settings (`speed`, `mode`, `ghost`, `video`, `audio`,
+`controls`) are edited directly in the YAML file; see the
+[configuration guide](../tutorial/configuration.md). In the current native
+runtime, `audio.*` settings default to enabled (`bgm_enabled: true`,
+`fx_enabled: true`, `road_sound: true`, `bgm_volume: 0.7`, `fx_volume: 0.8`);
+volumes must be finite numbers in `0.0`–`1.0` or the config is rejected,
+`video.antialiasing` supports `off`, `fxaa`, and `smaa`, `defaults.mode`
+supports `time-attack` and `infinite-boost`, and `defaults.ghost` supports
+`off`, `best`, and `.ksv` paths. Laps are not a YAML setting and can only be
+overridden per run with `--laps`.
+
+## Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| `0` | Success: race completed or reached its headless tick limit, list/config command succeeded, or `--help` / `--version` was printed. |
+| `1` | Runtime, configuration, pack, or selection error. Examples: missing client, unreadable `aaa.pk`, malformed YAML, invalid YAML value, unknown profile/asset selector, missing asset files, missing or corrupt ghost file, or passing `--ticks` without `--headless`. The error is printed to stderr with an `openkart: ` prefix. |
+| `2` | Command-line usage error reported by argument parsing: unknown subcommand or flag, missing option value, invalid enum value or numeric range (for example `--laps 0` or `--ticks 0`), or conflicting flags (for example `--headless` with `--screenshot`). Clap prints usage to stderr. |
+
+Successful command output goes to stdout. Errors and diagnostics go to stderr,
+so scripts can capture stdout without mixing in log lines.
+
+## Headless JSON output schema
+
+With `--headless`, the last line on stdout is one compact JSON object. The same
+summary shape is printed by the desktop runner when the window exits.
+
+```json
+{"outcome":"tick_limit","track":"YOUR_TRACK","kart":"YOUR_KART","character":"YOUR_CHARACTER","laps":3,"completed_laps":0,"section":0,"ticks":300,"elapsed_ms":1808,"position":[0.0,0.0,0.0],"velocity":[0.0,0.0,0.0],"distance":0.0}
+```
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `outcome` | string enum | `finished` when the route finishes, `tick_limit` when the headless tick budget is reached, or `quit` when a desktop session is closed by the user. Headless runs emit `finished` or `tick_limit`. |
+| `track` | string | Resolved track asset ID. |
+| `kart` | string | Resolved kart asset ID. |
+| `character` | string | Resolved character asset ID. |
+| `laps` | integer | Effective lap count for the run (track value, or `--laps` override). |
+| `completed_laps` | integer | Completed laps, capped at `laps`. |
+| `section` | integer | Current route section index. |
+| `ticks` | integer | Total ticks processed, including countdown ticks. |
+| `elapsed_ms` | integer | Driving time in milliseconds, excluding countdown (driving ticks × `16` in headless mode; accumulated 2 ms substep time in desktop mode). |
+| `position` | array of 3 numbers | World-space `[x, y, z]` kart position. |
+| `velocity` | array of 3 numbers | World-space `[x, y, z]` velocity. |
+| `distance` | number | Continuous course distance along the route. |
+
+Example: a 300-tick headless run on a track whose countdown is 187 ticks
+processes `113` driving ticks, so `elapsed_ms` is `1808` (`113 × 16`), while
+`ticks` remains `300`. Consumers should parse stdout as JSON and ignore unknown
+additional keys for forward compatibility.
+
+## Examples
+
+```sh
+# Configure once
+openkart config init --client /path/to/Data
+
+# Inspect the pack live
+openkart list tracks --json
+openkart list karts --search YOUR_QUERY
+
+# Run with defaults from the config file
+openkart run
+
+# Override selectors and options for one run
+openkart run \
+  --track YOUR_TRACK --kart YOUR_KART --character YOUR_CHARACTER \
+  --speed standard --mode time-attack --ghost off --controls wasd --laps 3
+
+# Deterministic headless run for scripts
+openkart --config /path/to/config.yaml run \
+  --client /path/to/Data --track YOUR_TRACK --kart YOUR_KART \
+  --character YOUR_CHARACTER --headless --ticks 300
+
+# Capture the first native GPU frame and exit
+openkart run --track YOUR_TRACK --kart YOUR_KART --character YOUR_CHARACTER \
+  --screenshot frame.png
+```
