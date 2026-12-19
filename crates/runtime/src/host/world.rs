@@ -6,6 +6,7 @@
 use crate::{
     assets::{shared_kart_folder, Client},
     host::{
+        audio::{load_track_metadata, MUSIC_THEMES},
         bootstrap::BootstrappedRace,
         ghost::{GhostPlayback, GhostSampler},
         hud::HudRenderer,
@@ -34,7 +35,8 @@ use openkart_renderer::{
 };
 use openkart_resources::scene_settings;
 use openkart_resources::track_config::{
-    p2626_advertisement_directories, P2626_ADVERTISEMENT_CONFIG,
+    p2626_advertisement_directories, p3563_advertisement_directories, P2626_ADVERTISEMENT_CONFIG,
+    P3563_ADVERTISEMENT_COMMON, P3563_ADVERTISEMENT_GENERAL,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -414,6 +416,137 @@ fn apply_settlement(
 mod tests {
     use super::*;
     use openkart_race_hud::{finish::FinishFrame, orchestrator::RaceResults};
+
+    #[test]
+    #[ignore = "requires OPENKART_TEST_P3563_DATA"]
+    fn abyss_hairpin_resolves_authored_pirate_textures() -> Result<(), String> {
+        let path = std::path::PathBuf::from(
+            std::env::var_os("OPENKART_TEST_P3563_DATA").ok_or("set OPENKART_TEST_P3563_DATA")?,
+        );
+        let mut client = Client::open_with_region(&path, crate::Region::Cn)?;
+        let track = client.read_track("abyss_R02")?;
+        let root = parent(&track.path)?;
+        let directories = track_texture_directories(&mut client, root, "abyss_R02", false)?;
+        for name in ["pira_arrowf01", "pira_bfence", "pira_woodfence"] {
+            let candidates = scene_texture_candidates(name, &directories, true);
+            let (path, bytes) = client
+                .find_first(&candidates)?
+                .ok_or_else(|| format!("abyss_R02 is missing {name}"))?;
+            assert!(path.starts_with("theme_/pirate/texture/"), "{path}");
+            decode_texture(&path, &bytes).map_err(|error| format!("{path}: {error}"))?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires OPENKART_TEST_P3563_DATA"]
+    fn abyss_hairpin_resolves_authored_advertisements() -> Result<(), String> {
+        let path = std::path::PathBuf::from(
+            std::env::var_os("OPENKART_TEST_P3563_DATA").ok_or("set OPENKART_TEST_P3563_DATA")?,
+        );
+        let mut client = Client::open_with_region(&path, crate::Region::Cn)?;
+        let directories =
+            track_texture_directories(&mut client, "track_/abyss_R02", "abyss_R02", false)?;
+        for name in [
+            "ad_board_a",
+            "ad_board_b",
+            "ad_board_c",
+            "ad_fence_a",
+            "ad_fence_b",
+            "ad_fence_c",
+            "ad_start",
+        ] {
+            let candidates = scene_texture_candidates(name, &directories, true);
+            let (path, bytes) = client
+                .find_first(&candidates)?
+                .ok_or_else(|| format!("abyss_R02 is missing {name}"))?;
+            assert_eq!(path, format!("zeta_/cn/ppl/ingame/tomb/village/{name}.png"));
+            decode_texture(&path, &bytes).map_err(|error| format!("{path}: {error}"))?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires OPENKART_TEST_P3563_DATA"]
+    fn abyss_hairpin_road_support_and_wall_contact() -> Result<(), String> {
+        use crate::{Race, RaceOptions, Region};
+
+        let path = std::path::PathBuf::from(
+            std::env::var_os("OPENKART_TEST_P3563_DATA").ok_or("set OPENKART_TEST_P3563_DATA")?,
+        );
+        let mut race = Race::load_with_equipment(
+            &path,
+            "abyss_R02",
+            "dragon_redV1",
+            "bazzi_bumblebee",
+            RaceOptions::new(10),
+            Region::Cn,
+            None,
+        )?
+        .into_headless_session()?;
+        for tick in 1..=450 {
+            race.advance(f64::from(tick * 16), &[])?;
+        }
+        assert_eq!(race.last.phase, 2);
+        // Inject the reproduction pose into the resident kart's position,
+        // linear/angular velocity and right/forward/up columns.
+        let position = [197.1, 92.139_221, -588.225];
+        let velocity = [0., 0., 0.];
+        let forward = [-0.354, 0., -0.935];
+        let right = [-0.935, 0., 0.354];
+        let up = [0., 1., 0.];
+        let write_pose = |race: &mut crate::NativeSession<openkart_renderer::HeadlessRaceHost>,
+                          position: [f64; 3],
+                          velocity: [f64; 3],
+                          right: [f64; 3],
+                          forward: [f64; 3]| {
+            let values: Vec<_> = [position, velocity, [0.; 3], right, forward, up]
+                .into_iter()
+                .flatten()
+                .collect();
+            race.engine
+                .simulation_write(race.session, 1, 0, 0, 0, &values)
+                .map_err(|error| error.to_string())
+        };
+        write_pose(&mut race, position, velocity, right, forward)?;
+        for tick in 451..=470 {
+            let state = race.advance(f64::from(tick * 16), &[])?;
+            assert!((state.position[1] - position[1]).abs() < 0.02);
+            assert!(!state.reset_kart_action);
+            assert_eq!(race.wheel_hits(), [true; 4]);
+        }
+
+        write_pose(
+            &mut race,
+            [197.1, 92.139_221, -589.],
+            [0., 0., 35.],
+            [1., 0., 0.],
+            [0., 0., 1.],
+        )?;
+        for tick in 471..=505 {
+            let state = race.advance(f64::from(tick * 16), &[])?;
+            assert!(state.position[2] < -585., "{:?}", state.position);
+        }
+        assert!(race.last.velocity[2] <= 0., "{:?}", race.last.velocity);
+
+        // The actual reset surface is between the two approach lanes,
+        // farther along the hairpin. Its authored contact must still recover.
+        write_pose(
+            &mut race,
+            [198., 95.018_044, -646.],
+            [0.; 3],
+            [-1., 0., 0.],
+            [0., 0., -1.],
+        )?;
+        let mut reset = false;
+        for tick in 506..=635 {
+            reset |= race.advance(f64::from(tick * 16), &[])?.reset_kart_action;
+        }
+        assert!(reset, "the original reset surface did not trigger recovery");
+        assert!((race.last.position[2] + 646.).abs() > 10.);
+        race.end();
+        Ok(())
+    }
 
     #[test]
     fn minimap_uses_primary_paint_even_when_rank_color_differs() {
@@ -1960,13 +2093,30 @@ pub(crate) fn track_texture_directories(
         .next()
         .unwrap_or_default()
         .trim_end_matches(|ch: char| ch.is_ascii_digit());
-    let mut directories = vec![
-        track_root.to_owned(),
-        format!("theme_/{theme}/texture"),
-        format!("theme/{theme}/texture"),
-        "theme_/common/texture".into(),
-        "theme/common/texture".into(),
-    ];
+    let mut metadata_issues = Vec::new();
+    let metadata = load_track_metadata(client, track_id, &mut metadata_issues);
+    if diagnostics {
+        for issue in metadata_issues {
+            eprintln!("capture track texture metadata: {issue}");
+        }
+    }
+    let mut directories = vec![track_root.to_owned()];
+    let texture_themes = metadata.tex_theme.as_deref().unwrap_or_default();
+    // The course's additional texture themes are ordered fallbacks between
+    // the primary theme and the common bank.
+    for name in std::iter::once(theme)
+        .chain(
+            texture_themes
+                .split('|')
+                .filter(|name| MUSIC_THEMES.contains(name)),
+        )
+        .chain(std::iter::once("common"))
+    {
+        let directory = format!("theme_/{name}/texture");
+        if !directories.contains(&directory) {
+            directories.extend([directory, format!("theme/{name}/texture")]);
+        }
+    }
     let ads = advertisement_directories(client, theme)?;
     if diagnostics && client.is_p2626() {
         eprintln!("capture P2626 advertisement directories {ads:?}");
@@ -1976,6 +2126,22 @@ pub(crate) fn track_texture_directories(
 }
 
 fn advertisement_directories(client: &mut Client<'_>, theme: &str) -> Result<Vec<String>, String> {
+    if client.is_p3563() {
+        let general = client
+            .find_exact(P3563_ADVERTISEMENT_GENERAL)?
+            .filter(|file| file.authoritative);
+        let common = client
+            .find_exact(P3563_ADVERTISEMENT_COMMON)?
+            .filter(|file| file.authoritative);
+        if let (Some(general), Some(common)) = (general, common) {
+            let general = openkart_resources::binary_xml(&mut openkart_resources::Reader::new(
+                &general.bytes,
+                1_000_000,
+            ))?;
+            let common = openkart_resources::text_archive_xml(&common.bytes)?;
+            return p3563_advertisement_directories(&general, &common, theme);
+        }
+    }
     if client.is_p2626() {
         let source = client
             .find_exact(P2626_ADVERTISEMENT_CONFIG)?

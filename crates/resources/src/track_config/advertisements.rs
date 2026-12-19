@@ -2,6 +2,8 @@ use super::{attr, boolean, list, text, Result, Value};
 
 const PPL_ROOT: &str = "zeta_/cn/ppl";
 pub const P2626_ADVERTISEMENT_CONFIG: &str = "zeta_/cn/ppl/ppl.xml";
+pub const P3563_ADVERTISEMENT_GENERAL: &str = "zeta_/cn/ppl/ppl.bml";
+pub const P3563_ADVERTISEMENT_COMMON: &str = "etc_/ppl.xml";
 
 fn segment(value: &str) -> Result<&str> {
     if !value.is_empty()
@@ -15,11 +17,7 @@ fn segment(value: &str) -> Result<&str> {
     }
 }
 
-/// Offline selection for the admitted P2626 CN archive. Its default assets
-/// use their own canonical prefix. The shipped world row can stand in for an
-/// omitted default row: their entire archived in-game asset trees are equal.
-pub fn p2626_advertisement_directories(config: &Value, theme: &str) -> Result<Vec<String>> {
-    let theme = segment(theme)?;
+fn ingame_group(config: &Value) -> Result<&Value> {
     if config["name"] != "pplGeneral" {
         return Err("Expected pplGeneral advertisement configuration".into());
     }
@@ -29,7 +27,14 @@ pub fn p2626_advertisement_directories(config: &Value, theme: &str) -> Result<Ve
             return Err("Multiple ingame advertisement groups".into());
         }
     }
-    let ingame = ingame.ok_or("Missing ingame advertisement group")?;
+    ingame.ok_or_else(|| "Missing ingame advertisement group".into())
+}
+
+/// Offline selection for the admitted P2626 CN archive. Its default assets
+/// use their own canonical prefix. The shipped world row can stand in for an
+/// omitted default row: their entire archived in-game asset trees are equal.
+pub fn p2626_advertisement_directories(config: &Value, theme: &str) -> Result<Vec<String>> {
+    let ingame = ingame_group(config)?;
     let mut default = None;
     let mut world = None;
     for entry in list(&ingame["children"]) {
@@ -45,7 +50,33 @@ pub fn p2626_advertisement_directories(config: &Value, theme: &str) -> Result<Ve
     if default.or(world) != Some(true) {
         return Err("Missing enabled offline advertisement row".into());
     }
-    let mut directories = vec![format!("{PPL_ROOT}/ingame/default/{theme}")];
+    theme_directories(config, "default", theme)
+}
+
+/// P3563 selects the single authored in-game campaign and reads the theme
+/// substitutions from its separate common configuration.
+pub fn p3563_advertisement_directories(
+    general: &Value,
+    common: &Value,
+    theme: &str,
+) -> Result<Vec<String>> {
+    if common["name"] != "pplCommon" {
+        return Err("Expected pplCommon advertisement configuration".into());
+    }
+    let [entry] = list(&ingame_group(general)?["children"]) else {
+        return Err("Expected a single in-game advertisement campaign".into());
+    };
+    if !boolean(entry, "enable")? {
+        return Err("In-game advertisement campaign is disabled".into());
+    }
+    let folder = attr(entry, "folderName", true)?.ok_or("Missing advertisement folder")?;
+    theme_directories(common, folder, theme)
+}
+
+fn theme_directories(config: &Value, folder: &str, theme: &str) -> Result<Vec<String>> {
+    let mount = format!("{PPL_ROOT}/ingame/{}", segment(folder)?);
+    let theme = segment(theme)?;
+    let mut directories = vec![format!("{mount}/{theme}")];
     if let Some(alternates) = list(&config["children"])
         .iter()
         .find(|row| text(&row["name"]) == "altTheme")
@@ -61,7 +92,7 @@ pub fn p2626_advertisement_directories(config: &Value, theme: &str) -> Result<Ve
                 None
             };
             if let Some(other) = other.filter(|other| *other != theme) {
-                directories.push(format!("{PPL_ROOT}/ingame/default/{}", segment(other)?));
+                directories.push(format!("{mount}/{}", segment(other)?));
                 break;
             }
         }
@@ -155,5 +186,44 @@ mod tests {
             "village",
         )
         .is_ok());
+    }
+
+    #[test]
+    fn p3563_uses_the_active_campaign_and_common_theme_fallback() {
+        let general = node("pplGeneral", &[], vec![group(&[("tomb", "true")])]);
+        let common = node(
+            "pplCommon",
+            &[],
+            vec![node(
+                "altTheme",
+                &[],
+                vec![node(
+                    "theme",
+                    &[("orgTheme", "abyss"), ("altTheme", "village")],
+                    vec![],
+                )],
+            )],
+        );
+        assert_eq!(
+            p3563_advertisement_directories(&general, &common, "abyss").unwrap(),
+            [
+                "zeta_/cn/ppl/ingame/tomb/abyss",
+                "zeta_/cn/ppl/ingame/tomb/village",
+            ]
+        );
+        assert_eq!(
+            p3563_advertisement_directories(&general, &common, "village").unwrap(),
+            ["zeta_/cn/ppl/ingame/tomb/village"]
+        );
+        assert!(p3563_advertisement_directories(
+            &node(
+                "pplGeneral",
+                &[],
+                vec![group(&[("tomb", "true"), ("world", "true")])],
+            ),
+            &common,
+            "abyss",
+        )
+        .is_err());
     }
 }
