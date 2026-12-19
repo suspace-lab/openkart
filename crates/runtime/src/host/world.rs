@@ -617,7 +617,7 @@ impl WorldScene {
             }
             match pass {
                 FramePass::Hud { .. } => {
-                    self.hud.prepare(renderer, client, obs, frame.hud, time_ms, metrics, total_laps)?;
+                    self.hud.prepare(renderer, client, obs, &frame, time_ms, metrics, total_laps)?;
                     self.hud.prepare_classic_rider(
                         renderer,
                         (self.view, self.driver_actor),
@@ -631,7 +631,7 @@ impl WorldScene {
                 }
                 FramePass::NativeUi { .. } => {
                     if !hud_prepared {
-                        self.hud.prepare(renderer, client, obs, frame.hud, time_ms, metrics, total_laps)?;
+                        self.hud.prepare(renderer, client, obs, &frame, time_ms, metrics, total_laps)?;
                     }
                     self.hud.emit_tree(self.target, &mut commands, &mut floats, &mut semantics);
                 }

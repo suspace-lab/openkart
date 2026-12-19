@@ -25,7 +25,9 @@ use openkart_race_hud::{
     scene::{minimap_rect, scene_updates, MarkerPose, MinimapFrame, SceneUpdate},
     DisplayLayout, HudGroup, HudInput, HudStyle, RaceHud, Rect,
 };
-use openkart_renderer::{resources::ResourceAsset, BevyRenderer, RuntimeError};
+use openkart_renderer::{
+    race_frame_presentation::NormalRaceFrame, resources::ResourceAsset, BevyRenderer, RuntimeError,
+};
 use openkart_resources::{binary_xml, text_xml, Reader};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -148,6 +150,7 @@ pub struct HudRenderer {
     ui: Option<UiHud>,
     ghost_owner: Option<u32>,
     boost: Option<BoostHud>,
+    last_gauge_full_revision: Option<u32>,
     classic_start: Option<scene::ClassicAction>,
     classic_finish: Option<scene::ClassicAction>,
     classic_rider: Option<ClassicRider>,
@@ -294,6 +297,7 @@ impl HudRenderer {
             ui: Some(ui),
             ghost_owner: None,
             boost,
+            last_gauge_full_revision: None,
             classic_start,
             classic_finish,
             classic_rider: None,
@@ -309,12 +313,14 @@ impl HudRenderer {
         renderer: &mut BevyRenderer,
         client: &mut Client<'_>,
         obs: &FrameObservation,
-        presentation: HudPresentation,
+        frame: &NormalRaceFrame,
         time_ms: f64,
         metrics: ViewportMetrics,
         total_laps: u32,
     ) -> Result<(), String> {
+        let presentation = frame.hud;
         let mut request_gauge_full = false;
+        let gauge_full_revision = obs.gauge_full_after(self.last_gauge_full_revision);
         if let Some(start) = &mut self.classic_start {
             start.update_start(renderer, presentation)?;
         }
@@ -322,7 +328,18 @@ impl HudRenderer {
             finish.update_finish(renderer, presentation)?;
         }
         if let Some(ui) = &mut self.ui {
-            request_gauge_full = ui.update(renderer, client, obs, presentation, metrics, total_laps)?;
+            request_gauge_full = ui.update(
+                renderer,
+                client,
+                obs,
+                presentation,
+                metrics,
+                total_laps,
+                gauge_full_revision.is_some(),
+            )?;
+            if request_gauge_full && self.boost.is_none() {
+                self.last_gauge_full_revision = gauge_full_revision;
+            }
             if let Some(minimap) = &mut self.minimap {
                 if let Some(bounds) = ui.minimap_bounds {
                     minimap.window_rect = bounds;
@@ -340,12 +357,10 @@ impl HudRenderer {
                 up: obs.up,
             },
         });
-        for update in scene_updates(
-            self.boost.as_ref().map(|boost| boost.group_id),
-            request_gauge_full,
-            minimap,
-            time_ms,
-        ) {
+        let boost = self.boost.as_ref().map(|boost| boost.group_id);
+        // Surface retries can redraw the accepted frame without its interpolation remainder.
+        let boost_time_ms = frame.world_time_ms(0.).max(0.);
+        for update in scene_updates(boost, request_gauge_full, minimap, time_ms) {
             match update {
                 SceneUpdate::Markers {
                     group,
@@ -358,9 +373,15 @@ impl HudRenderer {
                     group,
                     operation,
                     time_ms,
-                } => renderer
-                    .hud_scene_command(group, operation, time_ms, 0.0)
-                    .map_err(msg)?,
+                } => {
+                    let time_ms = if Some(group) == boost { boost_time_ms } else { time_ms };
+                    renderer
+                        .hud_scene_command(group, operation, time_ms, 0.0)
+                        .map_err(msg)?;
+                    if operation == 2 {
+                        self.last_gauge_full_revision = gauge_full_revision;
+                    }
+                }
             }
         }
         Ok(())
@@ -480,3 +501,47 @@ mod scene;
 mod ui;
 use scene::{load_boost_hud, load_minimap_hud};
 use ui::load_ui_hud;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use openkart_native_ui::widgets::command;
+
+    #[test]
+    fn settlement_redraw_does_not_restart_the_scene_boost() {
+        let mut world = Default::default();
+        let mut last_played = None;
+        let widget = command(&mut world, 13, &[500.]).unwrap()[0];
+        let mut draw = |obs: &FrameObservation, tick| {
+            let settlement = obs.gauge_full_after(last_played);
+            let mut state = Vec::new();
+            for update in scene_updates(Some(1), settlement.is_some(), None, tick) {
+                match update {
+                    SceneUpdate::Command { operation: 2, .. } => {
+                        command(&mut world, 14, &[widget]).unwrap();
+                        last_played = settlement;
+                    }
+                    SceneUpdate::Command {
+                        operation: 4, time_ms, ..
+                    } => {
+                        state = command(&mut world, 15, &[widget, time_ms]).unwrap();
+                    }
+                    _ => panic!("unexpected boost scene update"),
+                }
+            }
+            state
+        };
+
+        let mut obs = FrameObservation {
+            gauge_full: true,
+            gauge_full_revision: Some(7),
+            ..Default::default()
+        };
+        assert_eq!(draw(&obs, 100.), [1., 0., 100., 1., 0.]);
+        assert_eq!(draw(&obs, 100.), [1., 0., 100., 0., 0.]);
+        assert_eq!(draw(&obs, 101.), [1., 0., 100., 0., 0.]);
+        assert_eq!(draw(&FrameObservation::default(), 600.), [0., 0., -1., 0., 1.]);
+        obs.gauge_full_revision = Some(8);
+        assert_eq!(draw(&obs, 700.), [1., 0., 700., 1., 0.]);
+    }
+}

@@ -593,6 +593,7 @@ impl UiHud {
         presentation: HudPresentation,
         metrics: ViewportMetrics,
         total_laps: u32,
+        gauge_full: bool,
     ) -> Result<bool, String> {
         self.layout = DisplayLayout::from_metrics(
             metrics.physical,
@@ -607,7 +608,7 @@ impl UiHud {
             total_laps,
             speed_kmh: obs.speed_kmh,
             gauge_ratio: obs.gauge_ratio,
-            gauge_full: obs.gauge_full,
+            gauge_full,
             slot_reordered: obs.slot_reordered,
             slot_window_start_ms: obs.slot_window_start_ms,
             slots: obs.slots,

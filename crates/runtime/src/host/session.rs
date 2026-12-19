@@ -58,6 +58,8 @@ pub struct FrameObservation {
     pub wheel_contact: bool,
     pub slots: [f64; 3],
     pub gauge_full: bool,
+    /// Simulation revision that produced the full-gauge receipt.
+    pub gauge_full_revision: Option<u32>,
     pub slot_reordered: bool,
     pub slot_window_start_ms: f64,
     pub slot_count: u32,
@@ -95,6 +97,7 @@ impl Default for FrameObservation {
             wheel_contact: false,
             slots: [-1.0; 3],
             gauge_full: false,
+            gauge_full_revision: None,
             slot_reordered: false,
             slot_window_start_ms: -1.,
             slot_count: 2,
@@ -102,6 +105,13 @@ impl Default for FrameObservation {
             finished: false,
             revision: FrameRevision::default(),
         }
+    }
+}
+
+impl FrameObservation {
+    pub(super) fn gauge_full_after(&self, played: Option<u32>) -> Option<u32> {
+        self.gauge_full_revision
+            .filter(|&revision| Some(revision) > played)
     }
 }
 
@@ -236,7 +246,7 @@ impl<E: RaceEngine> NativeSession<E> {
         let reply = self.engine
             .race_frame_control_binary(self.session, self.race, &control)
             .map_err(|err| err.to_string())?;
-        let mut obs = decode_race_reply(&reply)?;
+        let mut obs = decode_control_reply(&reply, &self.last)?;
         obs.velocity = self.last.velocity;
         let _ = self.engine.race_frame_acknowledge(
             self.session, self.race, obs.revision.generation, obs.revision.simulation, true,
@@ -304,6 +314,7 @@ impl<E: RaceEngine> NativeSession<E> {
             .race_engine_advance_binary(self.session, self.race, self.request_id, &packet)
             .map_err(|err| err.to_string())?;
         let mut obs = decode_race_reply(&reply)?;
+        obs.gauge_full_revision = obs.gauge_full.then_some(obs.revision.simulation);
         if obs.finished && obs.revision.generation == self.last.revision.generation {
             obs.results = obs.results.or(self.last.results);
         }
@@ -365,7 +376,7 @@ impl<E: RaceEngine> NativeSession<E> {
             .engine
             .race_frame_control_binary(self.session, self.race, &control)
             .map_err(|err| err.to_string())?;
-        let mut obs = decode_race_reply(&reply)?;
+        let mut obs = decode_control_reply(&reply, &self.last)?;
         if let Ok(vel) = self.engine.simulation_read(self.session, 1, 0, 0, 3, 3) {
             if vel.len() == 3 {
                 obs.velocity = [vel[0], vel[1], vel[2]];
@@ -427,6 +438,16 @@ impl<E: RaceEngine> NativeSession<E> {
     }
 }
 
+fn decode_control_reply(
+    reply: &[f64],
+    previous: &FrameObservation,
+) -> Result<FrameObservation, String> {
+    let mut obs = decode_race_reply(reply)?;
+    // A control reply may still expose the previous step's receipt at a new revision.
+    obs.gauge_full_revision = previous.gauge_full_revision.filter(|_| obs.gauge_full);
+    Ok(obs)
+}
+
 fn decode_race_reply(reply: &[f64]) -> Result<FrameObservation, String> {
     if reply.len() < 46 {
         return Err(format!(
@@ -484,6 +505,7 @@ fn decode_race_reply(reply: &[f64]) -> Result<FrameObservation, String> {
         wheel_contact: (mask & 1) != 0,
         slots: [p[47], p[48], p[49]],
         gauge_full: mask & (1 << 22) != 0,
+        gauge_full_revision: None,
         slot_reordered: mask & (1 << 20) != 0,
         slot_window_start_ms: p[50],
         slot_count: (p[7] as u32).clamp(1, 3),
@@ -516,6 +538,27 @@ pub(super) fn results_from_actions(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn control_replies_keep_the_producing_gauge_revision() {
+        let already_played = Some(7);
+        let previous = FrameObservation {
+            gauge_full: true,
+            gauge_full_revision: already_played,
+            ..Default::default()
+        };
+        let mut reply = [0.; 120];
+        reply[46 + 3] = 8.;
+        reply[46 + 6] = f64::from(1u32 << 22);
+        let controlled = decode_control_reply(&reply, &previous).unwrap();
+        assert_eq!(controlled.revision.simulation, 8);
+        assert_eq!(controlled.gauge_full_after(None), already_played);
+        assert_eq!(controlled.gauge_full_after(already_played), None);
+
+        reply[46 + 6] = 0.;
+        let released = decode_control_reply(&reply, &controlled).unwrap();
+        assert_eq!(released.gauge_full_after(None), None);
+    }
 
     #[test]
     fn simulation_clock_preserves_all_elapsed_time_across_high_refresh_and_hitches() {
