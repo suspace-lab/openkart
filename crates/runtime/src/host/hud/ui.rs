@@ -503,6 +503,7 @@ pub(super) fn load_ui_hud(
         panels,
         dashboard_source,
         dashboard_clock: None,
+        node_values: Default::default(),
         manual_dual_boost: vehicle.manual_dual_boost,
         tree_id,
         lap_action_nodes: doc.lap_action_nodes,
@@ -708,6 +709,48 @@ where
     ))
 }
 
+#[derive(Default)]
+pub(super) struct HudNodeValues {
+    attrs: HashMap<(u32, &'static str), String>,
+    horizontal: HashMap<u32, f64>,
+    pending_attrs: HashMap<(u32, &'static str), String>,
+}
+
+impl HudNodeValues {
+    fn submit(
+        &mut self,
+        mut horizontal: BTreeMap<u32, f64>,
+        commit: impl FnOnce(&str) -> Result<(), String>,
+    ) -> Result<(), String> {
+        self.pending_attrs
+            .retain(|key, value| self.attrs.get(key) != Some(value));
+        horizontal.retain(|id, value| self.horizontal.get(id) != Some(value));
+        if self.pending_attrs.is_empty() && horizontal.is_empty() {
+            return Ok(());
+        }
+
+        let mut rows = BTreeMap::<u32, Value>::new();
+        for (&(id, key), value) in &self.pending_attrs {
+            let row = rows.entry(id).or_insert_with(|| json!({"id": id}));
+            row["attrsPatch"][key] = json!(value);
+        }
+        for (&id, &offset) in &horizontal {
+            let row = rows.entry(id).or_insert_with(|| json!({"id": id}));
+            row["metaPatch"] = json!({"horizontal": offset});
+        }
+        let rows: Vec<_> = rows.into_values().collect();
+        commit(&json!({"nodes": rows}).to_string())?;
+        self.attrs.extend(self.pending_attrs.drain());
+        self.horizontal.extend(horizontal);
+        Ok(())
+    }
+
+    fn invalidate(&mut self) {
+        self.attrs.clear();
+        self.horizontal.clear();
+    }
+}
+
 impl UiHud {
     pub(super) fn update_lap_action(
         &mut self,
@@ -720,10 +763,10 @@ impl UiHud {
             return Ok(());
         }
         let mut rows = Vec::new();
-        if let Some((id, _)) = self
+        let previous = self
             .active_lap_action
-            .filter(|old| next.is_none_or(|next| old.0 != next.0))
-        {
+            .filter(|old| next.is_none_or(|next| old.0 != next.0));
+        if let Some((id, _)) = previous {
             rows.push(json!({"id": id, "attrsPatch": {"visible": "false"}}));
         }
         if let Some((id, start)) = next {
@@ -732,6 +775,13 @@ impl UiHud {
         renderer
             .ui_tree_patch(self.tree_id, &json!({"nodes": rows}).to_string())
             .map_err(msg)?;
+        if let Some((id, _)) = previous {
+            self.node_values.attrs.remove(&(id, "visible"));
+        }
+        if let Some((id, _)) = next {
+            self.node_values.attrs.remove(&(id, "visible"));
+            self.node_values.attrs.remove(&(id, "nativeControlStartMs"));
+        }
         self.active_lap_action = next;
         Ok(())
     }
@@ -748,20 +798,18 @@ impl UiHud {
         ghost_progress: &GhostHudProgress,
     ) -> Result<bool, String> {
         let dashboard_clock = (obs.revision.generation, obs.dashboard.frame_tick_ms);
-        if let Some((source, (_, last_tick))) = self
-            .dashboard_source
-            .as_ref()
-            .zip(self.dashboard_clock)
-            .filter(|&(_, (generation, tick))| {
-                generation != dashboard_clock.0 || dashboard_clock.1 < tick
-            })
-        {
-            // Restore authored visibility and the Play1S clocks before sampling
-            // the new race epoch. Retry reuses this HUD and the same views.
-            renderer.ui_tree_patch(self.tree_id, source).map_err(msg)?;
-            self.panels.reset(renderer, last_tick)?;
-            self.hud.reset();
-            self.rank_layout = Default::default();
+        if let Some((generation, last_tick)) = self.dashboard_clock {
+            if generation != dashboard_clock.0 || dashboard_clock.1 < last_tick {
+                self.node_values.invalidate();
+                if let Some(source) = &self.dashboard_source {
+                    // Restore authored visibility and Play1S clocks before
+                    // sampling the new race epoch on the retained HUD.
+                    renderer.ui_tree_patch(self.tree_id, source).map_err(msg)?;
+                    self.panels.reset(renderer, last_tick)?;
+                    self.hud.reset();
+                    self.rank_layout = Default::default();
+                }
+            }
         }
         self.layout = DisplayLayout::from_metrics(
             metrics.physical,
@@ -829,56 +877,31 @@ impl UiHud {
         )?;
         self.minimap_physical = plan.minimap_rect;
 
-        let mut attrs_by_node: BTreeMap<u32, BTreeMap<String, String>> = BTreeMap::new();
-        for patch in &plan.patches {
-            attrs_by_node
-                .entry(patch.node)
-                .or_default()
-                .insert(patch.attribute_name().to_owned(), patch.value.clone());
+        // Resolve overlapping HUD and rank updates before comparing values.
+        // Later writes keep their original precedence within the frame.
+        let pending = &mut self.node_values.pending_attrs;
+        pending.clear();
+        for patch in plan.patches {
+            pending.insert((patch.node, patch.attribute_name()), patch.value);
         }
         if let Some(board) = board {
             for patch in board.patches {
-                attrs_by_node
-                    .entry(patch.node)
-                    .or_default()
-                    .insert(patch.attribute_name().to_owned(), patch.value);
+                pending.insert((patch.node, patch.attribute_name()), patch.value);
             }
             for (node, [_, y]) in board.motions {
-                attrs_by_node
-                    .entry(node)
-                    .or_default()
-                    .insert("windowRect".into(), format!("0 {y} 204 {}", y + 18.));
+                pending.insert((node, "windowRect"), format!("0 {y} 204 {}", y + 18.));
             }
         }
         self.panels.advance(renderer, plan.dashboard_plays, f64::from(dashboard_clock.1))?;
-        let horizontal_by_node: BTreeMap<u32, f64> =
-            plan.horizontal_offsets.iter().copied().collect();
+        let horizontal_by_node: BTreeMap<u32, f64> = plan.horizontal_offsets.into_iter().collect();
         self.classic_rank_offset = self
             .classic_rank_group
             .and_then(|node| horizontal_by_node.get(&node).copied())
             .unwrap_or(0.);
-        let mut node_ids: BTreeSet<u32> = attrs_by_node.keys().copied().collect();
-        node_ids.extend(horizontal_by_node.keys().copied());
-        if !node_ids.is_empty() {
-            let rows: Vec<Value> = node_ids
-                .into_iter()
-                .map(|id| {
-                    let mut row = serde_json::Map::new();
-                    row.insert("id".to_owned(), json!(id));
-                    if let Some(attrs) = attrs_by_node.get(&id) {
-                        row.insert("attrsPatch".to_owned(), json!(attrs));
-                    }
-                    if let Some(offset) = horizontal_by_node.get(&id) {
-                        row.insert("metaPatch".to_owned(), json!({"horizontal": offset}));
-                    }
-                    Value::Object(row)
-                })
-                .collect();
-            let patch = json!({"nodes": rows});
-            renderer
-                .ui_tree_patch(self.tree_id, &patch.to_string())
-                .map_err(msg)?;
-        }
+        self.node_values.submit(horizontal_by_node, |patch| {
+            renderer.ui_tree_patch(self.tree_id, patch).map_err(msg)?;
+            Ok(())
+        })?;
         self.dashboard_clock = Some(dashboard_clock);
 
         let frame = self.layout.frame();
@@ -1028,6 +1051,54 @@ fn resolve_hud_node_bounds(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hud_node_values_only_submit_effective_changes_and_resend_after_reset() {
+        let mut values = HudNodeValues::default();
+        values.pending_attrs.insert((4, "text"), "first".into());
+        values.pending_attrs.insert((4, "text"), "last".into());
+        values.pending_attrs.insert((4, "visible"), "true".into());
+        values
+            .submit(BTreeMap::from([(4, 3.)]), |patch| {
+                let patch: Value = serde_json::from_str(patch).unwrap();
+                assert_eq!(
+                    patch["nodes"],
+                    json!([{"id": 4, "attrsPatch": {"text": "last", "visible": "true"},
+                            "metaPatch": {"horizontal": 3.}}])
+                );
+                Ok(())
+            })
+            .unwrap();
+
+        values.pending_attrs.insert((4, "text"), "last".into());
+        values
+            .submit(BTreeMap::from([(4, 3.)]), |_| panic!("unchanged HUD"))
+            .unwrap();
+        for _ in 0..2 {
+            values.pending_attrs.insert((4, "text"), "new".into());
+            let result = values.submit(BTreeMap::from([(4, 3.)]), |patch| {
+                let patch: Value = serde_json::from_str(patch).unwrap();
+                assert_eq!(patch["nodes"], json!([{"id": 4, "attrsPatch": {"text": "new"}}]));
+                Err("commit failed".into())
+            });
+            assert!(result.is_err());
+        }
+
+        values.invalidate();
+        values.pending_attrs.clear();
+        values.pending_attrs.insert((4, "text"), "last".into());
+        values
+            .submit(BTreeMap::from([(4, 3.)]), |patch| {
+                let patch: Value = serde_json::from_str(patch).unwrap();
+                assert_eq!(
+                    patch["nodes"],
+                    json!([{"id": 4, "attrsPatch": {"text": "last"}, "metaPatch": {"horizontal": 3.}}])
+                );
+                Ok(())
+            })
+            .unwrap();
+    }
+
     use openkart_native_ui::{
         host_tree::{compile_and_resolve_bounds, FlatTreeBuilder},
         quads::{self, json_f64_array},

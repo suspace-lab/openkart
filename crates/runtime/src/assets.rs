@@ -5,6 +5,7 @@ use openkart_archive::{
 use openkart_resources::{binary_xml, parse_decimal_number, text_archive_xml, text_xml, Reader};
 use sha2::{Digest, Sha256};
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, HashMap, HashSet},
     fs::{self, File},
     io::Read,
@@ -169,7 +170,7 @@ impl PackIndex {
 }
 
 pub(crate) struct Client<'a> {
-    directory: &'a Path,
+    directory: Cow<'a, Path>,
     declared_mounts: Result<Arc<[MountInfo]>, String>,
     pub(crate) equipment_catalog:
         Option<Arc<openkart_resources::equipment::catalog::EquipmentCatalog>>,
@@ -195,6 +196,17 @@ impl<'a> Client<'a> {
         directory: &'a Path,
         region_override: Region,
     ) -> Result<Self, String> {
+        Self::open_index(Cow::Borrowed(directory), region_override)
+    }
+
+    /// Bind one candidate to this directory, parsed index and region. In-place
+    /// replays use the same pack as the already-loaded world. A new candidate
+    /// reads a fresh index even when the path and region are the same.
+    pub(crate) fn open_race(directory: PathBuf, region: Region) -> Result<Client<'static>, String> {
+        Client::open_index(Cow::Owned(directory), region)
+    }
+
+    fn open_index(directory: Cow<'a, Path>, region_override: Region) -> Result<Self, String> {
         let index = directory.join("aaa.pk");
         let mut data = Vec::new();
         File::open(&index)
@@ -221,6 +233,14 @@ impl<'a> Client<'a> {
             #[cfg(test)]
             omit_asset_suggestions: false,
         })
+    }
+
+    /// Keep the pack identity and mount table while releasing archive indexes
+    /// and open files used by the completed loading or drawing batch.
+    pub(crate) fn release_archives(&mut self) {
+        self.archives.clear();
+        self.rho5 = None;
+        self.p2626_toon = None;
     }
 
     pub(crate) fn region(&self) -> &str {
@@ -826,7 +846,7 @@ impl<'a> Client<'a> {
             return Ok(());
         }
         let mut groups: BTreeMap<String, Vec<(u32, PathBuf)>> = BTreeMap::new();
-        let entries = fs::read_dir(self.directory)
+        let entries = fs::read_dir(&self.directory)
             .map_err(|err| format!("{}: {err}", self.directory.display()))?;
         for entry in entries {
             let entry = entry.map_err(|err| format!("{}: {err}", self.directory.display()))?;
@@ -1024,13 +1044,13 @@ impl<'a> Client<'a> {
         // Batch tests report the authored ID and missing path for each row.
         #[cfg(test)]
         if self.omit_asset_suggestions {
-            return Ok(format_missing_asset_error(kind, id, self.directory, &[]));
+            return Ok(format_missing_asset_error(kind, id, &self.directory, &[]));
         }
         let suggestions = self.closest_available(kind, id)?;
         Ok(format_missing_asset_error(
             kind,
             id,
-            self.directory,
+            &self.directory,
             &suggestions,
         ))
     }
@@ -1434,6 +1454,47 @@ fn format_missing_asset_error(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn race_client_pins_index_across_replays_and_reloads_for_new_candidates() {
+        struct TestPack(PathBuf);
+        impl Drop for TestPack {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+
+        let directory = std::env::temp_dir().join(format!(
+            "openkart-race-client-{}",
+            std::process::id()
+        ));
+        fs::create_dir(&directory).unwrap();
+        let pack = TestPack(directory);
+        let index_path = pack.0.join("aaa.pk");
+        // Empty binary XML root with no attributes or children.
+        let payload = [0; 16];
+        let mut wire = ((6 + payload.len()) as u32).to_le_bytes().to_vec();
+        wire.extend([0x53, 0]);
+        wire.extend(openkart_archive::checksum(&payload, 0).to_le_bytes());
+        wire.extend(payload);
+        fs::write(&index_path, &wire).unwrap();
+
+        let mut client = Client::open_race(pack.0.clone(), Region::Cn).unwrap();
+        let mounts = client.mounts().unwrap();
+        client.rho5 = Some(Vec::new());
+        client.p2626_toon = Some(vec![0]);
+        fs::remove_file(&index_path).unwrap();
+        client.release_archives();
+        assert!(Arc::ptr_eq(&mounts, &client.mounts().unwrap()));
+        assert_eq!(client.region(), "cn");
+        assert!(client.rho5.is_none() && client.p2626_toon.is_none());
+        assert!(Client::open_race(pack.0.clone(), Region::Cn).is_err());
+
+        fs::write(index_path, wire).unwrap();
+        let next = Client::open_race(pack.0.clone(), Region::Kr).unwrap();
+        assert_eq!(next.region(), "kr");
+        assert!(!Arc::ptr_eq(&mounts, &next.mounts().unwrap()));
+    }
 
     fn strings(values: &[&str]) -> Vec<String> {
         values.iter().map(|value| (*value).to_owned()).collect()
