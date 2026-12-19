@@ -72,10 +72,10 @@ video:
 
 audio:
   bgm_enabled: true             # 循环播放赛道自带的背景音乐
-  bgm_volume: 0.7               # 背景音乐音量，0.0–1.0
+  bgm_volume: 1.0               # 背景音乐音量，0.0–1.0
   fx_enabled: true              # 倒计时、引擎、漂移、加速、碰撞、圈数/完赛音效
-  fx_volume: 0.8                # 音效音量，0.0–1.0
-  road_sound: true              # 赛道自带路面循环音（需要 fx_enabled）
+  fx_volume: 1.0                # 音效音量，0.0–1.0
+  road_sound: false             # 赛道自带路面音（需要 fx_enabled）
 
 controls:
   active: default
@@ -120,15 +120,15 @@ controls:
 
 ### `audio`
 
-原生桌面音频会播放本地资源包中赛道自带的背景音乐和比赛音效。赛道背景音乐按 `bgmTheme`、`theme`、目录前缀、`texTheme` 的优先级解析到 `sound_/bgm/<theme>`；比赛音效从 `sound_/fx/kart`、`sound_/fx/etc` 和 `sound_/fx/road` 解析。音频通过系统默认输出设备播放。`--headless` 运行和 `--screenshot` 截图不会打开音频设备；桌面运行若没有可用输出设备也会静默降级而不会失败。
+原生桌面音频会播放本地资源包中赛道自带的背景音乐和比赛音效。赛道背景音乐按 `bgmTheme`、`theme`、目录前缀、`texTheme` 的优先级解析主题，并合并 `sound_/bgm/<theme>` 与 `<theme>2` 下的曲目；开局和重试时随机选择一首。比赛音效从 `sound_/fx/kart`、`sound_/fx/etc` 和 `sound_/fx/road` 解析。音频通过系统默认输出设备播放。`--headless` 运行和 `--screenshot` 截图不会打开音频设备；桌面运行若没有可用输出设备也会静默降级而不会失败。
 
 | 键 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
 | `audio.bgm_enabled` | 布尔值 | `true` | 循环播放赛道自带的背景音乐。 |
-| `audio.bgm_volume` | 数值，`0.0`–`1.0` | `0.7` | 背景音乐音量。 |
+| `audio.bgm_volume` | 数值，`0.0`–`1.0` | `1.0` | 背景音乐音量。 |
 | `audio.fx_enabled` | 布尔值 | `true` | 播放倒计时、引擎、漂移、加速、碰撞、重置以及圈数/完赛音效。 |
-| `audio.fx_volume` | 数值，`0.0`–`1.0` | `0.8` | 音效音量。 |
-| `audio.road_sound` | 布尔值 | `true` | 播放赛道自带的路面循环音；同时需要 `audio.fx_enabled` 开启且 `audio.fx_volume` 非零。 |
+| `audio.fx_volume` | 数值，`0.0`–`1.0` | `1.0` | 音效音量。 |
+| `audio.road_sound` | 布尔值 | `false` | 播放赛道自带的路面音；同时需要 `audio.fx_enabled` 开启且 `audio.fx_volume` 非零。 |
 
 超出 `0.0`–`1.0` 范围或非有限数值会被视为非法。将通道开关设为 `false` 或将音量设为 `0.0` 即可静音该通道。
 
@@ -282,10 +282,10 @@ video:
 
 audio:
   bgm_enabled: true
-  bgm_volume: 0.7
+  bgm_volume: 1.0
   fx_enabled: true
-  fx_volume: 0.8
-  road_sound: true
+  fx_volume: 1.0
+  road_sound: false
 
 controls:
   active: arrows
@@ -324,10 +324,10 @@ video:
 
 audio:
   bgm_enabled: true
-  bgm_volume: 0.7
+  bgm_volume: 1.0
   fx_enabled: true
-  fx_volume: 0.8
-  road_sound: true
+  fx_volume: 1.0
+  road_sound: false
 
 controls:
   active: wasd
@@ -368,10 +368,10 @@ video:
 
 audio:
   bgm_enabled: true
-  bgm_volume: 0.7
+  bgm_volume: 1.0
   fx_enabled: true
-  fx_volume: 0.8
-  road_sound: true
+  fx_volume: 1.0
+  road_sound: false
 
 controls:
   active: wasd

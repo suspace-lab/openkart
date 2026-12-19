@@ -166,8 +166,9 @@ first, followed by shared (`@zz`) and unlocalized files.
 All other persistent settings (`speed`, `mode`, `ghost`, `video`, `audio`,
 `controls`) are edited directly in the YAML file; see the
 [configuration guide](../tutorial/configuration.md). In the current native
-runtime, `audio.*` settings default to enabled (`bgm_enabled: true`,
-`fx_enabled: true`, `road_sound: true`, `bgm_volume: 0.7`, `fx_volume: 0.8`);
+runtime, BGM and effects default to enabled, road-surface audio defaults to
+off, and both volume values default to `1.0` (`bgm_enabled: true`,
+`fx_enabled: true`, `road_sound: false`, `bgm_volume: 1.0`, `fx_volume: 1.0`);
 volumes must be finite numbers in `0.0`–`1.0` or the config is rejected,
 `video.antialiasing` supports `off`, `fxaa`, and `smaa`, `defaults.mode`
 supports `time-attack` and `infinite-boost`, and `defaults.ghost` supports

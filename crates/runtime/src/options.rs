@@ -55,9 +55,9 @@ impl<'de> Deserialize<'de> for Region {
 }
 
 /// Default background-music volume used when `audio.bgm_volume` is omitted.
-pub const DEFAULT_BGM_VOLUME: f64 = 0.7;
+pub const DEFAULT_BGM_VOLUME: f64 = 1.0;
 /// Default sound-effect volume used when `audio.fx_volume` is omitted.
-pub const DEFAULT_FX_VOLUME: f64 = 0.8;
+pub const DEFAULT_FX_VOLUME: f64 = 1.0;
 
 /// Persistent desktop audio preferences shared by the CLI and runtime.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -77,7 +77,7 @@ impl Default for AudioConfig {
             bgm_volume: DEFAULT_BGM_VOLUME,
             fx_enabled: true,
             fx_volume: DEFAULT_FX_VOLUME,
-            road_sound: true,
+            road_sound: false,
         }
     }
 }
@@ -104,11 +104,15 @@ impl AudioConfig {
 
     /// Effective background-music gain in `0.0..=1.0`.
     pub fn bgm_gain(&self) -> f32 {
-        if self.bgm_enabled {
-            clamp_audio_volume(self.bgm_volume)
-        } else {
-            0.0
+        let clamped = clamp_audio_volume(self.bgm_volume);
+        if !self.bgm_enabled || clamped == 0.0 {
+            return 0.0;
         }
+        clamp_audio_volume(openkart_renderer::audio::audio_gain(
+            clamped as f64,
+            1.0,
+            true,
+        ))
     }
 
     /// Effective sound-effect gain in `0.0..=1.0`.

@@ -85,10 +85,10 @@ video:
 
 audio:
   bgm_enabled: true             # loop the track's authored BGM
-  bgm_volume: 0.7               # background music volume, 0.0–1.0
+  bgm_volume: 1.0               # background music volume, 0.0–1.0
   fx_enabled: true              # countdown, engine, drift, boost, collision, lap/finish cues
-  fx_volume: 0.8                # sound effect volume, 0.0–1.0
-  road_sound: true              # authored surface loop (requires fx_enabled)
+  fx_volume: 1.0                # sound effect volume, 0.0–1.0
+  road_sound: false             # authored surface sounds (requires fx_enabled)
 
 controls:
   active: default
@@ -136,19 +136,19 @@ controls:
 Native desktop audio plays the track's authored background music and race
 sound effects from the local pack. Track BGM is resolved from track metadata
 (`bgmTheme`, `theme`, folder prefix, then `texTheme`) under
-`sound_/bgm/<theme>`; race cues are resolved from `sound_/fx/kart`,
-`sound_/fx/etc`, and `sound_/fx/road`. Output uses the default system audio
-device. `--headless` runs and `--screenshot` captures never open an audio
-device, and a desktop run with no available output device degrades silently
-instead of failing.
+`sound_/bgm/<theme>` and `<theme>2`; one candidate is selected at race start
+and retry. Race cues are resolved from `sound_/fx/kart`, `sound_/fx/etc`, and
+`sound_/fx/road`. Output uses the default system audio device. `--headless` runs
+and `--screenshot` captures never open an audio device, and a desktop run with
+no available output device degrades silently instead of failing.
 
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `audio.bgm_enabled` | boolean | `true` | Loop the track's authored background music. |
-| `audio.bgm_volume` | number, `0.0`–`1.0` | `0.7` | Background music volume. |
+| `audio.bgm_volume` | number, `0.0`–`1.0` | `1.0` | Background music volume. |
 | `audio.fx_enabled` | boolean | `true` | Play countdown, engine, drift, boost, collision, reset, and lap/finish cues. |
-| `audio.fx_volume` | number, `0.0`–`1.0` | `0.8` | Sound effect volume. |
-| `audio.road_sound` | boolean | `true` | Play authored road-surface loops; also requires `audio.fx_enabled` and non-zero `audio.fx_volume`. |
+| `audio.fx_volume` | number, `0.0`–`1.0` | `1.0` | Sound effect volume. |
+| `audio.road_sound` | boolean | `false` | Play authored road-surface sounds; also requires `audio.fx_enabled` and non-zero `audio.fx_volume`. |
 
 Values outside `0.0`–`1.0` (or non-finite values) are invalid. Setting a
 channel's switch to `false` or its volume to `0.0` mutes that channel.
@@ -332,10 +332,10 @@ video:
 
 audio:
   bgm_enabled: true
-  bgm_volume: 0.7
+  bgm_volume: 1.0
   fx_enabled: true
-  fx_volume: 0.8
-  road_sound: true
+  fx_volume: 1.0
+  road_sound: false
 
 controls:
   active: arrows
@@ -374,10 +374,10 @@ video:
 
 audio:
   bgm_enabled: true
-  bgm_volume: 0.7
+  bgm_volume: 1.0
   fx_enabled: true
-  fx_volume: 0.8
-  road_sound: true
+  fx_volume: 1.0
+  road_sound: false
 
 controls:
   active: wasd
@@ -420,10 +420,10 @@ video:
 
 audio:
   bgm_enabled: true
-  bgm_volume: 0.7
+  bgm_volume: 1.0
   fx_enabled: true
-  fx_volume: 0.8
-  road_sound: true
+  fx_volume: 1.0
+  road_sound: false
 
 controls:
   active: wasd
