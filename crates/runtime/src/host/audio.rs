@@ -743,6 +743,7 @@ struct AudioOutput {
     mixer: Mixer,
     _device: Option<MixerDeviceSink>,
     one_shots: Vec<Player>,
+    countdown_one_shots: Vec<Player>,
     finish: Option<Player>,
     wrong_way: Option<Player>,
     collision: Option<Player>,
@@ -785,6 +786,7 @@ impl AudioOutput {
             road_name: None,
             paused: false,
             one_shots: Vec::new(),
+            countdown_one_shots: Vec::new(),
             finish: None,
             wrong_way: None,
             collision: None,
@@ -806,6 +808,11 @@ impl AudioOutput {
             return;
         }
         self.paused = paused;
+        if paused {
+            for voice in self.countdown_one_shots.drain(..) {
+                voice.stop();
+            }
+        }
         for player in self
             .bgm
             .iter()
@@ -831,6 +838,7 @@ impl AudioOutput {
 
     fn update_frame(&mut self, frame: &AudioFrame, config: &AudioConfig) {
         self.one_shots.retain(|player| !player.empty());
+        self.countdown_one_shots.retain(|player| !player.empty());
         let bgm_gain = config.bgm_gain();
         if let Some(player) = &self.bgm {
             player.set_volume(bgm_gain);
@@ -989,6 +997,9 @@ impl AudioOutput {
                 for voice in self.one_shots.drain(..) {
                     voice.stop();
                 }
+                for voice in self.countdown_one_shots.drain(..) {
+                    voice.stop();
+                }
                 self.bgm = self.bank.bgm.as_ref().map(|clip| {
                     let player = new_loop_player(&self.mixer, clip);
                     player.set_volume(config.bgm_gain());
@@ -1056,6 +1067,8 @@ impl AudioOutput {
         if let Some(player) = self.voice(kind, gain) {
             if kind == ClipKind::Finish {
                 self.finish = Some(player);
+            } else if matches!(kind, ClipKind::Countdown | ClipKind::Go) {
+                self.countdown_one_shots.push(player);
             } else {
                 self.one_shots.push(player);
             }
@@ -1070,6 +1083,7 @@ impl AudioOutput {
             .chain(self.drift.iter())
             .chain(self.road.iter())
             .chain(self.one_shots.iter())
+            .chain(self.countdown_one_shots.iter())
             .chain(self.finish.iter())
             .chain(self.wrong_way.iter())
             .chain(self.collision.iter())
@@ -1918,6 +1932,30 @@ mod tests {
         assert!(output.motor.is_none());
         assert_eq!(output.one_shots.len(), 1);
         assert_eq!(output.last_collision, Some(2101));
+    }
+
+    #[test]
+    fn pausing_stops_countdown_one_shots_without_changing_other_one_shots() {
+        let (mixer, samples) = rodio::mixer::mixer(1.try_into().unwrap(), 8000.try_into().unwrap());
+        let clip = SamplesBuffer::new(samples.channels(), samples.sample_rate(), vec![0.5; 80]);
+        let mut bank = AudioBank::default();
+        bank.clips.insert(ClipKind::Countdown, clip.clone());
+        bank.clips.insert(ClipKind::Go, clip.clone());
+        bank.clips.insert(ClipKind::Lap, clip);
+        let mut output = AudioOutput::new(mixer, None, bank);
+
+        output.play_clip(ClipKind::Countdown, 1.);
+        output.play_clip(ClipKind::Go, 1.);
+        output.play_clip(ClipKind::Lap, 1.);
+        assert_eq!(output.countdown_one_shots.len(), 2);
+        assert_eq!(output.one_shots.len(), 1);
+
+        output.set_paused(true);
+        assert!(output.countdown_one_shots.is_empty());
+        assert_eq!(output.one_shots.len(), 1);
+        output.set_paused(false);
+        assert!(output.countdown_one_shots.is_empty());
+        assert_eq!(output.one_shots.len(), 1);
     }
 
     #[test]

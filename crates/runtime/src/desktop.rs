@@ -6,7 +6,7 @@ use crate::{
     assets::Client,
     host::{
         action, bootstrap::bootstrap_race, ghost::BestRecorder, session::SimulationClock,
-        world::{track_texture_directories, ViewportMetrics}, AudioEngine, InputEdge, NativeSession, VideoSettings, WorldScene,
+        world::{track_texture_directories, ViewportMetrics}, AudioEngine, InputEdge, NativeSession, TimedInputEdge, VideoSettings, WorldScene,
     },
     AudioConfig, GhostMode,
 };
@@ -94,6 +94,7 @@ pub(super) fn run(
         display_title: None,
         painted_notice: None,
         capture_retry_pending: false,
+        settlement_complete: false,
         released_observation: None,
         result: None,
     };
@@ -117,11 +118,15 @@ const ACTION_SLOTS: [u32; 6] = [
     action::BOOST,
 ];
 
+fn manual_reset_allowed(phase: u32, finished: bool) -> bool {
+    phase == 2 && !finished
+}
+
 struct DesktopInput {
     controls: super::ControlBindings,
     keys: HashSet<KeyCode>,
     action_state: [bool; 6],
-    pending_edges: Vec<InputEdge>,
+    pending_edges: Vec<TimedInputEdge>,
 }
 
 impl DesktopInput {
@@ -151,30 +156,31 @@ impl DesktopInput {
             && self.action_bindings().iter().all(|keys| !keys.contains(&key))
     }
 
-    fn sync_action_edges(&mut self) {
+    fn sync_action_edges(&mut self, event_at_ms: f64) {
         let active = self.action_bindings().map(|keys| keys.iter().any(|k| self.keys.contains(k)));
         for (slot, pressed) in active.into_iter().enumerate() {
             if pressed != self.action_state[slot] {
                 self.action_state[slot] = pressed;
-                self.pending_edges.push(InputEdge {
+                self.pending_edges.push(TimedInputEdge {
                     action: ACTION_SLOTS[slot],
                     down: pressed,
+                    event_at_ms,
                 });
             }
         }
     }
 
-    fn press(&mut self, key: KeyCode, repeat: bool) {
+    fn press(&mut self, key: KeyCode, repeat: bool, event_at_ms: f64) {
         if repeat {
             return;
         }
         self.keys.insert(key);
-        self.sync_action_edges();
+        self.sync_action_edges(event_at_ms);
     }
 
-    fn release(&mut self, key: KeyCode) {
+    fn release(&mut self, key: KeyCode, event_at_ms: f64) {
         self.keys.remove(&key);
-        self.sync_action_edges();
+        self.sync_action_edges(event_at_ms);
     }
 
     /// Clear all held keys, active action slots, and queued edges on manual reset
@@ -185,8 +191,9 @@ impl DesktopInput {
         self.pending_edges.clear();
     }
 
-    fn take_edges(&mut self) -> Vec<InputEdge> {
-        std::mem::take(&mut self.pending_edges)
+    fn take_edges_through(&mut self, time_ms: f64) -> Vec<TimedInputEdge> {
+        let ready = self.pending_edges.partition_point(|edge| edge.event_at_ms <= time_ms);
+        self.pending_edges.drain(..ready).collect()
     }
 
     fn has_pending_edges(&self) -> bool {
@@ -224,6 +231,7 @@ struct Desktop {
     display_title: Option<(Option<&'static str>, Option<RaceDisplayPrompt>)>,
     painted_notice: Option<(openkart_renderer::race_display_handoff::RaceDisplayNotice, [u32; 2])>,
     capture_retry_pending: bool,
+    settlement_complete: bool,
     released_observation: Option<crate::host::FrameObservation>,
     result: Option<Result<Summary, String>>,
 }
@@ -445,11 +453,38 @@ impl Desktop {
             self.pause_pointer.press(None);
             if command == Some(PauseCommand::Retry) {
                 self.audio_reset_pending = true;
+                self.settlement_complete = false;
+                if let (Some(session), Some(world)) = (self.session.as_mut(), self.world.as_mut()) {
+                    world
+                        .reset_race_presentation(&mut session.engine)
+                        .map_err(|error| error.to_string())?;
+                }
                 self.send_display(RaceDisplayEvent::RaceRestarted);
             }
             if let Some(window) = &self.window { window.request_redraw(); }
         }
         Ok((command == Some(PauseCommand::Leave)).then_some(Outcome::Quit))
+    }
+
+    fn manual_reset(&mut self) -> Result<(), String> {
+        if !self.session.as_ref().is_some_and(|session| {
+            manual_reset_allowed(session.last.phase, session.last.finished)
+        }) {
+            return Ok(());
+        }
+        let accepted = self
+            .session
+            .as_mut()
+            .ok_or("Race session is unavailable")?
+            .request_reset(self.clock.sim_ms())?;
+        if accepted {
+            self.input.clear_for_reset();
+            self.audio_reset_pending = true;
+            if let Some(window) = &self.window {
+                window.request_redraw();
+            }
+        }
+        Ok(())
     }
 
     fn activity(&mut self, event: RaceDisplayEvent) -> Result<(), String> {
@@ -647,7 +682,10 @@ impl Desktop {
             false,
             boot.road_sounds,
         );
-        if let Err(error) = session.begin() {
+        if let Err(error) = session
+            .begin()
+            .and_then(|()| world.reset_race_presentation(&mut session.engine))
+        {
             world.dispose(&mut session.engine);
             session.end();
             self.entry_renderer = Some(session.engine);
@@ -934,6 +972,14 @@ impl Desktop {
                 }
                 state = next;
                 let sim_ms = self.clock.step_fixed(f64::from(TICK_MS));
+                let mut edges = edges
+                    .into_iter()
+                    .map(|edge| TimedInputEdge {
+                        action: edge.action,
+                        down: edge.down,
+                        event_at_ms: sim_ms,
+                    })
+                    .collect::<Vec<_>>();
                 self.ticks += 1;
                 let focus_edge = script.focus_loss.iter().any(|&(start, end)| tick == start || tick == end);
                 if focus_edge {
@@ -962,6 +1008,10 @@ impl Desktop {
                     if command == Some(PauseCommand::Leave) { return Ok(Some(Outcome::Quit)); }
                     if command == Some(PauseCommand::Retry) {
                         self.audio_reset_pending = true;
+                        self.settlement_complete = false;
+                        world
+                            .reset_race_presentation(&mut session.engine)
+                            .map_err(|error| error.to_string())?;
                         self.send_display(RaceDisplayEvent::RaceRestarted);
                         return Ok(None);
                     }
@@ -994,7 +1044,7 @@ impl Desktop {
                         .map_err(|err| err.to_string())?;
                     eprintln!("capture positioning fixture tick={tick} section={} pose={:?}", placement.section, placement.pose);
                 }
-                session.advance(sim_ms, &edges)?;
+                session.advance_timed(sim_ms, &edges)?;
                 let impact = session.audio_frame(self.race.laps, false, false);
                 let just_finished = !was_finished && session.last.finished;
                 if just_finished && script.audit_finish {
@@ -1063,15 +1113,15 @@ impl Desktop {
                 session.advance(sim_ms, &[])?;
             }
         } else if let Some(sim_ms) = self.clock.accumulate(elapsed_ms) {
-            let edges = self.input.take_edges();
+            let edges = self.input.take_edges_through(sim_ms);
             self.ticks += 1;
-            session.advance(sim_ms, &edges)?;
+            session.advance_timed(sim_ms, &edges)?;
             if session.last.finished {
                 self.display.stage_finish_event();
             }
         } else if self.input.has_pending_edges() || session.has_pending_cancel() {
-            let edges = self.input.take_edges();
-            session.advance(self.clock.sim_ms(), &edges)?;
+            let edges = self.input.take_edges_through(self.clock.sim_ms());
+            session.advance_timed(self.clock.sim_ms(), &edges)?;
             if session.last.finished {
                 self.display.stage_finish_event();
             }
@@ -1089,6 +1139,10 @@ impl Desktop {
             } else if let Err(err) = recorder.arm_before_start(session, &finished_obs) {
                 return Err(err);
             }
+        }
+        if finished_obs.finished {
+            // Any configured BestRecorder save completed synchronously above.
+            self.settlement_complete = true;
         }
         let obs = finished_obs;
         if let Some(fault) = self.capture_script.display_fault {
@@ -1174,7 +1228,7 @@ impl Desktop {
                 results_visible: finish.stage == FinishStage::Results && finish.results.is_some(),
                 lifecycle_complete: finish.lifecycle_complete,
                 cue_complete: self.audio.as_ref().is_none_or(AudioEngine::finish_cue_complete),
-                settlement_complete: true,
+                settlement_complete: self.settlement_complete,
             }
         } else {
             RaceDisplayEvent::FramePresented
@@ -1287,6 +1341,11 @@ impl ApplicationHandler for Desktop {
                 if !plan.input_active {
                     return;
                 }
+                let event_wall = Instant::now();
+                let event_at_ms = self.clock.event_time_ms(
+                    event_wall.saturating_duration_since(self.last_wall).as_secs_f64() * 1000.0,
+                    matches!(plan.action, RaceDisplayAction::Draw { advance_clock: true }),
+                );
                 if plan.prompt.is_some() {
                     if event.state == ElementState::Pressed && !event.repeat {
                         let intent = match key {
@@ -1318,7 +1377,8 @@ impl ApplicationHandler for Desktop {
                             ) {
                                 let update = display_event(&mut self.display, RaceDisplayEvent::DismissResults {
                                     cue_complete: self.audio.as_ref().is_none_or(AudioEngine::finish_cue_complete),
-                                    settlement_complete: true,
+                                    lifecycle_complete: self.session.as_ref().is_some_and(|session| session.last.results_complete),
+                                    settlement_complete: self.settlement_complete,
                                 }, self.capture_script.ticks > 0);
                                 let exit = update.plan.action == RaceDisplayAction::Exit;
                                 self.apply_display(update);
@@ -1334,22 +1394,16 @@ impl ApplicationHandler for Desktop {
                             if !matches!(self.display.plan().action, RaceDisplayAction::Draw { advance_clock: true }) {
                                 return;
                             }
-                            self.input.clear_for_reset();
-                            self.audio_reset_pending = true;
-                            if let Some(session) = self.session.as_mut() {
-                                session.request_reset(self.clock.sim_ms()).map(|_| None)
-                            } else {
-                                Ok(None)
-                            }
+                            self.manual_reset().map(|_| None)
                         } else {
                             if matches!(self.display.plan().action, RaceDisplayAction::Draw { advance_clock: true }) {
-                                self.input.press(key, event.repeat);
+                                self.input.press(key, event.repeat, event_at_ms);
                             }
                             Ok(None)
                         }
                     }
                     ElementState::Released => {
-                        self.input.release(key);
+                        self.input.release(key, event_at_ms);
                         Ok(None)
                     }
                 }
@@ -1438,11 +1492,14 @@ mod tests {
     #[test]
     fn manual_reset_clears_held_keys_action_state_and_pending_edges() {
         let mut input = DesktopInput::new(super::super::ControlBindings::default());
-        input.press(KeyCode::ArrowUp, false);
-        input.press(KeyCode::ShiftLeft, false);
+        input.press(KeyCode::ArrowUp, false, 10.25);
+        input.press(KeyCode::ShiftLeft, false, 12.5);
         assert!(input.action_state[2]); // FORWARD
         assert!(input.action_state[4]); // DRIFT
         assert_eq!(input.pending_edges.len(), 2);
+        assert_eq!(input.pending_edges[0].event_at_ms, 10.25);
+        assert!(input.take_edges_through(10.24).is_empty());
+        assert_eq!(input.take_edges_through(10.25).len(), 1);
 
         input.clear_for_reset();
         assert!(input.keys.is_empty());
@@ -1450,14 +1507,25 @@ mod tests {
         assert!(input.pending_edges.is_empty());
 
         // OS key-repeat for a physically held key must not resurrect held throttle after reset.
-        input.press(KeyCode::ArrowUp, true);
+        input.press(KeyCode::ArrowUp, true, 20.);
         assert!(!input.action_state[2]);
         assert!(input.pending_edges.is_empty());
 
         // A fresh non-repeat press after releasing re-engages throttle normally.
-        input.press(KeyCode::ArrowUp, false);
+        input.press(KeyCode::ArrowUp, false, 21.);
         assert!(input.action_state[2]);
         assert_eq!(input.pending_edges.len(), 1);
+    }
+
+    #[test]
+    fn manual_reset_is_only_admitted_during_active_racing() {
+        assert!(!manual_reset_allowed(0, false));
+        assert!(!manual_reset_allowed(1, false));
+        assert!(manual_reset_allowed(2, false));
+        assert!(!manual_reset_allowed(2, true));
+        assert!(!manual_reset_allowed(3, true));
+        assert!(!manual_reset_allowed(4, true));
+        assert!(!manual_reset_allowed(5, false));
     }
 
     #[test]

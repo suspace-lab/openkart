@@ -51,6 +51,10 @@ pub fn command(
         .ok_or_else(|| error("Stale map"))?
         .session;
     simulation::validate(world, session)?;
+    if op == 0 {
+        vehicle_fx::reset(world, view, time)?;
+        effects::reset(world, view, time)?;
+    }
     if op == 4 {
         let model = get_model_mut(world, view).unwrap();
         return model
@@ -74,9 +78,6 @@ pub fn command(
             }
             if let Some(participants) = m.instance.participants.as_mut() {
                 participants.reset();
-            }
-            if let Some(effects) = m.instance.effects.as_mut() {
-                effects.reset(time);
             }
             if let Some(blur) = m.instance.blur.as_mut() {
                 blur.reset();

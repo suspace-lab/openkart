@@ -146,6 +146,25 @@ pub struct WorldScene {
 }
 
 impl WorldScene {
+    pub(crate) fn reset_race_presentation(
+        &mut self,
+        renderer: &mut BevyRenderer,
+    ) -> Result<(), String> {
+        renderer
+            .map_command(self.view, 0, 0., 0.)
+            .map_err(msg)?;
+        if let Some(ghost) = &mut self.ghost {
+            ghost.sampler.reset()?;
+            renderer
+                .ghost_owner_sample(
+                    ghost.owner,
+                    ghost.sampler.effective_time_ms(0.),
+                )
+                .map_err(msg)?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn notice_backdrop(&self, size: [u32; 2]) -> Option<u32> {
         (self.size == size).then_some(self.target)
     }

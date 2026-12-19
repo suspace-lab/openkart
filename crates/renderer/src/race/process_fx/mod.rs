@@ -238,6 +238,81 @@ impl FxOwners {
         }
         Ok(())
     }
+    pub(crate) fn reset_race(
+        &mut self,
+        ids: [u32; 8],
+        seed: u32,
+        rain_on_start: bool,
+        route: openkart_simulation::race_driver::RoutePresentation,
+    ) -> Result<(), RuntimeError> {
+        if ids[0] != 0 {
+            self.set_random_state(ids[0], seed)?;
+        }
+        if ids[1] != 0 {
+            let Some(Owner::Light(light)) = self.owners.get_mut(&ids[1]) else {
+                return Err(error("Race light owner missing"));
+            };
+            *light = Light {
+                random: ids[0],
+                ..Default::default()
+            };
+        }
+        if ids[2] != 0 {
+            let (random, anchor) = match self.owners.get(&ids[2]) {
+                Some(Owner::Shake(shake)) => (shake.random, shake.anchor),
+                _ => return Err(error("Expected camera shake owner")),
+            };
+            self.owners.insert(
+                ids[2],
+                Owner::Shake(Shake {
+                    random,
+                    anchor,
+                    ..Default::default()
+                }),
+            );
+            anchor_set(self, anchor, 0)?;
+        }
+        if ids[3] != 0 {
+            let anchor = match self.owners.get(&ids[3]) {
+                Some(Owner::Wave(wave)) => wave.anchor,
+                _ => return Err(error("Expected camera wave owner")),
+            };
+            self.owners.insert(
+                ids[3],
+                Owner::Wave(Wave {
+                    anchor,
+                    ..Default::default()
+                }),
+            );
+            anchor_set(self, anchor, 0)?;
+        }
+        if ids[4] != 0 {
+            let Some(Owner::Weather(weather)) = self.owners.get_mut(&ids[4]) else {
+                return Err(error("Race rain owner missing"));
+            };
+            weather.reset(route.rain.unwrap_or(rain_on_start));
+        }
+        if ids[5] != 0 {
+            let Some(Owner::Weather(weather)) = self.owners.get_mut(&ids[5]) else {
+                return Err(error("Race snow owner missing"));
+            };
+            weather.reset(route.snow.unwrap_or(true));
+        }
+        if ids[6] != 0 {
+            let Some(Owner::Lens(lens)) = self.owners.get_mut(&ids[6]) else {
+                return Err(error("Race lens owner missing"));
+            };
+            lens.reset();
+            lens.set_enabled(route.lens);
+        }
+        if ids[7] != 0 {
+            let Some(Owner::Sample(sample)) = self.owners.get_mut(&ids[7]) else {
+                return Err(error("Camera shake sample owner missing"));
+            };
+            *sample = [0.; 3];
+        }
+        Ok(())
+    }
     pub(crate) fn light_update(&mut self, id: u32) -> Result<f64, RuntimeError> {
         self.with_random_factor(id, |value, next| match value {
             Owner::Light(value) => light_step(value, next),

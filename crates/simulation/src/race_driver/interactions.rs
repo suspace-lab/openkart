@@ -615,6 +615,15 @@ impl<K: crate::app_runtime::Kernel> DriverKernel<'_, K> {
         self.kernel
             .route(|phase| phase.initialize(self.driver.actor, position))
             .map_err(|_| "Native restart route rejected")?;
+        let start_surface = self
+            .kernel
+            .route(|phase| phase.surface(self.driver.actor))?;
+        let start_surface = self
+            .driver
+            .surfaces
+            .get(start_surface)
+            .ok_or("Native restart start surface is unregistered")?;
+        self.driver.route_presentation.reset(start_surface);
         // Original attach destroys/recreates map-item rule owners. Resident
         // motion assets remain in the same World and start on their next slot12.
         for (id, item) in self.driver.maps.iter_mut().enumerate() {

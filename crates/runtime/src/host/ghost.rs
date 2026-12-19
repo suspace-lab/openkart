@@ -625,6 +625,7 @@ pub struct GhostSample {
 
 pub struct GhostSampler {
     ghost: Ghost,
+    words: Vec<f64>,
     time_offset_ms: f64,
     last_time_ms: Option<f64>,
 }
@@ -633,6 +634,7 @@ impl GhostSampler {
     pub fn new(words: &[f64], time_offset_ms: f64) -> Result<Self, String> {
         Ok(Self {
             ghost: Ghost::new(words)?,
+            words: words.to_vec(),
             time_offset_ms: time_offset_ms.max(0.0),
             last_time_ms: None,
         })
@@ -642,6 +644,11 @@ impl GhostSampler {
     }
     pub fn last_time_ms(&self) -> Option<f64> {
         self.last_time_ms
+    }
+    pub fn reset(&mut self) -> Result<(), String> {
+        self.ghost = Ghost::new(&self.words)?;
+        self.last_time_ms = None;
+        Ok(())
     }
     pub fn sample(&mut self, elapsed_ms: f64) -> Result<GhostSample, String> {
         let time = self.effective_time_ms(elapsed_ms);
@@ -1224,6 +1231,22 @@ mod tests {
         };
         assert!((unit(0, 0) - 1.0).abs() < 1e-6);
         assert!(unit(1, 0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn ghost_sampler_reset_clears_previous_race_sample_time() {
+        let playback = synthetic_ksv(
+            "village_R01",
+            2_000,
+            &[(0, 0, 0, 0), (10, 10, 0, 0), (20, 20, 0, 0)],
+        )
+        .unwrap();
+        let mut sampler = playback.sampler().unwrap();
+        sampler.sample(1_500.).unwrap();
+        assert_eq!(sampler.last_time_ms(), Some(1_500.));
+        sampler.reset().unwrap();
+        assert_eq!(sampler.last_time_ms(), None);
+        assert_eq!(sampler.sample(0.).unwrap().time_ms, 0.);
     }
 
     #[test]

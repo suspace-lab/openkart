@@ -32,6 +32,46 @@ fn lamp_bits(draws: &[crate::lamp_fx::LampSprite]) -> Vec<([u64; 3], [u64; 2], b
         })
         .collect()
 }
+
+#[test]
+fn retry_resets_camera_weather_and_sample_owners() {
+    let mut world = World::new();
+    let random = create(&mut world, "random", &[17.], "").unwrap();
+    let light = create(&mut world, "light", &[random as f64], "").unwrap();
+    let anchor = create(&mut world, "anchor", &[0.], "").unwrap();
+    let shake = create(&mut world, "shake", &[random as f64, anchor as f64], "").unwrap();
+    let wave = create(&mut world, "wave", &[anchor as f64], "").unwrap();
+    let rain = create(&mut world, "rain", &[random as f64, 1.], "").unwrap();
+    let snow = create(&mut world, "snow", &[random as f64, 1.], "").unwrap();
+    let lens = create(&mut world, "lens", &[0., 0., 0.], "").unwrap();
+    let sample = create(&mut world, "sample", &[1., 2., 3.], "").unwrap();
+    command(&mut world, shake, 0, &[], "").unwrap();
+    command(&mut world, shake, 5, &[1., 500.], "").unwrap();
+    command(&mut world, shake, 5, &[2., 12.], "").unwrap();
+    command(&mut world, shake, 5, &[3., -24.], "").unwrap();
+    command(&mut world, wave, 0, &[], "").unwrap();
+    command(&mut world, anchor, 1, &[500.], "").unwrap();
+    command(&mut world, sample, 1, &[8., 9., 10.], "").unwrap();
+
+    world
+        .resource_mut::<FxOwners>()
+        .reset_race(
+            [random, light, shake, wave, rain, snow, lens, sample],
+            23,
+            false,
+            Default::default(),
+        )
+        .unwrap();
+
+    assert_eq!(world.resource::<FxOwners>().random_state(random).unwrap(), 23);
+    assert_eq!(command(&mut world, shake, 4, &[], "").unwrap(), vec![0., 0., 0., 0., 0., 0., 0., 0.]);
+    assert_eq!(command(&mut world, wave, 3, &[], "").unwrap(), vec![0., 0.]);
+    assert_eq!(command(&mut world, anchor, 0, &[], "").unwrap(), vec![0.]);
+    assert_eq!(command(&mut world, sample, 0, &[], "").unwrap(), vec![0., 0., 0.]);
+    assert_eq!(command(&mut world, rain, 4, &[], "").unwrap()[2], 0.);
+    assert_eq!(command(&mut world, snow, 4, &[], "").unwrap()[2], 1.);
+}
+
 #[test]
 fn resident_factor_lamp_keeps_blink_frozen_output_and_owner_address() {
     let text = r#"{"config":{"slots":[{"blink":true,"onTickMs":10,"offTickMs":7}]},"bindings":[{"slot":0,"normals":[[0,-1,0]]}]}"#;
