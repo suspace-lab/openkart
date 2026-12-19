@@ -6,7 +6,9 @@ use openkart_resources::{image_codecs, textures};
 use std::path::Path;
 
 pub(crate) fn scene_texture_candidates(
-    name: &str, directories: &[String], allow_explicit_path: bool,
+    name: &str,
+    directories: &[String],
+    allow_explicit_path: bool,
 ) -> Vec<String> {
     let key = name.replace('\\', "/");
     let stem = key.rsplit('/').next().unwrap_or_default();
@@ -298,6 +300,17 @@ pub(crate) fn load_common_plate(client: &mut Client<'_>) -> Option<([u32; 2], Ve
     (size == [45, 20] && pixels.len() == 45 * 20 * 4).then_some((size, pixels))
 }
 
+pub(crate) fn load_fixed_plate(
+    client: &mut Client<'_>,
+    model: &str,
+) -> Result<Option<([u32; 2], Vec<u8>)>, String> {
+    let paths = ["stuff2_", "stuff2"].map(|root| format!("{root}/plate/texture/{model}.png"));
+    client
+        .find_first(&paths)?
+        .map(|(path, bytes)| decode_image(&path, &bytes))
+        .transpose()
+}
+
 pub(crate) fn stamp_plate(
     rgba: &mut [u8],
     size: [u32; 2],
@@ -364,6 +377,7 @@ pub(crate) fn compose_layered_actor(
     alternate_path: Option<&str>,
     paint: Option<ActorPaint>,
     plate: Option<&([u32; 2], Vec<u8>)>,
+    secondary: Option<[u32; 2]>,
 ) -> Result<([u32; 2], Vec<u8>, String), String> {
     const FALLBACK_PRIMARY: u32 = 0xffffba00;
     const FALLBACK_HIGHLIGHT: u32 = 0xffffff00;
@@ -395,8 +409,15 @@ pub(crate) fn compose_layered_actor(
                     "{alt_path} has different dimensions from the kart body"
                 ));
             }
+            let [second, second_high] = secondary.unwrap_or([primary, highlight]);
             textures::compose_kart(
-                &mask_rgba, &detail, &alt, primary, highlight, primary, highlight,
+                &mask_rgba,
+                &detail,
+                &alt,
+                primary,
+                highlight,
+                second,
+                second_high,
             )?
         } else {
             textures::compose_character(&mask_rgba, &detail, primary, highlight)?

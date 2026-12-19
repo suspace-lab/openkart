@@ -274,12 +274,17 @@ pub(super) fn garage_parts(input: &Value) -> Result<Value> {
             if id == 1. || id == old {
                 continue;
             }
+            let replacement = if part["xunPartDelta"].is_number() {
+                numeric(part, "xunPartDelta")?
+            } else {
+                part_delta(slot, part_value(id)?)
+            };
             set(
                 &mut out,
                 field,
                 rounded(
                     rounded(numeric(spec, field)? - part_delta(slot, part_value(old)?))
-                        + part_delta(slot, part_value(id)?),
+                        + replacement,
                 ),
             )?
         } else {

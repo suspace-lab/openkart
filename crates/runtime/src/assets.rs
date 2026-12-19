@@ -41,6 +41,7 @@ pub(crate) struct KartPresentationMetadata {
     pub animation_type: u8,
     pub grade: Option<f64>,
     pub hide_character: bool,
+    pub fixed_plate_id: Option<u16>,
     pub linked_character: Option<KartLinkedCharacter>,
 }
 
@@ -509,7 +510,48 @@ impl<'a> Client<'a> {
 
     pub(crate) fn read_kart(&mut self, id: &str) -> Result<(String, Vec<u8>), String> {
         if !self.is_p2626() {
-            return self.read_asset(AssetKind::Kart, id);
+            let candidates = asset_candidates(AssetKind::Kart, id, &self.pack_region);
+            if let Some(asset) = self.find_first(&candidates)? {
+                return Ok(asset);
+            }
+            for root in AssetKind::Kart.roots() {
+                let logical = format!("{root}/{id}");
+                let Some((path, bytes)) = self.find_parameter(&logical)? else {
+                    continue;
+                };
+                let document = crate::host::bootstrap::parse_xml_bytes(&path, &bytes)?;
+                let body = if document["name"].as_str() == Some("BodyParam") {
+                    Some(&document)
+                } else {
+                    document["children"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .find(|node| node["name"] == "BodyParam")
+                };
+                let Some(shared) = shared_kart_folder(
+                    &logical,
+                    body.and_then(|node| table_attr(node, "addModelFolder")),
+                )?
+                else {
+                    continue;
+                };
+                let candidates = model_files(&self.pack_region)
+                    .iter()
+                    .map(|file| format!("{shared}/{file}"))
+                    .collect::<Vec<_>>();
+                if let Some((source, model)) = self.find_first(&candidates)? {
+                    let (_, file) = source
+                        .rsplit_once('/')
+                        .ok_or("invalid shared kart model path")?;
+                    // Keep the selected owner for BodyParam and ItemKart lookups.
+                    return Ok((format!("{logical}/{file}"), model));
+                }
+            }
+            if let Some(asset) = self.scan_asset_file(AssetKind::Kart, id)? {
+                return Ok((asset.path, asset.bytes));
+            }
+            return Err(self.missing_asset_error(AssetKind::Kart, id)?);
         }
         let mut selected = None;
         for root in AssetKind::Kart.roots() {
@@ -967,6 +1009,23 @@ fn layout_of_root(mount_path: &str) -> Option<bool> {
     }
 }
 
+pub(crate) fn shared_kart_folder(
+    root: &str,
+    authored: Option<&str>,
+) -> Result<Option<String>, String> {
+    let Some(folder) = authored.map(str::trim).filter(|folder| !folder.is_empty()) else {
+        return Ok(None);
+    };
+    if !folder
+        .bytes()
+        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+    {
+        return Err(format!("invalid addModelFolder {folder:?} for {root}"));
+    }
+    let (parent, _) = root.rsplit_once('/').ok_or("missing kart model root")?;
+    Ok(Some(format!("{parent}/{folder}")))
+}
+
 pub(crate) fn parse_pack_document(bytes: &[u8]) -> Option<serde_json::Value> {
     if bytes.starts_with(&[0xFF, 0xFE]) {
         return text_xml(bytes)
@@ -1003,6 +1062,7 @@ fn kart_presentation_from_tables(
     let mut animation = None;
     let mut grade = None;
     let mut hide_character = false;
+    let mut fixed_plate_id = None;
     let mut linked_character = None;
     for table in tables {
         let Some(root) = table? else { continue };
@@ -1019,6 +1079,10 @@ fn kart_presentation_from_tables(
             );
         }
         if let Some(kart_row) = kart_row {
+            fixed_plate_id = fixed_plate_id.or_else(|| {
+                table_attr(kart_row, "fixedPlateId")
+                    .and_then(|value| value.trim().parse::<u16>().ok())
+            });
             hide_character |= matches!(table_attr(kart_row, "hideChar"), Some("true" | "1"));
             if linked_character.is_none() {
                 linked_character = linked_character_in_table(&root, kart_row)?;
@@ -1029,6 +1093,7 @@ fn kart_presentation_from_tables(
         animation_type: animation.unwrap_or(0),
         grade,
         hide_character,
+        fixed_plate_id,
         linked_character,
     })
 }

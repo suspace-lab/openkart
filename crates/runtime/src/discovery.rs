@@ -602,7 +602,7 @@ fn parse_u32(text: &str) -> Option<u32> {
     text.trim().parse().ok()
 }
 
-fn parse_argb(text: &str) -> Option<u32> {
+pub(crate) fn parse_argb(text: &str) -> Option<u32> {
     let values: Vec<u32> = text
         .split_whitespace()
         .map(|value| value.parse().ok())

@@ -745,3 +745,62 @@ fn p2626_dual_classifier_and_speed_recovery_match_fixture() {
         }
     }
 }
+
+#[test]
+fn p3563_automatic_dual_boost_matches_original_stage_states() {
+    let data = fixture("modern");
+    for row in data["dual"].as_array().unwrap() {
+        let mut kart = modern_kart(9.);
+        kart.values[kart_word::DUAL_BOOSTER_ENABLED] = 1.;
+        let automatic = flag(row, "bodyAuto") || flag(row, "optionAuto");
+        kart.values[kart_word::DUAL_BOOST_AUTO] = f64::from(automatic);
+        kart.values[kart_word::DUAL_BOOST_AUTO_ARM] = f64::from(automatic);
+        let state = num(row, "state");
+        let duration = num(row, "duration");
+        let duration_word = if state == 4. {
+            kart_word::TEAM_BOOSTER_TIME
+        } else {
+            kart_word::NORMAL_BOOSTER_TIME
+        };
+        kart.values[duration_word] = duration;
+        kart.set(RuntimeField::PhysicsState, state);
+        kart.set(
+            RuntimeField::StateRemainingMs,
+            duration - num(row, "elapsed"),
+        );
+        kart.set(RuntimeField::CachedDisplaySpeedKmh, num(row, "speedKmh"));
+        kart.set(RuntimeField::DualBoosterState, num(row, "initialDualState"));
+        kart.command(45, 0., 0);
+        assert_eq!(
+            kart.n(RuntimeField::DualBoosterState),
+            num(row, "classification"),
+            "{row}"
+        );
+        kart.command(47, 0., 0);
+        let started = kart.n(RuntimeField::PhysicsState) == 10.;
+        assert_eq!(started, flag(row, "startReady"), "{row}");
+        assert_eq!(
+            started || kart.n(RuntimeField::DualBoosterState) == 6.,
+            flag(row, "stageReady"),
+            "{row}"
+        );
+    }
+}
+
+#[test]
+fn wall_contact_retains_the_original_fraction_and_drift_window() {
+    let mut kart = fresh_kart();
+    kart.values[kart_word::DRIFT_GAUGE_RESET] = 1.;
+    kart.values[kart_word::DRIFT_GAGUE_PRESERVE_PERCENT] = 0.5;
+    kart.values[kart_word::NORMAL] = 1.;
+    kart.values[kart_word::VELOCITY] = -2.;
+    kart.set(RuntimeField::PendingGauge, 1200.);
+    kart.set(RuntimeField::DriftGaugeElapsed, 15.);
+    kart.flags[Flag::DriftGaugeWindow as usize] = 1;
+    kart.flags[Flag::DriftTailLatch as usize] = 1;
+    assert_eq!(kart.collision(), 2);
+    assert_eq!(kart.n(RuntimeField::PendingGauge), 600.);
+    assert_eq!(kart.n(RuntimeField::DriftGaugeElapsed), 15.);
+    assert!(kart.flag(Flag::DriftGaugeWindow));
+    assert!(kart.flag(Flag::DriftTailLatch));
+}

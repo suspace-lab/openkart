@@ -509,8 +509,9 @@ pub(crate) fn driver_topology(
         return Err("Kart steering handle is not ReToonRigid".into());
     }
     wheel_wire.extend(bind(handle_id)?);
-    for i in 2..6 {
-        let mount = children.id(i, "Kart wheel mount is unavailable")?;
+    let mut main_wheels = [0; 4];
+    for (index, id) in main_wheels.iter_mut().enumerate() {
+        let mount = children.id(index + 2, "Kart wheel mount is unavailable")?;
         let wheel = CharacterNode::read(kart, mount)?
             .children()?
             .id(0, "Kart wheel is unavailable")?;
@@ -518,6 +519,7 @@ pub(crate) fn driver_topology(
             return Err("Kart wheel is not ReToonRigid".into());
         }
         wheel_wire.extend(bind(wheel)?);
+        *id = wheel;
     }
     let find_named_attachment = |name: &str| -> Option<u16> {
         if name.is_empty() {
@@ -562,6 +564,27 @@ pub(crate) fn driver_topology(
         wheel_wire.push(0.);
     }
 
+    let reflection = options
+        .legacy_reflection
+        .map(|environment| {
+            let mut draws = Vec::new();
+            for (&object, &node) in &builder.objects {
+                if CharacterNode::read(kart, object)?.class() == Some("ReToonRigid") {
+                    draws.push(json!({
+                        "object": object,
+                        "enabled": true,
+                        "reflection": !main_wheels.contains(&object),
+                        "matrixNode": node,
+                        "bodyVisibilityNode": -1,
+                    }));
+                }
+            }
+            Ok::<_, String>(json!({
+                "p872": true, "root": kart_root, "environment": environment,
+                "clock": 0, "atlasLease": 0, "sourceIndex": 0, "offset": [0, 0], "draws": draws,
+            }))
+        })
+        .transpose()?;
     let kart_bindings = std::mem::take(&mut builder.bindings);
     builder.objects.clear();
     builder.face_nodes.clear();
@@ -595,7 +618,8 @@ pub(crate) fn driver_topology(
                 "faceNodes": [],
                 "faces": [],
                 "nodes": kart_bindings,
-                "outlineRoot": kart_root
+                "outlineRoot": kart_root,
+                "coating": reflection
             },
             driving_character(&builder, 1, driver, suit, face, options, clip_count, motions),
         ]

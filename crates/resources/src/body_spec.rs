@@ -29,16 +29,58 @@ pub fn body_spec(
     speed_only: bool,
     shared_start_time: bool,
 ) -> Result<Value> {
+    assemble_body_spec(attributes, fields, speed_only, shared_start_time, None)
+}
+
+/// Launcher composes its authored f32 body and channel values separately.
+/// A missing BodyParam uses the KartSpec constructor, while missing attributes
+/// in a present BodyParam use the per-attribute defaults.
+pub(crate) fn launcher_body_spec(
+    attributes: &Value,
+    fields: &Value,
+    speed_only: bool,
+    body_missing: bool,
+) -> Result<Value> {
+    assemble_body_spec(attributes, fields, speed_only, false, Some(body_missing))
+}
+
+fn assemble_body_spec(
+    attributes: &Value,
+    fields: &Value,
+    speed_only: bool,
+    shared_start_time: bool,
+    launcher: Option<bool>,
+) -> Result<Value> {
     let attrs = attributes
         .as_array()
         .ok_or("invalid BodyParam attributes")?;
     let attr = |name: &str| {
         attrs
             .iter()
-            .find(|a| a["name"] == name)
+            .find(|a| {
+                a["name"]
+                    .as_str()
+                    .is_some_and(|key| key.eq_ignore_ascii_case(name))
+            })
             .and_then(|a| a["value"].as_str())
     };
+    let constructor = launcher == Some(true);
+    let default = |name: &str, regular| {
+        if constructor {
+            launcher_constructor_default(name).unwrap_or(regular)
+        } else {
+            regular
+        }
+    };
+    let add = |base, body| {
+        if launcher.is_some() {
+            rounded(rounded(base) + rounded(body))
+        } else {
+            rounded(base + body)
+        }
+    };
     let number = |name: &str, fallback: f64| -> Result<f64> {
+        let fallback = default(name, fallback);
         let Some(text) = attr(name) else {
             return Ok(fallback);
         };
@@ -50,11 +92,16 @@ pub fn body_spec(
             .ok_or_else(|| format!("BodyParam {name} is not finite"))?;
         Ok(n)
     };
-    let boolean = |name: &str, fallback: f64| match attr(name) {
+    let boolean = |name: &str, fallback: f64| match attr(name)
+        .map(|value| value.trim().to_ascii_lowercase())
+        .as_deref()
+    {
         Some("true") => 1.,
         Some("false") => 0.,
-        _ => fallback,
+        _ => default(name, fallback),
     };
+    // 有意忽略：addDriftEscapeForce、addSteerConstraint、addTransAccelFactor
+    // 尚无 Launcher 单人最终规格读取证据，独立于迅代出厂部件增量。
     let field = |name: &str| {
         fields[name]
             .as_f64()
@@ -67,7 +114,6 @@ pub fn body_spec(
         ("draftMulAccelFactor", 1.),
         ("driftBoostMulAccelFactor", 1.),
         ("chargeBoostBySpeed", 0.),
-        ("driftGaguePreservePercent", 0.),
         ("boostAccelFactorOnlyItem", 1.5),
         ("antiCollideBalance", 1.),
         ("dualMulAccelFactor", 1.1),
@@ -89,6 +135,10 @@ pub fn body_spec(
     ] {
         out.insert(name.into(), rounded(number(name, fallback)?).into());
     }
+    out.insert(
+        "driftGaguePreservePercent".into(),
+        rounded(number("DriftGaguePreservePercent", 0.)?).into(),
+    );
     for (name, fallback) in [
         ("draftTick", 0.),
         ("driftBoostTick", 0.),
@@ -143,49 +193,45 @@ pub fn body_spec(
         ("driftEscapeForce", "DriftEscapeForce"),
         ("cornerDrawFactor", "CornerDrawFactor"),
     ] {
-        out.insert(
-            name.into(),
-            rounded(field(name)? + number(input, 0.)?).into(),
-        );
+        out.insert(name.into(), add(field(name)?, number(input, 0.)?).into());
     }
-    for (name, input, base) in [
-        ("driftLeanFactor", "DriftLeanFactor", 0.07),
-        ("steerLeanFactor", "SteerLeanFactor", 0.01),
+    for (name, input, base, fallback) in [
+        ("driftLeanFactor", "DriftLeanFactor", 0., 0.07),
+        (
+            "steerLeanFactor",
+            "SteerLeanFactor",
+            field("steerLeanFactor")?,
+            0.01,
+        ),
         (
             "transAccelFactor",
             "TransAccelFactor",
             field("transAccelFactor")?,
+            1.5,
         ),
         (
             "boostAccelFactor",
             "BoostAccelFactor",
             field("boostAccelFactor")?,
+            1.5,
         ),
     ] {
-        out.insert(
-            name.into(),
-            rounded(
-                base + number(
-                    input,
-                    if name == "transAccelFactor" || name == "boostAccelFactor" {
-                        1.5
-                    } else {
-                        0.
-                    },
-                )?,
-            )
-            .into(),
-        );
+        let body = if !constructor && matches!(name, "driftLeanFactor" | "steerLeanFactor") {
+            fallback + number(input, 0.)?
+        } else {
+            number(input, fallback)?
+        };
+        out.insert(name.into(), add(base, body).into());
     }
     out.insert(
         "driftMaxGauge".into(),
-        rounded(
-            field("driftMaxGauge")?
-                + if speed_only {
-                    0.
-                } else {
-                    number("DriftMaxGauge", 0.)?
-                },
+        add(
+            field("driftMaxGauge")?,
+            if speed_only {
+                0.
+            } else {
+                number("DriftMaxGauge", 0.)?
+            },
         )
         .into(),
     );
@@ -193,15 +239,14 @@ pub fn body_spec(
         ("normalBoosterTime", "NormalBoosterTime", 3000.),
         ("teamBoosterTime", "TeamBoosterTime", 4500.),
     ] {
-        out.insert(
-            name.into(),
-            rounded(if field(name)? == 2_000_000. {
-                2_000_000.
-            } else {
-                base + number(input, 0.)?
-            })
-            .into(),
-        );
+        let time = if field(name)? == 2_000_000. {
+            2_000_000.
+        } else if constructor {
+            default(input, base)
+        } else {
+            base + number(input, 0.)?
+        };
+        out.insert(name.into(), rounded(time).into());
     }
     // When enabled, the speed start-time fallback inherits the shared duration.
     let start_time_speed_default = if shared_start_time {
@@ -224,13 +269,14 @@ pub fn body_spec(
         out.insert(name.into(), rounded(number(input, fallback)?).into());
     }
     let forward = out["forwardAccel"].as_f64().unwrap();
+    let factors = read_start_factors(|name| number(name, 0.))?;
     out.insert(
         "startForwardAccelItem".into(),
-        start_acceleration(number("StartForwardAccelFactorItem", 0.)?, forward).into(),
+        start_acceleration(factors[0], forward).into(),
     );
     out.insert(
         "startForwardAccelSpeed".into(),
-        start_acceleration(number("StartForwardAccelFactorSpeed", 0.)?, forward).into(),
+        start_acceleration(factors[1], forward).into(),
     );
     out.insert(
         "partsLocks".into(),
@@ -244,20 +290,29 @@ pub fn body_spec(
         ]
         .map(|name| boolean(name, 0.))),
     );
-    for name in ["instAccelGaugeCooldownTime", "wallCollGaugeCooldownTime"] {
-        out.insert(name.into(), (number(name, 0.)? * 1000.).into());
+    for name in [
+        "instAccelGaugeCooldownTime",
+        "wallCollGaugeCooldownTime",
+        "instAccelGaugeLength",
+    ] {
+        // BodyParam stores seconds and the Launcher constructor stores milliseconds.
+        let scale = if constructor { 1. } else { 1000. };
+        out.insert(name.into(), rounded(number(name, 0.)? * scale).into());
     }
-    out.insert(
-        "instAccelGaugeLength".into(),
-        rounded(number("instAccelGaugeLength", 0.)? * 1000.).into(),
-    );
-    out.insert(
-        "instAccelGaugeMinUsable".into(),
-        rounded(
-            number("instAccelGaugeMinUsable", 0.)? * number("instAccelGaugeLength", 0.)? * 1000.,
-        )
-        .into(),
-    );
+    let minimum = if constructor {
+        default("instAccelGaugeMinUsable", 0.)
+    } else {
+        let length = number("instAccelGaugeLength", 0.)?;
+        // The Launcher uses the unscaled length as the fallback value.
+        if launcher.is_some()
+            && attr("instAccelGaugeMinUsable").is_none_or(|text| text.trim().is_empty())
+        {
+            length
+        } else {
+            number("instAccelGaugeMinUsable", 0.)? * length * 1000.
+        }
+    };
+    out.insert("instAccelGaugeMinUsable".into(), rounded(minimum).into());
     out.insert(
         "chargerSystemBoosterUseCount".into(),
         number("chargerSystemboosterUseCount", 0.)?.into(),
@@ -276,9 +331,134 @@ pub fn body_spec(
         "startItemTableId",
         "startItemId",
         "startItemUid",
-        "partsBoosterEffectLock",
     ] {
         out.insert(name.into(), 0.into());
     }
+    // 有意忽略：桌面没有可替换车膜、尾灯和喷焰的装备入口。
+    out.insert(
+        "partsBoosterEffectLock".into(),
+        boolean("PartsBoosterEffectLock", 0.).into(),
+    );
     Ok(Value::Object(out))
+}
+
+fn read_start_factors(mut number: impl FnMut(&str) -> Result<f64>) -> Result<[f64; 2]> {
+    Ok([
+        number("StartForwardAccelFactorItem")?,
+        number("StartForwardAccelFactorSpeed")?,
+    ])
+}
+
+pub fn launcher_start_factors(attributes: &Value) -> Result<[f64; 2]> {
+    let attrs = attributes
+        .as_array()
+        .ok_or("invalid BodyParam attributes")?;
+    read_start_factors(|name| {
+        let Some(text) = attrs
+            .iter()
+            .find(|a| {
+                a["name"]
+                    .as_str()
+                    .is_some_and(|key| key.eq_ignore_ascii_case(name))
+            })
+            .and_then(|attr| attr["value"].as_str())
+            .filter(|text| !text.trim_matches(is_unicode_space).is_empty())
+        else {
+            return Ok(0.);
+        };
+        parse_decimal_number(text)
+            .filter(|n| n.is_finite())
+            .ok_or_else(|| format!("BodyParam {name} is not finite"))
+    })
+}
+
+// P3563 Launcher KartSpec::.ctor defaults, before adding the speed row.
+fn launcher_constructor_default(name: &str) -> Option<f64> {
+    Some(match name {
+        "draftTick" => 2000.,
+        "driftBoostMulAccelFactor" => 1.4,
+        "driftBoostTick" => 500.,
+        "chargeBoostBySpeed" => 350.,
+        "UseTransformBooster" => 1.,
+        "DragFactor" => -0.083,
+        "ForwardAccelForce" => 154.,
+        "BackwardAccelForce" => 100.,
+        "SteerConstraint" => 2.36,
+        "DriftEscapeForce" => 1600.,
+        "CornerDrawFactor" => 0.074,
+        "DriftLeanFactor" => 0.06,
+        "DriftMaxGauge" => -440.,
+        "NormalBoosterTime" => 2900.,
+        "TeamBoosterTime" => 4350.,
+        "TransAccelFactor" => 1.854,
+        "StartBoosterTimeSpeed" => 1500.,
+        "StartForwardAccelFactorSpeed" => 1.7,
+        "DriftGaguePreservePercent" => 0.5,
+        "antiCollideBalance" => 0.91,
+        "draftMulAccelFactor" => 1.1,
+        "dualBoosterTickMin" => 20.,
+        "dualBoosterTickMax" => 30.,
+        "dualMulAccelFactor" => 1.04,
+        "PartsEngineLock" | "PartsWheelLock" | "PartsSteeringLock" | "PartsBoosterLock"
+        | "PartsCoatingLock" | "PartsTailLampLock" => 1.,
+        "chargeInstAccelGaugeByGrip" => 0.06,
+        "chargeInstAccelGaugeByWall" => 0.15,
+        "instAccelFactor" => 1.11,
+        "instAccelGaugeCooldownTime" | "wallCollGaugeCooldownTime" => 3000.,
+        "instAccelGaugeLength" => 2500.,
+        "instAccelGaugeMinUsable" => 750.,
+        "instAccelGaugeMinVelBound" => 0.,
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::static_tables::speed_baselines;
+
+    #[test]
+    fn wall_gauge_and_rear_wheel_use_authored_body_values() {
+        let fields = speed_baselines::require_json("cn", 7).unwrap()["fields"].clone();
+        let attrs = json!([
+            {"name":"DriftGaguePreservePercent", "value":"0.5"},
+            {"name":"BikeRearWheel", "value":"false"},
+        ]);
+        let spec = body_spec(&attrs, &fields, false, false).unwrap();
+        assert_eq!(spec["driftGaguePreservePercent"], 0.5);
+        let mapped = crate::parameters::apply(
+            "kartMapping",
+            &json!({
+                "parameters":spec, "engineGrade":8, "resourceVersion":"p3553"
+            }),
+        )
+        .unwrap();
+        assert_eq!(mapped["driftGaguePreservePercent"], 0.5);
+        assert_eq!(mapped["effectSetupSelectorByte"], 0.);
+    }
+
+    #[test]
+    fn p3563_s5_uses_authored_steer_lean_and_separates_body_defaults() {
+        let s5 = speed_baselines::require_json("cn", 5).unwrap()["fields"].clone();
+        let lean = launcher_body_spec(&json!([]), &s5, false, false).unwrap();
+        assert_eq!(lean["steerLeanFactor"], f64::from(0.0115_f32));
+
+        let s7 = speed_baselines::require_json("cn", 7).unwrap()["fields"].clone();
+        let missing = launcher_body_spec(&json!([]), &s7, false, true).unwrap();
+        let present = launcher_body_spec(&json!([]), &s7, false, false).unwrap();
+        assert_eq!(missing["forwardAccel"], 2304.);
+        assert_eq!(missing["startBoosterTimeSpeed"], 1500.);
+        assert_eq!(missing["startForwardAccelSpeed"], f64::from(3745.588_f32));
+        assert_eq!(missing["instAccelGaugeMinUsable"], 750.);
+        assert_eq!(present["forwardAccel"], 2150.);
+        assert_eq!(present["startBoosterTimeSpeed"], 1000.);
+        let partial = launcher_body_spec(
+            &json!([{"name":"instAccelGaugeLength","value":"2.5"}]),
+            &s7,
+            false,
+            false,
+        )
+        .unwrap();
+        assert_eq!(partial["instAccelGaugeMinUsable"], 2.5);
+    }
 }

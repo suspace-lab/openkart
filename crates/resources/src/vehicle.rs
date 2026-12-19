@@ -116,6 +116,7 @@ pub fn presentation(parameters: &Value) -> Result<Value> {
     let mut out = json!({"attachments":attachments,"boosterTypes":(0..8).map(|i|attr(body,&format!("BoosterType{i}")).unwrap_or(default).to_owned()).collect::<Vec<_>>(),"shortTrailAttachmentSlots":slots});
     for (field, key, fallback) in [
         ("engineSound", "EngineSound", ""),
+        ("addModelFolder", "addModelFolder", ""),
         ("boosterWaveType", "BoosterWaveType", ""),
         ("driftBoostEffectType", "driftBoostEffectType", ""),
         ("dualBoosterWaveType", "dualBoosterWaveType", ""),
@@ -128,6 +129,7 @@ pub fn presentation(parameters: &Value) -> Result<Value> {
     ] {
         out[field] = text(body, key, fallback)
     }
+    // 有意忽略：WaveEffect、dualBoosterWaveType、isWheelOutline 尚无可复核的单人绘制阶段对照。
     for (field, key, fallback) in [
         ("boosterBlur", "BoosterBlur", false),
         ("waveEffect", "WaveEffect", false),
@@ -163,6 +165,7 @@ pub fn presentation(parameters: &Value) -> Result<Value> {
         }
         out[field] = n.into()
     }
+    // 有意忽略：桌面仅有 P872 原厂滤镜的纹理与绘制对照；现代 EnvMap/prism 无同等赛中证据。
     let env = attr(body, "EnvMap").unwrap_or("false");
     out["envMapSource"] = env.into();
     out["envMap"] = match env {

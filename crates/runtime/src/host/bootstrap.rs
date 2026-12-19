@@ -508,6 +508,7 @@ fn driver_actor_options(
                 .to_owned(),
         ],
         character_animation_type,
+        legacy_reflection: None,
         award_motions: Vec::new(),
         face_textures: Vec::new(),
         motorcycle: motorcycle,
@@ -702,7 +703,8 @@ pub(crate) fn character_item_identity(
         };
         for node in children {
             if node["name"].as_str() != Some("character")
-                || !table_attr(node, "name").is_some_and(|name| name.trim().eq_ignore_ascii_case(character))
+                || !table_attr(node, "name")
+                    .is_some_and(|name| name.trim().eq_ignore_ascii_case(character))
             {
                 continue;
             }
@@ -1062,25 +1064,39 @@ fn footprint_from_bounds(
     footprint_extent0: f64,
     footprint_extent1: f64,
 ) -> ([f64; 2], f64) {
-    let Some([[min_x, min_y, _min_z], [max_x, max_y, _max_z]]) = bounds else {
-        return ([0.7, 1.4], 1.0);
+    let fallback = ([0.7, 1.4], 1.0);
+    let valid_bounds = bounds.filter(|[[min_x, min_y, _], [max_x, max_y, _]]| {
+        [min_x, min_y, max_x, max_y]
+            .into_iter()
+            .all(|n| n.is_finite())
+            && max_x > min_x
+            && max_y > min_y
+    });
+    let [[min_x, min_y, _], [max_x, max_y, _]] =
+        valid_bounds.unwrap_or([[-0.7, -1.4, 0.], [0.7, 1.4, 0.]]);
+    let Ok(foot) = vehicle::vehicle_footprint(&[
+        min_x,
+        min_y,
+        max_x,
+        max_y,
+        footprint_extent0,
+        footprint_extent1,
+    ]) else {
+        return fallback;
     };
-    if min_x.is_finite() && max_x > min_x && max_y > min_y {
-        let foot = vehicle::vehicle_footprint(&[
-            min_x,
-            min_y,
-            max_x,
-            max_y,
-            footprint_extent0,
-            footprint_extent1,
-        ])
-        .unwrap_or_else(|_| vec![0.7, 1.4]);
-        // Reference collision projection: rawHalfWidth = min(rawX, 0.98) is
-        // owned by vehicle_footprint, rawHalfLength = rawY, rawHeight = 1.0.
-        ([foot[0], foot[1]], 1.0)
+    // The model fallback is per axis. Authored extents still apply with
+    // degenerate geometry, and the collision projection caps raw width at 0.98.
+    let width = if valid_bounds.is_none() && footprint_extent0 == 0. {
+        fallback.0[0]
     } else {
-        ([0.7, 1.4], 1.0)
-    }
+        foot[0]
+    };
+    let length = if valid_bounds.is_none() && footprint_extent1 == 0. {
+        fallback.0[1]
+    } else {
+        foot[1]
+    };
+    ([width, length], 1.)
 }
 
 fn kart_bounds_footprint(kart_graph: &AssetGraph, spec: &Value) -> ([f64; 2], f64) {
@@ -1591,6 +1607,14 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
     // clean-room speed baseline descriptors and the kart's authored engine grade.
     let param_tree = load_kart_parameter_tree(client, kart_root)?;
     let mut presentation = vehicle::presentation(&param_tree)?;
+    if matches!(mode, RaceMode::TimeAttack | RaceMode::InfiniteBoost) {
+        let fixed_plate_id =
+            equipment.map_or(kart_presentation.fixed_plate_id, |row| row.fixed_plate_id);
+        if let Some(id) = fixed_plate_id.filter(|id| *id != 0) {
+            presentation["fixedPlateModel"] =
+                super::race_equipment::fixed_plate_model(client, id)?.into();
+        }
+    }
     let tachometer_type = presentation["tachometerType"].as_str().unwrap_or_default();
     let tachometer_name = presentation["tachometerName"].as_str().unwrap_or_default();
     let tachometer = openkart_race_hud::tachometer::template(
@@ -1612,6 +1636,8 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
             "default"
         }
     });
+    let solo_speed = matches!(mode, RaceMode::TimeAttack | RaceMode::InfiniteBoost);
+    let p3563_launcher = client.is_p3563() && solo_speed;
     let resolved = parameters::apply(
         "staticDriverParameters",
         &json!({
@@ -1624,9 +1650,16 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
             "inputProfile": driving_identity.input_profile,
             "resourceVersion": resource_version,
             "sharedStartTime": driving_grade == 3.0,
+            "p3563Launcher": p3563_launcher,
         }),
     )?;
     let mut spec = resolved["spec"].clone();
+    if let Some((item_id, _)) = kart_identity.as_ref().filter(|_| p3563_launcher) {
+        let [half_width, half_length] =
+            openkart_resources::static_tables::p3563_footprint::extents(*item_id);
+        spec["footprintExtent0"] = half_width.into();
+        spec["footprintExtent1"] = half_length.into();
+    }
     if let Some(profile) =
         legacy_time_attack_profile(resource_version, driving_grade, baseline_input_profile)
     {
@@ -1695,10 +1728,43 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
                 .as_ref()
                 .map(|(id, model)| (*id, model.as_str()))
         });
+    let body = &param_tree["body"];
+    let body_attrs = &body["attributes"];
+    let mut build = equipment.map(|row| row.build.clone());
+    if solo_speed {
+        // 有意忽略：P2626 的逐车库存已包含原回包值，桌面入口只接受原装车。
+        if let Some((item_id, model)) = kart_identity.as_ref().filter(|_| {
+            build.is_none() && resource_version != "p2626" && resource_version != "p872"
+        }) {
+            let factory_abilities =
+                super::race_equipment::stock_factory_abilities(client, *item_id, model)?;
+            if !factory_abilities.is_empty() {
+                build = Some(parameters::RaceEquipment {
+                    factory_abilities,
+                    ..Default::default()
+                });
+            }
+        }
+        if let Some(build) = &mut build {
+            let sockets =
+                super::race_equipment::enchant_socket_count(table_attr(body, "defaultSocket"))?;
+            if equipment.is_some_and(|row| row.player_enchant_count > sockets) {
+                return Err(format!("kart {kart_id} has only {sockets} enchant sockets"));
+            }
+            if !build.factory_abilities.is_empty() {
+                build.factory_ability_table = super::race_equipment::enchant_table(client)?;
+            }
+            if p3563_launcher && !body["name"].is_null() {
+                build.launcher_start_factors = Some(
+                    openkart_resources::body_spec::launcher_start_factors(body_attrs)?,
+                );
+            }
+        }
+    }
     spec = parameters::prepare_speed_equipment_for_kart(
         spec,
-        &param_tree["body"]["attributes"],
-        equipment.map(|row| &row.build),
+        body_attrs,
+        build.as_ref(),
         source,
         equipment_mode,
         stock_kart,
@@ -2703,7 +2769,9 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
         driving_grade,
         modern_layout,
         kart_id,
-        equipment.map(|row| row.item_id),
+        kart_identity.as_ref().map(|(id, _)| *id),
+        solo_speed && json_f64(&spec["dualBoosterSetAuto"], 0.) != 0.,
+        true, // Captured desktop speed-race option.
     );
     let mut packet = Vec::with_capacity(43 + (rail_rows.len() + event_row_count) * 5);
     let obstacle_packet_handle =
@@ -2992,8 +3060,17 @@ mod tests {
         assert_eq!(height, 1.0);
         let (clamped, _) = footprint_from_bounds(bounds, 1.5, 1.25);
         assert_eq!(clamped, [0.98_f32 as f64, 1.25_f32 as f64]);
-        // Missing/degenerate bounds keep the runtime fallback footprint.
-        assert_eq!(footprint_from_bounds(None, 0.4, 0.9), ([0.7, 1.4], 1.0));
+        assert_eq!(footprint_from_bounds(None, 0., 0.), ([0.7, 1.4], 1.));
+        let original = openkart_resources::static_tables::p3563_footprint::extents(1636);
+        assert_eq!(original, [0.7504_f32, 0.9518_f32]);
+        assert_eq!(
+            footprint_from_bounds(None, f64::from(original[0]), f64::from(original[1])),
+            (original.map(f64::from), 1.0)
+        );
+        assert_eq!(
+            openkart_resources::static_tables::p3563_footprint::extents(1639),
+            [0.; 2]
+        );
     }
 
     #[test]

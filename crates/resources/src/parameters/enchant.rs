@@ -221,6 +221,21 @@ fn parse_karts(rows: &[Value]) -> Result<Value> {
     Ok(Value::Object(karts))
 }
 
+pub(super) fn race_ability_deltas(table: &Value, group_id: u16, tier: u16) -> Result<Value> {
+    if root_name(table)? != "TuneAbilityList" {
+        return Err("enchant ability root is invalid".into());
+    }
+    let group = children(table, "TuneGroup")
+        .into_iter()
+        .find(|group| uint(group, "id").ok() == Some(u64::from(group_id)))
+        .ok_or_else(|| format!("missing race enchant group {group_id}"))?;
+    let tune = children(group, "Tune")
+        .into_iter()
+        .find(|tune| tier_id(tune).ok() == Some(u64::from(tier)))
+        .ok_or_else(|| format!("missing race enchant tier {group_id}/{tier}"))?;
+    add_spec(tune)
+}
+
 fn group_tiers(group: &Value) -> Result<Vec<Value>> {
     let mut tiers = Vec::new();
     for tune in children(group, "Tune") {

@@ -5,3 +5,5 @@
 //! clean-room channel and speed identifiers. They are not derived from any
 //! proprietary catalog, launcher, or client memory layout.
 pub mod speed_baselines;
+
+pub mod p3563_footprint;
