@@ -234,10 +234,36 @@ impl Race {
         track: &str,
         kart: &str,
         character: &str,
+        options: RaceOptions,
+        region: Region,
+        equipment: Option<RaceEquipmentSelection>,
+        p872_stock_path: Option<&Path>,
+    ) -> Result<Self, String> {
+        Self::load_with_race_inputs_and_progress(
+            directory,
+            track,
+            kart,
+            character,
+            options,
+            region,
+            equipment,
+            p872_stock_path,
+            &mut |_| {},
+        )
+    }
+
+    /// Loads race assets while reporting short status messages to a loading
+    /// display. The callback receives asset IDs only, never local paths.
+    pub fn load_with_race_inputs_and_progress(
+        directory: &Path,
+        track: &str,
+        kart: &str,
+        character: &str,
         mut options: RaceOptions,
         region: Region,
         equipment: Option<RaceEquipmentSelection>,
         p872_stock_path: Option<&Path>,
+        progress: &mut dyn FnMut(&str),
     ) -> Result<Self, String> {
         ensure_supported_runtime_mode(options.mode)?;
         if equipment.is_some() && options.ghost != GhostMode::Off {
@@ -276,6 +302,7 @@ impl Race {
                 return Err(format!("invalid asset ID: {id:?}"));
             }
         }
+        progress("正在打开比赛资源包…");
         let mut client = assets::Client::open_with_region(directory, region)?;
         if kart_id != kart && !client.is_p2626() {
             return Err(format!("invalid asset ID: {kart:?}"));
@@ -382,13 +409,19 @@ impl Race {
         if let (GhostMode::Path(path), Some(playback)) = (&options.ghost, &explicit_playback) {
             competition.admit(path, playback, false)?;
         }
+        progress(&format!("正在读取赛道 {track_id}…"));
         let track_read = client.read_track(track)?;
+        progress(&format!("正在解析赛道 {track_id}…"));
         let track_asset =
             parse_track(&track_read.bytes).map_err(|err| format!("{}: {err}", track_read.path))?;
+        progress(&format!("正在读取车模 {kart_id}…"));
         let (kart_path, kart_bytes) = client.read_kart(kart)?;
+        progress(&format!("正在解析车模 {kart_id}…"));
         let kart_asset =
             parse_model(&kart_bytes, "model").map_err(|err| format!("{kart_path}: {err}"))?;
+        progress(&format!("正在读取角色 {character}…"));
         let (character_path, character_bytes) = client.read_character(character)?;
+        progress(&format!("正在解析角色 {character}…"));
         let character_asset = parse_model(&character_bytes, "model")
             .map_err(|err| format!("{character_path}: {err}"))?;
         let path_target_ms = explicit_playback
@@ -721,6 +754,27 @@ impl Race {
             return Err("window width and height must not exceed 4096 pixels".into());
         }
         desktop::run(self, options, screenshot)
+    }
+
+    /// Start the desktop loading display before invoking the race loader.
+    /// The loader runs on a worker thread and can publish short status lines
+    /// through its callback while the window remains responsive.
+    pub fn run_desktop_with_loader<F>(
+        options: DesktopOptions,
+        screenshot: Option<PathBuf>,
+        loader: F,
+    ) -> Result<Summary, String>
+    where
+        F: FnOnce(&mut dyn FnMut(&str)) -> Result<Self, String> + Send + 'static,
+    {
+        ensure_supported_runtime_antialiasing(options.antialiasing)?;
+        if options.width == 0 || options.height == 0 {
+            return Err("window width and height must be greater than zero".into());
+        }
+        if options.width > 4096 || options.height > 4096 {
+            return Err("window width and height must not exceed 4096 pixels".into());
+        }
+        desktop::run_with_loader(loader, options, screenshot)
     }
 
     pub(crate) fn summary_from_observation(

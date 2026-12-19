@@ -1,29 +1,51 @@
 //! Display handoff notices use the same NativeUI quad and Port submission
 //! path as the race HUD. Text comes from a system font so a broken or missing
 //! race pack cannot prevent the error message from being drawn.
-use ab_glyph::{point, Font, FontVec, ScaleFont};
+use ab_glyph::{Font, FontVec, ScaleFont, point};
 use openkart_native_ui::quads;
 use openkart_renderer::{
+    BevyRenderer, RuntimeError,
     race_display_handoff::{NormalRaceDisplay, RaceDisplayPlan},
     race_frame_presentation::FramePass,
-    BevyRenderer, RuntimeError,
 };
 use std::path::Path;
 
 fn system_font() -> Result<FontVec, RuntimeError> {
-    let windows_fonts =
-        std::env::var_os("WINDIR").map(|path| Path::new(&path).join("Fonts/segoeui.ttf"));
+    let windows_fonts = std::env::var_os("WINDIR").map(|path| Path::new(&path).join("Fonts"));
     let font = [
-        windows_fonts.as_deref(),
-        Some(Path::new("/System/Library/Fonts/Helvetica.ttc")),
-        Some(Path::new("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf")),
+        windows_fonts.as_deref().map(|path| path.join("msyh.ttc")),
+        windows_fonts.as_deref().map(|path| path.join("segoeui.ttf")),
+        Some(Path::new("/System/Library/Fonts/Supplemental/Arial Unicode.ttf").to_path_buf()),
+        Some(Path::new("/System/Library/Fonts/STHeiti Medium.ttc").to_path_buf()),
         Some(Path::new(
-            "/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf",
-        )),
+            "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+        )
+        .to_path_buf()),
+        Some(Path::new(
+            "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+        )
+        .to_path_buf()),
+        Some(Path::new("/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc").to_path_buf()),
+        Some(Path::new("/System/Library/Fonts/Helvetica.ttc").to_path_buf()),
+        Some(Path::new("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf").to_path_buf()),
+        Some(
+            Path::new("/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf")
+                .to_path_buf(),
+        ),
     ]
     .into_iter()
     .flatten()
-    .find_map(|path| FontVec::try_from_vec(std::fs::read(path).ok()?).ok());
+    .find_map(|path| {
+        let bytes = std::fs::read(path).ok()?;
+        (0..8).find_map(|index| {
+            let font = FontVec::try_from_vec_and_index(bytes.clone(), index).ok()?;
+            let scaled = font.as_scaled(16.);
+            "正在读取客户端资源包扫描赛道车模和角色资源比赛名称与载具数据打开解析贴图生成比赛场景音频已就绪部分不可用编译着色器图形加载失败详细错误信息见终端已等待秒…"
+                .chars()
+                .all(|ch| scaled.glyph_id(ch).0 != 0)
+                .then_some(font)
+        })
+    });
     font.ok_or_else(|| RuntimeError::from("No system font for the in-window race notice"))
 }
 
@@ -70,6 +92,7 @@ pub(super) fn draw(
     [width, height]: [u32; 2],
     plan: RaceDisplayPlan,
     backdrop: Option<u32>,
+    status: Option<&str>,
     capture: Option<&Path>,
 ) -> Result<bool, RuntimeError> {
     if renderer.gpu_lost() {
@@ -130,6 +153,39 @@ pub(super) fn draw(
                 image,
                 [text.center[0] - iw / 2., text.center[1] - ih / 2., iw, ih],
                 text.color,
+            );
+        }
+
+        if let Some(status) = status {
+            let scale = (w / 800.).min(h / 450.);
+            let max_width = (w - 40.).max(1.) as u32;
+            let mut message = status.to_owned();
+            let mut font_px = (13. * scale).clamp(10., 18.) as f32;
+            let (mut size, mut pixels) = line(&font, &message, font_px);
+            while size[0] > max_width && font_px > 9. {
+                font_px = (font_px * 0.9).max(9.);
+                (size, pixels) = line(&font, &message, font_px);
+            }
+            while size[0] > max_width && message.chars().count() > 1 {
+                message.pop();
+                message.pop();
+                message.push('…');
+                (size, pixels) = line(&font, &message, font_px);
+            }
+            let [iw, ih] = [f64::from(size[0]), f64::from(size[1])];
+            let left = (w - iw - 24.).max(0.) / 2.;
+            let top = (h - ih - 10. * scale).max(0.);
+            quad(
+                white,
+                [left, top, (iw + 24.).min(w), (ih + 8. * scale).min(h - top)],
+                [0.01, 0.015, 0.025, 0.42],
+            );
+            let image = renderer.port_image(size[0], size[1], &sampler, &pixels, false)?;
+            images.push(image);
+            quad(
+                image,
+                [left + 12., top + 4. * scale, iw, ih],
+                [0.9, 0.94, 1., 0.76],
             );
         }
 
