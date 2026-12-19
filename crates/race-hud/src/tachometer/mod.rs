@@ -416,6 +416,46 @@ mod tests {
         );
     }
     #[test]
+    fn xun_charger_background_follows_ability_and_replays_on_activation() {
+        let mut dash = Flat::new(FlatSpec {
+            xun: true,
+            visible: Flags::from([("charger_bg".into(), false)]),
+            panels: vec!["charger_bg".into()],
+            ..Default::default()
+        });
+        let mut input = Input {
+            charger: ChargeInput {
+                capacity: 4,
+                duration_ms: 3000,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        // The fourth use resets the counter. A sparse sample can also miss
+        // the intervening counter changes before the next activation.
+        for (tick, count, active, plays) in [
+            (100, 0, false, 0),
+            (150, 3, false, 0),
+            (200, 0, true, 1),
+            (3200, 0, true, 0),
+            (3202, 0, false, 0),
+            (3300, 0, false, 0),
+            (3400, 0, true, 1),
+        ] {
+            input.frame_tick_ms = tick;
+            input.wall_clock_ms = tick;
+            input.charger.count = count;
+            input.charger.active = active;
+            let frame = dash.update(&input).unwrap();
+            assert_eq!(frame.commands.visibility["charger_bg"], active, "{tick}");
+            assert_eq!(frame.commands.play.len(), plays, "{tick}");
+            if let Some(play) = frame.commands.play.first() {
+                assert_eq!(play.name, "charger_bg");
+                assert_eq!(play.duration_ms, input.charger.duration_ms);
+            }
+        }
+    }
+    #[test]
     fn xgen_release_mask_drain_and_settlement() {
         let gauge = |length| GaugeSpec {
             degree: 360.,

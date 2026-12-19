@@ -26,6 +26,11 @@ impl Charger {
         }
         let armed = self.capacity > 0 && s.count == self.capacity - 1;
         let initial = self.count.is_none();
+        let activated = s.active && self.started.is_none();
+        if activated {
+            self.interpolating = false;
+            self.started = Some(i.frame_tick_ms);
+        }
         let fraction = |capacity: u32| {
             if capacity == 0 {
                 0.
@@ -54,18 +59,6 @@ impl Charger {
                     c.play(key, 0)
                 }
             }
-            if self.started.is_none() && s.active {
-                self.interpolating = false;
-                self.started = Some(i.frame_tick_ms);
-                if names.contains_key("charger_bg") {
-                    self.visible.insert("charger_bg".into(), true);
-                    c.play.push(Play {
-                        name: "charger_bg".into(),
-                        duration_ms: s.duration_ms,
-                        source_tick_ms: i.wall_clock_ms.wrapping_sub(i.frame_tick_ms),
-                    })
-                }
-            }
             self.count = Some(s.count);
             if s.count == 0 {
                 self.visible.insert("charger".into(), false);
@@ -74,27 +67,35 @@ impl Charger {
                 self.visible.insert("charger".into(), true);
             }
         }
-        if !initial {
-            if let Some(start) = self.started {
+        if let Some(start) = self.started {
+            if !s.active {
+                self.started = None;
+                self.ratio = fraction(s.capacity)
+            } else if s.duration_ms != 0 {
                 let t = i.frame_tick_ms.wrapping_sub(start);
-                if t > s.duration_ms && !s.active {
-                    self.started = None;
-                    self.ratio = fraction(s.capacity)
-                } else if s.duration_ms != 0 {
-                    self.ratio = 1. - t as f32 / s.duration_ms as f32
-                }
-            } else if self.interpolating {
-                self.step += 1;
-                if self.step == 10 {
-                    self.step = 0;
-                    self.interpolating = false;
-                    self.ratio = fraction(self.capacity)
-                } else if self.capacity > 0 {
-                    self.ratio =
-                        (self.previous as f32 + self.step as f32 / 10.) / self.capacity as f32
-                } else {
-                    self.ratio = 0.
-                }
+                self.ratio = 1. - t as f32 / s.duration_ms as f32
+            }
+        } else if self.interpolating {
+            self.step += 1;
+            if self.step == 10 {
+                self.step = 0;
+                self.interpolating = false;
+                self.ratio = fraction(self.capacity)
+            } else if self.capacity > 0 {
+                self.ratio =
+                    (self.previous as f32 + self.step as f32 / 10.) / self.capacity as f32
+            } else {
+                self.ratio = 0.
+            }
+        }
+        if names.contains_key("charger_bg") {
+            c.set("charger_bg", s.active);
+            if activated {
+                c.play.push(Play {
+                    name: "charger_bg".into(),
+                    duration_ms: s.duration_ms,
+                    source_tick_ms: i.wall_clock_ms.wrapping_sub(i.frame_tick_ms),
+                });
             }
         }
         for (k, &v) in &self.visible {
