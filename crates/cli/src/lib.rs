@@ -414,6 +414,7 @@ fn run_race(config_flag: Option<&Path>, args: RunArgs) -> Result<(), String> {
         let paint = catalog.palette_color(id)
             .ok_or_else(|| format!("rider color {id} is unavailable in this client pack"))?;
         race.set_rider_paint(paint);
+        race.set_rider_color_id(id);
     }
     let summary = if args.headless {
         race.run_headless(args.ticks.unwrap_or(300))?

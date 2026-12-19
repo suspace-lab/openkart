@@ -124,7 +124,9 @@ impl TextureBinding {
 
 struct WorldGhost {
     owner: u32,
+    route_owner: u32,
     sampler: GhostSampler,
+    finish_time_ms: Option<i64>,
 }
 
 pub struct WorldScene {
@@ -407,8 +409,32 @@ impl WorldScene {
                 .renderer
                 .map_participants(view, &[ghost_actor, owner, 2], &[], "[]")
                 .map_err(msg)?;
-            let sampler = playback.sampler()?;
-            world_ghost = Some(WorldGhost { owner, sampler });
+            let mut sampler = playback.sampler()?;
+            let initial = sampler.sample(0.)?;
+            uploader
+                .renderer
+                .ghost_owner_sample(owner, sampler.effective_time_ms(0.))
+                .map_err(msg)?;
+            let route_owner = uploader
+                .renderer
+                .ghost_route_owner_create(boot.session, &boot.route_surfaces)
+                .map_err(msg)?;
+            if let Err(error) = uploader.renderer.ghost_route_owner_seed(
+                route_owner,
+                [initial.position[0], initial.position[2], -initial.position[1]],
+                owner,
+            ) {
+                uploader.renderer.ghost_route_owner_remove(route_owner);
+                uploader.renderer.ghost_owner_remove(owner);
+                return Err(msg(error));
+            }
+            world_ghost = Some(WorldGhost {
+                owner,
+                route_owner,
+                sampler,
+                finish_time_ms: (playback.best_time_ms() > 0)
+                    .then_some(playback.best_time_ms()),
+            });
         }
 
         effects.bind(uploader.renderer, view, &surfaces, &boosters, 0,
@@ -608,12 +634,29 @@ impl WorldScene {
             f64::from(outline_aa),
             f64::from(self.video.adaptive_fov),
         ];
+        let mut ghost_progress = None;
         if let Some(ghost) = &mut self.ghost {
             ghost.sampler.sample(obs.elapsed_ms)?;
             let ghost_time = ghost.sampler.effective_time_ms(obs.elapsed_ms);
             renderer
                 .ghost_owner_sample(ghost.owner, ghost_time)
                 .map_err(msg)?;
+            let route = renderer
+                .ghost_route_owner_sample(ghost.route_owner, ghost_time)
+                .map_err(msg)?;
+            let ghost_finished = ghost
+                .finish_time_ms
+                .is_some_and(|finish| obs.elapsed_ms >= finish as f64);
+            ghost_progress = Some(super::hud::GhostHudProgress {
+                lap: route[1].max(0.) as u32,
+                distance: route[4].max(0.),
+                rank: if ghost_finished || obs.continuous_distance >= route[4] {
+                    1
+                } else {
+                    2
+                },
+                finished: ghost_finished,
+            });
         }
         // `time_ms` drives world animation; reset visibility needs the accepted
         // effective simulation clock that the driver's reset_start uses.
@@ -638,6 +681,7 @@ impl WorldScene {
                 FramePass::Hud { actions, .. } => {
                     self.hud.prepare(
                         renderer, client, obs, &frame, actions, time_ms, metrics, total_laps,
+                        ghost_progress,
                     )?;
                     self.hud.prepare_classic_rider(
                         renderer,
@@ -661,6 +705,7 @@ impl WorldScene {
                             time_ms,
                             metrics,
                             total_laps,
+                            ghost_progress,
                         )?;
                     }
                     self.hud.emit_tree(self.target, &mut commands, &mut floats, &mut semantics);
@@ -764,6 +809,7 @@ impl WorldScene {
 
     pub(crate) fn dispose(&mut self, renderer: &mut BevyRenderer) {
         if let Some(ghost) = self.ghost.take() {
+            renderer.ghost_route_owner_remove(ghost.route_owner);
             renderer.ghost_owner_remove(ghost.owner);
         }
         let white_image = self.hud.frame_white_image();

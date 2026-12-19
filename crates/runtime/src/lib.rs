@@ -38,10 +38,13 @@ pub struct Race {
     laps: u32,
     speed: SpeedGrade,
     mode: RaceMode,
-    ghost_mode: GhostMode,
     ghost: GhostStatus,
     competition: host::ghost::CompetitionIdentity,
     previous_best_ms: Option<f64>,
+    current_best_ms: Option<u32>,
+    current_best_metadata: Option<host::ghost::RecordMetadata>,
+    new_record: bool,
+    recording_allowed: bool,
     p872_stock: Option<serde_json::Map<String, serde_json::Value>>,
     p872_baseline: bool,
     ghost_playback: Option<host::ghost::GhostPlayback>,
@@ -151,6 +154,9 @@ pub struct Summary {
     pub section: u32,
     pub ticks: u32,
     pub elapsed_ms: u32,
+    pub best_ms: Option<u32>,
+    pub new_record: bool,
+    pub best_metadata: Option<host::ghost::RecordMetadata>,
     pub position: [f64; 3],
     pub velocity: [f64; 3],
     pub distance: f64,
@@ -167,6 +173,10 @@ impl Race {
         if let Some(visuals) = &mut self.visuals {
             visuals.character_paint = Some(paint);
         }
+    }
+
+    pub fn set_rider_color_id(&mut self, color_id: u32) {
+        self.competition.set_character_color_id(color_id);
     }
     pub fn load(
         directory: &Path,
@@ -230,6 +240,14 @@ impl Race {
             GhostMode::Path(path) => Some(host::ghost::GhostPlayback::from_file(path)?),
             _ => None,
         };
+        if let (GhostMode::Path(path), Some(playback)) = (&options.ghost, &explicit_playback) {
+            if playback.best_time_ms() <= 0 {
+                return Err(format!(
+                    "{}: challenge KSV must contain a positive bestTimeMs",
+                    path.display()
+                ));
+            }
+        }
         let laps = options.laps;
         // The optional exact track model stem preserves the ordinary course default.
         let (track_id, variant) = track.split_once(':').map_or((track, None), |(id, variant)| (id, Some(variant)));
@@ -292,13 +310,39 @@ impl Race {
             }
             options.ghost = GhostMode::Off;
         }
+        let item_identity = if let Some(equipment) = &equipment {
+            Some((equipment.item_id, equipment.internal_id.clone()))
+        } else {
+            host::bootstrap::kart_item_identity(&mut client, kart_id)?
+        };
+        let character_item_id = host::bootstrap::character_item_identity(&mut client, character)?;
+        let paints = discovery::PaintTable::load(&mut client);
+        let garage = equipment
+            .as_ref()
+            .map(|equipment| serde_json::to_value(&equipment.build))
+            .transpose()
+            .map_err(|err| format!("cannot serialize race garage metadata: {err}"))?;
+        let record_metadata = host::ghost::RecordMetadata {
+            kart: kart.to_owned(),
+            kart_item_id: item_identity.as_ref().map(|(id, _)| *id),
+            character: character.to_owned(),
+            character_item_id,
+            kart_paint_id: paints.color_id(AssetKind::Kart, kart_id),
+            character_color_id: paints.color_id(AssetKind::Character, character),
+            factory_abilities: equipment
+                .as_ref()
+                .map(|equipment| equipment.build.factory_abilities.clone())
+                .unwrap_or_default(),
+            garage,
+        };
         let competition = host::ghost::CompetitionIdentity::new(
             &layout,
             track,
             options.speed,
             options.laps,
             options.mode,
-        );
+        )
+        .with_record_metadata(record_metadata);
         if let (GhostMode::Path(path), Some(playback)) = (&options.ghost, &explicit_playback) {
             competition.admit(path, playback, false)?;
         }
@@ -311,12 +355,26 @@ impl Race {
         let (character_path, character_bytes) = client.read_character(character)?;
         let character_asset = parse_model(&character_bytes, "model")
             .map_err(|err| format!("{character_path}: {err}"))?;
-        let competition_best = if equipment.is_some() || p872_baseline {
+        let path_target_ms = explicit_playback
+            .as_ref()
+            .map(|playback| playback.best_time_ms())
+            .filter(|time| *time > 0 && *time <= i64::from(u32::MAX));
+        let saved_record = if p872_baseline || matches!(&options.ghost, GhostMode::Path(_)) {
             None
         } else {
-            competition.load_best()?
+            competition.load_best_record()?
         };
-        let previous_best_ms = competition_best.as_ref().map(|best| best.best_time_ms() as f64);
+        let current_best_ms = saved_record.as_ref().map(|record| record.best_time_ms);
+        let current_best_metadata = saved_record.map(|record| record.metadata);
+        let previous_best_ms = if matches!(&options.ghost, GhostMode::Path(_)) {
+            path_target_ms.map(|time| time as f64)
+        } else {
+            current_best_ms.map(f64::from)
+        };
+        let competition_best = match &options.ghost {
+            GhostMode::Best if !p872_baseline => competition.load_best()?,
+            _ => None,
+        };
         let (ghost, ghost_playback) = match &options.ghost {
             GhostMode::Off => (
                 GhostStatus {
@@ -341,7 +399,13 @@ impl Race {
                 (status, Some(playback))
             }
         };
-        let paints = discovery::PaintTable::load(&mut client);
+        let path_challenge = matches!(&options.ghost, GhostMode::Path(_));
+        let displayed_best_ms = current_best_ms.or_else(|| {
+            path_challenge
+                .then(|| path_target_ms.map(|time| time as u32))
+                .flatten()
+        });
+        let recording_allowed = !p872_baseline && !path_challenge;
         Ok(Self {
             region,
             directory: directory.to_owned(),
@@ -367,10 +431,13 @@ impl Race {
             laps,
             speed: options.speed,
             mode: options.mode,
-            ghost_mode: options.ghost,
             ghost,
             competition,
             previous_best_ms,
+            current_best_ms: displayed_best_ms,
+            current_best_metadata,
+            new_record: false,
+            recording_allowed,
             p872_stock,
             p872_baseline,
             ghost_playback,
@@ -419,6 +486,7 @@ impl Race {
             self.p872_stock.as_ref(),
             self.equipment.as_ref(),
             None,
+            !self.recording_allowed,
         )?;
         let mut session = NativeSession::new(
             host,
@@ -470,6 +538,7 @@ impl Race {
             self.p872_stock.as_ref(),
             self.equipment.as_ref(),
             None,
+            !self.recording_allowed,
         )?;
         let mut session = NativeSession::new(
             host,
@@ -483,7 +552,7 @@ impl Race {
             boot.road_sounds,
         );
         session.begin()?;
-        let mut recorder = if self.ghost_mode == GhostMode::Best {
+        let mut recorder = if self.recording_allowed {
             Some(host::ghost::BestRecorder::new(
                 self.competition.clone(),
                 &self.ids[0],
@@ -529,7 +598,14 @@ impl Race {
         if let Some(recorder) = recorder.as_mut() {
             if outcome == Outcome::Finished {
                 if let Some(saved) = recorder.finish_and_save(&mut session)? {
-                    self.ghost.status = "saved new best ghost".into();
+                    self.current_best_ms = Some(saved.best_time_ms as u32);
+                    self.current_best_metadata = self.competition.record_metadata().cloned();
+                    self.new_record = saved.new_record;
+                    self.ghost.status = match (&saved.ghost_error, saved.ghost_saved) {
+                        (Some(error), _) => format!("saved best record; best ghost preserved: {error}"),
+                        (None, true) => "saved new best record and ghost".into(),
+                        (None, false) => "saved new best record; existing ghost is faster".into(),
+                    };
                     self.ghost.track = Some(self.ids[0].clone());
                     self.ghost.best_time_ms = Some(saved.best_time_ms);
                     self.ghost.samples = Some(saved.samples);
@@ -597,6 +673,9 @@ impl Race {
             completed_laps,
             section: obs.section,
             elapsed_ms: obs.elapsed_ms.max(0.0).round() as u32,
+            best_ms: self.current_best_ms,
+            new_record: self.new_record,
+            best_metadata: self.current_best_metadata.clone(),
             position: obs.position,
             velocity: obs.velocity,
             distance: obs.continuous_distance,
@@ -624,6 +703,44 @@ fn ensure_supported_runtime_antialiasing(_mode: AntialiasingMode) -> Result<(), 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cli_summary_serializes_best_time_new_record_and_loadout_metadata() {
+        let summary = Summary {
+            outcome: Outcome::Finished,
+            track: "village_R01".into(),
+            kart: "dragonSaberX".into(),
+            kart_item_id: Some(107),
+            character: "bazzi".into(),
+            laps: 3,
+            completed_laps: 3,
+            section: 0,
+            ticks: 20,
+            elapsed_ms: 12_345,
+            best_ms: Some(12_345),
+            new_record: true,
+            best_metadata: Some(host::ghost::RecordMetadata {
+                kart: "dragonSaberX".into(),
+                kart_item_id: Some(107),
+                character: "bazzi".into(),
+                factory_abilities: vec![11],
+                garage: Some(serde_json::json!({"progression":{"level":3}})),
+                ..Default::default()
+            }),
+            position: [0.; 3],
+            velocity: [0.; 3],
+            distance: 0.,
+            speed: "standard".into(),
+            mode: "time-attack".into(),
+            ghost: "off".into(),
+            ghost_status: "saved new best record and ghost".into(),
+            physics_source: None,
+        };
+        let value = serde_json::to_value(summary).unwrap();
+        assert_eq!(value["best_ms"], 12_345);
+        assert_eq!(value["new_record"], true);
+        assert_eq!(value["best_metadata"]["factoryAbilities"][0], 11);
+    }
 
     #[test]
     fn speed_grade_baselines_increase_forward_accel_across_tiers() {

@@ -135,10 +135,11 @@ impl Recorder {
         if s.stopped || s.finish_elapsed_ms.is_some() {
             return Ok(false);
         }
+        if self.stamps.len() >= LIMIT {
+            s.stopped = true;
+            return Ok(false);
+        }
         if !s.started {
-            if self.stamps.len() >= LIMIT {
-                return Err("KSV stamp budget");
-            }
             s.started = true;
             s.base = value[0];
             s.next = value[0];
@@ -148,10 +149,6 @@ impl Recorder {
             seed[0] = 0.;
             self.push(seed)?;
             return Ok(true);
-        }
-        if value[0] - s.base >= 600000. {
-            s.stopped = true;
-            return Ok(false);
         }
         if value[0] - s.next < 100. {
             s.previous_time = value[0];
@@ -185,9 +182,8 @@ impl Recorder {
         if self.state.finish_elapsed_ms.is_some() || self.state.stopped || !self.state.started {
             return Ok(());
         }
-        if finish_elapsed_ms >= 600_000. || self.stamps.len() == LIMIT {
-            self.state.stopped = true;
-            return Ok(());
+        if finish_elapsed_ms <= 0. || !finish_elapsed_ms.is_finite() {
+            return Err("Invalid KSV finish time");
         }
         value[0] -= self.state.base;
         if self.stamps.last().is_some_and(|last| value[0] < last[0]) {
@@ -195,7 +191,7 @@ impl Recorder {
         }
         if let Some(last) = self.stamps.last_mut().filter(|last| last[0] == value[0]) {
             *last = value;
-        } else {
+        } else if self.stamps.len() < LIMIT {
             self.push(value)?;
         }
         self.state.finish_elapsed_ms = Some(finish_elapsed_ms);
@@ -532,7 +528,7 @@ mod tests {
     }
 
     #[test]
-    fn completion_requires_a_terminal_sample_inside_budget() {
+    fn completion_accepts_long_races_and_a_rounded_terminal_sample() {
         let mut recorder = Recorder::new(1500.);
         recorder.update(pose(7000.)).unwrap();
         recorder.update(pose(7300.)).unwrap();
@@ -545,8 +541,17 @@ mod tests {
         let mut recorder = Recorder::new(1500.);
         recorder.update(pose(7000.)).unwrap();
         recorder.update(pose(607000.)).unwrap();
-        recorder.finish_frame(pose(607100.), 600100.).unwrap();
+        recorder.finish_frame(pose(607150.), 600100.).unwrap();
+        assert_eq!(recorder.completion(), [1., 600100.]);
+        assert_eq!(recorder.stamps.len(), 3);
+    }
+
+    #[test]
+    fn stamp_limit_stops_ghost_capture_without_failing_the_race() {
+        let mut recorder = Recorder::new(1500.);
+        recorder.state.started = true;
+        recorder.stamps.resize(LIMIT, pose(0.));
+        assert!(!recorder.update(pose(100.)).unwrap());
         assert_eq!(recorder.completion(), [2.]);
-        assert_eq!(recorder.stamps.len(), 1);
     }
 }

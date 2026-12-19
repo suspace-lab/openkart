@@ -559,6 +559,12 @@ impl PaintTable {
             .copied()
             .or(self.fallback)
     }
+
+    pub(crate) fn color_id(&self, kind: AssetKind, id: &str) -> Option<u32> {
+        self.actors
+            .get(&(kind, id.to_ascii_lowercase()))
+            .copied()
+    }
 }
 
 fn parse_u32(text: &str) -> Option<u32> {

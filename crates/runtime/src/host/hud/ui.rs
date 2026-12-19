@@ -665,6 +665,7 @@ impl UiHud {
         metrics: ViewportMetrics,
         total_laps: u32,
         gauge_full: bool,
+        ghost_progress: Option<GhostHudProgress>,
     ) -> Result<bool, String> {
         let dashboard_clock = (obs.revision.generation, obs.dashboard.frame_tick_ms);
         if let Some((source, (_, last_tick))) = self
@@ -701,6 +702,10 @@ impl UiHud {
             slot_disabled: obs.slot_disabled,
             slot_count: obs.slot_count as usize,
             finished: obs.finished,
+            rank: ghost_progress.map_or(1, |progress| progress.rank),
+            ghost_lap: ghost_progress.map(|progress| progress.lap),
+            ghost_distance: ghost_progress.map(|progress| progress.distance),
+            ghost_finished: ghost_progress.is_some_and(|progress| progress.finished),
             ..HudInput::default()
         };
         let mut dashboard = obs.dashboard.clone();

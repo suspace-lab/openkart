@@ -8,7 +8,7 @@ use crate::{
         action, bootstrap::bootstrap_race, ghost::BestRecorder, session::SimulationClock,
         world::{track_texture_directories, ViewportMetrics}, AudioEngine, InputEdge, NativeSession, VideoSettings, WorldScene,
     },
-    AudioConfig, GhostMode,
+    AudioConfig,
 };
 use openkart_race_hud::finish::FinishStage;
 use openkart_race_hud::presentation::{PauseCommand, PauseIntent, PausePointer};
@@ -602,10 +602,11 @@ impl Desktop {
             self.race.p872_stock.as_ref(),
             self.race.equipment.as_ref(),
             Some(&track_textures),
+            !self.race.recording_allowed,
         )?;
 
         let ghost_playback = self.race.ghost_playback.clone();
-        let ghost_recorder = if self.race.ghost_mode == GhostMode::Best {
+        let ghost_recorder = if self.race.recording_allowed {
             Some(BestRecorder::new(
                 self.race.competition.clone(),
                 &self.race.ids[0],
@@ -1081,7 +1082,14 @@ impl Desktop {
         if let Some(recorder) = self.ghost_recorder.as_mut() {
             if finished_obs.finished {
                 if let Some(saved) = recorder.finish_and_save(session)? {
-                    self.race.ghost.status = "saved new best ghost".into();
+                    self.race.current_best_ms = Some(saved.best_time_ms as u32);
+                    self.race.current_best_metadata = self.race.competition.record_metadata().cloned();
+                    self.race.new_record = saved.new_record;
+                    self.race.ghost.status = match (&saved.ghost_error, saved.ghost_saved) {
+                        (Some(error), _) => format!("saved best record; best ghost preserved: {error}"),
+                        (None, true) => "saved new best record and ghost".into(),
+                        (None, false) => "saved new best record; existing ghost is faster".into(),
+                    };
                     self.race.ghost.track = Some(self.race.ids[0].clone());
                     self.race.ghost.best_time_ms = Some(saved.best_time_ms);
                     self.race.ghost.samples = Some(saved.samples);

@@ -45,6 +45,7 @@ pub struct BootstrappedRace {
     pub charger_ms: f64,
     pub road_dust: Vec<RoadDust>,
     pub section_surfaces: Vec<String>,
+    pub route_surfaces: Vec<String>,
     pub single_rear_wheel: bool,
     pub modern_layout: bool,
     pub tachometer: Option<String>,
@@ -504,6 +505,56 @@ pub(crate) fn kart_item_identity(client: &mut Client<'_>, kart: &str) -> Result<
     Ok(None)
 }
 
+pub(crate) fn character_item_identity(
+    client: &mut Client<'_>,
+    character: &str,
+) -> Result<Option<u16>, String> {
+    let region = client.pack_region().to_ascii_lowercase();
+    let mut candidates = Vec::new();
+    for root in ["etc_", "etc"] {
+        for ext in ["kml", "xml", "bml"] {
+            candidates.push(format!("{root}/itemTable.{ext}"));
+        }
+    }
+    for locale in [region.as_str(), "cn", "kr"] {
+        if locale.is_empty() || locale == "unknown" {
+            continue;
+        }
+        for root in ["etc_", "etc"] {
+            for ext in ["xml", "kml", "bml"] {
+                let path = format!("{root}/itemTable@{locale}.{ext}");
+                if !candidates.contains(&path) {
+                    candidates.push(path);
+                }
+            }
+        }
+    }
+    for candidate in candidates {
+        let Some(bytes) = client.find(&candidate)? else {
+            continue;
+        };
+        let root = parse_pack_table_root(&candidate, &bytes)?;
+        let Some(children) = root["children"].as_array() else {
+            continue;
+        };
+        for node in children {
+            if node["name"].as_str() != Some("character")
+                || !table_attr(node, "name").is_some_and(|name| name.trim().eq_ignore_ascii_case(character))
+            {
+                continue;
+            }
+            let Some(id) = table_attr(node, "id").and_then(|id| id.trim().parse::<u16>().ok())
+            else {
+                return Err(format!(
+                    "{candidate}: character \"{character}\" has no valid numeric item id"
+                ));
+            };
+            return Ok(Some(id));
+        }
+    }
+    Ok(None)
+}
+
 fn parse_f32_bits(text: &str) -> Result<f64, String> {
     let bits = u32::from_str_radix(text.trim(), 16)
         .map_err(|_| format!("invalid float bit word \"{text}\""))?;
@@ -874,6 +925,7 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
     p872_stock: Option<&serde_json::Map<String, Value>>,
     equipment: Option<&super::race_equipment::ResolvedRaceEquipment>,
     track_textures: Option<&[String]>,
+    restrict_race_records: bool,
 ) -> Result<BootstrappedRace, String> {
     let resource_version = client.resource_version()?;
     let modern_layout = client.modern_layout()?;
@@ -1985,7 +2037,7 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
     let race = engine
         .race_lifecycle_create(session, previous_best_ms.as_slice(), skip_intro)
         .map_err(|err| err.to_string())?;
-    if equipment.is_some() {
+    if restrict_race_records {
         engine
             .race_lifecycle_command(
                 session,
@@ -2243,6 +2295,7 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
         Some(distance) => Value::from(distance),
         None => Value::Null,
     };
+    let route_surfaces = surfaces.clone();
     let capabilities = json!({
         "surfaces": surfaces,
         "movingRoadId": moving_road_value,
@@ -2288,6 +2341,7 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
         charger_ms: a[324],
         road_dust,
         section_surfaces,
+        route_surfaces,
         single_rear_wheel: driver_options.motorcycle && json_f64(&mapped["effectSetupSelectorByte"], 1.) == 1.,
         driver_options,
         modern_layout,
