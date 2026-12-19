@@ -544,7 +544,8 @@ fn pause_button_mut<'a>(node: &'a mut Value, field: &str, key: &str) -> Option<&
 
 fn p2626_slot_frame_index(tachometer: &str) -> Option<usize> {
     let path = tachometer.to_ascii_lowercase();
-    if path.contains("tachometer디셉티콘") || path.contains("tachometer오토봇") {
+    // These legacy resource directory names are stored in Korean.
+    if path.contains("tachometer\u{b514}\u{c149}\u{d2f0}\u{cf58}") || path.contains("tachometer\u{c624}\u{d1a0}\u{bd07}") {
         return Some(7);
     }
     match path.as_str() {
