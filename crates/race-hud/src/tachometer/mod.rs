@@ -295,7 +295,11 @@ impl Road {
     }
 }
 
-/// Resolve the authored vehicle dashboard. MQ uses the stage template.
+// Suffixes of the two localized template variants in external packs.
+const MQ_FACE_A: &str = "\u{b514}\u{c149}\u{d2f0}\u{cf58}";
+const MQ_FACE_B: &str = "\u{c624}\u{d1a0}\u{bd07}";
+
+/// Resolve the authored vehicle dashboard. Unthemed MQ uses the stage default.
 pub fn template(kind: &str, folder: &str, grade: u16) -> Option<String> {
     let kind = if kind.is_empty() || folder == "ht" {
         match grade {
@@ -307,10 +311,11 @@ pub fn template(kind: &str, folder: &str, grade: u16) -> Option<String> {
     } else {
         kind
     };
+    if matches!(kind, "" | "MqTacho") && matches!(folder, MQ_FACE_A | MQ_FACE_B) {
+        return Some(format!("stage_/speedIndiGame/tachometer{folder}.bml"));
+    }
     let dir = match (kind, folder) {
-        ("NineTacho", name) if name.is_empty() || name.starts_with("nine") && !name.is_ascii() => {
-            "nine"
-        }
+        ("NineTacho", name) if name.is_empty() || matches!(name.strip_prefix("nine"), Some(MQ_FACE_A | MQ_FACE_B)) => "nine",
         ("XGenTacho", "") => "dual",
         ("V1GenTacho", "") => "v1",
         ("XunGenTacho", "") => "xun",
@@ -318,6 +323,14 @@ pub fn template(kind: &str, folder: &str, grade: u16) -> Option<String> {
         _ => return None,
     };
     Some(format!("gui_/tachometer/{dir}/tacho.bml"))
+}
+
+pub fn nine_face_textures(folder: &str) -> Option<[&'static str; 2]> {
+    match folder.strip_prefix("nine") {
+        Some(MQ_FACE_A) => Some(["decepticonFace_1", "decepticonFace_2"]),
+        Some(MQ_FACE_B | "_lodi") => Some(["autobotFace_1", "autobotFace_2"]),
+        _ => None,
+    }
 }
 
 #[cfg(test)]

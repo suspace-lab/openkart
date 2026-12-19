@@ -138,7 +138,14 @@ struct UiHud {
     panels: panels::Panels,
     dashboard_source: Option<String>,
     dashboard_clock: Option<(u32, u32)>,
+    manual_dual_boost: bool,
     layout: DisplayLayout,
+}
+
+pub(crate) struct VehicleDashboard<'a> {
+    pub path: Option<&'a str>,
+    pub nine_faces: Option<[&'static str; 2]>,
+    pub manual_dual_boost: bool,
 }
 
 struct BoostHud {
@@ -239,13 +246,13 @@ impl HudRenderer {
         session: u32,
         track_root: &str,
         modern_layout: bool,
-        tachometer: Option<&str>,
+        dashboard: VehicleDashboard<'_>,
         minimap_proj: Option<MinimapProjection>,
         minimap_tint: Option<u32>,
         diagnostics: bool,
         ghost_marker: bool,
     ) -> Result<Self, String> {
-        let ui = load_ui_hud(renderer, client, session, modern_layout, tachometer, ghost_marker, diagnostics)
+        let ui = load_ui_hud(renderer, client, session, modern_layout, dashboard, ghost_marker, diagnostics)
             .map_err(|err| format!("failed to load HUD UI: {err}"))?;
         let minimap = match minimap_proj {
             Some(proj) => {

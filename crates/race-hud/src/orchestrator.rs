@@ -454,7 +454,7 @@ impl RaceHud {
         patches
     }
 
-    pub(crate) fn set_combined_lap(&mut self, combined: bool) {
+    pub fn set_combined_lap(&mut self, combined: bool) {
         self.lap_pair = combined;
     }
 

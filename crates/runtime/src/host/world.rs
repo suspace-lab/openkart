@@ -489,7 +489,11 @@ impl WorldScene {
             boot.session,
             track_root,
             boot.modern_layout,
-            boot.tachometer.as_deref(),
+            super::hud::VehicleDashboard {
+                path: boot.tachometer.as_deref(),
+                nine_faces: boot.dashboard_faces,
+                manual_dual_boost: boot.manual_dual_boost,
+            },
             boot.minimap,
             openkart_race_hud::scene::minimap_marker_tint(None, visuals.kart_paint.map(|paint| paint.primary)),
             diagnostics,

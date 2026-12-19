@@ -48,6 +48,8 @@ pub struct BootstrappedRace {
     pub single_rear_wheel: bool,
     pub modern_layout: bool,
     pub tachometer: Option<String>,
+    pub(super) dashboard_faces: Option<[&'static str; 2]>,
+    pub(super) manual_dual_boost: bool,
     pub laps: u32,
     pub track_scene: u32,
     pub track_scene_nodes: usize,
@@ -1236,11 +1238,14 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
     // clean-room speed baseline descriptors and the kart's authored engine grade.
     let param_tree = load_kart_parameter_tree(client, kart_root)?;
     let mut presentation = vehicle::presentation(&param_tree)?;
+    let tachometer_type = presentation["tachometerType"].as_str().unwrap_or_default();
+    let tachometer_name = presentation["tachometerName"].as_str().unwrap_or_default();
     let tachometer = openkart_race_hud::tachometer::template(
-        presentation["tachometerType"].as_str().unwrap_or_default(),
-        presentation["tachometerName"].as_str().unwrap_or_default(),
-        engine_grade as u16,
+        tachometer_type, tachometer_name, engine_grade as u16,
     );
+    let dashboard_faces = (tachometer_type == "NineTacho")
+        .then(|| openkart_race_hud::tachometer::nine_face_textures(tachometer_name))
+        .flatten();
     let (baseline_channel, baseline_speed) = speed.baseline_channel_in(client.region());
     let grade = engine_grade;
     let resolved = parameters::apply(
@@ -2284,6 +2289,8 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
         driver_options,
         modern_layout,
         tachometer,
+        dashboard_faces,
+        manual_dual_boost: dual_auto && !dual_auto_arm,
         laps,
         track_scene,
         track_scene_nodes,

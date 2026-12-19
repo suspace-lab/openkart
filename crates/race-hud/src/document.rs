@@ -18,6 +18,12 @@ pub struct ScreenGroupMeta {
 
 const P2626_RANK_TEMPLATE: &str = "stage_/speedIndiGame/rankBoard.bml";
 
+fn has_frame(table: &Value, name: &str) -> bool {
+    table["children"].as_array().is_some_and(|rows| {
+        rows.iter().any(|frame| frame["name"] == name)
+    })
+}
+
 pub struct HudUiDocument {
     pub stage_path: String,
     pub images: Vec<ImageAsset>,
@@ -28,6 +34,7 @@ pub struct HudUiDocument {
     pub source: Value,
     pub roots: Vec<String>,
     pub logical_size: [f64; 2],
+    pub combined_lap: bool,
     pub minimap_node: Option<u32>,
     pub minimap_ancestors: Vec<u32>,
     pub classic_rank_list: Option<(u32, Vec<u32>)>,
@@ -476,17 +483,25 @@ pub fn build_hud_ui_document_with_pause_labels(
 
 pub fn build_solo_hud_document(
     pack: &str,
-    mut load: impl FnMut(&[String]) -> Result<Option<(String, Value)>, String>,
+    load: impl FnMut(&[String]) -> Result<Option<(String, Value)>, String>,
     modern_layout: bool,
     bitmap_baked_labels: bool,
     ghost_roster: bool,
 ) -> Result<HudUiDocument, Box<dyn std::error::Error>> {
+    build_solo_hud_document_with_tachometer(
+        pack, load, modern_layout, bitmap_baked_labels, ghost_roster, None,
+    )
+}
+
+pub fn build_solo_hud_document_with_tachometer(
+    pack: &str,
+    mut load: impl FnMut(&[String]) -> Result<Option<(String, Value)>, String>,
+    modern_layout: bool,
+    bitmap_baked_labels: bool,
+    ghost_roster: bool,
+    tachometer: Option<&str>,
+) -> Result<HudUiDocument, Box<dyn std::error::Error>> {
     let early_monocoque = modern_layout && pack == "p2626";
-    let layout = if modern_layout {
-        "Monocoque"
-    } else {
-        "Classic2009"
-    };
     let mut load = |paths: &[String]| {
         load(paths).map(|asset| {
             asset.map(|(path, mut tree)| {
@@ -522,6 +537,8 @@ pub fn build_solo_hud_document(
         vec![
             "stage_/timeAttack/stage_window.bml".into(),
             "stage/timeAttack/stage_window.bml".into(),
+            "stage_/timeAttack/stage_window@zz.bml".into(),
+            "stage/timeAttack/stage_window@zz.bml".into(),
         ]
     };
     let (stage_path, mut root) = load(&candidates)?
@@ -530,6 +547,10 @@ pub fn build_solo_hud_document(
         .rsplit_once('/')
         .map(|(d, _)| d.to_owned())
         .unwrap_or_default();
+    let localized_legacy = !modern_layout && stage_path
+        .rsplit('/')
+        .next()
+        .is_some_and(|name| name.starts_with("stage_window@"));
 
     let mut roots = vec![stage_folder];
     let frame_candidates: Vec<String> = if modern_layout {
@@ -540,14 +561,32 @@ pub fn build_solo_hud_document(
             "gui/frame/frame.bml".into(),
         ]
     } else {
-        vec![
+        let mut paths = vec![
             "gui_/frame/frame.bml".into(),
             "gui/frame/frame.bml".into(),
             "gui_/frame.bml".into(),
             "gui/frame.bml".into(),
-        ]
+        ];
+        if localized_legacy {
+            paths.insert(0, "gui_/revolution/frame.bml".into());
+        }
+        paths
     };
-    let frames_xml = load(&frame_candidates)?.map(|(path, xml)| {
+    let frames = load(&frame_candidates)?;
+    let themed_legacy = localized_legacy && frames.as_ref().is_some_and(|(path, _)| {
+        path.starts_with("gui_/revolution/")
+    });
+    let unified_legacy = localized_legacy && !themed_legacy && frames.as_ref().is_some_and(|(_, xml)| {
+        has_frame(xml, "CaptionWindow")
+    });
+    let layout = if modern_layout {
+        "Monocoque"
+    } else if themed_legacy || unified_legacy {
+        "Revolution2012"
+    } else {
+        "Classic2009"
+    };
+    let frames_xml = frames.map(|(path, xml)| {
         if let Some((dir, _)) = path.rsplit_once('/') {
             roots.push(dir.to_owned());
         }
@@ -566,10 +605,13 @@ pub fn build_solo_hud_document(
         let children = screen["children"]
             .as_array_mut()
             .ok_or_else(|| format!("{stage_path}: invalid ScreenUI children"))?;
-        let tacho_paths = [
+        let mut tacho_paths = vec![
             "stage_/speedIndiGame/tachometer.bml".into(),
             "stage_/speedIndiGame/tachometer@zz.bml".into(),
         ];
+        if let Some(path) = tachometer {
+            tacho_paths = vec![path.to_owned()];
+        }
         let (tacho_path, mut tacho) = load(&tacho_paths)?.ok_or_else(|| {
             format!(
                 "required tachometer UI missing: {}",
@@ -644,14 +686,21 @@ pub fn build_solo_hud_document(
     } else {
         roots.push("stage_/common".into());
         roots.push("stage/common".into());
+        if let Some(path) = tachometer {
+            let (path, mut tacho) = load(&[path.into()])?
+                .ok_or_else(|| format!("required tachometer UI missing: {path}"))?;
+            let dashboard = find_xml_mut(&mut root, "dashboard")
+                .ok_or_else(|| format!("{stage_path}: dashboard slot missing"))?;
+            rename_dashboard_panels(&mut tacho);
+            *dashboard = tacho;
+            if let Some((directory, _)) = path.rsplit_once('/') {
+                roots.insert(0, directory.to_owned());
+            }
+            gauge_template = path;
+        }
     }
 
-    let dialect = if modern_layout {
-        "Monocoque"
-    } else {
-        "Classic2009"
-    };
-    let mut root = expand_dialect_includes(dialect, root, |name| {
+    let mut root = expand_dialect_includes(layout, root, |name| {
         let normalized = name.trim().replace('\\', "/");
         let trimmed = normalized.trim_start_matches('/');
         let mut include_candidates = Vec::new();
@@ -726,7 +775,7 @@ pub fn build_solo_hud_document(
         roots.push("stage_/common/icon".into());
     }
 
-    let logical_size = if modern_layout {
+    let logical_size = if modern_layout || unified_legacy {
         [1024.0, 768.0]
     } else {
         [800.0, 600.0]
@@ -796,6 +845,12 @@ pub fn build_solo_hud_document(
     let total_lap_node = builder
         .first_named("totalLap")
         .or_else(|| builder.first_named("TotalNum"));
+    let combined_lap = layout == "Revolution2012" && total_lap_node.is_none()
+        && lap_node.is_some_and(|id| {
+            builder.nodes.iter().find(|row| row["id"] == id)
+                .and_then(|row| row_attr(row, "text"))
+                .is_some_and(|text| text.contains('/'))
+        });
     let screen = builder
         .first_named("ScreenUI")
         .ok_or_else(|| format!("{stage_path}: required ScreenUI missing"))?;
@@ -1033,7 +1088,7 @@ pub fn build_solo_hud_document(
         "seconds",
         "milliseconds",
     ]) {
-        if node.is_none() {
+        if node.is_none() && (component != "total lap" || !combined_lap) {
             return Err(format!("{stage_path}: required HUD {component} node missing").into());
         }
     }
@@ -1166,12 +1221,29 @@ pub fn build_solo_hud_document(
                 .any(|image| image.token == token && image.requirement == Requirement::Required)
         })
         .collect();
+    let skin = if unified_legacy {
+        json!({
+            "widgetFrames": {
+                "CaptionWindow": "CaptionWindow", "TextButton": "TextButton",
+                "Edit": "Edit", "PlaneCheckButton": "PlaneCheckButton", "ToolTipWindow": "Tooltip"
+            },
+            "frameAliases": {"BlueToolTip":"Tooltip", "GrayBorderToolTip":"Tooltip"},
+            "missingFrameFallback": "NoFrameWarn",
+            "fontStyleFallback": true,
+            "comboRespectsShowFlag": true,
+        })
+    } else if themed_legacy && frames_xml.as_ref().is_some_and(|xml| has_frame(xml, "NoFrameWarn")) {
+        json!({"missingFrameFallback": "NoFrameWarn"})
+    } else {
+        Value::Null
+    };
     let source = json!({
         "root": root_id,
         "sourceRows": true,
         "coordinateSpace": {"width": logical_size[0] as u32, "height": logical_size[1] as u32},
         "resources": {
             "frames": frames_xml.unwrap_or(Value::Null),
+            "skin": skin,
             "assets": {},
         },
         "defaults": {},
@@ -1187,6 +1259,7 @@ pub fn build_solo_hud_document(
         source,
         roots,
         logical_size,
+        combined_lap,
         minimap_node,
         minimap_ancestors,
         classic_rank_list,
@@ -1239,6 +1312,15 @@ mod tests {
         modern: bool,
         gauge: bool,
     ) -> Result<HudUiDocument, Box<dyn std::error::Error>> {
+        fixture_document_with_legacy_frames(pack, modern, gauge, None)
+    }
+
+    fn fixture_document_with_legacy_frames(
+        pack: &str,
+        modern: bool,
+        gauge: bool,
+        localized_frames: Option<(&str, bool)>,
+    ) -> Result<HudUiDocument, Box<dyn std::error::Error>> {
         let panel = |name| hud_xml_node("Panel", &[("name", name)], vec![]);
         let time = |name| {
             hud_xml_node(
@@ -1289,7 +1371,19 @@ mod tests {
             pack,
             |paths| {
                 let path = &paths[0];
-                let tree = if path.ends_with("slot_template.bml") {
+                let tree = if let Some((frame_path, _)) =
+                    localized_frames.filter(|(frame_path, _)| paths.iter().any(|path| path == frame_path))
+                {
+                    let frame = if frame_path.starts_with("gui_/revolution/") {
+                        "DefaultCaptionWindow"
+                    } else {
+                        "CaptionWindow"
+                    };
+                    return Ok(Some((
+                        frame_path.to_owned(),
+                        hud_xml_node("Frames", &[], vec![hud_xml_node(frame, &[], vec![])]),
+                    )));
+                } else if path.ends_with("slot_template.bml") {
                     let slot = |kind| {
                         hud_xml_node(
                             "Slot",
@@ -1332,7 +1426,11 @@ mod tests {
                         )],
                     )
                 } else if path.contains("timeAttack/") {
-                    let mut children = vec![panel("myLap"), panel("totalLap")];
+                    let mut children = if localized_frames.is_some_and(|(_, combined)| combined) {
+                        vec![hud_xml_node("CharPanel", &[("name", "myLap"), ("text", "0/0")], vec![])]
+                    } else {
+                        vec![panel("myLap"), panel("totalLap")]
+                    };
                     if modern {
                         children.push(hud_xml_node(
                             "Container",
@@ -1354,10 +1452,33 @@ mod tests {
                 } else {
                     return Ok(None);
                 };
+                let path = if localized_frames.is_some() && path.ends_with("/stage_window.bml") {
+                    paths.iter().find(|path| path.ends_with("/stage_window@zz.bml")).unwrap()
+                } else {
+                    path
+                };
                 Ok(Some((path.clone(), tree)))
             },
             modern,
         )
+    }
+
+    #[test]
+    fn localized_legacy_hud_reads_window_and_frame_layout_from_the_pack() {
+        for (frame_path, combined, size) in [
+            ("gui_/revolution/frame.bml", false, [800., 600.]),
+            ("gui_/revolution/frame.bml", true, [800., 600.]),
+            ("gui_/frame/frame.bml", true, [1024., 768.]),
+        ] {
+            let doc = fixture_document_with_legacy_frames(
+                "fixture", false, true, Some((frame_path, combined)),
+            )
+            .unwrap();
+            assert_eq!(doc.stage_path, "stage_/timeAttack/stage_window@zz.bml");
+            assert_eq!(doc.logical_size, size);
+            assert_eq!(doc.combined_lap, combined);
+            assert_eq!(doc.pack_nodes.total_lap.is_none(), combined);
+        }
     }
 
     #[test]

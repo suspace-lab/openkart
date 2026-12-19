@@ -45,10 +45,11 @@ pub fn panel_field_of_view(rows: &[Value], template: &str) -> u32 {
 
 #[derive(Clone)]
 enum Owner {
-    Nine(Nine),
+    Nine { state: Nine, themed_face: bool },
     X(Xgen),
     Flat(Flat),
     Bike(Tacho1),
+    Mq,
 }
 #[derive(Clone)]
 pub struct Dashboard {
@@ -118,10 +119,16 @@ impl Dashboard {
             })
         };
         let panel_nodes = panels.iter().map(|name| (name.clone(), ids[name])).collect();
-        let owner = if ids.contains_key("boostHand") {
+        let owner = if ids.contains_key("hand") || ids.contains_key("boostHand") {
             Owner::Bike(Tacho1::default())
+        } else if ids.contains_key("speedGauge") {
+            Owner::Mq
         } else if ids.contains_key("sideEffect") {
-            Owner::Nine(Nine::default())
+            let themed_face = rows.iter().any(|row| {
+                row_attr(row, "hudSourceTemplate") == Some(path)
+                    && row_attr(row, "hudThemedNineFace") == Some("true")
+            });
+            Owner::Nine { state: Nine::default(), themed_face }
         } else if ids.contains_key("indiBoostMask1") {
             let spec = |prefix: &str, length: f64| -> Result<GaugeSpec, String> {
                 let field = |k: &str, a: &str, d: f64| -> Result<f64, String> {
@@ -258,9 +265,20 @@ impl Dashboard {
             }
         };
         let c = match &mut self.owner {
-            Owner::Nine(n) => n.update(&input)?,
+            Owner::Nine {state, themed_face} => {
+                let mut c = state.update(&input)?;
+                c.visibility.insert("transformerFaceBg".into(), *themed_face && state.side_effect_visible);
+                c
+            }
             Owner::X(x) => x.update(&input)?,
             Owner::Flat(f) => f.update(&input)?.commands,
+            Owner::Mq => {
+                let (speed, gauge) = crate::mq_speed_text(input.display_speed);
+                let mut c = Commands::default();
+                c.text.insert("kmh".into(), speed);
+                c.text.insert("speedGauge".into(), gauge);
+                c
+            }
             Owner::Bike(t) => {
                 if self.last_tick != Some(now) {
                     let duration = input.normal_booster.and_then(|(at, d)| {
@@ -364,6 +382,33 @@ mod tests {
         assert!(patches
             .iter()
             .any(|p| p.node == 3 && p.kind == AttributeKind::Visible && p.value == "true"));
+    }
+
+    #[test]
+    fn nine_face_backing_tracks_transformation_only_on_themed_dashboards() {
+        let path = "gui_/tachometer/nine/tacho.bml";
+        for themed in [false, true] {
+            let rows = json!({"nodes":[
+                {"id":1,"kind":"Play1SPanel","attrs":[["name","sideEffect"],["hudSourceTemplate",path]]},
+                {"id":2,"kind":"Panel","attrs":[["name","transformerFaceBg"],["hudSourceTemplate",path],
+                                               ["hudThemedNineFace",themed.to_string()]]},
+            ]});
+            let mut dashboard = Dashboard::bind(&rows, Some(path), &[]).unwrap().unwrap();
+            let mut input = Input {
+                frame_tick_ms: 100,
+                display_speed: 160.,
+                auto_charge_low_speed: 160.,
+                ..Default::default()
+            };
+            for (tick, speed, visible) in [(100, 160., false), (500, 160., themed), (516, 159., false)] {
+                input.frame_tick_ms = tick;
+                input.display_speed = speed;
+                let (patches, _) = dashboard.plan(&input, false).unwrap();
+                assert!(patches.iter().any(|patch| {
+                    patch.node == 2 && patch.kind == AttributeKind::Visible && patch.value == visible.to_string()
+                }));
+            }
+        }
     }
 
     #[test]
