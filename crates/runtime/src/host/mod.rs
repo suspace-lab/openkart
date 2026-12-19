@@ -7,6 +7,7 @@ pub mod ghost;
 pub(crate) mod hud;
 pub(crate) mod map_items;
 pub(crate) mod race_equipment;
+pub(crate) mod cosmetics;
 mod race_pet;
 pub(crate) mod session;
 pub(crate) mod textures;

@@ -9,8 +9,11 @@ pub mod options;
 
 pub use controls::{ControlBindings, ControlsConfig, KeyCode, ResolvedControls};
 pub use discovery::{ActorPaint, AssetEntry, AssetKind, Catalog};
+pub use host::cosmetics::list_equipment;
 pub use openkart_race_hud::display_filter::DisplayFilter;
-pub use host::race_equipment::{ExceedSelection, RaceEquipmentSelection};
+pub use openkart_resources::equipment::{
+    catalog::EquipmentSlot, EquipmentItem, ExceedSelection, RaceEquipmentSelection,
+};
 pub use host::{
     action, AudioAssetPaths, AudioDirector, AudioEngine, AudioEvent, AudioFrame, AudioStatus,
     FrameObservation, InputEdge, NativeSession, RoadSoundConfig, TrackAudioMetadata, VideoSettings,
@@ -56,6 +59,7 @@ pub struct Race {
     p872_baseline: bool,
     ghost_playback: Option<host::ghost::GhostPlayback>,
     equipment: Option<host::race_equipment::ResolvedRaceEquipment>,
+    cosmetics: host::cosmetics::RaceCosmetics,
 }
 
 pub(crate) struct VisualAssets {
@@ -65,6 +69,11 @@ pub(crate) struct VisualAssets {
     pub(crate) character: VisualAsset,
     pub(crate) kart_paint: Option<ActorPaint>,
     pub(crate) character_paint: Option<ActorPaint>,
+    pub(crate) plate_path: Option<String>,
+    pub(crate) decal_path: Option<String>,
+    pub(crate) character_root: String,
+    pub(crate) rider_costume: Option<host::cosmetics::RiderCostume>,
+    pub(crate) decorations: Vec<host::cosmetics::RiderDecoration>,
 }
 
 /// Options applied while loading a race session.
@@ -269,7 +278,8 @@ impl Race {
         progress: &mut dyn FnMut(&str),
     ) -> Result<Self, String> {
         ensure_supported_runtime_mode(options.mode)?;
-        if equipment.is_some() && options.ghost != GhostMode::Off {
+        let explicit_build = equipment.as_ref().is_some_and(RaceEquipmentSelection::uses_explicit_build);
+        if explicit_build && options.ghost != GhostMode::Off {
             return Err("an explicit race equipment build requires ghost mode off".into());
         }
         let explicit_playback = match &options.ghost {
@@ -310,17 +320,21 @@ impl Race {
         if kart_id != kart && !client.is_p2626() {
             return Err(format!("invalid asset ID: {kart:?}"));
         }
-        // 有意忽略：P2626.XParts.SpeedAdjust 和 PPCarXParts.dat 的 slotValue
-        // 属于原 PP 改装与库存；桌面只准入已合成的原装 P2626 计时规格。
-        if client.is_p2626() && (options.mode != RaceMode::TimeAttack || equipment.is_some()) {
+        if client.is_p2626() && (options.mode != RaceMode::TimeAttack || explicit_build) {
             return Err("P2626 admits stock vehicles in ordinary time attack only".into());
         }
         if client.is_p2626() && !options.speed.p2626_time_attack() {
             return Err("P2626 time attack speed must be standard, s0, s1, s2 or s3".into());
         }
-        let equipment = equipment
-            .map(|selection| host::race_equipment::resolve(&mut client, kart, selection))
-            .transpose()?;
+        let selection = equipment.unwrap_or_default();
+        let equipment = if explicit_build {
+            Some(host::race_equipment::resolve(&mut client, kart_id, selection.clone())?)
+        } else {
+            if let Some(id) = selection.kart_item_id {
+                host::race_equipment::validate_kart_id(&mut client, kart_id, id)?;
+            }
+            None
+        };
         let mut layout = client.resource_version()?.to_owned();
         let selector = options.speed.speed_type();
         let p872_stock_speed = layout == "p872" && (1..=4).contains(&selector);
@@ -381,21 +395,85 @@ impl Race {
         } else {
             host::bootstrap::kart_item_identity(&mut client, kart_id)?
         };
+        for (slot, selector, reason) in [
+            (
+                EquipmentSlot::SpecialKit,
+                &selection.special_kit_id,
+                "requires an item race",
+            ),
+            (
+                EquipmentSlot::RpLucciBonus,
+                &selection.rp_lucci_bonus_id,
+                "requires a rider reward ledger",
+            ),
+            (
+                EquipmentSlot::RidColor,
+                &selection.rid_color_id,
+                "requires a rider name display",
+            ),
+        ] {
+            if let Some(selector) = selector {
+                let catalog = host::cosmetics::equipment_catalog(&mut client)?;
+                let row = catalog.select(slot, selector, 0., kart_id)?;
+                return Err(format!(
+                    "{} item {} {reason}, which is unavailable in desktop solo races",
+                    row.tag, row.id
+                ));
+            }
+        }
+        if let Some(selector) = &selection.character_id {
+            let catalog = host::cosmetics::equipment_catalog(&mut client)?;
+            let row = catalog.select(EquipmentSlot::Character, selector, 0., character)?;
+            if !row
+                .internal
+                .as_deref()
+                .is_some_and(|model| model.eq_ignore_ascii_case(character))
+            {
+                return Err(format!(
+                    "character item {} does not resolve to model {character}",
+                    row.id
+                ));
+            }
+        }
         let character_item_id = host::bootstrap::character_item_identity(&mut client, character)?;
+        progress(&format!("Reading kart {kart_id}…"));
+        let (kart_path, kart_bytes) = client.read_kart(kart)?;
+        progress(&format!("Parsing kart {kart_id}…"));
+        let kart_asset =
+            parse_model(&kart_bytes, "model").map_err(|err| format!("{kart_path}: {err}"))?;
+        let cosmetics = if selection.has_cosmetics() {
+            let grade = equipment
+                .as_ref()
+                .and_then(|row| row.engine_grade.map(f64::from))
+                .or(client.kart_animation_and_grade(kart_id)?.grade)
+                .unwrap_or(0.);
+            let kart_dir = kart_path.rsplit_once('/').map_or("", |(dir, _)| dir);
+            host::cosmetics::resolve(&mut client, kart_dir, &kart_asset, &selection, grade)?
+        } else {
+            host::cosmetics::RaceCosmetics::default()
+        };
         let paints = discovery::PaintTable::load(&mut client);
         let garage = equipment
             .as_ref()
             .map(|equipment| serde_json::to_value(&equipment.build))
             .transpose()
             .map_err(|err| format!("cannot serialize race garage metadata: {err}"))?;
+        let color = cosmetics.color.map(u32::from);
+        let selected_paint = color
+            .map(|id| {
+                paints
+                    .by_color_id(id)
+                    .ok_or_else(|| format!("color item {id} has no authored paint"))
+            })
+            .transpose()?;
         let record_metadata = host::ghost::RecordMetadata {
             kart: kart.to_owned(),
             player_name: "Player".into(),
             kart_item_id: item_identity.as_ref().map(|(id, _)| *id),
             character: character.to_owned(),
             character_item_id,
-            kart_paint_id: paints.color_id(AssetKind::Kart, kart_id),
-            character_color_id: paints.color_id(AssetKind::Character, character),
+            kart_paint_id: color.or_else(|| paints.color_id(AssetKind::Kart, kart_id)),
+            character_color_id: color.or_else(|| paints.color_id(AssetKind::Character, character)),
             factory_abilities: equipment
                 .as_ref()
                 .map(|equipment| equipment.build.factory_abilities.clone())
@@ -419,14 +497,30 @@ impl Race {
         progress(&format!("正在解析赛道 {track_id}…"));
         let track_asset =
             parse_track(&track_read.bytes).map_err(|err| format!("{}: {err}", track_read.path))?;
-        progress(&format!("正在读取车模 {kart_id}…"));
-        let (kart_path, kart_bytes) = client.read_kart(kart)?;
-        progress(&format!("正在解析车模 {kart_id}…"));
-        let kart_asset =
-            parse_model(&kart_bytes, "model").map_err(|err| format!("{kart_path}: {err}"))?;
-        progress(&format!("正在读取角色 {character}…"));
-        let (character_path, character_bytes) = client.read_character(character)?;
-        progress(&format!("正在解析角色 {character}…"));
+        progress(&format!("Reading character {character}…"));
+        let (mut character_path, mut character_bytes) = client.read_character(character)?;
+        let character_root = character_path
+            .rsplit_once('/')
+            .map_or("", |(root, _)| root)
+            .to_owned();
+        let rider_costume = selection
+            .uniform_id
+            .as_ref()
+            .map(|item| {
+                host::cosmetics::resolve_uniform(&mut client, character, &character_path, item)
+            })
+            .transpose()?
+            .flatten();
+        if let Some(costume) = &rider_costume {
+            if costume.model != character_path {
+                character_bytes = client
+                    .find(&costume.model)?
+                    .ok_or_else(|| format!("missing uniform model {}", costume.model))?;
+                character_path.clone_from(&costume.model);
+            }
+        }
+        let decorations = host::cosmetics::resolve_decorations(&mut client, character, &selection)?;
+        progress(&format!("Parsing character {character}…"));
         let character_asset = parse_model(&character_bytes, "model")
             .map_err(|err| format!("{character_path}: {err}"))?;
         let path_target_ms = explicit_playback
@@ -548,8 +642,14 @@ impl Race {
                     &character_bytes,
                     false,
                 ),
-                kart_paint: paints.paint(AssetKind::Kart, kart_id),
-                character_paint: paints.paint(AssetKind::Character, character),
+                kart_paint: selected_paint.or_else(|| paints.paint(AssetKind::Kart, kart_id)),
+                character_paint: selected_paint
+                    .or_else(|| paints.paint(AssetKind::Character, character)),
+                plate_path: cosmetics.plate_path.clone(),
+                decal_path: cosmetics.decal_path.clone(),
+                character_root,
+                rider_costume,
+                decorations,
             }),
             ids: [track, kart, character].map(str::to_owned),
             laps,
@@ -567,6 +667,7 @@ impl Race {
             p872_baseline,
             ghost_playback,
             equipment,
+            cosmetics,
         })
     }
 
@@ -610,6 +711,7 @@ impl Race {
             self.previous_best_ms,
             self.p872_stock.as_ref(),
             self.equipment.as_ref(),
+            &self.cosmetics,
             None,
             !self.recording_allowed,
         )?;
@@ -662,6 +764,7 @@ impl Race {
             self.previous_best_ms,
             self.p872_stock.as_ref(),
             self.equipment.as_ref(),
+            &self.cosmetics,
             None,
             !self.recording_allowed,
         )?;

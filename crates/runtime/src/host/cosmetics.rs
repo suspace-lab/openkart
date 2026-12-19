@@ -1,0 +1,555 @@
+use super::bootstrap::{load_kart_parameter_tree, table_attr};
+use super::race_equipment::item_table;
+use crate::{assets::Client, discovery, AssetEntry, Region};
+use openkart_resources::equipment::{
+    catalog::{EquipmentCatalog, EquipmentRow, EquipmentSlot},
+    EquipmentItem, RaceEquipmentSelection,
+};
+use openkart_resources::{vehicle, AssetGraph};
+use serde_json::Value;
+use std::path::Path;
+
+/// IDs for categories shared by two generations are qualified with the ItemTable tag.
+pub fn list_equipment(
+    directory: &Path,
+    region: Region,
+    slot: EquipmentSlot,
+) -> Result<Vec<AssetEntry>, String> {
+    let mut client = Client::open_with_region(directory, region)?;
+    let catalog = equipment_catalog(&mut client)?;
+    Ok(catalog
+        .items(slot)?
+        .into_iter()
+        .map(|item| AssetEntry {
+            id: item.key(slot),
+            name: item.title.or(item.internal),
+        })
+        .collect())
+}
+
+pub(crate) fn equipment_catalog(client: &mut Client<'_>) -> Result<EquipmentCatalog, String> {
+    let locales = discovery::region_order(client.region(), client.region_override().is_some());
+    Ok(EquipmentCatalog::new(
+        item_table(client, false)?.ok_or("pack has no ItemTable for equipment")?,
+        item_table(client, true)?.unwrap_or(Value::Null),
+        discovery::load_item_names(client, &locales),
+    ))
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct RaceCosmetics {
+    pub skid_mark: Option<String>,
+    pub exhaust: Option<String>,
+    pub tail_light: Option<String>,
+    pub wrap: Option<u8>,
+    pub color: Option<u16>,
+    pub plate_path: Option<String>,
+    pub decal_path: Option<String>,
+}
+
+pub(crate) fn resolve(
+    client: &mut Client<'_>,
+    kart_dir: &str,
+    kart_graph: &AssetGraph,
+    selection: &RaceEquipmentSelection,
+    grade: f64,
+) -> Result<RaceCosmetics, String> {
+    if !selection.has_cosmetics() {
+        return Ok(RaceCosmetics::default());
+    }
+    let catalog = equipment_catalog(client)?;
+    let tree = load_kart_parameter_tree(client, kart_dir)?;
+    let visual = vehicle::presentation(&tree)?;
+    let attachments = openkart_resources::skid_metadata::actor_attachments(kart_graph)?;
+    let has_mount = |index: usize| {
+        visual["attachments"][index].as_str().is_some_and(|name| {
+            !name.is_empty() && attachments.nodes_by_name().any(|(node, _)| node == name)
+        })
+    };
+    let locked = |key| matches!(table_attr(&tree["body"], key), Some("true" | "1"));
+    let choose = |slot, selector: &Option<EquipmentItem>| {
+        selector
+            .as_ref()
+            .map(|value| catalog.select(slot, value, grade, kart_dir))
+            .transpose()
+    };
+    let incompatible = |slot: EquipmentSlot, reason| {
+        format!("{} is incompatible with {kart_dir}: {reason}", slot.label())
+    };
+    let choose_modern = |slot, common: &Option<EquipmentItem>, xun: &Option<EquipmentItem>| {
+        if let Some(xun) = xun {
+            if common.is_some() {
+                return Err(format!("both ItemTable categories supplied for {slot:?}"));
+            }
+            if grade != 9. {
+                return Err(incompatible(slot, "Xun item requires engine grade 9"));
+            }
+            catalog.select_grade(slot, xun, 9, kart_dir).map(Some)
+        } else {
+            choose(slot, common)
+        }
+    };
+    let resource = |item: EquipmentRow<'_>| {
+        item.internal
+            .filter(|name| {
+                !name.is_empty()
+                    && name
+                        .chars()
+                        .all(|ch| ch.is_alphanumeric() || matches!(ch, '_' | '-'))
+            })
+            .ok_or_else(|| format!("{}:{} has no valid resource identity", item.tag, item.id))
+    };
+    let mut skid_mark = choose(EquipmentSlot::SkidMark, &selection.skid_mark_id)?
+        .map(resource)
+        .transpose()?;
+    if let Some(name) = skid_mark.as_ref() {
+        if attachments.skid_geometry().is_none() {
+            return Err(incompatible(
+                EquipmentSlot::SkidMark,
+                "no authored rear-wheel geometry",
+            ));
+        }
+        let mut sources = 0;
+        for path in openkart_renderer::race_vehicle::skid_mark_texture(Some(name))?.paths {
+            sources += usize::from(client.find_exact(&path)?.is_some());
+        }
+        if sources == 0 {
+            eprintln!(
+                "openkart: warning: skid mark {name} has no texture; using the stock skid mark"
+            );
+            skid_mark = None;
+        } else if sources > 1 {
+            return Err(format!("skid mark {name} has multiple texture sources"));
+        }
+    }
+    let mut exhaust = choose(EquipmentSlot::Exhaust, &selection.parts_booster_effect12_id)?
+        .map(|item| {
+            if locked("PartsBoosterEffectLock")
+                || visual["defaultExceedType"].as_f64().unwrap_or(0.) <= 0.
+            {
+                return Err(incompatible(
+                    EquipmentSlot::Exhaust,
+                    "booster-effect slot is locked",
+                ));
+            }
+            if !(0..8).any(|i| {
+                has_mount(i)
+                    && visual["boosterTypes"][i]
+                        .as_str()
+                        .is_some_and(|kind| kind.starts_with("12main2"))
+            }) {
+                return Err(incompatible(
+                    EquipmentSlot::Exhaust,
+                    "no authored Xun main2 nozzle",
+                ));
+            }
+            resource(item)
+        })
+        .transpose()?;
+    if let Some(name) = exhaust.as_ref() {
+        let path = format!("effect/booster/{name}/booster.1s");
+        if client.find_exact(&path)?.is_none() {
+            eprintln!(
+                "openkart: warning: missing exhaust scene {path}; using stock booster effects"
+            );
+            exhaust = None;
+        }
+    }
+    let tail_light = choose_modern(
+        EquipmentSlot::TailLight,
+        &selection.parts_tail_lamp_id,
+        &selection.parts_tail_lamp12_id,
+    )?
+    .map(|item| {
+        let short_trail = visual["shortTrailTailLampSize"].as_f64().unwrap_or(0.) > 0.
+            && visual["shortTrailAttachmentSlots"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_u64)
+                .any(|index| has_mount(index as usize));
+        let main_lamps =
+            visual["tailLampSize"].as_f64().unwrap_or(0.) > 0. && (has_mount(14) || has_mount(15));
+        if locked("PartsTailLampLock") || !(main_lamps || short_trail) {
+            return Err(incompatible(
+                EquipmentSlot::TailLight,
+                "no unlocked tail-lamp attachment",
+            ));
+        }
+        let color = item.row.attr("color").unwrap_or_default();
+        let bytes: Vec<_> = color
+            .split_whitespace()
+            .map(str::parse::<u8>)
+            .collect::<Result<_, _>>()
+            .map_err(|_| format!("{}:{} has invalid ARGB color", item.tag, item.id))?;
+        if bytes.len() != 4 {
+            return Err(format!("{}:{} has invalid ARGB color", item.tag, item.id));
+        }
+        Ok(color.split_whitespace().collect::<Vec<_>>().join(" "))
+    })
+    .transpose()?;
+    let mut wrap = choose_modern(
+        EquipmentSlot::Wrap,
+        &selection.parts_coating_id,
+        &selection.parts_coating12_id,
+    )?
+    .map(|item| {
+        if locked("PartsCoatingLock")
+            || !matches!(
+                visual["envMapSource"].as_str(),
+                Some("false" | "true" | "1")
+            )
+        {
+            return Err(incompatible(
+                EquipmentSlot::Wrap,
+                "coating slot is locked or uses a special EnvMap",
+            ));
+        }
+        let index = item
+            .row
+            .attr("resIdx")
+            .unwrap_or("0")
+            .parse::<u16>()
+            .map_err(|_| format!("{}:{} has invalid resIdx", item.tag, item.id))?
+            as u8;
+        if matches!(index, 0 | 255) {
+            return Err(format!(
+                "{}:{} uses unsupported coating resource index {index}",
+                item.tag, item.id
+            ));
+        }
+        Ok(index)
+    })
+    .transpose()?;
+    if let Some(index) = wrap {
+        let path = format!("effect/envMap/env{index}.png");
+        if client.find_exact(&path)?.is_none() {
+            eprintln!("openkart: warning: missing coating texture {path}; using the stock finish");
+            wrap = None;
+        }
+    }
+    let color = choose(EquipmentSlot::Color, &selection.color_id)?.map(|item| item.id);
+    let plate_path = choose(EquipmentSlot::Plate, &selection.plate_id)?
+        .map(|item| {
+            let kart = kart_dir.rsplit('/').next().unwrap_or(kart_dir);
+            if let Some(fixed) = catalog
+                .items(EquipmentSlot::Kart)?
+                .into_iter()
+                .find(|row| {
+                    row.internal
+                        .as_deref()
+                        .is_some_and(|name| name.eq_ignore_ascii_case(kart))
+                })
+                .and_then(|row| row.row.attr("fixedPlateId")?.parse::<u16>().ok())
+                .filter(|&id| id != 0 && id != item.id)
+            {
+                return Err(format!("{kart_dir} requires fixed plate {fixed}"));
+            }
+            let name = resource(item)?;
+            let candidates =
+                ["stuff2_", "stuff"].map(|dir| format!("{dir}/plate/texture/{name}.png"));
+            let path = client.find_first(&candidates)?.map(|(path, _)| path);
+            if path.is_none() {
+                eprintln!("openkart: warning: missing plate texture {name}; using the stock plate");
+            }
+            Ok::<_, String>(path)
+        })
+        .transpose()?
+        .flatten();
+    let decal_path = choose(EquipmentSlot::Decal, &selection.decal_id)?
+        .map(|item| {
+            let name = resource(item)?;
+            let path = format!("{kart_dir}/{name}.png");
+            if client.find_exact(&path)?.is_none() {
+                return Err(format!(
+                    "decal {name} is incompatible with {kart_dir}: no authored texture {path}"
+                ));
+            }
+            Ok(path)
+        })
+        .transpose()?;
+    Ok(RaceCosmetics {
+        skid_mark,
+        exhaust,
+        tail_light,
+        wrap,
+        color,
+        plate_path,
+        decal_path,
+    })
+}
+
+#[derive(Debug)]
+pub(crate) struct RiderDecoration {
+    pub slot: openkart_renderer::DriverDecorationSlot,
+    pub paths: Vec<String>,
+}
+
+pub(crate) fn resolve_decorations(
+    client: &mut Client<'_>,
+    character: &str,
+    selection: &RaceEquipmentSelection,
+) -> Result<Vec<RiderDecoration>, String> {
+    use openkart_renderer::DriverDecorationSlot as Mount;
+    let options = [
+        (EquipmentSlot::Goggle, Mount::Goggle, &selection.goggle_id),
+        (
+            EquipmentSlot::HeadBand,
+            Mount::HeadBand,
+            &selection.head_band_id,
+        ),
+        (
+            EquipmentSlot::HeadPhone,
+            Mount::HeadPhone,
+            &selection.head_phone_id,
+        ),
+        (
+            EquipmentSlot::HandGearL,
+            Mount::HandGearL,
+            &selection.hand_gear_l_id,
+        ),
+        (
+            EquipmentSlot::Balloon,
+            Mount::Balloon,
+            &selection.balloon_id,
+        ),
+        (EquipmentSlot::Aura, Mount::Aura, &selection.aura_id),
+    ];
+    if options.iter().all(|(_, _, selected)| selected.is_none()) {
+        return Ok(Vec::new());
+    }
+    let catalog = equipment_catalog(client)?;
+    let goggle_type = catalog
+        .items(EquipmentSlot::Character)?
+        .into_iter()
+        .find(|row| {
+            row.internal
+                .as_deref()
+                .is_some_and(|name| name.eq_ignore_ascii_case(character))
+        })
+        .and_then(|row| row.row.attr("goggleType"))
+        .filter(|name| super::race_equipment::model_token(name));
+    let mut result = Vec::new();
+    for (category, slot, selected) in options {
+        let Some(selected) = selected else { continue };
+        let item = catalog.select(category, selected, 0., character)?;
+        let name = item
+            .internal
+            .as_deref()
+            .filter(|name| {
+                !name.is_empty()
+                    && name
+                        .chars()
+                        .all(|ch| ch.is_alphanumeric() || matches!(ch, '_' | '-'))
+            })
+            .ok_or_else(|| format!("{} item {} has invalid model name", item.tag, item.id))?;
+        let mut lookup = |file: &str| {
+            let mut found = None;
+            for root in ["stuff2_", "stuff"] {
+                let path = format!("{root}/{file}");
+                if client.find_exact(&path)?.is_some() {
+                    if found.is_some() {
+                        return Err(format!("decoration {file} has multiple exact owners"));
+                    }
+                    found = Some(path);
+                }
+            }
+            Ok(found)
+        };
+        let regular = format!("{}/{name}.1s", item.tag);
+        let requested = match slot {
+            Mount::HeadBand => (0..4)
+                .map(|slot| format!("headBand/{name}_{slot}.1s"))
+                .collect(),
+            Mount::Aura => (1..=3)
+                .map(|slot| format!("aura/{name}_{slot}.1s"))
+                .collect(),
+            Mount::Balloon => vec![format!("balloon/{name}/balloon.1s")],
+            Mount::Goggle => {
+                if let Some(path) = goggle_type
+                    .map(|kind| lookup(&format!("goggle/{name}_{kind}.1s")))
+                    .transpose()?
+                    .flatten()
+                {
+                    result.push(RiderDecoration {
+                        slot,
+                        paths: vec![path],
+                    });
+                    continue;
+                }
+                vec![regular]
+            }
+            _ => vec![regular],
+        };
+        let mut paths = Vec::new();
+        for (index, file) in requested.iter().enumerate() {
+            match lookup(file)? {
+                Some(path) => paths.push(path),
+                None if slot == Mount::Aura && index == 2 => {}
+                None => {
+                    eprintln!(
+                        "openkart: warning: decoration model {file} is missing; skipping {name}"
+                    );
+                    paths.clear();
+                    break;
+                }
+            }
+        }
+        if !paths.is_empty() {
+            result.push(RiderDecoration { slot, paths });
+        }
+    }
+    Ok(result)
+}
+
+#[derive(Debug)]
+pub(crate) struct RiderCostume {
+    pub model: String,
+    pub body: String,
+    pub mask: String,
+    pub face_root: String,
+    pub motion_root: String,
+    pub fixed_face: bool,
+}
+
+pub(crate) fn resolve_uniform(
+    client: &mut Client<'_>,
+    character: &str,
+    base_model: &str,
+    selector: &EquipmentItem,
+) -> Result<Option<RiderCostume>, String> {
+    let catalog = equipment_catalog(client)?;
+    let item = catalog.select(EquipmentSlot::Uniform, selector, 0., character)?;
+    let uniform = item.internal.ok_or("uniform item has no authored name")?;
+    let root = base_model.rsplit_once('/').map_or("", |(root, _)| root);
+    let mut matches = Vec::new();
+    for (table, is_set) in [("costume", false), ("costumeSet", true)] {
+        let candidates = ["character_", "character"].map(|folder| format!("{folder}/{table}.bml"));
+        let Some((path, bytes)) = client.find_first(&candidates)? else {
+            continue;
+        };
+        let tree = super::bootstrap::parse_pack_table_root(&path, &bytes)?;
+        matches.extend(
+            tree["children"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|node| node["name"].as_str() == Some(character))
+                .flat_map(|node| node["children"].as_array().into_iter().flatten())
+                .filter(|node| node["name"].as_str() == Some(&uniform))
+                .map(|node| (node.clone(), is_set)),
+        );
+    }
+    let [(row, is_set)] = matches.as_slice() else {
+        return Err(if matches.is_empty() {
+            format!("uniform {uniform} is incompatible with character {character}")
+        } else {
+            format!("ambiguous costume descriptor for {character}/{uniform}")
+        });
+    };
+    let token = |key| {
+        let token = table_attr(row, key);
+        if token.is_some_and(|s| {
+            s.is_empty()
+                || !s
+                    .chars()
+                    .all(|ch| ch.is_alphanumeric() || matches!(ch, '_' | '-'))
+        }) {
+            return Err(format!("invalid costume {key} for {character}/{uniform}"));
+        }
+        Ok(token)
+    };
+    let costume = if *is_set {
+        let set = token("set")?.ok_or("costumeSet entry has no set directory")?;
+        let folder = format!("{root}/costume/set/{set}");
+        RiderCostume {
+            model: format!("{folder}/model.1s"),
+            body: format!("{folder}/1.png"),
+            mask: format!("{folder}/0.png"),
+            face_root: folder.clone(),
+            motion_root: folder,
+            fixed_face: false,
+        }
+    } else {
+        let model = token("model")?;
+        let body = token("tex")?;
+        let face = token("face")?;
+        let face_root = face.map_or_else(
+            || root.to_owned(),
+            |name| format!("{root}/costume/face/{name}"),
+        );
+        let fixed_face = face.is_some()
+            && client
+                .find_first(&[
+                    format!("{face_root}/f01.png"),
+                    format!("{face_root}/f01_0.png"),
+                ])?
+                .is_none();
+        RiderCostume {
+            model: model.map_or_else(
+                || base_model.to_owned(),
+                |name| format!("{root}/costume/model/{name}.1s"),
+            ),
+            body: body.map_or_else(
+                || format!("{root}/1.png"),
+                |name| format!("{root}/costume/texture/{name}.png"),
+            ),
+            mask: model.map_or_else(
+                || format!("{root}/0.png"),
+                |name| format!("{root}/costume/model/{name}_high.png"),
+            ),
+            face_root,
+            motion_root: root.to_owned(),
+            fixed_face,
+        }
+    };
+    for path in [&costume.model, &costume.body] {
+        if client.find_exact(path)?.is_none() {
+            eprintln!("openkart: warning: missing uniform resource {path}; using the stock rider");
+            return Ok(None);
+        }
+    }
+    Ok(Some(costume))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn pack_selectors_distinguish_compatible_category_and_missing_item() {
+        let row = |tag, id, color| {
+            json!({"name":tag,"attributes":[
+                {"name":"id","value":id},{"name":"color","value":color}
+            ]})
+        };
+        let catalog = EquipmentCatalog::new(
+            json!({"children":[row("partsTailLamp", "2", "255 255 255 255"),
+                row("partsTailLamp12", "2", "255 240 240 240")]}),
+            Value::Null,
+            [(("77".into(), "2".into()), "迅 白色车灯部件".into())].into(),
+        );
+        let select = |name: &str, grade| {
+            catalog.select(
+                EquipmentSlot::TailLight,
+                &EquipmentItem::Name(name.into()),
+                grade,
+                "whiteKnightXUN",
+            )
+        };
+        assert_eq!(
+            select("迅 白色车灯部件", 9.).unwrap().row.attr("color"),
+            Some("255 240 240 240")
+        );
+        assert_eq!(select("2", 8.).unwrap().tag, "partsTailLamp");
+        assert!(select("partsTailLamp:2", 9.)
+            .err()
+            .unwrap()
+            .contains("incompatible"));
+        assert!(select("9", 9.)
+            .err()
+            .unwrap()
+            .contains("unknown tail light"));
+    }
+}

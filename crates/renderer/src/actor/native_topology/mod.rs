@@ -431,6 +431,58 @@ pub(crate) fn character(graph: Arc<AssetGraph>, descriptor: &Value) -> R<NativeC
 /// Assemble the authored kart hierarchy (with Y-up client coordinate conversion,
 /// wheel bindings, and mounted driver character) for `map_raw_actor`.
 #[cfg(not(target_arch = "wasm32"))]
+// The body, wheel batches and named animated parts follow the original coating projection.
+fn kart_coating(
+    graph: &AssetGraph,
+    nodes: &BTreeMap<u16, u32>,
+    root: u16,
+    coating: &crate::DriverCoating,
+) -> R<Value> {
+    use crate::race_vehicle::KART_CHANNELS;
+    let child = |id, index| {
+        CharacterNode::read(graph, id).ok()?.children().ok()?
+            .id(index, "coating child").ok()
+    };
+    let body = child(root, 0).ok_or("coating requires a kart body")?;
+    let is_rigid = |id| CharacterNode::read(graph, id).ok().and_then(CharacterNode::class) == Some("ReToonRigid");
+    let mut draws = BTreeMap::new();
+    let mut add = |id: Option<u16>, matrix: Option<u16>, enabled: bool, reflection: bool, body_visibility: bool| -> R<()> {
+        if let Some(id) = id.filter(|id| is_rigid(*id)) {
+            let draw = json!({
+                "object": id, "enabled": enabled, "reflection": reflection,
+                "matrixNode": nodes[&matrix.unwrap_or(id)],
+                "bodyVisibilityNode": if body_visibility { nodes[&body] as i64 } else { -1 },
+            });
+            if draws.insert(id, draw).is_some() {
+                return Err("coating draw appears in multiple authored batches".into());
+            }
+        }
+        Ok(())
+    };
+    add(Some(body), Some(root), true, true, false)?;
+    for index in 1..=5 {
+        add(child(root, index).and_then(|id| child(id, 0)), None, false, index == 1, false)?;
+    }
+    for name in coating.attachments.iter().map(String::as_str).filter(|name| !name.is_empty()).chain(KART_CHANNELS.iter().copied()) {
+        let mut matching = nodes.keys().copied().filter(|&id| {
+            CharacterNode::read(graph, id).ok().and_then(CharacterNode::name) == Some(name)
+        });
+        if let Some(parent) = matching.next() {
+            if matching.next().is_some() {
+                return Err(format!("ambiguous coating attachment {name}"));
+            }
+            add(child(parent, 0), None, true, true, KART_CHANNELS.contains(&name))?;
+        }
+    }
+    if !draws.contains_key(&body) || nodes.keys().any(|id| is_rigid(*id) && !draws.contains_key(id)) {
+        return Err("coating is incompatible with this kart's rigid model batches".into());
+    }
+    Ok(json!({
+        "environment": coating.environment, "clock": coating.clock, "atlasLease": coating.atlas_lease,
+        "sourceIndex": coating.source_index, "offset": [0, 0], "draws": draws.into_values().collect::<Vec<_>>(),
+    }))
+}
+
 pub(crate) fn driver_topology(
     kart: &AssetGraph,
     character: &AssetGraph,
@@ -585,6 +637,9 @@ pub(crate) fn driver_topology(
             }))
         })
         .transpose()?;
+    let coating = options.coating.as_ref()
+        .map(|coating| kart_coating(kart, &builder.objects, root_id, coating))
+        .transpose()?;
     let kart_bindings = std::mem::take(&mut builder.bindings);
     builder.objects.clear();
     builder.face_nodes.clear();
@@ -619,7 +674,7 @@ pub(crate) fn driver_topology(
                 "faces": [],
                 "nodes": kart_bindings,
                 "outlineRoot": kart_root,
-                "coating": reflection
+                "coating": coating.or(reflection)
             },
             driving_character(&builder, 1, driver, suit, face, options, clip_count, motions),
         ]
@@ -763,6 +818,110 @@ pub(crate) fn hud_rider_topology(
         builder.skeleton,
         json!({"toonTexture": toon, "models": [model]}),
     ))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct DecorationMount<'a> {
+    pub node: u32,
+    pub decoration: &'a crate::DriverDecoration,
+    pub balloon: Option<[u32; 3]>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn driver_decoration_mounts<'a>(
+    skeleton: &mut Vec<f64>,
+    config: &mut Value,
+    kart: &AssetGraph,
+    character: &AssetGraph,
+    hide_rider: bool,
+    decorations: &'a [crate::DriverDecoration],
+) -> R<Vec<DecorationMount<'a>>> {
+    use crate::DriverDecorationSlot::*;
+    let mut mounts = Vec::new();
+    for decoration in decorations {
+        if hide_rider && decoration.slot != Balloon {
+            return Err(format!("{:?} requires a visible rider", decoration.slot));
+        }
+        let model = |index: usize, id| -> R<u32> {
+            config["models"][index]["nodes"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|row| row[0] == id)
+                .and_then(|row| row[1].as_u64())
+                .map(|node| node as u32)
+                .ok_or_else(|| {
+                    format!(
+                        "{:?} attachment is incompatible with the model",
+                        decoration.slot
+                    )
+                })
+        };
+        let character_root = character.root_id().ok_or("rider model has no root")?;
+        let kart_root = kart.root_id().ok_or("kart model has no root")?;
+        let mut builder = Builder {
+            graph: kart,
+            skeleton: std::mem::take(skeleton),
+            objects: BTreeMap::new(),
+            bindings: Vec::new(),
+            face_nodes: Vec::new(),
+        };
+        let mut balloon = None;
+        let identity = actor_math::wide(actor_math::ID);
+        let node = match decoration.slot {
+            Aura => {
+                let parent = model(1, character_root)?;
+                let kart = model(0, kart_root)?;
+                let mount = builder.node(parent as i32, true, true, identity)?;
+                config["auraPositions"] = json!([[mount, parent, kart]]);
+                mount
+            }
+            Balloon => {
+                let parent = model(0, kart_root)?;
+                let root = CharacterNode::read(kart, kart_root)?.children()?;
+                let rear = |index| {
+                    CharacterNode::read(
+                        kart,
+                        root.id(index, "balloon requires rear-wheel mounts")?,
+                    )?
+                    .local_matrix()
+                };
+                let (left, right) = (rear(4)?, rear(5)?);
+                let mut local = actor_math::wide(actor_math::ID);
+                for axis in 12..15 {
+                    local[axis] = ((left[axis] as f32 + right[axis] as f32) * 0.5) as f64;
+                }
+                let anchor = builder.node(parent as i32, true, true, local)?;
+                let swing = builder.node(anchor as i32, true, true, identity)?;
+                let model = builder.node(swing as i32, true, true, identity)?;
+                balloon = Some([anchor, swing, model]);
+                model
+            }
+            slot => {
+                let [branch, leaf] = match slot {
+                    Goggle => [3, 0],
+                    HeadBand => [3, 3],
+                    HeadPhone => [3, 4],
+                    HandGearL => [4, 0],
+                    Balloon | Aura => unreachable!(),
+                };
+                let branch = CharacterNode::read(character, character_root)?
+                    .children()?
+                    .id(branch, "rider decoration branch is missing")?;
+                let node = CharacterNode::read(character, branch)?
+                    .children()?
+                    .id(leaf, "rider decoration socket is missing")?;
+                model(1, node)?
+            }
+        };
+        *skeleton = builder.skeleton;
+        mounts.push(DecorationMount {
+            node,
+            decoration,
+            balloon,
+        });
+    }
+    Ok(mounts)
 }
 
 #[cfg(not(target_arch = "wasm32"))]

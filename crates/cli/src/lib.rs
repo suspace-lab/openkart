@@ -8,8 +8,8 @@ use config::{
     CliOverrides, InitOptions, ResolvedConfig,
 };
 use openkart_runtime::{
-    AntialiasingMode, AssetEntry, AssetKind, Catalog, DesktopOptions, GhostMode, Race, RaceMode,
-    RaceOptions, Region, SpeedGrade,
+    list_equipment, AntialiasingMode, AssetEntry, AssetKind, Catalog, DesktopOptions,
+    EquipmentItem, EquipmentSlot, Race, RaceEquipmentSelection, RaceMode, RaceOptions, Region,
 };
 use std::path::{Path, PathBuf};
 
@@ -38,7 +38,7 @@ pub struct Cli {
 pub enum Command {
     /// Run a race from the local pack
     Run(RunArgs),
-    /// List tracks, karts, or characters discovered in the local pack
+    /// List assets and cosmetic equipment in the local pack
     List {
         /// Pack resource locale (auto, cn, kr, tw, en, zz)
         #[arg(long, global = true, value_name = "REGION")]
@@ -112,9 +112,21 @@ pub struct RunArgs {
     /// Authorized local P872 stock JSON for beginner/l3/l2/l1 physics
     #[arg(long, value_name = "PATH")]
     pub p872_stock: Option<PathBuf>,
-    /// JSON loadout keyed by catalog kartItemId (requires ghost mode off).
+    /// JSON loadout. Performance builds require kartItemId and ghost mode off.
     #[arg(long, value_name = "PATH")]
     pub race_equipment: Option<PathBuf>,
+    /// Skid mark item ID or localized name
+    #[arg(long)]
+    pub skid_mark: Option<String>,
+    /// Boost exhaust item ID or localized name
+    #[arg(long)]
+    pub exhaust: Option<String>,
+    /// Tail-light item ID or localized name
+    #[arg(long)]
+    pub tail_light: Option<String>,
+    /// Coating item ID or localized name
+    #[arg(long)]
+    pub wrap: Option<String>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -125,20 +137,54 @@ pub enum ListKind {
     Karts(ListArgs),
     /// List available characters
     Characters(ListArgs),
+    /// List skid mark items
+    SkidMarks(ListArgs),
+    /// List boost exhaust items
+    Exhausts(ListArgs),
+    /// List tail-light items
+    TailLights(ListArgs),
+    /// List coatings
+    Wraps(ListArgs),
+    /// List records in an original ItemTable equipment category
+    Equipment {
+        /// ItemTable tag such as plate, pet, goggle or partsEngine12
+        category: EquipmentSlot,
+        #[command(flatten)]
+        args: ListArgs,
+    },
 }
 
 impl ListKind {
-    fn asset_kind(&self) -> AssetKind {
+    fn asset_kind(&self) -> Option<AssetKind> {
         match self {
-            Self::Tracks(_) => AssetKind::Track,
-            Self::Karts(_) => AssetKind::Kart,
-            Self::Characters(_) => AssetKind::Character,
+            Self::Tracks(_) => Some(AssetKind::Track),
+            Self::Karts(_) => Some(AssetKind::Kart),
+            Self::Characters(_) => Some(AssetKind::Character),
+            _ => None,
+        }
+    }
+
+    fn equipment_slot(&self) -> Option<EquipmentSlot> {
+        match self {
+            Self::SkidMarks(_) => Some(EquipmentSlot::SkidMark),
+            Self::Exhausts(_) => Some(EquipmentSlot::Exhaust),
+            Self::TailLights(_) => Some(EquipmentSlot::TailLight),
+            Self::Wraps(_) => Some(EquipmentSlot::Wrap),
+            Self::Equipment { category, .. } => Some(*category),
+            _ => None,
         }
     }
 
     fn args(&self) -> &ListArgs {
         match self {
-            Self::Tracks(args) | Self::Karts(args) | Self::Characters(args) => args,
+            Self::Tracks(args)
+            | Self::Karts(args)
+            | Self::Characters(args)
+            | Self::SkidMarks(args)
+            | Self::Exhausts(args)
+            | Self::TailLights(args)
+            | Self::Wraps(args)
+            | Self::Equipment { args, .. } => args,
         }
     }
 }
@@ -286,9 +332,14 @@ fn run_list(
             (client, region.unwrap_or(resolved.region))
         }
     };
-    let catalog = Catalog::load_with_region(&client, region)
-        .map_err(|err| format!("cannot read local pack {}: {err}", client.display()))?;
-    let entries = filter_entries(catalog.entries(kind.asset_kind()), args.search.as_deref());
+    let pack_error = |err| format!("cannot read local pack {}: {err}", client.display());
+    let rows = if let Some(slot) = kind.equipment_slot() {
+        list_equipment(&client, region, slot).map_err(pack_error)?
+    } else {
+        let catalog = Catalog::load_with_region(&client, region).map_err(pack_error)?;
+        catalog.entries(kind.asset_kind().expect("asset list kind")).to_vec()
+    };
+    let entries = filter_entries(&rows, args.search.as_deref());
     if args.json {
         println!(
             "{}",
@@ -372,33 +423,9 @@ fn run_race(config_flag: Option<&Path>, args: RunArgs) -> Result<(), String> {
     let antialiasing = request.video.antialiasing.ensure_supported()?;
     request.audio.ensure_supported()?;
     let client = request.client.clone().ok_or_else(no_client_error)?;
-    let region = request.region;
-    let track = request.track.clone();
-    let kart = request.kart.clone();
-    let character = request.character.clone();
-    let speed = request.speed;
-    let laps = request.laps;
-    let ghost = request.ghost.clone();
-    let rider_color = args.rider_color;
-    let equipment_path = args.race_equipment;
-    let p872_stock_path = args.p872_stock;
     let summary = if args.headless {
         let mut progress = |_: &str| {};
-        let race = load_race(
-            client,
-            region,
-            track,
-            kart,
-            character,
-            speed,
-            laps,
-            mode,
-            ghost,
-            rider_color,
-            equipment_path,
-            p872_stock_path,
-            &mut progress,
-        )?;
+        let race = load_race(&client, &request, &resolved, &args, mode, &mut progress)?;
         race.run_headless(args.ticks.unwrap_or(300))?
     } else {
         let controls = request.controls.active_bindings()?;
@@ -419,23 +446,9 @@ fn run_race(config_flag: Option<&Path>, args: RunArgs) -> Result<(), String> {
             controls,
             audio: request.audio.clone(),
         };
-        let screenshot = args.screenshot;
+        let screenshot = args.screenshot.clone();
         let loader = move |progress: &mut dyn FnMut(&str)| {
-            load_race(
-                client,
-                region,
-                track,
-                kart,
-                character,
-                speed,
-                laps,
-                mode,
-                ghost,
-                rider_color,
-                equipment_path,
-                p872_stock_path,
-                progress,
-            )
+            load_race(&client, &request, &resolved, &args, mode, progress)
         };
         Race::run_desktop_with_loader(options, screenshot, loader)?
     };
@@ -446,43 +459,60 @@ fn run_race(config_flag: Option<&Path>, args: RunArgs) -> Result<(), String> {
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
 fn load_race(
-    client: PathBuf,
-    region: Region,
-    track_override: Option<String>,
-    kart_override: Option<String>,
-    character_override: Option<String>,
-    speed_override: Option<SpeedGrade>,
-    laps_override: Option<u32>,
+    client: &Path,
+    request: &config::RunRequest,
+    resolved: &ResolvedConfig,
+    args: &RunArgs,
     mode: RaceMode,
-    ghost: GhostMode,
-    rider_color: Option<u32>,
-    equipment_path: Option<PathBuf>,
-    p872_stock_path: Option<PathBuf>,
     progress: &mut dyn FnMut(&str),
 ) -> Result<Race, String> {
-    let catalog = Catalog::load_with_region_and_progress(&client, region, progress)
+    let catalog = Catalog::load_with_region_and_progress(client, request.region, progress)
         .map_err(|err| format!("cannot read local pack {}: {err}", client.display()))?;
-    let track = select_asset(&catalog, AssetKind::Track, track_override.as_deref(), &client)?;
-    let kart = select_asset(&catalog, AssetKind::Kart, kart_override.as_deref(), &client)?;
-    let character = select_asset(
+    let track = select_asset(
         &catalog,
-        AssetKind::Character,
-        character_override.as_deref(),
-        &client,
+        AssetKind::Track,
+        request.track.as_deref(),
+        client,
     )?;
-    let speed = catalog.resolve_speed(speed_override.map(|grade| grade.as_str()))?;
-    let laps = laps_override.unwrap_or_else(|| catalog.default_laps(&track));
-    let equipment = equipment_path
+    let per_race = args
+        .race_equipment
         .as_ref()
         .map(|path| {
             let bytes = std::fs::read(path).map_err(|err| format!("{}: {err}", path.display()))?;
-            serde_json::from_slice(&bytes).map_err(|err| format!("{}: {err}", path.display()))
+            serde_json::from_slice::<RaceEquipmentSelection>(&bytes)
+                .map_err(|err| format!("{}: {err}", path.display()))
         })
-        .transpose()?;
+        .transpose()?
+        .unwrap_or_default();
+    let configured_kart = resolved
+        .loadout
+        .as_ref()
+        .and_then(|loadout| loadout.default.kart_item_id);
+    let kart = match (
+        args.kart.as_ref(),
+        per_race.kart_item_id.or(configured_kart),
+    ) {
+        (None, Some(id)) => catalog.resolve_item(AssetKind::Kart, &EquipmentItem::Id(id))?,
+        _ => select_asset(&catalog, AssetKind::Kart, request.kart.as_deref(), client)?,
+    };
+    let mut equipment = race_loadout(&resolved, &args, &kart, per_race)?;
+    let character = match (args.character.as_ref(), equipment.character_id.as_ref()) {
+        (None, Some(item)) => catalog.resolve_item(AssetKind::Character, item)?,
+        _ => {
+            equipment.character_id = None;
+            select_asset(
+                &catalog,
+                AssetKind::Character,
+                request.character.as_deref(),
+                client,
+            )?
+        }
+    };
+    let speed = catalog.resolve_speed(request.speed.map(|grade| grade.as_str()))?;
+    let laps = request.laps.unwrap_or_else(|| catalog.default_laps(&track));
     let mut race = Race::load_with_race_inputs_and_progress(
-        &client,
+        client,
         &track,
         &kart,
         &character,
@@ -490,24 +520,46 @@ fn load_race(
             laps,
             speed,
             mode,
-            ghost,
+            ghost: request.ghost.clone(),
         },
-        region,
-        equipment,
-        p872_stock_path.as_deref(),
+        request.region,
+        Some(equipment),
+        args.p872_stock.as_deref(),
         progress,
     )?;
     if let Some(warning) = race.physics_warning() {
         eprintln!("openkart: warning: {warning}");
     }
-    if let Some(id) = rider_color {
-        let paint = catalog
-            .palette_color(id)
+    if let Some(id) = args.rider_color {
+        let paint = catalog.palette_color(id)
             .ok_or_else(|| format!("rider color {id} is unavailable in this client pack"))?;
         race.set_rider_paint(paint);
         race.set_rider_color_id(id);
     }
     Ok(race)
+}
+
+fn race_loadout(
+    resolved: &ResolvedConfig,
+    args: &RunArgs,
+    kart: &str,
+    per_race: RaceEquipmentSelection,
+) -> Result<RaceEquipmentSelection, String> {
+    let persistent = resolved
+        .loadout
+        .as_ref()
+        .map(|loadout| loadout.for_kart(kart))
+        .transpose()?
+        .unwrap_or_default();
+    Ok(persistent
+        .overlay(per_race)
+        .overlay(RaceEquipmentSelection {
+            skid_mark_id: args.skid_mark.clone().map(EquipmentItem::Name),
+            parts_booster_effect12_id: args.exhaust.clone().map(EquipmentItem::Name),
+            parts_tail_lamp_id: args.tail_light.clone().map(EquipmentItem::Name),
+            parts_coating_id: args.wrap.clone().map(EquipmentItem::Name),
+            ..Default::default()
+        }))
 }
 
 fn select_asset(
@@ -541,6 +593,32 @@ mod tests {
 
     fn parse(argv: &[&str]) -> Cli {
         Cli::try_parse_from(argv).unwrap()
+    }
+
+    #[test]
+    fn cosmetic_loadout_uses_cli_then_json_then_kart_and_default_config() {
+        let config_path = Path::new("config.yaml");
+        let file = config::ConfigFile::parse(
+            "loadout:\n  default:\n    skidMarkId: 1\n    partsCoatingId: 17\n  byKart:\n    WhiteKnightXUN:\n      skidMarkId: 2\n      partsTailLampId: 2\n",
+            config_path,
+        ).unwrap();
+        let resolved = ResolvedConfig::from_file(config_path, Some(&file)).unwrap();
+        let persistent = resolved.loadout.unwrap().for_kart("whiteKnightXUN").unwrap();
+        assert_eq!(persistent.skid_mark_id, Some(EquipmentItem::Id(2)));
+        let per_race = serde_json::from_str(r#"{"skidMarkId":"彩虹印迹","partsBoosterEffect12Id":26}"#).unwrap();
+        let cli = Cli::try_parse_from(["openkart", "--skid-mark", "4"]).unwrap();
+        let final_selection = persistent.overlay(per_race).overlay(RaceEquipmentSelection {
+            skid_mark_id: cli.run.skid_mark.map(EquipmentItem::Name),
+            ..Default::default()
+        });
+        assert_eq!(final_selection.skid_mark_id, Some(EquipmentItem::Name("4".into())));
+        assert_eq!(final_selection.parts_booster_effect12_id, Some(EquipmentItem::Id(26)));
+        assert_eq!(final_selection.parts_tail_lamp_id, Some(EquipmentItem::Id(2)));
+        assert_eq!(final_selection.parts_coating_id, Some(EquipmentItem::Id(17)));
+        assert!(!final_selection.uses_explicit_build());
+        let mixed = final_selection.overlay(serde_json::from_str(r#"{"kartItemId":1636,"flyingPetId":60}"#).unwrap());
+        assert!(mixed.uses_explicit_build());
+        assert!(serde_json::from_str::<RaceEquipmentSelection>(r#"{"skidMarkIdd":1}"#).is_err());
     }
 
     #[test]
@@ -677,7 +755,7 @@ mod tests {
             ]);
             match cli.command {
                 Some(Command::List { kind, .. }) => {
-                    assert_eq!(kind.asset_kind(), expected);
+                    assert_eq!(kind.asset_kind(), Some(expected));
                     let args = kind.args();
                     assert_eq!(args.client, Some(PathBuf::from("/packs/Data")));
                     assert_eq!(args.search.as_deref(), Some("hero"));

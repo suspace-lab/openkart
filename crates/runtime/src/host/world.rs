@@ -11,7 +11,7 @@ use crate::{
         hud::HudRenderer,
         session::FrameObservation,
         textures::{
-            compose_layered_actor, decode_texture, load_common_plate, load_fixed_plate,
+            compose_layered_actor, decode_image, decode_texture, load_common_plate, load_fixed_plate,
             pack_rgba_texture, pack_texture, scene_texture_candidates, TextureSampler,
         },
     },
@@ -30,7 +30,7 @@ use openkart_renderer::{
         RaceVehicleOptions, RaceVehiclePlan, SurfaceEffect, SurfaceTexture,
     },
     resources::ResourceAsset,
-    BevyRenderer, DriverLinkedCharacter, RuntimeError,
+    BevyRenderer, DriverDecoration, DriverDecorationScene, DriverLinkedCharacter, RuntimeError,
 };
 use openkart_resources::scene_settings;
 use openkart_resources::track_config::{
@@ -188,6 +188,9 @@ impl TextureUploader<'_, '_> {
         character_root: &str,
         kart_paint: Option<ActorPaint>,
         character_paint: Option<ActorPaint>,
+        plate_path: Option<&str>,
+        decal_path: Option<&str>,
+        costume: Option<&super::cosmetics::RiderCostume>,
         mut options: openkart_renderer::DriverActorOptions,
         presentation: &Value,
     ) -> Result<DriverAppearance, String> {
@@ -210,11 +213,20 @@ impl TextureUploader<'_, '_> {
             details
                 .extend(["1.png", "body.dds", "body.tga"].map(|name| format!("{shared}/{name}")));
         }
-        let fixed_plate = presentation["fixedPlateModel"]
-            .as_str()
-            .map(|name| load_fixed_plate(uploader.client, name))
-            .transpose()?
-            .flatten();
+        if let Some(decal_path) = decal_path {
+            details.insert(0, decal_path.to_owned());
+        }
+        let plate = if let Some(plate_path) = plate_path {
+            let bytes = uploader.client.find(plate_path)?
+                .ok_or_else(|| format!("missing equipped plate {plate_path}"))?;
+            Some(decode_image(plate_path, &bytes)?)
+        } else {
+            presentation["fixedPlateModel"]
+                .as_str()
+                .map(|name| load_fixed_plate(uploader.client, name))
+                .transpose()?
+                .flatten()
+        };
         let secondary = presentation.is_object().then(|| {
             ["secondColorSource", "secondHighColorSource"].map(|field| {
                 presentation[field]
@@ -228,26 +240,31 @@ impl TextureUploader<'_, '_> {
             &details,
             Some(&overlay),
             kart_paint,
-            fixed_plate.as_ref(),
+            plate.as_ref(),
             secondary,
         )?;
-        let (suit_tex, suit_path) = uploader.layered_actor(
-            &format!("{character_root}/0.png"),
-            &[
-                format!("{character_root}/1.png"),
-                format!("{character_root}/body.dds"),
-                format!("{character_root}/body.tga"),
-            ],
-            None,
-            character_paint,
-        )?;
+        let suit_mask = costume
+            .map(|costume| costume.mask.clone())
+            .unwrap_or_else(|| format!("{character_root}/0.png"));
+        let suit_detail = costume
+            .map(|costume| vec![costume.body.clone()])
+            .unwrap_or_else(|| {
+                vec![
+                    format!("{character_root}/1.png"),
+                    format!("{character_root}/body.dds"),
+                    format!("{character_root}/body.tga"),
+                ]
+            });
+        let (suit_tex, suit_path) =
+            uploader.layered_actor(&suit_mask, &suit_detail, None, character_paint)?;
+        let face_root = costume.map_or(character_root, |costume| &costume.face_root);
         let split_face = [
-            format!("{character_root}/f00_1.png"),
-            format!("{character_root}/f00_1.tga"),
+            format!("{face_root}/f00_1.png"),
+            format!("{face_root}/f00_1.tga"),
         ];
         let (face_tex, face_path) = if uploader.client.find_first(&split_face)?.is_some() {
             uploader.layered_actor(
-                &format!("{character_root}/f00_0.png"),
+                &format!("{face_root}/f00_0.png"),
                 &split_face,
                 None,
                 character_paint,
@@ -255,10 +272,10 @@ impl TextureUploader<'_, '_> {
         } else {
             uploader.required(
                 &[
-                    format!("{character_root}/f00_0.tga"),
-                    format!("{character_root}/f00_0.png"),
-                    format!("{character_root}/f00.tga"),
-                    format!("{character_root}/f00.png"),
+                    format!("{face_root}/f00_0.tga"),
+                    format!("{face_root}/f00_0.png"),
+                    format!("{face_root}/f00.tga"),
+                    format!("{face_root}/f00.png"),
                 ],
                 TextureSampler::repeat_linear(),
             )?
@@ -266,7 +283,7 @@ impl TextureUploader<'_, '_> {
 
         let (clips, motions, award, clip_paths) =
             openkart_race_hud::character_motion::bind_character(
-                character_root,
+                costume.map_or(character_root, |costume| &costume.motion_root),
                 options.character_animation_type,
                 |path| {
                     uploader
@@ -296,7 +313,11 @@ impl TextureUploader<'_, '_> {
             faces.extend(clip.character_faces().map_err(msg)?.iter().copied());
         }
         for id in faces.into_iter().filter(|id| *id != 0) {
-            let stem = format!("{character_root}/f{id:02}");
+            if costume.is_some_and(|costume| costume.fixed_face) {
+                options.face_textures.push([id, face_tex]);
+                continue;
+            }
+            let stem = format!("{face_root}/f{id:02}");
             let detail = [format!("{stem}_1.png"), format!("{stem}_1.tga")];
             let texture = if uploader.client.find_first(&detail)?.is_some() {
                 Some(
@@ -489,7 +510,7 @@ impl WorldScene {
         }
         let track_root = parent(&visuals.track.path)?;
         let kart_root = parent(&visuals.kart.path)?;
-        let character_root = parent(&visuals.character.path)?;
+        let character_root = visuals.character_root.as_str();
 
         let settings = scene_settings(&visuals.track.graph).unwrap_or_default();
         let RaceWorldLook {
@@ -641,6 +662,9 @@ impl WorldScene {
             character_root,
             visuals.kart_paint,
             visuals.character_paint,
+            visuals.plate_path.as_deref(),
+            visuals.decal_path.as_deref(),
+            visuals.rider_costume.as_ref(),
             boot.driver_options.clone(),
             &boot.vehicle_presentation,
         )?;
@@ -758,6 +782,15 @@ impl WorldScene {
             kart_root,
             boot.vehicle_presentation["addModelFolder"].as_str(),
         )?;
+        if diagnostics {
+            eprintln!(
+                "capture vehicle equipment skid={:?} exhaust={:?} tail={:?} coating={:?}",
+                boot.skid_mark,
+                boot.vehicle_presentation["partsBoosterEffect12"].as_str(),
+                boot.vehicle_presentation["tailLampColorSource"].as_str(),
+                boot.coating,
+            );
+        }
         let (surfaces, boosters, kart_clips) =
             uploader.race_vehicle_resources(&effects, shared_kart.as_deref(), &mut missing)?;
         let driving = DrivingFxPlan::from_model(
@@ -793,16 +826,71 @@ impl WorldScene {
                 )
             })
             .transpose()?;
+        let mut player_options = options.clone();
+        if let Some(index) = boot.coating {
+            let path = format!("effect/envMap/env{index}.png");
+            let file = uploader.client.find_exact(&path)?
+                .ok_or_else(|| format!("missing coating texture {path}"))?;
+            let (width, height, rgba) = openkart_resources::image_codecs::decode_png(&file.bytes)
+                .map_err(|error| format!("{path}: {error}"))?;
+            let mounts = std::array::from_fn(|i| {
+                boot.vehicle_presentation["attachments"][i + 8].as_str().unwrap_or_default().to_owned()
+            });
+            player_options.coating = Some(uploader.renderer.map_driver_coating(
+                view, index, [width, height], &rgba, mounts,
+            ).map_err(msg)?);
+        }
+        let decorations = visuals
+            .decorations
+            .iter()
+            .map(|decoration| {
+                let scenes = decoration
+                    .paths
+                    .iter()
+                    .map(|path| {
+                        let bytes = uploader
+                            .client
+                            .find(path)?
+                            .ok_or_else(|| format!("missing decoration {path}"))?;
+                        let mut asset = ResourceAsset::new("scene", &bytes).map_err(msg)?;
+                        if decoration.slot == openkart_renderer::DriverDecorationSlot::Aura {
+                            let manifest: serde_json::Value =
+                                serde_json::from_str(&asset.scene_requirements().map_err(msg)?)
+                                    .map_err(|error| error.to_string())?;
+                            let root = manifest["rootObject"]
+                                .as_u64()
+                                .ok_or("authored aura has no root")?;
+                            asset = asset.scene_variant(&serde_json::json!({
+                        "roots": [root], "auraDepth": true,
+                        "invisible": [], "matrixOnly": [], "alpha": [], "z": [], "poses": [],
+                    }).to_string()).map_err(msg)?;
+                        }
+                        let textures = uploader.scene_bindings(
+                            &asset,
+                            &[parent(path)?.to_owned()],
+                            &mut missing,
+                        )?;
+                        Ok(DriverDecorationScene { asset, textures })
+                    })
+                    .collect::<Result<Vec<_>, String>>()?;
+                let wire_color = visuals.kart_paint.map_or(0xff1379db, |paint| paint.primary);
+                Ok(DriverDecoration {
+                    slot: decoration.slot,
+                    scenes,
+                    wire_color,
+                })
+            })
+            .collect::<Result<Vec<_>, String>>()?;
         let (driver_actor, nodes, driving_root) = uploader
             .renderer
-            .map_race_driver_actor_with_pets_and_linked(
+            .map_equipped_race_driver(
                 view,
                 &kart,
                 &character,
                 &clip_refs,
                 &motions,
                 [toon, kart_tex, suit_tex, face_tex],
-                &options,
+                &player_options,
                 Some((&effects.animation, &kart_clips)),
                 pet.as_ref()
                     .map(super::race_pet::OrdinaryPetAssets::models)
@@ -812,6 +900,7 @@ impl WorldScene {
                     .map(super::race_pet::FlyingPetAssets::model)
                     .as_ref(),
                 linked_actor.as_ref(),
+                &decorations,
             )
             .map_err(msg)?;
 
@@ -900,6 +989,9 @@ impl WorldScene {
                         ghost_character_root,
                         kart_paint.or(visuals.kart_paint),
                         character_paint.or(visuals.character_paint),
+                        None,
+                        None,
+                        None,
                         driver_options,
                         &Value::Null,
                     )?;

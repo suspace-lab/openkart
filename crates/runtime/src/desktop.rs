@@ -1007,6 +1007,7 @@ impl Desktop {
             race.previous_best_ms,
             race.p872_stock.as_ref(),
             race.equipment.as_ref(),
+            &race.cosmetics,
             Some(&track_textures),
             !race.recording_allowed,
         )?;
@@ -1172,7 +1173,7 @@ impl Desktop {
             if self.results_ready() {
                 title.push_str(" — Enter: race again · Esc: exit");
             }
-            if let Some(notice) = &self.race.record_notice {
+            if let Some(notice) = &self.race.as_ref().expect("race is loaded").record_notice {
                 title.push_str(&format!(" — {notice}"));
             }
         }
@@ -1206,7 +1207,7 @@ impl Desktop {
                 session.session,
                 session.race,
                 openkart_renderer::SET_RACE_RECORD_TARGET,
-                &[f64::from(self.race.current_best_ms.unwrap_or_default())],
+                &[f64::from(self.race.as_ref().expect("race is loaded").current_best_ms.unwrap_or_default())],
             )
             .map_err(|err| err.to_string())?;
         if let Some(world) = &mut self.world {
@@ -1219,7 +1220,7 @@ impl Desktop {
         self.audio_reset_pending = true;
         self.settlement_complete = false;
         self.ticks = 0;
-        self.race.new_record = false;
+        self.race.as_mut().expect("race is loaded").new_record = false;
         self.send_display(RaceDisplayEvent::RaceRestarted);
         Ok(None)
     }

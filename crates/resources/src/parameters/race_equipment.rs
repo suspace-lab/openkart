@@ -47,6 +47,8 @@ pub struct RaceEquipment {
     pub xun_parts: Option<XunParts>,
     #[serde(skip)]
     pub xun_part_table: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plant_parts: Option<Map<String, Value>>,
     pub exceed: Option<ExceedChange>,
     pub flying_pet_stats: Option<Map<String, Value>>,
     /// Launcher snapshots derive launch forces from their own factors.
@@ -55,7 +57,7 @@ pub struct RaceEquipment {
 
 /// Four independently replaceable X/V1 performance slots. Entries use the
 /// selected garage snapshot's family, slot, SKU, score and rarity.
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[derive(PartialEq, Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Xv1PartSelection {
     engine: Option<Xv1Part>,
@@ -64,7 +66,7 @@ pub struct Xv1PartSelection {
     booster: Option<Xv1Part>,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(PartialEq, Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Xv1Part {
     family: String,
@@ -143,7 +145,7 @@ impl Xv1Parts {
 
 /// Resolved category-specific ItemTable part IDs for a grade-9 build.
 /// An absent slot keeps its authored stock part.
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[derive(PartialEq, Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct XunParts {
     pub engine: Option<u8>,
@@ -154,7 +156,7 @@ pub struct XunParts {
 
 /// Complete numeric driving projection from the host's resolved Exceed rules.
 /// The local pack's interface labels alone do not contain all these values.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(PartialEq, Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ExceedChange {
     pub type_id: u8,
@@ -243,14 +245,14 @@ impl XunParts {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(PartialEq, Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ClassicProgression {
     pub level: u8,
     pub points: [u8; 4],
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(PartialEq, Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct XunProgressionSelection {
     pub level: u8,
@@ -258,7 +260,7 @@ pub struct XunProgressionSelection {
     research: u8,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(PartialEq, Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct XunSkillPoints {
     id: u8,
@@ -414,6 +416,11 @@ impl RaceLoadout {
             .is_some_and(|parts| vehicle.engine_grade != Some(parts.engine_grade))
         {
             return Err("X/V1 parts do not match the selected vehicle's engine grade".into());
+        }
+        if self.equipment.plant_parts.is_some()
+            && !vehicle.engine_grade.is_some_and(|grade| grade <= 6)
+        {
+            return Err("plant parts require a legacy catalog kart".into());
         }
         if self.equipment.xun_progression.is_some() && vehicle.engine_grade != Some(9) {
             return Err(
@@ -615,7 +622,18 @@ pub fn compose_race_equipment(
     if !spec.is_object() {
         return Err("missing race equipment base spec".into());
     }
-    let equipped_parts = if let Some(parts) = &build.x_v1_parts {
+    let equipped_parts = if let Some(parts) = &build.plant_parts {
+        if build.x_v1_parts.is_some()
+            || build.xun_parts.is_some()
+            || build.exceed.is_some()
+            || build.xun_progression.is_some()
+        {
+            return Err("plant parts are incompatible with modern garage parts".into());
+        }
+        Some(super::garage_parts(
+            &json!({"spec": spec, "family": "legacy", "build": parts}),
+        )?)
+    } else if let Some(parts) = &build.x_v1_parts {
         if build.xun_parts.is_some()
             || build.exceed.is_some()
             || build.classic_progression.is_some()

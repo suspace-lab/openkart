@@ -189,6 +189,26 @@ impl Catalog {
         self.paints.palette.get(&id).copied()
     }
 
+    pub fn resolve_item(
+        &self,
+        kind: AssetKind,
+        selection: &openkart_resources::equipment::EquipmentItem,
+    ) -> Result<String, String> {
+        use openkart_resources::equipment::EquipmentItem;
+        let id = match selection {
+            EquipmentItem::Id(id) => *id,
+            EquipmentItem::Name(value) => match value.trim().parse() {
+                Ok(id) => id,
+                Err(_) => return self.resolve(kind, value),
+            },
+        };
+        let name = self
+            .paints
+            .actor_name(kind, id.into())
+            .ok_or_else(|| format!("unknown {} item {id} in this pack", kind.label()))?;
+        self.resolve(kind, name)
+    }
+
     pub fn entries(&self, kind: AssetKind) -> &[AssetEntry] {
         match kind {
             AssetKind::Track => &self.tracks,
@@ -323,7 +343,7 @@ fn read_first_document(client: &mut Client<'_>, candidates: &[String]) -> Option
     None
 }
 
-fn region_order(region: &str, explicit: bool) -> Vec<String> {
+pub(crate) fn region_order(region: &str, explicit: bool) -> Vec<String> {
     let mut locales = Vec::new();
     if !region.is_empty() && region != "unknown" {
         locales.push(region.to_ascii_lowercase());
@@ -491,7 +511,7 @@ fn load_track_names(client: &mut Client<'_>, locales: &[String]) -> HashMap<Stri
     names
 }
 
-fn load_item_names(client: &mut Client<'_>, locales: &[String]) -> HashMap<(String, String), String> {
+pub(crate) fn load_item_names(client: &mut Client<'_>, locales: &[String]) -> HashMap<(String, String), String> {
     let Some(root) = read_first_document(client, &item_list_candidates(locales)) else {
         return HashMap::new();
     };

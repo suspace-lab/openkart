@@ -1,38 +1,16 @@
 use crate::assets::Client;
 use crate::host::bootstrap::{parse_pack_table_root, table_attr};
 use openkart_resources::parameters::{
-    flying_pet_stats, ClassicProgression, ExceedChange, RaceEquipment, RaceStockSource, XunParts,
-    XunProgression, XunProgressionSelection, Xv1PartSelection, Xv1Parts, P3563_EXCEED_RULES_SHA256,
+    flying_pet_stats, RaceEquipment, RaceStockSource, XunParts, XunProgression,
+    XunProgressionSelection, Xv1PartSelection, Xv1Parts, P3563_EXCEED_RULES_SHA256,
 };
-use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-/// Explicit local race loadout tied to a catalog item, even when several
-/// ItemKart identities reuse the same model.
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct RaceEquipmentSelection {
-    pub kart_item_id: u16,
-    #[serde(default)]
-    pub factory_abilities: Vec<u16>,
-    // 有意忽略：legacyParts.AddSpec / SetSpec 属于旧工厂部件，桌面没有旧工厂装备入口。
-    pub classic_progression: Option<ClassicProgression>,
-    pub xun_progression: Option<XunProgressionSelection>,
-    pub x_v1_parts: Option<Xv1PartSelection>,
-    pub xun_parts: Option<XunParts>,
-    pub exceed: Option<ExceedSelection>,
-    pub pet_id: Option<u16>,
-    pub flying_pet_id: Option<u16>,
-    pub skid_mark_id: Option<u16>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ExceedSelection {
-    pub upgrade_level: u8,
-    pub change: ExceedChange,
-}
+use openkart_resources::equipment::{
+    catalog::{row_in, EquipmentSlot, ItemRow},
+    ExceedSelection, PerformancePartSelection, RaceEquipmentSelection,
+};
 
 pub(crate) struct ResolvedRaceEquipment {
     pub item_id: u16,
@@ -44,8 +22,8 @@ pub(crate) struct ResolvedRaceEquipment {
     pub player_enchant: bool,
     pub pet: Option<RacePetModel>,
     pub flying_pet: Option<RacePetModel>,
-    pub skid_mark: Option<String>,
     pub exceed_wave: Option<String>,
+    pub plant_tail_light: Option<String>,
 }
 
 pub(crate) fn modifies_record_physics(build: &RaceEquipment, player_enchant: bool) -> bool {
@@ -63,6 +41,7 @@ pub(crate) fn modifies_record_physics(build: &RaceEquipment, player_enchant: boo
             .xun_parts
             .as_ref()
             .is_some_and(|parts| parts.installed().next().is_some())
+        || build.plant_parts.as_ref().is_some_and(|parts| !parts.is_empty())
         || build.exceed.is_some()
         || build.flying_pet_stats.is_some()
 }
@@ -73,7 +52,7 @@ pub(crate) struct RacePetModel {
     pub folders: Vec<String>,
 }
 
-fn model_token(name: &str) -> bool {
+pub(super) fn model_token(name: &str) -> bool {
     !name.is_empty()
         && name
             .bytes()
@@ -111,7 +90,10 @@ fn pet_model(
     Ok(RacePetModel { id, folders })
 }
 
-fn item_table(client: &mut Client<'_>, localized: bool) -> Result<Option<Value>, String> {
+pub(super) fn item_table(
+    client: &mut Client<'_>,
+    localized: bool,
+) -> Result<Option<Value>, String> {
     let name = if localized {
         format!("itemTable@{}", client.region().to_ascii_lowercase())
     } else {
@@ -126,26 +108,6 @@ fn item_table(client: &mut Client<'_>, localized: bool) -> Result<Option<Value>,
         }
     }
     Ok(None)
-}
-
-struct ItemRow<'a> {
-    base: Option<&'a Value>,
-    localized: Option<&'a Value>,
-}
-
-impl<'a> ItemRow<'a> {
-    fn attr(&self, name: &str) -> Option<&'a str> {
-        let base = match (
-            self.localized.and_then(|row| table_attr(row, "name")),
-            self.base.and_then(|row| table_attr(row, "name")),
-        ) {
-            (Some(local), Some(base)) if !local.trim().eq_ignore_ascii_case(base.trim()) => None,
-            _ => self.base,
-        };
-        self.localized
-            .and_then(|row| table_attr(row, name))
-            .or_else(|| base.and_then(|row| table_attr(row, name)))
-    }
 }
 
 /// Automatic arm policy follows the admitted speed race and vehicle identity.
@@ -179,21 +141,6 @@ pub(super) fn dual_boost_policy(
         enabled && automatic,
         enabled && (forced || body_auto || option_auto && !manual),
     )
-}
-
-fn row_in<'a>(table: &'a Value, kind: &str, id: u16) -> Result<Option<&'a Value>, String> {
-    let mut matches = table["children"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|row| {
-            row["name"] == kind && table_attr(row, "id").and_then(|s| s.parse().ok()) == Some(id)
-        });
-    let first = matches.next();
-    if matches.next().is_some() {
-        return Err(format!("ambiguous {kind} item {id}"));
-    }
-    Ok(first)
 }
 
 fn exceed_wave(
@@ -413,11 +360,146 @@ pub(super) fn enchant_table(client: &mut Client<'_>) -> Result<Option<Value>, St
         .transpose()
 }
 
+pub(crate) fn validate_kart_id(client: &mut Client<'_>, kart: &str, id: u16) -> Result<(), String> {
+    let base = item_table(client, false)?.unwrap_or(Value::Null);
+    let local = item_table(client, true)?.unwrap_or(Value::Null);
+    let row = ItemRow {
+        base: row_in(&base, "kart", id)?,
+        localized: row_in(&local, "kart", id)?,
+    };
+    kart_identity(&row, kart, id).map(|_| ())
+}
+
+fn kart_identity<'a>(row: &ItemRow<'a>, kart: &str, id: u16) -> Result<&'a str, String> {
+    row.attr("name")
+        .map(str::trim)
+        .filter(|name| name.eq_ignore_ascii_case(kart))
+        .ok_or_else(|| format!("kart item {id} does not resolve to model {kart}"))
+}
+
+fn plant_parts(
+    client: &mut Client<'_>,
+    kart: &str,
+    parts: &PerformancePartSelection,
+) -> Result<(serde_json::Map<String, Value>, Option<String>), String> {
+    let locale = client.pack_region();
+    let candidates =
+        ["bml", "xml"].map(|ext| format!("zeta_/{locale}/enchant/enchantMaterials.{ext}"));
+    let (path, bytes) = client
+        .find_first(&candidates)?
+        .ok_or("pack has no authored plant part definitions")?;
+    let definitions = parse_pack_table_root(&path, &bytes)?;
+    if definitions["name"] != "CompatibilityList" {
+        return Err(format!("{path}: invalid plant part definition root"));
+    }
+    let catalog = super::cosmetics::equipment_catalog(client)?;
+    let mut build = serde_json::Map::new();
+    let mut tail_light = None;
+    for (slot, category, selector) in [
+        ("engine", EquipmentSlot::PlantEngine, &parts.engine),
+        ("handle", EquipmentSlot::PlantHandle, &parts.handle),
+        ("wheel", EquipmentSlot::PlantWheel, &parts.wheel),
+        ("booster", EquipmentSlot::PlantBooster, &parts.booster),
+    ] {
+        let Some(selector) = selector else { continue };
+        let part = catalog.select(category, selector, 0., kart)?;
+        let category = category.categories()[0].1;
+        let group = row_in(&definitions, "ItemCat", category.parse().unwrap())?
+            .ok_or_else(|| format!("plant category {category} has no definitions"))?;
+        let definition = row_in(group, "Item", part.id)?.ok_or_else(|| {
+            format!(
+                "plant part {category}:{} has no authored definition",
+                part.id
+            )
+        })?;
+        let mut build_row =
+            serde_json::json!({"family": "legacy", "slot": slot, "itemId": part.id});
+        for (name, field, additive) in [
+            ("EnchanterAddSpec", "legacySpec", true),
+            ("EnchanterSetSpec", "legacySetSpec", false),
+        ] {
+            let mut children = definition["children"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|node| node["name"] == name);
+            let Some(node) = children.next() else {
+                continue;
+            };
+            if children.next().is_some() {
+                return Err(format!(
+                    "plant part {category}:{} duplicates {name}",
+                    part.id
+                ));
+            }
+            if let Some(modes) =
+                table_attr(node, "gameType").filter(|modes| !modes.trim().is_empty())
+            {
+                if !modes.split(';').any(|mode| mode.trim() == "TimeAttack") {
+                    continue;
+                }
+            }
+            let mut fields = serde_json::Map::new();
+            for attribute in node["attributes"].as_array().into_iter().flatten() {
+                let (Some(key), Some(value)) =
+                    (attribute["name"].as_str(), attribute["value"].as_str())
+                else {
+                    continue;
+                };
+                match key {
+                    "gameType"
+                    | "TransAccelFactor"
+                    | "BoostAccelFactor"
+                    | "startForwardAccelFactorItem"
+                    | "envmap" => {}
+                    "tailLampColor" if !additive && tail_light.is_none() => {
+                        let words = value
+                            .split_whitespace()
+                            .map(str::parse::<u8>)
+                            .collect::<Result<Vec<_>, _>>();
+                        if words.as_ref().map_or(true, |words| words.len() != 4) {
+                            return Err(format!(
+                                "plant part {category}:{} has invalid tail-lamp color",
+                                part.id
+                            ));
+                        }
+                        tail_light = Some(value.to_owned());
+                    }
+                    "tailLampColor" => {}
+                    _ => {
+                        let numeric = openkart_resources::parse_decimal_number(value)
+                            .filter(|value| value.is_finite())
+                            .ok_or_else(|| {
+                                format!("plant part {category}:{} has invalid {key}", part.id)
+                            })?;
+                        if additive || numeric > 0. {
+                            fields.insert(key.to_owned(), (numeric as f32 as f64).into());
+                        }
+                    }
+                }
+            }
+            build_row[field] = Value::Object(fields);
+        }
+        if build_row.get("legacySpec").is_none() && build_row.get("legacySetSpec").is_none() {
+            return Err(format!(
+                "plant part {category}:{} has no Time Attack effects",
+                part.id
+            ));
+        }
+        build.insert(slot.to_owned(), build_row);
+    }
+    Ok((build, tail_light))
+}
+
 pub(crate) fn resolve(
     client: &mut Client<'_>,
     kart: &str,
     selection: RaceEquipmentSelection,
 ) -> Result<ResolvedRaceEquipment, String> {
+    let kart_item_id = selection
+        .kart_item_id
+        .ok_or("race equipment with garage or pet options requires kartItemId")?;
+    let factory_abilities = selection.factory_abilities.unwrap_or_default();
     let base = item_table(client, false)?.ok_or("pack has no item table for race equipment")?;
     let local = item_table(client, true)?.unwrap_or(Value::Null);
     let item = |kind: &str, id| -> Result<ItemRow<'_>, String> {
@@ -426,30 +508,20 @@ pub(crate) fn resolve(
             localized: row_in(&local, kind, id)?,
         })
     };
-    let row = item("kart", selection.kart_item_id)?;
-    let internal_id = row
-        .attr("name")
-        .map(str::trim)
-        .filter(|id| id.eq_ignore_ascii_case(kart))
-        .ok_or_else(|| {
-            format!(
-                "kart item {} does not resolve to model {kart}",
-                selection.kart_item_id
-            )
-        })?
-        .to_owned();
+    let row = item("kart", kart_item_id)?;
+    let internal_id = kart_identity(&row, kart, kart_item_id)?.to_owned();
     let engine_grade: Option<u16> = row
         .attr("engineGrade")
         .map(str::parse)
         .transpose()
         .map_err(|_| "invalid kart engine grade")?;
     let default_abilities = default_factory_abilities(&row)?;
-    if !selection.factory_abilities.is_empty()
+    if !factory_abilities.is_empty()
         && (!default_abilities.is_empty() || !matches!(row.attr("enchant"), Some("true" | "1")))
     {
         return Err(format!(
             "kart item {} does not support a player enchant socket",
-            selection.kart_item_id
+            kart_item_id
         ));
     }
     if selection.classic_progression.is_some() && !engine_grade.is_some_and(|grade| grade <= 6) {
@@ -468,44 +540,75 @@ pub(crate) fn resolve(
         }
     }
 
-    if let Some(parts) = &selection.xun_parts {
-        if engine_grade != Some(9) {
-            return Err("only a grade-9 catalog item can equip Xun parts".into());
+    let (plant_parts, plant_tail_light) = if let Some(parts) = &selection.plant_parts {
+        if !engine_grade.is_some_and(|grade| grade <= 6) {
+            return Err(format!("plant parts are incompatible with kart {kart}"));
         }
-        for (slot, id) in parts.installed() {
-            let kind = format!("parts{}{}12", slot[..1].to_ascii_uppercase(), &slot[1..]);
-            let part = item(&kind, u16::from(id))?;
-            if part.attr("name").is_none()
-                || !matches!(part.attr("uniqueLevel"), Some("1" | "2" | "3" | "4"))
-            {
-                return Err(format!("Xun {slot} part {id} is unavailable in this pack"));
+        let (build, tail_light) = plant_parts(client, kart, parts)?;
+        (Some(build), tail_light)
+    } else {
+        (None, None)
+    };
+    let xun_parts = selection
+        .xun_parts
+        .as_ref()
+        .map(|parts| {
+            if engine_grade != Some(9) {
+                return Err("only a grade-9 catalog item can equip Xun parts".into());
             }
-        }
-    }
+            let catalog = super::cosmetics::equipment_catalog(client)?;
+            let select = |slot, selector: &Option<_>| {
+                selector
+                    .as_ref()
+                    .map(|selector| {
+                        let part = catalog.select_grade(slot, selector, 9, kart)?;
+                        if !matches!(part.row.attr("uniqueLevel"), Some("1" | "2" | "3" | "4")) {
+                            return Err(format!(
+                                "Xun {} item {} has no authored part rarity",
+                                part.tag, part.id
+                            ));
+                        }
+                        u8::try_from(part.id).map_err(|_| {
+                            format!("Xun {} item {} is out of range", part.tag, part.id)
+                        })
+                    })
+                    .transpose()
+            };
+            Ok::<_, String>(XunParts {
+                engine: select(EquipmentSlot::PartsEngine, &parts.engine)?,
+                handle: select(EquipmentSlot::PartsHandle, &parts.handle)?,
+                wheel: select(EquipmentSlot::PartsWheel, &parts.wheel)?,
+                booster: select(EquipmentSlot::PartsBooster, &parts.booster)?,
+            })
+        })
+        .transpose()?;
 
     let exceed_wave = selection
         .exceed
         .as_ref()
-        .map(|exceed| exceed_wave(client, &row, selection.kart_item_id, engine_grade, exceed))
+        .map(|exceed| exceed_wave(client, &row, kart_item_id, engine_grade, exceed))
         .transpose()?;
-    let pet = selection
-        .pet_id
-        .map(|id| pet_model(client, item("pet", id)?, "pet", id))
-        .transpose()?;
-    let flying_pet = selection
-        .flying_pet_id
-        .map(|id| pet_model(client, item("flyingPet", id)?, "flyingPet", id))
-        .transpose()?;
-    let skid_mark = selection
-        .skid_mark_id
-        .map(|id| {
-            item("skidMark", id)?
-                .attr("name")
-                .filter(|name| id != 0 && !name.is_empty())
-                .map(str::to_owned)
-                .ok_or_else(|| format!("skid mark item {id} is unavailable in this pack"))
-        })
-        .transpose()?;
+    let (pet, flying_pet) = if selection.pet_id.is_some() || selection.flying_pet_id.is_some() {
+        let catalog = super::cosmetics::equipment_catalog(client)?;
+        let mut load = |slot, kind, selector: Option<_>| {
+            selector
+                .map(|value| {
+                    let item = catalog.select(slot, &value, 0., kart)?;
+                    pet_model(client, item.row, kind, item.id)
+                })
+                .transpose()
+        };
+        (
+            load(EquipmentSlot::Pet, "pet", selection.pet_id)?,
+            load(
+                EquipmentSlot::FlyingPet,
+                "flyingPet",
+                selection.flying_pet_id,
+            )?,
+        )
+    } else {
+        (None, None)
+    };
     let flying_pet_stats = if let Some(pet) = &flying_pet {
         let path = format!(
             "{}/param@{}.bml",
@@ -522,8 +625,7 @@ pub(crate) fn resolve(
     } else {
         None
     };
-    let xun_part_table = if selection
-        .xun_parts
+    let xun_part_table = if xun_parts
         .as_ref()
         .is_some_and(|parts| parts.installed().next().is_some())
     {
@@ -536,26 +638,23 @@ pub(crate) fn resolve(
         None
     };
     Ok(ResolvedRaceEquipment {
-        item_id: selection.kart_item_id,
+        item_id: kart_item_id,
         internal_id,
         engine_grade,
-        player_enchant_count: selection.factory_abilities.len(),
+        player_enchant_count: factory_abilities.len(),
         fixed_plate_id: row
             .attr("fixedPlateId")
             .and_then(|value| value.trim().parse().ok()),
         pet,
         flying_pet,
-        skid_mark,
         exceed_wave,
-        player_enchant: selection
-            .factory_abilities
-            .iter()
-            .any(|&ability| ability != 0),
+        player_enchant: factory_abilities.iter().any(|&ability| ability != 0),
+        plant_tail_light,
         build: RaceEquipment {
-            factory_abilities: if selection.factory_abilities.is_empty() {
+            factory_abilities: if factory_abilities.is_empty() {
                 default_abilities
             } else {
-                selection.factory_abilities
+                factory_abilities
             },
             classic_progression: selection.classic_progression,
             xun_progression: selection
@@ -567,8 +666,9 @@ pub(crate) fn resolve(
                 .filter(|slots| !slots.is_empty())
                 .map(|slots| x_v1_parts(client, engine_grade, slots))
                 .transpose()?,
-            xun_parts: selection.xun_parts,
             xun_part_table,
+            xun_parts,
+            plant_parts,
             exceed: selection.exceed.map(|exceed| exceed.change),
             flying_pet_stats,
             ..RaceEquipment::default()

@@ -24,6 +24,37 @@ pub struct DriverLinkedCharacter<'a> {
     pub always: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DriverDecorationSlot {
+    Goggle,
+    HeadBand,
+    HeadPhone,
+    HandGearL,
+    Balloon,
+    Aura,
+}
+
+pub struct DriverDecorationScene {
+    pub asset: resources::ResourceAsset,
+    pub textures: Vec<f64>,
+}
+
+pub struct DriverDecoration {
+    pub slot: DriverDecorationSlot,
+    pub scenes: Vec<DriverDecorationScene>,
+    pub wire_color: u32,
+}
+
+/// View-owned environment texture and authored extra coating mounts.
+#[derive(Clone, Debug)]
+pub struct DriverCoating {
+    pub(crate) environment: u32,
+    pub(crate) clock: u32,
+    pub(crate) atlas_lease: u32,
+    pub(crate) source_index: u8,
+    pub(crate) attachments: [String; 8],
+}
+
 /// Authored wheel/animation options for compiling a driver actor topology.
 #[derive(Clone, Debug)]
 pub struct DriverActorOptions {
@@ -42,6 +73,7 @@ pub struct DriverActorOptions {
     pub legacy_reflection: Option<u32>,
     pub award_motions: Vec<[i32; 5]>,
     pub face_textures: Vec<[u32; 2]>,
+    pub coating: Option<DriverCoating>,
 }
 
 impl Default for DriverActorOptions {
@@ -62,6 +94,7 @@ impl Default for DriverActorOptions {
             legacy_reflection: None,
             award_motions: Vec::new(),
             face_textures: Vec::new(),
+            coating: None,
         }
     }
 }
@@ -80,6 +113,51 @@ impl BevyGpuReplacement {
 }
 
 impl BevyRenderer {
+    /// Upload the same 128-pixel coating window used by the original material.
+    /// The existing resident clock owns scrolling atlases and the view owns its lease.
+    pub fn map_driver_coating(
+        &mut self,
+        view: u32,
+        index: u8,
+        size: [u32; 2],
+        rgba: &[u8],
+        attachments: [String; 8],
+    ) -> Result<DriverCoating, RuntimeError> {
+        let [width, height] = size;
+        if !matches!(width, 128 | 256) || height != 128
+            || rgba.len() != (width * height * 4) as usize
+        {
+            return Err(RuntimeError::message("unsupported coating texture size"));
+        }
+        let mut window = Vec::with_capacity(128 * 128 * 4);
+        for row in rgba.chunks_exact(width as usize * 4) {
+            window.extend_from_slice(&row[..128 * 4]);
+        }
+        let layout = [0, 128, 128, 1, 1000, 1000, 1003, 1006, 1, 0, 128, 128, window.len() as u32];
+        let environment = self.map_texture(view, &layout, &window)?;
+        let (clock, atlas_lease) = if width == 256 {
+            let mut world = self.main_world()?;
+            let clock = process_fx::create(&mut world, "coating-clock", &[], "")?;
+            let register: Result<_, RuntimeError> = (|| {
+                let manager = process_fx::command(&mut world, clock, 11, &[], "")?[0];
+                let mut values = vec![f64::from(index), width.into(), height.into(), manager];
+                values.extend(rgba.iter().copied().map(f64::from));
+                let lease = process_fx::command(&mut world, clock, 2, &values, "")?[0] as u32;
+                world_scene::get_native_model_mut(&mut world, view)
+                    .ok_or_else(|| RuntimeError::message("Missing coating view"))?
+                    .instance.owned_effects.push(clock);
+                Ok((clock, lease))
+            })();
+            if register.is_err() {
+                process_fx::drop_owner(&mut world, clock);
+            }
+            register?
+        } else {
+            (0, 0)
+        };
+        Ok(DriverCoating { environment, clock, atlas_lease, source_index: index, attachments })
+    }
+
     /// Build a character-only HUD view from the active driver's admitted
     /// character, paint textures and clips. The HUD owns its animation clock.
     pub fn create_classic_rider_portrait(
@@ -277,6 +355,40 @@ impl BevyRenderer {
         flying: Option<&DriverPetModel<'_>>,
         linked: Option<&DriverLinkedCharacter<'_>>,
     ) -> Result<(u32, std::collections::BTreeMap<u16, u32>, u32), RuntimeError> {
+        self.map_equipped_race_driver(
+            view,
+            kart,
+            character,
+            clips,
+            motions,
+            textures,
+            options,
+            animation,
+            pets,
+            flying,
+            linked,
+            &[],
+        )
+    }
+
+    pub fn map_equipped_race_driver(
+        &mut self,
+        view: u32,
+        kart: &resources::ResourceAsset,
+        character: &resources::ResourceAsset,
+        clips: &[&resources::ResourceAsset],
+        motions: &[[i32; 5]],
+        textures: [u32; 4],
+        options: &DriverActorOptions,
+        animation: Option<(
+            &crate::race_vehicle::KartAnimationPlan,
+            &[resources::ResourceAsset],
+        )>,
+        pets: Option<&DriverPets<'_>>,
+        flying: Option<&DriverPetModel<'_>>,
+        linked: Option<&DriverLinkedCharacter<'_>>,
+        decorations: &[DriverDecoration],
+    ) -> Result<(u32, std::collections::BTreeMap<u16, u32>, u32), RuntimeError> {
         if clips.is_empty() {
             return Err(RuntimeError::message(
                 "Driver actor requires at least one animation clip",
@@ -351,8 +463,181 @@ impl BevyRenderer {
                 .expect("Driver models")
                 .push(row);
         }
+        let mounts = actor_native_topology::driver_decoration_mounts(
+            &mut skeleton,
+            &mut config,
+            &kart.graph,
+            &character.graph,
+            options.hide_character,
+            decorations,
+        )
+        .map_err(|err| RuntimeError::message(&err))?;
+        let mut wire = None;
+        if let Some(mount) = mounts.iter().find(|mount| mount.balloon.is_some()) {
+            let [anchor, swing, scene] = mount.balloon.unwrap();
+            let (owner, geometry, source) =
+                self.map_driver_balloon_wire(view, mount.decoration.wire_color)?;
+            config["balloons"] = serde_json::json!([[owner, anchor, swing, geometry, scene]]);
+            wire = Some((source, anchor));
+        }
+        let decoration_sources = self.map_driver_decoration_sources(view, mounts, wire)?;
         let actor = self.map_raw_actor(view, &handles, &skeleton, &config.to_string())?;
+        if !decoration_sources.is_empty() {
+            let mut rows = vec![u32::MAX];
+            for [source, node, owner, slot, flags] in decoration_sources {
+                rows.extend([source, actor, node, owner, slot, flags]);
+            }
+            world_scene::attached_owner::socket_attachments(&mut *self.main_world()?, view, &rows)?;
+        }
         Ok((actor, nodes, root))
+    }
+
+    fn map_driver_balloon_wire(
+        &mut self,
+        view: u32,
+        argb: u32,
+    ) -> Result<(u32, u32, u32), RuntimeError> {
+        let mut world = self.main_world()?;
+        let (geometry, source) =
+            race_vehicle::register_effect_draws(&mut world, view, |model, source| {
+                let geometry = world_scene::reserve_balloon_geometry(model)?;
+                let mut material = [0.; 32];
+                material[..26].copy_from_slice(&[
+                    -1., 0., 4., 1., 0., 7., 0., 1., 1., 1., 0., 0., 0., 1., 0., 0., 0., 1., 1.,
+                    0., 0., 5., 6., 4., 1., 2.,
+                ]);
+                for (column, shift) in (10..13).zip([16, 8, 0]) {
+                    material[column] = f64::from((argb >> shift) & 255) / 255.;
+                }
+                let material = world_scene::material(model, &material)?;
+                world_scene::draw(
+                    model,
+                    &[
+                        source.into(),
+                        0.,
+                        geometry.into(),
+                        material.into(),
+                        0.,
+                        162.,
+                        0.,
+                        0.,
+                        0.,
+                    ],
+                )?;
+                Ok((geometry, source))
+            })?;
+        let owner = process_fx::create(&mut world, "balloon", &[0., 0.7, 1., 1.3, 80., 3.], "")?;
+        world_scene::get_native_model_mut(&mut world, view)
+            .unwrap()
+            .instance
+            .owned_effects
+            .push(owner);
+        Ok((owner, geometry, source))
+    }
+
+    fn map_driver_decoration_sources(
+        &mut self,
+        view: u32,
+        mounts: Vec<actor_native_topology::DecorationMount<'_>>,
+        wire: Option<(u32, u32)>,
+    ) -> Result<Vec<[u32; 5]>, RuntimeError> {
+        if mounts.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut world = self.main_world()?;
+        let session = world_scene::get_model(&world, view)
+            .ok_or_else(|| RuntimeError::message("stale decoration view"))?
+            .session;
+        let mut rows = Vec::new();
+        if let Some((source, anchor)) = wire {
+            rows.push([source, anchor, 0, 0, 0]);
+        }
+        let mut owners = Vec::new();
+        let parent = [
+            1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0.,
+        ];
+        let result = (|| {
+            for actor_native_topology::DecorationMount {
+                node, decoration, ..
+            } in mounts
+            {
+                let head_band = decoration.slot == DriverDecorationSlot::HeadBand;
+                let mut bindings = Vec::new();
+                let mut durations = Vec::new();
+                for scene in &decoration.scenes {
+                    let source = world_scene::get_model(&world, view)
+                        .unwrap()
+                        .instance
+                        .sources
+                        .len();
+                    let handle = world_scene::raw_source(
+                        &mut world,
+                        view,
+                        &scene.asset,
+                        &parent,
+                        &scene.textures,
+                    )?;
+                    let count = world_scene::get_model(&world, view)
+                        .unwrap()
+                        .instance
+                        .sources[source]
+                        .parents
+                        .len();
+                    bindings.push((source as u32, [session, handle, count as u32]));
+                    if decoration.slot == DriverDecorationSlot::Aura {
+                        let manifest: serde_json::Value =
+                            serde_json::from_str(&scene.asset.scene_requirements()?)
+                                .map_err(|error| RuntimeError::message(&error.to_string()))?;
+                        durations.push(manifest["equippedAuraDuration"].as_f64().ok_or_else(
+                            || RuntimeError::message("missing authored aura duration"),
+                        )?);
+                    }
+                }
+                let owner = if head_band || !durations.is_empty() {
+                    let args = if head_band {
+                        [2., 0., 0., 4., 0.]
+                    } else {
+                        [
+                            1.,
+                            durations[0],
+                            durations.get(2).copied().unwrap_or(0.),
+                            durations.len() as f64,
+                            durations[1],
+                        ]
+                    };
+                    let owner = process_fx::create(&mut world, "decoration", &args, "")?;
+                    owners.push(owner);
+                    let scenes: Vec<_> = bindings.iter().map(|(_, scene)| scene).collect();
+                    process_fx::command(
+                        &mut world,
+                        owner,
+                        5,
+                        &[],
+                        &serde_json::json!(scenes).to_string(),
+                    )?;
+                    process_fx::command(&mut world, owner, 2, &[0.], "")?;
+                    owner
+                } else {
+                    0
+                };
+                for (slot, (source, _)) in bindings.into_iter().enumerate() {
+                    rows.push([source, node, owner, slot as u32, u32::from(head_band)]);
+                }
+            }
+            Ok(rows)
+        })();
+        if result.is_ok() {
+            world_scene::get_native_model_mut(&mut world, view)
+                .unwrap()
+                .instance
+                .owned_effects
+                .extend(owners);
+        } else {
+            for id in owners {
+                process_fx::drop_owner(&mut world, id);
+            }
+        }
+        result
     }
 
     /// Compile and register a translucent ghost kart + rider actor in the
