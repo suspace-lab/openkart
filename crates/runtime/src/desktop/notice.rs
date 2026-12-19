@@ -14,17 +14,13 @@ fn system_font() -> Result<FontVec, RuntimeError> {
     let windows_fonts = std::env::var_os("WINDIR").map(|path| Path::new(&path).join("Fonts"));
     let font = [
         windows_fonts.as_deref().map(|path| path.join("msyh.ttc")),
-        windows_fonts.as_deref().map(|path| path.join("segoeui.ttf")),
+        windows_fonts
+            .as_deref()
+            .map(|path| path.join("segoeui.ttf")),
         Some(Path::new("/System/Library/Fonts/Supplemental/Arial Unicode.ttf").to_path_buf()),
         Some(Path::new("/System/Library/Fonts/STHeiti Medium.ttc").to_path_buf()),
-        Some(Path::new(
-            "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
-        )
-        .to_path_buf()),
-        Some(Path::new(
-            "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
-        )
-        .to_path_buf()),
+        Some(Path::new("/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc").to_path_buf()),
+        Some(Path::new("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc").to_path_buf()),
         Some(Path::new("/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc").to_path_buf()),
         Some(Path::new("/System/Library/Fonts/Helvetica.ttc").to_path_buf()),
         Some(Path::new("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf").to_path_buf()),
@@ -40,8 +36,9 @@ fn system_font() -> Result<FontVec, RuntimeError> {
         (0..8).find_map(|index| {
             let font = FontVec::try_from_vec_and_index(bytes.clone(), index).ok()?;
             let scaled = font.as_scaled(16.);
-            "正在读取客户端资源包扫描赛道车模和角色资源比赛名称与载具数据打开解析贴图生成比赛场景音频已就绪部分不可用编译着色器图形加载失败详细错误信息见终端已等待秒…"
-                .chars()
+            crate::loading_text::strings()
+                .values()
+                .flat_map(|text| text.chars())
                 .all(|ch| scaled.glyph_id(ch).0 != 0)
                 .then_some(font)
         })

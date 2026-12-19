@@ -424,7 +424,8 @@ fn write_kart_driving_parameters(values: &mut [f64; 512], parameters: KartRuntim
             ordinary_balance: anti_collide_balance,
             charger_balance: charge_anti_collide_balance,
             ..Default::default()
-        }.encode()
+        }
+        .encode(),
     );
 
     // Explicit scope exclusions: item capacities/timings, item start force,
@@ -885,7 +886,10 @@ pub(super) fn ghost_driver_options(
     ))
 }
 
-pub(super) fn load_kart_parameter_tree(client: &mut Client<'_>, kart_root: &str) -> Result<Value, String> {
+pub(super) fn load_kart_parameter_tree(
+    client: &mut Client<'_>,
+    kart_root: &str,
+) -> Result<Value, String> {
     let Some((path, bytes)) = client.find_parameter(kart_root)? else {
         if client.is_p3563() {
             eprintln!("P3563 {kart_root}: no CN or neutral vehicle parameter in Data. Using pack defaults.");
@@ -1451,6 +1455,14 @@ fn footprint_from_bounds(
     ([width, length], 1.)
 }
 
+fn kart_graph_footprint(graph: &AssetGraph, spec: &Value) -> ([f64; 2], f64) {
+    let bounds = graph
+        .root_id()
+        .and_then(|id| graph.model_node_view(id))
+        .map(|node| node.bounds());
+    kart_bounds_footprint(bounds, CollisionFootprintParameters::from_spec(spec))
+}
+
 fn kart_bounds_footprint(
     bounds: Option<[[f64; 3]; 2]>,
     parameters: CollisionFootprintParameters,
@@ -1527,6 +1539,449 @@ fn validate_deferred_road_bindings(collision: &Value) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+fn race_kart_identity(
+    client: &mut Client<'_>,
+    kart_id: &str,
+    resource_version: &str,
+    equipment: Option<&super::race_equipment::ResolvedRaceEquipment>,
+) -> Result<
+    (
+        crate::assets::KartPresentationMetadata,
+        Option<(u16, String)>,
+        f64,
+        KartDrivingIdentity,
+    ),
+    String,
+> {
+    let kart_presentation = client.kart_animation_and_grade(kart_id)?;
+    let grade = kart_presentation.grade;
+    let engine_grade = equipment
+        .and_then(|equipment| equipment.engine_grade.map(f64::from))
+        .or(grade)
+        .unwrap_or(0.0);
+    let kart_identity = if let Some(equipment) = equipment {
+        Some((equipment.item_id, equipment.internal_id.clone()))
+    } else {
+        kart_item_identity(client, kart_id)?
+    };
+    let driving_identity = kart_driving_identity(
+        resource_version,
+        kart_identity.as_ref().map(|(id, _)| *id),
+        kart_identity.as_ref().map(|(_, name)| name.as_str()),
+        engine_grade,
+    )?;
+    Ok((
+        kart_presentation,
+        kart_identity,
+        engine_grade,
+        driving_identity,
+    ))
+}
+
+struct KartConfiguration {
+    spec: Value,
+    mapped: Value,
+    presentation: Value,
+    driver_options: openkart_renderer::DriverActorOptions,
+    spring: f64,
+    pos_damp: f64,
+    neg_damp: f64,
+    wheel_position: f64,
+    slot_count: usize,
+}
+
+fn configure_race_kart(
+    client: &mut Client<'_>,
+    kart_root: &str,
+    speed: SpeedGrade,
+    mode: RaceMode,
+    resource_version: &str,
+    modern_layout: bool,
+    grade: f64,
+    driving_identity: &KartDrivingIdentity,
+    kart_identity: Option<&(u16, String)>,
+    p872_stock: Option<&serde_json::Map<String, Value>>,
+    equipment: Option<&super::race_equipment::ResolvedRaceEquipment>,
+    cosmetics: &super::cosmetics::RaceCosmetics,
+    character_animation_type: u8,
+    hide_character: bool,
+    fixed_plate_id: Option<u16>,
+) -> Result<KartConfiguration, String> {
+    let param_tree = load_kart_parameter_tree(client, kart_root)?;
+    let driving_grade = driving_identity.driving_grade;
+    let kart_id = kart_root.rsplit('/').next().unwrap_or(kart_root);
+    let mut presentation = vehicle::presentation(&param_tree)?;
+    if matches!(mode, RaceMode::TimeAttack | RaceMode::InfiniteBoost) {
+        let fixed_plate_id = equipment.map_or(fixed_plate_id, |row| row.fixed_plate_id);
+        if let Some(id) = fixed_plate_id.filter(|id| *id != 0) {
+            presentation["fixedPlateModel"] =
+                super::race_equipment::fixed_plate_model(client, id)?.into();
+        }
+    }
+    if let Some(color) = cosmetics
+        .tail_light
+        .as_ref()
+        .or_else(|| equipment.and_then(|gear| gear.plant_tail_light.as_ref()))
+    {
+        for field in [
+            "tailLampColorSource",
+            "teamTailLampColorSource",
+            "shortTrailTailLampColorSource",
+        ] {
+            presentation[field] = color.as_str().into();
+        }
+    }
+    if let Some(effect) = &cosmetics.exhaust {
+        presentation["partsBoosterEffect12"] = effect.as_str().into();
+    }
+    let (baseline_channel, baseline_speed) = speed.baseline_channel_in(client.region());
+    let baseline_input_profile = driving_identity.input_profile.unwrap_or_else(|| {
+        if driving_grade == 3.0 {
+            "p1141"
+        } else if driving_grade > 3.0 {
+            "p1141-later"
+        } else {
+            "default"
+        }
+    });
+    let solo_speed = matches!(mode, RaceMode::TimeAttack | RaceMode::InfiniteBoost);
+    let p3563_launcher = client.is_p3563() && solo_speed;
+    let resolved = parameters::apply(
+        "staticDriverParameters",
+        &json!({
+            "parameters": param_tree,
+            "presentation": presentation,
+            "version": baseline_channel,
+            "speedType": baseline_speed,
+            "engineGrade": grade,
+            "drivingGrade": driving_grade,
+            "inputProfile": driving_identity.input_profile,
+            "resourceVersion": resource_version,
+            "sharedStartTime": driving_grade == 3.0,
+            "p3563Launcher": p3563_launcher,
+        }),
+    )?;
+    let mut spec = resolved["spec"].clone();
+    if let Some((item_id, _)) = kart_identity.filter(|_| p3563_launcher) {
+        let [half_width, half_length] =
+            openkart_resources::static_tables::p3563_footprint::extents(*item_id);
+        spec["footprintExtent0"] = half_width.into();
+        spec["footprintExtent1"] = half_length.into();
+    }
+    if let Some(profile) =
+        legacy_time_attack_profile(resource_version, driving_grade, baseline_input_profile)
+    {
+        if let (Some(selector), Some((id, internal_id))) =
+            (legacy_time_attack_selector(profile, speed), kart_identity)
+        {
+            if profile != "p872" {
+                if let Some(fields) = parameters::legacy_stock::legacy_time_attack_fields(
+                    profile,
+                    *id,
+                    internal_id,
+                    selector,
+                )? {
+                    spec.as_object_mut()
+                        .ok_or("missing vehicle parameter object")?
+                        .extend(fields);
+                }
+            }
+        }
+    }
+    if resource_version == "p872"
+        && legacy_time_attack_selector("p872", speed).is_some()
+        && p872_stock.is_none()
+    {
+        spec["teamBoosterTime"] = 3000.into();
+    }
+    if let Some(fields) = p872_stock {
+        spec.as_object_mut()
+            .ok_or("missing vehicle parameter object")?
+            .extend(fields.clone());
+    }
+    if let Some(row) = equipment.filter(|_| param_tree["body"]["name"].as_str().is_none()) {
+        return Err(format!(
+            "kart item {} has no authored BodyParam",
+            row.item_id
+        ));
+    }
+    let stock_exceed = spec["defaultExceedType"].as_f64();
+    let (source, stock_wave) = match stock_exceed {
+        Some(kind) if resource_version == "p3553" && grade == 9. && kind > 0. => {
+            super::race_equipment::xun_body_source(client, kind)?
+        }
+        _ => (parameters::RaceStockSource::Stock, None),
+    };
+    let equipment_mode = if mode == RaceMode::InfiniteBoost {
+        parameters::EquipmentRaceMode::InfiniteBoost
+    } else {
+        parameters::EquipmentRaceMode::TimeAttack
+    };
+    let stock_catalog = if matches!(source, parameters::RaceStockSource::P3563XunBody)
+        && equipment.is_none()
+        && (stock_exceed == Some(5.)
+            || (stock_exceed == Some(4.)
+                && mode == RaceMode::TimeAttack
+                && kart_id.eq_ignore_ascii_case("keraunosXUN")))
+    {
+        kart_item_identity(client, kart_id)?
+    } else {
+        None
+    };
+    let stock_kart = equipment
+        .map(|row| (row.item_id, row.internal_id.as_str()))
+        .or_else(|| {
+            stock_catalog
+                .as_ref()
+                .map(|(id, model)| (*id, model.as_str()))
+        });
+    let body = &param_tree["body"];
+    let body_attrs = &body["attributes"];
+    let mut build = equipment.map(|row| row.build.clone());
+    if solo_speed {
+        // P2626 stock specs already include the factory values.
+        if let Some((item_id, model)) = kart_identity.filter(|_| {
+            build.is_none() && resource_version != "p2626" && resource_version != "p872"
+        }) {
+            let factory_abilities =
+                super::race_equipment::stock_factory_abilities(client, *item_id, model)?;
+            if !factory_abilities.is_empty() {
+                build = Some(parameters::RaceEquipment {
+                    factory_abilities,
+                    ..Default::default()
+                });
+            }
+        }
+        if let Some(build) = &mut build {
+            let sockets =
+                super::race_equipment::enchant_socket_count(table_attr(body, "defaultSocket"))?;
+            if equipment.is_some_and(|row| row.player_enchant_count > sockets) {
+                return Err(format!("kart {kart_id} has only {sockets} enchant sockets"));
+            }
+            if !build.factory_abilities.is_empty() {
+                build.factory_ability_table = super::race_equipment::enchant_table(client)?;
+            }
+            if p3563_launcher && !body["name"].is_null() {
+                build.launcher_start_factors = Some(
+                    openkart_resources::body_spec::launcher_start_factors(body_attrs)?,
+                );
+            }
+        }
+    }
+    spec = parameters::prepare_speed_equipment_for_kart(
+        spec,
+        body_attrs,
+        build.as_ref(),
+        source,
+        equipment_mode,
+        stock_kart,
+    )?;
+    if let Some(wave) = stock_wave.filter(|_| {
+        presentation["exceedWaveType"]
+            .as_str()
+            .is_none_or(str::is_empty)
+    }) {
+        presentation["exceedWaveType"] = wave.into();
+    }
+    if let Some(equipment) = equipment {
+        if spec["defaultExceedType"].as_f64() != stock_exceed {
+            presentation["defaultExceedType"] = spec["defaultExceedType"].clone();
+            presentation["exceedWaveType"] = equipment.exceed_wave.as_deref().into();
+        }
+    }
+    let mapped = parameters::apply(
+        "kartMapping",
+        &json!({
+            "parameters": spec,
+            "presentation": presentation,
+            "engineGrade": grade,
+            "drivingGrade": driving_grade,
+            "inputProfile": driving_identity.input_profile,
+            "resourceVersion": resource_version,
+        }),
+    )?;
+
+    let driving_parameters = KartRuntimeParameters::from_spec(&spec);
+    let mass = driving_parameters.mass;
+    let wheel_position = json_f64(&mapped["wheelPosition"], 0.8);
+    let spring = json_f64(
+        &mapped["suspensionSpring"],
+        f32_round(f32_round(f32_round(mass) * 58.80000305175781) * 0.5),
+    );
+    let pos_damp = json_f64(&mapped["suspensionPositiveDamping"], 0.0);
+    let neg_damp = json_f64(
+        &mapped["suspensionNegativeDamping"],
+        f32_round(spring * 0.20000000298023224),
+    );
+    let slot_count = (driving_parameters.speed_slot_capacity as usize).clamp(1, 3);
+
+    let driver_options = driver_actor_options(
+        &presentation,
+        modern_layout,
+        character_animation_type,
+        hide_character,
+        mapped["motorcycleType"].as_bool().unwrap_or(false),
+    );
+
+    Ok(KartConfiguration {
+        spec,
+        mapped,
+        presentation,
+        driver_options,
+        spring,
+        pos_damp,
+        neg_damp,
+        wheel_position,
+        slot_count,
+    })
+}
+
+fn kart_configuration_words(
+    spec: &Value,
+    mapped: &Value,
+    motorcycle: bool,
+    team_mode: bool,
+    slot_count: usize,
+    raw_half_width: f64,
+    raw_half_length: f64,
+    spring: f64,
+    pos_damp: f64,
+    neg_damp: f64,
+) -> ([f64; 512], [f64; 36]) {
+    let mut a = [0.0; 512];
+    a[140..143].copy_from_slice(&[0.0, f32_round(-58.80000305175781), 0.0]);
+    a[210..214].fill(0.5);
+    for slot in 0..slot_count {
+        a[240 + slot] = -1.0;
+    }
+    write_kart_driving_parameters(&mut a, KartRuntimeParameters::from_spec(spec));
+    write_kart_mapped_driving_parameters(&mut a, KartMappedDrivingParameters::from_mapped(mapped));
+
+    // Runtime slots (base = 32)
+    a[32 + 5] = -1.0; // teamGaugeTickMs
+    a[32 + 16] = 4_294_967_295.0; // resultCrashAnchorMs
+    a[32 + 39] = 1.0; // driveScale
+    a[32 + 42] = 1.0; // steeringExponentialScale
+    a[32 + 43] = 1.0; // dragScale
+    a[32 + 44] = 1.0; // gravityDivisor
+    a[32 + 85] = -1.0; // speedSlotReorderedAtMs
+    a[32 + 86] = 1.0; // catchupDragScale
+    a[32 + 87] = 1.0; // catchupSteeringScale
+    a[32 + 89] = 1.0; // chargerDurationScale
+
+    // Vehicle configuration slots (256..)
+    a[257] = raw_half_width;
+    a[258] = raw_half_length;
+    a[259] = spring;
+    a[260] = pos_damp;
+    a[261] = neg_damp;
+    a[263] = 1.0; // surfaceDrag
+    a[265] = if mapped["p872Transform"].as_bool().unwrap_or(false) {
+        1.0
+    } else {
+        0.0
+    };
+    a[266] = f64::from(mapped["useTransformBooster"].as_bool().unwrap_or(false));
+    a[281] = f64::from(motorcycle);
+    a[270] = 0.0; // GRIP_MODE: supported race modes use ordinary handling
+    a[293] = if team_mode { 1.0 } else { 0.0 }; // TEAM_BOOSTER
+    a[294] = 0.0; // SLIP_MODE_DRAG
+    a[295] = 0.0; // SLIP_MODE
+    a[296] = if mapped["instantWallChargeGradual"]
+        .as_bool()
+        .unwrap_or(false)
+    {
+        1.0
+    } else {
+        0.0
+    };
+    // Reference single-player never enables `DRIFT_INFINITE_CHARGE` (`a[307]`):
+    // `S4` and `Infinite` are authored via `driftMaxGauge = 1` (and
+    // `normalBoosterTime = 2e6` for `Infinite`), matching native-configuration.ts.
+    a[307] = 0.0;
+    a[311] = if mapped["instantGaugeRechargeOnDepletion"]
+        .as_bool()
+        .unwrap_or(false)
+    {
+        1.0
+    } else {
+        0.0
+    };
+    a[325] = if mapped["dualBoosterEnabled"].as_bool().unwrap_or(false) {
+        1.0
+    } else {
+        0.0
+    };
+    a[332] = 0.0; // EXTERNAL_TEAM_GAUGE
+    a[333] = 0.0; // TEAM_BOOSTER_DIRECT (no supported team mode)
+    a[335] = if !mapped["airborneDriftRequest"].as_bool().unwrap_or(true) {
+        1.0
+    } else {
+        0.0
+    };
+    a[340] = if mapped["p872Physics"].as_bool().unwrap_or(false) {
+        1.0
+    } else {
+        0.0
+    }; // classic physics
+    let max_elapsed_ms = if mapped["p872Physics"].as_bool().unwrap_or(false) {
+        1000.0
+    } else {
+        500.0
+    };
+    a[341] = max_elapsed_ms;
+    a[342] = if matches!(mapped["inputProfile"].as_str(), Some("p1141" | "classic")) {
+        1.0
+    } else {
+        0.0
+    };
+    a[343] = if mapped["transformForceFollowsAnimation"]
+        .as_bool()
+        .unwrap_or(false)
+    {
+        1.0
+    } else {
+        0.0
+    };
+    a[344] = if mapped["speedGaugeUsesDraftTick"].as_bool().unwrap_or(false) {
+        1.0
+    } else {
+        0.0
+    };
+    a[346] = if mapped["dualBoosterSpeedRecoveryRearm"]
+        .as_bool()
+        .unwrap_or(false)
+    {
+        1.0
+    } else {
+        0.0
+    };
+    a[347] = if !mapped["hwContactEnabled"].as_bool().unwrap_or(true) {
+        1.0
+    } else {
+        0.0
+    };
+    a[348] = json_f64(&mapped["drivingCameraProfile"], 0.0);
+    a[349] = if mapped["useDriftBooster"].as_bool() == Some(false) {
+        1.0
+    } else {
+        0.0
+    }; // DRIFT_BOOST_DISABLED
+    a[350] = 0.0; // LEGACY_TEAM_SLOT_LOCK_MS (no classic team mode)
+
+    let mut flags = [0.0; 36];
+    flags[12] = 1.0; // RaceMotionLocked until countdown ends
+    flags[15] = 1.0; // InteractionActive
+    flags[16] = if mapped["chargerEnabled"].as_bool().unwrap_or(false) {
+        1.0
+    } else {
+        0.0
+    };
+    flags[20] = 1.0; // ContactWorking
+
+    (a, flags)
 }
 
 pub(crate) fn bootstrap_race<E: RaceEngine>(
@@ -1865,24 +2320,9 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
     let first_section = json_f64(&route["firstSection"], 0.0) as usize;
     let last_section = json_f64(&route["lastSection"], first_section as f64) as usize;
     let kart_id = kart_root.rsplit('/').next().unwrap_or(kart_root);
-    let kart_presentation = client.kart_animation_and_grade(kart_id)?;
+    let (kart_presentation, kart_identity, engine_grade, driving_identity) =
+        race_kart_identity(client, kart_id, resource_version, equipment)?;
     let character_animation_type = kart_presentation.animation_type;
-    let grade = kart_presentation.grade;
-    let engine_grade = equipment
-        .and_then(|equipment| equipment.engine_grade.map(f64::from))
-        .or(grade)
-        .unwrap_or(0.0);
-    let kart_identity = if let Some(equipment) = equipment {
-        Some((equipment.item_id, equipment.internal_id.clone()))
-    } else {
-        kart_item_identity(client, kart_id)?
-    };
-    let driving_identity = kart_driving_identity(
-        resource_version,
-        kart_identity.as_ref().map(|(id, _)| *id),
-        kart_identity.as_ref().map(|(_, name)| name.as_str()),
-        engine_grade,
-    )?;
     let driving_grade = driving_identity.driving_grade;
     let p872_physics = driving_grade <= 3.0;
     let route_start = if route["start"].is_object() {
@@ -1957,32 +2397,34 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
 
     // 3. Compile authentic kart tuning & presentation from client pack data +
     // clean-room speed baseline descriptors and the kart's authored engine grade.
-    let param_tree = load_kart_parameter_tree(client, kart_root)?;
-    let mut presentation = vehicle::presentation(&param_tree)?;
-    if matches!(mode, RaceMode::TimeAttack | RaceMode::InfiniteBoost) {
-        let fixed_plate_id =
-            equipment.map_or(kart_presentation.fixed_plate_id, |row| row.fixed_plate_id);
-        if let Some(id) = fixed_plate_id.filter(|id| *id != 0) {
-            presentation["fixedPlateModel"] =
-                super::race_equipment::fixed_plate_model(client, id)?.into();
-        }
-    }
-    if let Some(color) = cosmetics
-        .tail_light
-        .as_ref()
-        .or_else(|| equipment.and_then(|gear| gear.plant_tail_light.as_ref()))
-    {
-        for field in [
-            "tailLampColorSource",
-            "teamTailLampColorSource",
-            "shortTrailTailLampColorSource",
-        ] {
-            presentation[field] = color.as_str().into();
-        }
-    }
-    if let Some(effect) = &cosmetics.exhaust {
-        presentation["partsBoosterEffect12"] = effect.as_str().into();
-    }
+    let KartConfiguration {
+        spec,
+        mapped,
+        presentation,
+        driver_options,
+        spring,
+        pos_damp,
+        neg_damp,
+        wheel_position,
+        slot_count,
+    } = configure_race_kart(
+        client,
+        kart_root,
+        speed,
+        mode,
+        resource_version,
+        modern_layout,
+        engine_grade,
+        &driving_identity,
+        kart_identity.as_ref(),
+        p872_stock,
+        equipment,
+        cosmetics,
+        character_animation_type,
+        kart_presentation.hide_character,
+        kart_presentation.fixed_plate_id,
+    )?;
+    let grade = engine_grade;
     let tachometer_type = presentation["tachometerType"].as_str().unwrap_or_default();
     let tachometer_name = presentation["tachometerName"].as_str().unwrap_or_default();
     let tachometer = openkart_race_hud::tachometer::template(
@@ -1993,204 +2435,9 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
     let dashboard_faces = (tachometer_type == "NineTacho")
         .then(|| openkart_race_hud::tachometer::nine_face_textures(tachometer_name))
         .flatten();
-    let (baseline_channel, baseline_speed) = speed.baseline_channel_in(client.region());
-    let grade = engine_grade;
-    let baseline_input_profile = driving_identity.input_profile.unwrap_or_else(|| {
-        if driving_grade == 3.0 {
-            "p1141"
-        } else if driving_grade > 3.0 {
-            "p1141-later"
-        } else {
-            "default"
-        }
-    });
-    let solo_speed = matches!(mode, RaceMode::TimeAttack | RaceMode::InfiniteBoost);
-    let p3563_launcher = client.is_p3563() && solo_speed;
-    let resolved = parameters::apply(
-        "staticDriverParameters",
-        &json!({
-            "parameters": param_tree,
-            "presentation": presentation,
-            "version": baseline_channel,
-            "speedType": baseline_speed,
-            "engineGrade": grade,
-            "drivingGrade": driving_grade,
-            "inputProfile": driving_identity.input_profile,
-            "resourceVersion": resource_version,
-            "sharedStartTime": driving_grade == 3.0,
-            "p3563Launcher": p3563_launcher,
-        }),
-    )?;
-    let mut spec = resolved["spec"].clone();
-    if let Some((item_id, _)) = kart_identity.as_ref().filter(|_| p3563_launcher) {
-        let [half_width, half_length] =
-            openkart_resources::static_tables::p3563_footprint::extents(*item_id);
-        spec["footprintExtent0"] = half_width.into();
-        spec["footprintExtent1"] = half_length.into();
-    }
-    if let Some(profile) =
-        legacy_time_attack_profile(resource_version, driving_grade, baseline_input_profile)
-    {
-        if let (Some(selector), Some((id, internal_id))) = (
-            legacy_time_attack_selector(profile, speed),
-            kart_identity.as_ref(),
-        ) {
-            if profile != "p872" {
-                if let Some(fields) = parameters::legacy_stock::legacy_time_attack_fields(
-                    profile,
-                    *id,
-                    internal_id,
-                    selector,
-                )? {
-                    spec.as_object_mut()
-                        .ok_or("missing vehicle parameter object")?
-                        .extend(fields);
-                }
-            }
-        }
-    }
-    if resource_version == "p872"
-        && legacy_time_attack_selector("p872", speed).is_some()
-        && p872_stock.is_none()
-    {
-        spec["teamBoosterTime"] = 3000.into();
-    }
-    if let Some(fields) = p872_stock {
-        spec.as_object_mut()
-            .ok_or("missing vehicle parameter object")?
-            .extend(fields.clone());
-    }
-    if let Some(row) = equipment.filter(|_| param_tree["body"]["name"].as_str().is_none()) {
-        return Err(format!(
-            "kart item {} has no authored BodyParam",
-            row.item_id
-        ));
-    }
-    let stock_exceed = spec["defaultExceedType"].as_f64();
-    let (source, stock_wave) = match stock_exceed {
-        Some(kind) if resource_version == "p3553" && grade == 9. && kind > 0. => {
-            super::race_equipment::xun_body_source(client, kind)?
-        }
-        _ => (parameters::RaceStockSource::Stock, None),
-    };
-    let equipment_mode = if mode == RaceMode::InfiniteBoost {
-        parameters::EquipmentRaceMode::InfiniteBoost
-    } else {
-        parameters::EquipmentRaceMode::TimeAttack
-    };
-    let stock_catalog = if matches!(source, parameters::RaceStockSource::P3563XunBody)
-        && equipment.is_none()
-        && (stock_exceed == Some(5.)
-            || (stock_exceed == Some(4.)
-                && mode == RaceMode::TimeAttack
-                && kart_id.eq_ignore_ascii_case("keraunosXUN")))
-    {
-        kart_item_identity(client, kart_id)?
-    } else {
-        None
-    };
-    let stock_kart = equipment
-        .map(|row| (row.item_id, row.internal_id.as_str()))
-        .or_else(|| {
-            stock_catalog
-                .as_ref()
-                .map(|(id, model)| (*id, model.as_str()))
-        });
-    let body = &param_tree["body"];
-    let body_attrs = &body["attributes"];
-    let mut build = equipment.map(|row| row.build.clone());
-    if solo_speed {
-        // 有意忽略：P2626 的逐车库存已包含原回包值，桌面入口只接受原装车。
-        if let Some((item_id, model)) = kart_identity.as_ref().filter(|_| {
-            build.is_none() && resource_version != "p2626" && resource_version != "p872"
-        }) {
-            let factory_abilities =
-                super::race_equipment::stock_factory_abilities(client, *item_id, model)?;
-            if !factory_abilities.is_empty() {
-                build = Some(parameters::RaceEquipment {
-                    factory_abilities,
-                    ..Default::default()
-                });
-            }
-        }
-        if let Some(build) = &mut build {
-            let sockets =
-                super::race_equipment::enchant_socket_count(table_attr(body, "defaultSocket"))?;
-            if equipment.is_some_and(|row| row.player_enchant_count > sockets) {
-                return Err(format!("kart {kart_id} has only {sockets} enchant sockets"));
-            }
-            if !build.factory_abilities.is_empty() {
-                build.factory_ability_table = super::race_equipment::enchant_table(client)?;
-            }
-            if p3563_launcher && !body["name"].is_null() {
-                build.launcher_start_factors = Some(
-                    openkart_resources::body_spec::launcher_start_factors(body_attrs)?,
-                );
-            }
-        }
-    }
-    spec = parameters::prepare_speed_equipment_for_kart(
-        spec,
-        body_attrs,
-        build.as_ref(),
-        source,
-        equipment_mode,
-        stock_kart,
-    )?;
-    if let Some(wave) = stock_wave.filter(|_| {
-        presentation["exceedWaveType"]
-            .as_str()
-            .is_none_or(str::is_empty)
-    }) {
-        presentation["exceedWaveType"] = wave.into();
-    }
-    if let Some(equipment) = equipment {
-        if spec["defaultExceedType"].as_f64() != stock_exceed {
-            presentation["defaultExceedType"] = spec["defaultExceedType"].clone();
-            presentation["exceedWaveType"] = equipment.exceed_wave.as_deref().into();
-        }
-    }
-    let mapped = parameters::apply(
-        "kartMapping",
-        &json!({
-            "parameters": spec,
-            "presentation": presentation,
-            "engineGrade": grade,
-            "drivingGrade": driving_grade,
-            "inputProfile": driving_identity.input_profile,
-            "resourceVersion": resource_version,
-        }),
-    )?;
-
-    let driving_parameters = KartRuntimeParameters::from_spec(&spec);
-    let collision_parameters = CollisionFootprintParameters::from_spec(&spec);
-    let kart_bounds = kart_graph
-        .root_id()
-        .and_then(|id| kart_graph.model_node_view(id))
-        .map(|node| node.bounds());
-    let ([raw_half_width, raw_half_length], raw_height) =
-        kart_bounds_footprint(kart_bounds, collision_parameters);
-    let mass = driving_parameters.mass;
-    let wheel_position = json_f64(&mapped["wheelPosition"], 0.8);
-    let spring = json_f64(
-        &mapped["suspensionSpring"],
-        f32_round(f32_round(f32_round(mass) * 58.80000305175781) * 0.5),
-    );
-    let pos_damp = json_f64(&mapped["suspensionPositiveDamping"], 0.0);
-    let neg_damp = json_f64(
-        &mapped["suspensionNegativeDamping"],
-        f32_round(spring * 0.20000000298023224),
-    );
+    let ([raw_half_width, raw_half_length], raw_height) = kart_graph_footprint(kart_graph, &spec);
     let team_mode = matches!(mode, RaceMode::SpeedTeam | RaceMode::ItemTeam);
-    let slot_count = (driving_parameters.speed_slot_capacity as usize).clamp(1, 3);
-
-    let driver_options = driver_actor_options(
-        &presentation,
-        modern_layout,
-        character_animation_type,
-        kart_presentation.hide_character,
-        mapped["motorcycleType"].as_bool().unwrap_or(false),
-    );
+    let solo_speed = matches!(mode, RaceMode::TimeAttack | RaceMode::InfiniteBoost);
 
     // 4. Begin simulation session and upload collision, road table, route, and kart state.
     let session = engine.simulation_begin().map_err(|err| err.to_string())?;
@@ -2725,139 +2972,22 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
     }
 
     // 5. Populate authentic Kart physics values[0..512] and flags[0..36].
-    let mut a = [0.0; 512];
+    let (mut a, flags) = kart_configuration_words(
+        &spec,
+        &mapped,
+        driver_options.motorcycle,
+        team_mode,
+        slot_count,
+        raw_half_width,
+        raw_half_length,
+        spring,
+        pos_damp,
+        neg_damp,
+    );
     a[0..3].copy_from_slice(&spawn_position);
     a[9..12].copy_from_slice(&spawn_right);
     a[12..15].copy_from_slice(&spawn_forward);
     a[15..18].copy_from_slice(&spawn_up);
-    a[140..143].copy_from_slice(&[0.0, f32_round(-58.80000305175781), 0.0]);
-    a[210..214].fill(0.5);
-    for slot in 0..slot_count {
-        a[240 + slot] = -1.0;
-    }
-    write_kart_driving_parameters(&mut a, driving_parameters);
-    write_kart_mapped_driving_parameters(&mut a, KartMappedDrivingParameters::from_mapped(&mapped));
-
-    // Runtime slots (base = 32)
-    a[32 + 5] = -1.0; // teamGaugeTickMs
-    a[32 + 16] = 4_294_967_295.0; // resultCrashAnchorMs
-    a[32 + 39] = 1.0; // driveScale
-    a[32 + 42] = 1.0; // steeringExponentialScale
-    a[32 + 43] = 1.0; // dragScale
-    a[32 + 44] = 1.0; // gravityDivisor
-    a[32 + 85] = -1.0; // speedSlotReorderedAtMs
-    a[32 + 86] = 1.0; // catchupDragScale
-    a[32 + 87] = 1.0; // catchupSteeringScale
-    a[32 + 89] = 1.0; // chargerDurationScale
-
-    // Vehicle configuration slots (256..)
-    a[257] = raw_half_width;
-    a[258] = raw_half_length;
-    a[259] = spring;
-    a[260] = pos_damp;
-    a[261] = neg_damp;
-    a[263] = 1.0; // surfaceDrag
-    a[265] = if mapped["p872Transform"].as_bool().unwrap_or(false) {
-        1.0
-    } else {
-        0.0
-    };
-    a[270] = 0.0; // GRIP_MODE: supported race modes use ordinary handling
-    a[293] = if team_mode { 1.0 } else { 0.0 }; // TEAM_BOOSTER
-    a[294] = 0.0; // SLIP_MODE_DRAG
-    a[295] = 0.0; // SLIP_MODE
-    a[296] = if mapped["instantWallChargeGradual"]
-        .as_bool()
-        .unwrap_or(false)
-    {
-        1.0
-    } else {
-        0.0
-    };
-    // Reference single-player never enables `DRIFT_INFINITE_CHARGE` (`a[307]`):
-    // `S4` and `Infinite` are authored via `driftMaxGauge = 1` (and
-    // `normalBoosterTime = 2e6` for `Infinite`), matching native-configuration.ts.
-    a[307] = 0.0;
-    a[311] = if mapped["instantGaugeRechargeOnDepletion"]
-        .as_bool()
-        .unwrap_or(false)
-    {
-        1.0
-    } else {
-        0.0
-    };
-    a[325] = if mapped["dualBoosterEnabled"].as_bool().unwrap_or(false) {
-        1.0
-    } else {
-        0.0
-    };
-    a[332] = 0.0; // EXTERNAL_TEAM_GAUGE
-    a[333] = 0.0; // TEAM_BOOSTER_DIRECT (no supported team mode)
-    a[335] = if !mapped["airborneDriftRequest"].as_bool().unwrap_or(true) {
-        1.0
-    } else {
-        0.0
-    };
-    a[340] = if mapped["p872Physics"].as_bool().unwrap_or(false) {
-        1.0
-    } else {
-        0.0
-    }; // classic physics
-    let max_elapsed_ms = if mapped["p872Physics"].as_bool().unwrap_or(false) {
-        1000.0
-    } else {
-        500.0
-    };
-    a[341] = max_elapsed_ms;
-    a[342] = if matches!(mapped["inputProfile"].as_str(), Some("p1141" | "classic")) {
-        1.0
-    } else {
-        0.0
-    };
-    a[343] = if mapped["transformForceFollowsAnimation"]
-        .as_bool()
-        .unwrap_or(false)
-    {
-        1.0
-    } else {
-        0.0
-    };
-    a[344] = if mapped["speedGaugeUsesDraftTick"].as_bool().unwrap_or(false) {
-        1.0
-    } else {
-        0.0
-    };
-    a[346] = if mapped["dualBoosterSpeedRecoveryRearm"]
-        .as_bool()
-        .unwrap_or(false)
-    {
-        1.0
-    } else {
-        0.0
-    };
-    a[347] = if !mapped["hwContactEnabled"].as_bool().unwrap_or(true) {
-        1.0
-    } else {
-        0.0
-    };
-    a[348] = json_f64(&mapped["drivingCameraProfile"], 0.0);
-    a[349] = if mapped["useDriftBooster"].as_bool() == Some(false) {
-        1.0
-    } else {
-        0.0
-    }; // DRIFT_BOOST_DISABLED
-    a[350] = 0.0; // LEGACY_TEAM_SLOT_LOCK_MS (no classic team mode)
-
-    let mut flags = [0.0; 36];
-    flags[12] = 1.0; // RaceMotionLocked until countdown ends
-    flags[15] = 1.0; // InteractionActive
-    flags[16] = if mapped["chargerEnabled"].as_bool().unwrap_or(false) {
-        1.0
-    } else {
-        0.0
-    };
-    flags[20] = 1.0; // ContactWorking
-
     engine
         .simulation_write(session, 1, 0, 0, 0, &a)
         .map_err(|err| err.to_string())?;
@@ -3176,21 +3306,7 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
         || configured_obstacles.is_some()
         || !admitted_events.is_empty()
         || map_item_count > 0;
-    let (pet, flying_pet) = equipment.map_or((None, None), |equipment| {
-        let display = parameters::race_pet_presentation(
-            equipment.pet.is_some(),
-            equipment.flying_pet.is_some(),
-            true,
-            true,
-        );
-        (
-            equipment.pet.clone().filter(|_| display.rider_pet),
-            equipment
-                .flying_pet
-                .clone()
-                .filter(|_| display.flying_follower),
-        )
-    });
+    let (pet, flying_pet) = race_pet_models(equipment);
 
     Ok(BootstrappedRace {
         session,
@@ -3228,6 +3344,114 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
         coating: cosmetics.wrap,
         linked_character: kart_presentation.linked_character,
     })
+}
+
+pub(super) fn race_pet_models(
+    equipment: Option<&super::race_equipment::ResolvedRaceEquipment>,
+) -> (
+    Option<super::race_equipment::RacePetModel>,
+    Option<super::race_equipment::RacePetModel>,
+) {
+    equipment.map_or((None, None), |equipment| {
+        let display = parameters::race_pet_presentation(
+            equipment.pet.is_some(),
+            equipment.flying_pet.is_some(),
+            true,
+            true,
+        );
+        (
+            equipment.pet.clone().filter(|_| display.rider_pet),
+            equipment
+                .flying_pet
+                .clone()
+                .filter(|_| display.flying_follower),
+        )
+    })
+}
+
+#[cfg(test)]
+pub(super) fn equipment_configuration(
+    client: &mut Client<'_>,
+    root: &str,
+    graph: &AssetGraph,
+    mode: RaceMode,
+    tables: [&Value; 2],
+    cosmetics: &super::cosmetics::RaceCosmetics,
+    equipment: Option<&super::race_equipment::ResolvedRaceEquipment>,
+) -> Result<
+    (
+        [f64; 512],
+        [f64; 36],
+        Value,
+        u16,
+        bool,
+        openkart_renderer::DriverActorOptions,
+        [u16; 4],
+    ),
+    String,
+> {
+    let version = client.resource_version()?;
+    let modern = client.modern_layout()?;
+    let id = root.rsplit('/').next().unwrap_or(root);
+    let meta =
+        crate::assets::kart_presentation_from_tables(id, tables.map(|table| Ok(Some(table))))?;
+    let identity = equipment.map(|row| (row.item_id, row.internal_id.clone()));
+    let engine_grade = equipment
+        .and_then(|row| row.engine_grade.map(f64::from))
+        .or(meta.grade)
+        .unwrap_or(0.);
+    let driving = kart_driving_identity(
+        version,
+        identity.as_ref().map(|(id, _)| *id),
+        identity.as_ref().map(|(_, name)| name.as_str()),
+        engine_grade,
+    )?;
+    let config = configure_race_kart(
+        client,
+        root,
+        SpeedGrade::Standard,
+        mode,
+        version,
+        modern,
+        engine_grade,
+        &driving,
+        identity.as_ref(),
+        None,
+        equipment,
+        cosmetics,
+        meta.animation_type,
+        meta.hide_character,
+        meta.fixed_plate_id,
+    )?;
+    let ([half_width, half_length], _) = kart_graph_footprint(graph, &config.spec);
+    let (words, flags) = kart_configuration_words(
+        &config.spec,
+        &config.mapped,
+        config.driver_options.motorcycle,
+        false,
+        config.slot_count,
+        half_width,
+        half_length,
+        config.spring,
+        config.pos_damp,
+        config.neg_damp,
+    );
+    Ok((
+        words,
+        flags,
+        config.presentation,
+        driving.driving_grade as u16,
+        config.driver_options.motorcycle
+            && json_f64(&config.mapped["effectSetupSelectorByte"], 1.) == 1.,
+        config.driver_options,
+        [
+            "defaultEngineType",
+            "defaultHandleType",
+            "defaultWheelType",
+            "defaultBoosterType",
+        ]
+        .map(|key| json_f64(&config.spec[key], 0.) as u16),
+    ))
 }
 
 #[cfg(test)]
@@ -3606,8 +3830,11 @@ mod tests {
         &["footprintExtent0", "footprintExtent1"];
 
     // Host packet checks below pair with the renderer contact and slipstream probes.
-    const PEER_SENSITIVITY_FIELDS: &[&str] =
-        &["antiCollideBalance", "chargeAntiCollideBalance", "draftMulAccelFactor"];
+    const PEER_SENSITIVITY_FIELDS: &[&str] = &[
+        "antiCollideBalance",
+        "chargeAntiCollideBalance",
+        "draftMulAccelFactor",
+    ];
 
     fn driving_sensitivity_spec() -> Value {
         serde_json::from_str(
@@ -3843,9 +4070,12 @@ mod tests {
             )
             .unwrap()
         };
-        let bind = |values: &mut [f64; 512], spec, mapped| {
+        let bind = |values: &mut [f64; 512], spec: &Value, mapped: &Value| {
             write_kart_driving_parameters(values, KartRuntimeParameters::from_spec(spec));
-            write_kart_mapped_driving_parameters(values, KartMappedDrivingParameters::from_mapped(mapped));
+            write_kart_mapped_driving_parameters(
+                values,
+                KartMappedDrivingParameters::from_mapped(mapped),
+            );
         };
         bind(&mut values, &spec, &mapping(6));
         let configured = parameters(&values);

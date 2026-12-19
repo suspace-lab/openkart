@@ -33,8 +33,7 @@ fn required(client: &mut Client<'_>, pet: &RacePetModel, name: &str) -> Result<V
 }
 
 fn texture(
-    renderer: &mut BevyRenderer,
-    view: u32,
+    upload: &mut impl FnMut(&[u32], &[u8]) -> Result<u32, String>,
     client: &mut Client<'_>,
     pet: &RacePetModel,
     mask: Option<&str>,
@@ -66,20 +65,16 @@ fn texture(
         ..TextureSampler::repeat_linear()
     };
     let layout = pack_rgba_texture([width, height], &pixels, sampler);
-    renderer
-        .map_texture(view, &layout, &pixels)
-        .map(Some)
-        .map_err(|err| err.to_string())
+    upload(&layout, &pixels).map(Some)
 }
 
 fn textures(
-    renderer: &mut BevyRenderer,
-    view: u32,
+    upload: &mut impl FnMut(&[u32], &[u8]) -> Result<u32, String>,
     client: &mut Client<'_>,
     pet: &RacePetModel,
     face_ids: impl IntoIterator<Item = u32>,
 ) -> Result<(u32, Vec<[u32; 2]>), String> {
-    let body = texture(renderer, view, client, pet, Some("0.png"), "1.png")?
+    let body = texture(upload, client, pet, Some("0.png"), "1.png")?
         .ok_or_else(|| format!("pet {} is missing body texture", pet.id))?;
     let split_faces = find(client, pet, "f00_0.png")?.is_some();
     let mut faces = Vec::new();
@@ -91,8 +86,7 @@ fn textures(
             format!("f{id:02}.png")
         };
         if let Some(tex) = texture(
-            renderer,
-            view,
+            upload,
             client,
             pet,
             split_faces.then_some(mask.as_str()),
@@ -118,6 +112,18 @@ impl FlyingPetAssets {
         client: &mut Client<'_>,
         pet: &RacePetModel,
     ) -> Result<Self, String> {
+        Self::prepare(client, pet, &mut |layout, pixels| {
+            renderer
+                .map_texture(view, layout, pixels)
+                .map_err(|error| error.to_string())
+        })
+    }
+
+    pub(super) fn prepare(
+        client: &mut Client<'_>,
+        pet: &RacePetModel,
+        upload: &mut impl FnMut(&[u32], &[u8]) -> Result<u32, String>,
+    ) -> Result<Self, String> {
         let model = ResourceAsset::new("model", &required(client, pet, "model.1s")?)
             .map_err(|err| err.to_string())?;
         let sequence =
@@ -125,8 +131,7 @@ impl FlyingPetAssets {
                 .map_err(|err| err.to_string())?;
         let idle = ResourcePetAnimation::new(sequence.handle()).map_err(|err| err.to_string())?;
         let (body, faces) = textures(
-            renderer,
-            view,
+            upload,
             client,
             pet,
             sequence.pet_faces().map_err(|err| err.to_string())?,
@@ -164,6 +169,18 @@ impl OrdinaryPetAssets {
         view: u32,
         client: &mut Client<'_>,
         pet: &RacePetModel,
+    ) -> Result<Self, String> {
+        Self::prepare(client, pet, &mut |layout, pixels| {
+            renderer
+                .map_texture(view, layout, pixels)
+                .map_err(|error| error.to_string())
+        })
+    }
+
+    pub(super) fn prepare(
+        client: &mut Client<'_>,
+        pet: &RacePetModel,
+        upload: &mut impl FnMut(&[u32], &[u8]) -> Result<u32, String>,
     ) -> Result<Self, String> {
         let ground = ResourceAsset::new("model", &required(client, pet, "model.1s")?)
             .map_err(|err| err.to_string())?;
@@ -210,7 +227,7 @@ impl OrdinaryPetAssets {
             &[40, 41, 42, 45, 46, 47, 48, 49, 50, 51, 52, 53],
             &[],
         )?;
-        let (body, faces) = textures(renderer, view, client, pet, face_ids)?;
+        let (body, faces) = textures(upload, client, pet, face_ids)?;
         ground_animation
             .race_begin(1, u32::from(pet.id))
             .map_err(|err| err.to_string())?;

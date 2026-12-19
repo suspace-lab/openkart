@@ -99,6 +99,136 @@ impl Default for DriverActorOptions {
     }
 }
 
+struct DriverAssembly {
+    handles: Vec<u32>,
+    skeleton: Vec<f64>,
+    config: serde_json::Value,
+    nodes: std::collections::BTreeMap<u16, u32>,
+    root: u32,
+}
+
+fn assemble_driver(
+    kart: &resources::ResourceAsset,
+    character: &resources::ResourceAsset,
+    clips: &[&resources::ResourceAsset],
+    motions: &[[i32; 5]],
+    textures: [u32; 4],
+    options: &DriverActorOptions,
+    animation: Option<(
+        &crate::race_vehicle::KartAnimationPlan,
+        &[resources::ResourceAsset],
+    )>,
+    pets: Option<&DriverPets<'_>>,
+    flying: Option<&DriverPetModel<'_>>,
+    linked: Option<&DriverLinkedCharacter<'_>>,
+) -> Result<DriverAssembly, RuntimeError> {
+    if clips.is_empty() {
+        return Err(RuntimeError::message(
+            "Driver actor requires at least one animation clip",
+        ));
+    }
+    let (mut skeleton, mut config, root) = actor_native_topology::driver_topology(
+        &kart.graph,
+        &character.graph,
+        textures,
+        options,
+        clips.len(),
+        motions,
+        linked.map(|linked| actor_native_topology::LinkedCharacterTopology {
+            graph: &linked.model.graph,
+            body_texture: linked.body_texture,
+            face_texture: linked.face_texture,
+            face_textures: linked.face_textures,
+            clip_count: linked.clips.len(),
+            motions: linked.motions,
+            always: linked.always,
+        }),
+    )
+    .map_err(|err| RuntimeError::message(&err))?;
+    let mut handles = Vec::with_capacity(2 + clips.len());
+    handles.push(kart.handle());
+    handles.push(character.handle());
+    handles.extend(clips.iter().map(|clip| clip.handle()));
+    if let Some(linked) = linked {
+        handles.push(linked.model.handle());
+        handles.extend(linked.clips.iter().map(|clip| clip.handle()));
+    }
+    let nodes: std::collections::BTreeMap<u16, u32> = config["models"][0]["nodes"]
+        .as_array()
+        .expect("Driver topology includes kart nodes")
+        .iter()
+        .map(|row| {
+            (
+                row[0].as_u64().unwrap() as u16,
+                row[1].as_u64().unwrap() as u32,
+            )
+        })
+        .collect();
+    if let Some((plan, clips)) = animation {
+        let slots: Vec<_> = clips
+            .iter()
+            .map(|clip| {
+                let slot = handles.len() as i32;
+                handles.push(clip.handle());
+                slot
+            })
+            .collect();
+        config["models"][0]["animation"] = plan.actor_config(&slots, |id| nodes.get(&id).copied());
+    }
+    if let Some(pets) = pets {
+        actor_native_topology::append_driver_pets(
+            &mut skeleton,
+            &mut config,
+            &character.graph,
+            pets,
+            &mut handles,
+        )
+        .map_err(|err| RuntimeError::message(&err))?;
+    }
+    if let Some(flying) = flying {
+        let mut row =
+            actor_native_topology::append_pet_model(&mut skeleton, root, flying, &mut handles)
+                .map_err(|err| RuntimeError::message(&err))?;
+        row["flyingFollower"] = true.into();
+        config["models"]
+            .as_array_mut()
+            .expect("Driver models")
+            .push(row);
+    }
+    Ok(DriverAssembly {
+        handles,
+        skeleton,
+        config,
+        nodes,
+        root,
+    })
+}
+
+#[cfg(feature = "test-fixtures")]
+pub fn driver_assembly_snapshot(
+    kart: &resources::ResourceAsset,
+    character: &resources::ResourceAsset,
+    clips: &[&resources::ResourceAsset],
+    motions: &[[i32; 5]],
+    options: &DriverActorOptions,
+    pets: Option<&DriverPets<'_>>,
+    flying: Option<&DriverPetModel<'_>>,
+) -> Result<serde_json::Value, RuntimeError> {
+    let assembly = assemble_driver(
+        kart,
+        character,
+        clips,
+        motions,
+        [1, 2, 3, 4],
+        options,
+        None,
+        pets,
+        flying,
+        None,
+    )?;
+    Ok(assembly.config)
+}
+
 impl BevyGpuReplacement {
     /// Creates a replacement device for the supplied owned window, typically an
     /// `Arc<winit::window::Window>`. Call after retiring the lost device.
@@ -124,7 +254,8 @@ impl BevyRenderer {
         attachments: [String; 8],
     ) -> Result<DriverCoating, RuntimeError> {
         let [width, height] = size;
-        if !matches!(width, 128 | 256) || height != 128
+        if !matches!(width, 128 | 256)
+            || height != 128
             || rgba.len() != (width * height * 4) as usize
         {
             return Err(RuntimeError::message("unsupported coating texture size"));
@@ -133,7 +264,21 @@ impl BevyRenderer {
         for row in rgba.chunks_exact(width as usize * 4) {
             window.extend_from_slice(&row[..128 * 4]);
         }
-        let layout = [0, 128, 128, 1, 1000, 1000, 1003, 1006, 1, 0, 128, 128, window.len() as u32];
+        let layout = [
+            0,
+            128,
+            128,
+            1,
+            1000,
+            1000,
+            1003,
+            1006,
+            1,
+            0,
+            128,
+            128,
+            window.len() as u32,
+        ];
         let environment = self.map_texture(view, &layout, &window)?;
         let (clock, atlas_lease) = if width == 256 {
             let mut world = self.main_world()?;
@@ -145,7 +290,9 @@ impl BevyRenderer {
                 let lease = process_fx::command(&mut world, clock, 2, &values, "")?[0] as u32;
                 world_scene::get_native_model_mut(&mut world, view)
                     .ok_or_else(|| RuntimeError::message("Missing coating view"))?
-                    .instance.owned_effects.push(clock);
+                    .instance
+                    .owned_effects
+                    .push(clock);
                 Ok((clock, lease))
             })();
             if register.is_err() {
@@ -155,7 +302,13 @@ impl BevyRenderer {
         } else {
             (0, 0)
         };
-        Ok(DriverCoating { environment, clock, atlas_lease, source_index: index, attachments })
+        Ok(DriverCoating {
+            environment,
+            clock,
+            atlas_lease,
+            source_index: index,
+            attachments,
+        })
     }
 
     /// Build a character-only HUD view from the active driver's admitted
@@ -389,80 +542,15 @@ impl BevyRenderer {
         linked: Option<&DriverLinkedCharacter<'_>>,
         decorations: &[DriverDecoration],
     ) -> Result<(u32, std::collections::BTreeMap<u16, u32>, u32), RuntimeError> {
-        if clips.is_empty() {
-            return Err(RuntimeError::message(
-                "Driver actor requires at least one animation clip",
-            ));
-        }
-        let (mut skeleton, mut config, root) = actor_native_topology::driver_topology(
-            &kart.graph,
-            &character.graph,
-            textures,
-            options,
-            clips.len(),
-            motions,
-            linked.map(|linked| actor_native_topology::LinkedCharacterTopology {
-                graph: &linked.model.graph,
-                body_texture: linked.body_texture,
-                face_texture: linked.face_texture,
-                face_textures: linked.face_textures,
-                clip_count: linked.clips.len(),
-                motions: linked.motions,
-                always: linked.always,
-            }),
-        )
-        .map_err(|err| RuntimeError::message(&err))?;
-        let mut handles = Vec::with_capacity(2 + clips.len());
-        handles.push(kart.handle());
-        handles.push(character.handle());
-        handles.extend(clips.iter().map(|clip| clip.handle()));
-        if let Some(linked) = linked {
-            handles.push(linked.model.handle());
-            handles.extend(linked.clips.iter().map(|clip| clip.handle()));
-        }
-        let nodes: std::collections::BTreeMap<u16, u32> = config["models"][0]["nodes"]
-            .as_array()
-            .expect("Driver topology includes kart nodes")
-            .iter()
-            .map(|row| {
-                (
-                    row[0].as_u64().unwrap() as u16,
-                    row[1].as_u64().unwrap() as u32,
-                )
-            })
-            .collect();
-        if let Some((plan, clips)) = animation {
-            let slots: Vec<_> = clips
-                .iter()
-                .map(|clip| {
-                    let slot = handles.len() as i32;
-                    handles.push(clip.handle());
-                    slot
-                })
-                .collect();
-            config["models"][0]["animation"] =
-                plan.actor_config(&slots, |id| nodes.get(&id).copied());
-        }
-        if let Some(pets) = pets {
-            actor_native_topology::append_driver_pets(
-                &mut skeleton,
-                &mut config,
-                &character.graph,
-                pets,
-                &mut handles,
-            )
-            .map_err(|err| RuntimeError::message(&err))?;
-        }
-        if let Some(flying) = flying {
-            let mut row =
-                actor_native_topology::append_pet_model(&mut skeleton, root, flying, &mut handles)
-                    .map_err(|err| RuntimeError::message(&err))?;
-            row["flyingFollower"] = true.into();
-            config["models"]
-                .as_array_mut()
-                .expect("Driver models")
-                .push(row);
-        }
+        let DriverAssembly {
+            handles,
+            mut skeleton,
+            mut config,
+            nodes,
+            root,
+        } = assemble_driver(
+            kart, character, clips, motions, textures, options, animation, pets, flying, linked,
+        )?;
         let mounts = actor_native_topology::driver_decoration_mounts(
             &mut skeleton,
             &mut config,

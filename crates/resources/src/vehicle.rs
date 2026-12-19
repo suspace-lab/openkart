@@ -129,7 +129,7 @@ pub fn presentation(parameters: &Value) -> Result<Value> {
     ] {
         out[field] = text(body, key, fallback)
     }
-    // 有意忽略：WaveEffect、dualBoosterWaveType、isWheelOutline 尚无可复核的单人绘制阶段对照。
+    // These flags are parsed for presentation audits.
     for (field, key, fallback) in [
         ("boosterBlur", "BoosterBlur", false),
         ("waveEffect", "WaveEffect", false),
@@ -165,7 +165,7 @@ pub fn presentation(parameters: &Value) -> Result<Value> {
         }
         out[field] = n.into()
     }
-    // 有意忽略：桌面仅有 P872 原厂滤镜的纹理与绘制对照；现代 EnvMap/prism 无同等赛中证据。
+    // The classic environment mapping is consumed by the P872 actor.
     let env = attr(body, "EnvMap").unwrap_or("false");
     out["envMapSource"] = env.into();
     out["envMap"] = match env {

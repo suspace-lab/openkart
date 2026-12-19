@@ -3,29 +3,30 @@
 //! `WorldScene` over `BevyRenderer`.
 use super::{DesktopOptions, Outcome, Race, Summary, TICK_MS};
 use crate::{
-    AudioConfig,
     assets::Client,
     host::{
-        AudioEngine, InputEdge, NativeSession, TimedInputEdge, VideoSettings, WorldScene, action,
+        action,
         bootstrap::bootstrap_race,
         ghost::BestRecorder,
         session::SimulationClock,
-        world::{ViewportMetrics, track_texture_directories},
+        world::{track_texture_directories, ViewportMetrics},
+        AudioEngine, InputEdge, NativeSession, TimedInputEdge, VideoSettings, WorldScene,
     },
+    AudioConfig,
 };
 use openkart_race_hud::finish::FinishStage;
 use openkart_race_hud::presentation::{PauseCommand, PauseIntent, PauseKeyboard, PausePointer};
 use openkart_renderer::{
-    BevyGpuReplacement, BevyRenderer,
     race_display_handoff::{
         FixedRaceDraw, NormalRaceDisplay, RaceBackdrop, RaceDisplayAction, RaceDisplayEvent,
         RaceDisplayPrompt, RaceDisplayPromptIntent, RaceDisplayUpdate,
     },
+    BevyGpuReplacement, BevyRenderer,
 };
 use std::{
     collections::HashSet,
     path::PathBuf,
-    sync::{Arc, mpsc},
+    sync::{mpsc, Arc},
     thread,
     time::{Duration, Instant},
 };
@@ -89,7 +90,7 @@ where
         let _ = sender.send(LoadingMessage::Ready(result));
     });
     let mut app = Desktop::new(None, options, screenshot, Some(receiver))?;
-    app.set_loading_status("正在读取客户端资源包…");
+    app.set_loading_status(crate::loading_text::get("reading_pack"));
     run_app(app)
 }
 
@@ -696,7 +697,10 @@ impl Desktop {
         }
         self.loading_wait_seconds = seconds;
         if let Some(message) = self.loading_status_text.as_ref() {
-            self.publish_loading_status(format!("{message}（已等待 {seconds} 秒）"));
+            self.publish_loading_status(format!(
+                "{message}{}",
+                crate::loading_text::get("elapsed").replace("{seconds}", &seconds.to_string())
+            ));
         }
     }
 
@@ -715,7 +719,7 @@ impl Desktop {
                         Some(assets) => {
                             self.assets = Some(assets);
                             self.race = Some(race);
-                            self.set_loading_status("正在准备比赛场景…");
+                            self.set_loading_status(crate::loading_text::get("preparing_scene"));
                         }
                         None => self.display_failure(
                             RaceDisplayEvent::ResourceFailed {
@@ -869,7 +873,7 @@ impl Desktop {
     fn open_candidate(&mut self, attempt: u32) {
         let window = self.window.as_ref().unwrap().clone();
         if self.entry_renderer.is_none() {
-            self.set_loading_status("正在编译着色器并准备图形设备…");
+            self.set_loading_status(crate::loading_text::get("preparing_graphics"));
         }
         let result = if let Some(renderer) = self.entry_renderer.take() {
             if renderer.gpu_lost() {
@@ -898,7 +902,7 @@ impl Desktop {
         if self.race.is_none() {
             return;
         }
-        self.set_loading_status("正在读取比赛资源包…");
+        self.set_loading_status(crate::loading_text::get("reading_race_pack"));
         let renderer = self.entry_renderer.take().unwrap();
 
         let fault = self.capture_script.display_fault;
@@ -985,11 +989,14 @@ impl Desktop {
             .unwrap_or("")
             .to_owned();
 
-        self.set_loading_status_with_renderer("正在读取赛道贴图…", renderer);
+        self.set_loading_status_with_renderer(
+            crate::loading_text::get("reading_track_textures"),
+            renderer,
+        );
         let track_id = self.race.as_ref().expect("race is loaded").ids[0].clone();
         let track_textures =
             track_texture_directories(client, &track_root, &track_id, self.screenshot.is_some())?;
-        self.set_loading_status_with_renderer("正在生成赛道与比赛场景…", renderer);
+        self.set_loading_status_with_renderer(crate::loading_text::get("building_scene"), renderer);
         let race = self.race.as_ref().expect("race is loaded");
         let boot = bootstrap_race(
             renderer,
@@ -1020,7 +1027,7 @@ impl Desktop {
                     .then(|| BestRecorder::new(race.competition.clone(), &race.ids[0])),
             )
         };
-        self.set_loading_status_with_renderer("正在加载车模、角色和贴图…", renderer);
+        self.set_loading_status_with_renderer(crate::loading_text::get("loading_actors"), renderer);
         let world = WorldScene::load(
             renderer,
             client,
@@ -1072,7 +1079,10 @@ impl Desktop {
             return Err(error);
         }
 
-        self.set_loading_status_with_renderer("正在加载比赛音频…", &mut session.engine);
+        self.set_loading_status_with_renderer(
+            crate::loading_text::get("loading_audio"),
+            &mut session.engine,
+        );
         let mut audio = AudioEngine::load(
             client,
             &track_id,
@@ -1118,9 +1128,9 @@ impl Desktop {
         };
         self.set_loading_status_with_renderer(
             if audio_unavailable {
-                "比赛场景已就绪，音频部分不可用"
+                crate::loading_text::get("ready_without_audio")
             } else {
-                "比赛场景已就绪…"
+                crate::loading_text::get("ready")
             },
             &mut session.engine,
         );
@@ -1207,7 +1217,13 @@ impl Desktop {
                 session.session,
                 session.race,
                 openkart_renderer::SET_RACE_RECORD_TARGET,
-                &[f64::from(self.race.as_ref().expect("race is loaded").current_best_ms.unwrap_or_default())],
+                &[f64::from(
+                    self.race
+                        .as_ref()
+                        .expect("race is loaded")
+                        .current_best_ms
+                        .unwrap_or_default(),
+                )],
             )
             .map_err(|err| err.to_string())?;
         if let Some(world) = &mut self.world {
@@ -1333,7 +1349,7 @@ impl Desktop {
 
     fn display_failure(&mut self, event: RaceDisplayEvent, error: String) {
         self.send_display(event);
-        self.set_loading_status("加载失败：详细错误信息见终端");
+        self.set_loading_status(crate::loading_text::get("failed"));
         let plan = self.display.plan();
         if let Some(notice) = plan.notice_text {
             eprintln!("{notice}: {error}");
@@ -1974,9 +1990,9 @@ impl Desktop {
 }
 
 fn loading_capture_stage(status: &str) -> Option<(&'static str, &'static str)> {
-    if status.starts_with("正在解析赛道 ") {
+    if status.starts_with(crate::loading_text::get("parsing_track_prefix")) {
         Some(("track", "loading-track.png"))
-    } else if status.starts_with("正在生成赛道与比赛场景") {
+    } else if status.starts_with(crate::loading_text::get("building_scene_prefix")) {
         Some(("scene", "loading-scene.png"))
     } else {
         None
@@ -2055,7 +2071,11 @@ impl ApplicationHandler for Desktop {
                             }
                             _ => None,
                         };
-                        if self.pause_pointer.pressed().is_some_and(|pressed| Some(pressed) != hit) {
+                        if self
+                            .pause_pointer
+                            .pressed()
+                            .is_some_and(|pressed| Some(pressed) != hit)
+                        {
                             self.pause_pointer.press(None);
                         }
                         let pressed = self.pause_pointer.pressed();
@@ -2319,7 +2339,7 @@ mod tests {
             Some(("track", "loading-track.png"))
         );
         assert_eq!(
-            loading_capture_stage("正在生成赛道与比赛场景…"),
+            loading_capture_stage(crate::loading_text::get("building_scene")),
             Some(("scene", "loading-scene.png"))
         );
         assert_eq!(loading_capture_stage("比赛已就绪"), None);

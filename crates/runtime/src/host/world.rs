@@ -767,16 +767,13 @@ impl WorldScene {
                 face_textures: &assets.face_textures,
                 always: assets.always,
             });
-        let effects = RaceVehiclePlan::from_model(
+        let effects = vehicle_effects(
             &kart,
             kart_root,
             &boot.vehicle_presentation,
-            RaceVehicleOptions {
-                grade: boot.driving_grade,
-                single_rear_wheel: boot.single_rear_wheel,
-                skid_mark: boot.skid_mark.as_deref(),
-                ..Default::default()
-            },
+            boot.driving_grade,
+            boot.single_rear_wheel,
+            boot.skid_mark.as_deref(),
         )?;
         let shared_kart = shared_kart_folder(
             kart_root,
@@ -1781,21 +1778,7 @@ impl TextureUploader<'_, '_> {
     ) -> Result<(Vec<EffectDraw>, Vec<BoosterSource>, Vec<ResourceAsset>), String> {
         let mut textures = Vec::new();
         for texture in plan.surfaces() {
-            let (path, bytes) = if texture.require_unique_source {
-                let (path, bytes) = texture.resolve(|path| {
-                    self.client
-                        .find_exact(path)
-                        .map(|source| source.map(|file| file.bytes))
-                })?;
-                (path.to_owned(), bytes)
-            } else {
-                self.client
-                    .find_first(&texture.paths)?
-                    .ok_or_else(|| format!("Missing race texture {}", texture.paths.join(" or ")))?
-            };
-            let (layout, rgba) = texture
-                .decode(&bytes)
-                .map_err(|err| format!("{path}: {err}"))?;
+            let (_, layout, rgba) = read_vehicle_texture(self.client, texture)?;
             let slot = self
                 .renderer
                 .map_texture(self.view, &layout, &rgba)
@@ -2056,6 +2039,49 @@ fn advertisement_directories(client: &mut Client<'_>, theme: &str) -> Result<Vec
         }
     }
     Ok(folders)
+}
+
+pub(super) fn vehicle_effects(
+    kart: &ResourceAsset,
+    kart_root: &str,
+    presentation: &serde_json::Value,
+    grade: u16,
+    single_rear_wheel: bool,
+    skid_mark: Option<&str>,
+) -> Result<RaceVehiclePlan, String> {
+    RaceVehiclePlan::from_model(
+        kart,
+        kart_root,
+        presentation,
+        RaceVehicleOptions {
+            grade,
+            single_rear_wheel,
+            skid_mark,
+            ..Default::default()
+        },
+    )
+}
+
+pub(super) fn read_vehicle_texture(
+    client: &mut Client<'_>,
+    texture: &SurfaceTexture,
+) -> Result<(String, [u32; 13], Vec<u8>), String> {
+    let (path, bytes) = if texture.require_unique_source {
+        let (path, bytes) = texture.resolve(|path| {
+            client
+                .find_exact(path)
+                .map(|source| source.map(|file| file.bytes))
+        })?;
+        (path.to_owned(), bytes)
+    } else {
+        client
+            .find_first(&texture.paths)?
+            .ok_or_else(|| format!("Missing race texture {}", texture.paths.join(" or ")))?
+    };
+    let (layout, rgba) = texture
+        .decode(&bytes)
+        .map_err(|err| format!("{path}: {err}"))?;
+    Ok((path, layout, rgba))
 }
 
 fn parent(path: &str) -> Result<&str, String> {

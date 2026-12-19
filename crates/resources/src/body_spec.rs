@@ -100,8 +100,7 @@ fn assemble_body_spec(
         Some("false") => 0.,
         _ => default(name, fallback),
     };
-    // 有意忽略：addDriftEscapeForce、addSteerConstraint、addTransAccelFactor
-    // 尚无 Launcher 单人最终规格读取证据，独立于迅代出厂部件增量。
+    // These three additive fields have no verified consumer in the solo launcher.
     let field = |name: &str| {
         fields[name]
             .as_f64()
@@ -343,7 +342,6 @@ fn assemble_body_spec(
     ] {
         out.insert(name.into(), 0.into());
     }
-    // 有意忽略：桌面没有可替换车膜、尾灯和喷焰的装备入口。
     out.insert(
         "partsBoosterEffectLock".into(),
         boolean("PartsBoosterEffectLock", 0.).into(),

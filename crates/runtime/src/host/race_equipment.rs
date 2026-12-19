@@ -41,7 +41,10 @@ pub(crate) fn modifies_record_physics(build: &RaceEquipment, player_enchant: boo
             .xun_parts
             .as_ref()
             .is_some_and(|parts| parts.installed().next().is_some())
-        || build.plant_parts.as_ref().is_some_and(|parts| !parts.is_empty())
+        || build
+            .plant_parts
+            .as_ref()
+            .is_some_and(|parts| !parts.is_empty())
         || build.exceed.is_some()
         || build.flying_pet_stats.is_some()
 }
@@ -496,12 +499,22 @@ pub(crate) fn resolve(
     kart: &str,
     selection: RaceEquipmentSelection,
 ) -> Result<ResolvedRaceEquipment, String> {
+    let base = item_table(client, false)?.ok_or("pack has no item table for race equipment")?;
+    let local = item_table(client, true)?.unwrap_or(Value::Null);
+    resolve_with_tables(client, kart, selection, &base, &local)
+}
+
+pub(super) fn resolve_with_tables(
+    client: &mut Client<'_>,
+    kart: &str,
+    selection: RaceEquipmentSelection,
+    base: &Value,
+    local: &Value,
+) -> Result<ResolvedRaceEquipment, String> {
     let kart_item_id = selection
         .kart_item_id
         .ok_or("race equipment with garage or pet options requires kartItemId")?;
     let factory_abilities = selection.factory_abilities.unwrap_or_default();
-    let base = item_table(client, false)?.ok_or("pack has no item table for race equipment")?;
-    let local = item_table(client, true)?.unwrap_or(Value::Null);
     let item = |kind: &str, id| -> Result<ItemRow<'_>, String> {
         Ok(ItemRow {
             base: row_in(&base, kind, id)?,
@@ -680,6 +693,7 @@ pub(crate) fn resolve(
 mod tests {
     use super::*;
     use crate::RaceMode;
+    use openkart_resources::parameters::ClassicProgression;
     use serde_json::json;
 
     #[test]

@@ -2,12 +2,15 @@
 //! race lifecycle orchestrator, driving camera, world scene, and HUD subsystems.
 pub(crate) mod audio;
 pub(crate) mod bootstrap;
+pub(crate) mod cosmetics;
 pub(crate) mod engine;
+#[cfg(test)]
+#[path = "tests/equipment_sweep/mod.rs"]
+mod equipment_sweep;
 pub mod ghost;
 pub(crate) mod hud;
 pub(crate) mod map_items;
 pub(crate) mod race_equipment;
-pub(crate) mod cosmetics;
 mod race_pet;
 pub(crate) mod session;
 pub(crate) mod textures;
@@ -19,5 +22,7 @@ pub use audio::{
 };
 pub use bootstrap::BootstrappedRace;
 pub use engine::RaceEngine;
-pub use session::{action, FrameObservation, FrameRevision, InputEdge, NativeSession, TimedInputEdge};
+pub use session::{
+    action, FrameObservation, FrameRevision, InputEdge, NativeSession, TimedInputEdge,
+};
 pub use world::{VideoSettings, WorldScene};

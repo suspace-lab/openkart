@@ -177,6 +177,10 @@ pub(crate) struct Client<'a> {
     archives: HashMap<(String, u32), RhoArchive>,
     rho5: Option<Vec<Rho5Container>>,
     p2626_toon: Option<Vec<u8>>,
+    #[cfg(test)]
+    equipment_reads: Option<std::collections::BTreeSet<String>>,
+    #[cfg(test)]
+    omit_asset_suggestions: bool,
 }
 
 impl<'a> Client<'a> {
@@ -209,6 +213,10 @@ impl<'a> Client<'a> {
             archives: HashMap::new(),
             rho5: None,
             p2626_toon: None,
+            #[cfg(test)]
+            equipment_reads: None,
+            #[cfg(test)]
+            omit_asset_suggestions: false,
         })
     }
 
@@ -334,6 +342,30 @@ impl<'a> Client<'a> {
         )
     }
 
+    #[cfg(test)]
+    pub(crate) fn omit_asset_suggestions(&mut self) {
+        self.omit_asset_suggestions = true;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn begin_equipment_reads(&mut self) {
+        self.equipment_reads = Some(Default::default());
+    }
+
+    #[cfg(test)]
+    pub(crate) fn end_equipment_reads(&mut self) -> std::collections::BTreeSet<String> {
+        self.equipment_reads
+            .take()
+            .expect("equipment trace was started")
+    }
+
+    #[cfg(test)]
+    fn record_equipment_read(&mut self, path: &str) {
+        if let Some(reads) = &mut self.equipment_reads {
+            reads.insert(path.replace('\\', "/").to_lowercase());
+        }
+    }
+
     pub(crate) fn find(&mut self, path: &str) -> Result<Option<Vec<u8>>, String> {
         Ok(self.find_with_provenance(path)?.map(|(bytes, _)| bytes))
     }
@@ -372,9 +404,16 @@ impl<'a> Client<'a> {
         }
         if self.is_p2626() {
             if found.is_some() {
+                #[cfg(test)]
+                self.record_equipment_read(path);
                 return Ok(found);
             }
-            return Ok(self.p2626_toon(path)?.map(|bytes| ExactPackFile {
+            let toon = self.p2626_toon(path)?;
+            #[cfg(test)]
+            if toon.is_some() {
+                self.record_equipment_read(path);
+            }
+            return Ok(toon.map(|bytes| ExactPackFile {
                 bytes,
                 source_kind: "rho5",
                 source_name: "DataPack1_00000.rho5".into(),
@@ -397,6 +436,10 @@ impl<'a> Client<'a> {
                     authoritative: container.absence_authoritative,
                 })?;
             }
+        }
+        #[cfg(test)]
+        if found.is_some() {
+            self.record_equipment_read(path);
         }
         Ok(found)
     }
@@ -490,10 +533,17 @@ impl<'a> Client<'a> {
 
     fn find_with_provenance(&mut self, path: &str) -> Result<Option<(Vec<u8>, bool)>, String> {
         if let Some(bytes) = self.find_in_mounts(path)? {
+            #[cfg(test)]
+            self.record_equipment_read(path);
             return Ok(Some((bytes, true)));
         }
         self.ensure_rho5()?;
-        self.find_in_rho5_with_provenance(path)
+        let found = self.find_in_rho5_with_provenance(path)?;
+        #[cfg(test)]
+        if found.is_some() {
+            self.record_equipment_read(path);
+        }
+        Ok(found)
     }
 
     pub(crate) fn read_track(&mut self, id: &str) -> Result<AssetRead, String> {
@@ -628,6 +678,8 @@ impl<'a> Client<'a> {
     ) -> Result<Option<AssetRead>, String> {
         for candidate in candidates {
             if let Some(bytes) = self.find_in_mounts(candidate)? {
+                #[cfg(test)]
+                self.record_equipment_read(candidate);
                 return Ok(Some(AssetRead {
                     path: candidate.clone(),
                     bytes,
@@ -640,6 +692,8 @@ impl<'a> Client<'a> {
             if let Some((bytes, absence_authoritative)) =
                 self.find_in_rho5_with_provenance(candidate)?
             {
+                #[cfg(test)]
+                self.record_equipment_read(candidate);
                 return Ok(Some(AssetRead {
                     path: candidate.clone(),
                     bytes,
@@ -964,6 +1018,11 @@ impl<'a> Client<'a> {
     }
 
     fn missing_asset_error(&mut self, kind: AssetKind, id: &str) -> Result<String, String> {
+        // Batch tests report the authored ID and missing path for each row.
+        #[cfg(test)]
+        if self.omit_asset_suggestions {
+            return Ok(format_missing_asset_error(kind, id, self.directory, &[]));
+        }
         let suggestions = self.closest_available(kind, id)?;
         Ok(format_missing_asset_error(
             kind,
@@ -1054,9 +1113,9 @@ pub(crate) fn table_attr<'a>(node: &'a serde_json::Value, key: &str) -> Option<&
         .and_then(|attribute| attribute["value"].as_str())
 }
 
-fn kart_presentation_from_tables(
+pub(crate) fn kart_presentation_from_tables<T: std::borrow::Borrow<serde_json::Value>>(
     kart: &str,
-    tables: impl IntoIterator<Item = Result<Option<serde_json::Value>, String>>,
+    tables: impl IntoIterator<Item = Result<Option<T>, String>>,
 ) -> Result<KartPresentationMetadata, String> {
     let mut animation = None;
     let mut grade = None;
@@ -1065,8 +1124,9 @@ fn kart_presentation_from_tables(
     let mut linked_character = None;
     for table in tables {
         let Some(root) = table? else { continue };
-        grade = grade.or_else(|| kart_grade_in_table(&root, kart));
-        let kart_row = kart_in_table(&root, kart);
+        let root = root.borrow();
+        grade = grade.or_else(|| kart_grade_in_table(root, kart));
+        let kart_row = kart_in_table(root, kart);
         if let Some(value) = kart_row
             .and_then(|node| table_attr(node, "characterAniType"))
             .filter(|_| animation.is_none())
@@ -1084,7 +1144,7 @@ fn kart_presentation_from_tables(
             });
             hide_character |= matches!(table_attr(kart_row, "hideChar"), Some("true" | "1"));
             if linked_character.is_none() {
-                linked_character = linked_character_in_table(&root, kart_row)?;
+                linked_character = linked_character_in_table(root, kart_row)?;
             }
         }
     }

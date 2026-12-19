@@ -776,6 +776,17 @@ mod course;
 mod decode;
 use decode::decode_clip;
 
+#[cfg(test)]
+pub(super) fn equipment_motor(
+    client: &mut Client<'_>,
+    entries: &[String],
+    engine: &str,
+) -> Option<String> {
+    let path = find_engine_motor(entries, engine)?;
+    load_clip(client, &path, &mut Vec::new())?;
+    Some(path)
+}
+
 fn load_clip(
     client: &mut Client<'_>,
     path: &str,

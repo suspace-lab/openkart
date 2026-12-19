@@ -327,3 +327,54 @@ Legacy Plant parts, X/V1 parts, Xun skills, item abilities, and race HUD and
 effect integration for equipment still need their host adapters. Web garage
 admission must expose category 52 before the race hook can receive an
 equipped flying pet.
+
+## Equipment sweep
+
+Run the fixture-free trigger scenarios and the original-pack scan separately.
+The scan uses the authored ItemTable, regional overrides and equipment tables
+from each supplied Data directory. P3563 is the primary fixture. Supply any
+available P872, P1141, P1243, P1616 and P2626 directories with the same environment
+variable pattern.
+
+```sh
+cargo test -p openkart-runtime --lib equipment_trigger_handlers
+
+OPENKART_TEST_P3563_DATA=/path/to/p3563/Data \
+OPENKART_TEST_P872_DATA=/path/to/p872/Data \
+cargo test -p openkart-runtime --lib original_pack_equipment_sweep -- --ignored --nocapture
+```
+
+The scan writes `openkart-equipment-sweep.md` in the system temporary directory unless
+`OPENKART_TEST_EQUIPMENT_REPORT` names another file. Entries in
+`crates/runtime/src/host/tests/equipment_sweep/known.tsv` identify findings by pack,
+category, item ID and issue. Ranges represent consecutive IDs with that finding.
+The test allows resolved findings to disappear and fails on new findings or
+unclassified keys. An optional `OPENKART_TEST_EQUIPMENT_LEDGER` file records
+observed issue IDs for review.
+
+The physics comparison uses the configuration words sent to the simulation.
+The visual comparison checks decoded stock paint, skid and pet texture inputs,
+and pet attachment topology before GPU upload. The trigger scenarios feed fixed
+frame observations to the shared countdown, following, drift, boost, collision
+and full-gauge handlers. Findings for unavailable slots and missing original
+members appear in the same report with their item identity. Room, team, item-mode
+effects and commerce are outside this sweep.
+
+Run the P3563 tuning sweep with the same Data fixture.
+
+```sh
+OPENKART_TEST_P3563_DATA=/path/to/p3563/Data \
+cargo test -p openkart-runtime --lib original_pack_tuning_options -- --ignored --nocapture
+```
+
+The tuning report defaults to `/tmp/openkart-equipment-tuning.md` and can be
+redirected with `OPENKART_TEST_TUNING_REPORT`. It covers classic level rewards
+and point tiers, all X/V1 score variants, Xun part IDs and research point tiers,
+Exceed type and level admission, and factory effects. The baseline records
+individual tuning failures and their status in `known-tuning.txt`.
+
+The reference comparisons read the original level budgets, authored additive
+effects, Xun part values and Exceed fields. X/V1 checks validate authored score
+bands and compare slopes relative to an admitted score on the same kart. The
+suite also checks per-level point limits, socket counts, incompatible builds,
+research gates and stacking.

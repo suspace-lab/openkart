@@ -583,21 +583,28 @@ mod tests {
             })
             .unwrap()
         };
-        let first = peer_driving::Parameters {
+        let reference = peer_driving::Parameters {
             ordinary_balance: f(0.9),
             charger_balance: f(0.6),
             ..Default::default()
-        }
-        .encode();
-        let second = peer_driving::Parameters {
+        };
+        let ordinary_changed = peer_driving::Parameters {
             ordinary_balance: f(0.98),
-            ..Default::default()
+            ..reference
+        };
+        let charged_changed = peer_driving::Parameters {
+            charger_balance: f(0.75),
+            ..reference
+        };
+        for (parameters, ordinary, charged) in [
+            (reference, 0.9, 0.6),
+            (ordinary_changed, 0.98, 0.6),
+            (charged_changed, 0.9, 0.75),
+        ] {
+            let words = parameters.encode();
+            assert_eq!(impulse(&words, false), f(linear.x * f(ordinary)));
+            assert_eq!(impulse(&words, true), f(linear.x * f(charged)));
         }
-        .encode();
-        assert_eq!(impulse(&first, false), f(linear.x * f(0.9)));
-        assert_eq!(impulse(&first, true), f(linear.x * f(0.6)));
-        assert_eq!(impulse(&second, false), f(linear.x * f(0.98)));
-        assert_eq!(impulse(&second, true), impulse(&second, false));
         assert_eq!(impulse(&[0.; peer_driving::CONFIG_LEN], false), linear.x);
         assert_eq!(impulse(&[0.; peer_driving::CONFIG_LEN], true), linear.x);
     }

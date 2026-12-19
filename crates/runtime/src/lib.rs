@@ -5,18 +5,19 @@ pub mod controls;
 mod desktop;
 mod discovery;
 pub mod host;
+mod loading_text;
 pub mod options;
 
 pub use controls::{ControlBindings, ControlsConfig, KeyCode, ResolvedControls};
 pub use discovery::{ActorPaint, AssetEntry, AssetKind, Catalog};
 pub use host::cosmetics::list_equipment;
-pub use openkart_race_hud::display_filter::DisplayFilter;
-pub use openkart_resources::equipment::{
-    catalog::EquipmentSlot, EquipmentItem, ExceedSelection, RaceEquipmentSelection,
-};
 pub use host::{
     action, AudioAssetPaths, AudioDirector, AudioEngine, AudioEvent, AudioFrame, AudioStatus,
     FrameObservation, InputEdge, NativeSession, RoadSoundConfig, TrackAudioMetadata, VideoSettings,
+};
+pub use openkart_race_hud::display_filter::DisplayFilter;
+pub use openkart_resources::equipment::{
+    catalog::EquipmentSlot, EquipmentItem, ExceedSelection, RaceEquipmentSelection,
 };
 pub use options::{
     AntialiasingMode, AudioConfig, GhostMode, GhostStatus, RaceMode, Region, SpeedGrade,
@@ -278,7 +279,9 @@ impl Race {
         progress: &mut dyn FnMut(&str),
     ) -> Result<Self, String> {
         ensure_supported_runtime_mode(options.mode)?;
-        let explicit_build = equipment.as_ref().is_some_and(RaceEquipmentSelection::uses_explicit_build);
+        let explicit_build = equipment
+            .as_ref()
+            .is_some_and(RaceEquipmentSelection::uses_explicit_build);
         if explicit_build && options.ghost != GhostMode::Off {
             return Err("an explicit race equipment build requires ghost mode off".into());
         }
@@ -315,7 +318,7 @@ impl Race {
                 return Err(format!("invalid asset ID: {id:?}"));
             }
         }
-        progress("正在打开比赛资源包…");
+        progress(crate::loading_text::get("opening_race_pack"));
         let mut client = assets::Client::open_with_region(directory, region)?;
         if kart_id != kart && !client.is_p2626() {
             return Err(format!("invalid asset ID: {kart:?}"));
@@ -328,7 +331,11 @@ impl Race {
         }
         let selection = equipment.unwrap_or_default();
         let equipment = if explicit_build {
-            Some(host::race_equipment::resolve(&mut client, kart_id, selection.clone())?)
+            Some(host::race_equipment::resolve(
+                &mut client,
+                kart_id,
+                selection.clone(),
+            )?)
         } else {
             if let Some(id) = selection.kart_item_id {
                 host::race_equipment::validate_kart_id(&mut client, kart_id, id)?;
@@ -436,9 +443,9 @@ impl Race {
             }
         }
         let character_item_id = host::bootstrap::character_item_identity(&mut client, character)?;
-        progress(&format!("Reading kart {kart_id}…"));
+        progress(&crate::loading_text::get("reading_kart").replace("{kart_id}", kart_id));
         let (kart_path, kart_bytes) = client.read_kart(kart)?;
-        progress(&format!("Parsing kart {kart_id}…"));
+        progress(&crate::loading_text::get("parsing_kart").replace("{kart_id}", kart_id));
         let kart_asset =
             parse_model(&kart_bytes, "model").map_err(|err| format!("{kart_path}: {err}"))?;
         let cosmetics = if selection.has_cosmetics() {
@@ -492,12 +499,12 @@ impl Race {
         if let (GhostMode::Path(path), Some(playback)) = (&options.ghost, &explicit_playback) {
             competition.admit(path, playback, false)?;
         }
-        progress(&format!("正在读取赛道 {track_id}…"));
+        progress(&crate::loading_text::get("reading_track").replace("{track_id}", track_id));
         let track_read = client.read_track(track)?;
-        progress(&format!("正在解析赛道 {track_id}…"));
+        progress(&crate::loading_text::get("parsing_track").replace("{track_id}", track_id));
         let track_asset =
             parse_track(&track_read.bytes).map_err(|err| format!("{}: {err}", track_read.path))?;
-        progress(&format!("Reading character {character}…"));
+        progress(&crate::loading_text::get("reading_character").replace("{character}", character));
         let (mut character_path, mut character_bytes) = client.read_character(character)?;
         let character_root = character_path
             .rsplit_once('/')
@@ -520,7 +527,7 @@ impl Race {
             }
         }
         let decorations = host::cosmetics::resolve_decorations(&mut client, character, &selection)?;
-        progress(&format!("Parsing character {character}…"));
+        progress(&crate::loading_text::get("parsing_character").replace("{character}", character));
         let character_asset = parse_model(&character_bytes, "model")
             .map_err(|err| format!("{character_path}: {err}"))?;
         let path_target_ms = explicit_playback

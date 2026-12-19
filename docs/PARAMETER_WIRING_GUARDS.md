@@ -4,15 +4,13 @@
 
 ## 三层覆盖
 
-1. **编译期映射门槛：73 个字段。** `KartRuntimeParameters` 的 69 个字段在 `write_kart_driving_parameters` 中逐项完整解构；另有 `CollisionFootprintParameters` 的 2 个碰撞外形字段和 `KartMappedDrivingParameters` 的 2 个车型映射字段。解构不使用 `..`，新增成员必须被接入或以有原因的局部绑定明确排除。
+1. **编译期映射门槛：73 个字段。** `KartRuntimeParameters` 的 68 个字段在 `write_kart_driving_parameters` 中逐项完整解构；另有 `CollisionFootprintParameters` 的 2 个碰撞外形字段和 `KartMappedDrivingParameters` 的 3 个车型映射字段。解构不使用 `..`，新增成员必须被接入或以有原因的局部绑定明确排除。
 2. **原版字段清单：48 个 BodyParam 字段 + 25 个速度基准列。** 测试从 P872、P1141/P1616、P2626 的仓库 JSON 快照收集 48 个实际字段，并扫描全部 25 个速度基准列；未知字段失败。三个 `add*` 速度基准列明确列为范围外字段。覆盖表还登记审计报告中未出现在这些快照里的 23 个驾驶字段，包括双喷车型位、赋能字段、车型映射和 P3563 碰撞尺寸。
-3. **灵敏度：58 个运行时参数场景 + 2 个碰撞尺寸场景。** 每个场景从相同的参数行开始，只改变一个值，再执行固定输入的无头 Kart 内核；包括加速、滑行、倒车、抓地／滑移制动、转向、起漂、漂移集气、氮气、瞬加、墙撞补气、双喷分类及碰撞盒。已接通字段都有敏感场景，相关输出不变则测试失败。抗撞和尾流待消费端合入后再加入双车碰撞及跟车场景。
+3. **灵敏度：58 个运行时参数场景 + 2 个碰撞尺寸场景。** 每个场景从相同的参数行开始，只改变一个值，再执行固定输入的无头 Kart 内核；包括加速、滑行、倒车、抓地／滑移制动、转向、起漂、漂移集气、氮气、瞬加、墙撞补气、双喷分类及碰撞盒。已接通字段都有敏感场景，相关输出不变则测试失败。另外，渲染器测试覆盖普通和充能双车碰撞的冲量差异，以及跟车进入、离开尾流区间时的纵向力变化。
 
-## 当前待合入项
+## 逐车抗撞与尾流
 
-清单已对齐先合入的 `fix/param-field-wiring@1838ab0`：`startForwardAccelSpeed`、`footprintExtent0`、`footprintExtent1` 标为已接通，并分别有起步和碰撞盒灵敏度场景。本分支必须在该修复之后合入。当前清单剩 3 个 `RepairPending` 项：`antiCollideBalance`、`chargeAntiCollideBalance`、`draftMulAccelFactor`，由 `fix/per-kart-driving-wiring` 添加最终消费者。
-
-合入 `fix/per-kart-driving-wiring` 后，删除 `BODY_PARAM_FIELD_COVERAGE` 中 anti／chargeAnti／draft 三条修复中标记，把 `write_kart_driving_parameters` 解构里的 `_repair_pending_anti_collide`、`_repair_pending_charge_anti_collide`、`_repair_pending_draft` 改为真实写入，并把待修数量断言从 3 改为 0。改动位于 `crates/resources/src/parameter_wiring.rs` 和 `crates/runtime/src/host/bootstrap.rs`。
+普通抗撞、充能抗撞和尾流倍率均进入运行时参数包，已知待接项为零。尾流测试同时覆盖车型门控和停止跟车后的倍率复位。
 
 审计首轮除抗撞和尾流外，还发现 `DriftGaguePreservePercent` 的原始大写 D 键未读、`steerLeanFactor` 的基准分量被固定值覆盖、起步力未随改装重算、P3563 两个碰撞外形字段缺失，以及 `dualBoosterSetAuto` 未进入 Kart。漂移保气、转向倾斜和双喷车型位在本分支接通；起步重算和 P3563 尺寸来源由 `fix/param-field-wiring@1838ab0` 修复，本分支为它们提供灵敏度保护。
 

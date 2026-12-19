@@ -85,16 +85,16 @@ impl Catalog {
         region: Region,
         progress: &mut dyn FnMut(&str),
     ) -> Result<Self, String> {
-        progress("正在读取客户端资源包…");
+        progress(crate::loading_text::get("reading_pack"));
         let mut client = Client::open_with_region(directory, region)?;
         let locales = region_order(client.region(), client.region_override().is_some());
 
-        progress("正在扫描赛道、车模和角色资源…");
+        progress(crate::loading_text::get("scanning_assets"));
         let track_ids = client.available_ids(PackKind::Track)?;
         let kart_ids = client.available_ids(PackKind::Kart)?;
         let character_ids = client.available_ids(PackKind::Character)?;
 
-        progress("正在读取比赛名称与载具数据…");
+        progress(crate::loading_text::get("reading_names"));
         let track_names = load_track_names(&mut client, &locales);
         let track_laps = load_track_laps(&mut client);
         let item_names = load_item_names(&mut client, &locales);
@@ -150,7 +150,8 @@ impl Catalog {
     }
 
     pub fn speed_grades(&self) -> Vec<SpeedGrade> {
-        SpeedGrade::available_for_pack(self.modern).into_iter()
+        SpeedGrade::available_for_pack(self.modern)
+            .into_iter()
             .filter(|grade| !self.p2626 || grade.p2626_time_attack())
             .collect()
     }
@@ -225,7 +226,11 @@ impl Catalog {
             return Err(format!("{} selector must not be empty", kind.label()));
         }
         if let (AssetKind::Track, Some((track, variant))) = (kind, query.split_once(':')) {
-            if variant.is_empty() || !variant.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-') {
+            if variant.is_empty()
+                || !variant
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+            {
                 return Err(format!("Invalid track model stem {variant:?}"));
             }
             let track = self.resolve(kind, track)?;
@@ -239,23 +244,43 @@ impl Catalog {
             return Ok(entry.id.clone());
         }
         if self.p2626 && kind == AssetKind::Kart {
-            let mut matches = entries.iter()
-                .filter(|entry| entry.id.rsplit('/').next().is_some_and(|id| id.eq_ignore_ascii_case(query))
-                    || entry.name.as_deref().is_some_and(|name| name.eq_ignore_ascii_case(query)));
+            let mut matches = entries.iter().filter(|entry| {
+                entry
+                    .id
+                    .rsplit('/')
+                    .next()
+                    .is_some_and(|id| id.eq_ignore_ascii_case(query))
+                    || entry
+                        .name
+                        .as_deref()
+                        .is_some_and(|name| name.eq_ignore_ascii_case(query))
+            });
             if let Some(entry) = matches.next() {
                 if let Some(other) = matches.next() {
-                    return Err(format!("ambiguous P2626 kart {query:?}; choose {} or {}", entry.id, other.id));
+                    return Err(format!(
+                        "ambiguous P2626 kart {query:?}; choose {} or {}",
+                        entry.id, other.id
+                    ));
                 }
                 return Ok(entry.id.clone());
             }
         }
         if self.p3563 && kind == AssetKind::Kart {
-            let ids: Vec<_> = entries.iter()
-                .filter(|entry| entry.name.as_deref().is_some_and(|name| name.eq_ignore_ascii_case(query)))
+            let ids: Vec<_> = entries
+                .iter()
+                .filter(|entry| {
+                    entry
+                        .name
+                        .as_deref()
+                        .is_some_and(|name| name.eq_ignore_ascii_case(query))
+                })
                 .map(|entry| entry.id.as_str())
                 .collect();
             if ids.len() > 1 {
-                return Err(format!("ambiguous P3563 kart name {query:?}; choose an asset ID: {}", ids.join(", ")));
+                return Err(format!(
+                    "ambiguous P3563 kart name {query:?}; choose an asset ID: {}",
+                    ids.join(", ")
+                ));
             }
         }
         if let Some(entry) = entries.iter().find(|entry| {
@@ -511,7 +536,10 @@ fn load_track_names(client: &mut Client<'_>, locales: &[String]) -> HashMap<Stri
     names
 }
 
-pub(crate) fn load_item_names(client: &mut Client<'_>, locales: &[String]) -> HashMap<(String, String), String> {
+pub(crate) fn load_item_names(
+    client: &mut Client<'_>,
+    locales: &[String],
+) -> HashMap<(String, String), String> {
     let Some(root) = read_first_document(client, &item_list_candidates(locales)) else {
         return HashMap::new();
     };
@@ -559,9 +587,7 @@ impl PaintTable {
                 ActorPaint {
                     primary: base,
                     highlight: high,
-                    rank: attr(color, "rank")
-                        .and_then(parse_argb)
-                        .unwrap_or(base),
+                    rank: attr(color, "rank").and_then(parse_argb).unwrap_or(base),
                 },
             );
         }
@@ -612,9 +638,7 @@ impl PaintTable {
     }
 
     pub(crate) fn color_id(&self, kind: AssetKind, id: &str) -> Option<u32> {
-        self.actors
-            .get(&(kind, id.to_ascii_lowercase()))
-            .copied()
+        self.actors.get(&(kind, id.to_ascii_lowercase())).copied()
     }
 }
 
@@ -911,15 +935,34 @@ mod tests {
 
     #[test]
     fn p2626_namespaces_and_speed_offers_are_distinct() {
-        let kart = |id: &str| AssetEntry { id: id.into(), name: None };
+        let kart = |id: &str| AssetEntry {
+            id: id.into(),
+            name: None,
+        };
         let catalog = Catalog {
             p2626: true,
-            ..test_catalog(vec![], vec![kart("kart/test"), kart("kart_/test"), kart("kart/stock")], vec![])
+            ..test_catalog(
+                vec![],
+                vec![kart("kart/test"), kart("kart_/test"), kart("kart/stock")],
+                vec![],
+            )
         };
-        assert!(catalog.resolve(AssetKind::Kart, "test").unwrap_err().contains("ambiguous"));
-        assert_eq!(catalog.resolve(AssetKind::Kart, "kart/test").unwrap(), "kart/test");
-        assert_eq!(catalog.resolve(AssetKind::Kart, "kart_/test").unwrap(), "kart_/test");
-        assert_eq!(catalog.resolve(AssetKind::Kart, "stock").unwrap(), "kart/stock");
+        assert!(catalog
+            .resolve(AssetKind::Kart, "test")
+            .unwrap_err()
+            .contains("ambiguous"));
+        assert_eq!(
+            catalog.resolve(AssetKind::Kart, "kart/test").unwrap(),
+            "kart/test"
+        );
+        assert_eq!(
+            catalog.resolve(AssetKind::Kart, "kart_/test").unwrap(),
+            "kart_/test"
+        );
+        assert_eq!(
+            catalog.resolve(AssetKind::Kart, "stock").unwrap(),
+            "kart/stock"
+        );
         assert_eq!(catalog.default_speed(), SpeedGrade::Standard);
         assert_eq!(catalog.speed_grades().len(), 5);
         assert!(catalog.resolve_speed(Some("s4")).is_err());
@@ -927,21 +970,37 @@ mod tests {
 
     #[test]
     fn p3563_kart_display_names_do_not_hide_distinct_asset_ids() {
-        let entry = |id: &str, name: &str| AssetEntry { id: id.into(), name: Some(name.into()) };
+        let entry = |id: &str, name: &str| AssetEntry {
+            id: id.into(),
+            name: Some(name.into()),
+        };
         let mut catalog = Catalog {
             p3563: true,
-            ..test_catalog(vec![], vec![
-                entry("taegeukV1", "赛博银翼 V1"),
-                entry("taegeukV1_zz", "赛博银翼 V1"),
-                entry("whiteKnightV1", "光明骑士 V1"),
-            ], vec![])
+            ..test_catalog(
+                vec![],
+                vec![
+                    entry("taegeukV1", "赛博银翼 V1"),
+                    entry("taegeukV1_zz", "赛博银翼 V1"),
+                    entry("whiteKnightV1", "光明骑士 V1"),
+                ],
+                vec![],
+            )
         };
         let error = catalog.resolve(AssetKind::Kart, "赛博银翼 V1").unwrap_err();
         assert!(error.contains("taegeukV1, taegeukV1_zz"), "{error}");
-        assert_eq!(catalog.resolve(AssetKind::Kart, "TAEGEUKV1_ZZ").unwrap(), "taegeukV1_zz");
-        assert_eq!(catalog.resolve(AssetKind::Kart, "光明骑士 V1").unwrap(), "whiteKnightV1");
+        assert_eq!(
+            catalog.resolve(AssetKind::Kart, "TAEGEUKV1_ZZ").unwrap(),
+            "taegeukV1_zz"
+        );
+        assert_eq!(
+            catalog.resolve(AssetKind::Kart, "光明骑士 V1").unwrap(),
+            "whiteKnightV1"
+        );
         catalog.p3563 = false;
-        assert_eq!(catalog.resolve(AssetKind::Kart, "赛博银翼 V1").unwrap(), "taegeukV1");
+        assert_eq!(
+            catalog.resolve(AssetKind::Kart, "赛博银翼 V1").unwrap(),
+            "taegeukV1"
+        );
     }
 
     #[test]
