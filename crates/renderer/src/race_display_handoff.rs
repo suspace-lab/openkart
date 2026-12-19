@@ -10,13 +10,17 @@ use serde::{Deserialize, Serialize};
 mod notice_card;
 pub use notice_card::{NoticeLine, NoticeRectangle, RaceNoticeCard};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(
     tag = "event",
     rename_all = "camelCase",
     rename_all_fields = "camelCase"
 )]
 pub enum RaceDisplayEvent {
+    /// Update the single transient notice title shown while a race loads.
+    LoadingStatus {
+        message: String,
+    },
     /// Opt into the managed entry prompt and stop the old simulation before
     /// requesting exclusive resources. The old presentation stays retained.
     BeginEntry {
@@ -257,6 +261,7 @@ pub struct NormalRaceDisplay {
     last_draw_request_wall_ms: Option<f64>,
     last_held_wall_ms: Option<f64>,
     finish: FinishPresentation,
+    loading_status: Option<String>,
 }
 
 impl NormalRaceDisplay {
@@ -281,7 +286,13 @@ impl NormalRaceDisplay {
             last_draw_request_wall_ms: None,
             last_held_wall_ms: None,
             finish: FinishPresentation::default(),
+            loading_status: None,
         }
+    }
+
+    /// The most recent loading status, if one has been published.
+    pub fn loading_status(&self) -> Option<&str> {
+        self.loading_status.as_deref()
     }
 
     pub fn plan(&self) -> RaceDisplayPlan {
@@ -455,7 +466,7 @@ impl NormalRaceDisplay {
         let mut release_candidate = false;
         let previous = self.plan();
         let can_draw = matches!(previous.action, RaceDisplayAction::Draw { .. });
-        let event = match (event, previous.prompt) {
+        let event = match (event.clone(), previous.prompt) {
             (
                 PromptInput { intent: RaceDisplayPromptIntent::Accept },
                 Some(RaceDisplayPrompt::RetryOrLeave),
@@ -464,6 +475,7 @@ impl NormalRaceDisplay {
             _ => event,
         };
         match event {
+            LoadingStatus { message } => self.loading_status = Some(message),
             FocusChanged { focused } => self.focused = focused,
             VisibilityChanged { visible } => self.visible = visible,
             BeginEntry {
@@ -487,6 +499,7 @@ impl NormalRaceDisplay {
             ResourcesReady { attempt }
                 if self.entry == Entry::Loading && attempt == self.attempt =>
             {
+                self.loading_status = None;
                 self.entry = Entry::Entering;
             }
             ResourceFailed { attempt, retryable }
@@ -700,13 +713,13 @@ mod tests {
             intent: RaceDisplayPromptIntent::Accept,
         };
         display.event(FocusChanged { focused: false });
-        assert_eq!(display.event(enter).plan.action, Wait);
+        assert_eq!(display.event(enter.clone()).plan.action, Wait);
         assert_eq!(display.event(RetryResources).plan.action, Wait);
         assert_eq!(display.plan().prompt_accept_text, Some("Retry"));
         assert_eq!(display.plan().prompt_dismiss_text, Some("Leave race"));
         display.event(FocusChanged { focused: true });
         assert_eq!(
-            display.event(enter).plan.action,
+            display.event(enter.clone()).plan.action,
             LoadResources { attempt: 2 }
         );
         display.event(ResourceFailed {
@@ -943,7 +956,7 @@ mod tests {
         let begin = BeginEntry {
             previous_owns_simulation: true,
         };
-        let opening = display.event(begin);
+        let opening = display.event(begin.clone());
         assert!(opening.release_previous_simulation && !opening.release_previous);
         assert_eq!(opening.plan.backdrop, RaceBackdrop::RetainPrevious);
         assert!(!display.event(begin).release_previous_simulation);
@@ -1136,6 +1149,26 @@ mod tests {
         );
         assert_eq!(recovered.plan.backdrop, RaceBackdrop::RetainPrevious);
         assert!(display.event(FramePresented).release_previous);
+    }
+
+    #[test]
+    fn loading_status_replaces_the_previous_title_and_clears_when_ready() {
+        let mut display = NormalRaceDisplay::new(false);
+        display.event(BeginEntry {
+            previous_owns_simulation: false,
+        });
+        display.event(LoadingStatus {
+            message: "正在读取客户端资源包…".into(),
+        });
+        assert_eq!(display.loading_status(), Some("正在读取客户端资源包…"));
+
+        display.event(LoadingStatus {
+            message: "正在解析赛道 village_R01…".into(),
+        });
+        assert_eq!(display.loading_status(), Some("正在解析赛道 village_R01…"));
+
+        display.event(ResourcesReady { attempt: 1 });
+        assert_eq!(display.loading_status(), None);
     }
 
     #[test]

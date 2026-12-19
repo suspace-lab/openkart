@@ -75,13 +75,26 @@ impl Catalog {
     }
 
     pub fn load_with_region(directory: &Path, region: Region) -> Result<Self, String> {
+        Self::load_with_region_and_progress(directory, region, &mut |_| {})
+    }
+
+    /// Load the asset catalog while reporting concise stages to a caller-owned
+    /// loading display. Messages contain asset IDs, never local filesystem paths.
+    pub fn load_with_region_and_progress(
+        directory: &Path,
+        region: Region,
+        progress: &mut dyn FnMut(&str),
+    ) -> Result<Self, String> {
+        progress("正在读取客户端资源包…");
         let mut client = Client::open_with_region(directory, region)?;
         let locales = region_order(client.region(), client.region_override().is_some());
 
+        progress("正在扫描赛道、车模和角色资源…");
         let track_ids = client.available_ids(PackKind::Track)?;
         let kart_ids = client.available_ids(PackKind::Kart)?;
         let character_ids = client.available_ids(PackKind::Character)?;
 
+        progress("正在读取比赛名称与载具数据…");
         let track_names = load_track_names(&mut client, &locales);
         let track_laps = load_track_laps(&mut client);
         let item_names = load_item_names(&mut client, &locales);

@@ -8,7 +8,8 @@ use config::{
     CliOverrides, InitOptions, ResolvedConfig,
 };
 use openkart_runtime::{
-    AntialiasingMode, AssetEntry, AssetKind, Catalog, DesktopOptions, Race, RaceOptions, Region,
+    AntialiasingMode, AssetEntry, AssetKind, Catalog, DesktopOptions, GhostMode, Race, RaceMode,
+    RaceOptions, Region, SpeedGrade,
 };
 use std::path::{Path, PathBuf};
 
@@ -371,52 +372,33 @@ fn run_race(config_flag: Option<&Path>, args: RunArgs) -> Result<(), String> {
     let antialiasing = request.video.antialiasing.ensure_supported()?;
     request.audio.ensure_supported()?;
     let client = request.client.clone().ok_or_else(no_client_error)?;
-    let catalog = Catalog::load_with_region(&client, request.region)
-        .map_err(|err| format!("cannot read local pack {}: {err}", client.display()))?;
-    let track = select_asset(
-        &catalog,
-        AssetKind::Track,
-        request.track.as_deref(),
-        &client,
-    )?;
-    let kart = select_asset(&catalog, AssetKind::Kart, request.kart.as_deref(), &client)?;
-    let character = select_asset(
-        &catalog,
-        AssetKind::Character,
-        request.character.as_deref(),
-        &client,
-    )?;
-    let speed = catalog.resolve_speed(request.speed.map(|grade| grade.as_str()))?;
-    let laps = request.laps.unwrap_or_else(|| catalog.default_laps(&track));
-    let equipment = args.race_equipment.as_ref().map(|path| {
-        let bytes = std::fs::read(path).map_err(|err| format!("{}: {err}", path.display()))?;
-        serde_json::from_slice(&bytes).map_err(|err| format!("{}: {err}", path.display()))
-    }).transpose()?;
-    let mut race = Race::load_with_race_inputs(
-        &client,
-        &track,
-        &kart,
-        &character,
-        RaceOptions {
-            laps,
-            speed,
-            mode,
-            ghost: request.ghost.clone(),
-        },
-        request.region,
-        equipment,
-        args.p872_stock.as_deref(),
-    )?;
-    if let Some(warning) = race.physics_warning() {
-        eprintln!("openkart: warning: {warning}");
-    }
-    if let Some(id) = args.rider_color {
-        let paint = catalog.palette_color(id)
-            .ok_or_else(|| format!("rider color {id} is unavailable in this client pack"))?;
-        race.set_rider_paint(paint);
-        race.set_rider_color_id(id);
-    }
+    let region = request.region;
+    let track = request.track.clone();
+    let kart = request.kart.clone();
+    let character = request.character.clone();
+    let speed = request.speed;
+    let laps = request.laps;
+    let ghost = request.ghost.clone();
+    let rider_color = args.rider_color;
+    let equipment_path = args.race_equipment;
+    let p872_stock_path = args.p872_stock;
     let summary = if args.headless {
+        let mut progress = |_: &str| {};
+        let race = load_race(
+            client,
+            region,
+            track,
+            kart,
+            character,
+            speed,
+            laps,
+            mode,
+            ghost,
+            rider_color,
+            equipment_path,
+            p872_stock_path,
+            &mut progress,
+        )?;
         race.run_headless(args.ticks.unwrap_or(300))?
     } else {
         let controls = request.controls.active_bindings()?;
@@ -425,27 +407,107 @@ fn run_race(config_flag: Option<&Path>, args: RunArgs) -> Result<(), String> {
             Antialiasing::Fxaa => AntialiasingMode::Fxaa,
             Antialiasing::Smaa => AntialiasingMode::Smaa,
         };
-        race.run_desktop_with_options(
-            DesktopOptions {
-                width: request.video.width,
-                height: request.video.height,
-                fullscreen: request.video.fullscreen,
-                antialiasing,
-                boost_blur: request.video.boost_blur,
-                adaptive_fov: request.video.adaptive_fov,
-                z7_head_effect: request.video.z7_head_effect,
-                display_filter: request.video.display_filter,
-                controls,
-                audio: request.audio.clone(),
-            },
-            args.screenshot,
-        )?
+        let options = DesktopOptions {
+            width: request.video.width,
+            height: request.video.height,
+            fullscreen: request.video.fullscreen,
+            antialiasing,
+            boost_blur: request.video.boost_blur,
+            adaptive_fov: request.video.adaptive_fov,
+            z7_head_effect: request.video.z7_head_effect,
+            display_filter: request.video.display_filter,
+            controls,
+            audio: request.audio.clone(),
+        };
+        let screenshot = args.screenshot;
+        let loader = move |progress: &mut dyn FnMut(&str)| {
+            load_race(
+                client,
+                region,
+                track,
+                kart,
+                character,
+                speed,
+                laps,
+                mode,
+                ghost,
+                rider_color,
+                equipment_path,
+                p872_stock_path,
+                progress,
+            )
+        };
+        Race::run_desktop_with_loader(options, screenshot, loader)?
     };
     println!(
         "{}",
         serde_json::to_string(&summary).map_err(|err| err.to_string())?
     );
     Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn load_race(
+    client: PathBuf,
+    region: Region,
+    track_override: Option<String>,
+    kart_override: Option<String>,
+    character_override: Option<String>,
+    speed_override: Option<SpeedGrade>,
+    laps_override: Option<u32>,
+    mode: RaceMode,
+    ghost: GhostMode,
+    rider_color: Option<u32>,
+    equipment_path: Option<PathBuf>,
+    p872_stock_path: Option<PathBuf>,
+    progress: &mut dyn FnMut(&str),
+) -> Result<Race, String> {
+    let catalog = Catalog::load_with_region_and_progress(&client, region, progress)
+        .map_err(|err| format!("cannot read local pack {}: {err}", client.display()))?;
+    let track = select_asset(&catalog, AssetKind::Track, track_override.as_deref(), &client)?;
+    let kart = select_asset(&catalog, AssetKind::Kart, kart_override.as_deref(), &client)?;
+    let character = select_asset(
+        &catalog,
+        AssetKind::Character,
+        character_override.as_deref(),
+        &client,
+    )?;
+    let speed = catalog.resolve_speed(speed_override.map(|grade| grade.as_str()))?;
+    let laps = laps_override.unwrap_or_else(|| catalog.default_laps(&track));
+    let equipment = equipment_path
+        .as_ref()
+        .map(|path| {
+            let bytes = std::fs::read(path).map_err(|err| format!("{}: {err}", path.display()))?;
+            serde_json::from_slice(&bytes).map_err(|err| format!("{}: {err}", path.display()))
+        })
+        .transpose()?;
+    let mut race = Race::load_with_race_inputs_and_progress(
+        &client,
+        &track,
+        &kart,
+        &character,
+        RaceOptions {
+            laps,
+            speed,
+            mode,
+            ghost,
+        },
+        region,
+        equipment,
+        p872_stock_path.as_deref(),
+        progress,
+    )?;
+    if let Some(warning) = race.physics_warning() {
+        eprintln!("openkart: warning: {warning}");
+    }
+    if let Some(id) = rider_color {
+        let paint = catalog
+            .palette_color(id)
+            .ok_or_else(|| format!("rider color {id} is unavailable in this client pack"))?;
+        race.set_rider_paint(paint);
+        race.set_rider_color_id(id);
+    }
+    Ok(race)
 }
 
 fn select_asset(

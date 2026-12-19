@@ -4,26 +4,48 @@
 use ab_glyph::{point, Font, FontVec, ScaleFont};
 use openkart_native_ui::quads;
 use openkart_renderer::{
-    race_display_handoff::{NormalRaceDisplay, RaceDisplayPlan},
+    race_display_handoff::{NormalRaceDisplay, RaceDisplayNotice, RaceDisplayPlan},
     race_frame_presentation::FramePass,
     BevyRenderer, RuntimeError,
 };
 use std::path::Path;
 
 fn system_font() -> Result<FontVec, RuntimeError> {
-    let windows_fonts =
-        std::env::var_os("WINDIR").map(|path| Path::new(&path).join("Fonts/segoeui.ttf"));
+    let windows_fonts = std::env::var_os("WINDIR").map(|path| Path::new(&path).join("Fonts"));
     let font = [
-        windows_fonts.as_deref(),
-        Some(Path::new("/System/Library/Fonts/Helvetica.ttc")),
-        Some(Path::new("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf")),
+        windows_fonts.as_deref().map(|path| path.join("msyh.ttc")),
+        windows_fonts.as_deref().map(|path| path.join("segoeui.ttf")),
+        Some(Path::new("/System/Library/Fonts/Supplemental/Arial Unicode.ttf").to_path_buf()),
+        Some(Path::new("/System/Library/Fonts/STHeiti Medium.ttc").to_path_buf()),
         Some(Path::new(
-            "/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf",
-        )),
+            "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+        )
+        .to_path_buf()),
+        Some(Path::new(
+            "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+        )
+        .to_path_buf()),
+        Some(Path::new("/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc").to_path_buf()),
+        Some(Path::new("/System/Library/Fonts/Helvetica.ttc").to_path_buf()),
+        Some(Path::new("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf").to_path_buf()),
+        Some(
+            Path::new("/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf")
+                .to_path_buf(),
+        ),
     ]
     .into_iter()
     .flatten()
-    .find_map(|path| FontVec::try_from_vec(std::fs::read(path).ok()?).ok());
+    .find_map(|path| {
+        let bytes = std::fs::read(path).ok()?;
+        (0..8).find_map(|index| {
+            let font = FontVec::try_from_vec_and_index(bytes.clone(), index).ok()?;
+            let scaled = font.as_scaled(16.);
+            "正在读取客户端资源包扫描赛道车模和角色资源比赛名称与载具数据打开解析贴图生成比赛场景音频已就绪部分不可用编译着色器图形加载失败详细错误信息见终端已等待秒…"
+                .chars()
+                .all(|ch| scaled.glyph_id(ch).0 != 0)
+                .then_some(font)
+        })
+    });
     font.ok_or_else(|| RuntimeError::from("No system font for the in-window race notice"))
 }
 
@@ -65,11 +87,36 @@ fn line(font: &FontVec, text: &str, px: f32) -> ([u32; 2], Vec<u8>) {
     ([width, height], rgba)
 }
 
+fn fitted_title(
+    font: &FontVec,
+    text: &str,
+    preferred_px: f32,
+    max_width: u32,
+) -> ([u32; 2], Vec<u8>) {
+    let mut title = text.to_owned();
+    let min_font_px = (preferred_px * 0.72).max(1.);
+    let mut font_px = preferred_px;
+    let (mut size, mut pixels) = line(font, &title, font_px);
+    while size[0] > max_width && font_px > min_font_px {
+        font_px = (font_px * 0.9).max(min_font_px);
+        (size, pixels) = line(font, &title, font_px);
+    }
+    while size[0] > max_width && title.chars().count() > 1 {
+        let mut shortened = title.trim_end_matches('…').to_owned();
+        shortened.pop();
+        shortened.push('…');
+        title = shortened;
+        (size, pixels) = line(font, &title, font_px);
+    }
+    (size, pixels)
+}
+
 pub(super) fn draw(
     renderer: &mut BevyRenderer,
     [width, height]: [u32; 2],
     plan: RaceDisplayPlan,
     backdrop: Option<u32>,
+    status: Option<&str>,
     capture: Option<&Path>,
 ) -> Result<bool, RuntimeError> {
     if renderer.gpu_lost() {
@@ -121,7 +168,39 @@ pub(super) fn draw(
         for rectangle in card.rectangles {
             quad(white, rectangle.rect, rectangle.color);
         }
-        for text in std::iter::once(card.title).chain(card.hint) {
+        let loading_title = matches!(
+            plan.notice,
+            Some(
+                RaceDisplayNotice::Loading
+                    | RaceDisplayNotice::RetryResources
+                    | RaceDisplayNotice::ResourceError
+                    | RaceDisplayNotice::GraphicsError
+            )
+        );
+        let title = if loading_title {
+            status.unwrap_or(card.title.text)
+        } else {
+            card.title.text
+        };
+        let scale = (w / 800.).min(h / 450.);
+        let title_max_width = (card.rectangles[0].rect[2] - 48. * scale).max(1.) as u32;
+        let (title_size, title_pixels) =
+            fitted_title(&font, title, card.title.font_px, title_max_width);
+        let title_image =
+            renderer.port_image(title_size[0], title_size[1], &sampler, &title_pixels, false)?;
+        images.push(title_image);
+        let [title_w, title_h] = [f64::from(title_size[0]), f64::from(title_size[1])];
+        quad(
+            title_image,
+            [
+                card.title.center[0] - title_w / 2.,
+                card.title.center[1] - title_h / 2.,
+                title_w,
+                title_h,
+            ],
+            card.title.color,
+        );
+        if let Some(text) = card.hint {
             let ([iw, ih], pixels) = line(&font, text.text, text.font_px);
             let image = renderer.port_image(iw, ih, &sampler, &pixels, false)?;
             images.push(image);

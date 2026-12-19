@@ -3,30 +3,30 @@
 //! `WorldScene` over `BevyRenderer`.
 use super::{DesktopOptions, Outcome, Race, Summary, TICK_MS};
 use crate::{
+    AudioConfig,
     assets::Client,
     host::{
-        action,
+        AudioEngine, InputEdge, NativeSession, TimedInputEdge, VideoSettings, WorldScene, action,
         bootstrap::bootstrap_race,
         ghost::BestRecorder,
         session::SimulationClock,
-        world::{track_texture_directories, ViewportMetrics},
-        AudioEngine, InputEdge, NativeSession, TimedInputEdge, VideoSettings, WorldScene,
+        world::{ViewportMetrics, track_texture_directories},
     },
-    AudioConfig,
 };
 use openkart_race_hud::finish::FinishStage;
 use openkart_race_hud::presentation::{PauseCommand, PauseIntent, PauseKeyboard, PausePointer};
 use openkart_renderer::{
+    BevyGpuReplacement, BevyRenderer,
     race_display_handoff::{
         FixedRaceDraw, NormalRaceDisplay, RaceBackdrop, RaceDisplayAction, RaceDisplayEvent,
         RaceDisplayPrompt, RaceDisplayPromptIntent, RaceDisplayUpdate,
     },
-    BevyGpuReplacement, BevyRenderer,
 };
 use std::{
     collections::HashSet,
     path::PathBuf,
-    sync::Arc,
+    sync::{Arc, mpsc},
+    thread,
     time::{Duration, Instant},
 };
 use winit::{
@@ -58,54 +58,42 @@ fn sanitized_scale_factor(scale_factor: f64) -> f64 {
 }
 
 pub(super) fn run(
-    mut race: Race,
+    race: Race,
     options: DesktopOptions,
     screenshot: Option<PathBuf>,
 ) -> Result<Summary, String> {
-    let assets = race.visuals.take().ok_or("Missing desktop race assets")?;
-    let capture_script = CaptureScript::from_env(screenshot.is_some())?;
-    let mut app = Desktop {
-        race,
-        assets: Some(assets),
-        session: None,
-        entry_renderer: None,
-        world: None,
-        window: None,
-        input: DesktopInput::new(options.controls),
-        logical_size: [options.width, options.height],
-        physical_size: [options.width, options.height],
-        scale_factor: 1.0,
-        fullscreen: options.fullscreen,
-        video: VideoSettings {
-            antialiasing: options.antialiasing,
-            boost_blur: options.boost_blur,
-            adaptive_fov: options.adaptive_fov,
-            z7_head_effect: options.z7_head_effect,
-            display_filter: options.display_filter,
-        },
-        audio_config: options.audio,
-        audio: None,
-        audio_reset_pending: false,
-        screenshot,
-        capture_script,
-        last_wall: Instant::now(),
-        display: NormalRaceDisplay::new(false),
-        clock: SimulationClock::new(),
-        ticks: 0,
-        occluded: false,
-        ghost_recorder: None,
-        pointer: None,
-        pause_pointer: PausePointer::default(),
-        pause_keyboard: PauseKeyboard::default(),
-        pause_key: None,
-        failure: None,
-        display_title: None,
-        painted_notice: None,
-        capture_retry_pending: false,
-        settlement_complete: false,
-        released_observation: None,
-        result: None,
-    };
+    let app = Desktop::new(Some(race), options, screenshot, None)?;
+    run_app(app)
+}
+
+enum LoadingMessage {
+    Progress(String),
+    Ready(Result<Race, String>),
+}
+
+pub(super) fn run_with_loader<F>(
+    loader: F,
+    options: DesktopOptions,
+    screenshot: Option<PathBuf>,
+) -> Result<Summary, String>
+where
+    F: FnOnce(&mut dyn FnMut(&str)) -> Result<Race, String> + Send + 'static,
+{
+    let (sender, receiver) = mpsc::channel();
+    thread::spawn(move || {
+        let progress_sender = sender.clone();
+        let mut report = move |message: &str| {
+            let _ = progress_sender.send(LoadingMessage::Progress(message.to_owned()));
+        };
+        let result = loader(&mut report);
+        let _ = sender.send(LoadingMessage::Ready(result));
+    });
+    let mut app = Desktop::new(None, options, screenshot, Some(receiver))?;
+    app.set_loading_status("正在读取客户端资源包…");
+    run_app(app)
+}
+
+fn run_app(mut app: Desktop) -> Result<Summary, String> {
     let event_loop = EventLoop::new().map_err(|err| err.to_string())?;
     event_loop
         .run_app(&mut app)
@@ -113,8 +101,10 @@ pub(super) fn run(
     if let Some(result) = app.result {
         return result;
     }
-    let summary = app.build_summary(Outcome::Quit);
-    Ok(summary)
+    match app.race.as_ref() {
+        Some(_) => Ok(app.build_summary(Outcome::Quit)),
+        None => Err("Race loading did not complete".into()),
+    }
 }
 
 const ACTION_SLOTS: [u32; 8] = [
@@ -212,7 +202,9 @@ impl DesktopInput {
     }
 
     fn take_edges_through(&mut self, time_ms: f64) -> Vec<TimedInputEdge> {
-        let ready = self.pending_edges.partition_point(|edge| edge.event_at_ms <= time_ms);
+        let ready = self
+            .pending_edges
+            .partition_point(|edge| edge.event_at_ms <= time_ms);
         self.pending_edges.drain(..ready).collect()
     }
 
@@ -222,7 +214,8 @@ impl DesktopInput {
 }
 
 struct Desktop {
-    race: Race,
+    race: Option<Race>,
+    loading_events: Option<mpsc::Receiver<LoadingMessage>>,
     assets: Option<super::VisualAssets>,
     session: Option<NativeSession<BevyRenderer>>,
     entry_renderer: Option<BevyRenderer>,
@@ -241,6 +234,9 @@ struct Desktop {
     capture_script: CaptureScript,
     last_wall: Instant,
     display: NormalRaceDisplay,
+    loading_status_text: Option<String>,
+    loading_stage_started: Instant,
+    loading_wait_seconds: u64,
     clock: SimulationClock,
     ticks: u32,
     occluded: bool,
@@ -254,7 +250,11 @@ struct Desktop {
     painted_notice: Option<(
         openkart_renderer::race_display_handoff::RaceDisplayNotice,
         [u32; 2],
+        Option<String>,
     )>,
+    loading_capture_pending: bool,
+    loading_stage_capture_enabled: bool,
+    captured_loading_stages: HashSet<&'static str>,
     capture_retry_pending: bool,
     settlement_complete: bool,
     released_observation: Option<crate::host::FrameObservation>,
@@ -483,7 +483,7 @@ fn display_event(
     event: RaceDisplayEvent,
     diagnostics: bool,
 ) -> RaceDisplayUpdate {
-    let update = display.event(event);
+    let update = display.event(event.clone());
     if diagnostics {
         eprintln!(
             "capture race display event={event:?} {}",
@@ -573,6 +573,167 @@ impl Desktop {
         Ok(None)
     }
 
+    fn new(
+        mut race: Option<Race>,
+        options: DesktopOptions,
+        screenshot: Option<PathBuf>,
+        loading_events: Option<mpsc::Receiver<LoadingMessage>>,
+    ) -> Result<Self, String> {
+        let assets = match race.as_mut() {
+            Some(race) => Some(race.visuals.take().ok_or("Missing desktop race assets")?),
+            None => None,
+        };
+        let loading_capture_pending = screenshot.is_some();
+        let loading_stage_capture_enabled = screenshot.is_some()
+            && std::env::var_os("OPENKART_CAPTURE_LOADING_STAGES")
+                .is_some_and(|value| value == "1" || value == "true");
+        let capture_script = CaptureScript::from_env(screenshot.is_some())?;
+        Ok(Self {
+            race,
+            loading_events,
+            assets,
+            session: None,
+            entry_renderer: None,
+            world: None,
+            window: None,
+            input: DesktopInput::new(options.controls),
+            logical_size: [options.width, options.height],
+            physical_size: [options.width, options.height],
+            scale_factor: 1.0,
+            fullscreen: options.fullscreen,
+            video: VideoSettings {
+                antialiasing: options.antialiasing,
+                boost_blur: options.boost_blur,
+                adaptive_fov: options.adaptive_fov,
+                z7_head_effect: options.z7_head_effect,
+                display_filter: options.display_filter,
+            },
+            audio_config: options.audio,
+            audio: None,
+            audio_reset_pending: false,
+            screenshot,
+            capture_script,
+            last_wall: Instant::now(),
+            display: NormalRaceDisplay::new(false),
+            loading_status_text: None,
+            loading_stage_started: Instant::now(),
+            loading_wait_seconds: 0,
+            clock: SimulationClock::new(),
+            ticks: 0,
+            occluded: false,
+            ghost_recorder: None,
+            pointer: None,
+            pause_pointer: PausePointer::default(),
+            pause_keyboard: PauseKeyboard::default(),
+            pause_key: None,
+            failure: None,
+            display_title: None,
+            painted_notice: None,
+            loading_capture_pending,
+            loading_stage_capture_enabled,
+            captured_loading_stages: HashSet::new(),
+            capture_retry_pending: false,
+            settlement_complete: false,
+            released_observation: None,
+            result: None,
+        })
+    }
+
+    fn set_loading_status(&mut self, message: impl Into<String>) {
+        let message = message.into();
+        self.loading_status_text = Some(message.clone());
+        self.loading_stage_started = Instant::now();
+        self.loading_wait_seconds = 0;
+        self.publish_loading_status(message);
+    }
+
+    fn set_loading_status_with_renderer(
+        &mut self,
+        message: impl Into<String>,
+        renderer: &mut BevyRenderer,
+    ) {
+        let message = message.into();
+        self.loading_status_text = Some(message.clone());
+        self.loading_stage_started = Instant::now();
+        self.loading_wait_seconds = 0;
+        self.publish_loading_status_with_renderer(message, Some(renderer));
+    }
+
+    fn publish_loading_status(&mut self, message: String) {
+        self.publish_loading_status_with_renderer(message, None);
+    }
+
+    fn publish_loading_status_with_renderer(
+        &mut self,
+        message: String,
+        renderer: Option<&mut BevyRenderer>,
+    ) {
+        let update = display_event(
+            &mut self.display,
+            RaceDisplayEvent::LoadingStatus { message },
+            self.capture_script.ticks > 0,
+        );
+        self.apply_display(update);
+        self.paint_display_notice_with_renderer(renderer);
+        if let Some(window) = &self.window {
+            window.request_redraw();
+        }
+    }
+
+    fn refresh_loading_wait(&mut self) {
+        if self.race.is_some() || self.loading_events.is_none() {
+            return;
+        }
+        let seconds = self.loading_stage_started.elapsed().as_secs();
+        if seconds < 1 || seconds <= self.loading_wait_seconds {
+            return;
+        }
+        self.loading_wait_seconds = seconds;
+        if let Some(message) = self.loading_status_text.as_ref() {
+            self.publish_loading_status(format!("{message}（已等待 {seconds} 秒）"));
+        }
+    }
+
+    fn poll_loading_events(&mut self) {
+        let messages = self
+            .loading_events
+            .as_ref()
+            .map(|receiver| receiver.try_iter().collect::<Vec<_>>())
+            .unwrap_or_default();
+        for message in messages {
+            match message {
+                LoadingMessage::Progress(message) => self.set_loading_status(message),
+                LoadingMessage::Ready(Ok(mut race)) => {
+                    self.loading_events = None;
+                    match race.visuals.take() {
+                        Some(assets) => {
+                            self.assets = Some(assets);
+                            self.race = Some(race);
+                            self.set_loading_status("正在准备比赛场景…");
+                        }
+                        None => self.display_failure(
+                            RaceDisplayEvent::ResourceFailed {
+                                attempt: 1,
+                                retryable: false,
+                            },
+                            "Missing desktop race assets".into(),
+                        ),
+                    }
+                }
+                LoadingMessage::Ready(Err(error)) => {
+                    self.loading_events = None;
+                    self.display_failure(
+                        RaceDisplayEvent::ResourceFailed {
+                            attempt: 1,
+                            retryable: false,
+                        },
+                        error,
+                    );
+                }
+            }
+        }
+    }
+
     fn pause_input(&mut self, intent: PauseIntent) -> Result<Option<Outcome>, String> {
         let plan = self.display.plan();
         if !plan.input_active
@@ -618,9 +779,11 @@ impl Desktop {
     }
 
     fn manual_reset(&mut self) -> Result<(), String> {
-        if !self.session.as_ref().is_some_and(|session| {
-            manual_reset_allowed(session.last.phase, session.last.finished)
-        }) {
+        if !self
+            .session
+            .as_ref()
+            .is_some_and(|session| manual_reset_allowed(session.last.phase, session.last.finished))
+        {
             return Ok(());
         }
         let accepted = self
@@ -699,6 +862,9 @@ impl Desktop {
 
     fn open_candidate(&mut self, attempt: u32) {
         let window = self.window.as_ref().unwrap().clone();
+        if self.entry_renderer.is_none() {
+            self.set_loading_status("正在编译着色器并准备图形设备…");
+        }
         let result = if let Some(renderer) = self.entry_renderer.take() {
             if renderer.gpu_lost() {
                 self.entry_renderer = Some(renderer);
@@ -722,6 +888,11 @@ impl Desktop {
         };
         self.entry_renderer = Some(renderer);
         self.paint_display_notice();
+
+        if self.race.is_none() {
+            return;
+        }
+        self.set_loading_status("正在读取比赛资源包…");
         let renderer = self.entry_renderer.take().unwrap();
 
         let fault = self.capture_script.display_fault;
@@ -739,8 +910,11 @@ impl Desktop {
             );
             return;
         }
-        let directory = self.race.directory.clone();
-        let mut client = match Client::open_with_region(&directory, self.race.region) {
+        let (directory, region) = {
+            let race = self.race.as_ref().expect("race is loaded");
+            (race.directory.clone(), race.region)
+        };
+        let mut client = match Client::open_with_region(&directory, region) {
             Ok(client) => client,
             Err(error) => {
                 self.entry_renderer = Some(renderer);
@@ -805,12 +979,12 @@ impl Desktop {
             .unwrap_or("")
             .to_owned();
 
-        let track_textures = track_texture_directories(
-            client,
-            &track_root,
-            &self.race.ids[0],
-            self.screenshot.is_some(),
-        )?;
+        self.set_loading_status_with_renderer("正在读取赛道贴图…", renderer);
+        let track_id = self.race.as_ref().expect("race is loaded").ids[0].clone();
+        let track_textures =
+            track_texture_directories(client, &track_root, &track_id, self.screenshot.is_some())?;
+        self.set_loading_status_with_renderer("正在生成赛道与比赛场景…", renderer);
+        let race = self.race.as_ref().expect("race is loaded");
         let boot = bootstrap_race(
             renderer,
             client,
@@ -820,26 +994,26 @@ impl Desktop {
             &visuals.kart.graph,
             &track_root,
             &kart_root,
-            self.race.laps,
-            self.race.speed,
-            self.race.mode,
+            race.laps,
+            race.speed,
+            race.mode,
             false,
-            self.race.previous_best_ms,
-            self.race.p872_stock.as_ref(),
-            self.race.equipment.as_ref(),
+            race.previous_best_ms,
+            race.p872_stock.as_ref(),
+            race.equipment.as_ref(),
             Some(&track_textures),
-            !self.race.recording_allowed,
+            !race.recording_allowed,
         )?;
 
-        let ghost_playback = self.race.ghost_playback.clone();
-        let ghost_recorder = if self.race.recording_allowed {
-            Some(BestRecorder::new(
-                self.race.competition.clone(),
-                &self.race.ids[0],
-            ))
-        } else {
-            None
+        let (ghost_playback, ghost_recorder) = {
+            let race = self.race.as_ref().expect("race is loaded");
+            (
+                race.ghost_playback.clone(),
+                race.recording_allowed
+                    .then(|| BestRecorder::new(race.competition.clone(), &race.ids[0])),
+            )
         };
+        self.set_loading_status_with_renderer("正在加载车模、角色和贴图…", renderer);
         let world = WorldScene::load(
             renderer,
             client,
@@ -867,11 +1041,13 @@ impl Desktop {
                 return Err(error);
             }
         };
+        let laps = self.race.as_ref().expect("race is loaded").laps;
+        let track_id = self.race.as_ref().expect("race is loaded").ids[0].clone();
         let mut session = NativeSession::new(
             renderer,
             boot.session,
             boot.race,
-            self.race.laps,
+            laps,
             boot.spawn_position,
             boot.track_scene,
             boot.track_scene_nodes,
@@ -889,9 +1065,10 @@ impl Desktop {
             return Err(error);
         }
 
+        self.set_loading_status_with_renderer("正在加载比赛音频…", &mut session.engine);
         let mut audio = AudioEngine::load(
             client,
-            &self.race.ids[0],
+            &track_id,
             boot.vehicle_presentation["engineSound"]
                 .as_str()
                 .unwrap_or_default(),
@@ -918,18 +1095,28 @@ impl Desktop {
                 eprintln!("course audio unavailable: {err}");
             }
         }
-        match audio.status() {
+        let audio_unavailable = match audio.status() {
             crate::host::audio::AudioStatus::Degraded { assets, device } => {
                 eprintln!("audio degraded: {}", assets.join("; "));
                 if let Some(err) = device {
                     eprintln!("audio output unavailable: {err}");
                 }
+                true
             }
             crate::host::audio::AudioStatus::Unavailable(err) => {
-                eprintln!("audio output unavailable: {err}")
+                eprintln!("audio output unavailable: {err}");
+                true
             }
-            _ => {}
-        }
+            _ => false,
+        };
+        self.set_loading_status_with_renderer(
+            if audio_unavailable {
+                "比赛场景已就绪，音频部分不可用"
+            } else {
+                "比赛场景已就绪…"
+            },
+            &mut session.engine,
+        );
         self.audio = Some(audio);
 
         self.last_wall = Instant::now();
@@ -947,11 +1134,14 @@ impl Desktop {
             .as_ref()
             .map(|session| &session.last)
             .or(self.released_observation.as_ref());
-        self.race.summary_from_observation(
-            outcome,
-            observation.unwrap_or(&crate::host::FrameObservation::default()),
-            self.ticks,
-        )
+        self.race
+            .as_ref()
+            .expect("race summary requires a loaded race")
+            .summary_from_observation(
+                outcome,
+                observation.unwrap_or(&crate::host::FrameObservation::default()),
+                self.ticks,
+            )
     }
 
     fn send_display(&mut self, event: RaceDisplayEvent) {
@@ -985,6 +1175,13 @@ impl Desktop {
     }
 
     fn paint_display_notice(&mut self) -> bool {
+        self.paint_display_notice_with_renderer(None)
+    }
+
+    fn paint_display_notice_with_renderer(
+        &mut self,
+        external_renderer: Option<&mut BevyRenderer>,
+    ) -> bool {
         if self.occluded || self.physical_size.contains(&0) {
             return false;
         }
@@ -992,8 +1189,9 @@ impl Desktop {
         let Some(notice) = plan.notice else {
             return false;
         };
-        let key = (notice, self.physical_size);
-        if self.painted_notice == Some(key) {
+        let status = self.display.loading_status().map(str::to_owned);
+        let key = (notice, self.physical_size, status.clone());
+        if self.painted_notice == Some(key.clone()) {
             return true;
         }
         let backdrop = self
@@ -1001,28 +1199,76 @@ impl Desktop {
             .as_ref()
             .filter(|_| plan.backdrop == RaceBackdrop::RetainRace)
             .and_then(|world| world.notice_backdrop(self.physical_size));
-        let renderer = self
-            .entry_renderer
-            .as_mut()
-            .or_else(|| self.session.as_mut().map(|session| &mut session.engine));
-        let Some(renderer) = renderer else {
-            return false;
+        let renderer = match external_renderer {
+            Some(renderer) => renderer,
+            None => {
+                let renderer = self
+                    .entry_renderer
+                    .as_mut()
+                    .or_else(|| self.session.as_mut().map(|session| &mut session.engine));
+                let Some(renderer) = renderer else {
+                    return false;
+                };
+                renderer
+            }
         };
-        let capture = plan
-            .prompt
-            .and(self.screenshot.as_ref())
-            .map(|path| path.with_extension("notice.png"));
+        let stage_capture = if self.loading_stage_capture_enabled {
+            status
+                .as_deref()
+                .and_then(loading_capture_stage)
+                .filter(|(stage, _)| !self.captured_loading_stages.contains(stage))
+        } else {
+            None
+        };
+        let capture_stage = if self.loading_capture_pending {
+            None
+        } else {
+            stage_capture
+        };
+        let capture = if self.loading_capture_pending {
+            self.screenshot.as_ref().map(|path| {
+                let parent = path.parent().unwrap_or_else(|| std::path::Path::new("."));
+                if let Err(error) = std::fs::create_dir_all(parent) {
+                    eprintln!("cannot create loading screenshot directory: {error}");
+                }
+                parent.join("loading-screen.png")
+            })
+        } else if let Some((_, filename)) = capture_stage {
+            self.screenshot.as_ref().map(|path| {
+                let parent = path.parent().unwrap_or_else(|| std::path::Path::new("."));
+                if let Err(error) = std::fs::create_dir_all(parent) {
+                    eprintln!("cannot create loading screenshot directory: {error}");
+                }
+                parent.join(filename)
+            })
+        } else {
+            plan.prompt
+                .and(self.screenshot.as_ref())
+                .map(|path| path.with_extension("notice.png"))
+        };
         match notice::draw(
             renderer,
             self.physical_size,
             plan,
             backdrop,
+            status.as_deref(),
             capture.as_deref(),
         ) {
             Ok(true) => {
                 self.painted_notice = Some(key);
+                if self.loading_capture_pending && capture.is_some() {
+                    self.loading_capture_pending = false;
+                }
+                if let Some((stage, _)) = capture_stage.filter(|_| capture.is_some()) {
+                    self.captured_loading_stages.insert(stage);
+                }
                 if self.capture_script.ticks > 0 {
                     eprintln!("capture race notice presented {notice:?} path={capture:?}");
+                } else if capture.is_some() {
+                    eprintln!(
+                        "loading screen capture {}",
+                        capture.as_ref().unwrap().display()
+                    );
                 }
                 true
             }
@@ -1036,6 +1282,7 @@ impl Desktop {
 
     fn display_failure(&mut self, event: RaceDisplayEvent, error: String) {
         self.send_display(event);
+        self.set_loading_status("加载失败：详细错误信息见终端");
         let plan = self.display.plan();
         if let Some(notice) = plan.notice_text {
             eprintln!("{notice}: {error}");
@@ -1082,7 +1329,13 @@ impl Desktop {
 
     fn stop(&mut self, event_loop: &ActiveEventLoop, result: Result<Outcome, String>) {
         if self.result.is_none() {
-            self.result = Some(result.map(|outcome| self.build_summary(outcome)));
+            self.result = Some(result.and_then(|outcome| {
+                if self.race.is_some() {
+                    Ok(self.build_summary(outcome))
+                } else {
+                    Err("Race loading was cancelled".into())
+                }
+            }));
             self.release_candidate();
             self.entry_renderer.take();
             self.window.take();
@@ -1213,7 +1466,8 @@ impl Desktop {
                 .iter()
                 .filter(|p| p.tick > from_tick)
                 .peekable();
-            let mut client = Client::open_with_region(&self.race.directory, self.race.region)?;
+            let race = self.race.as_ref().expect("race is loaded");
+            let mut client = Client::open_with_region(&race.directory, race.region)?;
             let mut finish_picture_at = None;
             for tick in (from_tick + 1)..=last_tick {
                 let next = script.action_states(tick);
@@ -1258,8 +1512,10 @@ impl Desktop {
                     } else {
                         None
                     };
-                    eprintln!("capture focus fixture tick={tick} focused={focused} command={command:?} phase={} race_ms={}",
-                        session.last.phase, session.last.time_ms);
+                    eprintln!(
+                        "capture focus fixture tick={tick} focused={focused} command={command:?} phase={} race_ms={}",
+                        session.last.phase, session.last.time_ms
+                    );
                     edges.clear();
                 }
                 let pause_edge = script
@@ -1282,7 +1538,9 @@ impl Desktop {
                     } else {
                         None
                     };
-                    eprintln!("capture pause click tick={tick} point={xy:?} intent={intent:?} command={command:?}");
+                    eprintln!(
+                        "capture pause click tick={tick} point={xy:?} intent={intent:?} command={command:?}"
+                    );
                     if command == Some(PauseCommand::Leave) {
                         return Ok(Some(Outcome::Quit));
                     }
@@ -1309,7 +1567,7 @@ impl Desktop {
                             6,
                             0,
                             1,
-                            &[f64::from(self.race.laps) + 1.],
+                            &[f64::from(self.race.as_ref().expect("race is loaded").laps) + 1.],
                         )
                         .map_err(|err| err.to_string())?;
                     eprintln!("capture finish fixture tick={tick} injects final route progress");
@@ -1333,7 +1591,11 @@ impl Desktop {
                     );
                 }
                 session.advance_timed(sim_ms, &edges)?;
-                let impact = session.audio_frame(self.race.laps, false, false);
+                let impact = session.audio_frame(
+                    self.race.as_ref().expect("race is loaded").laps,
+                    false,
+                    false,
+                );
                 let just_finished = !was_finished && session.last.finished;
                 if just_finished && script.audit_finish {
                     finish_picture_at = Some(tick + 20);
@@ -1368,9 +1630,12 @@ impl Desktop {
                             &mut client,
                             &session.last,
                             0.,
-                            self.race.laps,
+                            self.race.as_ref().expect("race is loaded").laps,
                             metrics,
-                            (self.race.new_record, self.race.current_best_ms),
+                            (
+                                self.race.as_ref().expect("race is loaded").new_record,
+                                self.race.as_ref().expect("race is loaded").current_best_ms,
+                            ),
                         )
                         .map_err(|err| err.to_string())?;
                     if finish_picture_at == Some(tick) {
@@ -1390,9 +1655,12 @@ impl Desktop {
                                 &mut client,
                                 &session.last,
                                 0.,
-                                self.race.laps,
+                                self.race.as_ref().expect("race is loaded").laps,
                                 metrics,
-                                (self.race.new_record, self.race.current_best_ms),
+                                (
+                                    self.race.as_ref().expect("race is loaded").new_record,
+                                    self.race.as_ref().expect("race is loaded").current_best_ms,
+                                ),
                             )
                             .map_err(|err| err.to_string())?;
                         world.verify_rider_pose(
@@ -1403,7 +1671,16 @@ impl Desktop {
                         )?;
                     }
                     let (motion, face) = world.rider_motion(&mut session.engine)?;
-                    eprintln!("capture checkpoint tick={tick} phase={} boost={} speed={:.1} section={} slots={:?} reset={reset} rider_motion={motion} rider_face={face} finished={} raw_ms={sim_ms} race_ms={}", session.last.phase, session.last.booster_state, session.last.speed_kmh, session.last.section, session.last.slots, session.last.finished, session.last.time_ms);
+                    eprintln!(
+                        "capture checkpoint tick={tick} phase={} boost={} speed={:.1} section={} slots={:?} reset={reset} rider_motion={motion} rider_face={face} finished={} raw_ms={sim_ms} race_ms={}",
+                        session.last.phase,
+                        session.last.booster_state,
+                        session.last.speed_kmh,
+                        session.last.section,
+                        session.last.slots,
+                        session.last.finished,
+                        session.last.time_ms
+                    );
                     eprintln!(
                         "capture race vehicle tick={tick} boost={} {}",
                         session.last.booster_state,
@@ -1445,8 +1722,10 @@ impl Desktop {
         let finished_obs = session.last.clone();
         if let Some(recorder) = self.ghost_recorder.as_mut() {
             if finished_obs.finished && !self.settlement_complete {
-                self.race.new_record = false;
+                self.race.as_mut().expect("race is loaded").new_record = false;
                 self.race
+                    .as_mut()
+                    .expect("race is loaded")
                     .apply_save_result(recorder.finish_and_save(session));
             } else if let Err(error) = recorder.arm_before_start(session, &finished_obs) {
                 eprintln!("{error}");
@@ -1466,7 +1745,10 @@ impl Desktop {
             };
             if self.ticks == tick {
                 self.capture_script.display_fault = None;
-                eprintln!("capture race display injection tick={tick} race_ms={} phase={} device={device}", obs.time_ms, obs.phase);
+                eprintln!(
+                    "capture race display injection tick={tick} race_ms={} phase={} device={device}",
+                    obs.time_ms, obs.phase
+                );
                 if device {
                     session
                         .engine
@@ -1490,15 +1772,19 @@ impl Desktop {
         } else {
             draw_clock.render_remainder_ms(self.clock.render_remainder_ms())
         };
-        let mut client = Client::open_with_region(&self.race.directory, self.race.region)?;
+        let race = self.race.as_ref().expect("race is loaded");
+        let mut client = Client::open_with_region(&race.directory, race.region)?;
         let draw_res = world.draw(
             &mut session.engine,
             &mut client,
             &obs,
             render_remainder_ms,
-            self.race.laps,
+            self.race.as_ref().expect("race is loaded").laps,
             metrics,
-            (self.race.new_record, self.race.current_best_ms),
+            (
+                self.race.as_ref().expect("race is loaded").new_record,
+                self.race.as_ref().expect("race is loaded").current_best_ms,
+            ),
         );
         let finish = match draw_res {
             Ok(finish) => finish,
@@ -1524,9 +1810,12 @@ impl Desktop {
                     &mut client,
                     &obs,
                     render_remainder_ms,
-                    self.race.laps,
+                    self.race.as_ref().expect("race is loaded").laps,
                     metrics,
-                    (self.race.new_record, self.race.current_best_ms),
+                    (
+                        self.race.as_ref().expect("race is loaded").new_record,
+                        self.race.as_ref().expect("race is loaded").current_best_ms,
+                    ),
                 )
                 .map_err(|err| err.to_string())?;
             world.verify_rider_pose(&mut session.engine, &pose, self.ticks, obs.time_ms)?;
@@ -1549,7 +1838,11 @@ impl Desktop {
 
         let reset = obs.phase != 5 && std::mem::take(&mut self.audio_reset_pending);
         if self.audio.as_ref().is_some_and(AudioEngine::has_output) {
-            let frame = session.audio_frame(self.race.laps, obs.phase == 5, reset);
+            let frame = session.audio_frame(
+                self.race.as_ref().expect("race is loaded").laps,
+                obs.phase == 5,
+                reset,
+            );
             if let Some(audio) = self.audio.as_mut() {
                 audio.update_course(&mut session.engine, &obs, reset)?;
                 audio.update(&frame);
@@ -1626,6 +1919,16 @@ impl Desktop {
             self.apply_display(update);
         }
         Ok(complete.then_some(Outcome::Finished))
+    }
+}
+
+fn loading_capture_stage(status: &str) -> Option<(&'static str, &'static str)> {
+    if status.starts_with("正在解析赛道 ") {
+        Some(("track", "loading-track.png"))
+    } else if status.starts_with("正在生成赛道与比赛场景") {
+        Some(("scene", "loading-scene.png"))
+    } else {
+        None
     }
 }
 
@@ -1770,8 +2073,16 @@ impl ApplicationHandler for Desktop {
                 }
                 let event_wall = Instant::now();
                 let event_at_ms = self.clock.event_time_ms(
-                    event_wall.saturating_duration_since(self.last_wall).as_secs_f64() * 1000.0,
-                    matches!(plan.action, RaceDisplayAction::Draw { advance_clock: true }),
+                    event_wall
+                        .saturating_duration_since(self.last_wall)
+                        .as_secs_f64()
+                        * 1000.0,
+                    matches!(
+                        plan.action,
+                        RaceDisplayAction::Draw {
+                            advance_clock: true
+                        }
+                    ),
                 );
                 if plan.prompt.is_some() {
                     if event.state == ElementState::Pressed && !event.repeat {
@@ -1816,7 +2127,10 @@ impl ApplicationHandler for Desktop {
                                             .audio
                                             .as_ref()
                                             .is_none_or(AudioEngine::finish_cue_complete),
-                                        lifecycle_complete: self.session.as_ref().is_some_and(|session| session.last.results_complete),
+                                        lifecycle_complete: self
+                                            .session
+                                            .as_ref()
+                                            .is_some_and(|session| session.last.results_complete),
                                         settlement_complete: self.settlement_complete,
                                     },
                                     self.capture_script.ticks > 0,
@@ -1904,6 +2218,14 @@ impl ApplicationHandler for Desktop {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        self.poll_loading_events();
+        self.refresh_loading_wait();
+        if self.race.is_none() {
+            event_loop.set_control_flow(ControlFlow::WaitUntil(
+                Instant::now() + Duration::from_millis(80),
+            ));
+            return;
+        }
         if self.display.plan().prompt.is_some() {
             event_loop.set_control_flow(ControlFlow::Wait);
             return;
@@ -1947,6 +2269,19 @@ impl ApplicationHandler for Desktop {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn loading_capture_stages_match_only_loading_milestones() {
+        assert_eq!(
+            loading_capture_stage("正在解析赛道 village_R01…"),
+            Some(("track", "loading-track.png"))
+        );
+        assert_eq!(
+            loading_capture_stage("正在生成赛道与比赛场景…"),
+            Some(("scene", "loading-scene.png"))
+        );
+        assert_eq!(loading_capture_stage("比赛已就绪"), None);
+    }
 
     #[test]
     fn race_audio_hotkeys_toggle_adjust_and_restore_all_defaults() {
