@@ -1,0 +1,241 @@
+# property path	disposition	reason
+ReBillboard/property	有意忽略	属性包装节点没有独立运行行为
+ReBillboard/property/alphaBias/@val	已知漏接	额外 XML 渲染标记没有明确的桌面材质绑定
+Relement/property	有意忽略	属性包装节点没有独立运行行为
+Relement/property/BPShadow/@texture	已知漏接	额外 XML 渲染标记没有明确的桌面材质绑定
+Relement/property/OBShadow/@color	已知漏接	额外 XML 渲染标记没有明确的桌面材质绑定
+Relement/property/alphaBias/@val	已知漏接	额外 XML 渲染标记没有明确的桌面材质绑定
+Relement/property/alphaBias/@val0	已知漏接	额外 XML 渲染标记没有明确的桌面材质绑定
+Relement/property/effect/@distance	接入	已准入的移动事件解析效果、重力、缩放或空间音频
+Relement/property/effect/@model	接入	已准入的移动事件解析效果、重力、缩放或空间音频
+Relement/property/effect/@soundName	接入	已准入的移动事件解析效果、重力、缩放或空间音频
+Relement/property/effect/@soundType	接入	已准入的移动事件解析效果、重力、缩放或空间音频
+Relement/property/effect/@tick	接入	已准入的移动事件解析效果、重力、缩放或空间音频
+Relement/property/fired	已知漏接	场景标记未绑定机关运行阶段
+Relement/property/gravity/@value	接入	已准入的移动事件解析效果、重力、缩放或空间音频
+Relement/property/ground	已知漏接	场景标记未绑定机关运行阶段
+Relement/property/inv	接入	机关准入读取类型、碰撞、模型参数或可见性
+Relement/property/ob	接入	机关准入读取类型、碰撞、模型参数或可见性
+Relement/property/object/@model	接入	机关准入读取类型、碰撞、模型参数或可见性
+Relement/property/object/@onlyItemGame	接入	机关准入读取类型、碰撞、模型参数或可见性
+Relement/property/object/@size	接入	机关准入读取类型、碰撞、模型参数或可见性
+Relement/property/object/@type	接入	机关准入读取类型、碰撞、模型参数或可见性
+Relement/property/object/@velFactor	接入	机关准入读取类型、碰撞、模型参数或可见性
+Relement/property/press	接入	机关准入读取类型、碰撞、模型参数或可见性
+Relement/property/press100	接入	机关准入读取类型、碰撞、模型参数或可见性
+Relement/property/road/@sound	已知漏接	放置项的路面音覆盖未映射到碰撞三角形
+Relement/property/scale/@value	接入	已准入的移动事件解析效果、重力、缩放或空间音频
+Relement/property/sound/@filename	接入	已准入的移动事件解析效果、重力、缩放或空间音频
+Relement/property/sound/@maxRadius	接入	已准入的移动事件解析效果、重力、缩放或空间音频
+Relement/property/sound/@maxVolume	接入	已准入的移动事件解析效果、重力、缩放或空间音频
+Relement/property/sound/@minRadius	接入	已准入的移动事件解析效果、重力、缩放或空间音频
+Relement/property/sound/@minVolume	接入	已准入的移动事件解析效果、重力、缩放或空间音频
+Relement/property/sound/@panning	接入	已准入的移动事件解析效果、重力、缩放或空间音频
+Relement/property/sound/@spacing	接入	已准入的移动事件解析效果、重力、缩放或空间音频
+Relement/property/sound/@timeLine1	接入	已准入的移动事件解析效果、重力、缩放或空间音频
+Relement/property/sound/@timeLine2	接入	已准入的移动事件解析效果、重力、缩放或空间音频
+Relement/property/sound/@timeLine3	接入	已准入的移动事件解析效果、重力、缩放或空间音频
+Relement/property/sound/@timeLine4	接入	已准入的移动事件解析效果、重力、缩放或空间音频
+Relement/property/sound/@timeLine5	接入	已准入的移动事件解析效果、重力、缩放或空间音频
+Relement/property/zmod10	已知漏接	额外 XML 渲染标记没有明确的桌面材质绑定
+Relement/property/zmode	已知漏接	额外 XML 渲染标记没有明确的桌面材质绑定
+Relement/property/zmode5	已知漏接	额外 XML 渲染标记没有明确的桌面材质绑定
+ToDummy/property	有意忽略	属性包装节点没有独立运行行为
+ToDummy/property/camera/@far	接入	场景设置读取远裁剪面或雾参数
+ToDummy/property/course	接入	路线编译解析赛道分段、分支和检查点
+ToDummy/property/course/road/@end	接入	路线编译解析赛道分段、分支和检查点
+ToDummy/property/course/road/@final	接入	路线编译解析赛道分段、分支和检查点
+ToDummy/property/course/road/@name	接入	路线编译解析赛道分段、分支和检查点
+ToDummy/property/course/road/@start	接入	路线编译解析赛道分段、分支和检查点
+ToDummy/property/fog/@b	接入	命名 track 放置项的雾参数由场景设置读取
+ToDummy/property/fog/@end	接入	命名 track 放置项的雾参数由场景设置读取
+ToDummy/property/fog/@g	接入	命名 track 放置项的雾参数由场景设置读取
+ToDummy/property/fog/@mode	接入	命名 track 放置项的雾参数由场景设置读取
+ToDummy/property/fog/@r	接入	命名 track 放置项的雾参数由场景设置读取
+ToDummy/property/fog/@start	接入	命名 track 放置项的雾参数由场景设置读取
+ToDummy/property/item/@name	有意忽略	道具箱与金币目标属于其他玩法
+ToDummy/property/object/@type	已知漏接	ToDummy 的机关属性未进入可移动机关装配
+ToDummy/property/object/@velFactor	已知漏接	ToDummy 的机关属性未进入可移动机关装配
+ToDummy/property/sound/@filename	已知漏接	独立 ToDummy 环境音未进入桌面事件音频计划
+ToDummy/property/sound/@maxRadius	已知漏接	独立 ToDummy 环境音未进入桌面事件音频计划
+ToDummy/property/sound/@maxVolume	已知漏接	独立 ToDummy 环境音未进入桌面事件音频计划
+ToDummy/property/sound/@minRadius	已知漏接	独立 ToDummy 环境音未进入桌面事件音频计划
+ToDummy/property/sound/@panning	已知漏接	独立 ToDummy 环境音未进入桌面事件音频计划
+ToDummy/property/sound/@spacing	已知漏接	独立 ToDummy 环境音未进入桌面事件音频计划
+ToDummy/property/sound/@timeLine	已知漏接	独立 ToDummy 环境音未进入桌面事件音频计划
+ToDummy/property/sound/@timeLine1	已知漏接	独立 ToDummy 环境音未进入桌面事件音频计划
+ToDummy/property/sun/@x	接入	赛道显示信息读取光晕位置
+ToDummy/property/sun/@y	接入	赛道显示信息读取光晕位置
+ToDummy/property/sun/@z	接入	赛道显示信息读取光晕位置
+ToItemCube/property	有意忽略	道具箱与金币目标属于其他玩法
+ToItemCube/property/item/@name	有意忽略	道具箱与金币目标属于其他玩法
+ToItemCube/property/object/@type	有意忽略	道具箱与金币目标属于其他玩法
+ToLucci/property	有意忽略	道具箱与金币目标属于其他玩法
+ToLucci/property/item/@name	有意忽略	道具箱与金币目标属于其他玩法
+ToMovableObject/property	有意忽略	属性包装节点没有独立运行行为
+ToMovableObject/property/effect/@distance	接入	已准入的移动事件解析效果、重力、缩放或空间音频
+ToMovableObject/property/effect/@model	接入	已准入的移动事件解析效果、重力、缩放或空间音频
+ToMovableObject/property/effect/@soundName	接入	已准入的移动事件解析效果、重力、缩放或空间音频
+ToMovableObject/property/effect/@soundType	接入	已准入的移动事件解析效果、重力、缩放或空间音频
+ToMovableObject/property/effect/@tick	接入	已准入的移动事件解析效果、重力、缩放或空间音频
+ToMovableObject/property/gravity/@value	接入	已准入的移动事件解析效果、重力、缩放或空间音频
+ToMovableObject/property/inv	接入	机关准入读取类型、碰撞、模型参数或可见性
+ToMovableObject/property/ob	接入	机关准入读取类型、碰撞、模型参数或可见性
+ToMovableObject/property/object/@model	接入	机关准入读取类型、碰撞、模型参数或可见性
+ToMovableObject/property/object/@onlyItemGame	接入	机关准入读取类型、碰撞、模型参数或可见性
+ToMovableObject/property/object/@size	接入	机关准入读取类型、碰撞、模型参数或可见性
+ToMovableObject/property/object/@type	接入	机关准入读取类型、碰撞、模型参数或可见性
+ToMovableObject/property/object/@velFactor	接入	机关准入读取类型、碰撞、模型参数或可见性
+ToMovableObject/property/press	接入	机关准入读取类型、碰撞、模型参数或可见性
+ToMovableObject/property/press100	接入	机关准入读取类型、碰撞、模型参数或可见性
+ToMovableObject/property/road/@sound	已知漏接	放置项的路面音覆盖未映射到碰撞三角形
+ToMovableObject/property/scale/@value	接入	已准入的移动事件解析效果、重力、缩放或空间音频
+ToMovableObject/property/sound/@filename	接入	已准入的移动事件解析效果、重力、缩放或空间音频
+ToMovableObject/property/sound/@maxRadius	接入	已准入的移动事件解析效果、重力、缩放或空间音频
+ToMovableObject/property/sound/@maxVolume	接入	已准入的移动事件解析效果、重力、缩放或空间音频
+ToMovableObject/property/sound/@minRadius	接入	已准入的移动事件解析效果、重力、缩放或空间音频
+ToMovableObject/property/sound/@minVolume	接入	已准入的移动事件解析效果、重力、缩放或空间音频
+ToMovableObject/property/sound/@panning	接入	已准入的移动事件解析效果、重力、缩放或空间音频
+ToMovableObject/property/sound/@spacing	接入	已准入的移动事件解析效果、重力、缩放或空间音频
+ToMovableObject/property/sound/@timeLine1	接入	已准入的移动事件解析效果、重力、缩放或空间音频
+ToMovableObject/property/sound/@timeLine2	接入	已准入的移动事件解析效果、重力、缩放或空间音频
+ToMovableObject/property/sound/@timeLine3	接入	已准入的移动事件解析效果、重力、缩放或空间音频
+ToMovableObject/property/sound/@timeLine4	接入	已准入的移动事件解析效果、重力、缩放或空间音频
+ToMovableObject/property/sound/@timeLine5	接入	已准入的移动事件解析效果、重力、缩放或空间音频
+TrackObject/property	有意忽略	属性包装节点没有独立运行行为
+TrackObject/property/DummyPlane/@texture	已知漏接	放置项视觉配置没有被天气或场景装配读取
+TrackObject/property/LightningEffect	已知漏接	放置项视觉配置没有被天气或场景装配读取
+TrackObject/property/LightningEffect/@rainVolume	已知漏接	放置项视觉配置没有被天气或场景装配读取
+TrackObject/property/LightningEffect/@uvRect	已知漏接	放置项视觉配置没有被天气或场景装配读取
+TrackObject/property/camera/@far	接入	场景设置读取远裁剪面或雾参数
+TrackObject/property/course	接入	路线编译解析赛道分段、分支和检查点
+TrackObject/property/course/@reverse	有意忽略	反向课程路线和颁奖台选择
+TrackObject/property/course/@reversePodium	有意忽略	反向课程路线和颁奖台选择
+TrackObject/property/course/branch	接入	路线编译解析赛道分段、分支和检查点
+TrackObject/property/course/branch/course	接入	路线编译解析赛道分段、分支和检查点
+TrackObject/property/course/branch/course/road/@end	接入	路线编译解析赛道分段、分支和检查点
+TrackObject/property/course/branch/course/road/@name	接入	路线编译解析赛道分段、分支和检查点
+TrackObject/property/course/branch/course/road/@reverse	有意忽略	反向课程路线和颁奖台选择
+TrackObject/property/course/branch/course/road/@start	接入	路线编译解析赛道分段、分支和检查点
+TrackObject/property/course/road/@end	接入	路线编译解析赛道分段、分支和检查点
+TrackObject/property/course/road/@final	接入	路线编译解析赛道分段、分支和检查点
+TrackObject/property/course/road/@name	接入	路线编译解析赛道分段、分支和检查点
+TrackObject/property/course/road/@reverse	有意忽略	反向课程路线和颁奖台选择
+TrackObject/property/course/road/@start	接入	路线编译解析赛道分段、分支和检查点
+TrackObject/property/courseReverse	有意忽略	反向课程路线和颁奖台选择
+TrackObject/property/courseReverse/branch	有意忽略	反向课程路线和颁奖台选择
+TrackObject/property/courseReverse/branch/course	有意忽略	反向课程路线和颁奖台选择
+TrackObject/property/courseReverse/branch/course/road/@end	有意忽略	反向课程路线和颁奖台选择
+TrackObject/property/courseReverse/branch/course/road/@name	有意忽略	反向课程路线和颁奖台选择
+TrackObject/property/courseReverse/branch/course/road/@start	有意忽略	反向课程路线和颁奖台选择
+TrackObject/property/courseReverse/road/@end	有意忽略	反向课程路线和颁奖台选择
+TrackObject/property/courseReverse/road/@name	有意忽略	反向课程路线和颁奖台选择
+TrackObject/property/courseReverse/road/@start	有意忽略	反向课程路线和颁奖台选择
+TrackObject/property/eventList	已知漏接	课程自定义事件表没有接入单人驾驶动作或特效装配
+TrackObject/property/eventList/angel	有意忽略	道具玩法触发及广播
+TrackObject/property/eventList/angel/scene/@file	有意忽略	道具玩法触发及广播
+TrackObject/property/eventList/angel/scene/@toAll	有意忽略	道具玩法触发及广播
+TrackObject/property/eventList/blink	已知漏接	课程自定义事件表没有接入单人驾驶动作或特效装配
+TrackObject/property/eventList/blink/scene/@file	已知漏接	课程自定义事件表没有接入单人驾驶动作或特效装配
+TrackObject/property/eventList/blink/scene/@toAll	已知漏接	课程自定义事件表没有接入单人驾驶动作或特效装配
+TrackObject/property/eventList/booster	已知漏接	课程自定义事件表没有接入单人驾驶动作或特效装配
+TrackObject/property/eventList/booster/scene/@file	已知漏接	课程自定义事件表没有接入单人驾驶动作或特效装配
+TrackObject/property/eventList/booster/scene/@toAll	已知漏接	课程自定义事件表没有接入单人驾驶动作或特效装配
+TrackObject/property/eventList/devil	有意忽略	道具玩法触发及广播
+TrackObject/property/eventList/devil/scene/@file	有意忽略	道具玩法触发及广播
+TrackObject/property/eventList/devil/scene/@toAll	有意忽略	道具玩法触发及广播
+TrackObject/property/eventList/driftLeft	已知漏接	课程自定义事件表没有接入单人驾驶动作或特效装配
+TrackObject/property/eventList/driftLeft/scene/@file	已知漏接	课程自定义事件表没有接入单人驾驶动作或特效装配
+TrackObject/property/eventList/driftLeft/scene/@toAll	已知漏接	课程自定义事件表没有接入单人驾驶动作或特效装配
+TrackObject/property/eventList/driftRight	已知漏接	课程自定义事件表没有接入单人驾驶动作或特效装配
+TrackObject/property/eventList/driftRight/scene/@file	已知漏接	课程自定义事件表没有接入单人驾驶动作或特效装配
+TrackObject/property/eventList/driftRight/scene/@toAll	已知漏接	课程自定义事件表没有接入单人驾驶动作或特效装配
+TrackObject/property/eventList/shakeHit	已知漏接	课程自定义事件表没有接入单人驾驶动作或特效装配
+TrackObject/property/eventList/shakeHit/scene/@file	已知漏接	课程自定义事件表没有接入单人驾驶动作或特效装配
+TrackObject/property/eventList/shakeHit/scene/@toAll	已知漏接	课程自定义事件表没有接入单人驾驶动作或特效装配
+TrackObject/property/eventList/sheild	有意忽略	道具玩法触发及广播
+TrackObject/property/eventList/sheild/scene/@file	有意忽略	道具玩法触发及广播
+TrackObject/property/eventList/sheild/scene/@toAll	有意忽略	道具玩法触发及广播
+TrackObject/property/eventList/slow	已知漏接	课程自定义事件表没有接入单人驾驶动作或特效装配
+TrackObject/property/eventList/slow/scene/@file	已知漏接	课程自定义事件表没有接入单人驾驶动作或特效装配
+TrackObject/property/eventList/slow/scene/@toAll	已知漏接	课程自定义事件表没有接入单人驾驶动作或特效装配
+TrackObject/property/eventList/turnLeft	已知漏接	课程自定义事件表没有接入单人驾驶动作或特效装配
+TrackObject/property/eventList/turnLeft/scene/@file	已知漏接	课程自定义事件表没有接入单人驾驶动作或特效装配
+TrackObject/property/eventList/turnLeft/scene/@toAll	已知漏接	课程自定义事件表没有接入单人驾驶动作或特效装配
+TrackObject/property/eventList/turnRight	已知漏接	课程自定义事件表没有接入单人驾驶动作或特效装配
+TrackObject/property/eventList/turnRight/scene/@file	已知漏接	课程自定义事件表没有接入单人驾驶动作或特效装配
+TrackObject/property/eventList/turnRight/scene/@toAll	已知漏接	课程自定义事件表没有接入单人驾驶动作或特效装配
+TrackObject/property/eventList/u	已知漏接	课程自定义事件表没有接入单人驾驶动作或特效装配
+TrackObject/property/eventList/u/scene/@file	已知漏接	课程自定义事件表没有接入单人驾驶动作或特效装配
+TrackObject/property/eventList/u/scene/@toAll	已知漏接	课程自定义事件表没有接入单人驾驶动作或特效装配
+TrackObject/property/eventList/waterbomb	有意忽略	道具玩法触发及广播
+TrackObject/property/eventList/waterbomb/scene/@file	有意忽略	道具玩法触发及广播
+TrackObject/property/eventList/waterbomb/scene/@toAll	有意忽略	道具玩法触发及广播
+TrackObject/property/fog/@b	接入	场景设置读取远裁剪面或雾参数
+TrackObject/property/fog/@density	接入	场景设置读取远裁剪面或雾参数
+TrackObject/property/fog/@end	接入	场景设置读取远裁剪面或雾参数
+TrackObject/property/fog/@g	接入	场景设置读取远裁剪面或雾参数
+TrackObject/property/fog/@mode	接入	场景设置读取远裁剪面或雾参数
+TrackObject/property/fog/@r	接入	场景设置读取远裁剪面或雾参数
+TrackObject/property/fog/@start	接入	场景设置读取远裁剪面或雾参数
+TrackObject/property/sun/@x	接入	赛道显示信息读取光晕位置
+TrackObject/property/sun/@y	接入	赛道显示信息读取光晕位置
+TrackObject/property/sun/@z	接入	赛道显示信息读取光晕位置
+TrackObject/property/toon/@textureLevel	已知漏接	额外 XML 渲染标记没有明确的桌面材质绑定
+collision/road	接入	路面解析映射为碰撞类别、移动几何、轨道或声音
+collision/road/@alphaBias	已知漏接	路面透明度偏置没有映射到材质绑定
+collision/road/@dust	接入	P872 驾驶表现读取地面尘土配置
+collision/road/@dustVel	接入	P872 驾驶表现读取地面尘土配置
+collision/road/@movable	接入	路面解析映射为碰撞类别、移动几何、轨道或声音
+collision/road/@rail	接入	路面解析映射为碰撞类别、移动几何、轨道或声音
+collision/road/@sound	接入	路面解析映射为碰撞类别、移动几何、轨道或声音
+collision/road/@soung	已知漏接	路面声音的拼写变体未被声音读取器接受
+collision/road/@surface	接入	路面解析映射为碰撞类别、移动几何、轨道或声音
+config/trackInfo	有意忽略	属性包装节点没有独立运行行为
+config/trackInfo/bonusItem/@alwaysJewel	有意忽略	道具箱与金币目标属于其他玩法
+config/trackInfo/bonusItem/@id	有意忽略	道具箱与金币目标属于其他玩法
+config/trackInfo/bonusItem/@isForce	有意忽略	道具箱与金币目标属于其他玩法
+config/trackInfo/bonusItem/@name	有意忽略	道具箱与金币目标属于其他玩法
+config/trackInfo/bonusItem/@netId	有意忽略	道具箱与金币目标属于其他玩法
+config/trackInfo/bonusItem/@pos	有意忽略	道具箱与金币目标属于其他玩法
+config/trackInfo/bonusItem/@riderRank	有意忽略	道具箱与金币目标属于其他玩法
+config/trackInfo/track/@filename	接入	按当前赛道型号匹配天气和传送配置
+config/trackInfo/track/rainEffect/@enable	接入	天气计划读取开关和起跑状态
+config/trackInfo/track/rainEffect/@onStart	接入	天气计划读取开关和起跑状态
+config/trackInfo/track/warp/@inType	接入	赛道配置解析传送段相位与相机参数
+config/trackInfo/track/warp/@outFovAdjust	接入	赛道配置解析传送段相位与相机参数
+config/trackInfo/track/warp/@outFovBase	接入	赛道配置解析传送段相位与相机参数
+config/trackInfo/track/warp/@outTime	接入	赛道配置解析传送段相位与相机参数
+config/trackInfo/track/warp/@outType	接入	赛道配置解析传送段相位与相机参数
+texture/property	有意忽略	属性包装节点没有独立运行行为
+texture/property/ROAD	已知漏接	路面标记拼写变体未进入路面属性匹配
+texture/property/alphaBias/@val	已知漏接	额外 XML 渲染标记没有明确的桌面材质绑定
+texture/property/alphabias/@val	已知漏接	额外 XML 渲染标记没有明确的桌面材质绑定
+texture/property/ob	接入	障碍物几何遍历识别碰撞标记
+texture/property/road	接入	路面解析映射为碰撞类别、移动几何、轨道或声音
+texture/property/road/@alphaBias	已知漏接	路面透明度偏置没有映射到材质绑定
+texture/property/road/@dust	接入	P872 驾驶表现读取地面尘土配置
+texture/property/road/@dustVel	接入	P872 驾驶表现读取地面尘土配置
+texture/property/road/@movable	接入	路面解析映射为碰撞类别、移动几何、轨道或声音
+texture/property/road/@rail	接入	路面解析映射为碰撞类别、移动几何、轨道或声音
+texture/property/road/@sound	接入	路面解析映射为碰撞类别、移动几何、轨道或声音
+texture/property/road/@soung	已知漏接	路面声音的拼写变体未被声音读取器接受
+texture/property/road/@surface	接入	路面解析映射为碰撞类别、移动几何、轨道或声音
+texture/property/roda	已知漏接	路面标记拼写变体未进入路面属性匹配
+texture/property/shadowed	已知漏接	额外 XML 渲染标记没有明确的桌面材质绑定
+texture/property/shadowed/@b	已知漏接	额外 XML 渲染标记没有明确的桌面材质绑定
+texture/property/shadowed/@g	已知漏接	额外 XML 渲染标记没有明确的桌面材质绑定
+texture/property/shadowed/@r	已知漏接	额外 XML 渲染标记没有明确的桌面材质绑定
+texture/property/shadowing	已知漏接	额外 XML 渲染标记没有明确的桌面材质绑定
+texture/property/sound/@filename	已知漏接	材质内音频参数未进入道路声音配置表
+texture/property/sound/@name	已知漏接	材质内音频参数未进入道路声音配置表
+texture/property/sound/@spacing	已知漏接	材质内音频参数未进入道路声音配置表
+texture/property/sound/@spacingLen	已知漏接	材质内音频参数未进入道路声音配置表
+texture/property/sound/@volume0	已知漏接	材质内音频参数未进入道路声音配置表
+texture/property/sound/@volume100	已知漏接	材质内音频参数未进入道路声音配置表
+texture/property/toon	已知漏接	额外 XML 渲染标记没有明确的桌面材质绑定
+texture/property/toon/@outline	已知漏接	额外 XML 渲染标记没有明确的桌面材质绑定
+texture/property/toon/@yunpil	已知漏接	额外 XML 渲染标记没有明确的桌面材质绑定
+texture/property/zmode00	已知漏接	额外 XML 渲染标记没有明确的桌面材质绑定
+texture/property/zmode01	已知漏接	额外 XML 渲染标记没有明确的桌面材质绑定
+texture/property/zmode10	已知漏接	额外 XML 渲染标记没有明确的桌面材质绑定

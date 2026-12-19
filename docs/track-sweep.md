@@ -1,0 +1,47 @@
+# Track sweep
+
+Set one or more `OPENKART_TEST_P*_DATA` variables to local pack Data directories.
+The runtime test uses the same pack gates and resource read recorder as the
+equipment sweep. With no configured pack, the test returns successfully and
+prints a skip message under `--nocapture`.
+
+```sh
+OPENKART_TEST_P3563_DATA=/path/to/p3563/Data \
+OPENKART_TEST_P872_DATA=/path/to/p872/Data \
+cargo test -p openkart-runtime --lib original_pack_track_sweep -- --nocapture
+```
+
+The default report is `/tmp/openkart-track-sweep.md`. Set
+`OPENKART_TEST_TRACK_REPORT` to write it elsewhere. The scanner opens packs
+read-only and retains one course graph at a time per scan thread. It covers
+the forward courses selected by the desktop loader and the explicit seasonal
+models present in the pack. The course geometry and admission mode are shared
+between solo time attack and infinite boost.
+
+Item-race boxes, coin objectives, AI opponents, story and license objectives and
+team rules require other race modes. Their gameplay is outside this sweep.
+Reverse model files use a separate traversal direction and are counted in the
+report as intentional omissions.
+
+The pack test checks the route graph and the start, finish and lap target
+installed into the route kernel. It opens track resources through the same
+candidate selection, scene, environment and audio plans used by desktop
+assembly, then compares the reference inventory with the successful reads.
+The CPU-only host ends each race after the first frame. Finish-line
+reachability comes from the authored checkpoint graph.
+
+Each entry in `keys.tsv` records the disposition and reason for one authored
+property path. `baseline.tsv` identifies diagnostics by pack, course, category
+and symptom. Review new lines against the runtime owner before adding them.
+Keep both files free of local filesystem locations and asset contents.
+
+The fixed-input tests cover the contact and presentation owners separately
+from the pack scan.
+
+```sh
+cargo test -p openkart-simulation --lib track_sweep
+cargo test -p openkart-renderer --lib track_sweep_rain
+cargo test -p openkart-renderer --lib route_environment_enables_real_draws
+cargo test -p openkart-renderer --lib ambient_route_sound_starts_at_range
+cargo test -p openkart-renderer --lib driver_triggers_publish_resident_frames_once
+```

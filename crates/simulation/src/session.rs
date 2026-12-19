@@ -1026,6 +1026,10 @@ mod tests {
     use super::*;
 
     fn track() -> Arc<StaticTrack> {
+        track_with_surface(RoadSurface::default())
+    }
+
+    fn track_with_surface(surface: RoadSurface) -> Arc<StaticTrack> {
         let triangles = [RoadTriangle {
             vertices: [[-100., 0., -100.], [0., 0., 100.], [100., 0., -100.]],
             normal: [0., 1., 0.],
@@ -1061,7 +1065,7 @@ mod tests {
         Arc::new(
             StaticTrack::new(TrackSource {
                 triangles: &triangles,
-                surfaces: &[RoadSurface::default()],
+                surfaces: &[surface],
                 sections: &sections,
                 frames: &[straight, turn, exit],
                 gates: &[],
@@ -1086,6 +1090,74 @@ mod tests {
             1000,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn track_sweep_road_consumers_react_to_ground_contact() {
+        for (kind, state, slip_drag, drag) in [
+            (RoadKind::Ordinary, 0., 0., 1.),
+            (RoadKind::Booster, 13., 0., 1.),
+            (RoadKind::Force, 14., 0., 1.),
+            (RoadKind::Guide, 15., 0., 1.),
+            (RoadKind::Gravity, 16., 0., 1.),
+            (RoadKind::Slip, 0., 2., 1.),
+            (RoadKind::Dirt, 0., 1., 1.),
+            (RoadKind::BoosterCharge, 0., 0., 1.),
+            (RoadKind::Drag, 0., 0., 2.5),
+        ] {
+            let track = track_with_surface(RoadSurface {
+                kind,
+                strength: match kind {
+                    RoadKind::Booster => 3_000.,
+                    RoadKind::Force => 12.,
+                    _ => 1.,
+                },
+                valid: true,
+                target: [5., 0., 12.],
+                drag,
+                ..RoadSurface::default()
+            });
+            let mut race = session(&track);
+            let mut touched = false;
+            let mut response = false;
+            for _ in 0..180 {
+                let frame = race
+                    .step(ControlInput {
+                        throttle: 1.,
+                        ..Default::default()
+                    })
+                    .unwrap();
+                touched |= frame.wheels.iter().any(|wheel| wheel.grounded);
+                response |= if matches!(kind, RoadKind::BoosterCharge) {
+                    frame.committed_gauge > 0.
+                } else {
+                    touched
+                        && race.kart.values[RuntimeField::PhysicsState.word()] == state
+                        && race.kart.values[kart_word::SLIP_MODE_DRAG] == slip_drag
+                        && race.kart.values[kart_word::SURFACE_DRAG] == drag
+                };
+            }
+            assert!(touched && response, "{kind:?} did not dispatch on contact");
+        }
+    }
+
+    #[test]
+    fn track_sweep_moving_platform_owns_contact_above_static_road() {
+        let track = track();
+        let mut race = session(&track);
+        race.set_dynamic_collision(DynamicCollision {
+            moving_road: &[moving_triangle(0)],
+            obstacles: &[],
+        })
+        .unwrap();
+        let mut hit = false;
+        for _ in 0..180 {
+            let frame = race.step(ControlInput::default()).unwrap();
+            hit |= frame.wheels.iter().any(|wheel| wheel.grounded)
+                && race.step.io[step_word::PRIMARY_WHEEL_TRIANGLE]
+                    >= race.step.io[step_word::STATIC_TRIANGLE_COUNT];
+        }
+        assert!(hit, "the kart never selected the moving road triangle");
     }
 
     fn controls(lane: usize, tick: usize) -> ControlInput {

@@ -7,6 +7,9 @@ pub(crate) mod engine;
 #[cfg(test)]
 #[path = "tests/equipment_sweep/mod.rs"]
 mod equipment_sweep;
+#[cfg(test)]
+#[path = "tests/track_sweep/mod.rs"]
+mod track_sweep;
 pub mod ghost;
 pub(crate) mod hud;
 pub(crate) mod map_items;
