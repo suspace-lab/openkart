@@ -1539,6 +1539,41 @@ mod contact_policy_tests {
         }
     }
     #[test]
+    fn tacho1_seamless_booster_records_one_event_through_the_same_success_path() {
+        let mut step = fresh_step();
+        step.configured = true;
+        step.triangles = Arc::new(vec![1., 0., 1., 0.]);
+        step.roads = Arc::new(vec![0.; 24]);
+        step.io[step_word::OBSTACLE_SNAPSHOT] = -1.;
+        step.io[step_word::MOVING_ROAD] = -1.;
+        step.io[step_word::SEAMLESS_BOOST_REQUEST] = 1.;
+        let mut kart = fresh_kart();
+        kart.values[kart_word::CLASSIC_PHYSICS] = 1.;
+        kart.values[kart_word::SPEED_SLOT_COUNT] = 1.;
+        kart.values[kart_word::SPEED_SLOTS] = 6.;
+        kart.values[kart_word::THROTTLE] = 1.;
+        kart.values[kart_word::NORMAL_BOOSTER_TIME] = 2400.;
+        kart.set(RuntimeField::CurrentUpdateMs, 1234.);
+        let mut road = Road {
+            rays: 0,
+            hazard_at: None,
+        };
+        step.begin_in(&mut road, &mut kart, f(0.001)).unwrap();
+        let event = Some(BoosterHudEvent {
+            sequence: 1,
+            at_ms: 1234,
+            duration_ms: Some(2400),
+        });
+        assert_eq!(step.io[step_word::SEAMLESS_BOOST_STARTED], 1.);
+        assert_eq!(kart.booster_hud_event, event);
+
+        step.busy = false;
+        step.io[step_word::SEAMLESS_BOOST_STARTED] = 0.;
+        step.begin_in(&mut road, &mut kart, f(0.001)).unwrap();
+        assert_eq!(kart.booster_hud_event, event);
+    }
+
+    #[test]
     fn every_wheel_contributes_to_the_frame_failure_latch() {
         let mut step = fresh_step();
         step.configured = true;

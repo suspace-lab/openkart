@@ -276,6 +276,25 @@ impl Kart {
         self.remove_first_slot();
         1
     }
+    fn publish_booster_hud_event(&mut self, duration_ms: Option<u32>) {
+        self.booster_hud_event = Some(BoosterHudEvent {
+            sequence: self
+                .booster_hud_event
+                .map_or(1, |event| event.sequence.wrapping_add(1)),
+            at_ms: uint(self.n(RuntimeField::CurrentUpdateMs)),
+            duration_ms,
+        });
+    }
+
+    pub(super) fn cancel_booster_hud(&mut self) {
+        if self
+            .booster_hud_event
+            .is_some_and(|event| event.duration_ms.is_some())
+        {
+            self.publish_booster_hud_event(None);
+        }
+    }
+
     pub(super) fn normal_booster(&mut self, force: bool) -> u32 {
         if !force
             && self.n(RuntimeField::PhysicsState) != 0.0
@@ -305,6 +324,9 @@ impl Kart {
             .trunc(),
         );
         self.values[kart_word::BOOST_DURATION] = duration;
+        if !animal {
+            self.publish_booster_hud_event(Some(uint(duration)));
+        }
         self.set(RuntimeField::PhysicsState, if team { 4.0 } else { 3.0 });
         self.flags[Flag::DualActiveSpeedLocked as usize] = 0;
         self.set(RuntimeField::StateRemainingMs, duration);

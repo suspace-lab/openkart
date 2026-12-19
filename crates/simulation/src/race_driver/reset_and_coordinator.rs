@@ -30,7 +30,41 @@ impl<K: crate::app_runtime::Kernel> DriverKernel<'_, K> {
         start_window: bool,
         forward_reverse_swapped: bool,
     ) -> Result<bool> {
+        self.apply_driving_command(
+            code,
+            direction,
+            input,
+            start_window,
+            forward_reverse_swapped,
+            true,
+        )
+    }
+
+    pub fn touch_forward_command(&mut self, down: bool, input: &[f64]) -> Result<()> {
+        // Touch assist synthesizes a Forward pulse to consume the small boost.
+        // The pulse is not a driver input edge for the normal booster display.
+        let code = if down { 2 } else { 3 };
+        self.apply_driving_command(code, 0., input, false, false, false)?;
+        Ok(())
+    }
+
+    fn apply_driving_command(
+        &mut self,
+        code: u32,
+        direction: f64,
+        input: &[f64],
+        start_window: bool,
+        forward_reverse_swapped: bool,
+        from_driver: bool,
+    ) -> Result<bool> {
         self.input(input)?;
+        // Driving codes 3 and 4 are the Forward release and Reverse press edges.
+        if from_driver && matches!(code, 3 | 4) {
+            self.kernel.physics(|p| {
+                p.cancel_booster_hud();
+                Ok(())
+            })?;
+        }
         match code {
             0..=3 => {
                 self.kernel.physics(|p| {

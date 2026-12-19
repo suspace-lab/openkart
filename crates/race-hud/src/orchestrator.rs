@@ -518,7 +518,7 @@ impl RaceHud {
         self.plan_solo_sampled(input, Some(dashboard_input), layout, presentation, nodes, true)
     }
 
-    pub(crate) fn plan_solo_sampled(
+    pub fn plan_solo_sampled(
         &mut self,
         mut input: HudInput,
         dashboard_input: Option<&crate::tachometer::Input>,
@@ -546,6 +546,12 @@ impl RaceHud {
             self.dashboard_patches = patches;
             if emit_edges {
                 plan.dashboard_plays = dashboard.bind_plays(plays)?;
+            }
+        }
+        if let Some(dashboard) = &mut self.dashboard {
+            let visibility = dashboard.screen_visibility_patches(presentation.screen_visible);
+            for patch in visibility {
+                self.push(&mut plan.patches, Some(patch.node), patch.kind, patch.value);
             }
         }
         let patches = std::mem::take(&mut self.dashboard_patches);

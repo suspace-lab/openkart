@@ -2,7 +2,7 @@
 //! borrow the authoritative components in place; they never enter a thread-local
 //! fallback scope, take the stable Boxes out of components, or consume event edges.
 use super::{
-    kart_word, layout::observation, mode_word, step_word, storage::Owner, Flag, KartColumns,
+    kart_word, layout::observation, BoosterHudEvent, mode_word, step_word, storage::Owner, Flag, KartColumns,
     RuntimeField, LEN,
 };
 use crate::{app_runtime::Result as NativeResult, kart::substep::StepColumns};
@@ -48,6 +48,7 @@ impl PhysicsReadParams<'_, '_> {
             numbers: &kart.values,
             flags: &kart.flags,
             mode: &kart.mode,
+            booster_hud_event: kart.booster_hud_event,
             io,
         })
     }
@@ -57,6 +58,7 @@ pub struct PhysicsRead<'a> {
     numbers: &'a [f64; LEN],
     flags: &'a [u8; super::FLAG_LEN],
     mode: &'a [f64; 64],
+    booster_hud_event: Option<BoosterHudEvent>,
     io: &'a [f64; 64],
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -115,6 +117,9 @@ impl PhysicsRead<'_> {
 
     pub fn driving_feedback(&self) -> DrivingFeedback {
         DrivingFeedback::from_kart(self.numbers, self.flags)
+    }
+    pub fn booster_hud_event(&self) -> Option<BoosterHudEvent> {
+        self.booster_hud_event
     }
     pub fn charger(&self) -> NativeResult<ChargerPresentation> {
         let mut duration = (((self.numbers[kart_word::CHARGER_SYSTEM_USE_TIME] as f32 as f64)
@@ -285,6 +290,43 @@ mod tests {
     fn bits(values: &[f64]) -> Vec<u64> {
         values.iter().map(|v| v.to_bits()).collect()
     }
+    #[test]
+    fn xun_charger_duration_uses_enabled_policy_three() {
+        let mut world = World::new();
+        core::in_world(&mut world, || {
+            core::prepare();
+            core::buffer(
+                1,
+                0,
+                0,
+                kart_word::CHARGER_SYSTEM_USE_TIME,
+                1,
+                Some(&[3000.]),
+            )
+            .unwrap();
+            core::buffer(
+                1,
+                0,
+                0,
+                RuntimeField::ChargerDurationScale.word(),
+                1,
+                Some(&[1.]),
+            )
+            .unwrap();
+        });
+        let mut read = ReadContext::new(&mut world);
+        for (mode, expected) in [([0., 3.], 3000.), ([1., 2.], 3000.), ([1., 3.], 4500.)] {
+            core::in_world(&mut world, || {
+                core::buffer(1, 4, 0, 0, 2, Some(&mode)).unwrap();
+            });
+            read.read(&world, |physics| {
+                assert_eq!(physics.charger()?.duration, expected);
+                Ok(())
+            })
+            .unwrap();
+        }
+    }
+
     #[test]
     fn direct_queries_preserve_bits_authority_and_pure_reads() {
         let mut world = World::new();

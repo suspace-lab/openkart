@@ -591,6 +591,7 @@ impl<K: crate::app_runtime::Kernel> DriverKernel<'_, K> {
             *p.values_mut() = self.driver.initial_values;
             *p.flags_mut() = self.driver.initial_flags;
             *p.io_mut() = self.driver.initial_io;
+            p.clear_booster_hud_event();
             Ok(())
         })?;
         self.driver.packet.clone_from(&self.driver.initial_packet);

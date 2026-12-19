@@ -13,6 +13,7 @@ pub(super) struct Charger {
     previous: u32,
     capacity: u32,
     step: u32,
+    last_step: Option<u32>,
     interpolating: bool,
     started: Option<u32>,
     ratio: f32,
@@ -29,6 +30,8 @@ impl Charger {
         let activated = s.active && self.started.is_none();
         if activated {
             self.interpolating = false;
+            self.step = 0;
+            self.last_step = None;
             self.started = Some(i.frame_tick_ms);
         }
         let fraction = |capacity: u32| {
@@ -41,12 +44,10 @@ impl Charger {
         if self.count != Some(s.count) {
             if initial {
                 self.ratio = fraction(self.capacity);
-                if s.count != 0 && names.contains_key("charger") {
-                    self.visible.insert("charger".into(), true);
-                    if armed {
-                        self.visible.insert("charger2".into(), true);
-                    }
-                }
+                self.visible
+                    .insert("charger".into(), s.count != 0 && !armed);
+                self.visible
+                    .insert("charger2".into(), s.count != 0 && armed);
             } else if self.started.is_none() && self.count.is_some_and(|old| s.count > old) {
                 self.interpolating = true;
                 self.previous = self.count.unwrap_or_default();
@@ -61,6 +62,10 @@ impl Charger {
             }
             self.count = Some(s.count);
             if s.count == 0 {
+                self.interpolating = false;
+                self.step = 0;
+                self.last_step = None;
+                self.ratio = 0.;
                 self.visible.insert("charger".into(), false);
                 self.visible.insert("charger2".into(), false);
             } else if !initial && !armed {
@@ -75,7 +80,8 @@ impl Charger {
                 let t = i.frame_tick_ms.wrapping_sub(start);
                 self.ratio = 1. - t as f32 / s.duration_ms as f32
             }
-        } else if self.interpolating {
+        } else if self.interpolating && self.last_step != Some(i.frame_tick_ms) {
+            self.last_step = Some(i.frame_tick_ms);
             self.step += 1;
             if self.step == 10 {
                 self.step = 0;
@@ -107,7 +113,7 @@ impl Charger {
             c.set("incCharger_none", s.count == 0)
         }
         (
-            self.ratio as f64,
+            self.ratio.clamp(0., 1.) as f64,
             s.capacity > 0 && s.count == s.capacity - 1 && self.started.is_none(),
         )
     }

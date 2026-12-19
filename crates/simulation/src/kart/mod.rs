@@ -48,6 +48,14 @@ const RIGHT: usize = kart_word::RIGHT;
 const FORWARD: usize = kart_word::FORWARD;
 const UP: usize = kart_word::UP;
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BoosterHudEvent {
+    pub sequence: u32,
+    pub at_ms: u32,
+    /// None is the mode-0 cancellation edge.
+    pub duration_ms: Option<u32>,
+}
+
 #[derive(Clone)]
 pub struct Kart {
     pub(crate) values: [f64; LEN],
@@ -58,6 +66,7 @@ pub struct Kart {
     // queries (456..495) and public512 snapshot layout remain unchanged.
     mode: [f64; 64],
     drift_infinite: Option<drift_infinite::Charge>,
+    pub(super) booster_hud_event: Option<BoosterHudEvent>,
 }
 #[derive(Clone, Copy)]
 struct WheelQuery {
@@ -148,6 +157,7 @@ pub(crate) fn fresh_kart() -> Kart {
         special_hits: [0.0; 100],
         mode: [0.; 64],
         drift_infinite: None,
+        booster_hud_event: None,
     }
 }
 #[cfg(feature = "test-fixtures")]

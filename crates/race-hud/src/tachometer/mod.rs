@@ -11,6 +11,14 @@ use std::collections::BTreeMap;
 pub use xgen::*;
 type Flags = BTreeMap<String, bool>;
 
+#[derive(Clone, Copy, Serialize, Deserialize, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct BoosterHudEvent {
+    pub sequence: u32,
+    pub at_ms: u32,
+    pub duration_ms: Option<u32>,
+}
+
 #[derive(Clone, Default, Serialize, Deserialize, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Input {
@@ -26,6 +34,8 @@ pub struct Input {
     pub state_code: u32,
     pub animation_state: u32,
     pub normal_booster: Option<(u32, u32)>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub booster_hud_event: Option<BoosterHudEvent>,
     pub dual_booster_state: Option<u32>,
     pub dual_booster_mode: u32,
     pub main_ratio: f64,
@@ -226,6 +236,7 @@ impl Tacho1 {
     pub fn update(&mut self, frame: u32, source: u32, code: u32, duration: Option<u32>) {
         if let Some(d) = duration {
             self.mode = 1;
+            self.boost_on = false;
             self.value = 300.;
             self.duration_ms = d;
             self.entered_at_ms = source;
@@ -461,6 +472,144 @@ mod tests {
         }
     }
     #[test]
+    fn v1_collision_fallback_and_ex_full_follow_vehicle_state() {
+        for dynamic in [false, true] {
+            let mut dash = Flat::new(FlatSpec {
+                visible: ["crashBg", "warnBg", "playCrashBg", "playWarnBg", "playFull"]
+                    .into_iter()
+                    .map(|k| (k.into(), false))
+                    .collect(),
+                panels: if dynamic {
+                    vec!["playCrashBg".into(), "playWarnBg".into(), "playFull".into()]
+                } else {
+                    vec![]
+                },
+                features: Flags::from([
+                    ("collisionFeatures".into(), true),
+                    ("exceedFeatures".into(), true),
+                ]),
+                ..Default::default()
+            });
+            let mut i = Input::default();
+            i.frame_tick_ms = 1000;
+            i.collision.crash = true;
+            let c = dash.update(&i).unwrap().commands;
+            assert!(!c.visibility.get("crashBg").copied().unwrap_or(false));
+            i.frame_tick_ms = 1010;
+            i.collision.charging = true;
+            i.collision.collision_anchor_ms = 1010;
+            i.exceed.usable = true;
+            i.exceed.full = true;
+            i.instant_ratio = 1.;
+            i.instant_interpolation_ms = 500.;
+            i.wall_compensation_event_id = 1;
+            let frame = dash.update(&i).unwrap();
+            assert_eq!(frame.instant_ratio, 0.);
+            let c = frame.commands;
+            assert_eq!(
+                c.visibility.get("warnBg").copied(),
+                (!dynamic).then_some(true)
+            );
+            assert!(c.visibility["usable"] && c.visibility["playFull"]);
+            i.frame_tick_ms = 1510;
+            i.collision.charging = false;
+            i.exceed.full = false;
+            i.instant_ratio = 0.8;
+            let c = dash.update(&i).unwrap().commands;
+            assert!(c.visibility["usable"] && !c.visibility["playFull"]);
+        }
+    }
+    #[test]
+    fn xun_time_attack_collision_and_ex_use_the_event_tick() {
+        let names = [
+            "playWarnBg",
+            "playCrashBg",
+            "playCrashBg_Inside",
+            "playFull",
+        ];
+        let mut dash = Flat::new(FlatSpec {
+            xun: true,
+            visible: names
+                .into_iter()
+                .chain(["incGauge", "infinite"])
+                .map(|key| (key.to_owned(), key == "incGauge"))
+                .collect(),
+            panels: names.into_iter().map(str::to_owned).collect(),
+            features: Flags::from([
+                ("collisionFeatures".into(), true),
+                ("exceedFeatures".into(), true),
+            ]),
+            ..Default::default()
+        });
+        let mut i = Input {
+            auto_charge_low_speed: 110.,
+            collision: Collision {
+                collision_anchor_ms: 10000,
+                refill_anchor_ms: 10500,
+                cooldown_ms: 3000,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        for (tick, speed, charge, refill, expected) in [
+            (9999, 230., false, false, &names[0..0]),
+            (10000, 230., true, false, &names[..1]),
+            (10499, 150., true, false, &names[0..0]),
+            (10500, 150., false, true, &names[1..3]),
+            (11000, 150., false, false, &names[0..0]),
+            (13500, 150., false, false, &names[3..]),
+        ] {
+            i.frame_tick_ms = tick;
+            i.wall_clock_ms = tick;
+            i.source_tick_ms = 0;
+            i.display_speed = speed;
+            i.inc_gauge = tick == 13500;
+            i.collision.crash = speed >= 200.;
+            i.collision.charging = charge;
+            i.collision.timer_enabled = refill;
+            if tick == 13500 {
+                i.instant_ratio = 1.;
+                i.exceed.usable = true;
+                i.exceed.full = true;
+            }
+            let c = dash.update(&i).unwrap().commands;
+            assert_eq!(
+                c.play.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(),
+                expected
+            );
+            assert!(c.play.iter().all(|p| p.source_tick_ms == 0));
+            assert_eq!(c.visibility["incGauge"], tick == 10499 || tick == 13500);
+            assert_eq!(c.visibility["incGauge/on"], i.inc_gauge);
+            assert_eq!(c.visibility["playCrashBg"], (10500..13500).contains(&tick));
+        }
+        for unlimited in [true, false] {
+            i.booster_unlimited = unlimited;
+            i.frame_tick_ms += 1;
+            let c = dash.update(&i).unwrap().commands;
+            assert_eq!(c.visibility["infinite"], unlimited);
+            assert_eq!(c.visibility["incGauge"], !unlimited);
+            assert!(c.play.is_empty());
+        }
+    }
+    #[test]
+    fn xun_same_tick_redraw_does_not_advance_charger() {
+        let mut dash = Flat::new(FlatSpec {
+            xun: true,
+            ..Default::default()
+        });
+        let mut i = Input::default();
+        i.charger.capacity = 4;
+        dash.update(&i).unwrap();
+        i.frame_tick_ms = 100;
+        i.charger.count = 1;
+        let first = dash.update(&i).unwrap().charger_ratio.unwrap();
+        for _ in 0..12 {
+            assert_eq!(dash.update(&i).unwrap().charger_ratio, Some(first));
+        }
+        i.frame_tick_ms += 1;
+        assert!(dash.update(&i).unwrap().charger_ratio.unwrap() > first);
+    }
+    #[test]
     fn xun_charger_background_follows_ability_and_replays_on_activation() {
         let mut dash = Flat::new(FlatSpec {
             xun: true,
@@ -501,6 +650,67 @@ mod tests {
         }
     }
     #[test]
+    fn xun_charger_uses_effective_duration_and_clamps_remaining_fill() {
+        let mut dash = Flat::new(FlatSpec {
+            xun: true,
+            ..Default::default()
+        });
+        let mut input = Input {
+            frame_tick_ms: 1000,
+            charger: ChargeInput {
+                active: true,
+                duration_ms: 4500,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert_eq!(dash.update(&input).unwrap().charger_ratio, Some(1.));
+        input.frame_tick_ms = 4000;
+        let ratio = dash.update(&input).unwrap().charger_ratio.unwrap();
+        assert!((ratio - 1. / 3.).abs() < 1e-6);
+        input.frame_tick_ms = 5501;
+        assert_eq!(dash.update(&input).unwrap().charger_ratio, Some(0.));
+    }
+
+    #[test]
+    fn xun_charger_initial_icons_are_mutually_exclusive_and_activation_clears_interpolation() {
+        for (count, armed) in [(1, false), (3, true)] {
+            let mut dash = Flat::new(FlatSpec {
+                xun: true,
+                visible: Flags::from([("charger".into(), true), ("charger2".into(), true)]),
+                ..Default::default()
+            });
+            let mut input = Input {
+                charger: ChargeInput {
+                    count,
+                    capacity: 4,
+                    duration_ms: 4500,
+                    active: false,
+                },
+                ..Default::default()
+            };
+            let first = dash.update(&input).unwrap();
+            assert_eq!(first.commands.visibility["charger"], !armed);
+            assert_eq!(first.commands.visibility["charger2"], armed);
+            input.frame_tick_ms = 100;
+            input.charger.count += 1;
+            dash.update(&input).unwrap();
+
+            input.frame_tick_ms = 200;
+            input.charger.active = true;
+            input.charger.count = 0;
+            dash.update(&input).unwrap();
+            input.frame_tick_ms = 300;
+            input.charger.active = false;
+            dash.update(&input).unwrap();
+            input.frame_tick_ms = 400;
+            input.charger.count = 1;
+            let ratio = dash.update(&input).unwrap().charger_ratio.unwrap();
+            assert!((ratio - 0.025).abs() < 1e-6);
+        }
+    }
+
+    #[test]
     fn xgen_release_mask_drain_and_settlement() {
         let gauge = |length| GaugeSpec {
             degree: 360.,
@@ -520,6 +730,8 @@ mod tests {
                 ("xgen_bg1".into(), true),
                 ("xgen_bg2".into(), false),
                 ("xgen_bg3".into(), false),
+                ("dualBoostReady".into(), false),
+                ("dualboostUse".into(), false),
             ]),
         });
         let mut i = Input {
@@ -532,17 +744,37 @@ mod tests {
         };
         let c = x.update(&i).unwrap();
         assert!(!c.visibility["indiBoostMask2"]);
+        assert!(c.visibility["blinkRoad1"]);
         assert_eq!(c.play[0].name, "xgen_bg2");
+        i.dual_booster_mode = 1;
+        i.dual_booster_state = Some(0);
         i.drain = None;
         i.display_speed = 0.;
         i.frame_tick_ms = 350;
         let c = x.update(&i).unwrap();
         assert_eq!(c.values["indiBoostBar"], 180.);
         assert_eq!(c.values["teamBoostMask1"], 270.);
+        assert_eq!(c.values["teamBoostBar"], 270.);
+        assert!(c.visibility["teamBoostBar"]);
         assert!(c.visibility["indiBoostMask2"]);
+        assert!(!c.visibility["dualBoostReady"]);
+        i.dual_booster_mode = 0;
+        i.dual_booster_state = Some(6);
         i.frame_tick_ms = 784;
-        assert!(x.update(&i).unwrap().visibility["xgen_bg3"]);
+        let c = x.update(&i).unwrap();
+        assert!(c.visibility["xgen_bg3"]);
+        assert!(c.visibility["dualBoostReady"]);
+        assert_eq!(c.play[0].name, "dualBoostReady");
         i.frame_tick_ms = 785;
-        assert!(x.update(&i).unwrap().visibility["xgen_bg1"]);
+        i.state_code = 10;
+        let c = x.update(&i).unwrap();
+        assert!(c.visibility["xgen_bg1"]);
+        assert!(!c.visibility["dualBoostReady"]);
+        assert!(c.visibility["dualboostUse"]);
+        assert_eq!(c.play[0].name, "dualboostUse");
+
+        i.frame_tick_ms = 1200;
+        i.display_speed = 180.;
+        assert!(x.update(&i).unwrap().visibility["blinkRoad2"]);
     }
 }

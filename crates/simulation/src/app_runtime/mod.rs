@@ -1321,7 +1321,7 @@ pub mod physics {
     };
     pub use crate::kart::substep::native::{Body, PhysicsPhase, PresentationHit, RayHit};
     pub use crate::kart::substep::StepColumns;
-    pub use crate::kart::KartColumns;
+    pub use crate::kart::{BoosterHudEvent, KartColumns};
     pub use crate::road_columns::RoadColumns;
     /// Persistent typed physics roots. Call prepare() before taking an entity
     /// baseline; these replace two formerly opaque non-send resources.

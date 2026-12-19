@@ -45,6 +45,9 @@ pub(super) const FLAG_SLOT0_DISABLED: u32 = 1 << 23;
 pub(super) const FLAG_SLOT1_DISABLED: u32 = 1 << 24;
 pub(super) const FLAG_SLOT2_DISABLED: u32 = 1 << 25;
 pub(super) const FLAG_WARP_ACTIVE_OR_PENDING: u32 = 1 << 26;
+// One sequence word after all existing tails. Word 64 is the event time,
+// and HAS_NORMAL_BOOSTER distinguishes a start from a cancellation.
+pub(super) const FLAG_HAS_BOOSTER_HUD_EVENT: u32 = 1 << 27;
 
 fn f(x: f64) -> f64 {
     x as f32 as f64
@@ -61,6 +64,8 @@ pub(super) struct ProjectedInputs<'a> {
     pub numbers: &'a [f64; 512],
     pub flags: &'a [u8; 36],
     pub observation: &'a DriverFrame,
+    pub charger: core::physics::ChargerPresentation,
+    pub booster_hud_event: Option<core::physics::BoosterHudEvent>,
     pub event_rows: &'a [(&'a [f64; 6], bool)],
     pub expired_events: &'a [u32],
 }
@@ -69,7 +74,6 @@ pub(super) fn append_projected(out: &mut Vec<f64>, input: &ProjectedInputs<'_>) 
     let a = input.numbers;
     let flags = input.flags;
     let obs = input.observation;
-    let io = &obs.io[..];
     let p = &obs.packet;
     let route = &obs.route;
     let n = |slot: usize| a[32 + slot];
@@ -88,7 +92,13 @@ pub(super) fn append_projected(out: &mut Vec<f64>, input: &ProjectedInputs<'_>) 
     let unlimited = f(a[292].max(1.)) == 1.;
     let gauge_length = f(a[301]);
     let feedback = core::physics::DrivingFeedback::from_kart(a, flags);
-    let tacho = TachometerValues::compute(a, flags, io);
+    let event = input.booster_hud_event;
+    let normal = event.and_then(|event| {
+        event
+            .duration_ms
+            .map(|duration| (f64::from(event.at_ms), f64::from(duration)))
+    });
+    let tacho = TachometerValues::compute(a, flags, input.charger, normal);
 
     let mut mask: u32 = 0;
     let mut bit = |cond: bool, b: u32| {
@@ -114,6 +124,7 @@ pub(super) fn append_projected(out: &mut Vec<f64>, input: &ProjectedInputs<'_>) 
     bit(tacho.exceed_full, FLAG_EXCEED_FULL);
     bit(tacho.charger_active, FLAG_CHARGER_ACTIVE);
     bit(tacho.normal_booster.is_some(), FLAG_HAS_NORMAL_BOOSTER);
+    bit(event.is_some(), FLAG_HAS_BOOSTER_HUD_EVENT);
     bit(feedback.small_boost_ready, FLAG_SMALL_BOOST_READY);
     bit(feedback.small_boost_auto_safe, FLAG_SMALL_BOOST_AUTO_SAFE);
     bit(input.delivery && flag(32), FLAG_SLOT_REORDERED);
@@ -215,7 +226,9 @@ pub(super) fn append_projected(out: &mut Vec<f64>, input: &ProjectedInputs<'_>) 
         if n(51) == 0. { -1. } else { n(51) - 1000. },
     ]);
     // [51..66] tachometer
-    let (nb_at, nb_dur) = tacho.normal_booster.unwrap_or((0., 0.));
+    let (nb_at, nb_dur) = tacho
+        .normal_booster
+        .unwrap_or_else(|| (event.map_or(0., |event| f64::from(event.at_ms)), 0.));
     out.extend_from_slice(&[
         tacho.layer_threshold,
         tacho.animation_state,
@@ -256,6 +269,9 @@ pub(super) fn append_projected(out: &mut Vec<f64>, input: &ProjectedInputs<'_>) 
     }
     for row in &map_effects {
         out.extend_from_slice(row);
+    }
+    if let Some(event) = event {
+        out.push(f64::from(event.sequence));
     }
 }
 
@@ -366,7 +382,6 @@ mod tests {
         flags[32] = 1;
 
         let mut io = [0.; 64];
-        io[21] = 1.;
         io[29] = 1.;
         io[16] = 42.;
         let mut packet = [0.; 38];
@@ -422,6 +437,15 @@ mod tests {
             numbers: &a,
             flags: &flags,
             observation: &frame_result.driver,
+            charger: core::physics::ChargerPresentation {
+                active: true,
+                duration: 4500.,
+            },
+            booster_hud_event: Some(core::physics::BoosterHudEvent {
+                sequence: 8,
+                at_ms: 1234,
+                duration_ms: Some(2400),
+            }),
             event_rows: &rows,
             expired_events: &expired,
         };
@@ -463,6 +487,9 @@ mod tests {
         assert_eq!(words[base + 73], 1.); // mapEffects: kind 6
         let tail = base + PROJECTED_FIXED_WORDS;
         assert_eq!(&words[tail..tail + 2], &[12., 34.]);
-        assert_eq!(words.len(), tail + 2 + 2 * 6 + 1 * 6);
+        assert_eq!(words[base + 63], 4500.);
+        assert_ne!(mask & FLAG_HAS_BOOSTER_HUD_EVENT, 0);
+        assert_eq!(words.len(), tail + 2 + (2 + 1) * 6 + 1);
+        assert_eq!(words.last(), Some(&8.));
     }
 }
