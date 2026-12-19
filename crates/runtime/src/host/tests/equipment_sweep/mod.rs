@@ -159,11 +159,17 @@ fn resolved_assembly(
 ) -> Result<Assembly, String> {
     let selection: RaceEquipmentSelection =
         serde_json::from_value(selection).map_err(|error| error.to_string())?;
-    let grade = client
-        .kart_animation_and_grade(&rig.name)?
+    let gear = if selection.has_cosmetics() {
+        let grade = crate::assets::kart_presentation_from_tables(
+            &rig.name,
+            [&inventory.base, &inventory.local].map(|table| Ok(Some(table))),
+        )?
         .grade
         .unwrap_or_default();
-    let gear = cosmetics::resolve(client, &rig.root, &rig.graph, &selection, grade)?;
+        cosmetics::resolve(client, &rig.root, &rig.graph, &selection, grade)?
+    } else {
+        cosmetics::RaceCosmetics::default()
+    };
     let resolved = if !client.is_p2626() && selection.uses_explicit_build() {
         Some(resolve_with_tables(
             client,
@@ -220,6 +226,16 @@ fn resolved_assembly(
                 single_rear_wheel,
                 gear.skid_mark.as_deref(),
             )?;
+            if let Some(exhaust) = &gear.exhaust {
+                let selected = format!("effect/booster/{exhaust}/booster.1s");
+                for booster in &effects.boosters {
+                    if booster.paths.contains(&selected) {
+                        read_decoration_scene(client, &selected)?;
+                        result.handlers.insert("boost");
+                        break;
+                    }
+                }
+            }
             if let Some(skid) = effects
                 .surfaces()
                 .find(|request| request.effect == SurfaceEffect::Skid)
@@ -688,6 +704,7 @@ fn compare(
     }
     for trigger in match category {
         "skidMark" => &["drift"][..],
+        "partsBoosterEffect12" => &["boost"],
         "pet" => &["start"],
         "flyingPet" => &["follow"],
         _ => &[],

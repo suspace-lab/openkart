@@ -171,6 +171,8 @@ impl PackIndex {
 pub(crate) struct Client<'a> {
     directory: &'a Path,
     declared_mounts: Result<Arc<[MountInfo]>, String>,
+    pub(crate) equipment_catalog:
+        Option<Arc<openkart_resources::equipment::catalog::EquipmentCatalog>>,
     pack_region: String,
     index: PackIndex,
     region_override: Region,
@@ -205,6 +207,7 @@ impl<'a> Client<'a> {
         let region = pack_region(&manifest);
         Ok(Self {
             directory,
+            equipment_catalog: None,
             declared_mounts: pack_mounts(&manifest)
                 .map(|rows| rows.into_iter().map(MountInfo::from).collect()),
             index: PackIndex::identify(&format!("{:x}", Sha256::digest(&data)), &region),

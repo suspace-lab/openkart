@@ -68,6 +68,7 @@ impl TuningReport {
 struct Config {
     words: [f64; 512],
     stock: [u16; 4],
+    tail_light: Value,
 }
 
 fn config(
@@ -85,7 +86,7 @@ fn config(
         &inventory.base,
         &inventory.local,
     )?;
-    let (words, _, _, _, _, _, stock) = equipment_configuration(
+    let (words, _, presentation, _, _, _, stock) = equipment_configuration(
         client,
         &rig.root,
         &rig.graph,
@@ -94,7 +95,11 @@ fn config(
         &Default::default(),
         Some(&resolved),
     )?;
-    Ok(Config { words, stock })
+    Ok(Config {
+        words,
+        stock,
+        tail_light: presentation["tailLampColorSource"].clone(),
+    })
 }
 
 struct OnKart<'a, 'data> {
@@ -500,15 +505,59 @@ fn factory(
                     );
                 }
             }
-            "tuneEnginePatch" | "tuneHandle" | "tuneWheel" | "tuneSupportKit" => {
-                report.record(
-                    "旧工厂 AddSpec/SetSpec",
-                    &format!("{kind}/{id}"),
-                    Status::Missing,
-                    "桌面缺少旧工厂部件挂载入口",
-                );
-            }
             _ => {}
+        }
+    }
+}
+
+fn plant_parts(report: &mut TuningReport, kart: &mut OnKart<'_, '_>) {
+    for ((kind, id), item) in &kart.inventory.items {
+        if !matches!(
+            kind.as_str(),
+            "tuneEnginePatch" | "tuneHandle" | "tuneWheel" | "tuneSupportKit"
+        ) {
+            continue;
+        }
+        let system = "旧工厂 AddSpec/SetSpec";
+        let option = format!("{kind}/{id}");
+        let has_speed_effect = item.props.keys().any(|(source, field)| {
+            source == "tune"
+                && matches!(
+                    super::inventory::disposition(source, field),
+                    Some(super::Key::Bound | super::Key::Missing)
+                )
+        });
+        if !has_speed_effect {
+            report.record(system, &option, Status::Ignored, "仅库存或其他模式效果");
+            continue;
+        }
+        let Some(request) = selection(kind, id, kart.rig, kart.inventory, item) else {
+            report.record(system, &option, Status::Missing, "没有可用目录选择");
+            continue;
+        };
+        match kart.apply(request) {
+            Ok(actual) => {
+                let tail = item.props.get(&("tune".into(), "tailLampColor".into()));
+                let tail_matches = tail.is_none_or(|tail| {
+                    actual
+                        .tail_light
+                        .as_str()
+                        .is_some_and(|color| color.split_whitespace().eq(tail.split_whitespace()))
+                });
+                if !tail_matches {
+                    report.record(
+                        system,
+                        &option,
+                        Status::ValueMismatch,
+                        "旧工厂尾灯颜色与原表不一致",
+                    );
+                } else if actual.words != kart.baseline.words || tail.is_some() {
+                    report.record(system, &option, Status::Wiring, "");
+                } else {
+                    report.record(system, &option, Status::Missing, "驾驶向量与原配相同");
+                }
+            }
+            Err(error) => report.record(system, &option, Status::Missing, &error),
         }
     }
 }
@@ -827,6 +876,8 @@ fn sweep(client: &mut Client<'_>, inventory: &Inventory) -> Result<TuningReport,
         &mut OnKart::new(client, inventory, &factory_rig)?,
         &classic_rules.groups,
     );
+    let plant = rig(client, "classic")?;
+    plant_parts(&mut report, &mut OnKart::new(client, inventory, &plant)?);
     xv1(&mut report, &mut OnKart::new(client, inventory, &x)?, 7)?;
     xv1(&mut report, &mut OnKart::new(client, inventory, &v1)?, 8)?;
     let mut kart = OnKart::new(client, inventory, &xun)?;
@@ -848,7 +899,7 @@ fn original_pack_tuning_options() -> Result<(), String> {
     let report = sweep(&mut client, &inventory)?;
     let path = std::env::var_os("OPENKART_TEST_TUNING_REPORT")
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/tmp/openkart-equipment-tuning.md"));
+        .unwrap_or_else(|| std::env::temp_dir().join("openkart-equipment-tuning.md"));
     std::fs::write(&path, report.markdown()).map_err(|error| error.to_string())?;
     let known: std::collections::BTreeSet<_> = include_str!("known-tuning.txt")
         .lines()

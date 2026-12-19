@@ -7,7 +7,7 @@ use openkart_resources::equipment::{
 };
 use openkart_resources::{vehicle, AssetGraph};
 use serde_json::Value;
-use std::path::Path;
+use std::{path::Path, sync::Arc};
 
 /// IDs for categories shared by two generations are qualified with the ItemTable tag.
 pub fn list_equipment(
@@ -27,13 +27,18 @@ pub fn list_equipment(
         .collect())
 }
 
-pub(crate) fn equipment_catalog(client: &mut Client<'_>) -> Result<EquipmentCatalog, String> {
+pub(crate) fn equipment_catalog(client: &mut Client<'_>) -> Result<Arc<EquipmentCatalog>, String> {
+    if let Some(catalog) = &client.equipment_catalog {
+        return Ok(Arc::clone(catalog));
+    }
     let locales = discovery::region_order(client.region(), client.region_override().is_some());
-    Ok(EquipmentCatalog::new(
+    let catalog = Arc::new(EquipmentCatalog::new(
         item_table(client, false)?.ok_or("pack has no ItemTable for equipment")?,
         item_table(client, true)?.unwrap_or(Value::Null),
         discovery::load_item_names(client, &locales),
-    ))
+    ));
+    client.equipment_catalog = Some(Arc::clone(&catalog));
+    Ok(catalog)
 }
 
 #[derive(Debug, Default)]
