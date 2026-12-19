@@ -491,7 +491,7 @@ impl Race {
             .as_ref()
             .map(|playback| playback.best_time_ms())
             .filter(|time| *time > 0 && *time <= i64::from(u32::MAX));
-        let saved_record = if p872_baseline || matches!(&options.ghost, GhostMode::Path(_)) {
+        let saved_record = if p872_baseline || explicit_build || matches!(&options.ghost, GhostMode::Path(_)) {
             None
         } else {
             competition.report_legacy_best();
@@ -554,7 +554,7 @@ impl Race {
                 .then(|| path_target_ms.map(|time| time as u32))
                 .flatten()
         });
-        let recording_allowed = !p872_baseline && !path_challenge;
+        let recording_allowed = !p872_baseline && !path_challenge && !explicit_build;
         Ok(Self {
             region,
             directory: directory.to_owned(),
