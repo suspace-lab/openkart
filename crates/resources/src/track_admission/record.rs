@@ -68,6 +68,8 @@ pub(super) struct AdmissionBase<'a> {
 pub(super) struct ParsedProperty<'a> {
     pub(super) movable_type: Option<&'a str>,
     pub(super) only_item: bool,
+    pub(super) model: Option<&'a str>,
+    pub(super) size: Option<&'a str>,
     pub(super) vel_factor: Option<&'a str>,
     sound: bool,
 }
@@ -97,6 +99,8 @@ impl<'a> ParsedProperty<'a> {
                 movable_type: attr("type").map(cstr),
                 only_item: attr("onlyItemGame")
                     .is_some_and(|value| cstr(&value.to_lowercase()) == "true"),
+                model: attr("model").map(cstr),
+                size: attr("size").map(cstr),
                 vel_factor: attr("velFactor"),
                 sound: false,
             });

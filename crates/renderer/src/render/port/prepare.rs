@@ -556,6 +556,8 @@ impl Port {
             || r[6] > 3
             || r[7] > 1
             || (r[8] != 0 && (!retained_quads.contains_key(&row) || r[8] > 2))
+            || r[9] > 1
+            || (r[9] != 0 && r[8] != 0)
             || !plan.sample(row, r[2], image.texture == t.texture)
         {
             return Err(fail("UI quad batch scope"));
@@ -711,6 +713,7 @@ impl Port {
                         r[5] != 0,
                         r[6] & 1 != 0,
                         capture_content,
+                        r[9] == 1,
                         match r[8] {
                             1 => Some((image_depth_format(&self.images[&target]), crate::ui_quads::QuadDepth::Dashboard)),
                             2 => Some((image_depth_format(&self.images[&target]), crate::ui_quads::QuadDepth::DashboardMask)),

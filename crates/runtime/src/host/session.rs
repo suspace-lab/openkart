@@ -78,6 +78,8 @@ pub struct FrameObservation {
     pub wrong_way_since: Option<f64>,
     /// Engine action 17: a successful reset, including automatic recovery.
     pub reset_kart_action: bool,
+    /// Pending map audio edges. A zero phase denotes the start of a fired effect.
+    pub map_audio_cues: Vec<(u32, u32)>,
     pub revision: FrameRevision,
 }
 
@@ -120,6 +122,7 @@ impl Default for FrameObservation {
             lap_action: None,
             wrong_way_since: None,
             reset_kart_action: false,
+            map_audio_cues: Vec::new(),
             revision: FrameRevision::default(),
         }
     }
@@ -241,6 +244,7 @@ pub struct NativeSession<E: RaceEngine> {
     step_track_scene: bool,
     request_id: u32,
     pending_cancel: bool,
+    retain_audio_cues: bool,
     road_sounds: Vec<Option<String>>,
     pub last: FrameObservation,
 }
@@ -269,8 +273,21 @@ impl<E: RaceEngine> NativeSession<E> {
             step_track_scene,
             request_id: 0,
             pending_cancel: false,
+            retain_audio_cues: false,
             road_sounds,
             last,
+        }
+    }
+
+    pub(crate) fn retain_audio_cues(&mut self) {
+        self.retain_audio_cues = true;
+    }
+
+    fn carry_audio_cues(&mut self, obs: &mut FrameObservation) {
+        if !self.retain_audio_cues {
+            obs.map_audio_cues.clear();
+        } else if self.last.revision.generation == obs.revision.generation {
+            carry_audio_cues(&mut self.last, obs);
         }
     }
 
@@ -291,6 +308,7 @@ impl<E: RaceEngine> NativeSession<E> {
             .race_frame_control_binary(self.session, self.race, &control)
             .map_err(|err| err.to_string())?;
         let mut obs = decode_control_reply(&reply, &self.last)?;
+        self.carry_audio_cues(&mut obs);
         obs.velocity = self.last.velocity;
         let _ = self.engine.race_frame_acknowledge(
             self.session,
@@ -380,6 +398,7 @@ impl<E: RaceEngine> NativeSession<E> {
             .race_engine_advance_binary(self.session, self.race, self.request_id, &packet)
             .map_err(|err| err.to_string())?;
         let mut obs = decode_race_reply_with_feedback(&reply, &self.last)?;
+        self.carry_audio_cues(&mut obs);
         obs.gauge_full_revision = obs.gauge_full.then_some(obs.revision.simulation);
         if obs.finished && obs.revision.generation == self.last.revision.generation {
             obs.results = obs.results.or(self.last.results);
@@ -470,6 +489,7 @@ impl<E: RaceEngine> NativeSession<E> {
             .map_err(|err| err.to_string())?;
         let accepted = control_has_action(&reply, 17.);
         let mut obs = decode_control_reply(&reply, &self.last)?;
+        self.carry_audio_cues(&mut obs);
         if let Ok(vel) = self.engine.simulation_read(self.session, 1, 0, 0, 3, 3) {
             if vel.len() == 3 {
                 obs.velocity = [vel[0], vel[1], vel[2]];
@@ -535,6 +555,12 @@ impl<E: RaceEngine> NativeSession<E> {
     pub fn end(&mut self) {
         let _ = self.engine.simulation_end(self.session);
     }
+}
+
+fn carry_audio_cues(previous: &mut FrameObservation, next: &mut FrameObservation) {
+    next.reset_kart_action |= previous.reset_kart_action;
+    previous.map_audio_cues.append(&mut next.map_audio_cues);
+    next.map_audio_cues = std::mem::take(&mut previous.map_audio_cues);
 }
 
 fn decode_control_reply(
@@ -651,6 +677,19 @@ fn decode_race_reply_with_feedback(
     for effect in effects.chunks_exact(6).filter(|effect| effect[0] == 11.) {
         wrong_way_since = (effect[2] == 1.).then_some(effect[1]);
     }
+    let mut map_audio_cues = Vec::new();
+    let map_offset = 74 + p[71] as usize + effects.len();
+    let map_words = (p[73] as usize).saturating_mul(6);
+    let map_events = p
+        .get(map_offset..map_offset.saturating_add(map_words))
+        .ok_or("truncated projected map effects")?;
+    for event in map_events.chunks_exact(6) {
+        match event[0] {
+            6. => map_audio_cues.push((event[2] as u32, event[3] as u32)),
+            7. if event[3] == 1. => map_audio_cues.push((event[2] as u32, 0)),
+            _ => {}
+        }
+    }
     if reset_kart_action {
         wrong_way_since = None;
     }
@@ -708,6 +747,7 @@ fn decode_race_reply_with_feedback(
         lap_action,
         wrong_way_since: wrong_way_since.filter(|_| !finished),
         reset_kart_action,
+        map_audio_cues,
         revision: FrameRevision {
             generation: p[2] as u32,
             simulation: p[3] as u32,
@@ -807,6 +847,29 @@ mod tests {
         reply[46 + 6] = 0.;
         let released = decode_control_reply(&reply, &controlled).unwrap();
         assert_eq!(released.gauge_full_after(None), None);
+    }
+
+    #[test]
+    fn audio_cues_survive_a_replaced_observation_until_presented() {
+        let mut reply = vec![0.; 46 + 5 + 74];
+        reply[45] = 1.;
+        reply[46] = 17.;
+        reply[51 + 73] = 3.;
+        reply.extend([
+            6., 100., 2., 5., 0., 0., 7., 102., 2., 1., 0., 0., 7., 103., 2., 0., 0., 0.,
+        ]);
+        let mut first = decode_race_reply(&reply).unwrap();
+        let mut recovered = decode_race_reply(&[0.; 120]).unwrap();
+        assert!(!recovered.reset_kart_action);
+        carry_audio_cues(&mut first, &mut recovered);
+        assert!(std::mem::take(&mut recovered.reset_kart_action));
+        assert_eq!(
+            std::mem::take(&mut recovered.map_audio_cues),
+            [(2, 5), (2, 0)]
+        );
+        let mut next = decode_race_reply(&[0.; 120]).unwrap();
+        carry_audio_cues(&mut recovered, &mut next);
+        assert!(!next.reset_kart_action && next.map_audio_cues.is_empty());
     }
 
     #[test]

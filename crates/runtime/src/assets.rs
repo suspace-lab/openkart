@@ -309,10 +309,6 @@ impl<'a> Client<'a> {
         kart: &str,
     ) -> Result<KartPresentationMetadata, String> {
         let region = self.pack_region.clone();
-        let mut animation = None;
-        let mut grade = None;
-        let mut hide_character = false;
-        let mut linked_character = None;
         let mut candidates = Vec::new();
         for root in ["etc_", "etc"] {
             for ext in ["kml", "xml", "bml"] {
@@ -326,38 +322,13 @@ impl<'a> Client<'a> {
                 }
             }
         }
-        for candidate in candidates {
-            let Some(bytes) = self.find(&candidate)? else {
-                continue;
-            };
-            let Some(root) = parse_pack_document(&bytes) else {
-                continue;
-            };
-            grade = grade.or_else(|| kart_grade_in_table(&root, kart));
-            let kart_row = kart_in_table(&root, kart);
-            if let Some(value) = kart_row.and_then(|node| table_attr(node, "characterAniType")) {
-                animation.get_or_insert(
-                    value
-                        .parse::<u8>()
-                        .map_err(|_| format!("Invalid characterAniType {value}"))?,
-                );
-            }
-            if let Some(kart_row) = kart_row {
-                hide_character |= matches!(table_attr(kart_row, "hideChar"), Some("true" | "1"));
-                if linked_character.is_none() {
-                    linked_character = linked_character_in_table(&root, kart_row)?;
-                }
-            }
-            if grade.is_some() && animation.is_some() {
-                break;
-            }
-        }
-        Ok(KartPresentationMetadata {
-            animation_type: animation.unwrap_or(0),
-            grade,
-            hide_character,
-            linked_character,
-        })
+        kart_presentation_from_tables(
+            kart,
+            candidates.into_iter().map(|candidate| {
+                self.find(&candidate)
+                    .map(|bytes| bytes.and_then(|bytes| parse_pack_document(&bytes)))
+            }),
+        )
     }
 
     pub(crate) fn find(&mut self, path: &str) -> Result<Option<Vec<u8>>, String> {
@@ -1017,12 +988,49 @@ pub(crate) fn parse_pack_document(bytes: &[u8]) -> Option<serde_json::Value> {
     Some(root)
 }
 
-fn table_attr<'a>(node: &'a serde_json::Value, key: &str) -> Option<&'a str> {
+pub(crate) fn table_attr<'a>(node: &'a serde_json::Value, key: &str) -> Option<&'a str> {
     node["attributes"]
         .as_array()?
         .iter()
         .find(|attribute| attribute["name"].as_str() == Some(key))
         .and_then(|attribute| attribute["value"].as_str())
+}
+
+fn kart_presentation_from_tables(
+    kart: &str,
+    tables: impl IntoIterator<Item = Result<Option<serde_json::Value>, String>>,
+) -> Result<KartPresentationMetadata, String> {
+    let mut animation = None;
+    let mut grade = None;
+    let mut hide_character = false;
+    let mut linked_character = None;
+    for table in tables {
+        let Some(root) = table? else { continue };
+        grade = grade.or_else(|| kart_grade_in_table(&root, kart));
+        let kart_row = kart_in_table(&root, kart);
+        if let Some(value) = kart_row
+            .and_then(|node| table_attr(node, "characterAniType"))
+            .filter(|_| animation.is_none())
+        {
+            animation.get_or_insert(
+                value
+                    .parse::<u8>()
+                    .map_err(|_| format!("Invalid characterAniType {value}"))?,
+            );
+        }
+        if let Some(kart_row) = kart_row {
+            hide_character |= matches!(table_attr(kart_row, "hideChar"), Some("true" | "1"));
+            if linked_character.is_none() {
+                linked_character = linked_character_in_table(&root, kart_row)?;
+            }
+        }
+    }
+    Ok(KartPresentationMetadata {
+        animation_type: animation.unwrap_or(0),
+        grade,
+        hide_character,
+        linked_character,
+    })
 }
 
 fn kart_in_table<'a>(root: &'a serde_json::Value, kart: &str) -> Option<&'a serde_json::Value> {
@@ -1535,6 +1543,27 @@ mod tests {
         assert_eq!(kart_grade_in_table(&table, "DRAGONSABERX"), Some(7.0));
         assert_eq!(kart_grade_in_table(&table, "legacyOnly"), None);
         assert_eq!(kart_grade_in_table(&table, "missing"), None);
+    }
+
+    #[test]
+    fn kart_presentation_reads_later_localized_hide_and_link_fields() {
+        let early = parse_pack_document(
+            br#"<?xml version='1.0' encoding='UTF-16'?><itemtable>
+            <kart name="test" engineGrade="7" characterAniType="2"/>
+        </itemtable>"#,
+        );
+        let localized = parse_pack_document(
+            br#"<?xml version='1.0' encoding='UTF-16'?><itemtable>
+            <kart name="test" hideChar="true" linkCharacterId="17" characterAniType="4"/>
+            <character id="17" name="bb9"/>
+        </itemtable>"#,
+        );
+        let presentation =
+            kart_presentation_from_tables("test", [Ok(early), Ok(localized)]).unwrap();
+        assert_eq!(presentation.animation_type, 2);
+        assert_eq!(presentation.grade, Some(7.));
+        assert!(presentation.hide_character);
+        assert_eq!(presentation.linked_character.unwrap().name, "bb9");
     }
 
     #[test]

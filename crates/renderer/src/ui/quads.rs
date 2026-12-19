@@ -14,6 +14,7 @@ use std::{
 use wgpu::util::DeviceExt;
 struct Pack {
     pipeline: RenderPipeline,
+    multiply: Option<RenderPipeline>,
     uniforms: wgpu::BindGroupLayout,
     dashboard: HashMap<(wgpu::TextureFormat, QuadDepth), RenderPipeline>,
 }
@@ -34,6 +35,7 @@ pub struct Draw {
     source: u32,
     count: u32,
     depth: Option<(wgpu::TextureFormat, QuadDepth)>,
+    multiply: bool,
 }
 struct Arena {
     uniforms: wgpu::Buffer,
@@ -124,9 +126,10 @@ impl Quads {
                 count: None,
             }],
         });
-        let pipeline = Self::pipeline(device, images, &uniforms, None);
+        let pipeline = Self::pipeline(device, images, &uniforms, None, false);
         Pack {
             pipeline,
+            multiply: None,
             uniforms,
             dashboard: HashMap::new(),
         }
@@ -137,6 +140,7 @@ impl Quads {
         images: &wgpu::BindGroupLayout,
         uniforms: &wgpu::BindGroupLayout,
         depth: Option<(wgpu::TextureFormat, QuadDepth)>,
+        multiply: bool,
     ) -> RenderPipeline {
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("NativeUI quad pipeline"),
@@ -169,7 +173,22 @@ impl Quads {
                     compilation_options: Default::default(),
                     targets: &[Some(wgpu::ColorTargetState {
                         format: wgpu::TextureFormat::Rgba8Unorm,
-                        blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                        blend: Some(if multiply {
+                            wgpu::BlendState {
+                                color: wgpu::BlendComponent {
+                                    src_factor: wgpu::BlendFactor::Dst,
+                                    dst_factor: wgpu::BlendFactor::Zero,
+                                    operation: wgpu::BlendOperation::Add,
+                                },
+                                alpha: wgpu::BlendComponent {
+                                    src_factor: wgpu::BlendFactor::Zero,
+                                    dst_factor: wgpu::BlendFactor::One,
+                                    operation: wgpu::BlendOperation::Add,
+                                },
+                            }
+                        } else {
+                            wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING
+                        }),
                         write_mask: wgpu::ColorWrites::ALL,
                     })],
                 }
@@ -209,6 +228,7 @@ impl Quads {
         premultiplied: bool,
         shared: bool,
         capture_content: bool,
+        multiply: bool,
         depth: Option<(wgpu::TextureFormat, QuadDepth)>,
     ) -> Draw {
         self.metrics[0] += 1.;
@@ -223,9 +243,18 @@ impl Quads {
         }
         let pack = pack.as_mut().unwrap();
         if let Some(key) = depth {
-            pack.dashboard
-                .entry(key)
-                .or_insert_with(|| Self::pipeline(device, &self.images, &pack.uniforms, Some(key)));
+            pack.dashboard.entry(key).or_insert_with(|| {
+                Self::pipeline(device, &self.images, &pack.uniforms, Some(key), false)
+            });
+        }
+        if multiply && pack.multiply.is_none() {
+            pack.multiply = Some(Self::pipeline(
+                device,
+                &self.images,
+                &pack.uniforms,
+                None,
+                true,
+            ));
         }
         self.groups.entry(source).or_insert_with(|| {
             device
@@ -309,7 +338,14 @@ impl Quads {
             );
             let hash = crate::native_scene_graph::fingerprint(
                 hash,
-                bytemuck::cast_slice(&[target, source, size[0], size[1], u32::from(premultiplied)]),
+                bytemuck::cast_slice(&[
+                    target,
+                    source,
+                    size[0],
+                    size[1],
+                    u32::from(premultiplied),
+                    u32::from(multiply),
+                ]),
             );
             depth.map_or(hash, |(_, mode)| {
                 crate::native_scene_graph::fingerprint(hash, &(mode as u32).to_le_bytes())
@@ -321,6 +357,7 @@ impl Quads {
             source,
             count: vertices.len() as u32 / 48 * 6,
             depth,
+            multiply,
         }
     }
     fn buffer(
@@ -469,13 +506,15 @@ impl Quads {
             occlusion_query_set: None,
         });
         let mut pass = TrackedRenderPass::new(device, pass);
-        pass.set_render_pipeline(
-            first
-                .depth
-                .map_or(&pack.pipeline, |key| &pack.dashboard[&key]),
-        );
         pass.set_index_buffer(self.indices.slice(..), 0, wgpu::IndexFormat::Uint32);
         for draw in draws {
+            let pipeline = if draw.multiply {
+                pack.multiply.as_ref().unwrap()
+            } else {
+                draw.depth
+                    .map_or(&pack.pipeline, |key| &pack.dashboard[&key])
+            };
+            pass.set_render_pipeline(pipeline);
             match &draw.storage {
                 Storage::Private { vertices, uniforms } => {
                     pass.set_bind_group(0, uniforms, &[]);

@@ -5,6 +5,7 @@ pub(crate) mod bootstrap;
 pub(crate) mod engine;
 pub mod ghost;
 pub(crate) mod hud;
+pub(crate) mod map_items;
 pub(crate) mod race_equipment;
 mod race_pet;
 pub(crate) mod session;

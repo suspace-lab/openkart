@@ -58,31 +58,38 @@ fn crt_overlay_pixels(
 ) -> Vec<u8> {
     use openkart_race_hud::display_filter::DisplayFilter;
     let heavy = mode == DisplayFilter::CrtHeavy;
-    let edge_strength = if heavy { 0.52 } else { 0.34 };
-    let scanline_strength = if heavy { 0.15 } else { 0.075 };
+    let (vignette_start, vignette_strength, phosphor) = if heavy {
+        (0.38, 0.30, 0.18)
+    } else {
+        (0.50, 0.18, 0.09)
+    };
     let mut rgba = Vec::with_capacity(width * height * 4);
     for y in 0..height {
+        let row = (y % 4) as f64 + 0.5;
+        let scanline = if heavy {
+            let edge = row.min(4. - row);
+            0.24 * (1. - edge / 1.2).max(0.)
+        } else if y % 4 >= 2 {
+            0.22
+        } else {
+            0.
+        };
         for x in 0..width {
             let nx = (x as f64 + 0.5) / width as f64 * 2. - 1.;
             let ny = (y as f64 + 0.5) / height as f64 * 2. - 1.;
-            let radius = (nx * nx + ny * ny).sqrt();
-            let vignette = ((radius - 0.48) / 0.91).clamp(0., 1.).powf(1.7) * edge_strength;
-            let scanline = if y % 3 == 0 { scanline_strength } else { 0. };
-            let (r, g, b, phosphor) = if heavy {
-                match x % 3 {
-                    0 => (255, 0, 0, 0.025),
-                    1 => (0, 255, 0, 0.025),
-                    _ => (0, 0, 255, 0.025),
-                }
-            } else {
-                (0, 0, 0, 0.)
-            };
-            rgba.extend_from_slice(&[
-                r,
-                g,
-                b,
-                ((vignette + scanline + phosphor).min(0.72) * 255.).round() as u8,
-            ]);
+            let radius = (nx * nx + ny * ny).sqrt() / std::f64::consts::SQRT_2;
+            let vignette = ((radius - vignette_start) / (1. - vignette_start)).clamp(0., 1.)
+                * vignette_strength;
+            let shade = (1. - vignette) * (1. - scanline);
+            for channel in 0..3 {
+                let intensity = if x % 3 == channel {
+                    shade
+                } else {
+                    shade * (1. - phosphor)
+                };
+                rgba.push((intensity * 255.).round() as u8);
+            }
+            rgba.push(255);
         }
     }
     rgba
@@ -333,6 +340,29 @@ impl WorldScene {
             )
             .map_err(|err| format!("{}: {err}", visuals.track.path))?;
 
+        for item in &boot.map_items {
+            for model in item
+                .models
+                .iter()
+                .map(|(_, model)| model)
+                .chain(item.affect.iter().map(|(model, _)| model))
+            {
+                let result = (|| {
+                    let roots = [parent(&model.path)?.to_owned(), "item/common".to_owned()];
+                    let mut bindings =
+                        uploader.scene_bindings(&model.asset, &roots, &mut missing)?;
+                    bindings.extend([-3., f64::from(model.scene)]);
+                    uploader
+                        .renderer
+                        .map_raw_source(view, &model.asset, &CLIENT_TO_WORLD_TRACK, &bindings)
+                        .map_err(msg)
+                })();
+                if let Err(error) = result {
+                    eprintln!("map item visual {} degraded: {error}", model.path);
+                }
+            }
+        }
+
         let track_event_plan =
             RaceTrackEventPlan::from_admission(&boot.admitted_events).map_err(msg)?;
         let mut event_templates = Vec::new();
@@ -579,6 +609,7 @@ impl WorldScene {
         let pet = boot
             .pet
             .as_ref()
+            .filter(|_| !boot.driver_options.hide_character)
             .map(|pet| {
                 super::race_pet::OrdinaryPetAssets::load(
                     uploader.renderer,
@@ -591,6 +622,7 @@ impl WorldScene {
         let flying = boot
             .flying_pet
             .as_ref()
+            .filter(|_| !boot.driver_options.hide_character)
             .map(|pet| {
                 super::race_pet::FlyingPetAssets::load(
                     uploader.renderer,
@@ -888,6 +920,9 @@ impl WorldScene {
         renderer.resize(size[0], size[1])?;
         let next = renderer.port_image(size[0], size[1], &[1001, 1001, 1006, 1006], &[], true)?;
         let _ = renderer.port_remove(2, self.target);
+        if let Some(overlay) = self.crt_overlay.take() {
+            let _ = renderer.port_remove(2, overlay);
+        }
         self.target = next;
         self.size = size;
         Ok(())
@@ -903,17 +938,17 @@ impl WorldScene {
         if !matches!(self.video.display_filter, DisplayFilter::Crt | DisplayFilter::CrtHeavy) {
             return Ok(());
         }
-        const WIDTH: u32 = 512;
-        const HEIGHT: u32 = 2048;
+        let [width, height] = self.size;
         let image = if let Some(image) = self.crt_overlay {
             image
         } else {
-            let pixels = crt_overlay_pixels(self.video.display_filter, WIDTH as usize, HEIGHT as usize);
-            let image = renderer.port_image(WIDTH, HEIGHT, &[1001, 1001, 1006, 1006], &pixels, false)?;
+            let pixels =
+                crt_overlay_pixels(self.video.display_filter, width as usize, height as usize);
+            let image =
+                renderer.port_image(width, height, &[1001, 1001, 1003, 1003], &pixels, false)?;
             self.crt_overlay = Some(image);
             image
         };
-        let [width, height] = self.size;
         let quad = openkart_native_ui::quads::encode(
             [0., 0., f64::from(width), f64::from(height)],
             [1., 0., 0., 1., 0., 0.],
@@ -923,6 +958,7 @@ impl WorldScene {
         ).ok_or_else(|| RuntimeError::from("Invalid CRT overlay geometry"))?;
         let mut row = [0; 40];
         row[..5].copy_from_slice(&[12, self.target, image, 1, bytes.len() as u32]);
+        row[9] = 1; // Multiply the already composited scene and HUD by the CRT mask.
         commands.extend_from_slice(&row);
         bytes.extend_from_slice(&quad);
         Ok(())
@@ -1631,18 +1667,28 @@ fn msg(err: RuntimeError) -> String {
 mod display_filter_tests {
     use super::*;
 
-    fn alpha(pixels: &[u8], width: usize, x: usize, y: usize) -> u8 {
-        pixels[(y * width + x) * 4 + 3]
+    fn pixel(pixels: &[u8], width: usize, x: usize, y: usize) -> &[u8] {
+        let offset = (y * width + x) * 4;
+        &pixels[offset..offset + 4]
     }
 
     #[test]
-    fn crt_overlay_has_center_clearance_and_dark_edges_with_stronger_heavy_mode() {
+    fn crt_overlay_preserves_pixel_pitch_after_resize() {
         use openkart_race_hud::display_filter::DisplayFilter;
-        let crt = crt_overlay_pixels(DisplayFilter::Crt, 512, 512);
-        let heavy = crt_overlay_pixels(DisplayFilter::CrtHeavy, 512, 512);
-        assert_eq!(alpha(&crt, 512, 256, 256), 0);
-        assert!(alpha(&crt, 512, 0, 0) > 50);
-        assert!(alpha(&heavy, 512, 0, 0) > alpha(&crt, 512, 0, 0));
-        assert!(alpha(&crt, 512, 255, 258) > alpha(&crt, 512, 255, 259));
+        for (width, height) in [(120, 60), (210, 151)] {
+            let crt = crt_overlay_pixels(DisplayFilter::Crt, width, height);
+            let heavy = crt_overlay_pixels(DisplayFilter::CrtHeavy, width, height);
+            for pixels in [&crt, &heavy] {
+                let x = width / 2;
+                let y = height / 2;
+                assert_eq!(
+                    pixel(pixels, width, x, y),
+                    pixel(pixels, width, x + 3, y + 4)
+                );
+                assert_ne!(pixel(pixels, width, x, y), pixel(pixels, width, x + 1, y));
+                assert_ne!(pixel(pixels, width, x, y), pixel(pixels, width, x, y + 2));
+            }
+            assert!(pixel(&heavy, width, 0, 0)[0] < pixel(&crt, width, 0, 0)[0]);
+        }
     }
 }

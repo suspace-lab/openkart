@@ -163,7 +163,7 @@ impl AudioEngine {
         track_node: impl Fn(u16) -> Option<u32>,
         trace: bool,
     ) -> Result<(), String> {
-        if !self.has_output() || self.config.fx_gain() <= 0. || plan.sounds().is_empty() {
+        if !self.has_output() || plan.sounds().is_empty() {
             return Ok(());
         }
         let mut clips = Vec::new();
@@ -227,7 +227,7 @@ impl AudioEngine {
         let (Some(output), Some(course)) = (&self.output, &mut self.course) else {
             return Ok(());
         };
-        if reset || obs.phase == 5 {
+        if reset || obs.phase >= 4 {
             course.stop_sources();
             course
                 .binding
@@ -236,13 +236,7 @@ impl AudioEngine {
             course.resume = false;
             return Ok(());
         }
-        course.frame(
-            renderer,
-            &output.mixer,
-            obs.time_ms,
-            obs.position,
-            self.config.fx_gain(),
-        )
+        course.frame(renderer, &output.mixer, obs.time_ms, obs.position, 1.0)
     }
 
     pub(crate) fn release_course(&mut self, renderer: &mut BevyRenderer) -> Result<(), String> {

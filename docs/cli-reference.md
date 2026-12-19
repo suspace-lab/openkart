@@ -74,7 +74,10 @@ Video settings are configured under `video` in YAML. `z7_head_effect` defaults
 to `true`; set it to `false` to hide the Z7 vehicle head effect. The setting is
 read by desktop rendering and does not affect headless runs.
 `display_filter` accepts `off`, `crt`, or `crt-heavy` and defaults to `off`.
-CRT modes add a full-frame vignette and scanline overlay to desktop rendering.
+CRT modes multiply the completed desktop frame by a vignette, four-pixel
+scanlines, and three-pixel RGB phosphor stripes. The desktop heavy mode
+implements the stronger mask. The legacy browser canvas color filters,
+channel offset and two-pass halation/glow are pending.
 
 Behaviour notes:
 
@@ -101,7 +104,11 @@ Behaviour notes:
 - Desktop runs load the track's authored BGM and race cues from the local pack
   and play them through the system default output device according to the
   `audio.*` settings; `--headless` and `--screenshot` never open an audio
-  device, and a missing output device degrades silently.
+  device. During a desktop race, F6 toggles road audio, F7 toggles effects,
+  and F8 toggles music. F1/F2 lower/raise effects volume and F3/F9 lower/raise
+  music volume in ten-percentage-point steps. F11 restores the audio defaults.
+  Assigned driving keys take priority. Changes apply immediately for the
+  current run.
 - Unimplemented native runtime features are rejected explicitly with actionable
   errors rather than silently ignored: team/item/speed-solo/RP/bokbulbok race
   modes. `video.antialiasing` supports `off`, `fxaa`, and `smaa`; `--ghost best`
