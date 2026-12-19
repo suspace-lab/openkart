@@ -1319,16 +1319,28 @@ mod tests {
             assert_eq!(patch(&pending, 2, "visible").as_deref(), Some("false"));
             assert_eq!(pending.signals["boost"]["full"], false);
 
-            let settled = frame(2, 200, 0., true);
+            let settled = frame(2, 116, 0., true);
             assert_eq!(patch(&settled, 2, "visible").as_deref(), Some("true"));
             assert_eq!(settled.signals["boost"]["full"], true);
-            let redraw = frame(2, 200, 0., true);
+            let sweep = |elapsed: f32| (1. - elapsed / 500.) * 194.;
+            let assert_arc = |plan: &FramePlan, expected: f32| {
+                for node in [1, 3, 4, 5] {
+                    let value = patch(plan, node, "defaultVal").unwrap().parse::<f32>().unwrap();
+                    assert_eq!(value, expected);
+                }
+            };
+            assert_arc(&settled, sweep(16.));
+            let redraw = frame(2, 116, 0., true);
             assert_eq!(redraw.signals["boost"]["full"], false);
             assert_eq!(patch(&redraw, 2, "visible"), None);
-            let draining = frame(3, 450, 0., false);
-            assert_eq!(patch(&draining, 1, "defaultVal").as_deref(), Some("97"));
-            let expired = frame(4, 700, 0., false);
+            assert_eq!(patch(&redraw, 1, "defaultVal"), None);
+            let draining = frame(3, 592, 0.4, false);
+            assert_arc(&draining, sweep(492.));
+            let expired = frame(4, 600, 0.41, false);
             assert_eq!(patch(&expired, 2, "visible").as_deref(), Some("false"));
+            assert_arc(&expired, 0.);
+            let charging = frame(5, 616, 0.42, false);
+            assert_arc(&charging, 0.42_f32 * 194.);
         }
     }
 

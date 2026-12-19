@@ -252,7 +252,14 @@ impl Dashboard {
         let mut input = input.clone();
         let now = input.frame_tick_ms;
         if full && self.last_tick != Some(now) {
-            input.drain = Some(now)
+            // X starts its full-gauge sweep from the previous HUD sample.
+            // The settlement receipt reaches the dashboard before it samples
+            // the new frame, so the first draw includes the elapsed portion.
+            input.drain = Some(if matches!(self.owner, Owner::X(_)) {
+                self.last_tick.unwrap_or(now)
+            } else {
+                now
+            });
         }
         let mut patches = Vec::new();
         let mut patch = |key: &str, kind: AttributeKind, value: String| {
