@@ -591,6 +591,21 @@ impl GhostPlayback {
             .map(|(index, words)| (words.as_slice(), &self.info["players"][index]))
     }
 
+    pub(crate) fn vacant_start_slot(&self) -> u8 {
+        let mut occupied = [false; 9];
+        for (_, player) in self.drivers() {
+            if let Some(slot) = player["equipment"]["startSlot"]
+                .as_u64()
+                .and_then(|slot| occupied.get_mut(slot as usize))
+            {
+                *slot = true;
+            }
+        }
+        // A replay has at most eight drivers, so the ninth grid slot can
+        // accommodate the local driver even in a full replay challenge.
+        occupied.iter().position(|&used| !used).unwrap() as u8
+    }
+
     fn competition_identity(&self) -> Option<CompetitionIdentity> {
         let blob: Vec<u8> = serde_json::from_value(self.info["opaqueBlob"].clone()).ok()?;
         serde_json::from_slice(blob.strip_prefix(COMPETITION_TAG)?).ok()
@@ -734,7 +749,7 @@ pub fn build_ksv_info(
     best_time_ms: i64,
     stamps: &[f64],
 ) -> Result<Value, String> {
-    build_ksv_info_with_metadata(track, speed_byte, best_time_ms, stamps, None)
+    build_ksv_info_with_metadata(track, speed_byte, best_time_ms, stamps, None, 0)
 }
 
 fn build_ksv_info_with_metadata(
@@ -743,6 +758,7 @@ fn build_ksv_info_with_metadata(
     best_time_ms: i64,
     stamps: &[f64],
     metadata: Option<&RecordMetadata>,
+    start_slot: u8,
 ) -> Result<Value, String> {
     if stamps.is_empty() || stamps.len() % 9 != 0 {
         return Err("recorded ghost does not contain complete KSV stamps".into());
@@ -777,7 +793,7 @@ fn build_ksv_info_with_metadata(
         "apparel": 0,
         "equ4": 0,
         "plateText": "",
-        "startSlot": 0,
+        "startSlot": start_slot,
         "unknownPlayerFlag": 0,
         "equ5": 0,
         "equ6": 0,
@@ -1173,6 +1189,7 @@ pub struct BestRecorder {
     competition: CompetitionIdentity,
     track: String,
     recorder: Option<u32>,
+    start_slot: u8,
 }
 
 impl BestRecorder {
@@ -1182,7 +1199,13 @@ impl BestRecorder {
             competition,
             track: track.to_owned(),
             recorder: None,
+            start_slot: 0,
         }
+    }
+
+    pub(crate) fn with_start_slot(mut self, start_slot: u8) -> Self {
+        self.start_slot = start_slot;
+        self
     }
 
     pub fn is_recording(&self) -> bool {
@@ -1320,6 +1343,7 @@ impl BestRecorder {
                 best_time_ms,
                 &stamps,
                 self.competition.record_metadata.as_ref(),
+                self.start_slot,
             )?;
             self.competition.encode(&mut info)?;
             let encoded = encode_ksv_bytes(&info, self.ceiling)?;
@@ -1729,6 +1753,7 @@ mod tests {
         for slot in 0..8 {
             let mut player = info["players"][0].clone();
             player["playerName"] = json!(format!("Driver {slot}"));
+            player["equipment"]["startSlot"] = json!(slot);
             player["equipment"]
                 .as_object_mut()
                 .unwrap()
@@ -1743,6 +1768,7 @@ mod tests {
         let bytes = encode_ksv_bytes(&info, 1500.).unwrap();
         let playback = GhostPlayback::from_ksv_bytes(&bytes).unwrap();
         assert_eq!(playback.drivers().count(), 8);
+        assert_eq!(playback.vacant_start_slot(), 8);
         for (slot, (words, player)) in playback.drivers().enumerate() {
             assert_eq!(words[1], (slot * 10) as f64);
             assert_eq!(player_name(player), Some(format!("Driver {slot}")));
@@ -1771,6 +1797,7 @@ mod tests {
             700_000,
             &[0., 0., 0., 0., 10000., 0., 0., 0., 0., 1., 80., 0., 0., 10000., 0., 0., 0., 0.],
             Some(&metadata),
+            0,
         )
         .unwrap();
         identity.encode(&mut info).unwrap();

@@ -1986,6 +1986,7 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
     laps: u32,
     speed: SpeedGrade,
     mode: RaceMode,
+    start_slot: u8,
     skip_intro: bool,
     previous_best_ms: Option<f64>,
     p872_stock: Option<&serde_json::Map<String, Value>>,
@@ -2357,6 +2358,14 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
     let spawn_up = vec3(&start_pose["up"]);
     let spawn_right = track_right_axis(spawn_forward, spawn_up);
     let mut spawn_position = vec3(&start_pose["position"]);
+    // Grid slots alternate to either side of slot zero at two-metre intervals.
+    if start_slot != 0 {
+        let column = f64::from(start_slot / 2);
+        let offset = if start_slot % 2 == 0 { column } else { -column - 1. } * 2.;
+        for (axis, right) in spawn_position.iter_mut().zip(spawn_right) {
+            *axis = f32_round(*axis + f32_round(right * offset));
+        }
+    }
     // Ray-snap spawn position downward onto the authored road collision surface.
     if let Some(hit_y) = raycast_down_road(
         &road_verts,

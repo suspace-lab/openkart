@@ -68,8 +68,18 @@ fn shown_value(output: &Output) -> serde_yaml::Value {
 #[test]
 #[ignore = "requires a desktop GPU and OPENKART_TEST_P3563_DATA"]
 fn desktop_best_ghost_records_and_replays_with_cosmetics() {
+    use openkart_runtime::{
+        host::ghost::{load_best_file, CompetitionIdentity},
+        RaceMode, SpeedGrade,
+    };
     let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
     let temp = TempDir::new("desktop-best-ghost");
+    let store = temp.path().join("ghosts");
+    let best_path =
+        CompetitionIdentity::new("p3553", "village_R01", SpeedGrade::Standard, 2, RaceMode::TimeAttack)
+            .with_current_physics()
+            .path_in(&store)
+            .unwrap();
     let capture = |name, ticks, finish_tick| {
         let image = temp.path().join(name);
         let mut command = Command::new(env!("CARGO_BIN_EXE_openkart"));
@@ -101,7 +111,7 @@ fn desktop_best_ghost_records_and_replays_with_cosmetics() {
                 "--screenshot",
             ])
             .arg(&image)
-            .env("OPENKART_GHOST_DIR", temp.path().join("ghosts"))
+            .env("OPENKART_GHOST_DIR", &store)
             .env("OPENKART_CAPTURE_TICKS", ticks)
             .env("OPENKART_CAPTURE_FORWARD", "187")
             .env_remove("OPENKART_CAPTURE_FINISH");
@@ -118,10 +128,20 @@ fn desktop_best_ghost_records_and_replays_with_cosmetics() {
     assert_eq!(first["new_record"], true);
     assert_eq!(first["ghost_status"], "saved new best record and ghost");
     assert!(first["best_ms"].as_u64().is_some_and(|ms| ms > 0));
+    let mut first_ghost = load_best_file(&best_path).unwrap().unwrap();
+    assert_eq!(first_ghost.info()["players"][0]["equipment"]["startSlot"], 0);
+    let first_start = first_ghost.sample(0.).unwrap().position;
+
+    let faster = capture("faster.png", "760", Some("740"));
+    assert_eq!(faster["ghost_status"], "saved new best record and ghost");
+    let mut faster_ghost = load_best_file(&best_path).unwrap().unwrap();
+    assert_eq!(faster_ghost.info()["players"][0]["equipment"]["startSlot"], 1);
+    let faster_start = faster_ghost.sample(0.).unwrap().position;
+    assert!((faster_start[0] - first_start[0] - 2.).abs() < 0.05);
 
     let replay = capture("replay.png", "510", None);
     assert_eq!(replay["ghost_status"], "loaded local best ghost");
-    assert_eq!(replay["best_ms"], first["best_ms"]);
+    assert_eq!(replay["best_ms"], faster["best_ms"]);
     assert!(replay["elapsed_ms"].as_u64().is_some_and(|ms| ms > 0));
 }
 

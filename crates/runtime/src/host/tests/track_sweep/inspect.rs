@@ -245,6 +245,7 @@ pub(super) fn scan(
         laps,
         speed,
         RaceMode::TimeAttack,
+        0,
         true,
         None,
         None,

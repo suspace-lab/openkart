@@ -1000,6 +1000,7 @@ impl Desktop {
             track_texture_directories(client, &track_root, &track_id, self.screenshot.is_some())?;
         self.set_loading_status_with_renderer(crate::loading_text::get("building_scene"), renderer);
         let race = self.race.as_ref().expect("race is loaded");
+        let start_slot = race.start_slot();
         let boot = bootstrap_race(
             renderer,
             client,
@@ -1012,6 +1013,7 @@ impl Desktop {
             race.laps,
             race.speed,
             race.mode,
+            start_slot,
             false,
             race.previous_best_ms,
             race.p872_stock.as_ref(),
@@ -1025,8 +1027,10 @@ impl Desktop {
             let race = self.race.as_ref().expect("race is loaded");
             (
                 race.ghost_playback.clone(),
-                race.recording_allowed
-                    .then(|| BestRecorder::new(race.competition.clone(), &race.ids[0])),
+                race.recording_allowed.then(|| {
+                    BestRecorder::new(race.competition.clone(), &race.ids[0])
+                        .with_start_slot(start_slot)
+                }),
             )
         };
         self.set_loading_status_with_renderer(crate::loading_text::get("loading_actors"), renderer);

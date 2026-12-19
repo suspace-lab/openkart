@@ -682,6 +682,12 @@ impl Race {
         self.p872_baseline.then_some(P872_BASELINE_WARNING)
     }
 
+    fn start_slot(&self) -> u8 {
+        self.ghost_playback
+            .as_ref()
+            .map_or(0, host::ghost::GhostPlayback::vacant_start_slot)
+    }
+
     /// Boot a pure-CPU `NativeSession<HeadlessRaceHost>` using the exact same
     /// shared bootstrap pipeline as the desktop renderer.
     pub fn into_headless_session(mut self) -> Result<NativeSession<HeadlessRaceHost>, String> {
@@ -714,6 +720,7 @@ impl Race {
             self.laps,
             self.speed,
             self.mode,
+            self.start_slot(),
             true,
             self.previous_best_ms,
             self.p872_stock.as_ref(),
@@ -755,6 +762,7 @@ impl Race {
             .unwrap_or("")
             .to_owned();
         let mut host = HeadlessRaceHost::new();
+        let start_slot = self.start_slot();
         let boot = host::bootstrap::bootstrap_race(
             &mut host,
             &mut client,
@@ -767,6 +775,7 @@ impl Race {
             self.laps,
             self.speed,
             self.mode,
+            start_slot,
             true,
             self.previous_best_ms,
             self.p872_stock.as_ref(),
@@ -788,10 +797,10 @@ impl Race {
         );
         session.begin()?;
         let mut recorder = if self.recording_allowed {
-            Some(host::ghost::BestRecorder::new(
-                self.competition.clone(),
-                &self.ids[0],
-            ))
+            Some(
+                host::ghost::BestRecorder::new(self.competition.clone(), &self.ids[0])
+                    .with_start_slot(start_slot),
+            )
         } else {
             None
         };
