@@ -10,7 +10,7 @@ race or a deterministic headless run.
 ```text
 openkart [--config <PATH>] run [OPTIONS]
 openkart [--config <PATH>] [OPTIONS]                  # shorthand for `run`
-openkart [--config <PATH>] list <tracks|karts|characters> [OPTIONS]
+openkart [--config <PATH>] list <tracks|karts|characters|skid-marks|exhausts|tail-lights|wraps|equipment> [OPTIONS]
 openkart [--config <PATH>] config init --client <PATH> [OPTIONS]
 openkart [--config <PATH>] config show
 openkart [--config <PATH>] config path
@@ -60,24 +60,32 @@ openkart run --headless --ticks 300 --track YOUR_TRACK
 | `--track <ID_OR_NAME>` | Asset ID (case-insensitive) or localized display name | Config `defaults.track`, else first local track | Track selector. |
 | `--kart <ID_OR_NAME>` | Asset ID or localized display name | Config `defaults.kart`, else first local kart | Kart selector. |
 | `--character <ID_OR_NAME>` | Asset ID or localized display name | Config `defaults.character`, else first local character | Character selector. |
-| `--speed <GRADE>` | `standard`, `s0`, `s1`, `s2`, `s3`, `s4`, `s5`, `infinite`, `s8`, `rookie`, `beginner`, `l3`, `l2`, `l1`, `pro` (case-insensitive) | Config `defaults.speed`, else auto-selected from pack | Speed grade. Modern packs expose `standard`, `s0`–`s5`, `infinite`, `s8` (`cn` channel); classic packs expose `rookie`, `beginner`, `l3`, `l2`, `l1`, `pro` (region-aware: `kr-retro` for Korean packs, `cn-retro` otherwise; P872 selectors `1`–`4` can use a local stock table). |
+| `--speed <GRADE>` | `auto`, `standard`, `s0`, `s1`, `s2`, `s3`, `s4`, `s5`, `infinite`, `s8`, `rookie`, `beginner`, `l3`, `l2`, `l1`, `pro` (case-insensitive) | Config `defaults.speed`, else `standard` for modern packs or `l1` for classic packs | Speed grade. Modern packs expose `standard`, `s0`–`s5`, `infinite`, `s8` (`cn` channel); classic packs expose `rookie`, `beginner`, `l3`, `l2`, `l1`, `pro` (region-aware: `kr-retro` for Korean packs, `cn-retro` otherwise; P872 selectors `beginner`, `l3`, `l2`, `l1` can use a local stock table). |
 | `--mode <MODE>` | `time-attack`, `infinite-boost` (case-insensitive; `speed-solo`, `speed-team`, `item-solo`, `item-team`, RP, and item/bokbulbok modes are currently rejected as unimplemented) | Config `defaults.mode`, else `time-attack` | Race mode. |
 | `--ghost <VALUE>` | `off`, `best`, or a `<PATH.ksv>` file | Config `defaults.ghost`, else `off` | Ghost policy. `best` loads/records the local best ghost at `~/.openkart/ghosts/<pack-layout>/<track>/<speed>/<laps>/<mode>/best.ksv` (override the root with `OPENKART_GHOST_DIR`). Explicit KSV playback validates available track and speed metadata against the race. |
 | `--controls <PROFILE>` | Named profile from `controls.profiles` | Config `controls.active`, else `default` | Select a control profile for this run. |
+| `--rider-color <ID>` | Non-negative integer color ID | none | Override the rider's palette color for this run. Unlike `colorId`, this does not recolor the kart. |
 | `--laps <N>` | Integer `>= 1` | Read from the track asset (fallback `3`) | One-off lap-count override. Never stored in YAML. |
+| `--width <N>` | Integer `1`–`4096` | Config `video.width`, else `1280` | Desktop window width in logical pixels. |
+| `--height <N>` | Integer `1`–`4096` | Config `video.height`, else `720` | Desktop window height in logical pixels. |
+| `--fullscreen` / `--windowed` | flag | Config `video.fullscreen`, else windowed | Select fullscreen or windowed desktop mode for this run; the flags conflict with each other. |
 | `--p872-stock <PATH>` | Authorized local stock JSON | none | Supplies exact stock overrides for P872 `beginner`, `l3`, `l2`, and `l1`. See the [input format](p872-stock.md). |
+| `--race-equipment <PATH>` | JSON file | none | Selects pack-relative equipment for this race. See the [equipment reference](race-equipment.md) for fields and compatibility. |
+| `--skid-mark <ID_OR_NAME>` | Item ID or localized name | none | Select a drift mark cosmetic. |
+| `--exhaust <ID_OR_NAME>` | Item ID or localized name | none | Select a boost exhaust cosmetic. |
+| `--tail-light <ID_OR_NAME>` | Item ID or localized name | none | Select a tail-light cosmetic. |
+| `--wrap <ID_OR_NAME>` | Item ID or localized name | none | Select a vehicle wrap cosmetic. |
 | `--headless` | flag | off | Run the fixed-tick simulation with scripted full throttle and no window or GPU. |
-| `--ticks <N>` | Integer `>= 1` | `300` | Maximum headless ticks, including countdown. Requires `--headless`. |
+| `--ticks <N>` | Integer `>= 1` | `300` | Maximum headless ticks, including countdown. Requires `--headless`; passing it without `--headless` is an error. |
 | `--screenshot <PATH>` | PNG output path | none | Save the first native GPU frame as PNG, print render diagnostics to stderr, and exit. Conflicts with `--headless`. |
 
 Video settings are configured under `video` in YAML. `z7_head_effect` defaults
 to `true`; set it to `false` to hide the Z7 vehicle head effect. The setting is
-read by desktop rendering and does not affect headless runs.
-`display_filter` accepts `off`, `crt`, or `crt-heavy` and defaults to `off`.
-CRT modes multiply the completed desktop frame by a vignette, four-pixel
-scanlines, and three-pixel RGB phosphor stripes. The desktop heavy mode
-implements the stronger mask. The legacy browser canvas color filters,
-channel offset and two-pass halation/glow are pending.
+read by desktop rendering and does not affect headless runs. `display_filter`
+accepts `off`, `crt`, or `crt-heavy` and defaults to `off`. The desktop draws a
+final vignette mask with four-pixel scanlines and three-pixel RGB stripes;
+`crt-heavy` uses a stronger mask. A color remap, channel offset, glow, and the
+internal `pixel` presentation mode are not exposed by the native config.
 
 Behaviour notes:
 
@@ -99,10 +107,13 @@ Behaviour notes:
 - A desktop run opens a native window (`video.width` × `video.height` from the
   config, default `1280` × `720`) and drives the simulation with a wall-clock
   accumulator in 2 ms fixed physics substeps (capped at 100 ms per frame while
-  retaining catch-up backlog). At the results screen, wait for the finish
-  animation and result music to complete. Press `Enter` or `Space` to race
-  again with the same setup, or `Escape` to exit. `--screenshot` exits after
-  the captured frame.
+  retaining catch-up backlog). While assets load, a centered status card shows
+  the current step and elapsed wait time. During driving, `Escape` pauses and
+  opens the authored menu; use its close control or `Escape` to resume, retry to
+  restart, or leave to exit. Escape is ignored during countdown. At the results
+  screen, wait for the finish animation and result music to complete. Press
+  `Enter` or `Space` to race again with the same setup, or `Escape` to exit.
+  `--screenshot` exits after the captured frame.
 - Desktop runs load the track's authored BGM and race cues from the local pack
   and play them through the system default output device according to the
   `audio.*` settings; `--headless` and `--screenshot` never open an audio
@@ -117,10 +128,13 @@ Behaviour notes:
   enables local best ghost playback. An explicit `.ksv` path starts a
   playback challenge and reports missing or corrupt files with their path.
 - The local best uses the readable PB when one of its JSON or KSV files is
-  damaged. The desktop window title and stderr report the issue. Finish an
-  eligible race to recover the active record. Damaged files are preserved
-  beside the originals with a `.corrupt-N` suffix. Performance equipment
-  and external courses disable record saving.
+  damaged. The desktop window title and stderr report the issue. Finishing an
+  eligible race recovers the damaged active record; the damaged bytes are
+  preserved beside the original file with a `.corrupt-N` suffix. Performance
+  equipment, flying-pet physics, P872 client-baseline races, explicit ghost
+  challenges, and external courses disable record saving. The final summary
+  includes `best_ms`, `new_record`, and, when relevant, `record_notice` as the
+  settlement receipt.
 - Desktop control profiles, speed grades, supported modes, video settings, and
   YAML templates are documented in
   [tutorial/configuration.md](../tutorial/configuration.md).
@@ -131,6 +145,11 @@ Behaviour notes:
 openkart list tracks     [--client <PATH>] [--region <REGION>] [--search <QUERY>] [--json]
 openkart list karts      [--client <PATH>] [--region <REGION>] [--search <QUERY>] [--json]
 openkart list characters [--client <PATH>] [--region <REGION>] [--search <QUERY>] [--json]
+openkart list skid-marks [--client <PATH>] [--region <REGION>] [--search <QUERY>] [--json]
+openkart list exhausts    [--client <PATH>] [--region <REGION>] [--search <QUERY>] [--json]
+openkart list tail-lights [--client <PATH>] [--region <REGION>] [--search <QUERY>] [--json]
+openkart list wraps       [--client <PATH>] [--region <REGION>] [--search <QUERY>] [--json]
+openkart list equipment <CATEGORY> [--client <PATH>] [--region <REGION>] [--search <QUERY>] [--json]
 ```
 
 Lists every asset discovered in the local pack. Nothing is hardcoded in the
@@ -147,6 +166,17 @@ from the string and item tables inside that pack when available.
 Human output prints one asset per line. When a localized display name exists it
 is printed after the ID, aligned to the widest ID in the result; otherwise the
 row contains the ID only. Results are sorted by ID.
+
+`equipment` accepts these case-insensitive ItemTable tags or category names:
+`character`, `color`, `kart`, `plate`, `goggle`, `balloon`, `headBand`,
+`headPhone`, `handGearL`, `uniform`, `decal`, `pet`, `aura`, `specialKit`,
+`ridColor`, `rpLucciBonus`, `flyingPet`, `skidMark`, `partsBoosterEffect12`,
+`partsTailLamp`, `partsTailLamp12`, `partsCoating`, `partsCoating12`,
+`partsEngine`, `partsHandle`, `partsWheel`, `partsBooster`, `partsEngine12`,
+`partsHandle12`, `partsWheel12`, `partsBooster12`, `tuneEnginePatch`,
+`tuneHandle`, `tuneWheel`, `tuneSupportKit`, `skid mark`, `exhaust`,
+`tail light`, or `wrap`. Matching is case-insensitive. Categories shared by
+generations qualify an ID with its ItemTable tag in the result.
 
 With `--json`, stdout is a single-line JSON array of objects:
 
@@ -177,9 +207,16 @@ first, followed by shared (`@zz`) and unlocalized files.
 | --- | --- | --- |
 | `--client <PATH>` | yes | Local `Data` directory. Must not be empty. Relative paths are stored as absolute paths. |
 | `--region <REGION>` | no | Write the top-level `region` setting. Defaults to `auto` for a new file and keeps the existing region with `--force` when omitted. |
-| `--track <ID>` | no | Default track selector. |
-| `--kart <ID>` | no | Default kart selector. |
-| `--character <ID>` | no | Default character selector. |
+| `--track <ID>` | no | Default track selector; when omitted, runs fall back to the first local track. |
+| `--kart <ID>` | no | Default kart selector; when omitted, runs fall back to the first local kart. |
+| `--character <ID>` | no | Default character selector; when omitted, runs fall back to the first local character. |
+| `--speed <GRADE>` | no | Default speed grade. Accepts the run grades or `auto`; when omitted, runs select `standard` for modern packs and `l1` for classic packs. |
+| `--mode <MODE>` | no | Default supported mode: `time-attack` or `infinite-boost`. |
+| `--ghost <VALUE>` | no | Default ghost policy: `off`, `best`, or a `.ksv` file path. Relative YAML paths use the config file's directory. |
+| `--controls <PROFILE>` | no | Default active control profile. |
+| `--width <N>` / `--height <N>` | no | Window dimensions, each from `1` to `4096`; defaults are `1280` × `720`. |
+| `--fullscreen` | no | Start in fullscreen mode; omitted means windowed. |
+| `--antialiasing <MODE>` | no | `off`, `fxaa`, or `smaa`; default `off`. |
 | `--force` | no | Overwrite an existing config file. |
 | `--config <PATH>` | no (global) | Write to a specific config path instead of the default. |
 

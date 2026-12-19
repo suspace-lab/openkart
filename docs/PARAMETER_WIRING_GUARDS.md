@@ -1,25 +1,28 @@
-# 桌面单人车辆参数防漏接
+# 桌面单人车辆参数接线检查
 
-这套普通 `cargo test` 检查桌面单人计时赛和无限氮气中的车辆驾驶参数。团队气槽、道具槽、道具起步／加速、动物氮气、超级道具、队伍氮气和扩展道具恢复按范围排除，并在 `parameter_wiring.rs` 给出原因。仓库只使用现有的 clean-room 表快照，不加入私有原始资源。
+这组检查覆盖桌面单人计时赛和无限氮气使用的车辆参数。数值来源包括 BodyParam、速度基准、车型映射和车辆碰撞外形。道具槽、道具赛起步加速、动物氮气、超级道具、队伍氮气和扩展道具恢复不属于这两个模式；它们在参数覆盖表中按原因明确标为忽略。
 
-## 三层覆盖
+## 三层检查
 
-1. **编译期映射门槛：73 个字段。** `KartRuntimeParameters` 的 68 个字段在 `write_kart_driving_parameters` 中逐项完整解构；另有 `CollisionFootprintParameters` 的 2 个碰撞外形字段和 `KartMappedDrivingParameters` 的 3 个车型映射字段。解构不使用 `..`，新增成员必须被接入或以有原因的局部绑定明确排除。
-2. **原版字段清单：48 个 BodyParam 字段 + 25 个速度基准列。** 测试从 P872、P1141/P1616、P2626 的仓库 JSON 快照收集 48 个实际字段，并扫描全部 25 个速度基准列；未知字段失败。三个 `add*` 速度基准列明确列为范围外字段。覆盖表还登记审计报告中未出现在这些快照里的 23 个驾驶字段，包括双喷车型位、赋能字段、车型映射和 P3563 碰撞尺寸。
-3. **灵敏度：58 个运行时参数场景 + 2 个碰撞尺寸场景。** 每个场景从相同的参数行开始，只改变一个值，再执行固定输入的无头 Kart 内核；包括加速、滑行、倒车、抓地／滑移制动、转向、起漂、漂移集气、氮气、瞬加、墙撞补气、双喷分类及碰撞盒。已接通字段都有敏感场景，相关输出不变则测试失败。另外，渲染器测试覆盖普通和充能双车碰撞的冲量差异，以及跟车进入、离开尾流区间时的纵向力变化。
+1. **运行时结构完整性。** `KartRuntimeParameters` 在写入模拟器前完整解构，不使用 `..`；碰撞外形和车型映射也有独立的类型化结构。新增字段若未显式接入或说明处理方式，会在编译期暴露。
+2. **来源字段清单。** `parameter_wiring.rs` 为 P872、P1141/P1616、P2626 的已提交参数快照，以及速度基准字段记录 `Parsed`、`Ignored` 或待处理状态。测试会拒绝未知字段和未登记的速度基准列，并检查原始拼写别名（例如 `DriftGaguePreservePercent`）有解析入口。当前清单没有待处理字段。
+3. **单字段灵敏度。** 桌面无头 Kart 内核测试每次只改变一个已接入字段，并要求对应输出发生变化；碰撞尺寸另行检查最终碰撞盒。抗撞和尾流字段还会通过配对车辆场景检查，因为它们的效果需要发生车辆接触或跟车事件。
 
-## 逐车抗撞与尾流
+## 抗撞与尾流的触发条件
 
-普通抗撞、充能抗撞和尾流倍率均进入运行时参数包，已知待接项为零。尾流测试同时覆盖车型门控和停止跟车后的倍率复位。
-
-审计首轮除抗撞和尾流外，还发现 `DriftGaguePreservePercent` 的原始大写 D 键未读、`steerLeanFactor` 的基准分量被固定值覆盖、起步力未随改装重算、P3563 两个碰撞外形字段缺失，以及 `dualBoosterSetAuto` 未进入 Kart。漂移保气、转向倾斜和双喷车型位在本分支接通；起步重算和 P3563 尺寸来源由 `fix/param-field-wiring@1838ab0` 修复，本分支为它们提供灵敏度保护。
+每辆车的普通抗撞和充能抗撞参数会写入该车的 peer-driving 配置；只有两辆车发生接触时，碰撞响应才会使用它们。尾流倍率会绑定到跟车车辆；需要有前车进入有效尾流区，并且尾流加速阶段仍在持续，才会改变纵向力。没有对手或不在对应场景时，看不到这些效果并不表示车辆参数没有接入。当前的配对碰撞与渲染器尾流测试分别覆盖普通／充能碰撞冲量，以及进入、离开尾流后的力变化。
 
 ## 复跑
 
+以下命令运行合成场景检查，不需要本地资源包：
+
 ```sh
-cargo check -p openkart-runtime
 cargo test -p openkart-runtime every_connected_body_field_has_a_sensitive_headless_scenario -- --nocapture
 cargo test -p openkart-runtime authored_collision_extents_change_the_fixed_collision_box -- --nocapture
+cargo test -p openkart-runtime per_kart_host_binds_peer_parameters_and_neutral_defaults -- --nocapture
+cargo test -p openkart-renderer per_kart_collision_balances_change_the_pair_impulse -- --nocapture
+cargo test -p openkart-renderer per_kart_draft_changes_longitudinal_force_only_inside_burst -- --nocapture
 cargo test -p openkart-resources parameter_wiring -- --nocapture
-cargo test -p openkart-resources authored_attribute_aliases_and_baseline_fields_reach_the_spec -- --nocapture
 ```
+
+装备和改装、赛道、车辆资源的资源包扫描使用本地 `Data` 目录，通过 `OPENKART_TEST_*_DATA` 环境变量选择输入。各扫描的完整命令、报告路径和可选过滤项见[装备与改装扫描](race-equipment.md)、[赛道扫描](track-sweep.md)和[开发指南](development.md)。
