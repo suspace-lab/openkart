@@ -379,3 +379,35 @@ effects, Xun part values and Exceed fields. X/V1 checks validate authored score
 bands and compare slopes relative to an admitted score on the same kart. The
 suite also checks per-level point limits, socket counts, incompatible builds,
 research gates and stacking.
+
+
+## Headless vehicle sweep
+
+Run the vehicle sweep with one or more local Data packs. It uses the same
+`OPENKART_TEST_P*_DATA` variables as the equipment sweep.
+
+```sh
+OPENKART_TEST_P3563_DATA=/path/to/p3563/Data \
+OPENKART_TEST_P872_DATA=/path/to/p872/Data \
+cargo test -p openkart-runtime --lib original_pack_vehicle_ -- --nocapture
+```
+
+The full sweep walks every kart row in each configured ItemTable. It assembles
+the stock Time Attack actor on the CPU and checks model nodes, animation slots,
+kart textures, booster and light resources, dashboard ownership, and vehicle
+audio. A separate P3563 smoke test runs the Infinite Boost configuration through
+the dual-boost kernel. The report includes per-vehicle resource selections,
+special capability probes, and the original declaration behind each diagnostic.
+Generated booster and flare variants can be optional for a particular family.
+The report identifies absent candidates so they can be checked against the
+authored family. Item-race attack effects, team variants and online-only
+attributes are outside the two solo modes.
+
+The report defaults to `/tmp/openkart-vehicle-sweep.md`.
+`OPENKART_TEST_VEHICLE_REPORT` changes the output path,
+`OPENKART_TEST_VEHICLE_LEDGER` exports the observed diagnostic keys, and
+`OPENKART_TEST_VEHICLE_ID` selects one ItemTable ID for reproduction.
+With no pack configured, both tests return before loading resources.
+The checked-in vehicle baseline uses a pack, an exact comma-separated set of
+ItemTable IDs, and a diagnostic key. New diagnostics and unclassified
+attributes or named mounts fail the scan.

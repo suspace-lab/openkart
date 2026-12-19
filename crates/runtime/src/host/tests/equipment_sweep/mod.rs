@@ -16,6 +16,8 @@ use std::{
 };
 
 mod inventory;
+#[path = "../vehicle_sweep/mod.rs"]
+mod vehicle_sweep;
 mod triggers;
 mod tuning;
 use inventory::{children, disposition, ignored, part_slot, Inventory, Item, Key, PARAMS, PARTS};

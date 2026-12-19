@@ -1820,21 +1820,10 @@ impl TextureUploader<'_, '_> {
                 }
             }
         }
-        let mut clips = Vec::new();
-        for [own, common] in &plan.animation.paths {
-            let mut paths = vec![own.clone()];
-            if let Some((shared, (_, file))) = shared_kart.zip(own.rsplit_once('/')) {
-                paths.push(format!("{shared}/{file}"));
-            }
-            paths.push(common.clone());
-            let Some((path, bytes)) = self.client.find_first(&paths)? else {
-                break;
-            };
-            clips.push(
-                ResourceAsset::new("kartAnimation", &bytes)
-                    .map_err(|err| format!("{path}: {err}"))?,
-            );
-        }
+        let clips = read_kart_clips(self.client, &plan.animation.paths, shared_kart)?
+            .into_iter()
+            .map(|(_, clip)| clip)
+            .collect();
         Ok((surfaces, boosters, clips))
     }
 
@@ -2039,6 +2028,28 @@ fn advertisement_directories(client: &mut Client<'_>, theme: &str) -> Result<Vec
         }
     }
     Ok(folders)
+}
+
+pub(super) fn read_kart_clips(
+    client: &mut Client<'_>,
+    paths: &[[String; 2]],
+    shared_kart: Option<&str>,
+) -> Result<Vec<(String, ResourceAsset)>, String> {
+    let mut clips = Vec::new();
+    for [own, common] in paths {
+        let mut paths = vec![own.clone()];
+        if let Some((shared, (_, file))) = shared_kart.zip(own.rsplit_once('/')) {
+            paths.push(format!("{shared}/{file}"));
+        }
+        paths.push(common.clone());
+        let Some((path, bytes)) = client.find_first(&paths)? else {
+            break;
+        };
+        let clip = ResourceAsset::new("kartAnimation", &bytes)
+            .map_err(|err| format!("{path}: {err}"))?;
+        clips.push((path, clip));
+    }
+    Ok(clips)
 }
 
 pub(super) fn vehicle_effects(

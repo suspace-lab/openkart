@@ -14,7 +14,7 @@ mod browser;
 mod desktop_api;
 #[cfg(not(target_arch = "wasm32"))]
 #[cfg(feature = "test-fixtures")]
-pub use desktop_api::driver_assembly_snapshot;
+pub use desktop_api::{driver_assembly_snapshot, driver_vehicle_snapshot};
 pub use desktop_api::{
     DriverActorOptions, DriverCoating, DriverDecoration, DriverDecorationScene,
     DriverDecorationSlot, DriverLinkedCharacter, DriverPetModel, DriverPets, HeadlessRaceHost,
