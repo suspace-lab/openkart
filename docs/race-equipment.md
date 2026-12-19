@@ -268,3 +268,22 @@ frame observations to the shared countdown, following, drift, boost, collision
 and full-gauge handlers. Findings for unavailable slots and missing original
 members appear in the same report with their item identity. Room, team, item-mode
 effects and commerce are outside this sweep.
+
+Run the P3563 tuning sweep with the same Data fixture.
+
+```sh
+OPENKART_TEST_P3563_DATA=/path/to/p3563/Data \
+cargo test -p openkart-runtime --lib original_pack_tuning_options -- --ignored --nocapture
+```
+
+The tuning report defaults to `/tmp/openkart-equipment-tuning.md` and can be
+redirected with `OPENKART_TEST_TUNING_REPORT`. It covers classic level rewards
+and point tiers, all X/V1 score variants, Xun part IDs and research point tiers,
+Exceed type and level admission, and factory effects. The baseline records
+individual tuning failures and their status in `known-tuning.txt`.
+
+The reference comparisons read the original level budgets, authored additive
+effects, Xun part values and Exceed fields. X/V1 checks validate authored score
+bands and compare slopes relative to an admitted score on the same kart. The
+suite also checks per-level point limits, socket counts, incompatible builds,
+research gates and stacking.

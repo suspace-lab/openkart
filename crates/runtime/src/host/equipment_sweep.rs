@@ -16,6 +16,7 @@ use std::{
 
 mod inventory;
 mod triggers;
+mod tuning;
 use inventory::{children, disposition, ignored, part_slot, Inventory, Item, Key, PARAMS, PARTS};
 
 type Words = ([f64; 512], [f64; 36]);
@@ -66,6 +67,15 @@ fn choose_rig(
     inventory: &Inventory,
     role: &str,
 ) -> Result<Option<Rig>, String> {
+    choose_rig_with(client, inventory, role, |_, _| true)
+}
+
+fn choose_rig_with(
+    client: &mut Client<'_>,
+    inventory: &Inventory,
+    role: &str,
+    mut compatible: impl FnMut(&mut Client<'_>, &Rig) -> bool,
+) -> Result<Option<Rig>, String> {
     let preferred: &[&str] = match role {
         "any" => &["dragonSaberX", "practiceR4", "practiceC1", "cotton15"],
         "factory" => &["cotton15", "peira"],
@@ -73,7 +83,7 @@ fn choose_rig(
         "v1" => &["cottonV1", "burstV1"],
         "xun" => &["whiteKnightXUN", "cottonXUN"],
         "xun-secondary" => &["cottonXUN", "protoXUN_speedS", "whiteKnightXUN"],
-        _ => unreachable!(),
+        _ => &[],
     };
     let mut candidates = inventory
         .items
@@ -92,6 +102,9 @@ fn choose_rig(
                     "x" => item.attr("engineGrade") == Some("7"),
                     "v1" => item.attr("engineGrade") == Some("8"),
                     "xun" | "xun-secondary" => item.attr("engineGrade") == Some("9"),
+                    role if role.starts_with("classic-") => {
+                        item.attr("engineGrade") == role.strip_prefix("classic-")
+                    }
                     _ => true,
                 }
         })
@@ -104,7 +117,9 @@ fn choose_rig(
     });
     for ((_, id), item) in candidates {
         if let Ok(rig) = read_rig(client, id.parse().unwrap(), &item.name) {
-            return Ok(Some(rig));
+            if compatible(client, &rig) {
+                return Ok(Some(rig));
+            }
         }
     }
     Ok(None)
@@ -267,6 +282,13 @@ fn x_score(inventory: &Inventory, slot: usize, grade: u8) -> Option<u16> {
     crate::assets::table_attr(normal, "min")?.parse().ok()
 }
 
+fn classic_tier(id: &str) -> Option<(usize, u8)> {
+    let (group, tier) = id.split_once('.')?;
+    let slot = group.parse::<usize>().ok()?.checked_sub(301)?;
+    let tier = tier.parse().ok()?;
+    (slot < 4 && (1..=10).contains(&tier)).then_some((slot, tier))
+}
+
 fn selection(
     category: &str,
     id: &str,
@@ -280,6 +302,12 @@ fn selection(
         "flyingPet" => selection["flyingPetId"] = json!(id.parse::<u16>().ok()?),
         "skidMark" => selection["skidMarkId"] = json!(id.parse::<u16>().ok()?),
         "enchant" => {
+            if let Some((slot, tier)) = classic_tier(id) {
+                let mut points = [0; 4];
+                points[slot] = tier;
+                selection["classicProgression"] = json!({"level": 5, "points": points});
+                return Some(selection);
+            }
             let (group, tier) = id.split_once('.')?;
             let group = group.parse::<u16>().ok()?;
             let tier = tier.parse::<u16>().ok()?;
@@ -946,7 +974,14 @@ fn original_pack_equipment_sweep() -> Result<(), String> {
                     }
                 }
                 for ((source, key), value) in &item.props {
-                    if active(value) && disposition(source, key) == Some(Key::Missing) {
+                    let classic_steering = category == "enchant"
+                        && classic_tier(&id).is_some()
+                        && source == "tune"
+                        && key == "steerConstraint";
+                    if active(value)
+                        && !classic_steering
+                        && disposition(source, key) == Some(Key::Missing)
+                    {
                         result.issue(
                             format!("property:{source}.{key}"),
                             format!("{source}.{key} = {value}"),
