@@ -171,6 +171,14 @@ pub struct HudRenderer {
     classic_rider: Option<ClassicRider>,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct GhostHudProgress {
+    pub lap: u32,
+    pub distance: f64,
+    pub rank: u32,
+    pub finished: bool,
+}
+
 struct ClassicRider {
     view: u32,
     frame: Option<openkart_race_hud::rider_portrait::FrameStamp>,
@@ -348,6 +356,7 @@ impl HudRenderer {
         time_ms: f64,
         metrics: ViewportMetrics,
         total_laps: u32,
+        ghost_progress: Option<GhostHudProgress>,
     ) -> Result<(), String> {
         let presentation = frame.hud;
         let mut request_gauge_full = false;
@@ -389,6 +398,7 @@ impl HudRenderer {
                 metrics,
                 total_laps,
                 gauge_full_revision.is_some(),
+                ghost_progress,
             )?;
             if request_gauge_full && self.boost.is_none() {
                 self.last_gauge_full_revision = gauge_full_revision;

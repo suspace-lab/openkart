@@ -300,6 +300,67 @@ impl BevyRenderer {
         }
     }
 
+    /// Attach a native route-progress owner to a sampled ghost pose stream.
+    pub fn ghost_route_owner_create(
+        &mut self,
+        session: u32,
+        surfaces: &[String],
+    ) -> Result<u32, RuntimeError> {
+        let mut world = self.main_world()?;
+        let config = serde_json::json!({ "surfaces": surfaces, "snowOnStart": false });
+        replay_runtime::create(
+            &mut world,
+            12,
+            &[f64::from(session), 0.],
+            &config.to_string(),
+        )
+    }
+
+    pub fn ghost_route_owner_seed(
+        &mut self,
+        route: u32,
+        position: [f64; 3],
+        playback: u32,
+    ) -> Result<(), RuntimeError> {
+        let mut world = self.main_world()?;
+        replay_runtime::command(
+            &mut world,
+            route,
+            6,
+            &[position[0], position[1], position[2], f64::from(playback)],
+            "",
+        )
+        .map(|_| ())
+    }
+
+    pub fn ghost_route_owner_sample(
+        &mut self,
+        route: u32,
+        time_ms: f64,
+    ) -> Result<[f64; 9], RuntimeError> {
+        let mut world = self.main_world()?;
+        let reply = replay_runtime::command(&mut world, route, 7, &[time_ms], "")?;
+        let value: serde_json::Value = serde_json::from_str(&reply)
+            .map_err(|_| RuntimeError::message("Native ghost route output is invalid"))?;
+        value["route"]
+            .as_array()
+            .filter(|route| route.len() == 9)
+            .and_then(|route| {
+                let words = route
+                    .iter()
+                    .map(serde_json::Value::as_f64)
+                    .collect::<Option<Vec<_>>>()?;
+                words.try_into().ok()
+            })
+            .ok_or_else(|| RuntimeError::message("Native ghost route snapshot is incomplete"))
+    }
+
+    pub fn ghost_route_owner_remove(&mut self, owner: u32) {
+        if let Ok(mut world) = self.main_world() {
+            let _ = replay_runtime::remove(&mut world, owner);
+        }
+    }
+
     pub fn recording_create(&mut self, ceiling: f64) -> Result<u32, RuntimeError> {
         let mut world = self.main_world()?;
         let created = crate::recording::command(&mut world, 0, 0, &[ceiling])?;

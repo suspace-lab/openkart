@@ -65,6 +65,9 @@ pub struct HudInput {
     pub slot_window_start_ms: f64,
     pub slot_count: usize,
     pub rank: u32,
+    pub ghost_lap: Option<u32>,
+    pub ghost_distance: Option<f64>,
+    pub ghost_finished: bool,
     pub time_ms: f64,
     pub finished: bool,
 }
@@ -88,6 +91,9 @@ impl Default for HudInput {
             slot_window_start_ms: -1.,
             slot_count: 2,
             rank: 1,
+            ghost_lap: None,
+            ghost_distance: None,
+            ghost_finished: false,
             time_ms: 0.0,
             finished: false,
         }
