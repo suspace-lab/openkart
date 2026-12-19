@@ -14,7 +14,7 @@ mod browser;
 mod desktop_api;
 #[cfg(not(target_arch = "wasm32"))]
 pub use desktop_api::{
-    DriverActorOptions, DriverLinkedCharacter, DriverPetModel, DriverPets, HeadlessRaceHost,
+    DriverActorOptions, DriverCoating, DriverLinkedCharacter, DriverPetModel, DriverPets, HeadlessRaceHost,
 };
 #[cfg(feature = "diagnostics")]
 mod diagnostics;

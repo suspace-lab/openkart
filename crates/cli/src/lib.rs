@@ -8,7 +8,8 @@ use config::{
     CliOverrides, InitOptions, ResolvedConfig,
 };
 use openkart_runtime::{
-    AntialiasingMode, AssetEntry, AssetKind, Catalog, DesktopOptions, Race, RaceOptions, Region,
+    list_cosmetics, AntialiasingMode, AssetEntry, AssetKind, Catalog, CosmeticSlot, DesktopOptions,
+    EquipmentItem, Race, RaceEquipmentSelection, RaceOptions, Region,
 };
 use std::path::{Path, PathBuf};
 
@@ -37,7 +38,7 @@ pub struct Cli {
 pub enum Command {
     /// Run a race from the local pack
     Run(RunArgs),
-    /// List tracks, karts, or characters discovered in the local pack
+    /// List assets and cosmetic equipment in the local pack
     List {
         /// Pack resource locale (auto, cn, kr, tw, en, zz)
         #[arg(long, global = true, value_name = "REGION")]
@@ -111,9 +112,22 @@ pub struct RunArgs {
     /// Authorized local P872 stock JSON for beginner/l3/l2/l1 physics
     #[arg(long, value_name = "PATH")]
     pub p872_stock: Option<PathBuf>,
-    /// JSON loadout keyed by catalog kartItemId (requires ghost mode off).
+    /// JSON loadout. Performance builds require kartItemId and ghost mode off.
     #[arg(long, value_name = "PATH")]
     pub race_equipment: Option<PathBuf>,
+    /// Skid mark item ID or localized name
+    #[arg(long)]
+    pub skid_mark: Option<String>,
+    /// Boost exhaust item ID or localized name
+    #[arg(long)]
+    pub exhaust: Option<String>,
+    /// Tail-light item ID or localized name
+    #[arg(long)]
+    pub tail_light: Option<String>,
+    /// Coating item ID or localized name
+    #[arg(long)]
+    pub wrap: Option<String>,
+
 }
 
 #[derive(Debug, Subcommand)]
@@ -124,20 +138,41 @@ pub enum ListKind {
     Karts(ListArgs),
     /// List available characters
     Characters(ListArgs),
+    /// List skid mark items
+    SkidMarks(ListArgs),
+    /// List boost exhaust items
+    Exhausts(ListArgs),
+    /// List tail-light items
+    TailLights(ListArgs),
+    /// List coatings
+    Wraps(ListArgs),
 }
 
 impl ListKind {
-    fn asset_kind(&self) -> AssetKind {
+    fn asset_kind(&self) -> Option<AssetKind> {
         match self {
-            Self::Tracks(_) => AssetKind::Track,
-            Self::Karts(_) => AssetKind::Kart,
-            Self::Characters(_) => AssetKind::Character,
+            Self::Tracks(_) => Some(AssetKind::Track),
+            Self::Karts(_) => Some(AssetKind::Kart),
+            Self::Characters(_) => Some(AssetKind::Character),
+            _ => None,
+        }
+    }
+
+    fn cosmetic_slot(&self) -> Option<CosmeticSlot> {
+        match self {
+            Self::SkidMarks(_) => Some(CosmeticSlot::SkidMark),
+            Self::Exhausts(_) => Some(CosmeticSlot::Exhaust),
+            Self::TailLights(_) => Some(CosmeticSlot::TailLight),
+            Self::Wraps(_) => Some(CosmeticSlot::Wrap),
+            _ => None,
         }
     }
 
     fn args(&self) -> &ListArgs {
         match self {
-            Self::Tracks(args) | Self::Karts(args) | Self::Characters(args) => args,
+            Self::Tracks(args) | Self::Karts(args) | Self::Characters(args)
+            | Self::SkidMarks(args) | Self::Exhausts(args) | Self::TailLights(args)
+            | Self::Wraps(args) => args,
         }
     }
 }
@@ -285,9 +320,14 @@ fn run_list(
             (client, region.unwrap_or(resolved.region))
         }
     };
-    let catalog = Catalog::load_with_region(&client, region)
-        .map_err(|err| format!("cannot read local pack {}: {err}", client.display()))?;
-    let entries = filter_entries(catalog.entries(kind.asset_kind()), args.search.as_deref());
+    let pack_error = |err| format!("cannot read local pack {}: {err}", client.display());
+    let rows = if let Some(slot) = kind.cosmetic_slot() {
+        list_cosmetics(&client, region, slot).map_err(pack_error)?
+    } else {
+        let catalog = Catalog::load_with_region(&client, region).map_err(pack_error)?;
+        catalog.entries(kind.asset_kind().expect("asset list kind")).to_vec()
+    };
+    let entries = filter_entries(&rows, args.search.as_deref());
     if args.json {
         println!(
             "{}",
@@ -388,10 +428,7 @@ fn run_race(config_flag: Option<&Path>, args: RunArgs) -> Result<(), String> {
     )?;
     let speed = catalog.resolve_speed(request.speed.map(|grade| grade.as_str()))?;
     let laps = request.laps.unwrap_or_else(|| catalog.default_laps(&track));
-    let equipment = args.race_equipment.as_ref().map(|path| {
-        let bytes = std::fs::read(path).map_err(|err| format!("{}: {err}", path.display()))?;
-        serde_json::from_slice(&bytes).map_err(|err| format!("{}: {err}", path.display()))
-    }).transpose()?;
+    let equipment = race_loadout(&resolved, &args, &kart)?;
     let mut race = Race::load_with_race_inputs(
         &client,
         &track,
@@ -404,7 +441,7 @@ fn run_race(config_flag: Option<&Path>, args: RunArgs) -> Result<(), String> {
             ghost: request.ghost.clone(),
         },
         request.region,
-        equipment,
+        Some(equipment),
         args.p872_stock.as_deref(),
     )?;
     if let Some(warning) = race.physics_warning() {
@@ -448,6 +485,26 @@ fn run_race(config_flag: Option<&Path>, args: RunArgs) -> Result<(), String> {
     Ok(())
 }
 
+fn race_loadout(
+    resolved: &ResolvedConfig,
+    args: &RunArgs,
+    kart: &str,
+) -> Result<RaceEquipmentSelection, String> {
+    let persistent = resolved.loadout.as_ref().map(|loadout| loadout.for_kart(kart))
+        .transpose()?.unwrap_or_default();
+    let per_race = args.race_equipment.as_ref().map(|path| {
+        let bytes = std::fs::read(path).map_err(|err| format!("{}: {err}", path.display()))?;
+        serde_json::from_slice(&bytes).map_err(|err| format!("{}: {err}", path.display()))
+    }).transpose()?.unwrap_or_default();
+    Ok(persistent.overlay(per_race).overlay(RaceEquipmentSelection {
+        skid_mark_id: args.skid_mark.clone().map(EquipmentItem::Name),
+        parts_booster_effect12_id: args.exhaust.clone().map(EquipmentItem::Name),
+        parts_tail_lamp_id: args.tail_light.clone().map(EquipmentItem::Name),
+        parts_coating_id: args.wrap.clone().map(EquipmentItem::Name),
+        ..Default::default()
+    }))
+}
+
 fn select_asset(
     catalog: &Catalog,
     kind: AssetKind,
@@ -479,6 +536,32 @@ mod tests {
 
     fn parse(argv: &[&str]) -> Cli {
         Cli::try_parse_from(argv).unwrap()
+    }
+
+    #[test]
+    fn cosmetic_loadout_uses_cli_then_json_then_kart_and_default_config() {
+        let config_path = Path::new("config.yaml");
+        let file = config::ConfigFile::parse(
+            "loadout:\n  default:\n    skidMarkId: 1\n    partsCoatingId: 17\n  byKart:\n    WhiteKnightXUN:\n      skidMarkId: 2\n      partsTailLampId: 2\n",
+            config_path,
+        ).unwrap();
+        let resolved = ResolvedConfig::from_file(config_path, Some(&file)).unwrap();
+        let persistent = resolved.loadout.unwrap().for_kart("whiteKnightXUN").unwrap();
+        assert_eq!(persistent.skid_mark_id, Some(EquipmentItem::Id(2)));
+        let per_race = serde_json::from_str(r#"{"skidMarkId":"彩虹印迹","partsBoosterEffect12Id":26}"#).unwrap();
+        let cli = Cli::try_parse_from(["openkart", "--skid-mark", "4"]).unwrap();
+        let final_selection = persistent.overlay(per_race).overlay(RaceEquipmentSelection {
+            skid_mark_id: cli.run.skid_mark.map(EquipmentItem::Name),
+            ..Default::default()
+        });
+        assert_eq!(final_selection.skid_mark_id, Some(EquipmentItem::Name("4".into())));
+        assert_eq!(final_selection.parts_booster_effect12_id, Some(EquipmentItem::Id(26)));
+        assert_eq!(final_selection.parts_tail_lamp_id, Some(EquipmentItem::Id(2)));
+        assert_eq!(final_selection.parts_coating_id, Some(EquipmentItem::Id(17)));
+        assert!(!final_selection.uses_explicit_build());
+        let mixed = final_selection.overlay(serde_json::from_str(r#"{"kartItemId":1636,"flyingPetId":60}"#).unwrap());
+        assert!(mixed.uses_explicit_build());
+        assert!(serde_json::from_str::<RaceEquipmentSelection>(r#"{"skidMarkIdd":1}"#).is_err());
     }
 
     #[test]
@@ -615,7 +698,7 @@ mod tests {
             ]);
             match cli.command {
                 Some(Command::List { kind, .. }) => {
-                    assert_eq!(kind.asset_kind(), expected);
+                    assert_eq!(kind.asset_kind(), Some(expected));
                     let args = kind.args();
                     assert_eq!(args.client, Some(PathBuf::from("/packs/Data")));
                     assert_eq!(args.search.as_deref(), Some("hero"));

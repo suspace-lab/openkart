@@ -1,37 +1,13 @@
 use crate::assets::Client;
 use crate::host::bootstrap::{parse_pack_table_root, table_attr};
 use openkart_resources::parameters::{
-    flying_pet_stats, ClassicProgression, ExceedChange, RaceEquipment, RaceStockSource, XunParts,
+    flying_pet_stats, RaceEquipment, RaceStockSource,
     XunProgression, XunProgressionSelection, Xv1PartSelection, Xv1Parts, P3563_EXCEED_RULES_SHA256,
 };
-use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-/// Explicit local race loadout tied to a catalog item, even when several
-/// ItemKart identities reuse the same model.
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct RaceEquipmentSelection {
-    pub kart_item_id: u16,
-    #[serde(default)]
-    pub factory_abilities: Vec<u16>,
-    pub classic_progression: Option<ClassicProgression>,
-    pub xun_progression: Option<XunProgressionSelection>,
-    pub x_v1_parts: Option<Xv1PartSelection>,
-    pub xun_parts: Option<XunParts>,
-    pub exceed: Option<ExceedSelection>,
-    pub pet_id: Option<u16>,
-    pub flying_pet_id: Option<u16>,
-    pub skid_mark_id: Option<u16>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ExceedSelection {
-    pub upgrade_level: u8,
-    pub change: ExceedChange,
-}
+use openkart_resources::equipment::{ExceedSelection, RaceEquipmentSelection};
 
 pub(crate) struct ResolvedRaceEquipment {
     pub item_id: u16,
@@ -40,7 +16,6 @@ pub(crate) struct ResolvedRaceEquipment {
     pub build: RaceEquipment,
     pub pet: Option<RacePetModel>,
     pub flying_pet: Option<RacePetModel>,
-    pub skid_mark: Option<String>,
     pub exceed_wave: Option<String>,
 }
 
@@ -50,7 +25,7 @@ pub(crate) struct RacePetModel {
     pub folders: Vec<String>,
 }
 
-fn model_token(name: &str) -> bool {
+pub(super) fn model_token(name: &str) -> bool {
     !name.is_empty()
         && name
             .bytes()
@@ -88,7 +63,7 @@ fn pet_model(
     Ok(RacePetModel { id, folders })
 }
 
-fn item_table(client: &mut Client<'_>, localized: bool) -> Result<Option<Value>, String> {
+pub(super) fn item_table(client: &mut Client<'_>, localized: bool) -> Result<Option<Value>, String> {
     let name = if localized {
         format!("itemTable@{}", client.region().to_ascii_lowercase())
     } else {
@@ -105,13 +80,13 @@ fn item_table(client: &mut Client<'_>, localized: bool) -> Result<Option<Value>,
     Ok(None)
 }
 
-struct ItemRow<'a> {
-    base: Option<&'a Value>,
-    localized: Option<&'a Value>,
+pub(super) struct ItemRow<'a> {
+    pub(super) base: Option<&'a Value>,
+    pub(super) localized: Option<&'a Value>,
 }
 
 impl<'a> ItemRow<'a> {
-    fn attr(&self, name: &str) -> Option<&'a str> {
+    pub(super) fn attr(&self, name: &str) -> Option<&'a str> {
         let base = match (
             self.localized.and_then(|row| table_attr(row, "name")),
             self.base.and_then(|row| table_attr(row, "name")),
@@ -149,7 +124,7 @@ pub(super) fn dual_boost_policy(
     (enabled, enabled && !manual)
 }
 
-fn row_in<'a>(table: &'a Value, kind: &str, id: u16) -> Result<Option<&'a Value>, String> {
+pub(super) fn row_in<'a>(table: &'a Value, kind: &str, id: u16) -> Result<Option<&'a Value>, String> {
     let mut matches = table["children"]
         .as_array()
         .into_iter()
@@ -308,11 +283,25 @@ fn xun_progression(
     })
 }
 
+pub(crate) fn validate_kart_id(client: &mut Client<'_>, kart: &str, id: u16) -> Result<(), String> {
+    let base = item_table(client, false)?.unwrap_or(Value::Null);
+    let local = item_table(client, true)?.unwrap_or(Value::Null);
+    let row = ItemRow { base: row_in(&base, "kart", id)?, localized: row_in(&local, "kart", id)? };
+    kart_identity(&row, kart, id).map(|_| ())
+}
+
+fn kart_identity<'a>(row: &ItemRow<'a>, kart: &str, id: u16) -> Result<&'a str, String> {
+    row.attr("name").map(str::trim).filter(|name| name.eq_ignore_ascii_case(kart))
+        .ok_or_else(|| format!("kart item {id} does not resolve to model {kart}"))
+}
+
 pub(crate) fn resolve(
     client: &mut Client<'_>,
     kart: &str,
     selection: RaceEquipmentSelection,
 ) -> Result<ResolvedRaceEquipment, String> {
+    let kart_item_id = selection.kart_item_id.ok_or("race equipment with garage or pet options requires kartItemId")?;
+    let factory_abilities = selection.factory_abilities.unwrap_or_default();
     let base = item_table(client, false)?.ok_or("pack has no item table for race equipment")?;
     let local = item_table(client, true)?.unwrap_or(Value::Null);
     let item = |kind: &str, id| -> Result<ItemRow<'_>, String> {
@@ -321,18 +310,8 @@ pub(crate) fn resolve(
             localized: row_in(&local, kind, id)?,
         })
     };
-    let row = item("kart", selection.kart_item_id)?;
-    let internal_id = row
-        .attr("name")
-        .map(str::trim)
-        .filter(|id| id.eq_ignore_ascii_case(kart))
-        .ok_or_else(|| {
-            format!(
-                "kart item {} does not resolve to model {kart}",
-                selection.kart_item_id
-            )
-        })?
-        .to_owned();
+    let row = item("kart", kart_item_id)?;
+    let internal_id = kart_identity(&row, kart, kart_item_id)?.to_owned();
     let engine_grade: Option<u16> = row
         .attr("engineGrade")
         .map(str::parse)
@@ -353,12 +332,12 @@ pub(crate) fn resolve(
             }
         }
     }
-    if !selection.factory_abilities.is_empty()
+    if !factory_abilities.is_empty()
         && (!default_abilities.is_empty() || !matches!(row.attr("enchant"), Some("true" | "1")))
     {
         return Err(format!(
             "kart item {} does not support a player enchant socket",
-            selection.kart_item_id
+            kart_item_id
         ));
     }
     if selection.classic_progression.is_some() && !engine_grade.is_some_and(|grade| grade <= 6) {
@@ -395,7 +374,7 @@ pub(crate) fn resolve(
     let exceed_wave = selection
         .exceed
         .as_ref()
-        .map(|exceed| exceed_wave(client, &row, selection.kart_item_id, engine_grade, exceed))
+        .map(|exceed| exceed_wave(client, &row, kart_item_id, engine_grade, exceed))
         .transpose()?;
     let pet = selection
         .pet_id
@@ -404,16 +383,6 @@ pub(crate) fn resolve(
     let flying_pet = selection
         .flying_pet_id
         .map(|id| pet_model(client, item("flyingPet", id)?, "flyingPet", id))
-        .transpose()?;
-    let skid_mark = selection
-        .skid_mark_id
-        .map(|id| {
-            item("skidMark", id)?
-                .attr("name")
-                .filter(|name| id != 0 && !name.is_empty())
-                .map(str::to_owned)
-                .ok_or_else(|| format!("skid mark item {id} is unavailable in this pack"))
-        })
         .transpose()?;
     let flying_pet_stats = if let Some(pet) = &flying_pet {
         let path = format!(
@@ -432,18 +401,17 @@ pub(crate) fn resolve(
         None
     };
     Ok(ResolvedRaceEquipment {
-        item_id: selection.kart_item_id,
+        item_id: kart_item_id,
         internal_id,
         engine_grade,
         pet,
         flying_pet,
-        skid_mark,
         exceed_wave,
         build: RaceEquipment {
-            factory_abilities: if selection.factory_abilities.is_empty() {
+            factory_abilities: if factory_abilities.is_empty() {
                 default_abilities
             } else {
-                selection.factory_abilities
+                factory_abilities
             },
             classic_progression: selection.classic_progression,
             xun_progression: selection

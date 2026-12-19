@@ -50,7 +50,7 @@ pub struct RaceEquipment {
 
 /// Four independently replaceable X/V1 performance slots. Entries use the
 /// selected garage snapshot's family, slot, SKU, score and rarity.
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[derive(PartialEq, Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Xv1PartSelection {
     engine: Option<Xv1Part>,
@@ -59,7 +59,7 @@ pub struct Xv1PartSelection {
     booster: Option<Xv1Part>,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(PartialEq, Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Xv1Part {
     family: String,
@@ -138,7 +138,7 @@ impl Xv1Parts {
 
 /// Resolved category-specific ItemTable part IDs for a grade-9 build.
 /// An absent slot keeps its authored stock part.
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[derive(PartialEq, Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct XunParts {
     pub engine: Option<u8>,
@@ -149,7 +149,7 @@ pub struct XunParts {
 
 /// Complete numeric driving projection from the host's resolved Exceed rules.
 /// The local pack's interface labels alone do not contain all these values.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(PartialEq, Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ExceedChange {
     pub type_id: u8,
@@ -230,14 +230,14 @@ impl XunParts {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(PartialEq, Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ClassicProgression {
     pub level: u8,
     pub points: [u8; 4],
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(PartialEq, Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct XunProgressionSelection {
     pub level: u8,
@@ -245,7 +245,7 @@ pub struct XunProgressionSelection {
     research: u8,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(PartialEq, Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct XunSkillPoints {
     id: u8,

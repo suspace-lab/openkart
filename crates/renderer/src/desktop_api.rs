@@ -24,6 +24,16 @@ pub struct DriverLinkedCharacter<'a> {
     pub always: bool,
 }
 
+/// View-owned environment texture and authored extra coating mounts.
+#[derive(Clone, Debug)]
+pub struct DriverCoating {
+    pub(crate) environment: u32,
+    pub(crate) clock: u32,
+    pub(crate) atlas_lease: u32,
+    pub(crate) source_index: u8,
+    pub(crate) attachments: [String; 8],
+}
+
 /// Authored wheel/animation options for compiling a driver actor topology.
 #[derive(Clone, Debug)]
 pub struct DriverActorOptions {
@@ -41,6 +51,7 @@ pub struct DriverActorOptions {
     pub character_animation_type: u8,
     pub award_motions: Vec<[i32; 5]>,
     pub face_textures: Vec<[u32; 2]>,
+    pub coating: Option<DriverCoating>,
 }
 
 impl Default for DriverActorOptions {
@@ -60,6 +71,7 @@ impl Default for DriverActorOptions {
             character_animation_type: 0,
             award_motions: Vec::new(),
             face_textures: Vec::new(),
+            coating: None,
         }
     }
 }
@@ -78,6 +90,51 @@ impl BevyGpuReplacement {
 }
 
 impl BevyRenderer {
+    /// Upload the same 128-pixel coating window used by the original material.
+    /// The existing resident clock owns scrolling atlases and the view owns its lease.
+    pub fn map_driver_coating(
+        &mut self,
+        view: u32,
+        index: u8,
+        size: [u32; 2],
+        rgba: &[u8],
+        attachments: [String; 8],
+    ) -> Result<DriverCoating, RuntimeError> {
+        let [width, height] = size;
+        if !matches!(width, 128 | 256) || height != 128
+            || rgba.len() != (width * height * 4) as usize
+        {
+            return Err(RuntimeError::message("unsupported coating texture size"));
+        }
+        let mut window = Vec::with_capacity(128 * 128 * 4);
+        for row in rgba.chunks_exact(width as usize * 4) {
+            window.extend_from_slice(&row[..128 * 4]);
+        }
+        let layout = [0, 128, 128, 1, 1000, 1000, 1003, 1006, 1, 0, 128, 128, window.len() as u32];
+        let environment = self.map_texture(view, &layout, &window)?;
+        let (clock, atlas_lease) = if width == 256 {
+            let mut world = self.main_world()?;
+            let clock = process_fx::create(&mut world, "coating-clock", &[], "")?;
+            let register: Result<_, RuntimeError> = (|| {
+                let manager = process_fx::command(&mut world, clock, 11, &[], "")?[0];
+                let mut values = vec![f64::from(index), width.into(), height.into(), manager];
+                values.extend(rgba.iter().copied().map(f64::from));
+                let lease = process_fx::command(&mut world, clock, 2, &values, "")?[0] as u32;
+                world_scene::get_native_model_mut(&mut world, view)
+                    .ok_or_else(|| RuntimeError::message("Missing coating view"))?
+                    .instance.owned_effects.push(clock);
+                Ok((clock, lease))
+            })();
+            if register.is_err() {
+                process_fx::drop_owner(&mut world, clock);
+            }
+            register?
+        } else {
+            (0, 0)
+        };
+        Ok(DriverCoating { environment, clock, atlas_lease, source_index: index, attachments })
+    }
+
     /// Build a character-only HUD view from the active driver's admitted
     /// character, paint textures and clips. The HUD owns its animation clock.
     pub fn create_classic_rider_portrait(

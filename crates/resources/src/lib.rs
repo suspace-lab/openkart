@@ -4,6 +4,7 @@ pub mod affine_math;
 pub mod ai;
 pub mod asset_graph;
 pub mod body_spec;
+pub mod equipment;
 pub mod image_codecs;
 mod object_parser;
 pub mod occurrence_value;

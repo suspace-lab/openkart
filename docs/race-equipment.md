@@ -30,11 +30,54 @@ rider's two authored attachment models. Flying pets use the local driver's
 following model and idle animation. The headless runner applies the same
 physics regardless of model visibility.
 
-Desktop Time Attack and Infinite Boost accept `skidMarkId` from the active
-pack's skid mark item table. The draw plan uses the item's internal name.
-Omit the field for the factory trail. The equipped trail replaces only the
-skid surface. The existing rear-wheel positions, shadow, drift smoke, and
-booster bindings stay in the same vehicle plan.
+## Vehicle cosmetics
+
+Time Attack and Infinite Boost accept cosmetic-only loadouts with any supported ghost mode.
+Cosmetic-only runs use stock driving parameters and the ordinary record identity. Existing
+JSON files can keep numeric IDs. Cosmetic values also accept a localized name or the internal
+resource name when the ItemTable supplies one. V1 and Xun can reuse item numbers, so the list
+commands qualify those numbers with the corresponding ItemTable tag.
+
+| CLI | Loadout field | `openkart list` | P3563 categories |
+| --- | --- | --- | --- |
+| `--skid-mark` | `skidMarkId` | `skid-marks` | 27 `skidMark` |
+| `--exhaust` | `partsBoosterEffect12Id` | `exhausts` | 78 `partsBoosterEffect12` |
+| `--tail-light` | `partsTailLampId` | `tail-lights` | V1 69 `partsTailLamp`, Xun 77 `partsTailLamp12` |
+| `--wrap` | `partsCoatingId` | `wraps` | V1 68 `partsCoating`, Xun 76 `partsCoating12` |
+
+In `~/.openkart/config.yaml`, use `loadout.default` for a baseline and
+`loadout.byKart` for overrides keyed by the kart model ID. Each supplied slot
+overrides that slot from the preceding source. The order is config defaults,
+config for the chosen kart, `--race-equipment` JSON, then CLI flags.
+
+```yaml
+defaults:
+  kart: whiteKnightXUN
+loadout:
+  default:
+    skidMarkId: 彩虹印迹
+  byKart:
+    whiteKnightXUN:
+      partsBoosterEffect12Id: 26
+      partsTailLampId: partsTailLamp12:2
+      partsCoatingId: partsCoating12:17
+```
+
+The equivalent P3563 CN command is:
+
+```sh
+openkart --client "/path/to/p3563/Data" --region cn --track village_R01 \
+  --kart whiteKnightXUN --character bazzi --skid-mark 3 \
+  --exhaust 26 --tail-light partsTailLamp12:2 --wrap partsCoating12:17
+```
+
+The skid mark replaces the rear-wheel drift texture. Boost exhaust uses the selected
+original scenes at the kart's existing `12main2` mounts. Custom dual-booster scenes
+retain their own authored type. Tail lights set the ARGB of the existing light trails.
+Coating selects the original environment-map texture and applies it to the authored
+model batches, including a scrolling window for animated atlases. Missing primary
+cosmetic assets report the stock fallback. Vehicle grade, slot locks, and authored
+mounts govern compatibility. The special coating indices 0 and 255 are unsupported.
 
 An X or V1 kart accepts `xV1Parts` with any of `engine`, `handle`, `wheel`,
 and `booster`. Each entry carries the mounted part's `family`, `slot`,

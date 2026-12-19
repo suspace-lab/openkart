@@ -67,6 +67,7 @@ pub struct BootstrappedRace {
     pub(crate) pet: Option<super::race_equipment::RacePetModel>,
     pub(crate) flying_pet: Option<super::race_equipment::RacePetModel>,
     pub(crate) skid_mark: Option<String>,
+    pub(crate) coating: Option<u8>,
     pub(crate) linked_character: Option<crate::assets::KartLinkedCharacter>,
 }
 
@@ -495,6 +496,7 @@ fn driver_actor_options(
         character_animation_type,
         award_motions: Vec::new(),
         face_textures: Vec::new(),
+        coating: None,
         motorcycle: motorcycle,
     }
 }
@@ -517,7 +519,7 @@ pub(super) fn ghost_driver_options(
     ))
 }
 
-fn load_kart_parameter_tree(client: &mut Client<'_>, kart_root: &str) -> Result<Value, String> {
+pub(super) fn load_kart_parameter_tree(client: &mut Client<'_>, kart_root: &str) -> Result<Value, String> {
     let Some((path, bytes)) = client.find_parameter(kart_root)? else {
         if client.is_p3563() {
             eprintln!("P3563 {kart_root}: no CN or neutral vehicle parameter in Data. Using pack defaults.");
@@ -1163,6 +1165,7 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
     previous_best_ms: Option<f64>,
     p872_stock: Option<&serde_json::Map<String, Value>>,
     equipment: Option<&super::race_equipment::ResolvedRaceEquipment>,
+    cosmetics: &super::cosmetics::RaceCosmetics,
     track_textures: Option<&[String]>,
     restrict_race_records: bool,
 ) -> Result<BootstrappedRace, String> {
@@ -1576,6 +1579,14 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
     // clean-room speed baseline descriptors and the kart's authored engine grade.
     let param_tree = load_kart_parameter_tree(client, kart_root)?;
     let mut presentation = vehicle::presentation(&param_tree)?;
+    if let Some(color) = &cosmetics.tail_light {
+        for field in ["tailLampColorSource", "teamTailLampColorSource", "shortTrailTailLampColorSource"] {
+            presentation[field] = color.as_str().into();
+        }
+    }
+    if let Some(effect) = &cosmetics.exhaust {
+        presentation["partsBoosterEffect12"] = effect.as_str().into();
+    }
     let tachometer_type = presentation["tachometerType"].as_str().unwrap_or_default();
     let tachometer_name = presentation["tachometerName"].as_str().unwrap_or_default();
     let tachometer = openkart_race_hud::tachometer::template(
@@ -2833,7 +2844,8 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
         road_sounds,
         pet,
         flying_pet,
-        skid_mark: equipment.and_then(|row| row.skid_mark.clone()),
+        skid_mark: cosmetics.skid_mark.clone(),
+        coating: cosmetics.wrap,
         linked_character: kart_presentation.linked_character,
     })
 }

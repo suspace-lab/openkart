@@ -431,6 +431,58 @@ pub(crate) fn character(graph: Arc<AssetGraph>, descriptor: &Value) -> R<NativeC
 /// Assemble the authored kart hierarchy (with Y-up client coordinate conversion,
 /// wheel bindings, and mounted driver character) for `map_raw_actor`.
 #[cfg(not(target_arch = "wasm32"))]
+// The body, wheel batches and named animated parts follow the original coating projection.
+fn kart_coating(
+    graph: &AssetGraph,
+    nodes: &BTreeMap<u16, u32>,
+    root: u16,
+    coating: &crate::DriverCoating,
+) -> R<Value> {
+    use crate::race_vehicle::KART_CHANNELS;
+    let child = |id, index| {
+        CharacterNode::read(graph, id).ok()?.children().ok()?
+            .id(index, "coating child").ok()
+    };
+    let body = child(root, 0).ok_or("coating requires a kart body")?;
+    let is_rigid = |id| CharacterNode::read(graph, id).ok().and_then(CharacterNode::class) == Some("ReToonRigid");
+    let mut draws = BTreeMap::new();
+    let mut add = |id: Option<u16>, matrix: Option<u16>, enabled: bool, reflection: bool, body_visibility: bool| -> R<()> {
+        if let Some(id) = id.filter(|id| is_rigid(*id)) {
+            let draw = json!({
+                "object": id, "enabled": enabled, "reflection": reflection,
+                "matrixNode": nodes[&matrix.unwrap_or(id)],
+                "bodyVisibilityNode": if body_visibility { nodes[&body] as i64 } else { -1 },
+            });
+            if draws.insert(id, draw).is_some() {
+                return Err("coating draw appears in multiple authored batches".into());
+            }
+        }
+        Ok(())
+    };
+    add(Some(body), Some(root), true, true, false)?;
+    for index in 1..=5 {
+        add(child(root, index).and_then(|id| child(id, 0)), None, false, index == 1, false)?;
+    }
+    for name in coating.attachments.iter().map(String::as_str).filter(|name| !name.is_empty()).chain(KART_CHANNELS.iter().copied()) {
+        let mut matching = nodes.keys().copied().filter(|&id| {
+            CharacterNode::read(graph, id).ok().and_then(CharacterNode::name) == Some(name)
+        });
+        if let Some(parent) = matching.next() {
+            if matching.next().is_some() {
+                return Err(format!("ambiguous coating attachment {name}"));
+            }
+            add(child(parent, 0), None, true, true, KART_CHANNELS.contains(&name))?;
+        }
+    }
+    if !draws.contains_key(&body) || nodes.keys().any(|id| is_rigid(*id) && !draws.contains_key(id)) {
+        return Err("coating is incompatible with this kart's rigid model batches".into());
+    }
+    Ok(json!({
+        "environment": coating.environment, "clock": coating.clock, "atlasLease": coating.atlas_lease,
+        "sourceIndex": coating.source_index, "offset": [0, 0], "draws": draws.into_values().collect::<Vec<_>>(),
+    }))
+}
+
 pub(crate) fn driver_topology(
     kart: &AssetGraph,
     character: &AssetGraph,
@@ -562,6 +614,9 @@ pub(crate) fn driver_topology(
         wheel_wire.push(0.);
     }
 
+    let coating = options.coating.as_ref()
+        .map(|coating| kart_coating(kart, &builder.objects, root_id, coating))
+        .transpose()?;
     let kart_bindings = std::mem::take(&mut builder.bindings);
     builder.objects.clear();
     builder.face_nodes.clear();
@@ -595,6 +650,7 @@ pub(crate) fn driver_topology(
                 "faceNodes": [],
                 "faces": [],
                 "nodes": kart_bindings,
+                "coating": coating,
                 "outlineRoot": kart_root
             },
             driving_character(&builder, 1, driver, suit, face, options, clip_count, motions),

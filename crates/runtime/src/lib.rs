@@ -10,7 +10,8 @@ pub mod options;
 pub use controls::{ControlBindings, ControlsConfig, KeyCode, ResolvedControls};
 pub use discovery::{ActorPaint, AssetEntry, AssetKind, Catalog};
 pub use openkart_race_hud::display_filter::DisplayFilter;
-pub use host::race_equipment::{ExceedSelection, RaceEquipmentSelection};
+pub use openkart_resources::equipment::{EquipmentItem, ExceedSelection, RaceEquipmentSelection};
+pub use host::cosmetics::{list_cosmetics, CosmeticSlot};
 pub use host::{
     action, AudioAssetPaths, AudioDirector, AudioEngine, AudioEvent, AudioFrame, AudioStatus,
     FrameObservation, InputEdge, NativeSession, RoadSoundConfig, TrackAudioMetadata, VideoSettings,
@@ -55,6 +56,7 @@ pub struct Race {
     p872_baseline: bool,
     ghost_playback: Option<host::ghost::GhostPlayback>,
     equipment: Option<host::race_equipment::ResolvedRaceEquipment>,
+    cosmetics: host::cosmetics::RaceCosmetics,
 }
 
 pub(crate) struct VisualAssets {
@@ -240,7 +242,8 @@ impl Race {
         p872_stock_path: Option<&Path>,
     ) -> Result<Self, String> {
         ensure_supported_runtime_mode(options.mode)?;
-        if equipment.is_some() && options.ghost != GhostMode::Off {
+        let explicit_build = equipment.as_ref().is_some_and(RaceEquipmentSelection::uses_explicit_build);
+        if explicit_build && options.ghost != GhostMode::Off {
             return Err("an explicit race equipment build requires ghost mode off".into());
         }
         let explicit_playback = match &options.ghost {
@@ -280,15 +283,21 @@ impl Race {
         if kart_id != kart && !client.is_p2626() {
             return Err(format!("invalid asset ID: {kart:?}"));
         }
-        if client.is_p2626() && (options.mode != RaceMode::TimeAttack || equipment.is_some()) {
+        if client.is_p2626() && (options.mode != RaceMode::TimeAttack || explicit_build) {
             return Err("P2626 admits stock vehicles in ordinary time attack only".into());
         }
         if client.is_p2626() && !options.speed.p2626_time_attack() {
             return Err("P2626 time attack speed must be standard, s0, s1, s2 or s3".into());
         }
-        let equipment = equipment
-            .map(|selection| host::race_equipment::resolve(&mut client, kart, selection))
-            .transpose()?;
+        let selection = equipment.unwrap_or_default();
+        let equipment = if explicit_build {
+            Some(host::race_equipment::resolve(&mut client, kart_id, selection.clone())?)
+        } else {
+            if let Some(id) = selection.kart_item_id {
+                host::race_equipment::validate_kart_id(&mut client, kart_id, id)?;
+            }
+            None
+        };
         let mut layout = client.resource_version()?.to_owned();
         let selector = options.speed.speed_type();
         let p872_stock_speed = layout == "p872" && (1..=4).contains(&selector);
@@ -388,6 +397,14 @@ impl Race {
         let (kart_path, kart_bytes) = client.read_kart(kart)?;
         let kart_asset =
             parse_model(&kart_bytes, "model").map_err(|err| format!("{kart_path}: {err}"))?;
+        let cosmetics = if selection.has_cosmetics() {
+            let grade = equipment.as_ref().and_then(|row| row.engine_grade.map(f64::from))
+                .or(client.kart_animation_and_grade(kart_id)?.grade).unwrap_or(0.);
+            let kart_dir = kart_path.rsplit_once('/').map_or("", |(dir, _)| dir);
+            host::cosmetics::resolve(&mut client, kart_dir, &kart_asset, &selection, grade)?
+        } else {
+            host::cosmetics::RaceCosmetics::default()
+        };
         let (character_path, character_bytes) = client.read_character(character)?;
         let character_asset = parse_model(&character_bytes, "model")
             .map_err(|err| format!("{character_path}: {err}"))?;
@@ -495,6 +512,7 @@ impl Race {
             p872_baseline,
             ghost_playback,
             equipment,
+            cosmetics,
         })
     }
 
@@ -538,6 +556,7 @@ impl Race {
             self.previous_best_ms,
             self.p872_stock.as_ref(),
             self.equipment.as_ref(),
+            &self.cosmetics,
             None,
             !self.recording_allowed,
         )?;
@@ -590,6 +609,7 @@ impl Race {
             self.previous_best_ms,
             self.p872_stock.as_ref(),
             self.equipment.as_ref(),
+            &self.cosmetics,
             None,
             !self.recording_allowed,
         )?;

@@ -670,6 +670,20 @@ impl WorldScene {
                 )
             })
             .transpose()?;
+        let mut player_options = options.clone();
+        if let Some(index) = boot.coating {
+            let path = format!("effect/envMap/env{index}.png");
+            let file = uploader.client.find_exact(&path)?
+                .ok_or_else(|| format!("missing coating texture {path}"))?;
+            let (width, height, rgba) = openkart_resources::image_codecs::decode_png(&file.bytes)
+                .map_err(|error| format!("{path}: {error}"))?;
+            let mounts = std::array::from_fn(|i| {
+                boot.vehicle_presentation["attachments"][i + 8].as_str().unwrap_or_default().to_owned()
+            });
+            player_options.coating = Some(uploader.renderer.map_driver_coating(
+                view, index, [width, height], &rgba, mounts,
+            ).map_err(msg)?);
+        }
         let (driver_actor, nodes, driving_root) = uploader
             .renderer
             .map_race_driver_actor_with_pets_and_linked(
@@ -679,7 +693,7 @@ impl WorldScene {
                 &clip_refs,
                 &motions,
                 [toon, kart_tex, suit_tex, face_tex],
-                &options,
+                &player_options,
                 Some((&effects.animation, &kart_clips)),
                 pet.as_ref()
                     .map(super::race_pet::OrdinaryPetAssets::models)

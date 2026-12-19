@@ -738,6 +738,7 @@ impl Desktop {
             self.race.previous_best_ms,
             self.race.p872_stock.as_ref(),
             self.race.equipment.as_ref(),
+            &self.race.cosmetics,
             Some(&track_textures),
             !self.race.recording_allowed,
         )?;

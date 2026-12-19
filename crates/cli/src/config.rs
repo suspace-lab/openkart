@@ -4,9 +4,10 @@
 //! flags such as `--headless`, `--ticks`, `--search`, and `--json` stay on the
 //! command line. Precedence is always: CLI flags > config file > built-ins.
 pub use openkart_runtime::{AudioConfig, DisplayFilter, DEFAULT_BGM_VOLUME, DEFAULT_FX_VOLUME};
-use openkart_runtime::{ControlsConfig, GhostMode, RaceMode, Region, ResolvedControls, SpeedGrade};
+use openkart_runtime::{ControlsConfig, GhostMode, RaceEquipmentSelection, RaceMode, Region, ResolvedControls, SpeedGrade};
 use serde::{de::Error as _, Deserialize, Deserializer, Serialize, Serializer};
 use std::{
+    collections::BTreeMap,
     ffi::OsStr,
     fs,
     path::{Path, PathBuf},
@@ -149,6 +150,25 @@ impl Default for WindowConfig {
     }
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct LoadoutConfig {
+    pub default: RaceEquipmentSelection,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub by_kart: BTreeMap<String, RaceEquipmentSelection>,
+}
+
+impl LoadoutConfig {
+    pub fn for_kart(&self, kart: &str) -> Result<RaceEquipmentSelection, String> {
+        let mut overrides = self.by_kart.iter().filter(|(id, _)| id.eq_ignore_ascii_case(kart));
+        let loadout = overrides.next().map(|(_, selection)| selection);
+        if overrides.next().is_some() {
+            return Err(format!("loadout.byKart has duplicate overrides for {kart}"));
+        }
+        Ok(self.default.clone().overlay(loadout.cloned().unwrap_or_default()))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ConfigFile {
@@ -156,6 +176,8 @@ pub struct ConfigFile {
     pub client: Option<PathBuf>,
     pub region: Region,
     pub defaults: ConfigDefaults,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub loadout: Option<LoadoutConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub video: Option<VideoConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -170,6 +192,7 @@ impl Default for ConfigFile {
             client: None,
             region: Region::Auto,
             defaults: ConfigDefaults::default(),
+            loadout: None,
             video: None,
             window: None,
             audio: AudioConfig::default(),
@@ -197,6 +220,7 @@ impl ConfigFile {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ResolvedConfig {
     pub config_path: PathBuf,
+    pub loadout: Option<LoadoutConfig>,
     pub client: Option<PathBuf>,
     pub region: Region,
     pub track: Option<String>,
@@ -269,6 +293,7 @@ impl ResolvedConfig {
             .map_err(|err| format!("{}: {err}", config_path.display()))?;
         Ok(Self {
             config_path: config_path.to_path_buf(),
+            loadout: file.and_then(|file| file.loadout.clone()),
             client,
             region: file.map(|file| file.region).unwrap_or_default(),
             track: defaults.and_then(|defaults| defaults.track.clone()),
@@ -392,6 +417,8 @@ impl ResolvedConfig {
             client: Option<String>,
             region: Region,
             defaults: ShownDefaults<'a>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            loadout: Option<&'a LoadoutConfig>,
             video: &'a VideoConfig,
             audio: &'a AudioConfig,
             controls: &'a ResolvedControls,
@@ -408,6 +435,7 @@ impl ResolvedConfig {
                 mode: self.mode.as_str(),
                 ghost: self.ghost.display(),
             },
+            loadout: self.loadout.as_ref(),
             video: &self.video,
             audio: &self.audio,
             controls: &self.controls,
@@ -647,6 +675,7 @@ pub fn init_config(path: &Path, options: &InitOptions) -> Result<(), String> {
             mode: Some(mode.as_str().to_owned()),
             ghost: Some(ghost.display()),
         },
+        loadout: None,
         video: Some(video),
         window: None,
         audio: AudioConfig::default(),
@@ -1176,6 +1205,7 @@ mod tests {
     fn show_yaml_reports_full_resolved_configuration() {
         let resolved = ResolvedConfig {
             config_path: PathBuf::from("example.yaml"),
+            loadout: None,
             client: Some(PathBuf::from("Data")),
             region: Region::Tw,
             track: Some("myTrack".into()),

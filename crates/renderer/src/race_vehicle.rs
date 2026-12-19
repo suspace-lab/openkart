@@ -19,7 +19,7 @@ pub const Z7_HEAD_WAVE_PATH: &str = "effect/boosterWave/effect_zero.1s";
 const PARENT: [f64; 17] = [
     1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0.,
 ];
-const KART_CHANNELS: [&str; 55] = [
+pub(crate) const KART_CHANNELS: [&str; 55] = [
     "mod0", "mod1", "mod1a", "mod1a1", "mod1a2", "mod1a3", "mod1a4", "mod1b", "mod1b1", "mod1b2",
     "mod1b3", "mod1b4", "mod1c", "mod1c1", "mod1c2", "mod1d", "mod1d1", "mod1d2", "mod2", "mod2a",
     "mod2a1", "mod2a2", "mod2a3", "mod2a4", "mod2b", "mod2b1", "mod2b2", "mod2b3", "mod2b4",
@@ -373,21 +373,28 @@ impl RaceVehiclePlan {
     }
 }
 
-fn drift_textures(equipped: Option<&str>) -> Result<[SurfaceTexture; 6], String> {
-    let paths = if let Some(id) = equipped {
-        if !id.chars().all(|ch| ch.is_alphanumeric() || matches!(ch, '_' | '-')) {
+pub fn skid_mark_texture(id: Option<&str>) -> Result<SurfaceTexture, String> {
+    if let Some(id) = id {
+        if id.is_empty() || !id.chars().all(|ch| ch.is_alphanumeric() || matches!(ch, '_' | '-')) {
             return Err(format!("Invalid equipped skid mark resource ID {id:?}"));
         }
-        ["stuff2_", "stuff"]
-            .into_iter()
-            .flat_map(|folder| {
-                ["png", "tga", "kng"]
-                    .map(|extension| format!("{folder}/skidMark/texture/{id}.{extension}"))
-            })
-            .collect()
-    } else {
-        vec!["effect/skidMark/skidMark.png".into()]
+    }
+    let paths = match id {
+        Some(id) => ["stuff2_", "stuff"].into_iter().flat_map(|folder| {
+            ["png", "tga", "kng"].map(|extension| format!("{folder}/skidMark/texture/{id}.{extension}"))
+        }).collect(),
+        None => vec!["effect/skidMark/skidMark.png".into()],
     };
+    Ok(SurfaceTexture {
+        paths,
+        effect: SurfaceEffect::Skid,
+        // Equipped art follows the PNG payload rule and can vary in size.
+        size: if id.is_some() { [0, 0] } else { [64, 32] },
+        require_unique_source: id.is_some(),
+    })
+}
+
+fn drift_textures(equipped: Option<&str>) -> Result<[SurfaceTexture; 6], String> {
     let smoke = |name: &str, height, additive| SurfaceTexture {
         paths: vec![format!("effect/drift/{name}.png")],
         effect: if additive {
@@ -399,14 +406,7 @@ fn drift_textures(equipped: Option<&str>) -> Result<[SurfaceTexture; 6], String>
         require_unique_source: false,
     };
     Ok([
-        SurfaceTexture {
-            paths,
-            effect: SurfaceEffect::Skid,
-            // Equipped art follows the legacy PNG payload rule. Factory art
-            // retains its original dimension check.
-            size: if equipped.is_some() { [0, 0] } else { [64, 32] },
-            require_unique_source: equipped.is_some(),
-        },
+        skid_mark_texture(equipped)?,
         smoke("drift", 64, false),
         smoke("drift2", 64, false),
         smoke("drift3", 64, true),
@@ -439,6 +439,11 @@ fn booster_plans(
             .filter(|s| !s.is_empty())
         else {
             continue;
+        };
+        let family_type = if family_type.starts_with("12main2") {
+            visual["partsBoosterEffect12"].as_str().unwrap_or(family_type)
+        } else {
+            family_type
         };
         let mut add = |kind, family_type: &str, names: &[&str]| {
             for (family, is_booster) in [("booster", true), ("boosterFlare", false)] {
