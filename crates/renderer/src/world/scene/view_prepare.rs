@@ -8,6 +8,19 @@ pub(crate) fn kart_prepare(
     packet: &[f64],
     external: &[f64],
 ) -> Result<Vec<f64>, RuntimeError> {
+    kart_prepare_with_simulation_time(world, view, time, time, packet, external)
+}
+
+/// Prepare kart presentation with a world/animation clock and the accepted
+/// effective simulation clock used only for reset visibility.
+pub(crate) fn kart_prepare_with_simulation_time(
+    world: &mut World,
+    view: u32,
+    time: u32,
+    simulation_time: u32,
+    packet: &[f64],
+    external: &[f64],
+) -> Result<Vec<f64>, RuntimeError> {
     use openkart_simulation::app_runtime as core;
     if packet.len() != 31
         || packet.iter().any(|v| !v.is_finite())
@@ -25,7 +38,7 @@ pub(crate) fn kart_prepare(
         let session = get_model(world, view)
             .ok_or_else(|| error("Stale kart map"))?
             .session;
-        crate::race_lifecycle::closed::presentation(world, session, time)
+        crate::race_lifecycle::closed::presentation(world, session, simulation_time)
     };
     if native.is_some() {
         let session = get_model(world, view).unwrap().session;
@@ -394,6 +407,16 @@ pub(crate) fn native_prepare(
     time: u32,
     viewport: &[f64],
 ) -> Result<Vec<f64>, RuntimeError> {
+    native_prepare_with_simulation_time(world, view, time, time, viewport)
+}
+
+pub(crate) fn native_prepare_with_simulation_time(
+    world: &mut World,
+    view: u32,
+    time: u32,
+    simulation_time: u32,
+    viewport: &[f64],
+) -> Result<Vec<f64>, RuntimeError> {
     if viewport.len() != 6
         || viewport.iter().any(|v| !v.is_finite())
         || ![0., 1.].contains(&viewport[3])
@@ -418,7 +441,7 @@ pub(crate) fn native_prepare(
         .instance
         .follow
         .adaptive_fov = viewport[5] != 0.;
-    let out = kart_prepare(world, view, time, &packet, &[])?;
+    let out = kart_prepare_with_simulation_time(world, view, time, simulation_time, &packet, &[])?;
     let mut camera = out[..54].to_vec();
     if out.len() > 70 {
         camera.push(out[70]);
@@ -433,13 +456,24 @@ pub(crate) fn native_view_prepare(
     time: u32,
     viewport: &[f64],
 ) -> Result<Vec<f64>, RuntimeError> {
+    native_view_prepare_with_simulation_time(world, view, time, time, viewport)
+}
+
+pub(crate) fn native_view_prepare_with_simulation_time(
+    world: &mut World,
+    view: u32,
+    time: u32,
+    simulation_time: u32,
+    viewport: &[f64],
+) -> Result<Vec<f64>, RuntimeError> {
     let trace_forward = viewport.len() == 7 && viewport[6] == 1.;
     let viewport = if trace_forward {
         &viewport[..6]
     } else {
         viewport
     };
-    let prepared = native_prepare(world, view, time, viewport)?;
+    let prepared =
+        native_prepare_with_simulation_time(world, view, time, simulation_time, viewport)?;
     let mut observation = crate::race_sample::camera_observation(&prepared[..53], prepared[53])
         .map_err(error)?
         .to_vec();

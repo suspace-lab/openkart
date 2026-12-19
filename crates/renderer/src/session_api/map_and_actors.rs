@@ -394,6 +394,8 @@ impl BevyRenderer {
     }
     /// Presentation observation only. Session/camera authority stays inside the
     /// successful native preparation; no host matrix/actor mirrors are needed.
+    /// The shared entry uses `time` for both animation and reset visibility;
+    /// hosts with a separate world clock call the simulation-time variant.
     pub fn map_native_view_prepare(
         &mut self,
         view: u32,
@@ -404,6 +406,23 @@ impl BevyRenderer {
             &mut *self.main_world()?,
             view,
             time,
+            viewport,
+        )
+    }
+    /// Prepare a view whose world/animation clock differs from the accepted
+    /// effective simulation clock used for reset visibility.
+    pub fn map_native_view_prepare_with_simulation_time(
+        &mut self,
+        view: u32,
+        time: u32,
+        simulation_time: u32,
+        viewport: &[f64],
+    ) -> Result<Vec<f64>, RuntimeError> {
+        world_scene::view_prepare::native_view_prepare_with_simulation_time(
+            &mut *self.main_world()?,
+            view,
+            time,
+            simulation_time,
             viewport,
         )
     }

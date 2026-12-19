@@ -254,7 +254,15 @@ pub(crate) fn practice_best_lap(
     let life = world.get::<Lifecycle>(entity).unwrap();
     Ok(life.state[5])
 }
-pub fn presentation(world: &mut World, session: u32, time: u32) -> Option<Presentation> {
+/// Reset visibility uses the accepted effective simulation clock, while actor
+/// animation sampling may use a separate world clock supplied by its host.
+pub(crate) fn reset_visible(reset_phase: f64, reset_start: f64, simulation_time: u32) -> bool {
+    reset_phase == 0.
+        || reset_start == 0.
+        || (((simulation_time as f64 - reset_start).max(0.) / 100.).floor() as u64) % 2 == 0
+}
+
+pub fn presentation(world: &mut World, session: u32, simulation_time: u32) -> Option<Presentation> {
     let id = find_race(world, session, Lifecycle::has_driver)?;
     let mut life = read_mut(world, session, id)?;
     let life = &mut *life;
@@ -282,9 +290,7 @@ pub fn presentation(world: &mut World, session: u32, time: u32) -> Option<Presen
     };
     let collision_scale = driver.collision_scale();
     let [visual_x, visual_y, visual_z] = driver.visual_scale();
-    let visible = driver.reset_phase == 0.
-        || driver.reset_start == 0.
-        || (((time as f64 - driver.reset_start).max(0.) / 100.).floor() as u64) % 2 == 0;
+    let visible = reset_visible(driver.reset_phase, driver.reset_start, simulation_time);
     let visual_mode = f64::from(driver.visual_scale_mode());
     let result = Presentation {
         mode: if warp_frozen { 3 } else { driver.camera_mode },
@@ -580,4 +586,28 @@ pub(crate) fn mode_command(
 pub(crate) fn giant_scale(world: &World, session: u32, race: u32) -> Option<[f64; 3]> {
     let life = read(world, session, race)?;
     Some(life.multiplayer.as_ref()?.giant.as_ref()?.scale())
+}
+
+#[cfg(test)]
+mod reset_visibility_tests {
+    use super::reset_visible;
+
+    #[test]
+    fn reset_visibility_alternates_every_100ms_and_restores_at_end() {
+        let start = 10_250.;
+        assert!(reset_visible(1., start, 10_250));
+        assert!(reset_visible(1., start, 10_349));
+        assert!(!reset_visible(1., start, 10_350));
+        assert!(!reset_visible(1., start, 10_449));
+        assert!(reset_visible(1., start, 10_450));
+        assert!(!reset_visible(2., start, 10_550));
+        assert!(reset_visible(3., start, 10_650));
+        assert!(!reset_visible(3., start, 10_750));
+        assert!(reset_visible(1., 0., 10_250));
+        assert!(reset_visible(0., 0., 12_251));
+        let retry_start = 10_000.;
+        assert!(reset_visible(1., retry_start, 10_050));
+        assert!(!reset_visible(1., retry_start, 10_150));
+        assert!(reset_visible(1., retry_start, 10_250));
+    }
 }

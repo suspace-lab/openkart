@@ -612,7 +612,14 @@ impl WorldScene {
                 .ghost_owner_sample(ghost.owner, ghost_time)
                 .map_err(msg)?;
         }
-        renderer.map_native_view_prepare(self.view, time_ms.max(0.0) as u32, &viewport)?;
+        // `time_ms` drives world animation; reset visibility needs the accepted
+        // effective simulation clock that the driver's reset_start uses.
+        renderer.map_native_view_prepare_with_simulation_time(
+            self.view,
+            time_ms.max(0.0) as u32,
+            obs.time_ms as u32,
+            &viewport,
+        )?;
 
         let mut commands: Vec<u32> = Vec::with_capacity(40 * 8);
         let mut floats: Vec<f32> = self.clear_color.to_vec();
