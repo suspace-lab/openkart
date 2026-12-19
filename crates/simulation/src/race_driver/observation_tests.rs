@@ -86,6 +86,69 @@ fn reverse_press_consumes_small_boost_only_when_swapped() {
     });
 }
 #[test]
+fn tacho1_booster_hud_events_require_success_and_preserve_input_order() {
+    use core::physics::{BoosterHudEvent, ReadContext};
+    let mut world = bevy_ecs::world::World::new();
+    let mut raw_driver = core::in_world(&mut world, || route_fixture(0.));
+    let mut kernel = core::LegacyKernel;
+    let mut driver = raw_driver.with_kernel(&mut kernel);
+    let mut read = ReadContext::new(&mut world);
+    let held = [1., 0., 0., 0., 0., 0., 0., 0.];
+    let released = [0.; 8];
+    let reverse = [0., 1., 0., 0., 0., 0., 0., 0.];
+    let mut command = |world: &mut bevy_ecs::world::World, code, input: &[f64], item| {
+        core::in_world(world, || {
+            driver.put(kart_word::SPEED_SLOT_COUNT, &[1.]).unwrap();
+            driver.put(kart_word::SPEED_SLOTS, &[item]).unwrap();
+            driver
+                .put(kart_word::NORMAL_BOOSTER_TIME, &[2400.])
+                .unwrap();
+            driver
+                .put(RuntimeField::CurrentUpdateMs.word(), &[1234.])
+                .unwrap();
+            if let Some(code) = code {
+                driver
+                    .driving_command(code, 0., input, false, false)
+                    .unwrap();
+            } else {
+                driver.touch_forward_command(false, input).unwrap();
+            }
+            // Clearing the outer-frame seamless receipt must not erase the event.
+            driver
+                .kernel()
+                .physics(|phase| {
+                    phase.io_mut()[21] = 0.;
+                    Ok(())
+                })
+                .unwrap();
+        });
+    };
+    for (code, input, item, expected) in [
+        (Some(2), &held, 6., None),
+        (Some(6), &held, 0., None),
+        (Some(6), &released, 6., None),
+        (Some(6), &held, 6., Some((1, Some(2400)))),
+        (Some(6), &held, 6., Some((1, Some(2400)))),
+        (None, &released, 6., Some((1, Some(2400)))),
+        (Some(3), &released, 6., Some((2, None))),
+        (Some(6), &held, 6., Some((3, Some(2400)))),
+        (Some(4), &reverse, 6., Some((4, None))),
+    ] {
+        command(&mut world, code, input, item);
+        read.read(&world, |physics| {
+            let expected = expected.map(|(sequence, duration_ms)| BoosterHudEvent {
+                sequence,
+                at_ms: 1234,
+                duration_ms,
+            });
+            assert_eq!(physics.booster_hud_event(), expected);
+            Ok(())
+        })
+        .unwrap();
+    }
+}
+
+#[test]
 fn checkpoint_reset_restarts_rail_capture_only_on_rail_surfaces() {
     let mut world = bevy_ecs::world::World::new();
     core::in_world(&mut world, || {

@@ -1,5 +1,5 @@
 //! Complete mutable kart state, without a public buffer or JSON roundtrip.
-use super::{drift_infinite, Kart, LEN};
+use super::{drift_infinite, BoosterHudEvent, Kart, LEN};
 
 #[derive(Clone)]
 pub(crate) struct Checkpoint {
@@ -9,6 +9,7 @@ pub(crate) struct Checkpoint {
     special_hits: [f64; 100],
     mode: [f64; 64],
     drift_infinite: Option<drift_infinite::Charge>,
+    booster_hud_event: Option<BoosterHudEvent>,
 }
 impl Checkpoint {
     pub(crate) fn retained_bytes(&self) -> usize {
@@ -27,6 +28,7 @@ pub(crate) fn capture(k: &Kart) -> Checkpoint {
         special_hits: k.special_hits,
         mode: k.mode,
         drift_infinite: k.drift_infinite.clone(),
+        booster_hud_event: k.booster_hud_event,
     }
 }
 pub(crate) fn restore(k: &mut Kart, x: &Checkpoint) {
@@ -36,4 +38,5 @@ pub(crate) fn restore(k: &mut Kart, x: &Checkpoint) {
     k.special_hits = x.special_hits;
     k.mode = x.mode;
     k.drift_infinite = x.drift_infinite.clone();
+    k.booster_hud_event = x.booster_hud_event;
 }

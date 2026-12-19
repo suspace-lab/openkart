@@ -102,10 +102,9 @@ impl Gauge {
         if let Some(a) = self.alpha {
             c.alpha.insert(frame, a);
         }
-        if p == "indi" {
-            c.values.insert("indiBoostBar".into(), self.bar);
-            c.set("indiBoostBar", true)
-        }
+        let bar = format!("{p}BoostBar");
+        c.set(&bar, p == "indi" || self.visible);
+        c.values.insert(bar, self.bar);
         for (idx, &(v, on)) in self.masks.iter().enumerate() {
             let name = format!("{p}BoostMask{}", idx + 1);
             c.set(&name, on);
@@ -222,14 +221,13 @@ impl Xgen {
                 c.set(k, v)
             }
         }
-        self.show("dualBoostReady", i.dual_booster_mode == 1, play, &mut c);
-        self.show("dualboostUse", i.state_code == 10, play, &mut c);
-        if i.state_code == 10 {
-            self.show("dualBoostReady", false, None, &mut c)
-        }
-        if self.road.anchor == 0 {
+        let using = i.state_code == 10;
+        let ready = matches!(i.dual_booster_state, Some(6..=8));
+        self.show("dualBoostReady", ready && !using, play, &mut c);
+        self.show("dualboostUse", using, play, &mut c);
+        if self.road.layer == 0 {
             self.road.anchor = now;
-            self.road.layer = 0
+            self.road.layer = 1
         }
         self.road.update(i, &mut c);
         if let Some(at) = i.drain {

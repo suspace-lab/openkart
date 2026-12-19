@@ -125,14 +125,8 @@ impl Input {
         // same commands and no intermediate/coasting physics frame.
         for down in [0., 1.] {
             let response = self.command(1, &[2., down])?;
-            for command in response[24..].chunks_exact(3) {
-                driver.driving_command(
-                    command[0] as u32,
-                    command[1],
-                    &response[16..24],
-                    false,
-                    self.forward_reverse_swapped(),
-                )?;
+            if !response[24..].is_empty() {
+                driver.touch_forward_command(down != 0., &response[16..24])?;
             }
         }
         Ok(())

@@ -1,6 +1,23 @@
 use super::*;
 use openkart_race_hud::assets::{resolve, Requirement};
 use openkart_race_hud::document::{build_solo_hud_document_with_ghost_count, VehicleHudArt};
+#[derive(Clone, Copy)]
+pub(super) struct DashboardClock {
+    generation: u32,
+    simulation: u32,
+    tick: u32,
+}
+
+impl DashboardClock {
+    fn sampling(self, previous: Option<Self>, paused: bool) -> (bool, bool, bool) {
+        let reset = previous
+            .is_some_and(|last| self.generation != last.generation || self.tick < last.tick);
+        let emit_edges =
+            !paused && previous.is_none_or(|last| reset || self.simulation != last.simulation);
+        (reset, previous.is_none() || reset || emit_edges, emit_edges)
+    }
+}
+
 fn load_bml_xml(
     client: &mut Client<'_>,
     candidates: &[String],
@@ -797,19 +814,22 @@ impl UiHud {
         gauge_full: bool,
         ghost_progress: &GhostHudProgress,
     ) -> Result<bool, String> {
-        let dashboard_clock = (obs.revision.generation, obs.dashboard.frame_tick_ms);
-        if let Some((generation, last_tick)) = self.dashboard_clock {
-            if generation != dashboard_clock.0 || dashboard_clock.1 < last_tick {
-                self.node_values.invalidate();
-                if let Some(source) = &self.dashboard_source {
-                    // Restore authored visibility and Play1S clocks before
-                    // sampling the new race epoch on the retained HUD.
-                    renderer.ui_tree_patch(self.tree_id, source).map_err(msg)?;
-                    self.panels.reset(renderer, last_tick)?;
-                    self.hud.reset();
-                    self.rank_layout = Default::default();
-                }
+        let dashboard_clock = DashboardClock {
+            generation: obs.revision.generation,
+            simulation: obs.revision.simulation,
+            tick: obs.dashboard.frame_tick_ms,
+        };
+        let (reset, sample_dashboard, emit_edges) =
+            dashboard_clock.sampling(self.dashboard_clock, presentation.timing.paused);
+        if reset {
+            self.node_values.invalidate();
+            // Retry reuses the tree and panel views at the new race tick.
+            if let Some(source) = &self.dashboard_source {
+                renderer.ui_tree_patch(self.tree_id, source).map_err(msg)?;
             }
+            self.panels.reset(renderer, dashboard_clock.tick)?;
+            self.hud.reset();
+            self.rank_layout = Default::default();
         }
         self.layout = DisplayLayout::from_metrics(
             metrics.physical,
@@ -870,10 +890,18 @@ impl UiHud {
             rank: rank_by_slot[0],
             ..HudInput::default()
         };
-        let mut dashboard = obs.dashboard.clone();
-        dashboard.manual = self.manual_dual_boost;
-        let plan = self.hud.plan_solo_presented(
-            input, &dashboard, &self.layout, presentation, self.presentation_nodes,
+        let dashboard = sample_dashboard.then(|| {
+            let mut sample = obs.dashboard.clone();
+            sample.manual = self.manual_dual_boost;
+            sample
+        });
+        let plan = self.hud.plan_solo_sampled(
+            input,
+            dashboard.as_ref(),
+            &self.layout,
+            presentation,
+            self.presentation_nodes,
+            emit_edges,
         )?;
         self.minimap_physical = plan.minimap_rect;
 
@@ -892,7 +920,13 @@ impl UiHud {
                 pending.insert((node, "windowRect"), format!("0 {y} 204 {}", y + 18.));
             }
         }
-        self.panels.advance(renderer, plan.dashboard_plays, f64::from(dashboard_clock.1))?;
+        if sample_dashboard {
+            self.panels.advance(
+                renderer,
+                plan.dashboard_plays,
+                f64::from(dashboard_clock.tick),
+            )?;
+        }
         let horizontal_by_node: BTreeMap<u32, f64> = plan.horizontal_offsets.into_iter().collect();
         self.classic_rank_offset = self
             .classic_rank_group
@@ -902,7 +936,9 @@ impl UiHud {
             renderer.ui_tree_patch(self.tree_id, patch).map_err(msg)?;
             Ok(())
         })?;
-        self.dashboard_clock = Some(dashboard_clock);
+        if sample_dashboard {
+            self.dashboard_clock = Some(dashboard_clock);
+        }
 
         let frame = self.layout.frame();
         let tree_id = self.tree_id;
@@ -1104,6 +1140,89 @@ mod tests {
         quads::{self, json_f64_array},
         raster::BitmapFont,
     };
+
+    #[test]
+    fn xun_pause_and_repeated_revision_reuse_cached_charger_fill_and_play_once() {
+        use openkart_race_hud::{presentation::HudTiming, tachometer::Input, AttributeKind};
+        let path = "gui_/tachometer/xun/tacho.bml";
+        let rows = json!({"nodes":[
+            {"id":1,"attrs":[["name","kmh3"],["hudSourceTemplate",path]]},
+            {"id":2,"attrs":[["name","instChargerGauge"],["hudSourceTemplate",path]]},
+            {"id":3,"kind":"Play1SPanel","attrs":[["name","charger"],["hudSourceTemplate",path]]}
+        ]});
+        let dashboard = openkart_race_hud::dashboard::Dashboard::bind(&rows, Some(path), &[])
+            .unwrap()
+            .unwrap();
+        let mut hud = RaceHud::new(
+            HudStyle::Modern,
+            Default::default(),
+            Default::default(),
+            vec![],
+        );
+        hud.bind_dashboard(dashboard);
+        let layout = DisplayLayout::from_metrics([1024, 768], 1., [1024., 768.], true);
+        let mut last = None;
+        let mut sample = Input::default();
+        sample.charger.capacity = 4;
+
+        for (generation, simulation, tick, paused, count, sampled, plays, fill) in [
+            (1, 1, 100, false, 0, true, 0, Some(0.)),
+            (1, 2, 120, false, 1, true, 1, Some(0.025)),
+            (1, 2, 120, false, 1, false, 0, None),
+            (1, 2, 120, true, 1, false, 0, None),
+            (1, 3, 140, true, 1, false, 0, None),
+            (1, 3, 140, false, 1, true, 0, Some(0.05)),
+            (2, 1, 10, true, 0, true, 0, Some(0.)),
+        ] {
+            let clock = DashboardClock {
+                generation,
+                simulation,
+                tick,
+            };
+            let (reset, take_sample, emit_edges) = clock.sampling(last, paused);
+            assert_eq!(take_sample, sampled);
+            assert_eq!(reset, generation == 2);
+            if reset {
+                hud.reset();
+            }
+            sample.frame_tick_ms = tick;
+            sample.charger.count = count;
+            let presentation = HudPresentation::new(
+                HudTiming {
+                    paused,
+                    time_ms: f64::from(tick),
+                    ..Default::default()
+                },
+                true,
+                Default::default(),
+            );
+            let plan = hud
+                .plan_solo_sampled(
+                    HudInput::default(),
+                    take_sample.then_some(&sample),
+                    &layout,
+                    presentation,
+                    Default::default(),
+                    emit_edges,
+                )
+                .unwrap();
+            assert_eq!(plan.dashboard_plays.len(), plays);
+            let patch = plan
+                .patches
+                .iter()
+                .find(|p| p.node == 2 && p.kind == AttributeKind::FillY);
+            match (patch, fill) {
+                (Some(patch), Some(expected)) => {
+                    assert!((patch.value.parse::<f64>().unwrap() - expected).abs() < 1e-6);
+                }
+                (None, None) => {}
+                _ => panic!("Unexpected FillY patch at tick {tick}"),
+            }
+            if take_sample {
+                last = Some(clock);
+            }
+        }
+    }
 
     fn synthetic_bitmap_font() -> BitmapFont {
         // 3x3 single-bit glyphs for '1' and 'A'.

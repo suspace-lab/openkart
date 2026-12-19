@@ -92,6 +92,7 @@ impl Instant {
 #[derive(Clone, Debug, Default)]
 pub struct Flat {
     spec: FlatSpec,
+    inc_gauge_initial: bool,
     instant: Instant,
     charger: charger::Charger,
     pulse: GaugePulse,
@@ -146,6 +147,7 @@ impl Flat {
             spec.features.insert("n2o_always".into(), false);
         }
         Self {
+            inc_gauge_initial: spec.visible.get("incGauge") == Some(&true),
             spec,
             ..Self::default()
         }
@@ -228,11 +230,13 @@ impl Flat {
             }
         }
         let (warn, refill, cool) = (now < self.warn, now < self.refill, now < self.cool);
-        // Xun's static backgrounds are hidden in the template. Its Play1S
-        // panels show collision feedback for the warning and cooldown windows.
-        if !self.spec.xun {
-            c.set("crashBg", s.crash);
-            c.set("warnBg", cool);
+        for (key, panel, on) in [
+            ("warnBg", "playWarnBg", warn),
+            ("crashBg", "playCrashBg", cool),
+        ] {
+            if self.has(key) && !self.spec.panels.iter().any(|p| p == panel) {
+                c.set(key, on);
+            }
         }
         for (key, on) in [
             ("playWarnBg", warn),
@@ -251,21 +255,12 @@ impl Flat {
         c.set("chargeable", !refill && !cool && s.crash);
         c.set("charging", refill);
         c.set("resetting", !refill && cool);
-        if refill || cool || s.crash {
-            c.set("incGauge", false);
-            c.set("incGauge/on", false)
-        }
     }
-    fn exceed(&mut self, i: &Input, c: &mut Commands, instant: f64) {
+    fn exceed(&mut self, i: &Input, c: &mut Commands) {
         let e = &i.exceed;
-        let usable = e
-            .usable_threshold_ratio
-            .map_or(e.usable, |v| instant >= v.clamp(0., 1.));
-        let full = if self.full {
-            (!e.active || e.full) && e.usable
-        } else {
-            instant >= 1.
-        };
+        // Only the fill and marker follow wall compensation interpolation.
+        let usable = e.usable;
+        let full = e.full;
         for (k, v) in [
             ("idling", !usable),
             ("usable", usable),
@@ -296,7 +291,7 @@ impl Flat {
         let xun = self.spec.xun;
         self.alarms(i, &mut c)?;
         c.visibility.extend(self.spec.features.clone());
-        let layer = c.speed(i, xun, false)?;
+        c.speed(i, xun, false)?;
         for k in [
             "bg_engineIcon1",
             "bg_engineIcon2",
@@ -317,14 +312,6 @@ impl Flat {
             c.set("draft/on", i.draft_on)
         }
         c.set("n2o/on", matches!(i.state_code, 3..=5 | 10));
-        if self.has("incGauge") {
-            c.set(
-                "incGauge/on",
-                layer != "kmh"
-                    && (i.state_code != 3 || i.collision.crash)
-                    && i.display_speed <= 200.,
-            )
-        }
         if ["blinkRoad1", "blinkRoad2", "blinkRoad3"]
             .iter()
             .all(|k| self.has(k))
@@ -334,17 +321,24 @@ impl Flat {
         if self.feature("collisionFeatures") {
             self.collision(i, &mut c)
         }
+        if self.has("incGauge") {
+            let visible = self.inc_gauge_initial
+                && now >= self.refill
+                && now >= self.cool
+                && !i.collision.crash
+                && !i.booster_unlimited;
+            c.set("incGauge", visible);
+            c.set("incGauge/on", visible && i.inc_gauge);
+        }
+        if self.has("infinite") {
+            c.set("infinite", i.booster_unlimited);
+        }
         if i.booster_unlimited {
-            if self.has("infinite") {
-                c.set("infinite", true)
-            }
-            for k in ["incGauge", "incGauge/on", "chargeable"] {
-                c.set(k, false)
-            }
+            c.set("chargeable", false);
         }
         let instant_ratio = self.instant.update(i);
         if self.feature("exceedFeatures") {
-            self.exceed(i, &mut c, instant_ratio)
+            self.exceed(i, &mut c)
         }
         let (charger_ratio, charger_icon_armed) = if xun {
             let (ratio, armed) = self.charger.update(i, &self.spec.visible, &mut c);

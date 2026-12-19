@@ -301,6 +301,7 @@ impl ObservationParams<'_, '_> {
         let expired_events = pending.expired().collect::<Vec<_>>();
         let event_rows = pending.effects().collect::<Vec<_>>();
         let physics = self.physics.read().map_err(error)?;
+        let charger = physics.charger().map_err(error)?;
         let revision = self.frames.commit(session, race, false).map_err(error)?;
         let inputs = binary::ProjectedInputs {
             delivery: true,
@@ -313,6 +314,8 @@ impl ObservationParams<'_, '_> {
             numbers: physics.numbers(),
             flags: physics.flags(),
             observation,
+            charger,
+            booster_hud_event: physics.booster_hud_event(),
             event_rows: &event_rows,
             expired_events: &expired_events,
         };
@@ -523,14 +526,22 @@ impl ObservationParams<'_, '_> {
         let motion = json!({"wheelContact":a[222]!=0.,"averageWheelHitNormal":point(195),"eventScaleSecondary":if cfg.body_scale!=1.{scale(26)}else{pv(26)},"stateCode":n(35),"motionMode":n(63),"action8":flag(6),"mrContact":flag(18),"hwContact":flag(19),"motorcycleType":a[281]!=0.,"tireTransient":n(25),"effectiveReverseScalar":n(20),"landingMotionTrigger":flag(22),"landingShockAudioStrength":n(58),"collisionMotionHit":flag(25),"collisionMotionStrength":n(59),"visualScaleMode":visual_mode});
         let unlimited = f(a[292].max(1.)) == 1.;
         let gauge_length = f(a[301]);
-        let hud = json!({"speedKmh":n(57),"gauges":{"mainRatio":a[223],"instantRatio":if gauge_length==0.{0.}else{f(f(n(7))/gauge_length)},"wallCompensationEventId":core::number_word(n(10)),"instantInterpolationMs":if a[296]!=0.{0}else{500},"teamRatio":if unlimited{0.}else{n(4)},"teamBooster":!unlimited&&a[293]!=0.},"tachometer":hud_values::project(a,flags,io),"teamFullAtMs":if flag(5){Some(core::number_word(n(83)))}else{None},"slots":&a[240..240+cfg.slot_count],"disabled":a[245..245+cfg.slot_count].iter().map(|v|*v!=0.).collect::<Vec<_>>(),"slotWindowStartMs":if n(51)==0.{-1.}else{n(51)-1000.}});
+        let booster_hud_event = physics.booster_hud_event();
+        let booster_duration = booster_hud_event.and_then(|event| event.duration_ms);
+        let tachometer = hud_values::project(
+            a,
+            flags,
+            physics.charger().map_err(error)?,
+            booster_hud_event,
+        );
+        let hud = json!({"speedKmh":n(57),"gauges":{"mainRatio":a[223],"instantRatio":if gauge_length==0.{0.}else{f(f(n(7))/gauge_length)},"wallCompensationEventId":core::number_word(n(10)),"instantInterpolationMs":if a[296]!=0.{0}else{500},"teamRatio":if unlimited{0.}else{n(4)},"teamBooster":!unlimited&&a[293]!=0.},"tachometer":tachometer,"teamFullAtMs":if flag(5){Some(core::number_word(n(83)))}else{None},"slots":&a[240..240+cfg.slot_count],"disabled":a[245..245+cfg.slot_count].iter().map(|v|*v!=0.).collect::<Vec<_>>(),"slotWindowStartMs":if n(51)==0.{-1.}else{n(51)-1000.}});
         let body = read_only.then(||json!({"position":point(0),"linearVelocity":point(3),"angularVelocity":point(6),"right":point(9),"forward":point(12),"up":point(15)}));
         let rider = json!({"forwardSpeed":n(52),"rawSteer":raw_steer,"tireTransient":n(25),"boosterState":n(35),"instantAccelerationActive":flag(6),"motorcycle":a[281]!=0.,"landingTrigger":flag(22),"collisionHit":flag(25),"collisionStrength":n(59),"visualScaleMode":visual_mode});
         let runtime_fields_changed = read_only;
         let mut runtime_fields = runtime_fields_changed.then(||json!({"speedSlots":&a[240..240+cfg.slot_count],"speedSlotDisabled":a[245..245+cfg.slot_count].iter().map(|v|*v!=0.).collect::<Vec<_>>(),"visualScaleA":pv(18),"visualScaleTransitionAnchorMs":if p[21]!=0.{Some(p[22])}else{None},"eventScalePrimary":pv(23),"eventScaleSecondary":pv(26),"eventScaleTarget":pv(29),"eventScaleStart":pv(32),"animationInput":{"physicsState":a[424],"displaySpeedKmh":a[425],"dualMode":a[426],"dualBoosterState":a[427],"dualReadyRemainingMs":a[428]}}));
-        if io[21] != 0. {
+        if let Some(duration) = booster_duration {
             if let Some(fields) = runtime_fields.as_mut() {
-                fields["tachometerNormalBoosterDuration"] = json!(a[413]);
+                fields["tachometerNormalBoosterDuration"] = json!(duration);
             }
         }
         // PARITY-LOCK(frame-angle-number): retain original Math.atan2 Number
@@ -592,7 +603,7 @@ impl ObservationParams<'_, '_> {
             "expiredEventEffects":expired_events,
             "slices":slices,
             "animationInput":animation_input,
-            "tachometerNormalBoosterDuration":if io[21]!=0.{Some(a[413])}else{None},
+            "tachometerNormalBoosterDuration":booster_duration,
             "io":io,
             "grounded":a[222]!=0.,
             "scaleResetPending":p[35]!=0.,
@@ -602,7 +613,7 @@ impl ObservationParams<'_, '_> {
             "gaugeFull":mode == Projection::Delivery && observation.gauge_full
         });
         let host = if read_only {
-            let mut compat = json!({"body":body,"runtimeNumbers":&a[32..126],"flags":flags,"runtimeVectors":Some(json!({"gravity":point(140),"stagedExternalForce":point(143),"stagedExternalTorque":point(146),"integrationExtraForce":point(149),"specialNormal":point(152),"railPoint":point(155),"railRelativeOrientation":[point(439),point(442),point(445)]})),"runtimeFields":runtime_fields,"animationInput":animation_input,"tachometerNormalBoosterDuration":if io[21]!=0.{Some(a[413])}else{None},"wheels":Some(json!({"auxiliaryDirection":if io[29]>0.{vector(io,18)}else{cfg.auxiliary_direction.clone()},"surfaceVelocity":point(192),"averageNormal":point(195),"normals":[point(198),point(201),point(204),point(207)],"compression":&a[210..214],"compressionDelta":&a[214..218],"hit":a[218..222].iter().map(|v|*v!=0.).collect::<Vec<_>>(),"grounded":a[222]!=0.})),"state":state,"clock":Some(json!({"lastMs":a[230],"rhythmAccumulator":a[231],"rhythmEnabled":a[232]!=0.,"rhythmTick":a[233]!=0.,"pendingRhythmPreviousMs":if a[234]!=0.{Some(a[235])}else{None}})),"route":route_value,"effects":effects,"mapEffects":map_effects,"expiredEventEffects":expired_events,"slices":slices,"packet":{"scaleResetPending":p[35]!=0.},"io":io,"reset":{"phase":observation.reset_phase,"startMs":observation.reset_start},"interaction":observation.interaction,"poseRevision":observation.pose_revision,"gaugeFull":observation.gauge_full});
+            let mut compat = json!({"body":body,"runtimeNumbers":&a[32..126],"flags":flags,"runtimeVectors":Some(json!({"gravity":point(140),"stagedExternalForce":point(143),"stagedExternalTorque":point(146),"integrationExtraForce":point(149),"specialNormal":point(152),"railPoint":point(155),"railRelativeOrientation":[point(439),point(442),point(445)]})),"runtimeFields":runtime_fields,"animationInput":animation_input,"tachometerNormalBoosterDuration":booster_duration,"wheels":Some(json!({"auxiliaryDirection":if io[29]>0.{vector(io,18)}else{cfg.auxiliary_direction.clone()},"surfaceVelocity":point(192),"averageNormal":point(195),"normals":[point(198),point(201),point(204),point(207)],"compression":&a[210..214],"compressionDelta":&a[214..218],"hit":a[218..222].iter().map(|v|*v!=0.).collect::<Vec<_>>(),"grounded":a[222]!=0.})),"state":state,"clock":Some(json!({"lastMs":a[230],"rhythmAccumulator":a[231],"rhythmEnabled":a[232]!=0.,"rhythmTick":a[233]!=0.,"pendingRhythmPreviousMs":if a[234]!=0.{Some(a[235])}else{None}})),"route":route_value,"effects":effects,"mapEffects":map_effects,"expiredEventEffects":expired_events,"slices":slices,"packet":{"scaleResetPending":p[35]!=0.},"io":io,"reset":{"phase":observation.reset_phase,"startMs":observation.reset_start},"interaction":observation.interaction,"poseRevision":observation.pose_revision,"gaugeFull":observation.gauge_full});
             compat.as_object_mut().unwrap().retain(|_, v| !v.is_null());
             HostSlice::Compatibility { compat }
         } else {

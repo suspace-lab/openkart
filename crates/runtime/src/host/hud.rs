@@ -144,7 +144,7 @@ struct UiHud {
     pause_buttons: PauseButtons,
     panels: panels::Panels,
     dashboard_source: Option<String>,
-    dashboard_clock: Option<(u32, u32)>,
+    dashboard_clock: Option<ui::DashboardClock>,
     node_values: ui::HudNodeValues,
     manual_dual_boost: bool,
     layout: DisplayLayout,

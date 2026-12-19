@@ -76,7 +76,7 @@ impl VehicleHudArt {
         }
     }
 
-    pub fn p3563(tachometer: Option<&str>, item_slot: &str, boost_gauge: &str) -> Self {
+    pub fn p3563(tachometer: Option<&str>, item_slot: &str, _boost_gauge: &str) -> Self {
         use crate::retained_boost::{
             BASE_SOLO_TEMPLATE, NINE_SOLO_TEMPLATE, TRANSFORMER_SOLO_TEMPLATE,
         };
@@ -100,7 +100,6 @@ impl VehicleHudArt {
         };
         let solo_boost_template = match folder {
             Some("dual" | "v1" | "v1_exceed" | "xun") => None, // Integrated into the tachometer.
-            _ if boost_gauge == "ht" => None, // Separate authored HT scene.
             Some("nine" | "nine_lodi") => Some(NINE_SOLO_TEMPLATE),
             _ if themed_mq => Some(TRANSFORMER_SOLO_TEMPLATE),
             _ => Some(BASE_SOLO_TEMPLATE),
@@ -1537,7 +1536,7 @@ mod tests {
         for (tachometer, item_slot, boost_gauge, slot, boost) in [
             (None, "", "", "normal", Some(BASE_SOLO_TEMPLATE)),
             (Some("gui_/tachometer/bike/tacho.bml"), "", "", "normal", Some(BASE_SOLO_TEMPLATE)),
-            (Some("gui_/tachometer/ht/tacho.bml"), "ht", "ht", "normal", None),
+            (Some("gui_/tachometer/ht/tacho.bml"), "ht", "ht", "normal", Some(BASE_SOLO_TEMPLATE)),
             (Some("gui_/tachometer/nine/tacho.bml"), "", "", "nine", Some(NINE_SOLO_TEMPLATE)),
             (Some("gui_/tachometer/nine_lodi/tacho.bml"), "", "", "nine_lodi", Some(NINE_SOLO_TEMPLATE)),
             (Some("gui_/tachometer/dual/tacho.bml"), "", "", "dual", None),

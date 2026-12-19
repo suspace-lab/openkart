@@ -1,5 +1,8 @@
 //! HUD facts are projected from the resident Kart, never host runtime mirrors.
-use openkart_simulation::app_runtime::number_word;
+use openkart_simulation::app_runtime::{
+    number_word,
+    physics::{BoosterHudEvent, ChargerPresentation},
+};
 use serde_json::{json, Value};
 fn f(v: f64) -> f64 {
     v as f32 as f64
@@ -33,7 +36,12 @@ pub(super) struct TachometerValues {
 }
 
 impl TachometerValues {
-    pub(super) fn compute(a: &[f64], flags: &[u8], io: &[f64]) -> Self {
+    pub(super) fn compute(
+        a: &[f64],
+        flags: &[u8],
+        charger: ChargerPresentation,
+        normal_booster: Option<(f64, f64)>,
+    ) -> Self {
         let n = |slot: usize| a[32 + slot];
         let flag = |slot: usize| flags[slot] != 0;
         let length = f(a[301]);
@@ -64,9 +72,9 @@ impl TachometerValues {
             exceed_full: f(n(7)) == length,
             charger_count: number_word(n(48)) as f64,
             charger_capacity: number_word(a[323]) as f64,
-            charger_active: flag(17),
-            charger_duration_ms: f(f(a[324]) * n(89)).max(1.).trunc(),
-            normal_booster: (io[21] != 0.).then(|| (number_word(n(19)) as f64, a[413])),
+            charger_active: charger.active,
+            charger_duration_ms: charger.duration,
+            normal_booster,
         }
     }
 
@@ -93,8 +101,26 @@ impl TachometerValues {
     }
 }
 
-pub(super) fn project(a: &[f64], flags: &[u8], io: &[f64]) -> Value {
-    TachometerValues::compute(a, flags, io).to_json()
+pub(super) fn project(
+    a: &[f64],
+    flags: &[u8],
+    charger: ChargerPresentation,
+    booster: Option<BoosterHudEvent>,
+) -> Value {
+    let normal = booster.and_then(|event| {
+        event
+            .duration_ms
+            .map(|duration| (f64::from(event.at_ms), f64::from(duration)))
+    });
+    let mut hud = TachometerValues::compute(a, flags, charger, normal).to_json();
+    if let Some(event) = booster {
+        hud["boosterHudEvent"] = json!({
+            "sequence": event.sequence,
+            "atMs": event.at_ms,
+            "durationMs": event.duration_ms,
+        });
+    }
+    hud
 }
 #[cfg(test)]
 mod tests {
@@ -119,7 +145,6 @@ mod tests {
         for row in cases {
             let mut a = [0.; 512];
             let mut flags = [0; 36];
-            let mut io = [0.; 64];
             for (index, value) in row["numbers"].as_object().unwrap() {
                 a[32 + index.parse::<usize>().unwrap()] = value.as_f64().unwrap();
             }
@@ -129,9 +154,16 @@ mod tests {
             for flag in row["flags"].as_array().unwrap() {
                 flags[flag.as_u64().unwrap() as usize] = 1;
             }
-            io[21] = row["normalBooster"].as_bool().unwrap() as u8 as f64;
+            let charger = ChargerPresentation {
+                active: flags[17] != 0,
+                duration: f(f(a[324]) * a[32 + 89]).max(1.).trunc(),
+            };
+            let normal = row["normalBooster"]
+                .as_bool()
+                .unwrap()
+                .then(|| (number_word(a[32 + 19]) as f64, a[413]));
             assert_eq!(
-                numbers(project(&a, &flags, &io)),
+                numbers(TachometerValues::compute(&a, &flags, charger, normal).to_json()),
                 numbers(row["expected"].clone()),
                 "{}",
                 row["id"]

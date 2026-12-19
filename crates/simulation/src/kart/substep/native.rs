@@ -373,6 +373,12 @@ impl PhysicsPhase<'_> {
     pub fn start_button_boost(&mut self) {
         self.kart.start_button_boost();
     }
+    pub fn clear_booster_hud_event(&mut self) {
+        self.kart.booster_hud_event = None;
+    }
+    pub fn cancel_booster_hud(&mut self) {
+        self.kart.cancel_booster_hud();
+    }
     pub fn normal_booster(&mut self, held: bool) -> Result<u32> {
         self.inventory_mode()?;
         Ok(self.kart.normal_booster_with_charger(held))

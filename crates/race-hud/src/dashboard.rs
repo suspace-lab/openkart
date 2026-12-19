@@ -190,6 +190,8 @@ pub struct Dashboard {
     panels: BTreeMap<String, u32>,
     panel_paint: BTreeMap<u32, PanelPaint>,
     last_boost: Option<u32>,
+    last_booster_sequence: Option<u32>,
+    bike_screen_visible: Option<bool>,
     last_tick: Option<u32>,
     resetting_button: Option<ResettingButton>,
     initial_resetting_button: Option<ResettingButton>,
@@ -363,6 +365,8 @@ impl Dashboard {
             owner,
             ids,
             last_boost: None,
+            last_booster_sequence: None,
+            bike_screen_visible: None,
             last_tick: None,
             initial_resetting_button: resetting_button.clone(),
             resetting_button,
@@ -374,10 +378,31 @@ impl Dashboard {
     pub(crate) fn reset(&mut self) {
         self.owner = self.initial_owner.clone();
         self.last_boost = None;
+        self.last_booster_sequence = None;
+        self.bike_screen_visible = None;
         self.last_tick = None;
         self.resetting_button = self.initial_resetting_button.clone();
         self.infinite_painted = self.infinite_nodes.iter().map(|id| (*id, false)).collect();
     }
+    pub(crate) fn screen_visibility_patches(&mut self, visible: bool) -> Vec<NodePatch> {
+        // Keep the authored initial visibility until the first hide/show cycle.
+        if !matches!(self.owner, Owner::Bike(_)) || (visible && self.bike_screen_visible.is_none())
+        {
+            return Vec::new();
+        }
+        self.bike_screen_visible = Some(visible);
+        ["mask", "boostHand"]
+            .into_iter()
+            .filter_map(|name| {
+                self.ids.get(name).map(|&node| NodePatch {
+                    node,
+                    kind: AttributeKind::Visible,
+                    value: visible.to_string(),
+                })
+            })
+            .collect()
+    }
+
     pub fn panel_node(&self, name: &str) -> Option<u32> {
         self.panels.get(name).copied()
     }
@@ -420,7 +445,8 @@ impl Dashboard {
         let c = match &mut self.owner {
             Owner::Nine {state, themed_face} => {
                 let mut c = state.update(&input)?;
-                c.visibility.insert("transformerFaceBg".into(), *themed_face && state.side_effect_visible);
+                c.visibility
+                    .insert("transformerFaceBg".into(), *themed_face);
                 c
             }
             Owner::X(x) => x.update(&input)?,
@@ -433,13 +459,25 @@ impl Dashboard {
                 c
             }
             Owner::Bike(t) => {
-                if self.last_tick != Some(now) {
-                    let duration = input.normal_booster.and_then(|(at, d)| {
+                let event = input
+                    .booster_hud_event
+                    .filter(|event| self.last_booster_sequence != Some(event.sequence));
+                let mut duration = None;
+                if let Some(event) = event {
+                    self.last_booster_sequence = Some(event.sequence);
+                    duration = event.duration_ms;
+                    if duration.is_none() {
+                        t.reset(event.at_ms);
+                    }
+                } else if input.booster_hud_event.is_none() && self.last_tick != Some(now) {
+                    duration = input.normal_booster.and_then(|(at, duration)| {
                         let new = self.last_boost != Some(at);
                         self.last_boost = Some(at);
-                        new.then_some(d)
+                        new.then_some(duration)
                     });
-                    t.update(now, now, input.animation_state, duration)
+                }
+                if self.last_tick != Some(now) || event.is_some() {
+                    t.update(now, now, input.animation_state, duration);
                 }
                 let mut c = Commands::default();
                 c.text
@@ -581,7 +619,7 @@ mod tests {
             ..Default::default()
         };
         let (patches, _) = dashboard.plan(&input, false).unwrap();
-        for (node, value) in [(2, "true"), (3, "true"), (4, "true")] {
+        for (node, value) in [(2, "true"), (3, "false"), (4, "true")] {
             assert!(patches.iter().any(|patch| patch.node == node
                 && patch.kind == AttributeKind::Visible && patch.value == value));
         }
@@ -591,6 +629,58 @@ mod tests {
         let (patches, _) = dashboard.plan(&input, false).unwrap();
         assert!(patches.iter().any(|patch| patch.node == 4
             && patch.kind == AttributeKind::BlinkFrame && patch.value == "false"));
+    }
+
+    #[test]
+    fn tacho1_cancels_and_restarts_at_the_same_tick_and_restores_ht_layers() {
+        let path = "gui_/tachometer/ht/tacho.bml";
+        let rows = json!({"nodes":[
+            {"id":1,"attrs":[["name","boostHand"],["visible","false"],["hudSourceTemplate",path]]},
+            {"id":2,"attrs":[["name","mask"],["visible","false"],["hudSourceTemplate",path]]},
+            {"id":3,"attrs":[["name","boost_On"],["hudSourceTemplate",path]]}
+        ]});
+        let mut dashboard = Dashboard::bind(&rows, Some(path), &[]).unwrap().unwrap();
+        assert!(dashboard.screen_visibility_patches(true).is_empty());
+        for visible in [false, true] {
+            let patches = dashboard.screen_visibility_patches(visible);
+            assert_eq!(patches.len(), 2);
+            assert_eq!(patches.iter().map(|p| p.node).collect::<Vec<_>>(), [2, 1]);
+            assert!(patches
+                .iter()
+                .all(|p| p.kind == AttributeKind::Visible && p.value == visible.to_string()));
+        }
+        let mut input = Input {
+            frame_tick_ms: 100,
+            ..Default::default()
+        };
+        dashboard.plan(&input, false).unwrap();
+        for (sequence, duration_ms, mode, lamp, hand) in [
+            (1, Some(2400), 1, false, 225.),
+            (2, None, 0, false, 243.75),
+            (3, Some(3000), 2, true, 225.),
+            (3, Some(3000), 2, true, 225.),
+            (4, None, 0, false, 243.75),
+        ] {
+            input.animation_state = if sequence >= 3 { 2 } else { 0 };
+            input.booster_hud_event = Some(BoosterHudEvent {
+                sequence,
+                at_ms: 100,
+                duration_ms,
+            });
+            let (patches, _) = dashboard.plan(&input, false).unwrap();
+            let Owner::Bike(tacho) = &dashboard.owner else {
+                panic!("Missing Tacho1")
+            };
+            assert_eq!(
+                (tacho.mode, tacho.boost_on, tacho.value),
+                (mode, lamp, hand)
+            );
+            assert!(patches.iter().any(|p| p.node == 3
+                && p.kind == AttributeKind::Visible
+                && p.value == lamp.to_string()));
+        }
+        dashboard.reset();
+        assert!(dashboard.screen_visibility_patches(true).is_empty());
     }
 
     #[test]
@@ -613,8 +703,9 @@ mod tests {
 
     #[test]
     fn infinite_boost_only_suppresses_overlapping_covered_descendants() {
+        let path = "gui_/tachometer/v1/tacho.bml";
         let row = |id, kind, name, children| json!({"id":id,"kind":kind,
-            "attrs":[["name",name]],"children":children});
+            "attrs":[["name",name],["hudSourceTemplate",path]],"children":children});
         let source = json!({"nodes":[
             row(1,"Container","root",json!([2,3,4,5,7])),
             row(2,"Panel","infinite",json!([])),
@@ -635,10 +726,35 @@ mod tests {
             geometry[start..start + 5].copy_from_slice(&[f64::from(id), x, y, width, height]);
         }
         assert_eq!(infinite_covered_nodes(&source, &geometry), BTreeSet::from([3, 4, 6]));
+        let mut dashboard = Dashboard::bind(&source, Some(path), &geometry).unwrap().unwrap();
+        for (frame_tick_ms, unlimited) in [(1, true), (2, false)] {
+            let (patches, _) = dashboard
+                .plan(
+                    &Input {
+                        frame_tick_ms,
+                        booster_unlimited: unlimited,
+                        ..Default::default()
+                    },
+                    false,
+                )
+                .unwrap();
+            assert!(patches.iter().any(|p| p.node == 2
+                && p.kind == AttributeKind::Visible
+                && p.value == unlimited.to_string()));
+            let suppressed = patches
+                .iter()
+                .filter(|p| p.kind == AttributeKind::SkipPaint)
+                .map(|p| {
+                    assert_eq!(p.value, unlimited.to_string());
+                    p.node
+                })
+                .collect::<BTreeSet<_>>();
+            assert_eq!(suppressed, BTreeSet::from([3, 4, 6]));
+        }
     }
 
     #[test]
-    fn nine_face_backing_tracks_transformation_only_on_themed_dashboards() {
+    fn nine_face_backing_stays_visible_on_themed_dashboards() {
         let path = "gui_/tachometer/nine/tacho.bml";
         for themed in [false, true] {
             let rows = json!({"nodes":[
@@ -653,7 +769,11 @@ mod tests {
                 auto_charge_low_speed: 160.,
                 ..Default::default()
             };
-            for (tick, speed, visible) in [(100, 160., false), (500, 160., themed), (516, 159., false)] {
+            for (tick, speed, visible) in [
+                (100, 160., themed),
+                (500, 160., themed),
+                (516, 159., themed),
+            ] {
                 input.frame_tick_ms = tick;
                 input.display_speed = speed;
                 let (patches, _) = dashboard.plan(&input, false).unwrap();

@@ -699,6 +699,14 @@ fn decode_race_reply_with_feedback(
         0
     };
     let mask = p[6] as u32;
+    let booster_sequence = if mask & (1 << 27) != 0 {
+        Some(
+            *p.get(map_offset + map_events.len())
+                .ok_or("truncated booster HUD event")? as u32,
+        )
+    } else {
+        None
+    };
     let finished = phase == 3 || phase == 4 || life[3] > 0.0;
     let route_lap = (p[9] as u32).max(1);
     let life_lap = life[6] as u32;
@@ -727,7 +735,7 @@ fn decode_race_reply_with_feedback(
         right: [p[19], p[20], p[21]],
         up: [p[22], p[23], p[24]],
         booster_state: p[31] as u32,
-        dashboard: projected_dashboard(p, mask),
+        dashboard: projected_dashboard(p, mask, booster_sequence),
         speed_kmh: p[40].max(0.0),
         gauge_ratio: p[41].clamp(0.0, 1.0),
         wheel_contact: (mask & 1) != 0,
@@ -826,6 +834,38 @@ mod tests {
         reply[47] = 0.;
         let finish = decode_race_reply(&reply).unwrap();
         assert_eq!(finish.finish_outcome, Some(FinishOutcome::MissedTarget));
+    }
+
+    #[test]
+    fn tacho1_projected_events_decode_start_and_cancel_with_the_same_tick() {
+        let mut reply = vec![0.; 46 + 74];
+        let base = 46;
+        reply[base + 6] = ((1 << 27) | (1 << 17)) as f64;
+        reply[base + 64] = 1234.;
+        reply[base + 65] = 2400.;
+        assert!(decode_race_reply(&reply).is_err());
+        reply.push(7.);
+        let start = decode_race_reply(&reply)
+            .unwrap()
+            .dashboard
+            .booster_hud_event
+            .unwrap();
+        assert_eq!(
+            (start.sequence, start.at_ms, start.duration_ms),
+            (7, 1234, Some(2400))
+        );
+
+        reply[base + 6] = (1 << 27) as f64;
+        *reply.last_mut().unwrap() = 8.;
+        let cancel = decode_race_reply(&reply)
+            .unwrap()
+            .dashboard
+            .booster_hud_event
+            .unwrap();
+        assert_eq!(
+            (cancel.sequence, cancel.at_ms, cancel.duration_ms),
+            (8, 1234, None)
+        );
     }
 
     #[test]
@@ -944,12 +984,17 @@ mod tests {
 }
 
 // Fixed projected-frame prefix, validated by decode_race_reply.
-fn projected_dashboard(p: &[f64], mask: u32) -> openkart_race_hud::tachometer::Input {
-    use openkart_race_hud::tachometer::{Collision, Exceed, Input};
+fn projected_dashboard(
+    p: &[f64],
+    mask: u32,
+    booster_sequence: Option<u32>,
+) -> openkart_race_hud::tachometer::Input {
+    use openkart_race_hud::tachometer::{BoosterHudEvent, Collision, Exceed, Input};
     let flag = |n: u32| mask & (1u32 << n) != 0;
     Input {
         frame_tick_ms: p[5] as u32,
-        source_tick_ms: p[5] as u32,
+        // Play1S subtracts this offset. The panel clock already excludes pauses.
+        source_tick_ms: 0,
         state_code: p[31] as u32,
         display_speed: p[40].max(0.),
         main_ratio: p[41],
@@ -988,6 +1033,11 @@ fn projected_dashboard(p: &[f64], mask: u32) -> openkart_race_hud::tachometer::I
             duration_ms: p[63] as u32,
         },
         normal_booster: flag(17).then_some((p[64] as u32, p[65] as u32)),
+        booster_hud_event: booster_sequence.map(|sequence| BoosterHudEvent {
+            sequence,
+            at_ms: p[64] as u32,
+            duration_ms: flag(17).then_some(p[65] as u32),
+        }),
         ..Input::default()
     }
 }
