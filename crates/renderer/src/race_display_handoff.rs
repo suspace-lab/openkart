@@ -257,6 +257,7 @@ pub struct NormalRaceDisplay {
     last_draw_request_wall_ms: Option<f64>,
     last_held_wall_ms: Option<f64>,
     finish: FinishPresentation,
+    confirm_results: bool,
 }
 
 impl NormalRaceDisplay {
@@ -281,7 +282,25 @@ impl NormalRaceDisplay {
             last_draw_request_wall_ms: None,
             last_held_wall_ms: None,
             finish: FinishPresentation::default(),
+            confirm_results: false,
         }
+    }
+
+    pub fn with_result_confirmation(mut self) -> Self {
+        self.confirm_results = true;
+        self
+    }
+
+    pub fn can_dismiss_results(
+        &self,
+        lifecycle_complete: bool,
+        cue_complete: bool,
+        settlement_complete: bool,
+    ) -> bool {
+        matches!(self.plan().action, RaceDisplayAction::Draw { .. })
+            && self
+                .finish
+                .can_dismiss(lifecycle_complete, cue_complete && settlement_complete)
     }
 
     pub fn plan(&self) -> RaceDisplayPlan {
@@ -549,7 +568,8 @@ impl NormalRaceDisplay {
                     visible_stage,
                     lifecycle_complete,
                     cue_complete && settlement_complete,
-                ) {
+                ) && !self.confirm_results
+                {
                     self.entry = Entry::Exited(None);
                     release_candidate = true;
                 }
@@ -1136,6 +1156,34 @@ mod tests {
         );
         assert_eq!(recovered.plan.backdrop, RaceBackdrop::RetainPrevious);
         assert!(display.event(FramePresented).release_previous);
+    }
+
+    #[test]
+    fn result_confirmation_keeps_the_race_owned_until_the_player_acts() {
+        let mut display = NormalRaceDisplay::new(false).with_result_confirmation();
+        display.event(ResourcesReady { attempt: 1 });
+        display.event(FramePresented);
+        assert!(!display.can_dismiss_results(true, true, true));
+        let update = display.event(FinishPresented {
+            stage: FinishStage::Results,
+            results_visible: true,
+            lifecycle_complete: true,
+            cue_complete: true,
+            settlement_complete: true,
+        });
+        assert!(!update.release_candidate);
+        assert_eq!(
+            update.plan.action,
+            Draw {
+                advance_clock: true
+            }
+        );
+        assert!(!display.can_dismiss_results(true, false, true));
+        assert!(!display.can_dismiss_results(true, true, false));
+        assert!(!display.can_dismiss_results(false, true, true));
+        assert!(display.can_dismiss_results(true, true, true));
+        display.event(RaceRestarted);
+        assert!(!display.can_dismiss_results(true, true, true));
     }
 
     #[test]

@@ -806,7 +806,7 @@ impl UiHud {
             .transpose()?;
         let input = HudInput {
             best_lap_ms: obs.best_lap_ms,
-            results: obs.results,
+            results: presentation.finish.and_then(|finish| finish.results),
             lap: obs.lap,
             total_laps,
             speed_kmh: obs.speed_kmh,

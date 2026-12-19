@@ -323,6 +323,65 @@ pub struct WorldScene {
     hud: HudRenderer,
 }
 
+fn player_minimap_tint(paint: Option<ActorPaint>) -> Option<u32> {
+    openkart_race_hud::scene::minimap_marker_tint(None, paint.map(|paint| paint.primary))
+}
+
+fn apply_settlement(
+    finish: &mut openkart_race_hud::finish::FinishFrame,
+    new_record: bool,
+    best_ms: Option<u32>,
+) {
+    if let Some(results) = &mut finish.results {
+        results.whole_race_best_ms = f64::from(best_ms.unwrap_or_default());
+    }
+    finish.record_at_ms = if new_record && finish.results.is_some() {
+        finish
+            .record_at_ms
+            .or(finish.finish_at_ms.map(|time| time + 3000.))
+    } else {
+        None
+    };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use openkart_race_hud::{finish::FinishFrame, orchestrator::RaceResults};
+
+    #[test]
+    fn minimap_uses_primary_paint_even_when_rank_color_differs() {
+        let paint = ActorPaint {
+            primary: 0xffe82706,
+            rank: 0xff960f12,
+            highlight: 0,
+        };
+        assert_eq!(player_minimap_tint(Some(paint)), Some(0xe82706));
+        assert_eq!(player_minimap_tint(None), None);
+    }
+
+    #[test]
+    fn settlement_uses_the_saved_pb_and_record_flag() {
+        let predicted = FinishFrame {
+            finish_at_ms: Some(500.),
+            record_at_ms: Some(3500.),
+            results: Some(RaceResults {
+                finish_ms: 3000.,
+                whole_race_best_ms: 3000.,
+            }),
+            ..Default::default()
+        };
+        let mut frame = predicted;
+        apply_settlement(&mut frame, false, Some(2500));
+        assert_eq!(frame.results.unwrap().whole_race_best_ms, 2500.);
+        assert_eq!(frame.record_at_ms, None);
+        apply_settlement(&mut frame, false, None);
+        assert_eq!(frame.results.unwrap().whole_race_best_ms, 0.);
+        apply_settlement(&mut frame, true, Some(3000));
+        assert_eq!(frame.record_at_ms, Some(3500.));
+    }
+}
+
 impl WorldScene {
     pub(crate) fn reset_race_presentation(
         &mut self,
@@ -1017,10 +1076,7 @@ impl WorldScene {
                     .unwrap_or_default(),
             },
             boot.minimap,
-            openkart_race_hud::scene::minimap_marker_tint(
-                None,
-                visuals.kart_paint.map(|paint| paint.rank),
-            ),
+            player_minimap_tint(visuals.kart_paint),
             diagnostics,
             &world_ghost
                 .iter()
@@ -1169,18 +1225,7 @@ impl WorldScene {
             },
         )?;
         if let Some(finish) = &mut frame.hud.finish {
-            if let Some(results) = &mut finish.results {
-                if let Some(best) = best_ms {
-                    results.whole_race_best_ms = f64::from(best);
-                }
-                finish.record_at_ms = if new_record {
-                    finish
-                        .record_at_ms
-                        .or(finish.finish_at_ms.map(|time| time + 3000.))
-                } else {
-                    None
-                };
-            }
+            apply_settlement(finish, new_record, best_ms);
         }
         if let Some(pet) = &mut self.pet {
             pet.prepare(frame.pet_clock(obs.revision.generation, obs.countdown_step))?;

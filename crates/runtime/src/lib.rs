@@ -50,6 +50,7 @@ pub struct Race {
     current_best_ms: Option<u32>,
     current_best_metadata: Option<host::ghost::RecordMetadata>,
     new_record: bool,
+    record_notice: Option<String>,
     recording_allowed: bool,
     p872_stock: Option<serde_json::Map<String, serde_json::Value>>,
     p872_baseline: bool,
@@ -161,6 +162,8 @@ pub struct Summary {
     pub elapsed_ms: u32,
     pub best_ms: Option<u32>,
     pub new_record: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub record_notice: Option<String>,
     pub best_metadata: Option<host::ghost::RecordMetadata>,
     pub position: [f64; 3],
     pub velocity: [f64; 3],
@@ -395,14 +398,45 @@ impl Race {
             .as_ref()
             .map(|playback| playback.best_time_ms())
             .filter(|time| *time > 0 && *time <= i64::from(u32::MAX));
-        let saved_record = if p872_baseline || matches!(&options.ghost, GhostMode::Path(_)) {
+        let path_challenge = matches!(&options.ghost, GhostMode::Path(_));
+        let external_route = !discovery::is_catalog_track(&mut client, track_id);
+        let modified_physics = equipment.as_ref().is_some_and(|equipment| {
+            host::race_equipment::modifies_record_physics(
+                &equipment.build,
+                equipment.player_enchant,
+            )
+        });
+        let recording_allowed =
+            !p872_baseline && !path_challenge && !external_route && !modified_physics;
+        let mut record_notice = external_route
+            .then(|| "Course is outside the pack track catalog. Records are disabled.".into());
+        let saved_record = if p872_baseline || path_challenge || external_route {
             None
         } else {
             competition.report_legacy_best();
-            competition.load_best_record().unwrap_or_else(|error| {
-                eprintln!("best record unavailable: {error}");
-                None
-            })
+            let (record, issues) = competition
+                .read_best_record()
+                .unwrap_or_else(|error| (None, vec![error]));
+            if !issues.is_empty() {
+                let reason = issues.join(" | ");
+                let useful_best = if record.is_some() {
+                    " Using readable PB."
+                } else {
+                    ""
+                };
+                let recovery = if recording_allowed {
+                    " Finish a race to recover damaged files."
+                } else {
+                    ""
+                };
+                let notice =
+                    format!("Best record needs attention.{useful_best}{recovery} {reason}");
+                eprintln!("{notice}");
+                record_notice = Some(notice);
+            } else if modified_physics {
+                record_notice = Some("Performance equipment disables record saving.".into());
+            }
+            record
         };
         let current_best_ms = saved_record.as_ref().map(|record| record.best_time_ms);
         let current_best_metadata = saved_record.map(|record| record.metadata);
@@ -413,11 +447,13 @@ impl Race {
         };
         let mut ghost_load_error = None;
         let competition_best = match &options.ghost {
-            GhostMode::Best if !p872_baseline => competition.load_best().unwrap_or_else(|error| {
-                eprintln!("best ghost unavailable: {error}");
-                ghost_load_error = Some(error);
-                None
-            }),
+            GhostMode::Best if !p872_baseline && !external_route => {
+                competition.load_best().unwrap_or_else(|error| {
+                    eprintln!("best ghost unavailable: {error}");
+                    ghost_load_error = Some(error);
+                    None
+                })
+            }
             _ => None,
         };
         let (ghost, ghost_playback) = match &options.ghost {
@@ -441,6 +477,8 @@ impl Race {
                 let mut status = host::ghost::best_status(playback.as_ref());
                 if let Some(error) = ghost_load_error {
                     status.status = format!("best ghost unavailable: {error}");
+                } else if playback.is_none() && !recording_allowed {
+                    status.status = "no saved best ghost; recording disabled".into();
                 }
                 (status, playback)
             }
@@ -452,13 +490,11 @@ impl Race {
                 (status, Some(playback))
             }
         };
-        let path_challenge = matches!(&options.ghost, GhostMode::Path(_));
         let displayed_best_ms = current_best_ms.or_else(|| {
             path_challenge
                 .then(|| path_target_ms.map(|time| time as u32))
                 .flatten()
         });
-        let recording_allowed = !p872_baseline && !path_challenge;
         Ok(Self {
             region,
             directory: directory.to_owned(),
@@ -490,6 +526,7 @@ impl Race {
             current_best_ms: displayed_best_ms,
             current_best_metadata,
             new_record: false,
+            record_notice,
             recording_allowed,
             p872_stock,
             p872_baseline,
@@ -663,11 +700,26 @@ impl Race {
     }
 
     fn apply_save_result(&mut self, result: Result<Option<host::ghost::SavedBest>, String>) {
+        self.new_record = false;
         match result {
             Ok(Some(saved)) => {
                 self.current_best_ms = Some(saved.best_time_ms as u32);
                 self.current_best_metadata = Some(saved.metadata);
                 self.new_record = saved.new_record;
+                self.record_notice = if saved.recovery.is_empty() {
+                    saved
+                        .ghost_error
+                        .as_ref()
+                        .map(|error| format!("Best ghost was not written: {error}"))
+                } else {
+                    Some(format!(
+                        "Damaged best files preserved. {}",
+                        saved.recovery.join(" | ")
+                    ))
+                };
+                if let Some(notice) = &self.record_notice {
+                    eprintln!("{notice}");
+                }
                 self.ghost.status = match (&saved.ghost_error, saved.new_record, saved.ghost_saved)
                 {
                     (Some(error), _, _) => format!("best ghost was not written: {error}"),
@@ -682,10 +734,22 @@ impl Race {
                     self.ghost.samples = Some(saved.samples);
                 }
             }
-            Ok(None) => {}
+            Ok(None) => {
+                if self.recording_allowed {
+                    self.record_notice = Some(
+                        "Best record was not saved because no eligible result was recorded.".into(),
+                    );
+                }
+            }
             Err(error) => {
-                self.new_record = false;
                 eprintln!("best record save failed: {error}");
+                if let Ok((record, issues)) = self.competition.read_best_record() {
+                    if record.is_some() || issues.is_empty() {
+                        self.current_best_ms = record.as_ref().map(|record| record.best_time_ms);
+                        self.current_best_metadata = record.map(|record| record.metadata);
+                    }
+                }
+                self.record_notice = Some(format!("Best record save failed: {error}"));
                 self.ghost.status = format!("best record save failed: {error}");
             }
         }
@@ -747,6 +811,7 @@ impl Race {
             elapsed_ms: obs.elapsed_ms.max(0.0).round() as u32,
             best_ms: self.current_best_ms,
             new_record: self.new_record,
+            record_notice: self.record_notice.clone(),
             best_metadata: self.current_best_metadata.clone(),
             position: obs.position,
             velocity: obs.velocity,
@@ -791,6 +856,7 @@ mod tests {
             elapsed_ms: 12_345,
             best_ms: Some(12_345),
             new_record: true,
+            record_notice: None,
             best_metadata: Some(host::ghost::RecordMetadata {
                 kart: "dragonSaberX".into(),
                 kart_item_id: Some(107),

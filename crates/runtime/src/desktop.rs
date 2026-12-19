@@ -64,6 +64,12 @@ pub(super) fn run(
 ) -> Result<Summary, String> {
     let assets = race.visuals.take().ok_or("Missing desktop race assets")?;
     let capture_script = CaptureScript::from_env(screenshot.is_some())?;
+    let display = NormalRaceDisplay::new(false);
+    let display = if screenshot.is_some() {
+        display
+    } else {
+        display.with_result_confirmation()
+    };
     let mut app = Desktop {
         race,
         assets: Some(assets),
@@ -89,7 +95,7 @@ pub(super) fn run(
         screenshot,
         capture_script,
         last_wall: Instant::now(),
-        display: NormalRaceDisplay::new(false),
+        display,
         clock: SimulationClock::new(),
         ticks: 0,
         occluded: false,
@@ -246,7 +252,7 @@ struct Desktop {
     pointer: Option<[f64; 2]>,
     pause_pointer: PausePointer,
     failure: Option<String>,
-    display_title: Option<(Option<&'static str>, Option<RaceDisplayPrompt>)>,
+    display_title: Option<String>,
     painted_notice: Option<(
         openkart_renderer::race_display_handoff::RaceDisplayNotice,
         [u32; 2],
@@ -880,19 +886,63 @@ impl Desktop {
     fn sync_display_notice(&mut self) {
         let Some(window) = &self.window else { return };
         let plan = self.display.plan();
-        let current = (plan.notice_text, plan.prompt);
-        if self.display_title == Some(current) {
+        let mut title = plan.notice_text.unwrap_or("OpenKart").to_owned();
+        if let Some(hint) = plan.prompt_text {
+            title.push_str(&format!(" — {hint}"));
+        } else if plan.notice.is_none() {
+            if self.results_ready() {
+                title.push_str(" — Enter: race again · Esc: exit");
+            }
+            if let Some(notice) = &self.race.record_notice {
+                title.push_str(&format!(" — {notice}"));
+            }
+        }
+        if self.display_title.as_deref() == Some(&title) {
             return;
         }
-        self.display_title = Some(current);
+        window.set_title(&title);
+        self.display_title = Some(title);
         self.painted_notice = None;
-        let title = plan.notice_text.unwrap_or("OpenKart");
-        if let Some(hint) = plan.prompt_text {
-            window.set_title(&format!("{title} — {hint}"));
-        } else {
-            window.set_title(title);
-        }
         window.request_redraw();
+    }
+
+    fn results_ready(&self) -> bool {
+        self.display.can_dismiss_results(
+            self.session
+                .as_ref()
+                .is_some_and(|session| session.last.results_complete),
+            self.audio
+                .as_ref()
+                .is_none_or(AudioEngine::result_music_complete),
+            self.settlement_complete,
+        )
+    }
+
+    fn replay_after_results(&mut self) -> Result<Option<Outcome>, String> {
+        let session = self.session.as_mut().ok_or("Missing race session")?;
+        session.restart(self.clock.sim_ms())?;
+        session
+            .engine
+            .race_lifecycle_command(
+                session.session,
+                session.race,
+                openkart_renderer::SET_RACE_RECORD_TARGET,
+                &[f64::from(self.race.current_best_ms.unwrap_or_default())],
+            )
+            .map_err(|err| err.to_string())?;
+        if let Some(world) = &mut self.world {
+            world
+                .reset_race_presentation(&mut session.engine)
+                .map_err(|err| err.to_string())?;
+        }
+        self.input.clear_for_reset();
+        self.pause_pointer.press(None);
+        self.audio_reset_pending = true;
+        self.settlement_complete = false;
+        self.ticks = 0;
+        self.race.new_record = false;
+        self.send_display(RaceDisplayEvent::RaceRestarted);
+        Ok(None)
     }
 
     fn paint_display_notice(&mut self) -> bool {
@@ -1480,7 +1530,7 @@ impl Desktop {
                 cue_complete: self
                     .audio
                     .as_ref()
-                    .is_none_or(AudioEngine::finish_cue_complete),
+                    .is_none_or(AudioEngine::result_music_complete),
                 settlement_complete: self.settlement_complete,
             }
         } else {
@@ -1570,6 +1620,14 @@ impl ApplicationHandler for Desktop {
             return;
         }
         let result = match event {
+            WindowEvent::CloseRequested
+                if self
+                    .session
+                    .as_ref()
+                    .is_some_and(|session| session.last.finished) =>
+            {
+                Ok(self.results_ready().then_some(Outcome::Finished))
+            }
             WindowEvent::CloseRequested => Ok(Some(Outcome::Quit)),
             WindowEvent::Resized(size) => {
                 self.physical_size = clamp_physical_size(size.width, size.height);
@@ -1674,30 +1732,16 @@ impl ApplicationHandler for Desktop {
                             .as_ref()
                             .is_some_and(|session| session.last.finished)
                         {
-                            if matches!(
-                                key,
-                                KeyCode::Escape
-                                    | KeyCode::Enter
-                                    | KeyCode::NumpadEnter
-                                    | KeyCode::Space
-                            ) {
-                                let update = display_event(
-                                    &mut self.display,
-                                    RaceDisplayEvent::DismissResults {
-                                        cue_complete: self
-                                            .audio
-                                            .as_ref()
-                                            .is_none_or(AudioEngine::finish_cue_complete),
-                                        lifecycle_complete: self.session.as_ref().is_some_and(|session| session.last.results_complete),
-                                        settlement_complete: self.settlement_complete,
-                                    },
-                                    self.capture_script.ticks > 0,
-                                );
-                                let exit = update.plan.action == RaceDisplayAction::Exit;
-                                self.apply_display(update);
-                                Ok(exit.then_some(Outcome::Finished))
-                            } else {
-                                Ok(None)
+                            match key {
+                                KeyCode::Escape if self.results_ready() => {
+                                    Ok(Some(Outcome::Finished))
+                                }
+                                KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space
+                                    if !event.repeat && self.results_ready() =>
+                                {
+                                    self.replay_after_results()
+                                }
+                                _ => Ok(None),
                             }
                         } else if key == KeyCode::Escape && !event.repeat {
                             self.pause_input(PauseIntent::Escape)

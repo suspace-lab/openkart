@@ -612,6 +612,26 @@ fn track_table_candidates() -> Vec<String> {
     out
 }
 
+pub(crate) fn is_catalog_track(client: &mut Client<'_>, id: &str) -> bool {
+    track_table_candidates().iter().any(|path| {
+        client
+            .find(path)
+            .ok()
+            .flatten()
+            .and_then(|bytes| parse_document(&bytes))
+            .is_some_and(|root| contains_catalog_track(&root, id))
+    })
+}
+
+fn contains_catalog_track(root: &Value, id: &str) -> bool {
+    child_nodes(root, "track").any(|track| {
+        !matches!(attr(track, "externalDriving"), Some("true" | "1"))
+            && ["id", "folder"].iter().any(|field| {
+                attr(track, field).is_some_and(|value| value.trim().eq_ignore_ascii_case(id))
+            })
+    })
+}
+
 fn collect_track_laps(root: &Value, out: &mut HashMap<String, u32>) {
     for track in child_nodes(root, "track") {
         let Some(laps) = attr(track, "laps").and_then(|value| value.trim().parse::<u32>().ok())
@@ -646,6 +666,19 @@ fn load_track_laps(client: &mut Client<'_>) -> HashMap<String, u32> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn record_catalog_admits_course_ids_and_folders_and_excludes_external_routes() {
+        let xml = "\u{feff}<?xml version='1.0' encoding='UTF-16'?><trackList>\
+            <track id='city' folder='city_R01'/><track id='custom' externalDriving='true'/>\
+            </trackList>";
+        let bytes: Vec<u8> = xml.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let root = parse_document(&bytes).unwrap();
+        assert!(contains_catalog_track(&root, "city"));
+        assert!(contains_catalog_track(&root, "CITY_r01"));
+        assert!(!contains_catalog_track(&root, "custom"));
+        assert!(!contains_catalog_track(&root, "unlisted"));
+    }
 
     fn node(name: &str, attributes: &[(&str, &str)], children: Vec<Value>) -> Value {
         json!({

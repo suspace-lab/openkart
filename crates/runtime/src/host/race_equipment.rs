@@ -38,10 +38,30 @@ pub(crate) struct ResolvedRaceEquipment {
     pub internal_id: String,
     pub engine_grade: Option<u16>,
     pub build: RaceEquipment,
+    pub player_enchant: bool,
     pub pet: Option<RacePetModel>,
     pub flying_pet: Option<RacePetModel>,
     pub skid_mark: Option<String>,
     pub exceed_wave: Option<String>,
+}
+
+pub(crate) fn modifies_record_physics(build: &RaceEquipment, player_enchant: bool) -> bool {
+    player_enchant
+        || build
+            .classic_progression
+            .as_ref()
+            .is_some_and(|build| build.points.iter().any(|&points| points != 0))
+        || build
+            .xun_progression
+            .as_ref()
+            .is_some_and(XunProgression::has_allocated_points)
+        || build.x_v1_parts.is_some()
+        || build
+            .xun_parts
+            .as_ref()
+            .is_some_and(|parts| parts.installed().next().is_some())
+        || build.exceed.is_some()
+        || build.flying_pet_stats.is_some()
 }
 
 #[derive(Debug, Clone)]
@@ -439,6 +459,10 @@ pub(crate) fn resolve(
         flying_pet,
         skid_mark,
         exceed_wave,
+        player_enchant: selection
+            .factory_abilities
+            .iter()
+            .any(|&ability| ability != 0),
         build: RaceEquipment {
             factory_abilities: if selection.factory_abilities.is_empty() {
                 default_abilities
@@ -468,6 +492,31 @@ mod tests {
     use super::*;
     use crate::RaceMode;
     use serde_json::json;
+
+    #[test]
+    fn record_eligibility_checks_physics_instead_of_equipment_presence() {
+        let mut build = RaceEquipment {
+            factory_abilities: vec![201],
+            classic_progression: Some(ClassicProgression {
+                level: 1,
+                points: [0; 4],
+            }),
+            xun_parts: Some(XunParts::default()),
+            ..RaceEquipment::default()
+        };
+        assert!(!modifies_record_physics(&build, false));
+        assert!(modifies_record_physics(&build, true));
+        build.classic_progression.as_mut().unwrap().points[1] = 1;
+        assert!(modifies_record_physics(&build, false));
+        build.classic_progression = None;
+        build.xun_parts.as_mut().unwrap().booster = Some(130);
+        assert!(modifies_record_physics(&build, false));
+        build.xun_parts = None;
+        build.flying_pet_stats = Some(Default::default());
+        assert!(modifies_record_physics(&build, false));
+        build.flying_pet_stats = None;
+        assert!(!modifies_record_physics(&build, false));
+    }
 
     #[test]
     fn localized_rebinding_cannot_inherit_a_different_model_grade_or_equipment() {

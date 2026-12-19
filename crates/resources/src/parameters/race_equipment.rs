@@ -261,6 +261,10 @@ pub struct XunProgression {
 }
 
 impl XunProgression {
+    pub fn has_allocated_points(&self) -> bool {
+        self.selection.skills.iter().any(|skill| skill.points != 0)
+    }
+
     fn apply(&self, spec: &Value) -> Result<Value> {
         if spec["defaultExceedType"].as_f64().unwrap_or(0.) <= 0. {
             return Err("Xun progression requires grade-9 stock".into());
