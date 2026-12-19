@@ -26,6 +26,7 @@ symphonia-bundle-mp3.workspace = true
 winit.workspace = true
 sha2.workspace = true
 openkart-simulation = { path = "../simulation", features = ["app-world"] }
+rand = "0.9"
 serde.workspace = true
 serde_json.workspace = true
 fs2 = "0.4.3"

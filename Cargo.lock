@@ -3284,6 +3284,7 @@ dependencies = [
  "openkart-resources",
  "openkart-simulation",
  "pollster",
+ "rand",
  "rodio",
  "serde",
  "serde_json",
