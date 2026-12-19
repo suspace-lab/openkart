@@ -621,10 +621,32 @@ pub fn build_solo_hud_document_with_vehicle_art(
 
 pub fn build_solo_hud_document_with_vehicle_art_and_items(
     pack: &str,
-    mut load: impl FnMut(&[String]) -> Result<Option<(String, Value)>, String>,
+    load: impl FnMut(&[String]) -> Result<Option<(String, Value)>, String>,
     modern_layout: bool,
     bitmap_baked_labels: bool,
     ghost_roster: bool,
+    tachometer: Option<&str>,
+    art: VehicleHudArt,
+    slot_item_ids: &[u32],
+) -> Result<HudUiDocument, Box<dyn std::error::Error>> {
+    build_solo_hud_document_with_ghost_count(
+        pack,
+        load,
+        modern_layout,
+        bitmap_baked_labels,
+        usize::from(ghost_roster),
+        tachometer,
+        art,
+        slot_item_ids,
+    )
+}
+
+pub fn build_solo_hud_document_with_ghost_count(
+    pack: &str,
+    mut load: impl FnMut(&[String]) -> Result<Option<(String, Value)>, String>,
+    modern_layout: bool,
+    bitmap_baked_labels: bool,
+    ghost_count: usize,
     tachometer: Option<&str>,
     art: VehicleHudArt,
     slot_item_ids: &[u32],
@@ -776,11 +798,46 @@ pub fn build_solo_hud_document_with_vehicle_art_and_items(
                 .ok_or_else(|| format!("Missing authored solo boost template {template}"))?;
             children.push(boost);
         }
-        if early_monocoque && ghost_roster {
+        if early_monocoque && ghost_count > 0 {
             let (_, mut rank) = load(&[P2626_RANK_TEMPLATE.into()])?
                 .ok_or("P2626 rank roster is missing its rankBoard template")?;
             let count = find_xml_mut(&mut rank, "riderCount").ok_or("Missing P2626 rider count")?;
-            set_xml_attr(count, "text", "2");
+            set_xml_attr(count, "text", &(ghost_count + 1).to_string());
+            let rows = (0..=ghost_count)
+                .map(|slot| {
+                    hud_xml_node(
+                        "Container",
+                        &[
+                            ("name", &format!("openkartRiderRow{slot}")),
+                            ("windowRect", "0 0 204 18"),
+                        ],
+                        vec![
+                            hud_xml_node(
+                                "Label",
+                                &[
+                                    ("name", &format!("openkartRiderRank{slot}")),
+                                    ("windowRect", "4 0 24 18"),
+                                    ("text", "1"),
+                                    ("textColor", "white"),
+                                ],
+                                Vec::new(),
+                            ),
+                            hud_xml_node(
+                                "Label",
+                                &[
+                                    ("name", &format!("openkartRiderName{slot}")),
+                                    ("windowRect", "28 0 204 18"),
+                                    ("text", " "),
+                                    ("textColor", "white"),
+                                ],
+                                Vec::new(),
+                            ),
+                        ],
+                    )
+                })
+                .collect();
+            let list = find_xml_mut(&mut rank, "ranklist").ok_or("Missing P2626 rank list")?;
+            list["children"] = Value::Array(rows);
             children.push(rank);
         }
         let timing_paths = [
@@ -1257,12 +1314,9 @@ pub fn build_solo_hud_document_with_vehicle_art_and_items(
         result_best,
     };
 
-    let mut images = crate::assets::overlay_images_with_items(
-        &slot_frame,
-        modern_layout,
-        slot_item_ids,
-    );
-    if early_monocoque && !ghost_roster {
+    let mut images =
+        crate::assets::overlay_images_with_items(&slot_frame, modern_layout, slot_item_ids);
+    if early_monocoque && ghost_count == 0 {
         images.retain(|image| !matches!(image.token.as_str(), "big_num" | "st"));
     }
     let core_nodes = [

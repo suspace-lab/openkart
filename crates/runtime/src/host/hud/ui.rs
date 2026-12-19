@@ -1,8 +1,6 @@
 use super::*;
 use openkart_race_hud::assets::{resolve, Requirement};
-use openkart_race_hud::document::{
-    build_solo_hud_document_with_vehicle_art_and_items, VehicleHudArt,
-};
+use openkart_race_hud::document::{build_solo_hud_document_with_ghost_count, VehicleHudArt};
 fn load_bml_xml(
     client: &mut Client<'_>,
     candidates: &[String],
@@ -195,13 +193,13 @@ fn vehicle_document(
     pack: &str,
     modern_layout: bool,
     tachometer: Option<&str>,
-    ghost_roster: bool,
+    ghost_count: usize,
     nine_faces: Option<[&str; 2]>,
     art: VehicleHudArt,
     slot_item_ids: &[u32],
 ) -> Result<openkart_race_hud::document::HudUiDocument, String> {
     let bitmap_baked_labels = client.pause_bitmap_baked_labels();
-    build_solo_hud_document_with_vehicle_art_and_items(
+    build_solo_hud_document_with_ghost_count(
         pack,
         |paths| {
             let mut loaded = load_bml_xml(client, paths)?;
@@ -221,7 +219,7 @@ fn vehicle_document(
         },
         modern_layout,
         bitmap_baked_labels,
-        ghost_roster,
+        ghost_count,
         tachometer,
         art,
         slot_item_ids,
@@ -235,7 +233,7 @@ pub(super) fn load_ui_hud(
     session: u32,
     modern_layout: bool,
     vehicle: VehicleDashboard<'_>,
-    ghost_roster: bool,
+    ghost_names: &[String],
     diagnostics: bool,
 ) -> Result<UiHud, String> {
     let pack = client.resource_version()?.to_owned();
@@ -253,7 +251,7 @@ pub(super) fn load_ui_hud(
         &pack,
         modern_layout,
         tachometer,
-        ghost_roster,
+        ghost_names.len(),
         vehicle.nine_faces,
         art,
         &slot_item_ids,
@@ -430,6 +428,40 @@ pub(super) fn load_ui_hud(
     } else {
         None
     };
+    let rank_board = if pack == "p2626" && modern_layout && !ghost_names.is_empty() {
+        let nodes = doc.source["nodes"]
+            .as_array()
+            .ok_or("Missing rank board nodes")?;
+        let node = |name: &str| -> Result<u32, String> {
+            nodes
+                .iter()
+                .find(|row| openkart_race_hud::document::row_attr(row, "name") == Some(name))
+                .and_then(|row| row["id"].as_u64())
+                .map(|id| id as u32)
+                .ok_or_else(|| format!("Missing rank board node {name}"))
+        };
+        use openkart_race_hud::rank::{Binding, Board};
+        let rows = std::iter::once("Player")
+            .chain(ghost_names.iter().map(String::as_str))
+            .enumerate()
+            .map(|(slot, name)| {
+                Ok::<_, String>(Binding {
+                    id: slot.to_string(),
+                    height: 18.,
+                    row: node(&format!("openkartRiderRow{slot}"))?,
+                    rank: Some(node(&format!("openkartRiderRank{slot}"))?),
+                    name: Some(node(&format!("openkartRiderName{slot}"))?),
+                    name_text: Some(name.to_owned()),
+                    marker: None,
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let board = Board { rows, gap: 2. };
+        board.validate()?;
+        Some(board)
+    } else {
+        None
+    };
     let style = HudStyle::from_modern_layout(modern_layout);
     let mut hud = RaceHud::new(style, doc.pack_nodes, doc.overlay_nodes, groups);
     hud.set_combined_lap(doc.combined_lap);
@@ -481,6 +513,8 @@ pub(super) fn load_ui_hud(
         classic_rank_digit,
         classic_rank_group,
         classic_rank_offset: 0.,
+        rank_board,
+        rank_layout: Default::default(),
         logical_size: doc.logical_size,
         pack,
         stage_path: doc.stage_path,
@@ -710,7 +744,7 @@ impl UiHud {
         metrics: ViewportMetrics,
         total_laps: u32,
         gauge_full: bool,
-        ghost_progress: Option<GhostHudProgress>,
+        ghost_progress: &GhostHudProgress,
     ) -> Result<bool, String> {
         let dashboard_clock = (obs.revision.generation, obs.dashboard.frame_tick_ms);
         if let Some((source, (_, last_tick))) = self
@@ -726,6 +760,7 @@ impl UiHud {
             renderer.ui_tree_patch(self.tree_id, source).map_err(msg)?;
             self.panels.reset(renderer, last_tick)?;
             self.hud.reset();
+            self.rank_layout = Default::default();
         }
         self.layout = DisplayLayout::from_metrics(
             metrics.physical,
@@ -733,6 +768,42 @@ impl UiHud {
             self.logical_size,
             true,
         );
+        let progress: Vec<_> = std::iter::once((
+            obs.continuous_distance,
+            obs.finished.then_some(obs.elapsed_ms),
+        ))
+        .chain(ghost_progress.distances.iter().copied())
+        .collect();
+        let ranks = openkart_race_hud::rank::ghost_race_rows(&progress);
+        let mut rank_by_slot = vec![0; progress.len()];
+        for (slot, _, rank) in ranks {
+            rank_by_slot[slot as usize] = rank;
+        }
+        let time = presentation.timing.time_ms;
+        let board = self
+            .rank_board
+            .as_ref()
+            .map(|board| {
+                use openkart_race_hud::rank::{Observation, Participant};
+                let participants = progress
+                    .iter()
+                    .enumerate()
+                    .map(|(slot, (_, finish))| Participant {
+                        id: slot.to_string(),
+                        distance: -f64::from(rank_by_slot[slot]),
+                        finished: finish.is_some(),
+                        out: false,
+                    })
+                    .collect();
+                let sample = Observation {
+                    time_ms: time,
+                    participants,
+                    opponents_win_ties: true,
+                    finish_only: false,
+                };
+                board.plan(&mut self.rank_layout, &sample, time, time, false)
+            })
+            .transpose()?;
         let input = HudInput {
             best_lap_ms: obs.best_lap_ms,
             results: obs.results,
@@ -747,10 +818,7 @@ impl UiHud {
             slot_disabled: obs.slot_disabled,
             slot_count: obs.slot_count as usize,
             finished: obs.finished,
-            rank: ghost_progress.map_or(1, |progress| progress.rank),
-            ghost_lap: ghost_progress.map(|progress| progress.lap),
-            ghost_distance: ghost_progress.map(|progress| progress.distance),
-            ghost_finished: ghost_progress.is_some_and(|progress| progress.finished),
+            rank: rank_by_slot[0],
             ..HudInput::default()
         };
         let mut dashboard = obs.dashboard.clone();
@@ -766,6 +834,20 @@ impl UiHud {
                 .entry(patch.node)
                 .or_default()
                 .insert(patch.attribute_name().to_owned(), patch.value.clone());
+        }
+        if let Some(board) = board {
+            for patch in board.patches {
+                attrs_by_node
+                    .entry(patch.node)
+                    .or_default()
+                    .insert(patch.attribute_name().to_owned(), patch.value);
+            }
+            for (node, [_, y]) in board.motions {
+                attrs_by_node
+                    .entry(node)
+                    .or_default()
+                    .insert("windowRect".into(), format!("0 {y} 204 {}", y + 18.));
+            }
         }
         self.panels.advance(renderer, plan.dashboard_plays, f64::from(dashboard_clock.1))?;
         let horizontal_by_node: BTreeMap<u32, f64> =
@@ -1409,8 +1491,17 @@ fn vehicle_dashboard_templates_bind_and_advance() {
     let pack = client.resource_version().unwrap().to_owned();
     for folder in ["ht", "nine", "dual", "v1", "xun"] {
         let path = format!("gui_/tachometer/{folder}/tacho.bml");
-        let doc = vehicle_document(&mut client, &pack, true, Some(&path), false, None, VehicleHudArt::default(), &[])
-            .unwrap_or_else(|e| panic!("{folder}: {e}"));
+        let doc = vehicle_document(
+            &mut client,
+            &pack,
+            true,
+            Some(&path),
+            0,
+            None,
+            VehicleHudArt::default(),
+            &[],
+        )
+        .unwrap_or_else(|e| panic!("{folder}: {e}"));
         let panel_names = doc.source["nodes"]
             .as_array()
             .unwrap()
@@ -1484,16 +1575,45 @@ fn vehicle_dashboard_templates_bind_and_advance() {
 fn p2626_binds_rank_only_for_a_roster_with_authored_glyph_cells() {
     let path = std::env::var("OPENKART_TEST_P2626_DATA").unwrap();
     let mut client = Client::open(std::path::Path::new(&path)).unwrap();
-    for roster in [false, true] {
-        let doc = vehicle_document(&mut client, "p2626", true,
-            Some("gui_/tachometer/nine/tacho.bml"), roster, None, VehicleHudArt::default(), &[]).unwrap();
+    for ghost_count in [0, 1, 8] {
+        let roster = ghost_count != 0;
+        let doc = vehicle_document(
+            &mut client,
+            "p2626",
+            true,
+            Some("gui_/tachometer/nine/tacho.bml"),
+            ghost_count,
+            None,
+            VehicleHudArt::default(),
+            &[],
+        )
+        .unwrap();
         let rows = doc.source["nodes"].as_array().unwrap();
         let glyph = |id: Option<u32>| {
             id.and_then(|id| rows.iter().find(|r| r["id"] == id))
                 .and_then(|row| openkart_race_hud::document::row_attr(row, "fontSize"))
         };
-        assert_eq!(glyph(doc.overlay_nodes.rank_number), roster.then_some("43 52"));
-        assert_eq!(glyph(doc.overlay_nodes.rank_suffix), roster.then_some("27 20"));
+        assert_eq!(
+            glyph(doc.overlay_nodes.rank_number),
+            roster.then_some("43 52")
+        );
+        assert_eq!(
+            glyph(doc.overlay_nodes.rank_suffix),
+            roster.then_some("27 20")
+        );
+        if roster {
+            let node_attr = openkart_race_hud::document::row_attr;
+            let rider_count = rows
+                .iter()
+                .find(|row| node_attr(row, "name") == Some("riderCount"))
+                .unwrap();
+            assert_eq!(
+                node_attr(rider_count, "text"),
+                Some((ghost_count + 1).to_string().as_str())
+            );
+            assert!(rows.iter().any(|row| node_attr(row, "name")
+                == Some(format!("openkartRiderName{ghost_count}").as_str())));
+        }
         assert!(doc.pack_nodes.lap.is_some());
         assert!(doc.pack_nodes.total_lap.is_some());
     }
@@ -1504,8 +1624,19 @@ fn p2626_binds_rank_only_for_a_roster_with_authored_glyph_cells() {
 fn p2626_retains_minimap_decorations_and_localizes_tab_from_the_pack() {
     let path = std::env::var("OPENKART_TEST_P2626_DATA").unwrap();
     let mut client = Client::open(std::path::Path::new(&path)).unwrap();
-    let mut doc = vehicle_document(&mut client, "p2626", true, Some("gui_/tachometer/nine/tacho.bml"), false, None, VehicleHudArt::default(), &[]).unwrap();
-    doc.bind_pause_text("cn", "cn", |paths| load_bml_xml(&mut client, paths)).unwrap();
+    let mut doc = vehicle_document(
+        &mut client,
+        "p2626",
+        true,
+        Some("gui_/tachometer/nine/tacho.bml"),
+        0,
+        None,
+        VehicleHudArt::default(),
+        &[],
+    )
+    .unwrap();
+    doc.bind_pause_text("cn", "cn", |paths| load_bml_xml(&mut client, paths))
+        .unwrap();
     let rows = doc.source["nodes"].as_array().unwrap();
     let row_attr = openkart_race_hud::document::row_attr;
     let selected = |name| rows.iter().find(|row| row_attr(row, "name") == Some(name)).unwrap();

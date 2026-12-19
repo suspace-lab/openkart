@@ -46,6 +46,23 @@ pub fn rank_rows(rows: &[(u32, f64, f64)]) -> Vec<(u32, f64, u32)> {
     rank_rows_with_tie_priority(rows, false)
 }
 
+/// Finished drivers lead unfinished drivers. Earlier finishes win; a
+/// recording wins an exact tie against the local driver in slot zero.
+pub fn ghost_race_rows(progress: &[(f64, Option<f64>)]) -> Vec<(u32, f64, u32)> {
+    let entries: Vec<_> = progress
+        .iter()
+        .enumerate()
+        .map(|(slot, &(distance, finish))| {
+            (
+                slot as u32,
+                f64::from(finish.is_some()),
+                finish.map_or(distance, |time| -time),
+            )
+        })
+        .collect();
+    rank_rows_with_tie_priority(&entries, true)
+}
+
 fn rank_rows_with_tie_priority(
     rows: &[(u32, f64, f64)],
     opponents_win_ties: bool,
@@ -81,6 +98,28 @@ fn rank_rows_with_tie_priority(
 }
 
 #[test]
+fn ghost_finishes_and_distance_ties_set_local_rank() {
+    let rank = |progress: &[_]| {
+        ghost_race_rows(progress)
+            .into_iter()
+            .find(|(slot, _, _)| *slot == 0)
+            .unwrap()
+            .2
+    };
+    assert_eq!(rank(&[(20., None), (20., None)]), 2);
+    assert_eq!(rank(&[(40., None), (20., None)]), 1);
+    assert_eq!(rank(&[(40., None), (20., Some(1000.))]), 2);
+    assert_eq!(
+        rank(&[(40., Some(900.)), (20., Some(1000.)), (50., None)]),
+        1
+    );
+    assert_eq!(
+        rank(&[(40., Some(1000.)), (20., Some(1000.)), (50., None)]),
+        2
+    );
+}
+
+#[test]
 fn tied_and_out_rows_keep_their_seats() {
     let row = Row {
         rank: 1.,
@@ -111,47 +150,47 @@ use serde::Deserialize;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct Board {
+pub struct Board {
     /// The local driver is first. Recorded-driver slots are stable for the race.
-    rows: Vec<Binding>,
-    gap: f64,
+    pub rows: Vec<Binding>,
+    pub gap: f64,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Binding {
-    id: String,
-    row: u32,
-    height: f64,
-    rank: Option<u32>,
-    name: Option<u32>,
-    name_text: Option<String>,
-    marker: Option<u32>,
+pub struct Binding {
+    pub id: String,
+    pub row: u32,
+    pub height: f64,
+    pub rank: Option<u32>,
+    pub name: Option<u32>,
+    pub name_text: Option<String>,
+    pub marker: Option<u32>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct Observation {
-    time_ms: f64,
+pub struct Observation {
+    pub time_ms: f64,
     #[serde(default)]
-    opponents_win_ties: bool,
+    pub opponents_win_ties: bool,
     #[serde(default)]
-    finish_only: bool,
-    participants: Vec<Participant>,
+    pub finish_only: bool,
+    pub participants: Vec<Participant>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Participant {
-    id: String,
-    distance: f64,
-    finished: bool,
+pub struct Participant {
+    pub id: String,
+    pub distance: f64,
+    pub finished: bool,
     #[serde(default)]
-    out: bool,
+    pub out: bool,
 }
 
 #[derive(Default)]
-pub(crate) struct BoardLayout {
+pub struct BoardLayout {
     last_tick: Option<u32>,
     finish_only: bool,
     y: Vec<f64>,
@@ -166,11 +205,11 @@ struct PaintedRow {
     y: f64,
 }
 
-pub(crate) struct BoardFrame {
-    pub(crate) local_rank: u32,
+pub struct BoardFrame {
+    pub local_rank: u32,
     pub(crate) local_y: f64,
-    pub(crate) patches: Vec<NodePatch>,
-    pub(crate) motions: Vec<(u32, [f64; 2])>,
+    pub patches: Vec<NodePatch>,
+    pub motions: Vec<(u32, [f64; 2])>,
 }
 
 impl Board {
@@ -178,7 +217,7 @@ impl Board {
         self.rows.first().is_some_and(|row| row.row == node)
     }
 
-    pub(crate) fn validate(&self) -> Result<(), String> {
+    pub fn validate(&self) -> Result<(), String> {
         use std::collections::BTreeSet;
         let mut ids = BTreeSet::new();
         let mut nodes = BTreeSet::new();
@@ -209,7 +248,7 @@ impl Board {
             .flatten()
     }
 
-    pub(crate) fn plan(
+    pub fn plan(
         &self,
         layout: &mut BoardLayout,
         observation: &Observation,

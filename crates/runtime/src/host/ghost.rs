@@ -85,6 +85,8 @@ pub struct CompetitionIdentity {
     mode: RaceMode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     record_metadata: Option<RecordMetadata>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    physics: Option<u32>,
 }
 
 /// Frozen vehicle and garage data attached to a local best result.
@@ -92,6 +94,7 @@ pub struct CompetitionIdentity {
 #[serde(default, rename_all = "camelCase")]
 pub struct RecordMetadata {
     pub kart: String,
+    pub player_name: String,
     pub kart_item_id: Option<u16>,
     pub character: String,
     pub character_item_id: Option<u16>,
@@ -105,6 +108,8 @@ pub struct RecordMetadata {
 #[serde(deny_unknown_fields)]
 pub struct StoredRecord {
     pub version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    physics: Option<u32>,
     pub best_time_ms: u32,
     pub metadata: RecordMetadata,
 }
@@ -118,7 +123,14 @@ impl CompetitionIdentity {
             laps,
             mode,
             record_metadata: None,
+            physics: None,
         }
+    }
+
+    pub fn with_current_physics(mut self) -> Self {
+        // Bump when the stock tables or driving rules change incompatibly.
+        self.physics = Some(1);
+        self
     }
 
     pub fn with_record_metadata(mut self, metadata: RecordMetadata) -> Self {
@@ -142,6 +154,7 @@ impl CompetitionIdentity {
             && self.speed == other.speed
             && self.laps == other.laps
             && self.mode == other.mode
+            && self.physics == other.physics
     }
 
     pub fn path_in(&self, root: &Path) -> Result<PathBuf, String> {
@@ -154,8 +167,12 @@ impl CompetitionIdentity {
             safe_segment("track", &self.track)?;
             self.track.clone()
         };
+        let layout = self.physics.map_or_else(
+            || self.pack_layout.clone(),
+            |version| format!("{}@physics-{version}", self.pack_layout),
+        );
         Ok(root
-            .join(&self.pack_layout)
+            .join(layout)
             .join(track_dir)
             .join(self.speed.as_str())
             .join(self.laps.to_string())
@@ -204,13 +221,35 @@ impl CompetitionIdentity {
         if let Some(bytes) = blob.strip_prefix(COMPETITION_TAG) {
             let actual: Self = serde_json::from_slice(bytes)
                 .map_err(|err| error(format!("invalid competition identity: {err}")))?;
+            if actual.physics != self.physics {
+                return Err(error(format!(
+                    "competition physics version {:?} differs from {:?}",
+                    actual.physics, self.physics
+                )));
+            }
             if !actual.same_competition(self) {
                 return Err(error(format!(
-                    "competition {actual:?} differs from {self:?}"
+                    "competition {}/{}/{}/{}/{} differs from {}/{}/{}/{}/{}",
+                    actual.pack_layout,
+                    actual.track,
+                    actual.speed.as_str(),
+                    actual.laps,
+                    actual.mode.as_str(),
+                    self.pack_layout,
+                    self.track,
+                    self.speed.as_str(),
+                    self.laps,
+                    self.mode.as_str(),
                 )));
             }
         } else if stored {
             return Err(error("saved best is missing competition identity".into()));
+        }
+        if self.physics.is_some() && !stored && !blob.starts_with(COMPETITION_TAG) {
+            eprintln!(
+                "{}: legacy KSV has no physics identity; playback cannot establish a local best",
+                path.display()
+            );
         }
         if stored {
             let duration_ms = playback.best_time_ms() as f64;
@@ -218,8 +257,9 @@ impl CompetitionIdentity {
                 || playback.speed().is_none()
                 || !(0. ..=f64::from(u32::MAX)).contains(&duration_ms)
                 || duration_ms <= 0.
+                || playback.tracks.len() != 1
                 || playback.samples < 2
-                || playback.words[0] != 0.
+                || playback.tracks[0][0] != 0.
             {
                 return Err(error(format!(
                     "saved best has incomplete playback metadata ({duration_ms} ms)"
@@ -236,6 +276,21 @@ impl CompetitionIdentity {
         Ok(())
     }
 
+    pub fn report_legacy_best(&self) {
+        let mut legacy = self.clone();
+        legacy.physics = None;
+        let Ok(root) = ghost_root() else { return };
+        match legacy.load_best_record_in(&root) {
+            Ok(Some(_)) => {
+                if let Ok(path) = legacy.path_in(&root) {
+                    eprintln!("{}: legacy best preserved separately because its physics version is unknown", path.display());
+                }
+            }
+            Ok(None) => {}
+            Err(error) => eprintln!("legacy best preserved but unreadable: {error}"),
+        }
+    }
+
     pub fn load_best(&self) -> Result<Option<GhostPlayback>, String> {
         self.load_at(&self.path()?)
     }
@@ -247,18 +302,36 @@ impl CompetitionIdentity {
     fn load_best_record_in(&self, root: &Path) -> Result<Option<StoredRecord>, String> {
         let path = self.path_in(root)?;
         let record_path = path.with_extension("json");
-        match fs::read(&record_path) {
+        let record = self.load_json_at(&record_path)?;
+        match self.load_at(&path) {
+            Ok(ghost) => {
+                let ghost_record = ghost.as_ref().map(record_from_ghost).transpose()?;
+                Ok(faster_record(record, ghost_record))
+            }
+            Err(error) if record.is_some() => {
+                eprintln!("best ghost unavailable: {error}");
+                Ok(record)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    fn load_json_at(&self, path: &Path) -> Result<Option<StoredRecord>, String> {
+        match fs::read(path) {
             Ok(bytes) => {
-                let record: StoredRecord = serde_json::from_slice(&bytes)
-                    .map_err(|err| format!("{}: invalid saved best record: {err}", record_path.display()))?;
-                validate_record(&record)
-                    .map_err(|err| format!("{}: invalid saved best record: {err}", record_path.display()))?;
+                let invalid = |err: &dyn std::fmt::Display| {
+                    format!("{}: invalid saved best record: {err}", path.display())
+                };
+                let record: StoredRecord =
+                    serde_json::from_slice(&bytes).map_err(|err| invalid(&err))?;
+                if record.physics != self.physics {
+                    return Err(invalid(&"incompatible physics version"));
+                }
+                validate_record(&record).map_err(|err| invalid(&err))?;
                 Ok(Some(record))
             }
-            Err(err) if err.kind() == io::ErrorKind::NotFound => {
-                self.load_best()?.map(|ghost| record_from_ghost(&ghost)).transpose()
-            }
-            Err(err) => Err(format!("{}: {err}", record_path.display())),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(err) => Err(format!("{}: {err}", path.display())),
         }
     }
 
@@ -300,7 +373,7 @@ fn decode_payload(payload: &[u8]) -> Result<(Value, f64), String> {
 pub struct GhostPlayback {
     info: Value,
     ceiling: f64,
-    words: Vec<f64>,
+    tracks: Vec<Vec<f64>>,
     best_time_ms: i64,
     track: String,
     speed: Option<i64>,
@@ -347,12 +420,6 @@ impl GhostPlayback {
                 players.len(), records.len()
             ));
         }
-        if records.len() != 1 {
-            return Err(format!(
-                "multi-driver KSV has {} separate records; this race supports one ghost driver",
-                records.len()
-            ));
-        }
         validate_ksv_text_fields(&info, players)?;
         if !info["bestTimeMs"].is_null()
             && !info["bestTimeMs"]
@@ -375,54 +442,58 @@ impl GhostPlayback {
                 "KSV track {track:?} must match [A-Za-z][A-Za-z0-9_]{{0,95}}"
             ));
         }
-        let mut words = Vec::new();
-        let stamps = records[0]["stamps"]
-            .as_array()
-            .ok_or_else(|| "KSV record has no stamp array".to_owned())?;
-        if stamps.is_empty() || stamps.len() > MAX_KSV_SAMPLES {
-            return Err(format!(
-                "KSV record must contain 1–{MAX_KSV_SAMPLES} stamps"
-            ));
-        }
-        let mut previous_time = None;
-        for stamp in stamps {
-            let mut fields = [0.; 9];
-            for (index, field) in ["time", "x", "y", "z", "w", "qx", "qy", "qz", "status"]
-                .into_iter()
-                .enumerate()
-            {
-                let value = stamp[field]
-                    .as_f64()
-                    .ok_or_else(|| format!("KSV stamp is missing numeric {field}"))?;
-                if !value.is_finite() {
-                    return Err(format!("KSV stamp has non-finite {field}"));
-                }
-                fields[index] = value;
-            }
-            if fields[0] < 0. || previous_time.is_some_and(|previous| fields[0] < previous) {
-                return Err("KSV stamps are not in playback order".into());
-            }
-            let quaternion_norm = fields[4..8]
-                .iter()
-                .map(|value| value * value)
-                .sum::<f64>()
-                .sqrt();
-            if !(5000. ..=15000.).contains(&quaternion_norm) {
+        let mut tracks = Vec::with_capacity(records.len());
+        for record in records {
+            let mut words = Vec::new();
+            let stamps = record["stamps"]
+                .as_array()
+                .ok_or_else(|| "KSV record has no stamp array".to_owned())?;
+            if stamps.is_empty() || stamps.len() > MAX_KSV_SAMPLES {
                 return Err(format!(
-                    "KSV stamp quaternion norm {quaternion_norm} is outside 5000–15000"
+                    "KSV record must contain 1–{MAX_KSV_SAMPLES} stamps"
                 ));
             }
-            previous_time = Some(fields[0]);
-            words.extend(fields);
+            let mut previous_time = None;
+            for stamp in stamps {
+                let mut fields = [0.; 9];
+                for (index, field) in ["time", "x", "y", "z", "w", "qx", "qy", "qz", "status"]
+                    .into_iter()
+                    .enumerate()
+                {
+                    let value = stamp[field]
+                        .as_f64()
+                        .ok_or_else(|| format!("KSV stamp is missing numeric {field}"))?;
+                    if !value.is_finite() {
+                        return Err(format!("KSV stamp has non-finite {field}"));
+                    }
+                    fields[index] = value;
+                }
+                if fields[0] < 0. || previous_time.is_some_and(|previous| fields[0] < previous) {
+                    return Err("KSV stamps are not in playback order".into());
+                }
+                let quaternion_norm = fields[4..8]
+                    .iter()
+                    .map(|value| value * value)
+                    .sum::<f64>()
+                    .sqrt();
+                if !(5000. ..=15000.).contains(&quaternion_norm) {
+                    return Err(format!(
+                        "KSV stamp quaternion norm {quaternion_norm} is outside 5000–15000"
+                    ));
+                }
+                previous_time = Some(fields[0]);
+                words.extend(fields);
+            }
+            if words.is_empty() {
+                return Err("KSV playback record has no frames".into());
+            }
+            tracks.push(words);
         }
-        if words.is_empty() {
-            return Err("KSV playback record has no frames".into());
-        }
-        let samples = words.len() / 9;
+        let samples = tracks.iter().map(|words| words.len() / 9).sum();
         let best_time_ms = info["bestTimeMs"].as_i64().unwrap_or(0);
         let track = track.to_owned();
         let speed = info["speed"].as_i64();
-        let last_time_ms = words[(samples - 1) * 9] * 100.0;
+        let last_time_ms = tracks[0][tracks[0].len() - 9] * 100.0;
         // Original KSV ghosts include the 7000 ms countdown before the race
         // clock starts. Our recorder arms at GO, so its stamp timeline starts
         // at 0. Detect the legacy countdown lead from duration-vs-best-time.
@@ -434,13 +505,29 @@ impl GhostPlayback {
         Ok(Self {
             info,
             ceiling,
-            words,
+            tracks,
             best_time_ms,
             track,
             speed,
             time_offset_ms,
             samples,
         })
+    }
+
+    pub fn drivers(&self) -> impl ExactSizeIterator<Item = (&[f64], &Value)> {
+        self.tracks
+            .iter()
+            .enumerate()
+            .map(|(index, words)| (words.as_slice(), &self.info["players"][index]))
+    }
+
+    fn competition_identity(&self) -> Option<CompetitionIdentity> {
+        let blob: Vec<u8> = serde_json::from_value(self.info["opaqueBlob"].clone()).ok()?;
+        serde_json::from_slice(blob.strip_prefix(COMPETITION_TAG)?).ok()
+    }
+
+    pub fn recorded_metadata(&self) -> Option<RecordMetadata> {
+        self.competition_identity()?.record_metadata
     }
 
     pub fn info(&self) -> &Value {
@@ -450,7 +537,7 @@ impl GhostPlayback {
         self.ceiling
     }
     pub fn flat_words(&self) -> &[f64] {
-        &self.words
+        &self.tracks[0]
     }
     pub fn best_time_ms(&self) -> i64 {
         self.best_time_ms
@@ -468,11 +555,31 @@ impl GhostPlayback {
         self.samples
     }
     pub fn sampler(&self) -> Result<GhostSampler, String> {
-        GhostSampler::new(&self.words, self.time_offset_ms)
+        GhostSampler::new(self.flat_words(), self.time_offset_ms)
     }
     pub fn sample(&mut self, elapsed_ms: f64) -> Result<GhostSample, String> {
         self.sampler()?.sample(elapsed_ms)
     }
+}
+
+fn ksv_text(value: &Value) -> Option<String> {
+    if let Some(text) = value.as_str() {
+        return Some(text.to_owned());
+    }
+    let words = value["$utf16"].as_array()?;
+    let words: Vec<u16> = words
+        .iter()
+        .map(|word| u16::try_from(word.as_u64()?).ok())
+        .collect::<Option<_>>()?;
+    Some(String::from_utf16_lossy(&words))
+}
+
+pub(super) fn player_name(player: &Value) -> Option<String> {
+    let mut name = ksv_text(&player["playerName"])?;
+    while name.len() > 128 {
+        name.pop();
+    }
+    (!name.trim().is_empty()).then_some(name)
 }
 
 fn validate_ksv_text_fields(info: &Value, players: &[Value]) -> Result<(), String> {
@@ -483,9 +590,7 @@ fn validate_ksv_text_fields(info: &Value, players: &[Value]) -> Result<(), Strin
         ("recorderAccount", 128),
     ] {
         if let Some(value) = info.get(field) {
-            let text = value
-                .as_str()
-                .ok_or_else(|| format!("KSV {field} must be text"))?;
+            let text = ksv_text(value).ok_or_else(|| format!("KSV {field} must be text"))?;
             if text.len() > max_bytes {
                 return Err(format!("KSV {field} exceeds {max_bytes} bytes"));
             }
@@ -494,8 +599,7 @@ fn validate_ksv_text_fields(info: &Value, players: &[Value]) -> Result<(), Strin
     for (index, player) in players.iter().enumerate() {
         for (field, max_bytes) in [("playerName", 128), ("clubName", 128)] {
             if let Some(value) = player.get(field) {
-                let text = value
-                    .as_str()
+                let text = ksv_text(value)
                     .ok_or_else(|| format!("KSV player {index} {field} must be text"))?;
                 if text.len() > max_bytes {
                     return Err(format!(
@@ -504,12 +608,9 @@ fn validate_ksv_text_fields(info: &Value, players: &[Value]) -> Result<(), Strin
                 }
             }
         }
-        let equipment = player
-            .get("equipment")
-            .ok_or_else(|| format!("KSV player {index} has no equipment"))?;
+        let equipment = &player["equipment"];
         if let Some(value) = equipment.get("plateText") {
-            let text = value
-                .as_str()
+            let text = ksv_text(value)
                 .ok_or_else(|| format!("KSV player {index} plateText must be text"))?;
             if text.len() > 128 {
                 return Err(format!("KSV player {index} plateText exceeds 128 bytes"));
@@ -517,6 +618,14 @@ fn validate_ksv_text_fields(info: &Value, players: &[Value]) -> Result<(), Strin
         }
     }
     Ok(())
+}
+
+fn faster_record(a: Option<StoredRecord>, b: Option<StoredRecord>) -> Option<StoredRecord> {
+    match (a, b) {
+        (Some(a), Some(b)) if a.best_time_ms <= b.best_time_ms => Some(a),
+        (_, Some(b)) => Some(b),
+        (a, None) => a,
+    }
 }
 
 fn validate_record(record: &StoredRecord) -> Result<(), String> {
@@ -537,15 +646,12 @@ fn record_from_ghost(playback: &GhostPlayback) -> Result<StoredRecord, String> {
         .ok()
         .filter(|time| *time > 0)
         .ok_or_else(|| "saved best has an invalid bestTimeMs".to_owned())?;
-    let blob: Vec<u8> = serde_json::from_value(playback.info()["opaqueBlob"].clone())
-        .unwrap_or_default();
-    let metadata = blob
-        .strip_prefix(COMPETITION_TAG)
-        .and_then(|bytes| serde_json::from_slice::<CompetitionIdentity>(bytes).ok())
-        .and_then(|identity| identity.record_metadata)
-        .unwrap_or_default();
+    let metadata = playback.recorded_metadata().unwrap_or_default();
     Ok(StoredRecord {
         version: 1,
+        physics: playback
+            .competition_identity()
+            .and_then(|identity| identity.physics),
         best_time_ms,
         metadata,
     })
@@ -636,7 +742,8 @@ fn build_ksv_info_with_metadata(
         "speed": speed_byte,
         "unknown7": 0,
         "players": [{
-            "playerName": "OpenKart",
+            "playerName": metadata.map(|metadata| metadata.player_name.as_str())
+                .filter(|name| !name.is_empty()).unwrap_or("Player"),
             "clubName": "",
             "equipment": equipment,
         }],
@@ -702,7 +809,41 @@ fn sync_directory_chain(
     Ok(())
 }
 
+fn lock_best(identity: &CompetitionIdentity, root: &Path) -> Result<fs::File, String> {
+    let path = identity.path_in(root)?;
+    let parent = path.parent().ok_or("missing best record directory")?;
+    let with_path = |err: io::Error| format!("{}: {err}", path.display());
+    #[cfg(unix)]
+    let boundary = directory_sync_boundary(root).map_err(with_path)?;
+    fs::create_dir_all(parent).map_err(with_path)?;
+    // Keep the lock file in place. Unlinking it could give competing writers
+    // different inodes to lock while another process is already waiting.
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(path.with_extension("lock"))
+        .map_err(with_path)?;
+    fs2::FileExt::lock_exclusive(&lock).map_err(with_path)?;
+    #[cfg(unix)]
+    sync_directory_chain(parent, boundary, |dir| fs::File::open(dir)?.sync_all())
+        .map_err(with_path)?;
+    Ok(lock)
+}
+
+#[cfg(test)]
 fn compare_and_replace(
+    identity: &CompetitionIdentity,
+    root: &Path,
+    bytes: &[u8],
+    replace: impl FnOnce(&Path, &Path) -> io::Result<()>,
+) -> Result<bool, String> {
+    let _lock = lock_best(identity, root)?;
+    replace_ghost_if_faster(identity, root, bytes, replace)
+}
+
+fn replace_ghost_if_faster(
     identity: &CompetitionIdentity,
     root: &Path,
     bytes: &[u8],
@@ -727,16 +868,6 @@ fn compare_and_replace(
         .map_err(with_path)?;
         Ok::<(), String>(())
     };
-    // Keep the lock file in place. Unlinking it could give competing writers
-    // different inodes to lock while another process is already waiting.
-    let lock = fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(path.with_extension("lock"))
-        .map_err(with_path)?;
-    fs2::FileExt::lock_exclusive(&lock).map_err(with_path)?;
     let incumbent = identity.load_at(path)?;
     if incumbent.is_some_and(|best| best.best_time_ms() <= candidate.best_time_ms()) {
         sync_directories()?;
@@ -788,28 +919,7 @@ fn compare_record_and_replace(
     #[cfg(unix)]
     let directory_boundary = directory_sync_boundary(root).map_err(with_path)?;
     fs::create_dir_all(parent).map_err(with_path)?;
-    let lock = fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(path.with_extension("record.lock"))
-        .map_err(with_path)?;
-    fs2::FileExt::lock_exclusive(&lock).map_err(with_path)?;
-    let incumbent = match fs::read(&path) {
-        Ok(bytes) => {
-            let record: StoredRecord = serde_json::from_slice(&bytes)
-                .map_err(|err| format!("{}: invalid saved best record: {err}", path.display()))?;
-            validate_record(&record)
-                .map_err(|err| format!("{}: invalid saved best record: {err}", path.display()))?;
-            Some(record)
-        }
-        Err(err) if err.kind() == io::ErrorKind::NotFound => identity
-            .load_best()?
-            .map(|playback| record_from_ghost(&playback))
-            .transpose()?,
-        Err(err) => return Err(with_path(err)),
-    };
+    let incumbent = identity.load_json_at(&path)?;
     if incumbent.is_some_and(|best| best.best_time_ms <= record.best_time_ms) {
         return Ok(false);
     }
@@ -852,7 +962,12 @@ fn compare_record_and_replace(
 pub fn status_for_playback(mode: String, playback: &GhostPlayback) -> GhostStatus {
     GhostStatus {
         mode,
-        status: "loaded".into(),
+        status: if playback.competition_identity().is_none() {
+            "loaded legacy playback (physics and speed grade unverified)"
+        } else {
+            "loaded"
+        }
+        .into(),
         track: Some(playback.track().to_owned()),
         best_time_ms: Some(playback.best_time_ms()),
         samples: Some(playback.samples()),
@@ -967,14 +1082,16 @@ impl GhostSampler {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct SavedBest {
     pub path: PathBuf,
     pub best_time_ms: i64,
     pub samples: usize,
     pub new_record: bool,
     pub ghost_saved: bool,
+    pub ghost_time_ms: i64,
     pub ghost_error: Option<String>,
+    pub metadata: RecordMetadata,
 }
 
 /// Native recorder owner for an ordinary race. It records the local best
@@ -1025,8 +1142,8 @@ impl BestRecorder {
         Ok(())
     }
 
-    /// Export and persist the player's recording. Returns `Ok(None)` when the
-    /// stored best is already faster than this run.
+    /// Export and persist the completed recording. An existing faster result
+    /// can still need an updated or repaired playback.
     pub fn finish_and_save<E: RaceEngine>(
         &mut self,
         session: &mut NativeSession<E>,
@@ -1042,14 +1159,20 @@ impl BestRecorder {
             match status.as_slice() {
                 [0.] => Ok(None),
                 [1., elapsed] if session.last.finished && elapsed.is_finite() && *elapsed > 0. => {
-                    let export = session.engine.recording_command(recorder, 5, &[]);
-                    Ok(Some((
-                        elapsed.round() as i64,
-                        export.unwrap_or_default(),
-                    )))
+                    let export = session
+                        .engine
+                        .recording_command(recorder, 5, &[])
+                        .map_err(|err| format!("ghost recorder export: {err}"));
+                    Ok(Some((elapsed.round() as i64, export)))
                 }
-                [2.] if session.last.finished && session.last.elapsed_ms.is_finite() && session.last.elapsed_ms > 0. => {
-                    Ok(Some((session.last.elapsed_ms.round() as i64, Vec::new())))
+                [2.] if session.last.finished
+                    && session.last.elapsed_ms.is_finite()
+                    && session.last.elapsed_ms > 0. =>
+                {
+                    Ok(Some((
+                        session.last.elapsed_ms.round() as i64,
+                        Err("no complete KSV sample stream was available".into()),
+                    )))
                 }
                 _ => Err("ghost recorder returned an invalid finish result".to_owned()),
             }
@@ -1058,57 +1181,95 @@ impl BestRecorder {
         let Some((best_time_ms, stamps)) = recorded? else {
             return Ok(None);
         };
-        let root = ghost_root()?;
-        let path = self.competition.path_in(&root)?;
+        self.save_in(&ghost_root()?, best_time_ms, stamps).map(Some)
+    }
+
+    fn save_in(
+        &self,
+        root: &Path,
+        best_time_ms: i64,
+        stamps: Result<Vec<f64>, String>,
+    ) -> Result<SavedBest, String> {
+        let path = self.competition.path_in(root)?;
         let best_time_ms_u32 = u32::try_from(best_time_ms)
             .ok()
             .filter(|time| *time > 0)
             .ok_or_else(|| format!("{}: finished time is outside the record range", path.display()))?;
         let record = StoredRecord {
             version: 1,
+            physics: self.competition.physics,
             best_time_ms: best_time_ms_u32,
             metadata: self.competition.record_metadata.clone().unwrap_or_default(),
         };
-        if !compare_record_and_replace(&self.competition, &root, &record)? {
-            return Ok(None);
-        }
-        let (ghost_saved, ghost_error, sample_count) = if stamps.len() >= 18 && stamps.len() % 9 == 0 {
-            let ghost_attempt = (|| {
-                let mut info = build_ksv_info_with_metadata(
-                    self.track
-                        .split_once(':')
-                        .map_or(self.track.as_str(), |(track, _)| track),
-                    self.competition.speed.speed_type(),
-                    best_time_ms,
-                    &stamps,
-                    self.competition.record_metadata.as_ref(),
-                )?;
-                self.competition.encode(&mut info)?;
-                let encoded = encode_ksv_bytes(&info, self.ceiling)?;
-                compare_and_replace(&self.competition, &root, &encoded, |src, dst| {
-                    fs::rename(src, dst)
-                })
-            })();
-            match ghost_attempt {
-                Ok(saved) => (saved, None, stamps.len() / 9),
-                Err(error) => {
-                    eprintln!("best record saved, but best ghost was preserved: {error}");
-                    (false, Some(error), stamps.len() / 9)
-                }
+        let _lock = lock_best(&self.competition, root)?;
+        let json = self
+            .competition
+            .load_json_at(&path.with_extension("json"))?;
+        let old_ghost = self.competition.load_at(&path);
+        if json.is_none() {
+            // With no readable record to fall back to, preserve a damaged legacy best.
+            if let Err(error) = &old_ghost {
+                return Err(error.clone());
             }
-        } else {
-            let error = "no complete KSV sample stream was available".to_owned();
-            eprintln!("best record saved, but best ghost was not written: {error}");
-            (false, Some(error), 0)
+        }
+        let ghost_record = old_ghost
+            .as_ref()
+            .ok()
+            .and_then(|ghost| ghost.as_ref())
+            .map(record_from_ghost)
+            .transpose()?;
+        let incumbent = faster_record(json, ghost_record);
+        let new_record = incumbent
+            .as_ref()
+            .is_none_or(|best| best.best_time_ms > best_time_ms_u32);
+        let mut sample_count = 0;
+        let ghost_attempt = (|| {
+            old_ghost?;
+            let stamps = stamps?;
+            sample_count = stamps.len() / 9;
+            if stamps.len() < 18 {
+                return Err("no complete KSV sample stream was available".into());
+            }
+            let mut info = build_ksv_info_with_metadata(
+                self.track
+                    .split_once(':')
+                    .map_or(self.track.as_str(), |(track, _)| track),
+                self.competition.speed.speed_type(),
+                best_time_ms,
+                &stamps,
+                self.competition.record_metadata.as_ref(),
+            )?;
+            self.competition.encode(&mut info)?;
+            let encoded = encode_ksv_bytes(&info, self.ceiling)?;
+            replace_ghost_if_faster(&self.competition, root, &encoded, |src, dst| {
+                fs::rename(src, dst)
+            })
+        })();
+        let (ghost_saved, ghost_error) = match ghost_attempt {
+            Ok(saved) => (saved, None),
+            Err(error) => {
+                eprintln!("best ghost was not written: {error}");
+                (false, Some(error))
+            }
         };
-        Ok(Some(SavedBest {
+        let best = if new_record {
+            record
+        } else {
+            incumbent.expect("incumbent beat candidate")
+        };
+        // KSV is installed first. If JSON persistence is interrupted, the
+        // next read can recover the faster result and its metadata from KSV.
+        compare_record_and_replace(&self.competition, root, &best)?;
+        Ok(SavedBest {
             path,
-            best_time_ms,
+            best_time_ms: i64::from(best.best_time_ms),
+            metadata: best.metadata,
             samples: sample_count,
-            new_record: true,
+            new_record,
             ghost_saved,
+            ghost_time_ms: best_time_ms,
             ghost_error,
-        }))
+        })
     }
 
     pub fn cancel<E: RaceEngine>(&mut self, session: &mut NativeSession<E>) {
@@ -1317,10 +1478,122 @@ mod tests {
     }
 
     #[test]
+    fn paired_save_recovers_missing_or_stale_ghost_and_keeps_strict_record_time() {
+        let temp = TempDir::new("paired-save");
+        let identity = competition().with_current_physics();
+        let recorder = BestRecorder::new(identity.clone(), "village_R01");
+        let stamp_stream = || {
+            Ok(vec![
+                0., 0., 0., 0., 10000., 0., 0., 0., 0., 10., 1., 1., 1., 10000., 0., 0., 0., 0.,
+            ])
+        };
+        assert!(
+            recorder
+                .save_in(temp.path(), 3000, stamp_stream())
+                .unwrap()
+                .new_record
+        );
+        let failure = recorder
+            .save_in(temp.path(), 1000, Err("injected export failure".into()))
+            .unwrap();
+        assert!(failure.new_record);
+        assert_eq!(
+            failure.ghost_error.as_deref(),
+            Some("injected export failure")
+        );
+        let healed = recorder.save_in(temp.path(), 2000, stamp_stream()).unwrap();
+        assert_eq!(healed.best_time_ms, 1000);
+        assert!(!healed.new_record);
+        assert!(healed.ghost_saved);
+        let tie = recorder.save_in(temp.path(), 1000, stamp_stream()).unwrap();
+        assert!(tie.ghost_saved && !tie.new_record);
+        let path = identity.path_in(temp.path()).unwrap();
+        fs::remove_file(path.with_extension("json")).unwrap();
+        assert_eq!(
+            identity
+                .load_best_record_in(temp.path())
+                .unwrap()
+                .unwrap()
+                .best_time_ms,
+            1000
+        );
+        fs::write(path.with_extension("json"), b"damaged JSON").unwrap();
+        assert!(recorder.save_in(temp.path(), 900, stamp_stream()).is_err());
+        assert_eq!(
+            fs::read(path.with_extension("json")).unwrap(),
+            b"damaged JSON"
+        );
+        assert_eq!(
+            identity.load_at(&path).unwrap().unwrap().best_time_ms(),
+            1000
+        );
+    }
+
+    #[test]
+    fn legacy_and_current_physics_store_separate_best_results() {
+        let temp = TempDir::new("physics-version");
+        let old = competition();
+        let new = old.clone().with_current_physics();
+        let old_bytes = candidate(&old, 2000);
+        compare_and_replace(&old, temp.path(), &old_bytes, |a, b| fs::rename(a, b)).unwrap();
+        assert_eq!(
+            old.load_best_record_in(temp.path())
+                .unwrap()
+                .unwrap()
+                .best_time_ms,
+            2000
+        );
+        assert!(new.load_best_record_in(temp.path()).unwrap().is_none());
+        let ghost = GhostPlayback::from_ksv_bytes(&old_bytes).unwrap();
+        let path = old.path_in(temp.path()).unwrap();
+        assert!(new
+            .admit(&path, &ghost, false)
+            .unwrap_err()
+            .contains("competition"));
+        assert_eq!(fs::read(path).unwrap(), old_bytes);
+    }
+
+    #[test]
+    fn old_multi_driver_ksv_keeps_eight_separate_trajectories_and_names() {
+        let identity = competition();
+        let mut info = GhostPlayback::from_ksv_bytes(&candidate(&identity, 2000))
+            .unwrap()
+            .info;
+        info["headerVersion"] = json!(8);
+        info["recordVersion"] = json!(8);
+        info.as_object_mut().unwrap().remove("speed");
+        info["opaqueBlob"] = json!([0; 8].to_vec());
+        let mut players = Vec::new();
+        let mut records = Vec::new();
+        for slot in 0..8 {
+            let mut player = info["players"][0].clone();
+            player["playerName"] = json!(format!("Driver {slot}"));
+            player["equipment"]
+                .as_object_mut()
+                .unwrap()
+                .remove("kartPaint");
+            players.push(player);
+            let mut record = info["records"][0].clone();
+            record["stamps"][0]["x"] = json!(slot * 10);
+            records.push(record);
+        }
+        info["players"] = json!(players);
+        info["records"] = json!(records);
+        let bytes = encode_ksv_bytes(&info, 1500.).unwrap();
+        let playback = GhostPlayback::from_ksv_bytes(&bytes).unwrap();
+        assert_eq!(playback.drivers().count(), 8);
+        for (slot, (words, player)) in playback.drivers().enumerate() {
+            assert_eq!(words[1], (slot * 10) as f64);
+            assert_eq!(player_name(player), Some(format!("Driver {slot}")));
+        }
+    }
+
+    #[test]
     fn independent_best_record_keeps_vehicle_and_garage_metadata() {
         let temp = TempDir::new("record-metadata");
         let metadata = RecordMetadata {
             kart: "dragonSaberX".into(),
+            player_name: "Racer".into(),
             kart_item_id: Some(107),
             character: "bazzi".into(),
             character_item_id: Some(15),
@@ -1340,6 +1613,7 @@ mod tests {
         )
         .unwrap();
         identity.encode(&mut info).unwrap();
+        assert_eq!(player_name(&info["players"][0]).as_deref(), Some("Racer"));
         assert_eq!(info["players"][0]["equipment"]["kart"], 107);
         assert_eq!(info["players"][0]["equipment"]["character"], 15);
         assert_eq!(info["players"][0]["equipment"]["kartPaint"], 3);
@@ -1348,7 +1622,12 @@ mod tests {
         let embedded: CompetitionIdentity =
             serde_json::from_slice(&blob[COMPETITION_TAG.len()..]).unwrap();
         assert_eq!(embedded.record_metadata(), Some(&metadata));
-        let first = StoredRecord { version: 1, best_time_ms: 700_000, metadata: metadata.clone() };
+        let first = StoredRecord {
+            version: 1,
+            physics: None,
+            best_time_ms: 700_000,
+            metadata: metadata.clone(),
+        };
         assert!(compare_record_and_replace(&identity, temp.path(), &first).unwrap());
         let loaded = identity
             .load_best_record_in(temp.path())
@@ -1356,7 +1635,12 @@ mod tests {
             .unwrap();
         assert_eq!(loaded.best_time_ms, 700_000);
         assert_eq!(loaded.metadata, metadata);
-        let slower = StoredRecord { version: 1, best_time_ms: 700_001, metadata: RecordMetadata::default() };
+        let slower = StoredRecord {
+            version: 1,
+            physics: None,
+            best_time_ms: 700_001,
+            metadata: RecordMetadata::default(),
+        };
         assert!(!compare_record_and_replace(&identity, temp.path(), &slower).unwrap());
         assert!(identity.path_in(temp.path()).unwrap().with_extension("json").exists());
     }
@@ -1391,8 +1675,13 @@ mod tests {
         let second_record = info["records"][0].clone();
         info["players"].as_array_mut().unwrap().push(second_player);
         info["records"].as_array_mut().unwrap().push(second_record);
-        let error = GhostPlayback::from_info(info.clone(), 1500.).unwrap_err();
-        assert!(error.contains("one ghost driver"), "{error}");
+        assert_eq!(
+            GhostPlayback::from_info(info.clone(), 1500.)
+                .unwrap()
+                .drivers()
+                .count(),
+            2
+        );
 
         info["records"].as_array_mut().unwrap().pop();
         let error = GhostPlayback::from_info(info.clone(), 1500.).unwrap_err();
@@ -1417,10 +1706,11 @@ mod tests {
             let root = PathBuf::from(root);
             let millis = env::var(TIME).unwrap().parse::<i64>().unwrap();
             fs::write(root.join(format!("ready-{millis}")), []).unwrap();
-            compare_and_replace(&identity, &root, &candidate(&identity, millis), |a, b| {
-                fs::rename(a, b)
-            })
-            .unwrap();
+            let bytes = candidate(&identity, millis);
+            let playback = GhostPlayback::from_ksv_bytes(&bytes).unwrap();
+            BestRecorder::new(identity, "village_R01")
+                .save_in(&root, millis, Ok(playback.flat_words().to_vec()))
+                .unwrap();
             return;
         }
 
@@ -1460,6 +1750,14 @@ mod tests {
         );
         assert_eq!(
             identity.load_at(&path).unwrap().unwrap().best_time_ms(),
+            1500
+        );
+        assert_eq!(
+            identity
+                .load_json_at(&path.with_extension("json"))
+                .unwrap()
+                .unwrap()
+                .best_time_ms,
             1500
         );
     }

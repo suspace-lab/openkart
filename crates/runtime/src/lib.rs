@@ -358,6 +358,7 @@ impl Race {
             .map_err(|err| format!("cannot serialize race garage metadata: {err}"))?;
         let record_metadata = host::ghost::RecordMetadata {
             kart: kart.to_owned(),
+            player_name: "Player".into(),
             kart_item_id: item_identity.as_ref().map(|(id, _)| *id),
             character: character.to_owned(),
             character_item_id,
@@ -376,6 +377,7 @@ impl Race {
             options.laps,
             options.mode,
         )
+        .with_current_physics()
         .with_record_metadata(record_metadata);
         if let (GhostMode::Path(path), Some(playback)) = (&options.ghost, &explicit_playback) {
             competition.admit(path, playback, false)?;
@@ -396,7 +398,11 @@ impl Race {
         let saved_record = if p872_baseline || matches!(&options.ghost, GhostMode::Path(_)) {
             None
         } else {
-            competition.load_best_record()?
+            competition.report_legacy_best();
+            competition.load_best_record().unwrap_or_else(|error| {
+                eprintln!("best record unavailable: {error}");
+                None
+            })
         };
         let current_best_ms = saved_record.as_ref().map(|record| record.best_time_ms);
         let current_best_metadata = saved_record.map(|record| record.metadata);
@@ -405,8 +411,13 @@ impl Race {
         } else {
             current_best_ms.map(f64::from)
         };
+        let mut ghost_load_error = None;
         let competition_best = match &options.ghost {
-            GhostMode::Best if !p872_baseline => competition.load_best()?,
+            GhostMode::Best if !p872_baseline => competition.load_best().unwrap_or_else(|error| {
+                eprintln!("best ghost unavailable: {error}");
+                ghost_load_error = Some(error);
+                None
+            }),
             _ => None,
         };
         let (ghost, ghost_playback) = match &options.ghost {
@@ -427,7 +438,10 @@ impl Race {
             ),
             GhostMode::Best => {
                 let playback = competition_best;
-                let status = host::ghost::best_status(playback.as_ref());
+                let mut status = host::ghost::best_status(playback.as_ref());
+                if let Some(error) = ghost_load_error {
+                    status.status = format!("best ghost unavailable: {error}");
+                }
                 (status, playback)
             }
             GhostMode::Path(path) => {
@@ -627,7 +641,9 @@ impl Race {
             completed_ticks = step + 1;
             sim_ms += f64::from(TICK_MS);
             if let Some(recorder) = recorder.as_mut() {
-                recorder.arm_before_start(&mut session, &obs)?;
+                if let Err(error) = recorder.arm_before_start(&mut session, &obs) {
+                    eprintln!("{error}");
+                }
             }
             if obs.finished {
                 outcome = Outcome::Finished;
@@ -636,19 +652,7 @@ impl Race {
         }
         if let Some(recorder) = recorder.as_mut() {
             if outcome == Outcome::Finished {
-                if let Some(saved) = recorder.finish_and_save(&mut session)? {
-                    self.current_best_ms = Some(saved.best_time_ms as u32);
-                    self.current_best_metadata = self.competition.record_metadata().cloned();
-                    self.new_record = saved.new_record;
-                    self.ghost.status = match (&saved.ghost_error, saved.ghost_saved) {
-                        (Some(error), _) => format!("saved best record; best ghost preserved: {error}"),
-                        (None, true) => "saved new best record and ghost".into(),
-                        (None, false) => "saved new best record; existing ghost is faster".into(),
-                    };
-                    self.ghost.track = Some(self.ids[0].clone());
-                    self.ghost.best_time_ms = Some(saved.best_time_ms);
-                    self.ghost.samples = Some(saved.samples);
-                }
+                self.apply_save_result(recorder.finish_and_save(&mut session));
             } else {
                 recorder.cancel(&mut session);
             }
@@ -656,6 +660,35 @@ impl Race {
         let summary = self.summary_from_observation(outcome, &session.last, completed_ticks);
         session.end();
         Ok(summary)
+    }
+
+    fn apply_save_result(&mut self, result: Result<Option<host::ghost::SavedBest>, String>) {
+        match result {
+            Ok(Some(saved)) => {
+                self.current_best_ms = Some(saved.best_time_ms as u32);
+                self.current_best_metadata = Some(saved.metadata);
+                self.new_record = saved.new_record;
+                self.ghost.status = match (&saved.ghost_error, saved.new_record, saved.ghost_saved)
+                {
+                    (Some(error), _, _) => format!("best ghost was not written: {error}"),
+                    (None, true, true) => "saved new best record and ghost".into(),
+                    (None, true, false) => "saved new best record".into(),
+                    (None, false, true) => "updated best ghost".into(),
+                    (None, false, false) => return,
+                };
+                if saved.ghost_saved {
+                    self.ghost.track = Some(self.ids[0].clone());
+                    self.ghost.best_time_ms = Some(saved.ghost_time_ms);
+                    self.ghost.samples = Some(saved.samples);
+                }
+            }
+            Ok(None) => {}
+            Err(error) => {
+                self.new_record = false;
+                eprintln!("best record save failed: {error}");
+                self.ghost.status = format!("best record save failed: {error}");
+            }
+        }
     }
 
     pub fn run_desktop(self) -> Result<Summary, String> {

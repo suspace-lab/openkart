@@ -455,13 +455,24 @@ impl ResolvedControls {
                 profile.set(action, canonical);
             }
             // Explicit bindings in older profiles take priority over newly added defaults.
-            for action in ["reorder", "instant"] {
+            for (action, added) in [
+                ("accelerate", "KeyO"),
+                ("brake", "KeyL"),
+                ("left", "KeyK"),
+                ("right", "Semicolon"),
+                ("drift", "KeyW"),
+                ("boost", "KeyA"),
+                ("reorder", ""),
+                ("instant", ""),
+            ] {
                 if raw_binding(raw, action).is_none() {
                     let available = profile
                         .binding(action)
                         .tokens()
                         .into_iter()
-                        .filter(|key| !explicit_keys.contains(*key))
+                        .filter(|key| {
+                            (!added.is_empty() && *key != added) || !explicit_keys.contains(*key)
+                        })
                         .map(str::to_owned)
                         .collect();
                     profile.set(action, KeyBinding::from_canonical(available));
@@ -557,6 +568,9 @@ impl ControlBindings {
     fn from_profile_named(profile: &ControlProfile, profile_name: &str) -> Result<Self, String> {
         let set = |action: &str| -> Result<HashSet<KeyCode>, String> {
             let binding = profile.binding(action);
+            if matches!(action, "reorder" | "instant") && binding.tokens().is_empty() {
+                return Ok(HashSet::new());
+            }
             let canonical = canonicalize_binding(profile_name, action, binding)?;
             let keys = match canonical {
                 KeyBinding::Single(name) => vec![name],
@@ -953,6 +967,30 @@ mod tests {
                 .unwrap_err()
                 .to_string();
         assert!(error.contains("accelrate"), "{error}");
+    }
+
+    #[test]
+    fn legacy_profiles_can_claim_every_new_default_key() {
+        let config: ControlsConfig = serde_json::from_str(r#"{
+            "profiles": {
+                "custom": {"boost": ["W", "O", "L", "K", "Semicolon", "S", "AltRight", "Space", "X"], "drift": ["Shift", "A"]},
+                "wasd": {"boost": ["Space", "X", "AltRight"]}
+            }
+        }"#).unwrap();
+        let resolved = ResolvedControls::resolve(&config).unwrap();
+        for name in ["custom", "wasd"] {
+            let bindings = ControlBindings::from_profile(&resolved.profiles[name]).unwrap();
+            assert!(bindings.instant.is_empty());
+            assert!(bindings.reorder.is_empty());
+            assert!(bindings.boost.contains(&KeyCode::KeyX));
+        }
+        let custom = ControlBindings::from_profile(&resolved.profiles["custom"]).unwrap();
+        assert_eq!(custom.accelerate, HashSet::from([KeyCode::ArrowUp]));
+        assert_eq!(custom.brake, HashSet::from([KeyCode::ArrowDown]));
+        assert_eq!(custom.left, HashSet::from([KeyCode::ArrowLeft]));
+        assert_eq!(custom.right, HashSet::from([KeyCode::ArrowRight]));
+        assert!(custom.boost.contains(&KeyCode::KeyW));
+        assert!(!custom.drift.contains(&KeyCode::KeyW));
     }
 
     #[test]

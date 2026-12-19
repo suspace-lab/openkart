@@ -1276,6 +1276,7 @@ impl Desktop {
                             0.,
                             self.race.laps,
                             metrics,
+                            (self.race.new_record, self.race.current_best_ms),
                         )
                         .map_err(|err| err.to_string())?;
                     if finish_picture_at == Some(tick) {
@@ -1297,6 +1298,7 @@ impl Desktop {
                                 0.,
                                 self.race.laps,
                                 metrics,
+                                (self.race.new_record, self.race.current_best_ms),
                             )
                             .map_err(|err| err.to_string())?;
                         world.verify_rider_pose(
@@ -1344,26 +1346,15 @@ impl Desktop {
 
         let finished_obs = session.last.clone();
         if let Some(recorder) = self.ghost_recorder.as_mut() {
-            if finished_obs.finished {
-                if let Some(saved) = recorder.finish_and_save(session)? {
-                    self.race.current_best_ms = Some(saved.best_time_ms as u32);
-                    self.race.current_best_metadata = self.race.competition.record_metadata().cloned();
-                    self.race.new_record = saved.new_record;
-                    self.race.ghost.status = match (&saved.ghost_error, saved.ghost_saved) {
-                        (Some(error), _) => format!("saved best record; best ghost preserved: {error}"),
-                        (None, true) => "saved new best record and ghost".into(),
-                        (None, false) => "saved new best record; existing ghost is faster".into(),
-                    };
-                    self.race.ghost.track = Some(self.race.ids[0].clone());
-                    self.race.ghost.best_time_ms = Some(saved.best_time_ms);
-                    self.race.ghost.samples = Some(saved.samples);
-                }
-            } else if let Err(err) = recorder.arm_before_start(session, &finished_obs) {
-                return Err(err);
+            if finished_obs.finished && !self.settlement_complete {
+                self.race.new_record = false;
+                self.race
+                    .apply_save_result(recorder.finish_and_save(session));
+            } else if let Err(error) = recorder.arm_before_start(session, &finished_obs) {
+                eprintln!("{error}");
             }
         }
         if finished_obs.finished {
-            // Any configured BestRecorder save completed synchronously above.
             self.settlement_complete = true;
         }
         let obs = finished_obs;
@@ -1409,6 +1400,7 @@ impl Desktop {
             render_remainder_ms,
             self.race.laps,
             metrics,
+            (self.race.new_record, self.race.current_best_ms),
         );
         let finish = match draw_res {
             Ok(finish) => finish,
@@ -1436,6 +1428,7 @@ impl Desktop {
                     render_remainder_ms,
                     self.race.laps,
                     metrics,
+                    (self.race.new_record, self.race.current_best_ms),
                 )
                 .map_err(|err| err.to_string())?;
             world.verify_rider_pose(&mut session.engine, &pose, self.ticks, obs.time_ms)?;
