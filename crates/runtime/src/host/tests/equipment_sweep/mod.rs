@@ -170,6 +170,7 @@ fn resolved_assembly(
     } else {
         cosmetics::RaceCosmetics::default()
     };
+    let has_exceed_selection = selection.exceed.is_some();
     let resolved = if !client.is_p2626() && selection.uses_explicit_build() {
         Some(resolve_with_tables(
             client,
@@ -206,6 +207,10 @@ fn resolved_assembly(
                 "plate": gear.plate_path,
                 "decal": gear.decal_path,
             });
+            if let Some(index) = gear.wrap {
+                let (_, _, rgba) = cosmetics::read_coating_texture(client, index)?;
+                result.textures.push(rgba);
+            }
             result.hud = openkart_race_hud::tachometer::template(
                 presentation["tachometerType"].as_str().unwrap_or(""),
                 presentation["tachometerName"].as_str().unwrap_or(""),
@@ -226,6 +231,40 @@ fn resolved_assembly(
                 single_rear_wheel,
                 gear.skid_mark.as_deref(),
             )?;
+            if has_exceed_selection {
+                let wave = effects
+                    .boosters
+                    .iter()
+                    .find(|booster| effects.drift.is_some() && booster.kind == 7)
+                    .ok_or("no Exceed wave in the race vehicle plan")?;
+                let (path, bytes) = client
+                    .find_first(&wave.paths)?
+                    .ok_or("missing Exceed wave scene")?;
+                let scene =
+                    ResourceAsset::new("scene", &bytes).map_err(|error| error.to_string())?;
+                let variant = wave
+                    .scene_variant(&scene)
+                    .map_err(|error| error.to_string())?;
+                let manifest: Value = serde_json::from_str(
+                    &variant
+                        .scene_requirements()
+                        .map_err(|error| error.to_string())?,
+                )
+                .map_err(|error| error.to_string())?;
+                let dirs = wave.texture_directories(&path);
+                result.nodes.push(path);
+                for texture in manifest["textures"].as_array().into_iter().flatten() {
+                    let Some(name) = texture["name"].as_str().filter(|name| !name.is_empty())
+                    else {
+                        continue;
+                    };
+                    let candidates = scene_texture_candidates(name, &dirs, true);
+                    let (path, bytes) = client
+                        .find_first(&candidates)?
+                        .ok_or_else(|| format!("missing Exceed wave texture {name}"))?;
+                    super::textures::decode_texture(&path, &bytes)?;
+                }
+            }
             if let Some(exhaust) = &gear.exhaust {
                 let selected = format!("effect/booster/{exhaust}/booster.1s");
                 for booster in &effects.boosters {
@@ -684,6 +723,15 @@ fn compare(
         if !active(value) {
             continue;
         }
+        if source == "part"
+            && category.ends_with("12")
+            && part_slot(category).is_some()
+            && item.attr("id") == Some("1")
+        {
+            // Stock Xun selections leave BodyParam's part in place. The tuning
+            // sweep checks all driving words against that stock build.
+            continue;
+        }
         if matches!(source.as_str(), "part" | "tune" | "pet")
             && disposition(source, key) == Some(Key::Bound)
         {
@@ -885,6 +933,8 @@ fn original_pack_equipment_sweep() -> Result<(), String> {
             // inventory map holds expectations only.
             let mut result = ResultRow::default();
             let outside = ignored(&category).is_some()
+                || (pack == "P3563" && category == "enchant" && flying_pet_promotion(&id))
+                || p3563_value_only_xun_part(&category, &id, &item) && pack == "P3563"
                 || (matches!(category.as_str(), "enchant" | "xunSkill")
                     && item.props.keys().all(|(source, key)| {
                         source != "tune"
@@ -1291,6 +1341,22 @@ fn original_pack_equipment_sweep() -> Result<(), String> {
     );
     assert!(totals[0] > 0, "no equipment scanned");
     Ok(())
+}
+
+fn flying_pet_promotion(id: &str) -> bool {
+    // P3563 enchant.xml groups these under flying-pet job changes. No TuneItem
+    // in enchantProb.xml grants them through a vehicle factory socket.
+    matches!(
+        id,
+        "201.1" | "202.1" | "203.1" | "204.1" | "205.1" | "206.1"
+    )
+}
+
+fn p3563_value_only_xun_part(category: &str, id: &str, item: &Item) -> bool {
+    category.ends_with("12")
+        && part_slot(category).is_some()
+        && id.parse::<u16>().is_ok_and(|id| (31..=40).contains(&id))
+        && item.attr("id").is_none()
 }
 
 #[test]

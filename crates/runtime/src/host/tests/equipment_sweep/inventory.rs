@@ -266,7 +266,9 @@ pub(super) fn disposition(source: &str, key: &str) -> Option<Key> {
             | "chargerSystemboosterUseCount"
             | "exceedWaveType",
         ) => Bound,
-        ("exceed", "textureType" | "exceedAccel" | "exceedTime") => Missing,
+        // Kartune uses these for its type icon and acceleration/time rating
+        // bars. Actual race parameters come from the resolved driving profile.
+        ("exceed", "textureType" | "exceedAccel" | "exceedTime") => Ignored,
         _ => return None,
     })
 }

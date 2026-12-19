@@ -85,6 +85,16 @@ In P3563 CN, 3 is 彩虹印迹 (texture token `무지개`), 26 is 迅 泡泡流�
 (`effect/envMap/env20.png`). The tail light changes the authored trails.
 The lighting drawn in the stock body texture retains its authored color.
 
+On compatible classic grade 3–6 karts, set `classicCoatingSlot` alongside
+`classicProgression` to choose one unlocked finish. On P3563, slots 1–2
+unlock at level 3, slots 3–4 at level 4, and slots 5–6 at level 5. The pack's
+`kartLevelClient.xml` maps those choices to `env2.png` through `env7.png`.
+The original Kartune `specialSlotSelect` is a combo box. Leveling up unlocks
+its choices, and the loadout selects which one to apply. V1 and Xun select
+their manual finishes from their own equipment tables.
+Both selectors use the same vehicle coating renderer and replace the same
+slot when applied through loadout overrides.
+
 ## Other equipment
 
 `openkart list equipment <category>` reads the active pack's ItemTable and shop
@@ -138,8 +148,10 @@ Omit an entry to keep its stock parameter. Restart retains the admitted build.
 
 On compatible Xun cars, `xunParts` accepts the `engine`, `handle`, `wheel`,
 and `booster` ItemTable IDs from their specific part categories. Omit a slot
-to keep its authored stock part. The following P3563 loadout combines the
-engine and booster with both pets.
+or select ID 1 to keep its authored stock part. P3563 defines unique-rarity
+values for IDs 31–40 in `partsConst.xml`. Its ItemTable, shop items and shop
+stock only contain IDs 1–30 for these four slots. The following P3563 loadout
+combines the engine and booster with both pets.
 
 ```json
 {
@@ -379,3 +391,12 @@ effects, Xun part values and Exceed fields. X/V1 checks validate authored score
 bands and compare slopes relative to an admitted score on the same kart. The
 suite also checks per-level point limits, socket counts, incompatible builds,
 research gates and stacking.
+
+The P3563 factory scan excludes flying-pet job-change groups 201–206.
+`enchant.xml` identifies those groups, which are absent from the factory rolls
+in `enchantProb.xml`. Groups 202 and 203 add 3.5 to `forwardAccel` and 0.002 to
+`cornerDrawFactor` respectively. Groups 205 and 206 carry zero in this pack.
+The Exceed scene scan opens the S, B and L wave scenes and decodes their
+textures from the race vehicle plan. Kartune uses `textureType` for its type
+icon and `exceedAccel` and `exceedTime` for its two rating bars. These three
+fields are outside the race equipment sweep's scope.
