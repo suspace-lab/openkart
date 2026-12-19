@@ -138,6 +138,8 @@ mod tests {
                 "impl Lte {",
             ),
         ] {
+            // The owner markers span lines, so normalize Windows checkout line endings.
+            let source = source.replace("\r\n", "\n");
             let implementation = source.split_once(owner).expect("production owner").1;
             let switch = implementation
                 .split_once("match text_or_empty(")
