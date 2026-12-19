@@ -20,8 +20,24 @@ fn line(text: &str) -> String {
     text.replace(['\n', '\r', '\t', '\0'], " ")
 }
 
-fn ignored_course(id: &str) -> Option<&'static str> {
+fn ignored_course(pack: &str, id: &str) -> Option<&'static str> {
     let (folder, _) = id.split_once(':').unwrap_or((id, ""));
+    match (pack, folder) {
+        ("P3563" | "P872", "village_C101" | "village_C108" | "village_C114" | "village_C116") => {
+            return Some("驾照考试由专用阶段处理金币目标、攻击和路线事件");
+        }
+        (
+            "P3563" | "P872",
+            "forest_B01" | "ice_B01" | "village_B01" | "village_B02" | "village_B03"
+            | "village_B04",
+        ) => {
+            return Some("奖励关使用独立的金币和宝石收集规则");
+        }
+        ("P3563", "pirate_P01") => {
+            return Some("钓鱼场景，原课程引用 RoadObj02 但未放置任何 ToRoad");
+        }
+        _ => {}
+    }
     let (lesson, section) = folder.strip_prefix("village_L")?.split_once('_')?;
     if lesson.bytes().all(|byte| byte.is_ascii_digit())
         && section
@@ -145,7 +161,7 @@ fn original_pack_track_sweep() -> Result<(), String> {
         .unwrap();
         eprintln!("{pack}: {} tracks", ids.len());
         ids.retain(|id| {
-            if let Some(reason) = ignored_course(id) {
+            if let Some(reason) = ignored_course(pack, id) {
                 writeln!(report, "- `{id}` · 有意忽略 · {reason}").unwrap();
                 *course_states.entry("有意忽略").or_default() += 1;
                 false

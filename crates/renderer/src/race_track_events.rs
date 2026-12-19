@@ -59,6 +59,29 @@ impl RaceTrackEventPlan {
     pub fn paths(&self) -> &[String] {
         &self.paths
     }
+
+    /// Keep authored placement indices when an optional effect has no model.
+    /// Standalone course sounds and the event's vehicle response are independent.
+    pub fn omit_missing_templates(&mut self, missing: &std::collections::BTreeSet<String>) {
+        self.paths.retain(|path| !missing.contains(path));
+        let missing: std::collections::BTreeSet<_> = missing
+            .iter()
+            .map(|path| process_fx::events::key(path))
+            .collect();
+        for effect in &mut self.effects {
+            if effect.as_ref().is_some_and(|effect| {
+                missing.contains(&process_fx::events::key(&process_fx::events::model_path(
+                    &effect.model,
+                )))
+            }) {
+                *effect = None;
+            }
+        }
+    }
+
+    pub fn has_effect(&self, placement: usize) -> bool {
+        self.effects.get(placement).is_some_and(Option::is_some)
+    }
 }
 
 pub struct TrackEventTemplate<'a> {
@@ -196,5 +219,35 @@ mod tests {
         );
         assert!(plan.effects[1].is_none());
         assert!(RaceTrackEventPlan::from_admission(&[event("../jump")]).is_err());
+    }
+
+    #[test]
+    fn track_sweep_missing_event_template_keeps_later_visual_and_audio_slots() {
+        let event = |model, sound| {
+            json!({"admission":{"status":"parsed", "effect":{
+                "model":model,"soundName":sound,"soundType":2.,"distance":1.,"tickMs":100.}}})
+        };
+        let events = [
+            event("Missing", "skipped"),
+            event("Visible", "played"),
+            event("missing", "skipped"),
+        ];
+        let mut plan = RaceTrackEventPlan::from_admission(&events).unwrap();
+        plan.omit_missing_templates(&["item/eventObject/Missing.1s".to_owned()].into());
+        assert_eq!(plan.paths(), ["item/eventObject/Visible.1s"]);
+        assert_eq!(
+            (0..events.len())
+                .map(|index| plan.has_effect(index))
+                .collect::<Vec<_>>(),
+            [false, true, false]
+        );
+        let audio = crate::race_course_audio::RaceCourseAudioPlan::from_admission_with_effects(
+            &events,
+            false,
+            |index| plan.has_effect(index),
+        )
+        .unwrap();
+        assert_eq!(audio.sounds().len(), 1);
+        assert_eq!(audio.sounds()[0].filename, "played");
     }
 }

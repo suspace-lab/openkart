@@ -80,6 +80,14 @@ pub struct RaceCourseAudioPlan {
 impl RaceCourseAudioPlan {
     /// Uses the same ordered admitted placement rows as RaceTrackEventPlan.
     pub fn from_admission(events: &[Value], rain_enabled: bool) -> Result<Self, RuntimeError> {
+        Self::from_admission_with_effects(events, rain_enabled, |_| true)
+    }
+
+    pub fn from_admission_with_effects(
+        events: &[Value],
+        rain_enabled: bool,
+        has_effect: impl Fn(usize) -> bool,
+    ) -> Result<Self, RuntimeError> {
         let mut plan = Self::default();
         for (index, event) in events.iter().enumerate() {
             let row = &event["admission"];
@@ -90,7 +98,7 @@ impl RaceCourseAudioPlan {
             }
             if let Some(name) = row["effect"]["soundName"]
                 .as_str()
-                .filter(|name| !name.is_empty())
+                .filter(|name| !name.is_empty() && has_effect(index))
             {
                 let kind = row["effect"]["soundType"].as_f64().unwrap_or(-1.);
                 let distance = row["effect"]["distance"].as_f64().unwrap_or(-1.);

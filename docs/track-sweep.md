@@ -23,6 +23,29 @@ team rules require other race modes. Their gameplay is outside this sweep.
 Reverse model files use a separate traversal direction and are counted in the
 report as intentional omissions.
 
+The P3563 and P872 scans apply these course and placement rules.
+
+- Time attack and infinite boost omit `ToLucci` pickups in ordinary races, including
+  `beach_R05`, `jurassic_R02` and `moonhill_R06`. The `forest_B01`, `ice_B01`
+  and `village_B01`–`village_B04` packages contain `bonusItem` rules for coin
+  and jewel rounds. `village_C101` is the license coin course.
+- `village_C108`, `village_C114` and `village_C116` belong to the license stage.
+  Their route tags drive water-bomb objectives, devil encounters and traps
+  through the license listeners.
+- `abyss_I02` has seven `mineHidden` placements without an `onlyItemGame`
+  flag. The common race stage loads them in solo play. They use profile 6
+  of `item/mine/item.bml`, including the Set and Affect scenes and the
+  `firedkart` attachment.
+- P3563 `pirate_P01` is a fishing scene. Its original course XML names
+  `RoadObj02`, while its placement table has no `ToRoad`. The race route
+  compiler still requires every referenced road to exist.
+- The two `nymph_I03` models refer to `pong01_2`, `pong02` and `pong03`, and
+  P3563 `tomb_I11` refers to `EMP`. These events can affect the vehicle in
+  time attack. The packs lack the named templates in `item/eventObject`.
+  The report records this as `optional event template absent`. The event
+  retains its placement and vehicle response. It plays neither the missing
+  model nor its attached effect sound. Standalone ambient audio is independent.
+
 The pack test checks the route graph and the start, finish and lap target
 installed into the route kernel. It opens track resources through the same
 candidate selection, scene, environment and audio plans used by desktop
@@ -40,7 +63,8 @@ from the pack scan.
 
 ```sh
 cargo test -p openkart-simulation --lib track_sweep
-cargo test -p openkart-renderer --lib track_sweep_rain
+cargo test -p openkart-simulation --features app-world --lib hidden_mine
+cargo test -p openkart-renderer --lib track_sweep
 cargo test -p openkart-renderer --lib route_environment_enables_real_draws
 cargo test -p openkart-renderer --lib ambient_route_sound_starts_at_range
 cargo test -p openkart-renderer --lib driver_triggers_publish_resident_frames_once

@@ -1,13 +1,8 @@
 # pack	category	symptom	comma-separated course IDs
-P3563	admission	ToLucci: lucci-lifecycle-unclosed	beach_R05,forest_B01,ice_B01,jurassic_R02,moonhill_R06,village_B01,village_B02,village_B03,village_B04
-P3563	admission	ToMovableObject: hidden-mine-owner-required	abyss_I02
-P3563	admission	ToRoad: route-event-listener-unclosed	village_C108,village_C114,village_C116
-P3563	load	<course> references missing ToRoad: RoadObj02	pirate_P01
-P3563	load	Track admission rejected ToLucci lc1046: lucci-lifecycle-unclosed	beach_R05,jurassic_R02,moonhill_R06
-P3563	load	Track admission rejected ToLucci lc486: lucci-lifecycle-unclosed	forest_B01,ice_B01,village_B01,village_B02,village_B03,village_B04
-P3563	load	Track admission rejected ToMovableObject mo_minehidden006: hidden-mine-owner-required	abyss_I02
-P3563	load	Track admission rejected ToRoad RoadObj01: route-event-listener-unclosed	village_C108,village_C114
-P3563	load	Track admission rejected ToRoad RoadObj03: route-event-listener-unclosed	village_C116
+P3563	optional event template absent	item/eventObject/EMP.1s	tomb_I11
+P3563	optional event template absent	item/eventObject/pong01_2.1s	nymph_I03
+P3563	optional event template absent	item/eventObject/pong02.1s	nymph_I03
+P3563	optional event template absent	item/eventObject/pong03.1s	nymph_I03
 P3563	texture	11_road-02	fairy_I01
 P3563	texture	44	olympos_I02,olympos_S02
 P3563	texture	F_itemcube01	maple_R03
@@ -36,13 +31,13 @@ P3563	texture	Sea_ob_m_Afish	abyss_R02
 P3563	texture	Thor_Eff_2	camelot_R02,camelot_S03
 P3563	texture	Thor_Hammer	camelot_R02,camelot_S03
 P3563	texture	V_backs	forest_F01,ice_P01
-P3563	texture	ad_board_a	transFormer_I01,transFormer_R01,transFormer_R02
-P3563	texture	ad_board_b	transFormer_R01,transFormer_R02
-P3563	texture	ad_board_c	transFormer_I01,transFormer_R01
-P3563	texture	ad_fence_a	transFormer_I01,transFormer_R01,transFormer_R02
-P3563	texture	ad_fence_b	transFormer_R01,transFormer_R02
-P3563	texture	ad_fence_c	transFormer_R02
-P3563	texture	ad_start	transFormer_I01,transFormer_R01,transFormer_R02
+P3563	texture	ad_board_a	abyss_I02,beach_R05,jurassic_R02,transFormer_I01,transFormer_R01,transFormer_R02
+P3563	texture	ad_board_b	abyss_I02,beach_R05,transFormer_R01,transFormer_R02
+P3563	texture	ad_board_c	abyss_I02,jurassic_R02,moonhill_R06,transFormer_I01,transFormer_R01
+P3563	texture	ad_fence_a	abyss_I02,jurassic_R02,moonhill_R06,transFormer_I01,transFormer_R01,transFormer_R02
+P3563	texture	ad_fence_b	beach_R05,transFormer_R01,transFormer_R02
+P3563	texture	ad_fence_c	abyss_I02,transFormer_R02
+P3563	texture	ad_start	abyss_I02,beach_R05,jurassic_R02,moonhill_R06,transFormer_I01,transFormer_R01,transFormer_R02
 P3563	texture	bc_bott_side_00	world_C02,world_R02
 P3563	texture	bc_rail_add	world_C02,world_R02
 P3563	texture	bk_grass_y	china_R10
@@ -65,7 +60,7 @@ P3563	texture	cn_stadium18_t	world_I05
 P3563	texture	cn_wall00_j	china_I01,china_I09,china_S02,world_R04
 P3563	texture	cn_wall04_j	sword_I02
 P3563	texture	cn_wall31_t	china_C01,china_R01,china_R01_sn09,china_R01_sn10,china_R09
-P3563	texture	ct_neon_03	moonhill_R01_sn16,world_I02
+P3563	texture	ct_neon_03	moonhill_R01_sn16,moonhill_R06,world_I02
 P3563	texture	ct_roadcenter_10	wkc_L01,wkc_R01
 P3563	texture	ct_side_h_j_01_02	moonhill_I02
 P3563	texture	de_house_door	camelot_I01,camelot_S02
@@ -186,15 +181,9 @@ P3563	texture	브라질	wkc_R05
 P3563	texture	우주선외부	abyss_I01
 P3563	texture	피라미드새다이	desert_R03
 P3563	texture	횟불_1	tomb_F01
-P3563	unopened	item/eventObject/EMP.1s	tomb_I11
-P3563	unopened	item/eventObject/pong01_2.1s	nymph_I03
-P3563	unopened	item/eventObject/pong02.1s	nymph_I03
-P3563	unopened	item/eventObject/pong03.1s	nymph_I03
-P872	admission	ToLucci: lucci-lifecycle-unclosed	forest_B01,ice_B01,village_B01,village_B02,village_B03,village_B04,village_C101
-P872	admission	ToRoad: route-event-listener-unclosed	village_C108
-P872	load	Track admission rejected ToLucci lc04: lucci-lifecycle-unclosed	village_C101
-P872	load	Track admission rejected ToLucci lc486: lucci-lifecycle-unclosed	forest_B01,ice_B01,village_B01,village_B02,village_B03,village_B04
-P872	load	Track admission rejected ToRoad RoadObj01: route-event-listener-unclosed	village_C108
+P872	optional event template absent	item/eventObject/pong01_2.1s	nymph_I03
+P872	optional event template absent	item/eventObject/pong02.1s	nymph_I03
+P872	optional event template absent	item/eventObject/pong03.1s	nymph_I03
 P872	texture	33_road	fairy_I02
 P872	texture	C_flag00	china_I01
 P872	texture	C_house01_00	china_I01
@@ -259,8 +248,8 @@ P872	texture	road_09_j	castle_I02,castle_R01
 P872	texture	road_snow	china_I05
 P872	texture	sign07	china_I01
 P872	texture	sign_ad11	village_C005
-P872	texture	sign_ad14	village_C114,village_C115
-P872	texture	sign_ad15	village_C114,village_C115
+P872	texture	sign_ad14	village_C115
+P872	texture	sign_ad15	village_C115
 P872	texture	skydome2	castle_I02,ice_R03
 P872	texture	soil	ice_R03
 P872	texture	stick03	village_R05
@@ -277,6 +266,3 @@ P872	texture	나비	gold_S01
 P872	texture	철기둥입구	mine_I02
 P872	texture	피라미드새다이	desert_A02,desert_R02
 P872	texture	횟불_1	tomb_F01
-P872	unopened	item/eventObject/pong01_2.1s	nymph_I03
-P872	unopened	item/eventObject/pong02.1s	nymph_I03
-P872	unopened	item/eventObject/pong03.1s	nymph_I03

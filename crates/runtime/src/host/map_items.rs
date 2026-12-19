@@ -36,14 +36,18 @@ fn positive(value: &str) -> Option<f64> {
 
 fn state_rows(bytes: &[u8], kind: &str) -> Option<Vec<Value>> {
     let document = parse_pack_document(bytes)?;
-    if document["name"] != "item" || table_attr(&document, "name") != Some(kind) {
+    let hidden_mine = kind == "mineHidden";
+    let resource_kind = if hidden_mine { "mine" } else { kind };
+    if document["name"] != "item" || table_attr(&document, "name") != Some(resource_kind) {
         return None;
     }
     let rows: Vec<Value> = document["children"]
         .as_array()?
         .iter()
         .filter(|row| row["name"] == "state")
-        .take(32)
+        // The hidden mine uses profile 6 of the stock mine bank.
+        .skip(if hidden_mine { 6 * 8 } else { 0 })
+        .take(if hidden_mine { 8 } else { 32 })
         .cloned()
         .collect();
     let required = if kind == "waterMine" {
@@ -133,6 +137,7 @@ pub(super) fn load<E: RaceEngine>(
     descriptor: &Value,
 ) -> MapItemPresentation {
     let kind = descriptor["kind"].as_str().expect("admitted map item kind");
+    let resource_kind = if kind == "mineHidden" { "mine" } else { kind };
     let name = descriptor["name"].as_str().unwrap_or("<unnamed>");
     let warn = |error: &str| eprintln!("map item {name} ({kind}) degraded: {error}");
     let mut item = MapItemPresentation::default();
@@ -144,7 +149,7 @@ pub(super) fn load<E: RaceEngine>(
     item.life[7] = 3000.;
     let placed = descriptor["model"].as_str().filter(|name| !name.is_empty());
     item.radius = placed.and_then(|_| descriptor["size"].as_str().and_then(positive));
-    let path = format!("item/{kind}/item.bml");
+    let path = format!("item/{resource_kind}/item.bml");
     let rows = match client.find_exact(&path) {
         Ok(Some(file)) => state_rows(&file.bytes, kind),
         Ok(None) => None,
@@ -164,7 +169,7 @@ pub(super) fn load<E: RaceEngine>(
             item.life[phase] = f64::from(life);
         }
         if let Some(cue) = table_attr(row, "itemFx").filter(|v| !v.is_empty()) {
-            match sound(client, kind, cue) {
+            match sound(client, resource_kind, cue) {
                 Ok(path) => {
                     item.phase_sounds.insert(phase as u32, path);
                 }
@@ -186,7 +191,7 @@ pub(super) fn load<E: RaceEngine>(
     } {
         let override_model = if phase == 1 { placed } else { None };
         if let Some(stem) = override_model.or_else(|| attr(phase, "item")) {
-            match model(engine, session, client, kind, stem, false) {
+            match model(engine, session, client, resource_kind, stem, false) {
                 Ok((model, _)) => item.models.push((phase as u32, model)),
                 Err(error) => warn(&error),
             }
@@ -200,7 +205,14 @@ pub(super) fn load<E: RaceEngine>(
     let effect_phase = if kind == "waterMine" { 3 } else { 2 };
     let effect_field = if kind == "forceZone" { "item" } else { "fired" };
     if let Some(stem) = attr(effect_phase, effect_field) {
-        match model(engine, session, client, kind, stem, kind != "forceZone") {
+        match model(
+            engine,
+            session,
+            client,
+            resource_kind,
+            stem,
+            kind != "forceZone",
+        ) {
             Ok(binding) => item.affect = Some(binding),
             Err(error) => warn(&error),
         }
@@ -208,7 +220,7 @@ pub(super) fn load<E: RaceEngine>(
         warn("no authored affect model");
     }
     if let Some(cue) = attr(effect_phase, "firedFx") {
-        match sound(client, kind, cue) {
+        match sound(client, resource_kind, cue) {
             Ok(path) => item.fired_sound = Some(path),
             Err(error) => warn(&error),
         }
