@@ -9,6 +9,11 @@ pub struct RoutePresentation {
 }
 
 impl RoutePresentation {
+    pub(super) fn reset(&mut self, surface: &str) {
+        *self = Self::default();
+        self.initialize(surface);
+    }
+
     pub(super) fn initialize(&mut self, surface: &str) {
         match surface {
             "norain" | "rail, norain" => self.rain = Some(false),
@@ -86,5 +91,23 @@ mod tests {
                 flash: 2
             }
         );
+    }
+
+    #[test]
+    fn restart_reinitializes_route_presentation_from_the_start_surface() {
+        let mut state = RoutePresentation::default();
+        state.accept_tag("norain:in:next");
+        state.accept_tag("nosnow:in:next");
+        state.accept_tag("lensflare:in:next");
+        state.accept_tag("flash:in:next");
+        assert_ne!(state, RoutePresentation::default());
+
+        state.reset("start");
+        assert_eq!(state, RoutePresentation::default());
+        state.reset("norain");
+        assert_eq!(state.rain, Some(false));
+        assert_eq!(state.snow, None);
+        assert!(!state.lens);
+        assert_eq!(state.flash, 0);
     }
 }

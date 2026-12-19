@@ -59,6 +59,7 @@ pub enum RaceDisplayEvent {
         settlement_complete: bool,
     },
     DismissResults {
+        lifecycle_complete: bool,
         cue_complete: bool,
         settlement_complete: bool,
     },
@@ -554,9 +555,14 @@ impl NormalRaceDisplay {
                 }
             }
             DismissResults {
+                lifecycle_complete,
                 cue_complete,
                 settlement_complete,
-            } if can_draw && self.finish.can_dismiss(cue_complete && settlement_complete) => {
+            } if can_draw
+                && self.finish.can_dismiss(
+                    lifecycle_complete,
+                    cue_complete && settlement_complete,
+                ) => {
                 self.entry = Entry::Exited(None);
                 release_candidate = true;
             }
@@ -1170,6 +1176,45 @@ mod tests {
             !display
                 .event(presented(true, true, true, false))
                 .release_candidate
+        );
+
+        let mut dismiss = NormalRaceDisplay::new(false);
+        dismiss.event(ResourcesReady { attempt: 1 });
+        dismiss.event(FramePresented);
+        dismiss.stage_finish_event();
+        dismiss.event(presented(true, false, true, true));
+        assert_eq!(
+            dismiss
+                .event(DismissResults {
+                    lifecycle_complete: false,
+                    cue_complete: true,
+                    settlement_complete: true,
+                })
+                .plan
+                .action,
+            Draw { advance_clock: true }
+        );
+        assert_eq!(
+            dismiss
+                .event(DismissResults {
+                    lifecycle_complete: true,
+                    cue_complete: true,
+                    settlement_complete: false,
+                })
+                .plan
+                .action,
+            Draw { advance_clock: true }
+        );
+        assert_eq!(
+            dismiss
+                .event(DismissResults {
+                    lifecycle_complete: true,
+                    cue_complete: true,
+                    settlement_complete: true,
+                })
+                .plan
+                .action,
+            RaceDisplayAction::Exit
         );
         let done = display.event(presented(true, true, true, true));
         assert_eq!(done.plan.action, RaceDisplayAction::Exit);

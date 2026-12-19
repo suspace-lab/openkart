@@ -145,9 +145,8 @@ impl PausePointer {
     }
 }
 
-/// Ordinary single-player menu policy. The platform performs the resulting
-/// native lifecycle call or closes its stage. Escape retains desktop's
-/// existing direct quit behavior outside an open pause menu.
+/// Ordinary single-player menu policy. Escape toggles driving pause and is
+/// ignored during countdown; the pause menu owns its explicit leave action.
 pub fn pause_command(phase: u32, intent: PauseIntent) -> Option<PauseCommand> {
     match (phase, intent) {
         (2, PauseIntent::Suspend) => Some(PauseCommand::Pause),
@@ -156,7 +155,8 @@ pub fn pause_command(phase: u32, intent: PauseIntent) -> Option<PauseCommand> {
             Some(PauseCommand::Resume)
         }
         (5, PauseIntent::Retry) => Some(PauseCommand::Retry),
-        (5, PauseIntent::Leave) | (0..=2, PauseIntent::Escape) => Some(PauseCommand::Leave),
+        (5, PauseIntent::Leave) => Some(PauseCommand::Leave),
+        (2, PauseIntent::Escape) => Some(PauseCommand::Pause),
         (1 | 2, PauseIntent::Toggle) => Some(PauseCommand::Pause),
         _ => None,
     }
@@ -269,6 +269,10 @@ mod tests {
             Some(PauseCommand::Pause)
         );
         assert_eq!(pause_command(2, PauseIntent::Retry), None);
+        assert_eq!(pause_command(1, PauseIntent::Escape), None);
+        assert_eq!(pause_command(0, PauseIntent::Escape), None);
+        assert_eq!(pause_command(2, PauseIntent::Escape), Some(PauseCommand::Pause));
+        assert_eq!(pause_command(3, PauseIntent::Escape), None);
         assert_eq!(
             pause_command(5, PauseIntent::Escape),
             Some(PauseCommand::Resume)

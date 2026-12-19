@@ -23,6 +23,14 @@ pub struct InputEdge {
     pub down: bool,
 }
 
+/// Desktop input edge carrying its occurrence time on the simulation clock.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TimedInputEdge {
+    pub action: u32,
+    pub down: bool,
+    pub event_at_ms: f64,
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct FrameRevision {
     pub generation: u32,
@@ -167,6 +175,16 @@ impl SimulationClock {
         self.max_frame_advance_ms
     }
 
+    /// Map an input event since the last host frame onto the simulation clock.
+    /// Paused/recovery frames keep the effective race time frozen.
+    pub fn event_time_ms(&self, since_last_frame_ms: f64, advancing: bool) -> f64 {
+        if advancing {
+            self.sim_ms + self.accumulator_ms + since_last_frame_ms.max(0.0)
+        } else {
+            self.sim_ms
+        }
+    }
+
     /// Bounded device-time input for interpolation. Backlog remains in the
     /// accumulator until it can be submitted to the simulation.
     pub fn render_remainder_ms(&self) -> f64 {
@@ -300,6 +318,31 @@ impl<E: RaceEngine> NativeSession<E> {
         now_ms: f64,
         edges: &[InputEdge],
     ) -> Result<&FrameObservation, String> {
+        let edges = edges
+            .iter()
+            .map(|edge| (edge.action, edge.down, None))
+            .collect::<Vec<_>>();
+        self.advance_edges(now_ms, &edges)
+    }
+
+    /// Advance with timestamped desktop edges for sub-frame input scheduling.
+    pub fn advance_timed(
+        &mut self,
+        now_ms: f64,
+        edges: &[TimedInputEdge],
+    ) -> Result<&FrameObservation, String> {
+        let edges = edges
+            .iter()
+            .map(|edge| (edge.action, edge.down, Some(edge.event_at_ms)))
+            .collect::<Vec<_>>();
+        self.advance_edges(now_ms, &edges)
+    }
+
+    fn advance_edges(
+        &mut self,
+        now_ms: f64,
+        edges: &[(u32, bool, Option<f64>)],
+    ) -> Result<&FrameObservation, String> {
         if self.step_track_scene && self.track_scene_nodes > 0 {
             let mut values = Vec::with_capacity(36);
             values.extend_from_slice(&[self.track_scene_nodes as f64, 0.0, now_ms.max(0.0), 1.0]);
@@ -331,14 +374,7 @@ impl<E: RaceEngine> NativeSession<E> {
             .checked_add(1)
             .ok_or("race frame request counter exhausted")?;
         let cancel = std::mem::take(&mut self.pending_cancel);
-        let mut packet = Vec::with_capacity(3 + edges.len() * 2);
-        packet.push(now_ms);
-        packet.push(if cancel { 1.0 } else { 0.0 }); // cancel held input when reset requested
-        packet.push(0.0); // acknowledged mask
-        for edge in edges {
-            packet.push(f64::from(edge.action));
-            packet.push(if edge.down { 1.0 } else { 0.0 });
-        }
+        let packet = input_packet(now_ms, cancel, edges);
         let reply = self
             .engine
             .race_engine_advance_binary(self.session, self.race, self.request_id, &packet)
@@ -398,7 +434,7 @@ impl<E: RaceEngine> NativeSession<E> {
 
     /// Request an in-race checkpoint reset (R key) and schedule cancellation
     /// of any held engine input on the next advance frame.
-    pub fn request_reset(&mut self, now_ms: f64) -> Result<&FrameObservation, String> {
+    pub fn request_reset(&mut self, now_ms: f64) -> Result<bool, String> {
         // Reset does not advance the lifecycle. Reuse the effective timestamp
         // just observed so the reset frame stays on the same display clock.
         let control = [2.0, now_ms, 1.0, self.last.time_ms, 0.0];
@@ -406,6 +442,7 @@ impl<E: RaceEngine> NativeSession<E> {
             .engine
             .race_frame_control_binary(self.session, self.race, &control)
             .map_err(|err| err.to_string())?;
+        let accepted = control_has_action(&reply, 17.);
         let mut obs = decode_control_reply(&reply, &self.last)?;
         if let Ok(vel) = self.engine.simulation_read(self.session, 1, 0, 0, 3, 3) {
             if vel.len() == 3 {
@@ -419,10 +456,12 @@ impl<E: RaceEngine> NativeSession<E> {
             obs.revision.simulation,
             true,
         );
-        obs.wrong_way_since = None;
-        self.pending_cancel = true;
+        if accepted {
+            obs.wrong_way_since = None;
+            self.pending_cancel = true;
+        }
         self.last = obs;
-        Ok(&self.last)
+        Ok(accepted)
     }
 
     /// Read the current kart's 4 wheel grounded flags from `a[218..222]` for
@@ -480,6 +519,43 @@ fn decode_control_reply(
     // A control reply may still expose the previous step's receipt at a new revision.
     obs.gauge_full_revision = previous.gauge_full_revision.filter(|_| obs.gauge_full);
     Ok(obs)
+}
+
+fn control_has_action(reply: &[f64], action: f64) -> bool {
+    let Some(count) = reply
+        .get(45)
+        .copied()
+        .filter(|count| count.is_finite() && *count >= 0.)
+    else {
+        return false;
+    };
+    let count = count as usize;
+    let Some(actions) = reply.get(46..46usize.saturating_add(count.saturating_mul(5))) else {
+        return false;
+    };
+    actions.chunks_exact(5).any(|row| row[0] == action)
+}
+
+fn input_packet(now_ms: f64, cancel: bool, edges: &[(u32, bool, Option<f64>)]) -> Vec<f64> {
+    let timed = edges.iter().any(|edge| edge.2.is_some());
+    let mut packet = Vec::with_capacity(
+        3 + usize::from(timed) + edges.len() * if timed { 3 } else { 2 },
+    );
+    packet.extend([now_ms, if cancel { 1.0 } else { 0.0 }, 0.0]);
+    if timed {
+        packet.push(f64::NEG_INFINITY);
+        for &(action, down, event_at_ms) in edges {
+            packet.push(f64::from(action));
+            packet.push(if down { 1.0 } else { 0.0 });
+            packet.push(event_at_ms.unwrap_or(now_ms));
+        }
+    } else {
+        for &(action, down, _) in edges {
+            packet.push(f64::from(action));
+            packet.push(if down { 1.0 } else { 0.0 });
+        }
+    }
+    packet
 }
 
 fn decode_race_reply(reply: &[f64]) -> Result<FrameObservation, String> {
@@ -745,6 +821,36 @@ mod tests {
         assert_eq!(p872.accumulate(1200.0), Some(1000.0));
         assert_eq!(p872.accumulator_ms(), 200.0);
         assert_eq!(p872.max_frame_advance_ms(), 1000.0);
+    }
+
+    #[test]
+    fn event_timestamps_map_into_unpaused_simulation_time() {
+        let mut clock = SimulationClock::new();
+        assert_eq!(clock.accumulate(24.0), Some(24.0));
+        assert_eq!(clock.event_time_ms(0.75, true), 24.75);
+        assert_eq!(clock.event_time_ms(30.0, false), 24.0);
+    }
+
+    #[test]
+    fn desktop_input_packet_preserves_subframe_event_time() {
+        let packet = input_packet(40.0, false, &[(action::FORWARD, true, Some(39.25))]);
+        assert_eq!(packet, vec![40.0, 0.0, 0.0, f64::NEG_INFINITY, 2.0, 1.0, 39.25]);
+
+        let legacy = input_packet(42.0, true, &[(action::FORWARD, false, None)]);
+        assert_eq!(legacy, vec![42.0, 1.0, 0.0, 2.0, 0.0]);
+    }
+
+    #[test]
+    fn reset_control_detects_only_an_emitted_reset_action() {
+        let mut reply = vec![0.; 120];
+        reply[45] = 1.;
+        reply[46] = 16.;
+        assert!(!control_has_action(&reply, 17.));
+        reply[46] = 17.;
+        assert!(control_has_action(&reply, 17.));
+        reply[45] = 2.;
+        reply.truncate(50);
+        assert!(!control_has_action(&reply, 17.));
     }
 }
 

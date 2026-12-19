@@ -37,6 +37,43 @@ impl Effects {
         }
     }
 }
+
+pub(super) fn reset(world: &mut World, view: u32, time: u32) -> Result<(), RuntimeError> {
+    let (ids, session, environment) = {
+        let model = crate::world_scene::get_model(world, view)
+            .ok_or_else(|| error("Stale effect view"))?;
+        let Some(config) = model.instance.effects.as_ref() else {
+            return Ok(());
+        };
+        (config.ids, model.session, config.environment.clone())
+    };
+    let route = if environment.is_some() {
+        crate::race_lifecycle::route_presentation(world, session).unwrap_or_default()
+    } else {
+        openkart_simulation::race_driver::RoutePresentation::default()
+    };
+    let (seed, rain_on_start) = environment
+        .as_ref()
+        .map(|state| (state.seed, state.rain_on_start))
+        .unwrap_or((0, true));
+    if world.get_resource::<process_fx::FxOwners>().is_some() {
+        world
+            .resource_mut::<process_fx::FxOwners>()
+            .reset_race(ids, seed, rain_on_start, route)?;
+    }
+    let model = crate::world_scene::get_native_model_mut(world, view)
+        .ok_or_else(|| error("Stale effect view"))?;
+    if let Some(config) = model.instance.effects.as_mut() {
+        config.reset(time);
+        if let Some(environment) = config.environment.as_mut() {
+            environment.flash = route.flash;
+            environment.camera_surface.clear();
+            environment.camera_offset = [0.; 3];
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn environment_evidence(
     instance: &super::SceneInstance,
     submitted: impl Fn(usize) -> u32,

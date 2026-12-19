@@ -211,8 +211,8 @@ impl FinishPresentation {
         self.results_presented && lifecycle_complete && cue_complete
     }
 
-    pub fn can_dismiss(&self, outputs_ready: bool) -> bool {
-        self.results_presented && outputs_ready
+    pub fn can_dismiss(&self, lifecycle_complete: bool, outputs_ready: bool) -> bool {
+        self.results_presented && lifecycle_complete && outputs_ready
     }
 }
 

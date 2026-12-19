@@ -17,5 +17,5 @@ pub use audio::{
 };
 pub use bootstrap::BootstrappedRace;
 pub use engine::RaceEngine;
-pub use session::{action, FrameObservation, FrameRevision, InputEdge, NativeSession};
+pub use session::{action, FrameObservation, FrameRevision, InputEdge, NativeSession, TimedInputEdge};
 pub use world::{VideoSettings, WorldScene};
