@@ -480,7 +480,8 @@ impl NormalRaceFrame {
             instruments,
             capabilities.race_hud &&
                 finish.is_some_and(|frame| frame.stage == FinishStage::Finish),
-            actions == ActionWindows::Visible,
+            actions == ActionWindows::Visible
+                && matches!(stage, FrameStage::Ready | FrameStage::Driving | FrameStage::Paused),
         );
         Self { stage, hud, passes, hud_layers, world: None }
     }

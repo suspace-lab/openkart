@@ -2501,13 +2501,14 @@ mod tests {
             let result = results_from_actions(actions);
             input.results = result.or(input.results);
             let pose = rider.advance(now as u32, None);
-            if frame == 60 {
+            let finish_elapsed_ms = now - finish_time;
+            if finish_elapsed_ms == 6_200. {
                 assert_eq!(
                     pose,
                     (12, 22.),
                     "alternate finish motion still runs after six seconds"
                 );
-            } else if frame == 64 {
+            } else if finish_elapsed_ms == 6_400. {
                 assert_eq!(
                     pose,
                     (3, 10.),
@@ -2525,7 +2526,7 @@ mod tests {
                 saw_results = true;
             }
             lifecycle_complete |= actions.chunks_exact(5).any(|action| action[0] == 14.);
-            assert_eq!(lifecycle_complete, frame == 81);
+            assert_eq!(lifecycle_complete, finish_elapsed_ms > 8_000.);
             audio.update(&AudioFrame {
                 phase: input.phase,
                 finished: true,

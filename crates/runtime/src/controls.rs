@@ -445,12 +445,27 @@ impl ResolvedControls {
                 .cloned()
                 .unwrap_or_else(ControlProfile::default_profile);
             let mut profile = base;
+            let mut explicit_keys = HashSet::new();
             for action in ACTIONS {
                 let Some(binding) = raw_binding(raw, action) else {
                     continue;
                 };
                 let canonical = canonicalize_binding(name, action, binding)?;
+                explicit_keys.extend(canonical.tokens().into_iter().map(str::to_owned));
                 profile.set(action, canonical);
+            }
+            // Explicit bindings in older profiles take priority over newly added defaults.
+            for action in ["reorder", "instant"] {
+                if raw_binding(raw, action).is_none() {
+                    let available = profile
+                        .binding(action)
+                        .tokens()
+                        .into_iter()
+                        .filter(|key| !explicit_keys.contains(*key))
+                        .map(str::to_owned)
+                        .collect();
+                    profile.set(action, KeyBinding::from_canonical(available));
+                }
             }
             ControlBindings::from_profile_named(&profile, name)?;
             profiles.insert(name.to_owned(), profile);

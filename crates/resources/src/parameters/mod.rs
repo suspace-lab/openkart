@@ -418,7 +418,7 @@ pub fn apply(operation: &str, input: &Value) -> Result<Value> {
             out["suspensionSpring"] = spring.into();
             out["suspensionPositiveDamping"] = 0.into();
             out["suspensionNegativeDamping"] = rounded(spring * 0.20000000298023224).into();
-            out["chargerEnabled"] = (driving_grade == 9.).into();
+            out["chargerEnabled"] = (grade == 9.).into();
             out["dualBoosterEnabled"] = (driving_grade > 6.).into();
             let extended = p["useExtendedAfterBooster"]
                 .as_f64()

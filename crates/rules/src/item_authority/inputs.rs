@@ -468,7 +468,7 @@ mod tests {
             (7.0, "p1141-later"),
             (9.0, "p1141-later"),
         ] {
-            let out = mapped(Some(7.0), false, false, "p3553", grade);
+            let out = mapped(Some(grade), false, false, "p3553", 7.0);
             assert_eq!(out["inputProfile"], serde_json::json!(expected), "grade {grade}");
         }
     }

@@ -137,7 +137,7 @@ fn config_init_show_path_round_trip_and_force_overwrite() {
     assert_eq!(video.antialiasing.as_str(), "fxaa");
     assert!(loaded.audio.bgm_enabled);
     assert!(loaded.audio.fx_enabled);
-    assert!(loaded.audio.road_sound);
+    assert!(!loaded.audio.road_sound);
     assert_eq!(loaded.audio, AudioConfig::default());
     assert_eq!(loaded.controls.active, "wasd");
     assert!(loaded.controls.profiles.contains_key("default"));

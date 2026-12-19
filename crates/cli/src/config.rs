@@ -799,6 +799,8 @@ mod tests {
         assert!(bindings.drift.contains(&winit_key("ShiftLeft")));
         assert!(bindings.drift.contains(&winit_key("ShiftRight")));
         assert!(bindings.boost.contains(&winit_key("Space")));
+        assert_eq!(bindings.reorder, [winit_key("AltRight")].into());
+        assert_eq!(bindings.instant, [winit_key("KeyX")].into());
     }
 
     fn winit_key(name: &str) -> openkart_runtime::KeyCode {
