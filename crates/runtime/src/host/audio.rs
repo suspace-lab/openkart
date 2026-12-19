@@ -655,30 +655,14 @@ impl AudioBank {
                 bank.clips.insert(kind, clip);
             }
         }
-        let engine_path = |name: &str| format!("sound_/fx/kart/engine_{engine}/{name}.ogg");
-        let common_path = |name: &str| format!("sound_/fx/kart/engine_common/{name}.ogg");
-        let effects = [
-            (ClipKind::Boost(1), "boosterStart", true),
-            (ClipKind::Boost(2), "boosterDrift", true),
-            (ClipKind::Boost(3), "booster", true),
-            (ClipKind::Boost(13), "boosterZone", true),
-            (ClipKind::Boost(14), "boosterJumpZone", true),
-            (ClipKind::Boost(15), "boosterDelivery", booster_delivery),
-            (ClipKind::Boost(18), "boosterPlay", true),
-            (ClipKind::DualReady, "dualBoosterReady", grade >= 7),
-            (ClipKind::DualBoost, "dualBooster", grade >= 7),
-            (ClipKind::Charger, "charger", grade == 9),
-            (ClipKind::Exceed, "exceed", grade >= 8),
-        ];
-        for (kind, name, _) in effects.into_iter().filter(|(_, _, enabled)| *enabled) {
-            let selected =
-                find_fixed(&entries, &[&engine_path(name), &common_path(name)]).or_else(|| {
-                    (kind == ClipKind::Boost(1))
-                        .then(|| paths.boost.clone())
-                        .flatten()
-                });
-            if let Some(clip) = selected.and_then(|path| load_clip(client, &path, &mut bank.issues))
-            {
+        for (kind, _, path) in vehicle_audio_paths(
+            &entries,
+            engine,
+            grade,
+            booster_delivery,
+            paths.boost.as_deref(),
+        ) {
+            if let Some(clip) = path.and_then(|path| load_clip(client, &path, &mut bank.issues)) {
                 bank.clips.insert(kind, clip);
             }
         }
@@ -1488,6 +1472,67 @@ pub fn resolve_audio_paths(
         road_config: find_fixed(entries, &[ROAD_CONFIG_PATH, "sound_/fx/road/road.xml"]),
         road_sounds: BTreeMap::new(),
     }
+}
+
+fn vehicle_audio_paths<'a>(
+    entries: &'a [String],
+    engine: &'a str,
+    grade: u16,
+    booster_delivery: bool,
+    boost_fallback: Option<&'a str>,
+) -> impl Iterator<Item = (ClipKind, &'static str, Option<String>)> + use<'a> {
+    let engine_path = move |name: &str| format!("sound_/fx/kart/engine_{engine}/{name}.ogg");
+    let common_path = |name: &str| format!("sound_/fx/kart/engine_common/{name}.ogg");
+    let effects = [
+        (ClipKind::Boost(1), "boosterStart", true),
+        (ClipKind::Boost(2), "boosterDrift", true),
+        (ClipKind::Boost(3), "booster", true),
+        (ClipKind::Boost(13), "boosterZone", true),
+        (ClipKind::Boost(14), "boosterJumpZone", true),
+        (ClipKind::Boost(15), "boosterDelivery", booster_delivery),
+        (ClipKind::Boost(18), "boosterPlay", true),
+        (ClipKind::DualReady, "dualBoosterReady", grade >= 7),
+        (ClipKind::DualBoost, "dualBooster", grade >= 7),
+        (ClipKind::Charger, "charger", grade == 9),
+        (ClipKind::Exceed, "exceed", grade >= 8),
+    ];
+    effects
+        .into_iter()
+        .filter(|(_, _, enabled)| *enabled)
+        .map(move |(kind, name, _)| {
+            let selected = find_fixed(entries, &[&engine_path(name), &common_path(name)])
+                .or_else(|| {
+                    (kind == ClipKind::Boost(1))
+                        .then(|| boost_fallback.map(str::to_owned))
+                        .flatten()
+                });
+            (kind, name, selected)
+        })
+}
+
+#[cfg(test)]
+pub(super) fn vehicle_audio_snapshot(
+    entries: &[String],
+    engine: &str,
+    grade: u16,
+) -> impl Iterator<Item = (&'static str, Option<String>)> {
+    let fallback = find_fixed(
+        entries,
+        &[BOOST_SOUND_PATH, "sound_/fx/kart/engine_common/booster.ogg"],
+    );
+    std::iter::once(("motor", find_engine_motor(entries, engine)))
+        .chain(vehicle_audio_paths(entries, engine, grade, true, fallback.as_deref())
+            .map(|(_, name, path)| (name, path)))
+        .collect::<Vec<_>>()
+        .into_iter()
+}
+
+#[cfg(test)]
+pub(super) fn verify_vehicle_audio(client: &mut Client<'_>, path: &str) -> Result<(), String> {
+    let mut issues = Vec::new();
+    load_clip(client, path, &mut issues)
+        .map(|_| ())
+        .ok_or_else(|| format!("{path}: {}", issues.join(", ")))
 }
 
 fn find_engine_motor(entries: &[String], engine: &str) -> Option<String> {

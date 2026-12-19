@@ -229,6 +229,39 @@ pub fn driver_assembly_snapshot(
     Ok(assembly.config)
 }
 
+/// Runs local driver assembly on the CPU and returns the resulting actor configuration,
+/// including kart animation, linked rider transitions and the rider mount visibility.
+#[cfg(feature = "test-fixtures")]
+pub fn driver_vehicle_snapshot(
+    kart: &resources::ResourceAsset,
+    character: &resources::ResourceAsset,
+    clips: &[&resources::ResourceAsset],
+    motions: &[[i32; 5]],
+    options: &DriverActorOptions,
+    animation: (&crate::race_vehicle::KartAnimationPlan, &[resources::ResourceAsset]),
+    linked: Option<&DriverLinkedCharacter<'_>>,
+) -> Result<serde_json::Value, RuntimeError> {
+    let assembly = assemble_driver(
+        kart,
+        character,
+        clips,
+        motions,
+        [1, 2, 3, 4],
+        options,
+        Some(animation),
+        None,
+        None,
+        linked,
+    )?;
+    let rider = assembly.config["models"][1]["nodes"][0][1]
+        .as_u64()
+        .ok_or_else(|| RuntimeError::message("Rider root omitted from assembly"))? as usize;
+    let mount = assembly.skeleton[1 + rider * 19] as usize;
+    let mut config = assembly.config;
+    config["riderMountVisible"] = (assembly.skeleton[2 + mount * 19] != 0.).into();
+    Ok(config)
+}
+
 impl BevyGpuReplacement {
     /// Creates a replacement device for the supplied owned window, typically an
     /// `Arc<winit::window::Window>`. Call after retiring the lost device.

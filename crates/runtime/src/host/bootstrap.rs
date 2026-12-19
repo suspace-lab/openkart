@@ -2429,11 +2429,7 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
     let grade = engine_grade;
     let tachometer_type = presentation["tachometerType"].as_str().unwrap_or_default();
     let tachometer_name = presentation["tachometerName"].as_str().unwrap_or_default();
-    let tachometer = openkart_race_hud::tachometer::template(
-        tachometer_type,
-        tachometer_name,
-        driving_grade as u16,
-    );
+    let tachometer = vehicle_tachometer(&presentation, driving_grade as u16);
     let dashboard_faces = (tachometer_type == "NineTacho")
         .then(|| openkart_race_hud::tachometer::nine_face_textures(tachometer_name))
         .flatten();
@@ -3369,6 +3365,14 @@ pub(super) fn race_pet_models(
                 .filter(|_| display.flying_follower),
         )
     })
+}
+
+pub(super) fn vehicle_tachometer(presentation: &Value, grade: u16) -> Option<String> {
+    openkart_race_hud::tachometer::template(
+        presentation["tachometerType"].as_str().unwrap_or_default(),
+        presentation["tachometerName"].as_str().unwrap_or_default(),
+        grade,
+    )
 }
 
 #[cfg(test)]
