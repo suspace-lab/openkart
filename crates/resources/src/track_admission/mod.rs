@@ -311,7 +311,9 @@ pub fn runtime_features_for_track(graph: &AssetGraph, mode: &str, track_id: &str
             continue;
         }
         let map_kind = match property.movable_type {
-            Some("banana" | "mine" | "waterMine") if shared(mode) => property.movable_type,
+            Some("banana" | "mine" | "mineHidden" | "waterMine") if shared(mode) => {
+                property.movable_type
+            }
             Some("forceZone") if factory_track && shared(mode) => property.movable_type,
             _ => None,
         };

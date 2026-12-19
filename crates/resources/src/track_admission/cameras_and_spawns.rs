@@ -169,6 +169,8 @@ pub(super) fn admit_object<'a>(
                         reason: "lte-coin-runtime-admitted",
                     },
                 )
+            } else if mode == "time-attack" {
+                omitted(base, "time-attack-coin-omission")
             } else {
                 blocked(base, "lucci-lifecycle-unclosed")
             }

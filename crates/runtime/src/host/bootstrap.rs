@@ -2593,6 +2593,7 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
             "waterMine" => 2.,
             "mine" => 3.,
             "forceZone" => 4.,
+            "mineHidden" => 5.,
             _ => return Err(format!("unsupported admitted map item {kind}")),
         };
         let root = descriptor["renderRootObjectId"]

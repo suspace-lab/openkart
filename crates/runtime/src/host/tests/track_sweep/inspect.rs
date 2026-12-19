@@ -256,6 +256,22 @@ pub(super) fn scan(
     if !boot.spawn_position.iter().all(|v| v.is_finite()) {
         track.issue("start", "invalid assembled spawn position");
     }
+    if client.is_p3563()
+        && id == "abyss_I02"
+        && (boot.map_items.len() != 7
+            || boot.map_items.iter().any(|item| {
+                item.radius != Some(2.5)
+                    || item.life[1..=3] != [60000., 2000., 1500.]
+                    || !item.models.iter().any(|(phase, model)| {
+                        *phase == 1 && model.path == "item/mine/item01_abyss.1s"
+                    })
+                    || !item.affect.as_ref().is_some_and(|(model, _)| {
+                        model.path == "item/mine/fired02_abyss.1s"
+                    })
+            }))
+    {
+        return Err("abyss_I02 did not assemble the seven authored hidden mines".into());
+    }
     // Read the route kernel buffer populated by bootstrap, including its final gate switch.
     let route_io = host
         .simulation_read(boot.session, 3, 5, 0, 120, 5)
@@ -279,15 +295,20 @@ pub(super) fn scan(
         track.references.insert(sky_path);
         scan_textures(client, &sky, &directories, track)?;
     }
-    let event_plan =
+    let mut event_plan =
         RaceTrackEventPlan::from_admission(&boot.admitted_events).map_err(|e| e.to_string())?;
+    let mut missing_event_templates = BTreeSet::new();
     for path in event_plan.paths() {
-        track.references.insert(path.to_owned());
         if let Some(file) = client.find_exact(path)? {
+            track.references.insert(path.to_owned());
             let event = ResourceAsset::new("track", &file.bytes).map_err(|e| e.to_string())?;
             scan_textures(client, &event, &[TRACK_EVENT_TEXTURE_ROOT.into()], track)?;
+        } else {
+            missing_event_templates.insert(path.clone());
+            track.issue("optional event template absent", path);
         }
     }
+    event_plan.omit_missing_templates(&missing_event_templates);
     for model in boot.map_items.iter().flat_map(|item| {
         item.models
             .iter()
@@ -352,8 +373,12 @@ pub(super) fn scan(
                     format!("lightning sound declared without a playback request: {sound}"),
                 );
             }
-            let plan = RaceCourseAudioPlan::from_admission(&boot.admitted_events, environment.rain)
-                .map_err(|e| e.to_string())?;
+            let plan = RaceCourseAudioPlan::from_admission_with_effects(
+                &boot.admitted_events,
+                environment.rain,
+                |index| event_plan.has_effect(index),
+            )
+            .map_err(|e| e.to_string())?;
             for request in plan.sounds() {
                 match request.resolve(|path| client.find_exact(path))? {
                     Some((path, _)) => {

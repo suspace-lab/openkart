@@ -382,6 +382,7 @@ pub struct WorldScene {
     crt_overlay: Option<u32>,
     has_blur: bool,
     rain_sound: bool,
+    event_effects: Vec<bool>,
     diagnostics: bool,
     frame_evidence: Option<serde_json::Value>,
     ghost: Vec<WorldGhost>,
@@ -616,29 +617,34 @@ impl WorldScene {
             }
         }
 
-        let track_event_plan =
+        let mut track_event_plan =
             RaceTrackEventPlan::from_admission(&boot.admitted_events).map_err(msg)?;
         let mut event_templates = Vec::new();
-        let mut missing_templates = BTreeSet::new();
+        let mut missing_models = BTreeSet::new();
+        let mut missing_textures = BTreeSet::new();
         for path in track_event_plan.paths() {
-            let file = uploader
-                .client
-                .find_exact(path)?
-                .ok_or_else(|| format!("Missing track event template {path}"))?;
+            let Some(file) = uploader.client.find_exact(path)? else {
+                missing_models.insert(path.clone());
+                continue;
+            };
             let asset = ResourceAsset::new("track", &file.bytes)
                 .map_err(|error| format!("{path}: {error}"))?;
             let bindings = uploader.scene_bindings(
                 &asset,
                 &[TRACK_EVENT_TEXTURE_ROOT.into()],
-                &mut missing_templates,
+                &mut missing_textures,
             )?;
             event_templates.push((asset, bindings));
         }
-        if !missing_templates.is_empty() {
+        if !missing_textures.is_empty() {
             return Err(format!(
-                "Missing track event template textures {missing_templates:?}"
+                "Missing track event template textures {missing_textures:?}"
             ));
         }
+        track_event_plan.omit_missing_templates(&missing_models);
+        let event_effects = (0..boot.admitted_events.len())
+            .map(|index| track_event_plan.has_effect(index))
+            .collect();
         let track_event_bank = uploader
             .renderer
             .map_race_event_templates(
@@ -1269,6 +1275,7 @@ impl WorldScene {
             crt_overlay: None,
             has_blur,
             rain_sound: environment.rain,
+            event_effects,
             diagnostics,
             frame_evidence: None,
             ghost: world_ghost,
@@ -1580,11 +1587,13 @@ impl WorldScene {
         ),
         String,
     > {
-        let plan = openkart_renderer::race_course_audio::RaceCourseAudioPlan::from_admission(
-            admitted,
-            self.rain_sound,
-        )
-        .map_err(msg)?;
+        let plan =
+            openkart_renderer::race_course_audio::RaceCourseAudioPlan::from_admission_with_effects(
+                admitted,
+                self.rain_sound,
+                |index| self.event_effects[index],
+            )
+            .map_err(msg)?;
         Ok((self.view, plan))
     }
 
