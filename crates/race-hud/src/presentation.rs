@@ -94,6 +94,15 @@ pub struct PauseButtons {
 }
 
 impl PauseButtons {
+    pub fn node(self, intent: PauseIntent) -> Option<u32> {
+        match intent {
+            PauseIntent::Resume => self.resume,
+            PauseIntent::Retry => self.retry,
+            PauseIntent::Leave => self.leave,
+            _ => None,
+        }
+    }
+
     pub fn intent(self, node: u32) -> Option<PauseIntent> {
         [
             (self.resume, PauseIntent::Resume),
@@ -106,6 +115,26 @@ impl PauseButtons {
 
     pub fn contains(self, node: u32) -> bool {
         self.intent(node).is_some()
+    }
+
+    /// Move through the authored pause actions in visual order: retry, leave,
+    /// then the caption's resume button. Direction selects which way to cycle.
+    pub fn next_focus(self, current: Option<PauseIntent>, direction: i8) -> Option<PauseIntent> {
+        let actions = [PauseIntent::Retry, PauseIntent::Leave, PauseIntent::Resume]
+            .into_iter()
+            .filter(|intent| self.node(*intent).is_some())
+            .collect::<Vec<_>>();
+        if actions.is_empty() {
+            return None;
+        }
+        let index = current
+            .and_then(|focus| actions.iter().position(|action| *action == focus))
+            .map(|index| {
+                (index as isize + isize::from(direction)).rem_euclid(actions.len() as isize)
+                    as usize
+            })
+            .unwrap_or_else(|| if direction < 0 { actions.len() - 1 } else { 0 });
+        Some(actions[index])
     }
 }
 
@@ -136,12 +165,57 @@ pub struct PausePointer {
 }
 
 impl PausePointer {
+    pub fn pressed(&self) -> Option<PauseIntent> {
+        self.pressed
+    }
+
     pub fn press(&mut self, hit: Option<PauseIntent>) {
         self.pressed = hit;
     }
 
     pub fn release(&mut self, hit: Option<PauseIntent>) -> Option<PauseIntent> {
         self.pressed.take().filter(|pressed| Some(*pressed) == hit)
+    }
+}
+
+#[derive(Default)]
+pub struct PauseKeyboard {
+    focused: Option<PauseIntent>,
+    pressed: Option<PauseIntent>,
+}
+
+impl PauseKeyboard {
+    pub fn focused(&self) -> Option<PauseIntent> {
+        self.focused
+    }
+
+    pub fn pressed(&self) -> Option<PauseIntent> {
+        self.pressed
+    }
+
+    pub fn select(&mut self, focus: Option<PauseIntent>) {
+        if self.focused != focus {
+            self.pressed = None;
+        }
+        self.focused = focus;
+    }
+
+    /// Start the visual pressed state for the focused action. Activation is
+    /// returned only by `release`, so holding Enter/Space never fires early.
+    pub fn press(&mut self) -> Option<PauseIntent> {
+        self.pressed = self.focused;
+        self.pressed
+    }
+
+    pub fn release(&mut self) -> Option<PauseIntent> {
+        self.pressed
+            .take()
+            .filter(|pressed| Some(*pressed) == self.focused)
+    }
+
+    pub fn cancel(&mut self) {
+        self.focused = None;
+        self.pressed = None;
     }
 }
 
@@ -300,6 +374,38 @@ mod tests {
             Some(PauseIntent::Resume)
         );
         assert_eq!(pointer.release(bindings.intent(5)), None);
+    }
+
+    #[test]
+    fn pause_keyboard_focus_cycles_and_activates_only_on_release() {
+        let buttons = PauseButtons {
+            resume: Some(1),
+            retry: Some(2),
+            leave: Some(3),
+        };
+        assert_eq!(buttons.next_focus(None, 1), Some(PauseIntent::Retry));
+        assert_eq!(
+            buttons.next_focus(Some(PauseIntent::Retry), 1),
+            Some(PauseIntent::Leave)
+        );
+        assert_eq!(
+            buttons.next_focus(Some(PauseIntent::Retry), -1),
+            Some(PauseIntent::Resume)
+        );
+
+        let mut keyboard = PauseKeyboard::default();
+        keyboard.select(Some(PauseIntent::Retry));
+        assert_eq!(keyboard.press(), Some(PauseIntent::Retry));
+        assert_eq!(keyboard.pressed(), Some(PauseIntent::Retry));
+        assert_eq!(keyboard.release(), Some(PauseIntent::Retry));
+        assert_eq!(keyboard.pressed(), None);
+
+        keyboard.press();
+        keyboard.select(Some(PauseIntent::Leave));
+        assert_eq!(keyboard.pressed(), None);
+        assert_eq!(keyboard.release(), None);
+        keyboard.cancel();
+        assert_eq!(keyboard.focused(), None);
     }
 
     #[test]

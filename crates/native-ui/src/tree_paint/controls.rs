@@ -99,6 +99,7 @@ impl PaintState {
         if n.is("selected") || pressed == n.id {
             2
         } else if hover == n.id
+            || n.presentation.button && focus == n.id
             || n.is("nativeChoiceFocus")
             || n.is("nativeMenuItem") && focus == n.id
         {
@@ -710,5 +711,42 @@ impl PaintState {
             barriers.push(barrier(2, matrix));
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod pause_button_state_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn state_button_uses_original_normal_focus_press_and_disabled_frames() {
+        let button = Node::parse(&json!({
+            "id": 17,
+            "kind": "StateButton",
+            "attrs": [["iconSet", "btn_singleAgain@zz"]],
+            "children": [],
+            "meta": {"button": true, "action": true}
+        }))
+        .unwrap();
+        let paint = PaintState::default();
+
+        assert_eq!(paint.state(&button, [0, 0, 0]), 0);
+        assert_eq!(PaintState::icon_token(&button, 0).as_deref(), Some("btn_singleAgain_1@zz"));
+        assert_eq!(paint.state(&button, [0, 0, 17]), 1);
+        assert_eq!(PaintState::icon_token(&button, 1).as_deref(), Some("btn_singleAgain_2@zz"));
+        assert_eq!(paint.state(&button, [17, 17, 0]), 2);
+        assert_eq!(PaintState::icon_token(&button, 2).as_deref(), Some("btn_singleAgain_3@zz"));
+
+        let disabled = Node::parse(&json!({
+            "id": 17,
+            "kind": "StateButton",
+            "attrs": [["iconSet", "btn_singleAgain@zz"], ["enable", "false"]],
+            "children": [],
+            "meta": {"button": true, "action": true}
+        }))
+        .unwrap();
+        assert_eq!(paint.state(&disabled, [0, 0, 17]), 3);
+        assert_eq!(PaintState::icon_token(&disabled, 3).as_deref(), Some("btn_singleAgain_4@zz"));
     }
 }

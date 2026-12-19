@@ -15,7 +15,7 @@ use crate::{
     AudioConfig,
 };
 use openkart_race_hud::finish::FinishStage;
-use openkart_race_hud::presentation::{PauseCommand, PauseIntent, PausePointer};
+use openkart_race_hud::presentation::{PauseCommand, PauseIntent, PauseKeyboard, PausePointer};
 use openkart_renderer::{
     race_display_handoff::{
         FixedRaceDraw, NormalRaceDisplay, RaceBackdrop, RaceDisplayAction, RaceDisplayEvent,
@@ -96,6 +96,8 @@ pub(super) fn run(
         ghost_recorder: None,
         pointer: None,
         pause_pointer: PausePointer::default(),
+        pause_keyboard: PauseKeyboard::default(),
+        pause_key: None,
         failure: None,
         display_title: None,
         painted_notice: None,
@@ -245,6 +247,8 @@ struct Desktop {
     ghost_recorder: Option<BestRecorder>,
     pointer: Option<[f64; 2]>,
     pause_pointer: PausePointer,
+    pause_keyboard: PauseKeyboard,
+    pause_key: Option<KeyCode>,
     failure: Option<String>,
     display_title: Option<(Option<&'static str>, Option<RaceDisplayPrompt>)>,
     painted_notice: Option<(
@@ -490,6 +494,85 @@ fn display_event(
 }
 
 impl Desktop {
+    fn pause_menu_open(&self) -> bool {
+        self.session
+            .as_ref()
+            .is_some_and(|session| session.last.phase == 5 && !session.last.finished)
+    }
+
+    fn set_pause_ui_interaction(
+        &mut self,
+        hover: Option<PauseIntent>,
+        pressed: Option<PauseIntent>,
+        focus: Option<PauseIntent>,
+    ) {
+        if let Some(world) = &mut self.world {
+            world.set_pause_interaction(hover, pressed, focus);
+        }
+    }
+
+    fn pause_menu_key(
+        &mut self,
+        key: KeyCode,
+        state: ElementState,
+        repeat: bool,
+    ) -> Result<Option<Outcome>, String> {
+        if state == ElementState::Pressed {
+            if repeat {
+                return Ok(None);
+            }
+            if key == KeyCode::Escape {
+                return self.pause_input(PauseIntent::Escape);
+            }
+            let direction = match key {
+                KeyCode::ArrowLeft | KeyCode::ArrowUp => Some(-1),
+                KeyCode::ArrowRight | KeyCode::ArrowDown => Some(1),
+                _ => None,
+            };
+            if let Some(direction) = direction {
+                let next = self.world.as_ref().and_then(|world| {
+                    world.next_pause_focus(self.pause_keyboard.focused(), direction)
+                });
+                self.pause_key = None;
+                self.pause_keyboard.select(next);
+                self.pause_pointer.press(None);
+                self.set_pause_ui_interaction(None, None, next);
+                if let Some(window) = &self.window {
+                    window.request_redraw();
+                }
+                return Ok(None);
+            }
+            if matches!(key, KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space)
+                && self.pause_keyboard.press().is_some()
+            {
+                self.pause_key = Some(key);
+                self.pause_pointer.press(None);
+                self.set_pause_ui_interaction(
+                    None,
+                    self.pause_keyboard.pressed(),
+                    self.pause_keyboard.focused(),
+                );
+                if let Some(window) = &self.window {
+                    window.request_redraw();
+                }
+            }
+            return Ok(None);
+        }
+
+        if self.pause_key == Some(key) {
+            self.pause_key = None;
+            let intent = self.pause_keyboard.release();
+            self.set_pause_ui_interaction(None, None, self.pause_keyboard.focused());
+            if let Some(window) = &self.window {
+                window.request_redraw();
+            }
+            if let Some(intent) = intent {
+                return self.pause_input(intent);
+            }
+        }
+        Ok(None)
+    }
+
     fn pause_input(&mut self, intent: PauseIntent) -> Result<Option<Outcome>, String> {
         let plan = self.display.plan();
         if !plan.input_active
@@ -514,6 +597,9 @@ impl Desktop {
         if command.is_some() {
             self.input.clear_for_reset();
             self.pause_pointer.press(None);
+            self.pause_keyboard.cancel();
+            self.pause_key = None;
+            self.set_pause_ui_interaction(None, None, None);
             if command == Some(PauseCommand::Retry) {
                 self.audio_reset_pending = true;
                 self.settlement_complete = false;
@@ -557,6 +643,9 @@ impl Desktop {
         if !update.plan.input_active {
             self.input.clear_for_reset();
             self.pause_pointer.press(None);
+            self.pause_keyboard.cancel();
+            self.pause_key = None;
+            self.set_pause_ui_interaction(None, None, None);
         }
         if update.suspend_input {
             if let Some(session) = self.session.as_mut() {
@@ -1596,11 +1685,37 @@ impl ApplicationHandler for Desktop {
                 .map(|()| None),
             WindowEvent::CursorMoved { position, .. } => {
                 self.pointer = Some([position.x, position.y]);
-                Ok(None)
+                (|| {
+                    if self.pause_menu_open() && self.display.plan().input_active {
+                        let hit = match (&self.world, &mut self.session, self.pointer) {
+                            (Some(world), Some(session), Some(pointer)) => {
+                                world.pause_hit(&mut session.engine, pointer)?
+                            }
+                            _ => None,
+                        };
+                        if self.pause_pointer.pressed().is_some_and(|pressed| Some(pressed) != hit) {
+                            self.pause_pointer.press(None);
+                        }
+                        let pressed = self.pause_pointer.pressed();
+                        self.pause_keyboard.cancel();
+                        self.pause_key = None;
+                        self.set_pause_ui_interaction(hit, pressed, None);
+                        if let Some(window) = &self.window {
+                            window.request_redraw();
+                        }
+                    }
+                    Ok(None)
+                })()
             }
             WindowEvent::CursorLeft { .. } => {
                 self.pointer = None;
                 self.pause_pointer.press(None);
+                self.pause_keyboard.cancel();
+                self.pause_key = None;
+                self.set_pause_ui_interaction(None, None, None);
+                if let Some(window) = &self.window {
+                    window.request_redraw();
+                }
                 Ok(None)
             }
             WindowEvent::MouseInput {
@@ -1617,10 +1732,20 @@ impl ApplicationHandler for Desktop {
                     }
                     _ => None,
                 };
+                self.pause_keyboard.cancel();
+                self.pause_key = None;
                 if state == ElementState::Pressed {
                     self.pause_pointer.press(hit);
-                } else if let Some(intent) = self.pause_pointer.release(hit) {
-                    return self.pause_input(intent);
+                    self.set_pause_ui_interaction(hit, hit, None);
+                } else {
+                    let intent = self.pause_pointer.release(hit);
+                    self.set_pause_ui_interaction(hit, None, None);
+                    if let Some(intent) = intent {
+                        return self.pause_input(intent);
+                    }
+                }
+                if let Some(window) = &self.window {
+                    window.request_redraw();
                 }
                 Ok(None)
             })(),
@@ -1668,6 +1793,9 @@ impl ApplicationHandler for Desktop {
                     return;
                 }
                 match event.state {
+                    ElementState::Pressed if self.pause_menu_open() && plan.prompt.is_none() => {
+                        self.pause_menu_key(key, event.state, event.repeat)
+                    }
                     ElementState::Pressed => {
                         if self
                             .session
@@ -1724,6 +1852,9 @@ impl ApplicationHandler for Desktop {
                             }
                             Ok(None)
                         }
+                    }
+                    ElementState::Released if self.pause_menu_open() && plan.prompt.is_none() => {
+                        self.pause_menu_key(key, event.state, event.repeat)
                     }
                     ElementState::Released => {
                         self.input.release(key, event_at_ms);

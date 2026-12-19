@@ -138,6 +138,7 @@ struct UiHud {
     resolved_keys: BTreeMap<String, Value>,
     version: u32,
     barriers: u32,
+    pause_interaction: [u32; 3],
     hud: RaceHud,
     presentation_nodes: HudPresentationNodes,
     pause_buttons: PauseButtons,
@@ -234,6 +235,29 @@ impl HudRenderer {
 
     pub(crate) fn has_pause_menu(&self) -> bool {
         self.ui.as_ref().is_some_and(|ui| ui.presentation_nodes.pause.is_some())
+    }
+
+    pub(crate) fn set_pause_interaction(
+        &mut self,
+        hover: Option<PauseIntent>,
+        pressed: Option<PauseIntent>,
+        focus: Option<PauseIntent>,
+    ) {
+        let Some(ui) = &mut self.ui else { return };
+        let node = |intent: Option<PauseIntent>| {
+            intent
+                .and_then(|intent| ui.pause_buttons.node(intent))
+                .unwrap_or(0)
+        };
+        ui.pause_interaction = [node(hover), node(pressed), node(focus)];
+    }
+
+    pub(crate) fn next_pause_focus(
+        &self,
+        current: Option<PauseIntent>,
+        direction: i8,
+    ) -> Option<PauseIntent> {
+        self.ui.as_ref()?.pause_buttons.next_focus(current, direction)
     }
 
     pub(crate) fn pause_hit(&self, renderer: &mut BevyRenderer, [x, y]: [f64; 2]) -> Result<Option<PauseIntent>, String> {

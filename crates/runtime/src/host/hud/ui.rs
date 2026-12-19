@@ -527,6 +527,7 @@ pub(super) fn load_ui_hud(
         resolved_keys: BTreeMap::new(),
         version: 0,
         barriers: 0,
+        pause_interaction: [0; 3],
         hud,
         presentation_nodes: doc.presentation_nodes,
         pause_buttons: doc.pause_buttons,
@@ -887,10 +888,15 @@ impl UiHud {
         let fonts = &self.fonts;
         let uploaded_images = &mut self.uploaded_images;
         let resolved_keys = &mut self.resolved_keys;
+        let interaction = if presentation.pause_menu_visible {
+            self.pause_interaction
+        } else {
+            [0; 3]
+        };
 
         let (version, barriers) = run_request_convergence(MAX_REQUEST_ROUNDS, || {
             let status = renderer
-                .ui_tree_frame(tree_id, presentation.timing.time_ms, &frame, &[0, 0, 0], &[])
+                .ui_tree_frame(tree_id, presentation.timing.time_ms, &frame, &interaction, &[])
                 .map_err(msg)?;
             let version = status.get(1).copied().unwrap_or(0.0) as u32;
             let pending = status.get(2).copied().unwrap_or(0.0) as usize;
