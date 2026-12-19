@@ -2,56 +2,188 @@
 
 **English** | [简体中文](README.zh-CN.md)
 
-OpenKart is a pure-Rust, cross-platform kart racing engine and CLI. The
-desktop runner and CLI are built as a single native executable. Rendering uses
-Metal on macOS, Direct3D 12 (DX12) or Vulkan on Windows, and Vulkan on Linux.
+OpenKart is a pure-Rust, cross-platform kart racing engine and CLI. The desktop
+runner and CLI are built as a single native executable (Metal on macOS,
+Direct3D 12 or Vulkan on Windows, Vulkan on Linux).
 
 This repository contains only engine source code, synthetic test fixtures, and
-documentation. To run a race, point `--client` at an existing local `Data`
-directory you have the right to use.
+documentation. OpenKart uses a **Bring Your Own Assets (BYOA)** model: it never
+ships game content, and reads your own local `Data` directory read-only.
 
-## Quickstart
+## Player Quick Start
 
-After installing the executable, save your local pack path, list the available
-assets, and select a track, kart, and character.
+> **Important:** OpenKart is currently a CLI-launched desktop app without a
+> built-in GUI menu. Double-clicking `openkart.exe` or `openkart` directly only
+> prints CLI help and exits—follow the steps below to configure once and launch
+> cleanly.
 
-```sh
-# Save the pack path to ~/.openkart/config.yaml
-openkart config init --client /path/to/Data
+### 1. Download
 
-# List assets in the pack
-openkart list tracks
-openkart list karts
-openkart list characters
+- **Current status:** No prebuilt release has been published on GitHub Releases
+  yet (the first `v*` release is pending).
+- **Available right now:** [Build from source](#build-from-source) with Rust
+  1.89+, which produces `target\release\openkart.exe` (Windows) or
+  `target/release/openkart` (macOS / Linux).
+- **Once the first `v*` release is published:** Open the repository's **GitHub
+  Releases** page (see [`.github/workflows/release.yml`](.github/workflows/release.yml))
+  and download the archive for your platform plus `SHA256SUMS.txt`:
 
-# Use IDs or localized display names from the lists
-openkart run --track YOUR_TRACK --kart YOUR_KART --character YOUR_CHARACTER
+| Platform | Archive name | Executable inside |
+| --- | --- | --- |
+| Windows (`x86_64`) | `openkart-<version>-x86_64-pc-windows-msvc.zip` | `openkart.exe` (zip root) |
+| macOS (Apple Silicon) | `openkart-<version>-aarch64-apple-darwin.tar.gz` | `openkart-<version>-aarch64-apple-darwin/openkart` |
+| macOS (Intel) | `openkart-<version>-x86_64-apple-darwin.tar.gz` | `openkart-<version>-x86_64-apple-darwin/openkart` |
+| Linux (`x86_64`) | `openkart-<version>-x86_64-unknown-linux-gnu.tar.gz` | `openkart-<version>-x86_64-unknown-linux-gnu/openkart` |
+
+### 2. Extract
+
+- **Windows:** Right-click the `.zip` and choose **Extract All...**, or extract
+  in PowerShell (paths with spaces must be quoted):
+
+  ```powershell
+  Expand-Archive "openkart-<version>-x86_64-pc-windows-msvc.zip" -DestinationPath "C:\Games\My OpenKart"
+  cd "C:\Games\My OpenKart"
+  ```
+
+- **macOS:** Double-click the `.tar.gz` in Finder, or extract in Terminal (use
+  `x86_64-apple-darwin` on Intel Macs):
+
+  ```zsh
+  tar -xzf openkart-<version>-aarch64-apple-darwin.tar.gz
+  cd "openkart-<version>-aarch64-apple-darwin"
+  ```
+
+  *(Prebuilt macOS binaries are unsigned; if Gatekeeper blocks the first run,
+  allow `openkart` in **System Settings → Privacy & Security**.)*
+
+- **Linux:**
+
+  ```sh
+  tar -xzf openkart-<version>-x86_64-unknown-linux-gnu.tar.gz
+  cd "openkart-<version>-x86_64-unknown-linux-gnu"
+  ```
+
+*(If you built from source, run the commands below using
+`.\target\release\openkart.exe` on Windows or `./target/release/openkart` on
+macOS / Linux, or copy the binary into a folder of your choice.)*
+
+### 3. Choose your own `Data` directory
+
+Locate the local `Data` folder that **directly contains `aaa.pk`** and its
+archive files (not its parent folder and not a subfolder). OpenKart opens this
+folder read-only and never modifies your files.
+
+Always wrap paths containing spaces in double quotes `"..."`:
+
+- **Windows example:** `"C:\Program Files (x86)\My Kart Client\Data"`
+- **macOS example:** `"/Users/Shared/My Kart Client/Data"`
+- **Linux example:** `"$HOME/Games/My Kart Client/Data"`
+
+### 4. First-time setup
+
+Save your `Data` path once to the default config file
+(`%USERPROFILE%\.openkart\config.yaml` on Windows, `~/.openkart/config.yaml` on
+macOS / Linux), then inspect the tracks, karts, and characters in your pack:
+
+**Windows (PowerShell):**
+
+```powershell
+# 1) Save your local Data directory
+.\openkart.exe config init --client "C:\Program Files (x86)\My Kart Client\Data"
+
+# 2) List available tracks, karts, and characters in your pack
+.\openkart.exe list tracks
+.\openkart.exe list karts
+.\openkart.exe list characters
+
+# 3) (Optional) Save your preferred defaults (wrap names with spaces in quotes)
+.\openkart.exe config init --force --client "C:\Program Files (x86)\My Kart Client\Data" --track "YOUR_TRACK" --kart "YOUR_KART" --character "YOUR_CHARACTER"
 ```
 
-`openkart run` with no selectors uses the defaults saved in your config file and
-falls back to the first available asset of each kind when no default is set.
-This command runs a deterministic, windowless simulation with scripted
-throttle and prints a JSON summary.
+**macOS (Terminal / zsh):**
 
-```sh
-openkart run --headless --ticks 300
+```zsh
+# 1) Save your local Data directory
+./openkart config init --client "/Users/Shared/My Kart Client/Data"
+
+# 2) List available tracks, karts, and characters in your pack
+./openkart list tracks
+./openkart list karts
+./openkart list characters
+
+# 3) (Optional) Save your preferred defaults (wrap names with spaces in quotes)
+./openkart config init --force --client "/Users/Shared/My Kart Client/Data" --track "YOUR_TRACK" --kart "YOUR_KART" --character "YOUR_CHARACTER"
 ```
 
-P872 classic stock grades can use an authorized local stock JSON file.
-Without a matching entry, runs use the client baseline and cannot read or
-save best records. See the [P872 input guide](docs/p872-stock.md).
+**Linux:** Replace the `--client` path in the macOS example above with your own
+path (for example `"$HOME/Games/My Kart Client/Data"`).
+
+Both asset IDs and localized display names from `list` work as selectors. If you
+skip step 3, `openkart run` automatically picks the first available track, kart,
+and character in your pack.
+
+### 5. Launch next time (shortest command or one-click shortcut)
+
+Once configured, start a race with a single command:
+
+- **Windows:** `.\openkart.exe run` (or `openkart run` if added to `PATH`)
+- **macOS / Linux:** `./openkart run` (or `openkart run` if added to `PATH`)
+
+To switch track, kart, or character for one race without changing your saved
+config:
+
+```sh
+openkart run --track "YOUR_TRACK" --kart "YOUR_KART" --character "YOUR_CHARACTER"
+```
+
+**Optional one-click launcher (since double-clicking the binary alone only
+prints help):**
+
+- **Windows:** Save a file named `Play OpenKart.bat` in the same folder as
+  `openkart.exe`, then double-click it:
+
+  ```bat
+  @echo off
+  "%~dp0openkart.exe" run
+  if errorlevel 1 pause
+  ```
+
+- **macOS:** Save a file named `Play OpenKart.command` in the same folder as
+  `openkart`, run `chmod +x "Play OpenKart.command"` once in Terminal, then
+  double-click it in Finder:
+
+  ```sh
+  #!/bin/zsh
+  "$(dirname "$0")/openkart" run
+  ```
+
+**Default in-race controls:** Arrow keys to drive, `Shift` to drift, `Ctrl` to
+boost, `R` to restart, `Esc` to quit. See
+[Configuration and controls](tutorial/configuration.md) for WASD and custom
+keybindings.
 
 ## Runtime features
 
 - Desktop audio plays track background music (BGM) and race sound effects from
   the local pack through the system audio output.
-- Set `video.antialiasing` to `smaa` for three-pass SMAA or `fxaa` for FXAA.
+- Set `video.antialiasing` to `smaa` for three-pass SMAA or `fxaa` for FXAA
+  (or pass `--antialiasing smaa` to `config init`).
 - Use `--ghost PATH.ksv` to play a ghost replay. With `--ghost best`, the
   desktop runner loads the matching local best and saves faster completed
   recordings within the recording time limit under `~/.openkart/ghosts/`.
-- The engine reads local packs from multiple generations. It opens `aaa.pk`
-  and its archives read-only, discovers asset IDs at runtime, and displays
-  localized names when available.
+- The engine reads local packs from multiple generations. It opens `aaa.pk` and
+  its archives read-only, discovers asset IDs at runtime, and displays localized
+  names when available.
+- Deterministic, windowless simulation with scripted throttle prints a JSON
+  summary:
+
+  ```sh
+  openkart run --headless --ticks 300
+  ```
+
+- P872 classic stock grades can use an authorized local stock JSON file. Without
+  a matching entry, runs use the client baseline and cannot read or save best
+  records. See the [P872 input guide](docs/p872-stock.md).
 
 ## Documentation
 
@@ -69,31 +201,18 @@ Developer and technical reference:
 - [Development](docs/development.md): building, testing, the cleanliness gate,
   and the three-platform CI and release workflow.
 
-## Install
+## Build from source
 
-Every `v*` tag publishes native `openkart` builds to GitHub Releases:
-
-| Platform | Rust target | Archive |
-| --- | --- | --- |
-| macOS (Apple Silicon) | `aarch64-apple-darwin` | `.tar.gz` |
-| macOS (Intel) | `x86_64-apple-darwin` | `.tar.gz` |
-| Windows (x86_64) | `x86_64-pc-windows-msvc` | `.zip` |
-| Linux (x86_64) | `x86_64-unknown-linux-gnu` | `.tar.gz` |
-
-Download the archive for your platform plus `SHA256SUMS.txt`, verify the
-checksum, extract `openkart` (or `openkart.exe` on Windows), and put it on your
-`PATH`.
-
-Building from source requires Rust 1.89 or newer:
+Building from source requires Rust 1.89 or newer (see the
+[getting started guide](tutorial/getting-started.md) or
+[development guide](docs/development.md) for platform prerequisites):
 
 ```sh
 cargo build --release -p openkart-cli
 ```
 
 The release binary is `target/release/openkart`
-(`target\release\openkart.exe` on Windows). See the
-[getting started guide](tutorial/getting-started.md) for platform prerequisites
-and troubleshooting.
+(`target\release\openkart.exe` on Windows).
 
 ## Workspace
 
