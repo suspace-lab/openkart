@@ -9,6 +9,7 @@ use std::{
     fs::{self, File},
     io::Read,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 const PARAMETER_FILES: [&str; 8] = [
@@ -168,7 +169,7 @@ impl PackIndex {
 
 pub(crate) struct Client<'a> {
     directory: &'a Path,
-    manifest: serde_json::Value,
+    declared_mounts: Result<Arc<[MountInfo]>, String>,
     pack_region: String,
     index: PackIndex,
     region_override: Region,
@@ -199,7 +200,8 @@ impl<'a> Client<'a> {
         let region = pack_region(&manifest);
         Ok(Self {
             directory,
-            manifest,
+            declared_mounts: pack_mounts(&manifest)
+                .map(|rows| rows.into_iter().map(MountInfo::from).collect()),
             index: PackIndex::identify(&format!("{:x}", Sha256::digest(&data)), &region),
             pack_region: region,
             region_override,
@@ -241,7 +243,7 @@ impl<'a> Client<'a> {
         let mounts = self.mounts()?;
         let mut modern = false;
         let mut classic = false;
-        for mount in &mounts {
+        for mount in mounts.iter() {
             match layout_of_root(&mount.mount_path) {
                 Some(true) => modern = true,
                 Some(false) => classic = true,
@@ -345,11 +347,11 @@ impl<'a> Client<'a> {
             found = Some(file);
             Ok(())
         };
-        for mount in self.mounts()? {
+        for mount in self.mounts()?.iter() {
             let Some(relative) = mount_relative(&mount.mount_path, path) else {
                 continue;
             };
-            let archive = self.archive_for(&mount)?;
+            let archive = self.archive_for(mount)?;
             if archive
                 .entries()
                 .any(|entry| entry.eq_ignore_ascii_case(relative))
@@ -357,7 +359,7 @@ impl<'a> Client<'a> {
                 let bytes = archive
                     .read(relative)
                     .map_err(|error| format!("{path}: {error}"))?;
-                let source_name = mount.file_name;
+                let source_name = mount.file_name.clone();
                 insert(ExactPackFile {
                     bytes,
                     source_kind: "rho",
@@ -451,13 +453,13 @@ impl<'a> Client<'a> {
         };
         let mut out = Vec::new();
         let mounts = self.mounts()?;
-        for mount in mounts {
+        for mount in mounts.iter() {
             if !mount_relevant(&mount.mount_path, &needle) {
                 continue;
             }
             let mount_prefix = mount.mount_path.clone();
             let entries: Vec<String> = {
-                let archive = self.archive_for(&mount)?;
+                let archive = self.archive_for(mount)?;
                 archive.entries().map(str::to_owned).collect()
             };
             for entry in entries {
@@ -609,7 +611,7 @@ impl<'a> Client<'a> {
     fn find_in_mounts(&mut self, path: &str) -> Result<Option<Vec<u8>>, String> {
         let mounts = self.mounts()?;
         let mut candidates = Vec::new();
-        for mount in mounts {
+        for mount in mounts.iter() {
             let Some(relative) = mount_relative(&mount.mount_path, path) else {
                 continue;
             };
@@ -619,7 +621,7 @@ impl<'a> Client<'a> {
         let verify_owners = self.is_p2626();
         let mut found = None;
         for (mount, relative) in candidates {
-            let archive = self.archive_for(&mount)?;
+            let archive = self.archive_for(mount)?;
             if !archive
                 .entries()
                 .any(|entry| entry.eq_ignore_ascii_case(relative))
@@ -640,7 +642,7 @@ impl<'a> Client<'a> {
                     ));
                 }
             } else {
-                found = Some((bytes, mount.file_name));
+                found = Some((bytes, mount.file_name.clone()));
             }
         }
         Ok(found.map(|(bytes, _)| bytes))
@@ -694,11 +696,8 @@ impl<'a> Client<'a> {
         Ok(None)
     }
 
-    fn mounts(&self) -> Result<Vec<MountInfo>, String> {
-        Ok(pack_mounts(&self.manifest)?
-            .into_iter()
-            .map(MountInfo::from)
-            .collect())
+    fn mounts(&self) -> Result<Arc<[MountInfo]>, String> {
+        self.declared_mounts.clone()
     }
 
     fn archive_for(&mut self, mount: &MountInfo) -> Result<&mut RhoArchive, String> {
@@ -767,7 +766,7 @@ impl<'a> Client<'a> {
         for root in kind.roots() {
             let dir = format!("{root}/{id}");
             let prefix = format!("{}/", dir.to_ascii_lowercase());
-            for mount in &mounts {
+            for mount in mounts.iter() {
                 if !mount_relevant(&mount.mount_path, &dir) {
                     continue;
                 }
@@ -833,7 +832,7 @@ impl<'a> Client<'a> {
             push_unique(&mut ids, &mut seen, &id);
         };
         let mounts = self.mounts()?;
-        for mount in &mounts {
+        for mount in mounts.iter() {
             let normalized = mount.mount_path.replace('\\', "/");
             let parts: Vec<&str> = normalized
                 .trim_matches('/')
