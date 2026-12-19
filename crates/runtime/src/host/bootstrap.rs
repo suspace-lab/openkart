@@ -82,18 +82,368 @@ fn json_f64(value: &Value, fallback: f64) -> f64 {
         .unwrap_or(fallback)
 }
 
-fn bind_peer_driving(values: &mut [f64], spec: &Value, mapped: &Value) {
-    let defaults = peer_driving::Parameters::default();
-    let parameters = peer_driving::Parameters {
-        ordinary_balance: json_f64(&spec["antiCollideBalance"], defaults.ordinary_balance),
-        charger_balance: json_f64(&spec["chargeAntiCollideBalance"], defaults.charger_balance),
-        draft_multiplier: json_f64(&mapped["draftMulAccelFactor"], defaults.draft_multiplier),
-    };
-    values[peer_driving::CONFIG_OFFSET..][..peer_driving::CONFIG_LEN]
-        .copy_from_slice(&parameters.encode());
-    // P2626 also reads this vehicle field to gate time-attack speed charging.
-    values[peer_driving::DRAFT_TICK] = json_f64(&spec["draftTick"], 0.);
+fn json_switch(value: &Value, fallback: f64) -> f64 {
+    value
+        .as_bool()
+        .map(|value| if value { 1.0 } else { 0.0 })
+        .unwrap_or_else(|| json_f64(value, fallback))
+}
+
+/// The complete parameter row consumed by the desktop single-player kart
+/// bootstrap. Keep this separate from the flexible resource JSON: the full
+/// destructure below is the compile-time gate for new runtime row fields.
+#[derive(Clone, Copy, Debug)]
+struct KartRuntimeParameters {
+    air_friction: f64,
+    animal_booster_time: f64,
+    anti_collide_balance: f64,
+    backward_accel: f64,
+    boost_accel_factor: f64,
+    boost_accel_factor_only_item: f64,
+    charge_anti_collide_balance: f64,
+    charge_boost_by_speed: f64,
+    charge_boost_by_speed_added: f64,
+    charge_inst_accel_gauge_by_boost: f64,
+    charge_inst_accel_gauge_by_boost_added: f64,
+    charge_inst_accel_gauge_by_grip: f64,
+    charge_inst_accel_gauge_by_wall: f64,
+    charge_inst_accel_gauge_by_wall_added: f64,
+    charger_system_booster_use_count: f64,
+    charger_system_use_time: f64,
+    corner_draw_factor: f64,
+    draft_tick: f64,
+    drag_factor: f64,
+    drift_boost_mul_accel_factor: f64,
+    drift_boost_tick: f64,
+    drift_escape_force: f64,
+    drift_gague_preserve_percent: f64,
+    drift_gauge_factor: f64,
+    drift_lean_factor: f64,
+    drift_max_gauge: f64,
+    drift_slip_factor: f64,
+    drift_trig_factor: f64,
+    drift_trig_time: f64,
+    dual_booster_tick_max: f64,
+    dual_booster_tick_min: f64,
+    dual_booster_set_auto: f64,
+    dual_mul_accel_factor: f64,
+    dual_trans_low_speed: f64,
+    forward_accel: f64,
+    front_grip_factor: f64,
+    grip_brake: f64,
+    item_booster_time: f64,
+    item_slot_capacity: f64,
+    inst_accel_factor: f64,
+    inst_accel_gauge_cooldown_time: f64,
+    inst_accel_gauge_length: f64,
+    inst_accel_gauge_min_usable: f64,
+    inst_accel_gauge_min_vel_bound: f64,
+    inst_accel_gauge_min_vel_loss: f64,
+    mass: f64,
+    max_steer_deg: f64,
+    motorcycle_type: f64,
+    normal_booster_time: f64,
+    rear_grip_factor: f64,
+    slip_brake: f64,
+    special_slot_capacity: f64,
+    speed_slot_capacity: f64,
+    start_booster_time_item: f64,
+    start_booster_time_speed: f64,
+    start_forward_accel_item: f64,
+    start_forward_accel_speed: f64,
+    steer_constraint: f64,
+    steer_lean_factor: f64,
+    super_booster_time: f64,
+    team_booster_time: f64,
+    trans_accel_factor: f64,
+    use_extended_after_booster: f64,
+    use_transform_booster: f64,
+    wall_coll_gauge_cooldown_time: f64,
+    wall_coll_gauge_max_vel_loss: f64,
+    wall_coll_gauge_min_vel_bound: f64,
+    wall_coll_gauge_min_vel_loss: f64,
+}
+
+/// P3563 collision extents are separate from the kart's numerical dynamics
+/// row, so keep their authored inputs in a second complete typed row.
+#[derive(Clone, Copy, Debug)]
+struct CollisionFootprintParameters {
+    footprint_extent0: f64,
+    footprint_extent1: f64,
+}
+
+/// Driving controls mapped from the vehicle parameter tree rather than the
+/// numeric BodyParam row.
+#[derive(Clone, Copy, Debug)]
+struct KartMappedDrivingParameters {
+    auto_charge_low_speed: f64,
+    draft_mul_accel_factor: f64,
+    drift_gauge_reset: f64,
+}
+
+impl KartMappedDrivingParameters {
+    fn from_mapped(mapped: &Value) -> Self {
+        Self {
+            draft_mul_accel_factor: json_f64(&mapped["draftMulAccelFactor"], 1.0),
+            auto_charge_low_speed: json_f64(&mapped["autoChargeLowSpeed"], 0.0),
+            drift_gauge_reset: json_switch(&mapped["driftGaugeReset"], 0.0),
+        }
+    }
+}
+
+impl CollisionFootprintParameters {
+    fn from_spec(spec: &Value) -> Self {
+        Self {
+            footprint_extent0: json_f64(&spec["footprintExtent0"], 0.0),
+            footprint_extent1: json_f64(&spec["footprintExtent1"], 0.0),
+        }
+    }
+}
+
+impl KartRuntimeParameters {
+    fn from_spec(spec: &Value) -> Self {
+        Self {
+            air_friction: json_f64(&spec["airFriction"], 3.0),
+            animal_booster_time: json_f64(&spec["animalBoosterTime"], 0.0),
+            anti_collide_balance: json_f64(&spec["antiCollideBalance"], 1.0),
+            backward_accel: json_f64(&spec["backwardAccel"], 1725.0),
+            boost_accel_factor: json_f64(&spec["boostAccelFactor"], 0.0),
+            boost_accel_factor_only_item: json_f64(&spec["boostAccelFactorOnlyItem"], 1.5),
+            charge_anti_collide_balance: json_f64(&spec["chargeAntiCollideBalance"], 1.0),
+            charge_boost_by_speed: json_f64(&spec["chargeBoostBySpeed"], 0.0),
+            charge_boost_by_speed_added: json_f64(&spec["chargeBoostBySpeedAdded"], 0.0),
+            charge_inst_accel_gauge_by_boost: json_f64(&spec["chargeInstAccelGaugeByBoost"], 0.02),
+            charge_inst_accel_gauge_by_boost_added: json_f64(
+                &spec["chargeInstAccelGaugeByBoostAdded"],
+                0.0,
+            ),
+            charge_inst_accel_gauge_by_grip: json_f64(&spec["chargeInstAccelGaugeByGrip"], 0.02),
+            charge_inst_accel_gauge_by_wall: json_f64(&spec["chargeInstAccelGaugeByWall"], 0.2),
+            charge_inst_accel_gauge_by_wall_added: json_f64(
+                &spec["chargeInstAccelGaugeByWallAdded"],
+                0.0,
+            ),
+            charger_system_booster_use_count: json_f64(&spec["chargerSystemBoosterUseCount"], 0.0),
+            charger_system_use_time: json_f64(&spec["chargerSystemUseTime"], 0.0),
+            corner_draw_factor: json_f64(&spec["cornerDrawFactor"], 0.18),
+            draft_tick: json_f64(&spec["draftTick"], 0.0),
+            drag_factor: json_f64(&spec["dragFactor"], 0.75),
+            drift_boost_mul_accel_factor: json_f64(&spec["driftBoostMulAccelFactor"], 1.0),
+            drift_boost_tick: json_f64(&spec["driftBoostTick"], 0.0),
+            drift_escape_force: json_f64(&spec["driftEscapeForce"], 2600.0),
+            drift_gague_preserve_percent: json_f64(&spec["driftGaguePreservePercent"], 0.0),
+            drift_gauge_factor: json_f64(&spec["driftGaugeFactor"], 0.0),
+            drift_lean_factor: json_f64(&spec["driftLeanFactor"], 0.0),
+            drift_max_gauge: json_f64(&spec["driftMaxGauge"], 4300.0),
+            drift_slip_factor: json_f64(&spec["driftSlipFactor"], 0.2),
+            drift_trig_factor: json_f64(&spec["driftTrigFactor"], 0.2),
+            drift_trig_time: json_f64(&spec["driftTrigTime"], 0.2),
+            dual_booster_tick_max: json_f64(&spec["dualBoosterTickMax"], 60.0),
+            dual_booster_tick_min: json_f64(&spec["dualBoosterTickMin"], 40.0),
+            dual_booster_set_auto: json_switch(&spec["dualBoosterSetAuto"], 0.0),
+            dual_mul_accel_factor: json_f64(&spec["dualMulAccelFactor"], 1.1),
+            dual_trans_low_speed: json_f64(&spec["dualTransLowSpeed"], 100.0),
+            forward_accel: json_f64(&spec["forwardAccel"], 2150.0),
+            front_grip_factor: json_f64(&spec["frontGripFactor"], 5.0),
+            grip_brake: json_f64(&spec["gripBrake"], 2070.0),
+            item_booster_time: json_f64(&spec["itemBoosterTime"], 3000.0),
+            item_slot_capacity: json_f64(&spec["itemSlotCapacity"], 2.0),
+            inst_accel_factor: json_f64(&spec["instAccelFactor"], 1.25),
+            inst_accel_gauge_cooldown_time: json_f64(&spec["instAccelGaugeCooldownTime"], 0.0),
+            inst_accel_gauge_length: json_f64(&spec["instAccelGaugeLength"], 0.0),
+            inst_accel_gauge_min_usable: json_f64(&spec["instAccelGaugeMinUsable"], 0.0),
+            inst_accel_gauge_min_vel_bound: json_f64(&spec["instAccelGaugeMinVelBound"], 200.0),
+            inst_accel_gauge_min_vel_loss: json_f64(&spec["instAccelGaugeMinVelLoss"], 50.0),
+            mass: json_f64(&spec["mass"], 100.0),
+            max_steer_deg: json_f64(&spec["maxSteerDeg"], 10.0),
+            motorcycle_type: json_f64(&spec["motorcycleType"], 0.0),
+            normal_booster_time: json_f64(&spec["normalBoosterTime"], 3000.0),
+            rear_grip_factor: json_f64(&spec["rearGripFactor"], 5.0),
+            slip_brake: json_f64(&spec["slipBrake"], 1415.0),
+            special_slot_capacity: json_f64(&spec["specialSlotCapacity"], 1.0),
+            speed_slot_capacity: json_f64(&spec["speedSlotCapacity"], 2.0),
+            start_booster_time_item: json_f64(&spec["startBoosterTimeItem"], 1000.0),
+            start_booster_time_speed: json_f64(&spec["startBoosterTimeSpeed"], 1000.0),
+            start_forward_accel_item: json_f64(&spec["startForwardAccelItem"], 0.0),
+            start_forward_accel_speed: json_f64(
+                &spec["startForwardAccelSpeed"],
+                json_f64(&spec["forwardAccel"], 2150.0),
+            ),
+            steer_constraint: json_f64(&spec["steerConstraint"], 22.25),
+            steer_lean_factor: json_f64(&spec["steerLeanFactor"], 0.0),
+            super_booster_time: json_f64(&spec["superBoosterTime"], 3500.0),
+            team_booster_time: json_f64(&spec["teamBoosterTime"], 0.0),
+            trans_accel_factor: json_f64(&spec["transAccelFactor"], 0.0),
+            use_extended_after_booster: json_f64(&spec["useExtendedAfterBooster"], 0.0),
+            use_transform_booster: json_f64(&spec["useTransformBooster"], 0.0),
+            wall_coll_gauge_cooldown_time: json_f64(&spec["wallCollGaugeCooldownTime"], 0.0),
+            wall_coll_gauge_max_vel_loss: json_f64(&spec["wallCollGaugeMaxVelLoss"], 200.0),
+            wall_coll_gauge_min_vel_bound: json_f64(&spec["wallCollGaugeMinVelBound"], 200.0),
+            wall_coll_gauge_min_vel_loss: json_f64(&spec["wallCollGaugeMinVelLoss"], 50.0),
+        }
+    }
+}
+
+/// Writes the complete resource-row subset that feeds ABI3 driving values.
+/// Item and team mode parameters have explicit scope exclusions below.
+fn write_kart_driving_parameters(values: &mut [f64; 512], parameters: KartRuntimeParameters) {
+    let KartRuntimeParameters {
+        air_friction,
+        animal_booster_time,
+        anti_collide_balance,
+        backward_accel,
+        boost_accel_factor,
+        boost_accel_factor_only_item: _item_only_accel,
+        charge_anti_collide_balance,
+        charge_boost_by_speed,
+        charge_boost_by_speed_added,
+        charge_inst_accel_gauge_by_boost,
+        charge_inst_accel_gauge_by_boost_added,
+        charge_inst_accel_gauge_by_grip,
+        charge_inst_accel_gauge_by_wall,
+        charge_inst_accel_gauge_by_wall_added,
+        charger_system_booster_use_count,
+        charger_system_use_time,
+        corner_draw_factor,
+        draft_tick,
+        drag_factor,
+        drift_boost_mul_accel_factor,
+        drift_boost_tick,
+        drift_escape_force,
+        drift_gague_preserve_percent,
+        drift_gauge_factor,
+        drift_lean_factor,
+        drift_max_gauge,
+        drift_slip_factor,
+        drift_trig_factor,
+        drift_trig_time,
+        dual_booster_tick_max,
+        dual_booster_tick_min,
+        dual_booster_set_auto,
+        dual_mul_accel_factor,
+        dual_trans_low_speed,
+        forward_accel,
+        front_grip_factor,
+        grip_brake,
+        item_booster_time: _item_only_duration,
+        item_slot_capacity: _item_only_slots,
+        inst_accel_factor,
+        inst_accel_gauge_cooldown_time,
+        inst_accel_gauge_length,
+        inst_accel_gauge_min_usable,
+        inst_accel_gauge_min_vel_bound,
+        inst_accel_gauge_min_vel_loss,
+        mass,
+        max_steer_deg,
+        motorcycle_type,
+        normal_booster_time,
+        rear_grip_factor,
+        slip_brake,
+        special_slot_capacity: _item_only_special_slots,
+        speed_slot_capacity,
+        start_booster_time_item: _item_only_start_duration,
+        start_booster_time_speed,
+        start_forward_accel_item: _item_only_start_accel,
+        start_forward_accel_speed,
+        steer_constraint,
+        steer_lean_factor,
+        super_booster_time: _item_only_super_duration,
+        team_booster_time,
+        trans_accel_factor,
+        use_extended_after_booster: _item_only_extended_boost,
+        use_transform_booster,
+        wall_coll_gauge_cooldown_time,
+        wall_coll_gauge_max_vel_loss,
+        wall_coll_gauge_min_vel_bound,
+        wall_coll_gauge_min_vel_loss,
+    } = parameters;
+
+    values[32 + 40] = forward_accel; // liveForwardAccel
+    values[32 + 41] = drag_factor; // liveDragFactor
+    values[32 + 56] = f32_round(f32_round(mass) * f32_round(9.8)); // massGravityForce
+    values[256] = mass;
+    values[262] = air_friction;
+    values[266] = use_transform_booster;
+    values[267] = start_forward_accel_speed;
+    values[268] = trans_accel_factor;
+    values[269] = boost_accel_factor;
+    values[271] = drift_boost_mul_accel_factor;
+    values[274] = dual_mul_accel_factor;
+    values[275] = inst_accel_factor;
+    values[276] = wall_coll_gauge_min_vel_bound;
+    values[277] = drift_escape_force;
+    values[278] = backward_accel;
+    values[279] = grip_brake;
+    values[280] = slip_brake;
+    values[281] = motorcycle_type;
+    values[282] = max_steer_deg;
+    values[283] = steer_constraint;
+    values[284] = front_grip_factor;
+    values[285] = rear_grip_factor;
+    values[286] = drift_trig_factor;
+    values[287] = drift_trig_time;
+    values[288] = drift_slip_factor;
+    values[289] = drift_lean_factor;
+    values[290] = steer_lean_factor;
+    values[291] = corner_draw_factor;
+    values[292] = drift_max_gauge;
+    values[297] = drift_gauge_factor;
+    values[298] = charge_boost_by_speed;
+    values[299] = charge_boost_by_speed_added;
+    values[301] = inst_accel_gauge_length;
+    values[302] = charge_inst_accel_gauge_by_grip;
+    values[303] = charge_inst_accel_gauge_by_boost;
+    values[304] = charge_inst_accel_gauge_by_boost_added;
+    values[306] = drift_gague_preserve_percent;
+    values[308] = speed_slot_capacity.clamp(1.0, 3.0);
+    values[309] = normal_booster_time;
+    values[310] = team_booster_time; // Team-only mode is outside this test scope.
+    values[312] = start_booster_time_speed;
+    values[313] = drift_boost_tick;
+    values[314] = inst_accel_gauge_min_usable;
+    values[315] = inst_accel_gauge_cooldown_time;
+    values[316] = inst_accel_gauge_min_vel_loss;
+    values[317] = charge_inst_accel_gauge_by_wall;
+    values[318] = charge_inst_accel_gauge_by_wall_added;
+    values[319] = inst_accel_gauge_min_vel_bound;
+    values[320] = wall_coll_gauge_cooldown_time;
+    values[321] = wall_coll_gauge_max_vel_loss;
+    values[322] = wall_coll_gauge_min_vel_loss;
+    values[323] = charger_system_booster_use_count;
+    values[324] = charger_system_use_time;
+    values[326] = dual_trans_low_speed;
+    values[327] = dual_booster_tick_min;
+    values[328] = dual_booster_tick_max;
+    values[331] = dual_booster_set_auto;
+    values[334] = animal_booster_time; // Item-race animal booster is out of scope.
+    values[peer_driving::DRAFT_TICK] = draft_tick;
     values[peer_driving::DRAFT_SCALE] = 1.;
+    let offset = peer_driving::CONFIG_OFFSET;
+    values[offset..][..peer_driving::CONFIG_LEN].copy_from_slice(
+        &peer_driving::Parameters {
+            ordinary_balance: anti_collide_balance,
+            charger_balance: charge_anti_collide_balance,
+            ..Default::default()
+        }.encode()
+    );
+
+    // Explicit scope exclusions: item capacities/timings, item start force,
+    // item-only acceleration, and extended item recovery do not run in desktop
+    // single-player Time Attack or Infinite Boost.
+}
+
+fn write_kart_mapped_driving_parameters(
+    values: &mut [f64; 512],
+    parameters: KartMappedDrivingParameters,
+) {
+    let KartMappedDrivingParameters {
+        auto_charge_low_speed,
+        draft_mul_accel_factor,
+        drift_gauge_reset,
+    } = parameters;
+    values[300] = auto_charge_low_speed;
+    values[305] = drift_gauge_reset;
+    values[peer_driving::CONFIG_OFFSET + peer_driving::CONFIG_LEN - 1] = draft_mul_accel_factor;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1101,16 +1451,15 @@ fn footprint_from_bounds(
     ([width, length], 1.)
 }
 
-fn kart_bounds_footprint(kart_graph: &AssetGraph, spec: &Value) -> ([f64; 2], f64) {
-    let bounds = kart_graph
-        .root_id()
-        .and_then(|id| kart_graph.model_node_view(id))
-        .map(|node| node.bounds());
-    footprint_from_bounds(
-        bounds,
-        json_f64(&spec["footprintExtent0"], 0.0),
-        json_f64(&spec["footprintExtent1"], 0.0),
-    )
+fn kart_bounds_footprint(
+    bounds: Option<[[f64; 3]; 2]>,
+    parameters: CollisionFootprintParameters,
+) -> ([f64; 2], f64) {
+    let CollisionFootprintParameters {
+        footprint_extent0,
+        footprint_extent1,
+    } = parameters;
+    footprint_from_bounds(bounds, footprint_extent0, footprint_extent1)
 }
 
 fn validate_deferred_road_bindings(collision: &Value) -> Result<(), String> {
@@ -1813,8 +2162,15 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
         }),
     )?;
 
-    let ([raw_half_width, raw_half_length], raw_height) = kart_bounds_footprint(kart_graph, &spec);
-    let mass = json_f64(&spec["mass"], 100.0);
+    let driving_parameters = KartRuntimeParameters::from_spec(&spec);
+    let collision_parameters = CollisionFootprintParameters::from_spec(&spec);
+    let kart_bounds = kart_graph
+        .root_id()
+        .and_then(|id| kart_graph.model_node_view(id))
+        .map(|node| node.bounds());
+    let ([raw_half_width, raw_half_length], raw_height) =
+        kart_bounds_footprint(kart_bounds, collision_parameters);
+    let mass = driving_parameters.mass;
     let wheel_position = json_f64(&mapped["wheelPosition"], 0.8);
     let spring = json_f64(
         &mapped["suspensionSpring"],
@@ -1826,7 +2182,7 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
         f32_round(spring * 0.20000000298023224),
     );
     let team_mode = matches!(mode, RaceMode::SpeedTeam | RaceMode::ItemTeam);
-    let slot_count = (json_f64(&spec["speedSlotCapacity"], 2.0) as usize).clamp(1, 3);
+    let slot_count = (driving_parameters.speed_slot_capacity as usize).clamp(1, 3);
 
     let driver_options = driver_actor_options(
         &presentation,
@@ -2379,66 +2735,34 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
     for slot in 0..slot_count {
         a[240 + slot] = -1.0;
     }
+    write_kart_driving_parameters(&mut a, driving_parameters);
+    write_kart_mapped_driving_parameters(&mut a, KartMappedDrivingParameters::from_mapped(&mapped));
 
     // Runtime slots (base = 32)
     a[32 + 5] = -1.0; // teamGaugeTickMs
     a[32 + 16] = 4_294_967_295.0; // resultCrashAnchorMs
     a[32 + 39] = 1.0; // driveScale
-    a[32 + 40] = json_f64(&spec["forwardAccel"], 2150.0); // liveForwardAccel
-    a[32 + 41] = json_f64(&spec["dragFactor"], 0.75); // liveDragFactor
     a[32 + 42] = 1.0; // steeringExponentialScale
     a[32 + 43] = 1.0; // dragScale
     a[32 + 44] = 1.0; // gravityDivisor
-    a[32 + 56] = f32_round(f32_round(mass) * f32_round(9.8)); // massGravityForce
     a[32 + 85] = -1.0; // speedSlotReorderedAtMs
     a[32 + 86] = 1.0; // catchupDragScale
     a[32 + 87] = 1.0; // catchupSteeringScale
     a[32 + 89] = 1.0; // chargerDurationScale
-    bind_peer_driving(&mut a, &spec, &mapped);
 
     // Vehicle configuration slots (256..)
-    a[256] = mass;
     a[257] = raw_half_width;
     a[258] = raw_half_length;
     a[259] = spring;
     a[260] = pos_damp;
     a[261] = neg_damp;
-    a[262] = json_f64(&spec["airFriction"], 3.0);
     a[263] = 1.0; // surfaceDrag
     a[265] = if mapped["p872Transform"].as_bool().unwrap_or(false) {
         1.0
     } else {
         0.0
     };
-    a[266] = if mapped["useTransformBooster"].as_bool().unwrap_or(false) {
-        1.0
-    } else {
-        0.0
-    };
-    a[267] = json_f64(&spec["startForwardAccelSpeed"], a[32 + 40]);
-    a[268] = json_f64(&spec["transAccelFactor"], 0.0);
-    a[269] = json_f64(&spec["boostAccelFactor"], 0.0);
     a[270] = 0.0; // GRIP_MODE: supported race modes use ordinary handling
-    a[271] = json_f64(&spec["driftBoostMulAccelFactor"], 1.0);
-    a[274] = json_f64(&spec["dualMulAccelFactor"], 1.1);
-    a[275] = json_f64(&spec["instAccelFactor"], 1.25);
-    a[276] = json_f64(&spec["wallCollGaugeMinVelBound"], 200.0);
-    a[277] = json_f64(&spec["driftEscapeForce"], 2600.0);
-    a[278] = json_f64(&spec["backwardAccel"], 1725.0);
-    a[279] = json_f64(&spec["gripBrake"], 2070.0);
-    a[280] = json_f64(&spec["slipBrake"], 1415.0);
-    a[281] = if driver_options.motorcycle { 1.0 } else { 0.0 };
-    a[282] = json_f64(&spec["maxSteerDeg"], 10.0);
-    a[283] = json_f64(&spec["steerConstraint"], 22.25);
-    a[284] = json_f64(&spec["frontGripFactor"], 5.0);
-    a[285] = json_f64(&spec["rearGripFactor"], 5.0);
-    a[286] = json_f64(&spec["driftTrigFactor"], 0.2);
-    a[287] = json_f64(&spec["driftTrigTime"], 0.2);
-    a[288] = json_f64(&spec["driftSlipFactor"], 0.2);
-    a[289] = json_f64(&spec["driftLeanFactor"], 0.0);
-    a[290] = json_f64(&spec["steerLeanFactor"], 0.0);
-    a[291] = json_f64(&spec["cornerDrawFactor"], 0.18);
-    a[292] = json_f64(&spec["driftMaxGauge"], 4300.0);
     a[293] = if team_mode { 1.0 } else { 0.0 }; // TEAM_BOOSTER
     a[294] = 0.0; // SLIP_MODE_DRAG
     a[295] = 0.0; // SLIP_MODE
@@ -2450,27 +2774,10 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
     } else {
         0.0
     };
-    a[297] = json_f64(&spec["driftGaugeFactor"], 0.0);
-    a[298] = json_f64(&spec["chargeBoostBySpeed"], 0.0);
-    a[299] = json_f64(&spec["chargeBoostBySpeedAdded"], 0.0);
-    a[300] = json_f64(&mapped["autoChargeLowSpeed"], 0.0);
-    a[301] = json_f64(&spec["instAccelGaugeLength"], 0.0);
-    a[302] = json_f64(&spec["chargeInstAccelGaugeByGrip"], 0.02);
-    a[303] = json_f64(&spec["chargeInstAccelGaugeByBoost"], 0.02);
-    a[304] = json_f64(&spec["chargeInstAccelGaugeByBoostAdded"], 0.0);
-    a[305] = if mapped["driftGaugeReset"].as_bool().unwrap_or(false) {
-        1.0
-    } else {
-        0.0
-    };
-    a[306] = json_f64(&spec["driftGaguePreservePercent"], 0.0);
     // Reference single-player never enables `DRIFT_INFINITE_CHARGE` (`a[307]`):
     // `S4` and `Infinite` are authored via `driftMaxGauge = 1` (and
     // `normalBoosterTime = 2e6` for `Infinite`), matching native-configuration.ts.
     a[307] = 0.0;
-    a[308] = slot_count as f64;
-    a[309] = json_f64(&spec["normalBoosterTime"], 3000.0);
-    a[310] = json_f64(&spec["teamBoosterTime"], 0.0);
     a[311] = if mapped["instantGaugeRechargeOnDepletion"]
         .as_bool()
         .unwrap_or(false)
@@ -2479,30 +2786,13 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
     } else {
         0.0
     };
-    a[312] = json_f64(&spec["startBoosterTimeSpeed"], 1000.0);
-    a[313] = json_f64(&spec["driftBoostTick"], 0.0);
-    a[314] = json_f64(&spec["instAccelGaugeMinUsable"], 0.0);
-    a[315] = json_f64(&spec["instAccelGaugeCooldownTime"], 0.0);
-    a[316] = json_f64(&spec["instAccelGaugeMinVelLoss"], 50.0);
-    a[317] = json_f64(&spec["chargeInstAccelGaugeByWall"], 0.2);
-    a[318] = json_f64(&spec["chargeInstAccelGaugeByWallAdded"], 0.0);
-    a[319] = json_f64(&spec["instAccelGaugeMinVelBound"], 200.0);
-    a[320] = json_f64(&spec["wallCollGaugeCooldownTime"], 0.0);
-    a[321] = json_f64(&spec["wallCollGaugeMaxVelLoss"], 200.0);
-    a[322] = json_f64(&spec["wallCollGaugeMinVelLoss"], 50.0);
-    a[323] = json_f64(&spec["chargerSystemBoosterUseCount"], 0.0);
-    a[324] = json_f64(&spec["chargerSystemUseTime"], 0.0);
     a[325] = if mapped["dualBoosterEnabled"].as_bool().unwrap_or(false) {
         1.0
     } else {
         0.0
     };
-    a[326] = json_f64(&spec["dualTransLowSpeed"], 100.0);
-    a[327] = json_f64(&spec["dualBoosterTickMin"], 40.0);
-    a[328] = json_f64(&spec["dualBoosterTickMax"], 60.0);
     a[332] = 0.0; // EXTERNAL_TEAM_GAUGE
     a[333] = 0.0; // TEAM_BOOSTER_DIRECT (no supported team mode)
-    a[334] = json_f64(&spec["animalBoosterTime"], 0.0);
     a[335] = if !mapped["airborneDriftRequest"].as_bool().unwrap_or(true) {
         1.0
     } else {
@@ -2945,9 +3235,591 @@ mod tests {
     use super::*;
     use crate::host::engine::call_sim;
     use openkart_renderer::HeadlessRaceHost;
+    use openkart_resources::parameter_wiring::{
+        FieldDisposition, BODY_PARAM_FIELD_COVERAGE, EXTRA_DRIVING_FIELD_COVERAGE,
+    };
+    use openkart_simulation::{simulate_driving_probe, DrivingProbe};
+
+    #[derive(Clone, Copy)]
+    struct DrivingSensitivityCase {
+        field: &'static str,
+        baseline: f64,
+        changed: f64,
+        probe: DrivingProbe,
+    }
+
+    // These values describe one ordinary single-player kart. Each case changes
+    // one resource field and drives a fixed production-kernel scenario that
+    // reaches its consumer.
+    const DRIVING_SENSITIVITY_CASES: &[DrivingSensitivityCase] = &[
+        DrivingSensitivityCase {
+            field: "airFriction",
+            baseline: 3.0,
+            changed: 6.0,
+            probe: DrivingProbe::Coast,
+        },
+        DrivingSensitivityCase {
+            field: "autoChargeLowSpeed",
+            baseline: 100.0,
+            changed: 250.0,
+            probe: DrivingProbe::DraftGate,
+        },
+        DrivingSensitivityCase {
+            field: "backwardAccel",
+            baseline: 1725.0,
+            changed: 3000.0,
+            probe: DrivingProbe::Reverse,
+        },
+        DrivingSensitivityCase {
+            field: "boostAccelFactor",
+            baseline: 1.4,
+            changed: 2.0,
+            probe: DrivingProbe::BoostAcceleration,
+        },
+        DrivingSensitivityCase {
+            field: "chargeBoostBySpeed",
+            baseline: 80.0,
+            changed: 150.0,
+            probe: DrivingProbe::SpeedGauge,
+        },
+        DrivingSensitivityCase {
+            field: "chargeBoostBySpeedAdded",
+            baseline: 20.0,
+            changed: 50.0,
+            probe: DrivingProbe::ChargedSpeedGauge,
+        },
+        DrivingSensitivityCase {
+            field: "chargeInstAccelGaugeByBoost",
+            baseline: 0.02,
+            changed: 0.06,
+            probe: DrivingProbe::InstantBoostCharge,
+        },
+        DrivingSensitivityCase {
+            field: "chargeInstAccelGaugeByBoostAdded",
+            baseline: 0.01,
+            changed: 0.05,
+            probe: DrivingProbe::ChargedInstantBoostCharge,
+        },
+        DrivingSensitivityCase {
+            field: "chargeInstAccelGaugeByGrip",
+            baseline: 0.02,
+            changed: 0.1,
+            probe: DrivingProbe::InstantGripCharge,
+        },
+        DrivingSensitivityCase {
+            field: "chargeInstAccelGaugeByWall",
+            baseline: 0.2,
+            changed: 0.4,
+            probe: DrivingProbe::InstantWallCharge,
+        },
+        DrivingSensitivityCase {
+            field: "chargeInstAccelGaugeByWallAdded",
+            baseline: 0.05,
+            changed: 0.2,
+            probe: DrivingProbe::ChargedInstantWallCharge,
+        },
+        DrivingSensitivityCase {
+            field: "chargerSystemBoosterUseCount",
+            baseline: 2.0,
+            changed: 3.0,
+            probe: DrivingProbe::ChargerUses,
+        },
+        DrivingSensitivityCase {
+            field: "chargerSystemUseTime",
+            baseline: 3000.0,
+            changed: 1000.0,
+            probe: DrivingProbe::ChargerDuration,
+        },
+        DrivingSensitivityCase {
+            field: "cornerDrawFactor",
+            baseline: 0.18,
+            changed: 0.35,
+            probe: DrivingProbe::Steering,
+        },
+        DrivingSensitivityCase {
+            field: "draftTick",
+            baseline: 2000.0,
+            changed: 0.0,
+            probe: DrivingProbe::DraftGate,
+        },
+        DrivingSensitivityCase {
+            field: "dragFactor",
+            baseline: 0.75,
+            changed: 1.5,
+            probe: DrivingProbe::Coast,
+        },
+        DrivingSensitivityCase {
+            field: "driftBoostMulAccelFactor",
+            baseline: 1.3,
+            changed: 1.8,
+            probe: DrivingProbe::DriftBoostAcceleration,
+        },
+        DrivingSensitivityCase {
+            field: "driftBoostTick",
+            baseline: 500.0,
+            changed: 800.0,
+            probe: DrivingProbe::DriftBoostWindow,
+        },
+        DrivingSensitivityCase {
+            field: "driftEscapeForce",
+            baseline: 2600.0,
+            changed: 5000.0,
+            probe: DrivingProbe::DriftEscapeForce,
+        },
+        DrivingSensitivityCase {
+            field: "driftGaguePreservePercent",
+            baseline: 0.5,
+            changed: 1.0,
+            probe: DrivingProbe::PreserveGauge,
+        },
+        DrivingSensitivityCase {
+            field: "driftGaugeReset",
+            baseline: 1.0,
+            changed: 0.0,
+            probe: DrivingProbe::PreserveGauge,
+        },
+        DrivingSensitivityCase {
+            field: "driftGaugeFactor",
+            baseline: 1.5,
+            changed: 2.0,
+            probe: DrivingProbe::ChargedDriftGauge,
+        },
+        DrivingSensitivityCase {
+            field: "driftLeanFactor",
+            baseline: 0.07,
+            changed: 0.2,
+            probe: DrivingProbe::ActiveDrift,
+        },
+        DrivingSensitivityCase {
+            field: "driftMaxGauge",
+            baseline: 4300.0,
+            changed: 5000.0,
+            probe: DrivingProbe::SpeedGauge,
+        },
+        DrivingSensitivityCase {
+            field: "driftSlipFactor",
+            baseline: 0.2,
+            changed: 0.8,
+            probe: DrivingProbe::ActiveDrift,
+        },
+        DrivingSensitivityCase {
+            field: "driftTrigFactor",
+            baseline: 0.2,
+            changed: 0.5,
+            probe: DrivingProbe::TriggerDrift,
+        },
+        DrivingSensitivityCase {
+            field: "driftTrigTime",
+            baseline: 0.2,
+            changed: 0.5,
+            probe: DrivingProbe::TriggerDrift,
+        },
+        DrivingSensitivityCase {
+            field: "dualBoosterTickMax",
+            baseline: 60.0,
+            changed: 40.0,
+            probe: DrivingProbe::DualClassifier,
+        },
+        DrivingSensitivityCase {
+            field: "dualBoosterSetAuto",
+            baseline: 0.0,
+            changed: 1.0,
+            probe: DrivingProbe::DualClassifier,
+        },
+        DrivingSensitivityCase {
+            field: "dualBoosterTickMin",
+            baseline: 40.0,
+            changed: 50.0,
+            probe: DrivingProbe::DualClassifier,
+        },
+        DrivingSensitivityCase {
+            field: "dualMulAccelFactor",
+            baseline: 1.1,
+            changed: 1.6,
+            probe: DrivingProbe::DualAcceleration,
+        },
+        DrivingSensitivityCase {
+            field: "dualTransLowSpeed",
+            baseline: 100.0,
+            changed: 250.0,
+            probe: DrivingProbe::DualClassifier,
+        },
+        DrivingSensitivityCase {
+            field: "forwardAccel",
+            baseline: 2150.0,
+            changed: 3200.0,
+            probe: DrivingProbe::Acceleration,
+        },
+        DrivingSensitivityCase {
+            field: "frontGripFactor",
+            baseline: 5.0,
+            changed: 8.0,
+            probe: DrivingProbe::ActiveDrift,
+        },
+        DrivingSensitivityCase {
+            field: "gripBrake",
+            baseline: 2070.0,
+            changed: 3500.0,
+            probe: DrivingProbe::GripBrake,
+        },
+        DrivingSensitivityCase {
+            field: "instAccelFactor",
+            baseline: 1.25,
+            changed: 2.5,
+            probe: DrivingProbe::InstantAcceleration,
+        },
+        DrivingSensitivityCase {
+            field: "instAccelGaugeCooldownTime",
+            baseline: 400.0,
+            changed: 600.0,
+            probe: DrivingProbe::InstantWallCharge,
+        },
+        DrivingSensitivityCase {
+            field: "instAccelGaugeLength",
+            baseline: 2500.0,
+            changed: 3000.0,
+            probe: DrivingProbe::InstantWallCharge,
+        },
+        DrivingSensitivityCase {
+            field: "instAccelGaugeMinUsable",
+            baseline: 750.0,
+            changed: 600.0,
+            probe: DrivingProbe::InstantAcceptance,
+        },
+        DrivingSensitivityCase {
+            field: "instAccelGaugeMinVelBound",
+            baseline: 200.0,
+            changed: 400.0,
+            probe: DrivingProbe::InstantWallCharge,
+        },
+        DrivingSensitivityCase {
+            field: "instAccelGaugeMinVelLoss",
+            baseline: 50.0,
+            changed: 150.0,
+            probe: DrivingProbe::InstantWallCharge,
+        },
+        DrivingSensitivityCase {
+            field: "mass",
+            baseline: 100.0,
+            changed: 200.0,
+            probe: DrivingProbe::Acceleration,
+        },
+        DrivingSensitivityCase {
+            field: "maxSteerDeg",
+            baseline: 10.0,
+            changed: 20.0,
+            probe: DrivingProbe::Steering,
+        },
+        DrivingSensitivityCase {
+            field: "motorcycleType",
+            baseline: 0.0,
+            changed: 1.0,
+            probe: DrivingProbe::Steering,
+        },
+        DrivingSensitivityCase {
+            field: "normalBoosterTime",
+            baseline: 3000.0,
+            changed: 4000.0,
+            probe: DrivingProbe::NormalBoost,
+        },
+        DrivingSensitivityCase {
+            field: "rearGripFactor",
+            baseline: 5.0,
+            changed: 8.0,
+            probe: DrivingProbe::ActiveDrift,
+        },
+        DrivingSensitivityCase {
+            field: "slipBrake",
+            baseline: 1415.0,
+            changed: 3000.0,
+            probe: DrivingProbe::SlipBrake,
+        },
+        DrivingSensitivityCase {
+            field: "speedSlotCapacity",
+            baseline: 2.0,
+            changed: 3.0,
+            probe: DrivingProbe::SlotCount,
+        },
+        DrivingSensitivityCase {
+            field: "startBoosterTimeSpeed",
+            baseline: 1000.0,
+            changed: 2000.0,
+            probe: DrivingProbe::StartBoost,
+        },
+        DrivingSensitivityCase {
+            field: "startForwardAccelSpeed",
+            baseline: 2150.0,
+            changed: 3000.0,
+            probe: DrivingProbe::StartBoost,
+        },
+        DrivingSensitivityCase {
+            field: "steerConstraint",
+            baseline: 22.25,
+            changed: 50.0,
+            probe: DrivingProbe::Steering,
+        },
+        DrivingSensitivityCase {
+            field: "steerLeanFactor",
+            baseline: 0.01,
+            changed: 0.1,
+            probe: DrivingProbe::Steering,
+        },
+        DrivingSensitivityCase {
+            field: "transAccelFactor",
+            baseline: 1.5,
+            changed: 2.2,
+            probe: DrivingProbe::TransformAcceleration,
+        },
+        DrivingSensitivityCase {
+            field: "useTransformBooster",
+            baseline: 1.0,
+            changed: 0.0,
+            probe: DrivingProbe::TransformAcceleration,
+        },
+        DrivingSensitivityCase {
+            field: "wallCollGaugeCooldownTime",
+            baseline: 2000.0,
+            changed: 0.0,
+            probe: DrivingProbe::WallRefill,
+        },
+        DrivingSensitivityCase {
+            field: "wallCollGaugeMaxVelLoss",
+            baseline: 200.0,
+            changed: 300.0,
+            probe: DrivingProbe::WallRefill,
+        },
+        DrivingSensitivityCase {
+            field: "wallCollGaugeMinVelBound",
+            baseline: 200.0,
+            changed: 400.0,
+            probe: DrivingProbe::WallBoundRefill,
+        },
+        DrivingSensitivityCase {
+            field: "wallCollGaugeMinVelLoss",
+            baseline: 50.0,
+            changed: 100.0,
+            probe: DrivingProbe::WallRefill,
+        },
+    ];
+
+    const COLLISION_FOOTPRINT_SENSITIVITY_FIELDS: &[&str] =
+        &["footprintExtent0", "footprintExtent1"];
+
+    // Host packet checks below pair with the renderer contact and slipstream probes.
+    const PEER_SENSITIVITY_FIELDS: &[&str] =
+        &["antiCollideBalance", "chargeAntiCollideBalance", "draftMulAccelFactor"];
+
+    fn driving_sensitivity_spec() -> Value {
+        serde_json::from_str(
+            r#"{
+            "airFriction": 3.0,
+            "autoChargeLowSpeed": 100.0,
+            "antiCollideBalance": 1.0,
+            "backwardAccel": 1725.0,
+            "boostAccelFactor": 1.4,
+            "chargeAntiCollideBalance": 1.0,
+            "chargeBoostBySpeed": 80.0,
+            "chargeBoostBySpeedAdded": 20.0,
+            "chargeInstAccelGaugeByBoost": 0.02,
+            "chargeInstAccelGaugeByBoostAdded": 0.01,
+            "chargeInstAccelGaugeByGrip": 0.02,
+            "chargeInstAccelGaugeByWall": 0.2,
+            "chargeInstAccelGaugeByWallAdded": 0.05,
+            "chargerSystemBoosterUseCount": 2.0,
+            "chargerSystemUseTime": 3000.0,
+            "cornerDrawFactor": 0.18,
+            "draftMulAccelFactor": 1.3,
+            "draftTick": 2000.0,
+            "dragFactor": 0.75,
+            "driftBoostMulAccelFactor": 1.3,
+            "driftBoostTick": 500.0,
+            "driftEscapeForce": 2600.0,
+            "driftGaguePreservePercent": 0.5,
+            "driftGaugeReset": true,
+            "driftGaugeFactor": 1.5,
+            "driftLeanFactor": 0.07,
+            "driftMaxGauge": 4300.0,
+            "driftSlipFactor": 0.2,
+            "driftTrigFactor": 0.2,
+            "driftTrigTime": 0.2,
+            "dualBoosterTickMax": 60.0,
+            "dualBoosterTickMin": 40.0,
+            "dualBoosterSetAuto": false,
+            "dualMulAccelFactor": 1.1,
+            "dualTransLowSpeed": 100.0,
+            "forwardAccel": 2150.0,
+            "frontGripFactor": 5.0,
+            "gripBrake": 2070.0,
+            "instAccelFactor": 1.25,
+            "instAccelGaugeCooldownTime": 400.0,
+            "instAccelGaugeLength": 2500.0,
+            "instAccelGaugeMinUsable": 750.0,
+            "instAccelGaugeMinVelBound": 200.0,
+            "instAccelGaugeMinVelLoss": 50.0,
+            "mass": 100.0,
+            "maxSteerDeg": 10.0,
+            "motorcycleType": 0.0,
+            "normalBoosterTime": 3000.0,
+            "rearGripFactor": 5.0,
+            "slipBrake": 1415.0,
+            "speedSlotCapacity": 2.0,
+            "startBoosterTimeSpeed": 1000.0,
+            "startForwardAccelSpeed": 2150.0,
+            "steerConstraint": 22.25,
+            "steerLeanFactor": 0.01,
+            "transAccelFactor": 1.5,
+            "useTransformBooster": 1.0,
+            "wallCollGaugeCooldownTime": 2000.0,
+            "wallCollGaugeMaxVelLoss": 200.0,
+            "wallCollGaugeMinVelBound": 200.0,
+            "wallCollGaugeMinVelLoss": 50.0
+        }"#,
+        )
+        .expect("valid driving sensitivity fixture")
+    }
+
+    fn run_driving_sensitivity(spec: &Value, probe: DrivingProbe) -> f64 {
+        let parameters = KartRuntimeParameters::from_spec(spec);
+        let auto_charge_low_speed = spec["autoChargeLowSpeed"]
+            .as_f64()
+            .expect("autoChargeLowSpeed input")
+            .to_string();
+        let drift_gauge_reset = spec["driftGaugeReset"]
+            .as_bool()
+            .or_else(|| spec["driftGaugeReset"].as_f64().map(|value| value != 0.0))
+            .expect("driftGaugeReset input")
+            .to_string();
+        let presentation = parameters::apply(
+            "vehiclePresentation",
+            &json!({
+                "parameters": {
+                    "body": {"attributes": [
+                        {"name": "autoChargeLowSpeed", "value": auto_charge_low_speed},
+                        {"name": "DriftGaugeReset", "value": drift_gauge_reset},
+                    ]},
+                }
+            }),
+        )
+        .expect("map vehicle presentation inputs");
+        let mapped = parameters::apply(
+            "kartMapping",
+            &json!({
+                "parameters": spec,
+                "presentation": presentation,
+                "engineGrade": 3.0,
+                "drivingGrade": 3.0,
+                "resourceVersion": "p3553",
+            }),
+        )
+        .expect("map kart driving inputs");
+        assert_eq!(
+            mapped["autoChargeLowSpeed"], spec["autoChargeLowSpeed"],
+            "vehicle-mapped autoChargeLowSpeed"
+        );
+        assert_eq!(
+            mapped["driftGaugeReset"],
+            json!(drift_gauge_reset == "true"),
+            "vehicle-mapped driftGaugeReset"
+        );
+        let mut values = [0.0; 512];
+        write_kart_driving_parameters(&mut values, parameters);
+        write_kart_mapped_driving_parameters(
+            &mut values,
+            KartMappedDrivingParameters::from_mapped(&mapped),
+        );
+        simulate_driving_probe(&values, probe)
+    }
+
+    fn run_collision_footprint_sensitivity(spec: &Value) -> f64 {
+        let parameters = CollisionFootprintParameters::from_spec(spec);
+        let (footprint, _) =
+            kart_bounds_footprint(Some([[-0.98, -1.7, -0.5], [0.98, 1.7, 0.5]]), parameters);
+        let mut values = [0.0; 512];
+        values[257] = footprint[0];
+        values[258] = footprint[1];
+        simulate_driving_probe(&values, DrivingProbe::CollisionBox)
+    }
+
+    #[test]
+    fn every_connected_body_field_has_a_sensitive_headless_scenario() {
+        for field in BODY_PARAM_FIELD_COVERAGE {
+            if field.disposition == FieldDisposition::Parsed {
+                assert!(
+                    DRIVING_SENSITIVITY_CASES
+                        .iter()
+                        .any(|case| case.field == field.name)
+                        || PEER_SENSITIVITY_FIELDS.contains(&field.name),
+                    "connected original field {} has no sensitivity scenario",
+                    field.name
+                );
+            }
+        }
+        for field in EXTRA_DRIVING_FIELD_COVERAGE {
+            if field.disposition == FieldDisposition::Parsed {
+                assert!(
+                    DRIVING_SENSITIVITY_CASES
+                        .iter()
+                        .any(|case| case.field == field.name)
+                        || COLLISION_FOOTPRINT_SENSITIVITY_FIELDS.contains(&field.name),
+                    "connected external field {} has no sensitivity scenario",
+                    field.name
+                );
+            }
+        }
+
+        let base = driving_sensitivity_spec();
+        for case in DRIVING_SENSITIVITY_CASES {
+            let mut before_spec = base.clone();
+            before_spec[case.field] = json!(case.baseline);
+            let before = run_driving_sensitivity(&before_spec, case.probe);
+
+            let mut changed_spec = before_spec;
+            changed_spec[case.field] = json!(case.changed);
+            let after = run_driving_sensitivity(&changed_spec, case.probe);
+            assert!(
+                before.is_finite() && after.is_finite(),
+                "{} produced a non-finite result",
+                case.field
+            );
+            assert_ne!(
+                before, after,
+                "{} is insensitive in {:?}: {before} -> {after}",
+                case.field, case.probe
+            );
+        }
+    }
+
+    #[test]
+    fn authored_collision_extents_change_the_fixed_collision_box() {
+        for name in COLLISION_FOOTPRINT_SENSITIVITY_FIELDS {
+            assert!(EXTRA_DRIVING_FIELD_COVERAGE.iter().any(|field| {
+                field.name == *name && field.disposition == FieldDisposition::Parsed
+            }));
+        }
+        let mut base = json!({ "footprintExtent0": 0.42, "footprintExtent1": 1.1 });
+        let before_width = run_collision_footprint_sensitivity(&base);
+        for (field, changed) in [("footprintExtent0", 0.6), ("footprintExtent1", 1.4)] {
+            base[field] = json!(changed);
+            let after = run_collision_footprint_sensitivity(&base);
+            assert_ne!(
+                before_width, after,
+                "{field} did not change collision geometry"
+            );
+            base[field] = if field == "footprintExtent0" {
+                json!(0.42)
+            } else {
+                json!(1.1)
+            };
+        }
+    }
 
     #[test]
     fn per_kart_host_binds_peer_parameters_and_neutral_defaults() {
+        for field in PEER_SENSITIVITY_FIELDS {
+            assert!(BODY_PARAM_FIELD_COVERAGE.iter().any(|entry| {
+                entry.name == *field && entry.disposition == FieldDisposition::Parsed
+            }));
+        }
         let mut values = [0.; 512];
         let parameters = |values: &[f64]| {
             peer_driving::Parameters::decode(
@@ -2971,7 +3843,11 @@ mod tests {
             )
             .unwrap()
         };
-        bind_peer_driving(&mut values, &spec, &mapping(6));
+        let bind = |values: &mut [f64; 512], spec, mapped| {
+            write_kart_driving_parameters(values, KartRuntimeParameters::from_spec(spec));
+            write_kart_mapped_driving_parameters(values, KartMappedDrivingParameters::from_mapped(mapped));
+        };
+        bind(&mut values, &spec, &mapping(6));
         let configured = parameters(&values);
         assert_eq!(configured.ordinary_balance, f32_round(0.9));
         assert_eq!(configured.charger_balance, f32_round(0.8));
@@ -2979,9 +3855,9 @@ mod tests {
         assert_eq!(values[peer_driving::DRAFT_TICK], 2000.);
         assert_eq!(values[peer_driving::DRAFT_SCALE], 1.);
 
-        bind_peer_driving(&mut values, &spec, &mapping(5));
+        bind(&mut values, &spec, &mapping(5));
         assert_eq!(parameters(&values).draft_multiplier, 1.);
-        bind_peer_driving(&mut values, &json!({}), &json!({}));
+        bind(&mut values, &json!({}), &json!({}));
         let defaults = parameters(&values);
         assert_eq!(defaults.ordinary_balance, 1.);
         assert_eq!(defaults.charger_balance, 1.);

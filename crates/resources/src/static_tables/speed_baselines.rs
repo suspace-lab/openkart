@@ -730,6 +730,17 @@ const ROWS: &[SpeedBaselineRow] = &[
     },
 ];
 
+#[cfg(test)]
+pub(crate) fn field_names() -> Vec<&'static str> {
+    let mut fields = ROWS
+        .iter()
+        .flat_map(|row| row.fields.iter().map(|(name, _)| *name))
+        .collect::<Vec<_>>();
+    fields.sort_unstable();
+    fields.dedup();
+    fields
+}
+
 pub fn resolve(channel: &str, speed_type: u8) -> Result<&'static SpeedBaselineRow> {
     let normalized = channel.trim().to_ascii_lowercase().replace('_', "-");
     ROWS.iter()

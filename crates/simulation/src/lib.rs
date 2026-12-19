@@ -42,6 +42,8 @@ pub fn hypot3(value: [f64; 3]) -> f64 {
 }
 mod kart;
 pub use kart::substep::outer_frame::{event_scale, flatten_restore, ModeFrame};
+#[cfg(feature = "test-fixtures")]
+pub use kart::{simulate_driving_probe, DrivingProbe};
 pub mod kart_basis;
 pub mod peer_driving;
 #[cfg(feature = "app-world")]
