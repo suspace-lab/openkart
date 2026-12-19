@@ -10,6 +10,10 @@ pub mod options;
 pub use controls::{ControlBindings, ControlsConfig, KeyCode, ResolvedControls};
 pub use discovery::{ActorPaint, AssetEntry, AssetKind, Catalog};
 pub use host::cosmetics::list_equipment;
+pub use openkart_race_hud::display_filter::DisplayFilter;
+pub use openkart_resources::equipment::{
+    catalog::EquipmentSlot, EquipmentItem, ExceedSelection, RaceEquipmentSelection,
+};
 pub use host::{
     action, AudioAssetPaths, AudioDirector, AudioEngine, AudioEvent, AudioFrame, AudioStatus,
     FrameObservation, InputEdge, NativeSession, RoadSoundConfig, TrackAudioMetadata, VideoSettings,
