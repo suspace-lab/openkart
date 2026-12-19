@@ -58,6 +58,24 @@ property path. `baseline.tsv` identifies diagnostics by pack, course, category
 and symptom. Review new lines against the runtime owner before adding them.
 Keep both files free of local filesystem locations and asset contents.
 
+The combined texture, advertisement, and track assembly fixes yielded the
+following diagnostic counts in the read-only pack sweep, compared with
+`ee700e2`.
+
+| Pack | Before | After |
+| --- | ---: | ---: |
+| P3563 | 2,964 | 308 |
+| P872 | 600 | 582 |
+| Total | 3,564 | 890 |
+
+Texture diagnostics fell from 3,514 to 883. The merged scan cleared 17
+additional advertisement diagnostics on `abyss_I02`, `beach_R05`,
+`jurassic_R02`, and `moonhill_R06`. Load diagnostics fell from 22 to zero,
+admission diagnostics from 21 to zero, and unopened references from seven to
+zero. The missing optional event templates account for seven known diagnostics.
+The sweep found zero unclassified property keys and zero new diagnostics
+against the refreshed baseline.
+
 The fixed-input tests cover the contact and presentation owners separately
 from the pack scan.
 
