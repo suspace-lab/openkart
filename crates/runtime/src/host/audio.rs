@@ -1621,7 +1621,7 @@ fn track_metadata_candidates() -> Vec<String> {
     out
 }
 
-fn load_track_metadata(
+pub(super) fn load_track_metadata(
     client: &mut Client<'_>,
     track_id: &str,
     issues: &mut Vec<String>,

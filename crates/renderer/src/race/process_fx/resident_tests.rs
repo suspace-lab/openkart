@@ -401,6 +401,27 @@ fn resident_factor_coating_frame_normalizes_fractional_host_time() {
 }
 
 #[test]
+fn track_sweep_rain_route_transitions_reach_the_weather_owner() {
+    use openkart_simulation::race_driver::RoutePresentation;
+
+    let mut world = World::new();
+    let random = create(&mut world, "random", &[1.], "").unwrap();
+    let rain = create(&mut world, "rain", &[random.into(), 1.], "").unwrap();
+    let ids = [0, rain, 0, 0];
+    let mut owners = world.resource_mut::<FxOwners>();
+    let mut route = RoutePresentation::default();
+    for (transition, enabled) in [("norain:in:next", 0.), ("norain:out:prev", 1.)] {
+        route.accept_tag(transition);
+        owners.route_environment(ids, route, true, false).unwrap();
+        let Some(Owner::Weather(owner)) = owners.owners.get(&rain) else {
+            panic!("missing rain owner");
+        };
+        assert_eq!(owner.state()[2], enabled, "{transition}");
+    }
+    assert_eq!(route.rain_stops, 1);
+}
+
+#[test]
 fn route_environment_enables_real_draws_then_drains_snow_and_hides_lens() {
     use openkart_simulation::race_driver::RoutePresentation;
 

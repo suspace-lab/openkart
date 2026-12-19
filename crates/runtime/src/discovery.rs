@@ -706,7 +706,7 @@ fn collect_track_laps(root: &Value, out: &mut HashMap<String, u32>) {
     }
 }
 
-fn load_track_laps(client: &mut Client<'_>) -> HashMap<String, u32> {
+pub(crate) fn load_track_laps(client: &mut Client<'_>) -> HashMap<String, u32> {
     let mut laps = HashMap::new();
     for candidate in track_table_candidates() {
         let Ok(Some(bytes)) = client.find(&candidate) else {
