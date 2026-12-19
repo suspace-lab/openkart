@@ -455,6 +455,67 @@ fn load_rail_capture_distance(
     Ok(Some(f32_round(distance)))
 }
 
+fn driver_actor_options(
+    presentation: &Value,
+    modern_layout: bool,
+    character_animation_type: u8,
+    hide_character: bool,
+    motorcycle: bool,
+) -> DriverActorOptions {
+    DriverActorOptions {
+        normal_uv_scale: if modern_layout { 0.3 } else { 0.5 },
+        character_scale: json_f64(&presentation["onCharacterSize"], 1.0),
+        reverse: presentation["reverse"].as_bool().unwrap_or(false),
+        hide_character: hide_character,
+        wheel_fixed: presentation["wheelFixed"].as_bool().unwrap_or(false),
+        ignore_wheel_steer: presentation["ignoreWheelSteer"].as_bool().unwrap_or(false),
+        ext_wheel_type: json_f64(&presentation["extWheelType"], 0.0) as u32,
+        ext_wheel_speed: json_f64(&presentation["extWheelSpeed"], 0.0),
+        ext_wheels: [
+            presentation["attachments"][8]
+                .as_str()
+                .unwrap_or("extwheel0")
+                .to_owned(),
+            presentation["attachments"][9]
+                .as_str()
+                .unwrap_or("extwheel1")
+                .to_owned(),
+        ],
+        ext_steers: [
+            presentation["attachments"][10]
+                .as_str()
+                .unwrap_or("extsteer0")
+                .to_owned(),
+            presentation["attachments"][11]
+                .as_str()
+                .unwrap_or("extsteer1")
+                .to_owned(),
+        ],
+        character_animation_type,
+        award_motions: Vec::new(),
+        face_textures: Vec::new(),
+        motorcycle: motorcycle,
+    }
+}
+
+pub(super) fn ghost_driver_options(
+    client: &mut Client<'_>,
+    kart_root: &str,
+    modern_layout: bool,
+) -> Result<DriverActorOptions, String> {
+    let kart_id = kart_root.rsplit('/').next().unwrap_or(kart_root);
+    let kart = client.kart_animation_and_grade(kart_id)?;
+    let params = load_kart_parameter_tree(client, kart_root)?;
+    let presentation = vehicle::presentation(&params)?;
+    Ok(driver_actor_options(
+        &presentation,
+        modern_layout,
+        kart.animation_type,
+        kart.hide_character,
+        presentation["motorcycleType"].as_bool().unwrap_or(false),
+    ))
+}
+
 fn load_kart_parameter_tree(client: &mut Client<'_>, kart_root: &str) -> Result<Value, String> {
     let Some((path, bytes)) = client.find_parameter(kart_root)? else {
         if client.is_p3563() {
@@ -1660,40 +1721,13 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
     let team_mode = matches!(mode, RaceMode::SpeedTeam | RaceMode::ItemTeam);
     let slot_count = (json_f64(&spec["speedSlotCapacity"], 2.0) as usize).clamp(1, 3);
 
-    let driver_options = DriverActorOptions {
-        normal_uv_scale: if modern_layout { 0.3 } else { 0.5 },
-        character_scale: json_f64(&presentation["onCharacterSize"], 1.0),
-        reverse: presentation["reverse"].as_bool().unwrap_or(false),
-        hide_character: kart_presentation.hide_character,
-        wheel_fixed: presentation["wheelFixed"].as_bool().unwrap_or(false),
-        ignore_wheel_steer: presentation["ignoreWheelSteer"].as_bool().unwrap_or(false),
-        ext_wheel_type: json_f64(&presentation["extWheelType"], 0.0) as u32,
-        ext_wheel_speed: json_f64(&presentation["extWheelSpeed"], 0.0),
-        ext_wheels: [
-            presentation["attachments"][8]
-                .as_str()
-                .unwrap_or("extwheel0")
-                .to_owned(),
-            presentation["attachments"][9]
-                .as_str()
-                .unwrap_or("extwheel1")
-                .to_owned(),
-        ],
-        ext_steers: [
-            presentation["attachments"][10]
-                .as_str()
-                .unwrap_or("extsteer0")
-                .to_owned(),
-            presentation["attachments"][11]
-                .as_str()
-                .unwrap_or("extsteer1")
-                .to_owned(),
-        ],
+    let driver_options = driver_actor_options(
+        &presentation,
+        modern_layout,
         character_animation_type,
-        award_motions: Vec::new(),
-        face_textures: Vec::new(),
-        motorcycle: mapped["motorcycleType"].as_bool().unwrap_or(false),
-    };
+        kart_presentation.hide_character,
+        mapped["motorcycleType"].as_bool().unwrap_or(false),
+    );
 
     // 4. Begin simulation session and upload collision, road table, route, and kart state.
     let session = engine.simulation_begin().map_err(|err| err.to_string())?;

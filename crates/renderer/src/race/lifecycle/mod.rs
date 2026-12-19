@@ -127,7 +127,7 @@ impl Lifecycle {
             whole_race_best_ms: self.clock.result_best(elapsed),
         });
         let record_at_ms = if results.is_some() && self.clock.records.eligible()
-            && previous.is_none_or(|best| elapsed < best)
+            && previous.is_none_or(|best| elapsed.round() < best.round())
         {
             self.clock.result_started_at.map(f64::from)
         } else {
@@ -539,7 +539,8 @@ impl Clock {
                                 self.result_best(elapsed),
                                 f64::from(
                                     self.records.eligible()
-                                        && previous.is_none_or(|best| elapsed <= best),
+                                        && previous
+                                            .is_none_or(|best| elapsed.round() < best.round()),
                                 ),
                             ]);
                         }

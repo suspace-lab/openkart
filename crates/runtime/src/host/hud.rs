@@ -124,6 +124,8 @@ struct UiHud {
     classic_rank_digit: Option<[f64; 4]>,
     classic_rank_group: Option<u32>,
     classic_rank_offset: f64,
+    rank_board: Option<openkart_race_hud::rank::Board>,
+    rank_layout: openkart_race_hud::rank::BoardLayout,
     logical_size: [f64; 2],
     pack: String,
     stage_path: String,
@@ -163,7 +165,7 @@ struct BoostHud {
 pub struct HudRenderer {
     minimap: Option<MinimapHud>,
     ui: Option<UiHud>,
-    ghost_owner: Option<u32>,
+    ghost_markers: Vec<(u32, Option<u32>)>,
     boost: Option<BoostHud>,
     last_gauge_full_revision: Option<u32>,
     classic_start: Option<scene::ClassicAction>,
@@ -173,12 +175,8 @@ pub struct HudRenderer {
     classic_rider: Option<ClassicRider>,
 }
 
-#[derive(Clone, Copy)]
 pub(crate) struct GhostHudProgress {
-    pub lap: u32,
-    pub distance: f64,
-    pub rank: u32,
-    pub finished: bool,
+    pub distances: Vec<(f64, Option<f64>)>,
 }
 
 struct ClassicRider {
@@ -268,10 +266,18 @@ impl HudRenderer {
         minimap_proj: Option<MinimapProjection>,
         minimap_tint: Option<u32>,
         diagnostics: bool,
-        ghost_marker: bool,
+        ghost_names: &[String],
     ) -> Result<Self, String> {
-        let ui = load_ui_hud(renderer, client, session, modern_layout, dashboard, ghost_marker, diagnostics)
-            .map_err(|err| format!("failed to load HUD UI: {err}"))?;
+        let ui = load_ui_hud(
+            renderer,
+            client,
+            session,
+            modern_layout,
+            dashboard,
+            ghost_names,
+            diagnostics,
+        )
+        .map_err(|err| format!("failed to load HUD UI: {err}"))?;
         let minimap = match minimap_proj {
             Some(proj) => {
                 let window_rect = ui.minimap_bounds.ok_or_else(|| {
@@ -287,7 +293,7 @@ impl HudRenderer {
                         proj,
                         window_rect,
                         minimap_tint,
-                        ghost_marker,
+                        ghost_names.len(),
                     )
                     .map_err(|err| format!("failed to load HUD minimap: {err}"))?,
                 )
@@ -335,7 +341,7 @@ impl HudRenderer {
         Ok(Self {
             minimap,
             ui: Some(ui),
-            ghost_owner: None,
+            ghost_markers: Vec::new(),
             boost,
             last_gauge_full_revision: None,
             classic_start,
@@ -346,8 +352,8 @@ impl HudRenderer {
         })
     }
 
-    pub(crate) fn set_ghost_owner(&mut self, owner: Option<u32>) {
-        self.ghost_owner = owner;
+    pub(crate) fn set_ghost_markers(&mut self, markers: Vec<(u32, Option<u32>)>) {
+        self.ghost_markers = markers;
     }
 
     pub(crate) fn prepare(
@@ -360,7 +366,7 @@ impl HudRenderer {
         time_ms: f64,
         metrics: ViewportMetrics,
         total_laps: u32,
-        ghost_progress: Option<GhostHudProgress>,
+        ghost_progress: &GhostHudProgress,
     ) -> Result<(), String> {
         let presentation = frame.hud;
         let mut request_gauge_full = false;
@@ -415,7 +421,7 @@ impl HudRenderer {
         }
         let minimap = self.minimap.as_ref().map(|map| MinimapFrame {
             group: map.group_id,
-            ghost: self.ghost_owner,
+            ghosts: &self.ghost_markers,
             tint: map.local_tint,
             local: MarkerPose {
                 position: obs.position,

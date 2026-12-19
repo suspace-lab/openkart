@@ -12,7 +12,7 @@ pub(super) fn load_minimap_hud(
     proj: MinimapProjection,
     window_rect: [f64; 4],
     local_tint: Option<u32>,
-    ghost_marker: bool,
+    ghost_count: usize,
 ) -> Result<MinimapHud, String> {
     let pack = client.resource_version()?.to_owned();
     let (path, asset) = load_scene(client, &pack, "minimap", MINIMAP_SCENES)?;
@@ -119,7 +119,7 @@ pub(super) fn load_minimap_hud(
     let config = SceneConfig::Minimap {
         views: [map_view, spot_view],
         nodes: [map_compiled_idx, local_compiled_idx, other_compiled_idx],
-        ghost: ghost_marker,
+        ghost_count,
         projection: [
             proj.canvas_width,
             proj.canvas_height,

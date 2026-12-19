@@ -68,7 +68,7 @@ pub enum SceneConfig<'a> {
     Minimap {
         views: [u32; 2],
         nodes: [usize; 3],
-        ghost: bool,
+        ghost_count: usize,
         projection: [f64; 5],
     },
     ClassicBoost {
@@ -98,7 +98,7 @@ impl SceneConfig<'_> {
             Self::Minimap {
                 views,
                 nodes: [map, marker, other],
-                ghost,
+                ghost_count,
                 projection,
             } => json!({
                 "kind": "minimap",
@@ -106,7 +106,7 @@ impl SceneConfig<'_> {
                 "cameras": [],
                 "marker": marker,
                 "other": other,
-                "participants": if ghost { 2 } else { 1 },
+                "participants": 1 + ghost_count,
                 "mapNode": map,
                 "rawScale": true,
                 "projection": projection,
@@ -155,9 +155,9 @@ pub struct MarkerPose {
     pub up: [f64; 3],
 }
 
-pub struct MinimapFrame {
+pub struct MinimapFrame<'a> {
     pub group: u32,
-    pub ghost: Option<u32>,
+    pub ghosts: &'a [(u32, Option<u32>)],
     pub tint: Option<u32>,
     pub local: MarkerPose,
 }
@@ -178,7 +178,7 @@ pub enum SceneUpdate {
 pub fn scene_updates(
     boost: Option<u32>,
     gauge_full: bool,
-    minimap: Option<MinimapFrame>,
+    minimap: Option<MinimapFrame<'_>>,
     time_ms: f64,
 ) -> Vec<SceneUpdate> {
     let time_ms = time_ms.max(0.0);
@@ -196,16 +196,16 @@ pub fn scene_updates(
     }
     if let Some(MinimapFrame {
         group,
-        ghost,
+        ghosts,
         tint,
         local,
     }) = minimap
     {
         let mut handles = vec![0];
         let mut payload = minimap_tint_words(tint).to_vec();
-        if let Some(handle) = ghost {
+        for &(handle, tint) in ghosts {
             handles.push(handle);
-            payload.extend([1., f64::from(0x9fd8ffu32)]);
+            payload.extend(minimap_tint_words(tint.or(Some(0x9fd8ff))));
         }
         let pose = [local.position, local.right, local.forward, local.up];
         if pose.iter().flatten().all(|v| v.is_finite())
@@ -295,7 +295,7 @@ mod tests {
             true,
             Some(MinimapFrame {
                 group: 4,
-                ghost: Some(27),
+                ghosts: &[(27, None), (28, Some(0xff83_44a1))],
                 tint: Some(0xff12_3456),
                 local: MarkerPose {
                     position: [1., 2., 3.],
@@ -328,14 +328,16 @@ mod tests {
         else {
             panic!("missing markers")
         };
-        assert_eq!(handles, &[0, 27]);
+        assert_eq!(handles, &[0, 27, 28]);
         assert_eq!(
-            &payload[..7],
+            &payload[..9],
             &[
                 1.,
                 f64::from(0x12_3456u32),
                 1.,
                 f64::from(0x9fd8ffu32),
+                1.,
+                f64::from(0x83_44a1u32),
                 1.,
                 2.,
                 3.

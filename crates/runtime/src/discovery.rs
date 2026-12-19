@@ -498,6 +498,7 @@ pub struct ActorPaint {
 pub(crate) struct PaintTable {
     palette: HashMap<u32, ActorPaint>,
     actors: HashMap<(AssetKind, String), u32>,
+    actor_ids: HashMap<(AssetKind, u32), String>,
     fallback: Option<ActorPaint>,
 }
 
@@ -536,6 +537,11 @@ impl PaintTable {
             ("kart", AssetKind::Kart),
         ] {
             for node in child_nodes(root, node_name) {
+                if let (Some(name), Some(id)) =
+                    (attr(node, "name"), attr(node, "id").and_then(parse_u32))
+                {
+                    self.actor_ids.insert((kind, id), name.to_owned());
+                }
                 let (Some(name), Some(color_id)) = (
                     attr(node, "name"),
                     attr(node, "orgColorId").and_then(parse_u32),
@@ -562,6 +568,14 @@ impl PaintTable {
             .and_then(|color_id| self.palette.get(color_id))
             .copied()
             .or(self.fallback)
+    }
+
+    pub(crate) fn actor_name(&self, kind: AssetKind, id: u32) -> Option<&str> {
+        self.actor_ids.get(&(kind, id)).map(String::as_str)
+    }
+
+    pub(crate) fn by_color_id(&self, id: u32) -> Option<ActorPaint> {
+        self.palette.get(&id).copied()
     }
 
     pub(crate) fn color_id(&self, kind: AssetKind, id: &str) -> Option<u32> {
