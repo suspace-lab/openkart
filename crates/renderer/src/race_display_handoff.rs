@@ -17,7 +17,7 @@ pub use notice_card::{NoticeLine, NoticeRectangle, RaceNoticeCard};
     rename_all_fields = "camelCase"
 )]
 pub enum RaceDisplayEvent {
-    /// Update the single transient status line shown while a race loads.
+    /// Update the single transient notice title shown while a race loads.
     LoadingStatus {
         message: String,
     },
@@ -1152,7 +1152,7 @@ mod tests {
     }
 
     #[test]
-    fn loading_status_replaces_the_previous_line_and_clears_when_ready() {
+    fn loading_status_replaces_the_previous_title_and_clears_when_ready() {
         let mut display = NormalRaceDisplay::new(false);
         display.event(BeginEntry {
             previous_owns_simulation: false,

@@ -251,6 +251,8 @@ struct Desktop {
         Option<String>,
     )>,
     loading_capture_pending: bool,
+    loading_stage_capture_enabled: bool,
+    captured_loading_stages: HashSet<&'static str>,
     capture_retry_pending: bool,
     settlement_complete: bool,
     released_observation: Option<crate::host::FrameObservation>,
@@ -501,6 +503,9 @@ impl Desktop {
             None => None,
         };
         let loading_capture_pending = screenshot.is_some();
+        let loading_stage_capture_enabled = screenshot.is_some()
+            && std::env::var_os("OPENKART_CAPTURE_LOADING_STAGES")
+                .is_some_and(|value| value == "1" || value == "true");
         let capture_script = CaptureScript::from_env(screenshot.is_some())?;
         Ok(Self {
             race,
@@ -542,6 +547,8 @@ impl Desktop {
             display_title: None,
             painted_notice: None,
             loading_capture_pending,
+            loading_stage_capture_enabled,
+            captured_loading_stages: HashSet::new(),
             capture_retry_pending: false,
             settlement_complete: false,
             released_observation: None,
@@ -1116,6 +1123,19 @@ impl Desktop {
                 renderer
             }
         };
+        let stage_capture = if self.loading_stage_capture_enabled {
+            status
+                .as_deref()
+                .and_then(loading_capture_stage)
+                .filter(|(stage, _)| !self.captured_loading_stages.contains(stage))
+        } else {
+            None
+        };
+        let capture_stage = if self.loading_capture_pending {
+            None
+        } else {
+            stage_capture
+        };
         let capture = if self.loading_capture_pending {
             self.screenshot.as_ref().map(|path| {
                 let parent = path.parent().unwrap_or_else(|| std::path::Path::new("."));
@@ -1123,6 +1143,14 @@ impl Desktop {
                     eprintln!("cannot create loading screenshot directory: {error}");
                 }
                 parent.join("loading-screen.png")
+            })
+        } else if let Some((_, filename)) = capture_stage {
+            self.screenshot.as_ref().map(|path| {
+                let parent = path.parent().unwrap_or_else(|| std::path::Path::new("."));
+                if let Err(error) = std::fs::create_dir_all(parent) {
+                    eprintln!("cannot create loading screenshot directory: {error}");
+                }
+                parent.join(filename)
             })
         } else {
             plan.prompt
@@ -1141,6 +1169,9 @@ impl Desktop {
                 self.painted_notice = Some(key);
                 if self.loading_capture_pending && capture.is_some() {
                     self.loading_capture_pending = false;
+                }
+                if let Some((stage, _)) = capture_stage.filter(|_| capture.is_some()) {
+                    self.captured_loading_stages.insert(stage);
                 }
                 if self.capture_script.ticks > 0 {
                     eprintln!("capture race notice presented {notice:?} path={capture:?}");
@@ -1802,6 +1833,16 @@ impl Desktop {
     }
 }
 
+fn loading_capture_stage(status: &str) -> Option<(&'static str, &'static str)> {
+    if status.starts_with("正在解析赛道 ") {
+        Some(("track", "loading-track.png"))
+    } else if status.starts_with("正在生成赛道与比赛场景") {
+        Some(("scene", "loading-scene.png"))
+    } else {
+        None
+    }
+}
+
 fn audio_hotkey(config: &mut AudioConfig, key: KeyCode) -> bool {
     let step = |value: f64, delta: f64| (value + delta / 10.).clamp(0., 1.);
     match key {
@@ -2097,6 +2138,19 @@ impl ApplicationHandler for Desktop {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn loading_capture_stages_match_only_loading_milestones() {
+        assert_eq!(
+            loading_capture_stage("正在解析赛道 village_R01…"),
+            Some(("track", "loading-track.png"))
+        );
+        assert_eq!(
+            loading_capture_stage("正在生成赛道与比赛场景…"),
+            Some(("scene", "loading-scene.png"))
+        );
+        assert_eq!(loading_capture_stage("比赛已就绪"), None);
+    }
 
     #[test]
     fn race_audio_hotkeys_toggle_adjust_and_restore_all_defaults() {

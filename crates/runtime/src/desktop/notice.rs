@@ -1,12 +1,12 @@
 //! Display handoff notices use the same NativeUI quad and Port submission
 //! path as the race HUD. Text comes from a system font so a broken or missing
 //! race pack cannot prevent the error message from being drawn.
-use ab_glyph::{Font, FontVec, ScaleFont, point};
+use ab_glyph::{point, Font, FontVec, ScaleFont};
 use openkart_native_ui::quads;
 use openkart_renderer::{
-    BevyRenderer, RuntimeError,
-    race_display_handoff::{NormalRaceDisplay, RaceDisplayPlan},
+    race_display_handoff::{NormalRaceDisplay, RaceDisplayNotice, RaceDisplayPlan},
     race_frame_presentation::FramePass,
+    BevyRenderer, RuntimeError,
 };
 use std::path::Path;
 
@@ -87,6 +87,30 @@ fn line(font: &FontVec, text: &str, px: f32) -> ([u32; 2], Vec<u8>) {
     ([width, height], rgba)
 }
 
+fn fitted_title(
+    font: &FontVec,
+    text: &str,
+    preferred_px: f32,
+    max_width: u32,
+) -> ([u32; 2], Vec<u8>) {
+    let mut title = text.to_owned();
+    let min_font_px = (preferred_px * 0.72).max(1.);
+    let mut font_px = preferred_px;
+    let (mut size, mut pixels) = line(font, &title, font_px);
+    while size[0] > max_width && font_px > min_font_px {
+        font_px = (font_px * 0.9).max(min_font_px);
+        (size, pixels) = line(font, &title, font_px);
+    }
+    while size[0] > max_width && title.chars().count() > 1 {
+        let mut shortened = title.trim_end_matches('…').to_owned();
+        shortened.pop();
+        shortened.push('…');
+        title = shortened;
+        (size, pixels) = line(font, &title, font_px);
+    }
+    (size, pixels)
+}
+
 pub(super) fn draw(
     renderer: &mut BevyRenderer,
     [width, height]: [u32; 2],
@@ -144,7 +168,39 @@ pub(super) fn draw(
         for rectangle in card.rectangles {
             quad(white, rectangle.rect, rectangle.color);
         }
-        for text in std::iter::once(card.title).chain(card.hint) {
+        let loading_title = matches!(
+            plan.notice,
+            Some(
+                RaceDisplayNotice::Loading
+                    | RaceDisplayNotice::RetryResources
+                    | RaceDisplayNotice::ResourceError
+                    | RaceDisplayNotice::GraphicsError
+            )
+        );
+        let title = if loading_title {
+            status.unwrap_or(card.title.text)
+        } else {
+            card.title.text
+        };
+        let scale = (w / 800.).min(h / 450.);
+        let title_max_width = (card.rectangles[0].rect[2] - 48. * scale).max(1.) as u32;
+        let (title_size, title_pixels) =
+            fitted_title(&font, title, card.title.font_px, title_max_width);
+        let title_image =
+            renderer.port_image(title_size[0], title_size[1], &sampler, &title_pixels, false)?;
+        images.push(title_image);
+        let [title_w, title_h] = [f64::from(title_size[0]), f64::from(title_size[1])];
+        quad(
+            title_image,
+            [
+                card.title.center[0] - title_w / 2.,
+                card.title.center[1] - title_h / 2.,
+                title_w,
+                title_h,
+            ],
+            card.title.color,
+        );
+        if let Some(text) = card.hint {
             let ([iw, ih], pixels) = line(&font, text.text, text.font_px);
             let image = renderer.port_image(iw, ih, &sampler, &pixels, false)?;
             images.push(image);
@@ -153,39 +209,6 @@ pub(super) fn draw(
                 image,
                 [text.center[0] - iw / 2., text.center[1] - ih / 2., iw, ih],
                 text.color,
-            );
-        }
-
-        if let Some(status) = status {
-            let scale = (w / 800.).min(h / 450.);
-            let max_width = (w - 40.).max(1.) as u32;
-            let mut message = status.to_owned();
-            let mut font_px = (13. * scale).clamp(10., 18.) as f32;
-            let (mut size, mut pixels) = line(&font, &message, font_px);
-            while size[0] > max_width && font_px > 9. {
-                font_px = (font_px * 0.9).max(9.);
-                (size, pixels) = line(&font, &message, font_px);
-            }
-            while size[0] > max_width && message.chars().count() > 1 {
-                message.pop();
-                message.pop();
-                message.push('…');
-                (size, pixels) = line(&font, &message, font_px);
-            }
-            let [iw, ih] = [f64::from(size[0]), f64::from(size[1])];
-            let left = (w - iw - 24.).max(0.) / 2.;
-            let top = (h - ih - 10. * scale).max(0.);
-            quad(
-                white,
-                [left, top, (iw + 24.).min(w), (ih + 8. * scale).min(h - top)],
-                [0.01, 0.015, 0.025, 0.42],
-            );
-            let image = renderer.port_image(size[0], size[1], &sampler, &pixels, false)?;
-            images.push(image);
-            quad(
-                image,
-                [left + 12., top + 4. * scale, iw, ih],
-                [0.9, 0.94, 1., 0.76],
             );
         }
 
