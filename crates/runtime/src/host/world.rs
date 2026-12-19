@@ -58,7 +58,7 @@ impl Default for VideoSettings {
     fn default() -> Self {
         Self {
             antialiasing: AntialiasingMode::Off,
-            boost_blur: true,
+            boost_blur: false,
             adaptive_fov: false,
         }
     }
@@ -457,9 +457,12 @@ impl WorldScene {
             eprintln!("race environment {}", serde_json::to_string(&environment).map_err(|err| err.to_string())?);
         }
 
-        let has_blur = if let Some(blur) = BoostBlurPlan::from_presentation(
-            &boot.vehicle_presentation, boot.normal_booster_ms,
-        )?.filter(|_| video.boost_blur) {
+        let blur_plan = if video.boost_blur {
+            BoostBlurPlan::from_presentation(&boot.vehicle_presentation, boot.normal_booster_ms)?
+        } else {
+            None
+        };
+        let has_blur = if let Some(blur) = blur_plan {
             let masks = blur.layers.iter().map(|layer| {
                 uploader.required(&[layer.path.into()], TextureSampler::clamp_linear())
                     .map(|(slot, _)| slot)

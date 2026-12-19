@@ -80,7 +80,7 @@ video:
   height: 720
   fullscreen: false
   antialiasing: off             # off | fxaa | smaa
-  boost_blur: true
+  boost_blur: false
   adaptive_fov: false
 
 audio:
@@ -128,7 +128,7 @@ controls:
 | `video.height` | integer > 0 | `720` | Desktop window height in pixels. |
 | `video.fullscreen` | boolean | `false` | Start the desktop window in fullscreen mode when `true`. |
 | `video.antialiasing` | enum | `off` | `off`, `fxaa`, or `smaa` (native three-pass SMAA post-process). |
-| `video.boost_blur` | boolean | `true` | Enable the boost speed-blur presentation effect. |
+| `video.boost_blur` | boolean | `false` | Set to `true` to enable boost blur on supported karts in desktop play. This setting only controls the blur effect. |
 | `video.adaptive_fov` | boolean | `false` | Enable adaptive field-of-view adjustment. |
 
 ### `audio`
@@ -327,7 +327,7 @@ video:
   height: 720
   fullscreen: false
   antialiasing: off
-  boost_blur: true
+  boost_blur: false
   adaptive_fov: false
 
 audio:
@@ -369,7 +369,7 @@ video:
   height: 720
   fullscreen: false
   antialiasing: off
-  boost_blur: true
+  boost_blur: false
   adaptive_fov: false
 
 audio:
@@ -415,7 +415,7 @@ video:
   height: 720
   fullscreen: false
   antialiasing: off
-  boost_blur: true
+  boost_blur: false
   adaptive_fov: false
 
 audio:

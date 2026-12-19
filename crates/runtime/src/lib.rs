@@ -97,7 +97,7 @@ impl DesktopOptions {
             height,
             fullscreen: false,
             antialiasing: AntialiasingMode::Off,
-            boost_blur: true,
+            boost_blur: false,
             adaptive_fov: false,
             controls: ControlBindings::default(),
             audio: AudioConfig::default(),
@@ -641,7 +641,7 @@ mod tests {
     fn desktop_options_defaults_preserve_video_settings() {
         let opts = DesktopOptions::new(1280, 720);
         assert_eq!(opts.antialiasing, AntialiasingMode::Off);
-        assert!(opts.boost_blur);
+        assert!(!opts.boost_blur);
         assert!(!opts.adaptive_fov);
         assert_eq!(opts.audio, AudioConfig::default());
         assert!(opts.audio.bgm_enabled);

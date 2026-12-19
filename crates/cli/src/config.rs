@@ -108,7 +108,7 @@ impl Default for VideoConfig {
             height: DEFAULT_WINDOW_HEIGHT,
             fullscreen: false,
             antialiasing: Antialiasing::Off,
-            boost_blur: true,
+            boost_blur: false,
             adaptive_fov: false,
         }
     }
@@ -750,7 +750,7 @@ mod tests {
         let base = std::env::temp_dir().join("openkart-config-test-dir");
         let path = base.join("config.yaml");
         let file = ConfigFile::parse(
-            "client: Data\ndefaults:\n  track: myTrack\n  kart: myKart\n  character: myDriver\n  speed: S2\n  mode: speed-solo\n  ghost: best\nvideo:\n  width: 1024\n  height: 768\n  fullscreen: true\n  antialiasing: FXAA\n  boost_blur: false\n  adaptive_fov: true\naudio:\n  bgm_enabled: false\n  bgm_volume: 0.25\n  fx_enabled: true\n  fx_volume: 0.75\n  road_sound: true\ncontrols:\n  active: custom\n  profiles:\n    custom:\n      accelerate: W\n      brake: S\n      left: A\n      right: D\n      drift: Shift\n      boost: Space\n      reset: R\n",
+            "client: Data\ndefaults:\n  track: myTrack\n  kart: myKart\n  character: myDriver\n  speed: S2\n  mode: speed-solo\n  ghost: best\nvideo:\n  width: 1024\n  height: 768\n  fullscreen: true\n  antialiasing: FXAA\n  boost_blur: true\n  adaptive_fov: true\naudio:\n  bgm_enabled: false\n  bgm_volume: 0.25\n  fx_enabled: true\n  fx_volume: 0.75\n  road_sound: true\ncontrols:\n  active: custom\n  profiles:\n    custom:\n      accelerate: W\n      brake: S\n      left: A\n      right: D\n      drift: Shift\n      boost: Space\n      reset: R\n",
             &path,
         )
         .unwrap();
@@ -767,7 +767,7 @@ mod tests {
         assert_eq!(resolved.video.height, 768);
         assert!(resolved.video.fullscreen);
         assert_eq!(resolved.video.antialiasing, Antialiasing::Fxaa);
-        assert!(!resolved.video.boost_blur);
+        assert!(resolved.video.boost_blur);
         assert!(resolved.video.adaptive_fov);
         assert!(!resolved.audio.bgm_enabled);
         assert_eq!(resolved.audio.bgm_volume, 0.25);
@@ -798,7 +798,7 @@ mod tests {
         assert_eq!(resolved.video.width, 800);
         assert_eq!(resolved.video.height, DEFAULT_WINDOW_HEIGHT);
         assert_eq!(resolved.video.antialiasing, Antialiasing::Off);
-        assert!(resolved.video.boost_blur);
+        assert!(!resolved.video.boost_blur);
         assert_eq!(resolved.audio, AudioConfig::default());
         assert_eq!(resolved.controls, ResolvedControls::builtin());
         assert_eq!(resolved.kart.as_deref(), Some("localKart"));
@@ -819,6 +819,7 @@ mod tests {
         let resolved = ResolvedConfig::from_file(&path, Some(&file)).unwrap();
         let yaml_client = base.join("packs/from-yaml");
         assert_eq!(resolved.client, Some(yaml_client.clone()));
+        assert!(!resolved.video.boost_blur);
 
         let cli_client = temp_path("cli-pack");
         let overridden = resolved

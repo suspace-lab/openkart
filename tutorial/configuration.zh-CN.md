@@ -67,7 +67,7 @@ video:
   height: 720
   fullscreen: false
   antialiasing: off             # off | fxaa | smaa
-  boost_blur: true
+  boost_blur: false
   adaptive_fov: false
 
 audio:
@@ -115,7 +115,7 @@ controls:
 | `video.height` | 大于 0 的整数 | `720` | 桌面窗口高度（像素）。 |
 | `video.fullscreen` | 布尔值 | `false` | 为 `true` 时以全屏模式启动桌面窗口。 |
 | `video.antialiasing` | 枚举 | `off` | `off`、`fxaa` 或 `smaa`（原生三通道 SMAA 后处理）。 |
-| `video.boost_blur` | 布尔值 | `true` | 是否启用加速时的速度模糊表现效果。 |
+| `video.boost_blur` | 布尔值 | `false` | 设为 `true` 可在桌面模式下为支持此特效的卡丁车启用加速模糊。此开关仅控制模糊效果。 |
 | `video.adaptive_fov` | 布尔值 | `false` | 是否启用自适应视野（FOV）调整。 |
 
 ### `audio`
@@ -277,7 +277,7 @@ video:
   height: 720
   fullscreen: false
   antialiasing: off
-  boost_blur: true
+  boost_blur: false
   adaptive_fov: false
 
 audio:
@@ -319,7 +319,7 @@ video:
   height: 720
   fullscreen: false
   antialiasing: off
-  boost_blur: true
+  boost_blur: false
   adaptive_fov: false
 
 audio:
@@ -363,7 +363,7 @@ video:
   height: 720
   fullscreen: false
   antialiasing: off
-  boost_blur: true
+  boost_blur: false
   adaptive_fov: false
 
 audio:
