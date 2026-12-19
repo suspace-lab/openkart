@@ -6,7 +6,6 @@ use crate::{
     assets::Client,
     host::{
         action,
-        bootstrap::bootstrap_race,
         ghost::BestRecorder,
         session::SimulationClock,
         world::{track_texture_directories, ViewportMetrics},
@@ -922,11 +921,8 @@ impl Desktop {
             );
             return;
         }
-        let (directory, region) = {
-            let race = self.race.as_ref().expect("race is loaded");
-            (race.directory.clone(), race.region)
-        };
-        let client = match Client::open_race(directory, region) {
+        let race = self.race.as_mut().expect("race is loaded");
+        let client = match race.pack.take_client() {
             Ok(client) => client,
             Err(error) => {
                 self.entry_renderer = Some(renderer);
@@ -976,63 +972,32 @@ impl Desktop {
         }
 
         let visuals = self.assets.take().ok_or("Missing race assets")?;
-        let track_root = visuals
-            .track
-            .path
-            .rsplit_once('/')
-            .map(|(root, _)| root)
-            .unwrap_or("")
-            .to_owned();
-        let kart_root = visuals
-            .kart
-            .path
-            .rsplit_once('/')
-            .map(|(root, _)| root)
-            .unwrap_or("")
-            .to_owned();
-
         self.set_loading_status_with_renderer(
             crate::loading_text::get("reading_track_textures"),
             renderer,
         );
-        let track_id = self.race.as_ref().expect("race is loaded").ids[0].clone();
-        let track_textures =
-            track_texture_directories(client, &track_root, &track_id, self.screenshot.is_some())?;
+        let track_id = &self.race.as_ref().expect("race is loaded").ids[0];
+        let track_textures = track_texture_directories(
+            client,
+            visuals.track.root(),
+            track_id,
+            self.screenshot.is_some(),
+        )?;
         self.set_loading_status_with_renderer(crate::loading_text::get("building_scene"), renderer);
         let race = self.race.as_ref().expect("race is loaded");
         let start_slot = race.start_slot();
-        let boot = bootstrap_race(
+        let boot = race.bootstrap(
             renderer,
             client,
-            &visuals.track.graph,
-            visuals.track.len,
-            visuals.track.absence_authoritative,
-            &visuals.kart.graph,
-            &track_root,
-            &kart_root,
-            race.laps,
-            race.speed,
-            race.mode,
+            &visuals,
             start_slot,
             false,
-            race.previous_best_ms,
-            race.p872_stock.as_ref(),
-            race.equipment.as_ref(),
-            &race.cosmetics,
             Some(&track_textures),
-            !race.recording_allowed,
         )?;
-
-        let (ghost_playback, ghost_recorder) = {
-            let race = self.race.as_ref().expect("race is loaded");
-            (
-                race.ghost_playback.clone(),
-                race.recording_allowed.then(|| {
-                    BestRecorder::new(race.competition.clone(), &race.ids[0])
-                        .with_start_slot(start_slot)
-                }),
-            )
-        };
+        let ghost_playback = race.ghost_playback.clone();
+        let ghost_recorder = race.recording_allowed.then(|| {
+            BestRecorder::new(race.competition.clone(), &race.ids[0]).with_start_slot(start_slot)
+        });
         self.set_loading_status_with_renderer(crate::loading_text::get("loading_actors"), renderer);
         let world = WorldScene::load(
             renderer,
@@ -1356,6 +1321,10 @@ impl Desktop {
     }
 
     fn display_failure(&mut self, event: RaceDisplayEvent, error: String) {
+        // Device creation can fail before the candidate takes its pack.
+        if let Some(race) = &mut self.race {
+            race.pack.prepared = None;
+        }
         self.send_display(event);
         self.set_loading_status(crate::loading_text::get("failed"));
         let plan = self.display.plan();

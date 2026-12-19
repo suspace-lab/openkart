@@ -1218,7 +1218,22 @@ impl BestRecorder {
         session: &mut NativeSession<E>,
         obs: &FrameObservation,
     ) -> Result<(), String> {
-        if self.recorder.is_some() || obs.phase != 1 {
+        self.arm_for_phase(session, obs.phase)
+    }
+
+    pub(crate) fn arm_current_frame<E: RaceEngine>(
+        &mut self,
+        session: &mut NativeSession<E>,
+    ) -> Result<(), String> {
+        self.arm_for_phase(session, session.last.phase)
+    }
+
+    fn arm_for_phase<E: RaceEngine>(
+        &mut self,
+        session: &mut NativeSession<E>,
+        phase: u32,
+    ) -> Result<(), String> {
+        if self.recorder.is_some() || phase != 1 {
             return Ok(());
         }
         let recorder = session

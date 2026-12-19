@@ -1,5 +1,5 @@
 use crate::assets::Client;
-use crate::host::bootstrap::{parse_pack_table_root, table_attr};
+use crate::host::bootstrap::{parse_pack_table_root, read_item_table, table_attr};
 use openkart_resources::parameters::{
     flying_pet_stats, RaceEquipment, RaceStockSource, XunParts, XunProgression,
     XunProgressionSelection, Xv1PartSelection, Xv1Parts, P3563_EXCEED_RULES_SHA256,
@@ -96,7 +96,7 @@ fn pet_model(
 pub(super) fn item_table(
     client: &mut Client<'_>,
     localized: bool,
-) -> Result<Option<Value>, String> {
+) -> Result<Option<std::sync::Arc<Value>>, String> {
     let name = if localized {
         format!("itemTable@{}", client.region().to_ascii_lowercase())
     } else {
@@ -105,8 +105,8 @@ pub(super) fn item_table(
     for root in ["etc_", "etc"] {
         for extension in ["kml", "xml", "bml"] {
             let path = format!("{root}/{name}.{extension}");
-            if let Some(bytes) = client.find(&path)? {
-                return Ok(Some(parse_pack_table_root(&path, &bytes)?));
+            if let Some(table) = read_item_table(client, &path)? {
+                return Ok(Some(table));
             }
         }
     }
@@ -313,8 +313,8 @@ pub(super) fn fixed_plate_model(
     client: &mut Client<'_>,
     id: u16,
 ) -> Result<Option<String>, String> {
-    let base = item_table(client, false)?.unwrap_or(Value::Null);
-    let local = item_table(client, true)?.unwrap_or(Value::Null);
+    let base = item_table(client, false)?.unwrap_or_default();
+    let local = item_table(client, true)?.unwrap_or_default();
     let row = ItemRow {
         base: row_in(&base, "plate", id)?,
         localized: row_in(&local, "plate", id)?,
@@ -330,8 +330,8 @@ pub(super) fn stock_factory_abilities(
     item_id: u16,
     model: &str,
 ) -> Result<Vec<u16>, String> {
-    let base = item_table(client, false)?.unwrap_or(Value::Null);
-    let local = item_table(client, true)?.unwrap_or(Value::Null);
+    let base = item_table(client, false)?.unwrap_or_default();
+    let local = item_table(client, true)?.unwrap_or_default();
     let row = ItemRow {
         base: row_in(&base, "kart", item_id)?,
         localized: row_in(&local, "kart", item_id)?,
@@ -364,8 +364,8 @@ pub(super) fn enchant_table(client: &mut Client<'_>) -> Result<Option<Value>, St
 }
 
 pub(crate) fn validate_kart_id(client: &mut Client<'_>, kart: &str, id: u16) -> Result<(), String> {
-    let base = item_table(client, false)?.unwrap_or(Value::Null);
-    let local = item_table(client, true)?.unwrap_or(Value::Null);
+    let base = item_table(client, false)?.unwrap_or_default();
+    let local = item_table(client, true)?.unwrap_or_default();
     let row = ItemRow {
         base: row_in(&base, "kart", id)?,
         localized: row_in(&local, "kart", id)?,
@@ -500,7 +500,7 @@ pub(crate) fn resolve(
     selection: RaceEquipmentSelection,
 ) -> Result<ResolvedRaceEquipment, String> {
     let base = item_table(client, false)?.ok_or("pack has no item table for race equipment")?;
-    let local = item_table(client, true)?.unwrap_or(Value::Null);
+    let local = item_table(client, true)?.unwrap_or_default();
     resolve_with_tables(client, kart, selection, &base, &local)
 }
 

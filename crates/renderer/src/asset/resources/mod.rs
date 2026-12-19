@@ -13,7 +13,7 @@ use std::sync::Arc;
 pub(crate) use openkart_resources::{
     asset_graph::{scene_settings, AssetGraph},
     binary_xml, parse_model, parse_track, read_binary_xml, resource_number, text_archive_xml,
-    text_content_config, text_xml, text_xml_mode, Reader, Result,
+    text_content_config, text_xml, text_xml_root, Reader, Result,
 };
 
 fn byte_error(error: String) -> RuntimeError {
@@ -393,7 +393,7 @@ pub fn resource_parse(kind: &str, bytes: &[u8]) -> std::result::Result<String, R
         "textContentConfig" => text_content_config(bytes).map_err(byte_error)?,
         "textArchiveXml" => text_archive_xml(bytes).map_err(byte_error)?,
         "textShopXml" => openkart_resources::text_shop_xml(bytes).map_err(byte_error)?,
-        "textXml2009" => text_xml_mode(bytes, true).map_err(byte_error)?["root"].clone(),
+        "textXml2009" => text_xml_root(bytes, true).map_err(byte_error)?,
         "uiTemplate" => crate::ui::dialect::template(bytes).map_err(byte_error)?,
         "uiStageProfile" => crate::ui::dialect::stage_profile(bytes).map_err(byte_error)?,
         _ => return ResourceAsset::new(kind, bytes)?.projection(),

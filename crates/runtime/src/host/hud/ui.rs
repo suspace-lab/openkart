@@ -32,7 +32,7 @@ fn load_bml_xml(
         || bytes.starts_with(&[0xFF, 0xFE])
         || bytes.starts_with(b"<")
     {
-        text_xml(&bytes).map_err(|e| format!("{path}: {e}"))?["root"].clone()
+        text_xml_root(&bytes, false).map_err(|e| format!("{path}: {e}"))?
     } else {
         let mut reader = Reader::new(&bytes, 1_000_000);
         let root = binary_xml(&mut reader).map_err(|e| format!("{path}: {e}"))?;

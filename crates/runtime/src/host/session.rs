@@ -244,6 +244,7 @@ pub struct NativeSession<E: RaceEngine> {
     step_track_scene: bool,
     request_id: u32,
     pending_cancel: bool,
+    packet: Vec<f64>,
     retain_audio_cues: bool,
     road_sounds: Vec<Option<String>>,
     pub last: FrameObservation,
@@ -273,6 +274,7 @@ impl<E: RaceEngine> NativeSession<E> {
             step_track_scene,
             request_id: 0,
             pending_cancel: false,
+            packet: Vec::new(),
             retain_audio_cues: false,
             road_sounds,
             last,
@@ -289,6 +291,24 @@ impl<E: RaceEngine> NativeSession<E> {
         } else if self.last.revision.generation == obs.revision.generation {
             carry_audio_cues(&mut self.last, obs);
         }
+    }
+
+    fn read_velocity(&mut self, obs: &mut FrameObservation) {
+        if let Ok(vel) = self.engine.simulation_read(self.session, 1, 0, 0, 3, 3) {
+            if vel.len() == 3 {
+                obs.velocity = [vel[0], vel[1], vel[2]];
+            }
+        }
+    }
+
+    fn acknowledge(&mut self, obs: &FrameObservation) {
+        let _ = self.engine.race_frame_acknowledge(
+            self.session,
+            self.race,
+            obs.revision.generation,
+            obs.revision.simulation,
+            true,
+        );
     }
 
     /// Mark that held engine input should be cancelled on the next advance.
@@ -310,13 +330,7 @@ impl<E: RaceEngine> NativeSession<E> {
         let mut obs = decode_control_reply(&reply, &self.last)?;
         self.carry_audio_cues(&mut obs);
         obs.velocity = self.last.velocity;
-        let _ = self.engine.race_frame_acknowledge(
-            self.session,
-            self.race,
-            obs.revision.generation,
-            obs.revision.simulation,
-            true,
-        );
+        self.acknowledge(&obs);
         self.last = obs;
         Ok(())
     }
@@ -336,11 +350,10 @@ impl<E: RaceEngine> NativeSession<E> {
         now_ms: f64,
         edges: &[InputEdge],
     ) -> Result<&FrameObservation, String> {
-        let edges = edges
-            .iter()
-            .map(|edge| (edge.action, edge.down, None))
-            .collect::<Vec<_>>();
-        self.advance_edges(now_ms, &edges)
+        self.advance_edges(
+            now_ms,
+            edges.iter().map(|edge| (edge.action, edge.down, None)),
+        )
     }
 
     /// Advance with timestamped desktop edges for sub-frame input scheduling.
@@ -349,53 +362,51 @@ impl<E: RaceEngine> NativeSession<E> {
         now_ms: f64,
         edges: &[TimedInputEdge],
     ) -> Result<&FrameObservation, String> {
-        let edges = edges
-            .iter()
-            .map(|edge| (edge.action, edge.down, Some(edge.event_at_ms)))
-            .collect::<Vec<_>>();
-        self.advance_edges(now_ms, &edges)
+        self.advance_edges(
+            now_ms,
+            edges
+                .iter()
+                .map(|edge| (edge.action, edge.down, Some(edge.event_at_ms))),
+        )
+    }
+
+    fn update_track_scene(&mut self, now_ms: f64, position: [f64; 3]) -> Result<(), String> {
+        if self.step_track_scene && self.track_scene_nodes > 0 {
+            let mut values = [0.; 36];
+            values[..4].copy_from_slice(&[
+                self.track_scene_nodes as f64,
+                0.0,
+                now_ms.max(0.0),
+                1.0,
+            ]);
+            values[4..20].copy_from_slice(&CLIENT_TO_WORLD_TRACK_MATRIX);
+            // Identity transform translated to the kart's current position.
+            for i in [20, 25, 30, 35] {
+                values[i] = 1.;
+            }
+            values[32..35].copy_from_slice(&position);
+            self.engine
+                .simulation_scene_resource(self.session, self.track_scene, 8, &values)
+                .map_err(|err| err.to_string())?;
+        }
+        Ok(())
     }
 
     fn advance_edges(
         &mut self,
         now_ms: f64,
-        edges: &[(u32, bool, Option<f64>)],
+        edges: impl Iterator<Item = (u32, bool, Option<f64>)>,
     ) -> Result<&FrameObservation, String> {
-        if self.step_track_scene && self.track_scene_nodes > 0 {
-            let mut values = Vec::with_capacity(36);
-            values.extend_from_slice(&[self.track_scene_nodes as f64, 0.0, now_ms.max(0.0), 1.0]);
-            values.extend_from_slice(&CLIENT_TO_WORLD_TRACK_MATRIX);
-            values.extend_from_slice(&[
-                1.0,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-                1.0,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-                1.0,
-                0.0,
-                self.last.position[0],
-                self.last.position[1],
-                self.last.position[2],
-                1.0,
-            ]);
-            self.engine
-                .simulation_scene_resource(self.session, self.track_scene, 8, &values)
-                .map_err(|err| err.to_string())?;
-        }
+        self.update_track_scene(now_ms, self.last.position)?;
         self.request_id = self
             .request_id
             .checked_add(1)
             .ok_or("race frame request counter exhausted")?;
         let cancel = std::mem::take(&mut self.pending_cancel);
-        let packet = input_packet(now_ms, cancel, edges);
+        input_packet(&mut self.packet, now_ms, cancel, edges);
         let reply = self
             .engine
-            .race_engine_advance_binary(self.session, self.race, self.request_id, &packet)
+            .race_engine_advance_binary(self.session, self.race, self.request_id, &self.packet)
             .map_err(|err| err.to_string())?;
         let mut obs = decode_race_reply_with_feedback(&reply, &self.last)?;
         self.carry_audio_cues(&mut obs);
@@ -403,18 +414,8 @@ impl<E: RaceEngine> NativeSession<E> {
         if obs.finished && obs.revision.generation == self.last.revision.generation {
             obs.results = obs.results.or(self.last.results);
         }
-        if let Ok(vel) = self.engine.simulation_read(self.session, 1, 0, 0, 3, 3) {
-            if vel.len() == 3 {
-                obs.velocity = [vel[0], vel[1], vel[2]];
-            }
-        }
-        let _ = self.engine.race_frame_acknowledge(
-            self.session,
-            self.race,
-            obs.revision.generation,
-            obs.revision.simulation,
-            true,
-        );
+        self.read_velocity(&mut obs);
+        self.acknowledge(&obs);
         let _ = self.engine.race_engine_present(
             self.session,
             self.race,
@@ -435,44 +436,9 @@ impl<E: RaceEngine> NativeSession<E> {
             .race_frame_control_binary(self.session, self.race, &control)
             .map_err(|err| err.to_string())?;
         let mut obs = decode_race_reply(&reply)?;
-        if let Ok(vel) = self.engine.simulation_read(self.session, 1, 0, 0, 3, 3) {
-            if vel.len() == 3 {
-                obs.velocity = [vel[0], vel[1], vel[2]];
-            }
-        }
-        if self.step_track_scene && self.track_scene_nodes > 0 {
-            let mut values = Vec::with_capacity(36);
-            values.extend_from_slice(&[self.track_scene_nodes as f64, 0.0, 0.0, 1.0]);
-            values.extend_from_slice(&CLIENT_TO_WORLD_TRACK_MATRIX);
-            values.extend_from_slice(&[
-                1.0,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-                1.0,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-                1.0,
-                0.0,
-                obs.position[0],
-                obs.position[1],
-                obs.position[2],
-                1.0,
-            ]);
-            self.engine
-                .simulation_scene_resource(self.session, self.track_scene, 8, &values)
-                .map_err(|err| err.to_string())?;
-        }
-        let _ = self.engine.race_frame_acknowledge(
-            self.session,
-            self.race,
-            obs.revision.generation,
-            obs.revision.simulation,
-            true,
-        );
+        self.read_velocity(&mut obs);
+        self.update_track_scene(0., obs.position)?;
+        self.acknowledge(&obs);
         self.last = obs;
         Ok(&self.last)
     }
@@ -490,18 +456,8 @@ impl<E: RaceEngine> NativeSession<E> {
         let accepted = control_has_action(&reply, 17.);
         let mut obs = decode_control_reply(&reply, &self.last)?;
         self.carry_audio_cues(&mut obs);
-        if let Ok(vel) = self.engine.simulation_read(self.session, 1, 0, 0, 3, 3) {
-            if vel.len() == 3 {
-                obs.velocity = [vel[0], vel[1], vel[2]];
-            }
-        }
-        let _ = self.engine.race_frame_acknowledge(
-            self.session,
-            self.race,
-            obs.revision.generation,
-            obs.revision.simulation,
-            true,
-        );
+        self.read_velocity(&mut obs);
+        self.acknowledge(&obs);
         if accepted {
             obs.wrong_way_since = None;
             self.pending_cancel = true;
@@ -588,26 +544,23 @@ fn control_has_action(reply: &[f64], action: f64) -> bool {
     actions.chunks_exact(5).any(|row| row[0] == action)
 }
 
-fn input_packet(now_ms: f64, cancel: bool, edges: &[(u32, bool, Option<f64>)]) -> Vec<f64> {
-    let timed = edges.iter().any(|edge| edge.2.is_some());
-    let mut packet = Vec::with_capacity(
-        3 + usize::from(timed) + edges.len() * if timed { 3 } else { 2 },
-    );
+fn input_packet(
+    packet: &mut Vec<f64>,
+    now_ms: f64,
+    cancel: bool,
+    edges: impl Iterator<Item = (u32, bool, Option<f64>)>,
+) {
+    packet.clear();
     packet.extend([now_ms, if cancel { 1.0 } else { 0.0 }, 0.0]);
-    if timed {
-        packet.push(f64::NEG_INFINITY);
-        for &(action, down, event_at_ms) in edges {
-            packet.push(f64::from(action));
-            packet.push(if down { 1.0 } else { 0.0 });
-            packet.push(event_at_ms.unwrap_or(now_ms));
+    // Each call supplies either all timed or all untimed edges. An empty
+    // desktop frame uses the same three-word packet as a headless frame.
+    for (action, down, time) in edges {
+        if time.is_some() && packet.len() == 3 {
+            packet.push(f64::NEG_INFINITY);
         }
-    } else {
-        for &(action, down, _) in edges {
-            packet.push(f64::from(action));
-            packet.push(if down { 1.0 } else { 0.0 });
-        }
+        packet.extend([f64::from(action), if down { 1.0 } else { 0.0 }]);
+        packet.extend(time);
     }
-    packet
 }
 
 fn decode_race_reply(reply: &[f64]) -> Result<FrameObservation, String> {
@@ -962,11 +915,27 @@ mod tests {
 
     #[test]
     fn desktop_input_packet_preserves_subframe_event_time() {
-        let packet = input_packet(40.0, false, &[(action::FORWARD, true, Some(39.25))]);
-        assert_eq!(packet, vec![40.0, 0.0, 0.0, f64::NEG_INFINITY, 2.0, 1.0, 39.25]);
+        let mut packet = Vec::new();
+        input_packet(
+            &mut packet,
+            40.0,
+            false,
+            [(action::FORWARD, true, Some(39.25))].into_iter(),
+        );
+        assert_eq!(
+            packet,
+            vec![40.0, 0.0, 0.0, f64::NEG_INFINITY, 2.0, 1.0, 39.25]
+        );
 
-        let legacy = input_packet(42.0, true, &[(action::FORWARD, false, None)]);
-        assert_eq!(legacy, vec![42.0, 1.0, 0.0, 2.0, 0.0]);
+        input_packet(
+            &mut packet,
+            42.0,
+            true,
+            [(action::FORWARD, false, None)].into_iter(),
+        );
+        assert_eq!(packet, vec![42.0, 1.0, 0.0, 2.0, 0.0]);
+        input_packet(&mut packet, 44.0, false, std::iter::empty());
+        assert_eq!(packet, vec![44.0, 0.0, 0.0]);
     }
 
     #[test]

@@ -9,7 +9,8 @@ use config::{
 };
 use openkart_runtime::{
     list_equipment, AntialiasingMode, AssetEntry, AssetKind, Catalog, DesktopOptions,
-    EquipmentItem, EquipmentSlot, Race, RaceEquipmentSelection, RaceMode, RaceOptions, Region,
+    EquipmentItem, EquipmentSlot, Race, RaceEquipmentSelection, RaceMode, RaceOptions, RacePack,
+    Region,
 };
 use std::path::{Path, PathBuf};
 
@@ -467,7 +468,7 @@ fn load_race(
     mode: RaceMode,
     progress: &mut dyn FnMut(&str),
 ) -> Result<Race, String> {
-    let catalog = Catalog::load_with_region_and_progress(client, request.region, progress)
+    let (pack, catalog) = RacePack::discover(client, request.region, progress)
         .map_err(|err| format!("cannot read local pack {}: {err}", client.display()))?;
     let track = select_asset(
         &catalog,
@@ -511,8 +512,8 @@ fn load_race(
     };
     let speed = catalog.resolve_speed(request.speed.map(|grade| grade.as_str()))?;
     let laps = request.laps.unwrap_or_else(|| catalog.default_laps(&track));
-    let mut race = Race::load_with_race_inputs_and_progress(
-        client,
+    let mut race = Race::load_from_pack(
+        pack,
         &track,
         &kart,
         &character,
@@ -522,7 +523,6 @@ fn load_race(
             mode,
             ghost: request.ghost.clone(),
         },
-        request.region,
         Some(equipment),
         args.p872_stock.as_deref(),
         progress,

@@ -1,8 +1,15 @@
-use crate::Region;
+pub(crate) use crate::AssetKind;
+use crate::{
+    discovery::{item_table_base_candidates, item_table_overlay_candidates},
+    Region,
+};
 use openkart_archive::{
     decode_pack_index, pack_mounts, pack_region, rho5_part_name, PackMount, Rho5Archive, RhoArchive,
 };
-use openkart_resources::{binary_xml, parse_decimal_number, text_archive_xml, text_xml, Reader};
+use openkart_resources::{
+    binary_xml, parse_decimal_number, text_archive_xml, text_xml_root, Reader,
+};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
     borrow::Cow,
@@ -24,13 +31,6 @@ const PARAMETER_FILES: [&str; 8] = [
     "param.xml",
 ];
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) enum AssetKind {
-    Track,
-    Kart,
-    Character,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct KartLinkedCharacter {
     pub name: String,
@@ -48,14 +48,6 @@ pub(crate) struct KartPresentationMetadata {
 }
 
 impl AssetKind {
-    fn label(self) -> &'static str {
-        match self {
-            Self::Track => "track",
-            Self::Kart => "kart",
-            Self::Character => "character",
-        }
-    }
-
     fn roots(self) -> &'static [&'static str] {
         match self {
             Self::Track => &["track_", "track"],
@@ -178,6 +170,7 @@ pub(crate) struct Client<'a> {
     index: PackIndex,
     region_override: Region,
     archives: HashMap<(String, u32), RhoArchive>,
+    item_tables: HashMap<Vec<u8>, Arc<Value>>,
     rho5: Option<Vec<Rho5Container>>,
     p2626_toon: Option<Vec<u8>>,
     #[cfg(test)]
@@ -226,6 +219,7 @@ impl<'a> Client<'a> {
             pack_region: region,
             region_override,
             archives: HashMap::new(),
+            item_tables: HashMap::new(),
             rho5: None,
             p2626_toon: None,
             #[cfg(test)]
@@ -239,8 +233,19 @@ impl<'a> Client<'a> {
     /// and open files used by the completed loading or drawing batch.
     pub(crate) fn release_archives(&mut self) {
         self.archives.clear();
+        self.release_item_tables();
         self.rho5 = None;
         self.p2626_toon = None;
+    }
+
+    // Catalog scans can open hundreds of individual RHO files. Only the
+    // supplemental index and shared tables are needed by the next phase.
+    pub(crate) fn finish_discovery(&mut self) {
+        self.archives = HashMap::new();
+    }
+
+    pub(crate) fn release_item_tables(&mut self) {
+        self.item_tables.clear();
     }
 
     pub(crate) fn region(&self) -> &str {
@@ -294,17 +299,15 @@ impl<'a> Client<'a> {
             return Ok(false);
         }
         self.ensure_rho5()?;
-        let mut modern = false;
-        let mut classic = false;
-        if let Some(archives) = &self.rho5 {
-            for container in archives {
-                for entry in container.archive.entries() {
-                    let lower = entry.replace('\\', "/").to_ascii_lowercase();
-                    if lower.starts_with("kart_/") || lower.starts_with("etc_/") {
-                        modern = true;
-                    } else if lower.starts_with("kart/") || lower.starts_with("etc/") {
-                        classic = true;
-                    }
+        for container in self.rho5.iter().flatten() {
+            for entry in container.archive.entries() {
+                let Some((root, _)) = entry.split_once(['/', '\\']) else {
+                    continue;
+                };
+                match layout_of_root(root) {
+                    Some(true) => modern = true,
+                    Some(false) => classic = true,
+                    None => {}
                 }
             }
         }
@@ -335,6 +338,17 @@ impl<'a> Client<'a> {
         })
     }
 
+    // Resolve each path normally, including ownership and read errors. Only
+    // reuse parsed trees when the returned bytes are identical in this batch.
+    pub(crate) fn parsed_item_table(&mut self, bytes: Vec<u8>) -> Result<Arc<Value>, String> {
+        if let Some(root) = self.item_tables.get(&bytes) {
+            return Ok(Arc::clone(root));
+        }
+        let root = Arc::new(read_pack_document(&bytes)?);
+        self.item_tables.insert(bytes, Arc::clone(&root));
+        Ok(root)
+    }
+
     /// Reads the pack's item table and returns the authored engine grade for a
     /// kart asset id. Legacy item tables that do not author a grade return
     /// `None` so the caller keeps the classic policy grade.
@@ -342,25 +356,14 @@ impl<'a> Client<'a> {
         &mut self,
         kart: &str,
     ) -> Result<KartPresentationMetadata, String> {
-        let region = self.pack_region.clone();
-        let mut candidates = Vec::new();
-        for root in ["etc_", "etc"] {
-            for ext in ["kml", "xml", "bml"] {
-                candidates.push(format!("{root}/itemTable.{ext}"));
-            }
-        }
-        for locale in localized_order(&region).into_iter().take(1) {
-            for root in ["etc_", "etc"] {
-                for ext in ["xml", "kml", "bml"] {
-                    candidates.push(format!("{root}/itemTable@{locale}.{ext}"));
-                }
-            }
-        }
+        let locales = localized_order(&self.pack_region);
+        let mut candidates = item_table_base_candidates();
+        candidates.extend(item_table_overlay_candidates(&locales[..1]));
         kart_presentation_from_tables(
             kart,
             candidates.into_iter().map(|candidate| {
                 self.find(&candidate)
-                    .map(|bytes| bytes.and_then(|bytes| parse_pack_document(&bytes)))
+                    .map(|bytes| bytes.and_then(|bytes| self.parsed_item_table(bytes).ok()))
             }),
         )
     }
@@ -408,13 +411,10 @@ impl<'a> Client<'a> {
                 continue;
             };
             let archive = self.archive_for(mount)?;
-            if archive
-                .entries()
-                .any(|entry| entry.eq_ignore_ascii_case(relative))
+            if let Some(bytes) = archive
+                .try_read(relative)
+                .map_err(|error| format!("{path}: {error}"))?
             {
-                let bytes = archive
-                    .read(relative)
-                    .map_err(|error| format!("{path}: {error}"))?;
                 let source_name = mount.file_name.clone();
                 insert(ExactPackFile {
                     bytes,
@@ -513,10 +513,8 @@ impl<'a> Client<'a> {
         if needle.is_empty() {
             return Err("empty resource prefix".into());
         }
-        let nested = format!("{needle}/");
         let matches = |path: &str| {
-            let lower = path.replace('\\', "/").to_ascii_lowercase();
-            lower == needle || lower.starts_with(&nested)
+            path.eq_ignore_ascii_case(&needle) || mount_relative(&needle, path).is_some()
         };
         let mut out = Vec::new();
         let mounts = self.mounts()?;
@@ -524,13 +522,8 @@ impl<'a> Client<'a> {
             if !mount_relevant(&mount.mount_path, &needle) {
                 continue;
             }
-            let mount_prefix = mount.mount_path.clone();
-            let entries: Vec<String> = {
-                let archive = self.archive_for(mount)?;
-                archive.entries().map(str::to_owned).collect()
-            };
-            for entry in entries {
-                let full = join_virtual(&mount_prefix, &entry);
+            for entry in self.archive_for(mount)?.entries() {
+                let full = join_virtual(&mount.mount_path, entry);
                 if matches(&full) {
                     out.push(full);
                 }
@@ -541,15 +534,15 @@ impl<'a> Client<'a> {
             if let Some(archives) = &self.rho5 {
                 for container in archives {
                     for entry in container.archive.entries() {
-                        let normalized = entry.replace('\\', "/");
+                        let normalized = normalized_path(entry);
                         if matches(&normalized) {
-                            out.push(normalized);
+                            out.push(normalized.into_owned());
                         }
                     }
                 }
             }
         }
-        out.sort_by_key(|path| path.to_ascii_lowercase());
+        out.sort_by_cached_key(|path| path.to_ascii_lowercase());
         out.dedup_by(|left, right| left.eq_ignore_ascii_case(right));
         Ok(out)
     }
@@ -611,7 +604,7 @@ impl<'a> Client<'a> {
                 else {
                     continue;
                 };
-                let candidates = model_files(&self.pack_region)
+                let candidates = asset_files(AssetKind::Kart, &self.pack_region)
                     .iter()
                     .map(|file| format!("{shared}/{file}"))
                     .collect::<Vec<_>>();
@@ -635,7 +628,7 @@ impl<'a> Client<'a> {
                 Some((_, name)) => name,
                 None => id,
             };
-            let candidates = model_files(&self.pack_region)
+            let candidates = asset_files(AssetKind::Kart, &self.pack_region)
                 .iter()
                 .map(|file| format!("{root}/{name}/{file}"))
                 .collect::<Vec<_>>();
@@ -741,15 +734,12 @@ impl<'a> Client<'a> {
         let mut found = None;
         for (mount, relative) in candidates {
             let archive = self.archive_for(mount)?;
-            if !archive
-                .entries()
-                .any(|entry| entry.eq_ignore_ascii_case(relative))
-            {
+            let Some(bytes) = archive
+                .try_read(relative)
+                .map_err(|err| format!("{path}: {err}"))?
+            else {
                 continue;
-            }
-            let bytes = archive
-                .read(relative)
-                .map_err(|err| format!("{path}: {err}"))?;
+            };
             if !verify_owners {
                 return Ok(Some(bytes));
             }
@@ -881,46 +871,35 @@ impl<'a> Client<'a> {
 
     fn scan_asset_file(&mut self, kind: AssetKind, id: &str) -> Result<Option<AssetRead>, String> {
         let mut names = Vec::new();
+        let dirs = kind
+            .roots()
+            .iter()
+            .map(|root| format!("{root}/{id}"))
+            .collect::<Vec<_>>();
+        let matches = |dir: &str, path: &str| {
+            mount_relative(dir, path)
+                .is_some_and(|file| !file.contains('/') && asset_file_name_matches(kind, file))
+        };
         let mounts = self.mounts()?;
-        for root in kind.roots() {
-            let dir = format!("{root}/{id}");
-            let prefix = format!("{}/", dir.to_ascii_lowercase());
-            for mount in mounts.iter() {
-                if !mount_relevant(&mount.mount_path, &dir) {
-                    continue;
-                }
-                let archive = self.archive_for(mount)?;
-                for entry in archive.entries() {
+        for dir in &dirs {
+            for mount in mounts
+                .iter()
+                .filter(|mount| mount_relevant(&mount.mount_path, dir))
+            {
+                for entry in self.archive_for(mount)?.entries() {
                     let full = join_virtual(&mount.mount_path, entry);
-                    let lower = full.to_ascii_lowercase();
-                    if let Some(rest) = lower.strip_prefix(&prefix) {
-                        if !rest.is_empty()
-                            && !rest.contains('/')
-                            && asset_file_name_matches(kind, rest)
-                        {
-                            names.push(full);
-                        }
+                    if matches(dir, &full) {
+                        names.push(full);
                     }
                 }
             }
         }
         self.ensure_rho5()?;
-        if let Some(archives) = &self.rho5 {
-            for container in archives {
-                for entry in container.archive.entries() {
-                    let normalized = entry.replace('\\', "/");
-                    for root in kind.roots() {
-                        let prefix = format!("{root}/{id}/").to_ascii_lowercase();
-                        let lower = normalized.to_ascii_lowercase();
-                        if let Some(rest) = lower.strip_prefix(&prefix) {
-                            if !rest.is_empty()
-                                && !rest.contains('/')
-                                && asset_file_name_matches(kind, rest)
-                            {
-                                names.push(normalized.clone());
-                            }
-                        }
-                    }
+        for container in self.rho5.iter().flatten() {
+            for entry in container.archive.entries() {
+                let path = normalized_path(entry);
+                if dirs.iter().any(|dir| matches(dir, &path)) {
+                    names.push(path.into_owned());
                 }
             }
         }
@@ -948,68 +927,46 @@ impl<'a> Client<'a> {
             } else {
                 id.to_owned()
             };
-            push_unique(&mut ids, &mut seen, &id);
+            if seen.insert(id.to_ascii_lowercase()) {
+                ids.push(id);
+            }
         };
         let mounts = self.mounts()?;
         for mount in mounts.iter() {
-            let normalized = mount.mount_path.replace('\\', "/");
-            let parts: Vec<&str> = normalized
-                .trim_matches('/')
-                .split('/')
-                .filter(|part| !part.is_empty())
-                .collect();
-            let Some(root) = parts.first() else {
+            let mut parts = path_parts(&mount.mount_path);
+            let Some(root) = parts.next().filter(|root| kind.matches_root(root)) else {
                 continue;
             };
-            if !kind.matches_root(root) {
-                continue;
-            }
-            if let Some(id) = parts.get(1) {
-                let archive = self.archive_for(mount)?;
+            let archive = self.archive_for(mount)?;
+            if let Some(id) = parts.next() {
                 if archive.entries().any(|entry| {
-                    let normalized = entry.replace('\\', "/");
-                    let name = normalized
-                        .trim_matches('/')
-                        .rsplit('/')
-                        .next()
-                        .unwrap_or("");
-                    asset_file_name_matches(kind, name)
+                    path_parts(entry)
+                        .next_back()
+                        .is_some_and(|name| asset_file_name_matches(kind, name))
                 }) {
                     add(root, id);
                 }
-                continue;
-            }
-            let entries: Vec<String> = {
-                let archive = self.archive_for(mount)?;
-                archive.entries().map(str::to_owned).collect()
-            };
-            for entry in entries {
-                let normalized = entry.replace('\\', "/");
-                let entry_parts: Vec<&str> = normalized
-                    .split('/')
-                    .filter(|part| !part.is_empty())
-                    .collect();
-                if entry_parts.len() >= 2
-                    && asset_file_name_matches(kind, entry_parts.last().copied().unwrap_or(""))
-                {
-                    add(root, entry_parts[0]);
+            } else {
+                for entry in archive.entries() {
+                    let mut parts = path_parts(entry);
+                    if let (Some(id), Some(name)) = (parts.next(), parts.next_back()) {
+                        if asset_file_name_matches(kind, name) {
+                            add(root, id);
+                        }
+                    }
                 }
             }
         }
         self.ensure_rho5()?;
-        if let Some(archives) = &self.rho5 {
-            for container in archives {
-                for entry in container.archive.entries() {
-                    let normalized = entry.replace('\\', "/");
-                    let parts: Vec<&str> = normalized
-                        .split('/')
-                        .filter(|part| !part.is_empty())
-                        .collect();
-                    if parts.len() >= 2
-                        && kind.matches_root(parts[0])
-                        && asset_file_name_matches(kind, parts.last().copied().unwrap_or(""))
-                    {
-                        add(parts[0], parts[1]);
+        for container in self.rho5.iter().flatten() {
+            for entry in container.archive.entries() {
+                let mut parts = path_parts(entry);
+                let Some(root) = parts.next().filter(|root| kind.matches_root(root)) else {
+                    continue;
+                };
+                if let Some(id) = parts.next() {
+                    if asset_file_name_matches(kind, parts.next_back().unwrap_or(id)) {
+                        add(root, id);
                     }
                 }
             }
@@ -1076,17 +1033,13 @@ fn verify_pack_file(path: &Path, expected: &str) -> Result<(), String> {
 /// roots are modern; plain roots are classic. Other roots (track/character/etc
 /// prefixes) carry no layout information.
 fn layout_of_root(mount_path: &str) -> Option<bool> {
-    let root = mount_path
-        .trim_matches('/')
-        .replace('\\', "/")
-        .split('/')
-        .next()
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    match root.as_str() {
-        "kart_" | "etc_" => Some(true),
-        "kart" | "etc" => Some(false),
-        _ => None,
+    let root = mount_path.trim_matches('/').split(['/', '\\']).next()?;
+    if root.eq_ignore_ascii_case("kart_") || root.eq_ignore_ascii_case("etc_") {
+        Some(true)
+    } else if root.eq_ignore_ascii_case("kart") || root.eq_ignore_ascii_case("etc") {
+        Some(false)
+    } else {
+        None
     }
 }
 
@@ -1108,24 +1061,21 @@ pub(crate) fn shared_kart_folder(
 }
 
 pub(crate) fn parse_pack_document(bytes: &[u8]) -> Option<serde_json::Value> {
+    read_pack_document(bytes).ok()
+}
+
+pub(crate) fn read_pack_document(bytes: &[u8]) -> Result<serde_json::Value, String> {
     if bytes.starts_with(&[0xFF, 0xFE]) {
-        return text_xml(bytes)
-            .ok()
-            .and_then(|doc| doc.get("root").cloned());
+        return text_xml_root(bytes, false);
     }
     let body = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
-    let start = body
-        .iter()
-        .position(|byte| !byte.is_ascii_whitespace())
-        .map(|index| &body[index..])
-        .unwrap_or(body);
-    if start.starts_with(b"<?xml") || start.starts_with(b"<") {
-        return text_archive_xml(body).ok();
+    if body.trim_ascii_start().starts_with(b"<") {
+        return text_archive_xml(body);
     }
     let mut reader = Reader::new(bytes, 4_000_000);
-    let root = binary_xml(&mut reader).ok()?;
-    reader.finish().ok()?;
-    Some(root)
+    let root = binary_xml(&mut reader)?;
+    reader.finish()?;
+    Ok(root)
 }
 
 pub(crate) fn table_attr<'a>(node: &'a serde_json::Value, key: &str) -> Option<&'a str> {
@@ -1243,10 +1193,7 @@ fn linked_character_in_table(
 }
 
 fn asset_candidates(kind: AssetKind, id: &str, region: &str) -> Vec<String> {
-    let files = match kind {
-        AssetKind::Track => track_files(region),
-        AssetKind::Kart | AssetKind::Character => model_files(region),
-    };
+    let files = asset_files(kind, region);
     let mut out = Vec::new();
     for root in kind.roots() {
         for file in &files {
@@ -1309,38 +1256,46 @@ fn localized_order(region: &str) -> Vec<String> {
     regions
 }
 
-fn track_files(region: &str) -> Vec<String> {
-    let mut out = vec!["track.1s".to_owned()];
+fn asset_files(kind: AssetKind, region: &str) -> Vec<String> {
+    let stem = match kind {
+        AssetKind::Track => "track",
+        AssetKind::Kart | AssetKind::Character => "model",
+    };
+    let mut out = vec![format!("{stem}.1s")];
     for suffix in localized_order(region) {
-        out.push(format!("track_{suffix}.1s"));
-    }
-    out
-}
-
-fn model_files(region: &str) -> Vec<String> {
-    let mut out = vec!["model.1s".to_owned()];
-    for suffix in localized_order(region) {
-        out.push(format!("model_{suffix}.1s"));
+        out.push(format!("{stem}_{suffix}.1s"));
     }
     out
 }
 
 fn asset_file_name_matches(kind: AssetKind, name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
+    let bytes = name.as_bytes();
+    if bytes.len() < 8 || !bytes[bytes.len() - 3..].eq_ignore_ascii_case(b".1s") {
+        return false;
+    }
     match kind {
         AssetKind::Track => {
-            lower.starts_with("track") && lower.ends_with(".1s") && !lower.contains("rvs")
+            bytes[..5].eq_ignore_ascii_case(b"track")
+                && !bytes
+                    .windows(3)
+                    .any(|part| part.eq_ignore_ascii_case(b"rvs"))
         }
         AssetKind::Kart | AssetKind::Character => {
-            lower.starts_with("model") && lower.ends_with(".1s") && !lower.starts_with("model2")
+            bytes[..5].eq_ignore_ascii_case(b"model") && bytes[5] != b'2'
         }
     }
 }
 
-fn push_unique(ids: &mut Vec<String>, seen: &mut HashSet<String>, id: &str) {
-    if !id.is_empty() && seen.insert(id.to_ascii_lowercase()) {
-        ids.push(id.to_owned());
+fn normalized_path(path: &str) -> Cow<'_, str> {
+    if path.contains('\\') {
+        Cow::Owned(path.replace('\\', "/"))
+    } else {
+        Cow::Borrowed(path)
     }
+}
+
+fn path_parts(path: &str) -> impl DoubleEndedIterator<Item = &str> {
+    path.split(['/', '\\']).filter(|part| !part.is_empty())
 }
 
 fn join_virtual(mount_path: &str, entry: &str) -> String {
@@ -1367,33 +1322,26 @@ fn mount_relative<'a>(prefix: &str, path: &'a str) -> Option<&'a str> {
 }
 
 fn mount_relevant(mount_path: &str, dir: &str) -> bool {
-    let mount = mount_path.trim_matches('/').to_ascii_lowercase();
-    let dir = dir.trim_matches('/').to_ascii_lowercase();
-    mount.is_empty()
-        || mount == dir
-        || dir.starts_with(&(mount.clone() + "/"))
-        || mount.starts_with(&(dir + "/"))
+    let mount = mount_path.trim_matches('/');
+    let dir = dir.trim_matches('/');
+    mount.eq_ignore_ascii_case(dir)
+        || mount_relative(mount, dir).is_some()
+        || (!dir.is_empty() && mount_relative(dir, mount).is_some())
 }
 
 fn rank_ids(requested: &str, available: &[String]) -> Vec<String> {
     let mut ranked = available.to_vec();
-    ranked.sort_by(|a, b| closest_order(requested, a, b));
-    ranked
-}
-
-fn closest_order(requested: &str, a: &str, b: &str) -> std::cmp::Ordering {
     let query = requested.to_ascii_lowercase();
-    let left = a.to_ascii_lowercase();
-    let right = b.to_ascii_lowercase();
-    let key = |candidate: &str| {
+    ranked.sort_by_cached_key(|id| {
+        let candidate = id.to_ascii_lowercase();
         (
-            match_class(&query, candidate),
-            levenshtein(&query, candidate),
+            match_class(&query, &candidate),
+            crate::levenshtein(&query, &candidate),
             candidate.len().abs_diff(query.len()),
-            candidate.to_owned(),
+            candidate,
         )
-    };
-    key(&left).cmp(&key(&right))
+    });
+    ranked
 }
 
 fn match_class(query: &str, candidate: &str) -> u8 {
@@ -1404,23 +1352,6 @@ fn match_class(query: &str, candidate: &str) -> u8 {
     } else {
         2
     }
-}
-
-fn levenshtein(a: &str, b: &str) -> usize {
-    let a: Vec<char> = a.chars().collect();
-    let b: Vec<char> = b.chars().collect();
-    let mut previous: Vec<usize> = (0..=b.len()).collect();
-    for (i, left) in a.iter().enumerate() {
-        let mut current = vec![i + 1; b.len() + 1];
-        for (j, right) in b.iter().enumerate() {
-            let cost = usize::from(left != right);
-            current[j + 1] = (previous[j + 1] + 1)
-                .min(current[j] + 1)
-                .min(previous[j] + cost);
-        }
-        previous = current;
-    }
-    previous[b.len()]
 }
 
 fn format_missing_asset_error(
@@ -1464,10 +1395,8 @@ mod tests {
             }
         }
 
-        let directory = std::env::temp_dir().join(format!(
-            "openkart-race-client-{}",
-            std::process::id()
-        ));
+        let directory =
+            std::env::temp_dir().join(format!("openkart-race-client-{}", std::process::id()));
         fs::create_dir(&directory).unwrap();
         let pack = TestPack(directory);
         let index_path = pack.0.join("aaa.pk");
@@ -1483,14 +1412,35 @@ mod tests {
         let mounts = client.mounts().unwrap();
         client.rho5 = Some(Vec::new());
         client.p2626_toon = Some(vec![0]);
+        let mut selection = crate::RacePack {
+            directory: pack.0.clone(),
+            region: Region::Cn,
+            prepared: Some(client),
+        };
         fs::remove_file(&index_path).unwrap();
+        let mut client = selection.take_client().unwrap();
+        assert!(Arc::ptr_eq(&mounts, &client.mounts().unwrap()));
+        assert!(selection.take_client().is_err());
+        let a = b"<?xml version='1.0' encoding='UTF-16'?><a/>";
+        let b = b"<?xml version='1.0' encoding='UTF-16'?><b/>";
+        let first = client.parsed_item_table(a.to_vec()).unwrap();
+        assert!(Arc::ptr_eq(
+            &first,
+            &client.parsed_item_table(a.to_vec()).unwrap()
+        ));
+        assert_eq!(client.parsed_item_table(b.to_vec()).unwrap()["name"], "b");
+        assert!(client.parsed_item_table(vec![0xff, 0xfe, 0]).is_err());
         client.release_archives();
+        assert!(client.item_tables.is_empty());
         assert!(Arc::ptr_eq(&mounts, &client.mounts().unwrap()));
         assert_eq!(client.region(), "cn");
         assert!(client.rho5.is_none() && client.p2626_toon.is_none());
         assert!(Client::open_race(pack.0.clone(), Region::Cn).is_err());
 
         fs::write(index_path, wire).unwrap();
+        let retry = selection.take_client().unwrap();
+        assert_eq!(retry.region(), "cn");
+        assert!(!Arc::ptr_eq(&mounts, &retry.mounts().unwrap()));
         let next = Client::open_race(pack.0.clone(), Region::Kr).unwrap();
         assert_eq!(next.region(), "kr");
         assert!(!Arc::ptr_eq(&mounts, &next.mounts().unwrap()));
@@ -1654,6 +1604,23 @@ mod tests {
     }
 
     #[test]
+    fn paths_and_suggestions_preserve_authored_spelling() {
+        assert_eq!(
+            path_parts(r"//Kart_\a//b\").collect::<Vec<_>>(),
+            ["Kart_", "a", "b"]
+        );
+        assert!(asset_file_name_matches(AssetKind::Kart, "MoDeL_tw.1S"));
+        assert!(!asset_file_name_matches(AssetKind::Kart, "model2.1s"));
+        assert!(!asset_file_name_matches(AssetKind::Track, "Track_Rvs.1s"));
+        assert_eq!(crate::levenshtein("赛车", "飞车"), 1);
+        assert_eq!(crate::levenshtein("", "赛车"), 2);
+        assert_eq!(
+            rank_ids("a", &strings(&["Ab", "aB", "A"])),
+            ["A", "Ab", "aB"]
+        );
+    }
+
+    #[test]
     fn missing_asset_errors_name_the_kind_id_and_nearby_ids() {
         let available = strings(&[
             "practiceR4",
@@ -1695,6 +1662,8 @@ mod tests {
 
     #[test]
     fn layout_classification_matches_exact_top_level_roots() {
+        assert_eq!(layout_of_root("KaRt_\\Test"), Some(true));
+        assert_eq!(layout_of_root("EtC\\Test"), Some(false));
         assert_eq!(layout_of_root("kart_"), Some(true));
         assert_eq!(layout_of_root("etc_"), Some(true));
         assert_eq!(layout_of_root("kart_/practiceR4"), Some(true));

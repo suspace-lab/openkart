@@ -4,8 +4,8 @@ pub(crate) mod bank;
 mod envelope;
 mod properties;
 mod track_projection;
-pub(crate) use properties::Properties;
 use properties::Property;
+pub(crate) use properties::{Properties, TextureBinding};
 #[derive(Resource, Default)]
 pub(crate) struct Banks(BTreeMap<(u32, u32), BankEntry>);
 
@@ -476,20 +476,6 @@ impl<'a> SceneNode<'a> {
         }
     }
 
-    pub(crate) fn name_wire(self) -> Value {
-        match self {
-            Self::Native { node, .. } => node.name().into(),
-            Self::Edited { value, .. } => value["name"].clone(),
-        }
-    }
-
-    fn class_wire(self) -> Value {
-        match self {
-            Self::Native { node, .. } => node.class().into(),
-            Self::Edited { value, .. } => value["className"].clone(),
-        }
-    }
-
     fn excluded(self) -> bool {
         matches!(self, Self::Edited { value, .. } if value["nativeExcludedSubtree"] == true)
     }
@@ -769,7 +755,8 @@ fn local_matrix(
     local[15] = 1.;
     Ok(local)
 }
-pub(crate) fn visit<'a>(
+#[cfg(test)]
+fn visit<'a>(
     g: &'a AssetGraph,
     v: &'a Value,
     parent: i32,
@@ -784,6 +771,7 @@ pub(crate) fn visit<'a>(
         inherited,
         nodes,
         seen,
+        &mut Vec::new(),
     )
 }
 
@@ -794,6 +782,7 @@ fn visit_resolved<'a>(
     inherited: &Properties<'a>,
     nodes: &mut Vec<Node<'a>>,
     seen: &mut BTreeSet<SceneIdentity>,
+    serialized: &mut Vec<f64>,
 ) -> R<usize> {
     if matches!(n, SceneNode::Edited { value, .. } if value["kind"] != "node") {
         return Err("Raw scene requires TrackSceneNode");
@@ -828,6 +817,7 @@ fn visit_resolved<'a>(
         return Err("Raw scene unsupported authored path/wire/fog/bounds");
     }
     let local = n.authored_matrix()?;
+    serialized.extend_from_slice(&local);
     let authored_world = core::matrix_multiply(
         if parent < 0 {
             [
@@ -856,10 +846,33 @@ fn visit_resolved<'a>(
         if child.excluded() {
             continue;
         }
-        let c = visit_resolved(g, child, id as i32, &p, nodes, seen)?;
+        let c = visit_resolved(g, child, id as i32, &p, nodes, seen, serialized)?;
         nodes[id].children.push(c);
     }
     Ok(id)
+}
+
+// Preserve the JSON key order for both scene APIs. Edited node names may be
+// non-strings, so borrow their original value instead of normalizing them.
+#[derive(serde::Serialize)]
+#[serde(untagged)]
+enum SceneName<'a> {
+    Native(&'a str),
+    Edited(&'a Value),
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SceneBinding<'a> {
+    class_name: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    enabled: Option<bool>,
+    name: SceneName<'a>,
+    node: usize,
+    object: u16,
+    parent: i32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    range: Option<[f64; 2]>,
 }
 
 pub(crate) struct Compiled<'a> {
@@ -952,53 +965,45 @@ pub(crate) fn compile<'a>(g: &'a AssetGraph, roots: &[u32]) -> R<Compiled<'a>> {
         .transpose()?;
     let mut nodes = vec![];
     let mut seen = BTreeSet::new();
-    if roots.is_empty() && g.root["nativeSceneRoots"].is_array() {
+    let mut serialized = Vec::new();
+    let mut visit_root = |source| {
+        visit_resolved(
+            g,
+            source,
+            -1,
+            &Properties::default(),
+            &mut nodes,
+            &mut seen,
+            &mut serialized,
+        )
+    };
+    if !roots.is_empty() {
+        for id in roots {
+            let id = u16::try_from(*id).map_err(|_| "Raw root selection")?;
+            visit_root(SceneNode::from_id(g, id, "Raw selected object missing")?)?;
+        }
+    } else if g.root["nativeSceneRoots"].is_array() {
         for id in arr(&g.root["nativeSceneRoots"])? {
             let id = id
                 .as_u64()
                 .filter(|v| *v <= 65535)
                 .ok_or("Raw scene variant root")? as u16;
-            visit_resolved(
-                g,
-                SceneNode::from_id(g, id, "Raw scene variant root missing")?,
-                -1,
-                &Properties::default(),
-                &mut nodes,
-                &mut seen,
-            )?;
+            visit_root(SceneNode::from_id(g, id, "Raw scene variant root missing")?)?;
         }
-    } else if roots.is_empty() {
-        if let Some(course) = authored_course {
-            let id = course.scene_id();
-            visit_resolved(
-                g,
-                SceneNode::from_id(g, id, "Asset graph object reference is dangling")?,
-                -1,
-                &Properties::default(),
-                &mut nodes,
-                &mut seen,
-            )?;
-        } else {
-            let root = root.expect("projected scene root resolved");
-            let scene = if root["kind"] == "track" {
-                &root["scene"]
-            } else {
-                &g.root["root"]
-            };
-            visit(g, scene, -1, &Properties::default(), &mut nodes, &mut seen)?;
-        }
+    } else if let Some(course) = authored_course {
+        visit_root(SceneNode::from_id(
+            g,
+            course.scene_id(),
+            "Asset graph object reference is dangling",
+        )?)?;
     } else {
-        for id in roots {
-            let id = u16::try_from(*id).map_err(|_| "Raw root selection")?;
-            visit_resolved(
-                g,
-                SceneNode::from_id(g, id, "Raw selected object missing")?,
-                -1,
-                &Properties::default(),
-                &mut nodes,
-                &mut seen,
-            )?;
-        }
+        let root = root.expect("projected scene root resolved");
+        let scene = if root["kind"] == "track" {
+            &root["scene"]
+        } else {
+            &g.root["root"]
+        };
+        visit_root(SceneNode::from_reference(g, scene)?)?;
     }
     let count = nodes.len();
     if count == 0 {
@@ -1008,14 +1013,13 @@ pub(crate) fn compile<'a>(g: &'a AssetGraph, roots: &[u32]) -> R<Compiled<'a>> {
     let mut meta = vec![0.; count * 12];
     let mut flags = vec![0.; count * 8];
     let mut input = vec![0.; count * 32];
-    let mut serialized = vec![0.; count * 16];
     let mut states = vec![0.; count * 10];
     let mut client = vec![0.; count * 16];
-    let mut children = vec![];
+    let mut children = Vec::with_capacity(count);
     let mut prs_rows = vec![];
     let mut key_words = vec![];
-    let mut ranges = vec![];
-    let mut objects = vec![];
+    let mut ranges = Vec::with_capacity(count);
+    let mut objects = Vec::with_capacity(count);
     let mut controllers = BTreeMap::<SceneIdentity, (usize, [f64; 2])>::new();
     for (i, n) in nodes.iter().enumerate() {
         let v = n.source;
@@ -1121,7 +1125,6 @@ pub(crate) fn compile<'a>(g: &'a AssetGraph, roots: &[u32]) -> R<Compiled<'a>> {
             let row = basis[r];
             for c in 0..3 {
                 input[i * 32 + 3 + r * 3 + c] = row[c] / lengths[c];
-                serialized[i * 16 + c * 4 + r] = row[c] * scale[c];
             }
         }
         for c in 0..3 {
@@ -1131,18 +1134,14 @@ pub(crate) fn compile<'a>(g: &'a AssetGraph, roots: &[u32]) -> R<Compiled<'a>> {
         input[i * 32 + 17..i * 32 + 20].copy_from_slice(&min);
         input[i * 32 + 20..i * 32 + 23].copy_from_slice(&max);
         input[i * 32 + 23] = v.optional_orientation_mode();
-        serialized[i * 16 + 12..i * 16 + 15].copy_from_slice(&p);
-        serialized[i * 16 + 15] = 1.;
-        serialized[i * 16..i * 16 + 16].copy_from_slice(&v.authored_matrix()?);
         client[i * 16..i * 16 + 16].copy_from_slice(&n.authored_world);
     }
+    // Preorder places parents before their children. In reverse order each
+    // subtree has already propagated its animation flag to its own root.
     for i in (0..count).rev() {
-        if flags[3 * count + i] != 0. {
-            let mut p = nodes[i].parent;
-            while p >= 0 {
-                flags[4 * count + p as usize] = 1.;
-                p = nodes[p as usize].parent;
-            }
+        let parent = nodes[i].parent;
+        if parent >= 0 && (flags[3 * count + i] != 0. || flags[4 * count + i] != 0.) {
+            flags[4 * count + parent as usize] = 1.;
         }
     }
     let mut black = vec![];
@@ -1216,7 +1215,23 @@ pub(crate) fn compile<'a>(g: &'a AssetGraph, roots: &[u32]) -> R<Compiled<'a>> {
         objects,
     })
 }
-impl Compiled<'_> {
+impl<'a> Compiled<'a> {
+    pub(crate) fn binding(&self, node: usize, range: Option<[f64; 2]>) -> SceneBinding<'a> {
+        let n = &self.nodes[node];
+        SceneBinding {
+            class_name: n.source.class().unwrap_or(""),
+            enabled: (range.is_none() && n.source.disabled_wire()).then_some(false),
+            name: match n.source {
+                SceneNode::Native { node, .. } => SceneName::Native(node.name()),
+                SceneNode::Edited { value, .. } => SceneName::Edited(&value["name"]),
+            },
+            node,
+            object: self.objects[node],
+            parent: n.parent,
+            range,
+        }
+    }
+
     /// Release the new scene if any authored buffer or the topology is rejected.
     pub(crate) fn install(&self, world: &mut World) -> R<u32> {
         let counts = self
@@ -1304,10 +1319,24 @@ pub fn create(
     let compiled = compile(&asset.graph, roots).map_err(|e| RuntimeError::message(e))?;
     let bank = bank::Bank::new(&asset.graph, &compiled.nodes).map_err(RuntimeError::message)?;
     let scene = compiled.install(world).map_err(RuntimeError::message)?;
-    let nodes=compiled.nodes.iter().enumerate().map(|(node,n)|json!({"node":node,"object":compiled.objects[node],"parent":n.parent,"name":n.source.name_wire(),"className":n.source.class_wire(),"range":compiled.ranges[node]})).collect::<Vec<_>>();
-    let [nodes_count, children, controllers, keys, planes] = compiled.counts;
-    let result = serde_json::to_string(&json!({"scene":scene,"nodes":nodes,"counts":{"nodes":nodes_count,"children":children,"controllers":controllers,"keys":keys,"planes":planes}}))
-        .map_err(|_| RuntimeError::message("Raw scene manifest serialization"));
+    #[derive(serde::Serialize)]
+    struct InstalledScene<'a> {
+        counts: Value,
+        nodes: Vec<SceneBinding<'a>>,
+        scene: u32,
+    }
+    let [nodes, children, controllers, keys, planes] = compiled.counts;
+    let result = serde_json::to_string(&InstalledScene {
+        counts: json!({
+            "nodes": nodes, "children": children, "controllers": controllers,
+            "keys": keys, "planes": planes,
+        }),
+        nodes: (0..nodes)
+            .map(|i| compiled.binding(i, Some(compiled.ranges[i])))
+            .collect(),
+        scene,
+    })
+    .map_err(|_| RuntimeError::message("Raw scene manifest serialization"));
     if result.is_ok() {
         use track_projection::{Role, TrackScene};
         let role = if asset.graph.root["nativeTrackVisualOnly"] == true {
@@ -2207,7 +2236,11 @@ mod cold_scene_exclusion_tests {
         assert_eq!(nodes[0].children, [1]);
         assert_eq!(nodes[1].children, [2]);
         assert_eq!(
-            nodes[2].state.texture.texture_binding(&derived).unwrap()["name"],
+            nodes[2]
+                .state
+                .texture_binding(&derived, 2, false)
+                .unwrap()
+                .name,
             "parent-texture"
         );
         assert!(derived.object(2).unwrap()["nativeExcludedSubtree"] == true);
@@ -2241,7 +2274,11 @@ mod cold_scene_exclusion_tests {
         .unwrap();
         assert_eq!(nodes.len(), 5);
         assert_eq!(
-            nodes[2].state.texture.texture_binding(&derived).unwrap()["name"],
+            nodes[2]
+                .state
+                .texture_binding(&derived, 2, false)
+                .unwrap()
+                .name,
             "excluded-texture"
         );
         assert!(derived.object(2).unwrap()["nativeSkipCollection"] == true);

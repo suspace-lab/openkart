@@ -756,7 +756,7 @@ fn key_suggestions(lower: &str) -> Vec<String> {
         .iter()
         .map(|(name, _)| {
             (
-                levenshtein(lower, &name.to_ascii_lowercase()),
+                crate::levenshtein(lower, &name.to_ascii_lowercase()),
                 (*name).to_owned(),
             )
         })
@@ -777,7 +777,7 @@ fn key_suggestions(lower: &str) -> Vec<String> {
                 ("alt", "AltLeft"),
             ]
             .into_iter()
-            .map(|(alias, canonical)| (levenshtein(lower, alias), canonical.to_owned())),
+            .map(|(alias, canonical)| (crate::levenshtein(lower, alias), canonical.to_owned())),
         )
         .collect();
     candidates.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
@@ -792,23 +792,6 @@ fn key_suggestions(lower: &str) -> Vec<String> {
         }
     }
     out
-}
-
-fn levenshtein(a: &str, b: &str) -> usize {
-    let a: Vec<char> = a.chars().collect();
-    let b: Vec<char> = b.chars().collect();
-    let mut previous: Vec<usize> = (0..=b.len()).collect();
-    for (i, left) in a.iter().enumerate() {
-        let mut current = vec![i + 1; b.len() + 1];
-        for (j, right) in b.iter().enumerate() {
-            let cost = usize::from(left != right);
-            current[j + 1] = (previous[j + 1] + 1)
-                .min(current[j] + 1)
-                .min(previous[j] + cost);
-        }
-        previous = current;
-    }
-    previous[b.len()]
 }
 
 #[cfg(test)]

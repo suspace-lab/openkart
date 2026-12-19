@@ -29,7 +29,7 @@ pub use object_parser::track::RoadRecords;
 pub use object_parser::{parse_model, parse_track};
 pub use reader::{binary_xml, decode_utf16, read_binary_xml, BinaryXml, Reader};
 pub use xml_parser::{
-    text_archive_xml, text_content_config, text_shop_xml, text_xml, text_xml_mode,
+    text_archive_xml, text_content_config, text_shop_xml, text_xml, text_xml_mode, text_xml_root,
 };
 
 use serde_json::{json, Value};

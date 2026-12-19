@@ -8,6 +8,25 @@ pub fn multiply(a: M, b: M) -> M {
     // Multiply and accumulate in column-major order with this exact grouping.
     // Reassociation or fused multiply-add changes matrices, inverses, obstacle
     // trajectories and rendered pixels.
+    let mut out = [0.; 16];
+    for (dst, column) in out.chunks_exact_mut(4).zip(b.chunks_exact(4)) {
+        for row in 0..4 {
+            dst[row] = a[row] * column[0]
+                + a[row + 4] * column[1]
+                + a[row + 8] * column[2]
+                + a[row + 12] * column[3];
+        }
+    }
+    // Vectorized lanes can select a different NaN payload for two NaN
+    // operands. Retain the original scalar expression for those products.
+    if out.iter().fold(false, |bad, word| bad | word.is_nan()) {
+        return scalar_product(a, b);
+    }
+    out
+}
+
+#[cold]
+fn scalar_product(a: M, b: M) -> M {
     std::array::from_fn(|i| {
         let row = i % 4;
         let col = i / 4 * 4;
@@ -228,27 +247,35 @@ pub fn transform_bounds(bounds: [f64; 6], matrix: M) -> Bounds {
         return [4., 0., 0., 0., 0., 0., 0.];
     }
     let mut out = [1., 0., 0., 0., 0., 0., 0.];
-    for corner in 0..8 {
-        let p = std::array::from_fn(|axis| {
-            f(bounds[axis + if corner & (1 << axis) != 0 { 3 } else { 0 }])
-        });
-        let point: V = std::array::from_fn(|axis| {
-            component(
-                p,
-                matrix[axis],
-                matrix[axis + 4],
-                matrix[axis + 8],
-                matrix[axis + 12],
-            )
-        });
-        for axis in 0..3 {
-            if corner == 0 || point[axis] < out[axis + 1] {
-                out[axis + 1] = point[axis];
-            }
-            if corner == 0 || point[axis] > out[axis + 4] {
-                out[axis + 4] = point[axis];
+    // Each input already rounds to f32 before multiplication. Share the six
+    // products per axis, retaining corner order for equal and unordered values.
+    let [x0, y0, z0, x1, y1, z1] = bounds.map(|v| v as f32);
+    for axis in 0..3 {
+        let x = matrix[axis] as f32;
+        let y = matrix[axis + 4] as f32;
+        let z = matrix[axis + 8] as f32;
+        let t = matrix[axis + 12] as f32;
+        let xy = [
+            x0 * x + y0 * y,
+            x1 * x + y0 * y,
+            x0 * x + y1 * y,
+            x1 * x + y1 * y,
+        ];
+        let mut lo = (xy[0] + z0 * z) + t;
+        let mut hi = lo;
+        for depth in [z0 * z, z1 * z] {
+            for plane in xy {
+                let value = (plane + depth) + t;
+                if value < lo {
+                    lo = value;
+                }
+                if value > hi {
+                    hi = value;
+                }
             }
         }
+        out[axis + 1] = f64::from(lo);
+        out[axis + 4] = f64::from(hi);
     }
     out
 }
@@ -454,4 +481,63 @@ pub fn black_volume(input: &[f64], world: M, normal: [f64; 9], eye: V) -> ([Plan
         count += 1;
     }
     (planes, count)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn matrix_product_preserves_column_order_and_signed_zero() {
+        let mut a = std::array::from_fn(|i| (i as f64 - 7.5) / 3.);
+        let mut b = IDENTITY;
+        b[0] = -0.;
+        b[2] = 1e-18;
+        b[12] = 0.3;
+        for x in [
+            0.,
+            -0.,
+            f64::MIN_POSITIVE,
+            1e120,
+            f64::from_bits(0x7ff8000000000010),
+        ] {
+            a[0] = x;
+            for (left, right) in [(a, b), (b, a), (a, a)] {
+                assert_eq!(
+                    multiply(left, right).map(f64::to_bits),
+                    scalar_product(left, right).map(f64::to_bits),
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn projected_bounds_match_ordered_corner_evaluation() {
+        let m = [
+            1., -0., -0.3, 0., 0.1, -1., 0.2, 0., -0.5, 0.3, 1., 0., 100., -0., 1e-8, 1.,
+        ];
+        for b in [
+            [-0., 0., 0., 0., -0., -0.],
+            [-0.1, -12., -1e-7, 4.01, 5., 7.25],
+        ] {
+            let actual = transform_bounds(b, m);
+            for i in 0..3 {
+                let at = |corner: usize| {
+                    let point = std::array::from_fn(|j| b[j + 3 * ((corner >> j) & 1)]);
+                    component(point, m[i], m[i + 4], m[i + 8], m[i + 12])
+                };
+                let (mut lo, mut hi) = (at(0), at(0));
+                for p in (1..8).map(at) {
+                    if p < lo {
+                        lo = p;
+                    }
+                    if p > hi {
+                        hi = p;
+                    }
+                }
+                assert_eq!(actual[1 + i].to_bits(), lo.to_bits());
+                assert_eq!(actual[4 + i].to_bits(), hi.to_bits());
+            }
+        }
+    }
 }

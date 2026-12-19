@@ -164,104 +164,78 @@ fn triangle_center(t: &[f64]) -> V {
         f(-component(-t[2], -t[5], -t[8])),
     ]
 }
+// Only operate in f32 after the corresponding wire values have reached
+// their original rounding sites. In particular a ray may carry f64 inputs.
+type V32 = [f32; 3];
+
+fn dot32(a: V32, b: V32) -> f32 {
+    (a[0] * b[0] + a[1] * b[1]) + a[2] * b[2]
+}
+
+fn cross32(a: V32, b: V32) -> V32 {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+#[inline(always)]
 fn ray(t: &[f64], origin: V, direction: V) -> Option<f64> {
-    let e1 = sub(v(t, 3), v(t, 0));
-    let e2 = sub(v(t, 6), v(t, 0));
-    let p = cross(direction, e2);
-    let det = dot(e1, p);
-    if det > -f(0.0001) && det < f(0.0001) {
+    let vertex = v(t, 0);
+    let e1 = sub(v(t, 3), vertex).map(|x| x as f32);
+    let e2 = sub(v(t, 6), vertex);
+    let p = cross(direction, e2).map(|x| x as f32);
+    let det = dot32(e1, p);
+    if det > -0.0001 && det < 0.0001 {
         return None;
     }
-    let inverse = f(1.0 / det);
-    let relative = sub(origin, v(t, 0));
-    let u = f(dot(relative, p) * inverse);
+    let inverse = (1.0 / f64::from(det)) as f32;
+    let relative = sub(origin, vertex).map(|x| x as f32);
+    let u = dot32(relative, p) * inverse;
     if u < 0.0 || u > 1.0 {
         return None;
     }
-    let q = cross(relative, e1);
-    let w = f(dot(direction, q) * inverse);
-    if w < 0.0 || f(u + w) > 1.0 {
+    let q = cross32(relative, e1);
+    let w = dot(direction, q.map(f64::from)) as f32 * inverse;
+    if w < 0.0 || u + w > 1.0 {
         return None;
     }
-    let fraction = f(dot(e2, q) * inverse);
-    if fraction >= 0.0 && fraction <= 1.0 {
-        Some(fraction)
-    } else {
-        None
-    }
+    let fraction = dot32(e2.map(|x| x as f32), q) * inverse;
+    (0.0..=1.0)
+        .contains(&fraction)
+        .then_some(f64::from(fraction))
 }
-fn separated(a: f64, b: f64, radius: f64) -> bool {
-    let (lo, hi) = if b > a { (a, b) } else { (b, a) };
-    lo > radius || -radius > hi
-}
-fn cross_separates(ea: f64, eb: f64, a: [f64; 2], b: [f64; 2], h: [f64; 2], reverse: bool) -> bool {
-    let project = |p: [f64; 2]| {
-        if reverse {
-            f(f(-eb * p[0]) + f(ea * p[1]))
-        } else {
-            f(f(eb * p[0]) - f(ea * p[1]))
-        }
+
+fn sat(a: V32, b: V32, c: V32, h: V32) -> bool {
+    let edge = |p: V32, q: V32| [q[0] - p[0], q[1] - p[1], q[2] - p[2]];
+    let ab = edge(a, b);
+    let bc = edge(b, c);
+    let ca = edge(c, a);
+    // Keep the selected pair of vertices per axis. Substituting the other
+    // endpoint of an edge can change the final rounded projection.
+    let separates = |e: V32, i: usize, j: usize, p: V32, q: V32| {
+        let project = |v: V32| {
+            if (i, j) == (0, 2) {
+                -e[j] * v[i] + e[i] * v[j]
+            } else {
+                e[j] * v[i] - e[i] * v[j]
+            }
+        };
+        let (x, y) = (project(p), project(q));
+        let (lo, hi) = if y > x { (x, y) } else { (y, x) };
+        let radius = e[j].abs() * h[i] + e[i].abs() * h[j];
+        lo > radius || -radius > hi
     };
-    separated(
-        project(a),
-        project(b),
-        f(f(eb.abs() * h[0]) + f(ea.abs() * h[1])),
-    )
-}
-fn sat(a: V, b: V, c: V, h: V) -> bool {
-    let ab = sub(b, a);
-    let bc = sub(c, b);
-    let ca = sub(a, c);
-    if cross_separates(
-        ab[1],
-        ab[2],
-        [a[1], a[2]],
-        [c[1], c[2]],
-        [h[1], h[2]],
-        false,
-    ) || cross_separates(ab[0], ab[2], [a[0], a[2]], [c[0], c[2]], [h[0], h[2]], true)
-        || cross_separates(
-            ab[0],
-            ab[1],
-            [b[0], b[1]],
-            [c[0], c[1]],
-            [h[0], h[1]],
-            false,
-        )
-        || cross_separates(
-            bc[1],
-            bc[2],
-            [a[1], a[2]],
-            [c[1], c[2]],
-            [h[1], h[2]],
-            false,
-        )
-        || cross_separates(bc[0], bc[2], [a[0], a[2]], [c[0], c[2]], [h[0], h[2]], true)
-        || cross_separates(
-            bc[0],
-            bc[1],
-            [a[0], a[1]],
-            [b[0], b[1]],
-            [h[0], h[1]],
-            false,
-        )
-        || cross_separates(
-            ca[1],
-            ca[2],
-            [a[1], a[2]],
-            [b[1], b[2]],
-            [h[1], h[2]],
-            false,
-        )
-        || cross_separates(ca[0], ca[2], [a[0], a[2]], [b[0], b[2]], [h[0], h[2]], true)
-        || cross_separates(
-            ca[0],
-            ca[1],
-            [b[0], b[1]],
-            [c[0], c[1]],
-            [h[0], h[1]],
-            false,
-        )
+    if separates(ab, 1, 2, a, c)
+        || separates(ab, 0, 2, a, c)
+        || separates(ab, 0, 1, b, c)
+        || separates(bc, 1, 2, a, c)
+        || separates(bc, 0, 2, a, c)
+        || separates(bc, 0, 1, a, b)
+        || separates(ca, 1, 2, a, b)
+        || separates(ca, 0, 2, a, b)
+        || separates(ca, 0, 1, b, c)
     {
         return false;
     }
@@ -270,38 +244,34 @@ fn sat(a: V, b: V, c: V, h: V) -> bool {
             return false;
         }
     }
-    let normal = cross(ab, bc);
-    let offset = -dot(normal, a);
+    let normal = cross32(ab, bc);
+    let offset = -dot32(normal, a);
     let low = std::array::from_fn(|i| if normal[i] > 0.0 { -h[i] } else { h[i] });
-    if f(dot(normal, low) + offset) > 0.0 {
+    if dot32(normal, low) + offset > 0.0 {
         return false;
     }
-    f(dot(normal, low.map(|x| -x)) + offset) >= 0.0
+    dot32(normal, low.map(|x| -x)) + offset >= 0.0
 }
-fn projection(p: V, axis: V, reverse: bool) -> f64 {
-    dot(
-        [
-            f(if reverse { -axis[0] } else { axis[0] }),
-            f(if reverse { axis[2] } else { -axis[2] }),
-            f(if reverse { -axis[1] } else { axis[1] }),
-        ],
-        p,
-    )
-}
+
 fn intersects(t: &[f64], b: &[f64]) -> bool {
     let project = |i: usize| {
         let p = [
-            f(f(t[i]) - f(b[0])),
-            f(f(-t[i + 2]) - f(-b[2])),
-            f(f(t[i + 1]) - f(b[1])),
+            t[i] as f32 - b[0] as f32,
+            -t[i + 2] as f32 - -b[2] as f32,
+            t[i + 1] as f32 - b[1] as f32,
         ];
         [
-            projection(p, v(b, 3), false),
-            projection(p, v(b, 6), true),
-            projection(p, v(b, 9), false),
+            dot32([b[3] as f32, -b[5] as f32, b[4] as f32], p),
+            dot32([-b[6] as f32, b[8] as f32, -b[7] as f32], p),
+            dot32([b[9] as f32, -b[11] as f32, b[10] as f32], p),
         ]
     };
-    sat(project(0), project(3), project(6), v(b, 12).map(f))
+    sat(
+        project(0),
+        project(3),
+        project(6),
+        v(b, 12).map(|x| x as f32),
+    )
 }
 fn bounds(b: &[f64]) -> [f64; 6] {
     let center = [f(b[0]), f(-b[2]), f(b[1])];
@@ -312,25 +282,18 @@ fn bounds(b: &[f64]) -> [f64; 6] {
     ];
     let h = v(b, 12).map(f);
     let mut result = [0.0; 6];
-    for i in 0..8 {
-        let p = [
-            if i & 4 != 0 { h[0] } else { -h[0] },
-            if i & 2 != 0 { h[1] } else { -h[1] },
-            if i & 1 != 0 { h[2] } else { -h[2] },
-        ];
-        for j in 0..3 {
-            let q = f(dot(axes[j], p) + center[j]);
-            if i == 0 {
-                result[j] = q;
-                result[j + 3] = q;
-            } else {
-                if result[j] > q {
-                    result[j] = q;
-                }
-                if q > result[j + 3] {
-                    result[j + 3] = q;
-                }
-            }
+    // Each rounded multiply/add is monotone on the admitted finite range.
+    // The extreme corners therefore choose the signs of this row and its
+    // negation. Keep dot's rounding sequence and the first corner's zero sign.
+    for (j, axis) in axes.into_iter().enumerate() {
+        let radius = dot(axis.map(f64::abs), h);
+        if radius == 0. {
+            let first = f(dot(axis, h.map(|x| -x)) + center[j]);
+            result[j] = first;
+            result[j + 3] = first;
+        } else {
+            result[j] = f(-radius + center[j]);
+            result[j + 3] = f(radius + center[j]);
         }
     }
     result
@@ -343,13 +306,81 @@ struct RoadGeometry {
     grid: HashMap<i64, (usize, usize)>,
 }
 
+// The grid is immutable after seal. Cache only the ordered triangle IDs, never
+// the hit or geometry: every ray and box still tests the current vertices.
+#[derive(Default)]
+struct RoadCandidates {
+    cells: [Option<(i64, usize, usize)>; 4],
+    area: Option<[i64; 4]>,
+    seen: Vec<u32>,
+    ids: Vec<u32>,
+    epoch: u32,
+}
+
+impl RoadCandidates {
+    // Neighboring wheels commonly straddle a 2 x 2 block. Check the full key
+    // on every lookup, including for negative coordinates and empty cells.
+    #[inline]
+    fn cell<'a>(&mut self, geometry: &'a RoadGeometry, x: i64, y: i64) -> &'a [u32] {
+        let k = key(x, y);
+        let slot = &mut self.cells[((x & 1) | ((y & 1) << 1)) as usize];
+        if let Some((last, start, len)) = *slot {
+            if last == k {
+                return &geometry.indices[start..start + len];
+            }
+        }
+        let (start, len) = geometry.grid.get(&k).copied().unwrap_or_default();
+        *slot = Some((k, start, len));
+        &geometry.indices[start..start + len]
+    }
+
+    fn gather<'a>(
+        &'a mut self,
+        geometry: &'a RoadGeometry,
+        x0: i64,
+        x1: i64,
+        y0: i64,
+        y1: i64,
+    ) -> Option<&'a [u32]> {
+        if x0 == x1 && y0 == y1 {
+            // A triangle occurs at most once per cell. A wheel ray can borrow
+            // that cell without touching the multi-cell contact scratch.
+            return Some(self.cell(geometry, x0, y0));
+        }
+        let area = [x0, x1, y0, y1];
+        if self.area == Some(area) {
+            return Some(&self.ids);
+        }
+        if x1 < x0 || y1 < y0 || (x1 - x0 + 1) * (y1 - y0 + 1) > 4096 {
+            return None;
+        }
+        self.epoch = self.epoch.wrapping_add(1);
+        if self.epoch == 0 {
+            self.seen.fill(0);
+            self.epoch = 1;
+        }
+        self.ids.clear();
+        for y in y0..=y1 {
+            for x in x0..=x1 {
+                for &id in self.cell(geometry, x, y) {
+                    let stamp = &mut self.seen[id as usize];
+                    if *stamp != self.epoch {
+                        *stamp = self.epoch;
+                        self.ids.push(id);
+                    }
+                }
+            }
+        }
+        self.area = Some(area);
+        Some(&self.ids)
+    }
+}
+
 pub struct World {
     geometry: Arc<RoadGeometry>,
     input: Vec<f64>,
     output: Vec<f64>,
-    seen: Vec<u32>,
-    candidates: Vec<usize>,
-    epoch: u32,
+    query: RoadCandidates,
     batch: usize,
     sealed: bool,
 }
@@ -373,9 +404,11 @@ impl World {
             geometry,
             input: vec![0.; (batch * 7).max(15)],
             output: vec![0.; (batch * 2).max(triangles + 1)],
-            seen: vec![0; triangles],
-            candidates: Vec::with_capacity(triangles),
-            epoch: 0,
+            query: RoadCandidates {
+                seen: vec![0; triangles],
+                ids: Vec::with_capacity(triangles),
+                ..Default::default()
+            },
             batch,
             sealed,
         }
@@ -532,31 +565,6 @@ impl World {
         }
         0
     }
-    fn gather(&mut self, x0: i64, x1: i64, y0: i64, y1: i64) -> bool {
-        if x1 < x0 || y1 < y0 || (x1 - x0 + 1) * (y1 - y0 + 1) > 4096 {
-            return false;
-        }
-        self.epoch = self.epoch.wrapping_add(1);
-        if self.epoch == 0 {
-            self.seen.fill(0);
-            self.epoch = 1;
-        }
-        self.candidates.clear();
-        for y in y0..=y1 {
-            for x in x0..=x1 {
-                if let Some(&(start, len)) = self.geometry.grid.get(&key(x, y)) {
-                    for offset in start..start + len {
-                        let id = self.geometry.indices[offset] as usize;
-                        if self.seen[id] != self.epoch {
-                            self.seen[id] = self.epoch;
-                            self.candidates.push(id);
-                        }
-                    }
-                }
-            }
-        }
-        true
-    }
     fn rays(&mut self, count: usize) -> i32 {
         if !self.sealed || count > self.batch {
             return -1;
@@ -574,17 +582,19 @@ impl World {
             let direction = v(&self.input, b + 3);
             let ex = f(origin[0] + direction[0]);
             let ez = f(origin[2] + direction[2]);
-            if !self.gather(
+            let Some(ids) = self.query.gather(
+                &self.geometry,
                 cell(origin[0].min(ex)),
                 cell(origin[0].max(ex)),
                 cell(-origin[2].max(ez)),
                 cell(-origin[2].min(ez)),
-            ) {
+            ) else {
                 return -3;
-            }
+            };
             let mut nearest = f64::INFINITY;
             let mut best = -1.0;
-            for &id in &self.candidates {
+            for &id in ids {
+                let id = id as usize;
                 let t = &self.geometry.triangles[id * 12..id * 12 + 12];
                 if self.input[b + 6] == 0.0 && t[10].abs() < 0.6499999761581421 {
                     continue;
@@ -615,11 +625,18 @@ impl World {
             return -2;
         }
         let b = bounds(&self.input);
-        if !self.gather(cell(b[0]), cell(b[3]), cell(b[1]), cell(b[4])) {
+        let Some(ids) = self.query.gather(
+            &self.geometry,
+            cell(b[0]),
+            cell(b[3]),
+            cell(b[1]),
+            cell(b[4]),
+        ) else {
             return -3;
-        }
+        };
         let mut count = 0;
-        for &id in &self.candidates {
+        for &id in ids {
+            let id = id as usize;
             let t = &self.geometry.triangles[id * 12..id * 12 + 12];
             if t[1].max(t[4]).max(t[7]) < b[2] || b[5] < t[1].min(t[4]).min(t[7]) {
                 continue;

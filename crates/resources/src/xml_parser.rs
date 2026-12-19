@@ -8,7 +8,7 @@ struct XmlParser<'a> {
     position: usize,
 }
 
-impl XmlParser<'_> {
+impl<'a> XmlParser<'a> {
     fn rest(&self) -> &str {
         &self.source[self.position..]
     }
@@ -48,7 +48,7 @@ impl XmlParser<'_> {
             self.position += n + 3
         }
     }
-    fn name(&mut self) -> Result<String> {
+    fn name(&mut self) -> Result<&'a str> {
         let mut chars = self.rest().char_indices();
         let (_, first) = chars.next().ok_or("missing XML name")?;
         if !(if self.names_2009 {
@@ -72,7 +72,7 @@ impl XmlParser<'_> {
             }
             size = i + c.len_utf8()
         }
-        let out = self.rest()[..size].to_owned();
+        let out = &self.source[self.position..self.position + size];
         self.position += size;
         Ok(out)
     }
@@ -87,13 +87,13 @@ impl XmlParser<'_> {
         loop {
             self.whitespace();
             if self.take("/>") {
-                return Ok(json!({"name":name,"attributes":attrs,"children":[],"text":""}));
+                return Ok(element_value(name, attrs, Vec::new(), String::new()));
             }
             if self.take(">") {
                 break;
             }
             let key = self.name()?;
-            if !names.insert(key.clone()) {
+            if !names.insert(key) {
                 return Err("duplicate XML attribute".into());
             }
             self.whitespace();
@@ -107,18 +107,20 @@ impl XmlParser<'_> {
             let n = self.rest().find(quote).ok_or("unclosed XML attribute")?;
             let text = xml_entities(&self.rest()[..n])?;
             self.position += n + 1;
-            attrs.push(json!({"name":key,"value":text}))
+            attrs.push(Value::Object(
+                [("name".into(), key.into()), ("value".into(), text.into())]
+                    .into_iter()
+                    .collect(),
+            ))
         }
         let mut children = Vec::new();
         let mut text = String::new();
+        let close = format!("</{name}");
         loop {
-            let close = format!("</{name}");
             if self.take(&close) {
                 self.whitespace();
                 self.expect(">")?;
-                return Ok(
-                    json!({"name":name,"attributes":attrs,"children":children,"text":xml_entities(&text)?}),
-                );
+                return Ok(element_value(name, attrs, children, xml_entities(&text)?));
             }
             if self.take("<!--") {
                 let n = self.rest().find("-->").ok_or("unclosed XML comment")?;
@@ -137,6 +139,21 @@ impl XmlParser<'_> {
             self.position += n
         }
     }
+}
+
+// Move parsed children into their parent. Serializing them at every level
+// would rebuild each subtree once per ancestor.
+fn element_value(name: &str, attrs: Vec<Value>, children: Vec<Value>, text: String) -> Value {
+    Value::Object(
+        [
+            ("name".into(), name.into()),
+            ("attributes".into(), Value::Array(attrs)),
+            ("children".into(), Value::Array(children)),
+            ("text".into(), text.into()),
+        ]
+        .into_iter()
+        .collect(),
+    )
 }
 
 fn xml_entities(text: &str) -> Result<String> {
@@ -238,6 +255,14 @@ pub fn text_xml(bytes: &[u8]) -> Result<Value> {
 }
 
 pub fn text_xml_mode(bytes: &[u8], names_2009: bool) -> Result<Value> {
+    let root = text_xml_root(bytes, names_2009)?;
+    let mut document = json!({"sourceBytes":{"$bytes":bytes}});
+    document["root"] = root;
+    Ok(document)
+}
+
+/// Parse UTF-16LE XML without materializing a JSON copy of its source bytes.
+pub fn text_xml_root(bytes: &[u8], names_2009: bool) -> Result<Value> {
     if !bytes.starts_with(&[255, 254]) {
         return Err("XML requires UTF-16LE BOM".into());
     }
@@ -255,13 +280,12 @@ pub fn text_xml_mode(bytes: &[u8], names_2009: bool) -> Result<Value> {
         .strip_prefix("\r\n")
         .filter(|rest| rest.starts_with("<?xml"))
         .unwrap_or(&source);
-    let root = xml_document(document_source, names_2009)?;
-    Ok(json!({"root":root,"sourceBytes":{"$bytes":bytes}}))
+    xml_document(document_source, names_2009)
 }
 
 fn archive_xml_document(bytes: &[u8], names_2009: bool) -> Result<Value> {
     if bytes.starts_with(&[255, 254]) {
-        Ok(text_xml_mode(bytes, names_2009)?["root"].clone())
+        text_xml_root(bytes, names_2009)
     } else {
         let source = std::str::from_utf8(bytes).map_err(|_| "Invalid archive XML UTF-8")?;
         xml_document(source, names_2009)
@@ -335,6 +359,28 @@ mod tests {
         assert_eq!(document["root"]["name"], "BodyParam");
         assert_eq!(document["root"]["attributes"][0]["value"], "-0.09");
         assert_eq!(document["sourceBytes"]["$bytes"], json!(bytes));
+    }
+
+    #[test]
+    fn root_only_preserves_nested_nodes_mixed_text_and_mode_validation() {
+        let xml = "\u{feff}<?xml version='1.0' encoding='UTF-16'?><a id='&amp;'>前<b/>后&#33;</a>";
+        let bytes: Vec<_> = xml.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let root = text_xml_root(&bytes, false).unwrap();
+        assert_eq!(
+            root,
+            json!({
+                "name":"a", "attributes":[{"name":"id","value":"&"}], "text":"前后!",
+                "children":[{"name":"b","attributes":[],"children":[],"text":""}]
+            })
+        );
+        assert_eq!(text_xml(&bytes).unwrap()["root"], root);
+        let regional: Vec<_> = "\u{feff}<名字/>"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        assert!(text_xml_root(&regional, false).is_err());
+        assert_eq!(text_xml_root(&regional, true).unwrap()["name"], "名字");
+        assert!(text_xml_root(&bytes[1..], false).is_err());
     }
 
     #[test]

@@ -10,7 +10,7 @@ use crate::{
 };
 use openkart_renderer::{race_vehicle::RoadDust, resources::ResourceAsset, DriverActorOptions};
 use openkart_resources::{
-    binary_xml, parameters, resource_number, road, text_xml, track_admission, track_config,
+    binary_xml, parameters, resource_number, road, text_xml_root, track_admission, track_config,
     track_summary, vehicle, AssetGraph, Reader,
 };
 use openkart_simulation::peer_driving;
@@ -700,26 +700,16 @@ fn raycast_down_road(road_verts: &[f64], ox: f64, oy: f64, oz: f64) -> Option<f6
     best_y
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-struct RoadKey {
-    surface: String,
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
+struct RoadKey<'a> {
+    surface: &'a str,
     movable: bool,
-    rail: String,
-}
-
-fn node_attr<'a>(node: &'a Value, name: &str) -> Option<&'a str> {
-    node["attributes"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find(|attr| attr["name"] == name)
-        .and_then(|attr| attr["value"].as_str())
+    rail: &'a str,
 }
 
 pub(crate) fn parse_xml_bytes(path: &str, bytes: &[u8]) -> Result<Value, String> {
     if bytes.starts_with(&[0xFF, 0xFE]) || bytes.starts_with(b"<?xml") || bytes.starts_with(b"<") {
-        let doc = text_xml(bytes).map_err(|err| format!("{path}: {err}"))?;
-        Ok(doc["root"].clone())
+        text_xml_root(bytes, false).map_err(|err| format!("{path}: {err}"))
     } else {
         let mut reader = Reader::new(bytes, 1_000_000);
         let root = binary_xml(&mut reader).map_err(|err| format!("{path}: {err}"))?;
@@ -924,37 +914,37 @@ pub(super) fn load_kart_parameter_tree(
 }
 
 pub(crate) fn parse_pack_table_root(path: &str, bytes: &[u8]) -> Result<Value, String> {
-    let body = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
-    if body.starts_with(&[0xFF, 0xFE]) {
-        return text_xml(body)
-            .and_then(|doc| {
-                doc.get("root")
-                    .cloned()
-                    .ok_or_else(|| "missing XML root".into())
-            })
-            .map_err(|err| format!("{path}: {err}"));
-    }
-    let start = body
-        .iter()
-        .position(|byte| !byte.is_ascii_whitespace())
-        .map(|index| &body[index..])
-        .unwrap_or(body);
-    if start.starts_with(b"<?xml") || start.starts_with(b"<") {
-        return openkart_resources::text_archive_xml(body).map_err(|err| format!("{path}: {err}"));
-    }
-    let mut reader = Reader::new(bytes, 4_000_000);
-    let root = binary_xml(&mut reader).map_err(|err| format!("{path}: {err}"))?;
-    reader.finish().map_err(|err| format!("{path}: {err}"))?;
-    Ok(root)
+    crate::assets::read_pack_document(table_bytes(bytes)).map_err(|err| format!("{path}: {err}"))
 }
 
-pub(crate) fn table_attr<'a>(node: &'a Value, name: &str) -> Option<&'a str> {
-    node["attributes"]
-        .as_array()?
-        .iter()
-        .find(|attribute| attribute["name"].as_str() == Some(name))
-        .and_then(|attribute| attribute["value"].as_str())
+fn table_bytes(bytes: &[u8]) -> &[u8] {
+    // This loader historically accepts a UTF-8 BOM before a UTF-16 BOM.
+    let body = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    if body.starts_with(&[0xFF, 0xFE]) {
+        body
+    } else {
+        bytes
+    }
 }
+
+pub(super) fn read_item_table(
+    client: &mut Client<'_>,
+    path: &str,
+) -> Result<Option<std::sync::Arc<Value>>, String> {
+    let Some(mut bytes) = client.find(path)? else {
+        return Ok(None);
+    };
+    let skip = bytes.len() - table_bytes(&bytes).len();
+    if skip > 0 {
+        bytes.drain(..skip);
+    }
+    client
+        .parsed_item_table(bytes)
+        .map(Some)
+        .map_err(|err| format!("{path}: {err}"))
+}
+
+pub(crate) use crate::assets::table_attr;
 
 /// Resolves the pack item identity `(kartId, internalId)` for a kart asset id
 /// from the pack's authoritative item table, matching the reference legacy
@@ -963,102 +953,53 @@ pub(crate) fn kart_item_identity(
     client: &mut Client<'_>,
     kart: &str,
 ) -> Result<Option<(u16, String)>, String> {
-    let region = client.pack_region().to_ascii_lowercase();
-    let mut candidates = Vec::new();
-    for root in ["etc_", "etc"] {
-        for ext in ["kml", "xml", "bml"] {
-            candidates.push(format!("{root}/itemTable.{ext}"));
-        }
-    }
-    for locale in [region.as_str(), "cn", "kr"] {
-        if locale.is_empty() || locale == "unknown" {
-            continue;
-        }
-        for root in ["etc_", "etc"] {
-            for ext in ["xml", "kml", "bml"] {
-                let path = format!("{root}/itemTable@{locale}.{ext}");
-                if !candidates.contains(&path) {
-                    candidates.push(path);
-                }
-            }
-        }
-    }
-    for candidate in candidates {
-        let Some(bytes) = client.find(&candidate)? else {
-            continue;
-        };
-        let root = parse_pack_table_root(&candidate, &bytes)?;
-        let Some(children) = root["children"].as_array() else {
-            continue;
-        };
-        for node in children {
-            if node["name"].as_str() != Some("kart") {
-                continue;
-            }
-            let Some(name) = table_attr(node, "name").map(str::trim) else {
-                continue;
-            };
-            if !name.eq_ignore_ascii_case(kart) {
-                continue;
-            }
-            let Some(id) = table_attr(node, "id").and_then(|id| id.trim().parse::<u16>().ok())
-            else {
-                return Err(format!(
-                    "{candidate}: kart \"{kart}\" has no valid numeric item id"
-                ));
-            };
-            return Ok(Some((id, name.to_owned())));
-        }
-    }
-    Ok(None)
+    item_identity(client, "kart", kart)
 }
 
 pub(crate) fn character_item_identity(
     client: &mut Client<'_>,
     character: &str,
 ) -> Result<Option<u16>, String> {
-    let region = client.pack_region().to_ascii_lowercase();
-    let mut candidates = Vec::new();
-    for root in ["etc_", "etc"] {
-        for ext in ["kml", "xml", "bml"] {
-            candidates.push(format!("{root}/itemTable.{ext}"));
+    Ok(item_identity(client, "character", character)?.map(|(id, _)| id))
+}
+
+fn item_identity(
+    client: &mut Client<'_>,
+    kind: &str,
+    requested: &str,
+) -> Result<Option<(u16, String)>, String> {
+    let mut locales = Vec::new();
+    for locale in [
+        client.pack_region().to_ascii_lowercase(),
+        "cn".into(),
+        "kr".into(),
+    ] {
+        if !locale.is_empty() && locale != "unknown" && !locales.contains(&locale) {
+            locales.push(locale);
         }
     }
-    for locale in [region.as_str(), "cn", "kr"] {
-        if locale.is_empty() || locale == "unknown" {
-            continue;
-        }
-        for root in ["etc_", "etc"] {
-            for ext in ["xml", "kml", "bml"] {
-                let path = format!("{root}/itemTable@{locale}.{ext}");
-                if !candidates.contains(&path) {
-                    candidates.push(path);
-                }
-            }
-        }
-    }
+    let mut candidates = crate::discovery::item_table_base_candidates();
+    candidates.extend(crate::discovery::item_table_overlay_candidates(&locales));
     for candidate in candidates {
-        let Some(bytes) = client.find(&candidate)? else {
+        let Some(root) = read_item_table(client, &candidate)? else {
             continue;
         };
-        let root = parse_pack_table_root(&candidate, &bytes)?;
-        let Some(children) = root["children"].as_array() else {
-            continue;
-        };
-        for node in children {
-            if node["name"].as_str() != Some("character")
-                || !table_attr(node, "name")
-                    .is_some_and(|name| name.trim().eq_ignore_ascii_case(character))
-            {
+        for node in root["children"].as_array().into_iter().flatten() {
+            if node["name"].as_str() != Some(kind) {
                 continue;
             }
-            let Some(id) = table_attr(node, "id").and_then(|id| id.trim().parse::<u16>().ok())
+            let Some(name) = table_attr(node, "name")
+                .map(str::trim)
+                .filter(|name| name.eq_ignore_ascii_case(requested))
             else {
-                return Err(format!(
-                    "{candidate}: character \"{character}\" has no valid numeric item id"
-                ));
+                continue;
             };
-            return Ok(Some(id));
+            let id = table_attr(node, "id")
+                .and_then(|id| id.trim().parse::<u16>().ok())
+                .ok_or_else(|| {
+                    format!("{candidate}: {kind} \"{requested}\" has no valid numeric item id")
+                })?;
+            return Ok(Some((id, name.to_owned())));
         }
     }
     Ok(None)
@@ -2059,28 +2000,9 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
 
     // 1. Collect unique road descriptors and encode them through openkart_resources::road.
     let rail_config = load_rail_config(client, track_root)?;
-    let mut road_keys: Vec<RoadKey> = vec![RoadKey {
-        surface: String::new(),
-        movable: false,
-        rail: String::new(),
-    }];
-    let mut road_index: HashMap<RoadKey, usize> = HashMap::new();
-    road_index.insert(road_keys[0].clone(), 0);
-
-    let mut intern_road = |surface: &str, movable: bool, rail: &str| -> usize {
-        let key = RoadKey {
-            surface: surface.to_owned(),
-            movable,
-            rail: rail.to_owned(),
-        };
-        if let Some(&id) = road_index.get(&key) {
-            return id;
-        }
-        let id = road_keys.len();
-        road_keys.push(key.clone());
-        road_index.insert(key, id);
-        id
-    };
+    let mut road_keys = vec![RoadKey::default()];
+    let mut road_index = HashMap::from([(road_keys[0], 0)]);
+    let mut descriptors = HashMap::new();
 
     let triangles_json = collision_summary["triangles"]
         .as_array()
@@ -2090,9 +2012,9 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
     }
 
     let mut road_verts = Vec::with_capacity(triangles_json.len() * 12);
-    let mut tri_descriptors = Vec::with_capacity(triangles_json.len() * 4);
-    let mut road_sounds: Vec<Option<String>> =
-        Vec::with_capacity(triangles_json.len() + deferred_triangles.len());
+    let descriptor_count = triangles_json.len() + deferred_triangles.len();
+    let mut tri_descriptors = Vec::with_capacity(descriptor_count * 4);
+    let mut road_sounds = Vec::with_capacity(descriptor_count);
     let mut road_dust = Vec::new();
     for tri in triangles_json {
         let a = vec3(&tri["a"]);
@@ -2103,57 +2025,43 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
         road_verts.extend_from_slice(&b);
         road_verts.extend_from_slice(&c);
         road_verts.extend_from_slice(&n);
-
-        let desc_idx = json_f64(&tri["descriptor"], 0.0) as usize;
-        let road_node = declarations
-            .get(desc_idx)
-            .map(|decl| &decl["road"])
-            .unwrap_or(&Value::Null);
-        let surface = node_attr(road_node, "surface").unwrap_or("");
-        let movable = node_attr(road_node, "movable") == Some("true");
-        let rail = node_attr(road_node, "rail").unwrap_or("");
-        let sound = node_attr(road_node, "sound")
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(str::to_owned);
-        road_sounds.push(sound);
-        if resource_version == "p872" {
-            road_dust.push(RoadDust::from_declaration(road_dust.len(), road_node));
-        }
-        let id = intern_road(surface, movable, rail);
-        let aux = if tri["auxiliaryDirection"].is_object() || tri["auxiliaryDirection"].is_array() {
-            vec3(&tri["auxiliaryDirection"])
-        } else {
-            [0.0, 1.0, 0.0]
-        };
-        tri_descriptors.extend_from_slice(&[id as f64, aux[0], aux[1], aux[2]]);
     }
-    // Moving-road triangles append their metadata rows after the static
-    // collision descriptors; step IO 40 keeps the static descriptor count.
-    for tri in deferred_triangles {
+
+    // Moving roads append descriptors only. Keep IDs in triangle encounter order,
+    // even when declarations are shared, missing, or listed in a different order.
+    for tri in triangles_json.iter().chain(deferred_triangles) {
         let desc_idx = json_f64(&tri["descriptor"], 0.0) as usize;
-        let road_node = declarations
-            .get(desc_idx)
-            .map(|decl| &decl["road"])
-            .unwrap_or(&Value::Null);
-        let surface = node_attr(road_node, "surface").unwrap_or("");
-        let movable = node_attr(road_node, "movable") == Some("true");
-        let rail = node_attr(road_node, "rail").unwrap_or("");
-        let sound = node_attr(road_node, "sound")
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(str::to_owned);
-        road_sounds.push(sound);
-        if resource_version == "p872" {
-            road_dust.push(RoadDust::from_declaration(road_dust.len(), road_node));
+        let (id, sound, dust) = descriptors.entry(desc_idx).or_insert_with(|| {
+            let node = declarations
+                .get(desc_idx)
+                .map(|decl| &decl["road"])
+                .unwrap_or(&Value::Null);
+            let key = RoadKey {
+                surface: table_attr(node, "surface").unwrap_or(""),
+                movable: table_attr(node, "movable") == Some("true"),
+                rail: table_attr(node, "rail").unwrap_or(""),
+            };
+            let id = *road_index.entry(key).or_insert_with(|| {
+                road_keys.push(key);
+                road_keys.len() - 1
+            });
+            let sound = table_attr(node, "sound")
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let dust = (resource_version == "p872").then(|| RoadDust::from_declaration(0, node));
+            (id, sound, dust)
+        });
+        road_sounds.push(sound.map(str::to_owned));
+        if let Some(dust) = dust {
+            dust.triangle = road_dust.len();
+            road_dust.push(dust.clone());
         }
-        let id = intern_road(surface, movable, rail);
         let aux = if tri["auxiliaryDirection"].is_object() || tri["auxiliaryDirection"].is_array() {
             vec3(&tri["auxiliaryDirection"])
         } else {
             [0.0, 1.0, 0.0]
         };
-        tri_descriptors.extend_from_slice(&[id as f64, aux[0], aux[1], aux[2]]);
+        tri_descriptors.extend_from_slice(&[*id as f64, aux[0], aux[1], aux[2]]);
     }
 
     // Encode each road descriptor with openkart_resources::road::run("encodeRoad").
@@ -2165,7 +2073,7 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
             &json!({
                 "surface": key.surface,
                 "movable": key.movable,
-                "rail": if key.rail.is_empty() { Value::Null } else { Value::String(key.rail.clone()) },
+                "rail": (!key.rail.is_empty()).then_some(key.rail),
                 "auxiliary": {"x": 0.0, "y": 0.0, "z": 0.0},
             }),
         )?;
@@ -2177,7 +2085,7 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
             encoded_roads.push(json_f64(value, 0.0));
         }
         if !key.rail.is_empty() {
-            let cfg = rail_row(&rail_config, &key.rail)?;
+            let cfg = rail_row(&rail_config, key.rail)?;
             rail_rows.push([id as f64, cfg[0], cfg[1], cfg[2], cfg[3]]);
         }
     }
@@ -2361,7 +2269,11 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
     // Grid slots alternate to either side of slot zero at two-metre intervals.
     if start_slot != 0 {
         let column = f64::from(start_slot / 2);
-        let offset = if start_slot % 2 == 0 { column } else { -column - 1. } * 2.;
+        let offset = if start_slot % 2 == 0 {
+            column
+        } else {
+            -column - 1.
+        } * 2.;
         for (axis, right) in spawn_position.iter_mut().zip(spawn_right) {
             *axis = f32_round(*axis + f32_round(right * offset));
         }
@@ -2423,6 +2335,7 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
         kart_presentation.hide_character,
         kart_presentation.fixed_plate_id,
     )?;
+    client.release_item_tables();
     let grade = engine_grade;
     let tachometer_type = presentation["tachometerType"].as_str().unwrap_or_default();
     let tachometer_name = presentation["tachometerName"].as_str().unwrap_or_default();

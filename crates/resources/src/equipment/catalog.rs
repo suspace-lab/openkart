@@ -3,6 +3,7 @@ use super::EquipmentItem;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy)]
 pub enum EquipmentSlot {
@@ -156,8 +157,8 @@ impl std::str::FromStr for EquipmentSlot {
 }
 
 pub struct EquipmentCatalog {
-    base: Value,
-    local: Value,
+    base: Arc<Value>,
+    local: Arc<Value>,
     titles: std::collections::HashMap<(String, String), String>,
 }
 
@@ -203,6 +204,14 @@ impl EquipmentRow<'_> {
 
 impl EquipmentCatalog {
     pub fn new(base: Value, local: Value, titles: HashMap<(String, String), String>) -> Self {
+        Self::from_shared(Arc::new(base), Arc::new(local), titles)
+    }
+
+    pub fn from_shared(
+        base: Arc<Value>,
+        local: Arc<Value>,
+        titles: HashMap<(String, String), String>,
+    ) -> Self {
         Self {
             base,
             local,

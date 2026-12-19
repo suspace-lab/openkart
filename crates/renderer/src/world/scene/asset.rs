@@ -2,13 +2,16 @@
 use super::*;
 use crate::asset_core_scene::{
     arr, compile, field, flt, material_key, num, numbers, object_reference, resource_vec3, word,
-    ControllerSource, Node, Properties, SceneIdentity, SceneKeys, SceneNode,
+    ControllerSource, Node, Properties, SceneBinding, SceneIdentity, SceneKeys, SceneNode,
+    TextureBinding,
 };
 use crate::{
     actor_math::f,
     asset_resources::{AssetGraph, ResourceAsset},
 };
-use serde_json::{json, Value};
+#[cfg(test)]
+use serde_json::json;
+use serde_json::Value;
 type R<T> = Result<T, &'static str>;
 pub(crate) fn scalar_source(
     g: &AssetGraph,
@@ -1235,11 +1238,34 @@ fn raw_source_impl(
 // geometry sharing and native texture decode have gain NOT_MEASURED; require
 // identity, rollback, PRS/billboard/morph and independent cold/CPU/GPU/pixel A/B.
 
-fn duration(
-    g: &AssetGraph,
-    value: &Value,
-    seen: &mut std::collections::BTreeSet<SceneIdentity>,
-) -> R<f64> {
+#[derive(Default)]
+struct DurationWalk {
+    native: Vec<u64>,
+    edited: std::collections::BTreeSet<usize>,
+    links: Vec<openkart_resources::asset_graph::AnimationReference>,
+}
+
+impl DurationWalk {
+    fn insert(&mut self, key: SceneIdentity) -> bool {
+        // Object and field IDs have separate 16-bit namespaces. Edited values
+        // retain pointer identity, even when they share identical contents.
+        let bit = match key {
+            SceneIdentity::Native(id) => usize::from(id) * 2,
+            SceneIdentity::NativeField(id) => usize::from(id) * 2 + 1,
+            SceneIdentity::Edited(ptr) => return self.edited.insert(ptr),
+        };
+        let word = bit / 64;
+        if self.native.len() <= word {
+            self.native.resize(word + 1, 0);
+        }
+        let mask = 1 << (bit % 64);
+        let fresh = self.native[word] & mask == 0;
+        self.native[word] |= mask;
+        fresh
+    }
+}
+
+fn duration(g: &AssetGraph, value: &Value, seen: &mut DurationWalk) -> R<f64> {
     if let Some(id) = object_reference(value) {
         return duration_object(g, id, seen);
     }
@@ -1256,11 +1282,7 @@ fn duration(
     duration_resolved(g, g.resolve(value)?, seen)
 }
 
-fn duration_resolved(
-    g: &AssetGraph,
-    value: &Value,
-    seen: &mut std::collections::BTreeSet<SceneIdentity>,
-) -> R<f64> {
+fn duration_resolved(g: &AssetGraph, value: &Value, seen: &mut DurationWalk) -> R<f64> {
     if !value.is_object() && !value.is_array() {
         return Ok(0.);
     }
@@ -1285,17 +1307,13 @@ fn duration_resolved(
     }
     Ok(result)
 }
-fn duration_object(
-    g: &AssetGraph,
-    id: u16,
-    seen: &mut std::collections::BTreeSet<SceneIdentity>,
-) -> R<f64> {
+fn duration_object(g: &AssetGraph, id: u16, seen: &mut DurationWalk) -> R<f64> {
     use openkart_resources::asset_graph::AnimationReference;
     if !seen.insert(SceneIdentity::Native(id)) {
         return Ok(0.);
     }
-    let mut links = Vec::new();
-    let Some(stop) = g.scene_duration_links(id, &mut links) else {
+    let start = seen.links.len();
+    let Some(stop) = g.scene_duration_links(id, &mut seen.links) else {
         return duration_resolved(
             g,
             g.object(id)
@@ -1304,21 +1322,18 @@ fn duration_object(
         );
     };
     let mut end = f64::from(stop);
-    for link in links {
-        let child = match link {
+    for i in start..seen.links.len() {
+        let child = match seen.links[i] {
             AnimationReference::Object(id) => duration_object(g, id, seen)?,
             AnimationReference::Field(id) => duration_field(g, id, seen)?,
         };
         end = end.max(child);
     }
+    seen.links.truncate(start);
     Ok(end)
 }
 
-fn duration_field(
-    g: &AssetGraph,
-    id: u16,
-    seen: &mut std::collections::BTreeSet<SceneIdentity>,
-) -> R<f64> {
+fn duration_field(g: &AssetGraph, id: u16, seen: &mut DurationWalk) -> R<f64> {
     use openkart_resources::AssetField;
     if !seen.insert(SceneIdentity::NativeField(id)) {
         return Ok(0.);
@@ -1479,41 +1494,54 @@ fn decoration_duration(g: &AssetGraph, node: SceneNode<'_>, equipped: bool) -> R
     Ok(duration)
 }
 /// Small texture/node binding manifest; raw geometry/controllers never leave Rust.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SceneManifest<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    authored_camera: Option<Value>,
+    decoration_duration: f64,
+    duration: f64,
+    equipped_aura_duration: f64,
+    nodes: Vec<SceneBinding<'a>>,
+    root_kind: &'a str,
+    root_object: u16,
+    textures: Vec<TextureBinding<'a>>,
+    toon: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    track_projection_bindings: Option<bool>,
+}
+
 pub fn requirements(asset: &ResourceAsset) -> Result<String, RuntimeError> {
     let g = &asset.graph;
     let compiled = compile(g, &[]).map_err(error)?;
     let nodes = &compiled.nodes;
     let mut textures = vec![];
-    let mut bindings = vec![];
+    let mut bindings = Vec::with_capacity(nodes.len());
     for (i, n) in nodes.iter().enumerate() {
         let class = n.source.class().unwrap_or("");
-        let mut binding = json!({"node":i,"object":compiled.objects[i],"name":n.source.name_wire(),"className":class,"parent":n.parent});
-        if n.source.disabled_wire() {
-            binding["enabled"] = false.into();
-        }
-        bindings.push(binding);
+        bindings.push(compiled.binding(i, None));
         if !n.source.matrix_only()
             && !n.source.skip_collection()
             && matches!(class, "ReTriList" | "ReTriStrip" | "ReToonRigid")
         {
-            let mut texture = n.state.texture.texture_binding(g).map_err(error)?;
-            texture["node"] = i.into();
-            texture["toon"] = (class == "ReToonRigid").into();
-            texture["transparent"] = (n.state.alpha.blend_enable().map_err(error)? != 0.).into();
-            textures.push(texture);
+            textures.push(
+                n.state
+                    .texture_binding(g, i, class == "ReToonRigid")
+                    .map_err(error)?,
+            );
         }
     }
-    scene_manifest_value(g, &compiled, &bindings, &textures).and_then(|value| {
+    scene_manifest(g, &compiled, bindings, textures).and_then(|value| {
         serde_json::to_string(&value).map_err(|_| error("Raw scene manifest serialization"))
     })
 }
 
-fn scene_manifest_value(
-    g: &AssetGraph,
+fn scene_manifest<'a>(
+    g: &'a AssetGraph,
     compiled: &crate::asset_core_scene::Compiled,
-    bindings: &[Value],
-    textures: &[Value],
-) -> Result<Value, RuntimeError> {
+    bindings: Vec<SceneBinding<'a>>,
+    textures: Vec<TextureBinding<'a>>,
+) -> Result<SceneManifest<'a>, RuntimeError> {
     let nodes = &compiled.nodes;
     let scene_root = nodes
         .first()
@@ -1535,26 +1563,31 @@ fn scene_manifest_value(
         .objects
         .first()
         .ok_or_else(|| error("Decoration scene root"))?;
-    let mut manifest = json!({
-        "decorationDuration": decoration_duration(g, scene_root, false).map_err(error)?,
-        "equippedAuraDuration": decoration_duration(g, scene_root, true).map_err(error)?,
-        "duration": duration(g, &g.root, &mut std::collections::BTreeSet::new()).map_err(error)?,
-        "nodes": bindings,
-        "textures": textures,
-        "toon": nodes.iter().any(|n| n.source.class() == Some("ReToonRigid")),
-    });
-    manifest["rootKind"] = Value::String(root_kind.to_owned());
-    manifest["rootObject"] = Value::from(u64::from(root_object));
-    if root_kind == "track" {
-        manifest["trackProjectionBindings"] = true.into();
-    }
-    if root_kind == "node" {
-        if let Some(camera) = first_authored_camera(compiled) {
-            manifest["authoredCamera"] = serde_json::to_value(camera)
-                .map_err(|_| error("Raw scene camera serialization"))?;
-        }
-    }
-    Ok(manifest)
+    let decoration_duration_ms = decoration_duration(g, scene_root, false).map_err(error)?;
+    let equipped_aura_duration = decoration_duration(g, scene_root, true).map_err(error)?;
+    let duration = duration(g, &g.root, &mut DurationWalk::default()).map_err(error)?;
+    let authored_camera = if root_kind == "node" {
+        first_authored_camera(compiled)
+            .map(serde_json::to_value)
+            .transpose()
+            .map_err(|_| error("Raw scene camera serialization"))?
+    } else {
+        None
+    };
+    Ok(SceneManifest {
+        authored_camera,
+        decoration_duration: decoration_duration_ms,
+        duration,
+        equipped_aura_duration,
+        nodes: bindings,
+        root_kind,
+        root_object,
+        textures,
+        toon: nodes
+            .iter()
+            .any(|n| n.source.class() == Some("ReToonRigid")),
+        track_projection_bindings: (root_kind == "track").then_some(true),
+    })
 }
 
 #[derive(serde::Serialize)]
@@ -1638,6 +1671,22 @@ mod source_binding_protocol_tests {
 mod ownership_tests {
     use super::*;
     use std::sync::Arc;
+
+    #[test]
+    fn duration_visited_ids_do_not_alias_across_namespaces_or_bitset_growth() {
+        let mut walk = DurationWalk::default();
+        for id in [0, 31, 32, u16::MAX] {
+            assert!(walk.insert(SceneIdentity::Native(id)));
+            assert!(walk.insert(SceneIdentity::NativeField(id)));
+            assert!(walk.insert(SceneIdentity::Edited(usize::from(id))));
+        }
+        for id in [u16::MAX, 32, 31, 0] {
+            assert!(!walk.insert(SceneIdentity::Native(id)));
+            assert!(!walk.insert(SceneIdentity::NativeField(id)));
+            assert!(!walk.insert(SceneIdentity::Edited(usize::from(id))));
+        }
+    }
+
     #[test]
     fn canonical_pool_uses_graph_identity_selection_and_weak_lifetime() {
         let mut world = World::new();
@@ -1679,7 +1728,8 @@ mod ownership_tests {
     }
     fn manifest_of(graph: &AssetGraph) -> Value {
         let compiled = crate::asset_core_scene::compile(graph, &[]).unwrap();
-        super::scene_manifest_value(graph, &compiled, &[], &[]).unwrap()
+        serde_json::to_value(super::scene_manifest(graph, &compiled, vec![], vec![]).unwrap())
+            .unwrap()
     }
     #[test]
     fn manifest_names_the_compile_start_without_projecting_the_graph() {

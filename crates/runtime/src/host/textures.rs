@@ -28,6 +28,33 @@ pub(crate) fn scene_texture_candidates(
     candidates
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct TextureBinding {
+    pub(super) node: u32,
+    pub(super) name: Option<String>,
+    address_u: Option<u32>,
+    address_v: Option<u32>,
+    min_filter: Option<u32>,
+    mag_filter: Option<u32>,
+    mip_filter: Option<u32>,
+    max_anisotropy: Option<u32>,
+}
+
+impl TextureBinding {
+    pub(super) fn sampler(&self) -> TextureSampler {
+        TextureSampler::from_authored(
+            self.address_u,
+            self.address_v,
+            self.min_filter,
+            self.mag_filter,
+            self.mip_filter,
+            self.max_anisotropy,
+            false,
+        )
+    }
+}
+
 /// Authored sampler and color-space contract for `BevyRenderer::map_texture`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct TextureSampler {

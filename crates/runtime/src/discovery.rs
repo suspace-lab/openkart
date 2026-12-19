@@ -3,13 +3,14 @@
 //! Nothing in this module contains asset IDs or localized names. Every ID is
 //! discovered by scanning the user's local `Data` directory, and every display
 //! name comes from localized tables inside that same directory when present.
-use crate::assets::{AssetKind as PackKind, Client};
+use crate::assets::parse_pack_document as parse_document;
+use crate::assets::Client;
 use crate::options::{Region, SpeedGrade};
-use openkart_resources::{binary_xml, text_archive_xml, text_xml, Reader};
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AssetKind {
@@ -87,20 +88,27 @@ impl Catalog {
     ) -> Result<Self, String> {
         progress(crate::loading_text::get("reading_pack"));
         let mut client = Client::open_with_region(directory, region)?;
+        Self::from_client(&mut client, progress)
+    }
+
+    pub(crate) fn from_client(
+        client: &mut Client<'_>,
+        progress: &mut dyn FnMut(&str),
+    ) -> Result<Self, String> {
         let locales = region_order(client.region(), client.region_override().is_some());
 
         progress(crate::loading_text::get("scanning_assets"));
-        let track_ids = client.available_ids(PackKind::Track)?;
-        let kart_ids = client.available_ids(PackKind::Kart)?;
-        let character_ids = client.available_ids(PackKind::Character)?;
+        let track_ids = client.available_ids(AssetKind::Track)?;
+        let kart_ids = client.available_ids(AssetKind::Kart)?;
+        let character_ids = client.available_ids(AssetKind::Character)?;
 
         progress(crate::loading_text::get("reading_names"));
-        let track_names = load_track_names(&mut client, &locales);
-        let track_laps = load_track_laps(&mut client);
-        let item_names = load_item_names(&mut client, &locales);
+        let track_names = load_track_names(client, &locales);
+        let track_laps = load_track_laps(client);
+        let item_names = load_item_names(client, &locales);
         let mut item_ids = HashMap::new();
         let mut paints = PaintTable::default();
-        for root in item_table_roots(&mut client) {
+        for root in item_table_roots(client) {
             collect_item_table(&root, &mut item_ids);
             paints.collect(&root);
         }
@@ -326,34 +334,8 @@ fn build_entries(
             AssetEntry { id, name }
         })
         .collect();
-    entries.sort_by(|a, b| {
-        a.id.to_ascii_lowercase()
-            .cmp(&b.id.to_ascii_lowercase())
-            .then_with(|| a.id.cmp(&b.id))
-    });
+    entries.sort_by_cached_key(|entry| (entry.id.to_ascii_lowercase(), entry.id.clone()));
     entries
-}
-
-fn parse_document(bytes: &[u8]) -> Option<Value> {
-    if bytes.starts_with(&[0xFF, 0xFE]) {
-        let document = text_xml(bytes).ok()?;
-        return document.get("root").cloned();
-    }
-    let body = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
-    let start = body
-        .iter()
-        .position(|byte| !byte.is_ascii_whitespace())
-        .map(|index| &body[index..])
-        .unwrap_or(body);
-    if start.starts_with(b"<?xml") || start.starts_with(b"<") {
-        return text_archive_xml(body).ok();
-    }
-    let mut reader = Reader::new(bytes, 4_000_000);
-    let root = binary_xml(&mut reader).ok()?;
-    if reader.finish().is_err() {
-        return None;
-    }
-    Some(root)
 }
 
 fn read_first_document(client: &mut Client<'_>, candidates: &[String]) -> Option<Value> {
@@ -399,7 +381,7 @@ fn track_locale_candidates(locales: &[String]) -> Vec<String> {
     out
 }
 
-fn item_table_base_candidates() -> Vec<String> {
+pub(crate) fn item_table_base_candidates() -> Vec<String> {
     let mut out = Vec::new();
     for root in ["etc_", "etc"] {
         for extension in ["kml", "xml", "bml"] {
@@ -409,7 +391,7 @@ fn item_table_base_candidates() -> Vec<String> {
     out
 }
 
-fn item_table_overlay_candidates(locales: &[String]) -> Vec<String> {
+pub(crate) fn item_table_overlay_candidates(locales: &[String]) -> Vec<String> {
     let mut out = Vec::new();
     for locale in locales {
         for root in ["etc_", "etc"] {
@@ -439,13 +421,23 @@ fn item_list_candidates(locales: &[String]) -> Vec<String> {
     out
 }
 
-fn item_table_roots(client: &mut Client<'_>) -> Vec<Value> {
+fn item_table_roots(client: &mut Client<'_>) -> Vec<Arc<Value>> {
     let mut roots = Vec::new();
-    if let Some(root) = read_first_document(client, &item_table_base_candidates()) {
-        roots.push(root);
-    }
     let explicit = client.region_override().is_some();
     let mut locales = region_order(client.region(), explicit);
+    let mut load = |path: &str| {
+        client
+            .find(path)
+            .ok()
+            .flatten()
+            .and_then(|bytes| client.parsed_item_table(bytes).ok())
+    };
+    if let Some(root) = item_table_base_candidates()
+        .iter()
+        .find_map(|path| load(path))
+    {
+        roots.push(root);
+    }
     if explicit {
         // Apply the selected overlay last so it wins over the shared overlay.
         locales.reverse();
@@ -454,14 +446,7 @@ fn item_table_roots(client: &mut Client<'_>) -> Vec<Value> {
     }
     let overlay_candidates = item_table_overlay_candidates(&locales);
     // Overlays are small and additive; read all matching variants if present.
-    for candidate in overlay_candidates {
-        let Ok(Some(bytes)) = client.find(&candidate) else {
-            continue;
-        };
-        if let Some(root) = parse_document(&bytes) {
-            roots.push(root);
-        }
-    }
+    roots.extend(overlay_candidates.iter().filter_map(|path| load(path)));
     roots
 }
 

@@ -364,7 +364,7 @@ impl Inventory {
         let Some(base) = item_table(client, false)? else {
             return Ok(None);
         };
-        let local = item_table(client, true)?.unwrap_or(Value::Null);
+        let local = item_table(client, true)?.unwrap_or_default();
         let locales =
             crate::discovery::region_order(client.region(), client.region_override().is_some());
         let titles = crate::discovery::load_item_names(client, &locales);
@@ -408,8 +408,8 @@ impl Inventory {
         }
         let region = format!("zeta_/{}", client.pack_region());
         let mut catalog = Self {
-            base,
-            local,
+            base: std::sync::Arc::unwrap_or_clone(base),
+            local: std::sync::Arc::unwrap_or_clone(local),
             items,
             ..Default::default()
         };

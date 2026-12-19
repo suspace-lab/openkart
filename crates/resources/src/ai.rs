@@ -1,6 +1,6 @@
 //! AI XML, frozen server packet and KAP resource numerics.
 use crate::{
-    is_unicode_space, parse_decimal_number, rounded as f, text_xml, ResourceFloat, Result,
+    is_unicode_space, parse_decimal_number, rounded as f, text_xml_root, ResourceFloat, Result,
 };
 use serde_json::{json, Value};
 
@@ -32,8 +32,7 @@ fn positive(node: &Value, name: &str) -> Result<f64> {
     Ok(number)
 }
 pub fn parameters(bytes: &[u8]) -> Result<Value> {
-    let xml = text_xml(bytes)?;
-    let root = &xml["root"];
+    let root = &text_xml_root(bytes, false)?;
     let settings = children(root, "setting");
     if root["name"] != "basicAi" || settings.len() != 1 {
         return Err("AI parameters require a unique setting element".into());
@@ -53,8 +52,7 @@ pub fn target_ranks(bytes: &[u8], riders: u32) -> Result<Value> {
     if !(2..=8).contains(&riders) {
         return Err("invalid AI rider count".into());
     }
-    let xml = text_xml(bytes)?;
-    let root = &xml["root"];
+    let root = &text_xml_root(bytes, false)?;
     let target = children(root, "targetRank");
     let item = target
         .first()

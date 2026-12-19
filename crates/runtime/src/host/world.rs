@@ -12,8 +12,9 @@ use crate::{
         hud::HudRenderer,
         session::FrameObservation,
         textures::{
-            compose_layered_actor, decode_image, decode_texture, load_common_plate, load_fixed_plate,
-            pack_rgba_texture, pack_texture, scene_texture_candidates, TextureSampler,
+            compose_layered_actor, decode_image, decode_texture, load_common_plate,
+            load_fixed_plate, pack_rgba_texture, pack_texture, scene_texture_candidates,
+            TextureBinding, TextureSampler,
         },
     },
     options::AntialiasingMode,
@@ -146,33 +147,6 @@ impl ViewportMetrics {
 #[serde(rename_all = "camelCase")]
 struct SceneManifest {
     textures: Vec<TextureBinding>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct TextureBinding {
-    node: u32,
-    name: Option<String>,
-    address_u: Option<u32>,
-    address_v: Option<u32>,
-    min_filter: Option<u32>,
-    mag_filter: Option<u32>,
-    mip_filter: Option<u32>,
-    max_anisotropy: Option<u32>,
-}
-
-impl TextureBinding {
-    fn sampler(&self) -> TextureSampler {
-        TextureSampler::from_authored(
-            self.address_u,
-            self.address_v,
-            self.min_filter,
-            self.mag_filter,
-            self.mip_filter,
-            self.max_anisotropy,
-            false,
-        )
-    }
 }
 
 struct DriverAppearance {
@@ -2165,7 +2139,7 @@ fn advertisement_directories(client: &mut Client<'_>, theme: &str) -> Result<Vec
     let config = if path.ends_with(".bml") {
         openkart_resources::binary_xml(&mut openkart_resources::Reader::new(&bytes, 1_000_000))?
     } else {
-        openkart_resources::text_xml(&bytes)?["root"].clone()
+        openkart_resources::text_xml_root(&bytes, false)?
     };
     let attribute = |node: &serde_json::Value, name: &str| {
         node["attributes"]

@@ -40,9 +40,57 @@ const TICK_MS: u32 = 16;
 const MAX_STOCK_BYTES: u64 = 4 * 1024 * 1024;
 const P872_BASELINE_WARNING: &str = "P872 is using local BodyParam and the shared speed baseline; exact stock values may differ. Ghosts and best records are disabled. Supply matching authorized JSON with --p872-stock.";
 
-pub struct Race {
-    region: Region,
+fn levenshtein(a: &str, b: &str) -> usize {
+    let b: Vec<_> = b.chars().collect();
+    let mut row: Vec<_> = (0..=b.len()).collect();
+    for (i, left) in a.chars().enumerate() {
+        let mut diagonal = std::mem::replace(&mut row[0], i + 1);
+        for (j, &right) in b.iter().enumerate() {
+            let best = (row[j].min(row[j + 1]) + 1).min(diagonal + usize::from(left != right));
+            diagonal = std::mem::replace(&mut row[j + 1], best);
+        }
+    }
+    row[b.len()]
+}
+
+/// One pack selection shared by discovery and the first race candidate.
+/// Explicit retries open a fresh index even when the directory is unchanged.
+pub struct RacePack {
     directory: PathBuf,
+    region: Region,
+    prepared: Option<assets::Client<'static>>,
+}
+
+impl RacePack {
+    pub fn discover(
+        directory: &Path,
+        region: Region,
+        progress: &mut dyn FnMut(&str),
+    ) -> Result<(Self, Catalog), String> {
+        progress(loading_text::get("reading_pack"));
+        let mut client = assets::Client::open_race(directory.to_owned(), region)?;
+        let catalog = Catalog::from_client(&mut client, progress)?;
+        client.finish_discovery();
+        Ok((
+            Self {
+                directory: directory.to_owned(),
+                region,
+                prepared: Some(client),
+            },
+            catalog,
+        ))
+    }
+
+    fn take_client(&mut self) -> Result<assets::Client<'static>, String> {
+        match self.prepared.take() {
+            Some(client) => Ok(client),
+            None => assets::Client::open_race(self.directory.clone(), self.region),
+        }
+    }
+}
+
+pub struct Race {
+    pack: RacePack,
     visuals: Option<VisualAssets>,
     ids: [String; 3],
     laps: u32,
@@ -64,7 +112,6 @@ pub struct Race {
 }
 
 pub(crate) struct VisualAssets {
-    pub(crate) directory: PathBuf,
     pub(crate) track: VisualAsset,
     pub(crate) kart: VisualAsset,
     pub(crate) character: VisualAsset,
@@ -138,6 +185,10 @@ pub(crate) struct VisualAsset {
 }
 
 impl VisualAsset {
+    fn root(&self) -> &str {
+        self.path.rsplit_once('/').map_or("", |(root, _)| root)
+    }
+
     fn new(graph: AssetGraph, path: String, bytes: &[u8], absence_authoritative: bool) -> Self {
         Self {
             graph,
@@ -272,8 +323,35 @@ impl Race {
         track: &str,
         kart: &str,
         character: &str,
-        mut options: RaceOptions,
+        options: RaceOptions,
         region: Region,
+        equipment: Option<RaceEquipmentSelection>,
+        p872_stock_path: Option<&Path>,
+        progress: &mut dyn FnMut(&str),
+    ) -> Result<Self, String> {
+        Self::load_from_pack(
+            RacePack {
+                directory: directory.to_owned(),
+                region,
+                prepared: None,
+            },
+            track,
+            kart,
+            character,
+            options,
+            equipment,
+            p872_stock_path,
+            progress,
+        )
+    }
+
+    /// Load a selection from the same pack that supplied its catalog.
+    pub fn load_from_pack(
+        mut pack: RacePack,
+        track: &str,
+        kart: &str,
+        character: &str,
+        mut options: RaceOptions,
         equipment: Option<RaceEquipmentSelection>,
         p872_stock_path: Option<&Path>,
         progress: &mut dyn FnMut(&str),
@@ -319,7 +397,8 @@ impl Race {
             }
         }
         progress(crate::loading_text::get("opening_race_pack"));
-        let mut client = assets::Client::open_with_region(directory, region)?;
+        let reuse = pack.prepared.is_some();
+        let mut client = pack.take_client()?;
         if kart_id != kart && !client.is_p2626() {
             return Err(format!("invalid asset ID: {kart:?}"));
         }
@@ -397,7 +476,9 @@ impl Race {
             }
             options.ghost = GhostMode::Off;
         }
-        let item_identity = if let Some(equipment) = &equipment {
+        let item_identity = if p872_stock_speed {
+            identity
+        } else if let Some(equipment) = &equipment {
             Some((equipment.item_id, equipment.internal_id.clone()))
         } else {
             host::bootstrap::kart_item_identity(&mut client, kart_id)?
@@ -460,6 +541,11 @@ impl Race {
             host::cosmetics::RaceCosmetics::default()
         };
         let paints = discovery::PaintTable::load(&mut client);
+        // A prepared pack reuses these tables in bootstrap, which releases them
+        // after configuring the kart. Standalone loads can drop them now.
+        if !reuse {
+            client.release_item_tables();
+        }
         let garage = equipment
             .as_ref()
             .map(|equipment| serde_json::to_value(&equipment.build))
@@ -631,11 +717,12 @@ impl Race {
                 .then(|| path_target_ms.map(|time| time as u32))
                 .flatten()
         });
+        if reuse {
+            pack.prepared = Some(client);
+        }
         Ok(Self {
-            region,
-            directory: directory.to_owned(),
+            pack,
             visuals: Some(VisualAssets {
-                directory: directory.to_owned(),
                 track: VisualAsset::new(
                     track_asset,
                     track_read.path,
@@ -688,47 +775,52 @@ impl Race {
             .map_or(0, host::ghost::GhostPlayback::vacant_start_slot)
     }
 
-    /// Boot a pure-CPU `NativeSession<HeadlessRaceHost>` using the exact same
-    /// shared bootstrap pipeline as the desktop renderer.
-    pub fn into_headless_session(mut self) -> Result<NativeSession<HeadlessRaceHost>, String> {
-        let visuals = self.visuals.take().ok_or("Missing race assets")?;
-        let mut client = assets::Client::open_with_region(&visuals.directory, self.region)?;
-        let track_root = visuals
-            .track
-            .path
-            .rsplit_once('/')
-            .map(|(root, _)| root)
-            .unwrap_or("")
-            .to_owned();
-        let kart_root = visuals
-            .kart
-            .path
-            .rsplit_once('/')
-            .map(|(root, _)| root)
-            .unwrap_or("")
-            .to_owned();
-        let mut host = HeadlessRaceHost::new();
-        let boot = host::bootstrap::bootstrap_race(
-            &mut host,
-            &mut client,
+    fn bootstrap(
+        &self,
+        engine: &mut impl host::RaceEngine,
+        client: &mut assets::Client<'_>,
+        visuals: &VisualAssets,
+        start_slot: u8,
+        skip_intro: bool,
+        track_textures: Option<&[String]>,
+    ) -> Result<host::BootstrappedRace, String> {
+        host::bootstrap::bootstrap_race(
+            engine,
+            client,
             &visuals.track.graph,
             visuals.track.len,
             visuals.track.absence_authoritative,
             &visuals.kart.graph,
-            &track_root,
-            &kart_root,
+            visuals.track.root(),
+            visuals.kart.root(),
             self.laps,
             self.speed,
             self.mode,
-            self.start_slot(),
-            true,
+            start_slot,
+            skip_intro,
             self.previous_best_ms,
             self.p872_stock.as_ref(),
             self.equipment.as_ref(),
             &self.cosmetics,
-            None,
+            track_textures,
             !self.recording_allowed,
-        )?;
+        )
+    }
+
+    /// Boot a pure-CPU `NativeSession<HeadlessRaceHost>` using the exact same
+    /// shared bootstrap pipeline as the desktop renderer.
+    pub fn into_headless_session(mut self) -> Result<NativeSession<HeadlessRaceHost>, String> {
+        self.start_headless(self.start_slot())
+    }
+
+    fn start_headless(
+        &mut self,
+        start_slot: u8,
+    ) -> Result<NativeSession<HeadlessRaceHost>, String> {
+        let visuals = self.visuals.take().ok_or("Missing race assets")?;
+        let mut client = self.pack.take_client()?;
+        let mut host = HeadlessRaceHost::new();
+        let boot = self.bootstrap(&mut host, &mut client, &visuals, start_slot, true, None)?;
         let mut session = NativeSession::new(
             host,
             boot.session,
@@ -745,57 +837,8 @@ impl Race {
     }
 
     pub fn run_headless(mut self, ticks: u32) -> Result<Summary, String> {
-        let visuals = self.visuals.take().ok_or("Missing race assets")?;
-        let mut client = assets::Client::open_with_region(&visuals.directory, self.region)?;
-        let track_root = visuals
-            .track
-            .path
-            .rsplit_once('/')
-            .map(|(root, _)| root)
-            .unwrap_or("")
-            .to_owned();
-        let kart_root = visuals
-            .kart
-            .path
-            .rsplit_once('/')
-            .map(|(root, _)| root)
-            .unwrap_or("")
-            .to_owned();
-        let mut host = HeadlessRaceHost::new();
         let start_slot = self.start_slot();
-        let boot = host::bootstrap::bootstrap_race(
-            &mut host,
-            &mut client,
-            &visuals.track.graph,
-            visuals.track.len,
-            visuals.track.absence_authoritative,
-            &visuals.kart.graph,
-            &track_root,
-            &kart_root,
-            self.laps,
-            self.speed,
-            self.mode,
-            start_slot,
-            true,
-            self.previous_best_ms,
-            self.p872_stock.as_ref(),
-            self.equipment.as_ref(),
-            &self.cosmetics,
-            None,
-            !self.recording_allowed,
-        )?;
-        let mut session = NativeSession::new(
-            host,
-            boot.session,
-            boot.race,
-            self.laps,
-            boot.spawn_position,
-            boot.track_scene,
-            boot.track_scene_nodes,
-            boot.has_dynamic_track,
-            boot.road_sounds,
-        );
-        session.begin()?;
+        let mut session = self.start_headless(start_slot)?;
         let mut recorder = if self.recording_allowed {
             Some(
                 host::ghost::BestRecorder::new(self.competition.clone(), &self.ids[0])
@@ -807,12 +850,11 @@ impl Race {
 
         let mut outcome = Outcome::TickLimit;
         let mut completed_ticks = 0u32;
-        let mut throttle_down = false;
+        let mut edges = Vec::with_capacity(3);
         let mut sim_ms = 0.0;
         for step in 0..ticks {
-            let mut edges = Vec::new();
-            if !throttle_down {
-                throttle_down = true;
+            edges.clear();
+            if step == 0 {
                 edges.push(InputEdge {
                     action: action::FORWARD,
                     down: true,
@@ -828,15 +870,15 @@ impl Race {
                     down: false,
                 });
             }
-            let obs = session.advance(sim_ms, &edges)?.clone();
+            session.advance(sim_ms, &edges)?;
             completed_ticks = step + 1;
             sim_ms += f64::from(TICK_MS);
             if let Some(recorder) = recorder.as_mut() {
-                if let Err(error) = recorder.arm_before_start(&mut session, &obs) {
+                if let Err(error) = recorder.arm_current_frame(&mut session) {
                     eprintln!("{error}");
                 }
             }
-            if obs.finished {
+            if session.last.finished {
                 outcome = Outcome::Finished;
                 break;
             }

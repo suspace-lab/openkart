@@ -526,7 +526,15 @@ fn p872_scripted_driving_and_speed_tiers() {
 
     let mut options = make_opts(SpeedGrade::L1);
     options.ghost = GhostMode::Best;
-    let race = Race::load_with_options(&dir, "village_R01", "practiceR4", "dao", options)
+    // The embedded stock table includes practiceR4, but not practice4.
+    let stock = Race::load_with_options(&dir, "village_R01", "practiceR4", "dao", options.clone())
+        .expect("load P872 stock race");
+    assert!(stock.physics_warning().is_none());
+    let summary = stock.run_headless(300).expect("run P872 stock race");
+    assert_eq!(summary.physics_source, Some("p872_local_stock"));
+    assert_eq!(summary.ghost, "best");
+
+    let race = Race::load_with_options(&dir, "village_R01", "practice4", "dao", options)
         .expect("load P872 baseline race");
     assert!(race.physics_warning().is_some());
     let summary = race.run_headless(300).expect("run P872 baseline race");
@@ -1118,14 +1126,14 @@ fn p3563_headless_best_ghost_requires_finish_and_loads_from_local_store() {
         .expect("load race with best ghost");
     let mut session = race.into_headless_session().expect("headless session");
     session.begin().expect("begin race");
-    let identity = openkart_runtime::host::ghost::CompetitionIdentity::new(
+    let legacy = openkart_runtime::host::ghost::CompetitionIdentity::new(
         "p3553",
         "village_R01",
         SpeedGrade::Standard,
         1,
         RaceMode::TimeAttack,
-    )
-    .with_current_physics();
+    );
+    let identity = legacy.clone().with_current_physics();
     let mut recorder =
         openkart_runtime::host::ghost::BestRecorder::new(identity.clone(), "village_R01");
     let mut forward = false;
@@ -1196,6 +1204,7 @@ fn p3563_headless_best_ghost_requires_finish_and_loads_from_local_store() {
         .expect("persist completed ghost");
     assert_eq!(saved.best_time_ms, finish.elapsed_ms.round() as i64);
     let playback = identity.load_best().unwrap().expect("reload complete best");
+    assert!(legacy.load_best().unwrap().is_none());
     assert_eq!(playback.best_time_ms(), saved.best_time_ms);
     assert!(playback.samples() > 2);
     session.end();

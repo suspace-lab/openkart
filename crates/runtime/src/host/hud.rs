@@ -8,7 +8,7 @@ use crate::{
     host::{
         bootstrap::MinimapProjection,
         session::FrameObservation,
-        textures::{decode_image, decode_texture, pack_texture, TextureSampler},
+        textures::{decode_image, decode_texture, pack_texture, TextureBinding, TextureSampler},
         world::ViewportMetrics,
     },
 };
@@ -28,7 +28,7 @@ use openkart_race_hud::{
 use openkart_renderer::{
     race_frame_presentation::{ActionWindows, NormalRaceFrame}, resources::ResourceAsset, BevyRenderer, RuntimeError,
 };
-use openkart_resources::{binary_xml, text_xml, Reader};
+use openkart_resources::{binary_xml, text_xml_root, Reader};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -77,33 +77,6 @@ struct AuthoredCamera {
     near_clip: Option<Value>,
     #[serde(default)]
     far_clip: Option<Value>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct TextureBinding {
-    node: u32,
-    name: Option<String>,
-    address_u: Option<u32>,
-    address_v: Option<u32>,
-    min_filter: Option<u32>,
-    mag_filter: Option<u32>,
-    mip_filter: Option<u32>,
-    max_anisotropy: Option<u32>,
-}
-
-impl TextureBinding {
-    fn sampler(&self) -> TextureSampler {
-        TextureSampler::from_authored(
-            self.address_u,
-            self.address_v,
-            self.min_filter,
-            self.mag_filter,
-            self.mip_filter,
-            self.max_anisotropy,
-            false,
-        )
-    }
 }
 
 struct MinimapHud {

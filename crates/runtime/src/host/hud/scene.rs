@@ -4,6 +4,27 @@ use openkart_race_hud::scene::{
     classic_widget_duration_ms, SceneCamera, SceneConfig, CLASSIC_BOOST_ASSETS,
     HT_WIDGET_DURATION_MS, MINIMAP_NODES, MINIMAP_SCENES, MODERN_BOOST_ASSETS,
 };
+
+fn hud_variant(
+    asset: &ResourceAsset,
+    roots: &[u16],
+    invisible: &[u16],
+) -> Result<ResourceAsset, String> {
+    asset
+        .scene_variant(
+            &json!({
+                "roots": roots,
+                "invisible": invisible,
+                "matrixOnly": [],
+                "alpha": [],
+                "z": [],
+                "poses": [],
+            })
+            .to_string(),
+        )
+        .map_err(msg)
+}
+
 pub(super) fn load_minimap_hud(
     renderer: &mut BevyRenderer,
     client: &mut Client<'_>,
@@ -33,32 +54,8 @@ pub(super) fn load_minimap_hud(
     let local_obj = object(local)?;
     let other_obj = object(other)?;
 
-    let map_variant = asset
-        .scene_variant(
-            &json!({
-                "roots": [map_obj],
-                "invisible": [],
-                "matrixOnly": [],
-                "alpha": [],
-                "z": [],
-                "poses": [],
-            })
-            .to_string(),
-        )
-        .map_err(msg)?;
-    let spot_variant = asset
-        .scene_variant(
-            &json!({
-                "roots": [local_obj, other_obj],
-                "invisible": [],
-                "matrixOnly": [],
-                "alpha": [],
-                "z": [],
-                "poses": [],
-            })
-            .to_string(),
-        )
-        .map_err(msg)?;
+    let map_variant = hud_variant(&asset, &[map_obj], &[])?;
+    let spot_variant = hud_variant(&asset, &[local_obj, other_obj], &[])?;
 
     let map_manifest: SceneManifest =
         serde_json::from_str(&map_variant.scene_requirements().map_err(msg)?)
@@ -412,14 +409,14 @@ fn scene_node_pose(asset: &ResourceAsset, object: u16) -> Result<Vec<f64>, Strin
     Ok(out)
 }
 
-fn hidden_subtree_objects(manifest: &SceneManifest, names: &[&str]) -> Vec<Value> {
+fn hidden_subtree_objects(manifest: &SceneManifest, names: &[&str]) -> Vec<u16> {
     let mut hidden = BTreeSet::new();
     let mut objects = Vec::new();
     for node in &manifest.nodes {
         let parent_hidden = node.parent >= 0 && hidden.contains(&(node.parent as usize));
         if parent_hidden || names.contains(&node.name.as_str()) {
             hidden.insert(node.node);
-            objects.push(json!(node.object));
+            objects.push(node.object);
         }
     }
     objects
@@ -476,19 +473,7 @@ fn load_classic_boost_hud(
         let root = manifest
             .root_object
             .ok_or_else(|| contextual("root object missing".into()))?;
-        let variant = asset
-            .scene_variant(
-                &json!({
-                    "roots": [root],
-                    "invisible": [],
-                    "matrixOnly": [],
-                    "alpha": [],
-                    "z": [],
-                    "poses": [],
-                })
-                .to_string(),
-            )
-            .map_err(msg)?;
+        let variant = hud_variant(&asset, &[root], &[])?;
         let variant_manifest = scene_manifest(&variant).map_err(contextual)?;
         cameras.push(scene_camera(&variant_manifest).map_err(contextual)?);
         if index == 0 {
@@ -569,19 +554,7 @@ fn load_ht_boost_hud(
         } else {
             Vec::new()
         };
-        let variant = asset
-            .scene_variant(
-                &json!({
-                    "roots": [root],
-                    "invisible": hidden,
-                    "matrixOnly": [],
-                    "alpha": [],
-                    "z": [],
-                    "poses": [],
-                })
-                .to_string(),
-            )
-            .map_err(msg)?;
+        let variant = hud_variant(&asset, &[root], &hidden)?;
         let variant_manifest = scene_manifest(&variant).map_err(contextual)?;
         cameras.push(scene_camera(&variant_manifest).map_err(contextual)?);
         if index == 0 {

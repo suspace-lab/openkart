@@ -194,35 +194,81 @@ impl<'a> Property<'a> {
             _ => ControllerLinks::Edited(&[]),
         })
     }
+}
 
-    pub(crate) fn texture_binding(self, graph: &AssetGraph) -> R<Value> {
-        // This manifest is returned to the host. Only the selected texture name
-        // and sampler fields belong in its wire object.
-        if let Some(TrackRenderProperty::Texture(texture)) = self.authored() {
-            let name = texture.name_field.map_or(Ok(&Value::Null), |id| {
+// Preserve the manifest's key order, including null fields on edited textures.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct TextureBinding<'a> {
+    address_u: Value,
+    address_v: Value,
+    mag_filter: Value,
+    max_anisotropy: Value,
+    min_filter: Value,
+    mip_filter: Value,
+    pub(super) name: &'a Value,
+    node: usize,
+    scalar: Value,
+    texture_op: Value,
+    toon: bool,
+    transparent: bool,
+}
+
+impl<'a> Properties<'a> {
+    pub(crate) fn texture_binding(
+        &self,
+        graph: &'a AssetGraph,
+        node: usize,
+        toon: bool,
+    ) -> R<TextureBinding<'a>> {
+        if let Some(TrackRenderProperty::Texture(t)) = self.texture.authored() {
+            let name = t.name_field.map_or(Ok(&Value::Null), |id| {
                 graph
                     .field(id)
                     .ok_or("Asset graph field reference is dangling")
             })?;
-            return Ok(json!({
-                "name": name, "textureOp": texture.texture_op, "addressU": texture.address_u,
-                "addressV": texture.address_v, "minFilter": texture.min_filter,
-                "magFilter": texture.mag_filter, "mipFilter": texture.mip_filter,
-                "maxAnisotropy": texture.max_anisotropy, "scalar": texture.scalar,
-            }));
+            return Ok(TextureBinding {
+                address_u: t.address_u.into(),
+                address_v: t.address_v.into(),
+                mag_filter: t.mag_filter.into(),
+                max_anisotropy: t.max_anisotropy.into(),
+                min_filter: t.min_filter.into(),
+                mip_filter: t.mip_filter.into(),
+                name,
+                node,
+                scalar: t.scalar.into(),
+                texture_op: t.texture_op.into(),
+                toon,
+                transparent: self.alpha.blend_enable()? != 0.,
+            });
         }
-        let row = match self {
-            Self::Edited(row) => row,
+        let row = match self.texture {
+            Property::Edited(row) => row,
             _ => &Value::Null,
         };
-        let name = field(graph, row, "name")?;
-        Ok(json!({
-            "name": name, "textureOp": if matches!(self, Self::Default) { json!(1) } else { row["textureOp"].clone() },
-            "addressU": row["addressU"], "addressV": row["addressV"],
-            "minFilter": row["minFilter"], "magFilter": row["magFilter"],
-            "mipFilter": row["mipFilter"], "maxAnisotropy": row["maxAnisotropy"],
-            "scalar": if matches!(self, Self::Default) { json!(1) } else { row["scalar"].clone() },
-        }))
+        let default = matches!(self.texture, Property::Default);
+        Ok(TextureBinding {
+            address_u: row["addressU"].clone(),
+            address_v: row["addressV"].clone(),
+            mag_filter: row["magFilter"].clone(),
+            max_anisotropy: row["maxAnisotropy"].clone(),
+            min_filter: row["minFilter"].clone(),
+            mip_filter: row["mipFilter"].clone(),
+            name: field(graph, row, "name")?,
+            node,
+            scalar: if default {
+                1.into()
+            } else {
+                row["scalar"].clone()
+            },
+            texture_op: if default {
+                1.into()
+            } else {
+                row["textureOp"].clone()
+            },
+            toon,
+            transparent: self.alpha.blend_enable()? != 0.,
+        })
     }
 }
 

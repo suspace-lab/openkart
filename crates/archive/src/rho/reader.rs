@@ -9,7 +9,8 @@ use std::{
 /// entries are brought into memory.
 pub struct RhoArchive {
     file: File,
-    state: RhoState,
+    files: Vec<RhoFile>,
+    blocks: RhoBlockTable,
     legacy_payload: bool,
 }
 
@@ -46,8 +47,13 @@ impl RhoArchive {
                 }
             }
         }
-        let legacy_payload = state.version == 0;
-        Ok(Self { file, state, legacy_payload })
+        // Traversal queues and the duplicate-path set are only needed during validation.
+        Ok(Self {
+            file,
+            files: state.files,
+            blocks: state.blocks,
+            legacy_payload: state.version == 0,
+        })
     }
 
     /// Use the legacy member codec for a caller-verified pack whose header
@@ -59,22 +65,24 @@ impl RhoArchive {
     }
 
     pub fn entries(&self) -> impl Iterator<Item = &str> {
-        self.state.files.iter().map(|entry| entry.path.as_str())
+        self.files.iter().map(|entry| entry.path.as_str())
     }
 
     pub fn read(&mut self, path: &str) -> Result<Vec<u8>> {
-        let entry = self
-            .state
+        self.try_read(path)?
+            .ok_or_else(|| format!("archive entry missing: {path}"))
+    }
+
+    /// Missing entries allow fallback to another mount. Corrupt entries do not.
+    pub fn try_read(&mut self, path: &str) -> Result<Option<Vec<u8>>> {
+        let Some(entry) = self
             .files
             .iter()
             .find(|entry| entry.path.eq_ignore_ascii_case(path))
-            .ok_or_else(|| format!("archive entry missing: {path}"))?;
-        let lookup = |id| {
-            self.state
-                .blocks
-                .get(id)
-                .ok_or_else(|| err("RHO_MISSING_BLOCK"))
+        else {
+            return Ok(None);
         };
+        let lookup = |id| self.blocks.get(id).ok_or_else(|| err("RHO_MISSING_BLOCK"));
         let block = lookup(entry.data_index)?;
         let data = read_range(&mut self.file, block.range()?)?;
         let legacy = self.legacy_payload;
@@ -106,7 +114,7 @@ impl RhoArchive {
         if out.len() != entry.size as usize {
             return Err(format!("archive entry {path} has an unexpected length"));
         }
-        Ok(out)
+        Ok(Some(out))
     }
 }
 
