@@ -88,7 +88,10 @@ fn pet_model(
     Ok(RacePetModel { id, folders })
 }
 
-fn item_table(client: &mut Client<'_>, localized: bool) -> Result<Option<Value>, String> {
+pub(super) fn item_table(
+    client: &mut Client<'_>,
+    localized: bool,
+) -> Result<Option<Value>, String> {
     let name = if localized {
         format!("itemTable@{}", client.region().to_ascii_lowercase())
     } else {
@@ -315,10 +318,20 @@ pub(crate) fn resolve(
 ) -> Result<ResolvedRaceEquipment, String> {
     let base = item_table(client, false)?.ok_or("pack has no item table for race equipment")?;
     let local = item_table(client, true)?.unwrap_or(Value::Null);
+    resolve_with_tables(client, kart, selection, &base, &local)
+}
+
+pub(super) fn resolve_with_tables(
+    client: &mut Client<'_>,
+    kart: &str,
+    selection: RaceEquipmentSelection,
+    base: &Value,
+    local: &Value,
+) -> Result<ResolvedRaceEquipment, String> {
     let item = |kind: &str, id| -> Result<ItemRow<'_>, String> {
         Ok(ItemRow {
-            base: row_in(&base, kind, id)?,
-            localized: row_in(&local, kind, id)?,
+            base: row_in(base, kind, id)?,
+            localized: row_in(local, kind, id)?,
         })
     };
     let row = item("kart", selection.kart_item_id)?;

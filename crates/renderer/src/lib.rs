@@ -13,6 +13,8 @@ mod browser;
 #[cfg(not(target_arch = "wasm32"))]
 mod desktop_api;
 #[cfg(not(target_arch = "wasm32"))]
+#[cfg(feature = "test-fixtures")]
+pub use desktop_api::driver_assembly_snapshot;
 pub use desktop_api::{
     DriverActorOptions, DriverLinkedCharacter, DriverPetModel, DriverPets, HeadlessRaceHost,
 };

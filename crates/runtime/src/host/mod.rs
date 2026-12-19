@@ -3,6 +3,8 @@
 pub(crate) mod audio;
 pub(crate) mod bootstrap;
 pub(crate) mod engine;
+#[cfg(test)]
+mod equipment_sweep;
 pub mod ghost;
 pub(crate) mod hud;
 pub(crate) mod map_items;

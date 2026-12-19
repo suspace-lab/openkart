@@ -236,3 +236,35 @@ Legacy Plant parts, X/V1 parts, Xun skills, item abilities, and race HUD and
 effect integration for equipment still need their host adapters. Web garage
 admission must expose category 52 before the race hook can receive an
 equipped flying pet.
+
+## Equipment sweep
+
+Run the fixture-free trigger scenarios and the original-pack scan separately.
+The scan uses the authored ItemTable, regional overrides and equipment tables
+from each supplied Data directory. P3563 is the primary fixture. Supply any
+available P872, P1141, P1243, P1616 and P2626 directories with the same environment
+variable pattern.
+
+```sh
+cargo test -p openkart-runtime --lib equipment_trigger_handlers
+
+OPENKART_TEST_P3563_DATA=/path/to/p3563/Data \
+OPENKART_TEST_P872_DATA=/path/to/p872/Data \
+cargo test -p openkart-runtime --lib original_pack_equipment_sweep -- --ignored --nocapture
+```
+
+The scan writes `/tmp/openkart-equipment-sweep.md` unless
+`OPENKART_TEST_EQUIPMENT_REPORT` names another file. Entries in
+`crates/runtime/src/host/equipment_sweep/known.tsv` identify findings by pack,
+category, item ID and issue. Ranges represent consecutive IDs with that finding.
+The test allows resolved findings to disappear and fails on new findings or
+unclassified keys. An optional `OPENKART_TEST_EQUIPMENT_LEDGER` file records
+observed issue IDs for review.
+
+The physics comparison uses the configuration words sent to the simulation.
+The visual comparison checks decoded stock paint, skid and pet texture inputs,
+and pet attachment topology before GPU upload. The trigger scenarios feed fixed
+frame observations to the shared countdown, following, drift, boost, collision
+and full-gauge handlers. Findings for unavailable slots and missing original
+members appear in the same report with their item identity. Room, team, item-mode
+effects and commerce are outside this sweep.

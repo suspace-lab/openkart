@@ -168,13 +168,17 @@ impl PackIndex {
 
 pub(crate) struct Client<'a> {
     directory: &'a Path,
-    manifest: serde_json::Value,
+    mounts: std::sync::Arc<[MountInfo]>,
     pack_region: String,
     index: PackIndex,
     region_override: Region,
     archives: HashMap<(String, u32), RhoArchive>,
     rho5: Option<Vec<Rho5Container>>,
     p2626_toon: Option<Vec<u8>>,
+    #[cfg(test)]
+    equipment_reads: Option<std::collections::BTreeSet<String>>,
+    #[cfg(test)]
+    omit_asset_suggestions: bool,
 }
 
 impl<'a> Client<'a> {
@@ -199,13 +203,20 @@ impl<'a> Client<'a> {
         let region = pack_region(&manifest);
         Ok(Self {
             directory,
-            manifest,
+            mounts: pack_mounts(&manifest)?
+                .into_iter()
+                .map(MountInfo::from)
+                .collect(),
             index: PackIndex::identify(&format!("{:x}", Sha256::digest(&data)), &region),
             pack_region: region,
             region_override,
             archives: HashMap::new(),
             rho5: None,
             p2626_toon: None,
+            #[cfg(test)]
+            equipment_reads: None,
+            #[cfg(test)]
+            omit_asset_suggestions: false,
         })
     }
 
@@ -238,10 +249,10 @@ impl<'a> Client<'a> {
     /// Matching is done on exact top-level mount roots, never with trailing
     /// slashes, and fails closed when neither layout is recognized.
     pub(crate) fn modern_layout(&mut self) -> Result<bool, String> {
-        let mounts = self.mounts()?;
+        let mounts = self.mounts.clone();
         let mut modern = false;
         let mut classic = false;
-        for mount in &mounts {
+        for mount in mounts.iter() {
             match layout_of_root(&mount.mount_path) {
                 Some(true) => modern = true,
                 Some(false) => classic = true,
@@ -331,6 +342,30 @@ impl<'a> Client<'a> {
         )
     }
 
+    #[cfg(test)]
+    pub(crate) fn omit_asset_suggestions(&mut self) {
+        self.omit_asset_suggestions = true;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn begin_equipment_reads(&mut self) {
+        self.equipment_reads = Some(Default::default());
+    }
+
+    #[cfg(test)]
+    pub(crate) fn end_equipment_reads(&mut self) -> std::collections::BTreeSet<String> {
+        self.equipment_reads
+            .take()
+            .expect("equipment trace was started")
+    }
+
+    #[cfg(test)]
+    fn record_equipment_read(&mut self, path: &str) {
+        if let Some(reads) = &mut self.equipment_reads {
+            reads.insert(path.replace('\\', "/").to_lowercase());
+        }
+    }
+
     pub(crate) fn find(&mut self, path: &str) -> Result<Option<Vec<u8>>, String> {
         Ok(self.find_with_provenance(path)?.map(|(bytes, _)| bytes))
     }
@@ -345,7 +380,7 @@ impl<'a> Client<'a> {
             found = Some(file);
             Ok(())
         };
-        for mount in self.mounts()? {
+        for mount in self.mounts.clone().iter() {
             let Some(relative) = mount_relative(&mount.mount_path, path) else {
                 continue;
             };
@@ -357,7 +392,7 @@ impl<'a> Client<'a> {
                 let bytes = archive
                     .read(relative)
                     .map_err(|error| format!("{path}: {error}"))?;
-                let source_name = mount.file_name;
+                let source_name = mount.file_name.clone();
                 insert(ExactPackFile {
                     bytes,
                     source_kind: "rho",
@@ -369,9 +404,16 @@ impl<'a> Client<'a> {
         }
         if self.is_p2626() {
             if found.is_some() {
+                #[cfg(test)]
+                self.record_equipment_read(path);
                 return Ok(found);
             }
-            return Ok(self.p2626_toon(path)?.map(|bytes| ExactPackFile {
+            let toon = self.p2626_toon(path)?;
+            #[cfg(test)]
+            if toon.is_some() {
+                self.record_equipment_read(path);
+            }
+            return Ok(toon.map(|bytes| ExactPackFile {
                 bytes,
                 source_kind: "rho5",
                 source_name: "DataPack1_00000.rho5".into(),
@@ -394,6 +436,10 @@ impl<'a> Client<'a> {
                     authoritative: container.absence_authoritative,
                 })?;
             }
+        }
+        #[cfg(test)]
+        if found.is_some() {
+            self.record_equipment_read(path);
         }
         Ok(found)
     }
@@ -450,8 +496,8 @@ impl<'a> Client<'a> {
             lower == needle || lower.starts_with(&nested)
         };
         let mut out = Vec::new();
-        let mounts = self.mounts()?;
-        for mount in mounts {
+        let mounts = self.mounts.clone();
+        for mount in mounts.iter() {
             if !mount_relevant(&mount.mount_path, &needle) {
                 continue;
             }
@@ -487,10 +533,17 @@ impl<'a> Client<'a> {
 
     fn find_with_provenance(&mut self, path: &str) -> Result<Option<(Vec<u8>, bool)>, String> {
         if let Some(bytes) = self.find_in_mounts(path)? {
+            #[cfg(test)]
+            self.record_equipment_read(path);
             return Ok(Some((bytes, true)));
         }
         self.ensure_rho5()?;
-        self.find_in_rho5_with_provenance(path)
+        let found = self.find_in_rho5_with_provenance(path)?;
+        #[cfg(test)]
+        if found.is_some() {
+            self.record_equipment_read(path);
+        }
+        Ok(found)
     }
 
     pub(crate) fn read_track(&mut self, id: &str) -> Result<AssetRead, String> {
@@ -584,6 +637,8 @@ impl<'a> Client<'a> {
     ) -> Result<Option<AssetRead>, String> {
         for candidate in candidates {
             if let Some(bytes) = self.find_in_mounts(candidate)? {
+                #[cfg(test)]
+                self.record_equipment_read(candidate);
                 return Ok(Some(AssetRead {
                     path: candidate.clone(),
                     bytes,
@@ -596,6 +651,8 @@ impl<'a> Client<'a> {
             if let Some((bytes, absence_authoritative)) =
                 self.find_in_rho5_with_provenance(candidate)?
             {
+                #[cfg(test)]
+                self.record_equipment_read(candidate);
                 return Ok(Some(AssetRead {
                     path: candidate.clone(),
                     bytes,
@@ -607,9 +664,9 @@ impl<'a> Client<'a> {
     }
 
     fn find_in_mounts(&mut self, path: &str) -> Result<Option<Vec<u8>>, String> {
-        let mounts = self.mounts()?;
+        let mounts = self.mounts.clone();
         let mut candidates = Vec::new();
-        for mount in mounts {
+        for mount in mounts.iter() {
             let Some(relative) = mount_relative(&mount.mount_path, path) else {
                 continue;
             };
@@ -640,7 +697,7 @@ impl<'a> Client<'a> {
                     ));
                 }
             } else {
-                found = Some((bytes, mount.file_name));
+                found = Some((bytes, mount.file_name.clone()));
             }
         }
         Ok(found.map(|(bytes, _)| bytes))
@@ -692,13 +749,6 @@ impl<'a> Client<'a> {
             }
         }
         Ok(None)
-    }
-
-    fn mounts(&self) -> Result<Vec<MountInfo>, String> {
-        Ok(pack_mounts(&self.manifest)?
-            .into_iter()
-            .map(MountInfo::from)
-            .collect())
     }
 
     fn archive_for(&mut self, mount: &MountInfo) -> Result<&mut RhoArchive, String> {
@@ -763,11 +813,11 @@ impl<'a> Client<'a> {
 
     fn scan_asset_file(&mut self, kind: AssetKind, id: &str) -> Result<Option<AssetRead>, String> {
         let mut names = Vec::new();
-        let mounts = self.mounts()?;
+        let mounts = self.mounts.clone();
         for root in kind.roots() {
             let dir = format!("{root}/{id}");
             let prefix = format!("{}/", dir.to_ascii_lowercase());
-            for mount in &mounts {
+            for mount in mounts.iter() {
                 if !mount_relevant(&mount.mount_path, &dir) {
                     continue;
                 }
@@ -832,8 +882,8 @@ impl<'a> Client<'a> {
             };
             push_unique(&mut ids, &mut seen, &id);
         };
-        let mounts = self.mounts()?;
-        for mount in &mounts {
+        let mounts = self.mounts.clone();
+        for mount in mounts.iter() {
             let normalized = mount.mount_path.replace('\\', "/");
             let parts: Vec<&str> = normalized
                 .trim_matches('/')
@@ -923,6 +973,11 @@ impl<'a> Client<'a> {
     }
 
     fn missing_asset_error(&mut self, kind: AssetKind, id: &str) -> Result<String, String> {
+        // Batch tests report the authored ID and missing path for each row.
+        #[cfg(test)]
+        if self.omit_asset_suggestions {
+            return Ok(format_missing_asset_error(kind, id, self.directory, &[]));
+        }
         let suggestions = self.closest_available(kind, id)?;
         Ok(format_missing_asset_error(
             kind,
@@ -996,9 +1051,9 @@ pub(crate) fn table_attr<'a>(node: &'a serde_json::Value, key: &str) -> Option<&
         .and_then(|attribute| attribute["value"].as_str())
 }
 
-fn kart_presentation_from_tables(
+pub(crate) fn kart_presentation_from_tables<T: std::borrow::Borrow<serde_json::Value>>(
     kart: &str,
-    tables: impl IntoIterator<Item = Result<Option<serde_json::Value>, String>>,
+    tables: impl IntoIterator<Item = Result<Option<T>, String>>,
 ) -> Result<KartPresentationMetadata, String> {
     let mut animation = None;
     let mut grade = None;
@@ -1006,8 +1061,9 @@ fn kart_presentation_from_tables(
     let mut linked_character = None;
     for table in tables {
         let Some(root) = table? else { continue };
-        grade = grade.or_else(|| kart_grade_in_table(&root, kart));
-        let kart_row = kart_in_table(&root, kart);
+        let root = root.borrow();
+        grade = grade.or_else(|| kart_grade_in_table(root, kart));
+        let kart_row = kart_in_table(root, kart);
         if let Some(value) = kart_row
             .and_then(|node| table_attr(node, "characterAniType"))
             .filter(|_| animation.is_none())
@@ -1021,7 +1077,7 @@ fn kart_presentation_from_tables(
         if let Some(kart_row) = kart_row {
             hide_character |= matches!(table_attr(kart_row, "hideChar"), Some("true" | "1"));
             if linked_character.is_none() {
-                linked_character = linked_character_in_table(&root, kart_row)?;
+                linked_character = linked_character_in_table(root, kart_row)?;
             }
         }
     }

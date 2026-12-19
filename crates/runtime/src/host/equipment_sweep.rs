@@ -1,0 +1,1124 @@
+use super::{
+    bootstrap::{equipment_configuration, parse_pack_table_root, race_pet_models},
+    race_equipment::{resolve_with_tables, RaceEquipmentSelection},
+    race_pet::{FlyingPetAssets, OrdinaryPetAssets},
+    textures::{compose_layered_actor, scene_texture_candidates},
+    world::{read_vehicle_texture, vehicle_effects},
+};
+use crate::{assets::Client, discovery::PaintTable, AssetKind, RaceMode};
+use openkart_renderer::{race_vehicle::SurfaceEffect, resources::ResourceAsset};
+use serde_json::{json, Value};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt::Write,
+    path::PathBuf,
+};
+
+mod inventory;
+mod triggers;
+use inventory::{children, disposition, ignored, part_slot, Inventory, Item, Key, PARAMS, PARTS};
+
+type Words = ([f64; 512], [f64; 36]);
+const MODES: [RaceMode; 2] = [RaceMode::TimeAttack, RaceMode::InfiniteBoost];
+const PACKS: [&str; 6] = ["P3563", "P872", "P1141", "P1243", "P1616", "P2626"];
+
+#[derive(Default, PartialEq)]
+struct Assembly {
+    words: Vec<Words>,
+    stock_parts: [u16; 4],
+    actor: Value,
+    hud: Option<String>,
+    audio: String,
+    nodes: Vec<String>,
+    textures: Vec<Vec<u8>>,
+    handlers: BTreeSet<&'static str>,
+}
+
+struct Rig {
+    id: u16,
+    name: String,
+    root: String,
+    model: ResourceAsset,
+    graph: openkart_resources::AssetGraph,
+}
+
+fn read_rig(client: &mut Client<'_>, id: u16, name: &str) -> Result<Rig, String> {
+    let (path, bytes) = client.read_kart(name)?;
+    let graph = openkart_resources::parse_model(&bytes, "model")
+        .map_err(|error| format!("{path}: {error}"))?;
+    let model =
+        ResourceAsset::from_graph(graph.clone(), bytes.len()).map_err(|error| error.to_string())?;
+    Ok(Rig {
+        id,
+        name: name.into(),
+        root: parent(&path).into(),
+        model,
+        graph,
+    })
+}
+
+fn parent(path: &str) -> &str {
+    path.rsplit_once('/').map_or("", |(parent, _)| parent)
+}
+
+fn choose_rig(
+    client: &mut Client<'_>,
+    inventory: &Inventory,
+    role: &str,
+) -> Result<Option<Rig>, String> {
+    let preferred: &[&str] = match role {
+        "any" => &["dragonSaberX", "practiceR4", "practiceC1", "cotton15"],
+        "factory" => &["cotton15", "peira"],
+        "x" => &["dragonSaberX", "cottonX"],
+        "v1" => &["cottonV1", "burstV1"],
+        "xun" => &["whiteKnightXUN", "cottonXUN"],
+        "xun-secondary" => &["cottonXUN", "protoXUN_speedS", "whiteKnightXUN"],
+        _ => unreachable!(),
+    };
+    let mut candidates = inventory
+        .items
+        .iter()
+        .filter(|((category, _), item)| {
+            category == "kart"
+                && !item.ambiguous
+                && !item.name.is_empty()
+                && item.attr("kartType") != Some("1")
+                && item.attr("hideChar") != Some("true")
+                && match role {
+                    "factory" => {
+                        matches!(item.attr("enchant"), Some("true" | "1"))
+                            && item.attr("defaultEnchant").is_none()
+                    }
+                    "x" => item.attr("engineGrade") == Some("7"),
+                    "v1" => item.attr("engineGrade") == Some("8"),
+                    "xun" | "xun-secondary" => item.attr("engineGrade") == Some("9"),
+                    _ => true,
+                }
+        })
+        .collect::<Vec<_>>();
+    candidates.sort_by_key(|(_, item)| {
+        preferred
+            .iter()
+            .position(|name| *name == item.name)
+            .unwrap_or(usize::MAX)
+    });
+    for ((_, id), item) in candidates {
+        if let Ok(rig) = read_rig(client, id.parse().unwrap(), &item.name) {
+            return Ok(Some(rig));
+        }
+    }
+    Ok(None)
+}
+
+fn read_actor_texture(
+    client: &mut Client<'_>,
+    root: &str,
+    paint: Option<crate::ActorPaint>,
+    kart: bool,
+) -> Result<Vec<u8>, String> {
+    let (_, rgba, _) = compose_layered_actor(
+        client,
+        &format!("{root}/0.png"),
+        &["1.png", "body.dds", "body.tga"].map(|file| format!("{root}/{file}")),
+        kart.then(|| format!("{root}/2.png")).as_deref(),
+        paint,
+        None,
+    )?;
+    Ok(rgba)
+}
+
+fn resolved_assembly(
+    client: &mut Client<'_>,
+    inventory: &Inventory,
+    rig: &Rig,
+    selection: Value,
+    rider: Option<(&ResourceAsset, &str)>,
+) -> Result<Assembly, String> {
+    let resolved = if client.is_p2626() {
+        None
+    } else {
+        let selection: RaceEquipmentSelection =
+            serde_json::from_value(selection).map_err(|error| error.to_string())?;
+        Some(resolve_with_tables(
+            client,
+            &rig.name,
+            selection,
+            &inventory.base,
+            &inventory.local,
+        )?)
+    };
+    let mut result = Assembly::default();
+    for mode in MODES {
+        if client.is_p2626() && mode != RaceMode::TimeAttack {
+            continue;
+        }
+        let (words, flags, presentation, grade, single_rear_wheel, options, stock_parts) =
+            equipment_configuration(
+                client,
+                &rig.root,
+                &rig.graph,
+                mode,
+                [&inventory.base, &inventory.local],
+                resolved.as_ref(),
+            )?;
+        result.words.push((words, flags));
+        if mode == RaceMode::TimeAttack {
+            result.stock_parts = stock_parts;
+            result.hud = openkart_race_hud::tachometer::template(
+                presentation["tachometerType"].as_str().unwrap_or(""),
+                presentation["tachometerName"].as_str().unwrap_or(""),
+                grade,
+            );
+            result.audio = presentation["engineSound"]
+                .as_str()
+                .unwrap_or("")
+                .to_owned();
+            let effects = vehicle_effects(
+                &rig.model,
+                &rig.root,
+                &presentation,
+                grade,
+                single_rear_wheel,
+                resolved
+                    .as_ref()
+                    .and_then(|equipment| equipment.skid_mark.as_deref()),
+            )?;
+            if let Some(skid) = effects
+                .surfaces()
+                .find(|request| request.effect == SurfaceEffect::Skid)
+            {
+                let (path, _, rgba) = read_vehicle_texture(client, skid)?;
+                result.nodes.push(path);
+                result.textures.push(rgba);
+                result.handlers.insert("drift");
+            }
+            let (pet, flying) = race_pet_models(resolved.as_ref());
+            let mut slots = 0;
+            let mut upload = |_: &[u32], rgba: &[u8]| {
+                result.textures.push(rgba.to_owned());
+                slots += 1;
+                Ok(slots)
+            };
+            if let Some((character, root)) = rider {
+                let pet = pet
+                    .filter(|_| !options.hide_character)
+                    .map(|pet| OrdinaryPetAssets::prepare(client, &pet, &mut upload))
+                    .transpose()?;
+                let flying = flying
+                    .filter(|_| !options.hide_character)
+                    .map(|pet| FlyingPetAssets::prepare(client, &pet, &mut upload))
+                    .transpose()?;
+                let (clips, motions, award, _) =
+                    openkart_race_hud::character_motion::bind_character(
+                        root,
+                        options.character_animation_type,
+                        |path| {
+                            client
+                                .find(path)?
+                                .map(|bytes| {
+                                    ResourceAsset::new("characterAnimation", &bytes)
+                                        .map_err(|error| error.to_string())
+                                })
+                                .transpose()
+                        },
+                    )?;
+                let mut options = options;
+                options.award_motions = award;
+                result.actor = openkart_renderer::driver_assembly_snapshot(
+                    &rig.model,
+                    character,
+                    &clips.iter().collect::<Vec<_>>(),
+                    &motions,
+                    &options,
+                    pet.as_ref().map(OrdinaryPetAssets::models).as_ref(),
+                    flying.as_ref().map(FlyingPetAssets::model).as_ref(),
+                )
+                .map_err(|error| error.to_string())?;
+                let models = result.actor["models"]
+                    .as_array()
+                    .ok_or("missing driver models")?;
+                if pet.is_some() && models.len() > 2 {
+                    result.handlers.insert("start");
+                }
+                if models.iter().any(|model| model["flyingFollower"] == true) {
+                    result.handlers.insert("follow");
+                }
+            }
+        }
+    }
+    Ok(result)
+}
+
+fn x_score(inventory: &Inventory, slot: usize, grade: u8) -> Option<u16> {
+    let grid = children(&inventory.x_scores).find(|node| node["name"] == "gradeSection")?;
+    let mut generations = children(grid)
+        .filter(|node| node["name"] == "grade")
+        .peekable();
+    let section = if grade == 7 && generations.peek().is_none() {
+        children(grid).find(|node| node["name"] == "defaultSection")?
+    } else {
+        let generation = generations.find(|node| {
+            crate::assets::table_attr(node, "engineGrade") == Some(&grade.to_string())
+        })?;
+        children(generation)
+            .find(|node| crate::assets::table_attr(node, "param") == Some(PARAMS[slot]))?
+    };
+    let normal = children(section).find(|node| node["name"] == "normal")?;
+    crate::assets::table_attr(normal, "min")?.parse().ok()
+}
+
+fn selection(
+    category: &str,
+    id: &str,
+    rig: &Rig,
+    inventory: &Inventory,
+    item: &Item,
+) -> Option<Value> {
+    let mut selection = json!({"kartItemId": rig.id});
+    match category {
+        "pet" => selection["petId"] = json!(id.parse::<u16>().ok()?),
+        "flyingPet" => selection["flyingPetId"] = json!(id.parse::<u16>().ok()?),
+        "skidMark" => selection["skidMarkId"] = json!(id.parse::<u16>().ok()?),
+        "enchant" => {
+            let (group, tier) = id.split_once('.')?;
+            let group = group.parse::<u16>().ok()?;
+            let tier = tier.parse::<u16>().ok()?;
+            if !(1..=9).contains(&group) {
+                return None;
+            }
+            selection["factoryAbilities"] = json!([group * 100 + tier]);
+        }
+        "exceedType" => {
+            use openkart_resources::parameters::{
+                prepare_speed_equipment, EquipmentRaceMode, RaceStockSource,
+            };
+            let type_id = id.parse::<u8>().ok()?;
+            let stock = prepare_speed_equipment(
+                json!({
+                    "defaultExceedType": type_id, "defaultEngineType": 1, "defaultHandleType": 1,
+                    "defaultWheelType": 1, "defaultBoosterType": 1, "transAccelFactor": 0.,
+                    "steerConstraint": 0., "driftEscapeForce": 0., "normalBoosterTime": 0.,
+                }),
+                &json!([]),
+                None,
+                RaceStockSource::P3563XunBody,
+                EquipmentRaceMode::TimeAttack,
+            )
+            .ok()?;
+            let fields: serde_json::Map<_, _> = [
+                "chargeInstAccelGaugeByBoost",
+                "chargeInstAccelGaugeByGrip",
+                "chargeInstAccelGaugeByWall",
+                "instAccelFactor",
+                "instAccelGaugeCooldownTime",
+                "instAccelGaugeLength",
+                "instAccelGaugeMinUsable",
+                "instAccelGaugeMinVelBound",
+                "instAccelGaugeMinVelLoss",
+                "useExtendedAfterBoosterMore",
+                "wallCollGaugeCooldownTime",
+                "wallCollGaugeMaxVelLoss",
+                "wallCollGaugeMinVelBound",
+                "wallCollGaugeMinVelLoss",
+                "chargeInstAccelGaugeByWallAdded",
+                "chargeInstAccelGaugeByBoostAdded",
+                "chargerSystemBoosterUseCount",
+                "chargerSystemUseTime",
+                "chargeBoostBySpeedAdded",
+                "driftGaugeFactor",
+                "chargeAntiCollideBalance",
+            ]
+            .into_iter()
+            .filter_map(|field| {
+                stock
+                    .get(field)
+                    .map(|value| (field.to_owned(), value.clone()))
+            })
+            .collect();
+            selection["exceed"] =
+                json!({"upgradeLevel": 5, "change": {"typeId": type_id, "fields": fields}});
+        }
+        "xunSkill" => {
+            let (_, points) = id.split_once('.')?;
+            let skill = item
+                .props
+                .get(&("tune".into(), "idx".into()))?
+                .parse::<u8>()
+                .ok()?;
+            selection["xunProgression"] = json!({
+                "level": 5, "research": 4,
+                "skills": std::array::from_fn::<_, 3, _>(|index| {
+                    let id = (skill - 1 + index as u8) % 9 + 1;
+                    json!({"id": id, "points": if id == skill { points.parse::<u8>().unwrap() } else { 0 }})
+                })
+            });
+        }
+        _ => {
+            let slot = part_slot(category)?;
+            let id = id.parse::<u16>().ok()?;
+            if category.ends_with("12") {
+                selection["xunParts"] = json!({PARTS[slot]: id});
+            } else {
+                let grade = if id == 1 { 7 } else { 8 };
+                let score = x_score(inventory, slot, grade)?;
+                let family = if grade == 7 { "x" } else { "v1" };
+                selection["xV1Parts"] = json!({PARTS[slot]: {
+                    "family": family, "slot": PARTS[slot], "itemId": id, "value": score, "grade": 4
+                }});
+            }
+        }
+    }
+    Some(selection)
+}
+
+fn references(client: &mut Client<'_>, category: &str, item: &mut Item) -> Result<(), String> {
+    let name = item.name.clone();
+    let both = |suffix: &str| ["stuff2_", "stuff"].map(|root| format!("{root}/{suffix}"));
+    match category {
+        "kart" | "character" if !name.is_empty() => {
+            let model = if category == "kart" {
+                client.read_kart(&name)
+            } else {
+                client.read_character(&name)
+            };
+            match model {
+                Ok((path, _)) => item.reference("model", [path]),
+                Err(_) => item.reference("model", [format!("{category}[_]/{name}/model.1s")]),
+            }
+        }
+        "exceedType" => {
+            if let Some(wave) = item
+                .props
+                .get(&("exceed".into(), "exceedWaveType".into()))
+                .cloned()
+            {
+                item.reference(
+                    "exceed-boost-scene",
+                    [format!("effect/boosterWave/{wave}.1s")],
+                );
+            }
+        }
+        "pet" | "flyingPet" if !name.is_empty() => {
+            let root = format!("{category}_/{name}");
+            let definition = format!("{root}/param.bml");
+            let mut roots = vec![root.clone()];
+            item.reference("pet-definition", [definition.clone()]);
+            for path in [definition, format!("{root}/param@{}.bml", client.region())] {
+                if let Some(bytes) = client.find(&path)? {
+                    let definition = parse_pack_table_root(&path, &bytes)?;
+                    if path.contains('@') && category == "flyingPet" {
+                        item.reference("pet-physics", [path]);
+                    }
+                    if let Some(folders) = crate::assets::table_attr(&definition, "addModelFolder")
+                    {
+                        roots.extend(
+                            folders
+                                .split(',')
+                                .map(str::trim)
+                                .filter(|folder| !folder.is_empty())
+                                .map(|folder| format!("{category}_/{folder}")),
+                        );
+                    }
+                    item.read("pet", &definition);
+                }
+            }
+            for file in if category == "pet" {
+                vec![
+                    "model.1s",
+                    "model2.1s",
+                    "1.png",
+                    "unequipped/f00.1s",
+                    "unequipped/f30.1s",
+                    "equipped/f40.1s",
+                ]
+            } else {
+                vec!["model.1s", "1.png", "unequipped/f08.1s"]
+            } {
+                item.reference(
+                    format!("pet/{file}"),
+                    roots.iter().map(|root| format!("{root}/{file}")),
+                );
+            }
+        }
+        "skidMark" if !name.is_empty() => {
+            item.reference(
+                "skid",
+                ["png", "tga", "kng"]
+                    .into_iter()
+                    .flat_map(|ext| both(&format!("skidMark/texture/{name}.{ext}"))),
+            );
+        }
+        "plate" if !name.is_empty() => {
+            item.reference("plate-texture", both(&format!("plate/texture/{name}.png")));
+            if let Some(font) = item.attr("fontName").map(str::to_owned) {
+                for ext in ["bmh", "bmx"] {
+                    item.reference(
+                        format!("plate-font-{ext}"),
+                        both(&format!("plate/font/{font}.{ext}")),
+                    );
+                }
+            }
+        }
+        "goggle" if !name.is_empty() => {
+            item.reference(
+                "goggle-scene",
+                ["", "_a", "_b", "_c", "_d"]
+                    .into_iter()
+                    .flat_map(|suffix| both(&format!("goggle/{name}{suffix}.1s"))),
+            );
+        }
+        "headBand" | "aura" if !name.is_empty() => {
+            for (index, phase) in ["_0", "_1", "_2", "_3"].into_iter().enumerate() {
+                let paths = both(&format!("{category}/{name}{phase}.1s"));
+                if client.find_first(&paths)?.is_some()
+                    || (index == 1 && category == "aura")
+                    || (index == 0 && category == "headBand")
+                {
+                    item.reference(format!("scene-{index}"), paths);
+                }
+            }
+        }
+        "balloon" if !name.is_empty() => {
+            item.reference("balloon-scene", both(&format!("balloon/{name}/balloon.1s")))
+        }
+        "headPhone" | "handGearL" if !name.is_empty() => {
+            item.reference("accessory-scene", both(&format!("{category}/{name}.1s")))
+        }
+        "partsBoosterEffect12" if !name.is_empty() => {
+            item.reference("boost-scene", [format!("effect/booster/{name}/booster.1s")])
+        }
+        "partsCoating" | "partsCoating12" => {
+            if let Some(index) = item
+                .attr("resIdx")
+                .and_then(|index| index.parse::<u8>().ok())
+                .filter(|index| *index != 0)
+            {
+                item.reference(
+                    "environment-texture",
+                    [format!("effect/envMap/env{index}.png")],
+                );
+            }
+        }
+        _ => {}
+    }
+    // Decoded scene texture references are independent of the loader's observed reads.
+    for (slot, paths) in item.resources.clone() {
+        if !slot.contains("scene") {
+            continue;
+        }
+        let Some((path, bytes)) = client.find_first(&paths)? else {
+            continue;
+        };
+        if let Ok(scene) = ResourceAsset::new("scene", &bytes) {
+            let manifest: Value =
+                serde_json::from_str(&scene.scene_requirements().map_err(|err| err.to_string())?)
+                    .map_err(|err| err.to_string())?;
+            let textures: BTreeSet<_> = manifest["textures"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|row| row["name"].as_str().filter(|name| !name.is_empty()))
+                .collect();
+            for (index, texture) in textures.into_iter().enumerate() {
+                item.reference(
+                    format!("{slot}/texture-{index}"),
+                    scene_texture_candidates(texture, &[parent(&path).into()], true),
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[derive(Default)]
+struct ResultRow {
+    issues: BTreeMap<String, String>,
+    changed: bool,
+    ignored: bool,
+    checked: usize,
+    opened: usize,
+}
+
+impl ResultRow {
+    fn issue(&mut self, key: impl Into<String>, reason: impl Into<String>) {
+        self.issues.insert(key.into(), reason.into());
+    }
+}
+
+fn active(value: &str) -> bool {
+    !matches!(value, "" | "false" | "none") && value.parse::<f64>().ok() != Some(0.)
+}
+
+fn field_index(field: &str) -> Option<usize> {
+    Some(match field {
+        "DragFactor" | "dragFactor" => 73,
+        "ForwardAccelForce" | "forwardAccel" => 72,
+        "StartForwardAccelSpeed" | "startForwardAccelSpeed" => 267,
+        "TransAccelFactor" | "transAccelFactor" => 268,
+        "DriftEscapeForce" | "driftEscapeForce" => 277,
+        "SteerConstraint" | "steerConstraint" => 283,
+        "CornerDrawFactor" | "cornerDrawFactor" => 291,
+        "driftMaxGauge" => 292,
+        "NormalBoosterTime" | "normalBoosterTime" => 309,
+        "startBoosterTimeSpeed" => 312,
+        _ => return None,
+    })
+}
+
+fn compare(
+    category: &str,
+    item: &Item,
+    baseline: &Assembly,
+    actual: &Assembly,
+    result: &mut ResultRow,
+) {
+    result.changed = baseline != actual;
+    for ((source, key), value) in &item.props {
+        if !active(value) {
+            continue;
+        }
+        if matches!(source.as_str(), "part" | "tune" | "pet")
+            && disposition(source, key) == Some(Key::Bound)
+        {
+            if let Some(index) = field_index(key) {
+                let changed = baseline
+                    .words
+                    .iter()
+                    .zip(&actual.words)
+                    .any(|((a, _), (b, _))| a[index] != b[index]);
+                if !changed {
+                    result.issue(
+                        format!("physical:{source}.{key}"),
+                        format!("驾驶槽 {index} 无变化"),
+                    );
+                }
+            }
+        }
+    }
+    for trigger in match category {
+        "skidMark" => &["drift"][..],
+        "pet" => &["start"],
+        "flyingPet" => &["follow"],
+        _ => &[],
+    } {
+        if !actual.handlers.contains(trigger) {
+            result.issue(
+                format!("trigger:{trigger}"),
+                format!("未装配 {trigger} 处理器"),
+            );
+        }
+    }
+}
+
+fn close_resources(item: &Item, reads: &BTreeSet<String>, result: &mut ResultRow) {
+    for (slot, paths) in &item.resources {
+        result.checked += 1;
+        if paths.iter().any(|path| reads.contains(path)) {
+            result.opened += 1;
+        } else {
+            result.issue(
+                format!("resource:{slot}"),
+                format!("未打开 {}", paths.join(" / ")),
+            );
+        }
+    }
+}
+
+type Issue = (String, String, String, String);
+
+fn known_issues() -> Result<BTreeSet<Issue>, String> {
+    let mut known = BTreeSet::new();
+    for line in include_str!("equipment_sweep/known.tsv").lines() {
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let [pack, category, issue, ids] = line
+            .split('\t')
+            .collect::<Vec<_>>()
+            .try_into()
+            .map_err(|_| format!("invalid known finding: {line}"))?;
+        for id in ids.split(',') {
+            let ids = match id.split_once("..") {
+                Some((first, last)) => {
+                    let first: u16 = first.parse().map_err(|_| format!("bad first ID: {line}"))?;
+                    let last: u16 = last.parse().map_err(|_| format!("bad last ID: {line}"))?;
+                    if first > last {
+                        return Err(format!("inverted range: {line}"));
+                    }
+                    (first..=last).map(|id| id.to_string()).collect()
+                }
+                None => vec![id.to_owned()],
+            };
+            for id in ids {
+                if !known.insert((pack.into(), category.into(), id, issue.into())) {
+                    return Err(format!("duplicate known finding: {line}"));
+                }
+            }
+        }
+    }
+    Ok(known)
+}
+
+#[test]
+#[ignore = "requires at least one OPENKART_TEST_P*_DATA pack"]
+fn original_pack_equipment_sweep() -> Result<(), String> {
+    let mut report = String::from("# OpenKart 装备全量扫描\n\n");
+    report.push_str("范围为桌面单人计时赛与无限氮气。道具赛必杀、队伍配色、联机房间、车手奖励和限时驾照按有意忽略处理。\n\n");
+    report.push_str("同一物品在不同原版包分别计数。分类表独有条目按表内 ID 计数。未接入的分类仍枚举全量物品、属性和可定位资源。\n\n");
+    let mut listed =
+        String::from("| 版本 | 分类 | ID | 名称 | 疑似漏接 |\n| --- | --- | --- | --- | --- |\n");
+    let mut ledger = BTreeSet::<Issue>::new();
+    let mut all_fields = BTreeMap::new();
+    let mut unknown = BTreeSet::new();
+    let mut totals = [0usize; 6];
+    let mut issue_counts = BTreeMap::<(String, String), usize>::new();
+    for pack in PACKS {
+        let env = format!("OPENKART_TEST_{pack}_DATA");
+        let Some(path) = std::env::var_os(&env) else {
+            continue;
+        };
+        let path = PathBuf::from(path);
+        let mut client = Client::open(&path)?;
+        client.omit_asset_suggestions();
+        let Some(mut inventory) = Inventory::load(&mut client)? else {
+            writeln!(report, "- {pack} 没有可读取的 ItemTable。").unwrap();
+            continue;
+        };
+        eprintln!("{pack}: scanning {} equipment rows", inventory.items.len());
+        let paints = PaintTable::load(&mut client);
+        let audio_entries = client.entries_with_prefix("sound_/fx/kart")?;
+        let voices = client.entries_with_prefix("sound_/character")?;
+        let mut decals = BTreeMap::<String, Vec<String>>::new();
+        if inventory
+            .items
+            .keys()
+            .any(|(category, _)| category == "decal")
+        {
+            let decal_names: BTreeSet<_> = inventory
+                .items
+                .iter()
+                .filter_map(|((category, _), item)| {
+                    (category == "decal").then(|| format!("{}.png", item.name.to_lowercase()))
+                })
+                .collect();
+            for root in ["kart_", "kart"] {
+                for path in client.entries_with_prefix(root)? {
+                    let file = path.rsplit('/').next().unwrap_or("").to_lowercase();
+                    if decal_names.contains(&file) {
+                        decals.entry(file).or_default().push(path);
+                    }
+                }
+            }
+        }
+        let plates = inventory
+            .items
+            .iter()
+            .filter_map(|((category, id), item)| {
+                (category == "plate").then(|| (id.clone(), item.name.clone()))
+            })
+            .collect::<BTreeMap<_, _>>();
+        let mut checked_engines = BTreeMap::new();
+        let (rider_path, rider_bytes) = client.read_character("bazzi")?;
+        let rider_root = parent(&rider_path);
+        let rider = ResourceAsset::new("model", &rider_bytes).map_err(|error| error.to_string())?;
+        let companion = (&rider, rider_root);
+        let mut rigs = BTreeMap::new();
+        let mut baselines = BTreeMap::new();
+        for role in ["any", "factory", "x", "v1", "xun", "xun-secondary"] {
+            if let Some(rig) = choose_rig(&mut client, &inventory, role)? {
+                if let Ok(baseline) = resolved_assembly(
+                    &mut client,
+                    &inventory,
+                    &rig,
+                    json!({"kartItemId": rig.id}),
+                    None,
+                ) {
+                    baselines.insert(role, baseline);
+                    rigs.insert(role, rig);
+                }
+            }
+        }
+        let pet_baseline = rigs.get("any").and_then(|rig| {
+            resolved_assembly(
+                &mut client,
+                &inventory,
+                rig,
+                json!({"kartItemId": rig.id}),
+                Some(companion),
+            )
+            .ok()
+        });
+        let stock_paint = paints.paint(AssetKind::Character, "bazzi");
+        let stock_rider = read_actor_texture(&mut client, rider_root, stock_paint, false)?;
+        let mut counts = [0usize; 6];
+        for ((category, id), mut item) in std::mem::take(&mut inventory.items) {
+            // Linked records in the resolver must see the full ItemTable; the
+            // inventory map holds expectations only.
+            let mut result = ResultRow::default();
+            let outside = ignored(&category).is_some()
+                || (matches!(category.as_str(), "enchant" | "xunSkill")
+                    && item.props.keys().all(|(source, key)| {
+                        source != "tune"
+                            || !matches!(disposition(source, key), Some(Key::Bound | Key::Missing))
+                    }));
+            if !outside {
+                references(&mut client, &category, &mut item)?;
+                if category == "decal" {
+                    if let Some(paths) = decals.get(&format!("{}.png", item.name.to_lowercase())) {
+                        for (index, path) in paths.iter().enumerate() {
+                            item.reference(format!("decal-{index}"), [path.clone()]);
+                        }
+                    }
+                }
+                if let Some(name) = item.attr("fixedPlateId").and_then(|id| plates.get(id)) {
+                    item.reference(
+                        "fixed-plate",
+                        ["stuff2_", "stuff"].map(|root| format!("{root}/plate/texture/{name}.png")),
+                    );
+                }
+                if let Some(sound) = item.attr("sound").map(str::to_lowercase) {
+                    let prefix = format!("sound_/character/{sound}/");
+                    for (index, path) in voices
+                        .iter()
+                        .filter(|path| path.to_lowercase().starts_with(&prefix))
+                        .enumerate()
+                    {
+                        item.reference(format!("voice-{index}"), [path.clone()]);
+                    }
+                }
+            }
+            for (source, key) in item.props.keys() {
+                let disposition = disposition(source, key);
+                let qualified = format!("{source}.{key}");
+                all_fields.insert(qualified.clone(), disposition);
+                if disposition.is_none() {
+                    unknown.insert(format!("{pack}/{category}:{id} {qualified}"));
+                }
+            }
+            if outside {
+                result.ignored = true;
+            } else {
+                let mut role = match category.as_str() {
+                    "enchant" => "factory",
+                    "xunSkill" | "exceedType" => "xun",
+                    category if part_slot(category).is_some() => {
+                        if category.ends_with("12") {
+                            "xun"
+                        } else if id == "1" {
+                            "x"
+                        } else {
+                            "v1"
+                        }
+                    }
+                    _ => "any",
+                };
+                // A replacement of an identical stock part cannot expose a
+                // disconnected effect. Use a compatible body with a different
+                // stock ID for that slot when the pack supplies one.
+                if category.ends_with("12") {
+                    if let Some((slot, id)) = part_slot(&category).zip(id.parse::<u16>().ok()) {
+                        if baselines
+                            .get("xun")
+                            .is_some_and(|stock| stock.stock_parts[slot] == id)
+                            && baselines
+                                .get("xun-secondary")
+                                .is_some_and(|stock| stock.stock_parts[slot] != id)
+                        {
+                            role = "xun-secondary";
+                        }
+                    }
+                }
+                client.begin_equipment_reads();
+                match category.as_str() {
+                    _ if item.ambiguous => result.issue("ambiguous", "原表同分类 ID 重复"),
+                    "character" => {
+                        match client.read_character(&item.name).and_then(|(path, bytes)| {
+                            ResourceAsset::new("model", &bytes)
+                                .map_err(|error| error.to_string())?;
+                            let paint = paints.paint(AssetKind::Character, &item.name);
+                            read_actor_texture(&mut client, parent(&path), paint, false)
+                                .map(|rgba| (path, rgba))
+                        }) {
+                            Ok((path, rgba)) => {
+                                result.changed = path != rider_path || rgba != stock_rider
+                            }
+                            Err(err) => result.issue("load", err),
+                        }
+                    }
+                    "color" => {
+                        let paint = id.parse().ok().and_then(|id| paints.by_color_id(id));
+                        match paint {
+                            Some(paint) => {
+                                let rgba = read_actor_texture(
+                                    &mut client,
+                                    rider_root,
+                                    Some(paint),
+                                    false,
+                                )?;
+                                result.changed = rgba != stock_rider
+                                    || Some(paint.rank) != stock_paint.map(|paint| paint.rank);
+                            }
+                            None => result.issue("load", "色板中无可用配色"),
+                        }
+                    }
+                    "kart" => {
+                        let outcome = read_rig(&mut client, id.parse().unwrap(), &item.name)
+                            .and_then(|rig| {
+                                let assembly = resolved_assembly(
+                                    &mut client,
+                                    &inventory,
+                                    &rig,
+                                    json!({"kartItemId": rig.id}),
+                                    None,
+                                )?;
+                                let paint = paints.paint(AssetKind::Kart, &item.name);
+                                read_actor_texture(&mut client, &rig.root, paint, true)?;
+                                Ok((rig, assembly))
+                            });
+                        match outcome {
+                            Ok((rig, assembly)) => {
+                                if !assembly.audio.is_empty() {
+                                    let engine = assembly.audio.to_lowercase();
+                                    let expected =
+                                        format!("sound_/fx/kart/engine_{engine}/motor.ogg");
+                                    if audio_entries
+                                        .iter()
+                                        .any(|path| path.eq_ignore_ascii_case(&expected))
+                                    {
+                                        let path = checked_engines
+                                            .entry(engine.clone())
+                                            .or_insert_with(|| {
+                                                super::audio::equipment_motor(
+                                                    &mut client,
+                                                    &audio_entries,
+                                                    &engine,
+                                                )
+                                            });
+                                        if path.as_ref().is_none_or(|path| {
+                                            !path.eq_ignore_ascii_case(&expected)
+                                        }) {
+                                            result.issue(
+                                                "audio:motor",
+                                                format!("引擎处理器未装配 {expected}"),
+                                            );
+                                        }
+                                    }
+                                }
+                                result.changed = rigs.get("any").is_none_or(|stock| {
+                                    stock.root != rig.root
+                                        || baselines.get("any") != Some(&assembly)
+                                });
+                            }
+                            Err(err) => result.issue("load", err),
+                        }
+                    }
+                    _ => {
+                        let selected = rigs.get(role).and_then(|rig| {
+                            selection(&category, &id, rig, &inventory, &item)
+                                .map(|request| (rig, request))
+                        });
+                        if let Some((rig, request)) = selected.filter(|_| !client.is_p2626()) {
+                            match resolved_assembly(
+                                &mut client,
+                                &inventory,
+                                rig,
+                                request,
+                                matches!(category.as_str(), "pet" | "flyingPet")
+                                    .then_some(companion),
+                            ) {
+                                Ok(actual) => compare(
+                                    &category,
+                                    &item,
+                                    pet_baseline
+                                        .as_ref()
+                                        .filter(|_| {
+                                            matches!(category.as_str(), "pet" | "flyingPet")
+                                        })
+                                        .unwrap_or(&baselines[role]),
+                                    &actual,
+                                    &mut result,
+                                ),
+                                Err(err) => result.issue("load", err),
+                            }
+                        } else {
+                            result.issue("entry", "无可用单机装备装配入口");
+                        }
+                    }
+                }
+                for ((source, key), value) in &item.props {
+                    if active(value) && disposition(source, key) == Some(Key::Missing) {
+                        result.issue(
+                            format!("property:{source}.{key}"),
+                            format!("{source}.{key} = {value}"),
+                        );
+                    }
+                }
+                let reads = client.end_equipment_reads();
+                close_resources(&item, &reads, &mut result);
+                let stock = (category == "character" && item.name.eq_ignore_ascii_case("bazzi"))
+                    || (category == "kart"
+                        && rigs.get("any").is_some_and(|rig| rig.id.to_string() == id))
+                    || (category == "color" && id == "1")
+                    || (part_slot(&category).is_some() && category.ends_with("12") && id == "1");
+                if !result.changed && !stock && result.issues.is_empty() {
+                    result.issue("unchanged", "装配结果与原配一致");
+                }
+            }
+            counts[0] += 1;
+            counts[1] += usize::from(!result.ignored && result.issues.is_empty());
+            counts[2] += usize::from(result.ignored);
+            counts[3] += usize::from(!result.issues.is_empty());
+            counts[4] += result.checked;
+            counts[5] += result.opened;
+            if !result.issues.is_empty() {
+                *issue_counts
+                    .entry((pack.to_owned(), category.clone()))
+                    .or_default() += 1;
+                let name = if item.title.is_empty() {
+                    &item.name
+                } else {
+                    &item.title
+                };
+                let details = result
+                    .issues
+                    .values()
+                    .map(|value| value.replace('|', "&#124;").replace('\n', " "))
+                    .collect::<Vec<_>>()
+                    .join("<br>");
+                writeln!(
+                    listed,
+                    "| {pack} | {category} | {id} | {} | {details} |",
+                    name.replace('|', "&#124;")
+                )
+                .unwrap();
+                ledger.extend(
+                    result
+                        .issues
+                        .into_keys()
+                        .map(|key| (pack.into(), category.clone(), id.clone(), key)),
+                );
+            }
+        }
+        for (total, count) in totals.iter_mut().zip(counts) {
+            *total += count;
+        }
+        writeln!(report, "- {pack} 共 {} 项，通过 {}，有意忽略 {}，疑似漏接 {}。资源引用核对 {} 组，实际打开 {} 组。", counts[0], counts[1], counts[2], counts[3], counts[4], counts[5]).unwrap();
+    }
+    writeln!(
+        report,
+        "\n合计 {} 项，属性键 {} 个，通过 {}，有意忽略 {}，疑似漏接 {}。",
+        totals[0],
+        all_fields.len(),
+        totals[1],
+        totals[2],
+        totals[3]
+    )
+    .unwrap();
+    let metadata = all_fields
+        .values()
+        .filter(|kind| **kind == Some(Key::Metadata))
+        .count();
+    let ignored_keys = all_fields
+        .values()
+        .filter(|kind| **kind == Some(Key::Ignored))
+        .count();
+    writeln!(
+        report,
+        "其中目录元数据 {metadata} 个，有意忽略 {ignored_keys} 个。"
+    )
+    .unwrap();
+    writeln!(report, "\n## 属性键\n\n| 键 | 状态 |\n| --- | --- |").unwrap();
+    for (key, kind) in all_fields {
+        let label = match kind {
+            Some(Key::Metadata) => "目录元数据",
+            Some(Key::Ignored) => "有意忽略",
+            Some(Key::Bound) => "有装配路径",
+            Some(Key::Missing) => "已知未接",
+            None => "未分类",
+        };
+        writeln!(report, "| `{key}` | {label} |").unwrap();
+    }
+    writeln!(
+        report,
+        "\n## 疑似漏接分类\n\n| 版本 | 分类 | 物品数 |\n| --- | --- | --- |"
+    )
+    .unwrap();
+    for ((pack, category), count) in issue_counts {
+        writeln!(report, "| {pack} | {category} | {count} |").unwrap();
+    }
+    writeln!(report, "\n## 疑似漏接\n\n{listed}").unwrap();
+    let destination = std::env::var_os("OPENKART_TEST_EQUIPMENT_REPORT")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/tmp/openkart-equipment-sweep.md"));
+    std::fs::write(&destination, report)
+        .map_err(|error| format!("{}: {error}", destination.display()))?;
+    let known = known_issues()?;
+    let added: Vec<_> = ledger.difference(&known).collect();
+    if let Some(path) = std::env::var_os("OPENKART_TEST_EQUIPMENT_LEDGER") {
+        let contents = ledger
+            .iter()
+            .map(|(pack, category, id, issue)| format!("{pack}\t{category}\t{id}\t{issue}\n"))
+            .collect::<String>();
+        std::fs::write(path, contents).map_err(|error| error.to_string())?;
+    }
+    assert!(
+        unknown.is_empty(),
+        "{} unclassified keys: {:?}",
+        unknown.len(),
+        unknown.iter().take(25).collect::<Vec<_>>()
+    );
+    assert!(
+        added.is_empty(),
+        "{} unlisted findings: {:?}. See {}",
+        added.len(),
+        &added[..added.len().min(20)],
+        destination.display()
+    );
+    assert!(totals[0] > 0, "no equipment scanned");
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn p3563_skid_mounts_the_authored_texture() -> Result<(), String> {
+    let path = PathBuf::from(
+        std::env::var_os("OPENKART_TEST_P3563_DATA").ok_or("set OPENKART_TEST_P3563_DATA")?,
+    );
+    let mut client = Client::open(&path)?;
+    let mut inventory = Inventory::load(&mut client)?.ok_or("missing ItemTable")?;
+    let mut item = inventory
+        .items
+        .remove(&("skidMark".into(), "3".into()))
+        .ok_or("P3563 skid mark 3 missing")?;
+    references(&mut client, "skidMark", &mut item)?;
+    let rig = choose_rig(&mut client, &inventory, "any")?.ok_or("no kart for skid fixture")?;
+    let stock = resolved_assembly(
+        &mut client,
+        &inventory,
+        &rig,
+        json!({"kartItemId": rig.id}),
+        None,
+    )?;
+    client.begin_equipment_reads();
+    let equipped = resolved_assembly(
+        &mut client,
+        &inventory,
+        &rig,
+        json!({"kartItemId": rig.id, "skidMarkId": 3}),
+        None,
+    )?;
+    let reads = client.end_equipment_reads();
+    let mut result = ResultRow::default();
+    compare("skidMark", &item, &stock, &equipped, &mut result);
+    close_resources(&item, &reads, &mut result);
+    assert!(
+        result.issues.is_empty(),
+        "P3563 skidMark:3 {:?}",
+        result.issues
+    );
+    assert!(
+        result.changed,
+        "P3563 skidMark:3 left the stock assembly unchanged"
+    );
+    Ok(())
+}
