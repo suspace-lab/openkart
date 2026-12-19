@@ -509,20 +509,20 @@ impl RaceHud {
         nodes: crate::presentation::HudPresentationNodes,
         emit_edges: bool,
     ) -> Result<HudFramePlan, String> {
+        input.gauge_full &= emit_edges;
         if !emit_edges {
-            input.gauge_full = false;
             input.slot_reordered = false;
         }
         let ratio = input.gauge_ratio;
-        let mut plan = self.plan_presented(input, layout, presentation, nodes)?;
+        // Pending drift charge contributes to the fill. Only inventory settlement pulses the solo HUD.
+        let mut plan = self.plan_presented_frame(input, layout, presentation, nodes, false)?;
         if let Some(boost) = &mut self.retained_boost {
             let tick = dashboard_input.map_or(presentation.timing.time_ms as u32, |sample| sample.frame_tick_ms);
-            let patches = boost.patches(tick, ratio, plan.request_gauge_full && emit_edges)?;
+            let patches = boost.patches(tick, ratio, plan.request_gauge_full)?;
             for patch in patches {
                 self.push(&mut plan.patches, Some(patch.node), patch.kind, patch.value);
             }
         }
-        plan.request_gauge_full &= emit_edges;
         if let Some((dashboard, sample)) = self.dashboard.as_mut().zip(dashboard_input) {
             let (patches, plays) = dashboard.plan(sample, plan.request_gauge_full)?;
             self.dashboard_patches = patches;
@@ -540,10 +540,21 @@ impl RaceHud {
 
     pub fn plan_presented(
         &mut self,
+        input: HudInput,
+        layout: &DisplayLayout,
+        presentation: crate::presentation::HudPresentation,
+        nodes: crate::presentation::HudPresentationNodes,
+    ) -> Result<HudFramePlan, String> {
+        self.plan_presented_frame(input, layout, presentation, nodes, true)
+    }
+
+    fn plan_presented_frame(
+        &mut self,
         mut input: HudInput,
         layout: &DisplayLayout,
         presentation: crate::presentation::HudPresentation,
         mut nodes: crate::presentation::HudPresentationNodes,
+        allow_gauge_ratio_pulse: bool,
     ) -> Result<HudFramePlan, String> {
         input.time_ms = presentation.timing.time_ms;
         if self.last_presentation_time.is_some_and(|time| input.time_ms < time) {
@@ -552,7 +563,8 @@ impl RaceHud {
         input.elapsed_ms = presentation.timing.elapsed_ms;
         input.phase = presentation.timing.phase;
         input.countdown_start_ms = presentation.countdown_start_ms();
-        let mut plan = self.plan_with_finish(&input, layout, presentation.finish)?;
+        let mut plan =
+            self.plan_with_finish(&input, layout, presentation.finish, allow_gauge_ratio_pulse)?;
         // The common HUD plan writes its own countdown ControlWindow.
         nodes.countdown = None;
         for patch in presentation.patches(nodes) {
@@ -571,7 +583,7 @@ impl RaceHud {
         input: &HudInput,
         layout: &DisplayLayout,
     ) -> Result<HudFramePlan, String> {
-        self.plan_with_finish(input, layout, None)
+        self.plan_with_finish(input, layout, None, true)
     }
 
     fn plan_with_finish(
@@ -579,6 +591,7 @@ impl RaceHud {
         input: &HudInput,
         layout: &DisplayLayout,
         finish: Option<FinishFrame>,
+        allow_gauge_ratio_pulse: bool,
     ) -> Result<HudFramePlan, String> {
         let mut patches = Vec::new();
         let finish = finish.unwrap_or(FinishFrame {
@@ -782,8 +795,8 @@ impl RaceHud {
         } else {
             0.0
         };
-        let request_gauge_full =
-            input.gauge_full || (ratio >= 0.999 && self.last_gauge_ratio < 0.999);
+        let request_gauge_full = input.gauge_full
+            || (allow_gauge_ratio_pulse && ratio >= 0.999 && self.last_gauge_ratio < 0.999);
         self.last_gauge_ratio = ratio;
         // Adaptive top-level anchoring.
         let group_rects: Vec<(Rect, Option<&str>)> = self
@@ -967,6 +980,38 @@ mod tests {
         // Second identical frame emits no duplicate cache entries.
         let plan2 = hud.plan(&input, &layout).unwrap();
         assert!(plan2.patches.is_empty());
+    }
+
+    #[test]
+    fn solo_presented_plan_requests_the_classic_scene_effect_on_settlement() {
+        use crate::presentation::{HudPresentation, HudTiming};
+        use crate::scene::{scene_updates, SceneUpdate};
+
+        let (pack, overlay) = nodes();
+        let mut hud = RaceHud::new(HudStyle::Classic, pack, overlay, Vec::new());
+        let layout = DisplayLayout::from_metrics([800, 600], 1., [800., 600.], false);
+        let mut frame = |tick, gauge_ratio, gauge_full| {
+            let input = HudInput { gauge_ratio, gauge_full, ..Default::default() };
+            let timing = HudTiming { time_ms: f64::from(tick), ..Default::default() };
+            let presentation = HudPresentation::new(timing, true, Default::default());
+            let dashboard = crate::tachometer::Input { frame_tick_ms: tick, ..Default::default() };
+            let plan = hud
+                .plan_solo_presented(input, &dashboard, &layout, presentation, Default::default())
+                .unwrap();
+            let operations = scene_updates(Some(1), plan.request_gauge_full, None, timing.time_ms)
+                .into_iter()
+                .map(|update| match update {
+                    SceneUpdate::Command { operation, .. } => operation,
+                    _ => panic!("unexpected scene update"),
+                })
+                .collect::<Vec<_>>();
+            (plan.gauge_ratio, operations)
+        };
+
+        assert_eq!(frame(100, 1., false), (1., vec![4]));
+        assert_eq!(frame(300, 1., false), (1., vec![4]));
+        assert_eq!(frame(400, 0., true), (0., vec![2, 4]));
+        assert_eq!(frame(420, 0., false), (0., vec![4]));
     }
 
     #[test]

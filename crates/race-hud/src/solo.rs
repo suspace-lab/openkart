@@ -1187,18 +1187,44 @@ mod tests {
             )
             .unwrap();
         assert_eq!(patch(&half, 1, "hudFillX").as_deref(), Some("0.495"));
+        assert_eq!(patch(&half, 3, "visible").as_deref(), Some("false"));
         assert_eq!(half.signals["boost"]["update"], Value::Null);
-        let full = hud
+        let pending = hud
             .plan(
                 [0, 2],
-                presentation(400., false),
+                presentation(200., false),
                 &metrics(),
-                replay(400, 1., true),
+                replay(200, 1., false),
                 false,
             )
             .unwrap();
+        assert_eq!(patch(&pending, 1, "hudFillX").as_deref(), Some("0.99"));
+        assert_eq!(patch(&pending, 3, "visible"), None);
+        let full = hud
+            .plan(
+                [0, 3],
+                presentation(400., false),
+                &metrics(),
+                replay(400, 0., true),
+                false,
+            )
+            .unwrap();
+        assert_eq!(patch(&full, 1, "hudFillX"), None);
         assert_eq!(patch(&full, 3, "visible").as_deref(), Some("true"));
         assert_eq!(full.signals["boost"]["full"], false);
+        let redraw = hud
+            .plan(
+                [0, 3],
+                presentation(500., false),
+                &metrics(),
+                replay(400, 0., true),
+                false,
+            )
+            .unwrap();
+        assert_eq!(
+            patch(&redraw, 1, "hudFillX").unwrap().parse::<f32>().unwrap(),
+            0.99 * 0.9
+        );
         let history = hud
             .plan_historical(
                 0,
@@ -1217,17 +1243,17 @@ mod tests {
         assert_eq!(history.signals["boost"]["update"], Value::Null);
         let cancel = hud
             .plan(
-                [0, 3],
-                presentation(400., false),
+                [0, 4],
+                presentation(500., false),
                 &metrics(),
-                replay(400, 1., false),
+                replay(500, 0., false),
                 false,
             )
             .unwrap();
         assert_eq!(patch(&cancel, 3, "visible").as_deref(), Some("true"));
         let retry = hud
             .plan(
-                [1, 4],
+                [1, 5],
                 presentation(0., false),
                 &metrics(),
                 replay(0, 0., false),
@@ -1235,6 +1261,75 @@ mod tests {
             )
             .unwrap();
         assert_eq!(patch(&retry, 3, "visible").as_deref(), Some("false"));
+    }
+
+    #[test]
+    fn solo_x_dashboard_fills_before_settlement_and_drains_only_on_receipt() {
+        let template = "gui_/tachometer/dual/tacho.bml";
+        let rows: Vec<_> = [
+            "indiBoostBar",
+            "indiBoostFullFrame",
+            "indiBoostMask1",
+            "indiBoostMask2",
+            "indiBoostMask3",
+            "teamBoostBar",
+            "teamBoostMask1",
+            "teamBoostMask2",
+            "teamBoostMask3",
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(index, name)| {
+            json!({"id": index + 1, "attrs": [["name", name], ["visible", "false"],
+                ["hudSourceTemplate", template], ["indiGaugeDegree", "194"]]})
+        })
+        .collect();
+        for pending_ratio in [1., 0.9992] {
+            let binding = serde_json::from_value(json!({
+                "pack": {}, "dashboard": {"template": template, "source": {"nodes": rows}}
+            }))
+            .unwrap();
+            let mut hud = SoloRaceHud::new(
+                binding,
+                HudStyle::Classic,
+                HudPresentationNodes::default(),
+                FinishNodes::default(),
+            )
+            .unwrap();
+            let mut frame = |revision, tick: u32, ratio, full| {
+                let mut obs = request(tick, 70.);
+                obs.gauge_ratio = ratio;
+                obs.gauge_full = full;
+                obs.dashboard.as_mut().unwrap().main_ratio = ratio;
+                hud.plan(
+                    [0, revision],
+                    presentation(tick.into(), false),
+                    &metrics(),
+                    obs,
+                    false,
+                )
+                .unwrap()
+            };
+            let pending = frame(1, 100, pending_ratio, false);
+            let arc = patch(&pending, 1, "defaultVal")
+                .unwrap()
+                .parse::<f32>()
+                .unwrap();
+            assert_eq!(arc, pending_ratio as f32 * 194.);
+            assert_eq!(patch(&pending, 2, "visible").as_deref(), Some("false"));
+            assert_eq!(pending.signals["boost"]["full"], false);
+
+            let settled = frame(2, 200, 0., true);
+            assert_eq!(patch(&settled, 2, "visible").as_deref(), Some("true"));
+            assert_eq!(settled.signals["boost"]["full"], true);
+            let redraw = frame(2, 200, 0., true);
+            assert_eq!(redraw.signals["boost"]["full"], false);
+            assert_eq!(patch(&redraw, 2, "visible"), None);
+            let draining = frame(3, 450, 0., false);
+            assert_eq!(patch(&draining, 1, "defaultVal").as_deref(), Some("97"));
+            let expired = frame(4, 700, 0., false);
+            assert_eq!(patch(&expired, 2, "visible").as_deref(), Some("false"));
+        }
     }
 
     #[test]
@@ -1490,20 +1585,26 @@ mod tests {
                 Default::default(),
             )
             .unwrap();
-            let observation = |ratio| {
+            let observation = |ratio, full| {
                 let mut observed = request(22000, 100.);
-                observed.gauge_full = true;
+                observed.gauge_full = full;
                 observed.gauge_ratio = ratio;
                 observed
             };
+            let pending = hud
+                .plan([0, 1], presentation(21900., false), &metrics, observation(1., false), false)
+                .unwrap();
+            assert_eq!(pending.signals["boost"]["ratio"], 1.);
+            assert_eq!(pending.signals["boost"]["update"], live_update);
+            assert_eq!(pending.signals["boost"]["full"], false);
             let live = hud
-                .plan([0, 1], presentation(22000., false), &metrics, observation(0.75), false)
+                .plan([0, 2], presentation(22000., false), &metrics, observation(0., true), false)
                 .unwrap();
             assert_eq!(live.uses_boost_overlay(), overlay);
             assert_eq!(live.signals["boost"]["update"], live_update);
             assert_eq!(live.signals["boost"]["full"], true);
             let repeated = hud
-                .plan([0, 1], presentation(22000., false), &metrics, observation(0.75), false)
+                .plan([0, 2], presentation(22000., false), &metrics, observation(0., true), false)
                 .unwrap();
             assert_eq!(repeated.signals["boost"]["full"], false);
 
@@ -1516,7 +1617,7 @@ mod tests {
                     },
                     presentation(19000., true),
                     &metrics,
-                    observation(0.25),
+                    observation(0.25, true),
                     false,
                 )
                 .unwrap();
@@ -1526,7 +1627,7 @@ mod tests {
             assert_eq!(history.signals["boost"]["full"], false);
 
             let cancel = hud
-                .plan([0, 2], presentation(22000., false), &metrics, observation(0.75), false)
+                .plan([0, 3], presentation(22000., false), &metrics, observation(0.75, true), false)
                 .unwrap();
             assert_eq!(cancel.signals["boost"]["update"], live_update);
             assert_eq!(cancel.signals["boost"]["ratio"], 0.75);
