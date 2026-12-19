@@ -199,7 +199,11 @@ impl<'a> Client<'a> {
     }
 
     pub(crate) fn pause_bitmap_baked_labels(&self) -> bool {
-        self.index == PackIndex::P3563Cn && self.region() == "cn"
+        self.is_p3563() && self.region() == "cn"
+    }
+
+    pub(crate) fn is_p3563(&self) -> bool {
+        self.index == PackIndex::P3563Cn
     }
 
     pub(crate) fn is_p2626(&self) -> bool {

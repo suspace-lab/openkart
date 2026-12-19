@@ -375,6 +375,9 @@ fn load_rail_capture_distance(
 
 fn load_kart_parameter_tree(client: &mut Client<'_>, kart_root: &str) -> Result<Value, String> {
     let Some((path, bytes)) = client.find_parameter(kart_root)? else {
+        if client.is_p3563() {
+            eprintln!("P3563 {kart_root}: no CN or neutral vehicle parameter in Data. Using pack defaults.");
+        }
         return Ok(json!({
             "body": {"attributes": []},
             "shortTrail": {"attributes": []},

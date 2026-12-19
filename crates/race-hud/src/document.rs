@@ -26,6 +26,7 @@ fn has_frame(table: &Value, name: &str) -> bool {
 
 pub struct HudUiDocument {
     pub stage_path: String,
+    pub solo_boost_template: Option<&'static str>,
     pub images: Vec<ImageAsset>,
     pub required_sources: BTreeMap<String, AuthoredSource>,
     pub optional_sources: BTreeSet<String>,
@@ -46,6 +47,49 @@ pub struct HudUiDocument {
     pub presentation_nodes: HudPresentationNodes,
     pub pause_buttons: crate::presentation::PauseButtons,
     modern_layout: bool,
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct VehicleHudArt {
+    slot_frame: Option<&'static str>,
+    solo_boost_template: Option<&'static str>,
+}
+
+impl VehicleHudArt {
+    pub fn p3563(tachometer: Option<&str>, item_slot: &str, boost_gauge: &str) -> Self {
+        use crate::retained_boost::{
+            BASE_SOLO_TEMPLATE, NINE_SOLO_TEMPLATE, TRANSFORMER_SOLO_TEMPLATE,
+        };
+        let template = tachometer.unwrap_or_default().to_ascii_lowercase();
+        let folder = template
+            .strip_prefix("gui_/tachometer/")
+            .and_then(|path| path.strip_suffix("/tacho.bml"));
+        let themed_mq = matches!(
+            template.as_str(),
+            "stage_/speedindigame/tachometer\u{b514}\u{c149}\u{d2f0}\u{cf58}.bml"
+                | "stage_/speedindigame/tachometer\u{c624}\u{d1a0}\u{bd07}.bml"
+        );
+        let slot_frame = match folder {
+            Some("nine") => "nine",
+            Some("nine_lodi") => "nine_lodi",
+            Some("dual") => "dual",
+            Some("v1" | "v1_exceed") => "v1",
+            Some("xun") => "v2",
+            _ if themed_mq || item_slot == "transformer" => "transformer",
+            _ => "normal",
+        };
+        let solo_boost_template = match folder {
+            Some("dual" | "v1" | "v1_exceed" | "xun") => None, // Integrated into the tachometer.
+            _ if boost_gauge == "ht" => None, // Separate authored HT scene.
+            Some("nine" | "nine_lodi") => Some(NINE_SOLO_TEMPLATE),
+            _ if themed_mq => Some(TRANSFORMER_SOLO_TEMPLATE),
+            _ => Some(BASE_SOLO_TEMPLATE),
+        };
+        Self {
+            slot_frame: Some(slot_frame),
+            solo_boost_template,
+        }
+    }
 }
 
 impl HudUiDocument {
@@ -495,11 +539,25 @@ pub fn build_solo_hud_document(
 
 pub fn build_solo_hud_document_with_tachometer(
     pack: &str,
+    load: impl FnMut(&[String]) -> Result<Option<(String, Value)>, String>,
+    modern_layout: bool,
+    bitmap_baked_labels: bool,
+    ghost_roster: bool,
+    tachometer: Option<&str>,
+) -> Result<HudUiDocument, Box<dyn std::error::Error>> {
+    build_solo_hud_document_with_vehicle_art(
+        pack, load, modern_layout, bitmap_baked_labels, ghost_roster, tachometer, VehicleHudArt::default(),
+    )
+}
+
+pub fn build_solo_hud_document_with_vehicle_art(
+    pack: &str,
     mut load: impl FnMut(&[String]) -> Result<Option<(String, Value)>, String>,
     modern_layout: bool,
     bitmap_baked_labels: bool,
     ghost_roster: bool,
     tachometer: Option<&str>,
+    art: VehicleHudArt,
 ) -> Result<HudUiDocument, Box<dyn std::error::Error>> {
     let early_monocoque = modern_layout && pack == "p2626";
     let mut load = |paths: &[String]| {
@@ -515,9 +573,10 @@ pub fn build_solo_hud_document_with_tachometer(
             .ok_or("required slot template item/slot/slot_template.bml missing")?;
         let (_, mut frames) = load(&["item/slot/slot_frameResource.bml".into()])?
             .ok_or("required slot template item/slot/slot_frameResource.bml missing")?;
-        let texture = find_xml_mut(&mut frames, "normal")
+        let frame_name = art.slot_frame.unwrap_or("normal");
+        let texture = find_xml_mut(&mut frames, frame_name)
             .and_then(|n| xml_attr(n, "texture"))
-            .ok_or("Missing normal item slot frame")?;
+            .ok_or_else(|| format!("item/slot/slot_frameResource.bml: missing item slot frame {frame_name}"))?;
         (
             format!("item/slot/{texture}.png"),
             SlotDefinitions {
@@ -593,6 +652,7 @@ pub fn build_solo_hud_document_with_tachometer(
         xml
     });
     let mut gauge_template = stage_path.clone();
+    let mut solo_boost_template = None;
     let mut timing_template = None;
     if modern_layout {
         roots.push("stage_/speedIndiGame".into());
@@ -636,10 +696,14 @@ pub fn build_solo_hud_document_with_tachometer(
         rename_dashboard_panels(&mut tacho);
         let retained_nine = early_monocoque && find_xml_mut(&mut tacho, "sideEffect").is_some();
         children.push(tacho);
-        if retained_nine {
-            let template = crate::retained_boost::NINE_SOLO_TEMPLATE;
+        solo_boost_template = if retained_nine {
+            Some(crate::retained_boost::NINE_SOLO_TEMPLATE)
+        } else {
+            art.solo_boost_template
+        };
+        if let Some(template) = solo_boost_template {
             let (_, boost) = load(&[template.into()])?
-                .ok_or_else(|| format!("Missing authored Nine boost template {template}"))?;
+                .ok_or_else(|| format!("Missing authored solo boost template {template}"))?;
             children.push(boost);
         }
         if early_monocoque && ghost_roster {
@@ -1137,13 +1201,13 @@ pub fn build_solo_hud_document_with_tachometer(
                     || toggled.contains(&Some(ancestor))
             })
             .any(|ancestor| required_groups.contains(ancestor));
-        if !visible_subtree && !required_nodes.contains(&id) {
+        let template = row_attr(row, "hudSourceTemplate").unwrap_or(&stage_path);
+        if !visible_subtree && !required_nodes.contains(&id) && art.solo_boost_template != Some(template) {
             continue;
         }
         let widget = row_attr(row, "name")
             .or_else(|| row["kind"].as_str())
             .unwrap_or("widget");
-        let template = row_attr(row, "hudSourceTemplate").unwrap_or(&stage_path);
         let frame = row_attr(row, "frame").and_then(|name| {
             frames_xml.as_ref()?["children"]
                 .as_array()?
@@ -1253,6 +1317,7 @@ pub fn build_solo_hud_document_with_tachometer(
         slots,
         slot_style,
         stage_path,
+        solo_boost_template,
         images,
         required_sources,
         optional_sources,
@@ -1278,6 +1343,37 @@ pub fn build_solo_hud_document_with_tachometer(
 mod tests {
     use super::*;
     use crate::assets::AuthoredAssetError;
+
+    #[test]
+    fn p3563_vehicle_art_selects_the_authored_slot_and_boost_families() {
+        use crate::retained_boost::{
+            BASE_SOLO_TEMPLATE, NINE_SOLO_TEMPLATE, TRANSFORMER_SOLO_TEMPLATE,
+        };
+
+        for (tachometer, item_slot, boost_gauge, slot, boost) in [
+            (None, "", "", "normal", Some(BASE_SOLO_TEMPLATE)),
+            (Some("gui_/tachometer/bike/tacho.bml"), "", "", "normal", Some(BASE_SOLO_TEMPLATE)),
+            (Some("gui_/tachometer/ht/tacho.bml"), "ht", "ht", "normal", None),
+            (Some("gui_/tachometer/nine/tacho.bml"), "", "", "nine", Some(NINE_SOLO_TEMPLATE)),
+            (Some("gui_/tachometer/nine_lodi/tacho.bml"), "", "", "nine_lodi", Some(NINE_SOLO_TEMPLATE)),
+            (Some("gui_/tachometer/dual/tacho.bml"), "", "", "dual", None),
+            (Some("gui_/tachometer/v1/tacho.bml"), "", "", "v1", None),
+            (Some("gui_/tachometer/v1_exceed/tacho.bml"), "", "", "v1", None),
+            (Some("gui_/tachometer/Xun/tacho.bml"), "", "", "v2", None),
+            (None, "transformer", "", "transformer", Some(BASE_SOLO_TEMPLATE)),
+        ] {
+            let art = VehicleHudArt::p3563(tachometer, item_slot, boost_gauge);
+            assert_eq!(art.slot_frame, Some(slot), "{tachometer:?}");
+            assert_eq!(art.solo_boost_template, boost, "{tachometer:?}");
+        }
+
+        for folder in ["\u{b514}\u{c149}\u{d2f0}\u{cf58}", "\u{c624}\u{d1a0}\u{bd07}"] {
+            let template = crate::tachometer::template("MqTacho", folder, 5).unwrap();
+            let art = VehicleHudArt::p3563(Some(&template), "", "");
+            assert_eq!(art.slot_frame, Some("transformer"));
+            assert_eq!(art.solo_boost_template, Some(TRANSFORMER_SOLO_TEMPLATE));
+        }
+    }
 
     #[test]
     fn x_dashboard_nearest_aliases_cover_six_masks_in_the_selected_template() {

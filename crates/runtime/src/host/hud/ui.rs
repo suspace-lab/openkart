@@ -1,6 +1,6 @@
 use super::*;
 use openkart_race_hud::assets::{resolve, Requirement};
-use openkart_race_hud::document::build_solo_hud_document_with_tachometer;
+use openkart_race_hud::document::{build_solo_hud_document_with_vehicle_art, VehicleHudArt};
 fn load_bml_xml(
     client: &mut Client<'_>,
     candidates: &[String],
@@ -172,9 +172,10 @@ fn vehicle_document(
     tachometer: Option<&str>,
     ghost_roster: bool,
     nine_faces: Option<[&str; 2]>,
+    art: VehicleHudArt,
 ) -> Result<openkart_race_hud::document::HudUiDocument, String> {
     let bitmap_baked_labels = client.pause_bitmap_baked_labels();
-    build_solo_hud_document_with_tachometer(
+    build_solo_hud_document_with_vehicle_art(
         pack,
         |paths| {
             let mut loaded = load_bml_xml(client, paths)?;
@@ -196,6 +197,7 @@ fn vehicle_document(
         bitmap_baked_labels,
         ghost_roster,
         tachometer,
+        art,
     )
     .map_err(|err| format!("{pack} HUD template: {err}"))
 }
@@ -211,9 +213,23 @@ pub(super) fn load_ui_hud(
 ) -> Result<UiHud, String> {
     let pack = client.resource_version()?.to_owned();
     let tachometer = vehicle.path;
+    let art = if client.is_p3563() {
+        VehicleHudArt::p3563(tachometer, vehicle.item_slot, vehicle.boost_gauge)
+    } else {
+        VehicleHudArt::default()
+    };
     let mut doc = vehicle_document(
-        client, &pack, modern_layout, tachometer, ghost_roster, vehicle.nine_faces,
+        client, &pack, modern_layout, tachometer, ghost_roster, vehicle.nine_faces, art,
     )?;
+    if diagnostics && client.is_p3563() {
+        eprintln!(
+            "capture P3563 HUD tachometer={} slot={} boost={}",
+            tachometer.unwrap_or("stage_/speedIndiGame/tachometer.bml"),
+            doc.images.iter().find(|image| image.token == "openkart_slot_frame")
+                .and_then(|image| image.candidates.first()).map(String::as_str).unwrap_or_default(),
+            doc.solo_boost_template.unwrap_or(if vehicle.boost_gauge == "ht" { "ht" } else { "integrated" }),
+        );
+    }
     let region = client.region().to_owned();
     let pack_region = client.pack_region().to_owned();
     let pause_text_sources = doc.bind_pause_text(&region, &pack_region, |paths| {
@@ -373,12 +389,12 @@ pub(super) fn load_ui_hud(
     if let Some(dashboard) = dashboard {
         hud.bind_dashboard(dashboard);
     }
-    if let Some(boost) = openkart_race_hud::retained_boost::RetainedNineBoost::bind(
-        &doc.source, &renderer.ui_tree_geometry(tree_id).map_err(msg)?,
-    )? {
+    if let Some(template) = doc.solo_boost_template {
+        let boost = openkart_race_hud::retained_boost::RetainedNineBoost::bind_template(
+            &doc.source, template, &renderer.ui_tree_geometry(tree_id).map_err(msg)?,
+        )?.ok_or_else(|| format!("{template}: authored solo boost nodes are missing"))?;
         if diagnostics {
-            eprintln!("capture retained boost template={}",
-                openkart_race_hud::retained_boost::NINE_SOLO_TEMPLATE);
+            eprintln!("capture retained boost template={template}");
         }
         hud.bind_retained_boost(boost);
     }
@@ -1307,7 +1323,7 @@ fn vehicle_dashboard_templates_bind_and_advance() {
     let pack = client.resource_version().unwrap().to_owned();
     for folder in ["ht", "nine", "dual", "v1", "xun"] {
         let path = format!("gui_/tachometer/{folder}/tacho.bml");
-        let doc = vehicle_document(&mut client, &pack, true, Some(&path), false, None)
+        let doc = vehicle_document(&mut client, &pack, true, Some(&path), false, None, VehicleHudArt::default())
             .unwrap_or_else(|e| panic!("{folder}: {e}"));
         let panel_names = doc.source["nodes"]
             .as_array()
@@ -1384,7 +1400,7 @@ fn p2626_binds_rank_only_for_a_roster_with_authored_glyph_cells() {
     let mut client = Client::open(std::path::Path::new(&path)).unwrap();
     for roster in [false, true] {
         let doc = vehicle_document(&mut client, "p2626", true,
-            Some("gui_/tachometer/nine/tacho.bml"), roster, None).unwrap();
+            Some("gui_/tachometer/nine/tacho.bml"), roster, None, VehicleHudArt::default()).unwrap();
         let rows = doc.source["nodes"].as_array().unwrap();
         let glyph = |id: Option<u32>| {
             id.and_then(|id| rows.iter().find(|r| r["id"] == id))
@@ -1402,7 +1418,7 @@ fn p2626_binds_rank_only_for_a_roster_with_authored_glyph_cells() {
 fn p2626_retains_minimap_decorations_and_localizes_tab_from_the_pack() {
     let path = std::env::var("OPENKART_TEST_P2626_DATA").unwrap();
     let mut client = Client::open(std::path::Path::new(&path)).unwrap();
-    let mut doc = vehicle_document(&mut client, "p2626", true, Some("gui_/tachometer/nine/tacho.bml"), false, None).unwrap();
+    let mut doc = vehicle_document(&mut client, "p2626", true, Some("gui_/tachometer/nine/tacho.bml"), false, None, VehicleHudArt::default()).unwrap();
     doc.bind_pause_text("cn", "cn", |paths| load_bml_xml(&mut client, paths)).unwrap();
     let rows = doc.source["nodes"].as_array().unwrap();
     let row_attr = openkart_race_hud::document::row_attr;

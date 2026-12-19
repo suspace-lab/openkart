@@ -493,6 +493,8 @@ impl WorldScene {
                 path: boot.tachometer.as_deref(),
                 nine_faces: boot.dashboard_faces,
                 manual_dual_boost: boot.manual_dual_boost,
+                item_slot: boot.vehicle_presentation["itemSlotName"].as_str().unwrap_or_default(),
+                boost_gauge: boot.vehicle_presentation["boostGaugeName"].as_str().unwrap_or_default(),
             },
             boot.minimap,
             openkart_race_hud::scene::minimap_marker_tint(None, visuals.kart_paint.map(|paint| paint.primary)),

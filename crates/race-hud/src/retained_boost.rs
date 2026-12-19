@@ -6,8 +6,8 @@ use crate::{update_gauge_pulse, BoostGaugeController};
 use serde_json::Value;
 
 pub const NINE_SOLO_TEMPLATE: &str = "stage_/speedIndiGame/boostGaugeNine.bml";
-const TRANSFORMER_SOLO_TEMPLATE: &str = "stage_/speedIndiGame/boostGaugeTransformer.bml";
-const BASE_SOLO_TEMPLATE: &str = "stage_/speedIndiGame/boostGauge.bml";
+pub(crate) const TRANSFORMER_SOLO_TEMPLATE: &str = "stage_/speedIndiGame/boostGaugeTransformer.bml";
+pub(crate) const BASE_SOLO_TEMPLATE: &str = "stage_/speedIndiGame/boostGauge.bml";
 
 #[derive(Clone)]
 pub struct RetainedNineBoost {
@@ -24,7 +24,7 @@ impl RetainedNineBoost {
         Self::bind_template(source, NINE_SOLO_TEMPLATE, geometry)
     }
 
-    pub(crate) fn bind_template(
+    pub fn bind_template(
         source: &Value,
         template: &str,
         geometry: &[f64],

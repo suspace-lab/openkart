@@ -146,6 +146,8 @@ pub(crate) struct VehicleDashboard<'a> {
     pub path: Option<&'a str>,
     pub nine_faces: Option<[&'static str; 2]>,
     pub manual_dual_boost: bool,
+    pub item_slot: &'a str,
+    pub boost_gauge: &'a str,
 }
 
 struct BoostHud {
