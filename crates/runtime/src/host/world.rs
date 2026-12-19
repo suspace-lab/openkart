@@ -1047,7 +1047,6 @@ impl WorldScene {
             let paints = PaintTable::load(uploader.client);
             let metadata = playback.recorded_metadata();
             let mut bindings = Vec::new();
-            let mut names = Vec::<(u32, String)>::new();
             for (index, (words, player)) in playback.drivers().enumerate() {
                 let recorded = metadata.as_ref().filter(|_| index == 0);
                 let equipment = &player["equipment"];
@@ -1164,9 +1163,6 @@ impl WorldScene {
                 bindings.extend([ghost_actor, owner, 2]);
                 let name = super::ghost::player_name(player)
                     .unwrap_or_else(|| format!("Ghost {}", index + 1));
-                if !names.iter().any(|(_, old)| old == &name) {
-                    names.push((ghost_actor, name.clone()));
-                }
                 let mut sampler = GhostSampler::new(words, playback.time_offset_ms())?;
                 let initial = sampler.sample(0.)?;
                 uploader
@@ -1175,7 +1171,7 @@ impl WorldScene {
                     .map_err(msg)?;
                 let route_owner = uploader
                     .renderer
-                    .ghost_route_owner_create(boot.session, &boot.route_surfaces)
+                    .ghost_route_owner_create(boot.session, &boot.section_surfaces)
                     .map_err(msg)?;
                 if let Err(error) = uploader.renderer.ghost_route_owner_seed(
                     route_owner,
@@ -1208,7 +1204,7 @@ impl WorldScene {
             }
             uploader
                 .renderer
-                .ghost_route_owner_create(boot.session, &boot.route_surfaces)
+                .map_participants(view, &bindings, &[], "[]")
                 .map_err(msg)?;
         }
 

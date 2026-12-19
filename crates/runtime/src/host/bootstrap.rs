@@ -48,7 +48,6 @@ pub struct BootstrappedRace {
     pub max_frame_advance_ms: f64,
     pub road_dust: Vec<RoadDust>,
     pub section_surfaces: Vec<String>,
-    pub route_surfaces: Vec<String>,
     pub single_rear_wheel: bool,
     pub modern_layout: bool,
     pub tachometer: Option<String>,
@@ -3269,7 +3268,6 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
         Some(distance) => Value::from(distance),
         None => Value::Null,
     };
-    let route_surfaces = surfaces.clone();
     let capabilities = json!({
         "surfaces": surfaces,
         "movingRoadId": moving_road_value,
@@ -3309,7 +3307,6 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
         max_frame_advance_ms: a[341],
         road_dust,
         section_surfaces,
-        route_surfaces,
         single_rear_wheel: driver_options.motorcycle
             && json_f64(&mapped["effectSetupSelectorByte"], 1.) == 1.,
         driver_options,

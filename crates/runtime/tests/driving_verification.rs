@@ -1124,7 +1124,8 @@ fn p3563_headless_best_ghost_requires_finish_and_loads_from_local_store() {
         SpeedGrade::Standard,
         1,
         RaceMode::TimeAttack,
-    );
+    )
+    .with_current_physics();
     let mut recorder =
         openkart_runtime::host::ghost::BestRecorder::new(identity.clone(), "village_R01");
     let mut forward = false;

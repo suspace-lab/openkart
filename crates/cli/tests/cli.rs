@@ -66,6 +66,66 @@ fn shown_value(output: &Output) -> serde_yaml::Value {
 }
 
 #[test]
+#[ignore = "requires a desktop GPU and OPENKART_TEST_P3563_DATA"]
+fn desktop_best_ghost_records_and_replays_with_cosmetics() {
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    let temp = TempDir::new("desktop-best-ghost");
+    let capture = |name, ticks, finish_tick| {
+        let image = temp.path().join(name);
+        let mut command = Command::new(env!("CARGO_BIN_EXE_openkart"));
+        command
+            .arg("--config")
+            .arg(temp.path().join("config.yaml"))
+            .args(["run", "--client"])
+            .arg(&data)
+            .args([
+                "--region",
+                "cn",
+                "--track",
+                "village_R01",
+                "--kart",
+                "whiteKnightXUN",
+                "--character",
+                "bazzi",
+                "--skid-mark",
+                "3",
+                "--exhaust",
+                "26",
+                "--tail-light",
+                "partsTailLamp12:2",
+                "--wrap",
+                "partsCoating12:17",
+                "--ghost",
+                "best",
+                "--windowed",
+                "--screenshot",
+            ])
+            .arg(&image)
+            .env("OPENKART_GHOST_DIR", temp.path().join("ghosts"))
+            .env("OPENKART_CAPTURE_TICKS", ticks)
+            .env("OPENKART_CAPTURE_FORWARD", "187")
+            .env_remove("OPENKART_CAPTURE_FINISH");
+        if let Some(tick) = finish_tick {
+            command.env("OPENKART_CAPTURE_FINISH", tick);
+        }
+        let output = command.output().unwrap();
+        assert_ok(&output);
+        assert!(image.metadata().unwrap().len() > 0);
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
+    };
+
+    let first = capture("first.png", "810", Some("790"));
+    assert_eq!(first["new_record"], true);
+    assert_eq!(first["ghost_status"], "saved new best record and ghost");
+    assert!(first["best_ms"].as_u64().is_some_and(|ms| ms > 0));
+
+    let replay = capture("replay.png", "510", None);
+    assert_eq!(replay["ghost_status"], "loaded local best ghost");
+    assert_eq!(replay["best_ms"], first["best_ms"]);
+    assert!(replay["elapsed_ms"].as_u64().is_some_and(|ms| ms > 0));
+}
+
+#[test]
 fn config_path_prints_explicit_config_path() {
     let temp = TempDir::new("path");
     let config = temp.path().join("custom.yaml");
