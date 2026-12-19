@@ -87,14 +87,16 @@ pub enum HudLayer {
     Portrait,
 }
 
-pub fn overlay_layers(instruments: bool, finish: bool) -> Vec<HudLayer> {
+pub fn overlay_layers(instruments: bool, finish: bool, start: bool) -> Vec<HudLayer> {
     let mut layers = Vec::new();
     if finish {
         layers.push(HudLayer::ClassicFinish);
     }
+    if start {
+        layers.push(HudLayer::ClassicStart);
+    }
     if instruments {
         layers.extend([
-            HudLayer::ClassicStart,
             HudLayer::Minimap,
             HudLayer::Boost,
             HudLayer::Portrait,
@@ -254,7 +256,8 @@ mod tests {
             ]
         );
         assert_eq!(retained_layers(0).collect::<Vec<_>>(), [Ui { segment: 0 }]);
-        assert_eq!(overlay_layers(false, true), [HudLayer::ClassicFinish]);
+        assert_eq!(overlay_layers(false, true, false), [HudLayer::ClassicFinish]);
+        assert_eq!(overlay_layers(false, false, true), [HudLayer::ClassicStart]);
     }
 
     #[test]

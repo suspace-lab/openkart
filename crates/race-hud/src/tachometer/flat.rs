@@ -156,6 +156,12 @@ impl Flat {
     fn feature(&self, k: &str) -> bool {
         self.spec.features.get(k) == Some(&true)
     }
+    pub(crate) fn owns_boost(&self) -> bool {
+        self.feature("boostFeatures")
+            && ["indiBoostGauge", "indiBoostMask1", "indiBoostBar"]
+                .iter()
+                .any(|key| self.has(key))
+    }
     fn alarms(&mut self, i: &Input, c: &mut Commands) -> Result<(), String> {
         let now = i.frame_tick_ms;
         for (manual, key, interval) in [
@@ -222,6 +228,8 @@ impl Flat {
             }
         }
         let (warn, refill, cool) = (now < self.warn, now < self.refill, now < self.cool);
+        c.set("crashBg", s.crash);
+        c.set("warnBg", cool);
         for (key, on) in [
             ("playWarnBg", warn),
             ("playCrashBg", cool),

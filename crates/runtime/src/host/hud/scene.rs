@@ -232,11 +232,12 @@ pub(super) fn load_feedback_action(
     name: &str,
 ) -> Option<ClassicAction> {
     let localized = format!("stage_/common/action/{name}@zz.1s");
+    let cn = format!("stage_/common/action/{name}@cn.1s");
     let plain = format!("stage_/common/action/{name}.1s");
     let paths = if name == "wrongway" {
-        [&*plain, &*localized]
+        [&*plain, &*localized, &*cn]
     } else {
-        [&*localized, &*plain]
+        [&*localized, &*cn, &*plain]
     };
     match load_classic_action(renderer, client, session, name, &paths) {
         Ok(action) => Some(action),

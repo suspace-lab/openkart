@@ -122,6 +122,8 @@ struct UiHud {
     minimap_physical: Option<[f64; 4]>,
     classic_rank_list: Option<[f64; 4]>,
     classic_rank_digit: Option<[f64; 4]>,
+    classic_rank_group: Option<u32>,
+    classic_rank_offset: f64,
     logical_size: [f64; 2],
     pack: String,
     stage_path: String,
@@ -204,7 +206,9 @@ impl HudRenderer {
             renderer.prepare_classic_rider_portrait(rider.view, driver.0, driver.1, stamp.time_ms, aa).map_err(msg)?;
             rider.frame = Some(stamp);
         }
-        rider.rect = ui.classic_rank_list.map(|bounds| rider_portrait::bounds(bounds, &ui.layout));
+        rider.rect = ui.classic_rank_list.map(|bounds| {
+            rider_portrait::bounds_with_offset(bounds, &ui.layout, ui.classic_rank_offset)
+        });
         Ok(())
     }
 

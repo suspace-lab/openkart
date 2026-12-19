@@ -49,11 +49,50 @@ const CLIENT_TO_WORLD_TRACK: [f64; 17] = [
     0.0, // sky = false
 ];
 
+fn crt_overlay_pixels(
+    mode: openkart_race_hud::display_filter::DisplayFilter,
+    width: usize,
+    height: usize,
+) -> Vec<u8> {
+    use openkart_race_hud::display_filter::DisplayFilter;
+    let heavy = mode == DisplayFilter::CrtHeavy;
+    let edge_strength = if heavy { 0.52 } else { 0.34 };
+    let scanline_strength = if heavy { 0.15 } else { 0.075 };
+    let mut rgba = Vec::with_capacity(width * height * 4);
+    for y in 0..height {
+        for x in 0..width {
+            let nx = (x as f64 + 0.5) / width as f64 * 2. - 1.;
+            let ny = (y as f64 + 0.5) / height as f64 * 2. - 1.;
+            let radius = (nx * nx + ny * ny).sqrt();
+            let vignette = ((radius - 0.48) / 0.91).clamp(0., 1.).powf(1.7) * edge_strength;
+            let scanline = if y % 3 == 0 { scanline_strength } else { 0. };
+            let (r, g, b, phosphor) = if heavy {
+                match x % 3 {
+                    0 => (255, 0, 0, 0.025),
+                    1 => (0, 255, 0, 0.025),
+                    _ => (0, 0, 255, 0.025),
+                }
+            } else {
+                (0, 0, 0, 0.)
+            };
+            rgba.extend_from_slice(&[
+                r,
+                g,
+                b,
+                ((vignette + scanline + phosphor).min(0.72) * 255.).round() as u8,
+            ]);
+        }
+    }
+    rgba
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct VideoSettings {
     pub antialiasing: AntialiasingMode,
     pub boost_blur: bool,
     pub adaptive_fov: bool,
+    pub z7_head_effect: bool,
+    pub display_filter: openkart_race_hud::display_filter::DisplayFilter,
 }
 
 impl Default for VideoSettings {
@@ -62,6 +101,8 @@ impl Default for VideoSettings {
             antialiasing: AntialiasingMode::Off,
             boost_blur: false,
             adaptive_fov: false,
+            z7_head_effect: true,
+            display_filter: openkart_race_hud::display_filter::DisplayFilter::Off,
         }
     }
 }
@@ -136,6 +177,7 @@ pub struct WorldScene {
     size: [u32; 2],
     clear_color: [f32; 4],
     video: VideoSettings,
+    crt_overlay: Option<u32>,
     has_blur: bool,
     rain_sound: bool,
     diagnostics: bool,
@@ -502,7 +544,7 @@ impl WorldScene {
                 boost_gauge: boot.vehicle_presentation["boostGaugeName"].as_str().unwrap_or_default(),
             },
             boot.minimap,
-            openkart_race_hud::scene::minimap_marker_tint(None, visuals.kart_paint.map(|paint| paint.primary)),
+            openkart_race_hud::scene::minimap_marker_tint(None, visuals.kart_paint.map(|paint| paint.rank)),
             diagnostics,
             ghost_marker,
         )?;
@@ -528,6 +570,7 @@ impl WorldScene {
             size,
             clear_color,
             video,
+            crt_overlay: None,
             has_blur,
             rain_sound: environment.rain,
             diagnostics,
@@ -551,6 +594,41 @@ impl WorldScene {
         let _ = renderer.port_remove(2, self.target);
         self.target = next;
         self.size = size;
+        Ok(())
+    }
+
+    fn append_display_filter_overlay(
+        &mut self,
+        renderer: &mut BevyRenderer,
+        commands: &mut Vec<u32>,
+        bytes: &mut Vec<u8>,
+    ) -> Result<(), RuntimeError> {
+        use openkart_race_hud::display_filter::DisplayFilter;
+        if !matches!(self.video.display_filter, DisplayFilter::Crt | DisplayFilter::CrtHeavy) {
+            return Ok(());
+        }
+        const WIDTH: u32 = 512;
+        const HEIGHT: u32 = 2048;
+        let image = if let Some(image) = self.crt_overlay {
+            image
+        } else {
+            let pixels = crt_overlay_pixels(self.video.display_filter, WIDTH as usize, HEIGHT as usize);
+            let image = renderer.port_image(WIDTH, HEIGHT, &[1001, 1001, 1006, 1006], &pixels, false)?;
+            self.crt_overlay = Some(image);
+            image
+        };
+        let [width, height] = self.size;
+        let quad = openkart_native_ui::quads::encode(
+            [0., 0., f64::from(width), f64::from(height)],
+            [1., 0., 0., 1., 0., 0.],
+            [0., 0., 1., 1.],
+            [1., 1., 1., 1.],
+            [0., 0., f64::from(width), f64::from(height)],
+        ).ok_or_else(|| RuntimeError::from("Invalid CRT overlay geometry"))?;
+        let mut row = [0; 40];
+        row[..5].copy_from_slice(&[12, self.target, image, 1, bytes.len() as u32]);
+        commands.extend_from_slice(&row);
+        bytes.extend_from_slice(&quad);
         Ok(())
     }
 
@@ -604,7 +682,7 @@ impl WorldScene {
             width.into(),
             height.into(),
             0., // use the scene-bound race clip
-            1.0,
+            f64::from(self.video.z7_head_effect),
             f64::from(outline_aa),
             f64::from(self.video.adaptive_fov),
         ];
@@ -670,6 +748,7 @@ impl WorldScene {
                     append_warp_bars(self.target, white_image, self.size, height, &mut commands, &mut bytes)?;
                 }
                 FramePass::Present => {
+                    self.append_display_filter_overlay(renderer, &mut commands, &mut bytes)?;
                     renderer.port_frame(time_ms.max(0.0), &commands, &floats, &bytes, self.target, &semantics, 0)?;
                 }
                 _ => return Err("Normal-race pass has no desktop encoder".into()),
@@ -780,6 +859,10 @@ impl WorldScene {
         let owners = self.diagnostics.then(|| renderer.view_owned_race_resources(self.view));
         let _ = renderer.remove_view(self.view);
         let _ = renderer.port_remove(2, self.target);
+        let crt_overlay = self.crt_overlay.take();
+        if let Some(image) = crt_overlay {
+            let _ = renderer.port_remove(2, image);
+        }
         if let Some(before) = pets_before.filter(|&count| count > 0) {
             eprintln!("capture resident pet release before={before} after={:?}", pet_count(renderer));
         }
@@ -790,7 +873,10 @@ impl WorldScene {
             }
             let released = renderer.view_release_verified(self.view, &scenes, &effects).unwrap_or(false);
             eprintln!("capture race vehicle release owners={} verified={released}", scenes.len());
-            let images = [self.target, white_image.unwrap_or(self.target)];
+            let mut images = vec![self.target, white_image.unwrap_or(self.target)];
+            if let Some(image) = crt_overlay {
+                images.push(image);
+            }
             let images_released = renderer.port_images_released(&images).unwrap_or(false);
             eprintln!("capture normal race frame release view={} images={images:?} verified={}", self.view, released && images_released);
             if let Some(tree) = tree {
@@ -1111,4 +1197,24 @@ fn parent(path: &str) -> Result<&str, String> {
 
 fn msg(err: RuntimeError) -> String {
     err.to_string()
+}
+
+#[cfg(test)]
+mod display_filter_tests {
+    use super::*;
+
+    fn alpha(pixels: &[u8], width: usize, x: usize, y: usize) -> u8 {
+        pixels[(y * width + x) * 4 + 3]
+    }
+
+    #[test]
+    fn crt_overlay_has_center_clearance_and_dark_edges_with_stronger_heavy_mode() {
+        use openkart_race_hud::display_filter::DisplayFilter;
+        let crt = crt_overlay_pixels(DisplayFilter::Crt, 512, 512);
+        let heavy = crt_overlay_pixels(DisplayFilter::CrtHeavy, 512, 512);
+        assert_eq!(alpha(&crt, 512, 256, 256), 0);
+        assert!(alpha(&crt, 512, 0, 0) > 50);
+        assert!(alpha(&heavy, 512, 0, 0) > alpha(&crt, 512, 0, 0));
+        assert!(alpha(&crt, 512, 255, 258) > alpha(&crt, 512, 255, 259));
+    }
 }

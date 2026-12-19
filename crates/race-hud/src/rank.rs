@@ -43,6 +43,13 @@ pub fn arrange<E>(
 
 /// Original stable lap/distance ordering. Input order is the explicit tie breaker.
 pub fn rank_rows(rows: &[(u32, f64, f64)]) -> Vec<(u32, f64, u32)> {
+    rank_rows_with_tie_priority(rows, false)
+}
+
+fn rank_rows_with_tie_priority(
+    rows: &[(u32, f64, f64)],
+    opponents_win_ties: bool,
+) -> Vec<(u32, f64, u32)> {
     let mut order: Vec<usize> = (0..rows.len()).collect();
     order.sort_by(|a, b| {
         let lap = rows[*b].1 - rows[*a].1;
@@ -55,7 +62,14 @@ pub fn rank_rows(rows: &[(u32, f64, f64)]) -> Vec<(u32, f64, u32)> {
                     .partial_cmp(&0.)
                     .unwrap_or(std::cmp::Ordering::Equal)
             } else {
-                a.cmp(b)
+                match (
+                    opponents_win_ties && rows[*a].0 == 0,
+                    opponents_win_ties && rows[*b].0 == 0,
+                ) {
+                    (true, false) => std::cmp::Ordering::Greater,
+                    (false, true) => std::cmp::Ordering::Less,
+                    _ => a.cmp(b),
+                }
             }
         }
     });
@@ -119,6 +133,10 @@ struct Binding {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Observation {
     time_ms: f64,
+    #[serde(default)]
+    opponents_win_ties: bool,
+    #[serde(default)]
+    finish_only: bool,
     participants: Vec<Participant>,
 }
 
@@ -128,11 +146,14 @@ struct Participant {
     id: String,
     distance: f64,
     finished: bool,
+    #[serde(default)]
+    out: bool,
 }
 
 #[derive(Default)]
 pub(crate) struct BoardLayout {
     last_tick: Option<u32>,
+    finish_only: bool,
     y: Vec<f64>,
     painted: Vec<PaintedRow>,
 }
@@ -141,6 +162,7 @@ pub(crate) struct BoardLayout {
 struct PaintedRow {
     rank: u32,
     finished: bool,
+    visible: bool,
     y: f64,
 }
 
@@ -209,6 +231,7 @@ impl Board {
             .participants
             .iter()
             .enumerate()
+            .filter(|(_, sample)| !sample.out)
             .map(|(slot, sample)| (slot as u32, 0., sample.distance))
             .collect();
         let mut rows = vec![
@@ -217,24 +240,49 @@ impl Board {
                 out: false,
                 finished: false
             };
-            entries.len()
+            observation.participants.len()
         ];
-        for (slot, _, rank) in rank_rows(&entries) {
+        for (slot, _, rank) in rank_rows_with_tie_priority(&entries, observation.opponents_win_ties) {
             let index = slot as usize;
             rows[index].rank = f64::from(rank);
             rows[index].finished = observation.participants[index].finished;
         }
+        let active = entries.len() as u32;
+        let mut retired_rank = active;
+        for (index, participant) in observation.participants.iter().enumerate() {
+            if participant.out {
+                retired_rank += 1;
+                rows[index] = Row {
+                    rank: f64::from(retired_rank),
+                    out: true,
+                    finished: participant.finished,
+                };
+            }
+        }
+        let finish_only = observation.finish_only
+            || observation.participants.first().is_some_and(|row| row.finished);
+        let finished = observation.participants.iter().filter(|row| row.finished).count();
         if layout
             .last_tick
-            .is_none_or(|previous| layout_due(layout_time_ms, previous, false, 0, 0))
+            .is_none_or(|previous| {
+                layout.finish_only != finish_only
+                    || layout_due(
+                        layout_time_ms,
+                        previous,
+                        finish_only,
+                        finished,
+                        layout.painted.iter().filter(|row| row.finished).count(),
+                    )
+            })
         {
             layout.y.resize(rows.len(), 0.);
-            for (slot, _, y) in arrange(&rows, false, self.gap, |slot| {
+            for (slot, _, y) in arrange(&rows, finish_only, self.gap, |slot| {
                 Ok::<_, String>(self.rows[slot].height)
             })? {
                 layout.y[slot] = y;
             }
             layout.last_tick = Some(layout_time_ms as u32);
+            layout.finish_only = finish_only;
         }
         let mut frame = BoardFrame {
             local_rank: rows[0].rank as u32,
@@ -247,6 +295,7 @@ impl Board {
             let next = PaintedRow {
                 rank: row.rank as u32,
                 finished: row.finished,
+                visible: !row.out && (!finish_only || row.finished),
                 y: layout.y[index],
             };
             let previous = layout.painted.get(index).filter(|_| !refresh);
@@ -255,7 +304,7 @@ impl Board {
                     frame.patches.push(NodePatch {
                         node,
                         kind: AttributeKind::Visible,
-                        value: "true".into(),
+                        value: next.visible.to_string(),
                     });
                 }
                 if let Some((node, name)) = binding.name.zip(binding.name_text.as_ref()) {
@@ -263,6 +312,15 @@ impl Board {
                         node,
                         kind: AttributeKind::Text,
                         value: name.clone(),
+                    });
+                }
+            }
+            if previous.is_some_and(|old| old.visible != next.visible) {
+                for node in [Some(binding.row), binding.marker].into_iter().flatten() {
+                    frame.patches.push(NodePatch {
+                        node,
+                        kind: AttributeKind::Visible,
+                        value: next.visible.to_string(),
                     });
                 }
             }
@@ -279,19 +337,102 @@ impl Board {
                     value: next.rank.to_string(),
                 });
             }
-            if let Some(node) = binding
-                .name
-                .filter(|_| previous.is_none_or(|row| row.finished != next.finished))
-            {
-                frame.patches.push(NodePatch {
-                    node,
-                    kind: AttributeKind::TextColor2,
-                    value: if next.finished { "blue" } else { "black" }.into(),
-                });
+            if index != 0 {
+                if let Some(node) = binding
+                    .name
+                    .filter(|_| previous.is_none_or(|row| row.finished != next.finished))
+                {
+                    frame.patches.push(NodePatch {
+                        node,
+                        kind: AttributeKind::TextColor2,
+                        value: if next.finished { "blue" } else { "black" }.into(),
+                    });
+                }
             }
             painted.push(next);
         }
         layout.painted = painted;
         Ok(frame)
+    }
+}
+
+#[cfg(test)]
+mod board_tests {
+    use super::*;
+
+    #[test]
+    fn board_preserves_out_rows_and_can_put_opponents_ahead_on_ties() {
+        let board: Board = serde_json::from_value(serde_json::json!({
+            "rows": [
+                {"id":"local", "row":1, "height":20.0, "rank":11},
+                {"id":"opponent", "row":2, "height":20.0, "rank":12},
+                {"id":"retired", "row":3, "height":20.0, "rank":13}
+            ],
+            "gap": 2.0
+        })).unwrap();
+        let observation: Observation = serde_json::from_value(serde_json::json!({
+            "timeMs": 1000.0,
+            "opponentsWinTies": true,
+            "participants": [
+                {"id":"local", "distance":50.0, "finished":false},
+                {"id":"opponent", "distance":50.0, "finished":false},
+                {"id":"retired", "distance":10.0, "finished":false, "out":true}
+            ]
+        })).unwrap();
+        let frame = board.plan(
+            &mut BoardLayout::default(),
+            &observation,
+            1000.0,
+            1000.0,
+            false,
+        ).unwrap();
+        assert_eq!(frame.local_rank, 2);
+        assert_eq!(
+            frame.patches.iter()
+                .filter(|patch| patch.kind == AttributeKind::Visible && patch.value == "false")
+                .map(|patch| patch.node).collect::<Vec<_>>(),
+            vec![3]
+        );
+        assert_eq!(
+            frame.patches.iter()
+                .filter(|patch| patch.kind == AttributeKind::Visible && patch.value == "true")
+                .map(|patch| patch.node).collect::<Vec<_>>(),
+            vec![1, 2]
+        );
+    }
+
+    #[test]
+    fn finished_local_row_uses_finish_only_without_blue_name_tint() {
+        let board: Board = serde_json::from_value(serde_json::json!({
+            "rows": [
+                {"id":"local", "row":1, "height":20.0, "rank":11, "name":21, "nameText":"Driver"},
+                {"id":"opponent", "row":2, "height":20.0, "rank":12, "name":22, "nameText":"Ghost"}
+            ],
+            "gap": 2.0
+        })).unwrap();
+        let observation: Observation = serde_json::from_value(serde_json::json!({
+            "timeMs": 1000.0,
+            "participants": [
+                {"id":"local", "distance":50.0, "finished":true},
+                {"id":"opponent", "distance":60.0, "finished":false}
+            ]
+        })).unwrap();
+        let frame = board.plan(
+            &mut BoardLayout::default(),
+            &observation,
+            1000.0,
+            1000.0,
+            false,
+        ).unwrap();
+        assert_eq!(frame.local_rank, 2);
+        assert_eq!(
+            frame.patches.iter()
+                .filter(|patch| patch.kind == AttributeKind::Visible)
+                .map(|patch| (patch.node, patch.value.as_str())).collect::<Vec<_>>(),
+            vec![(1, "true"), (2, "false")]
+        );
+        assert!(!frame.patches.iter().any(|patch| {
+            patch.node == 21 && patch.kind == AttributeKind::TextColor2
+        }));
     }
 }

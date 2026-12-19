@@ -1,6 +1,8 @@
 use super::*;
 use openkart_race_hud::assets::{resolve, Requirement};
-use openkart_race_hud::document::{build_solo_hud_document_with_vehicle_art, VehicleHudArt};
+use openkart_race_hud::document::{
+    build_solo_hud_document_with_vehicle_art_and_items, VehicleHudArt,
+};
 fn load_bml_xml(
     client: &mut Client<'_>,
     candidates: &[String],
@@ -23,6 +25,29 @@ fn load_bml_xml(
         root
     };
     Ok(Some((path, root)))
+}
+
+fn slot_item_id(path: &str) -> Option<u32> {
+    let file = path.rsplit('/').next()?;
+    let (stem, extension) = file.rsplit_once('.')?;
+    if !matches!(extension.to_ascii_lowercase().as_str(), "png" | "dds" | "tga") {
+        return None;
+    }
+    let digits = stem.strip_prefix("itemd").or_else(|| stem.strip_prefix("item"))?;
+    let id = digits.parse::<u32>().ok()?;
+    (id > 0 && id <= i32::MAX as u32).then_some(id)
+}
+
+fn available_slot_items(client: &mut Client<'_>) -> Result<Vec<u32>, String> {
+    let mut ids = BTreeSet::new();
+    for root in ["item/slot", "item_/slot"] {
+        for path in client.entries_with_prefix(root)? {
+            if let Some(id) = slot_item_id(&path) {
+                ids.insert(id);
+            }
+        }
+    }
+    Ok(ids.into_iter().collect())
 }
 
 fn upload_dashboard_aliases(
@@ -146,8 +171,8 @@ fn resolve_hud_groups(
     for meta in metas {
         let bounds = resolve_node_bounds(
             &geometry,
-            meta.node,
-            &meta.ancestors,
+            meta.bounds_node.as_ref().map_or(meta.node, |(node, _)| *node),
+            meta.bounds_node.as_ref().map_or(meta.ancestors.as_slice(), |(_, ancestors)| ancestors.as_slice()),
             logical_size,
             |id, parent| renderer.ui_tree_rectangle(tree_id, id, parent, "").ok(),
         )
@@ -173,9 +198,10 @@ fn vehicle_document(
     ghost_roster: bool,
     nine_faces: Option<[&str; 2]>,
     art: VehicleHudArt,
+    slot_item_ids: &[u32],
 ) -> Result<openkart_race_hud::document::HudUiDocument, String> {
     let bitmap_baked_labels = client.pause_bitmap_baked_labels();
-    build_solo_hud_document_with_vehicle_art(
+    build_solo_hud_document_with_vehicle_art_and_items(
         pack,
         |paths| {
             let mut loaded = load_bml_xml(client, paths)?;
@@ -198,6 +224,7 @@ fn vehicle_document(
         ghost_roster,
         tachometer,
         art,
+        slot_item_ids,
     )
     .map_err(|err| format!("{pack} HUD template: {err}"))
 }
@@ -213,13 +240,23 @@ pub(super) fn load_ui_hud(
 ) -> Result<UiHud, String> {
     let pack = client.resource_version()?.to_owned();
     let tachometer = vehicle.path;
-    let art = if client.is_p3563() {
+    let art = if client.resource_version()? == "p2626" {
+        VehicleHudArt::p2626(tachometer)
+    } else if client.is_p3563() {
         VehicleHudArt::p3563(tachometer, vehicle.item_slot, vehicle.boost_gauge)
     } else {
         VehicleHudArt::default()
     };
+    let slot_item_ids = available_slot_items(client)?;
     let mut doc = vehicle_document(
-        client, &pack, modern_layout, tachometer, ghost_roster, vehicle.nine_faces, art,
+        client,
+        &pack,
+        modern_layout,
+        tachometer,
+        ghost_roster,
+        vehicle.nine_faces,
+        art,
+        &slot_item_ids,
     )?;
     if diagnostics && client.is_p3563() {
         eprintln!(
@@ -251,13 +288,13 @@ pub(super) fn load_ui_hud(
             renderer,
             client,
             &mut uploaded_images,
-            image.token,
+            &image.token,
             &image.candidates,
         );
         if let Some((_, [w, h])) = resolve(
             image.requirement,
             &pack,
-            image.token,
+            image.token.as_str(),
             &image.candidates.join(" | "),
             result,
         )
@@ -265,12 +302,12 @@ pub(super) fn load_ui_hud(
         {
             assets_map.insert(
                 image.token.to_owned(),
-                json!({"id": image.token, "width": w, "height": h}),
+                json!({"id": image.token.as_str(), "width": w, "height": h}),
             );
         }
     }
     for token in &doc.asset_tokens {
-        if doc.images.iter().any(|image| image.token == token) || assets_map.contains_key(token) {
+        if doc.images.iter().any(|image| image.token.as_str() == token.as_str()) || assets_map.contains_key(token) {
             continue;
         }
         let result =
@@ -370,6 +407,12 @@ pub(super) fn load_ui_hud(
         resolve_hud_node_bounds(renderer, tree_id, doc.pack_nodes.classic_rank,
             &doc.classic_rank_digit_ancestors, doc.logical_size)?
     } else { None };
+    let classic_rank_group = doc.classic_rank_list.as_ref().and_then(|(node, ancestors)| {
+        doc.screen_groups
+            .iter()
+            .find(|meta| meta.node == *node || ancestors.contains(&meta.node))
+            .map(|meta| meta.node)
+    });
     let groups = resolve_hud_groups(
         renderer,
         tree_id,
@@ -436,6 +479,8 @@ pub(super) fn load_ui_hud(
         minimap_physical: None,
         classic_rank_list,
         classic_rank_digit,
+        classic_rank_group,
+        classic_rank_offset: 0.,
         logical_size: doc.logical_size,
         pack,
         stage_path: doc.stage_path,
@@ -720,6 +765,10 @@ impl UiHud {
         self.panels.advance(renderer, plan.dashboard_plays, f64::from(dashboard_clock.1))?;
         let horizontal_by_node: BTreeMap<u32, f64> =
             plan.horizontal_offsets.iter().copied().collect();
+        self.classic_rank_offset = self
+            .classic_rank_group
+            .and_then(|node| horizontal_by_node.get(&node).copied())
+            .unwrap_or(0.);
         let mut node_ids: BTreeSet<u32> = attrs_by_node.keys().copied().collect();
         node_ids.extend(horizontal_by_node.keys().copied());
         if !node_ids.is_empty() {
@@ -1355,7 +1404,7 @@ fn vehicle_dashboard_templates_bind_and_advance() {
     let pack = client.resource_version().unwrap().to_owned();
     for folder in ["ht", "nine", "dual", "v1", "xun"] {
         let path = format!("gui_/tachometer/{folder}/tacho.bml");
-        let doc = vehicle_document(&mut client, &pack, true, Some(&path), false, None, VehicleHudArt::default())
+        let doc = vehicle_document(&mut client, &pack, true, Some(&path), false, None, VehicleHudArt::default(), &[])
             .unwrap_or_else(|e| panic!("{folder}: {e}"));
         let panel_names = doc.source["nodes"]
             .as_array()
@@ -1432,7 +1481,7 @@ fn p2626_binds_rank_only_for_a_roster_with_authored_glyph_cells() {
     let mut client = Client::open(std::path::Path::new(&path)).unwrap();
     for roster in [false, true] {
         let doc = vehicle_document(&mut client, "p2626", true,
-            Some("gui_/tachometer/nine/tacho.bml"), roster, None, VehicleHudArt::default()).unwrap();
+            Some("gui_/tachometer/nine/tacho.bml"), roster, None, VehicleHudArt::default(), &[]).unwrap();
         let rows = doc.source["nodes"].as_array().unwrap();
         let glyph = |id: Option<u32>| {
             id.and_then(|id| rows.iter().find(|r| r["id"] == id))
@@ -1450,7 +1499,7 @@ fn p2626_binds_rank_only_for_a_roster_with_authored_glyph_cells() {
 fn p2626_retains_minimap_decorations_and_localizes_tab_from_the_pack() {
     let path = std::env::var("OPENKART_TEST_P2626_DATA").unwrap();
     let mut client = Client::open(std::path::Path::new(&path)).unwrap();
-    let mut doc = vehicle_document(&mut client, "p2626", true, Some("gui_/tachometer/nine/tacho.bml"), false, None, VehicleHudArt::default()).unwrap();
+    let mut doc = vehicle_document(&mut client, "p2626", true, Some("gui_/tachometer/nine/tacho.bml"), false, None, VehicleHudArt::default(), &[]).unwrap();
     doc.bind_pause_text("cn", "cn", |paths| load_bml_xml(&mut client, paths)).unwrap();
     let rows = doc.source["nodes"].as_array().unwrap();
     let row_attr = openkart_race_hud::document::row_attr;

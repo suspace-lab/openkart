@@ -1900,3 +1900,85 @@ mod retained_paint_tests {
         assert_eq!(fee["args"][2], json!(48.));
     }
 }
+
+#[cfg(test)]
+mod hud_paint_tests {
+    use super::*;
+    const FRAME: [f64; 9] = [800., 600., 800., 600., 1., 0., 0., 0., 0.];
+
+    #[test]
+    fn resetting_blink_button_selects_authored_fifth_image() {
+        let mut world = World::new();
+        let images = (1..=5)
+            .map(|state| (format!("reset_{state}"), json!(format!("image_{state}"))))
+            .collect::<serde_json::Map<_, _>>();
+        let image_sizes = (1..=5)
+            .map(|state| (format!("reset_{state}"), json!([10, 10])))
+            .collect::<serde_json::Map<_, _>>();
+        let handle = crate::tree::create(
+            &mut world,
+            &json!({"root":1,"nodes":[
+                {"id":1,"kind":"Panel","attrs":[["windowRect","0 0 100 100"]],"children":[2],"meta":{}},
+                {"id":2,"kind":"BlinkButton","attrs":[["windowRect","10 10 20 20"],
+                    ["autoLoadImage","reset_"],["hudBlink","true"]],"children":[],
+                    "meta":{"button":true,"hit":0,"images":images,"imageSizes":image_sizes}}
+            ]}).to_string(),
+        ).unwrap();
+        let mut tree = crate::tree::get_mut(&mut world, handle).unwrap();
+        for state in 1..=5 {
+            tree.paint.sources.insert(
+                format!("image_{state}"),
+                Source {
+                    allocation: state,
+                    image: state,
+                    premultiplied: 0,
+                    top_down: true,
+                    w: 10.,
+                    h: 10.,
+                    x: 0.,
+                    y: 0.,
+                    iw: 10.,
+                    ih: 10.,
+                    color: [1.; 4],
+                },
+            );
+        }
+        let frame = advance(&mut world, handle, 0., &FRAME, &[0; 3], &[]).unwrap();
+        assert_eq!(frame[2], 0., "BlinkButton requested a missing image: {frame:?}");
+        let painted = snapshot(&world, handle, frame[1] as u32, 0).unwrap();
+        assert_eq!(painted.batches().len(), 1);
+        assert_eq!(painted.batches()[0].image, 5);
+    }
+
+    #[test]
+    fn hud_skip_paint_suppresses_a_node_until_cleared() {
+        let mut world = World::new();
+        let handle = crate::tree::create(
+            &mut world,
+            &json!({"root":1,"nodes":[{"id":1,"kind":"Panel",
+                "attrs":[["windowRect","0 0 100 100"],["texture","gauge"]],"children":[],
+                "meta":{"images":{"gauge":"gauge"},"imageSizes":{"gauge":[10,10]}}}]}).to_string(),
+        ).unwrap();
+        crate::tree::get_mut(&mut world, handle).unwrap().paint.sources.insert(
+            "gauge".into(),
+            Source {
+                allocation: 1,
+                image: 9,
+                premultiplied: 0,
+                top_down: true,
+                w: 10.,
+                h: 10.,
+                x: 0.,
+                y: 0.,
+                iw: 10.,
+                ih: 10.,
+                color: [1.; 4],
+            },
+        );
+        let frame = advance(&mut world, handle, 0., &FRAME, &[0; 3], &[]).unwrap();
+        assert_eq!(snapshot(&world, handle, frame[1] as u32, 0).unwrap().batches().len(), 1);
+        crate::tree::patch(&mut world, handle, &json!({"nodes":[{"id":1,"attrsPatch":{"hudSkipPaint":"true"}}]}).to_string()).unwrap();
+        let frame = advance(&mut world, handle, 1., &FRAME, &[0; 3], &[]).unwrap();
+        assert!(snapshot(&world, handle, frame[1] as u32, 0).unwrap().batches().is_empty());
+    }
+}

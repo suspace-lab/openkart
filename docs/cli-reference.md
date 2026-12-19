@@ -70,6 +70,12 @@ openkart run --headless --ticks 300 --track YOUR_TRACK
 | `--ticks <N>` | Integer `>= 1` | `300` | Maximum headless ticks, including countdown. Requires `--headless`. |
 | `--screenshot <PATH>` | PNG output path | none | Save the first native GPU frame as PNG, print render diagnostics to stderr, and exit. Conflicts with `--headless`. |
 
+Video settings are configured under `video` in YAML. `z7_head_effect` defaults
+to `true`; set it to `false` to hide the Z7 vehicle head effect. The setting is
+read by desktop rendering and does not affect headless runs.
+`display_filter` accepts `off`, `crt`, or `crt-heavy` and defaults to `off`.
+CRT modes add a full-frame vignette and scanline overlay to desktop rendering.
+
 Behaviour notes:
 
 - If a selector is omitted and absent from the config file, OpenKart uses the

@@ -476,8 +476,12 @@ impl NormalRaceFrame {
             passes.push(FramePass::NativeUi { race_screen });
         }
         passes.push(FramePass::Present);
-        let hud_layers = overlay_layers(instruments, capabilities.race_hud &&
-            finish.is_some_and(|frame| frame.stage == FinishStage::Finish));
+        let hud_layers = overlay_layers(
+            instruments,
+            capabilities.race_hud &&
+                finish.is_some_and(|frame| frame.stage == FinishStage::Finish),
+            actions == ActionWindows::Visible,
+        );
         Self { stage, hud, passes, hud_layers, world: None }
     }
 }

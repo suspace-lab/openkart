@@ -3,7 +3,7 @@
 //! Only fundamental, persistent settings live in the YAML file. One-off run
 //! flags such as `--headless`, `--ticks`, `--search`, and `--json` stay on the
 //! command line. Precedence is always: CLI flags > config file > built-ins.
-pub use openkart_runtime::{AudioConfig, DEFAULT_BGM_VOLUME, DEFAULT_FX_VOLUME};
+pub use openkart_runtime::{AudioConfig, DisplayFilter, DEFAULT_BGM_VOLUME, DEFAULT_FX_VOLUME};
 use openkart_runtime::{ControlsConfig, GhostMode, RaceMode, Region, ResolvedControls, SpeedGrade};
 use serde::{de::Error as _, Deserialize, Deserializer, Serialize, Serializer};
 use std::{
@@ -99,6 +99,8 @@ pub struct VideoConfig {
     pub antialiasing: Antialiasing,
     pub boost_blur: bool,
     pub adaptive_fov: bool,
+    pub z7_head_effect: bool,
+    pub display_filter: DisplayFilter,
 }
 
 impl Default for VideoConfig {
@@ -110,6 +112,8 @@ impl Default for VideoConfig {
             antialiasing: Antialiasing::Off,
             boost_blur: false,
             adaptive_fov: false,
+            z7_head_effect: true,
+            display_filter: DisplayFilter::Off,
         }
     }
 }
@@ -425,6 +429,9 @@ fn validate_video(video: &VideoConfig) -> Result<(), String> {
         return Err(format!(
             "video width and height must not exceed {MAX_WINDOW_SIZE} pixels"
         ));
+    }
+    if video.display_filter == DisplayFilter::Pixel {
+        return Err("video.display_filter currently supports off, crt, and crt-heavy".into());
     }
     Ok(())
 }
@@ -743,6 +750,18 @@ mod tests {
         assert_eq!(resolved.video, VideoConfig::default());
         assert_eq!(resolved.audio, AudioConfig::default());
         assert_eq!(resolved.controls, ResolvedControls::builtin());
+    }
+
+    #[test]
+    fn z7_head_effect_can_be_disabled_in_video_config() {
+        let video: VideoConfig = serde_yaml::from_str("z7_head_effect: false\n").unwrap();
+        assert!(!video.z7_head_effect);
+    }
+
+    #[test]
+    fn crt_filter_modes_are_persistent_video_settings() {
+        let video: VideoConfig = serde_yaml::from_str("display_filter: crt-heavy\n").unwrap();
+        assert_eq!(video.display_filter, DisplayFilter::CrtHeavy);
     }
 
     #[test]
@@ -1170,6 +1189,8 @@ mod tests {
                 antialiasing: Antialiasing::Fxaa,
                 boost_blur: true,
                 adaptive_fov: false,
+                z7_head_effect: false,
+                display_filter: DisplayFilter::Crt,
             },
             audio: AudioConfig {
                 bgm_enabled: true,
@@ -1195,6 +1216,8 @@ mod tests {
         assert!(shown.contains("height: 810"));
         assert!(shown.contains("fullscreen: true"));
         assert!(shown.contains("antialiasing: fxaa"));
+        assert!(shown.contains("z7_head_effect: false"));
+        assert!(shown.contains("display_filter: crt"));
         assert!(shown.contains("audio:"));
         assert!(shown.contains("bgm_volume: 0.5"));
         assert!(shown.contains("road_sound: true"));

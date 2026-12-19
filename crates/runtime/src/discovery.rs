@@ -491,6 +491,7 @@ fn load_item_names(client: &mut Client<'_>, locales: &[String]) -> HashMap<(Stri
 pub struct ActorPaint {
     pub primary: u32,
     pub highlight: u32,
+    pub rank: u32,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -524,6 +525,9 @@ impl PaintTable {
                 ActorPaint {
                     primary: base,
                     highlight: high,
+                    rank: attr(color, "rank")
+                        .and_then(parse_argb)
+                        .unwrap_or(base),
                 },
             );
         }
@@ -900,6 +904,7 @@ mod tests {
                         ("id", "27"),
                         ("base", "255 150 15 18"),
                         ("high", "255 230 0 0"),
+                        ("rank", "255 18 52 86"),
                     ],
                     vec![],
                 ),
@@ -927,6 +932,7 @@ mod tests {
             Some(ActorPaint {
                 primary: 0xffe82706,
                 highlight: 0xffffba00,
+                rank: 0xffe82706,
             })
         );
         assert_eq!(
@@ -934,6 +940,7 @@ mod tests {
             Some(ActorPaint {
                 primary: 0xff960f12,
                 highlight: 0xffe60000,
+                rank: 0xff123456,
             })
         );
         assert_eq!(
@@ -941,6 +948,7 @@ mod tests {
             Some(ActorPaint {
                 primary: 0xffe82706,
                 highlight: 0xffffba00,
+                rank: 0xffe82706,
             })
         );
         assert_eq!(parse_argb("255 232 39 6"), Some(0xffe82706));

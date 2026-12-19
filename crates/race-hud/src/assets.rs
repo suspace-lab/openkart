@@ -102,43 +102,52 @@ pub fn resolve<T>(
 }
 
 pub struct ImageAsset {
-    pub token: &'static str,
+    pub token: String,
     pub candidates: Vec<String>,
     pub requirement: Requirement,
 }
 
 pub fn overlay_images(slot_frame: &str, modern: bool) -> Vec<ImageAsset> {
+    overlay_images_with_items(slot_frame, modern, &[6, 14])
+}
+
+pub fn overlay_images_with_items(
+    slot_frame: &str,
+    modern: bool,
+    item_ids: &[u32],
+) -> Vec<ImageAsset> {
     let mut assets = vec![ImageAsset {
-        token: "openkart_slot_frame",
+        token: "openkart_slot_frame".into(),
         candidates: vec![
             slot_frame.to_owned(),
             slot_frame.replacen("item/", "item_/", 1),
         ],
         requirement: Requirement::Required,
     }];
-    for (token, asset) in [
-        ("openkart_item6", "item6"),
-        ("openkart_item14", "item14"),
-        ("openkart_itemd6", "itemd6"),
-        ("openkart_itemd14", "itemd14"),
-    ] {
-        assets.push(ImageAsset {
-            token,
-            candidates: vec![
-                format!("item/slot/{asset}.png"),
-                format!("item_/slot/{asset}.png"),
-            ],
-            requirement: if modern && asset.starts_with("itemd") {
-                Requirement::Optional
-            } else {
-                Requirement::Required
-            },
-        });
+    let mut ids = std::collections::BTreeSet::from([6, 14]);
+    ids.extend(item_ids.iter().copied().filter(|id| *id > 0));
+    for id in ids {
+        for disabled in [false, true] {
+            let asset = format!("item{}{}", if disabled { "d" } else { "" }, id);
+            let required = id == 6 || id == 14;
+            assets.push(ImageAsset {
+                token: format!("openkart_{asset}"),
+                candidates: ["item/slot", "item_/slot"]
+                    .into_iter()
+                    .flat_map(|root| ["png", "dds", "tga"].map(|ext| format!("{root}/{asset}.{ext}")))
+                    .collect(),
+                requirement: if required && (!modern || !disabled) {
+                    Requirement::Required
+                } else {
+                    Requirement::Optional
+                },
+            });
+        }
     }
     if modern {
         assets.extend([
             ImageAsset {
-                token: "big_num",
+                token: "big_num".into(),
                 candidates: vec![
                     "stage_/speedIndiGame/big_num.png".into(),
                     "stage_/common/big_num.png".into(),
@@ -146,7 +155,7 @@ pub fn overlay_images(slot_frame: &str, modern: bool) -> Vec<ImageAsset> {
                 requirement: Requirement::Required,
             },
             ImageAsset {
-                token: "st",
+                token: "st".into(),
                 candidates: vec!["stage_/speedIndiGame/st.png".into()],
                 requirement: Requirement::Required,
             },
@@ -178,19 +187,19 @@ mod tests {
             let slot = &assets[0];
             let path = &slot.candidates[0];
             let missing =
-                resolve::<()>(slot.requirement, pack, slot.token, path, Ok(None)).unwrap_err();
+                resolve::<()>(slot.requirement, pack, &slot.token, path, Ok(None)).unwrap_err();
             assert_eq!(
                 (
                     missing.pack.as_str(),
                     missing.component.as_str(),
                     missing.path.as_str()
                 ),
-                (pack, slot.token, path.as_str())
+                (pack, slot.token.as_str(), path.as_str())
             );
             let malformed = resolve::<()>(
                 slot.requirement,
                 pack,
-                slot.token,
+                &slot.token,
                 path,
                 Err("truncated image".into()),
             )
@@ -208,5 +217,16 @@ mod tests {
             .unwrap();
             assert!(optional.is_none());
         }
+    }
+
+    #[test]
+    fn arbitrary_item_ids_resolve_normal_and_disabled_slot_textures() {
+        let assets = overlay_images_with_items("item/slot/slot.png", false, &[31]);
+        let normal = assets.iter().find(|asset| asset.token == "openkart_item31").unwrap();
+        let disabled = assets.iter().find(|asset| asset.token == "openkart_itemd31").unwrap();
+        assert!(normal.candidates.contains(&"item/slot/item31.png".into()));
+        assert!(disabled.candidates.contains(&"item_/slot/itemd31.png".into()));
+        assert_eq!(normal.requirement, Requirement::Optional);
+        assert_eq!(disabled.requirement, Requirement::Optional);
     }
 }
