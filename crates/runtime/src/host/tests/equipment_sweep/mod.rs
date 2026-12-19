@@ -776,6 +776,7 @@ fn original_pack_equipment_sweep() -> Result<(), String> {
     {
         return Ok(());
     }
+    let categories = std::env::var("OPENKART_TEST_EQUIPMENT_CATEGORIES").ok();
     let mut report = String::from("# OpenKart 装备全量扫描\n\n");
     report.push_str("范围为桌面单人计时赛与无限氮气。道具赛必杀、队伍配色、联机房间、车手奖励和限时驾照按有意忽略处理。\n\n");
     report.push_str("同一物品在不同原版包分别计数。分类表独有条目按表内 ID 计数。未接入的分类仍枚举全量物品、属性和可定位资源。\n\n");
@@ -874,6 +875,12 @@ fn original_pack_equipment_sweep() -> Result<(), String> {
         let stock_rider = read_actor_texture(&mut client, rider_root, stock_paint, false)?;
         let mut counts = [0usize; 6];
         for ((category, id), mut item) in std::mem::take(&mut inventory.items) {
+            if categories
+                .as_ref()
+                .is_some_and(|list| !list.split(',').any(|name| name.trim() == category))
+            {
+                continue;
+            }
             // Linked records in the resolver must see the full ItemTable; the
             // inventory map holds expectations only.
             let mut result = ResultRow::default();
@@ -924,6 +931,7 @@ fn original_pack_equipment_sweep() -> Result<(), String> {
                     "enchant" => "factory",
                     "tuneEnginePatch" | "tuneHandle" | "tuneWheel" | "tuneSupportKit" => "classic",
                     "partsBoosterEffect12" | "partsCoating12" | "partsTailLamp12" => "xun",
+                    "partsCoating" | "partsTailLamp" => "v1",
                     "xunSkill" | "exceedType" => "xun",
                     category if part_slot(category).is_some() => {
                         if category.ends_with("12") {

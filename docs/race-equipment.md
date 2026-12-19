@@ -350,7 +350,8 @@ The scan writes `openkart-equipment-sweep.md` in the system temporary directory 
 category, item ID and issue. Ranges represent consecutive IDs with that finding.
 The test allows resolved findings to disappear and fails on new findings or
 unclassified keys. An optional `OPENKART_TEST_EQUIPMENT_LEDGER` file records
-observed issue IDs for review.
+observed issue IDs for review. Set `OPENKART_TEST_EQUIPMENT_CATEGORIES` to a
+comma-separated list of ItemTable tags to rerun only those categories.
 
 The physics comparison uses the configuration words sent to the simulation.
 The visual comparison checks decoded stock paint, skid and pet texture inputs,
