@@ -227,7 +227,6 @@ pub enum AudioEvent {
 pub struct AudioDirector {
     race_generation: Option<u32>,
     prev_countdown_step: u32,
-    prev_phase: u32,
     prev_lap: u32,
     prev_finished: bool,
     prev_drifting: bool,
@@ -260,18 +259,15 @@ impl AudioDirector {
             events.push(AudioEvent::WrongWay(frame.wrong_way_since.is_some()));
             self.wrong_way_since = frame.wrong_way_since;
         }
-        if frame.countdown_step > self.prev_countdown_step {
-            let previous = self.prev_countdown_step;
-            let current = frame.countdown_step;
-            if previous < 3 && (1..=3).contains(&current) {
-                events.push(AudioEvent::CountdownBeep);
-            }
-            if current >= 4 && !self.go_played {
-                events.push(AudioEvent::CountdownGo);
-                self.go_played = true;
-            }
+        // The lifecycle uses step 1 for preparation and steps 2–4 for 3/2/1.
+        // Step 4 is retained when the race is released into phase 2.
+        if frame.phase == 1
+            && (2..=4).contains(&frame.countdown_step)
+            && frame.countdown_step > self.prev_countdown_step
+        {
+            events.push(AudioEvent::CountdownBeep);
         }
-        if frame.phase >= 2 && self.prev_phase <= 1 && !self.go_played {
+        if frame.phase == 2 && frame.countdown_step == 4 && !self.go_played {
             events.push(AudioEvent::CountdownGo);
             self.go_played = true;
         }
@@ -308,7 +304,6 @@ impl AudioDirector {
             }
         }
         self.prev_countdown_step = frame.countdown_step;
-        self.prev_phase = frame.phase;
         self.prev_lap = frame.lap;
         self.prev_finished = frame.finished;
         self.prev_drifting = frame.drifting;
@@ -1753,7 +1748,80 @@ mod tests {
     }
 
     #[test]
-    fn director_emits_countdown_lap_finish_drift_and_collision_edges() {
+    fn countdown_audio_matches_shared_lifecycle_hud_and_release() {
+        use openkart_race_hud::presentation::CountdownDisplay;
+        use openkart_renderer::HeadlessRaceHost;
+
+        for skip_intro in [false, true] {
+            let mut host = HeadlessRaceHost::new();
+            let session = host.simulation_begin().unwrap();
+            let race = host
+                .race_lifecycle_create(session, &[0.], skip_intro)
+                .unwrap();
+            let mut director = AudioDirector::default();
+            let go = if skip_intro { 13_000 } else { 17_000 };
+
+            for time in [
+                go - 7_000,
+                go - 6_000,
+                go - 3_001,
+                go - 3_000,
+                go - 2_001,
+                go - 2_000,
+                go - 1_001,
+                go - 1_000,
+                go - 1,
+                go,
+                go + 1,
+            ]
+            .into_iter()
+            .filter(|&time| !skip_intro || time >= go - 3_000)
+            {
+                let now = f64::from(time);
+                let reply = host
+                    .race_lifecycle_command(session, race, 2, &[now, 1., 1., 3., 3.])
+                    .unwrap();
+                let obs = FrameObservation {
+                    time_ms: now,
+                    phase: reply[1] as u32,
+                    countdown_step: reply[2] as u32,
+                    lap: 1,
+                    ..FrameObservation::default()
+                };
+                let display =
+                    CountdownDisplay::from_lifecycle(obs.phase, obs.countdown_step, reply[3], now);
+                let frame = AudioFrame::from_observation(&obs, 3);
+                let actions = &reply[16..];
+                let cue = match go - time {
+                    remaining @ (3_000 | 2_000 | 1_000) => {
+                        assert!(display.visible);
+                        assert_eq!(display.seconds_remaining, remaining as u32 / 1_000);
+                        assert!(actions
+                            .chunks_exact(5)
+                            .any(|a| a[0] == 4. && a[1] == f64::from(display.seconds_remaining)));
+                        Some(AudioEvent::CountdownBeep)
+                    }
+                    0 => {
+                        assert!(!display.visible);
+                        assert_eq!(obs.phase, 2);
+                        assert_eq!(display.scene_start(now, 3_200.), Some(now - 3_000.));
+                        assert!(actions.chunks_exact(5).any(|a| a[0] == 6. && a[1] == now));
+                        Some(AudioEvent::CountdownGo)
+                    }
+                    _ => None,
+                };
+                assert_eq!(
+                    director.frame(&frame),
+                    cue.into_iter().collect::<Vec<_>>(),
+                    "skip_intro={skip_intro}, effective time={time}",
+                );
+                assert!(director.frame(&frame).is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn director_emits_lap_finish_drift_and_collision_edges() {
         let mut director = AudioDirector::default();
         let frame = |step: u32, phase: u32| AudioFrame {
             countdown_step: step,
@@ -1762,21 +1830,7 @@ mod tests {
             lap: 1,
             ..AudioFrame::default()
         };
-        assert!(director.frame(&frame(0, 1)).is_empty());
-        assert_eq!(
-            director.frame(&frame(1, 1)),
-            vec![AudioEvent::CountdownBeep]
-        );
-        assert_eq!(
-            director.frame(&frame(2, 1)),
-            vec![AudioEvent::CountdownBeep]
-        );
-        assert_eq!(
-            director.frame(&frame(3, 1)),
-            vec![AudioEvent::CountdownBeep]
-        );
         assert_eq!(director.frame(&frame(4, 2)), vec![AudioEvent::CountdownGo]);
-        assert!(director.frame(&frame(4, 2)).is_empty());
 
         let mut lap2 = frame(4, 2);
         lap2.lap = 2;
@@ -1822,7 +1876,7 @@ mod tests {
         frame.reset = true;
         assert_eq!(director.frame(&frame), [AudioEvent::Reset]);
         frame.race_generation += 1;
-        frame.countdown_step = 1;
+        frame.countdown_step = 4;
         frame.phase = 1;
         assert_eq!(
             director.frame(&frame),
@@ -1833,9 +1887,9 @@ mod tests {
             ]
         );
         frame.reset = false;
-        frame.countdown_step = 4;
         frame.phase = 2;
         assert_eq!(director.frame(&frame), [AudioEvent::CountdownGo]);
+        assert!(director.frame(&frame).is_empty());
     }
 
     #[test]
