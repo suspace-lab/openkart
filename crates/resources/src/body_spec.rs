@@ -87,7 +87,16 @@ pub fn body_spec(
         ("driftGaugeFactor", 0.),
         ("chargeAntiCollideBalance", 1.),
     ] {
-        out.insert(name.into(), rounded(number(name, fallback)?).into());
+        // The authored BodyParam spells the first letter of this field in
+        // uppercase, while the checked-in stock tables use the normalized
+        // lower-case JSON key. Accept both forms and prefer the authored name.
+        let value =
+            if name == "driftGaguePreservePercent" && attr("DriftGaguePreservePercent").is_some() {
+                number("DriftGaguePreservePercent", fallback)?
+            } else {
+                number(name, fallback)?
+            };
+        out.insert(name.into(), rounded(value).into());
     }
     for (name, fallback) in [
         ("draftTick", 0.),
@@ -150,7 +159,11 @@ pub fn body_spec(
     }
     for (name, input, base) in [
         ("driftLeanFactor", "DriftLeanFactor", 0.07),
-        ("steerLeanFactor", "SteerLeanFactor", 0.01),
+        (
+            "steerLeanFactor",
+            "SteerLeanFactor",
+            field("steerLeanFactor")?,
+        ),
         (
             "transAccelFactor",
             "TransAccelFactor",
@@ -281,4 +294,48 @@ pub fn body_spec(
         out.insert(name.into(), 0.into());
     }
     Ok(Value::Object(out))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn authored_attribute_aliases_and_baseline_fields_reach_the_spec() {
+        let attributes = json!({
+            "attributes": [
+                {"name": "DriftGaguePreservePercent", "value": "0.5"},
+                {"name": "driftGaguePreservePercent", "value": "0.25"},
+                {"name": "SteerLeanFactor", "value": "0.002"}
+            ]
+        });
+        let baseline = json!({
+            "mass": 100.0,
+            "airFriction": 3.0,
+            "dragFactor": 0.75,
+            "backwardAccel": 1725.0,
+            "gripBrake": 2070.0,
+            "slipBrake": 1415.0,
+            "maxSteerDeg": 10.0,
+            "steerConstraint": 22.25,
+            "frontGripFactor": 5.0,
+            "rearGripFactor": 5.0,
+            "driftTrigFactor": 0.2,
+            "driftTrigTime": 0.2,
+            "driftSlipFactor": 0.2,
+            "driftEscapeForce": 2600.0,
+            "cornerDrawFactor": 0.18,
+            "forwardAccel": 2150.0,
+            "transAccelFactor": 1.5,
+            "boostAccelFactor": 1.5,
+            "driftLeanFactor": 0.07,
+            "driftMaxGauge": 4300.0,
+            "normalBoosterTime": 3000.0,
+            "teamBoosterTime": 4500.0,
+            "steerLeanFactor": 0.0015
+        });
+        let result = body_spec(&attributes["attributes"], &baseline, false, false).unwrap();
+        assert_eq!(result["driftGaguePreservePercent"], json!(0.5));
+        assert_eq!(result["steerLeanFactor"], json!(f64::from(0.0035_f32)));
+    }
 }

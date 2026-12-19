@@ -12,6 +12,8 @@ pub(crate) mod layout;
 use layout::{kart_word, mode_word, step_word, Flag, RuntimeField};
 #[cfg(test)]
 mod capability_tests;
+#[cfg(feature = "test-fixtures")]
+mod driving_probe;
 mod rail_and_ground;
 #[cfg(feature = "app-world")]
 pub(crate) mod read;
@@ -148,6 +150,8 @@ pub(crate) fn fresh_kart() -> Kart {
         drift_infinite: None,
     }
 }
+#[cfg(feature = "test-fixtures")]
+pub use driving_probe::{simulate_driving_probe, DrivingProbe};
 #[cfg(feature = "app-world")]
 #[derive(bevy_ecs::prelude::Component)]
 pub struct KartColumns {

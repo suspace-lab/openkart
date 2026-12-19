@@ -33,3 +33,4 @@ fs2 = "0.4.3"
 
 [dev-dependencies]
 openkart-renderer = { path = "../renderer", features = ["test-fixtures"] }
+openkart-simulation = { path = "../simulation", features = ["test-fixtures"] }

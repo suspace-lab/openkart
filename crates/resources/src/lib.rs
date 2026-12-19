@@ -7,6 +7,7 @@ pub mod body_spec;
 pub mod image_codecs;
 mod object_parser;
 pub mod occurrence_value;
+pub mod parameter_wiring;
 pub mod parameters;
 pub mod reader;
 pub mod road;
