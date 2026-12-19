@@ -716,8 +716,8 @@ fn read_audio(client: &mut Client<'_>, path: &str, issues: &mut Vec<String>) -> 
     }
 }
 
-mod decode;
 mod course;
+mod decode;
 use decode::decode_clip;
 
 fn load_clip(
@@ -2171,7 +2171,7 @@ mod tests {
         for frame in 1..=81 {
             let wall_delta = if frame == 1 { 25_000. } else { 100. };
             let step = presentation.stage_frame(true, wall_delta, budget).unwrap();
-            assert_eq!(step, 100.);
+            assert_eq!(step, if frame == 1 { 500. } else { 100. });
             // A failed surface submission retries the staged pose and uses no extra time.
             assert!(presentation.stage_frame(true, wall_delta, budget).is_none());
             now += step;

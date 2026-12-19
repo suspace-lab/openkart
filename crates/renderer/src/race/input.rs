@@ -80,7 +80,7 @@ impl Default for Input {
     fn default() -> Self {
         Self {
             state: [0.; 15],
-            restore_opposite: true,
+            restore_opposite: false,
             touch_auto_boost: false,
             touch_boost_consumed: false,
         }
@@ -99,7 +99,8 @@ impl Input {
         }
         let (ready, safe) = driver.kernel().physics(|phase| {
             let feedback = openkart_simulation::app_runtime::physics::DrivingFeedback::from_kart(
-                phase.values(), phase.flags(),
+                phase.values(),
+                phase.flags(),
             );
             Ok((feedback.small_boost_ready, feedback.small_boost_auto_safe))
         })?;
@@ -356,7 +357,6 @@ mod steering_release {
     #[test]
     fn default_profile_clears_only_the_matching_direction() {
         let mut input = Input::default();
-        input.command(10, &[0.]).unwrap();
         input.command(12, &[0., 1.]).unwrap();
         input.command(12, &[1., 1.]).unwrap();
         let released = input.command(12, &[1., 0.]).unwrap();
@@ -364,8 +364,9 @@ mod steering_release {
     }
 
     #[test]
-    fn an_unset_owner_keeps_the_published_release() {
+    fn later_profile_keeps_the_published_release_when_no_opposite_key_is_held() {
         let mut input = Input::default();
+        input.command(10, &[1.]).unwrap();
         input.command(12, &[0., 1.]).unwrap();
         input.command(12, &[1., 1.]).unwrap();
         let released = input.command(12, &[1., 0.]).unwrap();

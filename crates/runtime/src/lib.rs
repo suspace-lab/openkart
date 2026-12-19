@@ -20,15 +20,20 @@ pub use options::{
 };
 
 use openkart_renderer::HeadlessRaceHost;
-use openkart_resources::{parameters::legacy_stock::P872Stock, parse_model, parse_track, AssetGraph};
+use openkart_resources::{
+    parameters::legacy_stock::P872Stock, parse_model, parse_track, AssetGraph,
+};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use std::{fs::File, io::Read, path::{Path, PathBuf}};
+use std::{
+    fs::File,
+    io::Read,
+    path::{Path, PathBuf},
+};
 
 const TICK_MS: u32 = 16;
 const MAX_STOCK_BYTES: u64 = 4 * 1024 * 1024;
 const P872_BASELINE_WARNING: &str = "P872 is using local BodyParam and the shared speed baseline; exact stock values may differ. Ghosts and best records are disabled. Supply matching authorized JSON with --p872-stock.";
-
 
 pub struct Race {
     region: Region,
@@ -114,12 +119,7 @@ pub(crate) struct VisualAsset {
 }
 
 impl VisualAsset {
-    fn new(
-        graph: AssetGraph,
-        path: String,
-        bytes: &[u8],
-        absence_authoritative: bool,
-    ) -> Self {
+    fn new(graph: AssetGraph, path: String, bytes: &[u8], absence_authoritative: bool) -> Self {
         Self {
             graph,
             path,
@@ -208,7 +208,9 @@ impl Race {
         region: Region,
         equipment: Option<RaceEquipmentSelection>,
     ) -> Result<Self, String> {
-        Self::load_with_race_inputs(directory, track, kart, character, options, region, equipment, None)
+        Self::load_with_race_inputs(
+            directory, track, kart, character, options, region, equipment, None,
+        )
     }
 
     /// Loads optional, user-supplied P872 stock rows for this race.
@@ -232,9 +234,17 @@ impl Race {
         };
         let laps = options.laps;
         // The optional exact track model stem preserves the ordinary course default.
-        let (track_id, variant) = track.split_once(':').map_or((track, None), |(id, variant)| (id, Some(variant)));
-        let kart_id = kart.strip_prefix("kart/").or_else(|| kart.strip_prefix("kart_/")).unwrap_or(kart);
-        for id in [Some(track_id), variant, Some(kart_id), Some(character)].into_iter().flatten() {
+        let (track_id, variant) = track
+            .split_once(':')
+            .map_or((track, None), |(id, variant)| (id, Some(variant)));
+        let kart_id = kart
+            .strip_prefix("kart/")
+            .or_else(|| kart.strip_prefix("kart_/"))
+            .unwrap_or(kart);
+        for id in [Some(track_id), variant, Some(kart_id), Some(character)]
+            .into_iter()
+            .flatten()
+        {
             if id.is_empty()
                 || !id
                     .bytes()
@@ -259,32 +269,51 @@ impl Race {
         let mut layout = client.resource_version()?.to_owned();
         let selector = options.speed.speed_type();
         let p872_stock_speed = layout == "p872" && (1..=4).contains(&selector);
-        let p872_stock = if let Some(path) = p872_stock_path {
-            if !p872_stock_speed {
-                return Err("--p872-stock requires a P872 pack and beginner, l3, l2 or l1 speed".into());
+        if p872_stock_path.is_some() && !p872_stock_speed {
+            return Err(
+                "--p872-stock requires a P872 pack and beginner, l3, l2 or l1 speed".into(),
+            );
+        }
+        let identity = if p872_stock_speed {
+            if let Some(row) = &equipment {
+                Some((row.item_id, row.internal_id.clone()))
+            } else {
+                host::bootstrap::kart_item_identity(&mut client, kart_id)?
             }
+        } else {
+            None
+        };
+        let mut external_p872_stock = None;
+        if let Some(path) = p872_stock_path {
             let read = |error: String| format!("{}: {error}", path.display());
             let file = File::open(path).map_err(|error| read(error.to_string()))?;
             let mut bytes = Vec::new();
-            file.take(MAX_STOCK_BYTES + 1).read_to_end(&mut bytes)
+            file.take(MAX_STOCK_BYTES + 1)
+                .read_to_end(&mut bytes)
                 .map_err(|error| read(error.to_string()))?;
             if bytes.len() as u64 > MAX_STOCK_BYTES {
                 return Err(read("P872 stock file exceeds 4 MiB".into()));
             }
             let table = P872Stock::parse(&bytes).map_err(read)?;
-            let identity = if let Some(equipment) = &equipment {
-                Some((equipment.item_id, equipment.internal_id.clone()))
-            } else {
-                host::bootstrap::kart_item_identity(&mut client, kart_id)?
-            };
-            let fields = identity.and_then(|(id, model)| table.fields_for(id, &model, selector));
-            if fields.is_some() {
-                layout = format!("p872-stock-{}-{:x}", client.region(), Sha256::digest(&bytes));
+            external_p872_stock = identity
+                .as_ref()
+                .and_then(|(id, model)| table.fields_for(*id, model, selector));
+            if external_p872_stock.is_some() {
+                layout = format!(
+                    "p872-stock-{}-{:x}",
+                    client.region(),
+                    Sha256::digest(&bytes)
+                );
             }
-            fields
-        } else {
-            None
-        };
+        }
+        let embedded_p872_stock = identity
+            .as_ref()
+            .map(|(id, model)| {
+                openkart_resources::parameters::legacy_stock::p872_fields(*id, model, selector)
+            })
+            .transpose()?
+            .flatten();
+        let p872_stock = external_p872_stock.or(embedded_p872_stock);
         let p872_baseline = p872_stock_speed && p872_stock.is_none();
         if p872_baseline {
             if matches!(options.ghost, GhostMode::Path(_)) {
@@ -303,8 +332,8 @@ impl Race {
             competition.admit(path, playback, false)?;
         }
         let track_read = client.read_track(track)?;
-        let track_asset = parse_track(&track_read.bytes)
-            .map_err(|err| format!("{}: {err}", track_read.path))?;
+        let track_asset =
+            parse_track(&track_read.bytes).map_err(|err| format!("{}: {err}", track_read.path))?;
         let (kart_path, kart_bytes) = client.read_kart(kart)?;
         let kart_asset =
             parse_model(&kart_bytes, "model").map_err(|err| format!("{kart_path}: {err}"))?;
@@ -316,12 +345,19 @@ impl Race {
         } else {
             competition.load_best()?
         };
-        let previous_best_ms = competition_best.as_ref().map(|best| best.best_time_ms() as f64);
+        let previous_best_ms = competition_best
+            .as_ref()
+            .map(|best| best.best_time_ms() as f64);
         let (ghost, ghost_playback) = match &options.ghost {
             GhostMode::Off => (
                 GhostStatus {
                     mode: "off".into(),
-                    status: if p872_baseline { "disabled for P872 client baseline" } else { "off" }.into(),
+                    status: if p872_baseline {
+                        "disabled for P872 client baseline"
+                    } else {
+                        "off"
+                    }
+                    .into(),
                     track: None,
                     best_time_ms: None,
                     samples: None,
@@ -334,10 +370,10 @@ impl Race {
                 (status, playback)
             }
             GhostMode::Path(path) => {
-                let playback = explicit_playback.ok_or_else(|| {
-                    format!("{}: ghost playback was not loaded", path.display())
-                })?;
-                let status = host::ghost::status_for_playback(path.display().to_string(), &playback);
+                let playback = explicit_playback
+                    .ok_or_else(|| format!("{}: ghost playback was not loaded", path.display()))?;
+                let status =
+                    host::ghost::status_for_playback(path.display().to_string(), &playback);
                 (status, Some(playback))
             }
         };

@@ -10,8 +10,8 @@ use crate::{
 };
 use openkart_renderer::{race_vehicle::RoadDust, resources::ResourceAsset, DriverActorOptions};
 use openkart_resources::{
-    binary_xml, parameters, resource_number, road, text_xml,
-    track_admission, track_config, track_summary, vehicle, AssetGraph, Reader,
+    binary_xml, parameters, resource_number, road, text_xml, track_admission, track_config,
+    track_summary, vehicle, AssetGraph, Reader,
 };
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -41,8 +41,10 @@ pub struct BootstrappedRace {
     pub driver_options: DriverActorOptions,
     pub vehicle_presentation: Value,
     pub engine_grade: u16,
+    pub driving_grade: u16,
     pub normal_booster_ms: f64,
     pub charger_ms: f64,
+    pub max_frame_advance_ms: f64,
     pub road_dust: Vec<RoadDust>,
     pub section_surfaces: Vec<String>,
     pub single_rear_wheel: bool,
@@ -73,6 +75,89 @@ fn json_f64(value: &Value, fallback: f64) -> f64 {
     resource_number(value)
         .filter(|v| v.is_finite())
         .unwrap_or(fallback)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct KartDrivingIdentity {
+    driving_grade: f64,
+    input_profile: Option<&'static str>,
+}
+
+fn kart_driving_identity(
+    resource_version: &str,
+    item_id: Option<u16>,
+    internal_id: Option<&str>,
+    engine_grade: f64,
+) -> Result<KartDrivingIdentity, String> {
+    let mut result = KartDrivingIdentity {
+        driving_grade: engine_grade,
+        input_profile: None,
+    };
+    if resource_version != "p3553" {
+        return Ok(result);
+    }
+    let Some(item_id) = item_id else {
+        return Ok(result);
+    };
+    let expected = match item_id {
+        433 => Some(("mantis2", true)),
+        447 => Some(("patrolBoat", true)),
+        416 => Some(("jewelKart1", false)),
+        417 => Some(("jewelKart2", false)),
+        418 => Some(("sedric1", false)),
+        419 => Some(("stinger1", false)),
+        1234 => Some(("jewelKart1R", false)),
+        _ => None,
+    };
+    let Some((expected_internal_id, ht_plus)) = expected else {
+        return Ok(result);
+    };
+    if engine_grade != 3.0
+        || !internal_id.is_some_and(|name| name.eq_ignore_ascii_case(expected_internal_id))
+    {
+        return Err(format!(
+            "frozen Z7 vehicle identity mismatch for item {item_id}: expected {expected_internal_id} grade 3, found {:?} grade {engine_grade}",
+            internal_id
+        ));
+    }
+    if ht_plus {
+        result.driving_grade = 5.0;
+    } else {
+        result.input_profile = Some("default");
+    }
+    Ok(result)
+}
+
+fn legacy_time_attack_profile(
+    resource_version: &str,
+    driving_grade: f64,
+    input_profile: &str,
+) -> Option<&'static str> {
+    match resource_version {
+        "p872" => Some("p872"),
+        "p2626" => Some("p2626"),
+        _ if driving_grade == 4.0 || driving_grade == 5.0 => Some("p1616"),
+        _ if input_profile == "p1141" => Some("p1141"),
+        _ => None,
+    }
+}
+
+fn legacy_time_attack_selector(profile: &str, speed: SpeedGrade) -> Option<u8> {
+    if profile == "p872" {
+        return match speed {
+            SpeedGrade::Beginner => Some(1),
+            SpeedGrade::L3 => Some(2),
+            SpeedGrade::L2 => Some(3),
+            SpeedGrade::L1 => Some(4),
+            _ => None,
+        };
+    }
+    match speed {
+        SpeedGrade::S1 => Some(0),
+        SpeedGrade::S2 => Some(1),
+        SpeedGrade::S3 => Some(2),
+        _ => None,
+    }
 }
 
 fn vec3(value: &Value) -> [f64; 3] {
@@ -147,7 +232,10 @@ fn route_normalize(v: [f64; 3]) -> [f64; 3] {
 
 fn project_section_distance(position: [f64; 3], section: &Value) -> f64 {
     let f = f32_round;
-    let frames = section["frames"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+    let frames = section["frames"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
     if frames.is_empty() {
         return 0.0;
     }
@@ -168,10 +256,11 @@ fn project_section_distance(position: [f64; 3], section: &Value) -> f64 {
     let mut distance = 0.0;
     let mut index = 0usize;
     while index + 1 < end {
-        distance = f(distance + f(route_distance(
-            frame_position(&frames[index]),
-            frame_position(&frames[index + 1]),
-        )));
+        distance = f(distance
+            + f(route_distance(
+                frame_position(&frames[index]),
+                frame_position(&frames[index + 1]),
+            )));
         index += 1;
     }
     let local = if end == frames.len() {
@@ -180,10 +269,7 @@ fn project_section_distance(position: [f64; 3], section: &Value) -> f64 {
             frame_forward(&frames[index]),
         )
     } else {
-        let edge = route_sub(
-            frame_position(&frames[end]),
-            frame_position(&frames[index]),
-        );
+        let edge = route_sub(frame_position(&frames[end]), frame_position(&frames[index]));
         if route_len(edge) > 0.10000000149011612 {
             let local = route_dot(
                 route_sub(position, frame_position(&frames[index])),
@@ -284,10 +370,7 @@ fn load_rail_config(client: &mut Client<'_>, track_root: &str) -> Result<Option<
         return Ok(None);
     };
     let root = parse_xml_bytes(&path, &bytes)?;
-    Ok(Some(track_config::run(
-        "rail",
-        &json!({"root": root}),
-    )?))
+    Ok(Some(track_config::run("rail", &json!({"root": root}))?))
 }
 
 fn rail_row(rail_config: &Option<Value>, id: &str) -> Result<[f64; 4], String> {
@@ -296,10 +379,7 @@ fn rail_row(rail_config: &Option<Value>, id: &str) -> Result<[f64; 4], String> {
             "track rail descriptor \"{id}\" requires the shared rail configuration table"
         ));
     };
-    let selected = track_config::run(
-        "selectRail",
-        &json!({"config": config, "id": id}),
-    )?;
+    let selected = track_config::run("selectRail", &json!({"config": config, "id": id}))?;
     // Reference `selectRailConfig`: use the matched record when present, else
     // fall back to `config.defaultConfig` authored by `parseRailConfig`.
     let record = if let Some(index) = selected["index"].as_u64() {
@@ -423,7 +503,11 @@ pub(crate) fn parse_pack_table_root(path: &str, bytes: &[u8]) -> Result<Value, S
     let body = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
     if body.starts_with(&[0xFF, 0xFE]) {
         return text_xml(body)
-            .and_then(|doc| doc.get("root").cloned().ok_or_else(|| "missing XML root".into()))
+            .and_then(|doc| {
+                doc.get("root")
+                    .cloned()
+                    .ok_or_else(|| "missing XML root".into())
+            })
             .map_err(|err| format!("{path}: {err}"));
     }
     let start = body
@@ -432,8 +516,7 @@ pub(crate) fn parse_pack_table_root(path: &str, bytes: &[u8]) -> Result<Value, S
         .map(|index| &body[index..])
         .unwrap_or(body);
     if start.starts_with(b"<?xml") || start.starts_with(b"<") {
-        return openkart_resources::text_archive_xml(body)
-            .map_err(|err| format!("{path}: {err}"));
+        return openkart_resources::text_archive_xml(body).map_err(|err| format!("{path}: {err}"));
     }
     let mut reader = Reader::new(bytes, 4_000_000);
     let root = binary_xml(&mut reader).map_err(|err| format!("{path}: {err}"))?;
@@ -452,7 +535,10 @@ pub(crate) fn table_attr<'a>(node: &'a Value, name: &str) -> Option<&'a str> {
 /// Resolves the pack item identity `(kartId, internalId)` for a kart asset id
 /// from the pack's authoritative item table, matching the reference legacy
 /// stock lookup contract.
-pub(crate) fn kart_item_identity(client: &mut Client<'_>, kart: &str) -> Result<Option<(u16, String)>, String> {
+pub(crate) fn kart_item_identity(
+    client: &mut Client<'_>,
+    kart: &str,
+) -> Result<Option<(u16, String)>, String> {
     let region = client.pack_region().to_ascii_lowercase();
     let mut candidates = Vec::new();
     for root in ["etc_", "etc"] {
@@ -491,8 +577,7 @@ pub(crate) fn kart_item_identity(client: &mut Client<'_>, kart: &str) -> Result<
             if !name.eq_ignore_ascii_case(kart) {
                 continue;
             }
-            let Some(id) = table_attr(node, "id")
-                .and_then(|id| id.trim().parse::<u16>().ok())
+            let Some(id) = table_attr(node, "id").and_then(|id| id.trim().parse::<u16>().ok())
             else {
                 return Err(format!(
                     "{candidate}: kart \"{kart}\" has no valid numeric item id"
@@ -612,11 +697,16 @@ fn read_scene_client_matrix<E: RaceEngine>(
         return Ok(matrix);
     }
     let words = engine
-        .simulation_scene_resource(session, scene, 0, &[node_count as f64, f64::from(node), 0.0, 0.0])
+        .simulation_scene_resource(
+            session,
+            scene,
+            0,
+            &[node_count as f64, f64::from(node), 0.0, 0.0],
+        )
         .map_err(|err| err.to_string())?;
-    let matrix: [f64; 16] = words
-        .try_into()
-        .map_err(|_| format!("scene {scene} node {node} did not return a 16-float client matrix"))?;
+    let matrix: [f64; 16] = words.try_into().map_err(|_| {
+        format!("scene {scene} node {node} did not return a 16-float client matrix")
+    })?;
     cache.insert(node, matrix);
     Ok(matrix)
 }
@@ -629,7 +719,12 @@ fn read_scene_client_bounds<E: RaceEngine>(
     node: u32,
 ) -> Result<[f64; 7], String> {
     let words = engine
-        .simulation_scene_resource(session, scene, 2, &[node_count as f64, f64::from(node), 0.0, 0.0])
+        .simulation_scene_resource(
+            session,
+            scene,
+            2,
+            &[node_count as f64, f64::from(node), 0.0, 0.0],
+        )
         .map_err(|err| err.to_string())?;
     words
         .try_into()
@@ -672,7 +767,10 @@ fn step_scene_at<E: RaceEngine>(
 }
 
 fn map_event_texture_roots(
-    client: &mut Client<'_>, graph: &AssetGraph, events: &[Value], directories: &[String],
+    client: &mut Client<'_>,
+    graph: &AssetGraph,
+    events: &[Value],
+    directories: &[String],
     absence_authoritative: bool,
 ) -> Result<Vec<u16>, String> {
     use track_summary::{EventTextureObservation, EventTextureStatus as Status};
@@ -1004,9 +1102,7 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
             road_dust.push(RoadDust::from_declaration(road_dust.len(), road_node));
         }
         let id = intern_road(surface, movable, rail);
-        let aux = if tri["auxiliaryDirection"].is_object()
-            || tri["auxiliaryDirection"].is_array()
-        {
+        let aux = if tri["auxiliaryDirection"].is_object() || tri["auxiliaryDirection"].is_array() {
             vec3(&tri["auxiliaryDirection"])
         } else {
             [0.0, 1.0, 0.0]
@@ -1112,7 +1208,10 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
     };
 
     for section in sections_json {
-        let frames = section["frames"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+        let frames = section["frames"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
         let frame_start = frame_words.len() / 9;
         for frame in frames {
             frame_words.extend_from_slice(&vec3(&frame["position"]));
@@ -1171,7 +1270,19 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
         .and_then(|equipment| equipment.engine_grade.map(f64::from))
         .or(grade)
         .unwrap_or(0.0);
-    let p872_physics = engine_grade <= 3.0;
+    let kart_identity = if let Some(equipment) = equipment {
+        Some((equipment.item_id, equipment.internal_id.clone()))
+    } else {
+        kart_item_identity(client, kart_id)?
+    };
+    let driving_identity = kart_driving_identity(
+        resource_version,
+        kart_identity.as_ref().map(|(id, _)| *id),
+        kart_identity.as_ref().map(|(_, name)| name.as_str()),
+        engine_grade,
+    )?;
+    let driving_grade = driving_identity.driving_grade;
+    let p872_physics = driving_grade <= 3.0;
     let route_start = if route["start"].is_object() {
         route["start"].clone()
     } else {
@@ -1215,7 +1326,12 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
     let spawn_right = track_right_axis(spawn_forward, spawn_up);
     let mut spawn_position = vec3(&start_pose["position"]);
     // Ray-snap spawn position downward onto the authored road collision surface.
-    if let Some(hit_y) = raycast_down_road(&road_verts, spawn_position[0], spawn_position[1] + 10.0, spawn_position[2]) {
+    if let Some(hit_y) = raycast_down_road(
+        &road_verts,
+        spawn_position[0],
+        spawn_position[1] + 10.0,
+        spawn_position[2],
+    ) {
         spawn_position[1] = f32_round(hit_y);
     }
 
@@ -1244,13 +1360,24 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
     let tachometer_type = presentation["tachometerType"].as_str().unwrap_or_default();
     let tachometer_name = presentation["tachometerName"].as_str().unwrap_or_default();
     let tachometer = openkart_race_hud::tachometer::template(
-        tachometer_type, tachometer_name, engine_grade as u16,
+        tachometer_type,
+        tachometer_name,
+        driving_grade as u16,
     );
     let dashboard_faces = (tachometer_type == "NineTacho")
         .then(|| openkart_race_hud::tachometer::nine_face_textures(tachometer_name))
         .flatten();
     let (baseline_channel, baseline_speed) = speed.baseline_channel_in(client.region());
     let grade = engine_grade;
+    let baseline_input_profile = driving_identity.input_profile.unwrap_or_else(|| {
+        if driving_grade == 3.0 {
+            "p1141"
+        } else if driving_grade > 3.0 {
+            "p1141-later"
+        } else {
+            "default"
+        }
+    });
     let resolved = parameters::apply(
         "staticDriverParameters",
         &json!({
@@ -1259,17 +1386,50 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
             "version": baseline_channel,
             "speedType": baseline_speed,
             "engineGrade": grade,
-            "drivingGrade": grade,
+            "drivingGrade": driving_grade,
+            "inputProfile": driving_identity.input_profile,
             "resourceVersion": resource_version,
-            "sharedStartTime": grade == 3.0,
+            "sharedStartTime": driving_grade == 3.0,
         }),
     )?;
     let mut spec = resolved["spec"].clone();
+    if let Some(profile) =
+        legacy_time_attack_profile(resource_version, driving_grade, baseline_input_profile)
+    {
+        if let (Some(selector), Some((id, internal_id))) = (
+            legacy_time_attack_selector(profile, speed),
+            kart_identity.as_ref(),
+        ) {
+            if profile != "p872" {
+                if let Some(fields) = parameters::legacy_stock::legacy_time_attack_fields(
+                    profile,
+                    *id,
+                    internal_id,
+                    selector,
+                )? {
+                    spec.as_object_mut()
+                        .ok_or("missing vehicle parameter object")?
+                        .extend(fields);
+                }
+            }
+        }
+    }
+    if resource_version == "p872"
+        && legacy_time_attack_selector("p872", speed).is_some()
+        && p872_stock.is_none()
+    {
+        spec["teamBoosterTime"] = 3000.into();
+    }
     if let Some(fields) = p872_stock {
-        spec.as_object_mut().ok_or("missing vehicle parameter object")?.extend(fields.clone());
+        spec.as_object_mut()
+            .ok_or("missing vehicle parameter object")?
+            .extend(fields.clone());
     }
     if let Some(row) = equipment.filter(|_| param_tree["body"]["name"].as_str().is_none()) {
-        return Err(format!("kart item {} has no authored BodyParam", row.item_id));
+        return Err(format!(
+            "kart item {} has no authored BodyParam",
+            row.item_id
+        ));
     }
     let stock_exceed = spec["defaultExceedType"].as_f64();
     let (source, stock_wave) = match stock_exceed {
@@ -1294,12 +1454,26 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
     } else {
         None
     };
-    let stock_kart = equipment.map(|row| (row.item_id, row.internal_id.as_str()))
-        .or_else(|| stock_catalog.as_ref().map(|(id, model)| (*id, model.as_str())));
+    let stock_kart = equipment
+        .map(|row| (row.item_id, row.internal_id.as_str()))
+        .or_else(|| {
+            stock_catalog
+                .as_ref()
+                .map(|(id, model)| (*id, model.as_str()))
+        });
     spec = parameters::prepare_speed_equipment_for_kart(
-        spec, &param_tree["body"]["attributes"], equipment.map(|row| &row.build), source, equipment_mode, stock_kart,
+        spec,
+        &param_tree["body"]["attributes"],
+        equipment.map(|row| &row.build),
+        source,
+        equipment_mode,
+        stock_kart,
     )?;
-    if let Some(wave) = stock_wave.filter(|_| presentation["exceedWaveType"].as_str().is_none_or(str::is_empty)) {
+    if let Some(wave) = stock_wave.filter(|_| {
+        presentation["exceedWaveType"]
+            .as_str()
+            .is_none_or(str::is_empty)
+    }) {
         presentation["exceedWaveType"] = wave.into();
     }
     if let Some(equipment) = equipment {
@@ -1314,7 +1488,8 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
             "parameters": spec,
             "presentation": presentation,
             "engineGrade": grade,
-            "drivingGrade": grade,
+            "drivingGrade": driving_grade,
+            "inputProfile": driving_identity.input_profile,
             "resourceVersion": resource_version,
         }),
     )?;
@@ -1473,7 +1648,11 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
 
     let matrix_only = if let Some(directories) = track_textures {
         map_event_texture_roots(
-            client, track_graph, admitted_events, directories, track_absence_authoritative,
+            client,
+            track_graph,
+            admitted_events,
+            directories,
+            track_absence_authoritative,
         )?
     } else {
         Vec::new()
@@ -1524,8 +1703,10 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
         None
     };
     if !dynamic_capacities.is_empty() {
-        let capacity_words: Vec<f64> =
-            dynamic_capacities.iter().map(|count| f64::from(*count)).collect();
+        let capacity_words: Vec<f64> = dynamic_capacities
+            .iter()
+            .map(|count| f64::from(*count))
+            .collect();
         engine
             .simulation_write(session, 7, 0, 0, 0, &capacity_words)
             .map_err(|err| err.to_string())?;
@@ -1550,7 +1731,9 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
         for node in collision_nodes {
             if let (Some(index), Some(object)) = (
                 node["index"].as_u64(),
-                node["object"].as_u64().and_then(|id| u16::try_from(id).ok()),
+                node["object"]
+                    .as_u64()
+                    .and_then(|id| u16::try_from(id).ok()),
             ) {
                 mesh_to_object.insert(index as usize, object);
             }
@@ -1561,7 +1744,11 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
                 continue;
             };
             let entry = moving_vertex_table.entry(mesh).or_default();
-            for row in group["vertices"].as_array().map(Vec::as_slice).unwrap_or(&[]) {
+            for row in group["vertices"]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or(&[])
+            {
                 let Some(pair) = row.as_array().filter(|p| p.len() == 2) else {
                     continue;
                 };
@@ -1582,7 +1769,8 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
         for (index, triangle) in deferred_triangles.iter().enumerate() {
             let mesh_idx = triangle["mesh"]
                 .as_u64()
-                .ok_or("moving road triangle missing mesh index")? as usize;
+                .ok_or("moving road triangle missing mesh index")?
+                as usize;
             let object_id = mesh_to_object
                 .get(&mesh_idx)
                 .copied()
@@ -1599,7 +1787,8 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
             for corner in 0..3 {
                 let v_idx = indices[corner]
                     .as_u64()
-                    .ok_or("moving road triangle index invalid")? as usize;
+                    .ok_or("moving road triangle index invalid")?
+                    as usize;
                 let vertex = verts.get(&v_idx).copied().ok_or_else(|| {
                     format!("moving road mesh {mesh_idx} missing local vertex {v_idx}")
                 })?;
@@ -1622,7 +1811,8 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
             let a = dynamic_point(local_tri[0], &matrix);
             let b = dynamic_point(local_tri[1], &matrix);
             let c = dynamic_point(local_tri[2], &matrix);
-            let normal = obstacle_triangle_normal(a, b, c).unwrap_or_else(|| vec3(&triangle["normal"]));
+            let normal =
+                obstacle_triangle_normal(a, b, c).unwrap_or_else(|| vec3(&triangle["normal"]));
             let center = dynamic_centroid(a, b, c);
             let base = index * 18;
             geometry[base..base + 3].copy_from_slice(&a);
@@ -1670,7 +1860,10 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
         let root_bounds =
             read_scene_client_bounds(engine, session, track_scene, track_scene_nodes, root_node)?;
         let radius = obstacle_radius_from_bounds(&root_bounds);
-        let bindings = admission["bindings"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+        let bindings = admission["bindings"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
         let count = bindings.len();
         let vel_factor = json_f64(&admission["velFactor"], 1.0);
         let press_mode = match admission["pressMode"].as_str() {
@@ -1685,8 +1878,7 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
         let mut center_sum = [0.0; 3];
         for (index, binding) in bindings.iter().enumerate() {
             let binding_obj = object_id_field(binding, "nodeObjectId", "obstacle binding")?;
-            let node_id =
-                require_scene_node(&object_to_node, binding_obj, "obstacle binding")?;
+            let node_id = require_scene_node(&object_to_node, binding_obj, "obstacle binding")?;
             let local_a = vec3(&binding["localA"]);
             let local_b = vec3(&binding["localB"]);
             let local_c = vec3(&binding["localC"]);
@@ -1696,7 +1888,10 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
                 .chain(&local_c)
                 .any(|v| !v.is_finite())
             {
-                return Err(format!("obstacle {} local vertex is not finite", obstacle["name"]));
+                return Err(format!(
+                    "obstacle {} local vertex is not finite",
+                    obstacle["name"]
+                ));
             }
             let local_base = index * 9;
             local[local_base..local_base + 3].copy_from_slice(&local_a);
@@ -1715,7 +1910,8 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
             let a = dynamic_point(local_a, &matrix);
             let b = dynamic_point(local_b, &matrix);
             let c = dynamic_point(local_c, &matrix);
-            let normal = obstacle_triangle_normal(a, b, c).unwrap_or_else(|| vec3(&binding["normal"]));
+            let normal =
+                obstacle_triangle_normal(a, b, c).unwrap_or_else(|| vec3(&binding["normal"]));
             let motion = vec3(&binding["motion"]);
             let tri_center = dynamic_centroid(a, b, c);
             for axis in 0..3 {
@@ -1745,7 +1941,12 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
             engine,
             session,
             "dynamic_bind_scene",
-            &[f64::from(id), f64::from(track_scene), f64::from(root_node), 1.0],
+            &[
+                f64::from(id),
+                f64::from(track_scene),
+                f64::from(root_node),
+                1.0,
+            ],
         )?;
         if count > 0 {
             engine
@@ -1852,7 +2053,10 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
     a[293] = if team_mode { 1.0 } else { 0.0 }; // TEAM_BOOSTER
     a[294] = 0.0; // SLIP_MODE_DRAG
     a[295] = 0.0; // SLIP_MODE
-    a[296] = if mapped["instantWallChargeGradual"].as_bool().unwrap_or(false) {
+    a[296] = if mapped["instantWallChargeGradual"]
+        .as_bool()
+        .unwrap_or(false)
+    {
         1.0
     } else {
         0.0
@@ -1920,7 +2124,12 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
     } else {
         0.0
     }; // classic physics
-    a[341] = 100.0; // maxElapsedMs
+    let max_elapsed_ms = if mapped["p872Physics"].as_bool().unwrap_or(false) {
+        1000.0
+    } else {
+        500.0
+    };
+    a[341] = max_elapsed_ms;
     a[342] = if matches!(mapped["inputProfile"].as_str(), Some("p1141" | "classic")) {
         1.0
     } else {
@@ -1934,10 +2143,7 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
     } else {
         0.0
     };
-    a[344] = if mapped["speedGaugeUsesDraftTick"]
-        .as_bool()
-        .unwrap_or(false)
-    {
+    a[344] = if mapped["speedGaugeUsesDraftTick"].as_bool().unwrap_or(false) {
         1.0
     } else {
         0.0
@@ -1985,14 +2191,16 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
     let race = engine
         .race_lifecycle_create(session, previous_best_ms.as_slice(), skip_intro)
         .map_err(|err| err.to_string())?;
+    let restore_opposite = matches!(
+        mapped["inputProfile"].as_str(),
+        Some("p1141" | "p1141-later")
+    );
+    engine
+        .race_input_command(session, race, 10, &[f64::from(restore_opposite)])
+        .map_err(|err| err.to_string())?;
     if equipment.is_some() {
         engine
-            .race_lifecycle_command(
-                session,
-                race,
-                openkart_renderer::RESTRICT_RACE_RECORDS,
-                &[],
-            )
+            .race_lifecycle_command(session, race, openkart_renderer::RESTRICT_RACE_RECORDS, &[])
             .map_err(|err| err.to_string())?;
     }
 
@@ -2188,10 +2396,15 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
     }
     let event_row_count = event_rows.len() / 5;
     let (dual_auto, dual_auto_arm) = super::race_equipment::dual_boost_policy(
-        mode, grade, modern_layout, kart_id, equipment.map(|row| row.item_id),
+        mode,
+        driving_grade,
+        modern_layout,
+        kart_id,
+        equipment.map(|row| row.item_id),
     );
     let mut packet = Vec::with_capacity(43 + (rail_rows.len() + event_row_count) * 5);
-    let obstacle_packet_handle = configured_obstacles.map_or(-1.0, |(snapshot, _, _)| f64::from(snapshot));
+    let obstacle_packet_handle =
+        configured_obstacles.map_or(-1.0, |(snapshot, _, _)| f64::from(snapshot));
     // [0..4]: actor=0, obstacle=snapshot|-1, poseRevision=0, checkFramerate=0
     packet.extend_from_slice(&[0.0, obstacle_packet_handle, 0.0, 0.0]);
     // Outer driver packet (38 header words + rail_rows * 5)
@@ -2214,12 +2427,23 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
         f64::from(dual_auto),
         0.0, // teamGaugeQueueLen
         0.0, // teamGaugeQueueHead
-        1.0, 1.0, 1.0, // visualScaleA
-        0.0, 0.0, // visualScaleTransitionAnchor
-        1.0, 1.0, 1.0, // eventScalePrimary
-        1.0, 1.0, 1.0, // eventScaleSecondary
-        1.0, 1.0, 1.0, // eventScaleTarget
-        1.0, 1.0, 1.0, // eventScaleStart
+        1.0,
+        1.0,
+        1.0, // visualScaleA
+        0.0,
+        0.0, // visualScaleTransitionAnchor
+        1.0,
+        1.0,
+        1.0, // eventScalePrimary
+        1.0,
+        1.0,
+        1.0, // eventScaleSecondary
+        1.0,
+        1.0,
+        1.0, // eventScaleTarget
+        1.0,
+        1.0,
+        1.0, // eventScaleStart
         0.0, // scaleResetPending
         rail_rows.len() as f64,
         event_row_count as f64,
@@ -2269,11 +2493,17 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
         || map_item_count > 0;
     let (pet, flying_pet) = equipment.map_or((None, None), |equipment| {
         let display = parameters::race_pet_presentation(
-            equipment.pet.is_some(), equipment.flying_pet.is_some(), true, true,
+            equipment.pet.is_some(),
+            equipment.flying_pet.is_some(),
+            true,
+            true,
         );
         (
             equipment.pet.clone().filter(|_| display.rider_pet),
-            equipment.flying_pet.clone().filter(|_| display.flying_follower),
+            equipment
+                .flying_pet
+                .clone()
+                .filter(|_| display.flying_follower),
         )
     });
 
@@ -2284,11 +2514,14 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
         minimap,
         vehicle_presentation: presentation,
         engine_grade: grade as u16,
+        driving_grade: driving_grade as u16,
         normal_booster_ms: a[309],
         charger_ms: a[324],
+        max_frame_advance_ms: a[341],
         road_dust,
         section_surfaces,
-        single_rear_wheel: driver_options.motorcycle && json_f64(&mapped["effectSetupSelectorByte"], 1.) == 1.,
+        single_rear_wheel: driver_options.motorcycle
+            && json_f64(&mapped["effectSetupSelectorByte"], 1.) == 1.,
         driver_options,
         modern_layout,
         tachometer,
@@ -2413,4 +2646,81 @@ mod tests {
         assert!(rail_row(&Some(missing_default), "donarispeed").is_err());
     }
 
+    #[test]
+    fn frozen_z7_vehicle_identities_restore_ht_plus_and_sr_driving_behavior() {
+        assert_eq!(
+            kart_driving_identity("p3553", Some(433), Some("mantis2"), 3.0).unwrap(),
+            KartDrivingIdentity {
+                driving_grade: 5.0,
+                input_profile: None
+            },
+        );
+        assert_eq!(
+            kart_driving_identity("p3553", Some(447), Some("patrolBoat"), 3.0).unwrap(),
+            KartDrivingIdentity {
+                driving_grade: 5.0,
+                input_profile: None
+            },
+        );
+        assert_eq!(
+            kart_driving_identity("p3553", Some(416), Some("jewelKart1"), 3.0).unwrap(),
+            KartDrivingIdentity {
+                driving_grade: 3.0,
+                input_profile: Some("default")
+            },
+        );
+        assert_eq!(
+            kart_driving_identity("p3553", Some(1234), Some("jewelKart1R"), 3.0).unwrap(),
+            KartDrivingIdentity {
+                driving_grade: 3.0,
+                input_profile: Some("default")
+            },
+        );
+        assert!(kart_driving_identity("p3553", Some(433), Some("wrongModel"), 3.0).is_err());
+        assert!(kart_driving_identity("p3553", Some(447), Some("patrolBoat"), 2.0).is_err());
+        assert_eq!(
+            kart_driving_identity("p2626", Some(433), Some("mantis2"), 3.0)
+                .unwrap()
+                .driving_grade,
+            3.0,
+        );
+    }
+
+    #[test]
+    fn legacy_stock_selection_matches_time_attack_grade_channels() {
+        assert_eq!(
+            legacy_time_attack_profile("p872", 1.0, "default"),
+            Some("p872")
+        );
+        assert_eq!(
+            legacy_time_attack_profile("p2626", 3.0, "p1141"),
+            Some("p2626")
+        );
+        assert_eq!(
+            legacy_time_attack_profile("p3553", 5.0, "p1141-later"),
+            Some("p1616")
+        );
+        assert_eq!(
+            legacy_time_attack_profile("p3553", 3.0, "p1141"),
+            Some("p1141")
+        );
+        assert_eq!(legacy_time_attack_profile("p3553", 3.0, "default"), None);
+        assert_eq!(
+            legacy_time_attack_selector("p872", SpeedGrade::Beginner),
+            Some(1)
+        );
+        assert_eq!(legacy_time_attack_selector("p872", SpeedGrade::L1), Some(4));
+        assert_eq!(
+            legacy_time_attack_selector("p1616", SpeedGrade::S1),
+            Some(0)
+        );
+        assert_eq!(
+            legacy_time_attack_selector("p1616", SpeedGrade::S3),
+            Some(2)
+        );
+        assert_eq!(
+            legacy_time_attack_selector("p1616", SpeedGrade::Infinite),
+            None
+        );
+    }
 }

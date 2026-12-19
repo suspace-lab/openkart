@@ -1,15 +1,17 @@
 //! Keyboard binding configuration and W3C UI Events key-name resolution.
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 pub use winit::keyboard::KeyCode;
 
-pub const ACTIONS: [&str; 7] = [
+pub const ACTIONS: [&str; 9] = [
     "accelerate",
     "brake",
     "left",
     "right",
     "drift",
     "boost",
+    "reorder",
+    "instant",
     "reset",
 ];
 pub const DEFAULT_PROFILE_NAME: &str = "default";
@@ -237,7 +239,7 @@ impl KeyBinding {
     }
 }
 
-/// A user-authored profile may set any subset of the seven driving actions.
+/// A user-authored profile may set any subset of the eight driving actions.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct RawControlProfile {
@@ -247,6 +249,8 @@ pub struct RawControlProfile {
     pub right: Option<KeyBinding>,
     pub drift: Option<KeyBinding>,
     pub boost: Option<KeyBinding>,
+    pub reorder: Option<KeyBinding>,
+    pub instant: Option<KeyBinding>,
     pub reset: Option<KeyBinding>,
 }
 
@@ -260,6 +264,8 @@ impl RawControlProfile {
             "right" => &mut self.right,
             "drift" => &mut self.drift,
             "boost" => &mut self.boost,
+            "reorder" => &mut self.reorder,
+            "instant" => &mut self.instant,
             "reset" => &mut self.reset,
             _ => return false,
         };
@@ -298,6 +304,8 @@ impl ControlsConfig {
                     right: Some(profile.right),
                     drift: Some(profile.drift),
                     boost: Some(profile.boost),
+                    reorder: Some(profile.reorder),
+                    instant: Some(profile.instant),
                     reset: Some(profile.reset),
                 },
             );
@@ -323,6 +331,8 @@ pub struct ControlProfile {
     pub right: KeyBinding,
     pub drift: KeyBinding,
     pub boost: KeyBinding,
+    pub reorder: KeyBinding,
+    pub instant: KeyBinding,
     pub reset: KeyBinding,
 }
 
@@ -335,6 +345,8 @@ impl ControlProfile {
             "right" => &self.right,
             "drift" => &self.drift,
             "boost" => &self.boost,
+            "reorder" => &self.reorder,
+            "instant" => &self.instant,
             "reset" => &self.reset,
             _ => &self.accelerate,
         }
@@ -348,6 +360,8 @@ impl ControlProfile {
             "right" => self.right = binding,
             "drift" => self.drift = binding,
             "boost" => self.boost = binding,
+            "reorder" => self.reorder = binding,
+            "instant" => self.instant = binding,
             "reset" => self.reset = binding,
             _ => {}
         }
@@ -355,12 +369,18 @@ impl ControlProfile {
 
     pub fn default_profile() -> Self {
         Self {
-            accelerate: KeyBinding::Single("ArrowUp".into()),
-            brake: KeyBinding::Single("ArrowDown".into()),
-            left: KeyBinding::Single("ArrowLeft".into()),
-            right: KeyBinding::Single("ArrowRight".into()),
-            drift: KeyBinding::List(vec!["ShiftLeft".into(), "ShiftRight".into()]),
-            boost: KeyBinding::List(vec!["ControlLeft".into(), "ControlRight".into()]),
+            accelerate: KeyBinding::List(vec!["ArrowUp".into(), "KeyO".into()]),
+            brake: KeyBinding::List(vec!["ArrowDown".into(), "KeyL".into()]),
+            left: KeyBinding::List(vec!["ArrowLeft".into(), "KeyK".into()]),
+            right: KeyBinding::List(vec!["ArrowRight".into(), "Semicolon".into()]),
+            drift: KeyBinding::List(vec!["ShiftLeft".into(), "ShiftRight".into(), "KeyW".into()]),
+            boost: KeyBinding::List(vec![
+                "ControlLeft".into(),
+                "ControlRight".into(),
+                "KeyA".into(),
+            ]),
+            reorder: KeyBinding::List(vec!["AltRight".into(), "KeyS".into()]),
+            instant: KeyBinding::List(vec!["Space".into(), "KeyX".into()]),
             reset: KeyBinding::Single("KeyR".into()),
         }
     }
@@ -373,6 +393,8 @@ impl ControlProfile {
             right: KeyBinding::Single("KeyD".into()),
             drift: KeyBinding::List(vec!["ShiftLeft".into(), "ShiftRight".into()]),
             boost: KeyBinding::Single("Space".into()),
+            reorder: KeyBinding::Single("AltRight".into()),
+            instant: KeyBinding::Single("KeyX".into()),
             reset: KeyBinding::Single("KeyR".into()),
         }
     }
@@ -430,6 +452,7 @@ impl ResolvedControls {
                 let canonical = canonicalize_binding(name, action, binding)?;
                 profile.set(action, canonical);
             }
+            ControlBindings::from_profile_named(&profile, name)?;
             profiles.insert(name.to_owned(), profile);
         }
         let active = config.active.trim();
@@ -485,6 +508,8 @@ fn raw_binding<'a>(raw: &'a RawControlProfile, action: &str) -> Option<&'a KeyBi
         "right" => raw.right.as_ref(),
         "drift" => raw.drift.as_ref(),
         "boost" => raw.boost.as_ref(),
+        "reorder" => raw.reorder.as_ref(),
+        "instant" => raw.instant.as_ref(),
         "reset" => raw.reset.as_ref(),
         _ => None,
     }
@@ -498,6 +523,8 @@ pub struct ControlBindings {
     pub right: HashSet<KeyCode>,
     pub drift: HashSet<KeyCode>,
     pub boost: HashSet<KeyCode>,
+    pub reorder: HashSet<KeyCode>,
+    pub instant: HashSet<KeyCode>,
     pub reset: HashSet<KeyCode>,
 }
 
@@ -509,9 +536,13 @@ impl Default for ControlBindings {
 
 impl ControlBindings {
     pub fn from_profile(profile: &ControlProfile) -> Result<Self, String> {
+        Self::from_profile_named(profile, "selected")
+    }
+
+    fn from_profile_named(profile: &ControlProfile, profile_name: &str) -> Result<Self, String> {
         let set = |action: &str| -> Result<HashSet<KeyCode>, String> {
             let binding = profile.binding(action);
-            let canonical = canonicalize_binding("", action, binding)?;
+            let canonical = canonicalize_binding(profile_name, action, binding)?;
             let keys = match canonical {
                 KeyBinding::Single(name) => vec![name],
                 KeyBinding::List(names) => names,
@@ -524,15 +555,38 @@ impl ControlBindings {
                 })
                 .collect()
         };
-        Ok(Self {
+        let bindings = Self {
             accelerate: set("accelerate")?,
             brake: set("brake")?,
             left: set("left")?,
             right: set("right")?,
             drift: set("drift")?,
             boost: set("boost")?,
+            reorder: set("reorder")?,
+            instant: set("instant")?,
             reset: set("reset")?,
-        })
+        };
+        let mut claimed = HashMap::<KeyCode, &str>::new();
+        for (action, keys) in [
+            ("accelerate", &bindings.accelerate),
+            ("brake", &bindings.brake),
+            ("left", &bindings.left),
+            ("right", &bindings.right),
+            ("drift", &bindings.drift),
+            ("boost", &bindings.boost),
+            ("reorder", &bindings.reorder),
+            ("instant", &bindings.instant),
+            ("reset", &bindings.reset),
+        ] {
+            for key in keys {
+                if let Some(previous) = claimed.insert(*key, action) {
+                    return Err(format!(
+                        "controls profile \"{profile_name}\" binds key {key:?} to both \"{previous}\" and \"{action}\""
+                    ));
+                }
+            }
+        }
+        Ok(bindings)
     }
 }
 
@@ -552,6 +606,11 @@ fn canonicalize_binding(
         for canonical in parse_key_token(token)
             .map_err(|err| format!("controls profile \"{profile}\" action \"{action}\": {err}"))?
         {
+            if canonical == "Escape" {
+                return Err(format!(
+                    "controls profile \"{profile}\" action \"{action}\" uses Escape, which is reserved for pause and prompt handling"
+                ));
+            }
             if !keys.contains(&canonical) {
                 keys.push(canonical);
             }
@@ -793,12 +852,17 @@ mod tests {
         let resolved = ResolvedControls::builtin();
         assert_eq!(resolved.active, "default");
         let default = resolved.profiles.get("default").unwrap();
-        assert_eq!(default.accelerate, single("ArrowUp"));
-        assert_eq!(default.brake, single("ArrowDown"));
-        assert_eq!(default.left, single("ArrowLeft"));
-        assert_eq!(default.right, single("ArrowRight"));
-        assert_eq!(default.drift, list(&["ShiftLeft", "ShiftRight"]));
-        assert_eq!(default.boost, list(&["ControlLeft", "ControlRight"]));
+        assert_eq!(default.accelerate, list(&["ArrowUp", "KeyO"]));
+        assert_eq!(default.brake, list(&["ArrowDown", "KeyL"]));
+        assert_eq!(default.left, list(&["ArrowLeft", "KeyK"]));
+        assert_eq!(default.right, list(&["ArrowRight", "Semicolon"]));
+        assert_eq!(default.drift, list(&["ShiftLeft", "ShiftRight", "KeyW"]));
+        assert_eq!(
+            default.boost,
+            list(&["ControlLeft", "ControlRight", "KeyA"])
+        );
+        assert_eq!(default.reorder, list(&["AltRight", "KeyS"]));
+        assert_eq!(default.instant, list(&["Space", "KeyX"]));
         assert_eq!(default.reset, single("KeyR"));
         let wasd = resolved.profiles.get("wasd").unwrap();
         assert_eq!(wasd.accelerate, single("KeyW"));
@@ -807,6 +871,8 @@ mod tests {
         assert_eq!(wasd.right, single("KeyD"));
         assert_eq!(wasd.drift, list(&["ShiftLeft", "ShiftRight"]));
         assert_eq!(wasd.boost, single("Space"));
+        assert_eq!(wasd.reorder, single("AltRight"));
+        assert_eq!(wasd.instant, single("KeyX"));
         assert_eq!(wasd.reset, single("KeyR"));
     }
 
@@ -824,8 +890,11 @@ mod tests {
                 ("brake", single("S")),
                 ("left", single("A")),
                 ("right", single("D")),
+                ("drift", single("Shift")),
                 ("boost", single("Space")),
-                ("reset", single("Esc")),
+                ("reorder", single("AltRight")),
+                ("instant", single("KeyX")),
+                ("reset", single("F1")),
             ]),
         );
         config.profiles.insert(
@@ -838,10 +907,11 @@ mod tests {
         let default = resolved.profiles.get("default").unwrap();
         assert_eq!(default.boost, single("ControlLeft"));
         assert_eq!(default.drift, list(&["ShiftLeft", "ShiftRight"]));
-        assert_eq!(default.accelerate, single("ArrowUp"));
+        assert_eq!(default.accelerate, list(&["ArrowUp", "KeyO"]));
+        assert_eq!(default.brake, list(&["ArrowDown", "KeyL"]));
         let custom = resolved.profiles.get("custom_third").unwrap();
         assert_eq!(custom.accelerate, list(&["ArrowUp", "KeyI"]));
-        assert_eq!(custom.brake, single("ArrowDown"));
+        assert_eq!(custom.brake, list(&["ArrowDown", "KeyL"]));
         assert_eq!(resolved.active, "arrows_plus");
         let bindings = resolved.active_bindings().unwrap();
         assert!(bindings.accelerate.contains(&KeyCode::KeyW));
@@ -849,7 +919,7 @@ mod tests {
         assert!(bindings.left.contains(&KeyCode::KeyA));
         assert!(bindings.right.contains(&KeyCode::KeyD));
         assert!(bindings.boost.contains(&KeyCode::Space));
-        assert!(bindings.reset.contains(&KeyCode::Escape));
+        assert!(bindings.reset.contains(&KeyCode::F1));
         assert!(bindings.drift.contains(&KeyCode::ShiftLeft));
         assert!(bindings.drift.contains(&KeyCode::ShiftRight));
     }
@@ -894,6 +964,33 @@ mod tests {
         assert!(bindings.drift.contains(&KeyCode::ShiftRight));
         assert!(bindings.boost.contains(&KeyCode::ControlLeft));
         assert!(bindings.boost.contains(&KeyCode::ControlRight));
+        assert!(bindings.boost.contains(&KeyCode::KeyA));
+        assert!(bindings.reorder.contains(&KeyCode::AltRight));
+        assert!(bindings.reorder.contains(&KeyCode::KeyS));
+        assert!(bindings.instant.contains(&KeyCode::Space));
+        assert!(bindings.instant.contains(&KeyCode::KeyX));
         assert!(bindings.reset.contains(&KeyCode::KeyR));
+    }
+
+    #[test]
+    fn rejects_reserved_escape_and_duplicate_action_keys_in_every_profile() {
+        let mut config = ControlsConfig::default();
+        config
+            .profiles
+            .insert("custom".into(), profile(&[("left", single("Escape"))]));
+        config.active = "custom".into();
+        let error = ResolvedControls::resolve(&config).unwrap_err();
+        assert!(error.contains("Escape"), "{error}");
+        assert!(error.contains("reserved"), "{error}");
+
+        let mut config = ControlsConfig::default();
+        config
+            .profiles
+            .insert("custom".into(), profile(&[("drift", single("KeyR"))]));
+        config.active = "custom".into();
+        let error = ResolvedControls::resolve(&config).unwrap_err();
+        assert!(error.contains("KeyR"), "{error}");
+        assert!(error.contains("reset"), "{error}");
+        assert!(error.contains("drift"), "{error}");
     }
 }

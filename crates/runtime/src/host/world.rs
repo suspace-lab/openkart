@@ -348,7 +348,7 @@ impl WorldScene {
         let effects = RaceVehiclePlan::from_model(
             &kart, kart_root, &boot.vehicle_presentation,
             RaceVehicleOptions {
-                grade: boot.engine_grade,
+                grade: boot.driving_grade,
                 single_rear_wheel: boot.single_rear_wheel,
                 skid_mark: boot.skid_mark.as_deref(),
                 ..Default::default()
@@ -357,7 +357,7 @@ impl WorldScene {
         let (surfaces, boosters, kart_clips) =
             uploader.race_vehicle_resources(&effects, &mut missing)?;
         let driving = DrivingFxPlan::from_model(
-            &kart, &boot.vehicle_presentation, boot.engine_grade, boot.road_dust.clone(),
+            &kart, &boot.vehicle_presentation, boot.driving_grade, boot.road_dust.clone(),
         )?;
         let driving_assets = uploader.load_driving_fx(&driving, &mut missing)?;
         let pet = boot.pet.as_ref().map(|pet| {
