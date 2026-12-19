@@ -42,17 +42,17 @@ Values are always resolved as **CLI flags > config file > built-in defaults**.
 | Setting | CLI flag | YAML key | Built-in default |
 | --- | --- | --- | --- |
 | Client pack | `--client <PATH>` | `client` | none |
-| `region` | `auto`, `cn`, `kr`, `tw`, `en`, `zz` | `auto` | Selects the resource locale for the HUD, countdown, and display names. Missing explicit variants fall back to shared (`@zz`) and unlocalized files. Classic grades use `kr-retro` for Korean locale and `cn-retro` otherwise. Modern grades use `cn`. Values are case-insensitive. |
-| Region | `--region <REGION>` | `region` | `auto` |
+| Region | `--region <REGION>` | `region` | `auto` | Accepts `auto`, `cn`, `kr`, `tw`, `en`, and `zz` (case-insensitive). Selects the resource locale for HUD, countdown, and display names; missing explicit variants fall back to shared (`@zz`) and unlocalized files. Classic grades use `kr-retro` for Korean locale and `cn-retro` otherwise; modern grades use `cn`. |
 | Track | `--track <ID_OR_NAME>` | `defaults.track` | first local track |
 | Kart | `--kart <ID_OR_NAME>` | `defaults.kart` | first local kart |
 | Character | `--character <ID_OR_NAME>` | `defaults.character` | first local character |
-| Speed grade | `--speed <GRADE>` | `defaults.speed` | auto-selected from pack |
+| Speed grade | `--speed <GRADE>` | `defaults.speed` | modern `standard`; classic `l1` |
 | Mode | `--mode <MODE>` | `defaults.mode` | `time-attack` |
 | Ghost | `--ghost <VALUE>` | `defaults.ghost` | `off` |
 | Controls profile | `--controls <PROFILE>` | `controls.active` | `default` |
 | Laps | `--laps <N>` | not stored in YAML | read from track asset, else `3` |
-| Window size | none | `video.width`, `video.height` | `1280` × `720` |
+| Window size | `--width <N>`, `--height <N>` | `video.width`, `video.height` | `1280` × `720` |
+| Display mode | `--fullscreen`, `--windowed` | `video.fullscreen` | windowed |
 
 If a CLI flag is omitted, the YAML value applies; if the YAML key is omitted or
 the file does not exist yet, the built-in default applies.
@@ -71,9 +71,16 @@ defaults:
   track: your_track_id          # asset ID or localized display name
   kart: your_kart_id            # asset ID or localized display name
   character: your_character_id  # asset ID or localized display name
-  speed: standard               # optional; auto-selected from pack when omitted
+  speed: standard               # modern default; classic packs default to l1
   mode: time-attack             # default: time-attack
   ghost: off                    # default: off
+
+loadout:
+  default:                      # baseline equipment for every selected kart
+    skidMarkId: 3
+  byKart:                       # per-model fields override the baseline
+    your_kart_id:
+      partsTailLamp12Id: 2
 
 video:
   width: 1280
@@ -82,6 +89,8 @@ video:
   antialiasing: off             # off | fxaa | smaa
   boost_blur: false
   adaptive_fov: false
+  z7_head_effect: true
+  display_filter: off           # off | crt | crt-heavy
 
 audio:
   bgm_enabled: true             # loop the track's authored BGM
@@ -116,9 +125,23 @@ controls:
 | `defaults.track` | string | none (first local track) | Track asset ID (case-insensitive) or localized display name from your pack. |
 | `defaults.kart` | string | none (first local kart) | Kart asset ID or localized display name. |
 | `defaults.character` | string | none (first local character) | Character asset ID or localized display name. |
-| `defaults.speed` | enum | omitted (auto-selected from pack) | One of `standard`, `s0`, `s1`, `s2`, `s3`, `s4`, `s5`, `infinite`, `s8`, `rookie`, `beginner`, `l3`, `l2`, `l1`, `pro`. See [speed grades](#speed-grades). |
+| `defaults.speed` | enum | omitted (modern `standard`, classic `l1`) | One of `standard`, `s0`, `s1`, `s2`, `s3`, `s4`, `s5`, `infinite`, `s8`, `rookie`, `beginner`, `l3`, `l2`, `l1`, `pro`; `auto` also selects from the pack. See [speed grades](#speed-grades). |
 | `defaults.mode` | enum | `time-attack` | Supported: `time-attack`, `infinite-boost`. (`speed-solo`, `speed-team`, `item-solo`, `item-team`, RP, and item/bokbulbok modes are currently rejected as unimplemented.) See [race modes](#race-modes). |
 | `defaults.ghost` | enum or path | `off` | `off`, `best` (local best ghost store), or a path ending in `.ksv` for explicit ghost playback. See [ghosts](#ghosts). |
+
+`loadout.default` and `loadout.byKart` use the same fields as
+[`--race-equipment`](../docs/race-equipment.md). Per-race precedence is CLI
+cosmetic flags, `--race-equipment` JSON, a matching `byKart` entry, then
+`loadout.default`. Kart keys match the selected model ID case-insensitively. A
+loadout `kartItemId` can choose the model when `--kart` is omitted; when
+`--kart` is supplied, the item ID must refer to that model.
+
+### `loadout`
+
+| Key | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `loadout.default` | equipment object | empty | Baseline selection for any chosen kart. Fields and types are listed in the [equipment reference](../docs/race-equipment.md). |
+| `loadout.byKart` | model ID to equipment object map | empty | Per-model overrides. Supplied fields replace the same field from `loadout.default`; omitted fields keep the baseline. Model keys match case-insensitively, and duplicate keys that differ only by case are rejected. |
 
 ### `video`
 
@@ -130,6 +153,12 @@ controls:
 | `video.antialiasing` | enum | `off` | `off`, `fxaa`, or `smaa` (native three-pass SMAA post-process). |
 | `video.boost_blur` | boolean | `false` | Set to `true` to enable boost blur on supported karts in desktop play. This setting only controls the blur effect. |
 | `video.adaptive_fov` | boolean | `false` | Enable adaptive field-of-view adjustment. |
+| `video.z7_head_effect` | boolean | `true` | Show the authored Z7 kart head effect in desktop rendering. |
+| `video.display_filter` | enum | `off` | `off`, `crt`, or `crt-heavy`. CRT draws a vignette, four-pixel scanlines, and three-pixel RGB stripes over the composed desktop frame. The config parser does not accept `pixel`. |
+
+Older files may use `window.width` and `window.height`. If `video` is absent,
+those values are read into the current video settings. An explicit `video`
+section takes precedence; missing dimensions keep the `1280` × `720` defaults.
 
 ### `audio`
 
@@ -192,8 +221,11 @@ controls:
       reset: R
 ```
 
-The built-in `default` profile includes the classic keyboard layout and its
-legacy alternate keys. The `wasd` profile remains available; its `instant`
+Older profiles may omit `reorder` and `instant`. The resolver fills missing
+actions from the matching built-in profile while preserving explicitly set
+keys. It drops a built-in alternate if an older profile already assigns that
+key, then rejects any remaining duplicate bindings. The built-in `default`
+profile includes the classic keyboard layout and alternate keys. The `wasd` profile remains available; its `instant`
 action uses `X` because `Space` is its boost key, and slot reordering uses
 `AltRight` because `S` is its brake key. `Escape` is reserved for
 pause and prompt handling, and a key cannot be assigned to more than one

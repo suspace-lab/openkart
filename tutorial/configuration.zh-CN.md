@@ -32,17 +32,17 @@ OPENKART_CONFIG=/path/to/my-config.yaml openkart list tracks
 | 设置 | 命令行参数 | YAML 键 | 内置默认值 |
 | --- | --- | --- | --- |
 | 资源包 | `--client <PATH>` | `client` | 无 |
-| `region` | `auto`, `cn`, `kr`, `tw`, `en`, `zz` | `auto` | 选择 HUD、倒计时和显示名称的资源语言。显式地区缺少对应文件时，依次使用 `@zz` 和无地区后缀的文件。经典速度档在韩区使用 `kr-retro`，其他地区使用 `cn-retro`；现代速度档使用 `cn`。取值不区分大小写。 |
-| 地区 | `--region <REGION>` | `region` | `auto` |
+| 地区 | `--region <REGION>` | `region` | `auto` | 支持 `auto`、`cn`、`kr`、`tw`、`en`、`zz`，不区分大小写。选择 HUD、倒计时和显示名称的资源语言；显式地区缺少对应文件时，回退到共享（`@zz`）和无地区后缀的文件。经典速度档在韩区使用 `kr-retro`，其他地区使用 `cn-retro`；现代速度档使用 `cn`。 |
 | 赛道 | `--track <ID_OR_NAME>` | `defaults.track` | 本地第一条赛道 |
 | 卡丁车 | `--kart <ID_OR_NAME>` | `defaults.kart` | 本地第一辆卡丁车 |
 | 角色 | `--character <ID_OR_NAME>` | `defaults.character` | 本地第一个角色 |
-| 速度等级 | `--speed <GRADE>` | `defaults.speed` | 从资源包自动选择 |
+| 速度等级 | `--speed <GRADE>` | `defaults.speed` | 现代包 `standard`；经典包 `l1` |
 | 模式 | `--mode <MODE>` | `defaults.mode` | `time-attack` |
 | 幽灵 | `--ghost <VALUE>` | `defaults.ghost` | `off` |
 | 按键配置 | `--controls <PROFILE>` | `controls.active` | `default` |
 | 圈数 | `--laps <N>` | 不保存在 YAML 中 | 从赛道资源读取，回退值 `3` |
-| 窗口尺寸 | 无 | `video.width`、`video.height` | `1280` × `720` |
+| 窗口尺寸 | `--width <N>`、`--height <N>` | `video.width`、`video.height` | `1280` × `720` |
+| 显示模式 | `--fullscreen`、`--windowed` | `video.fullscreen` | 窗口模式 |
 
 如果省略某个命令行参数，则使用 YAML 中的值；如果 YAML 中没有该键，或者配置文件尚不存在，则使用内置默认值。
 
@@ -58,9 +58,16 @@ defaults:
   track: your_track_id          # 资源 ID 或本地化显示名称
   kart: your_kart_id            # 资源 ID 或本地化显示名称
   character: your_character_id  # 资源 ID 或本地化显示名称
-  speed: standard               # 可省略；省略时从资源包自动选择
+  speed: standard               # 现代包默认值；经典包默认 l1
   mode: time-attack             # 默认：time-attack
   ghost: off                    # 默认：off
+
+loadout:
+  default:                      # 所选卡丁车共用的基础装备
+    skidMarkId: 3
+  byKart:                       # 按车型覆盖基础装备中的槽位
+    your_kart_id:
+      partsTailLamp12Id: 2
 
 video:
   width: 1280
@@ -69,6 +76,8 @@ video:
   antialiasing: off             # off | fxaa | smaa
   boost_blur: false
   adaptive_fov: false
+  z7_head_effect: true
+  display_filter: off           # off | crt | crt-heavy
 
 audio:
   bgm_enabled: true             # 循环播放赛道自带的背景音乐
@@ -103,9 +112,19 @@ controls:
 | `defaults.track` | 字符串 | 无（本地第一条赛道） | 资源包中的赛道资源 ID（不区分大小写）或本地化显示名称。 |
 | `defaults.kart` | 字符串 | 无（本地第一辆卡丁车） | 卡丁车资源 ID 或本地化显示名称。 |
 | `defaults.character` | 字符串 | 无（本地第一个角色） | 角色资源 ID 或本地化显示名称。 |
-| `defaults.speed` | 枚举 | 省略（从资源包自动选择） | `standard`、`s0`、`s1`、`s2`、`s3`、`s4`、`s5`、`infinite`、`s8`、`rookie`、`beginner`、`l3`、`l2`、`l1`、`pro` 之一。见[速度等级](#速度等级)。 |
+| `defaults.speed` | 枚举 | 省略（现代包 `standard`，经典包 `l1`） | `standard`、`s0`、`s1`、`s2`、`s3`、`s4`、`s5`、`infinite`、`s8`、`rookie`、`beginner`、`l3`、`l2`、`l1`、`pro` 之一；`auto` 也会按资源包选择。见[速度等级](#速度等级)。 |
 | `defaults.mode` | 枚举 | `time-attack` | 当前支持 `time-attack`、`infinite-boost`（`speed-solo`、`speed-team`、`item-solo`、`item-team` 及 RP、道具/福不福模式当前会在启动时因未实现而被拒绝）。见[比赛模式](#比赛模式)。 |
 | `defaults.ghost` | 枚举或路径 | `off` | 支持 `off`、`best`（本地最佳幽灵存档）或以 `.ksv` 结尾的显式幽灵回放路径。见[幽灵](#幽灵)。 |
+
+`loadout.default` 和 `loadout.byKart` 使用与
+[`--race-equipment`](../docs/race-equipment.md) 相同的字段。本次比赛的优先级是：CLI 外观参数、`--race-equipment` JSON、匹配的 `byKart` 项、`loadout.default`。`byKart` 的键按车型 ID 不区分大小写匹配。若省略 `--kart`，loadout 中的 `kartItemId` 可以选择车型；传入 `--kart` 时，该装备 ID 必须对应所选车型。
+
+### `loadout`
+
+| 键 | 类型 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| `loadout.default` | 装备对象 | 空 | 应用于所选车型的基础配置。字段和类型见[装备参考](../docs/race-equipment.md)。 |
+| `loadout.byKart` | 车型 ID 到装备对象的映射 | 空 | 按车型覆盖。写出的字段会替换 `loadout.default` 中同名字段；省略的字段保留基础值。车型键不区分大小写；仅大小写不同的重复键会报错。 |
 
 ### `video`
 
@@ -117,6 +136,10 @@ controls:
 | `video.antialiasing` | 枚举 | `off` | `off`、`fxaa` 或 `smaa`（原生三通道 SMAA 后处理）。 |
 | `video.boost_blur` | 布尔值 | `false` | 设为 `true` 可在桌面模式下为支持此特效的卡丁车启用加速模糊。此开关仅控制模糊效果。 |
 | `video.adaptive_fov` | 布尔值 | `false` | 是否启用自适应视野（FOV）调整。 |
+| `video.z7_head_effect` | 布尔值 | `true` | 是否在桌面渲染中显示资源包定义的 Z7 卡丁车头部特效。 |
+| `video.display_filter` | 枚举 | `off` | `off`、`crt` 或 `crt-heavy`。CRT 会在合成后的桌面画面上叠加暗角、四像素扫描线和三像素 RGB 条纹。配置解析器不接受 `pixel`。 |
+
+较旧的配置文件可能使用 `window.width` 和 `window.height`。没有 `video` 段时会读取这两个尺寸；若有 `video` 段则优先使用它。未设置的尺寸仍采用 `1280` × `720` 默认值。
 
 ### `audio`
 
@@ -139,7 +162,7 @@ controls:
 | `controls.active` | 字符串 | `default` | 当前使用的配置名称，必须对应 `controls.profiles` 下的一个键。单次运行可用 `--controls <PROFILE>` 覆盖。 |
 | `controls.profiles` | 配置名到动作绑定的映射 | `default` 配置 | 一个或多个命名按键配置。 |
 
-每个配置都要绑定以下七个动作：
+每个配置都要绑定以下九个动作：
 
 | 动作 | 含义 |
 | --- | --- |
@@ -149,6 +172,8 @@ controls:
 | `right` | 向右转向 |
 | `drift` | 漂移 / 蓄力小喷 |
 | `boost` | 请求加速（Boost） |
+| `reorder` | 调整可用加速槽位的顺序 |
+| `instant` | 触发可用的瞬间加速或 Exceed 充能 |
 | `reset` | 重新开始当前比赛 |
 
 每个动作既可以接受单个按键字符串，也可以接受按键字符串列表：
@@ -164,10 +189,14 @@ controls:
       right: Right
       drift: [ShiftLeft, ShiftRight]    # 左 Shift 或右 Shift 都可以
       boost: Ctrl                       # 侧别无关别名：同时绑定左右 Ctrl
+      reorder: [AltRight]
+      instant: [Space]
       reset: R
 ```
 
-退出不是可重绑定的动作；`Escape` 始终用于关闭桌面窗口。
+旧配置可以省略 `reorder` 和 `instant`；解析时会从对应内置配置补上缺失动作，同时保留用户显式设置的按键。如果新默认备用键与旧配置已有按键重复，会移除冲突的备用键；最终配置仍有重复绑定时会报错。
+
+内置 `default` 配置包含经典布局及备用键。`wasd` 配置仍可使用：它用 `X` 触发瞬间加速，因为空格键用于加速；槽位排序使用 `AltRight`，因为 `S` 用于刹车。`Escape` 留给暂停菜单和提示窗口，不能绑定到驾驶动作。
 
 ## 按键名称参考
 
@@ -183,7 +212,7 @@ controls:
 | `Right` | `ArrowRight` | 右方向键。 |
 | `Space` | `Space` | 空格键。 |
 | `Enter` | `Enter` | 回车键。 |
-| `Esc` | `Escape` | Esc 键（同时用于关闭桌面窗口）。 |
+| `Esc` | `Escape` | Esc 键，用于比赛暂停菜单和提示窗口；不能绑定给驾驶动作。 |
 | `Tab` | `Tab` | Tab 键。 |
 | `LShift` | `ShiftLeft` | 左 Shift。 |
 | `RShift` | `ShiftRight` | 右 Shift。 |

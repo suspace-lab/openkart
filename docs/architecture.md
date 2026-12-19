@@ -1,6 +1,6 @@
 # Architecture
 
-OpenKart is a Cargo workspace containing nine crates that separate archive
+OpenKart is a Cargo workspace containing ten crates that separate archive
 decoding, resource parsing, simulation, game rules, replay, native UI, GPU
 rendering, runtime orchestration, and the command-line front end. Every crate is
 Rust; there is no browser engine, script runtime, or web server. The dependency

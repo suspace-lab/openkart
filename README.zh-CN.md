@@ -47,6 +47,13 @@ openkart run --headless --ticks 300
 
 - [架构说明](docs/architecture.md)：工作区 crate 分层与原生 wgpu 渲染管线。
 - [CLI 参考](docs/cli-reference.md)：子命令、参数、退出码与无头 JSON 输出。
+- [比赛装备](docs/race-equipment.md)：装备配置、外观、性能改装与资源包扫描。
+- [P872 原厂参数输入](docs/p872-stock.md)：可选的本地原厂参数 JSON 格式。
+- [赛道扫描](docs/track-sweep.md)：资源包赛道覆盖范围与复跑方式。
+- [车辆扫描复核](docs/vehicle-sweep-gaps.md)：P3563/P872 诊断数量及基线说明。
+- [参数接线检查](docs/PARAMETER_WIRING_GUARDS.md)：检查单人运行时车辆参数是否接入的三层门槛。
+- [比赛进入](docs/normal-race-entry.md)、[HUD 与结算](docs/normal-race-hud.md)
+  和[经典骑手头像](docs/classic-rider-hud.md)：桌面比赛显示与呈现细节。
 - [开发指南](docs/development.md)：构建、测试、清洁度门禁以及三平台 CI 与发布流程。
 
 ## 安装

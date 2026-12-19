@@ -58,7 +58,7 @@ cargo build -p openkart-runtime
 cargo test --workspace
 ```
 
-The suite runs entirely on synthetic fixtures and requires no external game
+The default workspace test run uses synthetic fixtures and requires no local
 pack or GPU. Tests cover archive decoding, resource parsing, simulation
 determinism, rules and item authority, replay/ghost sampling, native UI layout
 and paint, renderer asset/scene behavior, and runtime/CLI behavior. Focused runs
@@ -81,6 +81,29 @@ The renderer also has an optional `diagnostics` feature for trace spans:
 ```sh
 cargo test -p openkart-renderer --features diagnostics
 ```
+
+## Pack-backed resource sweeps
+
+The equipment and tuning, track, and vehicle sweeps read local pack data. Set
+one or more of `OPENKART_TEST_P3563_DATA`, `OPENKART_TEST_P872_DATA`,
+`OPENKART_TEST_P1141_DATA`, `OPENKART_TEST_P1243_DATA`,
+`OPENKART_TEST_P1616_DATA`, and `OPENKART_TEST_P2626_DATA` to the matching
+local `Data` directories. The tuning scan requires `OPENKART_TEST_P3563_DATA`.
+The detailed commands, report paths, and optional scan filters are in the
+[equipment and tuning reference](race-equipment.md) and [track sweep guide](track-sweep.md);
+the vehicle sweep command and report settings are in the equipment reference.
+
+These scans are ignored tests when they require a pack. Without a configured
+pack, the track and vehicle sweeps skip; the fixture-free equipment trigger
+test can run separately with:
+
+```sh
+cargo test -p openkart-runtime --lib equipment_trigger_handlers
+```
+
+Set only the pack variables for the scans you want to run. Sweep reports are
+written to the system temporary directory by default and can be redirected
+with the report environment variables documented in the scan guides.
 
 ## Source cleanliness gate
 
@@ -222,6 +245,7 @@ cargo build --release --locked -p openkart-cli --target x86_64-unknown-linux-gnu
 │   ├── archive/             read-only pack/archive decoding
 │   ├── resources/           resource parsing, track/vehicle tables
 │   ├── native-ui/           native UI tree/layout/paint compute
+│   ├── race-hud/            race HUD state and presentation
 │   ├── simulation/          fixed-tick kart simulation
 │   ├── rules/               race modes, items, abilities, ghosts
 │   ├── replay/              KSV replay and ghost sampling

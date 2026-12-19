@@ -62,6 +62,17 @@ Developer and technical reference:
   rendering pipeline.
 - [CLI reference](docs/cli-reference.md): subcommands, flags, exit codes, and
   headless JSON output.
+- [Race equipment](docs/race-equipment.md): loadouts, cosmetics, physical
+  tuning, and pack-backed equipment scans.
+- [P872 stock input](docs/p872-stock.md): the optional local stock JSON format.
+- [Track scan](docs/track-sweep.md): pack-backed course coverage and reruns.
+- [Vehicle sweep findings](docs/vehicle-sweep-gaps.md): P3563/P872 diagnostic
+  counts and the scan findings behind the current baseline.
+- [Parameter wiring guards](docs/PARAMETER_WIRING_GUARDS.md): the three checks
+  that keep vehicle parameters connected to the solo runtime.
+- [Race entry](docs/normal-race-entry.md), [HUD and finish](docs/normal-race-hud.md),
+  and [classic rider portrait](docs/classic-rider-hud.md): desktop race display
+  contracts and presentation details.
 - [Development](docs/development.md): building, testing, the cleanliness gate,
   and the three-platform CI and release workflow.
 
