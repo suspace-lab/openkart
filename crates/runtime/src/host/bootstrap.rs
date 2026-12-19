@@ -13,6 +13,7 @@ use openkart_resources::{
     binary_xml, parameters, resource_number, road, text_xml, track_admission, track_config,
     track_summary, vehicle, AssetGraph, Reader,
 };
+use openkart_simulation::peer_driving;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 
@@ -78,6 +79,20 @@ fn json_f64(value: &Value, fallback: f64) -> f64 {
     resource_number(value)
         .filter(|v| v.is_finite())
         .unwrap_or(fallback)
+}
+
+fn bind_peer_driving(values: &mut [f64], spec: &Value, mapped: &Value) {
+    let defaults = peer_driving::Parameters::default();
+    let parameters = peer_driving::Parameters {
+        ordinary_balance: json_f64(&spec["antiCollideBalance"], defaults.ordinary_balance),
+        charger_balance: json_f64(&spec["chargeAntiCollideBalance"], defaults.charger_balance),
+        draft_multiplier: json_f64(&mapped["draftMulAccelFactor"], defaults.draft_multiplier),
+    };
+    values[peer_driving::CONFIG_OFFSET..][..peer_driving::CONFIG_LEN]
+        .copy_from_slice(&parameters.encode());
+    // P2626 also reads this vehicle field to gate time-attack speed charging.
+    values[peer_driving::DRAFT_TICK] = json_f64(&spec["draftTick"], 0.);
+    values[peer_driving::DRAFT_SCALE] = 1.;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -2293,8 +2308,8 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
     a[32 + 85] = -1.0; // speedSlotReorderedAtMs
     a[32 + 86] = 1.0; // catchupDragScale
     a[32 + 87] = 1.0; // catchupSteeringScale
-    a[32 + 88] = 1.0; // draftAccelerationScale
     a[32 + 89] = 1.0; // chargerDurationScale
+    bind_peer_driving(&mut a, &spec, &mapped);
 
     // Vehicle configuration slots (256..)
     a[256] = mass;
@@ -2437,7 +2452,6 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
     } else {
         0.0
     };
-    a[345] = json_f64(&spec["draftTick"], 0.0);
     a[346] = if mapped["dualBoosterSpeedRecoveryRearm"]
         .as_bool()
         .unwrap_or(false)
@@ -2843,6 +2857,49 @@ mod tests {
     use super::*;
     use crate::host::engine::call_sim;
     use openkart_renderer::HeadlessRaceHost;
+
+    #[test]
+    fn per_kart_host_binds_peer_parameters_and_neutral_defaults() {
+        let mut values = [0.; 512];
+        let parameters = |values: &[f64]| {
+            peer_driving::Parameters::decode(
+                &values[peer_driving::CONFIG_OFFSET..][..peer_driving::CONFIG_LEN],
+            )
+            .unwrap()
+        };
+        let spec = json!({
+            "mass": 100.,
+            "useTransformBooster": 0.,
+            "motorcycleType": 0.,
+            "antiCollideBalance": f32_round(0.9),
+            "chargeAntiCollideBalance": f32_round(0.8),
+            "draftMulAccelFactor": f32_round(1.15),
+            "draftTick": 2000.,
+        });
+        let mapping = |engine| {
+            parameters::apply(
+                "kartMapping",
+                &json!({"parameters":spec,"engineGrade":engine,"resourceVersion":"p2626"}),
+            )
+            .unwrap()
+        };
+        bind_peer_driving(&mut values, &spec, &mapping(6));
+        let configured = parameters(&values);
+        assert_eq!(configured.ordinary_balance, f32_round(0.9));
+        assert_eq!(configured.charger_balance, f32_round(0.8));
+        assert_eq!(configured.draft_multiplier, f32_round(1.15));
+        assert_eq!(values[peer_driving::DRAFT_TICK], 2000.);
+        assert_eq!(values[peer_driving::DRAFT_SCALE], 1.);
+
+        bind_peer_driving(&mut values, &spec, &mapping(5));
+        assert_eq!(parameters(&values).draft_multiplier, 1.);
+        bind_peer_driving(&mut values, &json!({}), &json!({}));
+        let defaults = parameters(&values);
+        assert_eq!(defaults.ordinary_balance, 1.);
+        assert_eq!(defaults.charger_balance, 1.);
+        assert_eq!(defaults.draft_multiplier, 1.);
+        assert_eq!(values[peer_driving::DRAFT_TICK], 0.);
+    }
 
     #[test]
     fn initial_step_io_matches_reference_indices() {

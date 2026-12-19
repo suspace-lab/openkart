@@ -43,6 +43,7 @@ pub fn hypot3(value: [f64; 3]) -> f64 {
 mod kart;
 pub use kart::substep::outer_frame::{event_scale, flatten_restore, ModeFrame};
 pub mod kart_basis;
+pub mod peer_driving;
 #[cfg(feature = "app-world")]
 mod road_columns;
 mod road_query;
