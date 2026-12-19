@@ -138,6 +138,12 @@ fn paint_attributes<'a>(keys: impl IntoIterator<Item = &'a String>, text_safe: b
                 | "textColor2"
                 | "textOpacity"
                 | "color"
+                | "hudFillX"
+                | "hudFillY"
+                | "hudOffsetX"
+                | "hudOpacity"
+                | "hudBlink"
+                | "hudSkipPaint"
         ) || text_safe && matches!(key.as_str(), "text" | "stateText" | "caption")
     })
 }

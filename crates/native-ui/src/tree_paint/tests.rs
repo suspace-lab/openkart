@@ -102,7 +102,13 @@ mod retained_paint_tests {
                 "hudFillX":fill.to_string(), "hudFillY":fill.to_string(),
                 "hudOffsetX":"2", "hudOpacity":"0.625"
             }}]});
+            let layout = crate::tree::get_mut(&mut world, id).unwrap().layouts.as_ptr();
             crate::tree::patch(&mut world, id, &patch.to_string()).unwrap();
+            assert_eq!(
+                crate::tree::get_mut(&mut world, id).unwrap().layouts.as_ptr(),
+                layout,
+                "dashboard paint updates reuse the existing layout"
+            );
             let frame = advance(&mut world, id, 0., &scale, &[0; 3], &[]).unwrap();
             assert_eq!(frame[2], 0., "authored sampling stays on resident images");
             let version = frame[1] as u32;

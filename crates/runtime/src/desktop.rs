@@ -221,6 +221,7 @@ struct Desktop {
     session: Option<NativeSession<BevyRenderer>>,
     entry_renderer: Option<BevyRenderer>,
     world: Option<WorldScene>,
+    client: Option<Client<'static>>,
     window: Option<Arc<Window>>,
     input: DesktopInput,
     logical_size: [u32; 2],
@@ -602,6 +603,7 @@ impl Desktop {
             session: None,
             entry_renderer: None,
             world: None,
+            client: None,
             window: None,
             input: DesktopInput::new(options.controls),
             logical_size: [options.width, options.height],
@@ -924,7 +926,7 @@ impl Desktop {
             let race = self.race.as_ref().expect("race is loaded");
             (race.directory.clone(), race.region)
         };
-        let mut client = match Client::open_with_region(&directory, region) {
+        let client = match Client::open_race(directory, region) {
             Ok(client) => client,
             Err(error) => {
                 self.entry_renderer = Some(renderer);
@@ -938,7 +940,7 @@ impl Desktop {
                 return;
             }
         };
-        match self.load_candidate(renderer, &mut client) {
+        match self.load_candidate(renderer, client) {
             Ok(()) => {
                 self.failure = None;
                 self.send_display(RaceDisplayEvent::ResourcesReady { attempt });
@@ -1045,9 +1047,9 @@ impl Desktop {
     fn load_candidate(
         &mut self,
         mut renderer: BevyRenderer,
-        client: &mut Client<'_>,
+        mut client: Client<'static>,
     ) -> Result<(), String> {
-        let (boot, mut world, ghost_recorder) = match self.build_candidate(&mut renderer, client) {
+        let (boot, mut world, ghost_recorder) = match self.build_candidate(&mut renderer, &mut client) {
             Ok(candidate) => candidate,
             Err(error) => {
                 let _ = renderer.simulation_cancel_entry();
@@ -1084,7 +1086,7 @@ impl Desktop {
             &mut session.engine,
         );
         let mut audio = AudioEngine::load(
-            client,
+            &mut client,
             &track_id,
             boot.vehicle_presentation["engineSound"]
                 .as_str()
@@ -1094,12 +1096,12 @@ impl Desktop {
             self.screenshot.is_some() && !self.capture_script.audio,
         );
         if audio.has_output() {
-            audio.load_map_item_cues(client, &boot.map_items);
+            audio.load_map_item_cues(&mut client, &boot.map_items);
             let result = world
                 .course_audio_plan(&boot.admitted_events)
                 .and_then(|(view, plan)| {
                     audio.load_course(
-                        client,
+                        &mut client,
                         &mut session.engine,
                         view,
                         &plan,
@@ -1141,6 +1143,8 @@ impl Desktop {
         self.ticks = 0;
         self.session = Some(session);
         self.world = Some(world);
+        client.release_archives();
+        self.client = Some(client);
         self.ghost_recorder = ghost_recorder;
         Ok(())
     }
@@ -1373,6 +1377,7 @@ impl Desktop {
     }
 
     fn release_candidate(&mut self) {
+        self.client = None;
         let mut audio = self.audio.take();
         if let Some(mut session) = self.session.take() {
             if let Some(audio) = audio.as_mut() {
@@ -1463,6 +1468,14 @@ impl Desktop {
     }
 
     fn draw(&mut self) -> Result<Option<Outcome>, String> {
+        let result = self.draw_candidate();
+        if let Some(client) = self.client.as_mut() {
+            client.release_archives();
+        }
+        result
+    }
+
+    fn draw_candidate(&mut self) -> Result<Option<Outcome>, String> {
         let metrics = self.viewport_metrics();
         let diagnostics = self.capture_script.ticks > 0;
         if self
@@ -1533,8 +1546,7 @@ impl Desktop {
                 .iter()
                 .filter(|p| p.tick > from_tick)
                 .peekable();
-            let race = self.race.as_ref().expect("race is loaded");
-            let mut client = Client::open_with_region(&race.directory, race.region)?;
+            let client = self.client.as_mut().expect("race client is loaded");
             let mut finish_picture_at = None;
             for tick in (from_tick + 1)..=last_tick {
                 let next = script.action_states(tick);
@@ -1694,7 +1706,7 @@ impl Desktop {
                     let finish = world
                         .draw(
                             &mut session.engine,
-                            &mut client,
+                            client,
                             &session.last,
                             0.,
                             self.race.as_ref().expect("race is loaded").laps,
@@ -1719,7 +1731,7 @@ impl Desktop {
                         world
                             .draw(
                                 &mut session.engine,
-                                &mut client,
+                                client,
                                 &session.last,
                                 0.,
                                 self.race.as_ref().expect("race is loaded").laps,
@@ -1839,11 +1851,10 @@ impl Desktop {
         } else {
             draw_clock.render_remainder_ms(self.clock.render_remainder_ms())
         };
-        let race = self.race.as_ref().expect("race is loaded");
-        let mut client = Client::open_with_region(&race.directory, race.region)?;
+        let client = self.client.as_mut().expect("race client is loaded");
         let draw_res = world.draw(
             &mut session.engine,
-            &mut client,
+            client,
             &obs,
             render_remainder_ms,
             self.race.as_ref().expect("race is loaded").laps,
@@ -1874,7 +1885,7 @@ impl Desktop {
             world
                 .draw(
                     &mut session.engine,
-                    &mut client,
+                    client,
                     &obs,
                     render_remainder_ms,
                     self.race.as_ref().expect("race is loaded").laps,

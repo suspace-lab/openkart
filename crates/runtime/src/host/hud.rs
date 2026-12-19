@@ -145,6 +145,7 @@ struct UiHud {
     panels: panels::Panels,
     dashboard_source: Option<String>,
     dashboard_clock: Option<(u32, u32)>,
+    node_values: ui::HudNodeValues,
     manual_dual_boost: bool,
     layout: DisplayLayout,
 }
