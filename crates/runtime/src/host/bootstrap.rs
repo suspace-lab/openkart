@@ -58,6 +58,7 @@ pub struct BootstrappedRace {
     pub track_scene_nodes: usize,
     pub track_object_nodes: HashMap<u16, u32>,
     pub admitted_events: Vec<Value>,
+    pub(crate) map_items: Vec<super::map_items::MapItemPresentation>,
     pub track_variant: ResourceAsset,
     pub has_dynamic_track: bool,
     /// Authored road sound name per collision triangle; `None` when the road
@@ -945,7 +946,13 @@ fn install_authored_track_scene<E: RaceEngine>(
     ] {
         if let Some(entries) = features[key].as_array() {
             for entry in entries {
+                if key == "mapItemDescriptors" && entry["renderRootObjectId"].is_null() {
+                    continue;
+                }
                 let render_root = object_id_field(entry, "renderRootObjectId", key)?;
+                if key == "mapItemDescriptors" && render_root == scene_root_id {
+                    continue;
+                }
                 let placement = object_id_field(entry, "placementObjectId", key)?;
                 if root_set.insert(render_root) {
                     roots.push(render_root);
@@ -1845,6 +1852,23 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
     } else {
         Vec::new()
     };
+    let mut matrix_only = matrix_only;
+    let map_items: Vec<_> = map_item_descriptors
+        .iter()
+        .filter(|_| mode_tag != "item")
+        .map(|descriptor| super::map_items::load(engine, session, client, descriptor))
+        .collect();
+    for (descriptor, item) in map_item_descriptors.iter().zip(&map_items) {
+        if item.models.iter().any(|(phase, _)| *phase == 1)
+            && descriptor["renderRootObjectId"] != features["sceneObjectId"]
+        {
+            matrix_only.extend(
+                descriptor["renderRootObjectId"]
+                    .as_u64()
+                    .and_then(|id| u16::try_from(id).ok()),
+            );
+        }
+    }
     // Install the real authored track scene (course + movable roots/poses)
     // once in the simulation so moving roads, obstacles, events, and desktop
     // rendering share the exact same native scene handle and node IDs.
@@ -1861,74 +1885,79 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
     let mut matrix_cache: HashMap<u32, [f64; 16]> = HashMap::new();
 
     let mut map_item_rows = Vec::with_capacity(map_item_count);
-    let mut map_item_lifetimes = Vec::with_capacity(map_item_count);
-    if mode_tag != "item" {
-        for item in map_item_descriptors {
-            let kind = item["kind"].as_str().ok_or("map item kind missing")?;
-            let kind_id = match kind {
-                "banana" => 1.,
-                "waterMine" => 2.,
-                "mine" => 3.,
-                "forceZone" => 4.,
-                _ => return Err(format!("unsupported admitted map item {kind}")),
-            };
-            let root_object = object_id_field(item, "renderRootObjectId", "map item")?;
-            let root_node = require_scene_node(&object_to_node, root_object, "map item root")?;
-            let matrix = read_scene_client_matrix(
+    for (descriptor, item) in map_item_descriptors.iter().zip(&map_items) {
+        let kind = descriptor["kind"].as_str().ok_or("map item kind missing")?;
+        let kind_id = match kind {
+            "banana" => 1.,
+            "waterMine" => 2.,
+            "mine" => 3.,
+            "forceZone" => 4.,
+            _ => return Err(format!("unsupported admitted map item {kind}")),
+        };
+        let root = descriptor["renderRootObjectId"]
+            .as_u64()
+            .and_then(|id| u16::try_from(id).ok())
+            .map(|id| require_scene_node(&object_to_node, id, "map item root"))
+            .transpose()?;
+        let matrix = if let Some(node) = root {
+            read_scene_client_matrix(
                 engine,
                 session,
                 track_scene,
                 track_scene_nodes,
-                root_node,
+                node,
                 &mut matrix_cache,
-            )?;
-            let bounds = read_scene_client_bounds(
-                engine,
-                session,
-                track_scene,
-                track_scene_nodes,
-                root_node,
-            )?;
-            let radius = obstacle_radius_from_bounds(&bounds);
-            if !radius.is_finite() || radius <= 0. {
-                return Err(format!(
-                    "track map item {} has no usable authored collision bounds",
-                    item["name"].as_str().unwrap_or("<unnamed>")
-                ));
-            }
-            let mut row = Vec::with_capacity(24);
-            row.extend_from_slice(&[
-                kind_id,
-                radius,
-                if kind == "waterMine" { radius } else { 0. },
-                f64::from(track_scene),
-                f64::from(root_node),
-            ]);
-            row.extend_from_slice(&matrix);
-            row.extend_from_slice(&[f64::from(track_scene), f64::from(root_node), 0.]);
-            map_item_rows.push(row);
-
-            let mut life = vec![0.; 32];
-            match kind {
-                "forceZone" => {
-                    life[2] = 500.;
-                    life[4] = 3000.;
-                }
-                "banana" | "mine" | "waterMine" => {
-                    life[2] = 3000.;
-                    life[3] = 3000.;
-                }
-                _ => unreachable!(),
-            }
-            map_item_lifetimes.push(life);
+            )?
+        } else {
+            super::map_items::placement_matrix(descriptor)
+                .ok_or("invalid map item placement transform")?
+        };
+        let radius = if let Some(radius) = item.radius {
+            radius
+        } else {
+            let bounds = root
+                .map(|node| {
+                    read_scene_client_bounds(engine, session, track_scene, track_scene_nodes, node)
+                })
+                .transpose()?;
+            let radius = bounds
+                .as_ref()
+                .map(|bounds| obstacle_radius_from_bounds(bounds))
+                .filter(|radius| radius.is_finite() && *radius > 0.);
+            radius.unwrap_or_else(|| {
+                eprintln!(
+                    "map item {kind} has no authored collision size or bounds, using radius 1"
+                );
+                1.
+            })
+        };
+        let (affect, fired) = item.affect.as_ref().map_or((-1., 0.), |(model, node)| {
+            (f64::from(model.scene), f64::from(*node))
+        });
+        let mut row = vec![
+            kind_id,
+            radius,
+            if kind == "waterMine" {
+                item.water_radius.unwrap_or(radius)
+            } else {
+                0.
+            },
+            root.map_or(-1., |_| f64::from(track_scene)),
+            root.map_or(0., f64::from),
+        ];
+        row.extend_from_slice(&matrix);
+        row.extend_from_slice(&[affect, fired, item.models.len() as f64]);
+        for (phase, model) in &item.models {
+            row.extend([f64::from(*phase), f64::from(model.scene)]);
         }
+        map_item_rows.push(row);
     }
     if map_item_rows.len() != map_item_count {
         return Err("admitted map-item count disagrees with configured rows".into());
     }
-    for (index, life) in map_item_lifetimes.iter().enumerate() {
+    for (index, item) in map_items.iter().enumerate() {
         engine
-            .simulation_write(session, 11, index as u32, 0, 0, life)
+            .simulation_write(session, 3, 11, index as u32, 0, &item.life)
             .map_err(|err| err.to_string())?;
     }
 
@@ -2798,6 +2827,7 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
         track_scene_nodes,
         track_object_nodes: object_to_node,
         admitted_events: admitted_events.to_vec(),
+        map_items,
         track_variant,
         has_dynamic_track,
         road_sounds,

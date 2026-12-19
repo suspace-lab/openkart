@@ -268,9 +268,8 @@ fn collect_invisible_nodes(
 /// Admits the authored runtime feature set for a parsed track graph.
 ///
 /// Events and obstacles are decoded from their TrackObject / movable entries
-/// using the same admission rules as the track ledger. Map-item views are
-/// admitted only for item modes; TimeAttack and Speed modes keep zero map
-/// items even when the track authors item cubes.
+/// using the same admission rules as the track ledger. Shared map-item
+/// descriptors are independent of the item-mode cube count.
 pub fn runtime_features(graph: &AssetGraph, mode: &str) -> Result<Value> {
     runtime_features_for_track(graph, mode, "")
 }
@@ -311,16 +310,16 @@ pub fn runtime_features_for_track(graph: &AssetGraph, mode: &str, track_id: &str
         if omit && property.only_item {
             continue;
         }
-        let Some(root_id) = placement.object() else {
-            continue;
-        };
         let map_kind = match property.movable_type {
             Some("banana" | "mine" | "waterMine") if shared(mode) => property.movable_type,
             Some("forceZone") if factory_track && shared(mode) => property.movable_type,
             _ => None,
         };
         if let Some(kind) = map_kind {
-            collect_invisible_nodes(graph, root_id, false, &mut invisible_nodes);
+            let root_id = placement.object();
+            if let Some(root_id) = root_id {
+                collect_invisible_nodes(graph, root_id, false, &mut invisible_nodes);
+            }
             map_item_occurrences.push(json!(index));
             map_item_descriptors.push(json!({
                 "kind": kind,
@@ -328,8 +327,14 @@ pub fn runtime_features_for_track(graph: &AssetGraph, mode: &str, track_id: &str
                 "placementIndex": index,
                 "placementObjectId": id,
                 "renderRootObjectId": root_id,
+                "transform": placement.transform(),
+                "model": property.model,
+                "size": property.size,
             }));
         }
+        let Some(root_id) = placement.object() else {
+            continue;
+        };
         match property.movable_type {
             Some("event") => {
                 if let Some((admission, binding_object_ids, model_points)) =

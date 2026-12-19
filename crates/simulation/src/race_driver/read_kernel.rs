@@ -239,11 +239,13 @@ impl<K: crate::app_runtime::Kernel> DriverReadKernel<'_, K> {
             for &(phase, scene) in &item.models {
                 result.push((scene, map, state.phase == phase as f64));
             }
-            result.push((
-                item.affect_scene,
-                crate::scene_math::multiply(convert, item.affect_anchor),
-                state.effect_active,
-            ));
+            if let Some(scene) = item.affect_scene {
+                result.push((
+                    scene,
+                    crate::scene_math::multiply(convert, item.affect_anchor),
+                    state.effect_active,
+                ));
+            }
         }
         if let Some((scene, anchor)) = self.driver.dynamic_affect {
             result.push((scene, crate::scene_math::multiply(convert, anchor), true));

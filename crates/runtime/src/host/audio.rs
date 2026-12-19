@@ -5,7 +5,7 @@
 //! folder prefix / `texTheme`) under `sound_/bgm/<theme>`, and race cues from
 //! `sound_/fx/etc`, `sound_/fx/kart`, and `sound_/fx/road`. Playback uses
 //! `rodio` over the platform default device and degrades to an inert engine
-//! when running headless, muted, or without an available output device.
+//! when running headless or without an available output device.
 
 use crate::assets::{parse_pack_document, Client};
 use crate::host::session::FrameObservation;
@@ -311,7 +311,7 @@ impl AudioDirector {
         self.prev_countdown_step = frame.countdown_step;
         self.prev_lap = frame.lap;
         self.prev_finished = frame.finished;
-        self.prev_drifting = frame.drifting && frame.phase < 4;
+        self.prev_drifting = frame.drifting && !frame.reset && frame.phase < 4;
         events
     }
 }
@@ -362,16 +362,6 @@ impl AudioEngine {
         if headless {
             return Self::headless(config);
         }
-        if !config.output_enabled() {
-            return Self {
-                config,
-                director: AudioDirector::default(),
-                output: None,
-                status: AudioStatus::Disabled,
-                missing_optional: Vec::new(),
-                course: None,
-            };
-        }
         Self::from_bank(
             AudioBank::load(client, track_id, engine, grade),
             track_id,
@@ -389,9 +379,12 @@ impl AudioEngine {
         bank.validate_minimum(&config, track_id);
         let issues = std::mem::take(&mut bank.issues);
         let missing_optional = std::mem::take(&mut bank.missing_optional);
-        let (output, device_error) = if bank.has_enabled_audio(&config) {
+        let (output, device_error) = if bank.has_audio() {
             match open(bank) {
-                Ok(output) => (Some(output), None),
+                Ok(mut output) => {
+                    output.apply_config(&config);
+                    (Some(output), None)
+                }
                 Err(err) => (None, Some(err)),
             }
         } else {
@@ -415,6 +408,50 @@ impl AudioEngine {
         }
     }
 
+    pub(crate) fn load_map_item_cues(
+        &mut self,
+        client: &mut Client<'_>,
+        items: &[super::map_items::MapItemPresentation],
+    ) {
+        let Some(output) = &mut self.output else {
+            return;
+        };
+        let mut decoded = BTreeMap::new();
+        for (index, item) in items.iter().enumerate() {
+            for (phase, path) in item
+                .phase_sounds
+                .iter()
+                .map(|(&phase, path)| (phase, path))
+                .chain(item.fired_sound.iter().map(|path| (0, path)))
+            {
+                let clip = decoded
+                    .entry(path)
+                    .or_insert_with(|| load_clip(client, path, &mut self.missing_optional));
+                if let Some(clip) = clip {
+                    output
+                        .bank
+                        .map_clips
+                        .insert((index as u32, phase), clip.clone());
+                }
+            }
+        }
+    }
+
+    pub(crate) fn play_map_item_cues(&mut self, phase: u32, cues: &[(u32, u32)]) {
+        if phase >= 4 || self.config.fx_gain() == 0. {
+            return;
+        }
+        if let Some(output) = &mut self.output {
+            for id in cues {
+                if let Some(clip) = output.bank.map_clips.get(id) {
+                    output
+                        .one_shots
+                        .push(new_clip_player(&output.mixer, clip, 1.));
+                }
+            }
+        }
+    }
+
     pub fn status(&self) -> &AudioStatus {
         &self.status
     }
@@ -425,6 +462,13 @@ impl AudioEngine {
 
     pub fn config(&self) -> &AudioConfig {
         &self.config
+    }
+
+    pub(crate) fn set_config(&mut self, config: AudioConfig) {
+        self.config = config;
+        if let Some(output) = &mut self.output {
+            output.apply_config(&self.config);
+        }
     }
 
     /// True only when a real output device is open and ready.
@@ -460,7 +504,7 @@ impl AudioEngine {
             output.play_event(&event, &self.config);
         }
         if !frame.reset && frame.phase < 4 {
-            output.update_propulsion(frame, self.config.fx_gain());
+            output.update_propulsion(frame, 1.0);
         }
     }
 
@@ -532,6 +576,7 @@ struct AudioBank {
     clips: BTreeMap<ClipKind, SamplesBuffer>,
     road_configs: Vec<RoadSoundConfig>,
     road_clips: BTreeMap<String, SamplesBuffer>,
+    map_clips: BTreeMap<(u32, u32), SamplesBuffer>,
     issues: Vec<String>,
     missing_optional: Vec<String>,
 }
@@ -699,9 +744,8 @@ impl AudioBank {
         }
     }
 
-    fn has_enabled_audio(&self, config: &AudioConfig) -> bool {
-        (config.bgm_gain() > 0.0 && !self.bgm.is_empty())
-            || (config.fx_gain() > 0.0 && (!self.clips.is_empty() || !self.road_clips.is_empty()))
+    fn has_audio(&self) -> bool {
+        !(self.bgm.is_empty() && self.clips.is_empty() && self.road_clips.is_empty())
     }
 
     fn clip(&self, kind: ClipKind) -> Option<&SamplesBuffer> {
@@ -752,6 +796,8 @@ fn decode_bank_clip(path: &str, bytes: Vec<u8>, issues: &mut Vec<String>) -> Opt
 
 struct AudioOutput {
     mixer: Mixer,
+    music_mixer: Mixer,
+    fx_bus: Option<Player>,
     _device: Option<MixerDeviceSink>,
     one_shots: Vec<Player>,
     countdown_one_shots: Vec<Player>,
@@ -781,12 +827,23 @@ struct AudioOutput {
 
 impl AudioOutput {
     fn new(mixer: Mixer, device: Option<MixerDeviceSink>, bank: AudioBank) -> Self {
-        let bgm = choose_random_bgm(&bank.bgm).map(|clip| new_loop_player(&mixer, clip));
+        let music_mixer = mixer.clone();
+        let (mixer, fx_bus) = if let Some(device) = &device {
+            let config = device.config();
+            let (fx_mixer, bus) =
+                fx_bus(&music_mixer, config.channel_count(), config.sample_rate());
+            (fx_mixer, Some(bus))
+        } else {
+            (mixer, None)
+        };
+        let bgm = choose_random_bgm(&bank.bgm).map(|clip| new_loop_player(&music_mixer, clip));
         let motor = bank
             .clip(ClipKind::Motor)
             .map(|clip| new_loop_player(&mixer, clip));
         Self {
             mixer,
+            music_mixer,
+            fx_bus,
             _device: device,
             bank,
             bgm,
@@ -847,14 +904,22 @@ impl AudioOutput {
         }
     }
 
+    fn apply_config(&mut self, config: &AudioConfig) {
+        if let Some(bus) = &self.fx_bus {
+            bus.set_volume(config.fx_gain());
+        }
+        if let Some(player) = &self.bgm {
+            player.set_volume(config.bgm_gain());
+        }
+        if !config.road_sound_enabled() {
+            stop_player(&mut self.road);
+            self.road_name = None;
+        }
+    }
+
     fn update_frame(&mut self, frame: &AudioFrame, config: &AudioConfig) {
         self.one_shots.retain(|player| !player.empty());
         self.countdown_one_shots.retain(|player| !player.empty());
-        let bgm_gain = config.bgm_gain();
-        if let Some(player) = &self.bgm {
-            player.set_volume(bgm_gain);
-        }
-        let fx = config.fx_gain();
         if self.motor.is_none() {
             self.motor = self
                 .bank
@@ -862,28 +927,24 @@ impl AudioOutput {
                 .map(|clip| new_loop_player(&self.mixer, clip));
         }
         if let Some(player) = &self.motor {
-            if fx > 0.0 {
-                let speed = frame.speed.max(0.0);
-                let pitch = if speed < 128.0 {
-                    speed * 0.01171875 + 0.25
-                } else {
-                    1.5
-                };
-                let volume = if speed < 64.0 {
-                    speed * 0.01171875 + 0.25
-                } else {
-                    1.0
-                };
-                player.set_speed(pitch.clamp(0.25, 1.5) as f32);
-                player.set_volume((volume as f32 * fx * MOTOR_MIX).clamp(0.0, 1.0));
+            let speed = frame.speed.max(0.0);
+            let pitch = if speed < 128.0 {
+                speed * 0.01171875 + 0.25
             } else {
-                player.set_volume(0.0);
-            }
+                1.5
+            };
+            let volume = if speed < 64.0 {
+                speed * 0.01171875 + 0.25
+            } else {
+                1.0
+            };
+            player.set_speed(pitch.clamp(0.25, 1.5) as f32);
+            player.set_volume((volume as f32 * MOTOR_MIX).clamp(0.0, 1.0));
         }
         if let Some(player) = &self.drift {
-            player.set_volume((fx * DRIFT_MIX).clamp(0.0, 1.0));
+            player.set_volume(DRIFT_MIX);
         }
-        self.update_road(frame, config, fx);
+        self.update_road(frame, config, 1.0);
     }
 
     fn update_road(&mut self, frame: &AudioFrame, config: &AudioConfig, fx: f32) {
@@ -892,7 +953,8 @@ impl AudioOutput {
         } else {
             None
         };
-        if self.road_name.as_deref() != wanted {
+        let entering = self.road_name.as_deref() != wanted;
+        if entering {
             if let Some(player) = self.road.take() {
                 player.stop();
             }
@@ -934,7 +996,9 @@ impl AudioOutput {
                 return;
             }
             self.road_spacing_elapsed_ms += delta_ms;
-            if self.road_spacing_elapsed_ms >= road_spacing_interval_ms(clip, frame.speed) {
+            if entering
+                || self.road_spacing_elapsed_ms >= road_spacing_interval_ms(clip, frame.speed)
+            {
                 self.road = Some(new_clip_player(&self.mixer, clip, gain));
                 self.road_spacing_elapsed_ms = 0.0;
             }
@@ -1010,6 +1074,7 @@ impl AudioOutput {
 
     fn clear_feedback(&mut self) {
         for slot in [
+            &mut self.drift,
             &mut self.boost,
             &mut self.dual,
             &mut self.charger,
@@ -1027,11 +1092,10 @@ impl AudioOutput {
     }
 
     fn play_event(&mut self, event: &AudioEvent, config: &AudioConfig) {
-        let fx = config.fx_gain();
+        let fx = if config.fx_gain() > 0.0 { 1.0 } else { 0.0 };
         match *event {
             AudioEvent::Retry => {
                 self.clear_feedback();
-                stop_player(&mut self.drift);
                 stop_player(&mut self.road);
                 stop_player(&mut self.motor);
                 self.road_name = None;
@@ -1047,7 +1111,7 @@ impl AudioOutput {
                     voice.stop();
                 }
                 self.bgm = choose_random_bgm(&self.bank.bgm).map(|clip| {
-                    let player = new_loop_player(&self.mixer, clip);
+                    let player = new_loop_player(&self.music_mixer, clip);
                     player.set_volume(config.bgm_gain());
                     player
                 });
@@ -1058,9 +1122,10 @@ impl AudioOutput {
                     FinishOutcome::MissedTarget => ClipKind::Lose,
                 };
                 stop_player(&mut self.bgm);
-                if let Some(player) = self.voice(kind, config.bgm_gain()) {
-                    self.bgm = Some(player);
-                }
+                self.bgm = self
+                    .bank
+                    .clip(kind)
+                    .map(|clip| new_clip_player(&self.music_mixer, clip, config.bgm_gain()));
             }
             AudioEvent::CountdownBeep => self.play_clip(ClipKind::Countdown, fx),
             AudioEvent::CountdownGo => self.play_clip(ClipKind::Go, fx),
@@ -1103,7 +1168,7 @@ impl AudioOutput {
                     .clip(ClipKind::Drift)
                     .map(|clip| new_loop_player(&self.mixer, clip));
                 if let Some(player) = &self.drift {
-                    player.set_volume((fx * DRIFT_MIX).clamp(0.0, 1.0));
+                    player.set_volume(DRIFT_MIX);
                 }
             }
             AudioEvent::DriftStop => stop_player(&mut self.drift),
@@ -1112,7 +1177,6 @@ impl AudioOutput {
 
     fn stop_race_loops(&mut self) {
         stop_player(&mut self.motor);
-        stop_player(&mut self.drift);
         stop_player(&mut self.road);
         self.road_name = None;
         self.road_spacing_elapsed_ms = 0.0;
@@ -1161,6 +1225,19 @@ impl AudioOutput {
             player.stop();
         }
     }
+}
+
+fn fx_bus(
+    output: &Mixer,
+    channels: rodio::ChannelCount,
+    rate: rodio::SampleRate,
+) -> (Mixer, Player) {
+    let (mixer, source) = rodio::mixer::mixer(channels, rate);
+    // A MixerSource ends when empty. Keep it connected between effects.
+    mixer.add(rodio::source::Zero::new(channels, rate));
+    let bus = Player::connect_new(output);
+    bus.append(source);
+    (mixer, bus)
 }
 
 fn open_output(bank: AudioBank) -> Result<AudioOutput, String> {
@@ -2087,16 +2164,67 @@ mod tests {
     }
 
     #[test]
-    fn spaced_road_sound_uses_non_looping_interval_schedule() {
-        let (mixer, samples) = rodio::mixer::mixer(1.try_into().unwrap(), 8.try_into().unwrap());
+    fn reset_stops_a_drift_player_even_while_drift_is_still_reported() {
+        let (mixer, samples) = rodio::mixer::mixer(1.try_into().unwrap(), 8000.try_into().unwrap());
+        let mut bank = AudioBank::default();
+        bank.clips.insert(
+            ClipKind::Drift,
+            SamplesBuffer::new(samples.channels(), samples.sample_rate(), vec![0.5; 8]),
+        );
+        let mut director = AudioDirector::default();
+        let mut output = AudioOutput::new(mixer, None, bank);
+        let mut frame = AudioFrame {
+            drifting: true,
+            phase: 2,
+            ..Default::default()
+        };
+        for event in director.frame(&frame) {
+            output.play_event(&event, &AudioConfig::default());
+        }
+        assert!(output.drift.is_some());
+        frame.reset = true;
+        for event in director.frame(&frame) {
+            output.play_event(&event, &AudioConfig::default());
+        }
+        assert!(output.drift.is_none());
+        frame.reset = false;
+        assert_eq!(director.frame(&frame), [AudioEvent::DriftStart]);
+    }
+
+    #[test]
+    fn live_fx_bus_adjusts_existing_voices_without_removing_the_mixer() {
+        let (mixer, mut samples) =
+            rodio::mixer::mixer(1.try_into().unwrap(), 8000.try_into().unwrap());
+        let (effects, bus) = fx_bus(&mixer, samples.channels(), samples.sample_rate());
+        let mut output = AudioOutput::new(effects.clone(), None, AudioBank::default());
+        output.fx_bus = Some(bus);
         let clip = SamplesBuffer::new(samples.channels(), samples.sample_rate(), vec![0.5; 8]);
+        let mut config = AudioConfig {
+            fx_enabled: false,
+            ..Default::default()
+        };
+        output.apply_config(&config);
+        assert!(samples.by_ref().take(128).all(|sample| sample == 0.));
+        let voice = new_loop_player(&effects, &clip);
+        voice.set_volume(1.0);
+        assert!(samples.by_ref().take(128).all(|sample| sample == 0.));
+        config.fx_enabled = true;
+        config.fx_volume = 0.5;
+        output.apply_config(&config);
+        assert!(samples.by_ref().take(256).any(|sample| sample == 0.25));
+    }
+
+    #[test]
+    fn spaced_road_sound_uses_non_looping_interval_schedule() {
+        let (mixer, samples) = rodio::mixer::mixer(1.try_into().unwrap(), 8000.try_into().unwrap());
+        let clip = SamplesBuffer::new(samples.channels(), samples.sample_rate(), vec![0.5; 8000]);
         let mut bank = AudioBank::default();
         bank.road_configs.push(RoadSoundConfig {
             name: "gravel".into(),
             filename: "gravel".into(),
             spacing: true,
             spacing_len: 1.0,
-            volume0: 100.0,
+            volume0: 0.0,
             volume100: 100.0,
         });
         bank.road_clips.insert("gravel".into(), clip.clone());
@@ -2113,15 +2241,19 @@ mod tests {
         };
 
         output.update_road(&frame(0), &config, config.fx_gain());
-        assert!(output.road.is_none());
-        output.update_road(&frame(999), &config, config.fx_gain());
-        assert!(output.road.is_none());
+        assert!(output.road.is_some());
+        let audible = samples.take(16_000).filter(|sample| *sample > 0.).count();
+        assert!((1..=8000).contains(&audible), "first clip plays once");
         output.update_road(&frame(1_000), &config, config.fx_gain());
+        assert!(output.road.is_none());
+        output.update_road(&frame(1_999), &config, config.fx_gain());
+        assert!(output.road.is_none());
+        output.update_road(&frame(2_000), &config, config.fx_gain());
         assert!(output.road.is_some());
         assert_eq!(road_spacing_interval_ms(&clip, 5.0), 1_000.0);
         assert_eq!(
             road_spacing_interval_ms(&clip, 0.5),
-            1_048_576.0 / 8.0 * 1_000.0
+            1_048_576.0 / 8000.0 * 1_000.0
         );
     }
 
@@ -2561,14 +2693,14 @@ mod tests {
         let mut bank = AudioBank::default();
         bank.validate_minimum(&AudioConfig::default(), "test_R01");
         assert!(bank.issues.iter().any(|err| err.contains(FINISH_CUE_PATH)));
-        assert!(!bank.has_enabled_audio(&AudioConfig::default()));
+        assert!(!bank.has_audio());
         assert!(decode_clip("sound_/bad.flac", b"broken".to_vec())
             .err()
             .unwrap()
             .contains("sound_/bad.flac"));
         assert!(bank.clip(ClipKind::Motor).is_none());
         assert!(bank.road_config("missing").is_none());
-        // A disabled config never opens a device even on the desktop path.
+        // Headless remains inert even when runtime preferences change.
         let mut engine = AudioEngine::headless(AudioConfig {
             bgm_enabled: false,
             fx_enabled: false,

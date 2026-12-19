@@ -56,7 +56,7 @@ pub(super) struct Item {
     source: Option<(u32, u32)>,
     pub anchor: M,
     pub affect_anchor: M,
-    pub affect_scene: u32,
+    pub affect_scene: Option<u32>,
     fired: u32,
     pub models: Vec<(u32, u32)>,
     authoritative: bool,
@@ -89,7 +89,7 @@ impl Item {
             source: (row[3] >= 0.).then_some((row[3] as u32, row[4] as u32)),
             anchor: row[5..21].try_into().unwrap(),
             affect_anchor: identity(),
-            affect_scene: row[21] as u32,
+            affect_scene: (row[21] >= 0.).then_some(row[21] as u32),
             fired: row[22] as u32,
             models: row[24..]
                 .chunks_exact(2)
@@ -100,9 +100,9 @@ impl Item {
             pending: None,
         };
         if !item.is_force_zone()
-            && kernel
-                .scene_client_matrix(item.affect_scene, item.fired)
-                .is_none()
+            && item
+                .affect_scene
+                .is_some_and(|scene| kernel.scene_client_matrix(scene, item.fired).is_none())
         {
             return Err("Foreign native map-item motion");
         }
@@ -179,8 +179,8 @@ impl Item {
     fn begin<K: Kernel>(&mut self, driver: &mut MapContext<'_, K>, time: f64) -> Result<()> {
         self.call(driver.kernel(), MapCommand::StartEffect, time, 0.)?;
         self.affect_anchor = self.kart_anchor(driver, self.kind != MapItemKind::Banana)?;
-        if !self.models.is_empty() {
-            driver.kernel().scene_play(self.affect_scene, time)?;
+        if let Some(scene) = self.affect_scene {
+            driver.kernel().scene_play(scene, time)?;
         }
         self.affect(driver, true)?;
         self.notify(driver, 7., time, 1.);
@@ -222,12 +222,10 @@ impl Item {
         if self.is_force_zone() {
             return Ok(());
         }
-        if self.models.is_empty() {
+        let Some(scene) = self.affect_scene else {
             return Ok(());
-        }
-        let basis = driver
-            .kernel()
-            .scene_sample(self.affect_scene, self.fired, time)?;
+        };
+        let basis = driver.kernel().scene_sample(scene, self.fired, time)?;
         // Shared f64 pose multiplication used by dynamic item effects.
         driver.apply_affect_sample(self.affect_anchor, basis, self.kind)?;
         Ok(())
@@ -457,13 +455,60 @@ mod tests {
             source: None,
             anchor: identity(),
             affect_anchor: identity(),
-            affect_scene: 0,
+            affect_scene: None,
             fired: 0,
             models: Vec::new(),
             authoritative: false,
             contact_token: 0,
             pending: None,
         }
+    }
+
+    #[test]
+    fn missing_affect_never_emits_a_track_scene_placement() {
+        let mut world = World::new();
+        core::in_world(&mut world, || {
+            core::prepare();
+            assert_eq!(crate::track::track_configure(1, 0, 0, 0, 0, 1), 0);
+            let mut driver = Driver::new(&[0.; 38], 0, None).unwrap();
+            let mut row = vec![1., 2., 0., -1., 0.];
+            row.extend(identity());
+            row.extend([-1., 0., 0.]);
+            driver.maps = vec![Item::parse_with(&mut core::LegacyKernel, 0, &row).unwrap()];
+            assert!(driver.scene_placements().unwrap().is_empty());
+        });
+    }
+
+    #[test]
+    fn shared_banana_without_art_still_contacts_and_reappears() {
+        let mut world = World::new();
+        core::in_world(&mut world, || {
+            core::prepare();
+            assert_eq!(crate::track::track_configure(1, 0, 0, 0, 0, 1), 0);
+            let mut kernel = core::LegacyKernel;
+            kernel.buffer(3, 10, 0, 8, 1, Some(&[1.])).unwrap();
+            kernel.buffer(3, 11, 0, 2, 1, Some(&[100.])).unwrap();
+            put_with(&mut kernel, kart_word::UP, &[0., 1., 0.]).unwrap();
+            let mut events = Vec::new();
+            let mut basis = None;
+            let mut context = MapContext {
+                kernel: &mut kernel,
+                events: &mut events,
+                affect_basis: &mut basis,
+                interaction: &true,
+            };
+            let mut banana = item(0);
+            banana.kind = MapItemKind::Banana;
+            banana.slot12(&mut context, 100.).unwrap();
+            banana.slot13(&mut context, 110.).unwrap();
+            assert_eq!(banana.state(context.kernel).unwrap().phase, 2.);
+            assert!(context.flag(Flag::DriveSteeringSuppressed).unwrap());
+            banana.slot12(&mut context, 210.).unwrap();
+            assert_eq!(banana.state(context.kernel).unwrap().phase, 1.);
+            assert!(!context.flag(Flag::DriveSteeringSuppressed).unwrap());
+            assert!(events.chunks_exact(6).any(|row| row == [7., 110., 0., 1., 0., 0.]));
+            assert!(events.chunks_exact(6).any(|row| row == [6., 210., 0., 1., 0., 0.]));
+        });
     }
 
     #[test]

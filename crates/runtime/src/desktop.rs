@@ -160,13 +160,16 @@ impl DesktopInput {
         ]
     }
 
-    fn is_pause_key(&self, key: KeyCode) -> bool {
-        matches!(key, KeyCode::Pause | KeyCode::F10)
-            && !self.controls.reset.contains(&key)
-            && self
+    fn is_bound(&self, key: KeyCode) -> bool {
+        self.controls.reset.contains(&key)
+            || self
                 .action_bindings()
                 .iter()
-                .all(|keys| !keys.contains(&key))
+                .any(|keys| keys.contains(&key))
+    }
+
+    fn is_pause_key(&self, key: KeyCode) -> bool {
+        matches!(key, KeyCode::Pause | KeyCode::F10) && !self.is_bound(key)
     }
 
     fn sync_action_edges(&mut self, event_at_ms: f64) {
@@ -786,6 +789,7 @@ impl Desktop {
             false,
             boot.road_sounds,
         );
+        session.retain_audio_cues();
         if let Err(error) = session
             .begin()
             .and_then(|()| world.reset_race_presentation(&mut session.engine))
@@ -807,6 +811,7 @@ impl Desktop {
             self.screenshot.is_some() && !self.capture_script.audio,
         );
         if audio.has_output() {
+            audio.load_map_item_cues(client, &boot.map_items);
             let result = world
                 .course_audio_plan(&boot.admitted_events)
                 .and_then(|(view, plan)| {
@@ -1344,6 +1349,10 @@ impl Desktop {
             }
         }
 
+        if session.last.reset_kart_action {
+            self.audio_reset_pending = true;
+            session.last.reset_kart_action = false;
+        }
         let finished_obs = session.last.clone();
         if let Some(recorder) = self.ghost_recorder.as_mut() {
             if finished_obs.finished && !self.settlement_complete {
@@ -1449,17 +1458,19 @@ impl Desktop {
             }
         }
 
-        if obs.reset_kart_action {
-            self.audio_reset_pending = true;
-            session.last.reset_kart_action = false;
-        }
-        let reset = std::mem::take(&mut self.audio_reset_pending);
+        let reset = obs.phase != 5 && std::mem::take(&mut self.audio_reset_pending);
         if self.audio.as_ref().is_some_and(AudioEngine::has_output) {
             let frame = session.audio_frame(self.race.laps, obs.phase == 5, reset);
             if let Some(audio) = self.audio.as_mut() {
                 audio.update_course(&mut session.engine, &obs, reset)?;
                 audio.update(&frame);
+                if obs.phase != 5 {
+                    let map_cues = std::mem::take(&mut session.last.map_audio_cues);
+                    audio.play_map_item_cues(obs.phase, &map_cues);
+                }
             }
+        } else {
+            session.last.map_audio_cues.clear();
         }
         let event = if let Some(finish) = finish {
             RaceDisplayEvent::FinishPresented {
@@ -1527,6 +1538,22 @@ impl Desktop {
         }
         Ok(complete.then_some(Outcome::Finished))
     }
+}
+
+fn audio_hotkey(config: &mut AudioConfig, key: KeyCode) -> bool {
+    let step = |value: f64, delta: f64| (value + delta / 10.).clamp(0., 1.);
+    match key {
+        KeyCode::F6 => config.road_sound = !config.road_sound,
+        KeyCode::F7 => config.fx_enabled = !config.fx_enabled,
+        KeyCode::F8 => config.bgm_enabled = !config.bgm_enabled,
+        KeyCode::F1 => config.fx_volume = step(config.fx_volume, -1.),
+        KeyCode::F2 => config.fx_volume = step(config.fx_volume, 1.),
+        KeyCode::F3 => config.bgm_volume = step(config.bgm_volume, -1.),
+        KeyCode::F9 => config.bgm_volume = step(config.bgm_volume, 1.),
+        KeyCode::F11 => *config = AudioConfig::default(),
+        _ => return false,
+    }
+    true
 }
 
 impl ApplicationHandler for Desktop {
@@ -1603,6 +1630,17 @@ impl ApplicationHandler for Desktop {
                 };
                 let plan = self.display.plan();
                 if !plan.input_active {
+                    return;
+                }
+                if plan.prompt.is_none()
+                    && event.state == ElementState::Pressed
+                    && !event.repeat
+                    && !self.input.is_bound(key)
+                    && audio_hotkey(&mut self.audio_config, key)
+                {
+                    if let Some(audio) = &mut self.audio {
+                        audio.set_config(self.audio_config.clone());
+                    }
                     return;
                 }
                 let event_wall = Instant::now();
@@ -1778,6 +1816,30 @@ impl ApplicationHandler for Desktop {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn race_audio_hotkeys_toggle_adjust_and_restore_all_defaults() {
+        let mut config = AudioConfig::default();
+        for key in [
+            KeyCode::F6,
+            KeyCode::F7,
+            KeyCode::F8,
+            KeyCode::F1,
+            KeyCode::F3,
+        ] {
+            assert!(audio_hotkey(&mut config, key));
+        }
+        assert!(config.road_sound);
+        assert!(!config.fx_enabled && !config.bgm_enabled);
+        assert_eq!((config.fx_volume, config.bgm_volume), (0.9, 0.9));
+        audio_hotkey(&mut config, KeyCode::F2);
+        audio_hotkey(&mut config, KeyCode::F9);
+        audio_hotkey(&mut config, KeyCode::F9);
+        assert_eq!((config.fx_volume, config.bgm_volume), (1., 1.));
+        assert!(!audio_hotkey(&mut config, KeyCode::F10));
+        audio_hotkey(&mut config, KeyCode::F11);
+        assert_eq!(config, AudioConfig::default());
+    }
 
     #[test]
     fn manual_reset_clears_held_keys_action_state_and_pending_edges() {
