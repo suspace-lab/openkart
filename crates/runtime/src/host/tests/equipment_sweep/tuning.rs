@@ -27,9 +27,11 @@ impl TuningReport {
     fn record(&mut self, system: &'static str, option: &str, status: Status, detail: &str) {
         let counts = self.counts.entry(system).or_default();
         counts[status as usize] += 1;
-        if matches!(status, Status::Missing | Status::ValueMismatch) {
+        if matches!(status, Status::Missing | Status::ValueMismatch) || !detail.is_empty() {
             let kind = if status == Status::Missing {
                 "missing"
+            } else if status == Status::Ignored {
+                "ignored"
             } else {
                 "value"
             };
@@ -290,7 +292,7 @@ fn child<'a>(node: &'a Value, name: &str) -> Result<&'a Value, String> {
 struct ClassicRules {
     groups: [(String, String); 4],
     budgets: BTreeMap<u8, BTreeMap<u8, u8>>,
-    coating: Vec<(String, String)>,
+    coating: Vec<(u8, u8, u8)>,
 }
 
 impl ClassicRules {
@@ -339,14 +341,15 @@ impl ClassicRules {
         }
         let coating = children(child(effect, "SpecialSlotSet")?)
             .map(|row| {
-                let id = table_attr(row, "slotId").ok_or("classic appearance missing slot ID")?;
-                let level = table_attr(row, "kartLevel")
-                    .ok_or("classic appearance missing unlock level")?;
-                let index = table_attr(row, "envMapIdx")
-                    .ok_or("classic appearance missing environment map index")?;
+                let number = |key| {
+                    table_attr(row, key)
+                        .and_then(|value| value.parse::<u8>().ok())
+                        .ok_or_else(|| format!("invalid classic appearance {key}"))
+                };
                 Ok((
-                    format!("slot{id}/level{level}"),
-                    format!("effect/envMap/env{index}.png 未装配"),
+                    number("slotId")?,
+                    number("kartLevel")?,
+                    number("envMapIdx")?,
                 ))
             })
             .collect::<Result<_, String>>()?;
@@ -482,7 +485,18 @@ fn factory(
                 {
                     continue;
                 }
-                if let Some(request) = selection(kind, id, kart.rig, kart.inventory, item) {
+                if super::flying_pet_promotion(id) {
+                    if matches!(id.as_str(), "202.1" | "203.1" | "205.1" | "206.1") {
+                        report.record(
+                            "工厂附魔",
+                            id,
+                            Status::Ignored,
+                            "飞宠转职组，工厂概率表无此词条",
+                        );
+                    } else {
+                        report.record("工厂附魔", id, Status::Ignored, "");
+                    }
+                } else if let Some(request) = selection(kind, id, kart.rig, kart.inventory, item) {
                     let expected = authored_delta(item, &kart.baseline);
                     kart.record(report, "工厂附魔", id, request, &expected);
                 } else {
@@ -501,7 +515,11 @@ fn factory(
                         } else {
                             Status::Ignored
                         },
-                        "目录效果没有可用竞速配置",
+                        if speed_effect {
+                            "目录效果没有可用竞速配置"
+                        } else {
+                            ""
+                        },
                     );
                 }
             }
@@ -574,6 +592,24 @@ fn xun_parts(
         let level = id
             .parse::<u16>()
             .map_err(|_| format!("invalid part ID {id}"))?;
+        let option = format!("{kind}/{id}");
+        let request = json!({"xunParts": {PARTS[slot]: level}});
+        if super::p3563_value_only_xun_part(kind, id, item) {
+            let error = kart
+                .apply(request)
+                .err()
+                .ok_or_else(|| format!("catalog unexpectedly admits {option}"))?;
+            if !error.contains("unknown") && !error.contains("is unavailable") {
+                return Err(format!("{option}: {error}"));
+            }
+            report.record(
+                "迅部件",
+                &option,
+                Status::Ignored,
+                "数值表预留的唯一品质部件，原包装备目录无此 ID",
+            );
+            continue;
+        }
         let key = ("part".into(), PARAMS[slot].into());
         let value = item
             .props
@@ -587,11 +623,15 @@ fn xun_parts(
                 .get(&(kind.clone(), test.baseline.stock[slot].to_string()))
                 .and_then(|stock| stock.props.get(&key))
                 .and_then(|value| value.parse::<f64>().ok());
-            let expected: Vec<_> = value
-                .zip(stock)
-                .map(|(value, stock)| (word, test.baseline.words[word] + value - stock))
-                .into_iter()
-                .collect();
+            let expected: Vec<_> = if level == 1 {
+                test.baseline.words.into_iter().enumerate().collect()
+            } else {
+                value
+                    .zip(stock)
+                    .map(|(value, stock)| (word, test.baseline.words[word] + value - stock))
+                    .into_iter()
+                    .collect()
+            };
             let request = json!({"xunParts": {PARTS[slot]: level}});
             test.record(
                 report,
@@ -868,9 +908,56 @@ fn sweep(client: &mut Client<'_>, inventory: &Inventory) -> Result<TuningReport,
             &classic_rules.groups,
         )?;
     }
-    for (id, detail) in classic_rules.coating {
-        report.record("经典进阶车膜", &id, Status::Missing, &detail);
+    let coating_rig = rig(client, "classic-6")?;
+    for (slot, level, index) in classic_rules.coating {
+        let request = |level| {
+            json!({
+                "kartItemId": coating_rig.id,
+                "classicProgression": {"level": level, "points": [0, 0, 0, 0]},
+                "classicCoatingSlot": slot,
+            })
+        };
+        let actual =
+            super::resolved_assembly(client, inventory, &coating_rig, request(level), None);
+        let locked =
+            super::resolved_assembly(client, inventory, &coating_rig, request(level - 1), None);
+        let (status, detail) = match (actual, locked) {
+            (Ok(actual), Err(error))
+                if actual.cosmetics["wrap"] == index && error.contains("requires level") =>
+            {
+                (Status::Wiring, String::new())
+            }
+            (Err(error), _) => (Status::Missing, error),
+            _ => (
+                Status::ValueMismatch,
+                format!("车膜 {index} 或等级 {level} 门禁不符"),
+            ),
+        };
+        report.record(
+            "经典进阶车膜",
+            &format!("slot{slot}/level{level}"),
+            status,
+            &detail,
+        );
     }
+    let level_only = super::resolved_assembly(
+        client,
+        inventory,
+        &coating_rig,
+        json!({"kartItemId": coating_rig.id,
+            "classicProgression": {"level": 5, "points": [0, 0, 0, 0]}}),
+        None,
+    )?;
+    assert!(level_only.cosmetics["wrap"].is_null());
+    let mixed = super::resolved_assembly(
+        client,
+        inventory,
+        &coating_rig,
+        json!({"kartItemId": coating_rig.id, "classicCoatingSlot": 1, "partsCoatingId": 1,
+            "classicProgression": {"level": 5, "points": [0, 0, 0, 0]}}),
+        None,
+    );
+    assert!(mixed.is_err_and(|error| error.contains("share one slot")));
     factory(
         &mut report,
         &mut OnKart::new(client, inventory, &factory_rig)?,
@@ -908,7 +995,7 @@ fn original_pack_tuning_options() -> Result<(), String> {
     let new: Vec<_> = report
         .findings
         .keys()
-        .filter(|key| !known.contains(key.as_str()))
+        .filter(|key| !key.ends_with("/ignored") && !known.contains(key.as_str()))
         .collect();
     assert!(
         new.is_empty(),

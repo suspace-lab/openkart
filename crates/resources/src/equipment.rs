@@ -25,6 +25,8 @@ pub struct RaceEquipmentSelection {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub classic_progression: Option<ClassicProgression>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub classic_coating_slot: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub xun_progression: Option<XunProgressionSelection>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub x_v1_parts: Option<Xv1PartSelection>,
@@ -96,6 +98,7 @@ impl RaceEquipmentSelection {
             || self.parts_tail_lamp12_id.is_some()
             || self.parts_coating_id.is_some()
             || self.parts_coating12_id.is_some()
+            || self.classic_coating_slot.is_some()
     }
 
     pub fn uses_explicit_build(&self) -> bool {
@@ -119,8 +122,19 @@ impl RaceEquipmentSelection {
             [self.parts_tail_lamp_id, self.parts_tail_lamp12_id],
             [other.parts_tail_lamp_id, other.parts_tail_lamp12_id],
         );
+        let classic_coating_slot = other.classic_coating_slot.or_else(|| {
+            if other.parts_coating_id.is_some() || other.parts_coating12_id.is_some() {
+                None
+            } else {
+                self.classic_coating_slot
+            }
+        });
         let coating = overlay_category_slots(
-            [self.parts_coating_id, self.parts_coating12_id],
+            if other.classic_coating_slot.is_some() {
+                [None, None]
+            } else {
+                [self.parts_coating_id, self.parts_coating12_id]
+            },
             [other.parts_coating_id, other.parts_coating12_id],
         );
         let [parts_tail_lamp_id, parts_tail_lamp12_id] = lamp;
@@ -130,6 +144,7 @@ impl RaceEquipmentSelection {
             character_id: other.character_id.or(self.character_id),
             factory_abilities: other.factory_abilities.or(self.factory_abilities),
             classic_progression: other.classic_progression.or(self.classic_progression),
+            classic_coating_slot,
             xun_progression: other.xun_progression.or(self.xun_progression),
             x_v1_parts: other.x_v1_parts.or(self.x_v1_parts),
             xun_parts: other.xun_parts.or(self.xun_parts),

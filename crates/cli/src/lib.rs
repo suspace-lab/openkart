@@ -619,6 +619,19 @@ mod tests {
         let mixed = final_selection.overlay(serde_json::from_str(r#"{"kartItemId":1636,"flyingPetId":60}"#).unwrap());
         assert!(mixed.uses_explicit_build());
         assert!(serde_json::from_str::<RaceEquipmentSelection>(r#"{"skidMarkIdd":1}"#).is_err());
+
+        let manual = RaceEquipmentSelection {
+            parts_coating_id: Some(EquipmentItem::Id(17)),
+            ..Default::default()
+        };
+        let classic = manual.clone().overlay(
+            serde_json::from_str(r#"{"classicCoatingSlot":2}"#).unwrap(),
+        );
+        assert_eq!(classic.classic_coating_slot, Some(2));
+        assert!(classic.parts_coating_id.is_none());
+        let manual = classic.overlay(manual);
+        assert!(manual.classic_coating_slot.is_none());
+        assert_eq!(manual.parts_coating_id, Some(EquipmentItem::Id(17)));
     }
 
     #[test]

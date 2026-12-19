@@ -1788,7 +1788,9 @@ fn configure_race_kart(
     if let Some(equipment) = equipment {
         if spec["defaultExceedType"].as_f64() != stock_exceed {
             presentation["defaultExceedType"] = spec["defaultExceedType"].clone();
-            presentation["exceedWaveType"] = equipment.exceed_wave.as_deref().into();
+        }
+        if let Some(wave) = equipment.exceed_wave.as_deref().filter(|_| solo_speed) {
+            presentation["exceedWaveType"] = wave.into();
         }
     }
     let mapped = parameters::apply(

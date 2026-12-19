@@ -825,11 +825,7 @@ impl WorldScene {
             .transpose()?;
         let mut player_options = options.clone();
         if let Some(index) = boot.coating {
-            let path = format!("effect/envMap/env{index}.png");
-            let file = uploader.client.find_exact(&path)?
-                .ok_or_else(|| format!("missing coating texture {path}"))?;
-            let (width, height, rgba) = openkart_resources::image_codecs::decode_png(&file.bytes)
-                .map_err(|error| format!("{path}: {error}"))?;
+            let (width, height, rgba) = super::cosmetics::read_coating_texture(uploader.client, index)?;
             let mounts = std::array::from_fn(|i| {
                 boot.vehicle_presentation["attachments"][i + 8].as_str().unwrap_or_default().to_owned()
             });

@@ -1,4 +1,4 @@
-use super::bootstrap::{load_kart_parameter_tree, table_attr};
+use super::bootstrap::{load_kart_parameter_tree, parse_pack_table_root, table_attr};
 use super::race_equipment::item_table;
 use crate::{assets::Client, discovery, AssetEntry, Region};
 use openkart_resources::equipment::{
@@ -50,6 +50,56 @@ pub(crate) struct RaceCosmetics {
     pub color: Option<u16>,
     pub plate_path: Option<String>,
     pub decal_path: Option<String>,
+}
+
+pub(super) fn read_coating_texture(
+    client: &mut Client<'_>,
+    index: u8,
+) -> Result<(u32, u32, Vec<u8>), String> {
+    let path = format!("effect/envMap/env{index}.png");
+    let file = client
+        .find_exact(&path)?
+        .ok_or_else(|| format!("missing coating texture {path}"))?;
+    openkart_resources::image_codecs::decode_png(&file.bytes)
+        .map_err(|error| format!("{path}: {error}"))
+}
+
+fn classic_coating(client: &mut Client<'_>, grade: f64, level: u8, slot: u8) -> Result<u8, String> {
+    if !matches!(grade, 3. | 4. | 5. | 6.) {
+        return Err("classic coating requires engine grade 3–6".into());
+    }
+    let path = format!("zeta_/{}/enchant/kartLevelClient.xml", client.pack_region());
+    let data = client
+        .find(&path)?
+        .ok_or("missing classic progression table")?;
+    let table = parse_pack_table_root(&path, &data)?;
+    fn child<'a>(parent: &'a Value, name: &str) -> Option<&'a Value> {
+        parent["children"]
+            .as_array()?
+            .iter()
+            .find(|row| row["name"] == name)
+    }
+    let slots = child(&table, "KartLevelEffect")
+        .and_then(|effect| child(effect, "SpecialSlotSet"))
+        .and_then(|set| set["children"].as_array())
+        .ok_or("missing classic coating slots")?;
+    let number = |row: &Value, key| table_attr(row, key).and_then(|value| value.parse::<u8>().ok());
+    let mut rows = slots
+        .iter()
+        .filter(|row| row["name"] == "SpecialSlot" && number(row, "slotId") == Some(slot));
+    let row = rows
+        .next()
+        .ok_or_else(|| format!("unknown classic coating slot {slot}"))?;
+    if rows.next().is_some() {
+        return Err(format!("duplicate classic coating slot {slot}"));
+    }
+    let required = number(row, "kartLevel").ok_or("invalid classic coating unlock level")?;
+    if level < required {
+        return Err(format!(
+            "classic coating slot {slot} requires level {required}"
+        ));
+    }
+    number(row, "envMapIdx").ok_or_else(|| "invalid classic coating resource index".into())
 }
 
 pub(crate) fn resolve(
@@ -193,12 +243,31 @@ pub(crate) fn resolve(
         Ok(color.split_whitespace().collect::<Vec<_>>().join(" "))
     })
     .transpose()?;
-    let mut wrap = choose_modern(
-        EquipmentSlot::Wrap,
-        &selection.parts_coating_id,
-        &selection.parts_coating12_id,
-    )?
-    .map(|item| {
+    let mut wrap = if let Some(slot) = selection.classic_coating_slot {
+        if selection.parts_coating_id.is_some() || selection.parts_coating12_id.is_some() {
+            return Err("classic progression and manual coating share one slot".into());
+        }
+        let progression = selection
+            .classic_progression
+            .as_ref()
+            .ok_or("classic coating requires classic progression")?;
+        Some(classic_coating(client, grade, progression.level, slot)?)
+    } else {
+        choose_modern(
+            EquipmentSlot::Wrap,
+            &selection.parts_coating_id,
+            &selection.parts_coating12_id,
+        )?
+        .map(|item| {
+            item.row
+                .attr("resIdx")
+                .unwrap_or("0")
+                .parse::<u8>()
+                .map_err(|_| format!("{}:{} has invalid resIdx", item.tag, item.id))
+        })
+        .transpose()?
+    };
+    if let Some(index) = wrap {
         if locked("PartsCoatingLock")
             || !matches!(
                 visual["envMapSource"].as_str(),
@@ -210,23 +279,9 @@ pub(crate) fn resolve(
                 "coating slot is locked or uses a special EnvMap",
             ));
         }
-        let index = item
-            .row
-            .attr("resIdx")
-            .unwrap_or("0")
-            .parse::<u16>()
-            .map_err(|_| format!("{}:{} has invalid resIdx", item.tag, item.id))?
-            as u8;
         if matches!(index, 0 | 255) {
-            return Err(format!(
-                "{}:{} uses unsupported coating resource index {index}",
-                item.tag, item.id
-            ));
+            return Err(format!("unsupported coating resource index {index}"));
         }
-        Ok(index)
-    })
-    .transpose()?;
-    if let Some(index) = wrap {
         let path = format!("effect/envMap/env{index}.png");
         if client.find_exact(&path)?.is_none() {
             eprintln!("openkart: warning: missing coating texture {path}; using the stock finish");
