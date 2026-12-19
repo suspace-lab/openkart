@@ -416,6 +416,51 @@ mod tests {
         );
     }
     #[test]
+    fn xun_collision_plays_until_deadline_without_enabling_static_backgrounds() {
+        let panels = ["playWarnBg", "playCrashBg", "playCrashBg_Inside"];
+        let mut dash = Flat::new(FlatSpec {
+            xun: true,
+            visible: panels
+                .into_iter()
+                .chain(["crashBg", "warnBg"])
+                .map(|name| (name.into(), false))
+                .collect(),
+            features: Flags::from([("collisionFeatures".into(), true)]),
+            panels: panels.into_iter().map(str::to_owned).collect(),
+            ..Default::default()
+        });
+        let mut input = Input {
+            display_speed: 210.,
+            collision: Collision {
+                crash: true,
+                collision_anchor_ms: 200,
+                refill_anchor_ms: 700,
+                cooldown_ms: 1500,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        for (tick, charging, timer, warning, cooldown, plays) in [
+            (100, false, false, false, false, 0),
+            (200, true, false, true, false, 1),
+            (699, true, false, true, false, 0),
+            (700, false, true, false, true, 2),
+            (2199, false, true, false, true, 0),
+            (2200, false, true, false, false, 0),
+        ] {
+            input.frame_tick_ms = tick;
+            input.collision.charging = charging;
+            input.collision.timer_enabled = timer;
+            let frame = dash.update(&input).unwrap().commands;
+            assert!(!frame.visibility.contains_key("crashBg"));
+            assert!(!frame.visibility.contains_key("warnBg"));
+            assert_eq!(frame.visibility["playWarnBg"], warning, "{tick}");
+            assert_eq!(frame.visibility["playCrashBg"], cooldown, "{tick}");
+            assert_eq!(frame.visibility["playCrashBg_Inside"], cooldown, "{tick}");
+            assert_eq!(frame.play.len(), plays, "{tick}");
+        }
+    }
+    #[test]
     fn xun_charger_background_follows_ability_and_replays_on_activation() {
         let mut dash = Flat::new(FlatSpec {
             xun: true,

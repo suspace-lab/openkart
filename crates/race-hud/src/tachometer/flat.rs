@@ -228,8 +228,12 @@ impl Flat {
             }
         }
         let (warn, refill, cool) = (now < self.warn, now < self.refill, now < self.cool);
-        c.set("crashBg", s.crash);
-        c.set("warnBg", cool);
+        // Xun's static backgrounds are hidden in the template. Its Play1S
+        // panels show collision feedback for the warning and cooldown windows.
+        if !self.spec.xun {
+            c.set("crashBg", s.crash);
+            c.set("warnBg", cool);
+        }
         for (key, on) in [
             ("playWarnBg", warn),
             ("playCrashBg", cool),
