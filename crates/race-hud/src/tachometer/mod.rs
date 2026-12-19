@@ -416,6 +416,91 @@ mod tests {
         );
     }
     #[test]
+    fn xun_collision_plays_until_deadline_without_enabling_static_backgrounds() {
+        let panels = ["playWarnBg", "playCrashBg", "playCrashBg_Inside"];
+        let mut dash = Flat::new(FlatSpec {
+            xun: true,
+            visible: panels
+                .into_iter()
+                .chain(["crashBg", "warnBg"])
+                .map(|name| (name.into(), false))
+                .collect(),
+            features: Flags::from([("collisionFeatures".into(), true)]),
+            panels: panels.into_iter().map(str::to_owned).collect(),
+            ..Default::default()
+        });
+        let mut input = Input {
+            display_speed: 210.,
+            collision: Collision {
+                crash: true,
+                collision_anchor_ms: 200,
+                refill_anchor_ms: 700,
+                cooldown_ms: 1500,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        for (tick, charging, timer, warning, cooldown, plays) in [
+            (100, false, false, false, false, 0),
+            (200, true, false, true, false, 1),
+            (699, true, false, true, false, 0),
+            (700, false, true, false, true, 2),
+            (2199, false, true, false, true, 0),
+            (2200, false, true, false, false, 0),
+        ] {
+            input.frame_tick_ms = tick;
+            input.collision.charging = charging;
+            input.collision.timer_enabled = timer;
+            let frame = dash.update(&input).unwrap().commands;
+            assert!(!frame.visibility.contains_key("crashBg"));
+            assert!(!frame.visibility.contains_key("warnBg"));
+            assert_eq!(frame.visibility["playWarnBg"], warning, "{tick}");
+            assert_eq!(frame.visibility["playCrashBg"], cooldown, "{tick}");
+            assert_eq!(frame.visibility["playCrashBg_Inside"], cooldown, "{tick}");
+            assert_eq!(frame.play.len(), plays, "{tick}");
+        }
+    }
+    #[test]
+    fn xun_charger_background_follows_ability_and_replays_on_activation() {
+        let mut dash = Flat::new(FlatSpec {
+            xun: true,
+            visible: Flags::from([("charger_bg".into(), false)]),
+            panels: vec!["charger_bg".into()],
+            ..Default::default()
+        });
+        let mut input = Input {
+            charger: ChargeInput {
+                capacity: 4,
+                duration_ms: 3000,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        // The fourth use resets the counter. A sparse sample can also miss
+        // the intervening counter changes before the next activation.
+        for (tick, count, active, plays) in [
+            (100, 0, false, 0),
+            (150, 3, false, 0),
+            (200, 0, true, 1),
+            (3200, 0, true, 0),
+            (3202, 0, false, 0),
+            (3300, 0, false, 0),
+            (3400, 0, true, 1),
+        ] {
+            input.frame_tick_ms = tick;
+            input.wall_clock_ms = tick;
+            input.charger.count = count;
+            input.charger.active = active;
+            let frame = dash.update(&input).unwrap();
+            assert_eq!(frame.commands.visibility["charger_bg"], active, "{tick}");
+            assert_eq!(frame.commands.play.len(), plays, "{tick}");
+            if let Some(play) = frame.commands.play.first() {
+                assert_eq!(play.name, "charger_bg");
+                assert_eq!(play.duration_ms, input.charger.duration_ms);
+            }
+        }
+    }
+    #[test]
     fn xgen_release_mask_drain_and_settlement() {
         let gauge = |length| GaugeSpec {
             degree: 360.,
