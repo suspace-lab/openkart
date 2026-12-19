@@ -35,7 +35,8 @@ use openkart_renderer::{
 };
 use openkart_resources::scene_settings;
 use openkart_resources::track_config::{
-    p2626_advertisement_directories, P2626_ADVERTISEMENT_CONFIG,
+    p2626_advertisement_directories, p3563_advertisement_directories, P2626_ADVERTISEMENT_CONFIG,
+    P3563_ADVERTISEMENT_COMMON, P3563_ADVERTISEMENT_GENERAL,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -432,6 +433,34 @@ mod tests {
                 .find_first(&candidates)?
                 .ok_or_else(|| format!("abyss_R02 is missing {name}"))?;
             assert!(path.starts_with("theme_/pirate/texture/"), "{path}");
+            decode_texture(&path, &bytes).map_err(|error| format!("{path}: {error}"))?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires OPENKART_TEST_P3563_DATA"]
+    fn abyss_hairpin_resolves_authored_advertisements() -> Result<(), String> {
+        let path = std::path::PathBuf::from(
+            std::env::var_os("OPENKART_TEST_P3563_DATA").ok_or("set OPENKART_TEST_P3563_DATA")?,
+        );
+        let mut client = Client::open_with_region(&path, crate::Region::Cn)?;
+        let directories =
+            track_texture_directories(&mut client, "track_/abyss_R02", "abyss_R02", false)?;
+        for name in [
+            "ad_board_a",
+            "ad_board_b",
+            "ad_board_c",
+            "ad_fence_a",
+            "ad_fence_b",
+            "ad_fence_c",
+            "ad_start",
+        ] {
+            let candidates = scene_texture_candidates(name, &directories, true);
+            let (path, bytes) = client
+                .find_first(&candidates)?
+                .ok_or_else(|| format!("abyss_R02 is missing {name}"))?;
+            assert_eq!(path, format!("zeta_/cn/ppl/ingame/tomb/village/{name}.png"));
             decode_texture(&path, &bytes).map_err(|error| format!("{path}: {error}"))?;
         }
         Ok(())
@@ -2097,6 +2126,22 @@ pub(crate) fn track_texture_directories(
 }
 
 fn advertisement_directories(client: &mut Client<'_>, theme: &str) -> Result<Vec<String>, String> {
+    if client.is_p3563() {
+        let general = client
+            .find_exact(P3563_ADVERTISEMENT_GENERAL)?
+            .filter(|file| file.authoritative);
+        let common = client
+            .find_exact(P3563_ADVERTISEMENT_COMMON)?
+            .filter(|file| file.authoritative);
+        if let (Some(general), Some(common)) = (general, common) {
+            let general = openkart_resources::binary_xml(&mut openkart_resources::Reader::new(
+                &general.bytes,
+                1_000_000,
+            ))?;
+            let common = openkart_resources::text_archive_xml(&common.bytes)?;
+            return p3563_advertisement_directories(&general, &common, theme);
+        }
+    }
     if client.is_p2626() {
         let source = client
             .find_exact(P2626_ADVERTISEMENT_CONFIG)?
