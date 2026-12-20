@@ -54,7 +54,7 @@ openkart profile unset player.json plateId
 openkart profile check player.json --ghost off --track TRACK
 ```
 
-`init` 只有加 `--force` 才会覆盖文件。`set` 接受字符串或 JSON 值，复杂对象请按所用终端的规则加引号。`unset` 恢复继承。编辑通过格式校验后原子写入。`show` 和 `check` 省略路径会读取默认配置。`check` 启动相同的模拟逻辑，不驾驶也不保存成绩，输出合并结果、幽灵限制、官方个人最佳成绩资格和启动命令。显式构建要求 `--ghost off`。改变物理的装备禁写官方纪录，纯外观保留资格。
+`init` 即使加 `--force` 也不会覆盖已有文件。修改已有档案请用 `profile edit`。`set` 接受字符串或 JSON 值，复杂对象请按所用终端的规则加引号。`unset` 恢复继承。编辑通过格式校验后原子写入。`show` 和 `check` 省略路径会读取默认配置。`check` 启动相同的模拟逻辑，不驾驶也不读取或保存个人成绩，输出合并结果、幽灵限制、官方个人最佳成绩资格和启动命令。显式构建要求 `--ghost off`。改变物理的装备禁写官方纪录，纯外观保留资格。
 
 [驾驶时代](../docs/driving-eras.zh-CN.md) 默认由 `auto` 随速度档选择。跨时代对照时可用 `openkart profile check player.json --speed s1 --era modern` 预检。分享码中的 `auto` 会随速度档调整，用 `--era auto` 可取消分享码中固定的时代。
 

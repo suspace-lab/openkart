@@ -78,7 +78,7 @@ openkart profile unset player.json plateId
 openkart profile check player.json --ghost off --track TRACK
 ```
 
-`init` refuses to overwrite files without `--force`. `set` accepts a plain string
+`init` refuses to overwrite files even with `--force`. Use `profile edit` for existing files. `set` accepts a plain string
 or JSON value per field. Quote structured JSON for your shell. `unset` restores
 inheritance. Edits replace the file atomically after schema validation.
 `show` and `check` can use the configured file when the path is omitted.

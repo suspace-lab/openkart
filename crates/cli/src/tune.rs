@@ -384,7 +384,7 @@ pub fn execute(config: Option<&Path>, args: TuneArgs) -> Result<(), String> {
 pub(super) fn edit_appearance(
     config: Option<&Path>,
     path: PathBuf,
-    profile: (Profile, Profile),
+    profile: (Profile, Vec<u8>),
     client: Option<PathBuf>,
     region: Option<Region>,
     appearance: Appearance,
@@ -414,7 +414,7 @@ pub(super) fn edit_appearance(
 fn execute_with_profile(
     config: Option<&Path>,
     args: TuneArgs,
-    edited: Option<(Profile, Profile)>,
+    edited: Option<(Profile, Vec<u8>)>,
 ) -> Result<(), String> {
     let config = active_config_path(config)?;
     let cfg = ResolvedConfig::load(&config)?;
@@ -431,15 +431,11 @@ fn execute_with_profile(
     .cloned();
     let (mut p, original) = match edited {
         Some(edited) => edited,
-        None => {
-            let profile = path
-                .as_ref()
-                .map(|p| Profile::load(p))
-                .transpose()?
-                .unwrap_or_default();
-            let original = profile.clone();
-            (profile, original)
-        }
+        None => path
+            .as_ref()
+            .map(|p| Profile::snapshot(p))
+            .transpose()?
+            .unwrap_or_default(),
     };
     let switch = args.kart.is_some() || args.kart_item_id.is_some();
     let row = args.kart_item_id.or_else(|| {
@@ -579,7 +575,7 @@ fn execute_with_profile(
 // The one persistence boundary shared by tune set and profile appearance edits.
 fn finish_edit(
     path: &Path,
-    original: &Profile,
+    original: &[u8],
     p: &Profile,
     dry_run: bool,
     remember: impl FnOnce() -> Result<(), String>,
@@ -634,25 +630,27 @@ mod tests {
             kart: Some("example".into()),
             ..before.clone()
         };
-        finish_edit(&path, &before, &after, true, || {
+        let snapshot = serde_json::to_vec(&before).unwrap();
+        finish_edit(&path, &snapshot, &after, true, || {
             panic!("preview wrote choices")
         })
         .unwrap();
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
-        finish_edit(&path, &before, &after, false, || {
+        finish_edit(&path, &snapshot, &after, false, || {
             panic!("failed edit wrote choices")
         })
         .unwrap_err();
         let path = dir.path().join("player.json");
-        before.save(&path, false).unwrap();
-        finish_edit(&path, &before, &after, false, || {
+        before.create(&path).unwrap();
+        let snapshot = std::fs::read(&path).unwrap();
+        finish_edit(&path, &snapshot, &after, false, || {
             assert_eq!(Profile::load(&path)?, after);
             Err("simulated mapping error".into())
         })
         .unwrap();
         let compact = serde_json::to_vec(&after).unwrap();
         std::fs::write(&path, &compact).unwrap();
-        finish_edit(&path, &after, &after, false, || Ok(())).unwrap();
+        finish_edit(&path, &compact, &after, false, || Ok(())).unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), compact);
     }
 

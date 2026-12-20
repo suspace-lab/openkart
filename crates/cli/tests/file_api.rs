@@ -122,7 +122,7 @@ fn profile_lifecycle_revision_precedes_noop_and_noop_preserves_bytes_and_time() 
         .set_modified(SystemTime::UNIX_EPOCH)
         .unwrap();
     let stamp = file.metadata().unwrap().modified().unwrap();
-    assert_eq!(run(root, &patch, PATCH, 5)["code"], "revision_conflict");
+    assert_eq!(run(root, &patch, PATCH, 5)["code"], "stale_revision");
     let same = run(root, &patch[..7], PATCH, 0);
     assert_eq!(same["changed"], false);
     assert_eq!(same["committed"], false);
@@ -183,7 +183,7 @@ fn config_is_literal_and_reference_update_is_surgical() {
         fs::read_to_string(c).unwrap(),
         original.replace("'old # key'", &json!(profile).to_string())
     );
-    assert_eq!(run(root, &set, "", 5)["code"], "revision_conflict");
+    assert_eq!(run(root, &set, "", 5)["code"], "stale_revision");
     assert_eq!(run(root, &set[..7], "", 0)["changed"], false);
     let clear = ["api", "config", "set-profile", "--config", c, "--clear"];
     fs::remove_file(&profile).unwrap();
@@ -339,7 +339,10 @@ fn unsafe_aliases_missing_parents_and_busy_targets_never_write() {
         "--dry-run",
     ];
     run(root, &args, PATCH, 0);
-    assert_eq!(run(root, &args[..7], PATCH, 5)["code"], "revision_conflict");
+    let owner = fs::File::open(p).unwrap();
+    owner.try_lock().unwrap();
+    assert_eq!(run(root, &args[..7], PATCH, 5)["code"], "busy");
+    drop(owner);
     assert_eq!(fs::read_to_string(lock).unwrap(), "owned");
     assert_eq!(fs::read_to_string(p).unwrap(), PROFILE);
     assert_eq!(fs::read_dir(root).unwrap().count(), 3);
@@ -386,10 +389,10 @@ fn competing_updates_cannot_both_commit_a_revision() {
     outputs.sort_by_key(|o| o.status.code());
     assert_eq!(outputs[0].status.code(), Some(0));
     assert_eq!(outputs[1].status.code(), Some(5));
-    assert_eq!(
-        serde_json::from_slice::<Value>(&outputs[1].stderr).unwrap()["code"],
-        "revision_conflict"
-    );
+    assert!(matches!(
+        serde_json::from_slice::<Value>(&outputs[1].stderr).unwrap()["code"].as_str(),
+        Some("stale_revision" | "busy")
+    ));
     assert_eq!(fs::read_dir(root).unwrap().count(), 2);
 }
 
@@ -523,7 +526,7 @@ fn edit_combines_changes_and_protects_the_original_revision() {
     assert_eq!(applied["committed"], true);
     assert_eq!(applied["revision"], preview["revision"]);
     assert_eq!(applied["resultRevision"], preview["resultRevision"]);
-    assert_eq!(run(root, &args, "", 5)["code"], "revision_conflict");
+    assert_eq!(run(root, &args, "", 5)["code"], "stale_revision");
     let saved: Value = serde_json::from_slice(&fs::read(target).unwrap()).unwrap();
     assert_eq!(saved["equipment"], json!({"plateId":42,"colorId":3}));
     assert!(saved.get("kart").is_none());
@@ -543,4 +546,67 @@ fn edit_combines_changes_and_protects_the_original_revision() {
         args.extend_from_slice(tail);
         run(root, &args, "", status);
     }
+}
+
+#[test]
+fn legacy_writes_respect_the_same_file_lock_and_force_cannot_replace() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let path = root.join("player");
+    fs::write(&path, PROFILE).unwrap();
+    let owner = fs::File::open(&path).unwrap();
+    owner.try_lock().unwrap();
+    for args in [
+        ["profile", "set", "player", "kart=other"],
+        ["profile", "unset", "player", "kart"],
+    ] {
+        let out = command(root).args(args).output().unwrap();
+        assert!(!out.status.success());
+        #[cfg(unix)]
+        assert!(String::from_utf8_lossy(&out.stderr).contains("busy"));
+    }
+    drop(owner);
+    let force = command(root)
+        .args(["profile", "init", "player", "--force"])
+        .output()
+        .unwrap();
+    assert!(!force.status.success());
+    assert!(String::from_utf8_lossy(&force.stderr).contains("profile edit"));
+    assert_eq!(fs::read_to_string(&path).unwrap(), PROFILE);
+    assert!(command(root)
+        .args(["profile", "set", "player", "kart=other"])
+        .status()
+        .unwrap()
+        .success());
+}
+
+#[cfg(unix)]
+#[test]
+fn killed_writer_releases_the_lock_without_cleanup() {
+    use std::io::BufRead;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let path = root.join("player");
+    fs::write(&path, PROFILE).unwrap();
+    let mut owner = Command::new("python3").current_dir(root)
+        .args(["-c","import fcntl,time; f=open('player'); fcntl.flock(f,fcntl.LOCK_EX); print('locked',flush=True); time.sleep(30)"])
+        .stdout(Stdio::piped()).spawn().unwrap();
+    let mut ready = String::new();
+    std::io::BufReader::new(owner.stdout.take().unwrap())
+        .read_line(&mut ready)
+        .unwrap();
+    assert_eq!(ready.trim(), "locked");
+    let args = [
+        "api",
+        "profile",
+        "patch",
+        "--profile",
+        path.to_str().unwrap(),
+        "--input",
+        "-",
+    ];
+    assert_eq!(run(root, &args, PATCH, 5)["code"], "busy");
+    owner.kill().unwrap();
+    owner.wait().unwrap();
+    assert_eq!(run(root, &args, PATCH, 0)["committed"], true);
 }

@@ -2,7 +2,7 @@
 use super::*;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use serde::{Deserialize, Serialize};
-use std::{fs, io::Write, num::NonZeroU32};
+use std::{fs, num::NonZeroU32};
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
 pub enum Format {
@@ -39,32 +39,40 @@ impl Profile {
         read(path)
     }
 
-    pub fn save(&self, path: &Path, replace: bool) -> Result<(), String> {
-        let parent = path
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or(Path::new("."));
-        let write = || -> std::io::Result<()> {
-            let mut temp = tempfile::NamedTempFile::new_in(parent)?;
-            serde_json::to_writer_pretty(&mut temp, self)?;
-            writeln!(temp)?;
-            temp.as_file().sync_all()?;
-            if replace {
-                temp.persist(path)?;
-            } else {
-                temp.persist_noclobber(path)?;
-            }
-            Ok(())
-        };
-        write().map_err(|e| format!("{}: {e}", path.display()))
+    pub(super) fn snapshot(path: &Path) -> Result<(Self, Vec<u8>), String> {
+        let bytes = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let profile =
+            serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+        Ok((profile, bytes))
     }
 
-    pub(super) fn save_changed(&self, path: &Path, original: &Self) -> Result<bool, String> {
-        if self == original {
-            return Ok(false);
-        }
-        self.save(path, true)?;
-        Ok(true)
+    fn bytes(&self) -> Result<Vec<u8>, String> {
+        let mut bytes = serde_json::to_vec_pretty(self).map_err(|e| e.to_string())?;
+        bytes.push(b'\n');
+        Ok(bytes)
+    }
+
+    pub(super) fn create(&self, path: &Path) -> Result<(), String> {
+        crate::profile_use::persist(path, &self.bytes()?, None).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::AlreadyExists {
+                "profile already exists (--force cannot replace it, use profile edit or choose a new path)".into()
+            } else {
+                format!("{}: {e}", path.display())
+            }
+        })
+    }
+
+    pub(super) fn save_changed(&self, path: &Path, original: &[u8]) -> Result<bool, String> {
+        let changed =
+            self != &serde_json::from_slice::<Self>(original).map_err(|e| e.to_string())?;
+        let bytes = if changed {
+            self.bytes()?
+        } else {
+            original.to_vec()
+        };
+        crate::profile_use::replace(path, original, &bytes)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        Ok(changed)
     }
 
     fn edit(self, edits: Vec<String>, unset: bool) -> Result<Self, String> {
@@ -199,6 +207,9 @@ fn legacy_share_era() -> openkart_runtime::Era {
 impl Share {
     pub fn command(&self) -> Result<String, String> {
         let encoded = URL_SAFE_NO_PAD.encode(serde_json::to_vec(self).map_err(|e| e.to_string())?);
+        if encoded.len() > 65536 {
+            return Err("oversized share".into());
+        }
         Ok(format!("openkart run --share {encoded}"))
     }
     fn decode(token: &str) -> Result<Self, String> {
@@ -239,6 +250,7 @@ pub enum ProfileCommand {
         character: Option<String>,
         #[arg(long)]
         race_equipment: Option<PathBuf>,
+        /// Deprecated. Use profile edit for existing files.
         #[arg(long)]
         force: bool,
     },
@@ -268,6 +280,7 @@ pub enum ProfileCommand {
     /// Inspect the contents of a --share token without opening a pack
     Decode { token: String },
     /// Validate a run and print effective profile, PB eligibility and launch command
+    #[command(mut_arg("screenshot", |a| a.hide(true)), mut_arg("headless", |a| a.hide(true)), mut_arg("ticks", |a| a.hide(true)))]
     Check {
         path: Option<PathBuf>,
         #[command(flatten)]
@@ -293,7 +306,7 @@ fn legacy(config: Option<&Path>, cmd: ProfileCommand) -> Result<(), String> {
             kart,
             character,
             race_equipment,
-            force,
+            force: _,
         } => Profile {
             kart,
             character,
@@ -304,7 +317,7 @@ fn legacy(config: Option<&Path>, cmd: ProfileCommand) -> Result<(), String> {
                 .unwrap_or_default(),
             ..Default::default()
         }
-        .save(&path, force),
+        .create(&path),
         Show { path } => {
             let path = match path {
                 Some(p) => p,
@@ -329,8 +342,7 @@ fn legacy(config: Option<&Path>, cmd: ProfileCommand) -> Result<(), String> {
             if edits.is_empty() && appearance.is_empty() {
                 return Err("provide FIELD=VALUE or an appearance flag".into());
             }
-            let p = Profile::load(&path)?;
-            let original = p.clone();
+            let (p, original) = Profile::snapshot(&path)?;
             let p = p.edit(edits, false)?;
             if appearance.is_empty() {
                 p.save_changed(&path, &original).map(|_| ())
@@ -347,8 +359,7 @@ fn legacy(config: Option<&Path>, cmd: ProfileCommand) -> Result<(), String> {
             }
         }
         Unset { path, fields } => {
-            let p = Profile::load(&path)?;
-            let original = p.clone();
+            let (p, original) = Profile::snapshot(&path)?;
             p.edit(fields, true)?
                 .save_changed(&path, &original)
                 .map(|_| ())
@@ -422,8 +433,8 @@ mod tests {
             rider_color: Some(42),
             ..Default::default()
         };
-        p.save(&path, false).unwrap();
-        assert!(Profile::default().save(&path, false).is_err());
+        p.create(&path).unwrap();
+        assert!(Profile::default().create(&path).is_err());
         fs::write(&cfg_path,"profile: player.json\nloadout:\n  default:\n    skidMarkId: base\n  byKart:\n    test:\n      plateId: plate\n").unwrap();
         let mut cfg = ResolvedConfig::load(&cfg_path).unwrap();
         assert_eq!(cfg.profile, Some(path));
@@ -440,6 +451,24 @@ mod tests {
     }
 
     #[test]
+    fn stale_legacy_edit_including_noop_preserves_new_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("player");
+        Profile::default().create(&file).unwrap();
+        let (mut profile, before) = Profile::snapshot(&file).unwrap();
+        let newer = [before.as_slice(), b" "].concat();
+        fs::write(&file, &newer).unwrap();
+        for kart in [None, Some("sample".to_owned())] {
+            profile.kart = kart;
+            assert!(profile
+                .save_changed(&file, &before)
+                .unwrap_err()
+                .contains("stale_revision"));
+            assert_eq!(fs::read(&file).unwrap(), newer);
+        }
+    }
+
+    #[test]
     fn shared_era_round_trips_and_cli_overrides_it() {
         use openkart_runtime::{Era, SpeedGrade};
         let mut doc = serde_json::json!({
@@ -449,6 +478,9 @@ mod tests {
         });
         let token = |v: &serde_json::Value| URL_SAFE_NO_PAD.encode(v.to_string());
         assert_eq!(Share::decode(&token(&doc)).unwrap().era, Era::Peak);
+        let mut oversized = Share::decode(&token(&doc)).unwrap();
+        oversized.track = "x".repeat(65536);
+        assert!(oversized.command().is_err());
         for (old, canonical) in [
             ("evolution", "wide-pack"),
             ("evolution-plus", "wide"),

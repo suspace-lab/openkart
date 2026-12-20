@@ -27,13 +27,18 @@ fn unsafe_path(field: &'static str) -> Failure {
 pub(super) fn conflict() -> Failure {
     Failure::new(
         5,
-        "revision_conflict",
-        "File changed or busy. Read it again before updating",
+        "stale_revision",
+        "File changed. Read it again before updating",
         Some("--if-revision"),
     )
 }
+fn busy(field: &'static str) -> Failure {
+    Failure::new(5, "busy", "Another writer holds this file", Some(field))
+}
 fn io_error(field: &'static str) -> impl Fn(io::Error) -> Failure {
     move |e| match e.kind() {
+        #[cfg(windows)]
+        _ if e.raw_os_error() == Some(33) => busy(field),
         io::ErrorKind::NotFound => Failure::new(
             3,
             "not_found",
@@ -224,15 +229,14 @@ impl FileChange<'_> {
         if !dry_run {
             if let Some(old) = &before {
                 // Same lock as player profile use. Check again even on a no-op.
-                let _lock = profile_use::lock(path).map_err(|e| {
-                    if e.kind() == io::ErrorKind::AlreadyExists {
-                        conflict()
-                    } else {
-                        io_error(field)(e)
-                    }
+                check(path, field, true)?.ok_or_else(conflict)?;
+                let locked = profile_use::lock(path).map_err(|e| match e.kind() {
+                    io::ErrorKind::WouldBlock => busy(field),
+                    io::ErrorKind::InvalidData => conflict(),
+                    _ => io_error(field)(e),
                 })?;
                 let md = check(path, field, true)?.ok_or_else(conflict)?;
-                if bounded(open(path, field)?.as_file(), field)? != *old {
+                if bounded(locked.as_file(), field)? != *old {
                     return Err(conflict());
                 }
                 if changed {
@@ -401,7 +405,7 @@ mod tests {
         };
         let edited = [original.as_slice(), b"\n"].concat();
         fs::write(&path, &edited).unwrap();
-        assert_eq!(plan.finish(false).unwrap_err().code, "revision_conflict");
+        assert_eq!(plan.finish(false).unwrap_err().code, "stale_revision");
         assert_eq!(fs::read(path).unwrap(), edited);
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
     }

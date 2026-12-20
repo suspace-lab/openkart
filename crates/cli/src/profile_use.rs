@@ -47,25 +47,61 @@ pub(super) fn select(config: &Path, profile: Option<&Path>, preview: bool) -> Re
 
 // Serialize cooperating writers, then check the exact bytes observed during planning.
 fn commit(path: &Path, before: &str, after: &str) -> std::io::Result<()> {
-    let _lock = lock(path)?;
-    let metadata = fs::symlink_metadata(path)?;
-    if !metadata.is_file() || fs::read(path)? != before.as_bytes() {
-        return Err(std::io::Error::other("config changed, review it and retry"));
-    }
-    persist(path, after.as_bytes(), Some(metadata.permissions()))
+    replace(path, before.as_bytes(), after.as_bytes())
 }
 
-pub(super) fn lock(path: &Path) -> std::io::Result<tempfile::NamedTempFile> {
-    let parent = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let mut name = path.file_name().unwrap().to_owned();
-    name.push(".profile.lock");
-    tempfile::Builder::new()
-        .prefix(&name)
-        .rand_bytes(0)
-        .tempfile_in(parent)
+// Lock the existing file itself. A writer that opened an old inode before an
+// atomic rename must verify that its locked handle still names the target.
+// The OS releases the lock on process exit, including abnormal termination.
+pub(super) fn lock(path: &Path) -> std::io::Result<same_file::Handle> {
+    use std::fs::TryLockError;
+    use std::io::{Error, ErrorKind};
+    if !fs::symlink_metadata(path)?.is_file() {
+        return Err(Error::other("expected a regular file"));
+    }
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = options.open(path)?;
+    file.try_lock().map_err(|e| match e {
+        TryLockError::WouldBlock => Error::new(
+            ErrorKind::WouldBlock,
+            "busy: another writer holds this file",
+        ),
+        TryLockError::Error(e) => e,
+    })?;
+    let handle = same_file::Handle::from_file(file)?;
+    if handle != same_file::Handle::from_path(path)? {
+        return Err(Error::new(
+            ErrorKind::InvalidData,
+            "stale_revision: file replaced",
+        ));
+    }
+    Ok(handle)
+}
+
+pub(super) fn replace(path: &Path, before: &[u8], after: &[u8]) -> std::io::Result<()> {
+    use std::io::Read;
+    let locked = lock(path)?;
+    let mut current = Vec::new();
+    locked.as_file().read_to_end(&mut current)?;
+    if current != before {
+        return Err(std::io::Error::other(
+            "stale_revision: file changed, review it and retry",
+        ));
+    }
+    if before != after {
+        persist(
+            path,
+            after,
+            Some(locked.as_file().metadata()?.permissions()),
+        )?;
+    }
+    Ok(())
 }
 
 pub(super) fn persist(
@@ -230,7 +266,9 @@ mod tests {
         let lock = d.path().join("file.yaml.profile.lock");
         fs::write(&p, "client: sample").unwrap();
         fs::write(&lock, "busy").unwrap();
+        let _owner = super::lock(&p).unwrap();
         commit(&p, "client: sample", "client: other").unwrap_err();
+        drop(_owner);
         assert_eq!(fs::read_to_string(&lock).unwrap(), "busy");
         assert_eq!(fs::read_to_string(&p).unwrap(), "client: sample");
     }
