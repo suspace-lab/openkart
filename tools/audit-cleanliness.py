@@ -34,6 +34,7 @@ RESIDUE = re.compile(
 )
 # Split the private identifier so the scanner text never repeats it verbatim.
 PRIVATE_ORG = re.compile(r"sus" + r"pace[-]" + r"lab", re.IGNORECASE)
+PUBLIC_RELEASES = re.compile(r"\]\(https://github\.com/(sus" + r"pace-lab)/openkart/releases\)")
 PRIVATE_REPO = re.compile(r"(?:web" + r"kart[-_]retro|kart[-_]study)\b", re.I)
 PRIVATE_REFERENCE = re.compile(
     r"\b(?:main/|web\s+`|web adoption from |web migration points at `)[a-f0-9]{7,40}\b"
@@ -274,8 +275,14 @@ def findings(relative, source):
         if suffix == ".json":
             prose = NUMERIC_ARRAY.sub(lambda m: " " * len(m.group()), source)
         text_findings.extend(address_findings(prose))
+    # Only the public Releases destination in the two root READMEs is exempt.
+    public_org_offsets = set()
+    if relative.as_posix() in {"README.md", "README.zh-CN.md"}:
+        public_org_offsets = {link.start(1) for link in PUBLIC_RELEASES.finditer(source)}
     for pattern, label in patterns:
         for match in pattern.finditer(source):
+            if pattern is PRIVATE_ORG and match.start() in public_org_offsets:
+                continue
             text_findings.append(
                 (match.start(), label, " ".join(match.group().split()))
             )

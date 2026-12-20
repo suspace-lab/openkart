@@ -9,7 +9,7 @@ and exposes each observation and transition to the caller.
 
 The crate depends only on `openkart-runtime`. It does not start `openkart-cli`,
 resolve the CLI's configuration or default selectors, create a desktop window,
-start the desktop input/audio loop, or call `webkart-retro`. `PreparedRace::load`
+start the desktop input/audio loop, or call an external game client. `PreparedRace::load`
 receives a pack `Data` directory, track/kart/character IDs, `RaceOptions`, and a
 `Region` explicitly.
 

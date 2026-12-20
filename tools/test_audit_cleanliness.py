@@ -42,6 +42,16 @@ class CleanlinessTest(unittest.TestCase):
         self.assertIn("notes.md:2: private-repo:", output)
         self.assertIn("notes.md:3: private-reference:", output)
 
+    def test_public_releases_link_is_scoped(self):
+        org = "sus" + "pace-lab"
+        link = f"[Releases](https://github.com/{org}/openkart/releases)"
+        self.scan({"README.md": link, "README.zh-CN.md": link}, 0)
+        output = self.scan({
+            "README.md": f"{link} {org}\n" + link.replace("/openkart/", "/other/"),
+            "docs/README.md": link,
+        }, 1)
+        self.assertEqual(output.count(": private-org:"), 3)
+
     def test_allows_values_and_report_paths(self):
         self.scan({
             "src/lib.rs": (
