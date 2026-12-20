@@ -12,14 +12,18 @@ openkart list characters
 openkart list equipment color
 openkart list skid-marks
 openkart profile init player.json --kart KART --character DRIVER
-openkart profile set player.json colorId=PAINT skidMarkId=MARK
+openkart profile set player.json --color PAINT --skid-mark MARK
 openkart profile check player.json
 openkart run --profile player.json
 ```
 
-To reuse the file, add a top-level entry to your existing config. The path is
-relative to the YAML file. For a new config, use
-`openkart config init --client DATA --profile player.json`.
+To switch the default in an existing config, run
+`openkart profile use --profile player.json --dry-run` first. Remove
+`--dry-run` to commit. The CLI validates the file and stores its absolute
+path. Use `openkart profile use --clear` to remove only the reference.
+Comments and other keys stay intact. For unsupported YAML, edit the
+top-level key manually. Relative paths in YAML start at its directory.
+For a new config, use `openkart config init --client DATA --profile player.json`.
 
 ```yaml
 profile: player.json
@@ -83,6 +87,38 @@ the merged selection, ghost requirement, official personal-best eligibility,
 and a launch command. Explicit builds require `--ghost off`. Physics changes
 disable official records. Cosmetic choices alone preserve eligibility.
 
+Preview a [driving era](../README.md#driving-eras) with
+`openkart profile check player.json --era modern`. The share token carries
+the era. Use `openkart run --era modern` or `openkart --era modern` to
+select it for a single race. The default is `peak`.
+
+## Vehicle appearance
+
+`run`, `profile set` and `tune set` share `--skid-mark`, `--exhaust`,
+`--tail-light`, `--wrap`, `--color`, `--plate` and `--decal`. Paint affects
+both kart and rider. Use `run` for a one-race override.
+
+Run options belong after the explicit command. Root shorthand works only without a subcommand. A bare `tune set` now fails. Select a vehicle explicitly to change it. Appearance edits keep inherited vehicles and unchanged files are left intact. Preview never prompts or reads or writes saved choices. Use exact IDs for ambiguous matches. Confirmed choices are saved only after a successful edit.
+
+```sh
+openkart tune show --kart KART --section appearance
+openkart profile set player.json character=DRIVER --tail-light LAMP --wrap WRAP
+openkart tune set player.json --skid-mark MARK --exhaust EFFECT --dry-run
+openkart profile check player.json --ghost best
+```
+
+Use local IDs, names or keywords. The list filters by engine grade. Saving
+also checks slot locks, mounts and assets. Choose among matches interactively
+or provide an exact ID in scripts. `--bypass-param-confirm` skips only the
+final confirmation. Editors select the correct tail-light and wrap fields
+and replace any previous generation's selection.
+
+`profile set FILE FIELD=VALUE` edits remain offline. Appearance flags need a
+configured pack or `--client`. They apply after field edits and the file is
+saved only after validation. Use `profile unset` on the stored field to restore
+inheritance. Cosmetic changes alone retain official PB eligibility and allow
+`--ghost best`. Use `profile check` to include YAML defaults in the verdict.
+
 ## Tune the same file
 
 Inspect the selected model first. The two edits below target different vehicle
@@ -92,12 +128,12 @@ families. Use the command that fits your kart.
 openkart tune show --kart KART
 openkart tune show --kart KART --section skills --json
 openkart tune set player.json --tunes KEY_A,KEY_B,KEY_C --tier max
-openkart tune set player.json --parts top --level max --research all --skills SKILL_A,SKILL_B,SKILL_C --points max --exceed stock
+openkart tune set player.json --wrap WRAP --parts top --level max --research all --skills SKILL_A,SKILL_B,SKILL_C --points max --exceed stock
 openkart run --profile player.json --ghost off
 ```
 
 Both commands accept `--client`, `--region`, `--kart` and `--kart-item-id`.
-Use `--section tunes|skills|parts|exceed` for details. Choose by ID, key,
+Use `--section tunes|skills|parts|exceed|appearance` for details. Choose by ID, key,
 local name or unique substring. Add `=N` to individual choices for a specific
 tier or point count. The default is the highest supported tier.
 `--level max` sets the budget without assigning skills. Research is inferred
@@ -108,8 +144,8 @@ are unavailable because the local type table supplies only part of a driving
 profile. The legacy explicit selection remains available.
 
 `set` accepts `--dry-run` to preview and `--reset` to clear previous performance
-choices in this file before applying edits. It verifies the selection with
-ghosts off and saves pack-relative IDs and point allocations. Check the final
+choices and the dependent classic coating slot. Independent cosmetics survive.
+The editor verifies the selection with ghosts off and saves pack-relative IDs and point allocations. Check the final
 combination with your actual race flags and YAML defaults before driving.
 
 ## Copy a finished race
@@ -126,3 +162,44 @@ choice. It excludes local paths, replay files, records, controls, display and
 audio settings. File-based ghosts become off. Supply any external stock file
 locally. Recipients need a compatible pack. The shared run ignores their profile
 and YAML equipment, uses their own client, and accepts explicit run overrides.
+
+## Offline automation
+
+Run `openkart schema --json` for the command index and
+`openkart schema --command api.profile.patch --json` for the patch fields.
+Set `PROFILE` and `CFG` to separate absolute paths in an existing directory.
+Prepare a new partial profile and a new YAML file without opening a pack.
+
+```sh
+printf '%s\n' '{"format":"openkart.profile/1"}' |
+  openkart api profile create --profile "$PROFILE" --input -
+printf '%s\n' '{"client":"PACK","region":"auto"}' |
+  openkart api config create --config "$CFG" --input -
+openkart api profile read --profile "$PROFILE"
+openkart api config read --config "$CFG"
+openkart api config set-profile --config "$CFG" --profile "$PROFILE" --dry-run
+```
+
+Replace `PACK` with your client path. Creation never overwrites an existing file.
+Only supplied settings are written. Read returns a revision of the original
+bytes without following references. To bind the profile, replace `--dry-run`
+with `--if-revision "$REV"` using the config preview's `revision`. To detach
+it, replace `--profile "$PROFILE"` with `--clear` and preview again.
+
+For a profile edit, save this JSON as `patch.json`. It sets a string selector
+and removes a color override. Leave either collection empty if unused.
+
+```json
+{"schema":"openkart.profile-patch/1","set":{"character":"DRIVER"},"unset":["riderColor"]}
+```
+
+```sh
+openkart api profile patch --profile "$PROFILE" --input patch.json --dry-run
+openkart api profile patch --profile "$PROFILE" --input patch.json --if-revision "$REV"
+```
+
+Use the **profile preview's** revision for the second command. Review
+`changes` before committing. A stale revision fails even for an identical
+edit. Reread after conflicts. These operations check document structure
+offline. See the [machine protocol](../docs/cli-reference.md#offline-machine-protocol)
+for file limits, streams and exit codes. Existing commands keep their output formats.

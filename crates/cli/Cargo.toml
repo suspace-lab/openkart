@@ -15,8 +15,13 @@ perf-timing = ["openkart-runtime/perf-timing"]
 [dependencies]
 clap = { version = "4.5", features = ["derive"] }
 openkart-runtime = { path = "../runtime" }
+sha2.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 serde_yaml.workspace = true
 base64 = "0.22"
 tempfile = "3"
+same-file = "1"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

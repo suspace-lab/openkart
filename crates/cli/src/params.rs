@@ -1,7 +1,7 @@
 //! Resolve explicit command-line keywords before opening the desktop window.
 use super::{
-    config::RunRequest, search::keyword_matches, AssetEntry, AssetKind, Catalog, EquipmentSlot,
-    RacePack, RunArgs,
+    config::RunRequest, search::keyword_matches, Appearance, AssetEntry, AssetKind, Catalog,
+    EquipmentItem, EquipmentSlot, RaceEquipmentSelection, RacePack, Region, RunArgs,
 };
 use std::{
     collections::BTreeMap,
@@ -20,13 +20,12 @@ pub(super) fn prepare(
     client: &Path,
     request: &mut RunRequest,
     args: &mut RunArgs,
+    default_row: Option<u16>,
 ) -> Result<Option<(RacePack, Catalog)>, String> {
     if args.track.is_none()
         && args.kart.is_none()
         && args.character.is_none()
-        && [&args.skid_mark, &args.exhaust, &args.tail_light, &args.wrap]
-            .iter()
-            .all(|v| v.as_deref().is_none_or(|q| q.trim().parse::<u16>().is_ok()))
+        && !args.appearance.needs_search()
     {
         return Ok(None);
     }
@@ -37,20 +36,7 @@ pub(super) fn prepare(
         std::env::var_os("CI").is_some(),
         io::stdin().is_terminal() && io::stdout().is_terminal() && io::stderr().is_terminal(),
     );
-    let mut path = config.as_os_str().to_owned();
-    path.push(".params.json");
-    let mut session = Session {
-        input: io::stdin().lock(),
-        interactive,
-        path: path.into(),
-        scope: format!(
-            "{:?} {:?}",
-            client.canonicalize().as_deref().unwrap_or(client),
-            request.region
-        ),
-        pending: BTreeMap::new(),
-        resolved: Mapping::new(),
-    };
+    let mut session = start(config, client, request.region, interactive);
     for (kind, flag, raw, target) in [
         (AssetKind::Track, "track", &args.track, &mut request.track),
         (AssetKind::Kart, "kart", &args.kart, &mut request.kart),
@@ -85,49 +71,224 @@ pub(super) fn prepare(
             catalog.resolve(kind, raw)?;
         }
     }
-    for (slot, flag, target) in [
-        (EquipmentSlot::SkidMark, "skid-mark", &mut args.skid_mark),
-        (EquipmentSlot::Exhaust, "exhaust", &mut args.exhaust),
-        (EquipmentSlot::TailLight, "tail-light", &mut args.tail_light),
-        (EquipmentSlot::Wrap, "wrap", &mut args.wrap),
-    ] {
-        let Some(query) = target.as_deref() else {
-            continue;
-        };
-        if query.trim().parse::<u16>().is_ok() {
-            continue;
-        }
-        let equipment = pack.equipment_catalog()?;
-        let items = equipment.items(slot)?;
-        let normalized = query.trim().to_lowercase();
-        let entries: Vec<_> = items
+    // Only narrow multi-category searches when the vehicle is known here.
+    // Legacy equipment can still override the profile during race loading.
+    let grade = if args.appearance.needs_search()
+        && (args.kart.is_some() || args.race_equipment.is_none())
+    {
+        let row = default_row.filter(|_| args.kart.is_none());
+        let kart = request
+            .kart
+            .as_deref()
+            .and_then(|q| catalog.resolve(AssetKind::Kart, q).ok());
+        let items = pack.equipment_catalog()?;
+        let mut grades = items
+            .items(EquipmentSlot::Kart)?
             .into_iter()
-            .map(|item| {
-                // Internal names remain valid even when list shows a localized title.
-                let id = item.key(slot);
-                let name = if item
-                    .internal
+            .filter(|r| match row {
+                Some(id) => r.id == id,
+                None => kart
                     .as_ref()
-                    .is_some_and(|n| n.to_lowercase() == normalized)
-                {
-                    item.internal
-                } else {
-                    item.title.or(item.internal)
-                };
-                AssetEntry { id, name }
+                    .is_some_and(|k| r.internal.as_ref() == Some(k)),
             })
-            .collect();
-        if let Some(id) = session.resolve(flag, query, &entries, None)? {
-            *target = Some(id);
-        } else if !entries
-            .iter()
-            .any(|e| e.id.eq_ignore_ascii_case(query.trim()))
-        {
-            return Err(format!("no --{flag} item matched {query:?}"));
-        }
-    }
+            .filter_map(|r| r.row.attr("engineGrade")?.parse::<u16>().ok());
+        grades.next().filter(|g| grades.all(|other| other == *g))
+    } else {
+        None
+    };
+    session.resolve_appearance(&mut pack, &mut args.appearance, grade)?;
     session.finish_and_print(args.bypass_param_confirm, std::env::args_os(), io::stderr())?;
     Ok(Some((pack, catalog)))
+}
+
+fn start(
+    config: &Path,
+    client: &Path,
+    region: Region,
+    interactive: bool,
+) -> Session<io::StdinLock<'static>> {
+    let mut path = config.as_os_str().to_owned();
+    path.push(".params.json");
+    Session {
+        input: io::stdin().lock(),
+        interactive,
+        preview: false,
+        path: path.into(),
+        scope: format!(
+            "{:?} {:?}",
+            client.canonicalize().as_deref().unwrap_or(client),
+            region
+        ),
+        pending: BTreeMap::new(),
+        resolved: Mapping::new(),
+    }
+}
+
+impl Appearance {
+    fn slots(&mut self) -> [(EquipmentSlot, &'static str, &mut Option<String>); 7] {
+        use EquipmentSlot::*;
+        [
+            (SkidMark, "skid-mark", &mut self.skid_mark),
+            (Exhaust, "exhaust", &mut self.exhaust),
+            (TailLight, "tail-light", &mut self.tail_light),
+            (Wrap, "wrap", &mut self.wrap),
+            (Color, "color", &mut self.color),
+            (Plate, "plate", &mut self.plate),
+            (Decal, "decal", &mut self.decal),
+        ]
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self == &Self::default()
+    }
+
+    fn needs_search(&mut self) -> bool {
+        self.slots()
+            .iter()
+            .any(|(_, _, q)| q.as_ref().is_some_and(|q| q.trim().parse::<u16>().is_err()))
+    }
+
+    // A run can defer grade selection to the runtime. Persist concrete IDs
+    // only after matching the selected kart's category in the editor.
+    pub(super) fn selection(&self, grade: Option<u16>) -> RaceEquipmentSelection {
+        let item = |q: &Option<String>| {
+            q.as_ref().map(|s| {
+                if grade.is_some() {
+                    if let Ok(id) = s.rsplit(':').next().unwrap().trim().parse() {
+                        return EquipmentItem::Id(id);
+                    }
+                }
+                EquipmentItem::Name(s.clone())
+            })
+        };
+        let mut e = RaceEquipmentSelection {
+            skid_mark_id: item(&self.skid_mark),
+            parts_booster_effect12_id: item(&self.exhaust),
+            color_id: item(&self.color),
+            plate_id: item(&self.plate),
+            decal_id: item(&self.decal),
+            ..Default::default()
+        };
+        if grade == Some(9) {
+            e.parts_tail_lamp12_id = item(&self.tail_light);
+            e.parts_coating12_id = item(&self.wrap);
+        } else {
+            e.parts_tail_lamp_id = item(&self.tail_light);
+            e.parts_coating_id = item(&self.wrap);
+        }
+        e
+    }
+
+    pub(super) fn resolve(
+        &mut self,
+        pack: &mut RacePack,
+        grade: Option<u16>,
+        config: &Path,
+        client: &Path,
+        region: Region,
+        bypass: bool,
+        preview: bool,
+    ) -> Result<PendingChoices, String> {
+        let interactive = !preview
+            && std::env::var_os("CI").is_none()
+            && io::stdin().is_terminal()
+            && io::stdout().is_terminal()
+            && io::stderr().is_terminal();
+        let mut session = start(config, client, region, interactive);
+        session.preview = preview;
+        session.resolve_appearance(pack, self, Some(grade.unwrap_or_default()))?;
+        session.confirm_choices(bypass)
+    }
+
+    pub(super) fn catalog(
+        pack: &mut RacePack,
+        grade: Option<u16>,
+    ) -> Result<serde_json::Value, String> {
+        let equipment = pack.equipment_catalog()?;
+        let mut view = serde_json::json!({});
+        for (slot, flag, _) in Self::default().slots() {
+            view[flag] = equipment
+                .items(slot)?
+                .into_iter()
+                .filter(|r| compatible(r.grade, Some(grade.unwrap_or_default())))
+                .map(|r| serde_json::json!({"id":r.key(slot),"name":r.title.or(r.internal)}))
+                .collect();
+        }
+        Ok(view)
+    }
+}
+
+fn compatible(category: u8, grade: Option<u16>) -> bool {
+    category == 0 || grade.is_none_or(|g| g == u16::from(category))
+}
+
+impl<R: BufRead> Session<R> {
+    fn resolve_appearance(
+        &mut self,
+        pack: &mut RacePack,
+        args: &mut Appearance,
+        grade: Option<u16>,
+    ) -> Result<(), String> {
+        for (slot, flag, target) in args.slots() {
+            let Some(query) = target.as_deref() else {
+                continue;
+            };
+            if query.trim().parse::<u16>().is_ok() {
+                continue;
+            }
+            let equipment = pack.equipment_catalog()?;
+            let items = equipment.items(slot)?;
+            let normalized = query.trim().to_lowercase();
+            let entries: Vec<_> = items
+                .into_iter()
+                .filter(|r| compatible(r.grade, grade))
+                .map(|item| {
+                    // Internal names remain valid even when list shows a localized title.
+                    let id = item.key(slot);
+                    let name = if item
+                        .internal
+                        .as_ref()
+                        .is_some_and(|n| n.to_lowercase() == normalized)
+                    {
+                        item.internal
+                    } else {
+                        item.title.or(item.internal)
+                    };
+                    AssetEntry { id, name }
+                })
+                .collect();
+            // A qualified key is an exact category request, never fuzzy-match
+            // it to a different generation with a similar key.
+            if query.trim().split_once(':').is_some_and(|(tag, _)| {
+                slot.categories()
+                    .iter()
+                    .any(|(name, _, _)| tag.eq_ignore_ascii_case(name))
+            }) && !entries
+                .iter()
+                .any(|e| e.id.eq_ignore_ascii_case(query.trim()))
+            {
+                return Err(format!("unknown or incompatible --{flag} key {query:?}"));
+            }
+            if let Some(id) = self.resolve(flag, query, &entries, None)? {
+                *target = Some(id);
+            } else if !entries
+                .iter()
+                .any(|e| e.id.eq_ignore_ascii_case(query.trim()))
+            {
+                return Err(format!("no --{flag} item matched {query:?}"));
+            }
+        }
+
+        Ok(())
+    }
+}
+
+fn mappings(path: &Path) -> Result<Mapping, String> {
+    match fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| e.to_string()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Mapping::new()),
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 type Mapping = BTreeMap<String, String>;
@@ -135,6 +296,7 @@ type Mapping = BTreeMap<String, String>;
 struct Session<R> {
     input: R,
     interactive: bool,
+    preview: bool,
     path: PathBuf,
     scope: String,
     pending: Mapping,
@@ -160,14 +322,6 @@ impl<R: BufRead> Session<R> {
                 "n" | "no" => return Ok(false),
                 _ => eprintln!("Enter y or n."),
             }
-        }
-    }
-
-    fn mappings(&self) -> Result<Mapping, String> {
-        match fs::read(&self.path) {
-            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| e.to_string()),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Mapping::new()),
-            Err(e) => Err(e.to_string()),
         }
     }
 
@@ -202,9 +356,11 @@ impl<R: BufRead> Session<R> {
             [one] => *one,
             _ => {
                 let key = format!("{} --{flag} {}", self.scope, query.to_lowercase());
-                let saved = self
-                    .mappings()
-                    .map_err(|e| format!("{}: {e}", self.path.display()))?;
+                let saved = if self.preview {
+                    Mapping::new()
+                } else {
+                    mappings(&self.path).map_err(|e| format!("{}: {e}", self.path.display()))?
+                };
                 if let Some(hit) = hits.iter().find(|e| saved.get(&key) == Some(&e.id)) {
                     *hit
                 } else {
@@ -217,7 +373,7 @@ impl<R: BufRead> Session<R> {
                             hit.name.as_deref().unwrap_or("")
                         );
                     }
-                    if !self.interactive {
+                    if self.preview || !self.interactive {
                         return Err(format!("ambiguous --{flag} {query:?}; pass an exact ID"));
                     }
                     let chosen = loop {
@@ -263,15 +419,35 @@ impl<R: BufRead> Session<R> {
     }
 
     fn finish(&mut self, bypass: bool) -> Result<(), String> {
+        self.confirm_choices(bypass)?.commit()
+    }
+
+    fn confirm_choices(&mut self, bypass: bool) -> Result<PendingChoices, String> {
         if !self.resolved.is_empty()
             && self.interactive
+            && !self.preview
             && !bypass
-            && !self.confirm("Run with these parameters? [Y/n]", true)?
+            && !self.confirm("Use these parameters? [Y/n]", true)?
         {
             return Err("run cancelled".into());
         }
+        Ok(PendingChoices {
+            path: self.path.clone(),
+            pending: std::mem::take(&mut self.pending),
+        })
+    }
+}
+
+// Dropping uncommitted choices on validation failure or preview is intentional.
+pub(super) struct PendingChoices {
+    path: PathBuf,
+    pending: Mapping,
+}
+
+impl PendingChoices {
+    pub(super) fn commit(mut self) -> Result<(), String> {
         if !self.pending.is_empty() {
-            let mut map = self.mappings()?;
+            let mut map = mappings(&self.path)?;
             map.append(&mut self.pending);
             let bytes = serde_json::to_vec_pretty(&map).map_err(|e| e.to_string())?;
             let tmp = self
@@ -358,6 +534,7 @@ mod tests {
         Session {
             input: input.as_bytes(),
             interactive: true,
+            preview: false,
             path: std::env::temp_dir().join(format!("openkart-{}-{name}.json", std::process::id())),
             scope: "test".into(),
             pending: Mapping::new(),
@@ -373,6 +550,25 @@ mod tests {
                 name: Some(name.into()),
             })
             .collect()
+    }
+
+    #[test]
+    fn appearance_keywords_use_the_same_confirmation_and_grade_filter() {
+        let mut s = session("y\n", "appearance");
+        let choices = [AssetEntry {
+            id: "test:42".into(),
+            name: Some("测试占位甲".into()),
+        }];
+        assert_eq!(
+            s.resolve("wrap", "试占", &choices, None)
+                .unwrap()
+                .as_deref(),
+            Some("test:42")
+        );
+        s.finish(false).unwrap();
+        assert!(compatible(0, Some(9)));
+        assert!(!compatible(8, Some(9)));
+        assert!(compatible(8, Some(8)));
     }
 
     #[test]
@@ -506,6 +702,35 @@ mod tests {
         next.scope = "other".into();
         assert!(next.resolve("track", "森", &rows(), None).is_err());
         fs::remove_file(next.path).unwrap();
+    }
+
+    #[test]
+    fn preview_ignores_saved_choices_and_edits_defer_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("new").join("choices.json");
+        let choices = rows();
+        let mut s = session("1\ny\ny\n", "defer");
+        s.path = path.clone();
+        s.resolve("track", "s", &choices, None).unwrap();
+        let pending = s.confirm_choices(false).unwrap();
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+        drop(pending); // validation or save failed
+        assert!(!path.exists());
+        let mut saved = session("1\ny\ny\n", "commit");
+        saved.path = path.clone();
+        saved.resolve("track", "s", &choices, None).unwrap();
+        saved.confirm_choices(false).unwrap().commit().unwrap();
+        let before = fs::read(&path).unwrap();
+        let mut preview = session("1\ny\ny\n", "preview");
+        preview.path = path.clone();
+        preview.preview = true;
+        assert!(preview
+            .resolve("track", "s", &choices, None)
+            .unwrap_err()
+            .contains("ambiguous"));
+        assert_eq!(preview.input, b"1\ny\ny\n");
+        assert!(preview.pending.is_empty());
+        assert_eq!(fs::read(&path).unwrap(), before);
     }
 
     #[test]

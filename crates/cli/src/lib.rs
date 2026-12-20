@@ -1,14 +1,17 @@
 //! OpenKart command-line interface: persistent config, local-pack listing,
 //! display-name resolution, and native/headless race execution.
 pub mod config;
+mod machine;
+pub use machine::run_cli;
 mod params;
 mod profile;
+mod profile_use;
 mod search;
 mod tune;
 
 use profile::{Profile, Share};
 
-use clap::{Args, Parser, Subcommand};
+use clap::{builder::TypedValueParser, Args, Parser, Subcommand};
 use config::{
     active_config_path, ensure_supported_ghost, ensure_supported_mode, init_config, Antialiasing,
     CliOverrides, InitOptions, ResolvedConfig,
@@ -30,7 +33,7 @@ use std::path::{Path, PathBuf};
     arg_required_else_help = true
 )]
 pub struct Cli {
-    /// Path to the YAML config file (default: ~/.openkart/config.yaml or OPENKART_CONFIG)
+    /// YAML config for player commands and api config.
     #[arg(long = "config", global = true, value_name = "PATH")]
     pub config_path: Option<PathBuf>,
 
@@ -44,9 +47,11 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    #[command(flatten)]
+    Machine(machine::Machine),
     /// Run a race from the local pack
     Run(RunArgs),
-    /// Discover vehicle upgrades and edit a player profile
+    /// Inspect and edit vehicle performance and appearance
     Tune(tune::TuneArgs),
     /// Manage player profiles and preflight a race
     Profile {
@@ -56,7 +61,12 @@ pub enum Command {
     /// List assets and cosmetic equipment in the local pack
     List {
         /// Pack resource locale (auto, cn, kr, tw, en, zz)
-        #[arg(long, global = true, value_name = "REGION")]
+        #[arg(
+            id = "list_region",
+            long = "region",
+            global = true,
+            value_name = "REGION"
+        )]
         region: Option<Region>,
         #[command(subcommand)]
         kind: ListKind,
@@ -68,7 +78,7 @@ pub enum Command {
     },
 }
 
-#[derive(Debug, Args)]
+#[derive(Debug, Default, PartialEq, Args)]
 pub struct RunArgs {
     /// Use this player profile instead of the configured profile
     #[arg(long, conflicts_with_all=["share","no_profile"])]
@@ -110,8 +120,9 @@ pub struct RunArgs {
     #[arg(long, value_name = "GRADE")]
     pub speed: Option<String>,
     /// Driving era for stock, controls and camera. Defaults to peak (per kart).
-    /// Values: peak, origin, classic, evolution, evolution-plus, adaptive, modern.
-    #[arg(long, value_name = "ERA")]
+    #[arg(long, value_name = "ERA", value_parser = clap::builder::PossibleValuesParser::new(
+        openkart_runtime::Era::ALL.map(openkart_runtime::Era::as_str)
+    ).try_map(|s| s.parse::<openkart_runtime::Era>()))]
     pub era: Option<openkart_runtime::Era>,
     /// Race mode (time-attack, infinite-boost)
     #[arg(long, value_name = "MODE")]
@@ -149,6 +160,12 @@ pub struct RunArgs {
     /// JSON loadout. Performance builds require kartItemId and ghost mode off.
     #[arg(long, value_name = "PATH")]
     pub race_equipment: Option<PathBuf>,
+    #[command(flatten)]
+    pub appearance: Appearance,
+}
+
+#[derive(Default, Debug, PartialEq, Args)]
+pub struct Appearance {
     /// Skid mark item ID, localized name or keyword
     #[arg(long)]
     pub skid_mark: Option<String>,
@@ -161,6 +178,15 @@ pub struct RunArgs {
     /// Coating item ID, localized name or keyword
     #[arg(long)]
     pub wrap: Option<String>,
+    /// Kart and rider paint ID, localized name or keyword
+    #[arg(long)]
+    pub color: Option<String>,
+    /// Plate ID, localized name or keyword
+    #[arg(long)]
+    pub plate: Option<String>,
+    /// Kart decal ID, localized name or keyword
+    #[arg(long)]
+    pub decal: Option<String>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -239,6 +265,7 @@ pub struct ListArgs {
 #[derive(Debug, Subcommand)]
 pub enum ConfigCommand {
     /// Write a new config file (creates parent directories)
+    #[command(after_help = include_str!("../help/config-init.zh-CN.md"))]
     Init(ConfigInitArgs),
     /// Print the effective config path and resolved values
     Show,
@@ -290,21 +317,46 @@ pub struct ConfigInitArgs {
     /// Default antialiasing mode (off, fxaa, smaa)
     #[arg(long, value_name = "MODE")]
     pub antialiasing: Option<String>,
-    /// Overwrite an existing config file
+    /// Deprecated. Existing YAML is protected even with --force.
     #[arg(long)]
     pub force: bool,
 }
 
+impl Cli {
+    // Root shorthand has no defaults other than absence and false. Check before
+    // dispatch, including when the library is called without the CLI binary.
+    fn validate(&self) -> Result<(), &'static str> {
+        if self.command.is_some() && self.run.era.is_some() {
+            return Err("place --era after run or profile check");
+        }
+        if self.command.is_some() && self.run != RunArgs::default() {
+            return Err("run options before a subcommand would be ignored. Move them after the matching command or remove the subcommand");
+        }
+        if self.config_path.is_some()
+            && matches!(&self.command, Some(Command::Machine(cmd)) if !cmd.accepts_config())
+        {
+            return Err("--config requires api config or a player command");
+        }
+        if let Some(Command::Tune(args)) = &self.command {
+            args.validate()?;
+        }
+        Ok(())
+    }
+}
+
 pub fn execute(cli: Cli) -> Result<(), String> {
+    dispatch(cli).map_err(|e| e.message)
+}
+
+fn dispatch(cli: Cli) -> Result<(), machine::Failure> {
+    cli.validate().map_err(machine::Failure::usage)?;
     let Cli {
         config_path,
         command,
         run,
     } = cli;
-    if command.is_some() && run.era.is_some() {
-        return Err("place --era after run or profile check".into());
-    }
     match command {
+        Some(Command::Machine(command)) => return machine::execute(command),
         Some(Command::Run(args)) => run_race(config_path.as_deref(), args, false),
         Some(Command::Tune(args)) => tune::execute(config_path.as_deref(), args),
         Some(Command::Profile { command }) => profile::execute(config_path.as_deref(), command),
@@ -312,6 +364,7 @@ pub fn execute(cli: Cli) -> Result<(), String> {
         Some(Command::Config { command }) => run_config(config_path.as_deref(), command),
         None => run_race(config_path.as_deref(), run, false),
     }
+    .map_err(machine::Failure::legacy)
 }
 
 fn no_client_error() -> String {
@@ -447,7 +500,13 @@ fn run_race(config_flag: Option<&Path>, mut args: RunArgs, check: bool) -> Resul
     let antialiasing = request.video.antialiasing.ensure_supported()?;
     request.audio.ensure_supported()?;
     let client = request.client.clone().ok_or_else(no_client_error)?;
-    let prepared = params::prepare(&config_path, &client, &mut request, &mut args)?;
+    let prepared = params::prepare(
+        &config_path,
+        &client,
+        &mut request,
+        &mut args,
+        default_kart_row(&resolved, profile.as_ref()),
+    )?;
     let summary = if args.headless {
         let mut progress = |_: &str| {};
         let (race, share) = load_race(
@@ -511,6 +570,15 @@ fn run_race(config_flag: Option<&Path>, mut args: RunArgs, check: bool) -> Resul
     Ok(())
 }
 
+fn default_kart_row(config: &ResolvedConfig, profile: Option<&Profile>) -> Option<u16> {
+    match profile {
+        Some(p) if p.kart.is_some() || p.equipment.kart_item_id.is_some() => {
+            p.equipment.kart_item_id
+        }
+        _ => config.loadout.as_ref()?.default.kart_item_id,
+    }
+}
+
 fn load_race(
     prepared: Option<(RacePack, Catalog)>,
     request: &config::RunRequest,
@@ -540,14 +608,9 @@ fn load_race(
     let strict = profile.is_some();
     let empty = Profile::default();
     let player = profile.as_ref().unwrap_or(&empty);
-    let configured_kart = resolved
-        .loadout
-        .as_ref()
-        .and_then(|l| l.default.kart_item_id);
     let row = per_race
         .kart_item_id
-        .or(player.equipment.kart_item_id)
-        .or_else(|| player.kart.is_none().then_some(configured_kart).flatten());
+        .or_else(|| default_kart_row(resolved, profile.as_ref()));
     let kart = match (args.kart.as_ref(), row) {
         (None, Some(id)) => catalog.resolve_item(AssetKind::Kart, &EquipmentItem::Id(id))?,
         _ => select_required(
@@ -712,13 +775,9 @@ fn race_loadout(
     if profile.kart.is_some() && profile.equipment.kart_item_id.is_none() {
         base.kart_item_id = None;
     }
-    Ok(base.overlay(per_race).overlay(RaceEquipmentSelection {
-        skid_mark_id: args.skid_mark.clone().map(EquipmentItem::Name),
-        parts_booster_effect12_id: args.exhaust.clone().map(EquipmentItem::Name),
-        parts_tail_lamp_id: args.tail_light.clone().map(EquipmentItem::Name),
-        parts_coating_id: args.wrap.clone().map(EquipmentItem::Name),
-        ..Default::default()
-    }))
+    Ok(base
+        .overlay(per_race)
+        .overlay(args.appearance.selection(None)))
 }
 
 fn select_asset(
@@ -760,11 +819,17 @@ mod tests {
             for args in [
                 vec!["openkart", "--era", era.as_str()],
                 vec!["openkart", "run", "--era", era.as_str()],
+                vec!["openkart", "profile", "check", "--era", era.as_str()],
             ] {
                 let cli = parse(&args);
+                cli.validate().unwrap();
                 let run = match cli.command {
                     Some(Command::Run(run)) => run,
-                    _ => cli.run,
+                    Some(Command::Profile {
+                        command: profile::ProfileCommand::Check { args, .. },
+                    }) => args,
+                    None => cli.run,
+                    _ => panic!("unexpected command"),
                 };
                 assert_eq!(run.era, Some(era));
                 assert_eq!(serde_json::to_value(era).unwrap(), era.as_str());
@@ -780,39 +845,54 @@ mod tests {
     fn cosmetic_loadout_uses_cli_then_json_then_kart_and_default_config() {
         let config_path = Path::new("config.yaml");
         let file = config::ConfigFile::parse(
-            "loadout:\n  default:\n    skidMarkId: 1\n    partsCoatingId: 17\n  byKart:\n    WhiteKnightXUN:\n      skidMarkId: 2\n      partsTailLampId: 2\n",
+            "loadout:\n  default:\n    skidMarkId: 1\n    partsCoatingId: 60004\n  byKart:\n    TestVehicle:\n      skidMarkId: 2\n      partsTailLampId: 2\n",
             config_path,
         ).unwrap();
         let resolved = ResolvedConfig::from_file(config_path, Some(&file)).unwrap();
-        let persistent = resolved.loadout.unwrap().for_kart("whiteKnightXUN").unwrap();
+        let persistent = resolved.loadout.unwrap().for_kart("testVehicle").unwrap();
         assert_eq!(persistent.skid_mark_id, Some(EquipmentItem::Id(2)));
-        let per_race = serde_json::from_str(r#"{"skidMarkId":"彩虹印迹","partsBoosterEffect12Id":26}"#).unwrap();
+        let per_race = serde_json::from_str(
+            r#"{"skidMarkId":"synthetic-stripe","partsBoosterEffect12Id":60003}"#,
+        )
+        .unwrap();
         let cli = Cli::try_parse_from(["openkart", "--skid-mark", "4"]).unwrap();
-        let final_selection = persistent.overlay(per_race).overlay(RaceEquipmentSelection {
-            skid_mark_id: cli.run.skid_mark.map(EquipmentItem::Name),
-            ..Default::default()
-        });
-        assert_eq!(final_selection.skid_mark_id, Some(EquipmentItem::Name("4".into())));
-        assert_eq!(final_selection.parts_booster_effect12_id, Some(EquipmentItem::Id(26)));
-        assert_eq!(final_selection.parts_tail_lamp_id, Some(EquipmentItem::Id(2)));
-        assert_eq!(final_selection.parts_coating_id, Some(EquipmentItem::Id(17)));
+        let final_selection = persistent
+            .overlay(per_race)
+            .overlay(cli.run.appearance.selection(None));
+        assert_eq!(
+            final_selection.skid_mark_id,
+            Some(EquipmentItem::Name("4".into()))
+        );
+        assert_eq!(
+            final_selection.parts_booster_effect12_id,
+            Some(EquipmentItem::Id(60003))
+        );
+        assert_eq!(
+            final_selection.parts_tail_lamp_id,
+            Some(EquipmentItem::Id(2))
+        );
+        assert_eq!(
+            final_selection.parts_coating_id,
+            Some(EquipmentItem::Id(60004))
+        );
         assert!(!final_selection.uses_explicit_build());
-        let mixed = final_selection.overlay(serde_json::from_str(r#"{"kartItemId":1636,"flyingPetId":60}"#).unwrap());
+        let mixed = final_selection
+            .overlay(serde_json::from_str(r#"{"kartItemId":60001,"flyingPetId":60002}"#).unwrap());
         assert!(mixed.uses_explicit_build());
         assert!(serde_json::from_str::<RaceEquipmentSelection>(r#"{"skidMarkIdd":1}"#).is_err());
 
         let manual = RaceEquipmentSelection {
-            parts_coating_id: Some(EquipmentItem::Id(17)),
+            parts_coating_id: Some(EquipmentItem::Id(60004)),
             ..Default::default()
         };
-        let classic = manual.clone().overlay(
-            serde_json::from_str(r#"{"classicCoatingSlot":2}"#).unwrap(),
-        );
+        let classic = manual
+            .clone()
+            .overlay(serde_json::from_str(r#"{"classicCoatingSlot":2}"#).unwrap());
         assert_eq!(classic.classic_coating_slot, Some(2));
         assert!(classic.parts_coating_id.is_none());
         let manual = classic.overlay(manual);
         assert!(manual.classic_coating_slot.is_none());
-        assert_eq!(manual.parts_coating_id, Some(EquipmentItem::Id(17)));
+        assert_eq!(manual.parts_coating_id, Some(EquipmentItem::Id(60004)));
     }
 
     #[test]
@@ -904,6 +984,30 @@ mod tests {
                 command: ConfigCommand::Path
             })
         ));
+    }
+
+    #[test]
+    fn subcommand_globals_do_not_shadow_root_run_options() {
+        for args in [
+            &[
+                "openkart", "tune", "show", "--kart", "sample", "--region", "cn", "--client",
+                "Data",
+            ][..],
+            &[
+                "openkart", "tune", "--kart", "sample", "set", "--color", "paint",
+            ],
+            &["openkart", "list", "--region", "cn", "tracks"],
+            &["openkart", "list", "tracks", "--region", "cn"],
+        ] {
+            parse(args).validate().unwrap();
+        }
+        for args in [
+            ["openkart", "--kart", "sample", "tune", "show"],
+            ["openkart", "--client", "Data", "tune", "show"],
+            ["openkart", "--region", "cn", "list", "tracks"],
+        ] {
+            assert!(parse(&args).validate().is_err());
+        }
     }
 
     #[test]

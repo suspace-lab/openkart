@@ -3243,10 +3243,13 @@ version = "2.0.0"
 dependencies = [
  "base64",
  "clap",
+ "libc",
  "openkart-runtime",
+ "same-file",
  "serde",
  "serde_json",
  "serde_yaml",
+ "sha2",
  "tempfile",
 ]
 

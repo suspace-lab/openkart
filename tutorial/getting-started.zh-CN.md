@@ -70,7 +70,7 @@ openkart config init --client /path/to/Data \
   --track YOUR_TRACK --kart YOUR_KART --character YOUR_CHARACTER
 ```
 
-如果配置文件已经存在，`config init` 会拒绝覆盖，除非传入 `--force`。可以用 `--config <PATH>` 或环境变量 `OPENKART_CONFIG` 指定其他配置文件；所有设置项见[配置指南](configuration.zh-CN.md)。
+如果配置文件已经存在，`config init` 会拒绝覆盖，即使传入已弃用的 `--force`。可以用 `--config <PATH>` 或环境变量 `OPENKART_CONFIG` 指定其他配置文件；所有设置项见[配置指南](configuration.zh-CN.md)。
 
 接下来查看资源包里实际包含哪些内容。OpenKart 不会内置任何资源 ID，每次运行以下命令都会实时扫描本地资源包：
 
@@ -188,7 +188,7 @@ OpenKart 会在 stderr 输出可操作的错误信息，并以非零状态码退
 | `no track asset matched "<QUERY>"; examples from the local pack: ...` | 选择器没有匹配到任何本地 ID 或本地化显示名称。运行 `openkart list tracks --client /path/to/Data --search <QUERY>`，并复制列表中的 ID。 |
 | `no track assets were found in <PATH>; run \`openkart list tracks --client <PATH>\` ...` | 资源包可以打开，但在预期目录结构下没有该类型的资源。确认资源包完整，并指向了正确的区域/数据目录。 |
 | `--ticks requires --headless` | 使用 `--ticks` 时补上 `--headless`；桌面运行则去掉 `--ticks`。 |
-| `config already exists at <PATH> (pass --force to overwrite)` | `config init` 保护已有的配置文件。传入 `--force` 覆盖，或者用 `--config <PATH>` 指定另一份文件。 |
+| `config already exists at <PATH>` | `config init` 保护已有的配置文件。用 `--config <PATH>` 指定另一份文件。 |
 | 配置解析或取值错误 | `config.yaml` 格式有误或包含非法值。运行 `openkart config show` 查看解析后的有效值，并检查 YAML 语法。 |
 | GPU 或表面错误，例如 `No unorm surface format`、`Surface cannot present the production render attachment` | 窗口表面或显卡驱动不可用。请更新显卡驱动；Linux 上确认存在 X11/XWayland 会话和 Vulkan 驱动。可以先用 `--headless` 确认资源包和模拟部分正常。 |
 | 显示名称只显示 ID | 你的资源包中没有对应资源的本地化字符串表/物品表，或者表中缺少该条目。ID 始终可以作为选择器使用；显示名称来自你的资源包，而不是 OpenKart。 |

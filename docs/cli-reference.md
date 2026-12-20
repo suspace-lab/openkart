@@ -12,17 +12,130 @@ openkart [--config <PATH>] run [OPTIONS]
 openkart [--config <PATH>] [OPTIONS]                  # shorthand for `run`
 openkart [--config <PATH>] list <tracks|karts|characters|skid-marks|exhausts|tail-lights|wraps|equipment> [OPTIONS]
 openkart [--config <PATH>] profile <init|show|set|unset|check|decode> [OPTIONS]
+openkart [--config <PATH>] profile use (--profile <FILE> | --clear) [--dry-run]
 openkart [--config <PATH>] tune <show|set> [OPTIONS]
 openkart [--config <PATH>] config init --client <PATH> [OPTIONS]
 openkart [--config <PATH>] config show
 openkart [--config <PATH>] config path
+openkart schema [--command <DOTTED_PATH>] [--json]
+openkart api config read --config <FILE>
+openkart api config create --config <FILE> --input <FILE|-> [--dry-run]
+openkart api config set-profile --config <FILE> (--profile <FILE> | --clear) [--if-revision <REV>] [--dry-run]
+openkart api profile read --profile <FILE> [--json]
+openkart api profile create --profile <FILE> --input <FILE|-> [--dry-run]
+openkart api profile patch --profile <FILE> --input <FILE|-> [--if-revision <REV>] [--dry-run]
 openkart --help
 openkart --version
 ```
 
-`--config <PATH>` is a global option and may appear before or after a
+For player commands, `--config <PATH>` is a global option and may appear before or after a
 subcommand. `openkart` with no arguments prints help and exits with the clap
 usage code.
+
+Use `profile use` to switch the default without rebuilding the YAML. The
+config must already exist. The command validates the specified profile,
+stores an absolute path and preserves unrelated bytes. Use `--clear` to
+remove the reference. Preview with `--dry-run`. Edit the top-level
+`profile` key manually for unsupported layouts such as anchors, flow
+mappings or multi-document YAML.
+
+## Offline machine protocol
+
+```sh
+openkart schema --json
+openkart schema --command api.profile.read --json
+openkart api profile read --profile player.json
+```
+
+`schema` returns the `openkart.cli/1` index. Each entry has a dotted
+`path` and a `protocol`. Use a path with `--command` to inspect its flags.
+Only entries marked `openkart.cli/1` use the new machine contract. Entries
+marked `legacy` describe the player CLI grammar and retain their original
+streams, including the list array and tuning object. They may have
+additional runtime constraints. Only implemented leaf commands appear.
+
+Machine commands always run with JSON and without prompts. The
+`--json` and `--non-interactive` switches are optional. Use plain `--help`
+for human help or add `--json` for discovery. Only `api config` accepts
+`--config`, after the action. These file commands never consult an implicit
+config, saved choices, capture settings, a local pack or personal records.
+
+### File documents
+
+- `config read` returns `openkart.config-read/1` with the explicit YAML
+  settings in `config` and a `revision`. References remain literal. Missing
+  files fail. No settings are merged in.
+- `config create` accepts a [settings mapping](../tutorial/configuration.md#complete-config-schema)
+  in YAML or JSON. Supply a nonempty `client` path and a `region`, including
+  `auto` if desired. Other sections are optional. The file contains only the
+  supplied settings. Referenced paths are never opened.
+- `config set-profile` validates the selected profile and writes an absolute
+  reference. `--clear` removes the reference without following it. Other YAML
+  bytes, comments and line endings survive. Edit complex YAML manually if
+  the top-level key cannot be changed safely.
+- `profile read` returns `openkart.profile-read/1` with a typed `profile` and
+  a `revision`. `profile create` accepts the existing JSON file format.
+  A partial profile needs only `{"format":"openkart.profile/1"}`.
+- `profile patch` is the sole API for editing an existing profile. Supply a
+  JSON object such as `{"schema":"openkart.profile-patch/1","set":{"kart":"EXAMPLE"},"unset":["riderColor"]}`.
+  Both collections are required and at least one must contain an operation.
+  Use canonical top-level fields or `equipment.FIELD`. A value replaces the
+  complete field. Use the exact JSON types listed by
+  `schema --command api.profile.patch --json`. Null assignments, unknown,
+  repeated or overlapping paths, aliases and format changes fail.
+  When changing a selector with a pinned counterpart, explicitly set or
+  unset the other field too. Resolve lamp, coating and stock Exceed conflicts
+  in the same patch. Use `profile check` separately for pack compatibility.
+
+### Commit protocol
+
+Input files may be relative to the working directory. Use `--input -` for
+one document on non-terminal stdin and close the stream. Each file and
+input document is limited to 1 MiB. Use absolute write targets in an existing,
+caller-controlled directory. Use separate regular files. Devices, symlink
+redirects and hard links between an input and its output are rejected.
+Creation never replaces an existing file.
+
+All four writes return `openkart.file-change/1`. Check `target`, the original
+byte `revision` (null for creation), the planned `resultRevision` and
+`changes` with `path`, `before` and `after`. An empty path denotes the whole
+new document. Null denotes absence in a field change. `validation` is
+`offline`. A dry run takes no lock and writes nothing. It cannot test write
+permissions. `changed` reports a difference and `committed` records an actual
+write. Repeating an equivalent change preserves the original bytes and
+timestamp.
+
+For updates, pass the preview's `revision` as `--if-revision`. Any byte
+change, even whitespace, can invalidate it. A stale revision fails before
+the no-op check. Cooperating updates take a sibling lock, reread the file
+and replace it atomically. External editors can bypass the lock. On conflict
+or lost output, reread and review before trying again.
+
+On success, read one JSON value from stdout. On failure, stdout is empty
+and stderr contains one `openkart.error/1` object, including on parser
+errors. Branch on `exitCode` and `code`. The other fields are `command`
+(an array), `field` (nullable), `message`, `committed` and `retryable`.
+The index lists these categories in exit-code order.
+
+| Exit | Meaning | Typical code |
+| --- | --- | --- |
+| 0 | Success | No error |
+| 1 | Internal failure | `internal_error` |
+| 2 | Invalid arguments | `usage` |
+| 3 | Missing path or interactive stdin | `not_found`, `interaction_required` |
+| 4 | Invalid document or unsafe YAML edit | `invalid_document` |
+| 5 | Write conflict or unsafe target | `already_exists`, `revision_conflict`, `unsafe_target` |
+| 6 | I/O failure | `io_error` |
+
+## Player command migration
+
+Keep run options after `run`, or omit the command for shorthand. Run flags
+before a subcommand and empty `tune set` requests now exit with code 2.
+An appearance-only edit leaves inherited vehicle settings intact. Repeating
+the same change leaves the file untouched. `tune set --dry-run` never
+prompts or accesses saved choices. Supply an exact ID to resolve ambiguity.
+Existing YAML is protected even with `config init --force`. Use `profile use`
+to switch profiles, or specify a new config path for a fresh configuration.
 
 ## Global options and config lookup
 
@@ -62,6 +175,7 @@ openkart run --headless --ticks 300 --track YOUR_TRACK
 | `--track <ID_OR_NAME>` | Asset ID (case-insensitive), localized display name or keyword | Config `defaults.track`, else first local track | Track selector. |
 | `--kart <ID_OR_NAME>` | Asset ID, localized display name or keyword | Config `defaults.kart`, else first local kart | Kart selector. |
 | `--character <ID_OR_NAME>` | Asset ID, localized display name or keyword | Config `defaults.character`, else first local character | Character selector. |
+| `--era <ERA>` | `peak`, `origin`, `classic`, `evolution`, `evolution-plus`, `adaptive`, `modern` | Shared era, else `peak` | Select [driving rules](../README.md#driving-eras) for this race. Each non-peak era has separate records. Use after `run` or `profile check`, or without a subcommand. |
 | `--speed <GRADE>` | `auto`, `standard`, `s0`, `s1`, `s2`, `s3`, `s4`, `s5`, `infinite`, `s8`, `rookie`, `beginner`, `l3`, `l2`, `l1`, `pro` (case-insensitive) | Config `defaults.speed`, else `standard` for modern packs or `l1` for classic packs | Speed grade. Modern packs expose `standard`, `s0`–`s5`, `infinite`, `s8` (`cn` channel); classic packs expose `rookie`, `beginner`, `l3`, `l2`, `l1`, `pro` (region-aware: `kr-retro` for Korean packs, `cn-retro` otherwise; P872 selectors `beginner`, `l3`, `l2`, `l1` can use a local stock table). |
 | `--mode <MODE>` | `time-attack`, `infinite-boost` (case-insensitive; `speed-solo`, `speed-team`, `item-solo`, `item-team`, RP, and item/bokbulbok modes are currently rejected as unimplemented) | Config `defaults.mode`, else `time-attack` | Race mode. |
 | `--ghost <VALUE>` | `off`, `best`, or a `<PATH.ksv>` file | Config `defaults.ghost`, else `off` | Ghost policy. `best` loads/records the local best ghost at `~/.openkart/ghosts/<pack-layout>/<track>/<speed>/<laps>/<mode>/best.ksv` (override the root with `OPENKART_GHOST_DIR`). Explicit KSV playback validates available track and speed metadata against the race. |
@@ -206,7 +320,7 @@ first, followed by shared (`@zz`) and unlocalized files.
 
 | Command | Behavior |
 | --- | --- |
-| `openkart config init --client <PATH> [--track <ID>] [--kart <ID>] [--character <ID>] [--force]` | Writes the active config file, creating parent directories. Stores the client path as an absolute path. Refuses to overwrite an existing file unless `--force` is passed. |
+| `openkart config init --client <PATH> [--track <ID>] [--kart <ID>] [--character <ID>] [--force]` | Writes the active config file, creating parent directories. Stores the client path as an absolute path. Refuses to overwrite existing files, including with `--force`. |
 | `openkart config show` | Prints the active config path and all resolved values (config values merged with built-in defaults) as YAML. Also works when the file does not exist yet. |
 | `openkart config path` | Prints the active config file path and nothing else. |
 
@@ -215,7 +329,7 @@ first, followed by shared (`@zz`) and unlocalized files.
 | Option | Required | Meaning |
 | --- | --- | --- |
 | `--client <PATH>` | yes | Local `Data` directory. Must not be empty. Relative paths are stored as absolute paths. |
-| `--region <REGION>` | no | Write the top-level `region` setting. Defaults to `auto` for a new file and keeps the existing region with `--force` when omitted. |
+| `--region <REGION>` | no | Write the top-level `region` setting. Defaults to `auto`. |
 | `--track <ID>` | no | Default track selector; when omitted, runs fall back to the first local track. |
 | `--kart <ID>` | no | Default kart selector; when omitted, runs fall back to the first local kart. |
 | `--character <ID>` | no | Default character selector; when omitted, runs fall back to the first local character. |
@@ -227,7 +341,7 @@ first, followed by shared (`@zz`) and unlocalized files.
 | `--width <N>` / `--height <N>` | no | Window dimensions, each from `1` to `4096`; defaults are `1280` × `720`. |
 | `--fullscreen` | no | Start in fullscreen mode; omitted means windowed. |
 | `--antialiasing <MODE>` | no | `off`, `fxaa`, or `smaa`; default `off`. |
-| `--force` | no | Overwrite an existing config file. |
+| `--force` | no | Deprecated. Choose a new `--config` path to create a separate file. |
 | `--config <PATH>` | no (global) | Write to a specific config path instead of the default. |
 
 All other persistent settings (`speed`, `mode`, `ghost`, `video`, `audio`,
@@ -242,13 +356,13 @@ supports `time-attack` and `infinite-boost`, and `defaults.ghost` supports
 `off`, `best`, and `.ksv` paths. Laps are not a YAML setting and can only be
 overridden per run with `--laps`.
 
-## Exit codes
+## Player command exit codes
 
 | Code | Meaning |
 | --- | --- |
 | `0` | Success: race completed or reached its headless tick limit, list/config command succeeded, or `--help` / `--version` was printed. |
 | `1` | Runtime, configuration, pack, or selection error. Examples: missing client, unreadable `aaa.pk`, malformed YAML, invalid YAML value, unknown profile/asset selector, missing asset files, missing or corrupt ghost file, or passing `--ticks` without `--headless`. The error is printed to stderr with an `openkart: ` prefix. |
-| `2` | Command-line usage error reported by argument parsing: unknown subcommand or flag, missing option value, invalid enum value or numeric range (for example `--laps 0` or `--ticks 0`), or conflicting flags (for example `--headless` with `--screenshot`). Clap prints usage to stderr. |
+| `2` | Command-line usage error reported by argument parsing: unknown subcommand or flag, missing option value, invalid enum value or numeric range (for example `--laps 0` or `--ticks 0`), or conflicting flags (for example `--headless` with `--screenshot`). Diagnostics go to stderr. |
 
 Successful command output goes to stdout. Errors and diagnostics go to stderr,
 so scripts can capture stdout without mixing in log lines.

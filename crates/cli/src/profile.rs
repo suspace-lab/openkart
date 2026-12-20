@@ -4,14 +4,14 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use serde::{Deserialize, Serialize};
 use std::{fs, io::Write, num::NonZeroU32};
 
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
 pub enum Format {
     #[default]
     #[serde(rename = "openkart.profile/1")]
     V1,
 }
 
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Profile {
     pub format: Format,
@@ -57,6 +57,14 @@ impl Profile {
             Ok(())
         };
         write().map_err(|e| format!("{}: {e}", path.display()))
+    }
+
+    pub(super) fn save_changed(&self, path: &Path, original: &Self) -> Result<bool, String> {
+        if self == original {
+            return Ok(false);
+        }
+        self.save(path, true)?;
+        Ok(true)
     }
 
     fn edit(self, edits: Vec<String>, unset: bool) -> Result<Self, String> {
@@ -200,6 +208,19 @@ impl Share {
 
 #[derive(Debug, Subcommand)]
 pub enum ProfileCommand {
+    /// Set or clear the default profile in an existing YAML file.
+    #[command(after_help=include_str!("../help/profile-use.zh-CN.md"))]
+    Use {
+        /// Existing profile file.
+        #[arg(long, required_unless_present = "clear", conflicts_with = "clear")]
+        profile: Option<PathBuf>,
+        /// Remove the default reference.
+        #[arg(long)]
+        clear: bool,
+        /// Show the target without writing.
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Create a partial profile, optionally importing a legacy selection
     Init {
         path: PathBuf,
@@ -214,11 +235,20 @@ pub enum ProfileCommand {
     },
     /// Display a file or the configured profile
     Show { path: Option<PathBuf> },
-    /// Replace fields atomically, using FIELD=VALUE (JSON or plain string)
+    /// Edit FIELD=VALUE offline or verify appearance flags with a local pack
     Set {
         path: PathBuf,
-        #[arg(required = true)]
+        #[arg(value_name = "FIELD=VALUE")]
         edits: Vec<String>,
+        #[command(flatten)]
+        appearance: Appearance,
+        #[arg(long)]
+        client: Option<PathBuf>,
+        #[arg(long)]
+        region: Option<Region>,
+        /// Skip final keyword confirmation
+        #[arg(long)]
+        bypass_param_confirm: bool,
     },
     /// Remove fields so lower-priority defaults apply again
     Unset {
@@ -238,6 +268,9 @@ pub enum ProfileCommand {
 pub fn execute(config: Option<&Path>, cmd: ProfileCommand) -> Result<(), String> {
     use ProfileCommand::*;
     match cmd {
+        Use {
+            profile, dry_run, ..
+        } => crate::profile_use::select(&active_config_path(config)?, profile.as_deref(), dry_run),
         Init {
             path,
             kart,
@@ -268,8 +301,41 @@ pub fn execute(config: Option<&Path>, cmd: ProfileCommand) -> Result<(), String>
             );
             Ok(())
         }
-        Set { path, edits } => Profile::load(&path)?.edit(edits, false)?.save(&path, true),
-        Unset { path, fields } => Profile::load(&path)?.edit(fields, true)?.save(&path, true),
+        Set {
+            path,
+            edits,
+            appearance,
+            client,
+            region,
+            bypass_param_confirm,
+        } => {
+            if edits.is_empty() && appearance.is_empty() {
+                return Err("provide FIELD=VALUE or an appearance flag".into());
+            }
+            let p = Profile::load(&path)?;
+            let original = p.clone();
+            let p = p.edit(edits, false)?;
+            if appearance.is_empty() {
+                p.save_changed(&path, &original).map(|_| ())
+            } else {
+                tune::edit_appearance(
+                    config,
+                    path,
+                    (p, original),
+                    client,
+                    region,
+                    appearance,
+                    bypass_param_confirm,
+                )
+            }
+        }
+        Unset { path, fields } => {
+            let p = Profile::load(&path)?;
+            let original = p.clone();
+            p.edit(fields, true)?
+                .save_changed(&path, &original)
+                .map(|_| ())
+        }
         Decode { token } => {
             println!(
                 "{}",
