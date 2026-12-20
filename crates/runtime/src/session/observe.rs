@@ -22,6 +22,18 @@ pub const SAMPLE_INTERVAL_MS: u32 = 50;
     rename_all_fields = "camelCase"
 )]
 pub enum Event {
+    DisplayReady {
+        mode: &'static str,
+    },
+    Playback {
+        position_ms: f64,
+        duration_ms: f64,
+        paused: bool,
+        rate: f64,
+        rider: usize,
+        revision: u64,
+        speed_kmh: f64,
+    },
     Ready {
         era: crate::Era,
         speed: &'static str,
@@ -306,7 +318,7 @@ impl Observer {
 
     // Only move owned values under the lock. Serialization, pipe writes and
     // physics reads never hold it. Keep chronology across the logical lanes.
-    fn emit(&mut self, event: Event) {
+    pub(crate) fn emit(&mut self, event: Event) {
         if Arc::strong_count(&self.flow) == 1 {
             return;
         }
@@ -678,6 +690,7 @@ mod tests {
         }
         o.lifecycle_frame(1000., true, false);
         let settlement = Settlement {
+            recording: None,
             race_metadata: None,
             eligibility: true,
             save_attempted: false,

@@ -387,6 +387,7 @@ pub(super) fn execute(command: Api) -> Result<Value> {
     match command {
         Api::Race { command } => super::race::execute(command),
         Api::Share { command } => super::race::share(command),
+        Api::Render { command } => super::render::execute(command),
         Api::Replay { command } => super::replay::execute(command),
         Api::Catalog { command } => super::catalog::execute(command),
         Api::Tune { command } => super::garage::execute(command),

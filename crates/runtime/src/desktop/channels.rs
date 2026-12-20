@@ -5,6 +5,9 @@ use serde_json::json;
 
 impl Desktop {
     fn state(&self) -> State {
+        if self.window.is_none() && self.preview.as_ref().is_some_and(|p| !p.confirmed()) {
+            return State::Loading;
+        }
         if self.results_ready() {
             return State::Results;
         }
@@ -31,7 +34,7 @@ impl Desktop {
         }
     }
 
-    fn release_all(&mut self, reason: &'static str) {
+    pub(super) fn release_all(&mut self, reason: &'static str) {
         self.focus.release();
         self.input.clear();
         self.pointer = None;
@@ -83,6 +86,7 @@ impl Desktop {
             Op::Dismiss => return Ok(("ok", Some(Outcome::Finished))),
             Op::Exit | Op::Leave => return Ok(("ok", Some(Outcome::Quit))),
             Op::Heartbeat => {}
+            _ => return Ok(("invalidState", None)),
         }
         Ok(("ok", None))
     }
@@ -177,6 +181,10 @@ impl Desktop {
 
     pub(super) fn pump_channels(&mut self) -> Result<Option<Outcome>, String> {
         if self.remote.as_ref().is_some_and(Remote::lost) {
+            if self.window.is_none() {
+                self.release_all("disconnect");
+                return Ok(Some(Outcome::Quit));
+            }
             self.remote = None;
             self.release_all("disconnect");
             if let Some(race) = &mut self.race {

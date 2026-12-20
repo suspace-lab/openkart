@@ -33,6 +33,7 @@ rand = "0.9"
 serde.workspace = true
 serde_json.workspace = true
 fs2 = "0.4.3"
+tempfile = "3"
 
 [dev-dependencies]
 bevy_ecs = { workspace = true }

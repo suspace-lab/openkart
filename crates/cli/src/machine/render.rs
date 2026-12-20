@@ -1,0 +1,87 @@
+use super::*;
+use openkart_runtime::AssetKind;
+
+#[derive(Debug, Subcommand)]
+pub enum Render {
+    /// Render one exact pack asset to a new transparent PNG.
+    #[command(after_help=include_str!("../../help/machine.zh-CN.md"))]
+    Preview {
+        #[command(flatten)]
+        pack: catalog::Pack,
+        #[arg(long,value_parser=["kart","character","track"])]
+        kind: String,
+        #[arg(long)]
+        id: String,
+        #[arg(long)]
+        kart_item_id: Option<u16>,
+        #[arg(long,value_parser=crate::session::size,value_name="WxH")]
+        size: [u32; 2],
+        #[arg(long)]
+        output: PathBuf,
+    },
+}
+pub(super) fn execute(
+    Render::Preview {
+        pack,
+        kind,
+        id,
+        kart_item_id,
+        size,
+        output,
+    }: Render,
+) -> Result<Value, Failure> {
+    if !output.is_absolute()
+        || output
+            .extension()
+            .is_none_or(|e| !e.eq_ignore_ascii_case("png"))
+        || (kind != "kart" && kart_item_id.is_some())
+    {
+        return Err(Failure::usage(
+            "Expected absolute PNG output and kart-only row",
+        ));
+    }
+    if output.symlink_metadata().is_ok() {
+        return Err(Failure::new(
+            5,
+            "already_exists",
+            "Output exists",
+            Some("--output"),
+        ));
+    }
+    if output.parent().is_none_or(|dir| !dir.is_dir()) {
+        return Err(Failure::new(
+            6,
+            "io_error",
+            "Missing output directory",
+            Some("--output"),
+        ));
+    }
+    let (snapshot, client, catalog) = catalog::load(&pack)?;
+    let asset = match kind.as_str() {
+        "kart" => AssetKind::Kart,
+        "character" => AssetKind::Character,
+        _ => AssetKind::Track,
+    };
+    if !catalog.entries(asset).iter().any(|e| e.id == id)
+        || kart_item_id.is_some_and(|row| !snapshot.kart_rows(&id).contains(&row))
+    {
+        return Err(Failure::new(
+            3,
+            "not_found",
+            "Unknown asset or kart row",
+            Some("--id"),
+        ));
+    }
+    let backend = openkart_runtime::render_preview(client, &catalog, asset, &id, size, &output)
+        .map_err(|_| {
+            Failure::new(
+                6,
+                "unsupported",
+                "Cannot render this scene or commit the PNG",
+                None,
+            )
+        })?;
+    Ok(
+        json!({"schema":"openkart.render-result/1","kind":kind,"id":id,"width":size[0],"height":size[1],"view":if kind=="track"{"topDown"}else{"threeQuarter"},"rendererRevision":1,"backend":backend,"warnings":[],"artifact":{"format":"png","alpha":true,"path":output}}),
+    )
+}

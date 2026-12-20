@@ -28,6 +28,11 @@ const SAFE: u64 = (1 << 53) - 1;
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum Op {
+    Seek,
+    SetRate,
+    SelectRider,
+    SetDisplay,
+    Orbit,
     Heartbeat,
     Pause,
     Resume,
@@ -81,6 +86,8 @@ pub(crate) struct Command {
     pub id: u64,
     pub episode: u64,
     pub op: Op,
+    #[serde(default)]
+    pub args: Option<Value>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -368,6 +375,13 @@ impl Remote {
                 {
                     return None;
                 }
+                if matches!(
+                    c.op,
+                    Op::Seek | Op::SetRate | Op::SelectRider | Op::SetDisplay | Op::Orbit
+                ) != c.args.is_some()
+                {
+                    return None;
+                }
                 if c.op == Op::Heartbeat {
                     let _ = beat.try_send(());
                 }
@@ -478,6 +492,7 @@ mod tests {
             episode: 0,
             id: 1,
             op: Op::Retry,
+            args: None,
         };
         assert_eq!(cache.lookup(&cmd, 0), Ok(None));
         let result = json!({"episode":1,"applied":true});

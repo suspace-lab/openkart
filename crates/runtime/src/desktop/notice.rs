@@ -10,7 +10,7 @@ use openkart_renderer::{
 };
 use std::path::Path;
 
-fn system_font() -> Result<FontVec, RuntimeError> {
+pub(crate) fn system_font() -> Result<FontVec, RuntimeError> {
     let windows_fonts = std::env::var_os("WINDIR").map(|path| Path::new(&path).join("Fonts"));
     let font = [
         windows_fonts.as_deref().map(|path| path.join("msyh.ttc")),
@@ -46,7 +46,7 @@ fn system_font() -> Result<FontVec, RuntimeError> {
     font.ok_or_else(|| RuntimeError::from("No system font for the in-window race notice"))
 }
 
-fn line(font: &FontVec, text: &str, px: f32) -> ([u32; 2], Vec<u8>) {
+pub(crate) fn line(font: &FontVec, text: &str, px: f32) -> ([u32; 2], Vec<u8>) {
     let scaled = font.as_scaled(px);
     let mut x = 1.0;
     let mut previous = None;

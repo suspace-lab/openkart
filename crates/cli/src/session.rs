@@ -28,8 +28,49 @@ pub enum Extra {
     Wheels,
 }
 
+#[derive(Clone, Copy, Debug, clap::ValueEnum, PartialEq)]
+pub enum Host {
+    Desktop,
+    Hosted,
+}
+
+pub(crate) fn rate(s: &str) -> Result<f64, String> {
+    s.parse()
+        .ok()
+        .filter(|v| (0.1..=8.).contains(v))
+        .ok_or_else(|| "expected playback rate in 0.1..8".into())
+}
+
+pub(crate) fn size(value: &str) -> Result<[u32; 2], String> {
+    let (w, h) = value.split_once('x').ok_or("expected WxH")?;
+    let dimension = |s: &str| {
+        s.parse()
+            .ok()
+            .filter(|v| (1..=4096).contains(v))
+            .ok_or("expected dimensions in 1..4096")
+    };
+    Ok([dimension(w)?, dimension(h)?])
+}
+
 #[derive(Debug, clap::Args)]
 pub struct Channels {
+    /// Read-only playback of one local KSV.
+    #[arg(long,requires="client",conflicts_with_all=["showroom","input_v1","headless","record","records","ghost","events_extra"])]
+    pub replay: Option<std::path::PathBuf>,
+    /// Hosted rotating garage with an exact kart and character.
+    #[arg(long,requires_all=["client","kart","character","control_v1","preview_v1"],conflicts_with_all=["input_v1","headless","record","records","ghost","events_extra"])]
+    pub showroom: bool,
+    #[arg(long, requires = "replay")]
+    pub at_ms: Option<u32>,
+    #[arg(long,requires="replay",value_parser=rate)]
+    pub rate: Option<f64>,
+    #[arg(long, value_enum, default_value = "desktop")]
+    host: Host,
+    /// Fixed physical extent for hosted sessions.
+    #[arg(long,value_parser=size,value_name="WxH", conflicts_with_all=["width","height","windowed","fullscreen","headless"])]
+    render_size: Option<[u32; 2]>,
+    #[arg(long,value_parser=clap::value_parser!(u32).range(15..=120))]
+    render_fps: Option<u32>,
     /// Subscribe independently of drive. Repeat for additional topics.
     #[arg(long, value_enum, requires = "events_v1")]
     events_extra: Vec<Extra>,
@@ -119,7 +160,7 @@ pub(super) fn preview_contract() -> Value {
         &[]
     };
     let mut preview = json!({"schema":"openkart.preview/1","flag":"--preview-v1","backends":backends,
-           "desktopOnly":true,"slots":3,"frameBytes":64,"releaseBytes":24,
+           "desktopOnly":false,"hosted":{"ready":"firstRelease","maxDimension":4096,"fps":[15,120],"releaseTimeoutMs":5000},"slots":3,"frameBytes":64,"releaseBytes":24,
            "origin":"topLeft","hud":true,"formats":["bgra8unorm","rgba8unorm"]});
     if cfg!(target_os = "linux") {
         preview["transport"] = json!("unixSeqpacket");
@@ -135,6 +176,10 @@ pub(super) fn protocol(name: &str) -> Option<Value> {
             "flag":"--control-v1","requires":["--events-v1"],"permission":"raceControl","queueCapacity":32,
             "requestFields":["schema","launchId","id","episode","op"],"responseFields":["id","applied","code","episode","simMs","state","resultsReady","generation"],
             "errorCodes":["invalid","busy","idConflict","expiredId","staleEpisode","resultsNotReady","invalidState"],
+            "replayOperations":["heartbeat","pause","resume","exit","leave","seek","setRate","selectRider"],
+            "showroomOperations":["heartbeat","exit","leave","orbit","setDisplay"],
+            "args":{"seek":["positionMs"],"setRate":["rate"],"selectRider":["rider"],"orbit":["x","y","zoom"],"setDisplay":["kart","character","color?","plateId?","decalId?","uniformId?"]},
+            "viewerResponseFields":["revision","firstSequence"],"orbit":{"x":[0,1],"y":[0,1],"zoom":[0.5,2]},"rate":[0.1,8],
             "operations":["heartbeat","pause","resume","retry","reset","leave","dismiss","exit"],
             "states":["loading","running","paused","settling","results"],"resultCache":64,"heartbeatMs":250,"timeoutMs":1000,
             "example":{"schema":CONTROL,"launchId":"fromHello","id":1,"episode":0,"op":"pause"}
@@ -164,7 +209,7 @@ pub(super) fn protocol(name: &str) -> Option<Value> {
         spec["direction"] = json!("duplex");
         spec["encoding"] = json!("jsonl");
         spec["stability"] = json!("experimental");
-        spec["desktopOnly"] = json!(true);
+        spec["desktopOnly"] = json!(false);
         spec["maxLineBytes"] = json!(MAX_LINE);
         spec["maxInteger"] = json!(9007199254740991u64);
         spec["conflictsWith"] = json!(["--headless"]);
@@ -198,7 +243,7 @@ pub(super) fn contract() -> Value {
         "direction":"outbound", "defaultScope":"drive","maxLineBytes":16384,
         "extraTopics":["openkart.hud/1","openkart.edges/1","openkart.wheels/1"],
         "readyFields":["era","speed","mode","laps","recordsPolicy","effectiveRecords","eligibility","host","inputSource","controlUsed","capabilities"],
-        "settledFields":["raceMetadata","eligibility","saveAttempted","recordSaved","ghostSaved","newRecord","reasonCode","finishMs","resultsReady","host","inputSource","controlUsed"],
+        "settledFields":["recording","raceMetadata","eligibility","saveAttempted","recordSaved","ghostSaved","newRecord","reasonCode","finishMs","resultsReady","host","inputSource","controlUsed"],
         "finishOrder":["finished","settled","resultsReady"],
         "settlementReasons":["scripted","ineligible","recordsOff","noRecording","saveFailed","ghostFailed","newRecord","notFaster"],
         "scopes":{"lifecycle":["lifecycle"],"drive":["lifecycle","observation","actionMask"]},
@@ -209,7 +254,9 @@ pub(super) fn contract() -> Value {
             "lap","section","distance","slots","gauge","boosterState","grounded",
             "wrongWay","finished","drifting","crashes","phase","elapsedMs","resetKart","ahead"],
         "statusFields":["advanced","ticks","collisions","driftStarts","terminated","truncated","finishMs"],
-        "events":["hello","ready","started","hud","edges","wheels","settled","resultsReady","step","paused","resumed","retry","reset","finished","previewUnavailable","unavailable","end"],
+        "recording":["saved","unfinished","noSamples","exists","encodeFailed","writeFailed"],
+        "playbackFields":["positionMs","durationMs","rate","rider","paused","revision","speedKmh"],
+        "events":["displayReady","playback","hello","ready","started","hud","edges","wheels","settled","resultsReady","step","paused","resumed","retry","reset","finished","previewUnavailable","unavailable","end"],
         "sampleIntervalMs":session::SAMPLE_INTERVAL_MS, "observationWidth":session::WIDTH,
         "aheadDistances":session::DISTANCES,
         "actionBits":["forward","brake","left","right","drift","boost","instantBoost","swap"]
@@ -230,6 +277,25 @@ pub(super) fn run(
     headless: bool,
     launch: impl FnOnce(session::Outputs) -> Result<Receipt, String>,
 ) -> Result<(), String> {
+    let viewer = channels.showroom || channels.replay.is_some();
+    let mode = if channels.showroom {
+        "showroom"
+    } else if viewer {
+        "replay"
+    } else {
+        "race"
+    };
+    let scope = if viewer { Scope::Lifecycle } else { scope };
+    let hosted = match (channels.host, channels.render_size, channels.render_fps) {
+        (Host::Desktop, None, None) if !channels.showroom => None,
+        (Host::Hosted, Some(size), Some(fps))
+            if !headless && pipe.is_some() && preview.is_some()
+                && channels.control_v1.is_some() && channels.input_v1.is_some() != viewer =>
+        {
+            Some((size, fps))
+        }
+        _ => return Err("hosted requires --render-size, --render-fps, events, preview, control and (live races only) input".into()),
+    };
     let endpoints = [
         pipe,
         preview.as_deref().and_then(|p| p.parse().ok()),
@@ -252,6 +318,7 @@ pub(super) fn run(
     let Some(pipe) = pipe else {
         return launch(session::Outputs {
             remote: None,
+            hosted,
             observer: None,
             preview,
         })
@@ -266,6 +333,12 @@ pub(super) fn run(
         .map_err(|_| "cannot start session channels")?;
     let (observer, recv) = Observer::with_topics(matches!(scope, Scope::Drive), selected);
     let mut hello = contract();
+    if let Some((size, fps)) = hosted {
+        hello["host"] = json!("hosted");
+        hello["renderSize"] = json!(size);
+        hello["renderFps"] = json!(fps);
+    }
+    hello["mode"] = json!(mode);
     hello["launchId"] = json!(launch_id);
     hello["topics"] = topics(scope, selected);
     hello["control"] = json!(channels.control_v1.is_some());
@@ -288,6 +361,7 @@ pub(super) fn run(
         })?;
     let result = launch(session::Outputs {
         remote,
+        hosted,
         observer: Some(observer),
         preview,
     });
@@ -349,7 +423,13 @@ fn publish(
     hello["scope"] = json!(name);
     hello["capabilities"] = hello["scopes"][name].clone();
     hello["type"] = json!("hello");
-    hello["clock"] = json!(if headless { "fixed" } else { "desktop" });
+    hello["clock"] = json!(if headless {
+        "fixed"
+    } else if hello["host"] == "hosted" {
+        "hosted"
+    } else {
+        "desktop"
+    });
     if headless {
         hello["tickMs"] = json!(openkart_runtime::TICK_MS);
     }

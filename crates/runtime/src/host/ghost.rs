@@ -1226,6 +1226,34 @@ pub struct BestRecorder {
     start_slot: u8,
 }
 
+fn export_new(path: &Path, bytes: &[u8]) -> &'static str {
+    let write = || -> io::Result<()> {
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let mut file = tempfile::NamedTempFile::new_in(parent)?;
+        file.write_all(bytes)?;
+        file.as_file().sync_all()?;
+        file.persist_noclobber(path)?;
+        Ok(())
+    };
+    match write() {
+        Ok(()) => "saved",
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => "exists",
+        Err(_) => "writeFailed",
+    }
+}
+
+#[test]
+fn standalone_export_never_replaces() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("test.ksv");
+    assert_eq!(export_new(&path, b"first"), "saved");
+    assert_eq!(export_new(&path, b"next"), "exists");
+    assert_eq!(fs::read(path).unwrap(), b"first");
+}
+
 impl BestRecorder {
     pub fn new(competition: CompetitionIdentity, track: &str) -> Self {
         Self {
@@ -1292,6 +1320,16 @@ impl BestRecorder {
         &mut self,
         session: &mut NativeSession<E>,
     ) -> Result<Option<SavedBest>, String> {
+        self.finish(session, None, true, &mut None)
+    }
+
+    pub(crate) fn finish<E: RaceEngine>(
+        &mut self,
+        session: &mut NativeSession<E>,
+        output: Option<&Path>,
+        pb: bool,
+        status: &mut Option<&'static str>,
+    ) -> Result<Option<SavedBest>, String> {
         let Some(recorder) = self.recorder.take() else {
             return Ok(None);
         };
@@ -1325,8 +1363,36 @@ impl BestRecorder {
         let Some((best_time_ms, stamps)) = recorded? else {
             return Ok(None);
         };
+        if let Some(path) = output {
+            if let Ok(words) = &stamps {
+                if words.len() >= 18 {
+                    *status = Some(match self.encoded(best_time_ms, words) {
+                        Ok(bytes) => export_new(path, &bytes),
+                        Err(_) => "encodeFailed",
+                    });
+                }
+            }
+        }
+        if !pb {
+            return Ok(None);
+        }
         self.save_in(&self.competition.root()?, best_time_ms, stamps)
             .map(Some)
+    }
+
+    fn encoded(&self, best_time_ms: i64, stamps: &[f64]) -> Result<Vec<u8>, String> {
+        let mut info = build_ksv_info_with_metadata(
+            self.track
+                .split_once(':')
+                .map_or(self.track.as_str(), |(track, _)| track),
+            self.competition.speed.speed_type(),
+            best_time_ms,
+            stamps,
+            self.competition.record_metadata.as_ref(),
+            self.start_slot,
+        )?;
+        self.competition.encode(&mut info)?;
+        encode_ksv_bytes(&info, self.ceiling)
     }
 
     fn save_in(
@@ -1339,7 +1405,12 @@ impl BestRecorder {
         let best_time_ms_u32 = u32::try_from(best_time_ms)
             .ok()
             .filter(|time| *time > 0)
-            .ok_or_else(|| format!("{}: finished time is outside the record range", path.display()))?;
+            .ok_or_else(|| {
+                format!(
+                    "{}: finished time is outside the record range",
+                    path.display()
+                )
+            })?;
         let record = StoredRecord {
             version: 1,
             physics: self.competition.physics,
@@ -1386,18 +1457,7 @@ impl BestRecorder {
             if stamps.len() < 18 {
                 return Err("no complete KSV sample stream was available".into());
             }
-            let mut info = build_ksv_info_with_metadata(
-                self.track
-                    .split_once(':')
-                    .map_or(self.track.as_str(), |(track, _)| track),
-                self.competition.speed.speed_type(),
-                best_time_ms,
-                &stamps,
-                self.competition.record_metadata.as_ref(),
-                self.start_slot,
-            )?;
-            self.competition.encode(&mut info)?;
-            let encoded = encode_ksv_bytes(&info, self.ceiling)?;
+            let encoded = self.encoded(best_time_ms, &stamps)?;
             replace_ghost_if_faster(&self.competition, root, &encoded, |src, dst| {
                 fs::rename(src, dst)
             })

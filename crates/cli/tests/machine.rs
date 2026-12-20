@@ -57,7 +57,7 @@ fn offline_index_and_implemented_leaf_schemas_only() {
             .iter()
             .filter(|item| item["path"].as_str().unwrap().starts_with("api."))
             .count(),
-        19
+        20
     );
     for item in commands {
         let path = item["path"].as_str().unwrap();
@@ -210,7 +210,7 @@ fn errors_are_structured_even_before_dispatch() {
     assert_eq!(
         invoke(
             root,
-            &["schema", "--command", "api.render.preview", "--json"],
+            &["schema", "--command", "api.unknown.preview", "--json"],
             3
         )["code"],
         "not_found"
@@ -257,6 +257,8 @@ fn windows_usage_retains_subcommands() {
         "api race plan",
         "api config patch",
         "api replay inspect",
+        "api render preview",
+        "replay play",
         "api share encode",
     ] {
         let mut leaf = &mut cli;
@@ -273,6 +275,12 @@ fn windows_usage_retains_subcommands() {
         "--events-extra",
         "--events-hz",
         "--control-v1",
+        "--host",
+        "--render-size",
+        "--render-fps",
+        "--replay",
+        "--showroom",
+        "--record",
         "--input-v1",
     ] {
         assert!(help.contains(flag));
@@ -811,4 +819,58 @@ fn discovery_separates_read_create_and_exclusive_reset() {
         leaf("profile.edit")["output"]["properties"]["validation"]["enum"],
         json!(["offline", "catalog"])
     );
+}
+
+#[test]
+fn viewer_commands_are_discoverable_and_reject_driving() {
+    use clap::Parser;
+    let dir = tempfile::tempdir().unwrap();
+    let protocol = invoke(
+        dir.path(),
+        &["schema", "--protocol", "openkart.render-result/1"],
+        0,
+    );
+    assert_eq!(
+        protocol["definition"]["properties"]["schema"]["const"],
+        "openkart.render-result/1"
+    );
+    for args in [
+        "session --client pack --replay file --events-v1 3 --control-v1 4 --input-v1 5",
+        "session --showroom --client pack --kart k --character c --events-v1 3 --control-v1 4 --input-v1 5 --preview-v1 6",
+        "session --host hosted --render-fps 121 --events-v1 3",
+        "session --host hosted --render-size 4097x1 --events-v1 3",
+        "run --record output --headless",
+        "replay play file --client dir --rate NaN",
+    ] {
+        assert!(openkart_cli::Cli::try_parse_from(std::iter::once("openkart").chain(args.split_whitespace())).is_err(), "{args}");
+    }
+    assert!(openkart_cli::Cli::try_parse_from([
+        "openkart", "session", "--replay", "file", "--client", "pack"
+    ])
+    .is_ok());
+    let path = dir.path().join("keep.png");
+    fs::write(&path, b"original").unwrap();
+    let err = invoke(
+        dir.path(),
+        &[
+            "api",
+            "render",
+            "preview",
+            "--client",
+            "missing",
+            "--region",
+            "en",
+            "--kind",
+            "track",
+            "--id",
+            "example",
+            "--size",
+            "256x192",
+            "--output",
+            path.to_str().unwrap(),
+        ],
+        5,
+    );
+    assert_eq!(err["code"], "already_exists");
+    assert_eq!(fs::read(path).unwrap(), b"original");
 }

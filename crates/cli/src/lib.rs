@@ -51,6 +51,11 @@ pub struct Cli {
 pub enum Command {
     #[command(flatten)]
     Machine(machine::Machine),
+    /// Watch a local KSV without entering a race.
+    Replay {
+        #[command(subcommand)]
+        command: Player,
+    },
     /// Run a race from the local pack
     Run(RunArgs),
     /// Validate a race without writing records.
@@ -72,7 +77,7 @@ pub enum Command {
     #[command(after_help=include_str!("../help/session.zh-CN.md"), mut_arg("screenshot", |a| a.hide(true)),mut_arg("plan",|a|a.hide(true)))]
     Session {
         /// Decimal inherited write descriptor (Unix) or pipe handle (Windows).
-        #[arg(long, value_name = "PIPE", required_unless_present = "preview_v1")]
+        #[arg(long, value_name = "PIPE", required_unless_present_any = ["preview_v1", "replay"])]
         events_v1: Option<usize>,
         /// Dedicated native GPU preview endpoint. See docs/preview.md.
         #[arg(long, value_name = "ENDPOINT", conflicts_with = "headless")]
@@ -109,6 +114,23 @@ pub enum Command {
     Config {
         #[command(subcommand)]
         command: ConfigCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum Player {
+    /// Play, pause, scrub and switch riders.
+    #[command(after_help=include_str!("../help/session.zh-CN.md"))]
+    Play {
+        file: PathBuf,
+        #[arg(long)]
+        client: PathBuf,
+        #[arg(long)]
+        region: Option<Region>,
+        #[arg(long, default_value_t = 0)]
+        at_ms: u32,
+        #[arg(long,default_value="1",value_parser=session::rate)]
+        rate: f64,
     },
 }
 
@@ -181,6 +203,9 @@ pub struct RunArgs {
     /// Replay off, best or a .ksv path. Use --records off to disable PB access.
     #[arg(long, value_name = "GHOST")]
     pub ghost: Option<String>,
+    /// Save the first completed live race as a new KSV, independently of PB policy.
+    #[arg(long,value_name="FILE",conflicts_with_all=["headless","screenshot","plan"])]
+    pub record: Option<PathBuf>,
     /// Local PB access. Desktop defaults to local, controlled sessions to off. Scripts and captures default to off and allow read-only local access. Preflight never opens PB files.
     #[arg(long, value_enum)]
     pub records: Option<RecordMode>,
@@ -408,6 +433,78 @@ fn dispatch(cli: Cli) -> Result<(), machine::Failure> {
     } = cli;
     match command {
         Some(Command::Machine(command)) => return machine::execute(command),
+        Some(Command::Replay {
+            command:
+                Player::Play {
+                    file,
+                    client,
+                    region,
+                    at_ms,
+                    rate,
+                },
+        }) => openkart_runtime::viewer::run(
+            client,
+            region.unwrap_or_default(),
+            openkart_runtime::viewer::Mode::Replay { file, at_ms, rate },
+            Default::default(),
+        ),
+        Some(Command::Session {
+            events_v1,
+            events_scope,
+            preview_v1,
+            channels,
+            mut args,
+        }) if channels.showroom || channels.replay.is_some() => {
+            use openkart_runtime::viewer::Mode;
+            let (client, region, kart, character, rider_color) = (
+                args.client.take(),
+                args.region.take(),
+                args.kart.take(),
+                args.character.take(),
+                args.rider_color.take(),
+            );
+            let mode = if let Some(file) = channels.replay.clone() {
+                if kart.is_some() || character.is_some() || rider_color.is_some() {
+                    return Err(machine::Failure::usage("Playback uses recorded riders"));
+                }
+                Mode::Replay {
+                    file,
+                    at_ms: channels.at_ms.unwrap_or(0),
+                    rate: channels.rate.unwrap_or(1.),
+                }
+            } else {
+                Mode::Showroom {
+                    kart: kart.clone().unwrap(),
+                    character: character.clone().unwrap(),
+                    color: rider_color,
+                }
+            };
+            if args != RunArgs::default() || config_path.is_some() {
+                return Err(machine::Failure::usage(
+                    "Unexpected race or window options in viewer",
+                ));
+            }
+            session::run(
+                events_v1,
+                events_scope,
+                preview_v1,
+                channels.topics().map_err(machine::Failure::usage)?,
+                channels,
+                false,
+                |outputs| {
+                    openkart_runtime::viewer::run(
+                        client.unwrap(),
+                        region.unwrap_or_default(),
+                        mode,
+                        outputs,
+                    )?;
+                    Ok(session::Receipt {
+                        outcome: openkart_runtime::Outcome::Quit,
+                        written: Ok(()),
+                    })
+                },
+            )
+        }
         Some(Command::Session {
             events_v1,
             events_scope,
@@ -595,6 +692,9 @@ fn launch_race(
     preflight: Option<Preflight>,
 ) -> Result<Option<session::Receipt>, String> {
     let check = preflight.is_some();
+    if args.record.is_some() && check {
+        return Err("--record requires a live race".into());
+    }
     args.headless |= check;
     #[cfg(feature = "capture-fixtures")]
     if let Some(path) = args.fixture_capture.clone() {
@@ -726,6 +826,7 @@ fn launch_race(
             if args.fixture_capture.is_some() {
                 race.enable_capture_fixture();
             }
+            race.record_to(args.record.clone());
             race.set_share_command(share.command()?);
             Ok(race)
         };

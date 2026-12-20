@@ -355,6 +355,7 @@ fn consume(
             move |_| Ok(race),
             openkart_runtime::session::Outputs {
                 remote: None,
+                hosted: None,
                 observer: Some(observer),
                 preview: None,
             },

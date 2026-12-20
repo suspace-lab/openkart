@@ -14,6 +14,7 @@ pub use openkart_renderer::preview::Preview;
 /// Independently requested, process-local outputs for a single race.
 #[derive(Default)]
 pub struct Outputs {
+    pub hosted: Option<([u32; 2], u32)>,
     pub remote: Option<remote::Remote>,
     pub observer: Option<Observer>,
     pub preview: Option<Preview>,

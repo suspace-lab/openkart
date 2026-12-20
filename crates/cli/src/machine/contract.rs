@@ -119,6 +119,33 @@ pub(super) fn config() -> Value {
 }
 
 pub(super) fn describe(path: &str, result: &mut Value) {
+    if path == "api.render.preview" {
+        result["needsPack"] = json!(true);
+        result["effects"] =
+            json!({"reads":["pack"],"writes":["output"],"records":"off","overwrite":false});
+        result["outputSchemas"] = json!(["openkart.render-result/1"]);
+        result["output"] = shape(
+            "render-result",
+            &[
+                "kind",
+                "id",
+                "width",
+                "height",
+                "view",
+                "rendererRevision",
+                "backend",
+                "warnings",
+                "artifact",
+            ],
+            json!({
+                "kind":{"enum":["kart","character","track"]},"view":{"enum":["threeQuarter","topDown"]},
+                "width":{"type":"integer","minimum":1,"maximum":4096},"height":{"type":"integer","minimum":1,"maximum":4096},
+                "artifact":{"type":"object","required":["path","format","alpha"],"properties":{"format":{"const":"png"}}}
+            }),
+        );
+        result["constraints"] = json!({"size":"WxH","maxDimension":4096,"kartItemIdRequiresKind":"kart","output":"absoluteNewPng","hud":false,"trackSource":"scene"});
+        return;
+    }
     if path == "schema" {
         result["effects"] = json!({"reads":[],"writes":[]});
         result["outputSchemas"] = json!([
@@ -132,6 +159,7 @@ pub(super) fn describe(path: &str, result: &mut Value) {
             "openkart.hud/1",
             "openkart.edges/1",
             "openkart.wheels/1",
+            "openkart.render-result/1",
             "openkart.preview/1"
         ]);
         return;

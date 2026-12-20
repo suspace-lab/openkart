@@ -4,6 +4,7 @@ mod compile;
 mod contract;
 mod garage;
 pub(crate) mod race;
+mod render;
 mod replay;
 pub(crate) mod settings;
 pub(super) use garage::{edit, EditArgs};
@@ -59,6 +60,12 @@ pub enum Machine {
 }
 #[derive(Debug, Subcommand)]
 pub enum Api {
+    /// Render individual assets.
+    #[command(after_help=include_str!("../help/machine.zh-CN.md"))]
+    Render {
+        #[command(subcommand)]
+        command: render::Render,
+    },
     /// Plan and execute exact races.
     #[command(after_help=include_str!("../help/machine.zh-CN.md"))]
     Race {
@@ -337,7 +344,11 @@ fn schema(name: Option<&str>) -> Result<Value, Failure> {
             .get_long()
             .map(|s| format!("--{s}"))
             .unwrap_or_else(|| id.to_owned());
-        let kind = if machine && id == "input" {
+        let kind = if id == "render_fps" {
+            "integer"
+        } else if id == "rate" {
+            "number"
+        } else if machine && id == "input" {
             "pathOrStdin"
         } else if !arg.get_action().takes_values() {
             "boolean"
@@ -427,6 +438,24 @@ fn schema(name: Option<&str>) -> Result<Value, Failure> {
                     _ => u32::MAX,
                 });
             }
+            "render_fps" => {
+                field["minimum"] = json!(15);
+                field["maximum"] = json!(120);
+            }
+            "rate" => {
+                field["minimum"] = json!(0.1);
+                field["maximum"] = json!(8.);
+            }
+            "showroom" => {
+                field["requires"] = json!([
+                    "--client",
+                    "--kart",
+                    "--character",
+                    "--preview-v1",
+                    "--control-v1"
+                ])
+            }
+            "replay" => field["requires"] = json!(["--client"]),
             "plan" => field["requires"] = json!(["--client"]),
             _ => {}
         }
@@ -485,13 +514,17 @@ fn schema(name: Option<&str>) -> Result<Value, Failure> {
         result["exitCodes"] = json!(EXITS);
         contract::describe(path, &mut result);
     } else if path == "session" {
+        result["hosted"] = json!({"requires":["--events-v1","--preview-v1","--control-v1","--render-size","--render-fps"],"liveRequires":["--input-v1"],"noDriving":["--replay","--showroom"],"stability":"experimental"});
         result["eventStream"] = crate::session::contract();
         result["preview"] = crate::session::preview_contract();
         for name in ["control", "input", "hud", "edges", "wheels"] {
             result[name] = crate::session::protocol(&format!("openkart.{name}/1")).unwrap();
         }
-        result["atLeastOne"] = json!(["--events-v1", "--preview-v1"]);
+        result["atLeastOne"] = json!(["--events-v1", "--preview-v1", "--replay"]);
         result["needsPack"] = json!(true);
+    } else if path == "replay.play" {
+        result["needsPack"] = json!(true);
+        result["effects"] = json!({"reads":["file","pack"],"writes":[],"records":"off"});
     } else if path == "config.set" {
         let mut desc = json!({});
         contract::describe("api.config.patch", &mut desc);

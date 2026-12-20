@@ -37,7 +37,7 @@ use winit::{
 };
 
 mod channels;
-mod notice;
+pub(crate) mod notice;
 #[cfg(test)]
 use crate::host::{action, TimedInputEdge};
 use crate::session::live::{self, manual_reset_allowed, race_pause, DrivingInput as DesktopInput};
@@ -101,6 +101,14 @@ where
     app.observer = outputs.observer;
     app.preview = outputs.preview;
     app.set_loading_status(crate::loading_text::get("reading_pack"));
+    if let Some((size, fps)) = outputs.hosted {
+        app.physical_size = size;
+        app.logical_size = size;
+        let result = app.hosted(fps);
+        app.release_all("disconnect");
+        app.release_candidate();
+        return result;
+    }
     run_app(app)
 }
 
@@ -411,6 +419,9 @@ impl Desktop {
                     crate::perf_timing::event(format_args!("ready_received"));
                     if let Some(remote) = &self.remote {
                         race.origin.control_used = true;
+                        if self.window.is_none() {
+                            race.origin.host = "hosted";
+                        }
                         if remote.owns_input() {
                             race.origin.input_source = "external";
                         }
@@ -566,8 +577,56 @@ impl Desktop {
         Ok(())
     }
 
+    fn hosted(&mut self, fps: u32) -> Result<Summary, String> {
+        self.send_display(RaceDisplayEvent::BeginEntry {
+            previous_owns_simulation: false,
+        });
+        self.update_surface_availability();
+        let interval = Duration::from_secs_f64(1. / fps as f64);
+        let mut next = Instant::now();
+        loop {
+            self.poll_loading_events();
+            if let Some(error) = self.failure.take() {
+                return Err(error);
+            }
+            if self.remote.as_ref().is_none_or(Remote::lost) {
+                return self
+                    .race
+                    .as_ref()
+                    .map(|_| self.build_summary(Outcome::Quit))
+                    .ok_or_else(|| "owner disconnected during loading".into());
+            }
+            if let Some(outcome) = self.pump_channels()? {
+                return self
+                    .race
+                    .as_ref()
+                    .map(|_| self.build_summary(outcome))
+                    .ok_or_else(|| "cancelled during loading".into());
+            }
+            if self.race.is_some() && Instant::now() >= next {
+                match self.display.plan().action {
+                    RaceDisplayAction::LoadResources { attempt } => self.open_candidate(attempt),
+                    RaceDisplayAction::Exit => return Ok(self.build_summary(Outcome::Finished)),
+                    _ => {
+                        let session = self.session.as_ref().ok_or("missing hosted session")?;
+                        let preview = self.preview.as_mut().ok_or("shared preview unavailable")?;
+                        if session.engine.gpu_lost() || preview.can_present(&session.engine)? {
+                            next = Instant::now() + interval;
+                            if let Some(outcome) = self.draw()? {
+                                return Ok(self.build_summary(outcome));
+                            }
+                        } else {
+                            self.last_wall = Instant::now();
+                        }
+                    }
+                }
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+    }
+
     fn open_candidate(&mut self, attempt: u32) {
-        let window = self.window.as_ref().unwrap().clone();
+        let window = self.window.clone();
         if self.entry_renderer.is_none() {
             self.set_loading_status(crate::loading_text::get("preparing_graphics"));
         }
@@ -575,16 +634,20 @@ impl Desktop {
             if renderer.gpu_lost() {
                 self.entry_renderer = Some(renderer);
                 self.send_display(RaceDisplayEvent::DeviceLost);
-                window.request_redraw();
+                if let Some(window) = window {
+                    window.request_redraw();
+                }
                 return;
             }
             Ok(renderer)
-        } else {
+        } else if let Some(window) = &window {
             pollster::block_on(BevyRenderer::create_desktop_with_preview(
                 window.clone(),
                 self.physical_size,
                 self.preview.is_some(),
             ))
+        } else {
+            pollster::block_on(BevyRenderer::offscreen(self.physical_size, true))
         };
         let renderer = match result {
             Ok(renderer) => renderer,
@@ -621,7 +684,9 @@ impl Desktop {
             Ok(()) => {
                 self.failure = None;
                 self.send_display(RaceDisplayEvent::ResourcesReady { attempt });
-                window.request_redraw();
+                if let Some(window) = window {
+                    window.request_redraw();
+                }
             }
             Err(error) => self.display_failure(
                 RaceDisplayEvent::ResourceFailed {
@@ -684,7 +749,9 @@ impl Desktop {
         #[cfg(feature = "perf-timing")]
         drop(_timing);
         let ghost_playback = race.ghost_playback.clone();
-        let ghost_recorder = (race.recording_allowed && self.screenshot.is_none()).then(|| {
+        let ghost_recorder = ((race.recording_allowed || race.export_path.is_some())
+            && self.screenshot.is_none())
+        .then(|| {
             BestRecorder::new(race.competition.clone(), &race.ids[0]).with_start_slot(start_slot)
         });
         self.set_loading_status_with_renderer(crate::loading_text::get("loading_actors"), renderer);
@@ -999,7 +1066,7 @@ impl Desktop {
         &mut self,
         external_renderer: Option<&mut BevyRenderer>,
     ) -> bool {
-        if self.occluded || self.physical_size.contains(&0) {
+        if self.window.is_none() || self.occluded || self.physical_size.contains(&0) {
             return false;
         }
         let plan = self.display.plan();
@@ -1059,7 +1126,8 @@ impl Desktop {
         if let Some(notice) = plan.notice_text {
             eprintln!("{notice}: {error}");
         }
-        self.failure = (self.screenshot.is_some()
+        self.failure = (self.window.is_none()
+            || self.screenshot.is_some()
             || plan.prompt != Some(RaceDisplayPrompt::RetryOrLeave))
         .then_some(error);
     }
@@ -1139,7 +1207,10 @@ impl Desktop {
     }
 
     fn restore_display_device(&mut self) {
-        let window = self.window.as_ref().unwrap().clone();
+        if let Some(p) = &mut self.preview {
+            p.retire_device();
+        }
+        let window = self.window.clone();
         if self.session.is_some() {
             // Replacing the desktop swapchain leaves the old drawable
             // unavailable. The race observation still stays frozen.
@@ -1154,17 +1225,23 @@ impl Desktop {
             .or(self.entry_renderer.as_mut());
         let Some(renderer) = renderer else { return };
         let result = renderer.gpu_retire_lost().and_then(|()| {
-            let device = pollster::block_on(BevyGpuReplacement::create_desktop_with_preview(
-                window.clone(),
-                self.physical_size,
-                self.preview.is_some(),
-            ))?;
+            let device = if let Some(window) = &window {
+                pollster::block_on(BevyGpuReplacement::create_desktop_with_preview(
+                    window.clone(),
+                    self.physical_size,
+                    self.preview.is_some(),
+                ))?
+            } else {
+                pollster::block_on(BevyGpuReplacement::offscreen(self.physical_size, true))?
+            };
             renderer.restore_gpu(device)
         });
         match result {
             Ok(()) => {
                 self.send_display(RaceDisplayEvent::DeviceRestored);
-                window.request_redraw();
+                if let Some(window) = window {
+                    window.request_redraw();
+                }
             }
             Err(error) => self.display_failure(RaceDisplayEvent::DeviceFailed, error.to_string()),
         }
@@ -1326,6 +1403,9 @@ impl Desktop {
             .as_ref()
             .is_some_and(|preview| preview.unavailable())
         {
+            if self.window.is_none() {
+                return Err("shared preview unavailable".into());
+            }
             self.preview = None;
             if let Some(observer) = &mut self.observer {
                 observer.preview_unavailable();
@@ -1436,7 +1516,9 @@ impl Desktop {
                     .scene_resource_stats()
                     .map_err(|err| err.to_string())?
             );
-            world.save_png(&mut session.engine, path).map_err(|err| err.to_string())?;
+            world
+                .save_png(&mut session.engine, path)
+                .map_err(|err| err.to_string())?;
             self.screenshot = None;
             self.apply_display(update);
             return Ok(Some(if complete {

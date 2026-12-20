@@ -11,9 +11,14 @@
 管道与标准输出相互独立。无人值守启动时关闭交互输入。详见 docs/session.zh-CN.md。
 
 --preview-v1 单独开启桌面 GPU 预览，也可和 --events-v1 同时使用。
-两者至少指定一项。预览使用独立端点，不能与 --headless 组合。
+比赛至少指定一项。预览使用独立端点，不能与 --headless 组合。
 查询 schema 的 preview.backends 获取候选后端。接入示例见 docs/preview.zh-CN.md。
 
 --era 默认 auto，按最终速度档选择。session 不接受 --screenshot。
 只读订阅不影响桌面比赛的个人纪录。要禁用纪录读写，请用 --records off。
 --ghost off 只关闭回放。--records-dir 优先于 OPENKART_GHOST_DIR。
+
+--host hosted 需要物理尺寸 --render-size WxH、--render-fps 15..120、事件、预览和控制端点。
+托管比赛还需驾驶端点。--showroom 需托管模式、--client、--kart 和 --character。
+复盘用 replay play FILE 或 session --replay FILE，指定 --client DIR，可选 --at-ms 和 --rate。
+展厅与复盘不接受驾驶输入。比赛 --record FILE 独立另存首个完整结束轮，不覆盖。详见 docs/viewers.zh-CN.md。

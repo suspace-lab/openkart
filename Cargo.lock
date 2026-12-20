@@ -3390,6 +3390,7 @@ dependencies = [
  "sha2",
  "symphonia-bundle-mp3",
  "symphonia-core",
+ "tempfile",
  "winit",
 ]
 

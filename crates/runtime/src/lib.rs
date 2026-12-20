@@ -23,6 +23,7 @@ pub mod host;
 mod loading_text;
 pub mod options;
 pub mod session;
+pub mod viewer;
 
 pub use controls::{ControlBindings, ControlsConfig, KeyCode, ResolvedControls};
 pub use discovery::{ActorPaint, AssetEntry, AssetKind, Catalog};
@@ -208,6 +209,8 @@ impl PreparedRace {
 }
 
 pub struct Race {
+    export_path: Option<PathBuf>,
+    export_status: Option<&'static str>,
     origin: session::Origin,
     share_command: Option<String>,
     pack: RacePack,
@@ -337,6 +340,8 @@ pub enum Outcome {
 
 #[derive(Debug, Serialize)]
 pub struct Summary {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recording: Option<&'static str>,
     #[serde(flatten)]
     pub origin: session::Origin,
     pub outcome: Outcome,
@@ -369,6 +374,11 @@ pub struct Summary {
 }
 
 impl Race {
+    pub fn record_to(&mut self, path: Option<PathBuf>) {
+        self.export_status = path.as_ref().map(|_| "unfinished");
+        self.export_path = path;
+    }
+
     #[cfg(feature = "capture-fixtures")]
     #[doc(hidden)]
     pub fn enable_capture_fixture(&mut self) {
@@ -958,6 +968,8 @@ impl Race {
             previous_best_ms,
             current_best_ms: displayed_best_ms,
             current_best_metadata,
+            export_path: None,
+            export_status: None,
             new_record: false,
             record_notice,
             #[cfg(feature = "capture-fixtures")]
@@ -1304,6 +1316,7 @@ impl Race {
             obs.lap.saturating_sub(1).min(self.laps)
         };
         Summary {
+            recording: self.export_status,
             origin: self.origin,
             outcome,
             track: self.ids[0].clone(),
@@ -1462,6 +1475,7 @@ mod tests {
     #[test]
     fn cli_summary_serializes_best_time_new_record_and_loadout_metadata() {
         let summary = Summary {
+            recording: None,
             origin: Default::default(),
             outcome: Outcome::Finished,
             track: "village_R01".into(),
@@ -1547,3 +1561,4 @@ mod tests {
         }
     }
 }
+pub use host::world::studio::render_preview;
