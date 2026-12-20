@@ -330,6 +330,7 @@ fn append_overlay_hud_nodes(
                 &[
                     ("name", &format!("openkartSlot{index}{suffix}")),
                     ("windowRect", &hud_rect_string(layout.icon)),
+                    ("hudSlotIcon", "true"),
                     ("texture", texture),
                     ("visible", "false"),
                     ("alphaBlend", "true"),
@@ -347,6 +348,7 @@ fn append_overlay_hud_nodes(
                     &[
                         ("name", &format!("openkartSlot{index}{prefix}{id}")),
                         ("windowRect", &hud_rect_string(layout.icon)),
+                        ("hudSlotIcon", "true"),
                         ("texture", &texture),
                         ("visible", "false"),
                         ("alphaBlend", "true"),

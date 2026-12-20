@@ -210,6 +210,8 @@ pub struct BevyRenderer {
     probe: Box<[f32; 16]>,
     backend: String,
     last_time: Option<f64>,
+    #[cfg(not(target_arch = "wasm32"))]
+    presented_acquisition: Option<std::time::Instant>,
 }
 impl BevyRenderer {
     pub fn dispose(&mut self) {
@@ -376,6 +378,8 @@ impl BevyRenderer {
             probe: Box::new([0.; 16]),
             backend,
             last_time: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            presented_acquisition: None,
         })
     }
 

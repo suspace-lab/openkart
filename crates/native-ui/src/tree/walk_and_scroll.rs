@@ -63,6 +63,13 @@ impl Tree {
         })();
         self.choices = choices;
         result?;
+        self.refresh_tooltip_regions();
+        self.revision = layout_revision(self.revision, &before, &self.layouts)?;
+        self.geometry_dirty = false;
+        Ok(())
+    }
+
+    fn refresh_tooltip_regions(&mut self) {
         let labels: BTreeSet<_> = self
             .layouts
             .iter()
@@ -79,9 +86,6 @@ impl Tree {
             .filter(|layout| labels.contains(&layout.node))
             .map(|layout| (layout.node, super::geometry::screen_rect(layout)))
             .collect();
-        self.revision = layout_revision(self.revision, &before, &self.layouts)?;
-        self.geometry_dirty = false;
-        Ok(())
     }
 
     pub(crate) fn tooltip_at(&self, x: f64, y: f64) -> u32 {
@@ -158,25 +162,31 @@ impl Tree {
             .into_iter()
             .map(|(id, motion)| (id, self.nodes.get_mut(&id).unwrap().motion.replace(motion)))
             .collect();
-        let candidate = self.compute_layout().and_then(|(layouts, arrangements)| {
-            let revision =
-                layout_revision(self.revision, &encode_layouts(&self.layouts), &layouts)?;
-            Ok((layouts, arrangements, revision))
-        });
-        match candidate {
-            Ok((layouts, arrangements, revision)) => {
-                (self.layouts, self.arrangements, self.revision) =
-                    (layouts, arrangements, revision);
-                self.paint_dirty = true;
-                Ok(())
+        if let Err(error) = self.recompute_layout() {
+            for (id, motion) in previous {
+                self.nodes.get_mut(&id).unwrap().motion = motion;
             }
-            Err(error) => {
-                for (id, motion) in previous {
-                    self.nodes.get_mut(&id).unwrap().motion = motion;
-                }
-                Err(error)
-            }
+            return Err(error);
         }
+        Ok(())
+    }
+
+    // Choices and slots mutate node state during layout. Only the pure
+    // layout pass can be rolled back by restoring the touched rows alone.
+    pub(super) fn can_recompute_layout(&self) -> bool {
+        !self.geometry_dirty
+            && self.choices.is_empty()
+            && self.slots.0.is_empty()
+            && self.slots.1.is_empty()
+    }
+
+    pub(super) fn recompute_layout(&mut self) -> Result<()> {
+        let (layouts, arrangements) = self.compute_layout()?;
+        let revision = layout_revision(self.revision, &encode_layouts(&self.layouts), &layouts)?;
+        (self.layouts, self.arrangements, self.revision) = (layouts, arrangements, revision);
+        self.refresh_tooltip_regions();
+        self.paint_dirty = true;
+        Ok(())
     }
 
     #[allow(clippy::too_many_arguments)]

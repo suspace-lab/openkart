@@ -1221,3 +1221,109 @@ fn typed_presentation_changes_follow_the_accepted_metadata_shape() {
     assert_eq!(presentation.hover_state_source, 0);
     assert_source(tree, 2, &replacement["nodes"][0]);
 }
+
+#[test]
+fn hud_digit_and_gauge_visibility_match_full_layout_without_replacing_ancestors() {
+    let mut input = json!({"root":1,"nodes":[
+        node(1,"Panel",json!([["windowRect","0 0 100 100"],["visible","true"]]),json!([2,3])),
+        node(2,"CharPanel",json!([["hudSourceTemplate","test"],["windowRect","0 0 20 20"]]),json!([])),
+        node(3,"Panel",json!([["hudSourceTemplate","test"],["windowRect","0 0 40 10"],["visible","false"]]),json!([]))
+    ]});
+    input["nodes"][0]["meta"]["hit"] = json!(1);
+    for parent_hidden in [false, true] {
+        input["nodes"][0]["attrs"][1] = json!(["visible", (!parent_hidden).to_string()]);
+        let mut fast = World::new();
+        let mut full = World::new();
+        let e = install(&mut fast, &input);
+        install(&mut full, &input);
+        let parent = fast.get::<Tree>(e).unwrap().nodes[&1].kind.as_ptr();
+        for show in [false, true, false] {
+            let mut update = json!({"nodes":[
+                {"id":2,"attrsPatch":{"visible":show.to_string(),"text":"42"}},
+                {"id":3,"attrsPatch":{"visible":(!show).to_string(),"hudFillX":"0.5"}}
+            ]});
+            let revision = patch(&mut fast, 1, &update.to_string()).unwrap();
+            update["defaults"] = json!({});
+            assert_eq!(patch(&mut full, 1, &update.to_string()).unwrap(), revision);
+            assert_eq!(geometry(&fast, 1).unwrap(), geometry(&full, 1).unwrap());
+            assert_eq!(hit(&fast, 1, 5., 5., 1).unwrap(), u32::from(!parent_hidden));
+            let tree = fast.get::<Tree>(e).unwrap();
+            assert_eq!(tree.nodes[&1].kind.as_ptr(), parent);
+            assert_eq!(tree.nodes[&2].hidden(), !show);
+            assert_eq!(tree.nodes[&3].hidden(), show);
+            assert_eq!(tree.layouts.len(), if parent_hidden { 0 } else { 2 });
+            assert!(tree.paint_dirty);
+        }
+    }
+}
+
+#[test]
+fn hud_visibility_rolls_back_all_staged_rows_on_layout_failure() {
+    let mut input = fixture("bad rectangle");
+    input["nodes"][1]["attrs"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!(["hudSlotIcon", "true"]));
+    let mut world = World::new();
+    let e = install(&mut world, &input);
+    let before = geometry(&world, 1).unwrap();
+    let revision = world.get::<Tree>(e).unwrap().revision;
+    let packet = json!({"nodes":[
+        {"id":1,"attrsPatch":{"hudOpacity":"0.5"}},
+        {"id":2,"attrsPatch":{"visible":"true"}}
+    ]});
+    assert!(patch(&mut world, 1, &packet.to_string()).is_err());
+    let tree = world.get::<Tree>(e).unwrap();
+    assert_eq!(tree.revision, revision);
+    assert_eq!(tree.nodes[&1].a("hudOpacity"), None);
+    assert!(tree.nodes[&2].hidden());
+    assert_eq!(geometry(&world, 1).unwrap(), before);
+}
+
+#[test]
+fn hud_visibility_keeps_fades_hit_targets_and_containers_on_full_path() {
+    for case in ["fade", "hit", "container", "motion", "ordinary"] {
+        let mut input = fixture("0 0 30 30");
+        if case != "ordinary" {
+            input["nodes"][1]["attrs"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!(["hudSourceTemplate", "test"]));
+        }
+        match case {
+            "fade" => input["nodes"][1]["attrs"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!(["useAlphaFade", "true"])),
+            "hit" => input["nodes"][1]["meta"]["hit"] = json!(1),
+            "motion" => input["nodes"][1]["meta"]["motion"] = json!({"offset":[0,0],"clip":true}),
+            "container" => {
+                input["nodes"][1]["children"] = json!([3]);
+                input["nodes"].as_array_mut().unwrap().push(node(
+                    3,
+                    "Panel",
+                    json!([["windowRect", "0 0 10 10"]]),
+                    json!([]),
+                ));
+            }
+            _ => {}
+        }
+        let mut world = World::new();
+        let e = install(&mut world, &input);
+        let parent = world.get::<Tree>(e).unwrap().nodes[&1].kind.as_ptr();
+        patch(
+            &mut world,
+            1,
+            r#"{"nodes":[{"id":2,"attrsPatch":{"visible":"true"}}]}"#,
+        )
+        .unwrap();
+        let tree = world.get::<Tree>(e).unwrap();
+        assert_ne!(tree.nodes[&1].kind.as_ptr(), parent, "{case}");
+        assert_eq!(tree.fade_starts.contains_key(&2), case == "fade");
+        assert_eq!(
+            hit(&world, 1, 5., 5., 1).unwrap(),
+            if case == "hit" { 2 } else { 0 }
+        );
+        assert_eq!(tree.layouts.len(), if case == "container" { 3 } else { 2 });
+    }
+}
