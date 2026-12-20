@@ -5,6 +5,7 @@ mod controls;
 mod frame_resources;
 mod panels_and_captions;
 mod primitives;
+mod rasters;
 #[cfg(test)]
 mod tests;
 mod text_wrap;
@@ -100,9 +101,9 @@ struct Context {
 #[derive(Clone, Default)]
 pub struct PaintState {
     sources: FrameResources<Source>,
-    cache: BTreeMap<String, Arc<Vec<Batch>>>,
+    cache: rasters::Rasters,
+    desktop: bool,
     live_rasters: BTreeSet<String>,
-    cache_allocations: BTreeMap<String, Vec<u32>>,
     requests: BTreeMap<String, Value>,
     pub snapshots: BTreeMap<u32, Arc<Snapshot>>,
     reusable: Option<Arc<Snapshot>>,
@@ -116,8 +117,31 @@ pub struct PaintState {
 impl PaintState {
     fn raster_blocks(&mut self, key: &str) -> Option<&[Batch]> {
         self.live_rasters.insert(key.to_owned());
-        self.cache.get(key).map(|blocks| blocks.as_slice())
+        self.cache.get(key, self.version.saturating_add(1))
     }
+}
+
+/// Opt in only for the host that supplies whole, top-down bitmaps. External
+/// atlas hosts keep the existing source and raster request protocol.
+pub fn create_desktop(world: &mut World, source: &str) -> Result<u32> {
+    let handle = crate::tree::create(world, source)?;
+    get_mut(world, handle)?.paint.desktop = true;
+    Ok(handle)
+}
+
+/// Only textures outside this set can be retired between desktop paint passes.
+pub fn leased_images(world: &World, handle: u32) -> Result<BTreeSet<u32>> {
+    let paint = &get(world, handle)?.paint;
+    let mut images: BTreeSet<_> = paint.sources.values().map(|s| s.image).collect();
+    for snapshot in paint.snapshots.values().chain(paint.reusable.iter()) {
+        images.extend(snapshot.segments.iter().flatten().map(|batch| batch.image));
+    }
+    Ok(images)
+}
+
+pub fn discard(world: &mut World, handle: u32, version: u32) -> Result<()> {
+    get_mut(world, handle)?.paint.snapshots.remove(&version);
+    Ok(())
 }
 
 pub fn advance(
@@ -182,8 +206,8 @@ pub fn advance(
         // through submission; keep eviction, source replacement, same-frame
         // snapshots and resize/device recovery behavior stable.
         if tree.frame[8] != frame[8] {
-            tree.paint.cache.clear();
-            tree.paint.cache_allocations.clear();
+            tree.paint.cache = Default::default();
+            tree.paint.reusable = None;
             tree.paint.sources.clear();
         }
         tree.frame.copy_from_slice(frame);
@@ -254,6 +278,7 @@ pub fn advance(
             }
             segments.push(out);
             paint.sources.finish();
+            paint.cache.prune(&paint.live_rasters);
             if !paint.requests.is_empty() {
                 return Ok(());
             }
@@ -270,7 +295,7 @@ pub fn advance(
         };
         let pending_bytes: usize = paint.snapshots.values().map(|s| s.bytes).sum();
         if paint.snapshots.len() >= 64
-            || pending_bytes.saturating_add(snapshot.bytes) > 32 * 1024 * 1024
+            || pending_bytes.saturating_add(snapshot.bytes) > rasters::FRAME_BYTES
         {
             return Err("UI pending-frame budget".into());
         }
@@ -278,6 +303,7 @@ pub fn advance(
             .version
             .checked_add(1)
             .ok_or("UI paint revision overflow")?;
+        paint.cache.publish();
         paint.snapshots.insert(paint.version, snapshot);
         Ok(())
     })();
@@ -331,6 +357,10 @@ pub fn allocations(world: &mut World, handle: u32, invalid: &[u32]) -> Result<()
     let invalid = invalid.iter().copied().collect::<BTreeSet<_>>();
     let mut tree = get_mut(world, handle)?;
     let changed = tree.paint.invalidate_allocations(&invalid);
+    // A reusable snapshot may include replies too large for history.
+    if changed || !invalid.is_empty() {
+        tree.paint.reusable = None;
+    }
     tree.paint_dirty |= changed;
     Ok(())
 }
@@ -348,10 +378,21 @@ pub fn resolve(
     let values: Value = serde_json::from_str(source).map_err(|_| "Invalid UI asset response")?;
     let mut tree = get_mut(world, handle)?;
     let mut paint = tree.paint.clone();
+    let mut seen = BTreeSet::new();
     for row in values.as_array().ok_or("Invalid UI asset response rows")? {
         let key = text(&row["key"]);
         if !paint.requests.contains_key(key) {
             return Err("Unknown UI asset request".into());
+        }
+        if !seen.insert(key) {
+            return Err("Duplicate UI asset response".into());
+        }
+        let source_request = matches!(
+            paint.requests[key]["kind"].as_str(),
+            Some("source" | "solid" | "textSource")
+        );
+        if source_request == row["image"].is_null() {
+            return Err("Mismatched UI asset response".into());
         }
         if row["image"].is_null() {
             continue;
@@ -418,14 +459,20 @@ pub fn resolve(
             },
         );
     }
+    // External hosts may split replies across calls. Desktop sends one complete wave.
+    if paint.desktop && seen.len() != paint.requests.len() {
+        return Err("Incomplete UI asset response".into());
+    }
     let keys = values.as_array().unwrap();
     let mut grouped: BTreeMap<String, Vec<Batch>> = BTreeMap::new();
+    let mut decoded = 0usize;
     for r in rows.chunks_exact(5) {
         let key = keys
             .get(r[0] as usize)
             .map(|v| text(&v["key"]))
             .ok_or("Invalid UI raster request index")?;
         if !paint.requests.contains_key(key)
+            || !keys[r[0] as usize]["image"].is_null()
             || r[4] as usize % 128 != 0
             || r[3] as usize > bytes.len()
             || r[4] as usize > bytes.len() - r[3] as usize
@@ -433,6 +480,11 @@ pub fn resolve(
             || r[2] > 1
         {
             return Err("Invalid UI raster response".into());
+        }
+        // Different rows may address the same input range.
+        decoded += r[4] as usize;
+        if decoded > rasters::FRAME_BYTES {
+            return Err("UI pending-frame budget".into());
         }
         let block = bytes[r[3] as usize..r[3] as usize + r[4] as usize].to_vec();
         crate::quads::expand(&block)?;
@@ -468,31 +520,7 @@ pub fn resolve(
                     .collect::<std::result::Result<Vec<_>, String>>()?
             };
             let blocks = grouped.remove(key).unwrap_or_default();
-            let size: usize = blocks.iter().map(|b| b.bytes.len()).sum();
-            let mut used: usize = paint
-                .cache
-                .values()
-                .flat_map(|v| v.iter())
-                .map(|b| b.bytes.len())
-                .sum();
-            while paint.cache.len() >= 1024 || used + size > 16 * 1024 * 1024 {
-                // A retry needs both cache hits and newly resolved rows. Evicting
-                // either can make two live keys displace each other indefinitely.
-                let Some(first) = paint
-                    .cache
-                    .keys()
-                    .find(|k| !paint.live_rasters.contains(*k))
-                    .cloned()
-                else {
-                    return Err("UI raster cache budget".into());
-                };
-                if let Some(old) = paint.cache.remove(&first) {
-                    paint.cache_allocations.remove(&first);
-                    used -= old.iter().map(|b| b.bytes.len()).sum::<usize>();
-                }
-            }
-            paint.cache.insert(key.to_owned(), Arc::new(blocks));
-            paint.cache_allocations.insert(key.to_owned(), allocations);
+            paint.cache.stage(key.to_owned(), blocks, allocations)?;
         }
     }
     tree.paint = paint;

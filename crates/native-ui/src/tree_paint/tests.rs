@@ -155,6 +155,167 @@ mod retained_paint_tests {
     }
 
     #[test]
+    fn overflowing_external_frame_converges_and_desktop_deduplicates_the_same_text() {
+        let mut world = World::new();
+        let mut nodes = vec![
+            json!({"id":1,"kind":"Container","attrs":[["windowRect","fullscreen"]],"children":(2..=1026).collect::<Vec<_>>(),"meta":{}}),
+        ];
+        for id in 2..=1026 {
+            nodes.push(json!({"id":id,"kind":"Label","attrs":[["windowRect","0 0 40 20"],["literalText","true"],["text","A"]],"children":[],
+                "meta":{"displayText":"A","font":{"height":12,"advances":{"A":7}}}}));
+        }
+        let source = json!({"root":1,"nodes":nodes}).to_string();
+        let tree = crate::tree::create(&mut world, &source).unwrap();
+        let frame = |world: &mut World, id| advance(world, id, 1., &FRAME, &[0; 3], &[]).unwrap();
+        assert_eq!(frame(&mut world, tree)[2], 1025.);
+        let requests: Vec<Value> = serde_json::from_str(&requests(&world, tree).unwrap()).unwrap();
+        let replies: Vec<_> = requests
+            .iter()
+            .map(|r| json!({"key":r["key"],"allocations":[7]}))
+            .collect();
+        let rows: Vec<_> = (0..1025).flat_map(|index| [index, 7, 0, 0, 128]).collect();
+        resolve(
+            &mut world,
+            tree,
+            &json!(replies).to_string(),
+            &rows,
+            &[0; 128],
+        )
+        .unwrap();
+        let status = frame(&mut world, tree);
+        assert_eq!(status[2], 0.);
+        assert_eq!(get(&world, tree).unwrap().paint.cache.len(), 1024);
+        let published = snapshot(&world, tree, status[1] as u32, 0).unwrap();
+        assert_eq!(
+            published
+                .batches()
+                .iter()
+                .map(|b| b.bytes.len())
+                .sum::<usize>(),
+            1025 * 128
+        );
+        allocations(&mut world, tree, &[7]).unwrap();
+        assert_eq!(frame(&mut world, tree)[2], 1025.);
+        assert_eq!(published.batches()[0].image, 7);
+        let desktop = create_desktop(&mut world, &source).unwrap();
+        assert_eq!(frame(&mut world, desktop)[2], 1.);
+    }
+
+    #[test]
+    fn desktop_replies_are_atomic_and_old_submissions_keep_their_image() {
+        let mut world = World::new();
+        let source = json!({"root":1,"nodes":[
+            {"id":1,"kind":"Container","attrs":[["windowRect","fullscreen"]],"children":[2],"meta":{}},
+            {"id":2,"kind":"Label","attrs":[["windowRect","0 0 100 60"],["literalText","true"],["text","A"]],"children":[],
+                "meta":{"displayText":"A","font":{"height":12,"advances":{"A":7}}}}
+        ]});
+        let tree = create_desktop(&mut world, &source.to_string()).unwrap();
+        let frame = |world: &mut World, epoch: f64| {
+            let mut frame = FRAME;
+            frame[8] = epoch;
+            advance(world, tree, 1., &frame, &[0; 3], &[]).unwrap()
+        };
+        assert_eq!(frame(&mut world, 0.)[2], 1.);
+        let req: Value = serde_json::from_str(&requests(&world, tree).unwrap()).unwrap();
+        assert_eq!(req[0]["kind"], "textSource");
+        let key = req[0]["key"].as_str().unwrap();
+        let tile = crate::quads::encode_source_response(key, 7, [7, 12], [1.; 4]);
+        for bad in [json!([]), json!([{"key":key}]), json!([tile, tile])] {
+            assert!(resolve(&mut world, tree, &bad.to_string(), &[], &[]).is_err());
+            assert!(leased_images(&world, tree).unwrap().is_empty());
+        }
+        resolve(&mut world, tree, &json!([tile]).to_string(), &[], &[]).unwrap();
+        let first = frame(&mut world, 0.)[1] as u32;
+        for _ in 0..100 {
+            let revision = frame(&mut world, 0.)[1] as u32;
+            discard(&mut world, tree, revision).unwrap();
+        }
+        assert_eq!(frame(&mut world, 1.)[2], 1.);
+        assert!(leased_images(&world, tree).unwrap().contains(&7));
+        assert_eq!(
+            snapshot(&world, tree, first, 0).unwrap().batches()[0].image,
+            7
+        );
+        finish(&mut world);
+        assert!(leased_images(&world, tree).unwrap().is_empty());
+    }
+
+    #[test]
+    fn fractional_desktop_draws_match_external_image_and_fill_encoders() {
+        let mut paint = PaintState::default();
+        let source = Source {
+            allocation: 1,
+            image: 7,
+            premultiplied: 0,
+            top_down: true,
+            w: 32.,
+            h: 32.,
+            x: 0.,
+            y: 0.,
+            iw: 32.,
+            ih: 32.,
+            color: [1.; 4],
+        };
+        paint.sources.insert("icon".into(), source.clone());
+        let style = "rgba(255, 0, 0, 0.5)";
+        paint.sources.insert(
+            format!("@solid:{}", crate::tree_paint::text_wrap::color(style)),
+            Source {
+                color: [1., 0., 0., 0.5],
+                w: 1.,
+                h: 1.,
+                iw: 1.,
+                ih: 1.,
+                ..source
+            },
+        );
+        let ctx = Context {
+            observe_bitmap: false,
+            matrix: [1.2, 0.1, -0.3, 0.9, -1.2, 3.],
+            clip: Rect {
+                x: 1.1,
+                y: 2.2,
+                w: 30.5,
+                h: 24.5,
+            },
+            alpha: 0.75,
+            animated: false,
+            ratio: 1.,
+            depth: QuadDepth::None,
+        };
+        let src = Rect {
+            x: 20.,
+            y: -1.,
+            w: -24.,
+            h: 30.,
+        };
+        let dest = Rect {
+            x: 0.25,
+            y: 3.,
+            w: 13.75,
+            h: -14.,
+        };
+        let mut out = vec![];
+        paint.image("icon", src, dest, ctx, false, &mut out);
+        paint.fill(style, dest, ctx, &mut out);
+        let mut expected = Vec::new();
+        for kind in ["image", "fill"] {
+            let req = paint.requests.values().find(|v| v["kind"] == kind).unwrap();
+            expected.extend(if kind == "image" {
+                crate::quads::encode_image_request(req, 32., 32.).unwrap()
+            } else {
+                crate::quads::encode_fill_request(req).unwrap().unwrap()
+            });
+        }
+        paint.requests.clear();
+        paint.desktop = true;
+        paint.image("icon", src, dest, ctx, false, &mut out);
+        paint.fill(style, dest, ctx, &mut out);
+        assert!(paint.requests.is_empty());
+        assert_eq!(out[0].bytes, expected);
+    }
+
+    #[test]
     fn full_raster_cache_keeps_both_hits_and_new_responses_for_the_current_frame() {
         let mut world = World::new();
         let source = json!({"root":1,"nodes":[
