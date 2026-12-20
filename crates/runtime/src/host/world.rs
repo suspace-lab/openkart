@@ -970,19 +970,20 @@ impl WorldScene {
                 )
             })
             .transpose()?;
-        let flying = boot
-            .flying_pet
-            .as_ref()
-            .filter(|_| !boot.driver_options.hide_character)
-            .map(|pet| {
-                super::race_pet::FlyingPetAssets::load(
+        let flying = match &boot.flying_pet {
+            Some(pet)
+                if !boot.driver_options.hide_character
+                    && super::race_pet::flying_pet_visible(uploader.client)? =>
+            {
+                Some(super::race_pet::FlyingPetAssets::load(
                     uploader.renderer,
                     view,
                     uploader.client,
                     pet,
-                )
-            })
-            .transpose()?;
+                )?)
+            }
+            _ => None,
+        };
         let mut player_options = options.clone();
         if let Some(index) = boot.coating {
             let (width, height, rgba) = super::cosmetics::read_coating_texture(uploader.client, index)?;

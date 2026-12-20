@@ -3,7 +3,7 @@ use super::{
     race_equipment::RacePetModel,
     textures::{pack_rgba_texture, TextureSampler},
 };
-use crate::assets::Client;
+use crate::assets::{table_attr, Client};
 use openkart_renderer::{
     resources::{ResourceAsset, ResourcePetAnimation},
     BevyRenderer, DriverPetModel, DriverPets, RuntimeError,
@@ -14,6 +14,28 @@ use openkart_resources::{
     textures::compose_character,
 };
 use std::collections::BTreeSet;
+
+fn flying_pet_switch(root: &serde_json::Value) -> Option<bool> {
+    root["children"].as_array()?.iter().rev().find_map(|row| {
+        (row["name"] == "content" && table_attr(row, "name") == Some("inGameFlyingPetVisible"))
+            .then(|| matches!(table_attr(row, "enable"), Some("true" | "1")))
+    })
+}
+
+pub(super) fn flying_pet_visible(client: &mut Client<'_>) -> Result<bool, String> {
+    // Later content entries replace earlier ones. Local opt-in only fills a missing key.
+    let directory = format!("zeta_/{}/content", client.pack_region());
+    for stem in ["content", "config"] {
+        let paths = ["bml", "xml"].map(|ext| format!("{directory}/{stem}.{ext}"));
+        if let Some((path, bytes)) = client.find_first(&paths)? {
+            let root = super::bootstrap::parse_pack_table_root(&path, &bytes)?;
+            if let Some(enabled) = flying_pet_switch(&root) {
+                return Ok(enabled);
+            }
+        }
+    }
+    Ok(std::env::var("OPENKART_SHOW_FLYING_PET").as_deref() == Ok("1"))
+}
 
 fn find(
     client: &mut Client<'_>,
@@ -292,4 +314,29 @@ impl OrdinaryPet {
         }
         Ok(())
     }
+}
+
+#[test]
+fn flying_pet_switch_uses_last_enable_and_preserves_absence() {
+    let switch = |rows: &str| {
+        let xml =
+            format!("<?xml version='1.0' encoding='UTF-16'?><contentList>{rows}</contentList>");
+        flying_pet_switch(&crate::assets::read_pack_document(xml.as_bytes()).unwrap())
+    };
+    assert_eq!(
+        switch("<content name='itemCatFlyingPet' enable='true'/>"),
+        None
+    );
+    assert_eq!(
+        switch("<content name='inGameFlyingPetVisible' enable='true'/>"),
+        Some(true)
+    );
+    assert_eq!(
+        switch("<content name='inGameFlyingPetVisible' visible='true'/>"),
+        Some(false)
+    );
+    assert_eq!(
+        switch("<content name='inGameFlyingPetVisible' enable='true'/><content name='inGameFlyingPetVisible' enable='false'/>"),
+        Some(false)
+    );
 }
