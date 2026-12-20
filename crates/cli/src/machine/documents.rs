@@ -23,7 +23,10 @@ pub(super) fn invalid(field: &'static str) -> Failure {
 // Mapping rejects duplicates recursively, including inside dynamically keyed
 // objects. Deserialize through the JSON parser so YAML syntax is never accepted
 // for a patch or profile.
-fn strict_json<T: DeserializeOwned>(bytes: &[u8], field: &'static str) -> Result<T, Failure> {
+pub(super) fn strict_json<T: DeserializeOwned>(
+    bytes: &[u8],
+    field: &'static str,
+) -> Result<T, Failure> {
     serde_json::from_slice::<serde_yaml::Mapping>(bytes).map_err(|_| invalid(field))?;
     serde_json::from_slice(bytes).map_err(|_| invalid(field))
 }

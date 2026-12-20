@@ -51,7 +51,12 @@ fn run(dir: &Path, args: &[&str], doc: &str, exit: i32) -> Value {
     if exit != 0 {
         assert_eq!(result["committed"], false);
         assert_eq!(result["exitCode"], exit);
-        assert_eq!(result["command"], json!(args[..3]));
+        let expected = if args[0] == "api" {
+            json!(args[..3])
+        } else {
+            json!(["profile", "edit"])
+        };
+        assert_eq!(result["command"], expected);
     }
     result
 }
@@ -478,4 +483,64 @@ fn terminal_streams_and_failed_writes() {
         .output()
         .unwrap();
     assert!(result.status.success(), "{result:?}");
+}
+
+#[test]
+fn edit_combines_changes_and_protects_the_original_revision() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let target = root.join("player");
+    let settings = root.join("config.yaml");
+    let yaml = "profile: player\n";
+    fs::write(&settings, yaml).unwrap();
+    let original = r#"{"format":"openkart.profile/1","stockExceed":true,"equipment":{"classicCoatingSlot":1,"colorId":3},"character":"paper"}"#;
+    fs::write(&target, original).unwrap();
+    let mut args = vec![
+        "profile",
+        "edit",
+        "--json",
+        "--default-profile",
+        "--config",
+        "config.yaml",
+        "--set",
+        "equipment.plateId=42",
+        "--unset",
+        "character",
+        "--reset-performance",
+        "--rider-color",
+        "9",
+        "--explain",
+    ];
+    args.push("--dry-run");
+    let preview = run(root, &args, "", 0);
+    assert_eq!(preview["committed"], false);
+    assert_eq!(preview["changes"].as_array().unwrap().len(), 5);
+    assert_eq!(fs::read_to_string(&target).unwrap(), original);
+    assert_eq!(fs::read_dir(root).unwrap().count(), 2);
+    args.pop();
+    args.extend(["--if-revision", preview["revision"].as_str().unwrap()]);
+    let applied = run(root, &args, "", 0);
+    assert_eq!(applied["committed"], true);
+    assert_eq!(applied["revision"], preview["revision"]);
+    assert_eq!(applied["resultRevision"], preview["resultRevision"]);
+    assert_eq!(run(root, &args, "", 5)["code"], "revision_conflict");
+    let saved: Value = serde_json::from_slice(&fs::read(target).unwrap()).unwrap();
+    assert_eq!(saved["equipment"], json!({"plateId":42,"colorId":3}));
+    assert!(saved.get("kart").is_none());
+    assert_eq!(fs::read_to_string(settings).unwrap(), yaml);
+    assert_eq!(fs::read_dir(root).unwrap().count(), 2);
+    for (tail, status) in [
+        (&["--set", "kart=example"][..], 4),
+        (&["--set", "riderColor=1", "--unset", "riderColor"], 2),
+        (&["--rider-color", "2", "--set", "riderColor=1"], 2),
+        (&["--reset-performance", "--set", "stockExceed=true"], 2),
+        (&["--set", "riderColor=null"], 4),
+        (&["--client", "unused", "--unset", "kart"], 2),
+        (&["--default-profile", "--unset", "kart"], 2),
+        (&["--guide"], 2),
+    ] {
+        let mut args = vec!["--json", "profile", "edit", "--profile", "player"];
+        args.extend_from_slice(tail);
+        run(root, &args, "", status);
+    }
 }

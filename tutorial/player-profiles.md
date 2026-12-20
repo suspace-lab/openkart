@@ -203,3 +203,39 @@ Use the **profile preview's** revision for the second command. Review
 edit. Reread after conflicts. These operations check document structure
 offline. See the [machine protocol](../docs/cli-reference.md#offline-machine-protocol)
 for file limits, streams and exit codes. Existing commands keep their output formats.
+
+## Direct profile edits
+
+Use one existing file or the YAML default. These examples preview an offline
+change and an appearance change against an inherited kart.
+
+```sh
+openkart profile edit --profile "$PROFILE" --unset riderColor --set 'character="DRIVER"' --dry-run
+openkart profile edit --config "$CFG" --default-profile --plate "$QUERY" --dry-run --explain --json
+openkart api catalog pack --client "$PACK" --region "$REGION"
+openkart api catalog list --client "$PACK" --region "$REGION" --kind karts --search "$QUERY"
+```
+
+Repeat `--set PATH=JSON` or `--unset PATH` for distinct fields. Omit pack
+flags for offline edits. Use `--kart`, `--character`, `--skid-mark`,
+`--exhaust`, `--tail-light`, `--wrap`, `--color`, `--plate` and `--decal` for
+names or keywords, or append `-id` to select an exact catalog ID. Use
+`--rider-color` for a numeric override. Ties return up to five candidates
+with `hintArgv` fragments. Review them and replace the ambiguous option.
+Explicit `--kart-item-id` selects a vehicle row. Appearance alone leaves
+an inherited vehicle unbound.
+
+For performance use `--tunes KEY[=TIER],...` with optional `--tier`,
+`--parts top` or `--parts SLOT=ID,...`, `--level` (number or `max`),
+`--research` (number or `all`), `--skills KEY[=POINTS],...` with optional
+`--points`, or `--exceed stock`. Missing tiers and points default to the
+highest available value. Check the point budget. Use `--reset-performance`
+separately to remove performance fields and the classic coating slot.
+Independent cosmetics survive.
+
+The editor checks the profile against the garage without starting a race
+or reading records. `--dry-run` never writes. `--explain` includes the patch
+and context and still commits unless previewing. Use `--json` to read the
+file change, then replace `--dry-run` with `--if-revision "$REV"` using
+the preview revision. All changes go through one conditional update.
+See [catalog and compilation](../docs/cli-reference.md#local-catalog-and-garage).

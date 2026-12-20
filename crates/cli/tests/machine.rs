@@ -57,7 +57,7 @@ fn offline_index_and_implemented_leaf_schemas_only() {
             .iter()
             .filter(|item| item["path"].as_str().unwrap().starts_with("api."))
             .count(),
-        6
+        11
     );
     for item in commands {
         let path = item["path"].as_str().unwrap();
@@ -295,4 +295,86 @@ fn file_leaf_flags_effects_and_bilingual_help_match_the_parser() {
                 .any(|k| k == "equipment.kartItemId"));
         }
     }
+}
+
+#[test]
+fn catalog_contract_and_bounds_are_offline() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    for (name, flags) in [
+        ("catalog.pack", "--client --region"),
+        (
+            "catalog.list",
+            "--client --region --kind --category --search --limit --offset",
+        ),
+        (
+            "catalog.export",
+            "--client --region --kind --category --search --limit --cursor",
+        ),
+        (
+            "catalog.tuning",
+            "--client --region --kart-id --kart-item-id --section",
+        ),
+        ("tune.compile", "--client --region --input"),
+    ] {
+        let path = format!("api.{name}");
+        let leaf = invoke(root, &["schema", "--command", &path], 0);
+        let mut args = path.split('.').collect::<Vec<_>>();
+        args.push("--help");
+        let output = Command::new(env!("CARGO_BIN_EXE_openkart"))
+            .env("OPENKART_GHOST_DIR", root.join("records"))
+            .current_dir(root)
+            .args(&args)
+            .output()
+            .unwrap();
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert!(output.status.success() && text.contains("Usage:") && text.contains("目录"));
+        args.push("--json");
+        assert_eq!(invoke(root, &args, 0), leaf);
+        assert_eq!(leaf["needsPack"], true);
+        assert_eq!(leaf["effects"]["writes"], json!([]));
+        let seen = leaf["flags"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f["name"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(seen.join(" "), format!("{flags} --json --non-interactive"));
+        if name == "catalog.export" {
+            assert_eq!(leaf["maxBytes"], 8 * 1024 * 1024);
+        }
+        if name == "tune.compile" {
+            assert_eq!(
+                leaf["output"],
+                invoke(root, &["schema", "--command", "api.profile.patch"], 0)["input"]
+            );
+        }
+    }
+    for tail in [
+        &["export"][..],
+        &["list", "--kind", "karts", "--limit", "101"],
+        &["export", "--kind", "tracks", "--limit", "4097"],
+        &["export", "--kind", "tracks", "--kind", "tracks"],
+        &["list", "--kind", "equipment"],
+        &["list", "--kind", "tracks", "--category", "plate"],
+        &["tuning", "--section", "unknown"],
+    ] {
+        let mut args = vec!["api", "catalog"];
+        args.extend_from_slice(tail);
+        args.extend_from_slice(&["--client", ".", "--region", "cn"]);
+        invoke(root, &args, 2);
+    }
+    invoke(
+        root,
+        &[
+            "api", "catalog", "pack", "--client", ".", "--region", "auto",
+        ],
+        2,
+    );
+    invoke(
+        root,
+        &["api", "catalog", "pack", "--client", ".", "--region", "cn"],
+        4,
+    );
+    assert_eq!(fs::read_dir(root).unwrap().count(), 0);
 }

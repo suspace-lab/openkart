@@ -5,7 +5,7 @@ use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EquipmentSlot {
     SkidMark,
     Exhaust,
@@ -39,6 +39,38 @@ pub enum EquipmentSlot {
 }
 
 impl EquipmentSlot {
+    pub const ALL: [Self; 29] = [
+        Self::PlantEngine,
+        Self::PlantHandle,
+        Self::PlantWheel,
+        Self::PlantBooster,
+        Self::SkidMark,
+        Self::Exhaust,
+        Self::TailLight,
+        Self::Wrap,
+        Self::Character,
+        Self::Color,
+        Self::Kart,
+        Self::Plate,
+        Self::Goggle,
+        Self::Balloon,
+        Self::HeadBand,
+        Self::HeadPhone,
+        Self::HandGearL,
+        Self::Uniform,
+        Self::Decal,
+        Self::Pet,
+        Self::Aura,
+        Self::SpecialKit,
+        Self::RidColor,
+        Self::RpLucciBonus,
+        Self::FlyingPet,
+        Self::PartsEngine,
+        Self::PartsHandle,
+        Self::PartsWheel,
+        Self::PartsBooster,
+    ];
+
     pub fn categories(self) -> &'static [(&'static str, &'static str, u8)] {
         // ItemTable tag, localized shop category, and catalog engine grade.
         match self {
@@ -113,46 +145,16 @@ impl std::str::FromStr for EquipmentSlot {
     type Err = String;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
-        [
-            Self::PlantEngine,
-            Self::PlantHandle,
-            Self::PlantWheel,
-            Self::PlantBooster,
-            Self::SkidMark,
-            Self::Exhaust,
-            Self::TailLight,
-            Self::Wrap,
-            Self::Character,
-            Self::Color,
-            Self::Kart,
-            Self::Plate,
-            Self::Goggle,
-            Self::Balloon,
-            Self::HeadBand,
-            Self::HeadPhone,
-            Self::HandGearL,
-            Self::Uniform,
-            Self::Decal,
-            Self::Pet,
-            Self::Aura,
-            Self::SpecialKit,
-            Self::RidColor,
-            Self::RpLucciBonus,
-            Self::FlyingPet,
-            Self::PartsEngine,
-            Self::PartsHandle,
-            Self::PartsWheel,
-            Self::PartsBooster,
-        ]
-        .into_iter()
-        .find(|slot| {
-            slot.label().eq_ignore_ascii_case(value)
-                || slot
-                    .categories()
-                    .iter()
-                    .any(|(tag, _, _)| tag.eq_ignore_ascii_case(value))
-        })
-        .ok_or_else(|| format!("unknown ItemTable equipment category {value:?}"))
+        Self::ALL
+            .into_iter()
+            .find(|slot| {
+                slot.label().eq_ignore_ascii_case(value)
+                    || slot
+                        .categories()
+                        .iter()
+                        .any(|(tag, _, _)| tag.eq_ignore_ascii_case(value))
+            })
+            .ok_or_else(|| format!("unknown ItemTable equipment category {value:?}"))
     }
 }
 
@@ -220,8 +222,23 @@ impl EquipmentCatalog {
     }
 
     pub fn items(&self, slot: EquipmentSlot) -> Result<Vec<EquipmentRow<'_>>, String> {
+        let (items, duplicates) = self.unique_items(slot);
+        if let Some((tag, id)) = duplicates.first() {
+            return Err(format!("ambiguous {tag} item {id}"));
+        }
+        Ok(items)
+    }
+
+    /// A bulk reader can report ambiguous keys without discarding unrelated
+    /// rows. Never choose an arbitrary winner for a duplicate within a table.
+    pub fn unique_items(
+        &self,
+        slot: EquipmentSlot,
+    ) -> (Vec<EquipmentRow<'_>>, Vec<(&'static str, u16)>) {
         let mut items = Vec::new();
+        let mut duplicates = Vec::new();
         for &(tag, category, grade) in slot.categories() {
+            let mut ambiguous = std::collections::BTreeSet::new();
             let mut rows = BTreeMap::<u16, ItemRow<'_>>::new();
             for (table, localized) in [(&self.base, false), (&self.local, true)] {
                 for row in table["children"]
@@ -246,12 +263,15 @@ impl EquipmentCatalog {
                     } else {
                         &mut entry.base
                     };
-                    if target.replace(row).is_some() {
-                        return Err(format!("ambiguous {tag} item {id}"));
+                    if target.replace(row).is_some() && ambiguous.insert(id) {
+                        duplicates.push((tag, id));
                     }
                 }
             }
             for (id, row) in rows {
+                if ambiguous.contains(&id) {
+                    continue;
+                }
                 let internal = row.attr("name").map(str::to_owned);
                 items.push(EquipmentRow {
                     id,
@@ -266,7 +286,7 @@ impl EquipmentCatalog {
                 });
             }
         }
-        Ok(items)
+        (items, duplicates)
     }
 
     pub fn select(
@@ -424,5 +444,26 @@ pub(crate) fn query(input: &Value) -> Result<Value, String> {
         serde_json::to_value(selected).map_err(|error| error.to_string())
     } else {
         serde_json::to_value(catalog.items(slot)?).map_err(|error| error.to_string())
+    }
+}
+
+#[cfg(test)]
+mod bulk_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn omit_only_ambiguous_keys_in_bulk_keep_legacy_strict() {
+        let item = |id: &str| json!({"name":"plate","attributes":[{"name":"id","value":id}]});
+        let catalog = EquipmentCatalog::new(
+            json!({"children":[item("41"),item("41"),item("56")]}),
+            json!({"children":[item("41"),item("56")]}),
+            HashMap::new(),
+        );
+        let (rows, duplicates) = catalog.unique_items(EquipmentSlot::Plate);
+        assert_eq!(duplicates, vec![("plate", 41)]);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, 56);
+        assert!(catalog.items(EquipmentSlot::Plate).is_err());
     }
 }

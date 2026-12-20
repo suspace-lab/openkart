@@ -143,3 +143,50 @@ openkart api profile patch --profile "$PROFILE" --input patch.json --if-revision
 退出码 0 表示成功，1 表示内部错误，2 表示用法错误，3 表示路径缺失或需要管道输入，
 4 表示文档无效，5 表示冲突或目标不安全，6 表示读写失败。
 旧命令保持原有输出。详见[机器协议](../docs/cli-reference.md#offline-machine-protocol)。
+
+## 直接改档与本地目录
+
+```sh
+openkart profile edit --profile "$PROFILE" --unset riderColor --set 'character="DRIVER"' --dry-run
+openkart profile edit --config "$CFG" --default-profile --plate "$QUERY" --dry-run --explain --json
+openkart api catalog pack --client "$PACK" --region "$REGION"
+openkart api catalog list --client "$PACK" --region "$REGION" --kind karts --search "$QUERY"
+openkart api catalog export --client "$PACK" --region "$REGION" --kind tracks --kind karts --kind characters
+openkart api catalog tuning --client "$PACK" --region "$REGION" --kart-id "$KART" --kart-item-id "$ROW" --section skills
+openkart api tune compile --client "$PACK" --region "$REGION" --input intent.json
+```
+
+`profile edit` 只改一个已有文件。指定 `--profile FILE` 或用 `--default-profile` 明确选择 YAML 默认档。
+可重复传入 `--set PATH=JSON` 和 `--unset PATH`，不能重复操作同一字段或与快捷项冲突。纯字段操作不传包参数。
+`--dry-run` 不创建文件、不读写选择记忆。`--explain` 显示上下文和补丁，省略预览时仍会提交。
+用 `--json` 取得预览的 `revision`，将 `--dry-run` 换成 `--if-revision "$REV"` 一次提交整组修改。
+冲突后重读。不会改写 YAML、启动比赛或读取成绩。
+
+`--kart`、`--character` 和七项外观 `--skid-mark`、`--exhaust`、`--tail-light`、`--wrap`、
+`--color`、`--plate`、`--decal` 支持中文关键词、全半角及大小写归一。加 `-id` 后缀使用目录精确引用。
+`--rider-color` 直接接数值。最高等级并列时返回最多五个候选，核对 `hintArgv` 后替换有歧义的选项。
+`--kart-item-id` 明确选择车辆行，必须与车型一致。只改外观时可借用默认车型，不写死继承。
+
+性能快捷项包括 `--tunes KEY[=TIER],...` 与可选 `--tier`、`--parts top` 或 `--parts SLOT=ID,...`、
+`--level`（数字或 `max`）、`--research`（数字或 `all`）、`--skills KEY[=POINTS],...` 与可选
+`--points`、`--exceed stock`。未填等级和点数默认取最高可用值，仍需满足预算。
+单独用 `--reset-performance` 清除性能和旧涂装槽，保留独立外观。
+
+目录和编译原语都要求明确的地区（`cn`、`kr`、`tw`、`en`、`zz`）。每次调用仅输出一个 JSON 对象。
+`pack` 一次开包返回实际地区、速度及默认值、桌面单人模式、抽象时代和分类计数。无速度时返回空数组与 null。
+具体组合仍须比赛校验。`catalogRevision` 覆盖目录、地区与引擎契约，不能代替整包或改装表校验。
+同表重号的装备从计数、列表和导出中排除，见 `warnings`。
+
+`list` 默认 20 项，最多 100 项，按匹配等级和稳定 ID 顺序返回。用 `nextOffset` 续传 `--offset`，
+修订号变化须重读。车型的 `kartItemIds` 列出对应车辆行。`export` 必须显式指定种类，可重复传入不同
+`--kind`，按传入顺序返回 `groups`。两者均支持 `tracks`、`karts`、`characters`、`equipment`，
+只有装备须传 `--category`，精确指定 `counts.equipment` 中一个键。导出默认且最多 4,096 项，
+编码后含换行最多 8 MiB，先到截断。单项超限报错。保持地区、查询、顺序和批量大小不变，用
+`--cursor` 传回 `nextCursor` 直到 null。收到 `stale_cursor` 后放弃旧批次，从头重建缓存。
+
+`tuning` 返回所选行、实际生效行和指定的 `tunes`、`parts`、`skills`、`exceed` 或 `appearance` 分节。
+`compile` 输入的 `schema` 为 `openkart.tune-compile/1`，提供读档返回的 `profile` 对象、字符串 `kartId`、
+整数 `kartItemId` 和非空 `changes`。可指定 `tunes`（id、tier 对象数组）、`parts`（槽位到 ID 的映射）、
+`level`、`research`、`skills`（id、points 对象数组）、`exceed`（stock），或单独使用 `resetPerformance: true`。
+用 `schema --command api.tune.compile` 查看类型。校验车辆行、槽位和预算后直接输出含车型和行的补丁，
+不写文件。提交给 `api profile patch` 时带上原档修订号。

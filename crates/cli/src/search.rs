@@ -12,8 +12,9 @@ fn compact(text: &str) -> String {
         .collect()
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Tier {
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) enum Tier {
     ExactId,
     ExactName,
     Full,
@@ -22,7 +23,7 @@ enum Tier {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-struct Rank(Tier, usize, usize);
+pub(super) struct Rank(pub(super) Tier, usize, usize);
 
 fn score(value: &str, needle: &str) -> Option<Rank> {
     let value = compact(value);
@@ -51,7 +52,7 @@ fn score(value: &str, needle: &str) -> Option<Rank> {
     Some(Rank(Tier::Ordered, gaps, start))
 }
 
-fn ranked<'a>(entries: &'a [AssetEntry], query: &str) -> Vec<(Rank, &'a AssetEntry)> {
+pub(super) fn ranked<'a>(entries: &'a [AssetEntry], query: &str) -> Vec<(Rank, &'a AssetEntry)> {
     let needle = compact(query);
     let mut hits = Vec::new();
     for entry in entries {

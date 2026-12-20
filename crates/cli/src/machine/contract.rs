@@ -73,7 +73,7 @@ fn profile(output: bool) -> Value {
         "stockExceed":{"type":"boolean"}}})
 }
 
-fn patch() -> Value {
+pub(super) fn patch() -> Value {
     let mut fields = profile(false)["properties"].take();
     let props = fields.as_object_mut().unwrap();
     props.remove("format");
@@ -132,6 +132,10 @@ pub(super) fn describe(path: &str, result: &mut Value) {
     if path == "schema" {
         result["effects"] = json!({"reads":[],"writes":[]});
         result["outputSchemas"] = json!(["openkart.cli/1", "openkart.cli-command/1"]);
+        return;
+    }
+    if path.starts_with("api.catalog.") || path == "api.tune.compile" {
+        pack_command(path, result);
         return;
     }
     let config_file = path.starts_with("api.config.");
@@ -200,4 +204,65 @@ mod tests {
             .unwrap_or_else(|_| panic!("patch path differs from profile wire spelling"));
         assert!(changes.is_empty());
     }
+}
+
+fn pack_command(path: &str, result: &mut Value) {
+    result["needsPack"] = json!(true);
+    result["effects"] = json!({"reads":["pack"],"writes":[],"dryRunWrites":[]});
+    if path == "api.tune.compile" {
+        result["effects"]["reads"] = json!(["input", "pack"]);
+        result["stdin"] = json!({"flag":"--input","value":"-","maxBytes":LIMIT,"terminal":false});
+        result["inputFormat"] = json!("json");
+        let id = integer(u16::MAX.into());
+        let byte = integer(u8::MAX.into());
+        let selection = |key: &str| {
+            json!({"type":"array","items":{"type":"object","additionalProperties":false,
+            "required":["id",key],"properties":{"id":id,(key):id}}})
+        };
+        result["input"] = json!({"type":"object","additionalProperties":false,
+        "required":["schema","profile","kartId","kartItemId","changes"],"properties":{
+            "schema":{"const":"openkart.tune-compile/1"},"profile":profile(false),"kartId":{"type":"string"},"kartItemId":id,
+            "changes":{"type":"object","minProperties":1,"additionalProperties":false,"properties":{
+                "resetPerformance":{"const":true},"tunes":selection("tier"),"skills":selection("points"),
+                "level":byte,"research":byte,"exceed":{"const":"stock"},
+                "parts":{"type":"object","minProperties":1,"additionalProperties":false,"properties":{
+                    "engine":id,"handle":id,"wheel":id,"booster":id}}
+            }}
+        }});
+        result["outputSchemas"] = json!(["openkart.profile-patch/1"]);
+        result["output"] = patch();
+        return;
+    }
+    let name = path.strip_prefix("api.catalog.").unwrap();
+    let schema = format!("openkart.catalog-{name}/1");
+    let text = json!({"type":"string"});
+    let array = json!({"type":"array","items":text});
+    let items = json!({"type":"array","items":{"type":"object","required":["id","name","match"],
+        "properties":{"id":text,"name":{"type":["string","null"]},"match":{"enum":[null,"exactId","exactName","full","contains","ordered"]},
+        "category":text,"kartItemIds":{"type":"array","items":integer(u16::MAX.into())}}}});
+    let mut fields = match name {
+        "pack" => json!({"speeds":array,"defaultSpeed":{"type":["string","null"]},"eras":array,
+            "modes":array,"counts":{"type":"object","required":["tracks","karts","characters","equipment"]}}),
+        "list" => json!({"kind":text,"items":items,"nextOffset":{"type":["integer","null"]}}),
+        "export" => {
+            result["maxBytes"] = json!(super::catalog::MAX_BYTES);
+            json!({"groups":{"type":"array","items":{"type":"object","required":["kind","items"],
+                "properties":{"kind":text,"items":items}}},"nextCursor":{"type":["string","null"]}})
+        }
+        "tuning" => {
+            json!({"kartId":text,"kartItemId":integer(u16::MAX.into()),"effectiveKartItemId":integer(u16::MAX.into()),
+            "grade":{"type":["integer","null"]},"section":text,"data":{"type":"object"}})
+        }
+        _ => unreachable!(),
+    };
+    if matches!(name, "list" | "export") {
+        result["constraints"] = json!(["categoryExactlyForEquipment", "distinctKinds"]);
+    }
+    fields["warnings"] = json!({"type":"array","items":{"type":"object"}});
+    fields["schema"] = json!({"const":schema});
+    fields["region"] = text.clone();
+    fields["catalogRevision"] = text;
+    let required = fields.as_object().unwrap().keys().collect::<Vec<_>>();
+    result["outputSchemas"] = json!([schema]);
+    result["output"] = json!({"type":"object","required":required,"properties":fields});
 }

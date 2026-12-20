@@ -125,7 +125,7 @@ fn start(
 }
 
 impl Appearance {
-    fn slots(&mut self) -> [(EquipmentSlot, &'static str, &mut Option<String>); 7] {
+    pub(super) fn slots(&mut self) -> [(EquipmentSlot, &'static str, &mut Option<String>); 7] {
         use EquipmentSlot::*;
         [
             (SkidMark, "skid-mark", &mut self.skid_mark),
@@ -218,7 +218,7 @@ impl Appearance {
     }
 }
 
-fn compatible(category: u8, grade: Option<u16>) -> bool {
+pub(super) fn compatible(category: u8, grade: Option<u16>) -> bool {
     category == 0 || grade.is_none_or(|g| g == u16::from(category))
 }
 

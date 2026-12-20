@@ -7,9 +7,19 @@ use std::collections::BTreeSet;
 #[derive(Debug, Args)]
 pub struct TuneArgs {
     // Keep clap's propagated globals separate from the root run shorthand.
-    #[arg(id = "tune_client", long = "client", global = true, value_name = "CLIENT")]
+    #[arg(
+        id = "tune_client",
+        long = "client",
+        global = true,
+        value_name = "CLIENT"
+    )]
     client: Option<PathBuf>,
-    #[arg(id = "tune_region", long = "region", global = true, value_name = "REGION")]
+    #[arg(
+        id = "tune_region",
+        long = "region",
+        global = true,
+        value_name = "REGION"
+    )]
     region: Option<Region>,
     #[arg(id = "tune_kart", long = "kart", global = true, value_name = "KART")]
     kart: Option<String>,
@@ -178,17 +188,33 @@ fn progression(changes: &Changes, info: &Tuning, previous: Value) -> Result<Valu
             .as_u64()
             .ok_or("set --level to allocate skills")? as usize,
     };
-    let budget = *info
-        .budgets
-        .get(level)
-        .ok_or("level exceeds local maximum")?;
-    let mut skills = match &changes.skills {
+    let skills = match &changes.skills {
         Some(s) => choices(s, changes.points.as_deref(), &info.skills)?
             .into_iter()
             .map(|(id, points)| json!({"id":id,"points":points}))
             .collect(),
         None => previous["skills"].as_array().cloned().unwrap_or_default(),
     };
+    let research = match changes.research.as_deref() {
+        Some("all") => Some(4),
+        Some(s) => Some(s.parse::<u64>().map_err(|_| "invalid research")?),
+        None => previous["research"].as_u64(),
+    };
+    let (result, spent, budget) = compile_progression(info, level, skills, research)?;
+    eprintln!("Xun skill points: {spent}/{budget}");
+    Ok(result)
+}
+
+pub(super) fn compile_progression(
+    info: &Tuning,
+    level: usize,
+    mut skills: Vec<Value>,
+    research: Option<u64>,
+) -> Result<(Value, u64, u16), String> {
+    let budget = *info
+        .budgets
+        .get(level)
+        .ok_or("level exceeds local maximum")?;
     if skills.len() > 3 {
         return Err("too many skills".into());
     }
@@ -206,16 +232,15 @@ fn progression(changes: &Changes, info: &Tuning, previous: Value) -> Result<Valu
             _ => return Err("unsupported skill".into()),
         }
     }
-    let research = match changes.research.as_deref() {
-        Some("all") => 4,
-        Some(s) => s.parse::<u64>().map_err(|_| "invalid research")?,
-        None => previous["research"].as_u64().unwrap_or(required + 1),
-    };
+    let research = research.unwrap_or(required + 1);
     if !(1..=4).contains(&research) || (research - 1) & required != required {
         return Err("skill row locked, choose --research all or an open row".into());
     }
-    eprintln!("Xun skill points: {spent}/{budget}");
-    Ok(json!({"level":level,"skills":skills,"research":research}))
+    Ok((
+        json!({"level":level,"skills":skills,"research":research}),
+        spent,
+        budget,
+    ))
 }
 
 fn apply(p: &mut Profile, kart: Option<String>, t: &Tuning, c: &Changes) -> Result<(), String> {

@@ -1,0 +1,739 @@
+//! Direct player edits. No interactive resolver, remembered choices or race session.
+use super::{
+    catalog,
+    compile::{self, Intent, Patch, Skill, Tune},
+    documents, files, Failure, Update,
+};
+use crate::{
+    active_config_path, params, search, Appearance, AssetEntry, AssetKind, Catalog, EquipmentSlot,
+    Profile, RacePack, Region, ResolvedConfig,
+};
+use clap::{Args, Subcommand};
+use openkart_runtime::host::tuning::{Ability, Tuning};
+use serde_json::{json, Value};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
+
+type Result<T> = std::result::Result<T, Failure>;
+
+#[derive(Debug, Subcommand)]
+pub enum TuneApi {
+    /// Compile openkart.tune-compile/1 to an offline profile patch.
+    #[command(after_help=include_str!("../../help/machine.zh-CN.md"))]
+    Compile {
+        #[command(flatten)]
+        pack: catalog::Pack,
+        /// JSON file or - for bounded stdin.
+        #[arg(long, value_name = "FILE")]
+        input: PathBuf,
+    },
+}
+pub(super) fn execute(command: TuneApi) -> Result<Value> {
+    match command {
+        TuneApi::Compile { pack, input } => compile::execute(pack, &input),
+    }
+}
+
+#[derive(Debug, Args)]
+pub struct EditArgs {
+    /// Existing profile file.
+    #[arg(
+        long,
+        required_unless_present = "default_profile",
+        conflicts_with = "default_profile"
+    )]
+    profile: Option<PathBuf>,
+    /// Target the file referenced by YAML.
+    #[arg(long)]
+    default_profile: bool,
+    #[arg(long, value_name = "PATH=JSON")]
+    set: Vec<String>,
+    #[arg(long, value_name = "PATH")]
+    unset: Vec<String>,
+    #[arg(long)]
+    client: Option<PathBuf>,
+    #[arg(long)]
+    region: Option<Region>,
+    /// Select a model by name or keyword.
+    #[arg(long)]
+    kart: Option<String>,
+    #[arg(long, conflicts_with = "kart")]
+    kart_id: Option<String>,
+    #[arg(long)]
+    kart_item_id: Option<u16>,
+    #[arg(long)]
+    character: Option<String>,
+    #[arg(long, conflicts_with = "character")]
+    character_id: Option<String>,
+    #[arg(long)]
+    rider_color: Option<u32>,
+    #[command(flatten)]
+    appearance: Appearance,
+    #[arg(long, conflicts_with = "skid_mark")]
+    skid_mark_id: Option<String>,
+    #[arg(long, conflicts_with = "exhaust")]
+    exhaust_id: Option<String>,
+    #[arg(long, conflicts_with = "tail_light")]
+    tail_light_id: Option<String>,
+    #[arg(long, conflicts_with = "wrap")]
+    wrap_id: Option<String>,
+    #[arg(long, conflicts_with = "color")]
+    color_id: Option<String>,
+    #[arg(long, conflicts_with = "plate")]
+    plate_id: Option<String>,
+    #[arg(long, conflicts_with = "decal")]
+    decal_id: Option<String>,
+    /// Clear performance and the classic coating slot.
+    #[arg(long,conflicts_with_all=["tunes","parts","level","research","skills","exceed"])]
+    reset_performance: bool,
+    /// Comma-separated KEY[=TIER] choices.
+    #[arg(long)]
+    tunes: Option<String>,
+    #[arg(long, requires = "tunes")]
+    tier: Option<String>,
+    /// top or comma-separated SLOT=ID choices.
+    #[arg(long)]
+    parts: Option<String>,
+    /// Level number or max.
+    #[arg(long)]
+    level: Option<String>,
+    /// Research number or all.
+    #[arg(long)]
+    research: Option<String>,
+    /// Comma-separated KEY[=POINTS] choices.
+    #[arg(long)]
+    skills: Option<String>,
+    #[arg(long, requires = "skills")]
+    points: Option<String>,
+    #[arg(long,value_parser=["stock"])]
+    exceed: Option<String>,
+    #[command(flatten)]
+    options: Update,
+    /// Include resolved context and patch.
+    #[arg(long)]
+    explain: bool,
+    /// Emit the file-change protocol.
+    #[arg(long)]
+    json: bool,
+    /// Always enabled.
+    #[arg(long)]
+    non_interactive: bool,
+}
+
+fn pick(entries: &[AssetEntry], q: &str, exact: bool, flag: &str) -> Result<String> {
+    let query = q.trim();
+    if query.is_empty() {
+        return Err(Failure::usage("Empty selector"));
+    }
+    let mut hits = if exact {
+        entries.iter().filter(|e| e.id == q).collect::<Vec<_>>()
+    } else {
+        let ranked = search::ranked(entries, query);
+        let best = ranked.first().map(|(rank, _)| rank.0);
+        ranked
+            .into_iter()
+            .take_while(|(rank, _)| Some(rank.0) == best)
+            .map(|(_, e)| e)
+            .collect()
+    };
+    hits.sort_by_key(|e| &e.id);
+    hits.dedup_by_key(|e| &e.id);
+    match hits.as_slice() {
+        [one] => Ok(one.id.clone()),
+        [] => Err(Failure::new(
+            3,
+            "not_found",
+            format!("No matching {flag}"),
+            None,
+        )),
+        _ => {
+            let mut err = Failure::new(3, "ambiguous", format!("Choose an exact {flag}"), None);
+            err.candidates = hits
+                .iter()
+                .take(5)
+                .map(|e| json!({"id":e.id,"name":e.name,"hintArgv":[flag,e.id]}))
+                .collect();
+            Err(err)
+        }
+    }
+}
+
+fn choose_abilities(
+    s: &str,
+    default: Option<&str>,
+    options: &[Ability],
+    flag: &str,
+) -> Result<Vec<(u16, u16)>> {
+    let mut selected = vec![];
+    for part in s.split(',') {
+        let (key, n) = part
+            .split_once('=')
+            .unwrap_or((part, default.unwrap_or("max")));
+        let entries = options
+            .iter()
+            .flat_map(|a| {
+                std::iter::once(&a.key)
+                    .chain(a.title.iter())
+                    .map(move |name| AssetEntry {
+                        id: a.id.to_string(),
+                        name: Some(name.clone()),
+                    })
+            })
+            .collect::<Vec<_>>();
+        let id = pick(
+            &entries,
+            key.trim(),
+            key.trim().parse::<u16>().is_ok(),
+            flag,
+        )?;
+        let a = options
+            .iter()
+            .find(|a| a.id.to_string() == id)
+            .ok_or_else(compile::invalid)?;
+        let tier = match n.trim() {
+            "max" => a.tiers.keys().next_back().copied(),
+            v => v.parse().ok(),
+        }
+        .ok_or_else(compile::invalid)?;
+        selected.push((a.id, tier));
+    }
+    Ok(selected)
+}
+
+fn choose_parts(input: &str, t: &Tuning) -> Result<BTreeMap<String, u16>> {
+    let mut parts = BTreeMap::new();
+    if input == "top" {
+        if t.parts.len() != 4 {
+            return Err(compile::invalid());
+        }
+        for (name, slot) in &t.parts {
+            let rank =
+                |p: &openkart_runtime::host::tuning::Part| (p.rarity, std::cmp::Reverse(p.tier));
+            let best = slot
+                .options
+                .iter()
+                .map(rank)
+                .min()
+                .ok_or_else(compile::invalid)?;
+            let hits = slot
+                .options
+                .iter()
+                .filter(|p| rank(p) == best)
+                .collect::<Vec<_>>();
+            if hits.len() != 1 {
+                let mut err = Failure::new(3, "ambiguous", "Choose exact parts", Some("--parts"));
+                err.candidates=hits.iter().take(5).map(|p|json!({"id":p.id,"name":p.title,"hintArgv":["--parts",format!("{name}={}",p.id)]})).collect();
+                return Err(err);
+            }
+            parts.insert(name.to_string(), hits[0].id);
+        }
+    } else {
+        for part in input.split(',') {
+            let (name, id) = part.split_once('=').ok_or_else(compile::invalid)?;
+            if parts
+                .insert(name.into(), id.parse().map_err(|_| compile::invalid())?)
+                .is_some()
+            {
+                return Err(compile::invalid());
+            }
+        }
+    }
+    Ok(parts)
+}
+
+impl EditArgs {
+    fn performance(&self) -> bool {
+        self.tunes.is_some()
+            || self.parts.is_some()
+            || self.level.is_some()
+            || self.research.is_some()
+            || self.skills.is_some()
+            || self.exceed.is_some()
+    }
+    fn intent(&self, t: &Tuning) -> Result<Intent> {
+        let number = |s: &str| s.parse::<u8>().map_err(|_| compile::invalid());
+        Ok(Intent {
+            tunes: self
+                .tunes
+                .as_deref()
+                .map(|s| {
+                    choose_abilities(s, self.tier.as_deref(), &t.tunes, "--tunes")
+                        .map(|l| l.into_iter().map(|(id, tier)| Tune { id, tier }).collect())
+                })
+                .transpose()?,
+            skills: self
+                .skills
+                .as_deref()
+                .map(|s| {
+                    choose_abilities(s, self.points.as_deref(), &t.skills, "--skills").map(|l| {
+                        l.into_iter()
+                            .map(|(id, points)| Skill { id, points })
+                            .collect()
+                    })
+                })
+                .transpose()?,
+            parts: self
+                .parts
+                .as_deref()
+                .map(|s| choose_parts(s, t))
+                .transpose()?,
+            level: self
+                .level
+                .as_deref()
+                .map(|s| {
+                    if s == "max" {
+                        t.budgets
+                            .len()
+                            .checked_sub(1)
+                            .and_then(|n| u8::try_from(n).ok())
+                            .ok_or_else(compile::invalid)
+                    } else {
+                        number(s)
+                    }
+                })
+                .transpose()?,
+            research: self
+                .research
+                .as_deref()
+                .map(|s| if s == "all" { Ok(4) } else { number(s) })
+                .transpose()?,
+            exceed: self.exceed.clone(),
+            reset_performance: false,
+        })
+    }
+    fn exact_appearance(&self) -> [Option<&str>; 7] {
+        [
+            self.skid_mark_id.as_deref(),
+            self.exhaust_id.as_deref(),
+            self.tail_light_id.as_deref(),
+            self.wrap_id.as_deref(),
+            self.color_id.as_deref(),
+            self.plate_id.as_deref(),
+            self.decal_id.as_deref(),
+        ]
+    }
+    fn appearance_requested(&self) -> bool {
+        !self.appearance.is_empty() || self.exact_appearance().iter().any(Option::is_some)
+    }
+    fn switch(&self) -> bool {
+        self.kart.is_some() || self.kart_id.is_some() || self.kart_item_id.is_some()
+    }
+
+    fn vehicle(
+        &self,
+        pack: &mut RacePack,
+        cat: &Catalog,
+        p: &Profile,
+        cfg: Option<&ResolvedConfig>,
+    ) -> Result<(String, u16)> {
+        let row = self.kart_item_id.or_else(|| {
+            if self.switch() {
+                None
+            } else {
+                p.equipment
+                    .kart_item_id
+                    .or_else(|| cfg.and_then(|c| crate::default_kart_row(c, Some(p))))
+            }
+        });
+        let eq = pack.equipment_catalog().map_err(catalog::invalid_pack)?;
+        let rows = eq
+            .items(EquipmentSlot::Kart)
+            .map_err(catalog::invalid_pack)?;
+        let query = self
+            .kart_id
+            .as_deref()
+            .or(self.kart.as_deref())
+            .or_else(|| {
+                if self.switch() {
+                    None
+                } else {
+                    p.kart.as_deref().or_else(|| {
+                        if row.is_none() {
+                            cfg.and_then(|c| c.kart.as_deref())
+                        } else {
+                            None
+                        }
+                    })
+                }
+            });
+        let model = row
+            .map(|r| {
+                rows.iter()
+                    .find(|x| x.id == r)
+                    .and_then(|x| x.internal.as_deref())
+                    .ok_or_else(compile::invalid)
+            })
+            .transpose()?;
+        // An exact model elsewhere must not turn into a fuzzy match on a
+        // conflicting row merely because the row filter removed the model.
+        if let (Some(q), Some(m)) = (query, model) {
+            if cat
+                .entries(AssetKind::Kart)
+                .iter()
+                .any(|e| e.id.eq_ignore_ascii_case(q) && !e.id.eq_ignore_ascii_case(m))
+            {
+                return Err(compile::invalid());
+            }
+        }
+        let available = cat
+            .entries(AssetKind::Kart)
+            .iter()
+            .filter(|e| model.is_none_or(|m| e.id.eq_ignore_ascii_case(m)))
+            .cloned()
+            .collect::<Vec<_>>();
+        let id = pick(
+            &available,
+            query
+                .or(model)
+                .ok_or_else(|| Failure::usage("Provide a kart or configure a default"))?,
+            self.kart_id.is_some(),
+            "--kart-id",
+        )?;
+        let choices = rows
+            .iter()
+            .filter(|r| {
+                r.internal
+                    .as_deref()
+                    .is_some_and(|m| m.eq_ignore_ascii_case(&id))
+            })
+            .map(|r| AssetEntry {
+                id: r.id.to_string(),
+                name: r.title.clone(),
+            })
+            .collect::<Vec<_>>();
+        let row = match (row, choices.as_slice()) {
+            (Some(r), _) => r,
+            (_, [one]) => one.id.parse().map_err(|_| compile::invalid())?,
+            (_, []) => return Err(compile::invalid()),
+            _ => {
+                let mut e =
+                    Failure::new(3, "ambiguous", "Choose a kart row", Some("--kart-item-id"));
+                e.candidates = choices
+                    .iter()
+                    .take(5)
+                    .map(|r| json!({"id":r.id,"name":r.name,"hintArgv":["--kart-item-id",r.id]}))
+                    .collect();
+                return Err(e);
+            }
+        };
+        Ok((id, row))
+    }
+
+    fn cosmetics(&self, pack: &mut RacePack, t: &Tuning, patch: &mut Patch) -> Result<()> {
+        let mut appearance = Appearance::default();
+        let eq = pack.equipment_catalog().map_err(catalog::invalid_pack)?;
+        let mut queries = self.appearance.clone();
+        for (((slot, flag, query), exact), (_, _, target)) in queries
+            .slots()
+            .into_iter()
+            .zip(self.exact_appearance())
+            .zip(appearance.slots())
+        {
+            let Some(q) = exact.or(query.as_deref()) else {
+                continue;
+            };
+            if t.locked_cosmetics.contains(&slot) {
+                return Err(compile::invalid());
+            }
+            let numeric = q.trim().parse::<u16>().ok();
+            let entries = eq
+                .items(slot)
+                .map_err(catalog::invalid_pack)?
+                .into_iter()
+                .filter(|r| params::compatible(r.grade, Some(t.grade.unwrap_or_default())))
+                .filter(|r| numeric.is_none_or(|n| r.id == n))
+                .map(|r| AssetEntry {
+                    id: r.key(slot),
+                    name: if r
+                        .internal
+                        .as_ref()
+                        .is_some_and(|n| n.eq_ignore_ascii_case(q))
+                    {
+                        r.internal
+                    } else {
+                        r.title.or(r.internal)
+                    },
+                })
+                .collect::<Vec<_>>();
+            *target = Some(pick(
+                &entries,
+                q,
+                exact.is_some() || q.contains(':'),
+                &format!("--{flag}-id"),
+            )?);
+        }
+        add_appearance(patch, &appearance, t.grade, self.reset_performance)
+    }
+}
+
+fn add_appearance(
+    patch: &mut Patch,
+    appearance: &Appearance,
+    grade: Option<u16>,
+    reset: bool,
+) -> Result<()> {
+    let selection = json!(appearance.selection(grade));
+    for (key, value) in selection.as_object().unwrap() {
+        patch.add(&format!("equipment.{key}"), Some(value.clone()))?;
+    }
+    for (enabled, keys) in [
+        (
+            appearance.wrap.is_some(),
+            &["partsCoatingId", "partsCoating12Id", "classicCoatingSlot"][..],
+        ),
+        (
+            appearance.tail_light.is_some(),
+            &["partsTailLampId", "partsTailLamp12Id"][..],
+        ),
+    ] {
+        if enabled {
+            for &key in keys {
+                if selection.get(key).is_none() && !(reset && key == "classicCoatingSlot") {
+                    patch.add(&format!("equipment.{key}"), None)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn direct(args: &EditArgs) -> Result<Patch> {
+    let mut patch = Patch::default();
+    for assignment in &args.set {
+        let (key, text) = assignment
+            .split_once('=')
+            .ok_or_else(|| Failure::usage("Expected PATH=JSON"))?;
+        let value: Value =
+            documents::strict_json(format!("{{\"value\":{text}}}").as_bytes(), "--set")?;
+        if value.as_object().is_none_or(|o| o.len() != 1) {
+            return Err(documents::invalid("--set"));
+        }
+        patch.add(key, Some(value["value"].clone()))?;
+    }
+    for key in &args.unset {
+        patch.add(key, None)?;
+    }
+    if args.reset_performance {
+        patch.reset()?;
+    }
+    if let Some(color) = args.rider_color {
+        patch.add("riderColor", Some(json!(color)))?;
+    }
+    Ok(patch)
+}
+
+pub(crate) fn edit(config: Option<&Path>, args: EditArgs) -> Result<()> {
+    let mut patch = direct(&args)?;
+    let vehicle = args.switch() || args.performance() || args.appearance_requested();
+    let uses_pack = vehicle || args.character.is_some() || args.character_id.is_some();
+    if !uses_pack
+        && (patch.empty()
+            || args.client.is_some()
+            || args.region.is_some()
+            || (config.is_some() && !args.default_profile))
+    {
+        return Err(Failure::usage(
+            "Choose a change and omit unused pack or config flags",
+        ));
+    }
+    let config_error = || {
+        Failure::new(
+            4,
+            "invalid_config",
+            "Cannot resolve player settings",
+            Some("--config"),
+        )
+    };
+    let need_cfg = args.default_profile
+        || uses_pack && (config.is_some() || args.client.is_none() || args.region.is_none());
+    let load_cfg = || -> Result<ResolvedConfig> {
+        let path = active_config_path(config).map_err(|_| config_error())?;
+        if (config.is_some() || std::env::var_os("OPENKART_CONFIG").is_some_and(|v| !v.is_empty()))
+            && !path.is_file()
+        {
+            return Err(config_error());
+        }
+        ResolvedConfig::load(&path).map_err(|_| config_error())
+    };
+    let mut cfg = need_cfg.then(load_cfg).transpose()?;
+    let target = args
+        .profile
+        .as_ref()
+        .or_else(|| cfg.as_ref()?.profile.as_ref())
+        .ok_or_else(config_error)?;
+    let path = std::path::absolute(target).map_err(|_| config_error())?;
+    let bytes = files::input(&path, "--profile", None)?;
+    let revision = files::revision(&bytes);
+    if args
+        .options
+        .if_revision
+        .as_ref()
+        .is_some_and(|r| r != &revision)
+    {
+        return Err(files::conflict());
+    }
+    let before = documents::profile(&bytes, "--profile")?;
+    if vehicle
+        && !args.switch()
+        && before.kart.is_none()
+        && before.equipment.kart_item_id.is_none()
+        && cfg.is_none()
+    {
+        cfg = Some(load_cfg()?);
+    }
+    let mut context = json!({});
+    let mut planned = None;
+    if uses_pack {
+        let client = args
+            .client
+            .as_ref()
+            .or_else(|| cfg.as_ref()?.client.as_ref())
+            .ok_or_else(config_error)?;
+        if !client.is_dir() {
+            return Err(Failure::new(
+                3,
+                "not_found",
+                "Pack directory not found",
+                Some("--client"),
+            ));
+        }
+        if path
+            .canonicalize()
+            .map_err(|_| config_error())?
+            .starts_with(client.canonicalize().map_err(|_| config_error())?)
+        {
+            return Err(Failure::new(
+                5,
+                "unsafe_target",
+                "Profile inside resource directory",
+                Some("--profile"),
+            ));
+        }
+        let region = args
+            .region
+            .or_else(|| cfg.as_ref().map(|c| c.region))
+            .unwrap_or_default();
+        let (mut pack, cat) = catalog::open(client, region)?;
+        context["region"] = json!(pack.effective_region());
+        if let Some(q) = args.character_id.as_deref().or(args.character.as_deref()) {
+            let id = pick(
+                cat.entries(AssetKind::Character),
+                q,
+                args.character_id.is_some(),
+                "--character-id",
+            )?;
+            patch.add("character", Some(json!(id)))?;
+            patch.add("equipment.characterId", None)?;
+        }
+        if vehicle {
+            if patch.contains("kart") || patch.contains("equipment.kartItemId") {
+                return Err(Failure::usage("Use the kart selectors for garage changes"));
+            }
+            let (id, row) = args.vehicle(&mut pack, &cat, &before, cfg.as_ref())?;
+            let t = catalog::tuning(&mut pack, &cat, &id, row)?;
+            context["kartId"] = json!(id);
+            context["kartItemId"] = json!(row);
+            context["borrowed"] = json!(!args.switch() && !args.performance());
+            if args.switch() || args.performance() {
+                patch.vehicle(&id, Some(row))?;
+            }
+            if args.appearance_requested() {
+                args.cosmetics(&mut pack, &t, &mut patch)?;
+            }
+            args.intent(&t)?.apply(&before, &t, &mut patch)?;
+            let (doc, after) = patch.finish(&before)?;
+            planned = Some(doc);
+            compile::verify(&mut pack, &id, row, &after, &t)?;
+        }
+    }
+    let doc = match planned {
+        Some(doc) => doc,
+        None => patch.finish(&before)?.0,
+    };
+    let mut result = files::update(
+        path,
+        files::Edit::Inline(doc.to_string().into_bytes()),
+        Update {
+            if_revision: Some(revision),
+            dry_run: args.options.dry_run,
+        },
+    )?;
+    if uses_pack {
+        result["validation"] = json!("catalog");
+    }
+    if args.explain {
+        result["explanation"] =
+            json!({"context":context,"patch":doc,"operation":["api","profile","patch"]});
+    }
+    if args.json {
+        super::emit(result)
+    } else {
+        eprintln!(
+            "{} {} ({})",
+            if args.options.dry_run {
+                "Preview"
+            } else if result["committed"] == true {
+                "Updated"
+            } else {
+                "Unchanged"
+            },
+            result["target"],
+            result["validation"]
+        );
+        if args.options.dry_run || args.explain {
+            eprintln!("{}", serde_json::to_string_pretty(&result).unwrap());
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn tied_chinese_keywords_require_exact_hints() {
+        let mut rows = (0..8)
+            .rev()
+            .map(|n| AssetEntry {
+                id: format!("demo-{n}"),
+                name: Some(format!("纸星 Ａb {n}")),
+            })
+            .collect::<Vec<_>>();
+        let error = pick(&rows, "纸星aＢ", false, "--plate-id").unwrap_err();
+        assert_eq!(error.code, "ambiguous");
+        assert_eq!(error.candidates.len(), 5);
+        assert_eq!(
+            error.candidates[0]["hintArgv"],
+            json!(["--plate-id", "demo-0"])
+        );
+        assert_eq!(
+            pick(&rows, "纸星ＡＢ３", false, "--plate-id").unwrap(),
+            "demo-3"
+        );
+        assert!(pick(&rows, "纸星ＡＢ３", true, "--plate-id").is_err());
+        rows.push(AssetEntry {
+            id: "different".into(),
+            name: Some("纸星aＢ".into()),
+        });
+        assert_eq!(
+            pick(&rows, "纸星aＢ", false, "--plate-id").unwrap(),
+            "different"
+        );
+    }
+
+    #[test]
+    fn pure_appearance_leaves_borrowed_vehicle_unbound() {
+        let mut patch = Patch::default();
+        let appearance = Appearance {
+            plate: Some("45".into()),
+            ..Default::default()
+        };
+        add_appearance(&mut patch, &appearance, Some(1), false).unwrap();
+        let (doc, profile) = patch.finish(&Profile::default()).unwrap();
+        assert_eq!(doc["set"], json!({"equipment.plateId":45}));
+        assert!(profile.kart.is_none() && profile.equipment.kart_item_id.is_none());
+        assert!(add_appearance(&mut patch, &appearance, Some(1), false).is_err());
+    }
+}

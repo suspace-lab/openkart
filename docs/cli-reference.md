@@ -12,12 +12,18 @@ openkart [--config <PATH>] run [OPTIONS]
 openkart [--config <PATH>] [OPTIONS]                  # shorthand for `run`
 openkart [--config <PATH>] list <tracks|karts|characters|skid-marks|exhausts|tail-lights|wraps|equipment> [OPTIONS]
 openkart [--config <PATH>] profile <init|show|set|unset|check|decode> [OPTIONS]
+openkart [--config <PATH>] profile edit (--profile <FILE> | --default-profile) [OPTIONS]
 openkart [--config <PATH>] profile use (--profile <FILE> | --clear) [--dry-run]
 openkart [--config <PATH>] tune <show|set> [OPTIONS]
 openkart [--config <PATH>] config init --client <PATH> [OPTIONS]
 openkart [--config <PATH>] config show
 openkart [--config <PATH>] config path
 openkart schema [--command <DOTTED_PATH>] [--json]
+openkart api catalog pack --client <DIR> --region <REGION>
+openkart api catalog list --client <DIR> --region <REGION> --kind <KIND> [--category <KEY>] [--search <QUERY>] [--limit <N>] [--offset <N>]
+openkart api catalog export --client <DIR> --region <REGION> --kind <KIND>... [--category <KEY>] [--search <QUERY>] [--limit <N>] [--cursor <TOKEN>]
+openkart api catalog tuning --client <DIR> --region <REGION> --kart-id <ID> --kart-item-id <ROW> --section <SECTION>
+openkart api tune compile --client <DIR> --region <REGION> --input <FILE|->
 openkart api config read --config <FILE>
 openkart api config create --config <FILE> --input <FILE|-> [--dry-run]
 openkart api config set-profile --config <FILE> (--profile <FILE> | --clear) [--if-revision <REV>] [--dry-run]
@@ -38,6 +44,55 @@ stores an absolute path and preserves unrelated bytes. Use `--clear` to
 remove the reference. Preview with `--dry-run`. Edit the top-level
 `profile` key manually for unsupported layouts such as anchors, flow
 mappings or multi-document YAML.
+
+## Local catalog and garage
+
+Machine catalog and tuning commands require an explicit Data directory and
+one of `cn`, `kr`, `tw`, `en`, `zz`. They never load YAML, personal records or
+saved searches. Success writes a single JSON value and newline to stdout.
+Read the [stream and error rules](#offline-machine-protocol) below.
+
+- `pack` opens the pack once. The resulting `openkart.catalog-pack/1` has
+  `region`, `catalogRevision`, `speeds`, `defaultSpeed`, desktop solo `modes`,
+  public `eras` and unfiltered `counts` by kind and equipment category.
+  Empty speeds have a null default. A listed era may still need additional
+  resources. Race compatibility depends on the actual combination.
+- `list` returns `openkart.catalog-list/1`. Choose `tracks`, `karts`, `characters`
+  or `equipment`. Only equipment needs `--category`, one exact tag from
+  `counts.equipment`. Each item has a string `id`, nullable `name` and nullable
+  `match` rank. Keep the entire ID, including any qualifiers. Karts include
+  `kartItemIds` for model disambiguation. Equipment includes `category`.
+  Search sorts by match quality, with stable ID ordering within ties.
+  Start at offset zero. Pass `nextOffset` as `--offset` until null.
+  The default page size is 20 and maximum is 100.
+- `export` requires at least one explicit `--kind`. Repeat for distinct kinds.
+  `openkart.catalog-export/1` contains ordered `groups` of `kind` and `items`.
+  The total default and maximum are 4,096 items or 8 MiB of encoded JSON
+  including the newline, whichever comes first. A single oversized item
+  fails with `item_too_large`. Pass non-null `nextCursor` as `--cursor` with
+  the same region, kinds in order, category, search and limit. Stop on null.
+  On `stale_cursor` (exit 5), discard the partial cache and restart.
+- Every response carries the effective region, `warnings` and a revision
+  covering the visible catalog, region and engine contract. Check it before
+  joining pages. It does not identify every byte of a pack or tuning table.
+  Duplicate IDs within one equipment table are omitted from catalog counts,
+  lists and exports with an `ambiguous_items_omitted` warning. The old
+  `list --json` array and its error behavior are unchanged.
+- `tuning` checks the model and row. `openkart.catalog-tuning/1` returns the
+  requested `kartItemId`, the registered `effectiveKartItemId`, model, grade
+  and one section in `data`. Choose `tunes`, `parts`, `skills`, `exceed` or
+  `appearance`.
+- `compile` reads an `openkart.tune-compile/1` JSON object with the inline
+  `profile` from a read, string `kartId`, integer `kartItemId` and nonempty
+  `changes`. Supply concrete `tunes` (objects with `id` and `tier`), `parts`
+  (slot to ID), `level`, `research`, `skills` (objects with `id` and `points`),
+  or `exceed` set to `stock`. Use `resetPerformance: true` alone to reset.
+  Inspect `schema --command api.tune.compile` for types. The result is an
+  ordinary profile patch binding the chosen model and row. Compilation
+  validates the garage without writing. Submit it with `api profile patch`
+  and the source profile revision. Full race validation is separate.
+
+For player changes see [direct profile edits](../tutorial/player-profiles.md#direct-profile-edits).
 
 ## Offline machine protocol
 

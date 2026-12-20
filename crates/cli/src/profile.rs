@@ -208,6 +208,9 @@ impl Share {
 
 #[derive(Debug, Subcommand)]
 pub enum ProfileCommand {
+    /// Edit a profile in one transaction, optionally previewing the changes.
+    #[command(after_help=include_str!("../help/machine.zh-CN.md"))]
+    Edit(Box<machine::EditArgs>),
     /// Set or clear the default profile in an existing YAML file.
     #[command(after_help=include_str!("../help/profile-use.zh-CN.md"))]
     Use {
@@ -265,9 +268,17 @@ pub enum ProfileCommand {
         args: RunArgs,
     },
 }
-pub fn execute(config: Option<&Path>, cmd: ProfileCommand) -> Result<(), String> {
+pub(super) fn execute(config: Option<&Path>, cmd: ProfileCommand) -> Result<(), machine::Failure> {
+    match cmd {
+        ProfileCommand::Edit(args) => machine::edit(config, *args),
+        cmd => legacy(config, cmd).map_err(machine::Failure::legacy),
+    }
+}
+
+fn legacy(config: Option<&Path>, cmd: ProfileCommand) -> Result<(), String> {
     use ProfileCommand::*;
     match cmd {
+        Edit(_) => unreachable!("handled by the direct edit entry point"),
         Use {
             profile, dry_run, ..
         } => crate::profile_use::select(&active_config_path(config)?, profile.as_deref(), dry_run),

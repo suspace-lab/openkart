@@ -34,6 +34,13 @@ def terminal(args, status):
             os.close(fd)
 
 
+compile_args = [exe, "api", "tune", "compile", "--client", ".", "--region", "en", "--input", "-"]
+assert terminal(compile_args, 3)["code"] == "interaction_required"
+assert terminal([exe, "api", "catalog", "pack", "--client", ".", "--region", "en"], 4)["code"] == "invalid_pack"
+assert not terminal([exe, "profile", "edit", "--json", "--profile", target, "--unset", "kart", "--dry-run"], 0)["committed"]
+for data in [b"{}", b'{"schema":"a","schema":"b"}']:
+    out = subprocess.run(compile_args, input=data, capture_output=True, timeout=10)
+    assert out.returncode == 4 and not out.stdout and json.loads(out.stderr)["code"] == "invalid_document"
 assert terminal(argv, 3)["code"] == "interaction_required"
 assert terminal(argv[:-1], 2)["code"] == "usage"
 assert terminal([exe, "api", "profile", "read", "--profile", target], 0)["profile"]["equipment"] == {}

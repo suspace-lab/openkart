@@ -44,6 +44,9 @@ pub struct Tuning {
     pub stock_exceed: Option<u16>,
     pub exceed_types: BTreeMap<u16, String>,
     pub exceed_prohibited: bool,
+    /// Keep the legacy tuning JSON unchanged.
+    #[serde(skip)]
+    pub locked_cosmetics: Vec<EquipmentSlot>,
 }
 
 fn nodes<'a>(root: &'a Value, name: &'a str) -> impl Iterator<Item = &'a Value> {
@@ -88,6 +91,16 @@ fn ability(group: &Value, id: u16, title: Option<String>, limit: u16) -> Result<
 }
 
 impl RacePack {
+    /// Validate the selected garage build without loading a course or records.
+    pub fn validate_garage(
+        &mut self,
+        kart: &str,
+        build: crate::RaceEquipmentSelection,
+    ) -> Result<(), String> {
+        let client = self.prepared.as_mut().ok_or("race pack already consumed")?;
+        race_equipment::resolve(client, kart, build).map(|_| ())
+    }
+
     pub fn tuning(&mut self, kart: &str, id: u16) -> Result<Tuning, String> {
         let catalog = self.equipment_catalog()?;
         let rows = catalog.items(EquipmentSlot::Kart)?;
@@ -121,6 +134,16 @@ impl RacePack {
             fixed,
             kart_item_id: id,
             stock_exceed: number(body, "defaultExceedType"),
+            locked_cosmetics: [
+                (EquipmentSlot::Exhaust, "PartsBoosterEffectLock"),
+                (EquipmentSlot::TailLight, "PartsTailLampLock"),
+                (EquipmentSlot::Wrap, "PartsCoatingLock"),
+            ]
+            .into_iter()
+            .filter_map(|(slot, field)| {
+                matches!(attr(body, field), Some("1" | "true")).then_some(slot)
+            })
+            .collect(),
             ..Default::default()
         };
         if client.is_p2626() {

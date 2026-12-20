@@ -24,7 +24,7 @@ fn unsafe_path(field: &'static str) -> Failure {
         Some(field),
     )
 }
-fn conflict() -> Failure {
+pub(super) fn conflict() -> Failure {
     Failure::new(
         5,
         "revision_conflict",
@@ -150,7 +150,7 @@ fn open(path: &Path, field: &'static str) -> Result<Handle> {
     Ok(file)
 }
 
-fn input(path: &Path, field: &'static str, target: Option<&Handle>) -> Result<Vec<u8>> {
+pub(super) fn input(path: &Path, field: &'static str, target: Option<&Handle>) -> Result<Vec<u8>> {
     let stdin = field == INPUT && path == Path::new("-");
     let file = if stdin {
         if io::stdin().is_terminal() {
@@ -175,7 +175,7 @@ fn input(path: &Path, field: &'static str, target: Option<&Handle>) -> Result<Ve
     }
 }
 
-fn revision(bytes: &[u8]) -> String {
+pub(super) fn revision(bytes: &[u8]) -> String {
     format!("sha256:{:x}", Sha256::digest(bytes))
 }
 
@@ -282,14 +282,15 @@ fn create(path: PathBuf, field: &'static str, options: CreateOptions) -> Result<
     .finish(options.dry_run)
 }
 
-enum Edit {
+pub(super) enum Edit {
+    Inline(Vec<u8>),
     Patch(PathBuf),
     SetProfile(Option<PathBuf>),
 }
 
-fn update(path: PathBuf, edit: Edit, options: Update) -> Result<Value> {
+pub(super) fn update(path: PathBuf, edit: Edit, options: Update) -> Result<Value> {
     let field = match edit {
-        Edit::Patch(_) => PROFILE,
+        Edit::Patch(_) | Edit::Inline(_) => PROFILE,
         Edit::SetProfile(_) => CONFIG,
     };
     if !path.is_absolute() {
@@ -301,9 +302,13 @@ fn update(path: PathBuf, edit: Edit, options: Update) -> Result<Value> {
         return Err(conflict());
     }
     let (after, changes) = match edit {
-        Edit::Patch(source) => {
+        Edit::Patch(_) | Edit::Inline(_) => {
             let original = documents::profile(&before, PROFILE)?;
-            let bytes = input(&source, INPUT, Some(&target))?;
+            let bytes = match edit {
+                Edit::Patch(source) => input(&source, INPUT, Some(&target))?,
+                Edit::Inline(bytes) if bytes.len() <= LIMIT => bytes,
+                _ => return Err(documents::invalid(INPUT)),
+            };
             let (new, changes) = documents::apply(&original, &bytes)?;
             let after = if original == new {
                 before.clone()
@@ -351,6 +356,8 @@ fn update(path: PathBuf, edit: Edit, options: Update) -> Result<Value> {
 
 pub(super) fn execute(command: Api) -> Result<Value> {
     match command {
+        Api::Catalog { command } => super::catalog::execute(command),
+        Api::Tune { command } => super::garage::execute(command),
         Api::Config { command } => match command {
             ConfigApi::Read { config_path } => read(&config_path, CONFIG),
             ConfigApi::Create {

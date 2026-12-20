@@ -164,7 +164,7 @@ pub struct RunArgs {
     pub appearance: Appearance,
 }
 
-#[derive(Default, Debug, PartialEq, Args)]
+#[derive(Default, Clone, Debug, PartialEq, Args)]
 pub struct Appearance {
     /// Skid mark item ID, localized name or keyword
     #[arg(long)]
@@ -359,7 +359,7 @@ fn dispatch(cli: Cli) -> Result<(), machine::Failure> {
         Some(Command::Machine(command)) => return machine::execute(command),
         Some(Command::Run(args)) => run_race(config_path.as_deref(), args, false),
         Some(Command::Tune(args)) => tune::execute(config_path.as_deref(), args),
-        Some(Command::Profile { command }) => profile::execute(config_path.as_deref(), command),
+        Some(Command::Profile { command }) => return profile::execute(config_path.as_deref(), command),
         Some(Command::List { kind, region }) => run_list(config_path.as_deref(), &kind, region),
         Some(Command::Config { command }) => run_config(config_path.as_deref(), command),
         None => run_race(config_path.as_deref(), run, false),

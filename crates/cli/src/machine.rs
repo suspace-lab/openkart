@@ -1,5 +1,9 @@
-//! The versioned, offline boundary. Legacy commands keep their own streams.
+//! The versioned boundary. Legacy commands keep their own streams.
+mod catalog;
+mod compile;
 mod contract;
+mod garage;
+pub(super) use garage::{edit, EditArgs};
 mod documents;
 mod files;
 use crate::{Cli, Command};
@@ -48,6 +52,18 @@ pub enum Machine {
 }
 #[derive(Debug, Subcommand)]
 pub enum Api {
+    /// Browse the explicit local pack without opening a race.
+    #[command(after_help=include_str!("../help/machine.zh-CN.md"))]
+    Catalog {
+        #[command(subcommand)]
+        command: catalog::CatalogApi,
+    },
+    /// Compile exact garage choices into a profile patch.
+    #[command(after_help=include_str!("../help/machine.zh-CN.md"))]
+    Tune {
+        #[command(subcommand)]
+        command: garage::TuneApi,
+    },
     /// Explicit YAML files. No implicit settings.
     #[command(after_help=include_str!("../help/machine.zh-CN.md"))]
     Config {
@@ -174,11 +190,13 @@ const EXITS: [&str; 7] = [
     "conflict",
     "io",
 ];
+#[derive(Debug)]
 pub(super) struct Failure {
     status: u8,
     code: &'static str,
     pub(super) message: String,
     field: Option<&'static str>,
+    candidates: Vec<Value>,
     committed: bool,
 }
 impl Failure {
@@ -193,6 +211,7 @@ impl Failure {
             code,
             message: message.into(),
             field,
+            candidates: vec![],
             committed: false,
         }
     }
@@ -204,12 +223,18 @@ impl Failure {
     }
     fn report(self, command: Option<&str>) -> ExitCode {
         if let Some(command) = command {
-            let error = json!({"schema":"openkart.error/1","command":command.split('.').collect::<Vec<_>>(),
+            let mut error = json!({"schema":"openkart.error/1","command":command.split('.').collect::<Vec<_>>(),
                 "code":self.code,"exitCode":self.status,"field":self.field,"message":self.message,
                 "retryable":false,"committed":self.committed});
+            if !self.candidates.is_empty() {
+                error["candidates"] = json!(self.candidates);
+            }
             let _ = writeln!(io::stderr().lock(), "{error}");
         } else {
             eprintln!("openkart: {}", self.message);
+            for candidate in self.candidates {
+                eprintln!("{candidate}");
+            }
         }
         ExitCode::from(self.status)
     }
@@ -281,7 +306,14 @@ fn schema(name: Option<&str>) -> Result<Value, Failure> {
             "path"
         } else if matches!(
             id,
-            "ticks" | "width" | "height" | "laps" | "kart_item_id" | "rider_color"
+            "ticks"
+                | "width"
+                | "height"
+                | "laps"
+                | "kart_item_id"
+                | "rider_color"
+                | "limit"
+                | "offset"
         ) {
             "integer"
         } else {
@@ -313,6 +345,27 @@ fn schema(name: Option<&str>) -> Result<Value, Failure> {
         if !choices.is_empty() {
             field["enum"] = json!(choices.iter().map(|v| v.get_name()).collect::<Vec<_>>());
         }
+        if path.starts_with("api.catalog.") {
+            match id {
+                "limit" => {
+                    let export = path.ends_with(".export");
+                    field["default"] = json!(if export { catalog::MAX_ITEMS } else { 20 });
+                    field["minimum"] = json!(1);
+                    field["maximum"] = json!(if export { catalog::MAX_ITEMS } else { 100 });
+                }
+                "offset" => {
+                    field["default"] = json!(0);
+                    field["minimum"] = json!(0);
+                }
+                "category" => {
+                    field["enum"] = json!(crate::EquipmentSlot::ALL
+                        .into_iter()
+                        .flat_map(|s| s.categories().iter().map(|x| x.0))
+                        .collect::<Vec<_>>())
+                }
+                _ => {}
+            }
+        }
         args.push(field);
     }
     let mut result = json!({"schema":"openkart.cli-command/1","command":path.split('.').collect::<Vec<_>>(),
@@ -338,6 +391,16 @@ fn schema(name: Option<&str>) -> Result<Value, Failure> {
         });
         result["exitCodes"] = json!(EXITS);
         contract::describe(path, &mut result);
+    } else if path == "profile.edit" {
+        result["exactlyOne"] = json!(["--profile", "--default-profile"]);
+        result["interactive"] = json!(false);
+        result["effects"] = json!({"reads":["profile"],"conditionalReads":["config","pack"],"writes":["profile"],"dryRunWrites":[]});
+        result["errorSchema"] = json!("openkart.error/1");
+        result["outputSchemas"] = json!(["openkart.file-change/1"]);
+        result["patch"] = contract::patch();
+        result["jsonFlag"] = json!("--json");
+        result["candidates"] = json!({"maxItems":5,"items":{"required":["id","name","hintArgv"]}});
+        result["exitCodes"] = json!(EXITS);
     } else if path == "profile.use" {
         result["exactlyOne"] = json!(["--profile", "--clear"]);
     }
@@ -367,6 +430,9 @@ fn protocol_path(argv: &[OsString]) -> Option<&'static str> {
     while let Some(token) = args.next() {
         match token.to_str()? {
             "schema" => return Some("schema"),
+            "profile" if argv.iter().any(|v| v == "--json") => {
+                return (args.next()? == "edit").then_some("profile.edit");
+            }
             "api" => {
                 let mut words = args.filter(|x| *x != "--json" && *x != "--non-interactive");
                 return Some(
@@ -380,6 +446,11 @@ fn protocol_path(argv: &[OsString]) -> Option<&'static str> {
                         (Some("profile"), Some("read")) => "api.profile.read",
                         (Some("profile"), Some("create")) => "api.profile.create",
                         (Some("profile"), Some("patch")) => "api.profile.patch",
+                        (Some("catalog"), Some("pack")) => "api.catalog.pack",
+                        (Some("catalog"), Some("list")) => "api.catalog.list",
+                        (Some("catalog"), Some("export")) => "api.catalog.export",
+                        (Some("catalog"), Some("tuning")) => "api.catalog.tuning",
+                        (Some("tune"), Some("compile")) => "api.tune.compile",
                         _ => "api",
                     },
                 );
@@ -413,6 +484,12 @@ pub fn run_cli() -> ExitCode {
     ) {
         argv[1..=1 + prefix].rotate_right(1);
     }
+    if prefix > 0
+        && argv.get(1 + prefix).is_some_and(|s| s == "profile")
+        && argv.get(2 + prefix).is_some_and(|s| s == "edit")
+    {
+        argv[1..=2 + prefix].rotate_left(prefix);
+    }
     let cli = match Cli::try_parse_from(&argv) {
         Ok(cli) => cli,
         Err(error) => {
@@ -440,6 +517,7 @@ pub fn run_cli() -> ExitCode {
     let command = match &cli.command {
         Some(Command::Machine(Machine::Api { .. })) => protocol_path(&argv),
         Some(Command::Machine(Machine::Schema { .. })) => Some("schema"),
+        Some(Command::Profile { .. }) => protocol_path(&argv),
         _ => None,
     };
     // Propagated clap globals can otherwise silently replace a value supplied
