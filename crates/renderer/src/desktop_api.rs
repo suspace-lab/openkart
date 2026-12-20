@@ -1071,6 +1071,20 @@ fn sample_route<const N: usize>(
 }
 
 impl BevyRenderer {
+    pub fn wheel_snapshot(
+        &mut self,
+        session: u32,
+    ) -> Result<openkart_simulation::app_runtime::physics::WheelSnapshot, RuntimeError> {
+        let mut guard = self.main_world()?;
+        let world = &mut *guard;
+        crate::simulation::validate(world, session)?;
+        Ok(crate::physics_observation::read(world, |physics| {
+            Ok(physics.wheel_snapshot())
+        })?)
+    }
+}
+
+impl BevyRenderer {
     /// Read the same counters as a CPU rollout without draining audio events.
     pub fn driving_events(&self, session: u32) -> Result<(bool, u32), RuntimeError> {
         let mut world = self.main_world()?;
@@ -1084,6 +1098,19 @@ impl BevyRenderer {
         distances: [f64; N],
     ) -> Result<[Option<[f64; 3]>; N], RuntimeError> {
         sample_route(&mut *self.main_world()?, session, distances)
+    }
+}
+
+impl HeadlessRaceHost {
+    pub fn wheel_snapshot(
+        &mut self,
+        session: u32,
+    ) -> Result<openkart_simulation::app_runtime::physics::WheelSnapshot, RuntimeError> {
+        let world = &mut self.world;
+        crate::simulation::validate(world, session)?;
+        Ok(crate::physics_observation::read(world, |physics| {
+            Ok(physics.wheel_snapshot())
+        })?)
     }
 }
 

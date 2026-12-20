@@ -135,7 +135,7 @@ pub struct Step {
     cursor: usize,
     positive: bool,
     negative: bool,
-    dt: f64,
+    pub(super) dt: f64,
     last_lateral: f64,
     full: bool,
     phase: u32,

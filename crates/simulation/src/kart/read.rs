@@ -45,6 +45,7 @@ impl PhysicsReadParams<'_, '_> {
             .map_err(|_| "Native observation step owner rejected")?;
         let io = step.io().ok_or("Native observation step phase active")?;
         Ok(PhysicsRead {
+            step,
             numbers: &kart.values,
             flags: &kart.flags,
             mode: &kart.mode,
@@ -55,6 +56,7 @@ impl PhysicsReadParams<'_, '_> {
 }
 
 pub struct PhysicsRead<'a> {
+    step: &'a StepColumns,
     numbers: &'a [f64; LEN],
     flags: &'a [u8; super::FLAG_LEN],
     mode: &'a [f64; 64],
@@ -102,7 +104,109 @@ impl DrivingFeedback {
     }
 }
 
+#[derive(Debug, Clone, Copy, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WheelSample {
+    pub contact: bool,
+    pub compression_ratio: Option<f64>,
+    pub compression_delta: Option<f64>,
+    pub delta_time_ms: Option<f64>,
+    pub compression_rate_per_sec: Option<f64>,
+    pub normal: Option<[f64; 3]>,
+    pub contact_point: Option<[f64; 3]>,
+    pub tilt_deg: Option<f64>,
+}
+
+#[derive(Default, Debug, Clone, Copy, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WheelSnapshot {
+    pub front_left: Option<WheelSample>,
+    pub front_right: Option<WheelSample>,
+    pub rear_left: Option<WheelSample>,
+    pub rear_right: Option<WheelSample>,
+    pub drift_duration_ms: Option<f64>,
+    pub boost_remaining_ms: Option<f64>,
+}
+
+fn wheel_snapshot(a: &[f64; LEN], dt: f64) -> WheelSnapshot {
+    if dt <= 0. {
+        return WheelSnapshot::default();
+    }
+    // wheel_queries uses +right for even indices and +forward for the first pair.
+    let wheel = |i: usize| {
+        let contact = a[kart_word::HIT + i] != 0.;
+        let hit = super::wheel_query(a, i).filter(|_| contact);
+        if contact && hit.is_none() {
+            return None;
+        }
+        let delta = contact.then_some(a[kart_word::CHANGE + i]);
+        let normal = hit.map(|q| q.normal);
+        Some(WheelSample {
+            contact,
+            compression_ratio: contact.then_some(a[kart_word::COMPRESSION + i]),
+            compression_delta: delta,
+            delta_time_ms: contact.then_some(dt * 1000.),
+            compression_rate_per_sec: delta.map(|d| d / dt),
+            normal,
+            contact_point: hit.map(|q| q.point),
+            tilt_deg: normal.and_then(|[x, y, z]| {
+                let length = x.hypot(y).hypot(z);
+                (length > 0.).then(|| (y / length).clamp(-1., 1.).acos().to_degrees())
+            }),
+        })
+    };
+    WheelSnapshot {
+        front_left: wheel(1),
+        front_right: wheel(0),
+        rear_left: wheel(3),
+        rear_right: wheel(2),
+        drift_duration_ms: Some(a[kart_word::DRIFT_TIME] * 1000.),
+        boost_remaining_ms: Some(a[kart_word::BOOST_SECONDS].max(0.) * 1000.),
+    }
+}
+
+#[test]
+fn wheels_use_existing_queries_and_the_physics_step_not_sample_interval() {
+    let mut a = [0.; LEN];
+    assert!(wheel_snapshot(&a, 0.).front_right.is_none());
+    for i in 0..4 {
+        a[kart_word::HIT + i] = 1.;
+        a[kart_word::CHANGE + i] = -0.25;
+        super::publish_wheel_query(
+            &mut a,
+            i,
+            Some(super::WheelQuery {
+                point: [i as f64, 0., 0.],
+                normal: [1., 1., 0.],
+                motion: [0.; 3],
+            }),
+        );
+    }
+    let s = wheel_snapshot(&a, 0.002);
+    for (w, id) in [s.front_left, s.front_right, s.rear_left, s.rear_right]
+        .into_iter()
+        .zip([1., 0., 3., 2.])
+    {
+        let w = w.unwrap();
+        assert_eq!(w.contact_point.unwrap()[0], id);
+        assert!((w.tilt_deg.unwrap() - 45.).abs() < 1e-6);
+        assert_eq!(w.compression_rate_per_sec, Some(-125.));
+    }
+    let s = wheel_snapshot(&[0.; LEN], 0.002);
+    for w in [s.front_left, s.front_right, s.rear_left, s.rear_right].map(Option::unwrap) {
+        assert!(
+            !w.contact && w.normal.is_none() && w.contact_point.is_none() && w.tilt_deg.is_none()
+        );
+    }
+}
+
 impl PhysicsRead<'_> {
+    pub fn wheel_snapshot(&self) -> WheelSnapshot {
+        wheel_snapshot(
+            self.numbers,
+            self.step.state.as_ref().map_or(0., |step| step.dt),
+        )
+    }
     /// A compatibility observation may copy these arrays at its publication
     /// boundary. Native consumers should read the borrowed semantic fields.
     pub fn numbers(&self) -> &[f64; LEN] {

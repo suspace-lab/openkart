@@ -12,11 +12,12 @@ crate-type = ["rlib"]
 [features]
 default = []
 bevy-ecs = ["dep:bevy_ecs"]
-app-world = ["bevy-ecs", "dep:serde_json"]
+app-world = ["bevy-ecs", "dep:serde_json", "dep:serde"]
 # Fixture builds use explicit ECS owners; production builds configure them directly.
 test-fixtures = ["app-world"]
 
 [dependencies]
+serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 bevy_ecs = { workspace = true, optional = true }
 

@@ -1324,8 +1324,9 @@ pub mod physics {
     pub use crate::dynamic::ecs::{Geometry, GeometryIndex};
     pub use crate::dynamic::NativeContact as Contact;
     pub use crate::kart::read::{
-        AudioContext, AudioInput, ChargerPresentation, DrivingFeedback, DrivingFxInput, DrivingFxParams,
-        PhysicsAudioParams, PhysicsRead, PhysicsReadParams, ReadContext, SlotPresentation,
+        AudioContext, AudioInput, ChargerPresentation, DrivingFeedback, DrivingFxInput,
+        DrivingFxParams, PhysicsAudioParams, PhysicsRead, PhysicsReadParams, ReadContext,
+        SlotPresentation, WheelSample, WheelSnapshot,
     };
     #[cfg(any(test, feature = "test-fixtures"))]
     pub use crate::kart::substep::native::{

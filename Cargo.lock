@@ -3398,6 +3398,7 @@ name = "openkart-simulation"
 version = "2.0.0"
 dependencies = [
  "bevy_ecs",
+ "serde",
  "serde_json",
 ]
 
