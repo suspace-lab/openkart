@@ -4,6 +4,8 @@
 
 本指南帮助你从一台干净的机器开始，使用自己的本地资源目录运行 OpenKart。OpenKart 采用**自带资源（Bring Your Own Assets，BYOA）**模式：仓库只提供引擎代码和合成测试夹具，不包含任何游戏资源。你需要自己准备一个包含 `aaa.pk` 及其归档文件的本地 `Data` 目录，并且你应对其中的资源拥有合法使用权。
 
+用[玩家配置](player-profiles.zh-CN.md)保存装备，运行 `openkart run --profile player.json` 即可使用。完赛结算后按 **C** 复制本场启动命令。
+
 ## 1. 准备工作
 
 - **受支持的桌面平台**：

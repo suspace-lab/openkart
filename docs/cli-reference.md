@@ -11,6 +11,8 @@ race or a deterministic headless run.
 openkart [--config <PATH>] run [OPTIONS]
 openkart [--config <PATH>] [OPTIONS]                  # shorthand for `run`
 openkart [--config <PATH>] list <tracks|karts|characters|skid-marks|exhausts|tail-lights|wraps|equipment> [OPTIONS]
+openkart [--config <PATH>] profile <init|show|set|unset|check|decode> [OPTIONS]
+openkart [--config <PATH>] tune <show|set> [OPTIONS]
 openkart [--config <PATH>] config init --client <PATH> [OPTIONS]
 openkart [--config <PATH>] config show
 openkart [--config <PATH>] config path
@@ -64,12 +66,16 @@ openkart run --headless --ticks 300 --track YOUR_TRACK
 | `--mode <MODE>` | `time-attack`, `infinite-boost` (case-insensitive; `speed-solo`, `speed-team`, `item-solo`, `item-team`, RP, and item/bokbulbok modes are currently rejected as unimplemented) | Config `defaults.mode`, else `time-attack` | Race mode. |
 | `--ghost <VALUE>` | `off`, `best`, or a `<PATH.ksv>` file | Config `defaults.ghost`, else `off` | Ghost policy. `best` loads/records the local best ghost at `~/.openkart/ghosts/<pack-layout>/<track>/<speed>/<laps>/<mode>/best.ksv` (override the root with `OPENKART_GHOST_DIR`). Explicit KSV playback validates available track and speed metadata against the race. |
 | `--controls <PROFILE>` | Named profile from `controls.profiles` | Config `controls.active`, else `default` | Select a control profile for this run. |
-| `--rider-color <ID>` | Non-negative integer color ID | none | Override the rider's palette color for this run. Unlike `colorId`, this does not recolor the kart. |
+| `--rider-color <ID>` | Non-negative integer color ID | profile `riderColor` | Override the rider's palette color for this run. Unlike `colorId`, this does not recolor the kart. |
 | `--laps <N>` | Integer `>= 1` | Read from the track asset (fallback `3`) | One-off lap-count override. Never stored in YAML. |
 | `--width <N>` | Integer `1`–`4096` | Config `video.width`, else `1280` | Desktop window width in logical pixels. |
 | `--height <N>` | Integer `1`–`4096` | Config `video.height`, else `720` | Desktop window height in logical pixels. |
 | `--fullscreen` / `--windowed` | flag | Config `video.fullscreen`, else windowed | Select fullscreen or windowed desktop mode for this run; the flags conflict with each other. |
 | `--p872-stock <PATH>` | Authorized local stock JSON | none | Supplies exact stock overrides for P872 `beginner`, `l3`, `l2`, and `l1`. See the [input format](p872-stock.md). |
+| `--profile <PATH>` | [Player profile](../tutorial/player-profiles.md) JSON | YAML `profile` | Select a file for this run. With a profile active, kart and character must resolve after merging. |
+| `--no-profile` | flag | off | Skip the configured profile. |
+| `--no-loadout-defaults` | flag | off | Skip both YAML loadout layers. |
+| `--share <TOKEN>` | URL-safe Base64 JSON | none | Replay shared settings using your own client. Replaces the profile and ignores YAML loadouts. |
 | `--race-equipment <PATH>` | JSON file | none | Selects pack-relative equipment for this race. See the [equipment reference](race-equipment.md) for fields and compatibility. |
 | `--skid-mark <ID_OR_NAME>` | Item ID, localized name or keyword | none | Select a drift mark cosmetic. |
 | `--exhaust <ID_OR_NAME>` | Item ID, localized name or keyword | none | Select a boost exhaust cosmetic. |
@@ -115,7 +121,7 @@ Behaviour notes:
   opens the authored menu; use its close control or `Escape` to resume, retry to
   restart, or leave to exit. Escape is ignored during countdown. At the results
   screen, wait for the finish animation and result music to complete. Press
-  `Enter` or `Space` to race again with the same setup, or `Escape` to exit.
+  `C` to copy a shared launch command, `Enter` or `Space` to race again with the same setup, or `Escape` to exit.
   `--screenshot` exits after the captured frame.
 - Desktop runs load the track's authored BGM and race cues from the local pack
   and play them through the system default output device according to the
@@ -216,6 +222,7 @@ first, followed by shared (`@zz`) and unlocalized files.
 | `--speed <GRADE>` | no | Default speed grade. Accepts the run grades or `auto`; when omitted, runs select `standard` for modern packs and `l1` for classic packs. |
 | `--mode <MODE>` | no | Default supported mode: `time-attack` or `infinite-boost`. |
 | `--ghost <VALUE>` | no | Default ghost policy: `off`, `best`, or a `.ksv` file path. Relative YAML paths use the config file's directory. |
+| `--profile <PATH>` | no | Default player profile path. |
 | `--controls <PROFILE>` | no | Default active control profile. |
 | `--width <N>` / `--height <N>` | no | Window dimensions, each from `1` to `4096`; defaults are `1280` × `720`. |
 | `--fullscreen` | no | Start in fullscreen mode; omitted means windowed. |

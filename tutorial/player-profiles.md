@@ -1,0 +1,128 @@
+# Player profiles
+
+**English** | [简体中文](player-profiles.zh-CN.md)
+
+A single JSON file holds your kart, driver, paint, accessories and tuning. Set up a
+[local client](configuration.md) first. Replace uppercase selectors with values
+from your pack.
+
+```sh
+openkart list karts
+openkart list characters
+openkart list equipment color
+openkart list skid-marks
+openkart profile init player.json --kart KART --character DRIVER
+openkart profile set player.json colorId=PAINT skidMarkId=MARK
+openkart profile check player.json
+openkart run --profile player.json
+```
+
+To reuse the file, add a top-level entry to your existing config. The path is
+relative to the YAML file. For a new config, use
+`openkart config init --client DATA --profile player.json`.
+
+```yaml
+profile: player.json
+```
+
+## File and precedence
+
+```json
+{
+  "format": "openkart.profile/1",
+  "kart": "KART",
+  "character": "DRIVER",
+  "equipment": {
+    "colorId": "PAINT",
+    "skidMarkId": "MARK"
+  }
+}
+```
+
+Only `format` is required to save a file. With a profile active, both the kart
+and character must be selected after merging. An unresolved choice stops the
+run. Supply `--kart` or `--character`, set YAML defaults, or specify the matching
+equipment row. Track selection keeps the usual pack default. Without a profile,
+the original automatic selections still apply.
+
+- `kart` and `character` accept exact asset keys or display names. Use
+  `equipment.kartItemId` to disambiguate multiple rows for the same model.
+  Performance and pet builds can infer a unique row.
+- `riderColor` is an optional integer palette ID for the driver alone.
+  `equipment.colorId` paints both kart and rider. `--rider-color` wins.
+- `equipment` accepts the complete [equipment object](../docs/race-equipment.md#loadout-fields),
+  including older garage families, pets, clothing, decals, lights and effects.
+  You can store `ridColorId`, `specialKitId` and `rpLucciBonusId`. Solo races
+  reject them because they require a name display, item race or rewards ledger.
+- `stockExceed: true` clears a lower-priority Exceed change. Omit it to inherit.
+  Do not combine it with `equipment.exceed` in the same file.
+
+The highest priority is explicit run flags, followed by `--race-equipment`,
+the selected profile, YAML `loadout.byKart`, then `loadout.default`. Each supplied
+equipment field replaces the whole field. Lamp and coating variants are
+mutually exclusive. Changing karts retains other slots and rechecks compatibility.
+`--profile FILE` replaces the configured file. `--no-profile` skips it.
+`--no-loadout-defaults` skips both YAML equipment layers.
+
+## Edit and verify
+
+```sh
+openkart profile init converted.json --race-equipment legacy.json
+openkart profile show player.json
+openkart profile set player.json character=DRIVER equipment.plateId=PLATE
+openkart profile unset player.json plateId
+openkart profile check player.json --ghost off --track TRACK
+```
+
+`init` refuses to overwrite files without `--force`. `set` accepts a plain string
+or JSON value per field. Quote structured JSON for your shell. `unset` restores
+inheritance. Edits replace the file atomically after schema validation.
+`show` and `check` can use the configured file when the path is omitted.
+`check` boots the same simulation without driving or saving. Its JSON reports
+the merged selection, ghost requirement, official personal-best eligibility,
+and a launch command. Explicit builds require `--ghost off`. Physics changes
+disable official records. Cosmetic choices alone preserve eligibility.
+
+## Tune the same file
+
+Inspect the selected model first. The two edits below target different vehicle
+families. Use the command that fits your kart.
+
+```sh
+openkart tune show --kart KART
+openkart tune show --kart KART --section skills --json
+openkart tune set player.json --tunes KEY_A,KEY_B,KEY_C --tier max
+openkart tune set player.json --parts top --level max --research all --skills SKILL_A,SKILL_B,SKILL_C --points max --exceed stock
+openkart run --profile player.json --ghost off
+```
+
+Both commands accept `--client`, `--region`, `--kart` and `--kart-item-id`.
+Use `--section tunes|skills|parts|exceed` for details. Choose by ID, key,
+local name or unique substring. Add `=N` to individual choices for a specific
+tier or point count. The default is the highest supported tier.
+`--level max` sets the budget without assigning skills. Research is inferred
+for a new build or retained when editing existing skills. `--parts top`
+requires four unlocked slots and ranks supported items with local parameters by
+rarity then tier. `--exceed stock` uses the original kart. Automatic type changes
+are unavailable because the local type table supplies only part of a driving
+profile. The legacy explicit selection remains available.
+
+`set` accepts `--dry-run` to preview and `--reset` to clear previous performance
+choices in this file before applying edits. It verifies the selection with
+ghosts off and saves pack-relative IDs and point allocations. Check the final
+combination with your actual race flags and YAML defaults before driving.
+
+## Copy a finished race
+
+After the results and audio finish, press **C** to copy
+`openkart run --share TOKEN`. The window title confirms the copy. If the
+clipboard fails, use the command printed in the terminal. On selection-based
+desktops, paste before closing the game.
+
+Inspect the URL-safe Base64 JSON with `openkart profile decode TOKEN`. It is
+readable by anyone with the token. It contains the effective profile (including
+any explicit Exceed fields), track, laps, speed, mode, region and local-best
+choice. It excludes local paths, replay files, records, controls, display and
+audio settings. File-based ghosts become off. Supply any external stock file
+locally. Recipients need a compatible pack. The shared run ignores their profile
+and YAML equipment, uses their own client, and accepts explicit run overrides.

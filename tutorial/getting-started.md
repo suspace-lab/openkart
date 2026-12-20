@@ -8,6 +8,8 @@ repository ships engine code and synthetic test fixtures only, never game
 content. You need a local `Data` directory containing `aaa.pk` and its archives,
 and you must have the right to use the assets in it.
 
+Save your loadout in a [player profile](player-profiles.md) and use it with `openkart run --profile player.json`. Press **C** after the results music ends to copy the race command.
+
 ## 1. What you need
 
 - **A supported desktop platform**:

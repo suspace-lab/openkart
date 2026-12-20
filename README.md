@@ -70,6 +70,7 @@ Developer and technical reference:
   batch semantics, and local performance procedure.
 - [CLI reference](docs/cli-reference.md): subcommands, flags, exit codes, and
   headless JSON output.
+- [Player profiles](tutorial/player-profiles.md) combine drivers, karts, equipment and tuning. Press **C** after a race to copy a launch command.
 - [Race equipment](docs/race-equipment.md): loadouts, cosmetics, physical
   tuning, and pack-backed equipment scans.
 - [P872 stock input](docs/p872-stock.md): the optional local stock JSON format.

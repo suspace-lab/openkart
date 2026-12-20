@@ -87,10 +87,10 @@ defaults:
 
 loadout:
   default:                      # baseline equipment for every selected kart
-    skidMarkId: 3
+    skidMarkId: MARK
   byKart:                       # per-model fields override the baseline
     your_kart_id:
-      partsTailLamp12Id: 2
+      partsTailLamp12Id: LAMP
 
 video:
   width: 1280
@@ -128,6 +128,10 @@ controls:
 | --- | --- | --- | --- |
 | `client` | path string | none | Path to your local `Data` directory containing `aaa.pk` and its archives. Relative paths are resolved against the config file's directory. Overridden by `--client <PATH>`. |
 
+### `profile`
+
+Set `profile: player.json` at the top level, relative to this YAML file. With a [player profile](player-profiles.md) active, both kart and character must be supplied after merging defaults and run flags.
+
 ### `defaults`
 
 | Key | Type | Default | Meaning |
@@ -141,7 +145,7 @@ controls:
 
 `loadout.default` and `loadout.byKart` use the same fields as
 [`--race-equipment`](../docs/race-equipment.md). Per-race precedence is CLI
-cosmetic flags, `--race-equipment` JSON, a matching `byKart` entry, then
+cosmetic flags, `--race-equipment` JSON, the selected profile, a matching `byKart` entry, then
 `loadout.default`. Kart keys match the selected model ID case-insensitively. A
 loadout `kartItemId` can choose the model when `--kart` is omitted; when
 `--kart` is supplied, the item ID must refer to that model.
