@@ -211,11 +211,20 @@ pub enum ProfileCommand {
     },
     /// Display a file or the configured profile
     Show { path: Option<PathBuf> },
-    /// Replace fields atomically, using FIELD=VALUE (JSON or plain string)
+    /// Edit FIELD=VALUE offline or verify appearance flags with a local pack
     Set {
         path: PathBuf,
-        #[arg(required = true)]
+        #[arg(value_name = "FIELD=VALUE")]
         edits: Vec<String>,
+        #[command(flatten)]
+        appearance: Appearance,
+        #[arg(long)]
+        client: Option<PathBuf>,
+        #[arg(long)]
+        region: Option<Region>,
+        /// Skip final keyword confirmation
+        #[arg(long)]
+        bypass_param_confirm: bool,
     },
     /// Remove fields so lower-priority defaults apply again
     Unset {
@@ -265,7 +274,32 @@ pub fn execute(config: Option<&Path>, cmd: ProfileCommand) -> Result<(), String>
             );
             Ok(())
         }
-        Set { path, edits } => Profile::load(&path)?.edit(edits, false)?.save(&path, true),
+        Set {
+            path,
+            edits,
+            appearance,
+            client,
+            region,
+            bypass_param_confirm,
+        } => {
+            if edits.is_empty() && appearance.is_empty() {
+                return Err("provide FIELD=VALUE or an appearance flag".into());
+            }
+            let p = Profile::load(&path)?.edit(edits, false)?;
+            if appearance.is_empty() {
+                p.save(&path, true)
+            } else {
+                tune::edit_appearance(
+                    config,
+                    path,
+                    p,
+                    client,
+                    region,
+                    appearance,
+                    bypass_param_confirm,
+                )
+            }
+        }
         Unset { path, fields } => Profile::load(&path)?.edit(fields, true)?.save(&path, true),
         Decode { token } => {
             println!(

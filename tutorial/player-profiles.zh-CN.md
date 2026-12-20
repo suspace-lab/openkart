@@ -10,7 +10,7 @@ openkart list characters
 openkart list equipment color
 openkart list skid-marks
 openkart profile init player.json --kart KART --character DRIVER
-openkart profile set player.json colorId=PAINT skidMarkId=MARK
+openkart profile set player.json --color PAINT --skid-mark MARK
 openkart profile check player.json
 openkart run --profile player.json
 ```
@@ -56,6 +56,21 @@ openkart profile check player.json --ghost off --track TRACK
 
 `init` 只有加 `--force` 才会覆盖文件。`set` 接受字符串或 JSON 值，复杂对象请按所用终端的规则加引号。`unset` 恢复继承。编辑通过格式校验后原子写入。`show` 和 `check` 省略路径会读取默认配置。`check` 启动相同的模拟逻辑，不驾驶也不保存成绩，输出合并结果、幽灵限制、官方个人最佳成绩资格和启动命令。显式构建要求 `--ghost off`。改变物理的装备禁写官方纪录，纯外观保留资格。
 
+## 车辆外观
+
+`run`、`profile set` 和 `tune set` 共用 `--skid-mark`、`--exhaust`、`--tail-light`、`--wrap`、`--color`、`--plate`、`--decal`。喷漆同时影响车辆和角色。只想临时试装就用 `run`。
+
+```sh
+openkart tune show --kart KART --section appearance
+openkart profile set player.json character=DRIVER --tail-light LAMP --wrap WRAP
+openkart tune set player.json --skid-mark MARK --exhaust EFFECT --dry-run
+openkart profile check player.json --ghost best
+```
+
+用本机 ID、名称或中文关键词替换占位符。查询按车辆代际筛选，写入前再检查槽位、挂点和资源。多项匹配时在终端选择，非交互环境请传准确 ID。`--bypass-param-confirm` 只跳过最后确认。编辑时自动选择对应代际的尾灯和车膜字段，替换另一代的选择。
+
+`profile set` 只用 `字段=值` 时仍可离线操作。加外观参数时需配置客户端或传 `--client`，先应用字段再应用外观参数，校验成功才保存。用 `profile unset` 移除具体字段以恢复继承。纯外观保留官方 PB 资格，可用 `--ghost best`。请用 `profile check` 核对叠加 YAML 后的实际结果。
+
 ## 改装同一个文件
 
 先查当前车的能力。下面两条修改命令针对不同车型，按实际情况选用。
@@ -64,13 +79,13 @@ openkart profile check player.json --ghost off --track TRACK
 openkart tune show --kart KART
 openkart tune show --kart KART --section skills --json
 openkart tune set player.json --tunes KEY_A,KEY_B,KEY_C --tier max
-openkart tune set player.json --parts top --level max --research all --skills SKILL_A,SKILL_B,SKILL_C --points max --exceed stock
+openkart tune set player.json --wrap WRAP --parts top --level max --research all --skills SKILL_A,SKILL_B,SKILL_C --points max --exceed stock
 openkart run --profile player.json --ghost off
 ```
 
-两条子命令都支持 `--client`、`--region`、`--kart` 和 `--kart-item-id`。用 `--section tunes|skills|parts|exceed` 查看详情。粒子与技能可用 ID、效果键、本地名称或唯一子串。单项后加 `=N` 指定档位或点数，默认取最高可用档。`--level max` 只给出预算，不自动分配技能。首次选择时推导研究行，后续修改沿用原研究。`--parts top` 要求四槽全部开放，按品级和档位选择本机有商品且有参数的可用部件。`--exceed stock` 保留原车类型。本机类型表只包含部分驾驶参数，因此不自动换型，仍可使用完整的旧版显式字段。
+两条子命令都支持 `--client`、`--region`、`--kart` 和 `--kart-item-id`。用 `--section tunes|skills|parts|exceed|appearance` 查看详情。粒子与技能可用 ID、效果键、本地名称或唯一子串。单项后加 `=N` 指定档位或点数，默认取最高可用档。`--level max` 只给出预算，不自动分配技能。首次选择时推导研究行，后续修改沿用原研究。`--parts top` 要求四槽全部开放，按品级和档位选择本机有商品且有参数的可用部件。`--exceed stock` 保留原车类型。本机类型表只包含部分驾驶参数，因此不自动换型，仍可使用完整的旧版显式字段。
 
-`set` 可加 `--dry-run` 预览，或用 `--reset` 先清除文件中的性能改装。命令会在关闭幽灵的条件下验证选择，写回本包的装备 ID 与分配结果。正式比赛前请用实际运行参数和 YAML 默认值再次预检。
+`set` 可加 `--dry-run` 预览，或用 `--reset` 先清除文件中的性能改装及依赖旧代成长的涂装槽，保留独立外观。命令会在关闭幽灵的条件下验证选择，写回本包的装备 ID 与分配结果。正式比赛前请用实际运行参数和 YAML 默认值再次预检。
 
 ## 复制刚跑完的比赛
 

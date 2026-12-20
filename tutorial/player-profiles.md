@@ -12,7 +12,7 @@ openkart list characters
 openkart list equipment color
 openkart list skid-marks
 openkart profile init player.json --kart KART --character DRIVER
-openkart profile set player.json colorId=PAINT skidMarkId=MARK
+openkart profile set player.json --color PAINT --skid-mark MARK
 openkart profile check player.json
 openkart run --profile player.json
 ```
@@ -83,6 +83,31 @@ the merged selection, ghost requirement, official personal-best eligibility,
 and a launch command. Explicit builds require `--ghost off`. Physics changes
 disable official records. Cosmetic choices alone preserve eligibility.
 
+## Vehicle appearance
+
+`run`, `profile set` and `tune set` share `--skid-mark`, `--exhaust`,
+`--tail-light`, `--wrap`, `--color`, `--plate` and `--decal`. Paint affects
+both kart and rider. Use `run` for a one-race override.
+
+```sh
+openkart tune show --kart KART --section appearance
+openkart profile set player.json character=DRIVER --tail-light LAMP --wrap WRAP
+openkart tune set player.json --skid-mark MARK --exhaust EFFECT --dry-run
+openkart profile check player.json --ghost best
+```
+
+Use local IDs, names or keywords. The list filters by engine grade. Saving
+also checks slot locks, mounts and assets. Choose among matches interactively
+or provide an exact ID in scripts. `--bypass-param-confirm` skips only the
+final confirmation. Editors select the correct tail-light and wrap fields
+and replace any previous generation's selection.
+
+`profile set FILE FIELD=VALUE` edits remain offline. Appearance flags need a
+configured pack or `--client`. They apply after field edits and the file is
+saved only after validation. Use `profile unset` on the stored field to restore
+inheritance. Cosmetic changes alone retain official PB eligibility and allow
+`--ghost best`. Use `profile check` to include YAML defaults in the verdict.
+
 ## Tune the same file
 
 Inspect the selected model first. The two edits below target different vehicle
@@ -92,12 +117,12 @@ families. Use the command that fits your kart.
 openkart tune show --kart KART
 openkart tune show --kart KART --section skills --json
 openkart tune set player.json --tunes KEY_A,KEY_B,KEY_C --tier max
-openkart tune set player.json --parts top --level max --research all --skills SKILL_A,SKILL_B,SKILL_C --points max --exceed stock
+openkart tune set player.json --wrap WRAP --parts top --level max --research all --skills SKILL_A,SKILL_B,SKILL_C --points max --exceed stock
 openkart run --profile player.json --ghost off
 ```
 
 Both commands accept `--client`, `--region`, `--kart` and `--kart-item-id`.
-Use `--section tunes|skills|parts|exceed` for details. Choose by ID, key,
+Use `--section tunes|skills|parts|exceed|appearance` for details. Choose by ID, key,
 local name or unique substring. Add `=N` to individual choices for a specific
 tier or point count. The default is the highest supported tier.
 `--level max` sets the budget without assigning skills. Research is inferred
@@ -108,8 +133,8 @@ are unavailable because the local type table supplies only part of a driving
 profile. The legacy explicit selection remains available.
 
 `set` accepts `--dry-run` to preview and `--reset` to clear previous performance
-choices in this file before applying edits. It verifies the selection with
-ghosts off and saves pack-relative IDs and point allocations. Check the final
+choices and the dependent classic coating slot. Independent cosmetics survive.
+The editor verifies the selection with ghosts off and saves pack-relative IDs and point allocations. Check the final
 combination with your actual race flags and YAML defaults before driving.
 
 ## Copy a finished race

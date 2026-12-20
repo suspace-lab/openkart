@@ -42,6 +42,20 @@ fn partial_profile_blocks_before_pack_discovery_and_edits_are_atomic() {
         true,
     );
     let before = fs::read(&file).unwrap();
+    invoke(&["profile", "set", "player.json"], false);
+    assert!(invoke(
+        &[
+            "profile",
+            "set",
+            "player.json",
+            "character=other",
+            "--wrap",
+            "synthetic",
+        ],
+        false,
+    )
+    .contains("missing-pack"));
+    assert_eq!(fs::read(&file).unwrap(), before);
     invoke(
         &[
             "profile",

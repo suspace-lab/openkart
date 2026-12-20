@@ -25,7 +25,7 @@ enum TuneCommand {
     Show {
         #[arg(long)]
         json: bool,
-        #[arg(long,value_parser=["tunes","parts","skills","exceed"])]
+        #[arg(long,value_parser=["tunes","parts","skills","exceed","appearance"])]
         section: Option<String>,
     },
     /// Edit the vehicle in a profile (defaults to the configured file)
@@ -41,6 +41,11 @@ enum TuneCommand {
 
 #[derive(Default, Debug, Args)]
 struct Changes {
+    #[command(flatten)]
+    appearance: Appearance,
+    /// Skip final keyword confirmation (ambiguities still require a choice)
+    #[arg(long)]
+    bypass_param_confirm: bool,
     /// Comma-separated factory keys, names or groups, optionally KEY=TIER
     #[arg(long)]
     tunes: Option<String>,
@@ -245,9 +250,11 @@ fn apply(p: &mut Profile, kart: String, t: &Tuning, c: &Changes) -> Result<(), S
         p.stock_exceed = true;
         e.exceed = None;
     }
+    *e = std::mem::take(e).overlay(c.appearance.selection(t.grade));
     p.kart = Some(kart);
+    let selected_row = e.kart_item_id == Some(t.kart_item_id);
     e.kart_item_id = None;
-    if e.uses_explicit_build() {
+    if e.uses_explicit_build() || (selected_row && e.has_cosmetics() && !c.reset) {
         e.kart_item_id = Some(t.kart_item_id)
     }
     Ok(())
@@ -308,21 +315,65 @@ fn print_summary(kart: &str, t: &Tuning) {
 }
 
 pub fn execute(config: Option<&Path>, args: TuneArgs) -> Result<(), String> {
-    let cfg = ResolvedConfig::load(&active_config_path(config)?)?;
+    execute_with_profile(config, args, None)
+}
+
+pub(super) fn edit_appearance(
+    config: Option<&Path>,
+    path: PathBuf,
+    profile: Profile,
+    client: Option<PathBuf>,
+    region: Option<Region>,
+    appearance: Appearance,
+    bypass_param_confirm: bool,
+) -> Result<(), String> {
+    execute_with_profile(
+        config,
+        TuneArgs {
+            client,
+            region,
+            kart: None,
+            kart_item_id: None,
+            command: TuneCommand::Set {
+                path: Some(path),
+                changes: Changes {
+                    appearance,
+                    bypass_param_confirm,
+                    ..Default::default()
+                },
+                dry_run: false,
+            },
+        },
+        Some(profile),
+    )
+}
+
+fn execute_with_profile(
+    config: Option<&Path>,
+    args: TuneArgs,
+    edited: Option<Profile>,
+) -> Result<(), String> {
+    let config = active_config_path(config)?;
+    let cfg = ResolvedConfig::load(&config)?;
     let client = args.client.or(cfg.client).ok_or_else(no_client_error)?;
-    let (mut pack, catalog) =
-        RacePack::discover(&client, args.region.unwrap_or(cfg.region), &mut |_| {})?;
+    let region = args.region.unwrap_or(cfg.region);
+    let (mut pack, catalog) = RacePack::discover(&client, region, &mut |_| {})?;
     let path = match &args.command {
         TuneCommand::Set { path, .. } => path.as_ref().or(cfg.profile.as_ref()),
         TuneCommand::Show { .. } if args.kart.is_none() && args.kart_item_id.is_none() => {
             cfg.profile.as_ref()
         }
         _ => None,
+    }
+    .cloned();
+    let mut p = match edited {
+        Some(p) => p,
+        None => path
+            .as_ref()
+            .map(|p| Profile::load(p))
+            .transpose()?
+            .unwrap_or_default(),
     };
-    let mut p = path
-        .map(|p| Profile::load(p))
-        .transpose()?
-        .unwrap_or_default();
     let row = args.kart_item_id.or_else(|| {
         args.kart
             .is_none()
@@ -355,6 +406,7 @@ pub fn execute(config: Option<&Path>, args: TuneArgs) -> Result<(), String> {
         TuneCommand::Show { json, section } => {
             if !json && section.is_none() {
                 print_summary(&kart, &info);
+                println!("Appearance: use --section appearance for items by engine grade. Slot locks are checked on set.");
                 return Ok(());
             }
             let mut view = json!(info);
@@ -364,6 +416,9 @@ pub fn execute(config: Option<&Path>, args: TuneArgs) -> Result<(), String> {
                     "Requires complete explicit fields. The type table alone is insufficient."
                 );
             }
+            if section.as_deref() == Some("appearance") || section.is_none() {
+                view["appearance"] = Appearance::catalog(&mut pack, info.grade)?;
+            }
             if let Some(section) = section {
                 view.as_object_mut().unwrap().retain(|k, _| {
                     matches!(k.as_str(), "kart" | "kartItemId" | "grade")
@@ -371,7 +426,7 @@ pub fn execute(config: Option<&Path>, args: TuneArgs) -> Result<(), String> {
                             "skills" => matches!(k.as_str(), "skills" | "budgets"),
                             "tunes" => matches!(k.as_str(), "tunes" | "fixed" | "sockets"),
                             "exceed" => k.to_lowercase().contains("exceed"),
-                            _ => k == "parts",
+                            _ => k == &section,
                         }
                 });
             }
@@ -385,12 +440,25 @@ pub fn execute(config: Option<&Path>, args: TuneArgs) -> Result<(), String> {
             }
         }
         TuneCommand::Set {
-            ref changes,
+            mut changes,
             dry_run,
             ..
         } => {
-            let path = path.ok_or("provide a profile file or configure profile in YAML")?;
-            apply(&mut p, kart.clone(), &info, changes)?;
+            let path = path
+                .as_ref()
+                .ok_or("provide a profile file or configure profile in YAML")?;
+            changes.appearance.resolve(
+                &mut pack,
+                info.grade,
+                &config,
+                &client,
+                region,
+                changes.bypass_param_confirm,
+            )?;
+            if args.kart_item_id.is_some() {
+                p.equipment.kart_item_id = args.kart_item_id;
+            }
+            apply(&mut p, kart.clone(), &info, &changes)?;
             // Bootstrap without starting a recorder. A partial profile can still
             // be edited before its rider is chosen.
             let track = select_asset(&catalog, AssetKind::Track, cfg.track.as_deref(), &client)?;
@@ -411,7 +479,7 @@ pub fn execute(config: Option<&Path>, args: TuneArgs) -> Result<(), String> {
                 mode: cfg.mode,
                 ghost: openkart_runtime::GhostMode::Off,
             };
-            Race::load_from_pack(
+            let race = Race::load_from_pack(
                 pack,
                 &track,
                 &kart,
@@ -420,8 +488,18 @@ pub fn execute(config: Option<&Path>, args: TuneArgs) -> Result<(), String> {
                 Some(build),
                 None,
                 &mut |_| {},
-            )?
-            .into_headless_session()?;
+            )?;
+            let eligible = race.recording_disabled_reason().is_none();
+            race.into_headless_session()?;
+            eprintln!(
+                "Profile alone: official PB {}, {}",
+                if eligible { "eligible" } else { "disabled" },
+                if p.equipment.uses_explicit_build() {
+                    "requires --ghost off"
+                } else {
+                    "--ghost best allowed"
+                }
+            );
             if dry_run {
                 println!(
                     "{}",
@@ -497,6 +575,54 @@ mod tests {
         .unwrap();
         assert_eq!(p.equipment, original);
     }
+    #[test]
+    fn appearance_switches_categories_without_creating_a_performance_build() {
+        let mut p = Profile::default();
+        let mut t = Tuning {
+            grade: Some(8),
+            kart_item_id: 81,
+            tunes: vec![option(2, "alpha")],
+            sockets: 1,
+            ..Default::default()
+        };
+        let mut c = Changes {
+            appearance: Appearance {
+                tail_light: Some("41".into()),
+                wrap: Some("42".into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        apply(&mut p, "vehicle".into(), &t, &c).unwrap();
+        assert_eq!(p.equipment.parts_tail_lamp_id, Some(EquipmentItem::Id(41)));
+        assert_eq!(p.equipment.parts_coating_id, Some(EquipmentItem::Id(42)));
+        assert!(!p.equipment.uses_explicit_build());
+        assert!(p.equipment.kart_item_id.is_none());
+        t.grade = Some(9);
+        c.tunes = Some("alpha".into());
+        apply(&mut p, "vehicle".into(), &t, &c).unwrap();
+        assert!(p.equipment.parts_tail_lamp_id.is_none() && p.equipment.parts_coating_id.is_none());
+        assert!(p.equipment.uses_explicit_build());
+        assert_eq!(p.equipment.kart_item_id, Some(t.kart_item_id));
+        apply(
+            &mut p,
+            "vehicle".into(),
+            &t,
+            &Changes {
+                reset: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(!p.equipment.uses_explicit_build());
+        assert!(p.equipment.kart_item_id.is_none());
+        assert_eq!(
+            p.equipment.parts_tail_lamp12_id,
+            Some(EquipmentItem::Id(41))
+        );
+        assert_eq!(p.equipment.parts_coating12_id, Some(EquipmentItem::Id(42)));
+    }
+
     #[test]
     fn progression_derives_open_rows_pads_and_checks_budget() {
         let info = Tuning {

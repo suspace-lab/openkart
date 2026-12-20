@@ -46,7 +46,7 @@ pub struct Cli {
 pub enum Command {
     /// Run a race from the local pack
     Run(RunArgs),
-    /// Discover vehicle upgrades and edit a player profile
+    /// Inspect and edit vehicle performance and appearance
     Tune(tune::TuneArgs),
     /// Manage player profiles and preflight a race
     Profile {
@@ -145,6 +145,12 @@ pub struct RunArgs {
     /// JSON loadout. Performance builds require kartItemId and ghost mode off.
     #[arg(long, value_name = "PATH")]
     pub race_equipment: Option<PathBuf>,
+    #[command(flatten)]
+    pub appearance: Appearance,
+}
+
+#[derive(Default, Debug, PartialEq, Args)]
+pub struct Appearance {
     /// Skid mark item ID, localized name or keyword
     #[arg(long)]
     pub skid_mark: Option<String>,
@@ -157,6 +163,15 @@ pub struct RunArgs {
     /// Coating item ID, localized name or keyword
     #[arg(long)]
     pub wrap: Option<String>,
+    /// Kart and rider paint ID, localized name or keyword
+    #[arg(long)]
+    pub color: Option<String>,
+    /// Plate ID, localized name or keyword
+    #[arg(long)]
+    pub plate: Option<String>,
+    /// Kart decal ID, localized name or keyword
+    #[arg(long)]
+    pub decal: Option<String>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -440,7 +455,13 @@ fn run_race(config_flag: Option<&Path>, mut args: RunArgs, check: bool) -> Resul
     let antialiasing = request.video.antialiasing.ensure_supported()?;
     request.audio.ensure_supported()?;
     let client = request.client.clone().ok_or_else(no_client_error)?;
-    let prepared = params::prepare(&config_path, &client, &mut request, &mut args)?;
+    let prepared = params::prepare(
+        &config_path,
+        &client,
+        &mut request,
+        &mut args,
+        default_kart_row(&resolved, profile.as_ref()),
+    )?;
     let summary = if args.headless {
         let mut progress = |_: &str| {};
         let (race, share) = load_race(
@@ -504,6 +525,15 @@ fn run_race(config_flag: Option<&Path>, mut args: RunArgs, check: bool) -> Resul
     Ok(())
 }
 
+fn default_kart_row(config: &ResolvedConfig, profile: Option<&Profile>) -> Option<u16> {
+    match profile {
+        Some(p) if p.kart.is_some() || p.equipment.kart_item_id.is_some() => {
+            p.equipment.kart_item_id
+        }
+        _ => config.loadout.as_ref()?.default.kart_item_id,
+    }
+}
+
 fn load_race(
     prepared: Option<(RacePack, Catalog)>,
     request: &config::RunRequest,
@@ -533,14 +563,9 @@ fn load_race(
     let strict = profile.is_some();
     let empty = Profile::default();
     let player = profile.as_ref().unwrap_or(&empty);
-    let configured_kart = resolved
-        .loadout
-        .as_ref()
-        .and_then(|l| l.default.kart_item_id);
     let row = per_race
         .kart_item_id
-        .or(player.equipment.kart_item_id)
-        .or_else(|| player.kart.is_none().then_some(configured_kart).flatten());
+        .or_else(|| default_kart_row(resolved, profile.as_ref()));
     let kart = match (args.kart.as_ref(), row) {
         (None, Some(id)) => catalog.resolve_item(AssetKind::Kart, &EquipmentItem::Id(id))?,
         _ => select_required(
@@ -698,13 +723,9 @@ fn race_loadout(
     if profile.kart.is_some() && profile.equipment.kart_item_id.is_none() {
         base.kart_item_id = None;
     }
-    Ok(base.overlay(per_race).overlay(RaceEquipmentSelection {
-        skid_mark_id: args.skid_mark.clone().map(EquipmentItem::Name),
-        parts_booster_effect12_id: args.exhaust.clone().map(EquipmentItem::Name),
-        parts_tail_lamp_id: args.tail_light.clone().map(EquipmentItem::Name),
-        parts_coating_id: args.wrap.clone().map(EquipmentItem::Name),
-        ..Default::default()
-    }))
+    Ok(base
+        .overlay(per_race)
+        .overlay(args.appearance.selection(None)))
 }
 
 fn select_asset(
@@ -744,39 +765,54 @@ mod tests {
     fn cosmetic_loadout_uses_cli_then_json_then_kart_and_default_config() {
         let config_path = Path::new("config.yaml");
         let file = config::ConfigFile::parse(
-            "loadout:\n  default:\n    skidMarkId: 1\n    partsCoatingId: 17\n  byKart:\n    WhiteKnightXUN:\n      skidMarkId: 2\n      partsTailLampId: 2\n",
+            "loadout:\n  default:\n    skidMarkId: 1\n    partsCoatingId: 60004\n  byKart:\n    TestVehicle:\n      skidMarkId: 2\n      partsTailLampId: 2\n",
             config_path,
         ).unwrap();
         let resolved = ResolvedConfig::from_file(config_path, Some(&file)).unwrap();
-        let persistent = resolved.loadout.unwrap().for_kart("whiteKnightXUN").unwrap();
+        let persistent = resolved.loadout.unwrap().for_kart("testVehicle").unwrap();
         assert_eq!(persistent.skid_mark_id, Some(EquipmentItem::Id(2)));
-        let per_race = serde_json::from_str(r#"{"skidMarkId":"彩虹印迹","partsBoosterEffect12Id":26}"#).unwrap();
+        let per_race = serde_json::from_str(
+            r#"{"skidMarkId":"synthetic-stripe","partsBoosterEffect12Id":60003}"#,
+        )
+        .unwrap();
         let cli = Cli::try_parse_from(["openkart", "--skid-mark", "4"]).unwrap();
-        let final_selection = persistent.overlay(per_race).overlay(RaceEquipmentSelection {
-            skid_mark_id: cli.run.skid_mark.map(EquipmentItem::Name),
-            ..Default::default()
-        });
-        assert_eq!(final_selection.skid_mark_id, Some(EquipmentItem::Name("4".into())));
-        assert_eq!(final_selection.parts_booster_effect12_id, Some(EquipmentItem::Id(26)));
-        assert_eq!(final_selection.parts_tail_lamp_id, Some(EquipmentItem::Id(2)));
-        assert_eq!(final_selection.parts_coating_id, Some(EquipmentItem::Id(17)));
+        let final_selection = persistent
+            .overlay(per_race)
+            .overlay(cli.run.appearance.selection(None));
+        assert_eq!(
+            final_selection.skid_mark_id,
+            Some(EquipmentItem::Name("4".into()))
+        );
+        assert_eq!(
+            final_selection.parts_booster_effect12_id,
+            Some(EquipmentItem::Id(60003))
+        );
+        assert_eq!(
+            final_selection.parts_tail_lamp_id,
+            Some(EquipmentItem::Id(2))
+        );
+        assert_eq!(
+            final_selection.parts_coating_id,
+            Some(EquipmentItem::Id(60004))
+        );
         assert!(!final_selection.uses_explicit_build());
-        let mixed = final_selection.overlay(serde_json::from_str(r#"{"kartItemId":1636,"flyingPetId":60}"#).unwrap());
+        let mixed = final_selection
+            .overlay(serde_json::from_str(r#"{"kartItemId":60001,"flyingPetId":60002}"#).unwrap());
         assert!(mixed.uses_explicit_build());
         assert!(serde_json::from_str::<RaceEquipmentSelection>(r#"{"skidMarkIdd":1}"#).is_err());
 
         let manual = RaceEquipmentSelection {
-            parts_coating_id: Some(EquipmentItem::Id(17)),
+            parts_coating_id: Some(EquipmentItem::Id(60004)),
             ..Default::default()
         };
-        let classic = manual.clone().overlay(
-            serde_json::from_str(r#"{"classicCoatingSlot":2}"#).unwrap(),
-        );
+        let classic = manual
+            .clone()
+            .overlay(serde_json::from_str(r#"{"classicCoatingSlot":2}"#).unwrap());
         assert_eq!(classic.classic_coating_slot, Some(2));
         assert!(classic.parts_coating_id.is_none());
         let manual = classic.overlay(manual);
         assert!(manual.classic_coating_slot.is_none());
-        assert_eq!(manual.parts_coating_id, Some(EquipmentItem::Id(17)));
+        assert_eq!(manual.parts_coating_id, Some(EquipmentItem::Id(60004)));
     }
 
     #[test]
