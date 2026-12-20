@@ -1,6 +1,4 @@
 {
-  "main": "591e41fc0ae1346030ab6d5a657d8d46f4eff97a",
-  "sourceSha256": "3c2a4238cb3479af6d95c559ef9ac93479602c935e3d7fc88d1d18ededaa1aa5",
   "cases": [
     {
       "name": "glancing",
@@ -7261,8 +7259,5 @@
         "depth": 0.5629839301109314
       }
     }
-  ],
-  "geometrySourceSha256": "4285abfd69289023837de7ec16d7af1902c7e27a2b72432034524a7925ff0bfd",
-  "geometrySourceMain": "9afe6ce0bf83d8176e8afa8d3852afce1aaa4b52",
-  "sourceReview": "2026-11-12: original 82 geometry cases unchanged; current source additionally marks post-contact presentation and runs three impulse-free overlap passes."
+  ]
 }

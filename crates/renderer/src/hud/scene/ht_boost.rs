@@ -1,6 +1,5 @@
 //! P1243 HT BGP presentation on the existing HUD and scene owners.
-//! Source evidence is resources/native/p1243-boost-gauge.json (0x714c70,
-//! 0x6a2ea0 and 0x6a2cd0). Only the two mutable quads leave the static pool.
+//! Only the two mutable quads leave the static pool.
 use super::{camera, error, scene, with_scene, Config as HudConfig, Group};
 use crate::RuntimeError;
 use crate::world_scene;

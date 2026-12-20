@@ -132,7 +132,7 @@ impl Owner {
             };
         }
         if exam == "42" && !self.modern.license_traps_initialized {
-            // 48d2f0..48d3a4: four independent rand()%2 + 1 draws.
+            // Choose one of two actors independently for each trap.
             let mut actors = [0; 4];
             for actor in &mut actors {
                 *actor = choose!(d.pick(2)) + 1;

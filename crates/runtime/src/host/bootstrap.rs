@@ -1830,7 +1830,7 @@ fn kart_configuration_words(
     };
     // Reference single-player never enables `DRIFT_INFINITE_CHARGE` (`a[307]`):
     // `S4` and `Infinite` are authored via `driftMaxGauge = 1` (and
-    // `normalBoosterTime = 2e6` for `Infinite`), matching native-configuration.ts.
+    // `normalBoosterTime = 2e6` for `Infinite`).
     a[307] = 0.0;
     a[311] = if mapped["instantGaugeRechargeOnDepletion"]
         .as_bool()
@@ -2662,8 +2662,7 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
                 }
             }
         }
-        // Compact 9-float stride locals matching simulation/src/dynamic/mod.rs
-        // and reference native-track-capabilities.ts.
+        // Compact 9-float stride locals matching simulation/src/dynamic/mod.rs.
         let mut local = vec![0.0; total_moving * 25];
         let mut geometry = vec![0.0; total_moving * 18];
         let mut matrix_ids = Vec::with_capacity(total_moving);
@@ -3060,7 +3059,7 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
         });
 
         // Upload initial event state (domain 3, kind 7, 262 words), geometry
-        // (domain 3, kind 8), and active triangle count per native-track-capabilities.ts.
+        // (domain 3, kind 8), and active triangle count.
         let armed_initial = admission["armedInitial"].as_u64().unwrap_or(1) != 0;
         let rearm_anchor_initial = admission["rearmAnchorInitial"].as_u64();
         let mut event_state = [0.0; 262];

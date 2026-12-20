@@ -1,4 +1,4 @@
-//! main/9afe6ce OBB entry-side and overlap correction. Samples belong to Pairing.
+//! OBB entry-side and overlap correction. Samples belong to Pairing.
 use crate::{
     race_ai::{axis, f, V},
     scenario_ai::{overlap, PairBody},

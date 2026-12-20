@@ -4,8 +4,7 @@ use serde::{Deserialize, Serialize};
 
 pub const SIZE: f64 = 67.;
 pub const EQUIPMENT_SLOTS: [&str; 2] = ["goggle", "uniform"];
-// P872 CN RankList 0x4e22bc places the local row at 24, then
-// 0x9e1108 moves the panel -20. The dimensions come from 0x4e1f3f.
+// The CN layout places the local row at 24 and shifts its panel by -20.
 const CN_ROW_INSET: f64 = 24. - 20.;
 
 pub fn bounds(list: [f64; 4], layout: &DisplayLayout) -> [f64; 4] {

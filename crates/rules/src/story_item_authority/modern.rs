@@ -239,8 +239,7 @@ impl Owner {
         self.modern.ready.get(i).copied().unwrap_or(0.) <= self.now
     }
     fn consume_slot(&mut self) {
-        // P3563 RiderSchoolItemStage 0xcc45b3..0xcc45db skips the
-        // inventory pop when the lesson's nonLimitItem flag is set.
+        // Keep the item in inventory when the lesson's nonLimitItem flag is set.
         if self
             .config
             .license_exam
@@ -427,9 +426,8 @@ impl Owner {
             return Ok(NativeTask::emit(simple(StoryAction::Sync, local.position)));
         }
         if action == RequestAction::ChangeSchoolItem {
-            // PARITY-LOCK(p3563-school-19): runner 9 consumes the held item
-            // at 0xcc48ea, clears its single card at 0xcc491b, and issues
-            // the authored replacement from  at 0xcc4947.
+            // PARITY-LOCK(p3563-school-19): consume the held item, clear the
+            // single inventory card, and issue the lesson's configured replacement.
             let name = self
                 .config
                 .school_change_item()

@@ -1,9 +1,4 @@
 {
-  "sourceCommit": "8bc209772c85a482c19a55c13a9ed0cbda1a3746",
-  "sourceHashes": {
-    "engine/src/physics/kart-outputs.ts": "6d039ae2e7861f1fd7be015f486639722118d4327d8b5ccf24cb1806d6a12001",
-    "engine/src/physics/kart-changes.ts": "4ba38684f4117603662f2a8d9b2eb45983783a9377355d7502cfefa71b9885a9"
-  },
   "cases": [
     {
       "id": "hud-0",

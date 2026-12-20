@@ -66,7 +66,7 @@ pub fn update_gauge_pulse(
     Ok((next, alpha))
 }
 
-/// Boost gauge full animation controller from `boost-gauge-controller.ts`.
+/// Animation controller for a full boost gauge.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BoostGaugeController {
     pub pulse: GaugePulse,

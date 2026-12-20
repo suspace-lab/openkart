@@ -1,12 +1,7 @@
 {
   "version": "3563",
-  "runID": "aa3d89619f09482a9fb66b3a13c59b1f",
-  "sourceSHA256": "93f6b26f4b57cc8ad27c1794a959c7c242e0fdffd06e870438d488042e6c5a36",
-  "runtimeSHA256": "0143517de916485c1ca1042a436b94fedfcb4a9e47cb89d0e14dfc7f4a5b2c29",
-  "surveySHA256": "5b24cfefcf8f9e78607bc5de73fe7cfdc22791b5aa10b765e6e3af268dfec4ea",
   "itemId": 1636,
   "engineGrade": 9,
-  "scope": "Original finite instant acceptance/consumption/charge, charger activation/expiry, complete longitudinal force, dual classifier/stage/start/cancel/recovery, and collision recovery schedule/consumption. Explicit intermediate clocks, inputs, gauges, poses and counts; not natural full driving or native rendered acceptance.",
   "parameters": {
     "instAccelGaugeLength": 1040.0,
     "instAccelGaugeMinUsable": 208.0,
@@ -27,140 +22,6 @@
     "chargeInstAccelGaugeByWallAdded": 0.09000000357627869
   },
   "autoChargeLowSpeed": 110.0,
-  "spans": [
-    {
-      "address": "0xb48cb0",
-      "length": 564,
-      "name": "state-setter",
-      "sha256": "b9db61d305fa7be1625e2de87e8dab72243f6a23b7e911c8ef51c8e751b8fcb6"
-    },
-    {
-      "address": "0xb48510",
-      "length": 32,
-      "name": "forward-input-entry",
-      "sha256": "b5ad8bc345a9f768394502bf3903975246f47e53ade80b572b40e1f00181eae4"
-    },
-    {
-      "address": "0xb5ca90",
-      "length": 73,
-      "name": "instant-input",
-      "sha256": "49d235b1251f10ba634b1cb3b9b57bc962af370e1749f84240f6c8bdb7c2289c"
-    },
-    {
-      "address": "0xb5c870",
-      "length": 87,
-      "name": "instant-minimum",
-      "sha256": "ce59fa48833022c3bada6dcc1a8b5d531d04b34c843258524681dfbbc76992cc"
-    },
-    {
-      "address": "0xb5c400",
-      "length": 558,
-      "name": "instant-consumption",
-      "sha256": "27e320cee79dea59e5dbe0d4d559ed480cec85e4891a999d612c7283623cb978"
-    },
-    {
-      "address": "0xb5c630",
-      "length": 444,
-      "name": "instant-charge",
-      "sha256": "577e6557b9c3ae93459d77995ac026a9954537bbafe947e51e9f876ffd247711"
-    },
-    {
-      "address": "0xb4f901",
-      "length": 35,
-      "name": "consumption-before-charge",
-      "sha256": "fdbf77ff9b81de28c43eeee732136e67bdec396d24a7c8a6e77206e64db693c2"
-    },
-    {
-      "address": "0xb48e52",
-      "length": 146,
-      "name": "charger-accepted-state-suffix",
-      "sha256": "5fc6af6a3595ef3463d027011e20d953531a579584cc1bf504a733dbd60ca070"
-    },
-    {
-      "address": "0xb5d290",
-      "length": 193,
-      "name": "charger-activation",
-      "sha256": "cc3f35d4b92bc1acde3e2756cdc411f78886d9897b927785d4069d3850183718"
-    },
-    {
-      "address": "0xb5d380",
-      "length": 89,
-      "name": "charger-duration",
-      "sha256": "95d480ceee04fe6d453ae5323009ba0bee34db394e20a6d1fa8f07b129ff3e1e"
-    },
-    {
-      "address": "0xb5007b",
-      "length": 69,
-      "name": "charger-expiry",
-      "sha256": "ae5b0eaf5acdacfc47665124d4b06e5913c467787481ee02cccb90b2888bdd1e"
-    },
-    {
-      "address": "0x10689a0",
-      "length": 6,
-      "name": "frozen-clock",
-      "sha256": "895f1fe4c822a363926a072bf59a647866d343190ae1bf50fac1b4d8662445cb"
-    },
-    {
-      "address": "0xb53610",
-      "length": 2401,
-      "name": "longitudinal",
-      "sha256": "6eec72fbdb80a2de0687d114f27adfd1d44f2d940115b1fb6d05cfbeb05a0f4c"
-    },
-    {
-      "address": "0x714060",
-      "length": 20,
-      "name": "animation-slot",
-      "sha256": "1d44ee0508c45073593c02814d0bc1e3010f9299a74a60b3ae17554267027fbf"
-    },
-    {
-      "address": "0xb49340",
-      "length": 1597,
-      "sha256": "9f91011e98dc4d4c672393837410f80b9c5bdadd2c7ac3998635df7ace49e850",
-      "name": "dual-classifier"
-    },
-    {
-      "address": "0xc0b810",
-      "length": 800,
-      "sha256": "e0606020a8e1c97674732742404408de1b356615c0691731c7b511372c240f11",
-      "name": "stage-dual-eligibility"
-    },
-    {
-      "address": "0xb49130",
-      "length": 458,
-      "sha256": "9a403adff844d875bc57a30a57a2c4f12f2c522febe565ab1c119b1852be5ce4",
-      "name": "dual-start-gate"
-    },
-    {
-      "address": "0xc0bc9a",
-      "length": 209,
-      "sha256": "47ecb4d81483cfdf88972f0135aa907e5090bfe2929d4f6f5fbf3fb69554e1c2",
-      "name": "stage-accepted-dual-start"
-    },
-    {
-      "address": "0xc0b77b",
-      "length": 132,
-      "sha256": "6f5082a27c6e4b44732d3d8468c56b060d4984031557af9d6a3be277ab66b1e9",
-      "name": "stage-speed-cancel"
-    },
-    {
-      "address": "0xb5c200",
-      "length": 399,
-      "sha256": "b497ee0d0f2788afe526288d9a1ae459a64edba9d4f58e5b849bbc436d482d92",
-      "name": "collision-recovery-schedule"
-    },
-    {
-      "address": "0xb5c390",
-      "length": 112,
-      "sha256": "1f3e1506dbbbdecd503a3c4a8fbb8ae445e160562d49573549dc74392837dce7",
-      "name": "collision-recovery-begin"
-    },
-    {
-      "address": "0xb5fbc0",
-      "length": 47,
-      "sha256": "6530dad7e2c5a015823572514997e5a8f581ae19ae69b4b7ba61bd04f34dca60",
-      "name": "gauge-recovery-queue"
-    }
-  ],
   "acceptance": [
     {
       "length": 0,
@@ -5040,7 +4901,7 @@
       "steps": 3709
     }
   ],
-  "dualCapturedOptionAuto": true,
+  "dualOptionAuto": true,
   "dual": [
     {
       "state": 3,
@@ -5330,7 +5191,6 @@
       "remaining": 2175,
       "dualState": 5,
       "stageStart": {
-        "reached": true,
         "failure": null,
         "steps": 26093
       }
@@ -5385,7 +5245,6 @@
       "remaining": 2175,
       "dualState": 5,
       "stageStart": {
-        "reached": true,
         "failure": null,
         "steps": 26093
       }
@@ -5406,7 +5265,6 @@
       "remaining": 2125,
       "dualState": 5,
       "stageStart": {
-        "reached": true,
         "failure": null,
         "steps": 26087
       }
@@ -5461,7 +5319,6 @@
       "remaining": 2125,
       "dualState": 5,
       "stageStart": {
-        "reached": true,
         "failure": null,
         "steps": 26087
       }
@@ -5822,7 +5679,6 @@
       "remaining": 3052,
       "dualState": 5,
       "stageStart": {
-        "reached": true,
         "failure": null,
         "steps": 63876
       }
@@ -5877,7 +5733,6 @@
       "remaining": 3052,
       "dualState": 5,
       "stageStart": {
-        "reached": true,
         "failure": null,
         "steps": 63876
       }
@@ -5898,7 +5753,6 @@
       "remaining": 3002,
       "dualState": 5,
       "stageStart": {
-        "reached": true,
         "failure": null,
         "steps": 63876
       }
@@ -5953,7 +5807,6 @@
       "remaining": 3002,
       "dualState": 5,
       "stageStart": {
-        "reached": true,
         "failure": null,
         "steps": 63876
       }
@@ -6042,7 +5895,6 @@
       "classification": 7,
       "stageReady": true,
       "cancelSuffix": {
-        "reached": true,
         "failure": null,
         "steps": 2372
       }
@@ -6061,7 +5913,6 @@
       "classification": 3,
       "stageReady": false,
       "cancelSuffix": {
-        "reached": true,
         "failure": null,
         "steps": 2372
       }
@@ -6080,7 +5931,6 @@
       "classification": 7,
       "stageReady": true,
       "cancelSuffix": {
-        "reached": true,
         "failure": null,
         "steps": 2375
       }
@@ -6099,7 +5949,6 @@
       "classification": 3,
       "stageReady": false,
       "cancelSuffix": {
-        "reached": true,
         "failure": null,
         "steps": 2375
       }
@@ -8488,7 +8337,6 @@
     }
   ],
   "naturalInstant": {
-    "scope": "Six observed actual Web depletion/collision/recovery event pre-states copied explicitly to frozen original Modern consumers. Original code/callees unmodified, functions return; not native natural input, movement integration, geometry, full update or rendered native comparison. Captured capability coefficients retained.",
     "cases": [
       {
         "kind": "substep",
@@ -8663,7 +8511,6 @@
     ]
   },
   "v1": {
-    "scope": "Actual loaded Modern item metadata and complete dual eligibility. Gauge cases use frozen Adaptive object with explicitly configured V1 1440 numeric ability coefficients and intermediate input state, original consumers unmodified. Not a captured V1 vehicle or natural native driving.",
     "itemId": 1440,
     "engineGrade": 8,
     "parameters": {
@@ -8689,55 +8536,46 @@
     "metadata": [
       {
         "itemId": 1305,
-        "entry": "0xe806ad0",
         "engineGrade": 8,
         "dualEligible": true
       },
       {
         "itemId": 1310,
-        "entry": "0xe806c60",
         "engineGrade": 8,
         "dualEligible": true
       },
       {
         "itemId": 1311,
-        "entry": "0xe806cb0",
         "engineGrade": 8,
         "dualEligible": true
       },
       {
         "itemId": 1336,
-        "entry": "0xe78c090",
         "engineGrade": 8,
         "dualEligible": true
       },
       {
         "itemId": 1337,
-        "entry": "0xe78c0e0",
         "engineGrade": 8,
         "dualEligible": true
       },
       {
         "itemId": 1440,
-        "entry": "0xe78f8f8",
         "engineGrade": 8,
         "dualEligible": true
       },
       {
         "itemId": 1204,
-        "entry": "0xe803940",
         "engineGrade": 7,
         "dualEligible": true
       },
       {
         "itemId": 905,
-        "entry": "0xf4ef6e0",
         "engineGrade": 6,
         "dualEligible": false
       },
       {
         "itemId": 1636,
-        "entry": "0xe7ff870",
         "engineGrade": 9,
         "dualEligible": true
       }
@@ -8790,7 +8628,6 @@
     ]
   },
   "transformStateMatrix": {
-    "scope": "Complete target-version original longitudinal force owner, declared state, original getter-verified uint32 animation slot, sequence availability=true, transform switch and local40m/s. Start acceleration uses the original selected transform/non-transform field. No native animation progression, natural trajectory or geometry replay.",
     "cases": [
       {
         "state": 0,
@@ -9995,47 +9832,6 @@
     ]
   },
   "teamGauge": {
-    "runID": "aa3d89619f09482a9fb66b3a13c59b1f",
-    "surveySHA256": "5b24cfefcf8f9e78607bc5de73fe7cfdc22791b5aa10b765e6e3af268dfec4ea",
-    "scope": "Declared slot values on retained TimeAttackInterface base-layout objects. SpeedTeamGameInterface conversion method invoked directly, not via unsupported TimeAttackInterface virtual+64; no vtable patch. GameStage queue fields are explicit memory fixtures, not an actual team-mode capture. Full start, actual AdaptiveGenFlatGaugeCont update and original unlock are separately called; first HUD tick declared equal to full-start time10000. No complete GameStage full-update virtual dispatch or native V1 HUD object.",
-    "spans": [
-      {
-        "name": "enqueue-target",
-        "address": "0xc370c0",
-        "length": 31,
-        "sha256": "5c38175ea51874543eb6d471f51fabc326b6159d6b21bb71265610ed18c14e80"
-      },
-      {
-        "name": "queue-update",
-        "address": "0xc370e0",
-        "length": 410,
-        "sha256": "06260b1581058bab595a3295c3c5ae1e4d2cfb842f01dce15a5ca3d7dd28f548"
-      },
-      {
-        "name": "slot-conversion",
-        "address": "0xc358c0",
-        "length": 258,
-        "sha256": "461461cefcbdb34591010b934b1ff40be9654efada02ad18aac2a7a9a6854f9c"
-      },
-      {
-        "name": "full-start",
-        "address": "0xc357d0",
-        "length": 234,
-        "sha256": "b3f80603338c66434427ac2dce2dc52575275ff58c6aaa1fea963ea83b7bbe6f"
-      },
-      {
-        "name": "unlock",
-        "address": "0xc35a40",
-        "length": 382,
-        "sha256": "92f42ccf973f757a3b59b7d3c45e1c7d5c9246180afe2f8da80707d2355d451f"
-      },
-      {
-        "name": "actual-xun-gauge-update",
-        "address": "0x7a8f30",
-        "length": 768,
-        "sha256": "61f0b42a837edbbafa2199cac5952b963a712f11fb3e28780225e760030a5864"
-      }
-    ],
     "queue": [
       {
         "name": "queue",

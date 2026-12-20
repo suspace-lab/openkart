@@ -1,8 +1,7 @@
 //! P1141 `TuneGroup 101..120` item abilities for the story authority.
 //!
-//! The rule table is authored once in `src/domain/tuning/item-abilities.ts` and
-//! reaches this engine through the shared `rules.enchant` payload, the same table
-//! the Go multiplayer authority consumes. Numeric `item`/`gain` values are the
+//! The shared `rules.enchant` payload supplies the same rule table to this engine
+//! and the Go multiplayer authority. Numeric `item`/`gain` values are the
 //! shared P872 item ids; `-1` marks a P1141-only item this table cannot act on.
 //!
 //! Draw discipline: for each matching effect, exactly one `pick(100)` is

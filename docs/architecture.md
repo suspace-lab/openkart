@@ -135,10 +135,9 @@ Race bootstrap passes the resolved vehicle's collision balances and supported
 draft parameters to the native driving owners. The legacy Web kart-pair
 consumer uses the ordinary balance when the charger value is 1, even during
 charger activation. Draft stays at 1 until a true peer trail triggers a burst.
-P2626's follow classifier, timer, and force function are at `0x926930`, `0x933e00`,
-and `0x937d80`. Their P3563 counterparts are at `0xb401d0`, `0xb4eac0`, and
-`0xb53610`. P2626 also checks the vehicle's `draftTick` in its independent
-speed-charge consumer `0x9355b0`. The desktop time trial still uses playback-only
+P2626 and P3563 each have a follow classifier, timer, and force calculation.
+P2626 also checks the vehicle's `draftTick` independently when charging the
+speed gauge. The desktop time trial still uses playback-only
 KSV ghosts. Live peer supply for contact and tailwind is part of multiplayer.
 
 Determinism is treated as an invariant rather than an implementation detail:

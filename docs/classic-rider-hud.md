@@ -3,8 +3,7 @@
 The P872 `rankboard` contains `myrank` at `(0, 0, 63, 50)` and `ranklist`
 at `(0, 55, 200, 500)`, relative to the board's `(30, 80)` origin. The local
 row uses a `67 × 67` portrait at `ranklist.x + 4, ranklist.y`. The `4` comes
-from the P872 CN local-rank base of `24` and portrait inset of `-20`, also
-recorded in Web's `tools/race-rank-layout.mjs` at `f3d21db4`.
+from the P872 CN local-rank base of `24` and portrait inset of `-20`.
 
 Desktop builds a live character actor from the race driver's resolved model,
 animation and already-painted suit and face textures. `--character` selects

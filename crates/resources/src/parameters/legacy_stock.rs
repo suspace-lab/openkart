@@ -109,8 +109,7 @@ impl P872Stock {
 static EMBEDDED_P872: OnceLock<Result<P872Stock>> = OnceLock::new();
 
 fn embedded_p872() -> Result<&'static P872Stock> {
-    // Source values verified against webkart-retro d98c1749's
-    // engine/resources/src/parameters/p872_time_attack_stock.json.
+    // Values follow the stock configuration for this release.
     EMBEDDED_P872
         .get_or_init(|| P872Stock::parse(include_bytes!("p872_time_attack_stock.json")))
         .as_ref()
@@ -199,8 +198,7 @@ static LEGACY_STOCK: OnceLock<Result<LegacyStockFile>> = OnceLock::new();
 static P2626_STOCK: OnceLock<Result<LegacyStockTable>> = OnceLock::new();
 
 fn legacy_stock() -> Result<&'static LegacyStockFile> {
-    // Source values verified against webkart-retro d98c1749's
-    // engine/resources/src/parameters/legacy_time_attack.json.
+    // Values follow the stock configuration for this release.
     LEGACY_STOCK
         .get_or_init(|| {
             let tables: LegacyStockFile =
@@ -215,8 +213,7 @@ fn legacy_stock() -> Result<&'static LegacyStockFile> {
 }
 
 fn p2626_stock() -> Result<&'static LegacyStockTable> {
-    // Source values verified against webkart-retro d98c1749's
-    // engine/resources/src/parameters/p2626_stock.json.
+    // Values follow the stock configuration for this release.
     P2626_STOCK
         .get_or_init(|| {
             let table: LegacyStockTable = serde_json::from_str(include_str!("p2626_stock.json"))

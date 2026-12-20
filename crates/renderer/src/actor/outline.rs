@@ -20,10 +20,10 @@ mod tests {
     use super::*;
     #[test]
     fn closed_item_outline_matches_the_p872_seam() {
-        let evidence: serde_json::Value =
+        let data: serde_json::Value =
             serde_json::from_str(include_str!("../../tests/fixtures/classic-item-visuals.json"))
                 .unwrap();
-        let fixture = &evidence["devil"]["offlineWidthReview"]["closedTriangle"];
+        let fixture = &data["closedTriangle"];
         let points: Vec<[f64; 4]> = serde_json::from_value(fixture["points"].clone()).unwrap();
         let expected: Vec<[f64; 5]> =
             serde_json::from_value(fixture["nativeVertices"].clone()).unwrap();

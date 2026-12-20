@@ -1510,7 +1510,7 @@ pub fn access(
                     return Err("Raw scene local pose shape");
                 }
                 // ReEnchant sets each root's scale before the next hierarchy
-                // update (P1141 0x9dbc39). The root pose belongs to this scene
+                // update. The root pose belongs to this scene
                 // instance. Its descendants still sample their authored PRS.
                 with_scene_owner(world, scene, |instance| {
                     let pose = core::ScenePose::Local(values[4..20].try_into().unwrap());

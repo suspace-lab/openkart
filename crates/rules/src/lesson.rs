@@ -54,15 +54,15 @@ impl LicenseObjective {
             }
             LicenseObjectiveCriterion::MagnetUse => observation.magnet_used,
             // PARITY-LOCK(p3563-school-09): runner 7 latches the local
-            // shield hit at 0xcc0777 and reads it on route completion.
+            // shield hit and reads it on route completion.
             LicenseObjectiveCriterion::ShieldDefense => observation.shield_blocked,
             LicenseObjectiveCriterion::DevilEncounter => observation.devil_encountered,
             LicenseObjectiveCriterion::WaterSequence => observation.water_sequence_entered,
             // PARITY-LOCK(p3563-school-06): runner 22 latches an accepted
-            // inventory boost at 0xcc6dd6. The finish gate reads it at 0xcc99c2.
+            // inventory boost and checks the flag at route finish.
             LicenseObjectiveCriterion::SpeedBoosterUse => observation.speed_booster_used,
             // PARITY-LOCK(p3563-school-08): runner 8 records a permitted
-            // slot change at 0xcca383 and checks the flag at route finish.
+            // slot change and checks the flag at route finish.
             LicenseObjectiveCriterion::SlotReorder => observation.slots_reordered,
             LicenseObjectiveCriterion::ItemChange => observation.item_changed,
             LicenseObjectiveCriterion::Goals => observation.goals_met,
@@ -207,9 +207,9 @@ impl Lesson {
                 }
             }
             3 | 6 | 9 | 12 => {
-                // PARITY-LOCK(p3563-lesson-cues): 0xcc66bf, 0xcc6857,
-                // 0xcc69ea and 0xcc6b97 release motion strictly after 3000 ms
-                // and reset the 2000 ms sustained-input clock on that frame.
+                // PARITY-LOCK(p3563-lesson-cues): these cues release modern lesson
+                // motion strictly after 3000 ms and reset the 2000 ms
+                // sustained-input clock on that frame.
                 let second_prompt = self.profile == LessonProfile::Classic;
                 if elapsed(if second_prompt { 1000 } else { 3000 }) {
                     advance = true;

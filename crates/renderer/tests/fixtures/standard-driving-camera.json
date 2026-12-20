@@ -1,60 +1,11 @@
 {
   "version": "2626",
-  "runID": "e1b4ec5f6c99420fa4d4fa429dd0b7e2",
-  "sourceSHA256": "96f90cb13edccff9076abce478a510ada99511f41bb78858169f9e9a57637e26",
-  "runtimeSHA256": "cce48184c6a2968286e47be02a5478a4af6b94cdd5bd85804c7f0582b48e6b81",
-  "surveySHA256": "59b73748c0ba52b0b1144826ab04b5dc58514a0ce70fef444b4677ed805de3ad",
-  "capturedResolution": {
+  "resolution": {
     "width": 1024,
     "height": 768,
     "heightWidthRatio": 0.75,
     "stageCachedFov": 45.0000114440918
   },
-  "scope": "Actual same-pause stage Drive selection, complete Drive/final projection; original ReKart integer animation-slot fixture verified with getter0x84b250. Explicit resolution/state/time/slot, not natural settings/animation/whole driving.",
-  "spans": [
-    {
-      "address": "0xa5d23d",
-      "length": 56,
-      "sha256": "8b91d08c9cef6726d17a9504a2c8ed93b291f4b0d24e7a1146ffaea6bd1538d5",
-      "purpose": "actual stage Drive selection and binder"
-    },
-    {
-      "address": "0x968280",
-      "length": 8960,
-      "sha256": "8236a279d8f7a540944f1155391a489ec0edd5ca11572d0ddf2bb862883a6ae7",
-      "purpose": "Drive update and adjacent boundary"
-    },
-    {
-      "address": "0x9d7f1c",
-      "length": 88,
-      "sha256": "310cd38b97f0baa2b43d0439012d4582b1589f4465ae4bdbb6faff90e087b9f2",
-      "purpose": "actual race projection caller"
-    },
-    {
-      "address": "0xd9a6d0",
-      "length": 576,
-      "sha256": "4256fd4f276760eab454a808bde930525a807d26fe30790c613272133bc2b99a",
-      "purpose": "complete projection setter"
-    },
-    {
-      "address": "0x712630",
-      "length": 17,
-      "sha256": "fbad69bb3594264af7e144f7224e4562b2ad609a9a1b18e252139f024fd4291e",
-      "purpose": "height/width ratio getter"
-    },
-    {
-      "address": "0x6bfc20",
-      "length": 140,
-      "sha256": "1920f71bcd1789aafb3d164df05ec859ad60fe0bbef4b89713f1ae60dd2bd707",
-      "purpose": "active and route FOV predicates"
-    },
-    {
-      "address": "0x84b250",
-      "length": 20,
-      "sha256": "713eac4c8143b39572137e5a1ea07373d30edd99c1148e80d2378f8e10148ebf",
-      "purpose": "actual ReKart integer animation-slot getter"
-    }
-  ],
   "cases": [
     {
       "width": 1024,
@@ -1070,16 +1021,5 @@
         }
       ]
     }
-  ],
-  "animationInput": {
-    "member": "ReKart",
-    "storage": "uint32",
-    "getter": "0x84b250",
-    "report": {
-      "path": ".local/native-capture/2626/e1b4ec5f6c99420fa4d4fa429dd0b7e2/offline-camera-slots-v1/native-camera-slots.json",
-      "bytes": 256689,
-      "sha256": "82559c368d5cf3c88b8d4744146d0314514b05e5ef178ee080b518d2630b6133"
-    },
-    "supersedes": "The retained offline-driving-review-v1 experiment wrote  float; that is not animation-slot evidence."
-  }
+  ]
 }
