@@ -41,82 +41,46 @@ fn shown_value(output: &Output) -> serde_yaml::Value {
 
 #[test]
 #[ignore = "requires a desktop GPU and OPENKART_TEST_P3563_DATA"]
-fn desktop_best_ghost_records_and_replays_with_cosmetics() {
-    use openkart_runtime::{
-        host::ghost::{load_best_file, CompetitionIdentity},
-        RaceMode, SpeedGrade,
-    };
+fn desktop_capture_ignores_legacy_scripts_and_leaves_records_untouched() {
     let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
-    let temp = TempDir::new("desktop-best-ghost");
-    let store = temp.path().join("ghosts");
-    let best_path =
-        CompetitionIdentity::new("p3553", "village_R01", SpeedGrade::Standard, 2, RaceMode::TimeAttack)
-            .with_driving_rules(openkart_runtime::Era::Auto)
-            .path_in(&store)
-            .unwrap();
-    let capture = |name, ticks, finish_tick| {
-        let image = temp.path().join(name);
-        let mut command = Command::new(env!("CARGO_BIN_EXE_openkart"));
-        command
+    let temp = TempDir::new("single-capture");
+    let root = temp.path();
+    let output = root.join("output");
+    let store = root.join("records");
+    fs::create_dir(&output).unwrap();
+    fs::create_dir(&store).unwrap();
+    fs::write(store.join("sentinel"), b"unchanged").unwrap();
+    let capture = |client: &OsStr, name: &str| {
+        Command::new(env!("CARGO_BIN_EXE_openkart"))
+            .current_dir(root)
             .arg("--config")
-            .arg(temp.path().join("config.yaml"))
+            .arg(root.join("config.yaml"))
             .args(["run", "--client"])
-            .arg(&data)
-            .args([
-                "--region",
-                "cn",
-                "--track",
-                "village_R01",
-                "--kart",
-                "whiteKnightXUN",
-                "--character",
-                "bazzi",
-                "--skid-mark",
-                "3",
-                "--exhaust",
-                "26",
-                "--tail-light",
-                "partsTailLamp12:2",
-                "--wrap",
-                "partsCoating12:17",
-                "--ghost",
-                "best",
-                "--windowed",
-                "--screenshot",
-            ])
-            .arg(&image)
+            .arg(client)
+            .args(["--windowed", "--screenshot"])
+            .arg(output.join(name))
             .env("OPENKART_GHOST_DIR", &store)
-            .env("OPENKART_CAPTURE_TICKS", ticks)
-            .env("OPENKART_CAPTURE_FORWARD", "187")
-            .env_remove("OPENKART_CAPTURE_FINISH");
-        if let Some(tick) = finish_tick {
-            command.env("OPENKART_CAPTURE_FINISH", tick);
-        }
-        let output = command.output().unwrap();
-        assert_ok(&output);
-        assert!(image.metadata().unwrap().len() > 0);
-        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
+            .env("OPENKART_CAPTURE_LOADING_STAGES", "1")
+            .env("OPENKART_CAPTURE_TICKS", "800")
+            .env("OPENKART_CAPTURE_FINISH", "500")
+            .env("OPENKART_CAPTURE_DISPLAY_FAULT", "invalid")
+            .output()
+            .unwrap()
     };
-
-    let first = capture("first.png", "810", Some("790"));
-    assert_eq!(first["new_record"], true);
-    assert_eq!(first["ghost_status"], "saved new best record and ghost");
-    assert!(first["best_ms"].as_u64().is_some_and(|ms| ms > 0));
-    let mut first_ghost = load_best_file(&best_path).unwrap().unwrap();
-    assert_eq!(first_ghost.info()["players"][0]["equipment"]["startSlot"], 0);
-    let first_start = first_ghost.sample(0.).unwrap().position;
-
-    let faster = capture("faster.png", "760", Some("740"));
-    assert_eq!(faster["ghost_status"], "saved new best record and ghost");
-    let mut faster_ghost = load_best_file(&best_path).unwrap().unwrap();
-    assert_eq!(faster_ghost.info()["players"][0]["equipment"]["startSlot"], 1);
-    let faster_start = faster_ghost.sample(0.).unwrap().position;
-    assert!((faster_start[0] - first_start[0] - 2.).abs() < 0.05);
-
-    let replay = capture("replay.png", "510", None);
-    assert_eq!(replay["ghost_status"], "loaded local best ghost");
-    assert_eq!(replay["best_ms"], faster["best_ms"]);
-    assert!(replay["elapsed_ms"].as_u64().is_some_and(|ms| ms > 0));
+    let first = capture(&data, "frame.png");
+    assert_ok(&first);
+    let summary: serde_json::Value = serde_json::from_slice(&first.stdout).unwrap();
+    assert_eq!(summary["new_record"], false);
+    assert_eq!(summary["ticks"], 0);
+    let image = fs::read(output.join("frame.png")).unwrap();
+    assert!(image.starts_with(b"\x89PNG"));
+    assert!(!capture(&data, "frame.png").status.success());
+    assert!(!capture(OsStr::new("missing"), "bad.png").status.success());
+    assert_eq!(fs::read(output.join("frame.png")).unwrap(), image);
+    assert_eq!(fs::read_dir(&output).unwrap().count(), 1);
+    assert_eq!(fs::read_dir(&store).unwrap().count(), 1);
+    assert_eq!(fs::read(store.join("sentinel")).unwrap(), b"unchanged");
+    assert_eq!(fs::read_dir(root).unwrap().count(), 2);
 }
 
 #[test]
@@ -548,6 +512,8 @@ fn run_accepts_native_audio_smaa_and_best_ghost_and_rejects_invalid_inputs() {
         best_cfg.as_os_str(),
         OsStr::new("--ghost"),
         OsStr::new("best"),
+        OsStr::new("--records"),
+        OsStr::new("local"),
         OsStr::new("--headless"),
     ]);
     assert!(!best_run.status.success());

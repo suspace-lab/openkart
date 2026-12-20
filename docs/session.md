@@ -22,10 +22,13 @@ python3 examples/session.py "$OPENKART" --client "$PACK" --region "$REGION" \
 ```
 
 Remove `--headless --ticks 400` for a window. Import `watch(binary, args, on_event)`
-to receive events in your own callback. The example disables prompts and inherits
-stdout. It supplies a temporary config path and record directory unless you
-provide `--config` and `OPENKART_GHOST_DIR` respectively. Set the latter to
-keep records.
+to receive events in your own callback. The example concurrently drains both
+standard streams and events, isolates the record directory, and defaults to
+`--records off`. It uses a temporary config unless given `--config`. Pass
+`--records local --records-dir DIR` for explicit storage. A callback or protocol
+failure is reported separately from the child exit code. The default timeout
+is six hours. Timeout leaves the game running. Lifecycle needs only the session
+major version. Drive also requires a compatible driving schema.
 
 | Use case | Interface | Scope |
 |---|---|---|
@@ -49,7 +52,18 @@ keep records.
    and summary for the race result.
 
 Every record includes `schema=openkart.session/1`, `type`, `sessionId` (child PID
-scoped to this launch), `seq` (consecutive from zero) and `episode` (initially zero).
+scoped to this launch), `seq` (consecutive from zero) and host-stamped `episode` (initially zero) and `simMs`.
+Both retry paths reset the episode counters. `end.hostCalls` counts driving
+calls, including the initial frame and same-time input. `episodeAdvances`
+counts increases in simulation time after the initial frame. A one-tick
+headless race reports one call and zero advances at 0 ms. Finish animations
+do not count. The simulation clock may continue across retries.
+
+`end` gets the last episode independently of the sample queue. Check
+`observationComplete`, `observationReason` (null, `queueFull` or `engineRead`)
+and cumulative `coalescedSteps` (ordinary samples skipped by timing or backlog).
+`summaryWritten=false` with a successful race outcome indicates failed stdout
+delivery. Check the exit code and records before retrying.
 
 | Event | Meaning |
 |---|---|

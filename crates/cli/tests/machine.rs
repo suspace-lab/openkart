@@ -70,10 +70,22 @@ fn offline_index_and_implemented_leaf_schemas_only() {
                 json!(openkart_runtime::Era::ALL)
             );
         }
-        if matches!(path, "run" | "profile.check") {
+        if matches!(path, "run" | "session" | "profile.check") {
             let flags = leaf["flags"].as_array().unwrap();
+            assert_eq!(
+                flags.iter().any(|f| f["name"] == "--screenshot"),
+                path == "run"
+            );
+            assert_eq!(
+                flags.iter().any(|f| f["name"] == "--ticks"),
+                path != "profile.check"
+            );
             let era = flags.iter().find(|f| f["name"] == "--era").unwrap();
             assert_eq!(era["default"], "auto");
+            assert_eq!(
+                era["acceptedAliases"],
+                json!({"evolution":"wide-pack","evolution-plus":"wide","adaptive":"dual"})
+            );
             assert_eq!(
                 era["enum"],
                 json!([
@@ -224,12 +236,30 @@ fn errors_are_structured_even_before_dispatch() {
     }
 }
 
+fn normalized_usage(help: &str) -> String {
+    help.replace("Usage: openkart.exe", "Usage: openkart")
+}
+
+#[test]
+fn windows_usage_retains_subcommands() {
+    use clap::CommandFactory;
+    let mut cli = openkart_cli::Cli::command().bin_name("openkart.exe");
+    cli.build();
+    let help = cli
+        .find_subcommand_mut("session")
+        .unwrap()
+        .render_long_help()
+        .to_string();
+    assert!(help.contains("Usage: openkart.exe session"));
+    assert!(normalized_usage(&help).contains("Usage: openkart session"));
+}
+
 #[test]
 fn era_help_is_optional_and_bilingual() {
     let dir = tempfile::tempdir().unwrap();
     let binary = Path::new(env!("CARGO_BIN_EXE_openkart"));
-    let usage = format!("Usage: {}", binary.file_name().unwrap().to_string_lossy());
-    for command in [&[][..], &["run"], &["profile", "check"]] {
+    let usage = "Usage: openkart";
+    for command in [&[][..], &["run"], &["session"], &["profile", "check"]] {
         let result = Command::new(binary)
             .env("OPENKART_CONFIG", dir.path().join("config.yaml"))
             .env("OPENKART_GHOST_DIR", dir.path().join("records"))
@@ -239,7 +269,7 @@ fn era_help_is_optional_and_bilingual() {
             .unwrap();
         assert!(result.status.success());
         let text = String::from_utf8(result.stdout).unwrap();
-        assert!(text.contains(&usage));
+        assert!(normalized_usage(&text).contains(usage));
         let advanced = text.split_once("Advanced overrides:").unwrap().1;
         for phrase in ["--era", "auto by speed", "高级选项", "wide-pack", "dual"] {
             assert!(advanced.contains(phrase), "{text}");
@@ -252,10 +282,6 @@ fn file_leaf_flags_effects_and_bilingual_help_match_the_parser() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let binary = Path::new(env!("CARGO_BIN_EXE_openkart"));
-    let usage = format!(
-        "Usage: {} api",
-        binary.file_name().unwrap().to_string_lossy()
-    );
     for (name, flags, reads, writes) in [
         ("config.read", "--config", "config", ""),
         (
@@ -296,7 +322,10 @@ fn file_leaf_flags_effects_and_bilingual_help_match_the_parser() {
             .unwrap();
         assert!(help.status.success() && help.stderr.is_empty());
         let text = String::from_utf8(help.stdout).unwrap();
-        assert!(text.contains(&usage), "{text}");
+        assert!(
+            normalized_usage(&text).contains("Usage: openkart api"),
+            "{text}"
+        );
         assert!(text.contains("离线机器接口"), "{text}");
         args.push("--json");
         assert_eq!(leaf, invoke(root, &args, 0));

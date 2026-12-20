@@ -1,4 +1,5 @@
 //! Exercises the real desktop renderer and both rider controllers on local packs.
+#![cfg(feature = "capture-fixtures")]
 use std::process::Command;
 #[path = "support/clock.rs"]
 mod clock;
@@ -53,7 +54,7 @@ fn render_motion_transitions_and_reset_on_both_packs() {
                 "--mode",
                 "infinite-boost",
                 "--windowed",
-                "--screenshot",
+                "--fixture-capture",
             ])
             .arg(&image)
             .env("OPENKART_CAPTURE_TICKS", capture_tick(555).to_string())

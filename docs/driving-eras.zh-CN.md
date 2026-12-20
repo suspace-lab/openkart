@@ -16,7 +16,7 @@
 
 ## 高级对照选项
 
-想在同车同速下比较两个时代，可先运行 `openkart run --speed s1`，再运行 `openkart run --speed s1 --era modern`。显式指定的时代优先于上表。也可以在 `profile check` 后传 `--era`，或简写为 `openkart --era modern`。
+想在同车同速下比较两个时代，可先运行 `openkart run --speed s1`，再运行 `openkart run --speed s1 --era modern`。显式指定的时代优先于上表。也可以在 `session` 或 `profile check` 后传 `--era`，或简写为 `openkart --era modern`。
 
 | 时代 | 操控与镜头 | 原装参数来源 |
 | --- | --- | --- |
@@ -35,3 +35,5 @@
 个人最佳纪录和最佳幽灵按**生效时代**存放。同速且其他比赛条件相同时，`auto` 与对应的显式时代共用纪录。S1–S3 沿用原有的 `peak` 目录。其余档位的规则可能与 `peak` 不同，分别使用 `modern` 或 `origin` 目录。用 `--era peak` 可访问这些档位过去的纪录。已有目录名保持不变。即使某辆车在两个时代手感相同，不同规则的成绩仍分开保存。
 
 比赛摘要显示生效时代。`profile check` 的 `race.era` 和分享码保留**所选策略**。分享的 `auto` 会跟随新的 `--speed`，固定时代则保持不变。用 `--era auto` 可恢复按速度档选择。没有时代字段的旧分享码仍按 `peak` 运行。
+
+命令行和分享码仍接受旧输入 `evolution`、`evolution-plus`、`adaptive`，依次输出 `wide-pack`、`wide`、`dual`。Rust 构造器和 RL v1 仍默认使用 `peak`。

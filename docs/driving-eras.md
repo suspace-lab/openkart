@@ -22,7 +22,7 @@ selects the era.
 
 To compare the same kart and speed across eras, run `openkart run --speed s1`
 and then `openkart run --speed s1 --era modern`. An explicit era overrides the
-table above. You can also use `--era` after `profile check` or in the shorthand
+table above. You can also use `--era` after `session` or `profile check` or in the shorthand
 `openkart --era modern`.
 
 | Era | Handling and camera | Stock parameters |
@@ -52,3 +52,5 @@ The race summary reports the effective era. The `race.era` field from
 `profile check` and the share token preserve the **selection**. A shared `auto`
 follows a new `--speed`, while a fixed era stays fixed. Pass `--era auto` to
 restore speed-based selection. Older tokens without an era retain `peak`.
+
+CLI and share inputs still accept `evolution`, `evolution-plus` and `adaptive`. Output uses `wide-pack`, `wide` and `dual` respectively. Rust constructors and RL v1 keep `peak` as their default.

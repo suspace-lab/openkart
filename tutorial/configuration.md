@@ -338,6 +338,12 @@ Ghost playback samples the recorded pose, transform, wheel steering/spin, and
 animation state at the current race `elapsed_ms` each tick. `--ghost off`
 disables any ghost value set in a config file for that run.
 
+Use `--records off` to disable all local best reads and writes. This conflicts
+with `--ghost best`. Desktop play defaults to `--records local` even with
+`--ghost off`. Scripts and screenshots default to `off` and only read records
+when explicitly given `local`. Set `--records-dir DIR` to override
+`OPENKART_GHOST_DIR` for one race.
+
 ## Why laps are not in `config.yaml`
 
 Lap counts are intentionally **not** part of the YAML schema. Every track asset

@@ -37,6 +37,9 @@ openkart --version
 
 A session needs an [event pipe](session.md), a [GPU preview endpoint](preview.md)
 or both. The preview requires a window. Each output uses its own transport.
+Session accepts the same race options as `run` except `--screenshot`.
+`profile check` rejects `--headless`, `--ticks` and `--screenshot`. It predicts
+PB eligibility by race rules without opening local records.
 
 For player commands, `--config <PATH>` is a global option and may appear before or after a
 subcommand. `openkart` with no arguments prints help and exits with the clap
@@ -58,7 +61,7 @@ Read the [stream and error rules](#offline-machine-protocol) below.
 
 - `pack` opens the pack once. The resulting `openkart.catalog-pack/1` has
   `region`, `catalogRevision`, `speeds`, `defaultSpeed`, desktop solo `modes`,
-  public `eras` and unfiltered `counts` by kind and equipment category.
+  public `eras`, `defaultEra`, `eraBySpeed`, `acceptedAliases` and unfiltered `counts` by kind and equipment category.
   Empty speeds have a null default. A listed era may still need additional
   resources. Race compatibility depends on the actual combination.
 - `list` returns `openkart.catalog-list/1`. Choose `tracks`, `karts`, `characters`
@@ -166,8 +169,9 @@ timestamp.
 
 For updates, pass the preview's `revision` as `--if-revision`. Any byte
 change, even whitespace, can invalidate it. A stale revision fails before
-the no-op check. Cooperating updates take a sibling lock, reread the file
-and replace it atomically. External editors can bypass the lock. On conflict
+the no-op check. Cooperating updates lock the file, verify its identity and
+original bytes, then atomically replace it. Locks are released on process exit.
+A busy file reports `busy`. A changed file reports `stale_revision`. External editors can bypass the lock. On conflict
 or lost output, reread and review before trying again.
 
 On success, read one JSON value from stdout. On failure, stdout is empty
@@ -183,7 +187,7 @@ The index lists these categories in exit-code order.
 | 2 | Invalid arguments | `usage` |
 | 3 | Missing path or interactive stdin | `not_found`, `interaction_required` |
 | 4 | Invalid document or unsafe YAML edit | `invalid_document` |
-| 5 | Write conflict or unsafe target | `already_exists`, `revision_conflict`, `unsafe_target` |
+| 5 | Write conflict or unsafe target | `already_exists`, `busy`, `stale_revision`, `unsafe_target` |
 | 6 | I/O failure | `io_error` |
 
 ## Player command migration
@@ -193,7 +197,7 @@ before a subcommand and empty `tune set` requests now exit with code 2.
 An appearance-only edit leaves inherited vehicle settings intact. Repeating
 the same change leaves the file untouched. `tune set --dry-run` never
 prompts or accesses saved choices. Supply an exact ID to resolve ambiguity.
-Existing YAML is protected even with `config init --force`. Use `profile use`
+Existing files are protected even with `config init --force` and `profile init --force`. Use `profile edit` to change an existing profile. Use `profile use`
 to switch profiles, or specify a new config path for a fresh configuration.
 
 ## Global options and config lookup
@@ -236,7 +240,9 @@ openkart run --headless --ticks 300 --track YOUR_TRACK
 | `--character <ID_OR_NAME>` | Asset ID, localized display name or keyword | Config `defaults.character`, else first local character | Character selector. |
 | `--speed <GRADE>` | `auto`, `standard`, `s0`, `s1`, `s2`, `s3`, `s4`, `s5`, `infinite`, `s8`, `rookie`, `beginner`, `l3`, `l2`, `l1`, `pro` (case-insensitive) | Config `defaults.speed`, else `standard` for modern packs or `l1` for classic packs | Speed grade. Modern packs expose `standard`, `s0`–`s5`, `infinite`, `s8` (`cn` channel); classic packs expose `rookie`, `beginner`, `l3`, `l2`, `l1`, `pro` (region-aware: `kr-retro` for Korean packs, `cn-retro` otherwise; P872 selectors `beginner`, `l3`, `l2`, `l1` can use a local stock table). |
 | `--mode <MODE>` | `time-attack`, `infinite-boost` (case-insensitive; `speed-solo`, `speed-team`, `item-solo`, `item-team`, RP, and item/bokbulbok modes are currently rejected as unimplemented) | Config `defaults.mode`, else `time-attack` | Race mode. |
-| `--ghost <VALUE>` | `off`, `best`, or a `<PATH.ksv>` file | Config `defaults.ghost`, else `off` | Ghost policy. `best` loads/records the local best ghost at `~/.openkart/ghosts/<pack-layout>/<track>/<speed>/<laps>/<mode>/best.ksv` (override the root with `OPENKART_GHOST_DIR`). Explicit KSV playback validates available track and speed metadata against the race. |
+| `--ghost <VALUE>` | `off`, `best`, or a KSV path | Config `defaults.ghost`, else `off` | Selects playback. `off` still permits eligible local PB reads and writes. `best` requires local access. An explicit KSV challenge reads only the supplied replay and never saves a PB. |
+| `--records` | `local` or `off` | Desktop run and session use `local`. Headless and screenshot use `off`. | `off` skips all local PB access and rejects `--ghost best`. Scripts and captures can explicitly opt into read-only `local` access. |
+| `--records-dir <DIR>` | Directory | `OPENKART_GHOST_DIR`, then the user ghost directory | Explicit storage root. Does not enable records by itself. |
 | `--controls <PROFILE>` | Named profile from `controls.profiles` | Config `controls.active`, else `default` | Select a control profile for this run. |
 | `--rider-color <ID>` | Non-negative integer color ID | profile `riderColor` | Override the rider's palette color for this run. Unlike `colorId`, this does not recolor the kart. |
 | `--laps <N>` | Integer `>= 1` | Read from the track asset (fallback `3`) | One-off lap-count override. Never stored in YAML. |
@@ -256,9 +262,11 @@ openkart run --headless --ticks 300 --track YOUR_TRACK
 | `--bypass-param-confirm` | flag | off | Skip the final confirmation for matched parameters. Ambiguous keywords still require a choice or a saved match. |
 | `--headless` | flag | off | Run the fixed-tick simulation with scripted full throttle and no window or GPU. |
 | `--ticks <N>` | Integer `>= 1` | `300` | Maximum headless ticks, including countdown. Requires `--headless`; passing it without `--headless` is an error. |
-| `--screenshot <PATH>` | PNG output path | none | Save the first native GPU frame as PNG, print render diagnostics to stderr, and exit. Conflicts with `--headless`. |
-| `--era <ERA>` | `auto`, `peak`, `origin`, `classic`, `wide-pack`, `wide`, `dual`, `modern` | Shared selection, else `auto` | Advanced override for [cross-era comparisons](driving-eras.md#advanced-comparisons). Available after `run` or `profile check`, or without a subcommand. |
+| `--screenshot <PATH>` | PNG output path | none | Save one race frame to a new file in an existing directory. No capture scripts, sibling images or overwrites. Only for desktop `run` and its shorthand. |
+| `--era <ERA>` | `auto`, `peak`, `origin`, `classic`, `wide-pack`, `wide`, `dual`, `modern` | Shared selection, else `auto` | Advanced override for [cross-era comparisons](driving-eras.md#advanced-comparisons). Available after `run`, `session` or `profile check`, or without a subcommand. |
 
+Legacy inputs `evolution`, `evolution-plus` and `adaptive` normalize to
+`wide-pack`, `wide` and `dual` respectively.
 See [defaults by speed](driving-eras.md#defaults-by-speed) and
 [record and share compatibility](driving-eras.md#records-and-sharing).
 
@@ -448,7 +456,7 @@ summary shape is printed by the desktop runner when the window exits.
 | `laps` | integer | Effective lap count for the run (track value, or `--laps` override). |
 | `completed_laps` | integer | Completed laps, capped at `laps`. |
 | `section` | integer | Current route section index. |
-| `ticks` | integer | Total ticks processed, including countdown ticks. |
+| `ticks` | integer | Headless host calls including countdown. Desktop counts clock advances in the final episode. Both retry paths reset the desktop count. |
 | `elapsed_ms` | integer | Driving time in milliseconds, excluding countdown (driving ticks × `16` in headless mode; accumulated 2 ms substep time in desktop mode). |
 | `best_ms` | integer or null | Local PB time in milliseconds, or the target time of an explicit ghost challenge. |
 | `new_record` | boolean | Whether this run successfully saved a faster local PB. |

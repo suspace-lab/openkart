@@ -124,7 +124,7 @@ dismisses the presentation earlier.
 The native runtime currently supports `time-attack` and `infinite-boost` modes,
 `--ghost off`, `--ghost best` (local best store under
 `~/.openkart/ghosts/<pack-layout>/<track>/<speed>/<laps>/<mode>/best.ksv`, overridable with
-`OPENKART_GHOST_DIR`), explicit `--ghost <PATH.ksv>` playback,
+`--records-dir` or `OPENKART_GHOST_DIR`), explicit `--ghost <PATH.ksv>` playback,
 `video.antialiasing` set to `off`, `fxaa` (single-pass FXAA), or `smaa` (SMAA 1x Medium
 with luma edges, analytic crossing-edge coverage, and dominant-axis blending), and
 native desktop audio configured through `audio.*`. Unimplemented features
@@ -229,7 +229,10 @@ conflict.
 ### Frame capture and diagnostics
 
 `openkart run ... --screenshot <PATH>` captures the first native GPU frame to a
-PNG, prints backend and framing diagnostics to stderr, and exits. The optional
+new PNG in an existing directory, prints diagnostics to stderr, and exits.
+The public capture path ignores fixture scripts. To run the opt-in motion and
+effects tests, enable the CLI's `capture-fixtures` Cargo feature. Those tests use
+a dedicated fixture entry with records disabled. The optional
 `diagnostics` Cargo feature compiles trace spans for debugging only; release
 builds remain free of a tracing subscriber.
 

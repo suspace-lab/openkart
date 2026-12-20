@@ -277,6 +277,8 @@ openkart run --speed rookie --mode time-attack
 
 旧版 KSV 仍可通过显式文件路径回放。录像中包含赛道或速度等级时，OpenKart 会核对相应字段。旧目录中的存档可继续用显式路径打开。当前最佳记录库要求完整的比赛标识。
 
+`--ghost off` 只关闭回放。桌面比赛默认 `--records local`，符合规则时仍会读写最佳成绩。用 `--records off` 禁止读写本地纪录，此时不能用 `--ghost best`。无头脚本和截图默认关闭纪录，显式选择 `local` 时只读。`--records-dir DIR` 优先于 `OPENKART_GHOST_DIR`。
+
 幽灵回放每帧按当前比赛 `elapsed_ms` 采样录像中的位置、朝向、车轮转向/转速与动画状态。`--ghost off` 可以在本次运行中覆盖配置文件中的幽灵设置。
 
 ## 为什么圈数不写入 `config.yaml`

@@ -138,7 +138,7 @@ fn empty_home_stays_empty() {
         .args(["--ignored", "--exact", "full_race_replays_exactly"])
         .env("HOME", &home)
         .env("USERPROFILE", &home)
-        .env_remove("OPENKART_GHOST_DIR")
+        .env("OPENKART_GHOST_DIR", home.join("records"))
         .status()
         .unwrap();
     std::fs::remove_dir(home).expect("training must leave HOME empty");

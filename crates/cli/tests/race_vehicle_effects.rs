@@ -1,4 +1,5 @@
 //! Real capture entry point with the original local pack and Metal or another desktop GPU.
+#![cfg(feature = "capture-fixtures")]
 use serde_json::Value;
 use std::process::Command;
 #[path = "support/clock.rs"]
@@ -99,7 +100,7 @@ fn capture(
             "--ghost",
             "off",
             "--windowed",
-            "--screenshot",
+            "--fixture-capture",
         ])
         .arg(&image)
         .env("OPENKART_CAPTURE_TICKS", tick.to_string())

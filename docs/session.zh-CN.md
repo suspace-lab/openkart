@@ -17,7 +17,8 @@ python3 examples/session.py "$OPENKART" --client "$PACK" --region "$REGION" \
   --track "$TRACK" --kart "$KART" --character "$CHARACTER" --headless --ticks 400
 ```
 
-省略 `--headless --ticks 400` 即可启动桌面比赛。示例通过 `watch(binary, args, on_event)` 回调交付事件，关闭交互输入，保留程序的标准输出。若没有指定配置或设置 `OPENKART_GHOST_DIR`，示例分别使用临时配置路径和临时纪录目录。需要保留纪录时显式指定目录。
+省略 `--headless --ticks 400` 即可启动桌面比赛。示例通过 `watch(binary, args, on_event)` 回调交付事件，并行排空标准输出、错误流和事件管道。未指定 `--config` 时使用临时配置。示例隔离继承的纪录目录，默认 `--records off`，如需保留桌面成绩，显式传 `--records local --records-dir DIR`。回调或协议失败单独报告，保留子进程退出码。默认六小时超时，超时不会终止游戏。lifecycle 只要求匹配会话主版本。
+
 
 | 需求 | 接口 | 数据和权限 |
 |---|---|---|
@@ -32,7 +33,9 @@ python3 examples/session.py "$OPENKART" --client "$PACK" --region "$REGION" \
 2. 父进程在启动后立即关闭自己的写端，持续读取 UTF-8 JSON Lines。若重定向 stdout 或 stderr，需并行读取两者。比赛参数、配置、存档、结算 JSON、诊断和退出码与 `run` 相同。无人值守时将 stdin 接到空设备。
 3. 校验首条 `hello`、版本、子进程 ID 和序号。同一主版本可以增加字段和事件，应忽略未知项。缺失 `end`、残行或序号跳变表示订阅不完整。不能据此判断比赛失败，应检查进程退出码和结算。
 
-每条记录都有 `schema=openkart.session/1`、`type`、`sessionId`（当前子进程 ID，只在本次启动有效）、`seq`（从 0 连续递增）及 `episode`（初始为 0）。
+每条记录都有 `schema=openkart.session/1`、`type`、`sessionId`（当前子进程 ID，只在本次启动有效）、`seq`（从 0 连续递增）及宿主在产生时标记的 `episode`（初始为 0）、`simMs`。暂停菜单和结果页重开均清空本轮计数，模拟钟可以延续。`end.hostCalls` 统计本轮驾驶调用，含首次和同刻输入，`episodeAdvances` 统计首次之后时间增加的次数，不含完赛动画。无头 `--ticks 1` 为 1 次调用、0 次推进，模拟钟为 0。
+
+`end` 独立取得最终轮次。`observationComplete` 说明观察是否持续到结束，`observationReason` 为空、`queueFull` 或 `engineRead`，`coalescedSteps` 累计因采样间隔或积压合并的普通步。比赛正常结束但 `summaryWritten=false` 表示标准输出回执失败，重试前应核对退出码与存档。
 
 | 事件 | 时机和含义 |
 |---|---|

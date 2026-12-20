@@ -268,10 +268,10 @@ order:
 | 6 | `swap` | 6 |
 | 7 | `instant_boost` | 8 |
 
-The crate exposes these as `Action` fields, not as a packed byte. A binding may
-choose the listed slot order for its own adapter. The runtime action codes are
-not the adapter slot numbers; there is no field at runtime code 7 in this
-action set.
+Use `Action::mask` and `Action::from_mask` for packed controls. Bits 0 through 7
+represent forward, brake, left, right, drift, boost, instant boost and swap.
+Rust constructors and `okrl_v1_create` retain the `peak` driving policy.
+The player CLI defaults to `auto`.
 
 `Action::from_axes(steer, throttle)` quantizes two `f32` inputs to digital
 buttons:
