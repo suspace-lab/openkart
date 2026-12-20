@@ -74,6 +74,10 @@ pub(crate) fn hud(world: &mut World) -> Result<HudObservation> {
     })
 }
 
+pub(crate) fn driving_events(world: &mut World) -> Result<(bool, u32)> {
+    read(world, |physics| Ok(physics.driving_events()))
+}
+
 pub(crate) fn audio(world: &mut World) -> Result<physics::AudioInput> {
     if !world.contains_resource::<AudioAccess>() {
         let access = physics::AudioContext::new(world);

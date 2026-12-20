@@ -24,6 +24,7 @@ pub use options::{
     DEFAULT_BGM_VOLUME, DEFAULT_FX_VOLUME,
 };
 
+pub type HeadlessSession = NativeSession<openkart_renderer::HeadlessRaceHost>;
 use openkart_renderer::HeadlessRaceHost;
 use openkart_resources::{
     parameters::legacy_stock::P872Stock, parse_model, parse_track, AssetGraph,
@@ -36,7 +37,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const TICK_MS: u32 = 16;
+pub const TICK_MS: u32 = 16;
 const MAX_STOCK_BYTES: u64 = 4 * 1024 * 1024;
 const P872_BASELINE_WARNING: &str = "P872 is using local BodyParam and the shared speed baseline; exact stock values may differ. Ghosts and best records are disabled. Supply matching authorized JSON with --p872-stock.";
 
@@ -86,6 +87,55 @@ impl RacePack {
             Some(client) => Ok(client),
             None => assets::Client::open_race(self.directory.clone(), self.region),
         }
+    }
+}
+
+/// Training-only selection. Reuse the parsed assets and archive index during
+/// batch construction. Every session owns its world and outlives this loader.
+pub struct PreparedRace(Race);
+
+impl PreparedRace {
+    pub fn load(
+        directory: &Path,
+        track: &str,
+        kart: &str,
+        character: &str,
+        options: RaceOptions,
+        region: Region,
+    ) -> Result<Self, String> {
+        if options.ghost != GhostMode::Off {
+            return Err("training requires ghost mode off".into());
+        }
+        let pack = RacePack {
+            directory: directory.to_owned(),
+            region,
+            prepared: None,
+        };
+        Race::load_selection(
+            pack,
+            track,
+            kart,
+            character,
+            options,
+            None,
+            None,
+            &mut |_| {},
+            true,
+        )
+        .map(Self)
+    }
+
+    pub fn session(&mut self) -> Result<HeadlessSession, String> {
+        let race = &mut self.0;
+        let visuals = race.visuals.as_ref().ok_or("Missing race assets")?;
+        let mut client = race.pack.take_client()?;
+        let session = race.bootstrap_headless(0, visuals, &mut client)?;
+        race.pack.prepared = Some(client);
+        Ok(session)
+    }
+
+    pub fn into_headless_session(self) -> Result<HeadlessSession, String> {
+        self.0.into_headless_session()
     }
 }
 
@@ -347,6 +397,29 @@ impl Race {
 
     /// Load a selection from the same pack that supplied its catalog.
     pub fn load_from_pack(
+        pack: RacePack,
+        track: &str,
+        kart: &str,
+        character: &str,
+        options: RaceOptions,
+        equipment: Option<RaceEquipmentSelection>,
+        p872_stock_path: Option<&Path>,
+        progress: &mut dyn FnMut(&str),
+    ) -> Result<Self, String> {
+        Self::load_selection(
+            pack,
+            track,
+            kart,
+            character,
+            options,
+            equipment,
+            p872_stock_path,
+            progress,
+            false,
+        )
+    }
+
+    fn load_selection(
         mut pack: RacePack,
         track: &str,
         kart: &str,
@@ -355,6 +428,7 @@ impl Race {
         equipment: Option<RaceEquipmentSelection>,
         p872_stock_path: Option<&Path>,
         progress: &mut dyn FnMut(&str),
+        training: bool,
     ) -> Result<Self, String> {
         ensure_supported_runtime_mode(options.mode)?;
         let explicit_build = equipment
@@ -397,7 +471,7 @@ impl Race {
             }
         }
         progress(crate::loading_text::get("opening_race_pack"));
-        let reuse = pack.prepared.is_some();
+        let reuse = training || pack.prepared.is_some();
         let mut client = pack.take_client()?;
         if kart_id != kart && !client.is_p2626() {
             return Err(format!("invalid asset ID: {kart:?}"));
@@ -629,10 +703,10 @@ impl Race {
             )
         });
         let recording_allowed =
-            !p872_baseline && !path_challenge && !external_route && !modified_physics;
+            !training && !p872_baseline && !path_challenge && !external_route && !modified_physics;
         let mut record_notice = external_route
             .then(|| "Course is outside the pack track catalog. Records are disabled.".into());
-        let saved_record = if p872_baseline || path_challenge || external_route {
+        let saved_record = if training || p872_baseline || path_challenge || external_route {
             None
         } else {
             competition.report_legacy_best();
@@ -819,8 +893,17 @@ impl Race {
     ) -> Result<NativeSession<HeadlessRaceHost>, String> {
         let visuals = self.visuals.take().ok_or("Missing race assets")?;
         let mut client = self.pack.take_client()?;
+        self.bootstrap_headless(start_slot, &visuals, &mut client)
+    }
+
+    fn bootstrap_headless(
+        &self,
+        start_slot: u8,
+        visuals: &VisualAssets,
+        client: &mut assets::Client<'_>,
+    ) -> Result<HeadlessSession, String> {
         let mut host = HeadlessRaceHost::new();
-        let boot = self.bootstrap(&mut host, &mut client, &visuals, start_slot, true, None)?;
+        let boot = self.bootstrap(&mut host, client, visuals, start_slot, true, None)?;
         let mut session = NativeSession::new(
             host,
             boot.session,
@@ -1057,6 +1140,20 @@ fn ensure_supported_runtime_antialiasing(_mode: AntialiasingMode) -> Result<(), 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn training_rejects_playback_before_pack_or_replay_access() {
+        for ghost in [GhostMode::Best, GhostMode::Path("missing.ksv".into())] {
+            let options = RaceOptions {
+                ghost,
+                ..RaceOptions::new(1)
+            };
+            let error = PreparedRace::load(Path::new("missing"), "", "", "", options, Region::Cn)
+                .err()
+                .unwrap();
+            assert_eq!(error, "training requires ghost mode off");
+        }
+    }
 
     #[test]
     fn cli_summary_serializes_best_time_new_record_and_loadout_metadata() {

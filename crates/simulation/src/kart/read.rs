@@ -115,6 +115,15 @@ impl PhysicsRead<'_> {
         self.io
     }
 
+    /// Drift state and the race's cumulative, debounced crash counter.
+    /// Neither field requires acknowledging pending audio or motion effects.
+    pub fn driving_events(&self) -> (bool, u32) {
+        (
+            self.numbers[kart_word::DRIFTING] != 0.,
+            self.numbers[RuntimeField::ResultCrashCount.word()] as u32,
+        )
+    }
+
     pub fn driving_feedback(&self) -> DrivingFeedback {
         DrivingFeedback::from_kart(self.numbers, self.flags)
     }
@@ -451,6 +460,13 @@ mod tests {
             core::buffer(2, 0, 0, 16, 1, Some(&[-1.])).unwrap();
             (values, flags)
         });
+        let mut reader = ReadContext::new(&mut world);
+        for _ in 0..2 {
+            assert_eq!(
+                reader.read(&world, |p| Ok(p.driving_events())).unwrap(),
+                (true, 0)
+            );
+        }
         let mut context = AudioContext::new(&mut world);
         let input = context.extract_and_acknowledge(&mut world).unwrap();
         assert_eq!(
