@@ -1,5 +1,10 @@
 //! Exercises the real desktop renderer and both rider controllers on local packs.
 use std::process::Command;
+#[path = "support/clock.rs"]
+mod clock;
+mod support;
+use clock::{capture_ranges, capture_tick};
+use support::TempDir;
 
 #[test]
 #[ignore = "requires a desktop GPU and local P3563 and P872 packs"]
@@ -25,16 +30,17 @@ fn render_motion_transitions_and_reset_on_both_packs() {
         ),
     ] {
         let data = std::env::var(format!("OPENKART_TEST_{pack}_DATA")).unwrap();
-        let image = std::env::temp_dir().join(format!(
-            "race-motion-{pack}-{kart}-{}.png",
-            std::process::id()
-        ));
+        let temp = TempDir::new("race-motion");
+        let image = temp.path().join("frame.png");
         let (left, right, drift, boost) = if pack == "P872" {
             ("300:312", "350:390", "300:312,360:378", "340:345")
         } else {
             ("300:337", "420:460", "300:435", "490:500")
         };
         let output = Command::new(env!("CARGO_BIN_EXE_openkart"))
+            .arg("--config")
+            .arg(temp.path().join("config.yaml"))
+            .env("OPENKART_GHOST_DIR", temp.path().join("ghosts"))
             .args([
                 "--client",
                 &data,
@@ -46,17 +52,18 @@ fn render_motion_transitions_and_reset_on_both_packs() {
                 character,
                 "--mode",
                 "infinite-boost",
+                "--windowed",
                 "--screenshot",
             ])
             .arg(&image)
-            .env("OPENKART_CAPTURE_TICKS", "555")
-            .env("OPENKART_CAPTURE_FORWARD", "187")
-            .env("OPENKART_CAPTURE_LEFT", left)
-            .env("OPENKART_CAPTURE_RIGHT", right)
-            .env("OPENKART_CAPTURE_DRIFT", drift)
-            .env("OPENKART_CAPTURE_BOOST", boost)
-            .env("OPENKART_CAPTURE_RESET", "550")
-            .env("OPENKART_CAPTURE_FINISH", "553")
+            .env("OPENKART_CAPTURE_TICKS", capture_tick(555).to_string())
+            .env("OPENKART_CAPTURE_FORWARD", capture_tick(187).to_string())
+            .env("OPENKART_CAPTURE_LEFT", capture_ranges(left))
+            .env("OPENKART_CAPTURE_RIGHT", capture_ranges(right))
+            .env("OPENKART_CAPTURE_DRIFT", capture_ranges(drift))
+            .env("OPENKART_CAPTURE_BOOST", capture_ranges(boost))
+            .env("OPENKART_CAPTURE_RESET", capture_tick(550).to_string())
+            .env("OPENKART_CAPTURE_FINISH", capture_tick(553).to_string())
             .output()
             .unwrap();
         let log = String::from_utf8_lossy(&output.stderr);
@@ -76,6 +83,5 @@ fn render_motion_transitions_and_reset_on_both_packs() {
         assert!(checkpoints.iter().any(|line| line.contains("reset=true")));
         assert!(checkpoints.iter().any(|line| line.contains("slots=[6.0")));
         assert!(image.metadata().unwrap().len() > 0);
-        std::fs::remove_file(image).unwrap();
     }
 }
