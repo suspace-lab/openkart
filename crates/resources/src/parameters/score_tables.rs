@@ -146,6 +146,16 @@ pub(super) fn x_v1_part_score(
     Ok(())
 }
 
+pub(super) fn xun_skill(tuning: &Value, id: usize) -> Result<(&Value, &str)> {
+    let skills = unique(children(tuning, "tuningSkillSet"), "Xun skill set")?;
+    let skill = unique(
+        matching(skills, "Skill", "idx", &id.to_string()),
+        "Xun skill",
+    )?;
+    let group = attr(skill, "tuneGroupId").ok_or("missing Xun skill effect group")?;
+    Ok((skill, group))
+}
+
 pub(super) fn xun_skill_attributes(tuning: &Value, abilities: &Value) -> Result<Vec<Value>> {
     if tuning["name"] != "kart12TuningData" || abilities["name"] != "TuneAbilityList" {
         return Err("invalid Xun skill table roots".into());
@@ -159,7 +169,6 @@ pub(super) fn xun_skill_attributes(tuning: &Value, abilities: &Value) -> Result<
     {
         return Err("unsupported Xun progression point budget".into());
     }
-    let skills = unique(children(tuning, "tuningSkillSet"), "Xun skill set")?;
     [
         "forwardAccel",
         "cornerDrawFactor",
@@ -175,14 +184,10 @@ pub(super) fn xun_skill_attributes(tuning: &Value, abilities: &Value) -> Result<
     .enumerate()
     .map(|(index, field)| {
         let id = index + 1;
-        let skill = unique(
-            matching(skills, "Skill", "idx", &id.to_string()),
-            "Xun skill",
-        )?;
+        let (skill, group_id) = xun_skill(tuning, id)?;
         if attr(skill, "name") != Some(field) {
             return Err(format!("unsupported Xun skill {id} parameter"));
         }
-        let group_id = attr(skill, "tuneGroupId").ok_or("missing Xun skill effect group")?;
         let group = unique(
             matching(abilities, "TuneGroup", "id", group_id),
             "Xun skill effect group",

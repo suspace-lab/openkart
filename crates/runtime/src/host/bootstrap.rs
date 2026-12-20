@@ -3230,8 +3230,8 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
     // Stock abilities affect physics but do not establish a player socket.
     let selected = equipment.filter(|_| client.is_p3563());
     let opening_tunes = selected
-        .filter(|row| row.player_enchant)
-        .map(|row| row.build.factory_abilities.clone())
+        .map(|row| row.build.opening_tunes(row.player_enchant))
+        .transpose()?
         .unwrap_or_default();
     let opening_particle = match grade as u16 {
         9 => {
@@ -3265,7 +3265,9 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
             })
             .transpose()?
         }
-        0..=8 if !opening_tunes.is_empty() => Some("effect/enchant/enchant.1s".into()),
+        0..=8 if selected.is_some_and(|row| row.player_enchant) => {
+            Some("effect/enchant/enchant.1s".into())
+        }
         _ => None,
     };
     Ok(BootstrappedRace {

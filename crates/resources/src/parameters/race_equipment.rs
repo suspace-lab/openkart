@@ -55,6 +55,34 @@ pub struct RaceEquipment {
     pub launcher_start_factors: Option<[f64; 2]>,
 }
 
+impl RaceEquipment {
+    /// Countdown description keys in socket order. Only allocated skills
+    /// contribute rows, independently of the level-based vehicle effect.
+    pub fn opening_tunes(&self, player_enchant: bool) -> Result<Vec<u16>> {
+        let mut ids = Vec::new();
+        if let Some(progression) = &self.xun_progression {
+            for skill in &progression.selection.skills {
+                if skill.id == 0 || skill.points == 0 {
+                    continue;
+                }
+                let (_, group) =
+                    super::score_tables::xun_skill(&progression.tuning, skill.id.into())?;
+                let id = group
+                    .parse::<u16>()
+                    .ok()
+                    .and_then(|group| group.checked_mul(100))
+                    .and_then(|base| base.checked_add(skill.points.into()))
+                    .ok_or("invalid Xun skill description ID")?;
+                ids.push(id);
+            }
+        }
+        if player_enchant {
+            ids.extend_from_slice(&self.factory_abilities);
+        }
+        Ok(ids)
+    }
+}
+
 /// Four independently replaceable X/V1 performance slots. Entries use the
 /// selected garage snapshot's family, slot, SKU, score and rarity.
 #[derive(PartialEq, Clone, Debug, Default, Deserialize, Serialize)]
@@ -763,6 +791,52 @@ pub fn compose_race_equipment(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opening_tunes_use_allocated_skill_groups_in_slot_order() {
+        let skill = |id: &str, group: &str| {
+            json!({"name":"Skill","attributes":[
+                {"name":"idx","value":id},{"name":"tuneGroupId","value":group}
+            ]})
+        };
+        let mut build = RaceEquipment {
+            xun_progression: Some(XunProgression {
+                selection: XunProgressionSelection {
+                    level: 5,
+                    research: 4,
+                    skills: [
+                        XunSkillPoints { id: 7, points: 5 },
+                        XunSkillPoints { id: 2, points: 0 },
+                        XunSkillPoints { id: 1, points: 3 },
+                    ],
+                },
+                tuning: json!({"children":[{"name":"tuningSkillSet","children":[
+                    skill("1","602"),skill("2","603"),skill("7","601")
+                ]}]}),
+                abilities: Value::Null,
+            }),
+            ..Default::default()
+        };
+        assert_eq!(build.opening_tunes(false).unwrap(), [60105, 60203]);
+        for slot in &mut build.xun_progression.as_mut().unwrap().selection.skills {
+            slot.points = 0;
+        }
+        assert!(build.opening_tunes(false).unwrap().is_empty());
+    }
+
+    #[test]
+    fn opening_tunes_exclude_stock_abilities_and_classic_points() {
+        let build = RaceEquipment {
+            factory_abilities: vec![4202, 4201],
+            classic_progression: Some(ClassicProgression {
+                level: 3,
+                points: [2, 1, 0, 0],
+            }),
+            ..Default::default()
+        };
+        assert!(build.opening_tunes(false).unwrap().is_empty());
+        assert_eq!(build.opening_tunes(true).unwrap(), [4202, 4201]);
+    }
 
     #[test]
     fn x_v1_parts_check_authored_sku_rarity_and_slot_before_replacing_stock() {
