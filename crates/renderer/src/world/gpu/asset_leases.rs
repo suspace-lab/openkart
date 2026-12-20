@@ -22,7 +22,7 @@ use std::{
 const MAX_ENTRIES: usize = 4096;
 
 struct Index<K, V> {
-    entries: BTreeMap<K, Weak<V>>,
+    entries: BTreeMap<K, (Weak<V>, u64)>,
     hits: u64,
     created: u64,
 }
@@ -37,7 +37,10 @@ impl<K, V> Default for Index<K, V> {
 }
 impl<K: Ord, V> Index<K, V> {
     fn get(&mut self, key: &K) -> Option<Arc<V>> {
-        let value = self.entries.get(key).and_then(Weak::upgrade);
+        let value = self.entries.get_mut(key).and_then(|(weak, stamp)| {
+            *stamp = self.hits + self.created + 1;
+            weak.upgrade()
+        });
         if value.is_some() {
             self.hits += 1;
         } else {
@@ -48,11 +51,20 @@ impl<K: Ord, V> Index<K, V> {
     fn insert(&mut self, key: K, value: &Arc<V>) {
         self.created += 1;
         if self.entries.len() >= MAX_ENTRIES {
-            self.entries.retain(|_, entry| entry.strong_count() != 0);
+            self.entries
+                .retain(|_, (entry, _)| entry.strong_count() != 0);
+            // Amortize sweeping a full live index. Only weak pointers leave
+            // the index, so existing views retain ownership of their resources.
+            let target = MAX_ENTRIES - MAX_ENTRIES / 16;
+            if self.entries.len() > target {
+                let mut stamps: Vec<_> = self.entries.values().map(|(_, stamp)| *stamp).collect();
+                let index = stamps.len() - target;
+                let threshold = *stamps.select_nth_unstable(index).1;
+                self.entries.retain(|_, (_, stamp)| *stamp >= threshold);
+            }
         }
-        if self.entries.len() < MAX_ENTRIES {
-            self.entries.insert(key, Arc::downgrade(value));
-        }
+        self.entries
+            .insert(key, (Arc::downgrade(value), self.hits + self.created));
     }
     fn clear(&mut self) {
         self.entries.clear();
@@ -61,7 +73,7 @@ impl<K: Ord, V> Index<K, V> {
         let leases: Vec<_> = self
             .entries
             .values()
-            .map(Weak::strong_count)
+            .map(|(entry, _)| entry.strong_count())
             .filter(|n| *n != 0)
             .collect();
         serde_json::json!({"live":leases.len(),"leases":leases.iter().sum::<usize>(),
@@ -788,6 +800,20 @@ mod tests {
         overrides.insert(0, assets[0].as_ref().clone());
         assert!(immutable_image_source(&assets, &dynamic, &overrides, 0).is_none());
         assert!(immutable_image_source(&assets, &dynamic, &overrides, 1).is_none());
+    }
+    #[test]
+    fn saturated_index_admits_new_assets_and_keeps_recent_leases() {
+        let mut index = Index::default();
+        let value = Arc::new(10);
+        for key in 0..MAX_ENTRIES {
+            index.insert(key, &value);
+        }
+        index.get(&0).unwrap();
+        index.insert(MAX_ENTRIES, &value);
+        assert!(index.entries.len() < MAX_ENTRIES);
+        assert!(index.get(&0).is_some());
+        assert!(index.get(&MAX_ENTRIES).is_some());
+        assert!(index.get(&1).is_none());
     }
     #[test]
     fn indexes_reuse_only_live_leases_and_never_retain_an_owner() {

@@ -60,6 +60,7 @@ impl EraScope {
 pub(super) struct PrefixCache {
     entries: std::collections::HashMap<String, Vec<usize>>,
     retained_bytes: usize,
+    order: std::collections::VecDeque<String>,
     #[cfg(test)]
     hits: usize,
     #[cfg(test)]
@@ -68,6 +69,7 @@ pub(super) struct PrefixCache {
 impl PrefixCache {
     fn clear(&mut self) {
         self.entries.clear();
+        self.order.clear();
         self.retained_bytes = 0;
     }
     fn insert(&mut self, prefix: String, ordinals: Vec<usize>) {
@@ -77,27 +79,26 @@ impl PrefixCache {
             .capacity()
             .checked_mul(std::mem::size_of::<usize>())
             .and_then(|bytes| bytes.checked_add(prefix.capacity()))
+            .and_then(|bytes| bytes.checked_add(prefix.len()))
         else {
             return;
         };
         if bytes > PREFIX_CACHE_BYTES {
             return;
         }
-        if self.entries.len() >= PREFIX_CACHE_KEYS
+        while self.entries.len() >= PREFIX_CACHE_KEYS
             || self.retained_bytes + bytes > PREFIX_CACHE_BYTES
         {
-            self.clear();
+            let oldest = self.order.pop_front().unwrap();
+            let (key, rows) = self.entries.remove_entry(&oldest).unwrap();
+            self.retained_bytes -=
+                oldest.len() + key.capacity() + rows.capacity() * std::mem::size_of::<usize>();
         }
         self.retained_bytes += bytes;
+        self.order.push_back(prefix.clone());
         self.entries.insert(prefix, ordinals);
     }
 }
-// Bounded ordinal reuse removes repeated scans while preserving fresh public
-// arrays and append invalidation. A folded path index or trie could reduce the
-// first scan, and LRU could avoid rollover misses; extra retained paths and
-// eviction bookkeeping may cost more on small libraries. Compare cold setup,
-// mixed-prefix CPU, Unicode/slash/duplicate ordering, partial append and owner
-// release first.
 fn lower(v: &str) -> String {
     v.to_lowercase()
 }
@@ -194,10 +195,12 @@ mod prefix_cache_tests {
             assert!(lookup.application_prefix.entries.len() <= PREFIX_CACHE_KEYS);
             assert!(lookup.application_prefix.retained_bytes <= PREFIX_CACHE_BYTES);
         }
-        assert_eq!(lookup.application_prefix.entries.len(), 1);
+        assert_eq!(lookup.application_prefix.entries.len(), PREFIX_CACHE_KEYS);
+        prefix(&mut lookup, "miss/1");
         let misses = lookup.application_prefix.misses;
         prefix(&mut lookup, "miss/0");
         assert_eq!(lookup.application_prefix.misses, misses + 1);
+        assert!(lookup.application_prefix.entries.contains_key("miss/1/"));
         let mut oversized =
             Vec::with_capacity(PREFIX_CACHE_BYTES / std::mem::size_of::<usize>() + 1);
         oversized.push(0);
@@ -692,6 +695,10 @@ fn prefix<T>(l: &mut Lookup, path: &str, publish: impl FnOnce(&[usize]) -> T) ->
         {
             l.application_prefix.hits += 1;
         }
+        let order = &mut l.application_prefix.order;
+        let index = order.iter().position(|key| key == &prefix).unwrap();
+        let key = order.remove(index).unwrap();
+        order.push_back(key);
         return publish(ordinals);
     }
     #[cfg(test)]
