@@ -811,9 +811,14 @@ pub(crate) fn hud_rider_topology(
     let culling = builder.node(outer as i32, true, false, identity)?;
     let root = object_id(&character.root["root"])?;
     builder.authored(root, culling, false, 0)?;
-    let model = driving_character(
-        &builder, 0, culling, suit, face, options, clip_count, motions,
-    );
+    let model = if CharacterNode::read(character, root)?.class() == Some("ReKart") {
+        json!({"asset":0,"kind":"kart","bodyTexture":suit,"normalUvScale":options.normal_uv_scale,
+               "faceNodes":[],"faces":[],"nodes":builder.bindings,"outlineRoot":builder.objects[&root]})
+    } else {
+        driving_character(
+            &builder, 0, culling, suit, face, options, clip_count, motions,
+        )
+    };
     Ok((
         builder.skeleton,
         json!({"toonTexture": toon, "models": [model]}),

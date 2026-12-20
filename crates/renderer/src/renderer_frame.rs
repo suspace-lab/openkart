@@ -205,6 +205,18 @@ impl BevyRenderer {
             .world()
             .resource::<render_port::Port>()
             .offscreen_target();
+        #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+        let offscreen = offscreen.or_else(|| {
+            if self.surface.is_some() {
+                return None;
+            }
+            app.sub_app(RenderApp)
+                .world()
+                .resource::<DrawState>()
+                .preview
+                .as_ref()
+                .map(|t| t.texture.create_view(&Default::default()))
+        });
         let output = if offscreen.is_some() {
             None
         } else {
@@ -340,7 +352,7 @@ impl BevyRenderer {
         let output = self
             .surface
             .as_ref()
-            .unwrap()
+            .ok_or_else(|| RuntimeError::message("Window surface unavailable"))?
             .get_current_texture()
             .map_err(|e| world_scene::error(&e.to_string()))?;
         render

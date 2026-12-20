@@ -1,6 +1,8 @@
 //! Minimal native-host entry points over the shared `BevyRenderer` and
 //! CPU `World` subsystems. No ad-hoc camera, HUD, or physics stubs live here.
 use crate::*;
+mod studio;
+pub use studio::display_camera;
 
 pub struct DriverPetModel<'a> {
     pub model: &'a resources::ResourceAsset,
@@ -239,7 +241,10 @@ pub fn driver_vehicle_snapshot(
     clips: &[&resources::ResourceAsset],
     motions: &[[i32; 5]],
     options: &DriverActorOptions,
-    animation: (&crate::race_vehicle::KartAnimationPlan, &[resources::ResourceAsset]),
+    animation: (
+        &crate::race_vehicle::KartAnimationPlan,
+        &[resources::ResourceAsset],
+    ),
     linked: Option<&DriverLinkedCharacter<'_>>,
 ) -> Result<serde_json::Value, RuntimeError> {
     let assembly = assemble_driver(
@@ -256,7 +261,8 @@ pub fn driver_vehicle_snapshot(
     )?;
     let rider = assembly.config["models"][1]["nodes"][0][1]
         .as_u64()
-        .ok_or_else(|| RuntimeError::message("Rider root omitted from assembly"))? as usize;
+        .ok_or_else(|| RuntimeError::message("Rider root omitted from assembly"))?
+        as usize;
     let mount = assembly.skeleton[1 + rider * 19] as usize;
     let mut config = assembly.config;
     config["riderMountVisible"] = (assembly.skeleton[2 + mount * 19] != 0.).into();
@@ -264,6 +270,12 @@ pub fn driver_vehicle_snapshot(
 }
 
 impl BevyGpuReplacement {
+    pub async fn offscreen(size: [u32; 2], shared: bool) -> Result<Self, RuntimeError> {
+        Ok(Self {
+            gpu: gpu_device::create_desktop(None, size, shared).await?,
+        })
+    }
+
     /// Creates a replacement device for the supplied owned window, typically an
     /// `Arc<winit::window::Window>`. Call after retiring the lost device.
     pub async fn create_desktop(
@@ -280,7 +292,7 @@ impl BevyGpuReplacement {
         preview: bool,
     ) -> Result<Self, RuntimeError> {
         Ok(Self {
-            gpu: gpu_device::create_desktop(window.into(), size, preview).await?,
+            gpu: gpu_device::create_desktop(Some(window.into()), size, preview).await?,
         })
     }
 }
@@ -424,6 +436,10 @@ impl BevyRenderer {
         };
         self.map_hud_prepare(view, time, &rider_portrait::camera(), &input, aa)
     }
+    pub async fn offscreen(size: [u32; 2], shared: bool) -> Result<Self, RuntimeError> {
+        Self::initialize(BevyGpuReplacement::offscreen(size, shared)).await
+    }
+
     /// Adopts the shared Bevy App and renders to a native surface. The caller
     /// owns the event loop and drives resize, frame and device recovery calls.
     /// Initialize and drive the runtime on the same thread.
@@ -440,12 +456,20 @@ impl BevyRenderer {
         size: [u32; 2],
         preview: bool,
     ) -> Result<Self, RuntimeError> {
+        Self::initialize(BevyGpuReplacement::create_desktop_with_preview(
+            window, size, preview,
+        ))
+        .await
+    }
+    async fn initialize(
+        create: impl std::future::Future<Output = Result<BevyGpuReplacement, RuntimeError>>,
+    ) -> Result<Self, RuntimeError> {
         if APP_STARTED.swap(true, Ordering::Relaxed) {
             return Err(RuntimeError::message(
                 "Bevy App requires a fresh process after disposal",
             ));
         }
-        let replacement = BevyGpuReplacement::create_desktop_with_preview(window, size, preview).await;
+        let replacement = create.await;
         let replacement = match replacement {
             Ok(replacement) => replacement,
             Err(error) => {
@@ -456,6 +480,21 @@ impl BevyRenderer {
         Self::from_gpu(replacement.gpu).await
     }
 
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+    pub(crate) fn poll_preview(&self) -> Result<(), String> {
+        let app = self
+            .app
+            .as_ref()
+            .ok_or("renderer disposed")?
+            .app_mut()
+            .map_err(|e| e.to_string())?;
+        let device = app.sub_app(RenderApp).world().resource::<RenderDevice>();
+        device
+            .wgpu_device()
+            .poll(wgpu::PollType::Poll)
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
     /// Current native swapchain surface extent in physical pixels.
     pub fn surface_size(&self) -> [u32; 2] {
         [self.config.width, self.config.height]

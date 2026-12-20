@@ -1,7 +1,7 @@
 use super::*;
 
 pub(crate) async fn create_desktop(
-    target: wgpu::SurfaceTarget<'static>,
+    target: Option<wgpu::SurfaceTarget<'static>>,
     size: [u32; 2],
     preview: bool,
 ) -> Result<ProductionGpu, RuntimeError> {
@@ -10,8 +10,9 @@ pub(crate) async fn create_desktop(
         backends: wgpu::Backends::METAL | wgpu::Backends::DX12 | wgpu::Backends::VULKAN,
         ..Default::default()
     });
-    let surface = instance
-        .create_surface(target)
+    let surface = target
+        .map(|target| instance.create_surface(target))
+        .transpose()
         .map_err(|error| RuntimeError::message(&error.to_string()))?;
     // A preview can only export DX12 resources on Windows. The ordinary
     // adapter policy remains available when no such adapter supports this surface.
@@ -20,7 +21,11 @@ pub(crate) async fn create_desktop(
             instance
                 .enumerate_adapters(wgpu::Backends::DX12)
                 .into_iter()
-                .filter(|adapter| adapter.is_surface_supported(&surface))
+                .filter(|adapter| {
+                    surface
+                        .as_ref()
+                        .is_none_or(|s| adapter.is_surface_supported(s))
+                })
                 .min_by_key(|adapter| match adapter.get_info().device_type {
                     wgpu::DeviceType::DiscreteGpu => 0,
                     wgpu::DeviceType::IntegratedGpu => 1,
@@ -42,7 +47,7 @@ pub(crate) async fn create_desktop(
         .request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
             force_fallback_adapter: false,
-            compatible_surface: Some(&surface),
+            compatible_surface: surface.as_ref(),
         })
         .await
         .map_err(|error| RuntimeError::message(&error.to_string()))?;
@@ -61,7 +66,7 @@ impl Prepared {
     fn install(
         self,
         instance: wgpu::Instance,
-        surface: wgpu::Surface<'static>,
+        surface: Option<wgpu::Surface<'static>>,
         adapter: wgpu::Adapter,
     ) -> ProductionGpu {
         ProductionGpu {
@@ -79,13 +84,26 @@ impl Prepared {
 }
 
 async fn prepare(
-    surface: &wgpu::Surface<'_>,
+    surface: &Option<wgpu::Surface<'_>>,
     size: [u32; 2],
     adapter: &wgpu::Adapter,
     _disable_preview: bool,
 ) -> Result<Prepared, RuntimeError> {
-    let config = surface_config(size, &surface.get_capabilities(adapter), None)
-        .map_err(RuntimeError::message)?;
+    let config = if let Some(surface) = surface {
+        surface_config(size, &surface.get_capabilities(adapter), None)
+            .map_err(RuntimeError::message)?
+    } else {
+        wgpu::SurfaceConfiguration {
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            format: wgpu::TextureFormat::Bgra8Unorm,
+            width: size[0],
+            height: size[1],
+            present_mode: wgpu::PresentMode::Fifo,
+            desired_maximum_frame_latency: 1,
+            alpha_mode: wgpu::CompositeAlphaMode::Opaque,
+            view_formats: vec![],
+        }
+    };
     let (device, queue) = adapter
         .request_device(&wgpu::DeviceDescriptor {
             label: Some("OpenKart Bevy desktop device"),
@@ -103,7 +121,9 @@ async fn prepare(
         first_error,
     };
     device.push_error_scope(wgpu::ErrorFilter::Validation);
-    surface.configure(&device, &config);
+    if let Some(surface) = surface {
+        surface.configure(&device, &config);
+    }
     if let Some(error) = device.pop_error_scope().await {
         return Err(RuntimeError::message(&format!(
             "Surface capability validation: {error}"

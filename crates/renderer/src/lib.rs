@@ -14,14 +14,14 @@ pub use gpu::publication::journal;
 mod browser;
 #[cfg(not(target_arch = "wasm32"))]
 mod desktop_api;
+pub use desktop_api::{
+    display_camera, DriverActorOptions, DriverCoating, DriverDecoration,
+    DriverDecorationScene, DriverDecorationSlot, DriverLinkedCharacter, DriverPetModel, DriverPets,
+    HeadlessRaceHost, RolloutCheckpoint, RolloutFrame, SharedCourse,
+};
 #[cfg(not(target_arch = "wasm32"))]
 #[cfg(feature = "test-fixtures")]
 pub use desktop_api::{driver_assembly_snapshot, driver_vehicle_snapshot};
-pub use desktop_api::{
-    DriverActorOptions, DriverCoating, DriverDecoration, DriverDecorationScene,
-    DriverDecorationSlot, DriverLinkedCharacter, DriverPetModel, DriverPets, HeadlessRaceHost,
-    RolloutCheckpoint, RolloutFrame, SharedCourse,
-};
 #[cfg(feature = "diagnostics")]
 mod diagnostics;
 mod ecs_ownership;
@@ -155,6 +155,7 @@ struct DrawState {
     view: Option<wgpu::TextureView>,
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     preview: Option<preview::Target>,
+    direct: bool,
     surface_size: [u32; 2],
     frames: AtomicU32,
     gpu_generation: u64,
@@ -369,8 +370,8 @@ impl BevyRenderer {
             app: Some(app_route),
             lost,
             recoveries: 0,
-            surface_configurations: 1,
-            surface: Some(surface),
+            surface_configurations: u64::from(surface.is_some()),
+            surface,
             config,
             probe: Box::new([0.; 16]),
             backend,

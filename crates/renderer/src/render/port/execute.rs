@@ -544,11 +544,13 @@ impl Port {
             if let Some(target) = world.resource::<crate::DrawState>().preview.as_ref() {
                 // Same graph, format, source and orientation as the window. The
                 // receiver only gets the dedicated, fully overwritten attachment.
-                let view = target.texture.create_view(&Default::default());
-                self.present_image(device, encoder, &view, f.plan.present())
-                    .expect("Validated preview composition image");
+                if !world.resource::<crate::DrawState>().direct {
+                    let view = target.texture.create_view(&Default::default());
+                    self.present_image(device, encoder, &view, f.plan.present())
+                        .expect("Validated preview composition image");
+                    executed.special += 1;
+                }
                 target.finish(encoder);
-                executed.special += 1;
             }
             executed.special += 1;
         }

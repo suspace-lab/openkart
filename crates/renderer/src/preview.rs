@@ -12,15 +12,47 @@ mod pool {
     use super::{platform, BevyRenderer, Frame, Target};
     use crate::{DrawState, RenderApp, RenderDevice, RenderQueue};
     use std::sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU8, Ordering},
         Arc,
     };
     use std::time::{Duration, Instant};
 
+    // A seek can cancel the notification while the producer GPU is still
+    // writing. Reuse waits for that callback, or for the owner's actual release
+    // if the callback has already committed to publishing the frame.
+    const PENDING: u8 = 0;
+    const PUBLISHED: u8 = 1;
+    const CANCELLED: u8 = 2;
+    const DISCARDED: u8 = 3;
+
+    fn publish(state: &AtomicU8) -> bool {
+        if state
+            .compare_exchange(PENDING, PUBLISHED, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+        {
+            return true;
+        }
+        state.store(DISCARDED, Ordering::Release);
+        false
+    }
+
+    #[test]
+    fn seek_cancels_only_unpublished_notifications() {
+        let state = AtomicU8::new(CANCELLED);
+        assert!(!publish(&state));
+        assert_eq!(state.load(Ordering::Acquire), DISCARDED);
+        state.store(PENDING, Ordering::Release);
+        assert!(publish(&state));
+        assert!(state
+            .compare_exchange(PENDING, CANCELLED, Ordering::AcqRel, Ordering::Acquire)
+            .is_err());
+        assert_eq!(state.load(Ordering::Acquire), PUBLISHED);
+    }
+
     struct Slot {
         target: Target,
         frame: Frame,
-        ready: Arc<AtomicBool>,
+        publication: Arc<AtomicU8>,
         leased: bool,
     }
 
@@ -33,6 +65,7 @@ mod pool {
         sequence: u64,
         episode: u64,
         stalled: Option<Instant>,
+        confirmed: u64,
     }
 
     impl Preview {
@@ -48,9 +81,24 @@ mod pool {
                 sequence: 0,
                 episode: 0,
                 stalled: None,
+                confirmed: 0,
             })
         }
 
+        pub fn confirmed(&self) -> bool {
+            self.generation > 0 && self.confirmed == self.generation
+        }
+        pub fn retire_device(&mut self) {
+            // Invalidate callbacks tied to the lost queue. Do not reuse any leased allocation.
+            self.failed.store(true, Ordering::Release);
+            self.failed = Arc::default();
+            self.key = None;
+            self.stalled = None;
+            self.slots = Default::default();
+        }
+        pub fn next_sequence(&self) -> u64 {
+            self.sequence + 1
+        }
         pub fn generation(&self) -> u64 {
             self.generation
         }
@@ -60,7 +108,66 @@ mod pool {
         }
 
         pub fn retry(&mut self) {
+            self.discard_pending();
             self.episode += 1;
+        }
+
+        pub fn discard_pending(&self) {
+            for slot in self.slots.iter().flatten().filter(|s| s.leased) {
+                let _ = slot.publication.compare_exchange(
+                    PENDING,
+                    CANCELLED,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                );
+            }
+        }
+
+        fn reclaim(&mut self) -> Result<(), ()> {
+            for slot in self.slots.iter_mut().flatten() {
+                if slot.publication.load(Ordering::Acquire) == DISCARDED {
+                    slot.leased = false;
+                }
+            }
+            // Bound the work even if a broken receiver keeps sending stale releases.
+            for _ in 0..self.slots.len() {
+                let Some(ack) = self.endpoint.poll()? else {
+                    break;
+                };
+                if let Some(Some(slot)) = self.slots.get_mut(ack.slot as usize) {
+                    if slot.leased
+                        && slot.publication.load(Ordering::Acquire) == PUBLISHED
+                        && slot.frame.accepts(ack)
+                    {
+                        self.confirmed = self.confirmed.max(ack.generation);
+                        slot.leased = false;
+                    }
+                }
+            }
+            Ok(())
+        }
+
+        /// First valid release proves that the owner imported this generation.
+        pub fn can_present(&mut self, renderer: &BevyRenderer) -> Result<bool, String> {
+            renderer.poll_preview()?;
+            if self.unavailable() || self.reclaim().is_err() {
+                return Err("shared preview disconnected".into());
+            }
+            if (self.confirmed == self.generation
+                || self.key.is_none()
+                || self.slots.iter().flatten().all(|s| !s.leased))
+                && self
+                    .slots
+                    .iter()
+                    .any(|s| s.as_ref().is_none_or(|s| !s.leased))
+            {
+                self.stalled = None;
+                return Ok(true);
+            }
+            if self.stalled.get_or_insert_with(Instant::now).elapsed() > Duration::from_secs(5) {
+                return Err("shared preview release timed out".into());
+            }
+            Ok(false)
         }
 
         fn reserve(
@@ -72,18 +179,7 @@ mod pool {
             if renderer.health.disable_preview {
                 return Err(());
             }
-            // Bound the work even if a broken receiver keeps sending stale releases.
-            for _ in 0..self.slots.len() {
-                let Some(ack) = self.endpoint.poll()? else {
-                    break;
-                };
-                if let Some(Some(slot)) = self.slots.get_mut(ack.slot as usize) {
-                    if slot.leased && slot.ready.load(Ordering::Acquire) && slot.frame.accepts(ack)
-                    {
-                        slot.leased = false;
-                    }
-                }
-            }
+            self.reclaim()?;
             let Some(index) = self
                 .slots
                 .iter()
@@ -147,7 +243,7 @@ mod pool {
                 self.slots[index] = Some(Slot {
                     target,
                     frame,
-                    ready: Default::default(),
+                    publication: Default::default(),
                     leased: false,
                 });
             }
@@ -156,8 +252,9 @@ mod pool {
             slot.frame.sequence = self.sequence;
             slot.frame.sim_ms = sim_ms;
             slot.frame.episode = self.episode;
-            slot.ready.store(false, Ordering::Release);
+            slot.publication.store(PENDING, Ordering::Release);
             slot.leased = true;
+            world.resource_mut::<DrawState>().direct = renderer.surface.is_none();
             world.resource_mut::<DrawState>().preview = Some(slot.target.clone());
             Ok(Some(index))
         }
@@ -192,11 +289,11 @@ mod pool {
             if !encoded {
                 return Err(());
             }
-            let (endpoint, export, frame, ready, failed) = (
+            let (endpoint, export, frame, publication, failed) = (
                 self.endpoint.clone(),
                 slot.target.export.clone(),
                 slot.frame,
-                slot.ready.clone(),
+                slot.publication.clone(),
                 self.failed.clone(),
             );
             // wgpu may invoke this during a later submission. Never wait for the
@@ -204,8 +301,7 @@ mod pool {
             world
                 .resource::<RenderQueue>()
                 .on_submitted_work_done(move || {
-                    if !failed.load(Ordering::Acquire) {
-                        ready.store(true, Ordering::Release);
+                    if !failed.load(Ordering::Acquire) && publish(&publication) {
                         if !endpoint.send(&export, frame) {
                             failed.store(true, Ordering::Release);
                         }
@@ -254,6 +350,21 @@ pub use pool::Preview;
 pub enum Preview {}
 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 impl Preview {
+    pub fn confirmed(&self) -> bool {
+        match *self {}
+    }
+    pub fn discard_pending(&self) {
+        match *self {}
+    }
+    pub fn retire_device(&mut self) {
+        match *self {}
+    }
+    pub fn next_sequence(&self) -> u64 {
+        match *self {}
+    }
+    pub fn can_present(&mut self, _: &BevyRenderer) -> Result<bool, String> {
+        match *self {}
+    }
     pub fn generation(&self) -> u64 {
         0
     }

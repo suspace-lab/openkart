@@ -76,7 +76,7 @@ pub(crate) async fn create_browser(
     health.check("production device creation")?;
     Ok(ProductionGpu {
         instance,
-        surface,
+        surface: Some(surface),
         adapter,
         info,
         device,

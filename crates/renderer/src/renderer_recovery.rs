@@ -149,7 +149,7 @@ impl BevyRenderer {
             .resource_mut::<native_scene_graph::SurfacePresentation>()
             .0 = None;
         self.restore_recipe = None;
-        self.surface = Some(surface);
+        self.surface = surface;
         self.config = config;
         self.health = health;
         self.lost = lost;

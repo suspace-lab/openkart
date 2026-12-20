@@ -11,7 +11,7 @@ use std::sync::{
 
 pub(crate) struct ProductionGpu {
     pub instance: wgpu::Instance,
-    pub surface: wgpu::Surface<'static>,
+    pub surface: Option<wgpu::Surface<'static>>,
     pub adapter: wgpu::Adapter,
     pub info: wgpu::AdapterInfo,
     pub device: wgpu::Device,
