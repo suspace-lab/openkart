@@ -50,6 +50,9 @@ impl BevyRenderer {
     pub fn port_reserve_rewind_path(&mut self) -> Result<u32, RuntimeError> {
         self.with_port(|p, d, _| p.reserve_rewind_path(d.wgpu_device()))
     }
+    pub fn port_free_image_slots(&mut self) -> Result<usize, RuntimeError> {
+        self.with_port(|p, _, _| Ok(p.free_image_slots()))
+    }
     pub fn port_image(
         &mut self,
         width: u32,

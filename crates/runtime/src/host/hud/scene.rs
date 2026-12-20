@@ -75,43 +75,28 @@ pub(super) fn load_minimap_hud(
     let local_compiled_idx = compiled_index(&spot_manifest, local_obj, "local marker")?;
     let other_compiled_idx = compiled_index(&spot_manifest, other_obj, "other marker")?;
 
-    let map_view = renderer.create_view().map_err(msg)?;
-    renderer.map_create(map_view, session, false).map_err(msg)?;
-    let map_bindings = upload_hud_textures(
+    let common = ["stage_/common".to_owned(), "stage/common".to_owned()];
+    let map_view = load_scene_view(
         renderer,
         client,
-        map_view,
+        session,
+        &map_variant,
+        &path,
         &map_manifest,
-        &path,
-        &[
-            track_root.to_owned(),
-            "stage_/common".into(),
-            "stage/common".into(),
-        ],
+        &[track_root.to_owned(), common[0].clone(), common[1].clone()],
     )?;
-    renderer
-        .map_raw_source(map_view, &map_variant, &IDENTITY_PARENT, &map_bindings)
-        .map_err(msg)?;
-
-    let spot_view = renderer.create_view().map_err(msg)?;
-    renderer
-        .map_create(spot_view, session, false)
-        .map_err(msg)?;
-    let spot_bindings = upload_hud_textures(
+    let spot_view = load_scene_view(
         renderer,
         client,
-        spot_view,
-        &spot_manifest,
+        session,
+        &spot_variant,
         &path,
-        &[
-            "stage_/common".into(),
-            "stage/common".into(),
-            track_root.to_owned(),
-        ],
-    )?;
-    renderer
-        .map_raw_source(spot_view, &spot_variant, &IDENTITY_PARENT, &spot_bindings)
-        .map_err(msg)?;
+        &spot_manifest,
+        &[common[0].clone(), common[1].clone(), track_root.to_owned()],
+    )
+    .inspect_err(|_| {
+        let _ = renderer.remove_view(map_view);
+    })?;
 
     let config = SceneConfig::Minimap {
         views: [map_view, spot_view],
@@ -128,7 +113,11 @@ pub(super) fn load_minimap_hud(
     .port_config();
     let group_id = renderer
         .hud_scene_create(session, &config.to_string())
-        .map_err(msg)?;
+        .map_err(msg)
+        .inspect_err(|_| {
+            let _ = renderer.remove_view(spot_view);
+            let _ = renderer.remove_view(map_view);
+        })?;
     Ok(MinimapHud {
         group_id,
         views: [map_view, spot_view],
@@ -448,12 +437,57 @@ fn load_scene_view(
     Ok(view)
 }
 
+fn finish_boost(
+    renderer: &mut BevyRenderer,
+    views: Vec<u32>,
+    widgets: Vec<u32>,
+    result: Result<u32, String>,
+) -> Result<BoostHud, String> {
+    match result {
+        Ok(group_id) => Ok(BoostHud {
+            group_id,
+            views,
+            widgets,
+        }),
+        Err(error) => {
+            for widget in widgets.into_iter().rev() {
+                let _ = renderer.ui_widget_command(17, &[f64::from(widget)]);
+            }
+            for view in views.into_iter().rev() {
+                let _ = renderer.remove_view(view);
+            }
+            Err(error)
+        }
+    }
+}
+
 fn load_classic_boost_hud(
     renderer: &mut BevyRenderer,
     client: &mut Client<'_>,
     session: u32,
     diagnostics: bool,
 ) -> Result<BoostHud, String> {
+    let mut views = Vec::new();
+    let mut widgets = Vec::new();
+    let result = build_classic_boost(
+        renderer,
+        client,
+        session,
+        diagnostics,
+        &mut views,
+        &mut widgets,
+    );
+    finish_boost(renderer, views, widgets, result)
+}
+
+fn build_classic_boost(
+    renderer: &mut BevyRenderer,
+    client: &mut Client<'_>,
+    session: u32,
+    diagnostics: bool,
+    views: &mut Vec<u32>,
+    widgets: &mut Vec<u32>,
+) -> Result<u32, String> {
     let descriptor = &CLASSIC_BOOST_ASSETS;
     let pack = client.resource_version()?.to_owned();
     let directories = descriptor
@@ -461,7 +495,6 @@ fn load_classic_boost_hud(
         .iter()
         .map(|path| (*path).to_owned())
         .collect::<Vec<_>>();
-    let mut views = Vec::new();
     let mut cameras = Vec::new();
     let mut charge_node = None;
     let mut charge_pose = None;
@@ -504,8 +537,9 @@ fn load_classic_boost_hud(
         .first()
         .copied()
         .ok_or("boost widget allocation failed")? as u32;
+    widgets.push(widget);
     let config = SceneConfig::ClassicBoost {
-        views: &views,
+        views,
         cameras: &cameras,
         widget,
         charge: charge_node.ok_or("classic boost charge node missing")?,
@@ -518,11 +552,7 @@ fn load_classic_boost_hud(
     if diagnostics {
         eprintln!("classic boost hud views={views:?} duration={duration_ms}");
     }
-    Ok(BoostHud {
-        group_id,
-        views,
-        widgets: vec![widget],
-    })
+    Ok(group_id)
 }
 
 fn load_ht_boost_hud(
@@ -531,6 +561,27 @@ fn load_ht_boost_hud(
     session: u32,
     diagnostics: bool,
 ) -> Result<BoostHud, String> {
+    let mut views = Vec::new();
+    let mut widgets = Vec::new();
+    let result = build_ht_boost(
+        renderer,
+        client,
+        session,
+        diagnostics,
+        &mut views,
+        &mut widgets,
+    );
+    finish_boost(renderer, views, widgets, result)
+}
+
+fn build_ht_boost(
+    renderer: &mut BevyRenderer,
+    client: &mut Client<'_>,
+    session: u32,
+    diagnostics: bool,
+    views: &mut Vec<u32>,
+    widgets: &mut Vec<u32>,
+) -> Result<u32, String> {
     let descriptor = &MODERN_BOOST_ASSETS;
     let pack = client.resource_version()?.to_owned();
     let directories = descriptor
@@ -538,7 +589,6 @@ fn load_ht_boost_hud(
         .iter()
         .map(|path| (*path).to_owned())
         .collect::<Vec<_>>();
-    let mut views = Vec::new();
     let mut cameras = Vec::new();
     let mut marker_node = None;
     let mut fill_node = None;
@@ -585,14 +635,16 @@ fn load_ht_boost_hud(
         .first()
         .copied()
         .ok_or("HT boost widget allocation failed")? as u32;
+    widgets.push(widget0);
     let widget1 = renderer
         .ui_widget_command(13, &[f64::from(HT_WIDGET_DURATION_MS)])
         .map_err(msg)?
         .first()
         .copied()
         .ok_or("HT boost widget allocation failed")? as u32;
+    widgets.push(widget1);
     let config = SceneConfig::ModernBoost {
-        views: &views,
+        views,
         cameras: &cameras,
         widgets: [widget0, widget1],
         marker: marker_node.ok_or("HT boost marker missing")?,
@@ -605,11 +657,7 @@ fn load_ht_boost_hud(
     if diagnostics {
         eprintln!("HT boost hud views={views:?}");
     }
-    Ok(BoostHud {
-        group_id,
-        views,
-        widgets: vec![widget0, widget1],
-    })
+    Ok(group_id)
 }
 
 pub(super) fn load_boost_hud(

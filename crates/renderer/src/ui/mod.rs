@@ -187,7 +187,8 @@ pub(crate) mod tree_paint {
     use bevy::prelude::World;
 
     pub(crate) use openkart_native_ui::tree_paint::{
-        finish, tooltip_geometry, wrapped_text, PaintSegment,
+        create_desktop, discard, finish, leased_images, tooltip_geometry, wrapped_text,
+        PaintSegment,
     };
 
     fn err(e: String) -> RuntimeError {

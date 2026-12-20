@@ -1456,6 +1456,31 @@ impl WorldScene {
         metrics: ViewportMetrics,
         (new_record, best_ms): (bool, Option<u32>),
     ) -> Result<Option<openkart_race_hud::finish::FinishFrame>, RuntimeError> {
+        let result = self.draw_frame(
+            renderer,
+            client,
+            obs,
+            render_remainder_ms,
+            total_laps,
+            metrics,
+            (new_record, best_ms),
+        );
+        if result.is_err() {
+            self.hud.abort_frame(renderer);
+        }
+        result
+    }
+
+    fn draw_frame(
+        &mut self,
+        renderer: &mut BevyRenderer,
+        client: &mut Client<'_>,
+        obs: &FrameObservation,
+        render_remainder_ms: f64,
+        total_laps: u32,
+        metrics: ViewportMetrics,
+        (new_record, best_ms): (bool, Option<u32>),
+    ) -> Result<Option<openkart_race_hud::finish::FinishFrame>, RuntimeError> {
         let [width, height] = self.size;
         let white_image = self.hud.frame_white_image();
         let mut frame = renderer.normal_race_frame(
