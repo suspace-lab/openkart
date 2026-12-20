@@ -77,7 +77,7 @@ pub(crate) use asset_slots::{
 };
 pub use classic_camera::classic_prepare;
 pub(crate) use commands_and_actors::{
-    activate_prepared_world, apply_coin_placements, resolve_camera, restart_source_columns,
+    activate_prepared_world, apply_scene_placements, resolve_camera, restart_source_columns,
     source_command_columns, with_model,
 };
 pub use commands_and_actors::{
@@ -142,7 +142,7 @@ pub struct Source {
     pub visible: bool,
     pub sample_hidden: bool,
     pub sample_hidden_callbacks: bool,
-    coin_eaten_at: Option<u32>,
+    placement_started_at: Option<u32>,
     pub frozen_publication: bool,
     pub graphics_auto: bool,
     pub parent: [f64; 16],

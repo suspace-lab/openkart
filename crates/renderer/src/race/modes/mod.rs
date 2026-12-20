@@ -729,7 +729,7 @@ pub(crate) fn magnet_visual_overlay(
 pub(crate) fn coin_scene_placements(
     world: &World,
     id: u32,
-) -> Option<Vec<crate::license_coins::ScenePlacement>> {
+) -> Option<Vec<openkart_simulation::race_driver::ScenePlacement>> {
     match world.get_resource::<ModeOwners>()?.states.get(&id)? {
         Mode::Coins(fleet) => Some(fleet.scene_placements()),
         _ => None,

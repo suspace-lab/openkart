@@ -22,6 +22,14 @@ use crate::{
 mod packet;
 use packet::DrivePacket;
 
+pub struct ScenePlacement {
+    pub scene: u32,
+    pub parent: [f64; 16],
+    pub visible: bool,
+    /// Restart the visible scene once per activation, using its simulation clock.
+    pub restart_at: Option<u32>,
+}
+
 #[derive(Clone, Debug)]
 pub struct RouteEvent {
     pub tag: String,
@@ -625,7 +633,7 @@ impl Driver {
         .mode_inventory()
     }
     #[cfg(any(test, feature = "test-fixtures"))]
-    pub fn scene_placements(&self) -> Result<Vec<(u32, [f64; 16], bool)>> {
+    pub fn scene_placements(&self) -> Result<Vec<ScenePlacement>> {
         let mut kernel = crate::app_runtime::LegacyKernel;
         DriverReadKernel {
             driver: self,

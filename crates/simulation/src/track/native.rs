@@ -42,6 +42,8 @@ pub(crate) enum MapCommand {
 }
 
 pub(crate) struct MapObservation {
+    pub phase_start: Option<u32>,
+    pub effect_start: u32,
     pub phase: f64,
     pub tick: f64,
     pub effect_active: bool,
@@ -387,6 +389,9 @@ impl TrackPhase<'_> {
     pub(crate) fn map_observation(&self, id: u32) -> Result<MapObservation> {
         let item = self.state.maps.get(id as usize).ok_or("Stale map item")?;
         Ok(MapObservation {
+            phase_start: (item.state[MapField::HasPhaseStart] != 0.)
+                .then_some(item.state[MapField::PhaseStart] as u32),
+            effect_start: item.state[MapField::EffectStart] as u32,
             phase: item.state[MapField::Phase],
             tick: item.state[MapField::Tick],
             effect_active: item.state[MapField::EffectActive] != 0.,
