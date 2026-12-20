@@ -27,6 +27,17 @@ struct Particle {
     scale: f64,
     render: f64,
 }
+/// World-space pose used by both the live and recorded skid/particle paths.
+#[derive(Clone, Copy)]
+pub struct DriftPose {
+    pub position: V,
+    pub right: V,
+    pub forward: V,
+    pub up: V,
+    pub velocity: V,
+    pub drifting: bool,
+}
+
 pub struct Drift {
     pub random: u32,
     sources: Vec<V>,
@@ -92,24 +103,21 @@ impl Drift {
         }
     }
     fn point(
-        k: &Kart,
+        k: &DriftPose,
         source: V,
         ray: &mut impl FnMut(V, V, bool) -> Result<Option<Hit>, i32>,
     ) -> crate::app_runtime::Result<V> {
         let point = add(
-            add(
-                v(&k.values, kart_word::POSITION),
-                scale(v(&k.values, RIGHT), source[0]),
-            ),
-            scale(v(&k.values, FORWARD), f(-source[1])),
+            add(k.position, scale(k.right, source[0])),
+            scale(k.forward, f(-source[1])),
         );
         let origin = [point[0], f(point[1] + f(1.)), point[2]];
         Ok(ray(origin, [0., f(-2.), 0.], false)
             .map_err(|_| "Native skid ray rejected")?
             .map_or(point, |h| h.point))
     }
-    fn pair(&self, point: V, k: &Kart, right: V) -> Pair {
-        let align = max(dot(right, v(&k.values, RIGHT)), f(0.7));
+    fn pair(&self, point: V, k: &DriftPose, right: V) -> Pair {
+        let align = max(dot(right, k.right), f(0.7));
         let half = f(f(self.width * align) * f(0.5));
         let offset = scale(right, half);
         let center = [point[0], f(point[1] + f(0.02)), point[2]];
@@ -120,7 +128,7 @@ impl Drift {
             uv: 0.,
         }
     }
-    fn tail(&self, skid: &mut Skid, point: V, k: &Kart, right: V, tick: u32) {
+    fn tail(&self, skid: &mut Skid, point: V, k: &DriftPose, right: V, tick: u32) {
         if skid.pairs.len() >= 47 {
             return;
         }
@@ -142,16 +150,12 @@ impl Drift {
         channel: usize,
         source: V,
         tick: u32,
-        k: &Kart,
-        s: &Step,
+        k: &DriftPose,
+        blocked: bool,
         right: V,
         ray: &mut impl FnMut(V, V, bool) -> Result<Option<Hit>, i32>,
     ) -> crate::app_runtime::Result<()> {
-        let compression = f(k.values[kart_word::REAR_WHEEL_COMPRESSION + channel] - f(0.5));
-        let blocked = !(compression > f(-0.20000000298023224) && compression < f(0.5))
-            || s.io[step_word::OBSTACLE_WHEEL_HIT] != 0.
-            || k.flag(Flag::FullPhysicsBypass);
-        let active = k.values[kart_word::DRIFTING] != 0. && !blocked;
+        let active = k.drifting && !blocked;
         let mut skid = self.active[channel].take();
         if active {
             let point = Self::point(k, source, ray)?;
@@ -190,7 +194,7 @@ impl Drift {
     }
     fn spawn(
         &mut self,
-        k: &Kart,
+        k: &DriftPose,
         right: V,
         forward: V,
         side: f64,
@@ -200,18 +204,15 @@ impl Drift {
         let channel = usize::from(side >= 0.);
         let phase = f(self.random() / 32767.);
         let origin = add(
-            add(
-                v(&k.values, kart_word::POSITION),
-                scale(v(&k.values, RIGHT), f(side * 0.72)),
-            ),
-            scale(v(&k.values, FORWARD), f(-0.7)),
+            add(k.position, scale(k.right, f(side * 0.72))),
+            scale(k.forward, f(-0.7)),
         );
         let value = Particle {
             channel,
             origin,
             right,
             rear: scale(forward, -1.),
-            up: v(&k.values, UP),
+            up: k.up,
             span: self.spans[channel],
             phase,
             age: 0,
@@ -294,6 +295,90 @@ impl Drift {
         visible: bool,
         k: &Kart,
         s: &Step,
+        ray: impl FnMut(V, V, bool) -> Result<Option<Hit>, i32>,
+    ) -> crate::app_runtime::Result<()> {
+        let road = s.road(s.road_id(s.io[step_word::PRIMARY_WHEEL_TRIANGLE] as i32));
+        let slip = road.kind == 9.;
+        let mode = if k.n(RuntimeField::MotionMode) == 2. || k.n(RuntimeField::MotionMode) == 3. {
+            2
+        } else if slip && k.n(RuntimeField::CachedDisplaySpeedKmh) > f(25.) {
+            1
+        } else {
+            0
+        };
+        let frame = DriftPose {
+            position: v(&k.values, kart_word::POSITION),
+            right: v(&k.values, RIGHT),
+            forward: v(&k.values, FORWARD),
+            up: v(&k.values, UP),
+            velocity: v(&k.values, VELOCITY),
+            drifting: k.values[kart_word::DRIFTING] != 0.,
+        };
+        let normal = mode == 0
+            && frame.drifting
+            && k.flag(Flag::ContactWorking)
+            && k.n(RuntimeField::CachedDisplaySpeedKmh) > f(50.)
+            && k.n(RuntimeField::LocalForwardSpeed) > 0.;
+        let blocked = std::array::from_fn(|channel| {
+            let compression = f(k.values[kart_word::REAR_WHEEL_COMPRESSION + channel] - f(0.5));
+            !(compression > f(-0.20000000298023224) && compression < f(0.5))
+                || s.io[step_word::OBSTACLE_WHEEL_HIT] != 0.
+                || k.flag(Flag::FullPhysicsBypass)
+        });
+        self.step(
+            tick, pose, visible, &frame, blocked, slip, mode, normal, ray,
+        )?;
+        self.write();
+        Ok(())
+    }
+
+    /// Reconstruct a bounded, time-aligned window. KSV has no wheel contacts,
+    /// surface or road rays. Use the recorded drift flag and the pose plane,
+    /// with the same forward-speed gate as ordinary live drift particles.
+    pub fn replay(
+        &mut self,
+        history: impl IntoIterator<Item = (u32, DriftPose)>,
+    ) -> crate::app_runtime::Result<()> {
+        self.reset();
+        let mut previous = None;
+        let mut revision = 0;
+        for (tick, frame) in history {
+            if let Some(last) = previous {
+                if length(sub(frame.position, last)) >= 100. {
+                    revision += 1;
+                }
+            }
+            previous = Some(frame.position);
+            self.random = tick;
+            let normal = frame.drifting
+                && length(frame.velocity) * 3.6 > 50.
+                && dot(frame.velocity, frame.forward) > 0.;
+            self.step(
+                tick,
+                revision,
+                true,
+                &frame,
+                [false; 2],
+                false,
+                0,
+                normal,
+                |_, _, _| Ok(None),
+            )?;
+        }
+        self.write();
+        Ok(())
+    }
+
+    fn step(
+        &mut self,
+        tick: u32,
+        pose: u32,
+        visible: bool,
+        k: &DriftPose,
+        blocked: [bool; 2],
+        slip: bool,
+        mode: u32,
+        normal: bool,
         mut ray: impl FnMut(V, V, bool) -> Result<Option<Hit>, i32>,
     ) -> crate::app_runtime::Result<()> {
         if self.pose != Some(pose) {
@@ -301,54 +386,41 @@ impl Drift {
             self.finish(1);
             self.pose = Some(pose);
         }
-        let velocity = v(&k.values, VELOCITY);
+        let velocity = k.velocity;
         let length = length(velocity);
         let forward = if length == 0. {
-            v(&k.values, FORWARD)
+            k.forward
         } else {
             velocity.map(|v| f(v / length))
         };
         let right = if length == 0. {
-            v(&k.values, RIGHT)
+            k.right
         } else {
-            z_up_cross(scale(forward, -1.), v(&k.values, UP))
+            z_up_cross(scale(forward, -1.), k.up)
         };
-        let road = s.road(s.road_id(s.io[step_word::PRIMARY_WHEEL_TRIANGLE] as i32));
-        let slip = road.kind == 9.;
         if !slip {
             for channel in 0..self.sources.len() {
                 self.update_skid(
                     channel,
                     self.sources[channel],
                     tick,
-                    &k,
-                    &s,
+                    k,
+                    blocked[channel],
                     right,
                     &mut ray,
                 )?;
             }
         }
-        self.mode = if k.n(RuntimeField::MotionMode) == 2. || k.n(RuntimeField::MotionMode) == 3. {
-            2
-        } else if slip && k.n(RuntimeField::CachedDisplaySpeedKmh) > f(25.) {
-            1
-        } else {
-            0
-        };
-        let normal = self.mode == 0
-            && k.values[kart_word::DRIFTING] != 0.
-            && k.flag(Flag::ContactWorking)
-            && k.n(RuntimeField::CachedDisplaySpeedKmh) > f(50.)
-            && k.n(RuntimeField::LocalForwardSpeed) > 0.;
+        self.mode = mode;
         let special = self.mode != 0;
         if visible && (normal || special) {
             let scale = if self.mode == 0 { 1. } else { f(1.5) };
-            self.spawn(&k, right, forward, -1., false, scale);
-            self.spawn(&k, right, forward, 1., false, scale);
+            self.spawn(k, right, forward, -1., false, scale);
+            self.spawn(k, right, forward, 1., false, scale);
             if special {
                 if !self.toggle {
-                    self.spawn(&k, right, forward, -1., true, 1.);
-                    self.spawn(&k, right, forward, 1., true, 1.);
+                    self.spawn(k, right, forward, -1., true, 1.);
+                    self.spawn(k, right, forward, 1., true, 1.);
                 }
                 self.toggle = !self.toggle;
             }
@@ -357,7 +429,6 @@ impl Drift {
         if self.mode != 0 {
             Self::age(&mut self.secondary);
         }
-        self.write();
         Ok(())
     }
     fn quad(out: &mut Vec<f32>, points: [V; 4], uv: [[f64; 2]; 4]) {

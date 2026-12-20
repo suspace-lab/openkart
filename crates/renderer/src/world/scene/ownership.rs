@@ -65,6 +65,7 @@ pub struct SceneInstance {
     pub outline_settings: crate::presentation_state::OutlineSettings,
     pub presentation_materials: crate::presentation_materials::MaterialOverlays,
     pub race_fx: Option<crate::race_fx::Fx>,
+    pub(crate) recorded_fx: Vec<crate::race_fx::RecordedFx>,
     pub race_pose_revision: u32,
     pub race_camera_frame: crate::race_camera_frame::Frame,
     pub race_paused: bool,

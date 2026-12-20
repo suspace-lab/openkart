@@ -69,6 +69,7 @@ impl ViewAdmission<'_, '_> {
 pub(super) fn has_native_actors(model: &impl ModelRead) -> bool {
     let model = model.read();
     model.instance.race_enabled
+        || !model.instance.recorded_fx.is_empty()
         || model.instance.participants.is_some()
         || model.instance.vehicle_fx.is_some()
         || model.instance.effects.is_some()
@@ -331,12 +332,7 @@ fn update_with_scratch(
     let view: [f64; 16] = camera.view;
     let camera_world: [f64; 16] = camera.world;
     model.view.camera_world = camera_world;
-    let native_actors = model.instance.race_enabled
-        || model.instance.participants.is_some()
-        || model.instance.vehicle_fx.is_some()
-        || model.instance.effects.is_some()
-        || model.instance.preview_fx.is_some()
-        || !model.instance.attachments.is_empty();
+    let native_actors = has_native_actors(model);
     scratch
         .visibles
         .resize_with(model.instance.sources.len(), Vec::new);

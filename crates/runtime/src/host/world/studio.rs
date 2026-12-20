@@ -400,26 +400,32 @@ impl TextureUploader<'_, '_> {
         toon: u32,
     ) -> Result<(), String> {
         let metadata = replay.recorded_metadata();
-        for (index, (_, player)) in replay.drivers().enumerate() {
+        let mut drivers = Vec::new();
+        for (index, (stamps, player)) in replay.drivers().enumerate() {
             let recorded = metadata.as_ref().filter(|_| index == 0);
-            self.replay_driver(catalog, player, recorded, toon)
+            let driver = self
+                .replay_driver(catalog, player, recorded, toon, stamps)
                 .map_err(|err| {
                     format!(
                         "KSV rider {} unavailable: {err}. Try --view overview",
                         index + 1
                     )
                 })?;
+            drivers.push(driver);
         }
-        Ok(())
+        self.renderer
+            .map_replay_drivers(self.view, &drivers, replay.time_offset_ms())
+            .map_err(msg)
     }
 
-    fn replay_driver(
+    fn replay_driver<'a>(
         &mut self,
         catalog: &Catalog,
         player: &Value,
         recorded: Option<&crate::host::ghost::RecordMetadata>,
         toon: u32,
-    ) -> Result<(), String> {
+        stamps: &'a [f64],
+    ) -> Result<openkart_renderer::ReplayDriver<'a>, String> {
         let equipment = &player["equipment"];
         let item = |field: &str| {
             equipment[field]
@@ -442,24 +448,63 @@ impl TextureUploader<'_, '_> {
         let (kp, kb) = self.client.read_kart(&kart)?;
         let (cp, cb) = self.client.read_character(&character)?;
         let root = parent(&kp)?;
-        let (options, presentation, grade) =
+        let (options, mut presentation, grade) =
             crate::host::bootstrap::ghost_driver(self.client, root, catalog.modern_pack())?;
-        let model = ResourceAsset::new("model", &kb).map_err(msg)?;
-        let animation = vehicle_effects(&model, root, &presentation, grade, false, None)?.animation;
+        // Only OpenKart's optional first-rider metadata identifies these
+        // cosmetics. Never assign a meaning to the opaque KSV equipment slots.
+        let gear = recorded.and_then(|m| m.equipment.as_deref());
+        let selection = crate::RaceEquipmentSelection {
+            balloon_id: item("balloon")
+                .map(crate::EquipmentItem::Id)
+                .or_else(|| gear.and_then(|g| g.balloon_id.clone())),
+            aura_id: gear.and_then(|g| g.aura_id.clone()),
+            skid_mark_id: gear.and_then(|g| g.skid_mark_id.clone()),
+            parts_booster_effect12_id: gear.and_then(|g| g.parts_booster_effect12_id.clone()),
+            ..Default::default()
+        };
+        let graph = crate::parse_model(&kb, "model")?;
+        let cosmetics =
+            crate::host::cosmetics::resolve(self.client, root, &graph, &selection, grade.into())?;
+        if let Some(effect) = cosmetics.exhaust {
+            presentation["partsBoosterEffect12"] = effect.into();
+        }
+        let model = ResourceAsset::from_graph(graph, kb.len()).map_err(msg)?;
+        let mut effects = vehicle_effects(
+            &model,
+            root,
+            &presentation,
+            grade,
+            options.motorcycle,
+            cosmetics.skid_mark.as_deref(),
+        )?;
+        // KSV doesn't contain road contacts for the collision-projected shadow.
+        effects.shadow = None;
+        if !stamps.chunks_exact(9).any(|row| row[8] as u32 & 0x80 != 0) {
+            effects.drift = None;
+        }
+        if !stamps
+            .chunks_exact(9)
+            .any(|row| row[8] as u32 & 0xa007 != 0)
+        {
+            effects.boosters.clear();
+        }
         let shared = shared_kart_folder(root, presentation["addModelFolder"].as_str())?;
-        let clips: Vec<_> = read_kart_clips(self.client, &animation.paths, shared.as_deref())?
-            .into_iter()
-            .map(|(_, clip)| clip)
-            .collect();
+        let (surfaces, boosters, clips) =
+            self.race_vehicle_resources(&effects, shared.as_deref(), &mut BTreeSet::new(), true)?;
         let paint = |field, kind, name: &str| {
             item(field)
                 .and_then(|id| catalog.palette_color(id.into()))
                 .or_else(|| catalog.actor_paint(kind, name))
         };
+        let kart_paint = paint("kartPaint", AssetKind::Kart, &kart);
+        let mounts =
+            crate::host::cosmetics::resolve_decorations(self.client, &character, &selection)?;
+        let decorations =
+            self.driver_decorations(mounts.iter(), kart_paint, &mut BTreeSet::new())?;
         let appearance = self.driver_appearance(
             root,
             parent(&cp)?,
-            paint("kartPaint", AssetKind::Kart, &kart),
+            kart_paint,
             paint("characterColor", AssetKind::Character, &character),
             None,
             None,
@@ -468,18 +513,19 @@ impl TextureUploader<'_, '_> {
             &presentation,
         )?;
         let [body, suit, face] = appearance.textures;
-        self.renderer
-            .map_race_driver_actor(
-                self.view,
-                &model,
-                &ResourceAsset::new("model", &cb).map_err(msg)?,
-                &appearance.clips.iter().collect::<Vec<_>>(),
-                &appearance.motions,
-                [toon, body, suit, face],
-                &appearance.options,
-                Some((&animation, &clips)),
-            )
-            .map_err(msg)?;
-        Ok(())
+        Ok(openkart_renderer::ReplayDriver {
+            kart: model,
+            character: ResourceAsset::new("model", &cb).map_err(msg)?,
+            clips: appearance.clips,
+            motions: appearance.motions,
+            textures: [toon, body, suit, face],
+            options: appearance.options,
+            kart_clips: clips,
+            decorations,
+            effects,
+            boosters,
+            surfaces,
+            stamps,
+        })
     }
 }

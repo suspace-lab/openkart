@@ -2,7 +2,7 @@
 //! CPU `World` subsystems. No ad-hoc camera, HUD, or physics stubs live here.
 use crate::*;
 mod studio;
-pub use studio::display_camera;
+pub use studio::{display_camera, ReplayDriver};
 
 pub struct DriverPetModel<'a> {
     pub model: &'a resources::ResourceAsset,
@@ -102,6 +102,12 @@ impl Default for DriverActorOptions {
             coating: None,
         }
     }
+}
+
+struct MountedDriver {
+    assembly: DriverAssembly,
+    effects: Option<(usize, usize, u32)>,
+    decoration_sources: Vec<[u32; 5]>,
 }
 
 struct DriverAssembly {
@@ -644,6 +650,44 @@ impl BevyRenderer {
         linked: Option<&DriverLinkedCharacter<'_>>,
         decorations: &[DriverDecoration],
     ) -> Result<(u32, std::collections::BTreeMap<u16, u32>, u32), RuntimeError> {
+        let driver = self.prepare_driver(
+            view,
+            kart,
+            character,
+            clips,
+            motions,
+            textures,
+            options,
+            animation,
+            pets,
+            flying,
+            linked,
+            decorations,
+        )?;
+        let mut rows = vec![u32::MAX];
+        let result = self.install_driver(view, driver, &mut rows)?;
+        self.bind_driver_sockets(view, &rows)?;
+        Ok(result)
+    }
+
+    fn prepare_driver(
+        &mut self,
+        view: u32,
+        kart: &resources::ResourceAsset,
+        character: &resources::ResourceAsset,
+        clips: &[&resources::ResourceAsset],
+        motions: &[[i32; 5]],
+        textures: [u32; 4],
+        options: &DriverActorOptions,
+        animation: Option<(
+            &crate::race_vehicle::KartAnimationPlan,
+            &[resources::ResourceAsset],
+        )>,
+        pets: Option<&DriverPets<'_>>,
+        flying: Option<&[DriverPetModel<'_>; 2]>,
+        linked: Option<&DriverLinkedCharacter<'_>>,
+        decorations: &[DriverDecoration],
+    ) -> Result<MountedDriver, RuntimeError> {
         let DriverAssembly {
             handles,
             mut skeleton,
@@ -690,19 +734,48 @@ impl BevyRenderer {
             None
         };
         let decoration_sources = self.map_driver_decoration_sources(view, mounts, wire)?;
+        Ok(MountedDriver {
+            assembly: DriverAssembly {
+                handles,
+                skeleton,
+                config,
+                nodes,
+                root,
+            },
+            effects,
+            decoration_sources,
+        })
+    }
+
+    fn install_driver(
+        &mut self,
+        view: u32,
+        driver: MountedDriver,
+        rows: &mut Vec<u32>,
+    ) -> Result<(u32, std::collections::BTreeMap<u16, u32>, u32), RuntimeError> {
+        let DriverAssembly {
+            handles,
+            skeleton,
+            config,
+            nodes,
+            root,
+        } = driver.assembly;
         let actor = self.map_raw_actor(view, &handles, &skeleton, &config.to_string())?;
-        if let Some((fired, alive, duration)) = effects {
+        if let Some((fired, alive, duration)) = driver.effects {
             world_scene::actor_mut(&mut *self.main_world()?, view, actor as usize)?
                 .bind_flying_pet_launch(fired, alive, duration);
         }
-        if !decoration_sources.is_empty() {
-            let mut rows = vec![u32::MAX];
-            for [source, node, owner, slot, flags] in decoration_sources {
-                rows.extend([source, actor, node, owner, slot, flags]);
-            }
-            world_scene::attached_owner::socket_attachments(&mut *self.main_world()?, view, &rows)?;
+        for [source, node, owner, slot, flags] in driver.decoration_sources {
+            rows.extend([source, actor, node, owner, slot, flags]);
         }
         Ok((actor, nodes, root))
+    }
+
+    fn bind_driver_sockets(&mut self, view: u32, rows: &[u32]) -> Result<(), RuntimeError> {
+        if rows.len() > 1 {
+            world_scene::attached_owner::socket_attachments(&mut *self.main_world()?, view, rows)?;
+        }
+        Ok(())
     }
 
     pub fn start_race_decorations(&mut self, view: u32, retry: bool) -> Result<(), RuntimeError> {

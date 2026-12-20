@@ -76,6 +76,9 @@ pub fn command(
             if let Some(fx) = m.instance.race_fx.as_mut() {
                 fx.reset();
             }
+            for fx in &mut m.instance.recorded_fx {
+                fx.reset();
+            }
             if let Some(participants) = m.instance.participants.as_mut() {
                 participants.reset();
             }

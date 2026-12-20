@@ -173,3 +173,63 @@ fn map_camera_preserves_road_separation_at_depth16() {
     assert!(depth(0.1) < depth(0.));
     assert!(depth(-90.) < u16::MAX as f64 && depth(90.) > 0.);
 }
+
+/// Retain the resource handles until all raw scenes have been uploaded.
+/// The first actor seals raw scene admission, even for later riders.
+pub struct ReplayDriver<'a> {
+    pub kart: ResourceAsset,
+    pub character: ResourceAsset,
+    pub clips: Vec<ResourceAsset>,
+    pub motions: Vec<[i32; 5]>,
+    pub textures: [u32; 4],
+    pub options: DriverActorOptions,
+    pub kart_clips: Vec<ResourceAsset>,
+    pub decorations: Vec<DriverDecoration>,
+    pub effects: race_vehicle::RaceVehiclePlan,
+    pub boosters: Vec<race_vehicle::BoosterSource>,
+    pub surfaces: Vec<race_vehicle::EffectDraw>,
+    pub stamps: &'a [f64],
+}
+
+impl BevyRenderer {
+    pub fn map_replay_drivers(
+        &mut self,
+        view: u32,
+        drivers: &[ReplayDriver<'_>],
+        offset: f64,
+    ) -> Result<(), RuntimeError> {
+        let mut prepared = Vec::with_capacity(drivers.len());
+        for d in drivers {
+            prepared.push(self.prepare_driver(
+                view,
+                &d.kart,
+                &d.character,
+                &d.clips.iter().collect::<Vec<_>>(),
+                &d.motions,
+                d.textures,
+                &d.options,
+                Some((&d.effects.animation, &d.kart_clips)),
+                None,
+                None,
+                None,
+                &d.decorations,
+            )?);
+        }
+        let mut rows = vec![u32::MAX];
+        for (d, driver) in drivers.iter().zip(prepared) {
+            let (actor, nodes, _) = self.install_driver(view, driver, &mut rows)?;
+            d.effects.bind_replay(
+                self,
+                view,
+                actor,
+                &d.surfaces,
+                &d.boosters,
+                |object| nodes.get(&object).copied(),
+                d.stamps,
+                offset,
+            )?;
+        }
+        self.bind_driver_sockets(view, &rows)?;
+        self.start_race_decorations(view, false)
+    }
+}

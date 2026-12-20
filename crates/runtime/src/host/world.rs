@@ -948,8 +948,12 @@ impl WorldScene {
                 boot.coating,
             );
         }
-        let (surfaces, boosters, kart_clips) =
-            uploader.race_vehicle_resources(&effects, shared_kart.as_deref(), &mut missing)?;
+        let (surfaces, boosters, kart_clips) = uploader.race_vehicle_resources(
+            &effects,
+            shared_kart.as_deref(),
+            &mut missing,
+            false,
+        )?;
         let driving = DrivingFxPlan::from_model(
             &kart,
             &boot.vehicle_presentation,
@@ -1009,50 +1013,16 @@ impl WorldScene {
             slot: openkart_renderer::DriverDecorationSlot::FlyingPetAlive,
             paths: vec!["flyingPet_/common/aliveFx.1s".into()],
         });
-        let decorations = visuals
-            .decorations
-            .iter()
-            .chain(opening.iter())
-            .chain(alive.iter())
-            .chain(launch.iter())
-            .map(|decoration| {
-                let scenes = decoration
-                    .paths
-                    .iter()
-                    .map(|path| {
-                        let bytes = uploader
-                            .client
-                            .find(path)?
-                            .ok_or_else(|| format!("missing decoration {path}"))?;
-                        let mut asset = ResourceAsset::new("scene", &bytes).map_err(msg)?;
-                        if decoration.slot == openkart_renderer::DriverDecorationSlot::Aura {
-                            let manifest: serde_json::Value =
-                                serde_json::from_str(&asset.scene_requirements().map_err(msg)?)
-                                    .map_err(|error| error.to_string())?;
-                            let root = manifest["rootObject"]
-                                .as_u64()
-                                .ok_or("authored aura has no root")?;
-                            asset = asset.scene_variant(&serde_json::json!({
-                        "roots": [root], "auraDepth": true,
-                        "invisible": [], "matrixOnly": [], "alpha": [], "z": [], "poses": [],
-                    }).to_string()).map_err(msg)?;
-                        }
-                        let textures = uploader.scene_bindings(
-                            &asset,
-                            &[parent(path)?.to_owned()],
-                            &mut missing,
-                        )?;
-                        Ok(DriverDecorationScene { asset, textures })
-                    })
-                    .collect::<Result<Vec<_>, String>>()?;
-                let wire_color = visuals.kart_paint.map_or(0xff1379db, |paint| paint.primary);
-                Ok(DriverDecoration {
-                    slot: decoration.slot,
-                    scenes,
-                    wire_color,
-                })
-            })
-            .collect::<Result<Vec<_>, String>>()?;
+        let decorations = uploader.driver_decorations(
+            visuals
+                .decorations
+                .iter()
+                .chain(opening.iter())
+                .chain(alive.iter())
+                .chain(launch.iter()),
+            visuals.kart_paint,
+            &mut missing,
+        )?;
         let (driver_actor, nodes, driving_root) = uploader
             .renderer
             .map_equipped_race_driver(
@@ -1964,11 +1934,59 @@ impl TextureUploader<'_, '_> {
             .map_err(msg)
     }
 
+    fn driver_decorations<'a>(
+        &mut self,
+        decorations: impl Iterator<Item = &'a super::cosmetics::RiderDecoration>,
+        paint: Option<ActorPaint>,
+        missing: &mut BTreeSet<String>,
+    ) -> Result<Vec<DriverDecoration>, String> {
+        decorations
+            .map(|decoration| {
+                let scenes = decoration
+                    .paths
+                    .iter()
+                    .map(|path| {
+                        let bytes = self
+                            .client
+                            .find(path)?
+                            .ok_or_else(|| format!("missing decoration {path}"))?;
+                        let mut asset = ResourceAsset::new("scene", &bytes).map_err(msg)?;
+                        if decoration.slot == openkart_renderer::DriverDecorationSlot::Aura {
+                            let manifest: serde_json::Value =
+                                serde_json::from_str(&asset.scene_requirements().map_err(msg)?)
+                                    .map_err(|error| error.to_string())?;
+                            let root = manifest["rootObject"]
+                                .as_u64()
+                                .ok_or("authored aura has no root")?;
+                            asset = asset.scene_variant(&serde_json::json!({
+                                "roots": [root], "auraDepth": true,
+                                "invisible": [], "matrixOnly": [], "alpha": [], "z": [], "poses": [],
+                            }).to_string()).map_err(msg)?;
+                        }
+                        let textures = self.scene_bindings(
+                            &asset,
+                            &[parent(path)?.to_owned()],
+                            missing,
+                        )?;
+                        Ok(DriverDecorationScene { asset, textures })
+                    })
+                    .collect::<Result<Vec<_>, String>>()?;
+                let wire_color = paint.map_or(0xff1379db, |paint| paint.primary);
+                Ok(DriverDecoration {
+                    slot: decoration.slot,
+                    scenes,
+                    wire_color,
+                })
+            })
+            .collect()
+    }
+
     fn race_vehicle_resources(
         &mut self,
         plan: &RaceVehiclePlan,
         shared_kart: Option<&str>,
         missing: &mut BTreeSet<String>,
+        replay: bool,
     ) -> Result<(Vec<EffectDraw>, Vec<BoosterSource>, Vec<ResourceAsset>), String> {
         let mut textures = Vec::new();
         for texture in plan.surfaces() {
@@ -1985,7 +2003,11 @@ impl TextureUploader<'_, '_> {
             .map_err(msg)?;
         let mut boosters = Vec::new();
         let mut scenes = HashMap::new();
-        for request in plan.boosters.iter().filter(|_| plan.drift.is_some()) {
+        for request in plan
+            .boosters
+            .iter()
+            .filter(|_| replay || plan.drift.is_some())
+        {
             for path in &request.paths {
                 if !scenes.contains_key(path) {
                     let loaded = if let Some(bytes) = self.client.find(path)? {
