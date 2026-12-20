@@ -540,22 +540,14 @@ impl Port {
         if !f.offscreen {
             self.present_image(device, encoder, surface, f.plan.present())
                 .expect("Validated native composition image");
-            #[cfg(any(target_os = "macos", windows))]
-            if let Some(texture) = world.resource::<crate::DrawState>().preview.as_ref() {
+            #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+            if let Some(target) = world.resource::<crate::DrawState>().preview.as_ref() {
                 // Same graph, format, source and orientation as the window. The
                 // receiver only gets the dedicated, fully overwritten attachment.
-                let view = texture.create_view(&Default::default());
+                let view = target.texture.create_view(&Default::default());
                 self.present_image(device, encoder, &view, f.plan.present())
                     .expect("Validated preview composition image");
-                #[cfg(windows)]
-                encoder.transition_resources(
-                    std::iter::empty(),
-                    std::iter::once(wgpu::TextureTransition {
-                        texture,
-                        selector: None,
-                        state: wgpu::TextureUses::PRESENT,
-                    }),
-                );
+                target.finish(encoder);
                 executed.special += 1;
             }
             executed.special += 1;

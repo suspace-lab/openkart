@@ -29,19 +29,44 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y pkg-config libasound2-dev libx11-dev libxkbcommon-dev libxkbcommon-x11-dev mesa-vulkan-drivers
+          sudo apt-get install -y pkg-config libasound2-dev libx11-dev libxkbcommon-dev libxkbcommon-x11-dev mesa-vulkan-drivers libvulkan-dev libsdl2-dev xvfb xauth
           # The SMAA pixel comparison needs an adapter on headless runners.
           echo "VK_DRIVER_FILES=$(find /usr/share/vulkan/icd.d -name 'lvp_icd*.json' -print -quit)" >> "$GITHUB_ENV"
+
+      - name: Build asset-free preview producer
+        run: cargo build --locked -p openkart-renderer --example preview_pattern
+
+      - name: Exchange shared Vulkan images under X11
+        if: runner.os == 'Linux'
+        timeout-minutes: 3
+        run: |
+          export OPENKART_GHOST_DIR="$(mktemp -d)"
+          cc -std=c11 -Wall -Wextra -Werror -O2 examples/preview/vulkan.c -lSDL2 -lvulkan -o "$RUNNER_TEMP/openkart-preview"
+          xvfb-run -a "$RUNNER_TEMP/openkart-preview" "$PWD/target/debug/examples/preview_pattern" 2>&1 | tee "$RUNNER_TEMP/preview.log"
+          grep -q 'Preview releases: 6' "$RUNNER_TEMP/preview.log"
+          grep -q 'Preview frames: 6' "$RUNNER_TEMP/preview.log"
 
       - name: Build standalone Metal receiver
         if: runner.os == 'macOS'
         run: clang -fobjc-arc -Wall -Wextra -framework AppKit -framework QuartzCore -framework IOSurface -framework Metal examples/preview/metal.m -o "$RUNNER_TEMP/openkart-preview"
 
-      - name: Check standalone DX12 receiver
+      - name: Build standalone DX12 receiver
         if: runner.os == 'Windows'
-        run: cargo check --locked --manifest-path examples/preview/windows/Cargo.toml
+        run: cargo build --locked --target-dir target --manifest-path examples/preview/windows/Cargo.toml
+
+      - name: Exchange shared DX12 textures
+        if: runner.os == 'Windows'
+        timeout-minutes: 3
+        shell: pwsh
+        run: |
+          $env:OPENKART_GHOST_DIR = Join-Path $env:RUNNER_TEMP ([guid]::NewGuid().ToString())
+          $log = & ./target/debug/openkart-preview.exe ./target/debug/examples/preview_pattern.exe 2>&1
+          $log
+          if ($LASTEXITCODE -ne 0 -or "$log" -notmatch 'Preview releases: 6') { throw 'DX12 preview exchange failed' }
 
       - name: Run workspace tests
+        env:
+          OPENKART_GHOST_DIR: ${{ runner.temp }}/openkart-ci-ghosts
         run: cargo test --workspace
 
   cleanliness:

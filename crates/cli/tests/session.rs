@@ -102,8 +102,13 @@ fn preview_has_its_own_discovery_and_requires_a_desktop_endpoint() {
     assert_eq!(leaf["preview"]["slots"], 3);
     assert_eq!(
         leaf["preview"]["backends"].as_array().unwrap().is_empty(),
-        !cfg!(any(target_os = "macos", windows))
+        !cfg!(any(target_os = "macos", target_os = "linux", windows))
     );
+    if cfg!(target_os = "linux") {
+        assert_eq!(leaf["preview"]["backends"][0], "vulkanOpaqueFd");
+        assert_eq!(leaf["preview"]["packetBytes"], 112);
+        assert_eq!(leaf["preview"]["transport"], "unixSeqpacket");
+    }
     for args in [
         &["session"][..],
         &["session", "--preview-v1", "invalid", "--headless"],

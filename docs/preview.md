@@ -1,16 +1,18 @@
 # Shared GPU preview
 
-[简体中文](preview.zh-CN.md) · [Events](session.md) · [Wire header](../examples/preview/openkart_preview.h) · [Metal viewer](../examples/preview/metal.m) · [DX12 viewer](../examples/preview/windows/src/main.rs)
+[简体中文](preview.zh-CN.md) · [Events](session.md) · [Wire header](../examples/preview/openkart_preview.h) · [Metal viewer](../examples/preview/metal.m) · [Vulkan viewer](../examples/preview/vulkan.c) · [DX12 viewer](../examples/preview/windows/src/main.rs)
 
 Embed the current desktop race and HUD in a launcher. The renderer repeats its
 final presentation pass into a dedicated GPU texture, then signals availability
 after GPU completion. This adds a GPU draw without mapping frames to CPU memory
-or encoding video. The original game window keeps focus and input responsibility.
+or encoding video. Linux adds one GPU copy in the same submission to isolate
+the shared allocation from the internal texture pool. The original game window keeps focus and input responsibility.
 
 ## Try the standalone viewer
 
 From an archive containing this interface, set your own config path and isolate
-records for testing. On a unified-memory Mac run the following commands.
+records for testing. On a unified-memory Mac or Linux with Vulkan and SDL2,
+run the following commands.
 
 ```sh
 ./openkart schema --command session --json
@@ -36,7 +38,9 @@ running. Use the event stream alone to avoid allocating any preview textures.
 
 1. Probe `preview.schema` for `openkart.preview/1` and inspect `preview.backends`.
    A listed backend is a build candidate. The first delivered frame confirms
-   runtime support. Linux and Vulkan currently support events only. A preview
+   runtime support. The desktop candidates are `metalIOSurface` on macOS,
+   `dx12SharedHandle` on Windows and `vulkanOpaqueFd` on Linux. Windows prefers
+   DX12 for preview. If only Vulkan runs there, use events alone. A preview
    requires a desktop window.
 2. Create one private endpoint per child and launch
    `openkart session --preview-v1 ENDPOINT [run options]`. Optionally add
@@ -59,7 +63,7 @@ running. Use the event stream alone to avoid allocating any preview textures.
 
 ## Binary contract
 
-Each frame payload is 64 bytes, little-endian. See the [header](../examples/preview/openkart_preview.h).
+Each common frame header is 64 bytes, little-endian. See the [header](../examples/preview/openkart_preview.h).
 
 | Byte offset | Type | Field | Meaning |
 |---|---|---|---|
@@ -72,7 +76,7 @@ Each frame payload is 64 bytes, little-endian. See the [header](../examples/prev
 | 40, 44 | 2 × u32 | width, height | Physical pixels |
 | 48 | u32 | format | 1 for BGRA8Unorm, 2 for RGBA8Unorm |
 | 52 | u32 | pid | Child process ID |
-| 56 | u64 | handle | DX12 handle in the child, zero on Metal |
+| 56 | u64 | handle | DX12 handle in the child, zero on Metal and Vulkan |
 
 Return a 24-byte release by copying the first 24 bytes and replacing the magic
 with `OKA1`. Only a ready slot with matching generation, slot and sequence can
@@ -99,15 +103,60 @@ OpenSharedHandle on the same adapter and close the duplicate. The resource
 starts in COMMON. Restore COMMON and wait for the viewer fence before release.
 The incoming handle value is valid only in the child. Launch trusted binaries only.
 
+### Linux
+
+Create a private `socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, pair)`.
+Enable `SO_PASSCRED` on the receiving end before launch. Inherit only the child
+end as a decimal descriptor above 2. Close the parent's copy of that end.
+Use `recvmsg(MSG_CMSG_CLOEXEC)` and verify `SCM_CREDENTIALS` against the child.
+Reject truncation, unexpected descriptors or malformed metadata. Close every
+received descriptor you do not import, including duplicate or stale frames.
+
+Each `unixSeqpacket` frame carries one `SCM_RIGHTS` file descriptor of type
+`VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT` and a 112-byte `OKVulkanFrame`.
+The first 64 bytes are the common header. The rest are as follows.
+
+| Byte offset | Type | Meaning |
+|---|---|---|
+| 64, 80 | 16 bytes each | Vulkan device UUID and driver UUID |
+| 96 | u64 | Dedicated allocation size in bytes |
+| 104 | u32 | Memory type index |
+| 108 | u32 | Reserved, zero |
+
+Match both UUIDs and require Vulkan 1.1 or newer with `VK_KHR_external_memory_fd`.
+Recreate the same 2D optimal-tiling UNORM image, one layer, mip and sample,
+exclusive sharing, no create flags, usage `TRANSFER_SRC | TRANSFER_DST | SAMPLED`.
+Check size and memory type against image requirements. Import the FD with
+`VkImportMemoryFdInfoKHR` and `VkMemoryDedicatedAllocateInfo`, binding at offset
+zero. A successful allocation transfers the FD to Vulkan. Cache the image by
+process, generation and slot. Trust only the launcher and child you selected.
+
+Acquire from `VK_QUEUE_FAMILY_EXTERNAL` in `GENERAL`, transition locally for
+reading, restore `GENERAL`, then release to the external family. Each ownership
+barrier uses `GENERAL` on both sides. Wait for the reader fence before sending
+one 24-byte `OKA1` packet without a descriptor. A frame skipped before GPU
+access can be returned immediately. The game never waits for the viewer.
+The sample uses an SDL2 Vulkan surface with UNORM blit support.
+
 ## Independent build and acceptance
 
 Copy only `examples/preview`. On macOS compile as follows. On Windows run
 `cargo build --locked --release --manifest-path windows/Cargo.toml` in the same directory.
+On Linux install the SDL2 and Vulkan development packages and run
+`cc -std=c11 -O2 vulkan.c -lSDL2 -lvulkan -o openkart-preview`.
 
 ```sh
 clang -fobjc-arc -framework AppKit -framework QuartzCore -framework IOSurface \
   -framework Metal metal.m -o openkart-preview
 ```
+
+For an asset-free smoke test, run
+`cargo build --locked -p openkart-renderer --example preview_pattern` at the
+repository root. Pass the resulting `target/debug/examples/preview_pattern`
+(with `.exe` on Windows) to the viewer in place of the game. Expect two cycles
+of red, green and blue, a change in aspect ratio and six confirmed releases.
+The second cycle uses RGBA on Linux and Windows. A software Vulkan driver can
+test the protocol under Xvfb. Test performance separately on physical GPUs.
 
 Verify HUD orientation and color, resize, pause, retry, viewer close and stall,
 device replacement and simultaneous events. Check for leaked handles after exit.

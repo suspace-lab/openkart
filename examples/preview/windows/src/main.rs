@@ -286,6 +286,11 @@ fn main() -> Result<()> {
                 null_mut(),
             ) == 0
             {
+                // A broken pipe can race process termination. Check the child
+                // result before treating a disconnect as a successful run.
+                if last == 0 || !child.wait()?.success() {
+                    return Err("child exited without a successful preview".into());
+                }
                 break;
             }
             if count == 0 {
