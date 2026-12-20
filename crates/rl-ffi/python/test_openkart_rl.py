@@ -4,15 +4,35 @@ import unittest
 
 import numpy as np
 
-from openkart_rl import ArenaClient, Env, KartWorker, _lib
+from openkart_rl import ArenaClient, Env, KartWorker, _lib, describe
 
 DATA = os.getenv("OPENKART_TEST_P3563_DATA")
 CONFIG = dict(data=DATA, region="cn", track="village_R01", kart="dragonSaberX",
               character="bazzi")
 
 
+class Contract(unittest.TestCase):
+    def test_loaded_capabilities(self):
+        caps = describe()
+        self.assertEqual(caps["era"]["default"], "auto")
+        self.assertEqual(caps["era"]["autoBySpeed"]["standard"], "modern")
+        self.assertTrue({"peak", "modern", "origin"} <= set(caps["era"]["enum"]))
+        self.assertEqual(caps["rawWidths"], [48, 7])
+        self.assertEqual(caps["policyWidths"], [40, 40, 6])
+        with self.assertRaisesRegex(RuntimeError, "unknown variant"):
+            Env("missing", "track", "kart", "driver", era="invalid")
+
+
 @unittest.skipUnless(DATA, "requires local P3563 data")
 class Pack(unittest.TestCase):
+    def test_auto_and_explicit_eras(self):
+        def trace(**kwargs):
+            with Env(**CONFIG, preroll=200, repeat=8, **kwargs) as env:
+                return np.stack([env.step([1])[0] for _ in range(20)])
+        np.testing.assert_array_equal(trace(), trace(era="modern"))
+        for era in ("peak", "origin"):
+            self.assertTrue(np.isfinite(trace(era=era)).all())
+
     def test_branch_and_thread_ownership(self):
         with Env(**CONFIG, preroll=187, repeat=8) as env:
             _, status = env.reset()

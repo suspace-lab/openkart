@@ -36,4 +36,4 @@
 
 比赛摘要显示生效时代。`check` 的 `race.era` 和分享码保留**所选策略**。分享的 `auto` 会跟随新的 `--speed`，固定时代则保持不变。用 `--era auto` 可恢复按速度档选择。没有时代字段的旧分享码仍按 `peak` 运行。
 
-命令行和分享码仍接受旧输入 `evolution`、`evolution-plus`、`adaptive`，依次输出 `wide-pack`、`wide`、`dual`。Rust 构造器和 RL v1 仍默认使用 `peak`。
+命令行和分享码仍接受旧输入 `evolution`、`evolution-plus`、`adaptive`，依次输出 `wide-pack`、`wide`、`dual`。Rust 构造器、RL v1 和 Python 均与玩家命令行一样默认使用 `auto`。

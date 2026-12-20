@@ -614,6 +614,7 @@ fn runtime_race_api_rejects_unwired_modes_and_invalid_ghost_before_loading_pack(
     // Audio configuration is entirely absent from the runtime race options;
     // the CLI/config owner rejects any enabled audio flag before loading.
     let defaults = RaceOptions::new(3);
+    assert_eq!(defaults.era, openkart_runtime::Era::Auto);
     assert_eq!(defaults.mode, RaceMode::TimeAttack);
     assert_eq!(defaults.ghost, GhostMode::Off);
 }

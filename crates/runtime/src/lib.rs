@@ -263,7 +263,7 @@ impl RaceOptions {
         Self {
             laps,
             speed: SpeedGrade::Standard,
-            era: Era::Peak,
+            era: Era::Auto,
             mode: RaceMode::TimeAttack,
             ghost: GhostMode::Off,
         }

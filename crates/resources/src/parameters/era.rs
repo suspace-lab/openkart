@@ -6,9 +6,9 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "kebab-case")]
 pub enum Era {
     /// Resolved by the host once the pack and speed are known.
+    #[default]
     Auto,
     /// Preserve the original per-vehicle controls and pack-specific stock policy.
-    #[default]
     Peak,
     Origin,
     Classic,

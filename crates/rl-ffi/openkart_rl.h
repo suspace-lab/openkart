@@ -9,6 +9,9 @@ extern "C" {
 /* All calls including destruction on the creating thread. On failure functions
  * return zero. Error text is borrowed until the next failure on this thread. */
 const char *okrl_v1_error(void);
+/* Borrowed immutable JSON capabilities. Valid until library unload.
+ * Optional create field "era" defaults to "auto" for all v5 callers. */
+const char *okrl_v1_describe(void);
 uint64_t okrl_v1_create(const char *config_json);
 int32_t okrl_v1_drop(uint64_t handle);
 enum okrl_operation {

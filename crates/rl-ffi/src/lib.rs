@@ -21,6 +21,8 @@ struct Config {
     character: String,
     region: Region,
     speed: String,
+    #[serde(default)]
+    era: openkart_rl::Era,
     mode: String,
     laps: u32,
     count: usize,
@@ -33,8 +35,7 @@ struct Config {
 impl Config {
     fn options(&self) -> Result<RaceOptions, String> {
         let mut options = RaceOptions::new(self.laps);
-        // v1 has no era selector. Its trajectories predate CLI auto selection.
-        options.era = openkart_rl::Era::Peak;
+        options.era = self.era;
         options.mode = RaceMode::parse(&self.mode)?;
         options.speed = SpeedGrade::parse(&self.speed)?;
         Ok(options)
@@ -42,16 +43,38 @@ impl Config {
 }
 
 #[test]
-fn v1_keeps_the_original_rules_even_when_the_player_default_differs() {
-    let config: Config = serde_json::from_value(serde_json::json!({
+fn v1_uses_shared_era_selection() {
+    let mut value = serde_json::json!({
         "data":"pack","track":"course","kart":"example","character":"driver",
         "region":"auto","speed":"standard","mode":"time-attack","laps":1,
         "count":1,"threads":1,"limit":10,"preroll":0,"policy":false
-    }))
-    .unwrap();
-    let options = config.options().unwrap();
-    assert_eq!(options.era, openkart_rl::Era::Peak);
-    assert_eq!(options, RaceOptions::new(1));
+    });
+    let options = |v: &serde_json::Value| {
+        serde_json::from_value::<Config>(v.clone())
+            .unwrap()
+            .options()
+            .unwrap()
+    };
+    let defaults = options(&value);
+    assert_eq!(defaults, RaceOptions::new(1));
+    assert_eq!(defaults.era, openkart_rl::Era::Auto);
+    assert_eq!(
+        defaults.speed.driving_era(defaults.era),
+        openkart_rl::Era::Modern
+    );
+    let caps: serde_json::Value =
+        serde_json::from_slice(unsafe { CStr::from_ptr(okrl_v1_describe()) }.to_bytes()).unwrap();
+    assert_eq!(caps["era"]["default"], "auto");
+    for era in openkart_rl::Era::ALL {
+        value["era"] = serde_json::json!(era);
+        assert!(caps["era"]["enum"]
+            .as_array()
+            .unwrap()
+            .contains(&value["era"]));
+        assert_eq!(options(&value).era, era);
+    }
+    value["era"] = serde_json::json!("unknown");
+    assert!(serde_json::from_value::<Config>(value).is_err());
 }
 
 enum Backend {
@@ -245,6 +268,36 @@ fn guard<T: Default>(f: impl FnOnce() -> Result<T, String>) -> T {
             T::default()
         }
     }
+}
+
+/// Borrowed immutable JSON, valid until the library unloads.
+#[no_mangle]
+pub extern "C" fn okrl_v1_describe() -> *const c_char {
+    static DESCRIPTION: std::sync::OnceLock<CString> = std::sync::OnceLock::new();
+    guard(|| {
+        Ok(DESCRIPTION
+            .get_or_init(|| {
+                use openkart_rl::{Era, TICK_MS};
+                let by_speed: serde_json::Map<_, _> = SpeedGrade::ALL
+                    .into_iter()
+                    .map(|speed| {
+                        (
+                            speed.as_str().to_owned(),
+                            serde_json::json!(speed.driving_era(Era::Auto)),
+                        )
+                    })
+                    .collect();
+                CString::new(serde_json::json!({
+            "abi":"okrl_v1","driveSchema":"openkart.drive/1","tickMs":TICK_MS,
+            "rawWidths":[WIDTH,7],"policyWidths":[FEATURES,FEATURES,TAIL],
+            "featureRevision":1,"rewardRevision":1,"threadAffine":true,
+            "actionBits":["forward","brake","left","right","drift","boost","instantBoost","swap"],
+            "snapshot":{"singleRow":true,"staticSceneOnly":true},
+            "era":{"optional":true,"default":Era::default(),"enum":Era::ALL,"autoBySpeed":by_speed}
+        }).to_string()).unwrap()
+            })
+            .as_ptr())
+    })
 }
 
 #[no_mangle]

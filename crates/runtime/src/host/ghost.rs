@@ -1590,7 +1590,7 @@ mod tests {
     fn auto_follows_speed_and_preserves_explicit_record_keys() {
         use crate::RaceOptions;
         use SpeedGrade::*;
-        assert_eq!(RaceOptions::new(1).era, Era::Peak);
+        assert_eq!(RaceOptions::new(1).era, Era::Auto);
         let mut seen = std::collections::HashSet::new();
         for (speeds, expected, key) in [
             (

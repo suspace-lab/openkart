@@ -53,4 +53,4 @@ The race summary reports the effective era. The `race.era` field from
 follows a new `--speed`, while a fixed era stays fixed. Pass `--era auto` to
 restore speed-based selection. Older tokens without an era retain `peak`.
 
-CLI and share inputs still accept `evolution`, `evolution-plus` and `adaptive`. Output uses `wide-pack`, `wide` and `dual` respectively. Rust constructors and RL v1 keep `peak` as their default.
+CLI and share inputs still accept `evolution`, `evolution-plus` and `adaptive`. Output uses `wide-pack`, `wide` and `dual` respectively. Rust constructors, RL v1 and Python use the same `auto` default as the player CLI.

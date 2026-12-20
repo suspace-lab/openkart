@@ -2,15 +2,50 @@
 use openkart_rl::*;
 
 fn race() -> Result<PreparedRace, String> {
+    selected(RaceOptions::new(1))
+}
+
+fn selected(options: RaceOptions) -> Result<PreparedRace, String> {
     let data = std::env::var("OPENKART_TEST_P3563_DATA").expect("set OPENKART_TEST_P3563_DATA");
     PreparedRace::load(
         data.as_ref(),
         "village_R01",
         "dragonSaberX",
         "bazzi",
-        RaceOptions::new(1),
+        options,
         Region::Cn,
     )
+}
+
+#[test]
+#[ignore = "requires a local pack"]
+fn default_and_explicit_rules_use_the_same_host() -> Result<(), String> {
+    let mut default = Env::new(race()?, 512)?;
+    let mut explicit = Env::new(
+        selected(RaceOptions {
+            era: Era::Modern,
+            ..RaceOptions::new(1)
+        })?,
+        512,
+    )?;
+    for _ in 0..400 {
+        let action = Action::from_mask(1);
+        assert_eq!(default.step(action)?, explicit.step(action)?);
+    }
+    for era in [Era::Origin, Era::Peak] {
+        let mut env = Env::new(
+            selected(RaceOptions {
+                era,
+                ..RaceOptions::new(1)
+            })?,
+            512,
+        )?;
+        assert_eq!(
+            env.step_repeat(Action::from_mask(1), 400)?.status.ticks,
+            400
+        );
+    }
+    Ok(())
 }
 
 fn follow(o: Observation) -> Action {

@@ -31,7 +31,7 @@ fn rollout(data: &Path) -> Result<(), String> {
 }
 ```
 
-`RaceOptions::new(1)` selects one lap, standard speed, time attack, and
+`RaceOptions::new(1)` selects one lap, standard speed, automatic era selection, time attack, and
 `GhostMode::Off`. `RaceMode::InfiniteBoost` is the other supported training
 mode. `Env::reset` reuses the loaded session. For fixed-thread batches, use
 `VecEnv`; see the [full RL environment guide](../../docs/rl-env.md) for the

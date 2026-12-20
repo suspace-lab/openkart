@@ -15,6 +15,8 @@ def _load():
     default = Path(__file__).resolve().parents[3] / "target" / "release" / name
     lib = c.CDLL(os.environ.get("OPENKART_RL_LIB", default))
     handle, size, uint = c.c_uint64, c.c_size_t, c.c_uint32
+    lib.okrl_v1_describe.argtypes = []
+    lib.okrl_v1_describe.restype = c.c_char_p
     lib.okrl_v1_error.argtypes = []
     lib.okrl_v1_error.restype = c.c_char_p
     lib.okrl_v1_create.argtypes = [c.c_char_p]
@@ -35,17 +37,22 @@ def _check(value):
     return value
 
 
+def describe():
+    """Report the loaded library's rules, action bits, layouts and snapshot support."""
+    return json.loads(_check(_lib.okrl_v1_describe()))
+
+
 class Env:
     """Exclusive, thread-affine batch. Each returned array owns or retains its storage."""
 
     def __init__(self, data, track, kart, character, *, count=1, threads=1,
                  limit=12000, preroll=0, region="auto", laps=1, speed="standard",
-                 mode="time-attack", policy=False, repeat=1):
+                 era="auto", mode="time-attack", policy=False, repeat=1):
         if not isinstance(repeat, int) or not 1 <= repeat <= 0xffffffff:
             raise ValueError("repeat must be a positive uint32")
         config = dict(data=os.fspath(data), track=track, kart=kart, character=character,
                       count=count, threads=threads, limit=limit, preroll=preroll,
-                      region=region, laps=laps, speed=speed, mode=mode, policy=policy)
+                      region=region, laps=laps, speed=speed, era=era, mode=mode, policy=policy)
         self.n, self.policy, self.repeat = count, policy, repeat
         self.obs_dim = 40 if policy else 48
         self._size = count * (86 if policy else 55)

@@ -26,7 +26,7 @@ selectors are missing.
 
 Supported races are one local driver in `RaceMode::TimeAttack` or
 `RaceMode::InfiniteBoost`. `RaceOptions::new(laps)` uses the supplied lap count;
-the example passes `1`. Its defaults are standard speed, time attack, and ghost
+the example passes `1`. Its defaults are standard speed, automatic era selection, time attack, and ghost
 off. Set the public `mode` field to select infinite boost. Team, item, and other runtime modes are
 not implemented by this environment. The raw Rust environment does not add a reward
 function, episode randomizer, or opponent population.
@@ -270,8 +270,11 @@ order:
 
 Use `Action::mask` and `Action::from_mask` for packed controls. Bits 0 through 7
 represent forward, brake, left, right, drift, boost, instant boost and swap.
-Rust constructors and `okrl_v1_create` retain the `peak` driving policy.
-The player CLI defaults to `auto`.
+Rust constructors, `okrl_v1_create`, Python and the player CLI all default
+to `auto`. The [speed table](driving-eras.md#defaults-by-speed) selects the
+effective era. Standard speed resolves to `modern`. To reproduce a previous
+`peak` run, set `options.era = Era::Peak` in Rust, `"era":"peak"` in C
+configuration or `era="peak"` in Python. Log both speed and era with traces.
 
 `Action::from_axes(steer, throttle)` quantizes two `f32` inputs to digital
 buttons:
@@ -449,16 +452,24 @@ and create separate environments in separate processes.
 
 The [versioned C header](../crates/rl-ffi/openkart_rl.h) uses opaque numeric
 handles, UTF-8 JSON and caller-owned buffers. The full configuration for one
-row is shown below. All fields are required in C. In Python only the four
+row is shown below. Only `era` is optional in C. In Python only the four
 asset selectors are required. `repeat` is a Python option passed as the STEP
 argument. Positive `limit` counts ticks including `preroll`, which must be
 smaller than the limit. The mode accepts `time-attack` and `infinite-boost`.
 
 ```json
 {"data":"Data","track":"village_R01","kart":"dragonSaberX","character":"bazzi",
- "region":"auto","speed":"standard","mode":"time-attack","laps":1,
+ "region":"auto","speed":"standard","era":"auto","mode":"time-attack","laps":1,
  "count":1,"threads":1,"limit":12000,"preroll":0,"policy":false}
 ```
+
+Call `okrl_v1_describe()` for a borrowed UTF-8 JSON string valid until the
+library unloads. Python exposes the same object as `openkart_rl.describe()`.
+Check `era.enum`, `era.default` and `era.autoBySpeed` before comparing runs.
+The descriptor also includes the ABI, drive schema, tick, mask order, raw and
+policy widths, feature and reward revisions, and snapshot limits. Use a
+matching library and wrapper. Rebuild earlier alpha libraries that lack the
+descriptor. An unknown era fails before pack access.
 
 The C and Python **mask** uses bits 0 through 7 for forward, brake, left,
 right, drift, boost, instant boost and swap. This differs from the Rust field
