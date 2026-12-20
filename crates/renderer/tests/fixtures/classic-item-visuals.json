@@ -1,408 +1,124 @@
 {
   "schema": 1,
-  "source": {
-    "version": "P872",
-    "sourceExeSHA256": "19f5c645c0722ab74184950bf2a7003efb7cbf7ca18aaea84ace9056574389dd",
-    "compatibilityExeSHA256": "4d60fb02c638de9f14e898b62c78c4d0708d6bc19690639cfc10267d9b67fc36",
-    "method": "Read-only finite code spans from isolated StoryEvidence after code initialization; no played race. Complete image and own processes removed on exit.",
-    "date": "2026-10-30"
-  },
-  "cube": {
-    "positionOnlyInit": {
-      "start": "0x7df600",
-      "end": "0x7df64f",
-      "sha256": "1a63d673033a510a7add4d2d9875db2497f9f5c7ef18a68b74a8c194e21b13ef",
-      "hex": "558bec51894dfc8b450c25ffffff0f0d000000f08b4dfc8941188b5508528b4dfce87a0bdcff684c5fb1008b4dfce8bd0bdcff6a018b4dfce8938accff6a006a008b4dfce8370edcff8be55dc20800"
-    },
-    "rotationUpdate": {
-      "start": "0x7dfe74",
-      "end": "0x7dfeb9",
-      "sha256": "290519769c17856d7eb5435c4272b709a38727cd6f1b0a5fdd4079187216fc70",
-      "hex": "8d4ddce824a612008b450833d2b9a00f0000f7f18955ccc745d000000000df6dccd80d54549d00d80da07fa00051d91c248d4ddce8233e0c008d55dc528b4dd8e83703dcff"
-    },
-    "finalTransform": {
-      "start": "0x5a11fe",
-      "end": "0x5a123c",
-      "sha256": "036dc50bb5db383f6a7c6138bdaaefb7f8dd1ce6503b700738c40571d3f67e7f",
-      "hex": "8b9580fdffff83c224528b8d80fdffff83c120e80a7ef0ff8bc8e8837feaff8b8580fdffff83c030508b8d80fdffff83c120e8eb7df0ff8bc8e8347feaff"
-    },
-    "rotationMatrix": {
-      "start": "0x8a3cd0",
-      "end": "0x8a3d54",
-      "sha256": "cc69b74dc3df933a5aaf41dc0f203a59f193e67f4db1cc06cd2c18c25347e950",
-      "hex": "558bec83ec0c894df48b450850e8ce98e4ff83c404d95df88b4d0851e8ef01c2ff83c404d95dfc8b55f48b45f88902d945fcd9e08b4df4d959048b55f4c74208000000008b45f48b4dfc89480c8b55f48b45f88942108b4df4c74114000000008b55f4c74218000000008b45f4c7401c000000008b4df4c741200000803f8be55dc20400"
-    },
-    "periodMs": 4000,
-    "constants": {
-      "0x9d5454": {
-        "hex": "6f12033a",
-        "float": 0.0005000000237487257
-      },
-      "0xa07fa0": {
-        "hex": "d80f4940",
-        "float": 3.141592025756836
-      }
-    },
-    "rule": "Use original model size and placement position; replace the editor basis with the global-clock client-Z rotation."
-  },
-  "devil": {
-    "pulse": {
-      "start": "0x4808df",
-      "end": "0x480943",
-      "sha256": "d429fad460e31abeb91cc90a199ed03e428a9ad63fe6088b35eafc398ca64460",
-      "hex": "8b4dd0e839f8f8ff8b4d082bc8894dfc8b4dd0e829fa11008945f48b45fc33d2b900040000f7f18bc233d2b903000000f7f18945f8817df8ab000000760bba560100002b55f88955f88b45f883c054518bcc5068aa0000006a0068aa000000e86ddbfaff"
-    },
-    "colorConstructor": {
-      "start": "0x42e4b0",
-      "end": "0x42e4e3",
-      "sha256": "8c705bfb427fe0c9062274e4891e8c7c3be1161ea7903ab9be38852bde0bf472",
-      "hex": "558bec51894dfc8b45fc8a4d1088088b55fc8a450c8842018b4dfc8a55088851028b45fc8a4d148848038b45fc8be55dc21000"
-    },
-    "colorSetter": {
-      "start": "0x460780",
-      "end": "0x4607f4",
-      "sha256": "305290af7598420bdaa53cd958aaacc13185354e615252fa39d728d67dfff671",
-      "hex": "558bec51894dfc8b45fc8b4d088948248be55dc20400cccccccccccccccccccc558bec83ec0c894df4518bcc8d450850e88bd028008d4df8518b4df483c128e80c0000008be55dc20400cccccccccccc558bec51894dfc8b45fc8b4d0c89088b55fc528b4d08e855d028008b45088be55dc20800"
-    },
-    "clear": {
-      "start": "0x48015d",
-      "end": "0x4801bf",
-      "sha256": "1184dbdbb1f2f352bfca039d614cba344015e336985e2eda90af49a02e0497ed",
-      "hex": "6a008d45bc508b4dd4e8f500f9ff8bc8e8bebcfdff8bc8e8a78e02008bc8e80006feff8d4dbce8680c3c00518bcc68ff0000006a006a006a00e815e3faff8d4db8518b4dd4e8b900f9ff8bc8e882bcfdff8bc8e86b8e02008bc8e8e405feff8d4db8"
-    },
-    "rgb": "aa00aa",
-    "periodMs": 1024,
-    "alpha": "q=floor((uint32(now-at)%1024)/3); alpha=84+(q>171?342-q:q)",
-    "nativeOutline": {
-      "toonProperty": {
-        "start": "0x8cdef0",
-        "end": "0x8cdf92",
-        "sha256": "9ae6b3a13b48514bc60e730fea6c3be8791eb97a45f0605b186a0105e7947197",
-        "hex": "558bec51894dfc8b4dfce8b1f801008b45fcc70054d1a5008b4dfcc64108018b55fcc64209018b45fcc7400c010000008b4dfcc7411004000000687460b1008b4dfc83c114e806f9e1ff8b55fcc742180000803f8b45fcc7401c000000008b4dfcc74120020000008b55fcc742240000000068ff0000006a006a006a008b4dfc83c128e83805b6ff6a7f6a006a006a008b4dfc83c12ce82505b6ff8b45fc8be55dc3"
-      },
-      "toonConsumer": {
-        "start": "0x8d57b0",
-        "end": "0x8d596e",
-        "sha256": "06b2474988b67e082285ae94286a34e524f16deef32190d97a692c3ed9a82d6b",
-        "hex": "558bec83ec14894df08b45f08b885c01000051b994d6b000e8f32dbdff8bc8e80c0300000fb6d085d20f848b0100008b45f08b885c010000e8f301000050b9c4f2b000e8d8b6e2ff8bc8e8610400008b4df00fb6913002000085d2741b8b45f08b885c010000e8e50100000fb6c885c97406c645ef01eb04c645ef008a55ef52b9c4f2b000e896b6e2ff8bc8e83f0400008b45f08b885c010000e8d101000050b9c4f2b000e876b6e2ff8bc8e84f5e06008b4df08b895c010000e8f1ebb6ff50b9c4f2b000e856b6e2ff8bc8e8cf27bdff51548b55f08b8a5c010000e8af010000b9c4f2b000e835b6e2ff8bc8e8fe0300008b45f08b885c010000e8b001000051d91c24b9c4f2b000e812b6e2ff8bc8e80b0400008b4df08b895c010000e8fd0bc0ff51d91c24b9c4f2b000e8efb5e2ff8bc8e898aeb8ff8b55f08b8a5c010000e8da9ac9ff50b9c4f2b000e8cfb5e2ff8bc8e868fed7ff8b45f08b885c010000e86a01000050b9c4f2b000e8afb5e2ff8bc8e8c803000051548b4df08b895c010000e868010000b9c4f2b000e88eb5e2ff8bc8e8c703000051548b55f08b8a5c010000e867010000b9c4f2b000e86db5e2ff8bc8e8d60300008be55dc3"
-      },
-      "selectorRead": {
-        "start": "0x8d5a80",
-        "end": "0x8d5a91",
-        "sha256": "a1c78fab7d3b7b1acfdc9de1839970509efdeaa7845c154b57dae57ef7496d45",
-        "hex": "558bec51894dfc8b45fc8b40248be55dc3"
-      },
-      "centerRead": {
-        "start": "0x8d5aa0",
-        "end": "0x8d5b26",
-        "sha256": "560fc29547b75c4bb4a779ce79768f74019a629939c216bf8ca07a179221303c",
-        "hex": "558bec51894dfc8b45fc83c028508b4d08e88a7de1ff8b45088be55dc20400cc558bec51894dfc8b45fc83c02c508b4d08e86a7de1ff8b45088be55dc20400cc558bec51894dfc8b45fc83781c0074218b4dfc8b511c3b550874238b4508508b4dfc8b491ce8260000000fb6d085d2750d8b45fc8b4d0889481cb001eb0232c08be55dc20400"
-      },
-      "outerRead": {
-        "start": "0x8d5ac0",
-        "end": "0x8d5b26",
-        "sha256": "090802370d0146c07602f0505c38339fb7c94402cbc45f04f0599b2dc6725ee2",
-        "hex": "558bec51894dfc8b45fc83c02c508b4d08e86a7de1ff8b45088be55dc20400cc558bec51894dfc8b45fc83781c0074218b4dfc8b511c3b550874238b4508508b4dfc8b491ce8260000000fb6d085d2750d8b45fc8b4d0889481cb001eb0232c08be55dc20400"
-      },
-      "profileSelect": {
-        "start": "0x8d5cf0",
-        "end": "0x8d5d0d",
-        "sha256": "c129c702ee6f52183e2549a98f69e2616fb6f73520692aecea58d069e206fffe",
-        "hex": "558bec51894dfc8b45088b0c85b8c3aa00890d3807b2008be55dc20400"
-      },
-      "vertexColors": {
-        "start": "0x8ebf29",
-        "end": "0x8ec0b4",
-        "sha256": "b71a1fcc129bab703c58c46c3228c29b3eb8d88f2912d6206ea428a883075258",
-        "hex": "c1e2050355f0a13807b2008d0cd0894df88b152483b1008b45d48b08890a8b152483b1008b45d48b4804894a048b152483b1008b45d48b4808894a088b152483b1008b45d48b480c894a0c8b4dd083c12ce8a1d0bbff8b152483b100894210a12483b10083c014a32483b1008b4dd48b55f8d901d802a12483b100d9188b4dd48b55f8d94104d84204a12483b100d958048b0d2483b1008b55d48b42088941088b0d2483b1008b55d48b420c89410c8b4dd083c130e83dd0bbff8b0d2483b1008941108b152483b10083c21489152483b100a12483b1008b4dd88b118910a12483b1008b4dd88b5104895004a12483b1008b4dd88b5108895008a12483b1008b4dd88b510c89500c8b4dd083c12ce8e4cfbbff8b0d2483b1008941108b152483b10083c21489152483b1008b45d88b4df8d900d8018b152483b100d91a8b45d88b4df8d94004d841048b152483b100d95a04a12483b1008b4dd88b5108895008a12483b1008b4dd88b510c89500c8b4dd083c130e87ecfbbff8b0d2483b1008941108b152483b10083c214"
-      },
-      "blendAndAlphaTest": {
-        "start": "0x8efc39",
-        "end": "0x8efccb",
-        "sha256": "858f8f90042e929f932f323f49380343cb928f2da8577b3f732b5a9937815f29",
-        "hex": "8b55f88b028b4df8ff50040fb6c885c974566a016a1bb919f4aa00e86746b2ff8bc8e8102affff6a006a0fb919f4aa00e85246b2ff8bc8e8fb29ffff6a056a13b919f4aa00e83d46b2ff8bc8e8e629ffff6a066a14b919f4aa00e82846b2ff8bc8e8d129ffffeb2a6a006a1bb919f4aa00e81146b2ff8bc8e8ba29ffff6a006a0fb919f4aa00e8fc45b2ff8bc8e8a529ffff"
-      },
-      "depthState": {
-        "start": "0x8ec837",
-        "end": "0x8ec861",
-        "sha256": "bf41fafea0b71e52ee6e95ff6baaa113877f2df8f93a390819824872f899f4d2",
-        "hex": "6a046a17b919f4aa00e87b7ab2ff8bc8e8245effff6a006a0eb919f4aa00e8667ab2ff8bc8e80f5effff"
-      },
-      "vertexColorStage": {
-        "start": "0x8ec915",
-        "end": "0x8ec988",
-        "sha256": "5c9f955682ed966afa05ee1c92ee96aebecacc2826b50ec9811c49682fdadff9",
-        "hex": "6a026a016a00b919f4aa00e89b79b2ff8bc8e8945dffff6a006a026a00b919f4aa00e88479b2ff8bc8e87d5dffff6a026a046a00b919f4aa00e86d79b2ff8bc8e8665dffff6a006a056a00b919f4aa00e85679b2ff8bc8e84f5dffff6a016a016a01b919f4aa00e83f79b2ff8bc8e8385dffff"
-      },
-      "renderStateConsumer": {
-        "start": "0x8e2670",
-        "end": "0x8e26bc",
-        "sha256": "e8e7b200e4457659f2268d1299e7f6a71e8dd0937d784141af391aed51d5c165",
-        "hex": "558bec51894dfc8b45088b4dfc8b9481a40300003b550c742d8b450c508b4d08518b55fc8b420c8b4dfc8b510c8b0052ff90e40000008b4d088b55fc8b450c89848aa40300008be55dc20800"
-      },
-      "joinTableBuilder": {
-        "start": "0x8e8770",
-        "end": "0x8e88ff",
-        "sha256": "f34179443efc59786178c018ddce3e60fce9a8df83ac4607a6cf3ca9db125d8f",
-        "hex": "558bec83ec34894dd0c745fc00000000eb098b45fc83c0018945fc837dfc200f8d65010000c745f800000000eb098b4df883c101894df8837df8200f8d440100008b55fcc1e2050355f88955ecdb45fcd80d90daa500d83598e19f00d95df48b45f883c010251f00008079054883c8e0408945ccdb45ccd80d90daa500d83598e19f00d95df08d4de4e8a21c0200d945f4d85df0dfe0f6c4417511d945f0d865f4d8354cbe9d00d95de0eb17d945f4d9e0d845f0d82590daa500d8354cbe9d00d95de0d945f4d845e0d95dd48b4de051e87b7ab6ff83c404d82d8cdaa500d95ddc8b55dc52e8564de0ff83c404d83dc4469d00d95dd88b45d450e8414de0ff83c404d9e0d84dd8d84d0cd95de48b4dd451e85ab6bdff83c404d9e0d84dd8d84d0cd95de8d90568daa000d94510dae9dfe0f6c4447b178d4de4e842440000d94510d84d10ded9dfe0f6c401751f8b5508c1e20d8b45ec8b4de4898cc23887b1008b4de8898cc23c87b100eb148b5508c1e20d8b45ecc784c23887b100ffffffffe9a9feffffe988feffff8be55dc20c"
-      }
-    },
-    "rule": "GoItemDevil Affect Enter writes selector1, center ffaa00aa and transparent outer 00aa00aa to kart/character ToonProperties; slot18 Update then changes only center ARGB. ReToon reads +24/+28/+2c; selector1 selects native join table 0xb1a738 (width15). Body texture/Toon material is unchanged.",
-    "blend": "D3DRS_ALPHABLENDENABLE=1 for translucent outline; SRCBLEND=5 (SRCALPHA), DESTBLEND=6 (INVSRCALPHA), ALPHATESTENABLE=0. Outline draw uses ZFUNC=4 (LESSEQUAL), ZWRITEENABLE=0. Vertex-color stage selects interpolated diffuse RGB and alpha; resulting RGB = srcRGB*srcAlpha + dstRGB*(1-srcAlpha). Opaque record may disable blending with the same RGB result.",
-    "profileSamples": [
-      {
-        "start": "0xb18738",
-        "hex": "93fbe2b33333b33f8b320dbe3333b33f95948ebe3233b33f5e70d9be3133b33f417414bf3233b33f9b913fbf3133b33fa6796fbf3033b33fcd1093bf3033b33f",
-        "floats": [
-          -1.0569706176966065e-07,
-          1.399999976158142,
-          -0.1378881186246872,
-          1.399999976158142,
-          -0.27847734093666077,
-          1.3999998569488525,
-          -0.42468541860580444,
-          1.399999737739563,
-          -0.5798988938331604,
-          1.3999998569488525,
-          -0.7483155131340027,
-          1.399999737739563,
-          -0.9354499578475952,
-          1.3999996185302734,
-          -1.148950219154358,
-          1.3999996185302734
-        ]
-      },
-      {
-        "start": "0xb1a738",
-        "hex": "52ff97b5000070418d1abdbf00007041b6f43ec0ffff6f413f9b91c0fdff6f418ed2c6c0feff6f415c4800c1fdff6f41e45c20c1fcff6f4181f644c1fcff6f41",
-        "floats": [
-          -1.1324684692226583e-06,
-          15.0,
-          -1.4773727655410767,
-          15.0,
-          -2.9836859703063965,
-          14.999999046325684,
-          -4.550200939178467,
-          14.99999713897705,
-          -6.213202476501465,
-          14.999998092651367,
-          -8.01766586303711,
-          14.99999713897705,
-          -10.02267837524414,
-          14.999996185302734,
-          -12.310181617736816,
-          14.999996185302734
-        ]
-      },
-      {
-        "start": "0xb1c738",
-        "hex": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
-        "floats": [
-          0.0,
-          0.0,
-          0.0,
-          0.0,
-          0.0,
-          0.0,
-          0.0,
-          0.0,
-          0.0,
-          0.0,
-          0.0,
-          0.0,
-          0.0,
-          0.0,
-          0.0,
-          0.0
-        ]
-      }
+  "closedTriangle": {
+    "points": [
+      [
+        100.0,
+        100.0,
+        0.5,
+        1.0
+      ],
+      [
+        200.0,
+        100.0,
+        0.5,
+        1.0
+      ],
+      [
+        150.0,
+        200.0,
+        0.5,
+        1.0
+      ]
     ],
-    "verificationLimit": "Native instruction/data consumers verified; GPU pixels are checked separately. No native same-camera frame or complete race pixel-parity claim.",
-    "profileData": [
+    "faces": [
       {
-        "start": "0xaac3b8",
-        "hex": "3887b10038a7b10038c7b100"
-      },
-      {
-        "start": "0xb1a738",
-        "hex": "52ff97b5000070418d1abdbf00007041b6f43ec0ffff6f413f9b91c0fdff6f418ed2c6c0feff6f415c4800c1fdff6f41e45c20c1fcff6f4181f644c1fcff6f41ffffffff00000000ffffffff00000000ffffffff00000000ffffffff00000000"
-      }
-    ],
-    "offlineWidthReview": {
-      "date": "2026-11-05",
-      "analysisImageContract": "p872-analysis-image.json",
-      "method": "Read-only verified preserved analysis image; no new native session.",
-      "spans": {
-        "validJoinScreenOffset": {
-          "start": "0x8eb87a",
-          "end": "0x8eb8b2",
-          "sha256": "ec14b3ad82a59d55a5f7cbbbe79e4dd0c6bd78760135d80ceb9edf643470c478",
-          "hex": "a10446b400c1e0048b4df8d9806007b200d8018b152483b100d91aa10446b400c1e0048b4df8d9806407b200d841048b152483b100d95a04"
-        },
-        "selectorPointers": {
-          "start": "0xaac3b8",
-          "end": "0xaac3c8",
-          "sha256": "2f8019fc1c4c334209ed69445d83398d099a96008dd044395e62c6e0bd13b759",
-          "hex": "3887b10038a7b10038c7b10038e7b100"
-        },
-        "closedContourDirections": {
-          "start": "0x8eb4e7",
-          "end": "0x8eb58e",
-          "sha256": "76d4d2ae4d5ddece08e2a1700266826fddbdc09186ac3c26ab6f8b06c28f6f33",
-          "hex": "0fb605f845b40085c00f8400050000668b0d0c83b10066894ddc8b15fc45b400c1e20481c26007b20052a1f445b400c1e004056007b20050e8ac16000083c4088945ec8b0dfc45b400890d0446b400ba0100000085d20f8461040000a10446b4000fb70c851a86b400894df48b55f4c1e20481c26007b20052a10446b400c1e004056007b20050e85d16000083c4088945f08b4decc1e105034df08b153807b2008d04ca8945f8"
-        }
-      },
-      "rule": "Valid joins add table x/y directly to projected screen x/y at 0x8eb87a..0x8eb8b2, preserving z/rhw separately. No distance/model-size multiplier in this emission branch. This does not establish same-state visible halo parity.",
-      "closedTriangle": {
-        "method": "Unicorn executes retained P872 0x8eacf0 on three synthetic projected vertices; no native process. All face classes are zero; only closed contour emission is under test.",
-        "points": [
-          [
-            100.0,
-            100.0,
-            0.5,
-            1.0
-          ],
-          [
-            200.0,
-            100.0,
-            0.5,
-            1.0
-          ],
-          [
-            150.0,
-            200.0,
-            0.5,
-            1.0
-          ]
-        ],
-        "faces": [
-          {
-            "positionIndices": [
-              0,
-              1,
-              2
-            ],
-            "adjacentFaceIndices": [
-              65535,
-              65535,
-              65535
-            ],
-            "outlineOpenEdge": 1,
-            "winding": 0
-          }
-        ],
-        "nativeVertices": [
-          [
-            200.0,
-            100.0,
-            0.5,
-            1.0,
-            4289331370
-          ],
-          [
-            200.0,
-            115.0,
-            0.5,
-            1.0,
-            2130706432
-          ],
-          [
-            186.1417999267578,
-            94.25975036621094,
-            0.5,
-            1.0,
-            2130706432
-          ],
-          [
-            150.0,
-            200.0,
-            0.5,
-            1.0,
-            4289331370
-          ],
-          [
-            136.1417999267578,
-            194.25975036621094,
-            0.5,
-            1.0,
-            2130706432
-          ],
-          [
-            163.85818481445312,
-            194.25975036621094,
-            0.5,
-            1.0,
-            2130706432
-          ],
-          [
-            100.0,
-            100.0,
-            0.5,
-            1.0,
-            4289331370
-          ],
-          [
-            113.85819244384766,
-            94.25975036621094,
-            0.5,
-            1.0,
-            2130706432
-          ],
-          [
-            100.0,
-            115.0,
-            0.5,
-            1.0,
-            2130706432
-          ]
-        ],
-        "nativeStrip": [
+        "positionIndices": [
           0,
           1,
-          0,
-          2,
-          3,
-          4,
-          3,
-          5,
-          6,
-          7,
-          6,
-          8,
-          0,
-          1
+          2
         ],
-        "centerArgb": "0xffaa00aa",
-        "outerArgb": "0x7f000000"
+        "adjacentFaceIndices": [
+          65535,
+          65535,
+          65535
+        ],
+        "outlineOpenEdge": 1,
+        "winding": 0
       }
-    },
-    "affectEntryOuter": {
-      "method": "2026-11-06: verified retained P872 offline analysis image; entry is GoItemDevil::Enter 0x47f670 (existing p872-item-variants.json devilNormalEnter). No native session.",
-      "artifactSHA256": "fbd6eeca74f87e0386901d46727012b973e712669701790c96f08b35758d3861",
-      "rule": "First Affect entry sets selector1, center ffaa00aa and outer 00aa00aa for kart and character ToonProperties. Update changes only center alpha; Leave restores selector0, center ff000000, outer 7f000000. Constructor defaults alone do not describe active Devil colors.",
-      "spans": [
-        {
-          "name": "kartOuter",
-          "start": "0x47fa86",
-          "endExclusive": "0x47fabd",
-          "sha256": "28a4701afd19940a057b8cdb570dab4fd2ae7cf1ec689c81cd8fd3b97832a1ed",
-          "hex": "518bcc6a0068aa0000006a0068aa000000e814eafaff8d4d9c518b4dcce8b807f9ff8bc8e881c3fdff8bc8e86a9502008bc8e853624500"
-        },
-        {
-          "name": "characterOuter",
-          "start": "0x47fb66",
-          "endExclusive": "0x47fbb2",
-          "sha256": "563431af9bbaab4e4e88753d6e81625898085e2921974b252c4479db41d78467",
-          "hex": "518bcc6a0068aa0000006a0068aa000000e834e9faff8d857cffffff508d4d80518b4dcce8d106f9ff8bc8e8ca0bf9ff8bc8e8839402008bc8e88cc2fdff8bc8e8759402008bc8e85e614500"
-        },
-        {
-          "name": "outerSetter",
-          "start": "0x8d5d10",
-          "endExclusive": "0x8d5d3a",
-          "sha256": "f7bb80cc81b83804a9c5e0a95750a5235196a83bb0cbe44852cb485a8a4ab92a",
-          "hex": "558bec83ec0c894df4518bcc8d450850e81b7be1ff8d4df8518b4df483c12ce89caab8ff8be55dc20400"
-        }
+    ],
+    "nativeVertices": [
+      [
+        200.0,
+        100.0,
+        0.5,
+        1.0,
+        4289331370
+      ],
+      [
+        200.0,
+        115.0,
+        0.5,
+        1.0,
+        2130706432
+      ],
+      [
+        186.1417999267578,
+        94.25975036621094,
+        0.5,
+        1.0,
+        2130706432
+      ],
+      [
+        150.0,
+        200.0,
+        0.5,
+        1.0,
+        4289331370
+      ],
+      [
+        136.1417999267578,
+        194.25975036621094,
+        0.5,
+        1.0,
+        2130706432
+      ],
+      [
+        163.85818481445312,
+        194.25975036621094,
+        0.5,
+        1.0,
+        2130706432
+      ],
+      [
+        100.0,
+        100.0,
+        0.5,
+        1.0,
+        4289331370
+      ],
+      [
+        113.85819244384766,
+        94.25975036621094,
+        0.5,
+        1.0,
+        2130706432
+      ],
+      [
+        100.0,
+        115.0,
+        0.5,
+        1.0,
+        2130706432
       ]
-    }
+    ],
+    "nativeStrip": [
+      0,
+      1,
+      0,
+      2,
+      3,
+      4,
+      3,
+      5,
+      6,
+      7,
+      6,
+      8,
+      0,
+      1
+    ],
+    "centerArgb": "0xffaa00aa",
+    "outerArgb": "0x7f000000"
   }
 }

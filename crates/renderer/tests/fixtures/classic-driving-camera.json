@@ -1,20 +1,6 @@
 {
   "schema": 1,
   "version": "1616",
-  "scope": "Finite original full DriveCameraman output after TimeAttack original factory/selection/binding. Synthetic time/state/animation-slot fixtures; not natural trajectory or whole-stage parity. Native route states11..14 map shared13..16; selected native13 maps shared15.",
-  "source": {
-    "runID": "33eece9343f24735895476c8b04af482",
-    "surveySHA256": "f90e69e7e936365f2974eabb144ea0d1a1026f14274f0d73e5ca30932dbf2060",
-    "cameraUpdate": "0x75d2e0",
-    "stageSelector": [
-      "0x844c10",
-      "0x844c54"
-    ],
-    "reports": {
-      "camera-consumers.json": "8862dd685ef3e87fc0a28f57751433f44070871a3b554c768ab50f66840f9d73",
-      "camera-transform.json": "5b396abaa81bb884f95c10722d66c713be5036c070ebef39add3beab4f4244f3"
-    }
-  },
   "cases": [
     {
       "label": "native-state-0",

@@ -42,5 +42,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Test cleanliness rules
+        run: python3 tools/test_audit_cleanliness.py
+
       - name: Run neutrality and cleanliness audit
         run: python3 tools/audit-cleanliness.py --strict

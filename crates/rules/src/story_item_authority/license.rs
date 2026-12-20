@@ -127,8 +127,8 @@ impl Owner {
         let exam = self.config.exam_id().to_owned();
         let school_devil = self.config.school_devil_lesson() && base.starts_with("event:devil");
         if school_devil {
-            // PARITY-LOCK(p3563-school-devil): runner 5 compares the suffix to
-            //  (0xcc08fb), latches completion, and increments the index.
+            // PARITY-LOCK(p3563-school-devil): accept only the next expected
+            // route event before recording completion and advancing the index.
             let index = match base {
                 "event:devil" | "event:devil0" => 0,
                 "event:devil1" => 1,
@@ -310,7 +310,7 @@ impl Owner {
         stage: StageSurfaceSample,
         position: Option<[f64; 3]>,
     ) -> Result<LicenseSurface, String> {
-        // PARITY-LOCK(p3563-school-13): 0xcc0a60..0xcc0b76 launches five
+        // PARITY-LOCK(p3563-school-13): the opening event launches five
         // bombs from the initial caster at 100 + 20*i metres. The clock
         // offsets are relative to the same frame as the course event.
         let (name, casts, next) = match (self.school_water_stage, tag) {
@@ -326,7 +326,7 @@ impl Owner {
                 ("waterBomb", casts, WaterStage::Bombs)
             }
             (WaterStage::Bombs, "event:waterfly") => {
-                // 0xcc0c9e..0xcc0cb3 latches the route objective on cast.
+                // Casting waterFly latches the route objective.
                 let position = position.ok_or_else(|| err("School waterfly position missing"))?;
                 ("waterFly", vec![(stage.at, position)], WaterStage::Fly)
             }

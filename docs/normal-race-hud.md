@@ -16,7 +16,7 @@ template node. Apply the returned `hudPatch.nodes[*].attrsPatch` before
 painting the NativeUI tree. Keep the base screen admission distinct from
 the previous frame's patched visibility when setting `hudScreenVisible`.
 
-| Request field | Authored node or value in Web `b74cc1cb` |
+| Request field | Authored node or value in Web |
 | --- | --- |
 | `hudNodes.screen` | `ScreenUI`. |
 | `hudNodes.pause`, `hudNodes.cancel` | The normalized `pause` container and its `cancelButton`, used in `syncPauseMenu`. Rebuild platform hit controls as needed after patching. |
@@ -78,7 +78,7 @@ generation and simulation revision.
 | `soloHud.bind.independentBoost` | Where the independently loaded gauge paints. Use `scene` for classic or HT scene gauges and `retained` for the separate original BML gauge. Use `none` when no independent gauge is loaded. Omission preserves the scene default. A bound dashboard that owns the gauge takes precedence. |
 | `soloHud.metrics` | `physicalSize: [width,height]` in backing pixels, `logicalSize: [width,height]`, `scaleFactor` and `adaptive` for the HUD surface. Use the HUD surface dimensions even when the world target differs. |
 | `soloHud.observation` | `lap`, `totalLaps`, `bestLapMs`, `speedKmh`, `gaugeRatio`, `gaugeFull`, `slotCount`, `slots`, `slotDisabled`, `slotReordered`, `slotWindowStartMs`. Pad the two slot arrays to three entries with the existing empty value `-1` and `false`. Supply `dashboard` for a bound dashboard. |
-| `soloHud.observation.dashboard` | The shared `tachometer::Input` packet. Reuse `dashboardInput` from `tachometer-presentation.ts` as the starting field mapping. `displaySpeed` and `autoChargeLowSpeed` come from `hud.tachometer.speed`. Bike adds `animationState` and `normalBooster: [atMs,durationMs]` if present. Preserve the source timing, gauge, charger, collision, and Exceed fields from the observed sample. |
+| `soloHud.observation.dashboard` | The shared `tachometer::Input` packet. Reuse `dashboardInput` from the tachometer presentation layer as the starting field mapping. `displaySpeed` and `autoChargeLowSpeed` come from `hud.tachometer.speed`. Bike adds `animationState` and `normalBooster: [atMs,durationMs]` if present. Preserve the source timing, gauge, charger, collision, and Exceed fields from the observed sample. |
 | `soloHud.refresh` | Set when the same retained tree needs a fresh copy of the planned attributes, for example after replaying the JS source. This preserves the panel clocks and one-shot revision. |
 
 The first request supplies `bind`; subsequent requests send only the tree,
@@ -117,9 +117,9 @@ native barrier pairs to resolve the node at each returned panel seam.
 The bound frame includes the pre-tree boost layer only when the
 independent gauge paints a scene.
 
-### Dashboard panels and independent boost in Web `78a1f733`
+### Dashboard panels and independent boost in Web
 
-- Use `soloHud.paintPlayPanels` in `generation-tachometer.ts::applySolo`
+- Use `soloHud.paintPlayPanels` in `applySolo`
   for both forwarding panel events and retaining the Play1S window
   commands. With the flag false, consume the selected speed digits,
   graduations, and other panels, leaving Play1S out. A live paused frame
@@ -132,7 +132,7 @@ independent gauge paints a scene.
   metadata used on desktop. The projection, UV and framebuffer crops,
   sampler application, depth and handle lookup consume that plan.
 - Set `bind.independentBoost` from the gauge loaded in
-  `race-hud.ts`. The Classic and HT adapters paint a scene, and
+  the race HUD. The Classic and HT adapters paint a scene, and
   `loadOriginalBoostGauge` installs a separate NativeUI subtree. Flat
   and X dashboard gauges are detected from the bound template by Rust.
   Resolve the pre-tree boost draw through `hudLayers` alone.
@@ -160,27 +160,27 @@ independent gauge paints a scene.
   Rust decisions. Slot source admission, blink, and the slot/minimap
   reset edge still consume them on this path.
 
-### Web migration points at `fd2609c6`
+### Web migration points
 
-- In `bevy-race-world.ts::planNormalFrame`, forward `soloHud`, and move
+- In `planNormalFrame`, forward `soloHud`, and move
   existing finish/pause/countdown bindings to the bind request. In
-  `race-stage.ts`, replace `finishBinding.apply` and ordinary-path
+  the race stage, replace `finishBinding.apply` and ordinary-path
   `syncPauseMenu` / start and finish window writes with the one bound
   patch adapter. Preserve controls rebuilding after visibility changes and
   race audio/effect callbacks.
-- In `bevy-ui-tree.ts`, take IDs from `record/id` and resolve applied rows
+- In the Bevy UI tree, take IDs from `record/id` and resolve applied rows
   with the active map. Feed `metaPatch.horizontal` into the same source
   field as existing offsets. In `paint`, drive the ordinary-path segment
   loop from `retainedHudLayers` and keep the existing version/barrier
   lookup, external draw function, target submission and resource lifetime.
-- In ordinary live `race-hud.ts::updateView` and `race-tachometer.ts`,
+- In the ordinary live HUD’s `updateView` and the race tachometer,
   retire the dashboard-owned `tachometer.updateView`, raw `set` or
   `nativeHudFrame` interval, and TS/old-WASM play signals for the bound
   template. Keep resource loading, panel instance lookup and rendering.
   Ordinary live `modern.time` / classic `set` + `showTime` are replaced
   when their IDs are bound. Remove slot and boost writers only for the
   retained nodes whose ownership is transferred.
-- In `race-hud.ts::render` and `race-stage.ts::encodeNativeUi`, consume
+- In `render` and `encodeNativeUi`, consume
   the shared HUD layer order and the existing finish bar pass. Keep the
   Web pause controls, device submissions and acknowledgement callbacks as
   platform adapters. Retain the specific presenters for special modes
@@ -189,13 +189,13 @@ independent gauge paints a scene.
 ## Ordinary rewind preview
 
 Add optional `historical: {timeMs, animationTimeMs}` to the existing
-request and response types. In `bevy-race-world.ts::planNormalFrame`,
+request and response types. In `planNormalFrame`,
 destructure it alongside `soloHud` and forward it at the top level.
 The renderer accepts selected driving history while the ordinary solo
 lifecycle is paused from driving. Both clocks are milliseconds in the
 effective race clock domain in the range 0 through 4294967295.
 
-| Field or response | Mapping from Web `5ed44223` |
+| Field or response | Mapping from Web |
 | --- | --- |
 | `historical.timeMs` | `rewindFrame.timeMs`, including any fractional part during scrub. |
 | `historical.animationTimeMs` | `rewind.motion.animationTime(rewindFrame.timeMs)`. This can increase while dragging backward and return to the selected timestamp on landing. |
@@ -217,11 +217,11 @@ sends the usual live panel reset. World and checkpoint interpolation,
 restore and lease release remain at the browser adapter. Destroying the
 tree or the race releases both HUD caches.
 
-At `race-stage.ts::planFrame`, extend the existing bound path to cover
+At `planFrame`, extend the existing bound path to cover
 preview. Retire the rewind-only `binding.invalidate()` /
 `binding.presentationRequest()` branch and the historical
 `modern.time` / classic `showTime` fallback for those bound nodes.
-In `race-hud.ts::updateView`, the shared signal already bypasses
+In `updateView`, the shared signal already bypasses
 `tachometer.updateView`; also skip live tachometer resets in
 `plan.reset` and `resetRacePresentation` when the ordinary binding
 owns it. During preview route the historical panel signals separately
@@ -288,7 +288,7 @@ The selected clock (including fractions) samples the world and trail.
 The mirror artwork uses the whole-millisecond render clock. The
 rewind animation clock still serves the other historical HUD owners.
 
-In Web `2cb513b4`, pass `state[1]` from `BevyUiTree.paint` through
+In Web, pass `state[1]` from `BevyUiTree.paint` through
 the `RetainedHudOrder` callback. Preserve the prepended `rewindView`
 as a NativeUI paint owner so it occupies its authored seam. Route
 the annotated panel to the existing overview encoder, with the two
@@ -302,9 +302,9 @@ keeps panel geometry, the camera, clipping, textures, trail handles
 and the hide-edge reset. Leave the unbound path and count-only
 `hudBarriers` read available for its existing consumers.
 
-In `race-stage.ts`, build the ghost observations before the bound frame
+In the race stage, build the ghost observations before the bound frame
 request and consume `localRank` instead of the ordinary solo
-`ghostRankRows` branch. In `race-hud.ts`, bypass `rank.update` when
+`ghostRankRows` branch. In the race HUD, bypass `rank.update` when
 the shared frame has `localRank`. This lets the classic and modern
 board loaders concentrate on constructing retained nodes and registering
 textures. Remove the imperative rewind overview visibility write for a
@@ -333,7 +333,7 @@ touch plan reuses those fields from the same live or selected historical
 observation. An unbound guest frame reads the resident slots. An unbound
 historical frame has no captured slots to display.
 
-At Web `705c2d8b` the shared-ordinary path calls `touch.update(touchState())`
+In Web, the shared-ordinary path calls `touch.update(touchState())`
 before input drain and again after `session.update`, both before the
 current `normalFrame` exists. Move that ordinary presentation call to
 immediately after the main plan returns, before composition. Draw the

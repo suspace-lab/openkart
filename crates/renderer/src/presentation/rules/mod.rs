@@ -174,7 +174,7 @@ fn authored_dialog_geometry(v: &[f64]) -> Result<Vec<f64>, RuntimeError> {
         return host_text_geometry(v);
     }
     match *v {
-        // HowToDialog 0x5a7552..0x5a7645.
+        // Expand the dialog and window by the difference in image and panel size.
         [0., panel_width, panel_height, window_width, window_height, image_width, image_height] => {
             let extra_height = image_height - panel_height;
             Ok(vec![
@@ -185,7 +185,7 @@ fn authored_dialog_geometry(v: &[f64]) -> Result<Vec<f64>, RuntimeError> {
         }
         // Inverted CN close control gets its extent from the authored icon.
         [1., right, top, width, height] => Ok(vec![right - width, top, right, top + height]),
-        // P872 messenger 0x621850. Translate the template and keep the overlap.
+        // Translate the messenger template and keep the one-pixel overlap.
         [2., slot, top, bottom] => Ok(vec![slot * (bottom - top - 1.)]),
         [3., zoom] if zoom > 0. => Ok(vec![
             crate::authored_panel_camera::half_angle(f(75. / zoom)) * 360. / std::f64::consts::PI,
@@ -204,7 +204,7 @@ fn shop_stock_geometry(v: &[f64]) -> Result<Vec<f64>, RuntimeError> {
     else {
         return Err(err("Invalid shop stock geometry"));
     };
-    // P872 CheckStock::show 0x6b7432..0x6b7572.
+    // Size the stock list for up to five rows.
     let height = 5. + 56. * uint(*count)?.min(5) as f64;
     Ok(vec![
         *list_left,

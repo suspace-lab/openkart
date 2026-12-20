@@ -1,9 +1,6 @@
 {
-  "schema": 1,
-  "sourceCommit": "a9cf6a3a0486314f58ab038f8ee7eda1bcb6d332",
-  "sourceFile": "web-host/src/math/native-linear.ts",
-  "sourceSha256": "6aac28596c8192a4dfe063f4402c396d592e9b1667fd08187578a5fced7324c5",
   "scope": "Independent frozen NativeMat4 inverse; input/output stored as exact f64 bits. NaNs use Object.is equivalence.",
+  "schema": 1,
   "samples": [
     {
       "name": "identity",

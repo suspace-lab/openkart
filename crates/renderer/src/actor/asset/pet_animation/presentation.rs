@@ -30,8 +30,7 @@ struct Idle {
     interval: bool,
     cue: u32,
 }
-// P872 0xa00978 and the final c3be79d5 idle policy. Equal bounds use the
-// original sixty-second interval, including motions 12 and 13.
+// Equal idle bounds use a sixty-second interval, including motions 12 and 13.
 const IDLE: [Idle; 14] = [
     Idle {
         weight: 10,

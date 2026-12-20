@@ -1,70 +1,15 @@
 {
   "version": "2626",
-  "runID": "e1b4ec5f6c99420fa4d4fa429dd0b7e2",
-  "sourceSHA256": "96f90cb13edccff9076abce478a510ada99511f41bb78858169f9e9a57637e26",
-  "runtimeSHA256": "cce48184c6a2968286e47be02a5478a4af6b94cdd5bd85804c7f0582b48e6b81",
-  "surveySHA256": "59b73748c0ba52b0b1144826ab04b5dc58514a0ce70fef444b4677ed805de3ad",
   "itemId": 1204,
   "engineGrade": 7,
-  "scope": "Original X dual classifier/stage eligibility/start gate, full longitudinal forces with verified integer animation slots, physical low-speed restoration suffix and controlled recovery-window classifier. Explicit state/time/pose/settings and arm handoffs, not natural driving/animation/packet acceptance.",
   "parameters": {
     "dualBoosterTickMin": 40,
     "dualBoosterTickMax": 60,
     "dualMulAccelFactor": 1.100000023841858,
     "dualTransLowSpeed": 100.0
   },
-  "capturedAutoField": false,
-  "capturedOptionAuto": true,
-  "spans": [
-    {
-      "address": "0x92ecf0",
-      "length": 1595,
-      "sha256": "4696ac25b8ad845ab44558e59d8584299fa6a6f688d7a2c0e94a08572c6ed305",
-      "name": "dual-classifier"
-    },
-    {
-      "address": "0x92f330",
-      "length": 365,
-      "sha256": "a39e7d9bc56ec62cb7131b0fcd514d5d60586ca84eac5bf8de53cb63bd941760",
-      "name": "dual-min-percent"
-    },
-    {
-      "address": "0x92f4a0",
-      "length": 365,
-      "sha256": "2939f6553925f1e5ad582812df1638f91e7da641aeb53fe58fce4e45c07f9f99",
-      "name": "dual-max-percent"
-    },
-    {
-      "address": "0x92f610",
-      "length": 52,
-      "sha256": "da43e3e43025b66015d838e2597788d398856b3684b20e0907e38d9d8d87ca56",
-      "name": "dual-mode-storage"
-    },
-    {
-      "address": "0x941460",
-      "length": 57,
-      "sha256": "1eeb5aeb5f8175095445324f1da9a248503218a5b677c089df586778c9c6287c",
-      "name": "dual-auto-speed-getters"
-    },
-    {
-      "address": "0x92fba2",
-      "length": 145,
-      "sha256": "0332a9e4ad8ec1c641db319cf60fee5467e8f755ecd21d65eb8f1486b82da43a",
-      "name": "dual-parameter-copy"
-    },
-    {
-      "address": "0x9e79f0",
-      "length": 784,
-      "sha256": "1e9127a4b2ee9a0d0cd9b4469de31f3b0ce5febb3a8cc70cc2dfefdd8543f373",
-      "name": "stage-dual-eligibility"
-    },
-    {
-      "address": "0x92eae0",
-      "length": 458,
-      "sha256": "abcbf9376be63a925036222a942f5b94db6cd0e8572e84af9d563f9e6cc6a260",
-      "name": "dual-start-gate"
-    }
-  ],
+  "autoField": false,
+  "optionAuto": true,
   "cases": [
     {
       "state": 3,
@@ -2001,44 +1946,8 @@
       ]
     }
   ],
-  "cancellationPhase": "Original stage suffix leaves raw dualState5 until a later classifier; Web exposes pre-update5 to kart animation and computes its current HUD state separately. The physical parent-state/time restoration is compared at the suffix boundary.",
-  "forceSpans": [
-    {
-      "address": "0x937d80",
-      "length": 2080,
-      "sha256": "bbf4d90b7791c343862e4ad592511ea97ad55aec848ab9be57c9e10b4fe8e777",
-      "name": "longitudinal-full"
-    },
-    {
-      "address": "0x84b250",
-      "length": 20,
-      "sha256": "713eac4c8143b39572137e5a1ea07373d30edd99c1148e80d2378f8e10148ebf",
-      "name": "actual-animation-slot-getter"
-    },
-    {
-      "address": "0x857f90",
-      "length": 30,
-      "sha256": "660d644b5bd2ce279f7054511b831e7d6e2b473f423989dbe60234db70870a13",
-      "name": "actual-parent-state-setter"
-    }
-  ],
+  "cancellationPhase": "Animation uses dual state 5 until reclassification. Parent state and time are checked immediately after cancellation.",
   "speedGauge": {
-    "scope": "Full original speed-gauge consumer9355b0 with explicit configuration/physics pre-states, original setters and independent CRC. No natural trajectory.",
-    "contracts": [
-      {
-        "name": "speed-gauge",
-        "address": "0x9355b0",
-        "length": 377,
-        "sha256": "4177f25d035f265328d84d12bf6ec712d36fbce907b525663be04c91052ae5ea"
-      }
-    ],
-    "gateProducer": {
-      "source": "draftTick",
-      "reader": "0xa59572..0xa59592",
-      "parameterOffset": "0x24",
-      "copy": "0x92f700..0x92f715",
-      "kartOffset": "0x640"
-    },
     "cases": [
       {
         "name": "ordinary",
@@ -2417,14 +2326,6 @@
     ]
   },
   "inventory": {
-    "scope": "Original time-attack full-gauge branch with actual bound player/tachometer and original slot insertion. Slot filling and full/below-full gauge are declared initial fixtures, caller locals copied explicitly; native code/callees unchanged. Stop after insertion before message allocation, or at ordinary non-full exit. Not natural native driving or complete stage update.",
-    "producer": {
-      "entry": "0xa5ecba",
-      "fullExit": "0xa5ed0e",
-      "notFullExit": "0xa5ed79",
-      "gaugeConsume": "0x92e790",
-      "slotInsert": "0x9c6190"
-    },
     "cases": [
       {
         "filled": 0,
@@ -2519,7 +2420,6 @@
     ]
   },
   "naturalDual": {
-    "scope": "Actual Web natural dual-transition pre-states passed to original P2626 consumers. Declared normal duration3113ms replaces captured3140ms through original setter, declared state/time/speed/arm/mode. Ready stage uses explicit original arm-setter handoff; enter executes original stage prefix and parent/state setters, stops before allocation. Not original natural motion or packet/animation dispatch replay.",
     "normalDuration": 3113,
     "cases": [
       {
@@ -2582,7 +2482,6 @@
     ]
   },
   "transformStateMatrix": {
-    "scope": "Complete target-version original longitudinal force owner, declared state, original getter-verified uint32 animation slot, sequence availability=true, transform switch and local40m/s. Start acceleration uses the original selected transform/non-transform field. No native animation progression, natural trajectory or geometry replay.",
     "cases": [
       {
         "state": 0,
@@ -3817,41 +3716,6 @@
     ]
   },
   "teamGauge": {
-    "runID": "e1b4ec5f6c99420fa4d4fa429dd0b7e2",
-    "surveySHA256": "59b73748c0ba52b0b1144826ab04b5dc58514a0ce70fef444b4677ed805de3ad",
-    "scope": "Original GameStage enqueue/update/display/full/conversion functions with declared queue/value/slot fixtures, using retained TimeAttackStage/interface binding. All original calls returned; not an actual team GameStage capture, packet transport/server contributions or natural native team driving. Tick0 denotes no active segment; first full HUD update explicitly shares the settlement sample time, outer frame order not established.",
-    "spans": [
-      {
-        "name": "enqueue-target",
-        "address": "0xa16cb0",
-        "length": 31,
-        "sha256": "44ae0c742423853ab3cc3ceb994a0327fb6eb60ee051d618e7a1b2079f1da32a"
-      },
-      {
-        "name": "team-update",
-        "address": "0xa16cd0",
-        "length": 404,
-        "sha256": "04c30d6d8c638b61ac156b2432061f51c126b65308bfb8a09365674bea9e7cf1"
-      },
-      {
-        "name": "full-conversion",
-        "address": "0xa15540",
-        "length": 256,
-        "sha256": "ae701e7118534d8a74a7280b0f11b9f1aab4839afee2779b372b273ad1d66552"
-      },
-      {
-        "name": "unlock-consumer",
-        "address": "0xa156c0",
-        "length": 431,
-        "sha256": "9cb18d4cf605edb94cd5726ad5848437775ea2e877c3c2276a9c43b40bf13de2"
-      },
-      {
-        "name": "custom-full-animation",
-        "address": "0x5e2e70",
-        "length": 1338,
-        "sha256": "465c6d8df1a0a60b7c74a76a890004345d35f957a188640b1cc1529fc6c40a50"
-      }
-    ],
     "rate": 0.10000000149011612,
     "divisor": 1000.0,
     "cases": [
@@ -4618,29 +4482,6 @@
     ]
   },
   "automaticTransform": {
-    "scope": "Original finite PlayerKart transform trigger block 926f5a..927208, original parameter/state getters and animation enter callees. Explicit caller frame, speed/config/state and current slot. Resource context remains captured X1204, not native Nine player or natural animation trajectory. Web checks use actual current Nine905 resources. Exact poses, animation clocks and natural native lifecycle remain outside this fixture.",
-    "contracts": [
-      {
-        "address": "0x926f5a",
-        "length": 686,
-        "sha256": "fd4ccf6ba58814ae11a83a5a8da5405ea492c0e04feffd48a0d47b2dd13b242f"
-      },
-      {
-        "address": "0x5b4aa0",
-        "length": 37,
-        "sha256": "d7cbd2e028d44474d319ffd49db0f874e855f0021333428b28e5091ba53d0791"
-      },
-      {
-        "address": "0x6bfc50",
-        "length": 48,
-        "sha256": "7eaf647a5354c99d498e2a482c104862d45e45b2a96a68b92dfcb3bc753d905f"
-      },
-      {
-        "address": "0x741590",
-        "length": 60,
-        "sha256": "1356e6888a3bf59476845a2d534bfdd776e85d4dcb8de73f2d87e81fa36905d7"
-      }
-    ],
     "cases": [
       {
         "name": "below",
@@ -4653,31 +4494,7 @@
           "transformTime": 700
         },
         "active": false,
-        "animationSlot": 0,
-        "call": {
-          "entry": "0x926f5a",
-          "this": "0x129984d8",
-          "args": [],
-          "returnAddress": "0x927208",
-          "instructionLimit": 300000,
-          "returned": true,
-          "eax": 0,
-          "steps": 703,
-          "failure": null,
-          "objectWrites": [
-            {
-              "offset": "0x1a0",
-              "size": 2,
-              "value": "0x8"
-            },
-            {
-              "offset": "0x1a0",
-              "size": 2,
-              "value": "0x7"
-            }
-          ],
-          "deterministicStackInitializers": []
-        }
+        "animationSlot": 0
       },
       {
         "name": "equal",
@@ -4690,31 +4507,7 @@
           "transformTime": 700
         },
         "active": false,
-        "animationSlot": 0,
-        "call": {
-          "entry": "0x926f5a",
-          "this": "0x129984d8",
-          "args": [],
-          "returnAddress": "0x927208",
-          "instructionLimit": 300000,
-          "returned": true,
-          "eax": 0,
-          "steps": 703,
-          "failure": null,
-          "objectWrites": [
-            {
-              "offset": "0x1a0",
-              "size": 2,
-              "value": "0x8"
-            },
-            {
-              "offset": "0x1a0",
-              "size": 2,
-              "value": "0x7"
-            }
-          ],
-          "deterministicStackInitializers": []
-        }
+        "animationSlot": 0
       },
       {
         "name": "above",
@@ -4727,31 +4520,7 @@
           "transformTime": 700
         },
         "active": true,
-        "animationSlot": 1,
-        "call": {
-          "entry": "0x926f5a",
-          "this": "0x129984d8",
-          "args": [],
-          "returnAddress": "0x927208",
-          "instructionLimit": 300000,
-          "returned": true,
-          "eax": 1,
-          "steps": 23204,
-          "failure": null,
-          "objectWrites": [
-            {
-              "offset": "0x1a0",
-              "size": 2,
-              "value": "0x8"
-            },
-            {
-              "offset": "0x520",
-              "size": 2,
-              "value": "0x19"
-            }
-          ],
-          "deterministicStackInitializers": []
-        }
+        "animationSlot": 1
       },
       {
         "name": "disabled-above",
@@ -4764,31 +4533,7 @@
           "transformTime": 700
         },
         "active": false,
-        "animationSlot": 0,
-        "call": {
-          "entry": "0x926f5a",
-          "this": "0x129984d8",
-          "args": [],
-          "returnAddress": "0x927208",
-          "instructionLimit": 300000,
-          "returned": true,
-          "eax": 0,
-          "steps": 717,
-          "failure": null,
-          "objectWrites": [
-            {
-              "offset": "0x1a0",
-              "size": 2,
-              "value": "0x8"
-            },
-            {
-              "offset": "0x1a0",
-              "size": 2,
-              "value": "0x7"
-            }
-          ],
-          "deterministicStackInitializers": []
-        }
+        "animationSlot": 0
       },
       {
         "name": "small",
@@ -4801,31 +4546,7 @@
           "transformTime": 700
         },
         "active": false,
-        "animationSlot": 0,
-        "call": {
-          "entry": "0x926f5a",
-          "this": "0x129984d8",
-          "args": [],
-          "returnAddress": "0x927208",
-          "instructionLimit": 300000,
-          "returned": true,
-          "eax": 0,
-          "steps": 703,
-          "failure": null,
-          "objectWrites": [
-            {
-              "offset": "0x1a0",
-              "size": 2,
-              "value": "0x8"
-            },
-            {
-              "offset": "0x1a0",
-              "size": 2,
-              "value": "0x7"
-            }
-          ],
-          "deterministicStackInitializers": []
-        }
+        "animationSlot": 0
       },
       {
         "name": "normal",
@@ -4838,36 +4559,7 @@
           "transformTime": 700
         },
         "active": true,
-        "animationSlot": 1,
-        "call": {
-          "entry": "0x926f5a",
-          "this": "0x129984d8",
-          "args": [],
-          "returnAddress": "0x927208",
-          "instructionLimit": 300000,
-          "returned": true,
-          "eax": 1,
-          "steps": 23350,
-          "failure": null,
-          "objectWrites": [
-            {
-              "offset": "0x1a0",
-              "size": 2,
-              "value": "0x8"
-            },
-            {
-              "offset": "0x1a0",
-              "size": 2,
-              "value": "0x7"
-            },
-            {
-              "offset": "0x520",
-              "size": 2,
-              "value": "0x19"
-            }
-          ],
-          "deterministicStackInitializers": []
-        }
+        "animationSlot": 1
       },
       {
         "name": "team",
@@ -4880,36 +4572,7 @@
           "transformTime": 700
         },
         "active": true,
-        "animationSlot": 1,
-        "call": {
-          "entry": "0x926f5a",
-          "this": "0x129984d8",
-          "args": [],
-          "returnAddress": "0x927208",
-          "instructionLimit": 300000,
-          "returned": true,
-          "eax": 1,
-          "steps": 23350,
-          "failure": null,
-          "objectWrites": [
-            {
-              "offset": "0x1a0",
-              "size": 2,
-              "value": "0x8"
-            },
-            {
-              "offset": "0x1a0",
-              "size": 2,
-              "value": "0x7"
-            },
-            {
-              "offset": "0x520",
-              "size": 2,
-              "value": "0x19"
-            }
-          ],
-          "deterministicStackInitializers": []
-        }
+        "animationSlot": 1
       },
       {
         "name": "dual",
@@ -4922,36 +4585,7 @@
           "transformTime": 700
         },
         "active": true,
-        "animationSlot": 1,
-        "call": {
-          "entry": "0x926f5a",
-          "this": "0x129984d8",
-          "args": [],
-          "returnAddress": "0x927208",
-          "instructionLimit": 300000,
-          "returned": true,
-          "eax": 1,
-          "steps": 23272,
-          "failure": null,
-          "objectWrites": [
-            {
-              "offset": "0x1a0",
-              "size": 2,
-              "value": "0x8"
-            },
-            {
-              "offset": "0x1a0",
-              "size": 2,
-              "value": "0x7"
-            },
-            {
-              "offset": "0x520",
-              "size": 2,
-              "value": "0x19"
-            }
-          ],
-          "deterministicStackInitializers": []
-        }
+        "animationSlot": 1
       },
       {
         "name": "state11",
@@ -4964,36 +4598,7 @@
           "transformTime": 700
         },
         "active": true,
-        "animationSlot": 1,
-        "call": {
-          "entry": "0x926f5a",
-          "this": "0x129984d8",
-          "args": [],
-          "returnAddress": "0x927208",
-          "instructionLimit": 300000,
-          "returned": true,
-          "eax": 1,
-          "steps": 23350,
-          "failure": null,
-          "objectWrites": [
-            {
-              "offset": "0x1a0",
-              "size": 2,
-              "value": "0x8"
-            },
-            {
-              "offset": "0x1a0",
-              "size": 2,
-              "value": "0x7"
-            },
-            {
-              "offset": "0x520",
-              "size": 2,
-              "value": "0x19"
-            }
-          ],
-          "deterministicStackInitializers": []
-        }
+        "animationSlot": 1
       },
       {
         "name": "state12",
@@ -5006,31 +4611,7 @@
           "transformTime": 700
         },
         "active": false,
-        "animationSlot": 0,
-        "call": {
-          "entry": "0x926f5a",
-          "this": "0x129984d8",
-          "args": [],
-          "returnAddress": "0x927208",
-          "instructionLimit": 300000,
-          "returned": true,
-          "eax": 0,
-          "steps": 706,
-          "failure": null,
-          "objectWrites": [
-            {
-              "offset": "0x1a0",
-              "size": 2,
-              "value": "0x8"
-            },
-            {
-              "offset": "0x1a0",
-              "size": 2,
-              "value": "0x7"
-            }
-          ],
-          "deterministicStackInitializers": []
-        }
+        "animationSlot": 0
       },
       {
         "name": "play-flame",
@@ -5043,31 +4624,7 @@
           "transformTime": 700
         },
         "active": false,
-        "animationSlot": 0,
-        "call": {
-          "entry": "0x926f5a",
-          "this": "0x129984d8",
-          "args": [],
-          "returnAddress": "0x927208",
-          "instructionLimit": 300000,
-          "returned": true,
-          "eax": 0,
-          "steps": 706,
-          "failure": null,
-          "objectWrites": [
-            {
-              "offset": "0x1a0",
-              "size": 2,
-              "value": "0x8"
-            },
-            {
-              "offset": "0x1a0",
-              "size": 2,
-              "value": "0x7"
-            }
-          ],
-          "deterministicStackInitializers": []
-        }
+        "animationSlot": 0
       },
       {
         "name": "restore",
@@ -5080,31 +4637,7 @@
           "transformTime": 700
         },
         "active": false,
-        "animationSlot": 3,
-        "call": {
-          "entry": "0x926f5a",
-          "this": "0x129984d8",
-          "args": [],
-          "returnAddress": "0x927208",
-          "instructionLimit": 300000,
-          "returned": true,
-          "eax": 3,
-          "steps": 23053,
-          "failure": null,
-          "objectWrites": [
-            {
-              "offset": "0x1a0",
-              "size": 2,
-              "value": "0x8"
-            },
-            {
-              "offset": "0x1a0",
-              "size": 2,
-              "value": "0x7"
-            }
-          ],
-          "deterministicStackInitializers": []
-        }
+        "animationSlot": 3
       },
       {
         "name": "reenter",
@@ -5117,31 +4650,7 @@
           "transformTime": 700
         },
         "active": true,
-        "animationSlot": 1,
-        "call": {
-          "entry": "0x926f5a",
-          "this": "0x129984d8",
-          "args": [],
-          "returnAddress": "0x927208",
-          "instructionLimit": 300000,
-          "returned": true,
-          "eax": 1,
-          "steps": 23229,
-          "failure": null,
-          "objectWrites": [
-            {
-              "offset": "0x1a0",
-              "size": 2,
-              "value": "0x8"
-            },
-            {
-              "offset": "0x520",
-              "size": 2,
-              "value": "0x19"
-            }
-          ],
-          "deterministicStackInitializers": []
-        }
+        "animationSlot": 1
       }
     ],
     "configurationIdentity": {

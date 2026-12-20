@@ -1,5 +1,4 @@
 {
-  "source": "a9cf6a3a0486314f58ab038f8ee7eda1bcb6d332:src/presentation/rendering/rear-mirror-camera.ts::applyRearMirrorPanelCamera",
   "scope": "Independent legacy camera oracle; matrix/projection only, no pixels or gameplay claim.",
   "samples": [
     {

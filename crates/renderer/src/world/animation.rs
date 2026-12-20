@@ -30,7 +30,7 @@ impl Controller {
             .map(|v| v.try_into().unwrap())
             .collect();
         // FloatTontroller consumes DWORDs in file order. The P1616 sampler
-        // (0xb18d90) resets and advances its cursor using unsigned comparisons.
+        // resets and advances its cursor using unsigned comparisons.
         // Authored pre-roll and descending tails both reach this sampler.
         if keys
             .iter()

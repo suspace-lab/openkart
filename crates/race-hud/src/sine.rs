@@ -1,4 +1,4 @@
-// Exact P3528/GF3229 proven SSE tables from engine/src/math/native-sine-data.ts.
+// SSE coefficient tables for P3528 and GF3229.
 // Integer bits preserve both polynomial lanes without decimal conversion.
 const C: [u64; 14] = [
     0xbfc5555555555555,

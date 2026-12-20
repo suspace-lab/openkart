@@ -2,7 +2,7 @@
 """Scan repository text files for source-cleanliness findings.
 
 Findings cover:
-  * hexadecimal call chains and struct offsets,
+  * code addresses, hexadecimal call chains, struct offsets and capture metadata,
   * leftover browser/script-runtime rewrite vocabulary,
   * private repository identifiers,
   * CJK characters in non-test production Rust code (three format-required
@@ -34,6 +34,47 @@ RESIDUE = re.compile(
 )
 # Split the private identifier so the scanner text never repeats it verbatim.
 PRIVATE_ORG = re.compile(r"sus" + r"pace[-]" + r"lab", re.IGNORECASE)
+PRIVATE_REPO = re.compile(r"(?:web" + r"kart[-_]retro|kart[-_]study)\b", re.I)
+PRIVATE_REFERENCE = re.compile(
+    r"\b(?:main/|web\s+`|web adoption from |web migration points at `)[a-f0-9]{7,40}\b"
+    r"|\b(?:web-host|engine)/src/[\w/.-]+\.ts\b"
+    r"|\bengine/resources/src/parameters/[\w.-]+\.json\b",
+    re.I,
+)
+CAPTURE = re.compile(
+    r"\.local[/\\]+native[-_]capture\b|\boffline[-_](?:camera[-_]slots|driving[-_]review)[-_]v\d+\b",
+    re.I,
+)
+FIXTURE_METADATA = re.compile(
+    r'"(?:run[-_]?id|(?:source(?:Exe|Report)?|compatibilityExe|analysisArtifact|'
+    r'artifact|runtime|survey|manifest|report|geometrySource|capture)SHA256|'
+    r'sourceCommit|sourceHashes|offlineWidthReview|objectWrites|instructionLimit)"\s*:'
+    r'|"report"\s*:\s*\{[^{}]*"sha256"\s*:'
+    r'|"hex"\s*:\s*"[a-f0-9]{32,}"|"[a-f0-9]{40}:(?:src|engine|web-host)/',
+    re.I,
+)
+ADDRESS = re.compile(
+    r"0x[0-9a-f]{5,16}\b|\b(?=[0-9.]*[a-f])[0-9a-f]{6,8}\.\.[0-9a-f]{6,8}\b",
+    re.I,
+)
+NUMERIC_CONTEXT = re.compile(
+    r"(?:colou?rs?|tints?|[ab]?rgb[ab]?s?|masks?|hash(?:es)?|checksum|crc32|fnv|bits?|flags?)\b",
+    re.I,
+)
+NUMERIC_ARRAY = re.compile(
+    r'"[\w-]*(?:colors?|colours?|tints?|[ab]?rgb[ab]?s?|masks?|hashes|flags)"\s*:\s*'
+    r'\[(?:[\s,]|"0x[a-f0-9]+")+\]',
+    re.I,
+)
+
+
+def address_findings(text, offset=0):
+    for match in ADDRESS.finditer(text):
+        # Restrict context to this field/comment, even in minified JSON.
+        start = max(text.rfind(separator, 0, match.start()) for separator in ("\n", ",", "{"))
+        if not NUMERIC_CONTEXT.search(text[start + 1:match.start()]):
+            yield (offset + match.start(), "code-address", match.group())
+
 
 CJK_RANGES = (
     (0x2E80, 0x2FFF),
@@ -64,7 +105,7 @@ def line_number(source, offset):
     return source.count("\n", 0, offset) + 1
 
 
-def mask_rust_source(source):
+def mask_rust_source(source, comments):
     """Blank comments and literals so brace and attribute scanning is safe."""
     chars = list(source)
     length = len(source)
@@ -80,6 +121,7 @@ def mask_rust_source(source):
         if char == "/" and i + 1 < length and source[i + 1] == "/":
             end = source.find("\n", i + 2)
             end = length if end < 0 else end
+            comments.append((i, end))
             blank(i, end)
             i = end
             continue
@@ -95,6 +137,7 @@ def mask_rust_source(source):
                     end += 2
                 else:
                     end += 1
+            comments.append((i, end))
             blank(i, end)
             i = end
             continue
@@ -146,9 +189,8 @@ def mask_rust_source(source):
     return "".join(chars)
 
 
-def test_ranges(source):
+def test_ranges(masked):
     """Return [start, end) ranges of inline `#[cfg(test)]` items."""
-    masked = mask_rust_source(source)
     ranges = []
     for match in CFG_TEST.finditer(masked):
         cursor = match.end()
@@ -160,7 +202,7 @@ def test_ranges(source):
             ranges.append((match.start(), semi + 1))
             continue
         if brace < 0:
-            ranges.append((match.start(), len(source)))
+            ranges.append((match.start(), len(masked)))
             continue
         depth = 0
         end = brace
@@ -209,12 +251,30 @@ def without_ranges(source, ranges):
 
 def findings(relative, source):
     text_findings = []
-    for pattern, label in (
+    patterns = [
         (HEX_CHAIN, "hex-chain"),
         (STRUCT_OFFSET, "struct-offset"),
         (RESIDUE, "residue"),
         (PRIVATE_ORG, "private-org"),
-    ):
+        (PRIVATE_REPO, "private-repo"),
+        (PRIVATE_REFERENCE, "private-reference"),
+        (CAPTURE, "capture"),
+    ]
+    suffix = relative.suffix.lower()
+    if suffix == ".json" and ("fixtures" in relative.parts or is_test_path(relative)):
+        patterns.append((FIXTURE_METADATA, "fixture-metadata"))
+    if suffix == ".rs":
+        comments = []
+        masked = mask_rust_source(source, comments)
+        for start, end in comments:
+            text_findings.extend(address_findings(source[start:end], start))
+    elif suffix in {".md", ".json"}:
+        # Preserve offsets when skipping arrays of literal colors, masks or hashes.
+        prose = source
+        if suffix == ".json":
+            prose = NUMERIC_ARRAY.sub(lambda m: " " * len(m.group()), source)
+        text_findings.extend(address_findings(prose))
+    for pattern, label in patterns:
         for match in pattern.finditer(source):
             text_findings.append(
                 (match.start(), label, " ".join(match.group().split()))
@@ -224,7 +284,7 @@ def findings(relative, source):
         if relative.as_posix() in ALLOWED_CJK_FILES:
             for token in ALLOWED_SURFACE_TOKENS:
                 checked = checked.replace(token, " " * len(token))
-        checked = without_ranges(checked, test_ranges(source))
+        checked = without_ranges(checked, test_ranges(masked))
         for match in CJK_RUN.finditer(checked):
             text_findings.append(
                 (match.start(), "cjk", match.group()[:48])

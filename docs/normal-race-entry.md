@@ -85,9 +85,9 @@ under the returned action. A loss, a resize without a drawable, and a
 device replacement do not send an activity pause intent. Once a replacement
 frame is accepted, continue the existing lifecycle at its held time.
 
-In Web `src/race-stage.ts`, replace the ordinary branch of `suspend()`
-with the shared edge and intent. At `src/input/browser-activity.ts` and
-`ordinary-race-transition.ts::watchSurface`, keep the browser event
+In the Web race stage, replace the ordinary branch of `suspend()`
+with the shared edge and intent. In the browser activity handler and
+`watchSurface`, keep the browser event
 adapters and send both raw activity events and surface availability.
 Keep Escape's host interception for touch controls, rewind and results
 before asking for the ordinary `toggle` intent. Desktop Escape keeps
@@ -96,9 +96,9 @@ Enter to `accept` and Escape or the leave control to `dismiss`.
 `promptInput` checks both the current prompt and `inputActive`.
 Existing `retryResources` and `exit` events remain available.
 
-## Web adoption from cf827b03
+## Web adoption
 
-- In `src/main.ts::show` and `race()`, ordinary solo routes can supply the
+- In `show` and `race()`, ordinary solo routes can supply the
   owner before `open()` and pass it into `raceStage`. Use the existing
   mount, ownership assignment, rollback and disposal operations. Replace
   the generic retry loop and `StageTransition`'s early simulation
@@ -106,12 +106,12 @@ Existing `retryResources` and `exit` events remain available.
   this path with the shared actions/edges. Keep stage generation,
   platform asset errors and recoverability classification, routing,
   music, and resource disposal functions.
-- In `web-host/src/rendering/normal-race-display.ts`, allow an actual
+- In the normal race display, allow an actual
   previous presentation in the constructor and consume the whole update.
   The existing helper returns only `releaseCandidate`. Forward notice,
   backdrop, release of the previous simulation and presentation, and the
   restore/return/exit actions to the platform adapter.
-- In `src/race-stage.ts`, remove the extra ordinary owner allocated
+- In the race stage, remove the extra ordinary owner allocated
   inside the loader, route `restart()` to `raceRestarted`, and use
   `advanceClock` plus a rebased wall sample for the held frame. The
   ordinary path can remove the outage subtraction and manual
@@ -126,7 +126,7 @@ Existing `retryResources` and `exit` events remain available.
   Special stages and nonordinary paths can keep the existing transition.
 ## Ordinary race camera adapters
 
-Web `83ca2e1d` can omit the `axisGate` callback in `race-stage.ts`
+Web can omit the `axisGate` callback in the race stage
 for ordinary native solo races. Pass `false` in the existing
 `bindRaceEnvironment` slot, and use the default zero in
 `BevyWorldEffects` for the ordinary Drift path. The native camera
@@ -134,7 +134,7 @@ preparation reads the lifecycle and the kart's admitted lens profile
 for all four ordinary bands. The other environment paths still use
 their previous inputs. Paused frames still skip camera FX advancement.
 
-For the ordinary `remainingCamera` path in `race-stage.ts`, keep
+For the ordinary `remainingCamera` path in the race stage, keep
 the accepted ten-number `RaceSnapshotView` observation and pass
 `nativeRaceCameraPacket(view)` with `[display.width, display.height]`
 to `race_camera_binding::race_camera_projection`. A thin browser
@@ -183,9 +183,9 @@ conversion, 1:100 scale, and camera-centered source. The view still
 prepares and submits the geometry. A track without a sky skips the
 upload.
 
-Web `71c3ebed` can substitute these decisions in
-`bevy-track-world.ts::packBevyTrack` and the classic sky load in
-`race-world.ts`. Keep the renderer's already encoded fog when
+Web can substitute these decisions in
+`packBevyTrack` and the classic sky load in
+the race world. Keep the renderer's already encoded fog when
 packing over a base packet. The classic raw scene can use the
 prepared sky variant through its existing native source binding.
 Other `disableSceneDepthTest` consumers keep their own paths.

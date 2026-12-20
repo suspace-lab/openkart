@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeSet;
 
-// The physical factory rows from Web's garage-tuning-attributes.ts.
+// Factory tuning adjustments by upgrade level.
 const FACTORY_FIELDS: [(&str, [f64; 3]); 9] = [
     ("dragFactor", [-0.0008, -0.0015, -0.0022]),
     ("forwardAccel", [1.5, 2.5, 3.5]),

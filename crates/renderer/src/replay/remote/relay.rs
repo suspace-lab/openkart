@@ -1,4 +1,4 @@
-// Relay policy from main/293069b. The predictor, reconciliation and reciprocal
+// The predictor, reconciliation and reciprocal
 // impulse stay with the same resident Remote used by cameras, actors and contacts.
 use super::{Basis, Remote, V};
 use crate::replay::{error, safe};
