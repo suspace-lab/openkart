@@ -415,6 +415,37 @@ impl AudioEngine {
         }
     }
 
+    pub(crate) fn load_pet_cues(&mut self, client: &mut Client<'_>, folder: &str) {
+        let Some(output) = &mut self.output else {
+            return;
+        };
+        let prefix = format!("sound_/pet/{folder}/");
+        let entries = match client.entries_with_prefix(&prefix) {
+            Ok(entries) => entries,
+            Err(err) => {
+                self.missing_optional.push(format!("{prefix}: {err}"));
+                return;
+            }
+        };
+        // Archive checksum of the UTF-8 filename stem used by the jump action.
+        const JUMP_STEM: u32 = 1_512_115_003;
+        let path = entries.iter().find(|path| {
+            path.rsplit('/')
+                .next()
+                .and_then(|name| name.strip_suffix(".ogg"))
+                .is_some_and(|stem| openkart_archive::checksum(stem.as_bytes(), 0) == JUMP_STEM)
+        });
+        if let Some(clip) = path.and_then(|path| load_clip(client, path, &mut self.missing_optional)) {
+            output.bank.clips.insert(ClipKind::PetJump, clip);
+        }
+    }
+
+    pub(crate) fn play_pet_cues(&mut self, cues: &[u32]) {
+        if let Some(output) = &mut self.output {
+            output.play_pet_cues(cues, self.config.fx_gain());
+        }
+    }
+
     pub(crate) fn load_map_item_cues(
         &mut self,
         client: &mut Client<'_>,
@@ -559,6 +590,7 @@ impl Drop for AudioEngine {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum ClipKind {
+    PetJump,
     Countdown,
     Go,
     Lap,
@@ -807,6 +839,7 @@ struct AudioOutput {
     _device: Option<MixerDeviceSink>,
     one_shots: Vec<Player>,
     countdown_one_shots: Vec<Player>,
+    pet: Option<Player>,
     finish: Option<Player>,
     wrong_way: Option<Player>,
     shock: Option<Player>,
@@ -865,6 +898,7 @@ impl AudioOutput {
             paused: false,
             one_shots: Vec::new(),
             countdown_one_shots: Vec::new(),
+            pet: None,
             finish: None,
             wrong_way: None,
             shock: None,
@@ -888,6 +922,7 @@ impl AudioOutput {
         }
         self.paused = paused;
         if paused {
+            stop_player(&mut self.pet);
             for voice in self.countdown_one_shots.drain(..) {
                 voice.stop();
             }
@@ -1116,6 +1151,7 @@ impl AudioOutput {
                 self.last_collision = None;
                 stop_player(&mut self.bgm);
                 self.playing_result_music = false;
+                stop_player(&mut self.pet);
                 stop_player(&mut self.finish);
                 for voice in self.one_shots.drain(..) {
                     voice.stop();
@@ -1213,6 +1249,15 @@ impl AudioOutput {
             .map(|clip| new_clip_player(&self.mixer, clip, gain))
     }
 
+    fn play_pet_cues(&mut self, cues: &[u32], gain: f32) {
+        // The animation owner drains [generation, serial, cue] only once.
+        // Idle voices have a separate enable flag outside solo racing.
+        if cues.chunks_exact(3).any(|cue| cue[2] == 1) {
+            stop_player(&mut self.pet);
+            self.pet = self.voice(ClipKind::PetJump, gain);
+        }
+    }
+
     fn play_clip(&mut self, kind: ClipKind, gain: f32) {
         if let Some(player) = self.voice(kind, gain) {
             if kind == ClipKind::Finish {
@@ -1233,6 +1278,7 @@ impl AudioOutput {
             .chain(self.drift.iter())
             .chain(self.road.iter())
             .chain(self.one_shots.iter())
+            .chain(self.pet.iter())
             .chain(self.countdown_one_shots.iter())
             .chain(self.finish.iter())
             .chain(self.wrong_way.iter())
@@ -2375,6 +2421,40 @@ mod tests {
             road_spacing_interval_ms(&clip, 0.5),
             1_048_576.0 / 8000.0 * 1_000.0
         );
+    }
+
+    #[test]
+    #[ignore = "requires OPENKART_TEST_P3563_DATA"]
+    fn original_pet_cues_resolve_and_decode_without_a_device() {
+        let pack = std::env::var("OPENKART_TEST_P3563_DATA").unwrap();
+        let mut client = Client::open(std::path::Path::new(&pack)).unwrap();
+        let (mixer, _samples) = rodio::mixer::mixer(1.try_into().unwrap(), 8000.try_into().unwrap());
+        let mut engine = AudioEngine::headless(AudioConfig::default());
+        engine.output = Some(AudioOutput::new(mixer, None, AudioBank::default()));
+        engine.load_pet_cues(&mut client, "dog1");
+        let bank = &engine.output.as_ref().unwrap().bank;
+        assert!(bank.clip(ClipKind::PetJump).is_some());
+    }
+
+    #[test]
+    fn pet_cues_share_one_voice_and_retry_clears_it() {
+        let (mixer, samples) = rodio::mixer::mixer(1.try_into().unwrap(), 8000.try_into().unwrap());
+        let clip = SamplesBuffer::new(samples.channels(), samples.sample_rate(), vec![0.5; 80]);
+        let mut bank = AudioBank::default();
+        bank.clips.insert(ClipKind::PetJump, clip);
+        let mut output = AudioOutput::new(mixer, None, bank);
+        output.play_pet_cues(&[1, 1, 1], 0.);
+        assert!(output.pet.is_none());
+        output.play_pet_cues(&[1, 2, 2], 1.);
+        assert!(output.pet.is_none());
+        output.play_pet_cues(&[1, 3, 1, 1, 4, 1], 2.);
+        assert_eq!(output.pet.as_ref().unwrap().volume(), 1.);
+        output.play_event(&AudioEvent::Retry, &AudioConfig::default());
+        assert!(output.pet.is_none());
+        output.play_pet_cues(&[2, 1, 1], 0.5);
+        assert_eq!(output.pet.as_ref().unwrap().volume(), 0.5);
+        output.set_paused(true);
+        assert!(output.pet.is_none());
     }
 
     #[test]

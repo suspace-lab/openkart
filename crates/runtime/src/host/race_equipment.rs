@@ -53,6 +53,7 @@ pub(crate) fn modifies_record_physics(build: &RaceEquipment, player_enchant: boo
 pub(crate) struct RacePetModel {
     pub id: u16,
     pub folders: Vec<String>,
+    pub sound_folder: Option<String>,
 }
 
 pub(super) fn model_token(name: &str) -> bool {
@@ -90,7 +91,14 @@ fn pet_model(
         }
         folders.push(format!("{kind}_/{folder}"));
     }
-    Ok(RacePetModel { id, folders })
+    let sound_folder = table_attr(&definition, "petSound")
+        .filter(|folder| model_token(folder))
+        .map(str::to_owned);
+    Ok(RacePetModel {
+        id,
+        folders,
+        sound_folder,
+    })
 }
 
 pub(super) fn item_table(

@@ -579,11 +579,21 @@ mod tests {
 }
 
 impl WorldScene {
+    pub(crate) fn take_pet_cues(&self) -> Result<Vec<u32>, RuntimeError> {
+        self.pet.as_ref().map_or_else(
+            || Ok(Vec::new()),
+            |pet| pet.ground_animation.race_cues(),
+        )
+    }
+
     pub(crate) fn reset_race_presentation(
         &mut self,
         renderer: &mut BevyRenderer,
     ) -> Result<(), String> {
         renderer.map_command(self.view, 0, 0., 0.).map_err(msg)?;
+        renderer
+            .start_race_decorations(self.view, true)
+            .map_err(msg)?;
         for ghost in &mut self.ghost {
             ghost.observed_finish_ms = None;
             ghost.sampler.reset()?;
@@ -1034,6 +1044,10 @@ impl WorldScene {
             )
             .map_err(msg)?;
 
+        uploader
+            .renderer
+            .start_race_decorations(view, false)
+            .map_err(msg)?;
         uploader
             .renderer
             .map_race_event_bank(track_event_bank, driving_root)

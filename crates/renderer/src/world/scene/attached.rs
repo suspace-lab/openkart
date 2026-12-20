@@ -14,6 +14,34 @@ pub(super) struct Attachment {
     particle: Option<crate::process_fx::SharedParticle>,
     flight: Option<crate::process_fx::headband::Shared>,
 }
+/// A selector can own several attached sources. Restart each selector once,
+/// leaving static attachments and independently driven particles alone.
+pub(crate) fn start_race_decorations(
+    world: &mut World,
+    view: u32,
+    retry: bool,
+) -> Result<(), RuntimeError> {
+    let rows = get_model(world, view)
+        .ok_or_else(|| error("Stale map"))?
+        .instance
+        .attachments
+        .clone();
+    let mut seen = std::collections::BTreeSet::new();
+    for row in rows.iter() {
+        if row.owner == 0 || row.particle.is_some() || !seen.insert(row.owner) {
+            continue;
+        }
+        if retry {
+            crate::process_fx::command(world, row.owner, 2, &[0.], "")?;
+        }
+        // Race preparation starts the equipped aura's finite loop and exit.
+        if !row.head_band {
+            crate::process_fx::command(world, row.owner, 3, &[0.], "")?;
+        }
+    }
+    Ok(())
+}
+
 pub fn attachments(world: &mut World, view: u32, bindings: &[u32]) -> Result<(), RuntimeError> {
     bind_attachments(world, view, bindings, false)
 }
@@ -401,5 +429,70 @@ mod typed_tests {
         let clocks =
             core::in_world(&mut world, || core::buffer(4, 12, scene, 0, 10, None)).unwrap();
         assert_eq!(clocks[0], 18.);
+
+        start_race_decorations(&mut world, 9, false).unwrap();
+        for time in [19, 20] {
+            params.get_mut(&mut world).refresh(9, time).unwrap();
+        }
+        assert!(world
+            .get::<SceneInstance>(entities[0])
+            .unwrap()
+            .sources
+            .iter()
+            .all(|s| !s.visible));
+        start_race_decorations(&mut world, 9, true).unwrap();
+        let snapshot = crate::process_fx::command(&mut world, decoration, 0, &[], "").unwrap();
+        assert_eq!(&snapshot[..4], &[4., 0., 0., 0.]);
+        params.get_mut(&mut world).refresh(9, 0).unwrap();
+        let instance = world.get::<SceneInstance>(entities[0]).unwrap();
+        assert!(!instance.sources[0].visible && instance.sources[1].visible);
+    }
+
+    #[test]
+    fn retry_clears_headband_flight_and_restores_default_slot() {
+        let mut world = World::new();
+        world.insert_resource(simulation::Owner {
+            generation: 1,
+            active: true,
+            ..Default::default()
+        });
+        initialize(&mut world);
+        let owner =
+            crate::process_fx::create(&mut world, "decoration", &[2., 0., 0., 4., 0.], "").unwrap();
+        let mut state = vec![2., 15.];
+        state.extend(ident());
+        let snapshot = crate::process_fx::command(&mut world, owner, 4, &state, "").unwrap();
+        assert_eq!(snapshot[1], 2.);
+        let flight = crate::process_fx::headband_owner(&world, owner).unwrap();
+        assert!(flight.lock().unwrap().needs_nodes());
+        let entity = world
+            .spawn((
+                Model { session: 1 },
+                SceneAssets::default(),
+                SceneInstance {
+                    attachments: vec![Attachment {
+                        source: 0,
+                        actor: u32::MAX as usize,
+                        node: 0,
+                        owner,
+                        slot: 0,
+                        head_band: true,
+                        socket_anchor: false,
+                        particle: None,
+                        flight: Some(flight.clone()),
+                    }]
+                    .into(),
+                    ..Default::default()
+                },
+                ViewPacket::default(),
+            ))
+            .id();
+        let mut index = Handles::default();
+        index.models.insert(9, entity);
+        world.insert_resource(index);
+        start_race_decorations(&mut world, 9, true).unwrap();
+        assert!(!flight.lock().unwrap().needs_nodes());
+        let snapshot = crate::process_fx::command(&mut world, owner, 0, &[], "").unwrap();
+        assert_eq!(&snapshot[..4], &[1., 0., 0., 0.]);
     }
 }
