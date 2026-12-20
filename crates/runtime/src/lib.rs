@@ -7,6 +7,7 @@ mod discovery;
 pub mod host;
 mod loading_text;
 pub mod options;
+pub mod session;
 
 pub use controls::{ControlBindings, ControlsConfig, KeyCode, ResolvedControls};
 pub use discovery::{ActorPaint, AssetEntry, AssetKind, Catalog};
@@ -1026,7 +1027,15 @@ impl Race {
         Ok(session)
     }
 
-    pub fn run_headless(mut self, ticks: u32) -> Result<Summary, String> {
+    pub fn run_headless(self, ticks: u32) -> Result<Summary, String> {
+        self.run_headless_observed(ticks, None)
+    }
+
+    pub fn run_headless_observed(
+        mut self,
+        ticks: u32,
+        mut observer: Option<session::Observer>,
+    ) -> Result<Summary, String> {
         let start_slot = self.start_slot();
         let mut session = self.start_headless(start_slot)?;
         let mut recorder = if self.recording_allowed {
@@ -1061,6 +1070,14 @@ impl Race {
                 });
             }
             session.advance(sim_ms, &edges)?;
+            if let Some(observer) = &mut observer {
+                observer.advance(
+                    &mut session,
+                    sim_ms,
+                    edges.iter().map(|edge| (edge.action, edge.down)),
+                    step + 1 == ticks,
+                );
+            }
             completed_ticks = step + 1;
             sim_ms += f64::from(TICK_MS);
             if let Some(recorder) = recorder.as_mut() {
@@ -1184,6 +1201,19 @@ impl Race {
     where
         F: FnOnce(&mut dyn FnMut(&str)) -> Result<Self, String> + Send + 'static,
     {
+        Self::run_desktop_observed(options, screenshot, loader, session::Outputs::default())
+    }
+
+    /// Run the normal desktop loop with an optional, read-only observer.
+    pub fn run_desktop_observed<F>(
+        options: DesktopOptions,
+        screenshot: Option<PathBuf>,
+        loader: F,
+        outputs: session::Outputs,
+    ) -> Result<Summary, String>
+    where
+        F: FnOnce(&mut dyn FnMut(&str)) -> Result<Self, String> + Send + 'static,
+    {
         ensure_supported_runtime_antialiasing(options.antialiasing)?;
         if options.width == 0 || options.height == 0 {
             return Err("window width and height must be greater than zero".into());
@@ -1191,7 +1221,7 @@ impl Race {
         if options.width > 4096 || options.height > 4096 {
             return Err("window width and height must not exceed 4096 pixels".into());
         }
-        desktop::run_with_loader(loader, options, screenshot)
+        desktop::run_with_loader(loader, options, screenshot, outputs)
     }
 
     pub(crate) fn summary_from_observation(

@@ -5,6 +5,10 @@ training environment or for collecting race traces. It advances the same race
 runtime used by the application, but starts the CPU `HeadlessRaceHost` directly
 and exposes each observation and transition to the caller.
 
+The [local race event stream](session.md) shares the runtime's action, observation,
+status and step types. RL keeps its in-process fixed-step API, batch workers,
+snapshots and policy projection. It never serializes events on the training path.
+
 ## Scope and boundaries
 
 The crate depends only on `openkart-runtime`. It does not start `openkart-cli`,

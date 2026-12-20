@@ -243,7 +243,12 @@ impl Failure {
 fn leaves(cmd: &clap::Command, path: &str, output: &mut Vec<Value>) {
     if !cmd.has_subcommands() {
         let protocol = path == "schema" || path.starts_with("api.");
-        output.push(json!({"path":path,"protocol":if protocol {"openkart.cli/1"}else{"legacy"}}));
+        let mut entry =
+            json!({"path":path,"protocol":if protocol {"openkart.cli/1"}else{"legacy"}});
+        if path == "session" {
+            entry["eventSchema"] = json!(crate::session::SCHEMA);
+        }
+        output.push(entry);
     }
     for sub in cmd
         .get_subcommands()
@@ -307,6 +312,7 @@ fn schema(name: Option<&str>) -> Result<Value, Failure> {
         } else if matches!(
             id,
             "ticks"
+                | "events_v1"
                 | "width"
                 | "height"
                 | "laps"
@@ -333,9 +339,10 @@ fn schema(name: Option<&str>) -> Result<Value, Failure> {
             field["conflictsWith"] = json!(conflicts);
         }
         let requires = match id {
+            "events_scope" => Some("--events-v1"),
             "tier" => Some("--tunes"),
             "points" => Some("--skills"),
-            "ticks" if path == "run" => Some("--headless"),
+            "ticks" if matches!(path, "run" | "session") => Some("--headless"),
             _ => None,
         };
         if let Some(other) = requires {
@@ -394,6 +401,11 @@ fn schema(name: Option<&str>) -> Result<Value, Failure> {
         });
         result["exitCodes"] = json!(EXITS);
         contract::describe(path, &mut result);
+    } else if path == "session" {
+        result["eventStream"] = crate::session::contract();
+        result["preview"] = crate::session::preview_contract();
+        result["atLeastOne"] = json!(["--events-v1","--preview-v1"]);
+        result["needsPack"] = json!(true);
     } else if path == "profile.edit" {
         result["exactlyOne"] = json!(["--profile", "--default-profile"]);
         result["interactive"] = json!(false);

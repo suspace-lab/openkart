@@ -208,6 +208,8 @@ fn typed_rollout_matches_published_frames() -> Result<(), String> {
     let mut published = prepared.session()?;
     let mut rollout = prepared.rollout()?;
     let mut decisions = Env::new(prepared, 12000)?;
+    let mut status = Status::default();
+    let mut prior = (false, 0);
     let mut previous = Action::default();
     for tick in 0..=12000 {
         let action = if tick == 0 {
@@ -269,7 +271,9 @@ fn typed_rollout_matches_published_frames() -> Result<(), String> {
         if tick > 0 {
             decisions.step(action)?;
         }
-        assert_eq!(r.finish_ms, decisions.last().status.finish_ms);
+        status.clear_deltas();
+        status.record(&mut prior, r, tick > 0, tick == 12000);
+        assert_eq!(status, decisions.last().status);
         let events = (r.drifting, r.crashes);
         assert_eq!(
             events,
@@ -282,6 +286,10 @@ fn typed_rollout_matches_published_frames() -> Result<(), String> {
             .engine
             .sample_ahead(published.session, DISTANCES)
             .map_err(|e| e.to_string())?;
+        assert_eq!(
+            Observation::project(r, points).row().map(f32::to_bits),
+            decisions.last().observation.row().map(f32::to_bits)
+        );
         assert_eq!(
             rollout
                 .sample_ahead(DISTANCES)?

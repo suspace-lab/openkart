@@ -33,6 +33,14 @@ jobs:
           # The SMAA pixel comparison needs an adapter on headless runners.
           echo "VK_DRIVER_FILES=$(find /usr/share/vulkan/icd.d -name 'lvp_icd*.json' -print -quit)" >> "$GITHUB_ENV"
 
+      - name: Build standalone Metal receiver
+        if: runner.os == 'macOS'
+        run: clang -fobjc-arc -Wall -Wextra -framework AppKit -framework QuartzCore -framework IOSurface -framework Metal examples/preview/metal.m -o "$RUNNER_TEMP/openkart-preview"
+
+      - name: Check standalone DX12 receiver
+        if: runner.os == 'Windows'
+        run: cargo check --locked --manifest-path examples/preview/windows/Cargo.toml
+
       - name: Run workspace tests
         run: cargo test --workspace
 

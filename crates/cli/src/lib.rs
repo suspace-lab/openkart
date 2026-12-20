@@ -7,6 +7,7 @@ mod params;
 mod profile;
 mod profile_use;
 mod search;
+mod session;
 mod tune;
 
 use profile::{Profile, Share};
@@ -51,6 +52,21 @@ pub enum Command {
     Machine(machine::Machine),
     /// Run a race from the local pack
     Run(RunArgs),
+    /// Run a race with read-only events or a shared GPU preview.
+    #[command(after_help=include_str!("../help/session.zh-CN.md"))]
+    Session {
+        /// Decimal inherited write descriptor (Unix) or pipe handle (Windows).
+        #[arg(long, value_name = "PIPE", required_unless_present = "preview_v1")]
+        events_v1: Option<usize>,
+        /// Dedicated native GPU preview endpoint. See docs/preview.md.
+        #[arg(long, value_name = "ENDPOINT", conflicts_with = "headless")]
+        preview_v1: Option<String>,
+        /// Lifecycle only, or lifecycle plus driving samples.
+        #[arg(long, value_enum, default_value = "drive", requires = "events_v1")]
+        events_scope: session::Scope,
+        #[command(flatten)]
+        args: RunArgs,
+    },
     /// Inspect and edit vehicle performance and appearance
     Tune(tune::TuneArgs),
     /// Manage player profiles and preflight a race
@@ -365,6 +381,21 @@ fn dispatch(cli: Cli) -> Result<(), machine::Failure> {
     } = cli;
     match command {
         Some(Command::Machine(command)) => return machine::execute(command),
+        Some(Command::Session {
+            events_v1,
+            events_scope,
+            preview_v1,
+            args,
+        }) => session::run(
+            events_v1,
+            events_scope,
+            preview_v1,
+            args.headless,
+            |outputs| {
+                launch_race(config_path.as_deref(), args, false, outputs)?
+                    .ok_or_else(|| "missing race outcome".into())
+            },
+        ),
         Some(Command::Run(args)) => run_race(config_path.as_deref(), args, false),
         Some(Command::Tune(args)) => tune::execute(config_path.as_deref(), args),
         Some(Command::Profile { command }) => return profile::execute(config_path.as_deref(), command),
@@ -471,7 +502,16 @@ fn render_list(entries: &[&AssetEntry]) -> String {
     out
 }
 
-fn run_race(config_flag: Option<&Path>, mut args: RunArgs, check: bool) -> Result<(), String> {
+fn run_race(config_flag: Option<&Path>, args: RunArgs, check: bool) -> Result<(), String> {
+    launch_race(config_flag, args, check, Default::default()).map(|_| ())
+}
+
+fn launch_race(
+    config_flag: Option<&Path>,
+    mut args: RunArgs,
+    check: bool,
+    outputs: openkart_runtime::session::Outputs,
+) -> Result<Option<openkart_runtime::Outcome>, String> {
     if args.ticks.is_some() && !args.headless {
         return Err("--ticks requires --headless".into());
     }
@@ -539,9 +579,9 @@ fn run_race(config_flag: Option<&Path>, mut args: RunArgs, check: bool) -> Resul
                     "command":share.command()?
                 })
             );
-            return Ok(());
+            return Ok(None);
         }
-        race.run_headless(args.ticks.unwrap_or(300))?
+        race.run_headless_observed(args.ticks.unwrap_or(300), outputs.observer)?
     } else {
         let controls = request.controls.active_bindings()?;
         let antialiasing = match antialiasing {
@@ -569,13 +609,13 @@ fn run_race(config_flag: Option<&Path>, mut args: RunArgs, check: bool) -> Resul
             race.set_share_command(share.command()?);
             Ok(race)
         };
-        Race::run_desktop_with_loader(options, screenshot, loader)?
+        Race::run_desktop_observed(options, screenshot, loader, outputs)?
     };
     println!(
         "{}",
         serde_json::to_string(&summary).map_err(|err| err.to_string())?
     );
-    Ok(())
+    Ok(Some(summary.outcome))
 }
 
 fn default_kart_row(config: &ResolvedConfig, profile: Option<&Profile>) -> Option<u16> {

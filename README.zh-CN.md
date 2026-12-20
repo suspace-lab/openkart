@@ -52,6 +52,7 @@ openkart run --headless --ticks 300
 开发者与技术参考：
 
 - [架构说明](docs/architecture.md)：工作区 crate 分层与原生 wgpu 渲染管线。
+- [本机比赛事件接口](docs/session.zh-CN.md)和[共享纹理预览](docs/preview.zh-CN.md)供启动器和仪表盘订阅。
 - [RL 环境](docs/rl-env.md)：`openkart-rl` API、观测列、批处理语义与本地性能复测。
 - [CLI 参考](docs/cli-reference.md)：子命令、参数、退出码与无头 JSON 输出。
 - [玩家配置](tutorial/player-profiles.zh-CN.md) 统一管理角色、车辆、装备和改装，完赛后按 **C** 复制启动命令。
