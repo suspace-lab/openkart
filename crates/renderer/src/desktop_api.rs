@@ -977,6 +977,36 @@ impl Default for HeadlessRaceHost {
 }
 
 impl HeadlessRaceHost {
+    /// Read drift and the race crash counter without acknowledging audio.
+    pub fn driving_events(&mut self, session: u32) -> Result<(bool, u32), RuntimeError> {
+        crate::simulation::validate(&self.world, session)?;
+        Ok(crate::physics_observation::driving_events(&mut self.world)?)
+    }
+
+    /// Sample the local driver's default route branch in world coordinates.
+    pub fn sample_ahead<const N: usize>(
+        &mut self,
+        session: u32,
+        distances: [f64; N],
+    ) -> Result<[Option<[f64; 3]>; N], RuntimeError> {
+        use openkart_simulation::app_runtime::{with_kernel, Kernel as _};
+        crate::simulation::validate(&self.world, session)?;
+        Ok(with_kernel(&mut self.world, |kernel| {
+            kernel.route(|route| {
+                let mut points = [None; N];
+                for (point, distance) in points.iter_mut().zip(distances) {
+                    if !distance.is_finite() || distance < 0. {
+                        return Err("Invalid lookahead distance");
+                    }
+                    *point = route
+                        .sample_ahead(0, distance, 0)?
+                        .map(|p| [p[0], p[1], p[2]]);
+                }
+                Ok(points)
+            })
+        })?)
+    }
+
     pub fn new() -> Self {
         let mut world = World::new();
         world.init_resource::<views::Handles>();
@@ -1218,6 +1248,16 @@ impl HeadlessRaceHost {
 mod tests {
     use super::ghost_driver_config;
     use serde_json::json;
+
+    #[test]
+    fn headless_observation_rejects_foreign_sessions() {
+        let mut host = super::HeadlessRaceHost::new();
+        let session = host.simulation_begin().unwrap();
+        let foreign = session.wrapping_add(1);
+        assert!(host.driving_events(foreign).is_err());
+        assert!(host.sample_ahead(foreign, [10.]).is_err());
+        host.simulation_end(session).unwrap();
+    }
 
     #[test]
     fn ghost_actor_config_marks_every_drawable_node_translucent() {

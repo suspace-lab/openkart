@@ -3256,6 +3256,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "openkart-rl"
+version = "2.0.0"
+dependencies = [
+ "openkart-runtime",
+]
+
+[[package]]
 name = "openkart-rules"
 version = "2.0.0"
 dependencies = [
