@@ -75,6 +75,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Check Python examples and RL bindings
+        run: python3 -m py_compile examples/*.py crates/rl-ffi/python/*.py
+
       - name: Test cleanliness rules
         run: python3 tools/test_audit_cleanliness.py
 

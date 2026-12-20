@@ -10,6 +10,8 @@ This repository contains only engine source code, synthetic test fixtures, and
 documentation. To run a race, point `--client` at an existing local `Data`
 directory you have the right to use.
 
+Upgrading from v4.0? See [v5.0 Alpha changes and platform checks](docs/v5-alpha.md).
+
 ## Quickstart
 
 After installing the executable, save your local pack path, list the available

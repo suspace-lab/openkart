@@ -319,8 +319,8 @@ mod tests {
         let mut oversized = Share::decode(&token(&doc)).unwrap();
         oversized.track = "x".repeat(65536);
         assert!(oversized.command().is_err());
-        for old in ["evolution", "evolution-plus", "adaptive"] {
-            doc["era"] = old.into();
+        for invalid in ["unknown", "AUTO", ""] {
+            doc["era"] = invalid.into();
             assert!(Share::decode(&token(&doc)).is_err());
         }
         for era in Era::ALL {

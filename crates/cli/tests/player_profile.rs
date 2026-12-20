@@ -100,20 +100,11 @@ fn misplaced_and_empty_edits_fail_before_config_or_pack_access() {
     };
     for args in [
         &["--client", "missing", "list", "karts"][..],
-        &["--profile", "other", "tune", "set", "--reset"],
+        &["--profile", "other", "profile", "edit", "--reset-performance"],
         &["--track=run", "run"],
         &["--config", "a", "profile", "use", "--config=b", "--clear"],
         &["--track", "run", "run", "--track", "other"],
         &["--headless", "run", "--headless"],
-        &["profile", "set", "file.json", "kart=vehicle"],
-        &["profile", "unset", "file.json", "kart"],
-        &["profile", "check"],
-        &["profile", "decode", "token"],
-        &["tune", "set", "--reset"],
-        &["list", "skid-marks"],
-        &["list", "exhausts"],
-        &["list", "tail-lights"],
-        &["list", "wraps"],
         &["list", "equipment", "color"],
     ] {
         let result = invoke(args);

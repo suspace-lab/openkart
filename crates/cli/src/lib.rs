@@ -1162,7 +1162,7 @@ mod tests {
                 assert_eq!(serde_json::to_value(era).unwrap(), era.as_str());
             }
         }
-        for invalid in ["unknown", "AUTO", "evolution", "evolution-plus", "adaptive"] {
+        for invalid in ["unknown", "AUTO"] {
             assert!(Cli::try_parse_from(["openkart", "run", "--era", invalid]).is_err());
         }
         assert!(execute(parse(&["openkart", "--era", "modern", "run"]))
@@ -1364,6 +1364,26 @@ mod tests {
         let error =
             Cli::try_parse_from(["openkart", "list", "karts", "--region", "unknown"]).unwrap_err();
         assert!(error.to_string().contains("invalid region"));
+    }
+
+    #[test]
+    fn player_subcommands_match_the_public_surface() {
+        use clap::CommandFactory;
+        let cli = Cli::command();
+        for (name, expected) in [
+            ("profile", &["edit", "init", "show", "use"][..]),
+            ("tune", &["show"]),
+            ("list", &["characters", "equipment", "karts", "tracks"]),
+        ] {
+            let mut commands = cli
+                .find_subcommand(name)
+                .unwrap()
+                .get_subcommands()
+                .map(|cmd| cmd.get_name())
+                .collect::<Vec<_>>();
+            commands.sort_unstable();
+            assert_eq!(commands, expected);
+        }
     }
 
     #[test]

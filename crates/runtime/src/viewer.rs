@@ -77,6 +77,36 @@ impl Clock {
         })
     }
 
+    fn change(&mut self, op: Op, args: Value) -> Result<(), String> {
+        let value = |key: &str| {
+            args.as_object()
+                .filter(|a| a.len() == 1)
+                .and_then(|a| a.get(key))
+                .ok_or("invalid")
+        };
+        match op {
+            Op::Pause => self.paused = true,
+            Op::Resume => self.paused = false,
+            Op::SetRate => {
+                self.rate = value("rate")?
+                    .as_f64()
+                    .filter(|v| (0.1..=8.).contains(v))
+                    .ok_or("invalid")?
+            }
+            Op::Seek => self.seek(value("positionMs")?.as_f64().ok_or("invalid")?)?,
+            Op::SelectRider => {
+                let index = value("rider")?
+                    .as_u64()
+                    .filter(|i| *i < self.samplers.len() as u64)
+                    .ok_or("invalid")?;
+                self.seek(self.position)?;
+                self.rider = index as usize;
+            }
+            _ => return Err("invalidState".into()),
+        }
+        Ok(())
+    }
+
     fn seek(&mut self, position: f64) -> Result<(), String> {
         if !(0.0..=self.duration).contains(&position) {
             return Err("outOfRange".into());
@@ -211,32 +241,7 @@ impl Viewer {
         }
         let previous = self.revision;
         if let Some(clock) = &mut self.clock {
-            let value = |key: &str| {
-                args.as_object()
-                    .filter(|a| a.len() == 1)
-                    .and_then(|a| a.get(key))
-                    .ok_or("invalid")
-            };
-            match op {
-                Op::Pause => clock.paused = true,
-                Op::Resume => clock.paused = false,
-                Op::SetRate => {
-                    clock.rate = value("rate")?
-                        .as_f64()
-                        .filter(|v| (0.1..=8.).contains(v))
-                        .ok_or("invalid")?
-                }
-                Op::Seek => clock.seek(value("positionMs")?.as_f64().ok_or("invalid")?)?,
-                Op::SelectRider => {
-                    let index = value("rider")?
-                        .as_u64()
-                        .filter(|i| *i < clock.samplers.len() as u64)
-                        .ok_or("invalid")?;
-                    clock.seek(clock.position)?;
-                    clock.rider = index as usize;
-                }
-                _ => return Err("invalidState".into()),
-            }
+            clock.change(op, args)?;
             if self.revision != clock.revision {
                 self.gpu
                     .map_command(self.scene.view, 0, 0., 0.)
@@ -574,6 +579,38 @@ impl ApplicationHandler for Player {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn switching_riders_invalidates_the_frame_at_the_same_time() {
+        use crate::host::ghost::{encode_ksv_bytes, synthetic_ksv};
+        let first = synthetic_ksv("example", 1000, &[(0, 0, 0, 0), (10, 100, 0, 0)]).unwrap();
+        let second = synthetic_ksv("example", 1000, &[(0, 0, 0, 0), (10, 0, 100, 0)]).unwrap();
+        let mut info = first.info().clone();
+        info["players"]
+            .as_array_mut()
+            .unwrap()
+            .push(second.info()["players"][0].clone());
+        info["records"]
+            .as_array_mut()
+            .unwrap()
+            .push(second.info()["records"][0].clone());
+        let bytes = encode_ksv_bytes(&info, first.ceiling()).unwrap();
+        let replay = GhostPlayback::from_ksv_bytes(&bytes).unwrap();
+        let mut clock = Clock::new(&replay, 500, 1.).unwrap();
+        clock.change(Op::Pause, Value::Null).unwrap();
+        let original = clock.sample().unwrap().position;
+        clock.change(Op::SelectRider, json!({"rider":1})).unwrap();
+        assert_eq!((clock.rider, clock.revision, clock.position), (1, 1, 500.));
+        assert!(clock.paused);
+        let switched = clock.sample().unwrap().position;
+        assert_ne!(original, switched);
+        assert!(clock.change(Op::SelectRider, json!({"rider":2})).is_err());
+        assert_eq!((clock.rider, clock.revision), (1, 1));
+        assert_eq!(clock.sample().unwrap().position, switched);
+        clock.change(Op::SelectRider, json!({"rider":0})).unwrap();
+        assert_eq!(clock.revision, 2);
+        assert_eq!(clock.sample().unwrap().position, original);
+    }
+
     #[test]
     fn playback_seeks_are_repeatable_and_pause_freezes_time() {
         let recording = crate::host::ghost::synthetic_ksv(

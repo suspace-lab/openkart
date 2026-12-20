@@ -601,6 +601,36 @@ fn offline_replay_uses_stamp_duration_and_omits_private_text() {
     invoke(root, &sample, 4);
     sample.extend(["--rider", "1"]);
     invoke(root, &sample, 3);
+    let other = synthetic_ksv("Synthetic", 0, &[(0, 0, 0, 0), (8, 0, 80, 0)]).unwrap();
+    for key in ["players", "records"] {
+        info[key]
+            .as_array_mut()
+            .unwrap()
+            .push(other.info()[key][0].clone());
+    }
+    fs::write(
+        root.join("sample"),
+        encode_ksv_bytes(&info, g.ceiling()).unwrap(),
+    )
+    .unwrap();
+    let multi = invoke(root, &inspect, 0);
+    assert_eq!(multi["durationMs"], 800.);
+    assert_eq!(
+        multi["riders"],
+        json!([
+            {"index":0,"samples":2,"durationMs":500.},
+            {"index":1,"samples":2,"durationMs":800.}
+        ])
+    );
+    assert!(!multi.to_string().contains("private"));
+    assert_eq!(invoke(root, &sample, 0)["rider"], 1);
+    sample[6] = "250";
+    let second = invoke(root, &sample, 0);
+    assert_ne!(second["pose"]["position"], pose["pose"]["position"]);
+    sample[8] = "0";
+    assert_eq!(invoke(root, &sample, 0)["pose"], pose["pose"]);
+    sample[8] = "2";
+    assert_eq!(invoke(root, &sample, 3)["code"], "not_found");
     fs::write(root.join("sample"), b"broken").unwrap();
     assert_eq!(invoke(root, &inspect, 4)["code"], "invalid_replay");
     fs::File::create(root.join("sample"))

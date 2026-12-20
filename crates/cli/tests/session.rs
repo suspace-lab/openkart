@@ -101,7 +101,7 @@ assert os.read(r,1) == b"" and os.stat("untouched").st_size == 0
 }
 
 #[test]
-fn preview_has_its_own_discovery_and_requires_a_desktop_endpoint() {
+fn preview_and_viewer_discovery_match_session_requirements() {
     let root = tempfile::tempdir().unwrap();
     let invoke = |args: &[&str]| {
         Command::new(BIN)
@@ -124,6 +124,28 @@ fn preview_has_its_own_discovery_and_requires_a_desktop_endpoint() {
     assert_eq!(leaf["preview"]["frameBytes"], 64);
     assert_eq!(leaf["preview"]["releaseBytes"], 24);
     assert_eq!(leaf["preview"]["slots"], 3);
+    assert_eq!(leaf["preview"]["desktopOnly"], false);
+    assert_eq!(
+        leaf["hosted"]["liveRequires"],
+        serde_json::json!(["--input-v1"])
+    );
+    let control = &leaf["control"];
+    assert!(control["replayOperations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|op| op == "selectRider"));
+    assert_eq!(control["args"]["selectRider"], serde_json::json!(["rider"]));
+    assert_eq!(
+        control["viewerResponseFields"],
+        serde_json::json!(["revision", "firstSequence"])
+    );
+    if cfg!(windows) {
+        assert_eq!(leaf["preview"]["backends"][0], "dx12SharedHandle");
+    }
+    if cfg!(target_os = "macos") {
+        assert_eq!(leaf["preview"]["backends"][0], "metalIOSurface");
+    }
     assert_eq!(
         leaf["preview"]["backends"].as_array().unwrap().is_empty(),
         !cfg!(any(target_os = "macos", target_os = "linux", windows))
@@ -166,8 +188,8 @@ fn reject_capture_before_opening_endpoints_or_touching_siblings() {
             &["session", "--events-v1", "1", "--screenshot", "other.png"][..],
             2,
         ),
-        (&["profile", "check", "--screenshot", "other.png"], 2),
-        (&["profile", "check", "--ticks", "1"], 2),
+        (&["check", "--screenshot", "other.png"], 2),
+        (&["check", "--ticks", "1"], 2),
         (&["run", "--screenshot", "frame.png"], 1),
         (&["--screenshot", "missing/new.png"], 1),
         (&["run", "--records", "off", "--ghost", "best"], 1),

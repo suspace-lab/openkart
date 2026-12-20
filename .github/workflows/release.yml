@@ -45,8 +45,24 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y pkg-config libasound2-dev libx11-dev libxkbcommon-dev libxkbcommon-x11-dev libsdl2-dev libvulkan-dev
 
-      - name: Build release binary
-        run: cargo build --release --locked -p openkart-cli --target ${{ matrix.target }}
+      - name: Build CLI and RL library
+        run: cargo build --release --locked -p openkart-cli -p openkart-rl-ffi --target ${{ matrix.target }}
+
+      - name: Stage guides, examples and RL bindings
+        shell: bash
+        run: |
+          set -euo pipefail
+          dest="dist/openkart-${GITHUB_REF_NAME}-${{ matrix.target }}"
+          mkdir -p "$dest/target/release"
+          git archive HEAD README.md README.zh-CN.md LICENSE-MIT LICENSE-APACHE THIRD-PARTY-NOTICES.md \
+            docs tutorial examples crates/rl-ffi/openkart_rl.h crates/rl-ffi/python \
+            crates/renderer/vendor crates/renderer/tests/fixtures/smaa/LICENSE.txt | tar -x -C "$dest"
+          case "$RUNNER_OS" in
+            macOS) lib=libopenkart_rl_ffi.dylib ;;
+            Linux) lib=libopenkart_rl_ffi.so ;;
+            Windows) lib=openkart_rl_ffi.dll ;;
+          esac
+          cp "target/${{ matrix.target }}/release/$lib" "$dest/target/release/"
 
       - name: Package archive (Unix)
         if: runner.os != 'Windows'
@@ -54,14 +70,7 @@ jobs:
         run: |
           set -euo pipefail
           name="openkart-${GITHUB_REF_NAME}-${{ matrix.target }}"
-          mkdir -p "dist/$name/docs" "dist/$name/examples"
           cp "target/${{ matrix.target }}/release/openkart" "dist/$name/openkart"
-          cp README.md LICENSE-MIT LICENSE-APACHE THIRD-PARTY-NOTICES.md "dist/$name/"
-          cp docs/p872-stock.md docs/session.md docs/session.zh-CN.md docs/preview.md docs/preview.zh-CN.md "dist/$name/docs/"
-          cp examples/session.py "dist/$name/examples/"
-          mkdir -p "dist/$name/examples/preview/windows"
-          cp examples/preview/{metal.m,vulkan.c,openkart_preview.h} "dist/$name/examples/preview/"
-          cp -R examples/preview/windows/{src,Cargo.lock,Cargo.toml} "dist/$name/examples/preview/windows/"
           if [[ "$RUNNER_OS" == macOS ]]; then
             arch=x86_64
             if [[ "${{ matrix.target }}" == aarch64-* ]]; then arch=arm64; fi
@@ -79,12 +88,7 @@ jobs:
         shell: pwsh
         run: |
           $name = "openkart-${env:GITHUB_REF_NAME}-${{ matrix.target }}"
-          New-Item -ItemType Directory -Force -Path "dist/$name/docs","dist/$name/examples" | Out-Null
           Copy-Item "target/${{ matrix.target }}/release/openkart.exe" "dist/$name/openkart.exe"
-          Copy-Item "README.md","LICENSE-MIT","LICENSE-APACHE","THIRD-PARTY-NOTICES.md" "dist/$name/"
-          Copy-Item "docs/p872-stock.md","docs/session.md","docs/session.zh-CN.md","docs/preview.md","docs/preview.zh-CN.md" "dist/$name/docs/"
-          Copy-Item "examples/session.py" "dist/$name/examples/"
-          Copy-Item -Recurse "examples/preview" "dist/$name/examples/preview"
           cargo build --locked --release --target-dir target --target ${{ matrix.target }} --manifest-path examples/preview/windows/Cargo.toml
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Copy-Item "target/${{ matrix.target }}/release/openkart-preview.exe" "dist/$name/examples/openkart-preview.exe"
@@ -124,7 +128,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" dist/* \
+          flags=()
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then flags+=(--prerelease); fi
+          gh release create "$GITHUB_REF_NAME" dist/* "${flags[@]}" \
             --repo "$GITHUB_REPOSITORY" \
             --title "OpenKart $GITHUB_REF_NAME" \
             --generate-notes

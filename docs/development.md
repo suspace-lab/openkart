@@ -162,19 +162,15 @@ python3 tools/audit-cleanliness.py --strict
 Triggers: pushes to `main` and all pull requests. Permissions are limited to
 `contents: read`.
 
-Jobs:
+The test job builds the synthetic preview producer and each platform's
+receiver. Linux uses Xvfb and software Vulkan. Windows checks DX12 texture
+exchange. Both jobs expect six releases. macOS compiles the Metal receiver.
+All three run `cargo test --workspace`, including the Python session handshake.
+See the [hardware validation matrix](v5-alpha.md#platform-checks--验证矩阵)
+for checks outside CI.
 
-1. **`test`** — matrix across `ubuntu-latest`, `macos-latest`, and
-   `windows-latest`:
-   - checkout the repository;
-   - install the stable Rust toolchain with `dtolnay/rust-toolchain@stable`;
-   - restore Cargo build artifacts with `Swatinem/rust-cache@v2`;
-   - on Linux only, install `pkg-config`, `libasound2-dev`, `libx11-dev`,
-     `libxkbcommon-dev`, and `libxkbcommon-x11-dev`;
-   - run `cargo test --workspace`.
-2. **`cleanliness`** — runs on `ubuntu-latest`:
-   - checkout the repository;
-   - run `python3 tools/audit-cleanliness.py --strict`.
+The Ubuntu cleanliness job checks Python syntax for the examples and RL
+bindings, tests the audit rules and runs the strict audit.
 
 ### Release (`.github/workflows/release.yml`)
 
@@ -195,38 +191,40 @@ The `build` job:
 1. Checks out the repo, installs the Rust toolchain with the target triple,
    restores the Cargo cache, and installs the Linux GUI dependencies on the
    Ubuntu runner.
-2. Runs `cargo build --release --locked -p openkart-cli --target <target>`.
-3. Packages the binary together with `README.md`, `LICENSE-MIT`, and
-   `LICENSE-APACHE` (`.tar.gz` on Unix, `.zip` on Windows) and uploads the
-   archive as a workflow artifact.
+2. Runs `cargo build --release --locked -p openkart-cli -p openkart-rl-ffi --target <target>`.
+3. Packages the CLI, native preview receiver, guides, examples, licenses
+   and notices. Each archive includes the C header, Python bindings and the
+   platform's RL library under `target/release` for Python discovery.
 
 The `publish` job waits for all build artifacts, downloads them, generates
 `SHA256SUMS.txt` for all archives, and creates the GitHub Release for the tag
-with `gh release create --generate-notes`.
+with generated notes. Tags containing a hyphen are marked as prereleases.
 
 ### Reproducing CI locally
 
 ```sh
-# Tests (all platforms)
+# Tests (Unix shell)
+export OPENKART_GHOST_DIR="$(mktemp -d)"
 cargo test --workspace
 
 # Cleanliness gate (Linux/macOS; Python 3)
+python3 -m py_compile examples/*.py crates/rl-ffi/python/*.py
+python3 -m unittest tools/test_audit_cleanliness.py
 python3 tools/audit-cleanliness.py --strict
 
 # Linux dependency install (Debian/Ubuntu)
-sudo apt-get install -y pkg-config libasound2-dev libx11-dev libxkbcommon-dev libxkbcommon-x11-dev
+sudo apt-get install -y pkg-config libasound2-dev libx11-dev libxkbcommon-dev libxkbcommon-x11-dev mesa-vulkan-drivers libvulkan-dev libsdl2-dev xvfb xauth
 
 # Cross-target release build example (add the target first)
 rustup target add x86_64-unknown-linux-gnu
-cargo build --release --locked -p openkart-cli --target x86_64-unknown-linux-gnu
+cargo build --release --locked -p openkart-cli -p openkart-rl-ffi --target x86_64-unknown-linux-gnu
 ```
 
 ### Cutting a release
 
 1. Ensure `main` is green on all three CI platforms and the cleanliness job.
-2. Update version metadata if needed, commit, and tag with a `v*` tag, for
-   example `git tag v0.1.0`.
-3. Push the tag: `git push origin v0.1.0`.
+2. Check the workspace version and lockfile against the intended release.
+3. Tag the verified commit with the matching `v*` tag and push that tag.
 4. Wait for the release workflow; verify all four archives and
    `SHA256SUMS.txt` are attached to the release.
 5. Download an archive, verify its checksum, and run `openkart --version`.
