@@ -3,6 +3,30 @@ use crate::{EquipmentItem, EquipmentSlot, Race, RaceEquipmentSelection, RaceOpti
 use openkart_renderer::HeadlessRaceHost;
 use std::path::PathBuf;
 
+#[test]
+fn graded_identity_is_not_rebound_by_a_display_overlay() {
+    let row = |id: &str, grade: &str| {
+        std::sync::Arc::new(json!({
+            "children":[{"name":"kart","attributes":[
+                {"name":"name","value":"sample"},
+                {"name":"id","value":id},
+                {"name":"engineGrade","value":grade}
+            ]}]
+        }))
+    };
+    for overlay in [row("10", "3"), row("20", "3")] {
+        let tables = [row("10", "4"), overlay];
+        assert_eq!(
+            crate::assets::registered_kart(tables.iter().map(AsRef::as_ref), "Sample"),
+            Some((10, "sample", 4))
+        );
+        assert_eq!(
+            item_identity_from_tables(&tables, "kart", "sample").unwrap(),
+            Some((10, "sample".into()))
+        );
+    }
+}
+
 fn pack() -> PathBuf {
     PathBuf::from(std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap())
 }
@@ -30,6 +54,11 @@ fn assembled(
         .unwrap()
         .kart_item_id
         .unwrap();
+    assert_eq!(
+        race.summary_from_observation(crate::Outcome::TickLimit, &Default::default(), 0)
+            .kart_item_id,
+        Some(identity)
+    );
     let client = &mut race.pack.take_client()?;
     let mut host = HeadlessRaceHost::new();
     let boot = race.bootstrap(
@@ -144,5 +173,80 @@ fn era_pack_placement_sound_is_bound_to_obstacle_handle() -> Result<(), String> 
     let (_, boot, _, _) = assembled("paragon3", Era::Peak, None)?;
     let sounds = &boot.road_sounds[boot.road_sounds.len() - rows.len()..];
     assert_eq!(sounds[index].as_deref(), row["roadSound"].as_str());
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn era_pack_stock_rows_are_scoped_to_the_selected_channels() -> Result<(), String> {
+    let mut client = Client::open_race(pack(), Region::Cn)?;
+    let version = client.resource_version()?;
+    let mut configure = |kart: &str, speed, era, mode| {
+        let (meta, identity, grade, driving) =
+            race_kart_identity(&mut client, kart, version, None)?;
+        let config = configure_race_kart(
+            &mut client,
+            &format!("kart_/{kart}"),
+            speed,
+            era,
+            mode,
+            version,
+            true,
+            grade,
+            &driving,
+            identity.as_ref(),
+            None,
+            None,
+            &Default::default(),
+            meta.animation_type,
+            meta.hide_character,
+            meta.fixed_plate_id,
+        )?;
+        Ok::<_, String>((identity.unwrap().0, config.spec))
+    };
+    for (kart, era) in [
+        ("paragon3", Era::Classic),
+        ("monster10", Era::Classic),
+        ("volt_ht", Era::EvolutionPlus),
+    ] {
+        for speed in [
+            SpeedGrade::S1,
+            SpeedGrade::S2,
+            SpeedGrade::S3,
+            SpeedGrade::Standard,
+        ] {
+            let (id, historical) = configure(kart, speed, era, RaceMode::TimeAttack)?;
+            let (_, current) = configure(kart, speed, Era::Modern, RaceMode::TimeAttack)?;
+            let (_, peak) = configure(kart, speed, Era::Peak, RaceMode::TimeAttack)?;
+            assert_eq!(peak, historical, "{kart} {speed:?}");
+            if speed == SpeedGrade::Standard {
+                assert_eq!(historical, current);
+            } else {
+                let row =
+                    parameters::legacy_stock::stock_fields(era, id, kart, speed.speed_type())?
+                        .unwrap();
+                assert_eq!(historical["dragFactor"], row["dragFactor"]);
+                assert_ne!(historical["dragFactor"], current["dragFactor"]);
+            }
+        }
+    }
+    let (_, timed) = configure(
+        "keraunosXUN",
+        SpeedGrade::Standard,
+        Era::Modern,
+        RaceMode::TimeAttack,
+    )?;
+    let (_, infinite) = configure(
+        "keraunosXUN",
+        SpeedGrade::Infinite,
+        Era::Modern,
+        RaceMode::InfiniteBoost,
+    )?;
+    assert_eq!(timed["useExtendedAfterBoosterMore"], 0.);
+    assert_eq!(infinite["useExtendedAfterBoosterMore"], 1.);
+    assert!(
+        timed["wallCollGaugeMinVelBound"].as_f64().unwrap()
+            > infinite["wallCollGaugeMinVelBound"].as_f64().unwrap()
+    );
     Ok(())
 }

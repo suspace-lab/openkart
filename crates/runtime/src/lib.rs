@@ -1200,7 +1200,10 @@ impl Race {
             outcome,
             track: self.ids[0].clone(),
             kart: self.ids[1].clone(),
-            kart_item_id: self.equipment.as_ref().map(|equipment| equipment.item_id),
+            kart_item_id: self
+                .competition
+                .record_metadata()
+                .and_then(|row| row.kart_item_id),
             character: self.ids[2].clone(),
             laps: self.laps,
             ticks,
