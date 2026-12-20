@@ -443,8 +443,7 @@ impl<E: RaceEngine> NativeSession<E> {
         Ok(&self.last)
     }
 
-    /// Request an in-race checkpoint reset (R key) and schedule cancellation
-    /// of any held engine input on the next advance frame.
+    /// A checkpoint reset suspends physics while preserving held driving inputs.
     pub fn request_reset(&mut self, now_ms: f64) -> Result<bool, String> {
         // Reset does not advance the lifecycle. Reuse the effective timestamp
         // just observed so the reset frame stays on the same display clock.
@@ -460,7 +459,6 @@ impl<E: RaceEngine> NativeSession<E> {
         self.acknowledge(&obs);
         if accepted {
             obs.wrong_way_since = None;
-            self.pending_cancel = true;
         }
         self.last = obs;
         Ok(accepted)

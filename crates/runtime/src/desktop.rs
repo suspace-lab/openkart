@@ -180,12 +180,17 @@ impl DesktopInput {
         }
     }
 
-    fn press(&mut self, key: KeyCode, repeat: bool, event_at_ms: f64) {
+    /// Returns true for a checkpoint request, independent of held driving actions.
+    fn press(&mut self, key: KeyCode, repeat: bool, event_at_ms: f64) -> bool {
         if repeat {
-            return;
+            return false;
+        }
+        if self.controls.reset.contains(&key) {
+            return true;
         }
         self.keys.insert(key);
         self.sync_action_edges(event_at_ms);
+        false
     }
 
     fn release(&mut self, key: KeyCode, event_at_ms: f64) {
@@ -193,9 +198,7 @@ impl DesktopInput {
         self.sync_action_edges(event_at_ms);
     }
 
-    /// Clear all held keys, active action slots, and queued edges on manual reset
-    /// so held throttle/steering cannot resume until freshly pressed.
-    fn clear_for_reset(&mut self) {
+    fn clear(&mut self) {
         self.keys.clear();
         self.action_state = [false; 8];
         self.pending_edges.clear();
@@ -767,7 +770,7 @@ impl Desktop {
             intent,
         )?;
         if command.is_some() {
-            self.input.clear_for_reset();
+            self.input.clear();
             self.pause_pointer.press(None);
             self.pause_keyboard.cancel();
             self.pause_key = None;
@@ -803,7 +806,6 @@ impl Desktop {
             .ok_or("Race session is unavailable")?
             .request_reset(self.clock.sim_ms())?;
         if accepted {
-            self.input.clear_for_reset();
             self.audio_reset_pending = true;
             if let Some(window) = &self.window {
                 window.request_redraw();
@@ -815,7 +817,7 @@ impl Desktop {
     fn activity(&mut self, event: RaceDisplayEvent) -> Result<(), String> {
         let update = display_event(&mut self.display, event, self.capture_script.ticks > 0);
         if !update.plan.input_active {
-            self.input.clear_for_reset();
+            self.input.clear();
             self.pause_pointer.press(None);
             self.pause_keyboard.cancel();
             self.pause_key = None;
@@ -1204,7 +1206,7 @@ impl Desktop {
                 .reset_race_presentation(&mut session.engine)
                 .map_err(|err| err.to_string())?;
         }
-        self.input.clear_for_reset();
+        self.input.clear();
         self.pause_pointer.press(None);
         self.audio_reset_pending = true;
         self.settlement_complete = false;
@@ -2191,25 +2193,15 @@ impl ApplicationHandler for Desktop {
                             self.pause_input(PauseIntent::Escape)
                         } else if self.input.is_pause_key(key) && !event.repeat {
                             self.pause_input(PauseIntent::Toggle)
-                        } else if self.input.controls.reset.contains(&key) && !event.repeat {
-                            if !matches!(
-                                self.display.plan().action,
-                                RaceDisplayAction::Draw {
-                                    advance_clock: true
-                                }
-                            ) {
-                                return;
+                        } else if matches!(
+                            self.display.plan().action,
+                            RaceDisplayAction::Draw {
+                                advance_clock: true
                             }
+                        ) && self.input.press(key, event.repeat, event_at_ms)
+                        {
                             self.manual_reset().map(|_| None)
                         } else {
-                            if matches!(
-                                self.display.plan().action,
-                                RaceDisplayAction::Draw {
-                                    advance_clock: true
-                                }
-                            ) {
-                                self.input.press(key, event.repeat, event_at_ms);
-                            }
                             Ok(None)
                         }
                     }
@@ -2354,7 +2346,36 @@ mod tests {
     }
 
     #[test]
-    fn manual_reset_clears_held_keys_action_state_and_pending_edges() {
+    fn manual_reset_preserves_held_directions_drift_and_queued_edges() {
+        for (turn, pedal) in [
+            (KeyCode::ArrowLeft, KeyCode::ArrowUp),
+            (KeyCode::ArrowRight, KeyCode::ArrowDown),
+        ] {
+            let mut input = DesktopInput::new(super::super::ControlBindings::default());
+            assert!(!input.press(turn, false, 1.));
+            assert!(!input.press(pedal, false, 2.));
+            assert_eq!(input.take_edges_through(2.).len(), 2);
+            assert!(!input.press(KeyCode::ShiftLeft, false, 3.));
+            let held = input.action_state;
+            assert!(input.press(KeyCode::KeyR, false, 4.));
+            assert!(!input.press(KeyCode::KeyR, true, 5.));
+            input.release(KeyCode::KeyR, 6.);
+            assert_eq!(input.action_state, held);
+            let queued = input.take_edges_through(6.);
+            assert_eq!(queued.len(), 1);
+            assert!(queued[0].down);
+            assert_eq!(queued[0].event_at_ms, 3.);
+            for key in [turn, pedal, KeyCode::ShiftLeft] {
+                input.release(key, 7.);
+            }
+            let releases = input.take_edges_through(7.);
+            assert_eq!(releases.len(), 3);
+            assert!(releases.iter().all(|edge| !edge.down));
+        }
+    }
+
+    #[test]
+    fn deactivation_clears_held_keys_action_state_and_pending_edges() {
         let mut input = DesktopInput::new(super::super::ControlBindings::default());
         input.press(KeyCode::ArrowUp, false, 10.25);
         input.press(KeyCode::ShiftLeft, false, 12.5);
@@ -2365,12 +2386,12 @@ mod tests {
         assert!(input.take_edges_through(10.24).is_empty());
         assert_eq!(input.take_edges_through(10.25).len(), 1);
 
-        input.clear_for_reset();
+        input.clear();
         assert!(input.keys.is_empty());
         assert_eq!(input.action_state, [false; 8]);
         assert!(input.pending_edges.is_empty());
 
-        // OS key-repeat for a physically held key must not resurrect held throttle after reset.
+        // OS key-repeat for a physically held key must not resurrect held throttle after deactivation.
         input.press(KeyCode::ArrowUp, true, 20.);
         assert!(!input.action_state[2]);
         assert!(input.pending_edges.is_empty());
