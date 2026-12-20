@@ -1471,6 +1471,72 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires OPENKART_TEST_P3563_DATA"]
+    fn best_retry_reloads_saved_runs_and_releases_bad_playback() {
+        use crate::{GhostMode, Race, RaceOptions};
+
+        // Isolate the process-wide store override from concurrent tests.
+        const CHILD: &str = "OPENKART_RETRY_TEST_ROOT";
+        let Some(root) = env::var_os(CHILD) else {
+            let temp = TempDir::new("retry");
+            let status = std::process::Command::new(env::current_exe().unwrap())
+                .args([
+                    "--ignored",
+                    "--exact",
+                    "host::ghost::tests::best_retry_reloads_saved_runs_and_releases_bad_playback",
+                ])
+                .env(GHOST_DIR_ENV, temp.path())
+                .env(CHILD, temp.path())
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        };
+        assert_eq!(env::var_os(GHOST_DIR_ENV).as_ref(), Some(&root));
+        let pack = PathBuf::from(env::var_os("OPENKART_TEST_P3563_DATA").unwrap());
+        let load = |ghost| {
+            let mut options = RaceOptions::new(1);
+            options.ghost = ghost;
+            Race::load_with_options(&pack, "village_R01", "dragonSaberX", "bazzi", options).unwrap()
+        };
+        let mut race = load(GhostMode::Best);
+        assert!(race.ghost_playback.is_none());
+        assert_eq!(race.start_slot(), 0);
+        let path = race.competition.path().unwrap();
+        for (time, changed, target, slot) in [
+            (2500, true, 2500, 1),
+            (1800, true, 1800, 0),
+            (2200, false, 1800, 0),
+        ] {
+            let words = GhostPlayback::from_ksv_bytes(&candidate(&race.competition, time))
+                .unwrap()
+                .flat_words()
+                .to_vec();
+            let saved = BestRecorder::new(race.competition.clone(), "village_R01")
+                .with_start_slot(race.start_slot())
+                .save_in(Path::new(&root), time, Ok(words))
+                .unwrap();
+            assert_eq!(saved.ghost_saved, changed);
+            race.apply_save_result(Ok(Some(saved)));
+            assert_eq!(race.refresh_best_for_retry(), changed);
+            assert_eq!(race.ghost_playback.as_ref().unwrap().best_time_ms(), target);
+            assert_eq!(race.start_slot(), slot);
+        }
+        let mut explicit = load(GhostMode::Path(path.clone()));
+        let mut off = load(GhostMode::Off);
+        fs::write(&path, b"bad").unwrap();
+        assert!(race.refresh_best_for_retry());
+        assert!(race.ghost_playback.is_none());
+        assert_eq!(race.start_slot(), 0);
+        assert!(race.ghost.status.contains("invalid saved best ghost"));
+        assert_eq!(race.current_best_ms, Some(1800));
+        assert!(!explicit.refresh_best_for_retry());
+        assert_eq!(explicit.ghost_playback.unwrap().best_time_ms(), 1800);
+        assert!(!off.refresh_best_for_retry());
+        assert!(off.ghost_playback.is_none());
+    }
+
+    #[test]
     fn track_variants_and_practice_use_separate_record_paths() {
         let base = competition().with_current_physics();
         let mut variant = base.clone();

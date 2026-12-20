@@ -155,6 +155,7 @@ pub struct Race {
     speed: SpeedGrade,
     mode: RaceMode,
     ghost: GhostStatus,
+    refresh_best: bool,
     competition: host::ghost::CompetitionIdentity,
     previous_best_ms: Option<f64>,
     current_best_ms: Option<u32>,
@@ -749,17 +750,8 @@ impl Race {
         } else {
             current_best_ms.map(f64::from)
         };
-        let mut ghost_load_error = None;
-        let competition_best = match &options.ghost {
-            GhostMode::Best if !p872_baseline && !external_route => {
-                competition.load_best().unwrap_or_else(|error| {
-                    eprintln!("best ghost unavailable: {error}");
-                    ghost_load_error = Some(error);
-                    None
-                })
-            }
-            _ => None,
-        };
+        let refresh_best =
+            matches!(options.ghost, GhostMode::Best) && !p872_baseline && !external_route;
         let (ghost, ghost_playback) = match &options.ghost {
             GhostMode::Off => (
                 GhostStatus {
@@ -776,16 +768,12 @@ impl Race {
                 },
                 None,
             ),
-            GhostMode::Best => {
-                let playback = competition_best;
-                let mut status = host::ghost::best_status(playback.as_ref());
-                if let Some(error) = ghost_load_error {
-                    status.status = format!("best ghost unavailable: {error}");
-                } else if playback.is_none() && !recording_allowed {
-                    status.status = "no saved best ghost; recording disabled".into();
-                }
-                (status, playback)
-            }
+            GhostMode::Best => Self::best_playback(
+                refresh_best
+                    .then(|| competition.load_best())
+                    .unwrap_or(Ok(None)),
+                recording_allowed,
+            ),
             GhostMode::Path(path) => {
                 let playback = explicit_playback
                     .ok_or_else(|| format!("{}: ghost playback was not loaded", path.display()))?;
@@ -832,6 +820,7 @@ impl Race {
             speed: options.speed,
             mode: options.mode,
             ghost,
+            refresh_best,
             competition,
             previous_best_ms,
             current_best_ms: displayed_best_ms,
@@ -849,6 +838,43 @@ impl Race {
 
     pub fn physics_warning(&self) -> Option<&'static str> {
         self.p872_baseline.then_some(P872_BASELINE_WARNING)
+    }
+
+    fn best_playback(
+        result: Result<Option<host::ghost::GhostPlayback>, String>,
+        recording_allowed: bool,
+    ) -> (GhostStatus, Option<host::ghost::GhostPlayback>) {
+        let mut status = host::ghost::best_status(result.as_ref().ok().and_then(Option::as_ref));
+        match result {
+            Ok(playback) => {
+                if playback.is_none() && !recording_allowed {
+                    status.status = "no saved best ghost; recording disabled".into();
+                }
+                (status, playback)
+            }
+            Err(error) => {
+                status.status = format!("best ghost unavailable: {error}");
+                eprintln!("{}", status.status);
+                (status, None)
+            }
+        }
+    }
+
+    fn refresh_best_for_retry(&mut self) -> bool {
+        if !self.refresh_best {
+            return false;
+        }
+        let (status, playback) =
+            Self::best_playback(self.competition.load_best(), self.recording_allowed);
+        self.ghost = status;
+        // Compare the decoded KSV, including equipment, grid slot and every stamp.
+        // The summary time may already refer to the newly saved run.
+        if self.ghost_playback.as_ref().map(|g| g.info()) == playback.as_ref().map(|g| g.info()) {
+            return false;
+        }
+        self.ghost_playback = playback;
+        self.previous_best_ms = self.current_best_ms.map(f64::from);
+        true
     }
 
     fn start_slot(&self) -> u8 {
