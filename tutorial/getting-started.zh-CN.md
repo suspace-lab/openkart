@@ -105,7 +105,7 @@ openkart run --track YOUR_TRACK --kart YOUR_KART --character YOUR_CHARACTER
 
 ### 用关键词选择资源
 
-`list` 的 `--search` 会查找 ID 或本地化名称里包含关键词的条目，忽略大小写。资源包有中文名称时，可以试试下面的命令。
+`list --search` 和 `run` 按字符顺序查找 ID 和本地化名称，忽略大小写、空格、标点和英数字的全半角差异。例如，`城镇高速公路` 和 `城高路` 都能找到 `城镇 高速公路`。`run` 优先保留原有的连续匹配，找不到时再尝试去除分隔符和跳字匹配。资源包有中文名称时，可以试试下面的命令。
 
 ```sh
 openkart list tracks --search 森林
@@ -113,7 +113,7 @@ openkart list wraps --search 蓝
 openkart run --track 森林 --wrap 蓝
 ```
 
-运行 `run` 时，把关键词直接写在 `--track`、`--kart`、`--character`、`--skid-mark`、`--exhaust`、`--tail-light` 或 `--wrap` 后面。精确 ID 无需确认，完整显示名称优先于部分匹配。打开窗口前，终端会显示匹配到的 ID，输出走 stderr。
+运行 `run` 时，把关键词直接写在 `--track`、`--kart`、`--character`、`--skid-mark`、`--exhaust`、`--tail-light` 或 `--wrap` 后面。精确 ID 无需确认，完整显示名称优先于部分匹配。终端会在 stderr 显示匹配到的 ID。关键词匹配成功并完成必要的确认后，还会打印保留其余参数、使用精确 ID 的命令，可直接复制到 Windows PowerShell 或其他平台的 POSIX shell 中复跑。
 
 有多个候选时，输入序号选择，或输入 `q` 取消。接着输入 `y` 可以[记住这次选择](configuration.zh-CN.md#保存关键词)，直接回车则不保存。最后看到 `[Y/n]` 时，回车启动，输入 `n` 取消。`--bypass-param-confirm` 只跳过最后一次确认。有多个候选且没有可用记录时，仍需自己选择。
 

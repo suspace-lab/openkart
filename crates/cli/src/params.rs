@@ -1,10 +1,11 @@
 //! Resolve explicit command-line keywords before opening the desktop window.
 use super::{
-    config::RunRequest, filter_entries, AssetEntry, AssetKind, Catalog, EquipmentSlot, RacePack,
-    RunArgs,
+    config::RunRequest, search::keyword_matches, AssetEntry, AssetKind, Catalog, EquipmentSlot,
+    RacePack, RunArgs,
 };
 use std::{
     collections::BTreeMap,
+    ffi::OsString,
     fs,
     io::{self, BufRead, IsTerminal, Write},
     path::{Path, PathBuf},
@@ -48,7 +49,7 @@ pub(super) fn prepare(
             request.region
         ),
         pending: BTreeMap::new(),
-        matched: false,
+        resolved: Mapping::new(),
     };
     for (kind, flag, raw, target) in [
         (AssetKind::Track, "track", &args.track, &mut request.track),
@@ -73,7 +74,13 @@ pub(super) fn prepare(
         let exact = catalog.resolve(kind, query);
         if let Some(id) = session.resolve(flag, query, entries, exact.as_deref().ok())? {
             let selector = suffix.map_or_else(|| id.clone(), |v| format!("{id}:{v}"));
-            *target = Some(catalog.resolve(kind, &selector)?);
+            let resolved = catalog.resolve(kind, &selector)?;
+            if suffix.is_some() {
+                session
+                    .resolved
+                    .insert(format!("--{flag}"), resolved.clone());
+            }
+            *target = Some(resolved);
         } else {
             catalog.resolve(kind, raw)?;
         }
@@ -119,7 +126,7 @@ pub(super) fn prepare(
             return Err(format!("no --{flag} item matched {query:?}"));
         }
     }
-    session.finish(args.bypass_param_confirm)?;
+    session.finish_and_print(args.bypass_param_confirm, std::env::args_os(), io::stderr())?;
     Ok(Some((pack, catalog)))
 }
 
@@ -131,7 +138,7 @@ struct Session<R> {
     path: PathBuf,
     scope: String,
     pending: Mapping,
-    matched: bool,
+    resolved: Mapping,
 }
 
 impl<R: BufRead> Session<R> {
@@ -187,7 +194,7 @@ impl<R: BufRead> Session<R> {
             if let Some(id) = alias {
                 hits.extend(entries.iter().filter(|e| e.id == id));
             } else {
-                hits = filter_entries(entries, Some(query));
+                hits = keyword_matches(entries, query);
             }
         }
         let selected = match hits.as_slice() {
@@ -231,7 +238,8 @@ impl<R: BufRead> Session<R> {
                 }
             }
         };
-        self.matched = true;
+        self.resolved
+            .insert(format!("--{flag}"), selected.id.clone());
         eprintln!(
             "--{flag} {query:?} -> {}  {}",
             selected.id,
@@ -240,8 +248,22 @@ impl<R: BufRead> Session<R> {
         Ok(Some(selected.id.clone()))
     }
 
+    fn finish_and_print(
+        &mut self,
+        bypass: bool,
+        argv: impl IntoIterator<Item = OsString>,
+        mut output: impl Write,
+    ) -> Result<(), String> {
+        self.finish(bypass)?;
+        if !self.resolved.is_empty() {
+            let command = rerun_command(argv, &self.resolved);
+            writeln!(output, "Run again:\n{command}").map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
     fn finish(&mut self, bypass: bool) -> Result<(), String> {
-        if self.matched
+        if !self.resolved.is_empty()
             && self.interactive
             && !bypass
             && !self.confirm("Run with these parameters? [Y/n]", true)?
@@ -270,6 +292,62 @@ impl<R: BufRead> Session<R> {
     }
 }
 
+// Keep the original executable, global flags and one-off options, including
+// arguments that were not part of resource selection.
+fn rerun_command(argv: impl IntoIterator<Item = OsString>, resolved: &Mapping) -> String {
+    let mut argv = argv.into_iter();
+    let mut words = Vec::new();
+    if let Some(program) = argv.next() {
+        words.push(quote(&program.to_string_lossy()));
+    }
+    while let Some(arg) = argv.next() {
+        let arg = arg.to_string_lossy();
+        if let Some(id) = resolved.get(arg.as_ref()) {
+            argv.next();
+            words.push(arg.into_owned());
+            words.push(quote(id));
+        } else if let Some((flag, id)) = arg
+            .split_once('=')
+            .and_then(|(flag, _)| resolved.get(flag).map(|id| (flag, id)))
+        {
+            words.push(quote(&format!("{flag}={id}")));
+        } else {
+            words.push(quote(&arg));
+        }
+    }
+    let command = words.join(" ");
+    if cfg!(windows) {
+        format!("& {command}")
+    } else {
+        command
+    }
+}
+
+fn quote(word: &str) -> String {
+    if !word.is_empty()
+        && word
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"_./:-=".contains(&c))
+    {
+        return word.to_owned();
+    }
+    if cfg!(windows) {
+        // PowerShell also interprets typographic apostrophes as delimiters.
+        let mut quoted = String::from("'");
+        for c in word.chars() {
+            if matches!(c, '\'' | '\u{2018}' | '\u{2019}' | '\u{201a}' | '\u{201b}') {
+                quoted.push(c);
+            }
+            quoted.push(c);
+        }
+        quoted.push('\'');
+        quoted
+    } else {
+        // Close the POSIX quoted segment, escape the apostrophe, then reopen.
+        format!("'{}'", word.replace('\'', "'\\''"))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -283,7 +361,7 @@ mod tests {
             path: std::env::temp_dir().join(format!("openkart-{}-{name}.json", std::process::id())),
             scope: "test".into(),
             pending: Mapping::new(),
-            matched: false,
+            resolved: Mapping::new(),
         }
     }
 
@@ -295,6 +373,61 @@ mod tests {
                 name: Some(name.into()),
             })
             .collect()
+    }
+
+    #[test]
+    fn rerun_only_after_successful_search_and_confirmation() {
+        for (query, input, bypass, printed, ok) in [
+            ("SKY", "", false, false, true),
+            ("小径", "n\n", false, false, false),
+            ("小径", "y\n", false, true, true),
+            ("小径", "", true, true, true),
+        ] {
+            let mut s = session(input, "rerun");
+            let mut output = Vec::new();
+            s.resolve("track", query, &rows(), None).unwrap();
+            let argv = ["openkart", "--track", query, "--laps", "2"].map(OsString::from);
+            assert_eq!(s.finish_and_print(bypass, argv, &mut output).is_ok(), ok);
+            let text = String::from_utf8(output).unwrap();
+            if printed {
+                assert!(text.ends_with("openkart --track sky2 --laps 2\n"));
+            } else {
+                assert!(text.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn rerun_preserves_global_options_and_quotes_shell_arguments() {
+        let argv = [
+            "openkart",
+            "--config",
+            "rider's config",
+            "run",
+            "--client",
+            "my data",
+            "--track=road",
+            "--kart",
+            "exact",
+            "--wrap",
+            "blue",
+            "--controls",
+            "$(echo $HOME);*",
+            "--headless",
+            "--ticks",
+            "10",
+        ];
+        let resolved = Mapping::from([
+            ("--track".into(), "sky:model".into()),
+            ("--wrap".into(), "coat:2".into()),
+        ]);
+        let command = rerun_command(argv.map(OsString::from), &resolved);
+        let prefix = if cfg!(windows) {
+            "& openkart --config 'rider''s config'"
+        } else {
+            "openkart --config 'rider'\\''s config'"
+        };
+        assert_eq!(command, format!("{prefix} run --client 'my data' --track=sky:model --kart exact --wrap coat:2 --controls '$(echo $HOME);*' --headless --ticks 10"));
     }
 
     #[test]
@@ -398,6 +531,40 @@ mod tests {
         args.headless = false;
         args.screenshot = Some("frame.png".into());
         assert!(!can_prompt(&args, false, true));
+    }
+
+    #[test]
+    fn ranked_keywords_keep_unique_hits_and_prompt_for_tied_classes() {
+        let mut entries = rows();
+        entries[0].name = Some("城镇 高速公路".into());
+        entries[1].name = Some("城镇大高速公路".into());
+        let mut s = session("1\nn\n", "ranked");
+        s.interactive = false;
+        for q in ["城镇高速公路", "城镇高速", "城镇 高"] {
+            assert_eq!(
+                s.resolve("track", q, &entries, None).unwrap().as_deref(),
+                Some("sky")
+            );
+        }
+        assert_eq!(
+            s.resolve("track", "高速", &entries, Some("sky2"))
+                .unwrap()
+                .as_deref(),
+            Some("sky2")
+        );
+        entries.reverse();
+        assert!(s
+            .resolve("track", "城高路", &entries, None)
+            .unwrap_err()
+            .contains("ambiguous"));
+        s.interactive = true;
+        assert_eq!(
+            s.resolve("track", "城高路", &entries, None)
+                .unwrap()
+                .as_deref(),
+            Some("sky")
+        );
+        s.finish(true).unwrap();
     }
 
     #[test]

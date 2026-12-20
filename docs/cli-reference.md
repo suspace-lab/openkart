@@ -95,7 +95,7 @@ Behaviour notes:
   assets of that kind, it exits with an error.
 - Selectors are matched against asset IDs case-insensitively, then against
   localized display names case-insensitively. Explicit asset and cosmetic
-  flags also accept substrings as in `openkart list tracks --search QUERY`.
+  flags also accept ordered keywords as in `openkart list tracks --search QUERY`.
   See [keyword selection](../tutorial/getting-started.md#keyword-selection)
   for confirmation, saved choices and non-interactive use.
 - P872 stock speeds use the client's `BodyParam` and shared speed baseline when
@@ -163,7 +163,7 @@ from the string and item tables inside that pack when available.
 | --- | --- |
 | `--client <PATH>` | Local `Data` directory. Falls back to config `client`. |
 | `--region <REGION>` | Locale for display names. Falls back to config `region`, then `auto`. |
-| `--search <QUERY>` | Case-insensitive substring filter matching asset IDs and localized display names. |
+| `--search <QUERY>` | Search IDs and localized names in character order. Exact IDs rank first, then full names, compact matches, substrings and skipped characters. |
 | `--json` | Print a machine-readable JSON array instead of aligned text rows. |
 
 Human output prints one asset per line. When a localized display name exists it
