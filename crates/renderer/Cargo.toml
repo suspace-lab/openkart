@@ -8,6 +8,7 @@ publish = false
 description = "Bevy game runtime composing simulation, rules, UI, and rendering"
 
 [features]
+perf-timing = []
 test-fixtures = []
 diagnostics = ["bevy_render/trace", "dep:tracing"]
 browser = ["webgl"]
@@ -22,6 +23,7 @@ web-sys = { version = "0.3", features = ["HtmlCanvasElement", "WebGl2RenderingCo
 getrandom = { version = "0.3", features = ["wasm_js"], optional = true }
 
 [dependencies]
+smallvec = "1"
 openkart-replay = { path = "../replay" }
 # Diagnostic-only public Bevy trace spans; normal artifacts have no subscriber.
 bevy_render = { workspace = true, features = [] }

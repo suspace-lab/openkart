@@ -413,7 +413,7 @@ fn dispatch_multiplayer_edge<K: core::Kernel, A: crate::race_ai::AiAccess>(
     time: f64,
     flag_restarting: bool,
 ) -> Result<bool, &'static str> {
-    let response = clock.input.command(12, &edge.words())?;
+    let response = clock.input.command_inline(12, &edge.words())?;
     if response[0] != 0. {
         return Ok(false);
     }
@@ -730,7 +730,7 @@ mod resident_tests {
                         now: time,
                         cancel: false,
                         acknowledged: 0,
-                        edges: Vec::new(),
+                        edges: Default::default(),
                     },
                 )
                 .unwrap();

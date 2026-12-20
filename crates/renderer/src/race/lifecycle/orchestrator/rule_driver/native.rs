@@ -400,7 +400,10 @@ impl Rules<'_, '_, '_, '_, '_, '_> {
                 timeline.record(driver);
             }
             let press = life.input.map_press(edge.action, edge.down);
-            let response = life.input.command(12, &edge.words()).map_err(error)?;
+            let response = life
+                .input
+                .command_inline(12, &edge.words())
+                .map_err(error)?;
             if response[0] != 0. {
                 break;
             }
@@ -747,7 +750,7 @@ impl Rules<'_, '_, '_, '_, '_, '_> {
                         now,
                         cancel: command["cancelled"].as_bool().unwrap_or(false),
                         acknowledged: ack as u32,
-                        edges: Vec::new(),
+                        edges: Default::default(),
                     },
                     command["timedInput"].as_bool().unwrap_or(false),
                 )?;

@@ -251,7 +251,7 @@ pub(super) fn advance<K: core::Kernel>(
                 timeline.record(&driver);
             }
             let press = clock.input.map_press(edge.action, edge.down);
-            let response = clock.input.command(12, &edge.words())?;
+            let response = clock.input.command_inline(12, &edge.words())?;
             if response[0] != 0. {
                 break;
             }

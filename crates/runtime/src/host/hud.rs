@@ -366,6 +366,8 @@ impl HudRenderer {
         total_laps: u32,
         ghost_progress: &GhostHudProgress,
     ) -> Result<(), String> {
+        #[cfg(feature = "perf-timing")]
+        let _timing = crate::perf_timing::Span::start("hud_prepare");
         let presentation = frame.hud;
         let mut request_gauge_full = false;
         let gauge_full_revision = obs.gauge_full_after(self.last_gauge_full_revision);

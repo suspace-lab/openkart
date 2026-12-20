@@ -8,7 +8,7 @@ pub struct InputFrame {
     pub now: f64,
     pub cancel: bool,
     pub acknowledged: u32,
-    pub edges: Vec<InputEdge>,
+    pub edges: smallvec::SmallVec<[InputEdge; 4]>,
 }
 impl InputFrame {
     pub fn has_timed_edges(&self) -> bool {
@@ -180,6 +180,23 @@ impl FrameResult<DriverObservation> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn timed_edges_preserve_order_across_inline_capacity() {
+        for count in [4, 5, 1024] {
+            let mut packet = vec![64., 0., 0., f64::NEG_INFINITY];
+            for i in 0..count {
+                packet.extend([(i % 5) as f64, (i % 2) as f64, 32.]);
+            }
+            let frame = InputFrame::decode(&packet, false).unwrap();
+            assert_eq!(frame.edges.spilled(), count > 4);
+            assert_eq!(frame.edges.len(), count);
+            for (i, edge) in frame.edges.iter().enumerate() {
+                assert_eq!(edge.words(), [(i % 5) as f64, (i % 2) as f64]);
+                assert_eq!(edge.event_at, Some(32.));
+            }
+        }
+    }
+
     #[test]
     fn ordinary_admission_and_multiplayer_deferred_edges_keep_distinct_contracts() {
         assert!(InputFrame::decode(&[0., 0., 0., 1.5, 2.], false).is_err());

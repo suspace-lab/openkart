@@ -83,8 +83,12 @@ where
     thread::spawn(move || {
         let progress_sender = sender.clone();
         let mut report = move |message: &str| {
+            #[cfg(feature = "perf-timing")]
+            crate::perf_timing::event(format_args!("progress {message}"));
             let _ = progress_sender.send(LoadingMessage::Progress(message.to_owned()));
         };
+        #[cfg(feature = "perf-timing")]
+        let _timing = crate::perf_timing::Span::start("loader");
         let result = loader(&mut report);
         let _ = sender.send(LoadingMessage::Ready(result));
     });
@@ -715,6 +719,8 @@ impl Desktop {
             match message {
                 LoadingMessage::Progress(message) => self.set_loading_status(message),
                 LoadingMessage::Ready(Ok(mut race)) => {
+                    #[cfg(feature = "perf-timing")]
+                    crate::perf_timing::event(format_args!("ready_received"));
                     self.loading_events = None;
                     match race.visuals.take() {
                         Some(assets) => {
@@ -960,15 +966,21 @@ impl Desktop {
             renderer,
         );
         let track_id = &self.race.as_ref().expect("race is loaded").ids[0];
+        #[cfg(feature = "perf-timing")]
+        let _timing = crate::perf_timing::Span::start("textures");
         let track_textures = track_texture_directories(
             client,
             visuals.track.root(),
             track_id,
             self.screenshot.is_some(),
         )?;
+        #[cfg(feature = "perf-timing")]
+        drop(_timing);
         self.set_loading_status_with_renderer(crate::loading_text::get("building_scene"), renderer);
         let race = self.race.as_ref().expect("race is loaded");
         let start_slot = race.start_slot();
+        #[cfg(feature = "perf-timing")]
+        let _timing = crate::perf_timing::Span::start("bootstrap");
         let boot = race.bootstrap(
             renderer,
             client,
@@ -977,11 +989,15 @@ impl Desktop {
             false,
             Some(&track_textures),
         )?;
+        #[cfg(feature = "perf-timing")]
+        drop(_timing);
         let ghost_playback = race.ghost_playback.clone();
         let ghost_recorder = race.recording_allowed.then(|| {
             BestRecorder::new(race.competition.clone(), &race.ids[0]).with_start_slot(start_slot)
         });
         self.set_loading_status_with_renderer(crate::loading_text::get("loading_actors"), renderer);
+        #[cfg(feature = "perf-timing")]
+        let _timing = crate::perf_timing::Span::start("actors");
         let world = WorldScene::load(
             renderer,
             client,
@@ -1004,14 +1020,17 @@ impl Desktop {
         mut renderer: BevyRenderer,
         mut client: Client<'static>,
     ) -> Result<(), String> {
-        let (boot, mut world, ghost_recorder) = match self.build_candidate(&mut renderer, &mut client) {
-            Ok(candidate) => candidate,
-            Err(error) => {
-                let _ = renderer.simulation_cancel_entry();
-                self.entry_renderer = Some(renderer);
-                return Err(error);
-            }
-        };
+        #[cfg(feature = "perf-timing")]
+        let _timing = crate::perf_timing::Span::start("load_candidate");
+        let (boot, mut world, ghost_recorder) =
+            match self.build_candidate(&mut renderer, &mut client) {
+                Ok(candidate) => candidate,
+                Err(error) => {
+                    let _ = renderer.simulation_cancel_entry();
+                    self.entry_renderer = Some(renderer);
+                    return Err(error);
+                }
+            };
         let laps = self.race.as_ref().expect("race is loaded").laps;
         let track_id = self.race.as_ref().expect("race is loaded").ids[0].clone();
         let mut session = NativeSession::new(

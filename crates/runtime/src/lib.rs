@@ -25,6 +25,8 @@ pub use options::{
 };
 
 pub use host::session::{RolloutSession, RolloutSnapshot};
+#[cfg(feature = "perf-timing")]
+pub use openkart_renderer::perf_timing;
 pub use openkart_renderer::RolloutFrame;
 
 pub type HeadlessSession = NativeSession<openkart_renderer::HeadlessRaceHost>;
@@ -645,8 +647,12 @@ impl Race {
         progress(&crate::loading_text::get("reading_kart").replace("{kart_id}", kart_id));
         let (kart_path, kart_bytes) = client.read_kart(kart)?;
         progress(&crate::loading_text::get("parsing_kart").replace("{kart_id}", kart_id));
+        #[cfg(feature = "perf-timing")]
+        let _timing = crate::perf_timing::Span::start("parse_kart");
         let kart_asset =
             parse_model(&kart_bytes, "model").map_err(|err| format!("{kart_path}: {err}"))?;
+        #[cfg(feature = "perf-timing")]
+        drop(_timing);
         let cosmetics = if selection.has_cosmetics() {
             let grade = equipment
                 .as_ref()
@@ -706,8 +712,12 @@ impl Race {
         progress(&crate::loading_text::get("reading_track").replace("{track_id}", track_id));
         let track_read = client.read_track(track)?;
         progress(&crate::loading_text::get("parsing_track").replace("{track_id}", track_id));
+        #[cfg(feature = "perf-timing")]
+        let _timing = crate::perf_timing::Span::start("parse_track");
         let track_asset =
             parse_track(&track_read.bytes).map_err(|err| format!("{}: {err}", track_read.path))?;
+        #[cfg(feature = "perf-timing")]
+        drop(_timing);
         progress(&crate::loading_text::get("reading_character").replace("{character}", character));
         let (mut character_path, mut character_bytes) = client.read_character(character)?;
         let character_root = character_path
@@ -732,8 +742,12 @@ impl Race {
         }
         let decorations = host::cosmetics::resolve_decorations(&mut client, character, &selection)?;
         progress(&crate::loading_text::get("parsing_character").replace("{character}", character));
+        #[cfg(feature = "perf-timing")]
+        let _timing = crate::perf_timing::Span::start("parse_character");
         let character_asset = parse_model(&character_bytes, "model")
             .map_err(|err| format!("{character_path}: {err}"))?;
+        #[cfg(feature = "perf-timing")]
+        drop(_timing);
         let path_target_ms = explicit_playback
             .as_ref()
             .map(|playback| playback.best_time_ms())

@@ -197,6 +197,8 @@ pub(super) struct ShaderLease {
 }
 pub(super) struct PipelineLease {
     pub(super) generation: u64,
+    #[cfg(feature = "perf-timing")]
+    pub(super) timing: Option<([u32; 14], std::sync::Once)>,
     pipeline: RenderPipeline,
     _shader: Arc<ShaderLease>,
     _layouts: Arc<Layouts>,
@@ -212,6 +214,8 @@ impl PipelineLease {
             generation,
             pipeline,
             _shader: shader,
+            #[cfg(feature = "perf-timing")]
+            timing: None,
             _layouts: layouts,
         }
     }
@@ -542,6 +546,8 @@ impl DeviceAssets {
             }
             return Ok(value);
         }
+        #[cfg(feature = "perf-timing")]
+        let started = std::time::Instant::now();
         let shader_key = (Arc::as_ptr(layouts) as usize, [key[9], key[10], key[12]]);
         let shader = self.shaders.get(&shader_key).unwrap_or_else(|| {
             // GLES ProgramCacheKey omits constants. Keep a distinct shader module
@@ -567,7 +573,14 @@ impl DeviceAssets {
             wgpu::TextureFormat::Rgba8Unorm,
             false,
         );
+        #[cfg(feature = "perf-timing")]
+        crate::perf_timing::event(format_args!(
+            "pipeline_create generation={generation} elapsed_us={} key={key:?}",
+            started.elapsed().as_micros()
+        ));
         let value = Arc::new(PipelineLease {
+            #[cfg(feature = "perf-timing")]
+            timing: Some((key, std::sync::Once::new())),
             generation,
             pipeline,
             _shader: shader,

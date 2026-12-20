@@ -1480,6 +1480,8 @@ impl WorldScene {
         metrics: ViewportMetrics,
         (new_record, best_ms): (bool, Option<u32>),
     ) -> Result<Option<openkart_race_hud::finish::FinishFrame>, RuntimeError> {
+        #[cfg(feature = "perf-timing")]
+        let _timing = crate::perf_timing::Span::start("draw");
         let result = self.draw_frame(
             renderer,
             client,

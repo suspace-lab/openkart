@@ -7,6 +7,8 @@ mod camera_owner;
 mod canonical_zlib;
 pub mod cold_runtime;
 mod collision_queries;
+#[cfg(feature = "perf-timing")]
+pub mod perf_timing;
 pub use gpu::publication::journal;
 #[cfg(all(target_arch = "wasm32", feature = "browser-host"))]
 mod browser;
