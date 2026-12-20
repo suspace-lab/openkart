@@ -1138,13 +1138,18 @@ impl World {
 
 #[cfg(any(feature = "app-world", not(feature = "bevy-ecs")))]
 impl World {
-    pub(crate) fn direction_frames(&self, actor: usize) -> Result<Vec<(V, V)>, &'static str> {
+    pub(crate) fn with_direction_frames<R>(
+        &self,
+        actor: usize,
+        read: impl FnOnce(&[(V, V)]) -> R,
+    ) -> Result<R, &'static str> {
         let section = self.actors.read(actor).section();
         let geometry = &self.geometry;
         let section = geometry.get_section(section).ok_or("Stale route section")?;
         let outgoing = section.outgoing();
         let incoming = section.incoming();
-        let mut frames = Vec::with_capacity(outgoing.len() * incoming.len());
+        let count = outgoing.len() * incoming.len();
+        let mut frames = Vec::new();
         for out in outgoing {
             let next = geometry.section(geometry.edge(out).destination());
             for inc in incoming.clone() {
@@ -1152,15 +1157,21 @@ impl World {
                 if next.raw_frame_count() == 0. || previous.raw_frame_count() == 0. {
                     return Err("AI course direction lacks authored frames");
                 }
-                frames.push((
+                let pair = (
                     geometry.frame(next.frame_start()).position(),
                     geometry
                         .frame(previous.frame_start() + previous.frame_count() - 1)
                         .position(),
-                ));
+                );
+                // Most sections have exactly one entry and one exit. Branches
+                // still validate every authored pair before the reader runs.
+                if count == 1 {
+                    return Ok(read(&[pair]));
+                }
+                frames.push(pair);
             }
         }
-        Ok(frames)
+        Ok(read(&frames))
     }
 
     pub(crate) fn configure_course(&mut self, start: u32, finish: u32, laps: u32, position: V) {

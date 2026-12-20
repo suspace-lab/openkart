@@ -6,13 +6,6 @@ pub(super) struct DrivePacket {
     words: Vec<f64>,
 }
 
-pub(super) struct DriveFrameResult<'a> {
-    pub(super) elapsed: f64,
-    pub(super) append_team_charge: bool,
-    pub(super) pop_team_charge: bool,
-    pub(super) events: &'a [f64],
-}
-
 impl DrivePacket {
     pub(super) fn new(words: &[f64]) -> Self {
         Self {
@@ -26,20 +19,6 @@ impl DrivePacket {
 
     pub(super) fn accept_header(&mut self, words: &[f64]) {
         self.words[..word::HEADER_WORDS].copy_from_slice(&words[..word::HEADER_WORDS]);
-    }
-
-    pub(super) fn accept_frame<'a>(&mut self, words: &'a [f64]) -> DriveFrameResult<'a> {
-        self.accept_header(words);
-        let [elapsed, team_queue, _event_count, events @ ..] = &words[word::HEADER_WORDS..] else {
-            unreachable!("Native outer frame returned an incomplete result")
-        };
-        let team_queue = *team_queue as u32;
-        DriveFrameResult {
-            elapsed: *elapsed,
-            append_team_charge: team_queue & 2 != 0,
-            pop_team_charge: team_queue & 1 != 0,
-            events,
-        }
     }
 
     pub(super) fn prepare_frame(

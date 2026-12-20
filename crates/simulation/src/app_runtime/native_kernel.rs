@@ -31,6 +31,15 @@ pub trait Kernel {
         packet: &[f64],
         policy: impl FnMut(core::ModeFrame<'_>) -> KernelResult<()>,
     ) -> KernelResult<Vec<f64>>;
+    /// Native schedules can return the frame directly. Custom kernels that
+    /// implement the vector interface alone retain the same wire contract.
+    fn drive_frame(
+        &mut self,
+        packet: &[f64],
+        policy: impl FnMut(core::ModeFrame<'_>) -> KernelResult<()>,
+    ) -> KernelResult<core::FrameOutput> {
+        core::FrameOutput::from_wire(&self.outer_frame(packet, policy)?)
+    }
     fn scene_sample(&mut self, scene: u32, node: u32, time: f64) -> KernelResult<[f64; 16]>;
     fn scene_sample_authored_motion(
         &mut self,
@@ -276,6 +285,16 @@ impl KernelParams<'_, '_> {
         packet: &[f64],
         policy: impl FnMut(core::ModeFrame<'_>) -> KernelResult<()>,
     ) -> KernelResult<Vec<f64>> {
+        self.drive_frame_for(vehicle, packet, policy)
+            .map(core::FrameOutput::into_wire)
+    }
+
+    fn drive_frame_for(
+        &mut self,
+        vehicle: VehicleBinding,
+        packet: &[f64],
+        policy: impl FnMut(core::ModeFrame<'_>) -> KernelResult<()>,
+    ) -> KernelResult<core::FrameOutput> {
         crate::kart::substep::outer_frame::validate(packet)?;
         self.with_environment(vehicle, true, |phase, environment| {
             let (step, kart) = phase.parts();
@@ -445,6 +464,13 @@ impl Kernel for KernelParams<'_, '_> {
     ) -> KernelResult<Vec<f64>> {
         self.outer_frame_for(self.primary_vehicle()?, packet, policy)
     }
+    fn drive_frame(
+        &mut self,
+        packet: &[f64],
+        policy: impl FnMut(core::ModeFrame<'_>) -> KernelResult<()>,
+    ) -> KernelResult<core::FrameOutput> {
+        self.drive_frame_for(self.primary_vehicle()?, packet, policy)
+    }
     fn scene_sample(&mut self, s: u32, n: u32, t: f64) -> KernelResult<[f64; 16]> {
         self.dynamic.scene_sample(s, n, t)
     }
@@ -613,6 +639,13 @@ impl<K: Kernel + ?Sized> Kernel for &mut K {
         f: impl FnMut(core::ModeFrame<'_>) -> KernelResult<()>,
     ) -> KernelResult<Vec<f64>> {
         (**self).outer_frame(p, f)
+    }
+    fn drive_frame(
+        &mut self,
+        packet: &[f64],
+        policy: impl FnMut(core::ModeFrame<'_>) -> KernelResult<()>,
+    ) -> KernelResult<core::FrameOutput> {
+        (**self).drive_frame(packet, policy)
     }
     fn scene_sample(&mut self, s: u32, n: u32, t: f64) -> KernelResult<[f64; 16]> {
         (**self).scene_sample(s, n, t)

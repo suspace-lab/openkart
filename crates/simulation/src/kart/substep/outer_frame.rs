@@ -276,6 +276,7 @@ pub(crate) fn advance_with_policy(
             packet,
             policy,
         )
+        .map(FrameOutput::into_wire)
     })
 }
 #[cfg(all(test, not(feature = "app-world")))]
@@ -290,6 +291,7 @@ pub(crate) fn advance(packet: &[f64]) -> Result<Vec<f64>> {
                 packet,
                 |_| Ok(()),
             )
+            .map(FrameOutput::into_wire)
         })
     })
 }
@@ -323,13 +325,72 @@ pub(crate) fn validate(packet: &[f64]) -> Result<()> {
     }
     Ok(())
 }
+/// Fixed-size results stay inline. Only frames that emit events need storage
+/// for the variable-length tail. Compatibility callers still receive one vector.
+#[cfg_attr(
+    not(feature = "app-world"),
+    allow(dead_code, reason = "Standalone sessions consume only the persistent header")
+)]
+pub struct FrameOutput {
+    pub header: [f64; HEADER],
+    pub elapsed: f64,
+    pub commands: u32,
+    pub events: Vec<f64>,
+}
+
+#[cfg(any(test, feature = "app-world"))]
+impl FrameOutput {
+    pub(crate) fn into_wire(self) -> Vec<f64> {
+        let mut words = Vec::with_capacity(HEADER + 3 + self.events.len());
+        words.extend(self.header);
+        words.extend([
+            self.elapsed,
+            self.commands as f64,
+            self.events.len() as f64 / 6.,
+        ]);
+        words.extend(self.events);
+        words
+    }
+
+    #[cfg(feature = "app-world")]
+    pub(crate) fn from_wire(words: &[f64]) -> Result<Self> {
+        let Some((header, tail)) = words.split_first_chunk::<HEADER>() else {
+            return Err("Incomplete outer frame header");
+        };
+        let [elapsed, commands, _, events @ ..] = tail else {
+            return Err("Incomplete outer frame result");
+        };
+        Ok(Self {
+            header: *header,
+            elapsed: *elapsed,
+            commands: *commands as u32,
+            events: events.to_vec(),
+        })
+    }
+}
+
+#[cfg(all(test, feature = "app-world"))]
+#[test]
+fn typed_frame_round_trips_header_commands_and_event_rows() {
+    let mut words: Vec<_> = (0..HEADER).map(|v| v as f64).collect();
+    words.extend([16., 3., 2., 1., -0., 2., 0., 0., 0., 4., 3., 2., 1., 0., 0.]);
+    let result = FrameOutput::from_wire(&words).unwrap();
+    assert_eq!(result.commands, 3);
+    assert_eq!(result.events.len(), 12);
+    let wire = result.into_wire();
+    assert_eq!(wire.len(), words.len());
+    for (a, b) in wire.iter().zip(&words) {
+        assert_eq!(a.to_bits(), b.to_bits());
+    }
+}
+
 pub(crate) fn advance_in(
     mut s: &mut Step,
     mut k: &mut Kart,
     environment: &mut impl environment::StepEnvironment,
     packet: &[f64],
     mut policy: impl FnMut(ModeFrame<'_>) -> Result<()>,
-) -> Result<Vec<f64>> {
+) -> Result<FrameOutput> {
     let rails = packet[frame_word::RAIL_ROWS] as usize;
     let rail_table = &packet[HEADER..HEADER + rails * 5];
     let event_table = &packet[HEADER + rails * 5..];
@@ -337,7 +398,7 @@ pub(crate) fn advance_in(
     if ![1., 2., 3.].contains(&k.values[kart_word::SPEED_SLOT_COUNT]) {
         return Err("Invalid native inventory");
     }
-    let mut p = packet[..HEADER].to_vec();
+    let mut p: [f64; HEADER] = packet[..HEADER].try_into().unwrap();
     let mut events = Vec::new();
     prepare(&mut s, &mut k, &p);
     s.io[step_word::SEAMLESS_BOOST_STARTED] = 0.;
@@ -535,9 +596,12 @@ pub(crate) fn advance_in(
         // after frame-tail rules, including special bcharge surfaces.
         k.values[kart_word::GAUGE_RATIO] = k.gauge_ratio();
         k.values[kart_word::DRIFT_ENERGY] = k.n(RuntimeField::PendingGauge);
-        p.extend([elapsed, commands as f64, events.len() as f64 / 6.]);
-        p.extend(events);
-        Ok(p)
+        Ok(FrameOutput {
+            header: p,
+            elapsed,
+            commands,
+            events,
+        })
     })();
     if result.is_err() {
         s.busy = false;

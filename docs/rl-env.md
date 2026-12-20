@@ -147,9 +147,18 @@ longer be synchronized.
 16 ms timestamps. It returns driving telemetry without route lookahead.
 Static courses use the same resident lifecycle and physics as the full
 headless path, skipping publication, HUD, audio and display revisions.
-Dynamic scenes retain the full scheduled frame path. Rows from one loader
-share identical immutable road and route tables after bootstrap. Each row
-keeps independent driving, query and event state.
+Once the physics and route tables are ready, static rollouts release their
+presentation scene and its animation bank. Dynamic scenes retain the full
+scheduled frame path. Rows from one loader share identical immutable road
+and route tables after bootstrap. Each row keeps independent driving, query
+and event state.
+
+Both paths consume the same fixed-size physics header and variable-length
+event list. The resident kernel returns these fields directly through
+`Kernel::drive_frame`. The existing `Kernel::outer_frame` interface still
+returns the contiguous packet, including the elapsed time, team queue
+commands and event count. Custom kernels that implement only the original
+interface use the default packet adapter.
 
 `let saved = env.snapshot()?;` and `env.restore(&saved)?;` allow repeated
 branches, including held controls, countdown, tick budget and the last step.

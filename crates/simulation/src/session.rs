@@ -774,16 +774,17 @@ impl SimSession {
             packet,
             |_| Ok(()),
         )?;
-        packet.copy_from_slice(&result[..frame_word::HEADER_WORDS]);
+        packet.copy_from_slice(&result.header);
         let position = crate::v(&self.kart.values, kart_word::POSITION);
         self.route.advance_owned(previous, position)?;
         self.frame.previous = position;
-        let frames = self.route.direction_frames(0)?;
-        let wrong = wrong_way::opposing(
-            &frames,
-            crate::v(&self.kart.values, kart_word::FORWARD),
-            crate::v(&self.kart.values, kart_word::VELOCITY),
-        );
+        let wrong = self.route.with_direction_frames(0, |frames| {
+            wrong_way::opposing(
+                frames,
+                crate::v(&self.kart.values, kart_word::FORWARD),
+                crate::v(&self.kart.values, kart_word::VELOCITY),
+            )
+        })?;
         self.frame.wrong_way.update(wrong, time_ms);
         Ok(())
     }

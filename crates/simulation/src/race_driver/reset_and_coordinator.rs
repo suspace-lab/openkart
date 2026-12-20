@@ -341,21 +341,21 @@ impl<K: crate::app_runtime::Kernel> DriverKernel<'_, K> {
             p.use_obstacle_snapshot(self.driver.obstacle.filter(|_| self.driver.committed));
             Ok(())
         })?;
-        let words = self
+        let result = self
             .kernel
-            .outer_frame(self.driver.packet.as_wire(), policy)?;
-        let result = self.driver.packet.accept_frame(&words);
+            .drive_frame(self.driver.packet.as_wire(), policy)?;
+        self.driver.packet.accept_header(&result.header);
         self.driver.elapsed = result.elapsed;
         // The kernel publishes append/pop decisions after native team-gauge
         // arithmetic. This resident queue preserves original append-before-pop.
-        if result.append_team_charge {
+        if result.commands & 2 != 0 {
             let target = self.values(kart_word::TEAM_QUEUE_APPEND, 1)?[0];
             self.driver.team_queue.push(target);
         }
-        if result.pop_team_charge && !self.driver.team_queue.is_empty() {
+        if result.commands & 1 != 0 && !self.driver.team_queue.is_empty() {
             self.driver.team_queue.remove(0);
         }
-        self.driver.events.extend_from_slice(result.events);
+        self.driver.events.extend_from_slice(&result.events);
         // Obstacle slots follow the player, retaining previous-render
         // scene matrices. Track/course slots have no stateful handler here.
         let _position = self.position()?;
@@ -417,7 +417,7 @@ impl<K: crate::app_runtime::Kernel> DriverKernel<'_, K> {
             for event in self.complete_warp_rail()? {
                 surface(&event, self)?;
                 self.driver.route_presentation.accept(&event);
-            self.driver.route_events.push(event);
+                self.driver.route_events.push(event);
             }
         }
         for event in self.complete_contact_rail()? {
@@ -466,19 +466,21 @@ impl<K: crate::app_runtime::Kernel> DriverKernel<'_, K> {
         Ok(())
     }
     pub fn automatic_reset(&mut self) -> Result<bool> {
-        let (body, time) = self
-            .kernel
-            .physics(|p| Ok((p.body(), p.current_update_ms())))?;
-        let frames = self
-            .kernel
-            .route(|p| p.direction_frames(self.driver.actor))?;
-        let wrong = self.driver.wrong_way_enabled
+        let (body, time, protected) = self.kernel.physics(|p| {
+            let protected = p.flag(Flag::RaceMotionLocked)
+                || p.flag(Flag::FullPhysicsBypass)
+                || p.flag(Flag::PressProtected1C0);
+            Ok((p.body(), p.current_update_ms(), protected))
+        })?;
+        let check = self.driver.wrong_way_enabled
             && self.driver.interaction
             && self.driver.reset_phase == 0.
-            && !self.flag(Flag::RaceMotionLocked)?
-            && !self.flag(Flag::FullPhysicsBypass)?
-            && !self.flag(Flag::PressProtected1C0)?
-            && wrong_way::opposing(&frames, body.forward, body.velocity);
+            && !protected;
+        let wrong = self.kernel.route(|p| {
+            p.with_direction_frames(self.driver.actor, |frames| {
+                check && wrong_way::opposing(frames, body.forward, body.velocity)
+            })
+        })?;
         let previous = self.driver.wrong_way.state;
         let warning = self
             .driver
@@ -489,15 +491,17 @@ impl<K: crate::app_runtime::Kernel> DriverKernel<'_, K> {
                 .events
                 .extend([11., time, warning as f64, 0., 0., 0.]);
         }
-        let automatic = self.flag(Flag::AutomaticResetRequest)?;
-        self.set_flag(Flag::AutomaticResetRequest, false)?;
-        // Preserve short-circuit semantics: a rail request survives an automatic one.
-        if automatic {
-            return Ok(true);
-        }
-        let rail = self.flag(Flag::RailResetRequest)?;
-        self.set_flag(Flag::RailResetRequest, false)?;
-        Ok(rail || warning == 2)
+        self.kernel.physics(|p| {
+            let automatic = p.flag(Flag::AutomaticResetRequest);
+            p.set_flag(Flag::AutomaticResetRequest, false);
+            // A rail request survives a simultaneous automatic reset.
+            if automatic {
+                return Ok(true);
+            }
+            let rail = p.flag(Flag::RailResetRequest);
+            p.set_flag(Flag::RailResetRequest, false);
+            Ok(rail || warning == 2)
+        })
     }
     pub fn observe(&mut self) -> Result<DriverObservation> {
         if let Some(basis) = self.driver.affect_basis {
@@ -694,6 +698,12 @@ impl<K: crate::app_runtime::Kernel> DriverKernel<'_, K> {
         }
         .position()
     }
+    /// Current lap and the course target from a single resident route read.
+    pub fn lap_progress(&mut self) -> Result<(f64, f64)> {
+        self.kernel
+            .route(|phase| phase.lap_progress(self.driver.actor))
+    }
+
     pub fn route(&mut self) -> Result<Vec<f64>> {
         DriverReadKernel {
             driver: &*self.driver,

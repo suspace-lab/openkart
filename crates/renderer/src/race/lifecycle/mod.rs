@@ -436,6 +436,17 @@ impl Clock {
         }
     }
     pub fn command(&mut self, op: u32, args: &[f64]) -> Result<Vec<f64>, &'static str> {
+        let (result, actions) = self.execute(op, args)?;
+        let mut out = Vec::with_capacity(1 + STATE + actions.len() * 5);
+        out.push(result);
+        out.extend(self.state);
+        out.extend(actions.into_iter().flatten());
+        Ok(out)
+    }
+
+    // Resident frames consume the scalar or actions directly. Only protocol
+    // callers need the state copied into a contiguous reply.
+    fn execute(&mut self, op: u32, args: &[f64]) -> Result<(f64, Vec<[f64; 5]>), &'static str> {
         let count = match op {
             0 | 1 | 5 | RESTRICT_RACE_RECORDS => 0,
             20 => args.len().min(1),
@@ -674,11 +685,7 @@ impl Clock {
             }
             _ => unreachable!(),
         }
-        let mut out = Vec::with_capacity(1 + STATE + actions.len() * 5);
-        out.push(result);
-        out.extend(self.state);
-        out.extend(actions.into_iter().flatten());
-        Ok(out)
+        Ok((result, actions))
     }
 }
 #[derive(Resource, Default)]

@@ -4,6 +4,7 @@ use bevy_ecs::{system::SystemState, world::World};
 pub type Result<T> = std::result::Result<T, &'static str>;
 mod course;
 mod native_kernel;
+pub use crate::kart::substep::outer_frame::FrameOutput;
 pub use course::SharedCourse;
 #[cfg(any(test, feature = "test-fixtures"))]
 pub use native_kernel::LegacyKernel;
