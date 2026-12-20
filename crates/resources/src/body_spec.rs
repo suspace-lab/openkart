@@ -100,6 +100,23 @@ fn assemble_body_spec(
         Some("false") => 0.,
         _ => default(name, fallback),
     };
+    let boolean_or_number = |name: &str, fallback: f64| -> Result<f64> {
+        let fallback = default(name, fallback);
+        let Some(value) = attr(name) else {
+            return Ok(fallback);
+        };
+        let value = value.trim_matches(is_unicode_space);
+        if value.is_empty() {
+            return Ok(fallback);
+        }
+        match value.to_ascii_lowercase().as_str() {
+            "true" => Ok(1.),
+            "false" => Ok(0.),
+            _ => parse_decimal_number(value)
+                .filter(|number| number.is_finite())
+                .ok_or_else(|| format!("BodyParam {name} is not finite")),
+        }
+    };
     // These three additive fields have no verified consumer in the solo launcher.
     let field = |name: &str| {
         fields[name]
@@ -169,10 +186,15 @@ fn assemble_body_spec(
         };
         out.insert(name.into(), number(input, fallback)?.into());
     }
+    // BikeRearWheel is a numeric effect selector; older source data may spell
+    // its 0/1 states as booleans, so preserve those aliases too.
+    out.insert(
+        "effectSetupSelectorByte".into(),
+        boolean_or_number("BikeRearWheel", 1.)?.into(),
+    );
     for (name, input, fallback) in [
         ("useTransformBooster", "UseTransformBooster", 0.),
         ("motorcycleType", "motorcycleType", 0.),
-        ("effectSetupSelectorByte", "BikeRearWheel", 1.),
         ("useExtendedAfterBooster", "UseExtendedAfterBooster", 0.),
         ("dualBoosterSetAuto", "dualBoosterSetAuto", 0.),
         (
@@ -442,6 +464,28 @@ mod tests {
         .unwrap();
         assert_eq!(mapped["driftGaguePreservePercent"], 0.5);
         assert_eq!(mapped["effectSetupSelectorByte"], 0.);
+    }
+
+    #[test]
+    fn bike_rear_wheel_numeric_selector_preserves_two_rear_wheels() {
+        let fields = speed_baselines::require_json("cn", 7).unwrap()["fields"].clone();
+        let spec = body_spec(
+            &json!([{"name":"BikeRearWheel", "value":"2"}]),
+            &fields,
+            false,
+            false,
+        )
+        .unwrap();
+        assert_eq!(spec["effectSetupSelectorByte"], 2.);
+
+        let mapped = crate::parameters::apply(
+            "kartMapping",
+            &json!({
+                "parameters":spec, "engineGrade":8, "resourceVersion":"p3553"
+            }),
+        )
+        .unwrap();
+        assert_eq!(mapped["effectSetupSelectorByte"], 2.);
     }
 
     #[test]
