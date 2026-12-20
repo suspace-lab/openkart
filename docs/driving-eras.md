@@ -14,9 +14,11 @@ including any command-line override, shared setting or pack default.
 | `rookie`, `beginner`, `l3`, `l2`, `l1`, `pro` | `origin` | Original controls and classic stock rules |
 
 The pack determines which speeds are available. Only S1–S3 have matching
-historical S-series stock rows. S0 is a slow modern channel. The `infinite`
-speed and the `infinite-boost` race mode are separate settings. Only the speed
-selects the era.
+historical S-series stock rows. S0 is a slow modern channel. Only the speed grade
+affects automatic era selection.
+
+For regular infinite boost on modern packs, use `--speed standard --mode infinite-boost`.
+This keeps the standard boost duration. Reserve `--speed infinite` for extra-long boosts.
 
 ## Advanced comparisons
 

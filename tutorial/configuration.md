@@ -279,13 +279,16 @@ need to distinguish left from right modifiers (`ShiftLeft` versus
 
 ## Speed grades
 
+For regular infinite boost on modern packs, use `--speed standard --mode infinite-boost`.
+This keeps the standard boost duration. Reserve `--speed infinite` for extra-long boosts.
+
 Every speed token is matched case-insensitively and can be set with
 `defaults.speed` (persistent) or `--speed` (one run).
 
 | Grade | Family / Pack | Guidance |
 | --- | --- | --- |
 | `standard` | modern (`cn`) | Balanced everyday preset (`speedType=7`). Recommended default for modern packs. |
-| `s0`, `s1`, `s2`, `s3`, `s4`, `s5`, `infinite`, `s8` | modern (`cn`) | Complete modern speed channel set: `s0`–`s3` cover the core ascending ladder (`speedType=3,0,1,2`), `s4` (`4`) and `s5` (`5`) expose snapshot-only baselines, `infinite` (`6`) selects the authored infinite-boost speed baseline (`driftMaxGauge=1`, `normalBoosterTime=2000000`), and `s8` (`8`) selects the S8 channel. |
+| `s0`, `s1`, `s2`, `s3`, `s4`, `s5`, `infinite`, `s8` | modern (`cn`) | Complete modern speed channel set: `s0`–`s3` cover the core ascending ladder (`speedType=3,0,1,2`), `s4` (`4`) and `s5` (`5`) expose snapshot-only baselines, `infinite` (`6`) is a special grade for extra-long boosts, and `s8` (`8`) selects the S8 channel. |
 | `rookie`, `beginner`, `l3`, `l2`, `l1`, `pro` | classic (`cn-retro` / `kr-retro`) | Six-step classic retro license ladder (`speedType=0..5`, ascending from `rookie` through `beginner`, `l3`, `l2`, `l1` to `pro`). Classic packs resolve on `kr-retro` for Korean packs and `cn-retro` otherwise. |
 | omitted | auto | OpenKart chooses a suitable grade from the local pack automatically (`standard` for modern packs, `l1` / first classic grade for classic packs). |
 

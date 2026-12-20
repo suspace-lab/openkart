@@ -200,7 +200,8 @@ pub struct RunArgs {
     /// Number of laps (CLI-only override; defaults to the track's authored lap count)
     #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
     pub laps: Option<u32>,
-    /// Speed grade (standard, s0, s1, s2, s3, s4, s5, infinite, s8, beginner, l1, l2, l3, pro, rookie); classic grades resolve cn-retro or kr-retro from the selected region; auto-selects when omitted
+    /// Speed grade (standard, s0, s1, s2, s3, s4, s5, infinite, s8, beginner, l1, l2, l3, pro, rookie). Classic packs use cn-retro or kr-retro by region. Omit to auto-select.
+    /// For regular infinite boost on modern packs, use --speed standard --mode infinite-boost. Reserve --speed infinite for extra-long boosts
     #[arg(long, value_name = "GRADE")]
     pub speed: Option<String>,
     #[arg(
@@ -378,7 +379,8 @@ pub struct ConfigInitArgs {
     /// Default character asset ID or display name
     #[arg(long, value_name = "CHARACTER")]
     pub character: Option<String>,
-    /// Default speed grade (standard, s0, s1, s2, s3, s4, s5, infinite, s8, beginner, l1, l2, l3, pro, rookie, auto)
+    /// Default speed grade (standard, s0, s1, s2, s3, s4, s5, infinite, s8, beginner, l1, l2, l3, pro, rookie, auto).
+    /// For regular infinite boost on modern packs, use --speed standard --mode infinite-boost. Reserve --speed infinite for extra-long boosts
     #[arg(long, value_name = "GRADE")]
     pub speed: Option<String>,
     /// Default race mode (time-attack, infinite-boost)

@@ -303,9 +303,12 @@ default.
 Runs a race from the local pack. `openkart [OPTIONS]` without a subcommand is
 the same as `openkart run [OPTIONS]`.
 
+For regular infinite boost on modern packs, use `--speed standard --mode infinite-boost`.
+This keeps the standard boost duration. Reserve `--speed infinite` for extra-long boosts.
+
 ```sh
 openkart run --track YOUR_TRACK --kart YOUR_KART --character YOUR_CHARACTER
-openkart --speed s2 --mode infinite-boost --controls wasd
+openkart --speed standard --mode infinite-boost --controls wasd
 openkart run --headless --ticks 300 --track YOUR_TRACK
 ```
 

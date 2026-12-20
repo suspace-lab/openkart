@@ -607,6 +607,8 @@ fn speed_channel_help_and_config_init_cover_all_clean_room_grades() {
     ] {
         assert!(text.contains(grade), "run help is missing {grade}:\n{text}");
     }
+    assert!(text.contains("--speed standard --mode infinite-boost"));
+    assert!(text.contains("--speed infinite for extra-long boosts"));
     let temp = TempDir::new("speed-grades");
     for (grade, canonical) in [
         ("beginner", "beginner"),

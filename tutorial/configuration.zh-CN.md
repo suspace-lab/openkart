@@ -236,12 +236,14 @@ controls:
 
 ## 速度等级
 
+现代包日常玩无限氮气，推荐使用 `--speed standard --mode infinite-boost`，保留标准档的单次氮气时长。只有需要超长氮气时才选 `--speed infinite` 特殊速度档。
+
 所有速度等级都按不区分大小写匹配，既可以通过 `defaults.speed` 持久设置，也可以通过 `--speed` 为单次运行设置。
 
 | 等级 | 类别 / 资源包 | 使用建议 |
 | --- | --- | --- |
 | `standard` | 现代包（`cn`） | 均衡的日常预设（`speedType=7`），现代资源包的推荐默认档位。 |
-| `s0`、`s1`、`s2`、`s3`、`s4`、`s5`、`infinite`、`s8` | 现代包（`cn`） | 完整的现代速度频道集合：`s0`–`s3` 为核心递增档位（`speedType=3,0,1,2`），`s4`（`4`）与 `s5`（`5`）对应快照专用基准，`infinite`（`6`）对应无限加速速度基准（`driftMaxGauge=1`、`normalBoosterTime=2000000`），`s8`（`8`）对应 S8 频道。 |
+| `s0`、`s1`、`s2`、`s3`、`s4`、`s5`、`infinite`、`s8` | 现代包（`cn`） | 完整的现代速度频道集合：`s0`–`s3` 为核心递增档位（`speedType=3,0,1,2`），`s4`（`4`）与 `s5`（`5`）对应快照专用基准，`infinite`（`6`）是超长氮气特殊档，`s8`（`8`）对应 S8 频道。 |
 | `rookie`、`beginner`、`l3`、`l2`、`l1`、`pro` | 经典包（`cn-retro` / `kr-retro`） | 六档经典怀旧驾照系列（`speedType=0..5`，按 `rookie`、`beginner`、`l3`、`l2`、`l1`、`pro` 递增）。经典包会按地区自动解析：韩服资源包使用 `kr-retro`，其余使用 `cn-retro`。 |
 | 省略 | 自动 | OpenKart 从本地资源包中自动选择合适的等级。 |
 
