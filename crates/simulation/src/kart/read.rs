@@ -2,8 +2,8 @@
 //! borrow the authoritative components in place; they never enter a thread-local
 //! fallback scope, take the stable Boxes out of components, or consume event edges.
 use super::{
-    kart_word, layout::observation, BoosterHudEvent, mode_word, step_word, storage::Owner, Flag, KartColumns,
-    RuntimeField, LEN,
+    kart_word, layout::observation, mode_word, step_word, storage::Owner, BoosterHudEvent, Flag,
+    KartColumns, RuntimeField, LEN,
 };
 use crate::{app_runtime::Result as NativeResult, kart::substep::StepColumns};
 use bevy_ecs::{
@@ -216,6 +216,10 @@ pub struct PhysicsAudioParams<'w, 's> {
 }
 impl PhysicsAudioParams<'_, '_> {
     pub fn extract_and_acknowledge(&mut self) -> NativeResult<AudioInput> {
+        self.extract(false)
+    }
+
+    fn extract(&mut self, placement_sounds: bool) -> NativeResult<AudioInput> {
         // Validate both selected owners before touching either component.
         let step = self
             .steps
@@ -250,7 +254,12 @@ impl PhysicsAudioParams<'_, '_> {
             state: kart.values[RuntimeField::PhysicsState.word()],
             dual: kart.values[RuntimeField::DualBoosterState.word()],
             drifting: kart.values[kart_word::DRIFTING],
-            triangle: io[step_word::PRIMARY_WHEEL_TRIANGLE],
+            triangle: if placement_sounds && io[step_word::PRIMARY_WHEEL_TRIANGLE] < 0. {
+                step.placement_sound_index()
+                    .map_or(-1., |index| index as f64)
+            } else {
+                io[step_word::PRIMARY_WHEEL_TRIANGLE]
+            },
             charger: kart.flags[Flag::ChargerActive as usize],
             exceed: kart.flags[Flag::InstantAccelerationActive as usize],
             animation: kart.values[RuntimeField::AnimationSlot.word()],
@@ -281,6 +290,14 @@ impl AudioContext {
             return Err("Foreign native audio World");
         }
         self.state.get_mut(world).extract_and_acknowledge()
+    }
+
+    /// Native hosts append placement sounds after the static and moving triangles.
+    pub fn extract_with_placement_sounds(&mut self, world: &mut World) -> NativeResult<AudioInput> {
+        if world.id() != self.world {
+            return Err("Foreign native audio World");
+        }
+        self.state.get_mut(world).extract(true)
     }
 }
 

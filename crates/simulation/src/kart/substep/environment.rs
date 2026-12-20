@@ -10,6 +10,9 @@ pub(crate) trait StepEnvironment {
         walls: bool,
         latest: bool,
     ) -> Result<Option<(usize, f64, V, V)>, i32>;
+    fn placement(&mut self, _handle: u32, _triangle: usize) -> Option<usize> {
+        None
+    }
     fn static_normals(&mut self, values: &[f64], output: &mut [V]) -> Result<usize, i32>;
     fn dynamic_normals(&mut self, h: u32, values: &[f64], output: &mut [V]) -> Result<usize, i32>;
     fn contact_records(

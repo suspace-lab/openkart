@@ -1189,7 +1189,24 @@ pub(crate) fn kart_presentation_from_tables<T: std::borrow::Borrow<serde_json::V
     })
 }
 
-fn kart_in_table<'a>(root: &'a serde_json::Value, kart: &str) -> Option<&'a serde_json::Value> {
+/// Keep the numeric identity and generation from one registration. An
+/// overlay can bind the same name to another id or reuse a base id.
+pub(crate) fn registered_kart<'a>(
+    tables: impl IntoIterator<Item = &'a serde_json::Value>,
+    kart: &str,
+) -> Option<(u16, &'a str, u16)> {
+    tables.into_iter().find_map(|table| {
+        let row = kart_in_table(table, kart)?;
+        let grade = table_attr(row, "engineGrade")?.trim().parse::<u16>().ok()?;
+        let id = table_attr(row, "id")?.trim().parse().ok()?;
+        Some((id, table_attr(row, "name")?.trim(), grade))
+    })
+}
+
+pub(crate) fn kart_in_table<'a>(
+    root: &'a serde_json::Value,
+    kart: &str,
+) -> Option<&'a serde_json::Value> {
     root["children"]
         .as_array()?
         .iter()

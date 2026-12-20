@@ -79,12 +79,24 @@ pub(crate) fn driving_events(world: &mut World) -> Result<(bool, u32)> {
 }
 
 pub(crate) fn audio(world: &mut World) -> Result<physics::AudioInput> {
+    extract_audio(world, false)
+}
+
+pub(crate) fn host_audio(world: &mut World) -> Result<Vec<f64>> {
+    extract_audio(world, true).map(|input| audio_words(&input))
+}
+
+fn extract_audio(world: &mut World, placements: bool) -> Result<physics::AudioInput> {
     if !world.contains_resource::<AudioAccess>() {
         let access = physics::AudioContext::new(world);
         world.insert_resource(AudioAccess(access));
     }
     world.resource_scope(|world, mut access: Mut<AudioAccess>| {
-        access.0.extract_and_acknowledge(world)
+        if placements {
+            access.0.extract_with_placement_sounds(world)
+        } else {
+            access.0.extract_and_acknowledge(world)
+        }
     })
 }
 

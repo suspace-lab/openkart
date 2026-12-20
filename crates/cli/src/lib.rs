@@ -109,6 +109,10 @@ pub struct RunArgs {
     /// Speed grade (standard, s0, s1, s2, s3, s4, s5, infinite, s8, beginner, l1, l2, l3, pro, rookie); classic grades resolve cn-retro or kr-retro from the selected region; auto-selects when omitted
     #[arg(long, value_name = "GRADE")]
     pub speed: Option<String>,
+    /// Driving era for stock, controls and camera. Defaults to peak (per kart).
+    /// Values: peak, origin, classic, evolution, evolution-plus, adaptive, modern.
+    #[arg(long, value_name = "ERA")]
+    pub era: Option<openkart_runtime::Era>,
     /// Race mode (time-attack, infinite-boost)
     #[arg(long, value_name = "MODE")]
     pub mode: Option<String>,
@@ -297,6 +301,9 @@ pub fn execute(cli: Cli) -> Result<(), String> {
         command,
         run,
     } = cli;
+    if command.is_some() && run.era.is_some() {
+        return Err("place --era after run or profile check".into());
+    }
     match command {
         Some(Command::Run(args)) => run_race(config_path.as_deref(), args, false),
         Some(Command::Tune(args)) => tune::execute(config_path.as_deref(), args),
@@ -607,6 +614,7 @@ fn load_race(
             laps,
             speed,
             mode,
+            era: args.era.unwrap_or_default(),
             ghost: request.ghost.clone(),
         },
         Some(equipment),
@@ -635,6 +643,7 @@ fn load_race(
         track,
         laps: laps.try_into().map_err(|_| "zero laps")?,
         speed: speed.as_str().into(),
+        era: args.era.unwrap_or_default(),
         mode: mode.as_str().into(),
         best: matches!(request.ghost, openkart_runtime::GhostMode::Best),
     };
@@ -670,6 +679,11 @@ fn kart_row(pack: &mut RacePack, kart: &str) -> Result<u16, String> {
         })
         .map(|r| r.id)
         .collect::<Vec<_>>();
+    if let Some((id, _)) = pack.registered_kart(kart)? {
+        if rows.contains(&id) {
+            return Ok(id);
+        }
+    }
     match rows.as_slice() {
         [id] => Ok(*id),
         _ => Err(format!(
@@ -738,6 +752,28 @@ mod tests {
 
     fn parse(argv: &[&str]) -> Cli {
         Cli::try_parse_from(argv).unwrap()
+    }
+
+    #[test]
+    fn era_is_a_validated_run_setting() {
+        for era in openkart_runtime::Era::ALL {
+            for args in [
+                vec!["openkart", "--era", era.as_str()],
+                vec!["openkart", "run", "--era", era.as_str()],
+            ] {
+                let cli = parse(&args);
+                let run = match cli.command {
+                    Some(Command::Run(run)) => run,
+                    _ => cli.run,
+                };
+                assert_eq!(run.era, Some(era));
+                assert_eq!(serde_json::to_value(era).unwrap(), era.as_str());
+            }
+        }
+        assert!(Cli::try_parse_from(["openkart", "run", "--era", "unknown"]).is_err());
+        assert!(execute(parse(&["openkart", "--era", "modern", "run"]))
+            .unwrap_err()
+            .contains("--era"));
     }
 
     #[test]

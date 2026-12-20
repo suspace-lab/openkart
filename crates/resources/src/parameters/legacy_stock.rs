@@ -233,20 +233,34 @@ pub fn legacy_time_attack_fields(
     internal_id: &str,
     selector: u8,
 ) -> Result<Option<Map<String, Value>>> {
-    let result = match profile {
-        "p872" => p872_fields(id, internal_id, selector)?,
-        "p1141" | "p1616" | "p2626" => {
-            let index = usize::from(selector);
-            match profile {
-                "p1141" => legacy_stock()?.p1141.fields_for(id, internal_id, index),
-                "p1616" => legacy_stock()?.p1616.fields_for(id, internal_id, index),
-                "p2626" => p2626_stock()?.fields_for(id, internal_id, index),
-                _ => unreachable!(),
-            }
-        }
+    use super::Era;
+    let era = match profile {
+        "p872" => Era::Origin,
+        "p1141" => Era::Classic,
+        "p1616" => Era::EvolutionPlus,
+        "p2626" => Era::Adaptive,
         _ => return Err(format!("unknown legacy stock profile {profile:?}")),
     };
-    Ok(result)
+    stock_fields(era, id, internal_id, selector)
+}
+
+/// A missing historical row leaves the pack body and speed baseline intact.
+pub fn stock_fields(
+    era: super::Era,
+    id: u16,
+    internal_id: &str,
+    selector: u8,
+) -> Result<Option<Map<String, Value>>> {
+    use super::Era;
+    let index = usize::from(selector);
+    Ok(match era {
+        Era::Origin => p872_fields(id, internal_id, selector)?,
+        Era::Classic => legacy_stock()?.p1141.fields_for(id, internal_id, index),
+        Era::EvolutionPlus => legacy_stock()?.p1616.fields_for(id, internal_id, index),
+        Era::Adaptive => p2626_stock()?.fields_for(id, internal_id, index),
+        Era::Evolution | Era::Modern => None,
+        Era::Peak => return Err("resolve peak before looking up stock".into()),
+    })
 }
 
 #[cfg(test)]

@@ -3,6 +3,8 @@
 mod abilities_scores;
 mod catalog;
 mod enchant;
+mod era;
+pub use era::Era;
 mod exceed_stock;
 pub mod legacy_stock;
 mod progression_parts;
@@ -107,21 +109,15 @@ fn csv(input: &Value) -> Result<Value> {
 /// the standard camera, 4..5 the wide profile, 6..7 the adaptive profile, and
 /// 8..9 the extended profile.
 pub fn driving_camera_profile(grade: f64) -> Result<f64> {
-    if !grade.is_finite() || grade.fract() != 0. || !(0. ..=9.).contains(&grade) {
-        return Err(format!("unsupported driving camera grade {grade}"));
-    }
-    Ok(if grade <= 3. {
-        0.
-    } else if grade <= 5. {
-        1.
-    } else if grade <= 7. {
-        2.
-    } else {
-        3.
-    })
+    Ok(Era::Peak.resolve(grade)?.camera())
 }
 
 pub fn apply(operation: &str, input: &Value) -> Result<Value> {
+    apply_for_era(operation, input, Era::Peak)
+}
+
+/// Native callers may choose a driving era without changing the shared wire format.
+pub fn apply_for_era(operation: &str, input: &Value, selection: Era) -> Result<Value> {
     match operation {
         "equipmentCatalog" => crate::equipment::catalog::query(input),
         "prepareRaceLoadout" => {
@@ -257,7 +253,7 @@ pub fn apply(operation: &str, input: &Value) -> Result<Value> {
             };
             let grade = numeric(input, "engineGrade")?;
             let resource_version = input["resourceVersion"].as_str().unwrap_or("p3553");
-            let physics_params = apply(
+            let physics_params = apply_for_era(
                 "kartMapping",
                 &json!({
                     "parameters": spec,
@@ -266,6 +262,7 @@ pub fn apply(operation: &str, input: &Value) -> Result<Value> {
                     "drivingGrade": input["drivingGrade"].as_f64().unwrap_or(grade),
                     "resourceVersion": resource_version,
                 }),
+                selection,
             )?;
             let source = format!("pack-body+clean-room-baseline:{version}:{speed_type}");
             Ok(json!({
@@ -397,49 +394,58 @@ pub fn apply(operation: &str, input: &Value) -> Result<Value> {
             ] {
                 out[name] = p[name].clone()
             }
-            let draft_mapping = input["resourceVersion"].as_str();
-            if draft_mapping == Some("p3553")
-                || draft_mapping == Some("p2626") && (grade == 6. || grade == 7.)
-            {
+            let era = selection.resolve(driving_grade)?;
+            let wide = matches!(era, Era::Evolution | Era::EvolutionPlus);
+            let dual = matches!(era, Era::Adaptive | Era::Modern) && driving_grade >= 7.;
+            let instant = era == Era::Modern && driving_grade >= 8.;
+            let draft = match selection {
+                Era::Peak => match input["resourceVersion"].as_str() {
+                    Some("p3553") => true,
+                    Some("p2626") => matches!(grade, 6. | 7.),
+                    _ => false,
+                },
+                Era::Modern => true,
+                Era::Adaptive => matches!(grade, 6. | 7.),
+                _ => false,
+            };
+            if draft {
                 for name in ["draftMulAccelFactor", "draftTick", "teamBoosterTime"] {
                     out[name] = p[name].clone()
                 }
                 out["speedGaugeUsesDraftTick"] = (grade == 6. || grade == 7.).into();
             }
-            let input_profile = match input["inputProfile"].as_str() {
-                Some(profile @ ("default" | "p1141" | "p1141-later")) => profile,
-                Some(profile) => return Err(format!("unsupported input profile {profile:?}")),
-                None if driving_grade == 3. => "p1141",
-                None if driving_grade > 3. => "p1141-later",
-                None => "default",
+            let input_profile = match (selection, input["inputProfile"].as_str()) {
+                (Era::Peak, Some(profile @ ("default" | "p1141" | "p1141-later"))) => profile,
+                (Era::Peak, Some(profile)) => {
+                    return Err(format!("unsupported input profile {profile:?}"))
+                }
+                _ => era.input(),
             };
             out["inputProfile"] = input_profile.into();
-            out["drivingCameraProfile"] = driving_camera_profile(driving_grade)?.into();
-            out["p872Transform"] = (driving_grade <= 3.).into();
-            out["p872Physics"] = (driving_grade <= 3.).into();
+            out["drivingCameraProfile"] = era.camera().into();
+            out["p872Transform"] = era.classic_physics().into();
+            out["p872Physics"] = era.classic_physics().into();
             out["useDriftBooster"] = true.into();
-            out["airborneDriftRequest"] = (driving_grade != 4. && driving_grade != 5.).into();
-            out["hwContactEnabled"] = (driving_grade < 4. || driving_grade > 7.).into();
-            out["transformForceFollowsAnimation"] =
-                (driving_grade == 4. || driving_grade == 5.).into();
-            out["dualBoosterSpeedRecoveryRearm"] =
-                (driving_grade >= 7. && driving_grade <= 9.).into();
-            out["instantGaugeRechargeOnDepletion"] =
-                (driving_grade == 8. || driving_grade == 9.).into();
-            out["instantWallChargeGradual"] = (driving_grade == 8. || driving_grade == 9.).into();
+            out["airborneDriftRequest"] = (!wide).into();
+            out["hwContactEnabled"] = (!wide && era != Era::Adaptive).into();
+            out["transformForceFollowsAnimation"] = wide.into();
+            out["dualBoosterSpeedRecoveryRearm"] = dual.into();
+            out["instantGaugeRechargeOnDepletion"] = instant.into();
+            out["instantWallChargeGradual"] = instant.into();
             let spring = rounded(rounded(rounded(numeric(p, "mass")?) * 58.80000305175781) * 0.5);
             out["suspensionSpring"] = spring.into();
             out["suspensionPositiveDamping"] = 0.into();
             out["suspensionNegativeDamping"] = rounded(spring * 0.20000000298023224).into();
-            out["chargerEnabled"] = (grade == 9.).into();
-            out["dualBoosterEnabled"] = (driving_grade > 6.).into();
+            out["chargerEnabled"] =
+                (grade == 9. && (selection == Era::Peak || era == Era::Modern)).into();
+            out["dualBoosterEnabled"] = dual.into();
             let extended = p["useExtendedAfterBooster"]
                 .as_f64()
                 .is_some_and(|flag| flag != 0.);
             let more = p["useExtendedAfterBoosterMore"]
                 .as_f64()
                 .is_some_and(|flag| flag != 0.);
-            if driving_grade == 8. || driving_grade == 9. {
+            if era == Era::Modern {
                 out["itemRecoveryProfile"] = if more {
                     "p3563-more"
                 } else if extended {
@@ -448,10 +454,10 @@ pub fn apply(operation: &str, input: &Value) -> Result<Value> {
                     "p3563"
                 }
                 .into();
-            } else if driving_grade == 6. || driving_grade == 7. {
+            } else if era == Era::Adaptive {
                 out["itemRecoveryProfile"] =
                     if extended { "p2626-extended" } else { "p2626" }.into();
-            } else if driving_grade == 4. || driving_grade == 5. {
+            } else if wide {
                 out["itemRecoveryProfile"] =
                     if extended { "p1616-extended" } else { "p1616" }.into();
             }
@@ -705,6 +711,36 @@ pub fn apply(operation: &str, input: &Value) -> Result<Value> {
 #[cfg(test)]
 mod capability_gate_tests {
     use super::*;
+
+    #[test]
+    fn explicit_eras_select_controls_physics_and_lens_without_adding_hardware() {
+        let input = json!({
+            "parameters": {"mass": 100., "useTransformBooster": 0., "motorcycleType": 0.},
+            "engineGrade": 3., "resourceVersion":"p3553",
+        });
+        for (era, controls, lens, classic, animation) in [
+            (Era::Origin, "default", 0., true, false),
+            (Era::Classic, "p1141", 0., true, false),
+            (Era::Evolution, "p1141-later", 1., false, true),
+            (Era::EvolutionPlus, "p1141-later", 1., false, true),
+            (Era::Adaptive, "p1141-later", 2., false, false),
+            (Era::Modern, "p1141-later", 3., false, false),
+        ] {
+            let out = apply_for_era("kartMapping", &input, era).unwrap();
+            assert_eq!(out["inputProfile"], controls);
+            assert_eq!(out["drivingCameraProfile"], lens);
+            assert_eq!(out["p872Physics"], classic);
+            assert_eq!(out["p872Transform"], classic);
+            assert_eq!(out["transformForceFollowsAnimation"], animation);
+            assert_eq!(out["airborneDriftRequest"], !animation);
+            assert_eq!(out["dualBoosterEnabled"], false);
+            assert_eq!(out["chargerEnabled"], false);
+        }
+        assert_eq!(
+            apply("kartMapping", &input).unwrap(),
+            apply_for_era("kartMapping", &input, Era::Peak).unwrap()
+        );
+    }
 
     fn mapped(grade: f64, resource: &str, driving_grade: Option<f64>, extended: bool) -> Value {
         let input = json!({

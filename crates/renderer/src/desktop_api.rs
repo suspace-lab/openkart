@@ -1238,8 +1238,7 @@ impl HeadlessRaceHost {
     }
     pub fn race_audio_extract(&mut self, session: u32) -> Result<Vec<f64>, RuntimeError> {
         crate::simulation::validate(&self.world, session)?;
-        let input = crate::physics_observation::audio(&mut self.world)?;
-        Ok(crate::physics_observation::audio_words(&input))
+        Ok(crate::physics_observation::host_audio(&mut self.world)?)
     }
 
     pub fn recording_create(&mut self, ceiling: f64) -> Result<u32, RuntimeError> {

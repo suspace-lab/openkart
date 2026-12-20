@@ -90,22 +90,27 @@ fn ability(group: &Value, id: u16, title: Option<String>, limit: u16) -> Result<
 impl RacePack {
     pub fn tuning(&mut self, kart: &str, id: u16) -> Result<Tuning, String> {
         let catalog = self.equipment_catalog()?;
-        let item = catalog
-            .items(EquipmentSlot::Kart)?
-            .into_iter()
-            .find(|r| {
+        let rows = catalog.items(EquipmentSlot::Kart)?;
+        let matching = |id| {
+            rows.iter().find(|r| {
                 r.id == id
                     && r.internal
                         .as_deref()
                         .is_some_and(|s| s.eq_ignore_ascii_case(kart))
             })
-            .ok_or("selected kart row does not match model")?;
+        };
+        matching(id).ok_or("selected kart row does not match model")?;
+        let registered = self.registered_kart(kart)?;
+        let id = registered.map_or(id, |(id, _)| id);
+        let item = matching(id).ok_or("registered kart row does not match model")?;
         let client = self.prepared.as_mut().ok_or("race pack already consumed")?;
         let (path, _) = client.read_kart(kart)?;
         let root = path.rsplit_once('/').ok_or("invalid model path")?.0;
         let tree = load_kart_parameter_tree(client, root)?;
         let body = &tree["body"];
-        let grade = item.row.attr("engineGrade").and_then(|s| s.parse().ok());
+        let grade = registered
+            .map(|(_, grade)| grade)
+            .or_else(|| item.row.attr("engineGrade").and_then(|s| s.parse().ok()));
         let fixed = item
             .row
             .attr("defaultEnchant")

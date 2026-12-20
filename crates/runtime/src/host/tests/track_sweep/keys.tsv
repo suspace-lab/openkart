@@ -23,7 +23,7 @@ Relement/property/object/@type	接入	机关准入读取类型、碰撞、模型
 Relement/property/object/@velFactor	接入	机关准入读取类型、碰撞、模型参数或可见性
 Relement/property/press	接入	机关准入读取类型、碰撞、模型参数或可见性
 Relement/property/press100	接入	机关准入读取类型、碰撞、模型参数或可见性
-Relement/property/road/@sound	已知漏接	放置项的路面音覆盖未映射到碰撞三角形
+Relement/property/road/@sound	接入	按放置项映射动态碰撞三角形路面音
 Relement/property/scale/@value	接入	已准入的移动事件解析效果、重力、缩放或空间音频
 Relement/property/sound/@filename	接入	已准入的移动事件解析效果、重力、缩放或空间音频
 Relement/property/sound/@maxRadius	接入	已准入的移动事件解析效果、重力、缩放或空间音频
@@ -88,7 +88,7 @@ ToMovableObject/property/object/@type	接入	机关准入读取类型、碰撞�
 ToMovableObject/property/object/@velFactor	接入	机关准入读取类型、碰撞、模型参数或可见性
 ToMovableObject/property/press	接入	机关准入读取类型、碰撞、模型参数或可见性
 ToMovableObject/property/press100	接入	机关准入读取类型、碰撞、模型参数或可见性
-ToMovableObject/property/road/@sound	已知漏接	放置项的路面音覆盖未映射到碰撞三角形
+ToMovableObject/property/road/@sound	接入	按放置项映射动态碰撞三角形路面音
 ToMovableObject/property/scale/@value	接入	已准入的移动事件解析效果、重力、缩放或空间音频
 ToMovableObject/property/sound/@filename	接入	已准入的移动事件解析效果、重力、缩放或空间音频
 ToMovableObject/property/sound/@maxRadius	接入	已准入的移动事件解析效果、重力、缩放或空间音频

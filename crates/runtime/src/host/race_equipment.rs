@@ -529,13 +529,21 @@ pub(super) fn resolve_with_tables(
             localized: row_in(&local, kind, id)?,
         })
     };
+    // Validate the supplied selector before canonicalizing a localized alias.
+    // A reused number must never silently select a different model.
+    kart_identity(&item("kart", kart_item_id)?, kart, kart_item_id)?;
+    let registered = crate::assets::registered_kart([base, local], kart);
+    let kart_item_id = registered.map_or(kart_item_id, |(id, _, _)| id);
     let row = item("kart", kart_item_id)?;
     let internal_id = kart_identity(&row, kart, kart_item_id)?.to_owned();
-    let engine_grade: Option<u16> = row
-        .attr("engineGrade")
-        .map(str::parse)
-        .transpose()
-        .map_err(|_| "invalid kart engine grade")?;
+    let engine_grade = match registered {
+        Some((_, _, grade)) => Some(grade),
+        None => row
+            .attr("engineGrade")
+            .map(str::parse)
+            .transpose()
+            .map_err(|_| "invalid kart engine grade")?,
+    };
     let default_abilities = default_factory_abilities(&row)?;
     if !factory_abilities.is_empty()
         && (!default_abilities.is_empty() || !matches!(row.attr("enchant"), Some("true" | "1")))

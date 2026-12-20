@@ -1,0 +1,252 @@
+use super::*;
+use crate::{EquipmentItem, EquipmentSlot, Race, RaceEquipmentSelection, RaceOptions, Region};
+use openkart_renderer::HeadlessRaceHost;
+use std::path::PathBuf;
+
+#[test]
+fn graded_identity_is_not_rebound_by_a_display_overlay() {
+    let row = |id: &str, grade: &str| {
+        std::sync::Arc::new(json!({
+            "children":[{"name":"kart","attributes":[
+                {"name":"name","value":"sample"},
+                {"name":"id","value":id},
+                {"name":"engineGrade","value":grade}
+            ]}]
+        }))
+    };
+    for overlay in [row("10", "3"), row("20", "3")] {
+        let tables = [row("10", "4"), overlay];
+        assert_eq!(
+            crate::assets::registered_kart(tables.iter().map(AsRef::as_ref), "Sample"),
+            Some((10, "sample", 4))
+        );
+        assert_eq!(
+            item_identity_from_tables(&tables, "kart", "sample").unwrap(),
+            Some((10, "sample".into()))
+        );
+    }
+}
+
+fn pack() -> PathBuf {
+    PathBuf::from(std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap())
+}
+
+fn assembled(
+    kart: &str,
+    era: Era,
+    selection: Option<RaceEquipmentSelection>,
+) -> Result<(u16, BootstrappedRace, Vec<f64>, PathBuf), String> {
+    let mut options = RaceOptions::new(1);
+    options.era = era;
+    options.speed = SpeedGrade::S1;
+    let mut race = Race::load_with_equipment(
+        &pack(),
+        "pirate_I04",
+        kart,
+        "bazzi",
+        options,
+        Region::Cn,
+        selection,
+    )?;
+    let identity = race
+        .competition
+        .record_metadata()
+        .unwrap()
+        .kart_item_id
+        .unwrap();
+    assert_eq!(
+        race.summary_from_observation(crate::Outcome::TickLimit, &Default::default(), 0)
+            .kart_item_id,
+        Some(identity)
+    );
+    let client = &mut race.pack.take_client()?;
+    let mut host = HeadlessRaceHost::new();
+    let boot = race.bootstrap(
+        &mut host,
+        client,
+        race.visuals.as_ref().unwrap(),
+        0,
+        true,
+        None,
+    )?;
+    let words = host
+        .simulation_read(boot.session, 1, 0, 0, 0, 512)
+        .map_err(|e| e.to_string())?;
+    Ok((identity, boot, words, race.competition.path()?))
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn era_pack_stock_controls_camera_and_records() -> Result<(), String> {
+    let (id, _, modern, modern_path) = assembled("paragon3", Era::Modern, None)?;
+    let (_, _, classic, classic_path) = assembled("paragon3", Era::Classic, None)?;
+    let (_, _, peak, peak_path) = assembled("paragon3", Era::Peak, None)?;
+    assert_ne!(peak_path, modern_path);
+    assert_ne!(peak_path, classic_path);
+    assert_ne!(modern_path, classic_path);
+    assert_eq!(peak, classic);
+    let historical =
+        parameters::legacy_stock::stock_fields(Era::Classic, id, "paragon3", 0)?.unwrap();
+    let mut client = Client::open_race(pack(), Region::Cn)?;
+    let body = load_kart_parameter_tree(&mut client, "kart_/paragon3")?;
+    let current = parameters::apply(
+        "staticDriverParameters",
+        &json!({
+            "parameters":body, "engineGrade":3, "version":"cn", "speedType":0, "p3563Launcher":true
+        }),
+    )?;
+    for (index, field) in [
+        (72, "forwardAccel"),
+        (73, "dragFactor"),
+        (312, "startBoosterTimeSpeed"),
+    ] {
+        assert_eq!(
+            modern[index] as f32,
+            current["spec"][field].as_f64().unwrap() as f32,
+            "{field}"
+        );
+        assert_eq!(
+            classic[index] as f32,
+            historical[field].as_f64().unwrap() as f32,
+            "{field}"
+        );
+        assert_ne!(modern[index], classic[index]);
+        eprintln!(
+            "{field} modern={} classic={}",
+            modern[index] as f32, classic[index] as f32
+        );
+    }
+    assert_eq!((classic[340], classic[342], classic[348]), (1., 1., 0.));
+    assert_eq!((modern[340], modern[342], modern[348]), (0., 0., 3.));
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn era_pack_equipment_preserves_identity_and_grid() -> Result<(), String> {
+    let mut client = Client::open_race(pack(), Region::Cn)?;
+    let catalog = crate::host::cosmetics::equipment_catalog(&mut client)?;
+    let paint = catalog.items(EquipmentSlot::Color)?[0].id;
+    for (kart, alias) in [("g3700", 567), ("vulture", 639)] {
+        let (id, stock, words, _) = assembled(kart, Era::Peak, None)?;
+        let base = crate::host::race_equipment::item_table(&mut client, false)?.unwrap();
+        let row = crate::assets::kart_in_table(&base, kart).unwrap();
+        assert_eq!(id, table_attr(row, "id").unwrap().parse::<u16>().unwrap());
+        assert_eq!(
+            stock.engine_grade,
+            table_attr(row, "engineGrade")
+                .unwrap()
+                .parse::<u16>()
+                .unwrap()
+        );
+        for color_id in [None, Some(EquipmentItem::Id(paint))] {
+            let selection = RaceEquipmentSelection {
+                kart_item_id: Some(alias),
+                color_id,
+                ..Default::default()
+            };
+            let (actual_id, boot, actual, _) = assembled(kart, Era::Peak, Some(selection))?;
+            assert_eq!(actual_id, id);
+            assert_eq!(boot.engine_grade, stock.engine_grade);
+            assert_eq!(boot.driving_grade, stock.driving_grade);
+            assert_eq!(boot.spawn_position, stock.spawn_position);
+            assert_eq!(actual, words, "{kart}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn era_pack_placement_sound_is_bound_to_obstacle_handle() -> Result<(), String> {
+    let mut client = Client::open_race(pack(), Region::Cn)?;
+    let graph = openkart_resources::parse_track(&client.read_track("pirate_I04")?.bytes)?;
+    let features =
+        track_admission::runtime_features_for_track(&graph, "time-attack", "track_/pirate_I04")?;
+    let rows = features["obstacles"].as_array().unwrap();
+    let (index, row) = rows
+        .iter()
+        .enumerate()
+        .find(|(_, row)| row["roadSound"].is_string())
+        .unwrap();
+    assert!(!row["admission"]["bindings"].as_array().unwrap().is_empty());
+    let (_, boot, _, _) = assembled("paragon3", Era::Peak, None)?;
+    let sounds = &boot.road_sounds[boot.road_sounds.len() - rows.len()..];
+    assert_eq!(sounds[index].as_deref(), row["roadSound"].as_str());
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn era_pack_stock_rows_are_scoped_to_the_selected_channels() -> Result<(), String> {
+    let mut client = Client::open_race(pack(), Region::Cn)?;
+    let version = client.resource_version()?;
+    let mut configure = |kart: &str, speed, era, mode| {
+        let (meta, identity, grade, driving) =
+            race_kart_identity(&mut client, kart, version, None)?;
+        let config = configure_race_kart(
+            &mut client,
+            &format!("kart_/{kart}"),
+            speed,
+            era,
+            mode,
+            version,
+            true,
+            grade,
+            &driving,
+            identity.as_ref(),
+            None,
+            None,
+            &Default::default(),
+            meta.animation_type,
+            meta.hide_character,
+            meta.fixed_plate_id,
+        )?;
+        Ok::<_, String>((identity.unwrap().0, config.spec))
+    };
+    for (kart, era) in [
+        ("paragon3", Era::Classic),
+        ("monster10", Era::Classic),
+        ("volt_ht", Era::EvolutionPlus),
+    ] {
+        for speed in [
+            SpeedGrade::S1,
+            SpeedGrade::S2,
+            SpeedGrade::S3,
+            SpeedGrade::Standard,
+        ] {
+            let (id, historical) = configure(kart, speed, era, RaceMode::TimeAttack)?;
+            let (_, current) = configure(kart, speed, Era::Modern, RaceMode::TimeAttack)?;
+            let (_, peak) = configure(kart, speed, Era::Peak, RaceMode::TimeAttack)?;
+            assert_eq!(peak, historical, "{kart} {speed:?}");
+            if speed == SpeedGrade::Standard {
+                assert_eq!(historical, current);
+            } else {
+                let row =
+                    parameters::legacy_stock::stock_fields(era, id, kart, speed.speed_type())?
+                        .unwrap();
+                assert_eq!(historical["dragFactor"], row["dragFactor"]);
+                assert_ne!(historical["dragFactor"], current["dragFactor"]);
+            }
+        }
+    }
+    let (_, timed) = configure(
+        "keraunosXUN",
+        SpeedGrade::Standard,
+        Era::Modern,
+        RaceMode::TimeAttack,
+    )?;
+    let (_, infinite) = configure(
+        "keraunosXUN",
+        SpeedGrade::Infinite,
+        Era::Modern,
+        RaceMode::InfiniteBoost,
+    )?;
+    assert_eq!(timed["useExtendedAfterBoosterMore"], 0.);
+    assert_eq!(infinite["useExtendedAfterBoosterMore"], 1.);
+    assert!(
+        timed["wallCollGaugeMinVelBound"].as_f64().unwrap()
+            > infinite["wallCollGaugeMinVelBound"].as_f64().unwrap()
+    );
+    Ok(())
+}

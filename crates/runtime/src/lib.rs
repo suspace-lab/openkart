@@ -19,6 +19,7 @@ pub use openkart_race_hud::display_filter::DisplayFilter;
 pub use openkart_resources::equipment::{
     catalog::EquipmentSlot, EquipmentItem, ExceedSelection, RaceEquipmentSelection,
 };
+pub use openkart_resources::parameters::Era;
 pub use options::{
     AntialiasingMode, AudioConfig, GhostMode, GhostStatus, RaceMode, Region, SpeedGrade,
     DEFAULT_BGM_VOLUME, DEFAULT_FX_VOLUME,
@@ -92,6 +93,16 @@ impl RacePack {
             },
             catalog,
         ))
+    }
+
+    /// The graded vehicle row shared by stock and equipment assembly.
+    pub fn registered_kart(&mut self, kart: &str) -> Result<Option<(u16, u16)>, String> {
+        let client = self.prepared.as_mut().ok_or("race pack already consumed")?;
+        let tables = discovery::item_table_roots(client);
+        Ok(
+            assets::registered_kart(tables.iter().map(AsRef::as_ref), kart)
+                .map(|(id, _, grade)| (id, grade)),
+        )
     }
 
     /// Look up CLI equipment selectors using the same client as race loading.
@@ -170,6 +181,7 @@ pub struct Race {
     ids: [String; 3],
     laps: u32,
     speed: SpeedGrade,
+    era: Era,
     mode: RaceMode,
     ghost: GhostStatus,
     refresh_best: bool,
@@ -205,6 +217,7 @@ pub(crate) struct VisualAssets {
 pub struct RaceOptions {
     pub laps: u32,
     pub speed: SpeedGrade,
+    pub era: Era,
     pub mode: RaceMode,
     pub ghost: GhostMode,
 }
@@ -214,6 +227,7 @@ impl RaceOptions {
         Self {
             laps,
             speed: SpeedGrade::Standard,
+            era: Era::Peak,
             mode: RaceMode::TimeAttack,
             ghost: GhostMode::Off,
         }
@@ -306,6 +320,7 @@ pub struct Summary {
     pub velocity: [f64; 3],
     pub distance: f64,
     pub speed: String,
+    pub era: Era,
     pub mode: String,
     pub ghost: String,
     pub ghost_status: String,
@@ -543,10 +558,15 @@ impl Race {
         };
         let mut layout = client.resource_version()?.to_owned();
         let selector = options.speed.speed_type();
-        let p872_stock_speed = layout == "p872" && (1..=4).contains(&selector);
+        let p872_stock_speed = matches!(options.era, Era::Peak | Era::Origin)
+            && layout == "p872"
+            && matches!(
+                options.speed,
+                SpeedGrade::Beginner | SpeedGrade::L3 | SpeedGrade::L2 | SpeedGrade::L1
+            );
         if p872_stock_path.is_some() && !p872_stock_speed {
             return Err(
-                "--p872-stock requires a P872 pack and beginner, l3, l2 or l1 speed".into(),
+                "--p872-stock requires peak or origin, a P872 pack and beginner, l3, l2 or l1 speed".into(),
             );
         }
         let identity = if p872_stock_speed {
@@ -697,6 +717,12 @@ impl Race {
                 .unwrap_or_default(),
             garage,
         };
+        // Keep existing peak records readable. Explicit eras compete separately,
+        // including when a particular kart happens to use identical stock.
+        if options.era != Era::Peak {
+            layout.push_str("-era-");
+            layout.push_str(options.era.as_str());
+        }
         let competition = host::ghost::CompetitionIdentity::new(
             &layout,
             track,
@@ -868,6 +894,7 @@ impl Race {
             ids: [track, kart, character].map(str::to_owned),
             laps,
             speed: options.speed,
+            era: options.era,
             mode: options.mode,
             ghost,
             refresh_best,
@@ -953,6 +980,7 @@ impl Race {
             visuals.kart.root(),
             self.laps,
             self.speed,
+            self.era,
             self.mode,
             start_slot,
             skip_intro,
@@ -1186,7 +1214,10 @@ impl Race {
             outcome,
             track: self.ids[0].clone(),
             kart: self.ids[1].clone(),
-            kart_item_id: self.equipment.as_ref().map(|equipment| equipment.item_id),
+            kart_item_id: self
+                .competition
+                .record_metadata()
+                .and_then(|row| row.kart_item_id),
             character: self.ids[2].clone(),
             laps: self.laps,
             ticks,
@@ -1201,6 +1232,7 @@ impl Race {
             velocity: obs.velocity,
             distance: obs.continuous_distance,
             speed: self.speed.as_str().to_owned(),
+            era: self.era,
             mode: self.mode.as_str().to_owned(),
             ghost: self.ghost.mode.clone(),
             ghost_status: self.ghost.status.clone(),
@@ -1267,6 +1299,7 @@ mod tests {
             velocity: [0.; 3],
             distance: 0.,
             speed: "standard".into(),
+            era: Era::Peak,
             mode: "time-attack".into(),
             ghost: "off".into(),
             ghost_status: "saved new best record and ghost".into(),

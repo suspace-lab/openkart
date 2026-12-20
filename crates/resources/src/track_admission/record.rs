@@ -70,6 +70,7 @@ pub(super) struct ParsedProperty<'a> {
     pub(super) only_item: bool,
     pub(super) model: Option<&'a str>,
     pub(super) size: Option<&'a str>,
+    pub(super) road_sound: Option<&'a str>,
     pub(super) vel_factor: Option<&'a str>,
     sound: bool,
 }
@@ -102,6 +103,15 @@ impl<'a> ParsedProperty<'a> {
                 model: attr("model").map(cstr),
                 size: attr("size").map(cstr),
                 vel_factor: attr("velFactor"),
+                road_sound: xml
+                    .source
+                    .children
+                    .iter()
+                    .filter(|node| cstr(&node.name) == "road")
+                    .flat_map(|node| &node.attributes)
+                    .find(|attr| cstr(&attr.name) == "sound")
+                    .map(|attr| cstr(&attr.value).trim())
+                    .filter(|name| !name.is_empty()),
                 sound: false,
             });
         }
