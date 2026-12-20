@@ -755,11 +755,6 @@ impl Race {
         if !reuse {
             client.release_item_tables();
         }
-        let garage = equipment
-            .as_ref()
-            .map(|equipment| serde_json::to_value(&equipment.build))
-            .transpose()
-            .map_err(|err| format!("cannot serialize race garage metadata: {err}"))?;
         let color = cosmetics.color.map(u32::from);
         let selected_paint = color
             .map(|id| {
@@ -785,7 +780,6 @@ impl Race {
                 .as_ref()
                 .map(|equipment| equipment.build.factory_abilities.clone())
                 .unwrap_or_default(),
-            garage,
             ..Default::default()
         };
         let (can_read, can_write, root) = match &pack.records {
@@ -1438,6 +1432,8 @@ mod tests {
         }
         assert!(session.last.finished);
         let settlement = session::Settlement::new(&race, &session.last, false);
+        let event = serde_json::to_string(&session::Event::Settled(settlement.clone())).unwrap();
+        assert!(event.len() < 2048 && !event.contains("garage"));
         let meta = settlement.race_metadata.unwrap();
         assert!(
             meta.performance_modified && meta.equipment.as_ref().unwrap().flying_pet_id.is_some()
@@ -1496,7 +1492,7 @@ mod tests {
                 kart_item_id: Some(107),
                 character: "bazzi".into(),
                 factory_abilities: vec![11],
-                garage: Some(serde_json::json!({"progression":{"level":3}})),
+                performance_modified: true,
                 ..Default::default()
             }),
             position: [0.; 3],
@@ -1509,7 +1505,10 @@ mod tests {
             ghost_status: "saved new best record and ghost".into(),
             physics_source: None,
         };
-        let value = serde_json::to_value(summary).unwrap();
+        let bytes = serde_json::to_vec(&summary).unwrap();
+        assert!(bytes.len() < 2048);
+        let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert!(value["best_metadata"].get("garage").is_none());
         assert_eq!(value["best_ms"], 12_345);
         assert_eq!(value["new_record"], true);
         assert_eq!(value["best_metadata"]["factoryAbilities"][0], 11);

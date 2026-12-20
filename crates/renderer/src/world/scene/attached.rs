@@ -214,6 +214,26 @@ pub(super) fn after_actors(
             }
             model.instance.sources[row.source].visible =
                 scenes.actor(model.instance.actors[row.actor])?.visible[row.node];
+            if let Some(start) = scenes.actor(model.instance.actors[row.actor])?
+                .flying_pet_effect(row.node)
+            {
+                model.instance.sources[row.source].visible &= start.is_some();
+                let previous = model.instance.sources[row.source].placement_started_at;
+                if let Some(time) = start.filter(|time| Some(*time) != previous) {
+                    restart_source_columns(
+                        &model.instance.sources,
+                        &mut model.instance.geometries,
+                        &mut model.instance.materials,
+                        &model.instance.animations,
+                        &mut model.instance.controllers,
+                        &mut model.instance.morphs,
+                        scenes,
+                        row.source,
+                        time,
+                    )?;
+                }
+                model.instance.sources[row.source].placement_started_at = start;
+            }
         }
     }
     Ok(())

@@ -32,7 +32,7 @@ one. Catalog IDs and names are pack-relative.
 | `plantParts` | object with optional `engine`, `handle`, `wheel`, `booster` item selectors | The older four performance slots. Uses `tuneEnginePatch` (43), `tuneHandle` (44), `tuneWheel` (45), and `tuneSupportKit` (46). Requires engine grade 0–6 and authored Time Attack definitions; it cannot be combined with modern X/V1 or Xun garage parts. The older Plant environment-map selector and P2626 explicit-build path are unavailable. |
 | `xunProgression` | object `{level, research, skills}` | Grade-9 speed karts only. Both `level` and `research` are `u8` values within the supported ranges. See `tune show` for budgets. `skills` contains three `{id, points}` objects. Nonzero skill IDs must be unique, ID 0 requires 0 points, and the total must fit the level budget. A skill also has to belong to an open research row. |
 | `exceed` | object `{upgradeLevel, change}` | `upgradeLevel` is integer `u8` and must be 5. `change` is `{typeId, fields}` where `typeId` is integer `u8` and `fields` contains exactly the 21 non-negative finite numeric values listed below. Requires a compatible grade-9 speed kart, an Exceed type and rules in the local pack, and an eligible catalog row. When `xunProgression` is supplied, its level must match `upgradeLevel`. |
-| `petId`, `flyingPetId` | item selector | Select independent ordinary pet (category 21) and flying-pet (category 52) rows. Both use the explicit-build path and require `kartItemId`. An ordinary pet adds the rider attachment model. A flying pet also needs its localized parameter definition; its physics deltas are applied to the local driver. |
+| `petId`, `flyingPetId` | item selector | Select independent ordinary pet (category 21) and flying-pet (category 52) rows. Both use the explicit-build path and require `kartItemId`. An ordinary pet adds the rider attachment model. A flying pet also needs its localized parameter definition; its physics deltas are applied to the local driver. The desktop starting model disappears with its launch effect at countdown 2 and returns on Retry. |
 | `colorId`, `plateId`, `decalId`, `uniformId` | item selector | Select the authored palette, plate, kart decal, or rider costume. `colorId` applies to the kart and rider. A plate row must honor the kart's fixed plate restriction. |
 | `goggleId`, `headBandId`, `headPhoneId`, `handGearLId`, `balloonId`, `auraId` | item selector | Select authored rider or vehicle-mounted decorations. |
 | `ridColorId`, `specialKitId`, `rpLucciBonusId` | item selector | These rows can be listed, but desktop solo races reject them because their consumers are outside the current solo race path. |
@@ -114,7 +114,7 @@ override for the rider palette. It overrides profile `riderColor` and leaves the
 
 Performance upgrades, parts and flying pets can save a PB and ghost under
 the same competition key as stock vehicles. The PB and ghost carry the
-equipment selection, resolved garage data and `performanceModified` flag.
+equipment selection, factory abilities and `performanceModified` flag.
 Cosmetics alone leave that flag false. Use `--ghost best` for local playback.
 An explicit KSV challenge disables PB saving. Use `--records off` to disable
 local record access or `--records-dir DIR` for separate storage.

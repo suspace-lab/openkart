@@ -35,6 +35,7 @@ pub enum DriverDecorationSlot {
     Balloon,
     Aura,
     OpeningParticle,
+    FlyingPetLaunch,
 }
 
 pub struct DriverDecorationScene {
@@ -660,8 +661,15 @@ impl BevyRenderer {
             config["balloons"] = serde_json::json!([[owner, anchor, swing, geometry, scene]]);
             wire = Some((source, anchor));
         }
+        let launch = mounts.iter()
+            .find(|mount| mount.decoration.slot == DriverDecorationSlot::FlyingPetLaunch)
+            .map(|mount| mount.node as usize);
         let decoration_sources = self.map_driver_decoration_sources(view, mounts, wire)?;
         let actor = self.map_raw_actor(view, &handles, &skeleton, &config.to_string())?;
+        if let Some(node) = launch {
+            world_scene::actor_mut(&mut *self.main_world()?, view, actor as usize)?
+                .bind_flying_pet_launch(node);
+        }
         if !decoration_sources.is_empty() {
             let mut rows = vec![u32::MAX];
             for [source, node, owner, slot, flags] in decoration_sources {
@@ -717,6 +725,17 @@ impl BevyRenderer {
             .owned_effects
             .push(owner);
         Ok((owner, geometry, source))
+    }
+
+    pub fn update_flying_pet(
+        &mut self,
+        view: u32,
+        clock: openkart_resources::parameters::RacePetClock,
+        time: u32,
+    ) -> Result<(), RuntimeError> {
+        world_scene::actor_mut(&mut *self.main_world()?, view, 0)?
+            .update_flying_pet(clock, time);
+        Ok(())
     }
 
     pub fn update_opening_particles(

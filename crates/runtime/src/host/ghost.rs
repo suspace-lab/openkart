@@ -108,7 +108,7 @@ pub struct RecordMetadata {
     pub kart_paint_id: Option<u32>,
     pub character_color_id: Option<u32>,
     pub factory_abilities: Vec<u16>,
-    pub garage: Option<Value>,
+    // Ignore legacy `garage` on read. The resolved build contains private pack tables.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub equipment: Option<Box<crate::RaceEquipmentSelection>>,
     pub performance_modified: bool,
@@ -2023,7 +2023,10 @@ mod tests {
             kart_paint_id: Some(3),
             character_color_id: Some(8),
             factory_abilities: vec![11, 29],
-            garage: Some(json!({"xV1Parts":{"engine":1},"progression":{"level":3}})),
+            equipment: Some(Box::new(serde_json::from_value(json!({
+                "flyingPetId": 7, "xunParts": {"engine": 8}
+            })).unwrap())),
+            performance_modified: true,
             ..RecordMetadata::default()
         };
         let identity = competition().with_record_metadata(metadata.clone());
@@ -2052,6 +2055,17 @@ mod tests {
             best_time_ms: 700_000,
             metadata: metadata.clone(),
         };
+        let mut legacy = serde_json::to_value(&first).unwrap();
+        legacy["metadata"]["garage"] = json!({"xunProgression":{"tuning":{
+            "name":"kart12TuningData", "text":"x".repeat(100_000), "attributes":{}, "children":[]
+        }}});
+        let restored: StoredRecord = serde_json::from_value(legacy).unwrap();
+        let compact = serde_json::to_string(&restored).unwrap();
+        assert!(compact.len() < 1024);
+        for key in ["garage", "kart12TuningData", "text", "attributes", "children"] {
+            assert!(!compact.contains(key));
+        }
+        assert_eq!(restored.metadata, metadata);
         assert!(compare_record_and_replace(&identity, temp.path(), &first).unwrap());
         let loaded = identity
             .load_best_record_in(temp.path())

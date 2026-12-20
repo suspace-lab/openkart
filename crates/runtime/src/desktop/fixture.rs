@@ -1,6 +1,6 @@
 //! Scripted motion and effect tests. Only built for the dedicated fixture entry.
 use super::*;
-use crate::TICK_MS;
+use crate::{host::TimedInputEdge, session::live::ACTION_SLOTS, TICK_MS};
 fn parse_capture_range(value: &str) -> Option<(u32, u32)> {
     let value = value.trim();
     if value.is_empty() {

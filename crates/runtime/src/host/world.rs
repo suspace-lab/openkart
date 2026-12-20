@@ -385,6 +385,7 @@ pub struct WorldScene {
     frame_evidence: Option<serde_json::Value>,
     ghost: Vec<WorldGhost>,
     has_opening_particle: bool,
+    has_flying_pet: bool,
     pet: Option<super::race_pet::OrdinaryPet>,
     hud: HudRenderer,
 }
@@ -999,10 +1000,15 @@ impl WorldScene {
                     slot: openkart_renderer::DriverDecorationSlot::OpeningParticle,
                     paths: vec![path.to_owned()],
                 });
+        let launch = flying.as_ref().map(|_| super::cosmetics::RiderDecoration {
+            slot: openkart_renderer::DriverDecorationSlot::FlyingPetLaunch,
+            paths: vec!["flyingPet_/common/firedFx.1s".into()],
+        });
         let decorations = visuals
             .decorations
             .iter()
             .chain(opening.iter())
+            .chain(launch.iter())
             .map(|decoration| {
                 let scenes = decoration
                     .paths
@@ -1443,6 +1449,7 @@ impl WorldScene {
             frame_evidence: None,
             ghost: world_ghost,
             has_opening_particle: opening.is_some(),
+            has_flying_pet: launch.is_some(),
             pet: pet.map(|pet| pet.presentation),
             hud,
         })
@@ -1581,6 +1588,13 @@ impl WorldScene {
         }
         if let Some(pet) = &mut self.pet {
             pet.prepare(frame.pet_clock(obs.revision.generation, obs.countdown_step))?;
+        }
+        if self.has_flying_pet {
+            renderer.update_flying_pet(
+                self.view,
+                frame.pet_clock(obs.revision.generation, obs.countdown_step),
+                frame.world_time_ms(0.) as u32,
+            )?;
         }
         if self.has_opening_particle {
             renderer.update_opening_particles(

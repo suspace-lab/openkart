@@ -7,7 +7,7 @@ use crate::{
 use openkart_race_hud::presentation::{PauseCommand, PauseIntent};
 use openkart_renderer::BevyRenderer;
 use std::collections::HashSet;
-const ACTION_SLOTS: [u32; 8] = [
+pub(crate) const ACTION_SLOTS: [u32; 8] = [
     action::LEFT,
     action::RIGHT,
     action::FORWARD,
