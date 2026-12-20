@@ -214,7 +214,20 @@ pub(crate) fn persist(
     }
     tmp.as_file().sync_all()?;
     if permissions.is_some() {
+        #[cfg(not(windows))]
         tmp.persist(path)?;
+        #[cfg(windows)]
+        {
+            // The target must stay open and locked through replacement. Unlike
+            // tempfile's MoveFileExW, std retries with FileRenameInfoEx when
+            // the open destination denies replacement. Clear the temporary
+            // attribute first and clean up the staging file on failure.
+            let (_file, staged) = tmp.keep()?;
+            if let Err(error) = fs::rename(&staged, path) {
+                let _ = fs::remove_file(staged);
+                return Err(error);
+            }
+        }
     } else {
         tmp.persist_noclobber(path)?;
     }
@@ -424,6 +437,24 @@ pub(super) fn execute(command: Api) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replacement_succeeds_while_the_original_is_locked() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("player");
+        fs::write(&path, b"before").unwrap();
+        let original = fs::File::open(&path).unwrap();
+        original.try_lock().unwrap();
+        persist(
+            &path,
+            b"after",
+            Some(original.metadata().unwrap().permissions()),
+        )
+        .unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"after");
+        assert_eq!(bounded(&original, PROFILE).unwrap(), b"before");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
 
     #[test]
     fn reread_under_lock_rejects_an_intervening_edit_even_for_a_noop() {
