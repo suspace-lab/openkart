@@ -2,7 +2,11 @@
 //! display-name resolution, and native/headless race execution.
 pub mod config;
 mod params;
+mod profile;
 mod search;
+mod tune;
+
+use profile::{Profile, Share};
 
 use clap::{Args, Parser, Subcommand};
 use config::{
@@ -42,6 +46,13 @@ pub struct Cli {
 pub enum Command {
     /// Run a race from the local pack
     Run(RunArgs),
+    /// Discover vehicle upgrades and edit a player profile
+    Tune(tune::TuneArgs),
+    /// Manage player profiles and preflight a race
+    Profile {
+        #[command(subcommand)]
+        command: profile::ProfileCommand,
+    },
     /// List assets and cosmetic equipment in the local pack
     List {
         /// Pack resource locale (auto, cn, kr, tw, en, zz)
@@ -59,6 +70,18 @@ pub enum Command {
 
 #[derive(Debug, Args)]
 pub struct RunArgs {
+    /// Use this player profile instead of the configured profile
+    #[arg(long, conflicts_with_all=["share","no_profile"])]
+    pub profile: Option<PathBuf>,
+    /// Ignore the configured profile
+    #[arg(long, conflicts_with = "share")]
+    pub no_profile: bool,
+    /// Ignore YAML loadout.default and loadout.byKart
+    #[arg(long)]
+    pub no_loadout_defaults: bool,
+    /// Launch a shared race using your own client and local settings
+    #[arg(long, value_name = "TOKEN")]
+    pub share: Option<String>,
     /// Local Data directory containing aaa.pk and its archives
     #[arg(long, value_name = "PATH")]
     pub client: Option<PathBuf>,
@@ -221,6 +244,9 @@ pub enum ConfigCommand {
 
 #[derive(Debug, Args)]
 pub struct ConfigInitArgs {
+    /// Default player profile JSON
+    #[arg(long)]
+    pub profile: Option<PathBuf>,
     /// Local Data directory containing aaa.pk and its archives
     #[arg(long, value_name = "PATH")]
     pub client: PathBuf,
@@ -272,10 +298,12 @@ pub fn execute(cli: Cli) -> Result<(), String> {
         run,
     } = cli;
     match command {
-        Some(Command::Run(args)) => run_race(config_path.as_deref(), args),
+        Some(Command::Run(args)) => run_race(config_path.as_deref(), args, false),
+        Some(Command::Tune(args)) => tune::execute(config_path.as_deref(), args),
+        Some(Command::Profile { command }) => profile::execute(config_path.as_deref(), command),
         Some(Command::List { kind, region }) => run_list(config_path.as_deref(), &kind, region),
         Some(Command::Config { command }) => run_config(config_path.as_deref(), command),
-        None => run_race(config_path.as_deref(), run),
+        None => run_race(config_path.as_deref(), run, false),
     }
 }
 
@@ -298,6 +326,7 @@ fn run_config(config_flag: Option<&Path>, command: ConfigCommand) -> Result<(), 
         }
         ConfigCommand::Init(args) => {
             let options = InitOptions {
+                profile: args.profile,
                 client: args.client,
                 region: args.region,
                 track: args.track,
@@ -374,12 +403,13 @@ fn render_list(entries: &[&AssetEntry]) -> String {
     out
 }
 
-fn run_race(config_flag: Option<&Path>, mut args: RunArgs) -> Result<(), String> {
+fn run_race(config_flag: Option<&Path>, mut args: RunArgs, check: bool) -> Result<(), String> {
     if args.ticks.is_some() && !args.headless {
         return Err("--ticks requires --headless".into());
     }
     let config_path = active_config_path(config_flag)?;
-    let resolved = ResolvedConfig::load(&config_path)?;
+    let mut resolved = ResolvedConfig::load(&config_path)?;
+    let profile = Profile::prepare(&mut args, &mut resolved)?;
     let fullscreen = if args.fullscreen {
         Some(true)
     } else if args.windowed {
@@ -413,7 +443,30 @@ fn run_race(config_flag: Option<&Path>, mut args: RunArgs) -> Result<(), String>
     let prepared = params::prepare(&config_path, &client, &mut request, &mut args)?;
     let summary = if args.headless {
         let mut progress = |_: &str| {};
-        let race = load_race(prepared, &request, &resolved, &args, mode, &mut progress)?;
+        let (race, share) = load_race(
+            prepared,
+            &request,
+            &resolved,
+            &args,
+            profile,
+            mode,
+            &mut progress,
+        )?;
+        if check {
+            let reason = race.recording_disabled_reason().map(str::to_owned);
+            race.into_headless_session()?;
+            println!(
+                "{}",
+                serde_json::json!({
+                    "race":share,
+                    "officialPb":reason.is_none(),
+                    "pbDisabledReason":reason,
+                    "requiresGhostOff":share.profile.equipment.uses_explicit_build(),
+                    "command":share.command()?
+                })
+            );
+            return Ok(());
+        }
         race.run_headless(args.ticks.unwrap_or(300))?
     } else {
         let controls = request.controls.active_bindings()?;
@@ -436,7 +489,11 @@ fn run_race(config_flag: Option<&Path>, mut args: RunArgs) -> Result<(), String>
         };
         let screenshot = args.screenshot.clone();
         let loader = move |progress: &mut dyn FnMut(&str)| {
-            load_race(prepared, &request, &resolved, &args, mode, progress)
+            let (mut race, share) = load_race(
+                prepared, &request, &resolved, &args, profile, mode, progress,
+            )?;
+            race.set_share_command(share.command()?);
+            Ok(race)
         };
         Race::run_desktop_with_loader(options, screenshot, loader)?
     };
@@ -452,21 +509,17 @@ fn load_race(
     request: &config::RunRequest,
     resolved: &ResolvedConfig,
     args: &RunArgs,
+    profile: Option<Profile>,
     mode: RaceMode,
     progress: &mut dyn FnMut(&str),
-) -> Result<Race, String> {
+) -> Result<(Race, Share), String> {
     let client = request.client.as_deref().ok_or_else(no_client_error)?;
-    let (pack, catalog) = match prepared {
+    let (mut pack, catalog) = match prepared {
         Some(pair) => pair,
         None => RacePack::discover(client, request.region, progress)
             .map_err(|err| format!("cannot read local pack {}: {err}", client.display()))?,
     };
-    let track = select_asset(
-        &catalog,
-        AssetKind::Track,
-        request.track.as_deref(),
-        client,
-    )?;
+    let track = select_asset(&catalog, AssetKind::Track, request.track.as_deref(), client)?;
     let per_race = args
         .race_equipment
         .as_ref()
@@ -477,30 +530,72 @@ fn load_race(
         })
         .transpose()?
         .unwrap_or_default();
+    let strict = profile.is_some();
+    let empty = Profile::default();
+    let player = profile.as_ref().unwrap_or(&empty);
     let configured_kart = resolved
         .loadout
         .as_ref()
-        .and_then(|loadout| loadout.default.kart_item_id);
-    let kart = match (
-        args.kart.as_ref(),
-        per_race.kart_item_id.or(configured_kart),
-    ) {
+        .and_then(|l| l.default.kart_item_id);
+    let row = per_race
+        .kart_item_id
+        .or(player.equipment.kart_item_id)
+        .or_else(|| player.kart.is_none().then_some(configured_kart).flatten());
+    let kart = match (args.kart.as_ref(), row) {
         (None, Some(id)) => catalog.resolve_item(AssetKind::Kart, &EquipmentItem::Id(id))?,
-        _ => select_asset(&catalog, AssetKind::Kart, request.kart.as_deref(), client)?,
+        _ => select_required(
+            &catalog,
+            AssetKind::Kart,
+            request.kart.as_deref(),
+            client,
+            strict,
+        )?,
     };
-    let mut equipment = race_loadout(&resolved, &args, &kart, per_race)?;
+    if args.kart.is_none()
+        && per_race.kart_item_id.is_none()
+        && player.equipment.kart_item_id.is_some()
+    {
+        if let Some(model) = &player.kart {
+            if catalog.resolve(AssetKind::Kart, model)? != kart {
+                return Err("profile kart and equipment.kartItemId disagree".into());
+            }
+        }
+    }
+    let legacy_character = per_race.character_id.is_some();
+    let legacy_row = per_race.kart_item_id.is_some();
+    let mut equipment = race_loadout(resolved, args, &kart, player, per_race)?;
+    if strict
+        && args.kart.is_some()
+        && !legacy_row
+        && equipment.kart_item_id.is_some_and(|id| {
+            catalog
+                .resolve_item(AssetKind::Kart, &EquipmentItem::Id(id))
+                .as_ref()
+                != Ok(&kart)
+        })
+    {
+        equipment.kart_item_id = None;
+    }
+    if strict && equipment.uses_explicit_build() && equipment.kart_item_id.is_none() {
+        equipment.kart_item_id = Some(kart_row(&mut pack, &kart)?);
+    }
     let character = match (args.character.as_ref(), equipment.character_id.as_ref()) {
-        (None, Some(item)) => catalog.resolve_item(AssetKind::Character, item)?,
+        (None, Some(item)) if legacy_character || player.character.is_none() => {
+            catalog.resolve_item(AssetKind::Character, item)?
+        }
         _ => {
             equipment.character_id = None;
-            select_asset(
+            select_required(
                 &catalog,
                 AssetKind::Character,
                 request.character.as_deref(),
                 client,
+                strict,
             )?
         }
     };
+    let share_equipment = equipment.clone();
+    let region = pack.effective_region();
     let speed = catalog.resolve_speed(request.speed.map(|grade| grade.as_str()))?;
     let laps = request.laps.unwrap_or_else(|| catalog.default_laps(&track));
     let mut race = Race::load_from_pack(
@@ -522,18 +617,72 @@ fn load_race(
         eprintln!("openkart: warning: {warning}");
     }
     if let Some(id) = args.rider_color {
-        let paint = catalog.palette_color(id)
+        let paint = catalog
+            .palette_color(id)
             .ok_or_else(|| format!("rider color {id} is unavailable in this client pack"))?;
         race.set_rider_paint(paint);
         race.set_rider_color_id(id);
     }
-    Ok(race)
+    let share = Share {
+        profile: Profile {
+            kart: Some(kart),
+            character: Some(character),
+            rider_color: args.rider_color,
+            equipment: share_equipment,
+            ..Default::default()
+        },
+        region,
+        track,
+        laps: laps.try_into().map_err(|_| "zero laps")?,
+        speed: speed.as_str().into(),
+        mode: mode.as_str().into(),
+        best: matches!(request.ghost, openkart_runtime::GhostMode::Best),
+    };
+    Ok((race, share))
+}
+
+fn select_required(
+    catalog: &Catalog,
+    kind: AssetKind,
+    configured: Option<&str>,
+    client: &Path,
+    strict: bool,
+) -> Result<String, String> {
+    if strict && configured.is_none() {
+        return Err(format!(
+            "profile missing {}: supply --{} or set it in the profile or config",
+            kind.label(),
+            kind.label()
+        ));
+    }
+    select_asset(catalog, kind, configured, client)
+}
+
+fn kart_row(pack: &mut RacePack, kart: &str) -> Result<u16, String> {
+    let catalog = pack.equipment_catalog()?;
+    let rows = catalog
+        .items(EquipmentSlot::Kart)?
+        .into_iter()
+        .filter(|r| {
+            r.internal
+                .as_deref()
+                .is_some_and(|id| id.eq_ignore_ascii_case(kart))
+        })
+        .map(|r| r.id)
+        .collect::<Vec<_>>();
+    match rows.as_slice() {
+        [id] => Ok(*id),
+        _ => Err(format!(
+            "set equipment.kartItemId for {kart}, matching rows: {rows:?}"
+        )),
+    }
 }
 
 fn race_loadout(
     resolved: &ResolvedConfig,
     args: &RunArgs,
     kart: &str,
+    profile: &Profile,
     per_race: RaceEquipmentSelection,
 ) -> Result<RaceEquipmentSelection, String> {
     let persistent = resolved
@@ -542,15 +691,20 @@ fn race_loadout(
         .map(|loadout| loadout.for_kart(kart))
         .transpose()?
         .unwrap_or_default();
-    Ok(persistent
-        .overlay(per_race)
-        .overlay(RaceEquipmentSelection {
-            skid_mark_id: args.skid_mark.clone().map(EquipmentItem::Name),
-            parts_booster_effect12_id: args.exhaust.clone().map(EquipmentItem::Name),
-            parts_tail_lamp_id: args.tail_light.clone().map(EquipmentItem::Name),
-            parts_coating_id: args.wrap.clone().map(EquipmentItem::Name),
-            ..Default::default()
-        }))
+    let mut base = persistent.overlay(profile.equipment.clone());
+    if profile.stock_exceed {
+        base.exceed = None;
+    }
+    if profile.kart.is_some() && profile.equipment.kart_item_id.is_none() {
+        base.kart_item_id = None;
+    }
+    Ok(base.overlay(per_race).overlay(RaceEquipmentSelection {
+        skid_mark_id: args.skid_mark.clone().map(EquipmentItem::Name),
+        parts_booster_effect12_id: args.exhaust.clone().map(EquipmentItem::Name),
+        parts_tail_lamp_id: args.tail_light.clone().map(EquipmentItem::Name),
+        parts_coating_id: args.wrap.clone().map(EquipmentItem::Name),
+        ..Default::default()
+    }))
 }
 
 fn select_asset(

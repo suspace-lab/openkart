@@ -9,6 +9,7 @@ rust-version.workspace = true
 capture-placement = ["openkart-renderer/diagnostics"]
 
 [dependencies]
+arboard = { version = "3", default-features = false }
 ab_glyph = "0.2"
 openkart-archive = { path = "../archive" }
 openkart-native-ui = { path = "../native-ui" }
