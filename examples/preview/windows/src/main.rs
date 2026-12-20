@@ -25,7 +25,8 @@ use windows::{
 };
 use windows_sys::Win32::{
     Foundation::{
-        DuplicateHandle, DUPLICATE_SAME_ACCESS, GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE,
+        DuplicateHandle, DUPLICATE_SAME_ACCESS, ERROR_BROKEN_PIPE, GENERIC_READ, GENERIC_WRITE,
+        INVALID_HANDLE_VALUE,
     },
     Security::SECURITY_ATTRIBUTES,
     Storage::FileSystem::{
@@ -245,6 +246,20 @@ unsafe fn transition(
     ManuallyDrop::drop(&mut (*barrier.Anonymous.Transition).pResource);
 }
 
+fn preview_eof(error: &io::Error, last: u64) -> bool {
+    last != 0 && error.raw_os_error() == Some(ERROR_BROKEN_PIPE as i32)
+}
+
+#[test]
+fn only_a_broken_pipe_after_a_frame_is_normal_eof() {
+    let eof = io::Error::from_raw_os_error(ERROR_BROKEN_PIPE as i32);
+    assert!(preview_eof(&eof, 6));
+    assert!(!preview_eof(&eof, 0));
+    let invalid =
+        io::Error::from_raw_os_error(windows_sys::Win32::Foundation::ERROR_INVALID_HANDLE as i32);
+    assert!(!preview_eof(&invalid, 6));
+}
+
 fn main() -> Result<()> {
     let (mut child, mut pipe) = launch()?;
     unsafe {
@@ -286,7 +301,12 @@ fn main() -> Result<()> {
                 null_mut(),
             ) == 0
             {
-                return Err(format!("PeekNamedPipe failed: {}", std::io::Error::last_os_error()).into());
+                // The producer can close the pipe before try_wait observes its exit.
+                let error = io::Error::last_os_error();
+                if preview_eof(&error, last) {
+                    break;
+                }
+                return Err(format!("PeekNamedPipe failed: {error}").into());
             }
             if count == 0 {
                 thread::sleep(Duration::from_millis(2));
