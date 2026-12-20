@@ -43,7 +43,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y pkg-config libasound2-dev libx11-dev libxkbcommon-dev libxkbcommon-x11-dev
+          sudo apt-get install -y pkg-config libasound2-dev libx11-dev libxkbcommon-dev libxkbcommon-x11-dev libsdl2-dev libvulkan-dev
 
       - name: Build release binary
         run: cargo build --release --locked -p openkart-cli --target ${{ matrix.target }}
@@ -60,12 +60,14 @@ jobs:
           cp docs/p872-stock.md docs/session.md docs/session.zh-CN.md docs/preview.md docs/preview.zh-CN.md "dist/$name/docs/"
           cp examples/session.py "dist/$name/examples/"
           mkdir -p "dist/$name/examples/preview/windows"
-          cp examples/preview/{metal.m,openkart_preview.h} "dist/$name/examples/preview/"
+          cp examples/preview/{metal.m,vulkan.c,openkart_preview.h} "dist/$name/examples/preview/"
           cp -R examples/preview/windows/{src,Cargo.lock,Cargo.toml} "dist/$name/examples/preview/windows/"
           if [[ "$RUNNER_OS" == macOS ]]; then
             arch=x86_64
             if [[ "${{ matrix.target }}" == aarch64-* ]]; then arch=arm64; fi
             clang -arch "$arch" -mmacosx-version-min=11.0 -O2 -fobjc-arc -framework AppKit -framework QuartzCore -framework IOSurface -framework Metal examples/preview/metal.m -o "dist/$name/examples/openkart-preview"
+          else
+            cc -std=c11 -O2 examples/preview/vulkan.c -lSDL2 -lvulkan -o "dist/$name/examples/openkart-preview"
           fi
           cp crates/renderer/vendor/bevy-fxaa/LICENSE-MIT "dist/$name/LICENSE-bevy-MIT"
           cp crates/renderer/vendor/bevy-fxaa/LICENSE-APACHE "dist/$name/LICENSE-bevy-APACHE"
