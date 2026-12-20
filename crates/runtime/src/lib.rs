@@ -61,15 +61,29 @@ fn levenshtein(a: &str, b: &str) -> usize {
     row[b.len()]
 }
 
+/// PB access for one race. Explicit challenge files are independent inputs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Records {
+    Disabled,
+    ReadOnly(Option<PathBuf>),
+    ReadWrite(Option<PathBuf>),
+}
+
 /// One pack selection shared by discovery and the first race candidate.
 /// Explicit retries open a fresh index even when the directory is unchanged.
 pub struct RacePack {
+    records: Records,
     directory: PathBuf,
     region: Region,
     prepared: Option<assets::Client<'static>>,
 }
 
 impl RacePack {
+    pub fn with_records(mut self, records: Records) -> Self {
+        self.records = records;
+        self
+    }
+
     pub fn effective_region(&self) -> Region {
         self.prepared
             .as_ref()
@@ -88,6 +102,7 @@ impl RacePack {
         client.finish_discovery();
         Ok((
             Self {
+                records: Records::ReadWrite(None),
                 directory: directory.to_owned(),
                 region,
                 prepared: Some(client),
@@ -139,6 +154,7 @@ impl PreparedRace {
             return Err("training requires ghost mode off".into());
         }
         let pack = RacePack {
+            records: Records::Disabled,
             directory: directory.to_owned(),
             region,
             prepared: None,
@@ -192,6 +208,9 @@ pub struct Race {
     current_best_metadata: Option<host::ghost::RecordMetadata>,
     new_record: bool,
     record_notice: Option<String>,
+    #[cfg(feature = "capture-fixtures")]
+    fixture: bool,
+    eligible_by_rules: bool,
     recording_allowed: bool,
     p872_stock: Option<serde_json::Map<String, serde_json::Value>>,
     p872_baseline: bool,
@@ -228,7 +247,7 @@ impl RaceOptions {
         Self {
             laps,
             speed: SpeedGrade::Standard,
-            era: Era::default(),
+            era: Era::Peak,
             mode: RaceMode::TimeAttack,
             ghost: GhostMode::Off,
         }
@@ -330,11 +349,26 @@ pub struct Summary {
 }
 
 impl Race {
+    #[cfg(feature = "capture-fixtures")]
+    #[doc(hidden)]
+    pub fn enable_capture_fixture(&mut self) {
+        self.fixture = true;
+    }
+
     pub fn set_share_command(&mut self, command: String) {
         self.share_command = Some(command);
     }
     pub fn recording_disabled_reason(&self) -> Option<&str> {
         if self.recording_allowed {
+            None
+        } else {
+            self.ineligible_reason().or(Some("Record storage is disabled or read-only"))
+        }
+    }
+
+    /// Predict eligibility without consulting personal records or write access.
+    pub fn ineligible_reason(&self) -> Option<&str> {
+        if self.eligible_by_rules {
             None
         } else if self.p872_baseline {
             Some(P872_BASELINE_WARNING)
@@ -440,6 +474,7 @@ impl Race {
     ) -> Result<Self, String> {
         Self::load_from_pack(
             RacePack {
+                records: Records::ReadWrite(None),
                 directory: directory.to_owned(),
                 region,
                 prepared: None,
@@ -719,6 +754,11 @@ impl Race {
                 .unwrap_or_default(),
             garage,
         };
+        let (can_read, can_write, root) = match &pack.records {
+            Records::Disabled => (false, false, None),
+            Records::ReadOnly(root) => (true, false, root.clone()),
+            Records::ReadWrite(root) => (true, true, root.clone()),
+        };
         let competition = host::ghost::CompetitionIdentity::new(
             &layout,
             track,
@@ -726,6 +766,7 @@ impl Race {
             options.laps,
             options.mode,
         )
+        .with_root(root)
         .with_driving_rules(options.era)
         .with_record_metadata(record_metadata);
         if let (GhostMode::Path(path), Some(playback)) = (&options.ghost, &explicit_playback) {
@@ -782,38 +823,43 @@ impl Race {
                 equipment.player_enchant,
             )
         });
-        let recording_allowed =
+        let eligible_by_rules =
             !training && !p872_baseline && !path_challenge && !external_route && !modified_physics;
-        let mut record_notice = external_route
-            .then(|| "Course is outside the pack track catalog. Records are disabled.".into());
-        let saved_record = if training || p872_baseline || path_challenge || external_route {
-            None
+        let recording_allowed = eligible_by_rules && can_write;
+        let mut record_notice = if external_route {
+            Some("Course is outside the pack track catalog. Records are disabled.".into())
+        } else if modified_physics {
+            Some("Performance equipment disables record saving.".into())
         } else {
-            competition.report_legacy_best();
-            let (record, issues) = competition
-                .read_best_record()
-                .unwrap_or_else(|error| (None, vec![error]));
-            if !issues.is_empty() {
-                let reason = issues.join(" | ");
-                let useful_best = if record.is_some() {
-                    " Using readable PB."
-                } else {
-                    ""
-                };
-                let recovery = if recording_allowed {
-                    " Finish a race to recover damaged files."
-                } else {
-                    ""
-                };
-                let notice =
-                    format!("Best record needs attention.{useful_best}{recovery} {reason}");
-                eprintln!("{notice}");
-                record_notice = Some(notice);
-            } else if modified_physics {
-                record_notice = Some("Performance equipment disables record saving.".into());
-            }
-            record
+            None
         };
+        let saved_record =
+            if !can_read || training || p872_baseline || path_challenge || external_route {
+                None
+            } else {
+                competition.report_legacy_best();
+                let (record, issues) = competition
+                    .read_best_record()
+                    .unwrap_or_else(|error| (None, vec![error]));
+                if !issues.is_empty() {
+                    let reason = issues.join(" | ");
+                    let useful_best = if record.is_some() {
+                        " Using readable PB."
+                    } else {
+                        ""
+                    };
+                    let recovery = if recording_allowed {
+                        " Finish a race to recover damaged files."
+                    } else {
+                        ""
+                    };
+                    let notice =
+                        format!("Best record needs attention.{useful_best}{recovery} {reason}");
+                    eprintln!("{notice}");
+                    record_notice = Some(notice);
+                }
+                record
+            };
         let current_best_ms = saved_record.as_ref().map(|record| record.best_time_ms);
         let current_best_metadata = saved_record.map(|record| record.metadata);
         let previous_best_ms = if matches!(&options.ghost, GhostMode::Path(_)) {
@@ -821,8 +867,10 @@ impl Race {
         } else {
             current_best_ms.map(f64::from)
         };
-        let refresh_best =
-            matches!(options.ghost, GhostMode::Best) && !p872_baseline && !external_route;
+        let refresh_best = can_read
+            && matches!(options.ghost, GhostMode::Best)
+            && !p872_baseline
+            && !external_route;
         let (ghost, ghost_playback) = match &options.ghost {
             GhostMode::Off => (
                 GhostStatus {
@@ -900,6 +948,9 @@ impl Race {
             current_best_metadata,
             new_record: false,
             record_notice,
+            #[cfg(feature = "capture-fixtures")]
+            fixture: false,
+            eligible_by_rules,
             recording_allowed,
             p872_stock,
             p872_baseline,
@@ -1038,15 +1089,7 @@ impl Race {
     ) -> Result<Summary, String> {
         let start_slot = self.start_slot();
         let mut session = self.start_headless(start_slot)?;
-        let mut recorder = if self.recording_allowed {
-            Some(
-                host::ghost::BestRecorder::new(self.competition.clone(), &self.ids[0])
-                    .with_start_slot(start_slot),
-            )
-        } else {
-            None
-        };
-
+        // Scripted driving never submits a personal best.
         let mut outcome = Outcome::TickLimit;
         let mut completed_ticks = 0u32;
         let mut edges = Vec::with_capacity(3);
@@ -1080,21 +1123,9 @@ impl Race {
             }
             completed_ticks = step + 1;
             sim_ms += f64::from(TICK_MS);
-            if let Some(recorder) = recorder.as_mut() {
-                if let Err(error) = recorder.arm_current_frame(&mut session) {
-                    eprintln!("{error}");
-                }
-            }
             if session.last.finished {
                 outcome = Outcome::Finished;
                 break;
-            }
-        }
-        if let Some(recorder) = recorder.as_mut() {
-            if outcome == Outcome::Finished {
-                self.apply_save_result(recorder.finish_and_save(&mut session));
-            } else {
-                recorder.cancel(&mut session);
             }
         }
         let summary = self.summary_from_observation(outcome, &session.last, completed_ticks);

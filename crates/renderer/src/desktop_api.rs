@@ -972,19 +972,45 @@ impl BevyRenderer {
         path: &std::path::Path,
     ) -> Result<(), RuntimeError> {
         let ([width, height], pixels) = self.read_presented_rgba(target)?;
-        let file =
-            std::fs::File::create(path).map_err(|err| RuntimeError::message(&err.to_string()))?;
-        let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), width, height);
-        encoder.set_color(png::ColorType::Rgba);
-        encoder.set_depth(png::BitDepth::Eight);
-        encoder
-            .write_header()
-            .and_then(|mut writer| {
-                writer.write_image_data(&pixels)?;
-                writer.finish()
-            })
-            .map_err(|err| RuntimeError::message(&err.to_string()))
+        save_png(path, [width, height], &pixels).map_err(|e| RuntimeError::message(&e.to_string()))
     }
+}
+
+fn save_png(
+    path: &std::path::Path,
+    [width, height]: [u32; 2],
+    pixels: &[u8],
+) -> std::io::Result<()> {
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(std::path::Path::new("."));
+    let mut file = tempfile::NamedTempFile::new_in(parent)?;
+    let mut encoder = png::Encoder::new(&mut file, width, height);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder
+        .write_header()
+        .and_then(|mut writer| {
+            writer.write_image_data(pixels)?;
+            writer.finish()
+        })
+        .map_err(std::io::Error::other)?;
+    file.as_file().sync_all()?;
+    file.persist_noclobber(path)?;
+    Ok(())
+}
+
+#[test]
+fn capture_commits_only_one_new_png() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("frame.png");
+    save_png(&path, [1, 1], &[0; 4]).unwrap();
+    let before = std::fs::read(&path).unwrap();
+    assert!(save_png(&path, [1, 1], &[1; 4]).is_err());
+    assert!(save_png(&dir.path().join("bad.png"), [1, 1], &[]).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
 }
 
 fn ghost_driver_config(mut config: serde_json::Value) -> serde_json::Value {

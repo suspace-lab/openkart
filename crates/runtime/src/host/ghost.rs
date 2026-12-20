@@ -79,6 +79,8 @@ const COMPETITION_TAG: &[u8] = b"OpenKart competition\0";
 
 #[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct CompetitionIdentity {
+    #[serde(skip)]
+    root: Option<PathBuf>,
     pack_layout: String,
     track: String,
     speed: SpeedGrade,
@@ -133,6 +135,7 @@ fn record_era_suffix(era: Era) -> &'static str {
 impl CompetitionIdentity {
     pub fn new(layout: &str, track: &str, speed: SpeedGrade, laps: u32, mode: RaceMode) -> Self {
         Self {
+            root: None,
             pack_layout: layout.to_ascii_lowercase(),
             track: track.to_ascii_lowercase(),
             speed,
@@ -203,8 +206,17 @@ impl CompetitionIdentity {
             .join(BEST_GHOST_FILE))
     }
 
+    pub(crate) fn with_root(mut self, root: Option<PathBuf>) -> Self {
+        self.root = root;
+        self
+    }
+
+    fn root(&self) -> Result<PathBuf, String> {
+        self.root.clone().map_or_else(ghost_root, Ok)
+    }
+
     pub fn path(&self) -> Result<PathBuf, String> {
-        self.path_in(&ghost_root()?)
+        self.path_in(&self.root()?)
     }
 
     pub fn import(&self, path: &Path) -> Result<GhostPlayback, String> {
@@ -302,7 +314,7 @@ impl CompetitionIdentity {
     pub fn report_legacy_best(&self) {
         let mut legacy = self.clone();
         legacy.physics = None;
-        let Ok(root) = ghost_root() else { return };
+        let Ok(root) = self.root() else { return };
         match legacy.load_best_record_in(&root) {
             Ok(Some(_)) => {
                 if let Ok(path) = legacy.path_in(&root) {
@@ -327,7 +339,7 @@ impl CompetitionIdentity {
     }
 
     pub fn read_best_record(&self) -> Result<(Option<StoredRecord>, Vec<String>), String> {
-        self.read_best_record_in(&ghost_root()?)
+        self.read_best_record_in(&self.root()?)
     }
 
     fn read_best_record_in(
@@ -1244,13 +1256,6 @@ impl BestRecorder {
         self.arm_for_phase(session, obs.phase)
     }
 
-    pub(crate) fn arm_current_frame<E: RaceEngine>(
-        &mut self,
-        session: &mut NativeSession<E>,
-    ) -> Result<(), String> {
-        self.arm_for_phase(session, session.last.phase)
-    }
-
     fn arm_for_phase<E: RaceEngine>(
         &mut self,
         session: &mut NativeSession<E>,
@@ -1313,7 +1318,8 @@ impl BestRecorder {
         let Some((best_time_ms, stamps)) = recorded? else {
             return Ok(None);
         };
-        self.save_in(&ghost_root()?, best_time_ms, stamps).map(Some)
+        self.save_in(&self.competition.root()?, best_time_ms, stamps)
+            .map(Some)
     }
 
     fn save_in(
@@ -1560,10 +1566,27 @@ mod tests {
     }
 
     #[test]
+    fn explicit_root_wins_without_leaking_into_replay_metadata() {
+        let dir = TempDir::new("isolated");
+        let identity = competition();
+        let isolated = identity.clone().with_root(Some(dir.path().to_owned()));
+        assert_eq!(
+            isolated.path().unwrap(),
+            identity.path_in(dir.path()).unwrap()
+        );
+        assert_eq!(
+            serde_json::to_value(&isolated).unwrap(),
+            serde_json::to_value(&identity).unwrap()
+        );
+        assert!(isolated.read_best_record().unwrap().0.is_none());
+        assert_eq!(dir.path().read_dir().unwrap().count(), 0);
+    }
+
+    #[test]
     fn auto_follows_speed_and_preserves_explicit_record_keys() {
         use crate::RaceOptions;
         use SpeedGrade::*;
-        assert_eq!(RaceOptions::new(1).era, Era::Auto);
+        assert_eq!(RaceOptions::new(1).era, Era::Peak);
         let mut seen = std::collections::HashSet::new();
         for (speeds, expected, key) in [
             (

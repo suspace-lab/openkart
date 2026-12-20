@@ -242,6 +242,9 @@ fn pack_command(path: &str, result: &mut Value) {
         "category":text,"kartItemIds":{"type":"array","items":integer(u16::MAX.into())}}}});
     let mut fields = match name {
         "pack" => json!({"speeds":array,"defaultSpeed":{"type":["string","null"]},
+            "defaultEra":{"const":"auto"},
+            "eraBySpeed":{"type":"object","additionalProperties":{"enum":openkart_runtime::Era::ALL}},
+            "acceptedAliases":{"const":openkart_runtime::Era::ALIASES.into_iter().collect::<std::collections::BTreeMap<_,_>>()},
             "eras":{"type":"array","items":{"type":"string","enum":openkart_runtime::Era::ALL}},
             "modes":array,"counts":{"type":"object","required":["tracks","karts","characters","equipment"]}}),
         "list" => json!({"kind":text,"items":items,"nextOffset":{"type":["integer","null"]}}),

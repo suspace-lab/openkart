@@ -1,7 +1,7 @@
 //! Minimal native desktop platform shell: winit window, keyboard edge
 //! routing, and swapchain present driving the shared `NativeSession` and
 //! `WorldScene` over `BevyRenderer`.
-use super::{session::Observer, DesktopOptions, Outcome, Race, Summary, TICK_MS};
+use super::{session::Observer, DesktopOptions, Outcome, Race, Summary};
 use crate::{
     assets::Client,
     host::{
@@ -9,7 +9,7 @@ use crate::{
         ghost::BestRecorder,
         session::SimulationClock,
         world::{track_texture_directories, ViewportMetrics},
-        AudioEngine, InputEdge, NativeSession, TimedInputEdge, VideoSettings, WorldScene,
+        AudioEngine, NativeSession, TimedInputEdge, VideoSettings, WorldScene,
     },
     AudioConfig,
 };
@@ -244,7 +244,6 @@ struct Desktop {
     audio: Option<AudioEngine>,
     audio_reset_pending: bool,
     screenshot: Option<PathBuf>,
-    capture_script: CaptureScript,
     last_wall: Instant,
     display: NormalRaceDisplay,
     loading_status_text: Option<String>,
@@ -267,207 +266,13 @@ struct Desktop {
         [u32; 2],
         Option<String>,
     )>,
-    loading_capture_pending: bool,
-    loading_stage_capture_enabled: bool,
-    captured_loading_stages: HashSet<&'static str>,
-    capture_retry_pending: bool,
     settlement_complete: bool,
     released_observation: Option<crate::host::FrameObservation>,
     result: Option<Result<Summary, String>>,
 }
 
-#[derive(Default)]
-struct CaptureScript {
-    ticks: u32,
-    forward: Vec<(u32, u32)>,
-    reverse: Vec<(u32, u32)>,
-    left: Vec<(u32, u32)>,
-    right: Vec<(u32, u32)>,
-    reset_tick: Option<u32>,
-    finish_tick: Option<u32>,
-    drift: Vec<(u32, u32)>,
-    boost: Vec<(u32, u32)>,
-    instant: Vec<(u32, u32)>,
-    reorder: Vec<(u32, u32)>,
-    draw: Vec<(u32, u32)>,
-    pause: Option<(u32, u32)>,
-    focus_loss: Vec<(u32, u32)>,
-    pause_click: Option<(u32, [f64; 2])>,
-    display_fault: Option<CaptureDisplayFault>,
-    fail_replacement: bool,
-    audit_rider: bool,
-    audit_finish: bool,
-    audio: bool,
-    #[cfg(feature = "capture-placement")]
-    placements: Vec<CapturePlacement>,
-}
-
-#[derive(Clone, Copy)]
-enum CaptureDisplayFault {
-    Resource,
-    ResourceRetry,
-    Surface(u32),
-    Device(u32),
-}
-
-#[cfg(feature = "capture-placement")]
-#[derive(serde::Deserialize)]
-struct CapturePlacement {
-    tick: u32,
-    section: u32,
-    pose: [f64; 9],
-}
-
-fn parse_capture_range(value: &str) -> Option<(u32, u32)> {
-    let value = value.trim();
-    if value.is_empty() {
-        return None;
-    }
-    let (start, end) = value
-        .split_once(':')
-        .map_or((value, ""), |(start, end)| (start, end));
-    let start = start.trim().parse::<u32>().ok()?;
-    let end = if end.trim().is_empty() {
-        u32::MAX
-    } else {
-        end.trim().parse::<u32>().ok()?
-    };
-    Some((start, end))
-}
-
-impl CaptureScript {
-    fn from_env(capture: bool) -> Result<Self, String> {
-        if !capture {
-            return Ok(Self::default());
-        }
-        let ranges = |name| {
-            std::env::var(name)
-                .unwrap_or_default()
-                .split(',')
-                .filter_map(parse_capture_range)
-                .collect::<Vec<_>>()
-        };
-        let ticks = std::env::var("OPENKART_CAPTURE_TICKS")
-            .ok()
-            .and_then(|value| value.trim().parse::<u32>().ok())
-            .filter(|ticks| *ticks > 0)
-            .unwrap_or(8);
-        let placement_path = std::env::var_os("OPENKART_CAPTURE_PLACEMENT");
-        let pause_click = std::env::var("OPENKART_CAPTURE_PAUSE_CLICK")
-            .ok()
-            .map(|value| {
-                let parts: Vec<_> = value.split(':').collect();
-                let [tick, x, y] = parts.as_slice() else {
-                    return Err("Expected pause click tick:x:y");
-                };
-                let tick = tick
-                    .parse::<u32>()
-                    .map_err(|_| "Invalid pause click tick")?;
-                let x = x.parse::<f64>().map_err(|_| "Invalid pause click x")?;
-                let y = y.parse::<f64>().map_err(|_| "Invalid pause click y")?;
-                if tick == 0 || tick > ticks || !x.is_finite() || !y.is_finite() {
-                    return Err("Pause click out of capture bounds");
-                }
-                Ok((tick, [x, y]))
-            })
-            .transpose()?;
-        let (display_fault, fail_replacement) =
-            match std::env::var("OPENKART_CAPTURE_DISPLAY_FAULT") {
-                Err(_) => (None, false),
-                Ok(value) if value == "resource" => (Some(CaptureDisplayFault::Resource), false),
-                Ok(value) if value == "resource-retry" => {
-                    (Some(CaptureDisplayFault::ResourceRetry), false)
-                }
-                Ok(value) => {
-                    let (kind, tick) = value
-                        .split_once(':')
-                        .ok_or("Expected display fault kind:tick")?;
-                    let tick = tick
-                        .parse::<u32>()
-                        .map_err(|_| "Invalid capture display fault tick")?;
-                    if tick > ticks {
-                        return Err("Capture display fault is outside the capture".into());
-                    }
-                    match kind {
-                        "surface" => (Some(CaptureDisplayFault::Surface(tick)), false),
-                        "device" => (Some(CaptureDisplayFault::Device(tick)), false),
-                        "replacement" => (Some(CaptureDisplayFault::Device(tick)), true),
-                        _ => return Err("Unknown capture display fault".into()),
-                    }
-                }
-            };
-        #[cfg(not(feature = "capture-placement"))]
-        if placement_path.is_some() {
-            return Err("Capture placement requires the capture-placement feature".into());
-        }
-        #[cfg(feature = "capture-placement")]
-        let placements = if let Some(path) = placement_path {
-            let data = std::fs::read(path).map_err(|err| format!("Capture placement: {err}"))?;
-            let placements: Vec<CapturePlacement> =
-                serde_json::from_slice(&data).map_err(|err| format!("Capture placement: {err}"))?;
-            if placements.iter().any(|p| p.tick == 0 || p.tick > ticks)
-                || placements
-                    .windows(2)
-                    .any(|pair| pair[0].tick >= pair[1].tick)
-            {
-                return Err(
-                    "Capture placements must use unique increasing ticks within the capture".into(),
-                );
-            }
-            placements
-        } else {
-            Vec::new()
-        };
-        Ok(Self {
-            ticks,
-            forward: ranges("OPENKART_CAPTURE_FORWARD"),
-            reverse: ranges("OPENKART_CAPTURE_REVERSE"),
-            right: ranges("OPENKART_CAPTURE_RIGHT"),
-            finish_tick: ranges("OPENKART_CAPTURE_FINISH")
-                .first()
-                .map(|(tick, _)| *tick),
-            reset_tick: ranges("OPENKART_CAPTURE_RESET")
-                .first()
-                .map(|(tick, _)| *tick),
-            left: ranges("OPENKART_CAPTURE_LEFT"),
-            drift: ranges("OPENKART_CAPTURE_DRIFT"),
-            boost: ranges("OPENKART_CAPTURE_BOOST"),
-            instant: ranges("OPENKART_CAPTURE_INSTANT"),
-            reorder: ranges("OPENKART_CAPTURE_REORDER"),
-            draw: ranges("OPENKART_CAPTURE_DRAW"),
-            pause: ranges("OPENKART_CAPTURE_PAUSE")
-                .into_iter()
-                .find(|&(start, end)| start < end && start <= ticks),
-            focus_loss: ranges("OPENKART_CAPTURE_FOCUS_LOSS"),
-            pause_click,
-            display_fault,
-            fail_replacement,
-            audit_rider: std::env::var("OPENKART_CAPTURE_RIDER_CHECK").as_deref() == Ok("1"),
-            audit_finish: std::env::var("OPENKART_CAPTURE_FINISH_FRAME").as_deref() == Ok("1"),
-            audio: std::env::var("OPENKART_CAPTURE_AUDIO").as_deref() == Ok("1"),
-            #[cfg(feature = "capture-placement")]
-            placements,
-        })
-    }
-
-    fn action_states(&self, tick: u32) -> [bool; 8] {
-        let active = |ranges: &[(u32, u32)]| {
-            ranges
-                .iter()
-                .any(|&(start, end)| tick >= start && tick < end)
-        };
-        [
-            active(&self.left),
-            active(&self.right),
-            active(&self.forward),
-            active(&self.reverse),
-            active(&self.drift),
-            active(&self.boost),
-            active(&self.reorder),
-            active(&self.instant),
-        ]
-    }
-}
+#[cfg(feature = "capture-fixtures")]
+mod fixture;
 
 fn advance_observed(
     session: &mut NativeSession<BevyRenderer>,
@@ -618,11 +423,6 @@ impl Desktop {
             Some(race) => Some(race.visuals.take().ok_or("Missing desktop race assets")?),
             None => None,
         };
-        let loading_capture_pending = screenshot.is_some();
-        let loading_stage_capture_enabled = screenshot.is_some()
-            && std::env::var_os("OPENKART_CAPTURE_LOADING_STAGES")
-                .is_some_and(|value| value == "1" || value == "true");
-        let capture_script = CaptureScript::from_env(screenshot.is_some())?;
         let display = NormalRaceDisplay::new(false);
         let display = if screenshot.is_some() {
             display
@@ -656,7 +456,6 @@ impl Desktop {
             audio: None,
             audio_reset_pending: false,
             screenshot,
-            capture_script,
             last_wall: Instant::now(),
             display,
             loading_status_text: None,
@@ -675,10 +474,6 @@ impl Desktop {
             clipboard: None,
             display_title: None,
             painted_notice: None,
-            loading_capture_pending,
-            loading_stage_capture_enabled,
-            captured_loading_stages: HashSet::new(),
-            capture_retry_pending: false,
             settlement_complete: false,
             released_observation: None,
             result: None,
@@ -717,7 +512,7 @@ impl Desktop {
         let update = display_event(
             &mut self.display,
             RaceDisplayEvent::LoadingStatus { message },
-            self.capture_script.ticks > 0,
+            self.screenshot.is_some(),
         );
         self.apply_display(update);
         self.paint_display_notice_with_renderer(renderer);
@@ -844,7 +639,7 @@ impl Desktop {
     }
 
     fn activity(&mut self, event: RaceDisplayEvent) -> Result<(), String> {
-        let update = display_event(&mut self.display, event, self.capture_script.ticks > 0);
+        let update = display_event(&mut self.display, event, self.screenshot.is_some());
         if !update.plan.input_active {
             self.input.clear();
             self.pause_pointer.press(None);
@@ -860,7 +655,7 @@ impl Desktop {
                     self.clock.sim_ms(),
                     PauseIntent::Suspend,
                 )?;
-                if self.capture_script.ticks > 0 {
+                if self.screenshot.is_some() {
                     eprintln!(
                         "capture activity command={command:?} phase={} race_ms={}",
                         session.last.phase, session.last.time_ms
@@ -938,21 +733,6 @@ impl Desktop {
         self.set_loading_status(crate::loading_text::get("reading_race_pack"));
         let renderer = self.entry_renderer.take().unwrap();
 
-        let fault = self.capture_script.display_fault;
-        if matches!(
-            fault,
-            Some(CaptureDisplayFault::Resource | CaptureDisplayFault::ResourceRetry)
-        ) {
-            self.capture_script.display_fault = None;
-            let retryable = matches!(fault, Some(CaptureDisplayFault::ResourceRetry));
-            self.entry_renderer = Some(renderer);
-            self.capture_retry_pending = retryable;
-            self.display_failure(
-                RaceDisplayEvent::ResourceFailed { attempt, retryable },
-                "Capture-injected race resource failure".into(),
-            );
-            return;
-        }
         let race = self.race.as_mut().expect("race is loaded");
         let client = match race.pack.take_client() {
             Ok(client) => client,
@@ -996,7 +776,7 @@ impl Desktop {
         ),
         String,
     > {
-        let diagnostics = self.capture_script.ticks > 0;
+        let diagnostics = self.screenshot.is_some();
         if diagnostics {
             renderer
                 .scene_evidence_capture(true)
@@ -1035,7 +815,7 @@ impl Desktop {
         #[cfg(feature = "perf-timing")]
         drop(_timing);
         let ghost_playback = race.ghost_playback.clone();
-        let ghost_recorder = race.recording_allowed.then(|| {
+        let ghost_recorder = (race.recording_allowed && self.screenshot.is_none()).then(|| {
             BestRecorder::new(race.competition.clone(), &race.ids[0]).with_start_slot(start_slot)
         });
         self.set_loading_status_with_renderer(crate::loading_text::get("loading_actors"), renderer);
@@ -1110,10 +890,14 @@ impl Desktop {
                 .unwrap_or_default(),
             boot.engine_grade,
             self.audio_config.clone(),
-            self.screenshot.is_some() && !self.capture_script.audio,
+            self.screenshot.is_some(),
         );
         if audio.has_output() {
-            if let Some(folder) = boot.pet.as_ref().and_then(|pet| pet.sound_folder.as_deref()) {
+            if let Some(folder) = boot
+                .pet
+                .as_ref()
+                .and_then(|pet| pet.sound_folder.as_deref())
+            {
                 audio.load_pet_cues(&mut client, folder);
             }
             audio.load_map_item_cues(&mut client, &boot.map_items);
@@ -1127,7 +911,7 @@ impl Desktop {
                         &plan,
                         boot.track_scene,
                         |object| boot.track_object_nodes.get(&object).copied(),
-                        self.capture_script.audio,
+                        false,
                     )
                 });
             if let Err(err) = result {
@@ -1186,7 +970,7 @@ impl Desktop {
     }
 
     fn send_display(&mut self, event: RaceDisplayEvent) {
-        let update = display_event(&mut self.display, event, self.capture_script.ticks > 0);
+        let update = display_event(&mut self.display, event, self.screenshot.is_some());
         self.apply_display(update);
     }
 
@@ -1287,8 +1071,10 @@ impl Desktop {
         }
         self.audio_reset_pending = true;
         self.settlement_complete = false;
+        self.ticks = 0;
+        self.race.as_mut().expect("race is loaded").new_record = false;
         if let Some(observer) = &mut self.observer {
-            observer.retry();
+            observer.retry(self.clock.sim_ms());
         }
         if let Some(preview) = &mut self.preview {
             preview.retry();
@@ -1316,8 +1102,7 @@ impl Desktop {
             .map_err(|err| err.to_string())?;
         self.input.clear();
         self.pause_pointer.press(None);
-        self.ticks = 0;
-        self.race.as_mut().expect("race is loaded").new_record = false;
+
         self.send_display(RaceDisplayEvent::RaceRestarted);
         Ok(None)
     }
@@ -1360,64 +1145,15 @@ impl Desktop {
                 renderer
             }
         };
-        let stage_capture = if self.loading_stage_capture_enabled {
-            status
-                .as_deref()
-                .and_then(loading_capture_stage)
-                .filter(|(stage, _)| !self.captured_loading_stages.contains(stage))
-        } else {
-            None
-        };
-        let capture_stage = if self.loading_capture_pending {
-            None
-        } else {
-            stage_capture
-        };
-        let capture = if self.loading_capture_pending {
-            self.screenshot.as_ref().map(|path| {
-                let parent = path.parent().unwrap_or_else(|| std::path::Path::new("."));
-                if let Err(error) = std::fs::create_dir_all(parent) {
-                    eprintln!("cannot create loading screenshot directory: {error}");
-                }
-                parent.join("loading-screen.png")
-            })
-        } else if let Some((_, filename)) = capture_stage {
-            self.screenshot.as_ref().map(|path| {
-                let parent = path.parent().unwrap_or_else(|| std::path::Path::new("."));
-                if let Err(error) = std::fs::create_dir_all(parent) {
-                    eprintln!("cannot create loading screenshot directory: {error}");
-                }
-                parent.join(filename)
-            })
-        } else {
-            plan.prompt
-                .and(self.screenshot.as_ref())
-                .map(|path| path.with_extension("notice.png"))
-        };
         match notice::draw(
             renderer,
             self.physical_size,
             plan,
             backdrop,
             status.as_deref(),
-            capture.as_deref(),
         ) {
             Ok(true) => {
                 self.painted_notice = Some(key);
-                if self.loading_capture_pending && capture.is_some() {
-                    self.loading_capture_pending = false;
-                }
-                if let Some((stage, _)) = capture_stage.filter(|_| capture.is_some()) {
-                    self.captured_loading_stages.insert(stage);
-                }
-                if self.capture_script.ticks > 0 {
-                    eprintln!("capture race notice presented {notice:?} path={capture:?}");
-                } else if capture.is_some() {
-                    eprintln!(
-                        "loading screen capture {}",
-                        capture.as_ref().unwrap().display()
-                    );
-                }
                 true
             }
             Ok(false) => false,
@@ -1439,7 +1175,9 @@ impl Desktop {
         if let Some(notice) = plan.notice_text {
             eprintln!("{notice}: {error}");
         }
-        self.failure = (plan.prompt != Some(RaceDisplayPrompt::RetryOrLeave)).then_some(error);
+        self.failure = (self.screenshot.is_some()
+            || plan.prompt != Some(RaceDisplayPrompt::RetryOrLeave))
+        .then_some(error);
     }
 
     fn close_race(&mut self, event_loop: &ActiveEventLoop, outcome: Outcome) {
@@ -1483,7 +1221,9 @@ impl Desktop {
     fn stop(&mut self, event_loop: &ActiveEventLoop, result: Result<Outcome, String>) {
         if self.result.is_none() {
             self.result = Some(result.and_then(|outcome| {
-                if self.race.is_some() {
+                if self.screenshot.is_some() {
+                    Err("Screenshot cancelled".into())
+                } else if self.race.is_some() {
                     Ok(self.build_summary(outcome))
                 } else {
                     Err("Race loading was cancelled".into())
@@ -1530,9 +1270,6 @@ impl Desktop {
             .or(self.entry_renderer.as_mut());
         let Some(renderer) = renderer else { return };
         let result = renderer.gpu_retire_lost().and_then(|()| {
-            if self.capture_script.fail_replacement {
-                return Err("Capture-injected GPU replacement failure".into());
-            }
             let device = pollster::block_on(BevyGpuReplacement::create_desktop_with_preview(
                 window.clone(),
                 self.physical_size,
@@ -1559,7 +1296,7 @@ impl Desktop {
 
     fn draw_candidate(&mut self) -> Result<Option<Outcome>, String> {
         let metrics = self.viewport_metrics();
-        let diagnostics = self.capture_script.ticks > 0;
+        let diagnostics = self.screenshot.is_some();
         if self
             .session
             .as_ref()
@@ -1609,237 +1346,21 @@ impl Desktop {
                     self.ticks, primed.time_ms, primed.phase, primed.revision.generation
                 );
             }
-        } else if capture && advance_clock {
-            // Advance a deterministic settling interval so suspension rests
-            // cleanly on the road surface before capturing the frame. Env
-            // ranges optionally script held inputs for release screenshots.
-            let script = &self.capture_script;
-            let from_tick = self.ticks;
-            let last_tick = match script.display_fault {
-                Some(CaptureDisplayFault::Surface(tick) | CaptureDisplayFault::Device(tick)) => {
-                    tick
-                }
-                _ => script.ticks,
-            };
-            let mut state = if from_tick == 0 {
-                [false; 8]
-            } else {
-                script.action_states(from_tick)
-            };
-            #[cfg(feature = "capture-placement")]
-            let mut placements = script
-                .placements
-                .iter()
-                .filter(|p| p.tick > from_tick)
-                .peekable();
-            let client = self.client.as_mut().expect("race client is loaded");
-            let mut finish_picture_at = None;
-            for tick in (from_tick + 1)..=last_tick {
-                let next = script.action_states(tick);
-                let mut edges = Vec::new();
-                for (slot, action) in ACTION_SLOTS.iter().enumerate() {
-                    if next[slot] != state[slot] {
-                        edges.push(InputEdge {
-                            action: *action,
-                            down: next[slot],
-                        });
-                    }
-                }
-                state = next;
-                let sim_ms = self.clock.step_fixed(f64::from(TICK_MS));
-                let mut edges = edges
-                    .into_iter()
-                    .map(|edge| TimedInputEdge {
-                        action: edge.action,
-                        down: edge.down,
-                        event_at_ms: sim_ms,
-                    })
-                    .collect::<Vec<_>>();
-                self.ticks += 1;
-                let focus_edge = script
-                    .focus_loss
-                    .iter()
-                    .any(|&(start, end)| tick == start || tick == end);
-                if focus_edge {
-                    let focused = !script
-                        .focus_loss
-                        .iter()
-                        .any(|&(start, end)| tick >= start && tick < end);
-                    let event = RaceDisplayEvent::FocusChanged { focused };
-                    let update = display_event(&mut self.display, event, diagnostics);
-                    let command = if update.suspend_input {
-                        race_pause(&mut self.observer, session, sim_ms, PauseIntent::Suspend)?
-                    } else {
-                        None
-                    };
-                    eprintln!(
-                        "capture focus fixture tick={tick} focused={focused} command={command:?} phase={} race_ms={}",
-                        session.last.phase, session.last.time_ms
-                    );
-                    edges.clear();
-                }
-                let pause_edge = script
-                    .pause
-                    .is_some_and(|(start, end)| tick == start || tick == end);
-                if pause_edge {
-                    race_pause(&mut self.observer, session, sim_ms, PauseIntent::Toggle)?;
-                }
-                if let Some((_, xy)) = script.pause_click.filter(|&(at, _)| at == tick) {
-                    let hit = world.pause_hit(&mut session.engine, xy)?;
-                    self.pause_pointer.press(hit);
-                    let intent = self.pause_pointer.release(hit);
-                    let command = if let Some(intent) = intent {
-                        race_pause(&mut self.observer, session, sim_ms, intent)?
-                    } else {
-                        None
-                    };
-                    eprintln!(
-                        "capture pause click tick={tick} point={xy:?} intent={intent:?} command={command:?}"
-                    );
-                    if command == Some(PauseCommand::Leave) {
-                        return Ok(Some(Outcome::Quit));
-                    }
-                    if command == Some(PauseCommand::Retry) {
-                        self.restart_race()?;
-                        self.send_display(RaceDisplayEvent::RaceRestarted);
-                        return Ok(None);
-                    }
-                }
-                let previous_slots = session.last.slots;
-                let was_finished = session.last.finished;
-                if script.finish_tick == Some(tick) {
-                    // Start the capture immediately after the last route gate.
-                    // The real lifecycle still owns the result and rider motion.
-                    session
-                        .engine
-                        .simulation_write(
-                            session.session,
-                            3,
-                            6,
-                            0,
-                            1,
-                            &[f64::from(self.race.as_ref().expect("race is loaded").laps) + 1.],
-                        )
-                        .map_err(|err| err.to_string())?;
-                    eprintln!("capture finish fixture tick={tick} injects final route progress");
-                }
-                #[cfg(feature = "capture-placement")]
-                if placements
-                    .peek()
-                    .is_some_and(|placement| placement.tick == tick)
-                {
-                    let placement = placements.next().unwrap();
-                    let mut values = [0.; 12];
-                    values[..9].copy_from_slice(&placement.pose);
-                    values[9] = placement.section.into();
-                    session
-                        .engine
-                        .race_automation_teleport(session.session, session.race, &values)
-                        .map_err(|err| err.to_string())?;
-                    eprintln!(
-                        "capture positioning fixture tick={tick} section={} pose={:?}",
-                        placement.section, placement.pose
-                    );
-                }
-                advance_observed(session, &mut self.observer, sim_ms, &edges)?;
-                let impact = session.audio_frame(
-                    self.race.as_ref().expect("race is loaded").laps,
-                    false,
-                    false,
-                );
-                let just_finished = !was_finished && session.last.finished;
-                if just_finished && script.audit_finish {
-                    finish_picture_at = Some(tick + 20);
-                }
-                let reset = script.reset_tick == Some(tick);
-                if reset && session.request_reset(sim_ms)? {
-                    if let Some(observer) = &mut self.observer {
-                        observer.reset();
-                    }
-                }
-                if script.audio {
-                    if let Some(audio) = self.audio.as_mut().filter(|audio| audio.has_output()) {
-                        audio.update_course(&mut session.engine, &session.last, reset)?;
-                    }
-                }
-                if tick < last_tick
-                    && (tick % 30 == 0
-                        || script
-                            .draw
-                            .iter()
-                            .any(|&(start, end)| tick >= start && tick < end)
-                        || previous_slots != session.last.slots
-                        || !edges.is_empty()
-                        || pause_edge
-                        || impact.collision > 15.0
-                        || impact.steering_collision > 15.0
-                        || just_finished
-                        || finish_picture_at == Some(tick)
-                        || reset)
-                {
-                    let finish = world
-                        .draw(
-                            &mut session.engine,
-                            client,
-                            &session.last,
-                            0.,
-                            self.race.as_ref().expect("race is loaded").laps,
-                            metrics,
-                            (
-                                self.race.as_ref().expect("race is loaded").new_record,
-                                self.race.as_ref().expect("race is loaded").current_best_ms,
-                            ),
-                        )
-                        .map_err(|err| err.to_string())?;
-                    if finish_picture_at == Some(tick) {
-                        if let (Some(path), Some(frame)) = (&self.screenshot, finish) {
-                            let path = path.with_extension("finish.png");
-                            world
-                                .save_png(&mut session.engine, &path)
-                                .map_err(|err| err.to_string())?;
-                            eprintln!("capture finish authored frame {} {frame:?}", path.display());
-                        }
-                    }
-                    if script.audit_rider && (pause_edge || session.last.phase == 5) {
-                        let pose = world.rider_pose(&mut session.engine)?;
-                        world
-                            .draw(
-                                &mut session.engine,
-                                client,
-                                &session.last,
-                                0.,
-                                self.race.as_ref().expect("race is loaded").laps,
-                                metrics,
-                                (
-                                    self.race.as_ref().expect("race is loaded").new_record,
-                                    self.race.as_ref().expect("race is loaded").current_best_ms,
-                                ),
-                            )
-                            .map_err(|err| err.to_string())?;
-                        world.verify_rider_pose(
-                            &mut session.engine,
-                            &pose,
-                            tick,
-                            session.last.time_ms,
-                        )?;
-                    }
-                    let (motion, face) = world.rider_motion(&mut session.engine)?;
-                    eprintln!(
-                        "capture checkpoint tick={tick} phase={} boost={} speed={:.1} section={} slots={:?} reset={reset} rider_motion={motion} rider_face={face} finished={} raw_ms={sim_ms} race_ms={}",
-                        session.last.phase,
-                        session.last.booster_state,
-                        session.last.speed_kmh,
-                        session.last.section,
-                        session.last.slots,
-                        session.last.finished,
-                        session.last.time_ms
-                    );
-                    eprintln!(
-                        "capture race vehicle tick={tick} boost={} {}",
-                        session.last.booster_state,
-                        world.race_vehicle_evidence(&session.engine)?
-                    );
-                }
+        } else if capture {
+            // Scripted GPU tests have a separate opt-in build and entry point.
+            #[cfg(feature = "capture-fixtures")]
+            if advance_clock
+                && self.race.as_ref().is_some_and(|race| race.fixture)
+                && self.ticks == 0
+            {
+                self.ticks = fixture::advance(
+                    session,
+                    &mut self.clock,
+                    world,
+                    self.client.as_mut().unwrap(),
+                    self.race.as_ref().unwrap(),
+                    metrics,
+                )?;
             }
         } else if !advance_clock {
             // Entry and recovery submit the current lifecycle observation.
@@ -1852,6 +1373,9 @@ impl Desktop {
             {
                 let sim_ms = self.clock.step_fixed(step);
                 session.advance(sim_ms, &[])?;
+                if let Some(observer) = &mut self.observer {
+                    observer.presentation_time(sim_ms);
+                }
             }
         } else if let Some(sim_ms) = self.clock.accumulate(elapsed_ms) {
             let edges = self.input.take_edges_through(sim_ms);
@@ -1889,38 +1413,6 @@ impl Desktop {
             self.settlement_complete = true;
         }
         let obs = finished_obs;
-        if let Some(fault) = self.capture_script.display_fault {
-            let (tick, device) = match fault {
-                CaptureDisplayFault::Surface(tick) => (tick, false),
-                CaptureDisplayFault::Device(tick) => (tick, true),
-                CaptureDisplayFault::Resource | CaptureDisplayFault::ResourceRetry => {
-                    unreachable!("resource fault handled before loading")
-                }
-            };
-            if self.ticks == tick {
-                self.capture_script.display_fault = None;
-                eprintln!(
-                    "capture race display injection tick={tick} race_ms={} phase={} device={device}",
-                    obs.time_ms, obs.phase
-                );
-                if device {
-                    session
-                        .engine
-                        .force_device_loss()
-                        .map_err(|err| err.to_string())?;
-                }
-                let event = if device {
-                    RaceDisplayEvent::DeviceLost
-                } else {
-                    RaceDisplayEvent::SurfaceRetry
-                };
-                display_event(&mut self.display, event, diagnostics);
-                if let Some(audio) = &mut self.audio {
-                    audio.set_paused(true);
-                }
-                return Ok(None);
-            }
-        }
         let render_remainder_ms = if capture {
             0.
         } else {
@@ -1972,24 +1464,6 @@ impl Desktop {
             }
             Err(err) => return Err(err.to_string()),
         };
-        if capture && self.capture_script.audit_rider && self.ticks == 0 {
-            let pose = world.rider_pose(&mut session.engine)?;
-            world
-                .draw(
-                    &mut session.engine,
-                    client,
-                    &obs,
-                    render_remainder_ms,
-                    self.race.as_ref().expect("race is loaded").laps,
-                    metrics,
-                    (
-                        self.race.as_ref().expect("race is loaded").new_record,
-                        self.race.as_ref().expect("race is loaded").current_best_ms,
-                    ),
-                )
-                .map_err(|err| err.to_string())?;
-            world.verify_rider_pose(&mut session.engine, &pose, self.ticks, obs.time_ms)?;
-        }
         if !advance_clock {
             self.last_wall = Instant::now();
             if let Some(window) = &self.window {
@@ -2045,10 +1519,12 @@ impl Desktop {
             diagnostics && (!advance_clock || finish.is_some()),
         );
         let complete = update.plan.action == RaceDisplayAction::Exit;
-        let capture_path = (self.ticks >= self.capture_script.ticks)
-            .then(|| self.screenshot.take())
-            .flatten();
-        if let Some(path) = capture_path {
+        #[cfg(feature = "capture-fixtures")]
+        if capture && self.race.as_ref().is_some_and(|race| race.fixture) && self.ticks == 0 {
+            self.apply_display(update);
+            return Ok(None);
+        }
+        if let Some(path) = self.screenshot.as_ref() {
             eprintln!(
                 "capture race vehicle tick={} boost={} {}",
                 self.ticks,
@@ -2059,9 +1535,6 @@ impl Desktop {
                 "capture telemetry phase={} step={} speed_kmh={:.1} gauge={:.4}",
                 obs.phase, obs.countdown_step, obs.speed_kmh, obs.gauge_ratio
             );
-            world
-                .save_png(&mut session.engine, &path)
-                .map_err(|err| err.to_string())?;
             eprintln!(
                 "{} capture {} physical={}x{} logical={:.0}x{:.0} dpr={:.2}",
                 session.engine.backend(),
@@ -2079,6 +1552,8 @@ impl Desktop {
                     .scene_resource_stats()
                     .map_err(|err| err.to_string())?
             );
+            world.save_png(&mut session.engine, path).map_err(|err| err.to_string())?;
+            self.screenshot = None;
             self.apply_display(update);
             return Ok(Some(if complete {
                 Outcome::Finished
@@ -2090,16 +1565,6 @@ impl Desktop {
             self.apply_display(update);
         }
         Ok(complete.then_some(Outcome::Finished))
-    }
-}
-
-fn loading_capture_stage(status: &str) -> Option<(&'static str, &'static str)> {
-    if status.starts_with(crate::loading_text::get("parsing_track_prefix")) {
-        Some(("track", "loading-track.png"))
-    } else if status.starts_with(crate::loading_text::get("building_scene_prefix")) {
-        Some(("scene", "loading-scene.png"))
-    } else {
-        None
     }
 }
 
@@ -2348,18 +1813,12 @@ impl ApplicationHandler for Desktop {
                 }
                 _ if self.display.plan().prompt.is_some() => {
                     self.paint_display_notice();
-                    if self.capture_script.ticks > 0
-                        && !self.occluded
-                        && !self.physical_size.contains(&0)
-                    {
-                        if self.capture_retry_pending {
-                            self.send_display(RaceDisplayEvent::PromptInput {
-                                intent: RaceDisplayPromptIntent::Accept,
-                            });
-                            self.capture_retry_pending = self.display.plan().prompt.is_some();
-                        } else if self.display.plan().prompt == Some(RaceDisplayPrompt::Dismiss) {
-                            self.close_race(event_loop, Outcome::Quit);
-                        }
+                    if self.screenshot.is_some() {
+                        let error = self
+                            .failure
+                            .take()
+                            .unwrap_or_else(|| "Cannot capture the race frame".into());
+                        self.stop(event_loop, Err(error));
                     }
                     Ok(None)
                 }
@@ -2380,6 +1839,12 @@ impl ApplicationHandler for Desktop {
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         self.poll_loading_events();
+        if self.screenshot.is_some() {
+            if let Some(error) = self.failure.take() {
+                self.stop(event_loop, Err(error));
+                return;
+            }
+        }
         self.refresh_loading_wait();
         if self.race.is_none() {
             event_loop.set_control_flow(ControlFlow::WaitUntil(
@@ -2430,19 +1895,6 @@ impl ApplicationHandler for Desktop {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn loading_capture_stages_match_only_loading_milestones() {
-        assert_eq!(
-            loading_capture_stage("正在解析赛道 village_R01…"),
-            Some(("track", "loading-track.png"))
-        );
-        assert_eq!(
-            loading_capture_stage(crate::loading_text::get("building_scene")),
-            Some(("scene", "loading-scene.png"))
-        );
-        assert_eq!(loading_capture_stage("比赛已就绪"), None);
-    }
 
     #[test]
     fn race_audio_hotkeys_toggle_adjust_and_restore_all_defaults() {

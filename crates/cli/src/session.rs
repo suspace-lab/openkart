@@ -2,12 +2,11 @@
 mod pipe;
 
 use openkart_runtime::{
-    session::{self, Event, Observer},
+    session::{self, Observer},
     Outcome,
 };
 use serde_json::{json, Value};
 use std::{
-    fs::File,
     io::{self, Write},
     sync::mpsc,
     thread,
@@ -41,7 +40,8 @@ pub(super) fn contract() -> Value {
         "transport":"inheritedPipe", "encoding":"jsonl", "flag":"--events-v1",
         "direction":"outbound", "defaultScope":"drive",
         "scopes":{"lifecycle":["lifecycle"],"drive":["lifecycle","observation","actionMask"]},
-        "envelope":["schema","type","sessionId","seq","episode"],
+        "envelope":["schema","type","sessionId","seq","episode","simMs"],
+        "endFields":["outcome","hostCalls","episodeAdvances","observationComplete","observationReason","coalescedSteps","summaryWritten"],
         "outcomes":["finished","quit","tickLimit","error"],
         "observationFields":["position","velocity","forward","right","up","speedKmh",
             "lap","section","distance","slots","gauge","boosterState","grounded",
@@ -54,12 +54,17 @@ pub(super) fn contract() -> Value {
     })
 }
 
+pub(super) struct Receipt {
+    pub outcome: Outcome,
+    pub written: Result<(), String>,
+}
+
 pub(super) fn run(
     pipe: Option<usize>,
     scope: Scope,
     preview: Option<String>,
     headless: bool,
-    launch: impl FnOnce(session::Outputs) -> Result<Outcome, String>,
+    launch: impl FnOnce(session::Outputs) -> Result<Receipt, String>,
 ) -> Result<(), String> {
     #[cfg(windows)]
     if let (Some(event), Some(endpoint)) = (
@@ -84,7 +89,7 @@ pub(super) fn run(
             observer: None,
             preview,
         })
-        .map(|_| ());
+        .and_then(|receipt| receipt.written);
     };
     let file =
         pipe::writer(pipe).map_err(|_| "expected a dedicated inherited writable event pipe")?;
@@ -92,40 +97,48 @@ pub(super) fn run(
         Scope::Lifecycle => Observer::lifecycle(),
         Scope::Drive => Observer::subscribe(),
     };
+    let (ready_tx, ready_rx) = mpsc::channel();
     let (result_tx, result_rx) = mpsc::channel();
     let (done_tx, done_rx) = mpsc::channel();
     thread::Builder::new()
         .name("session-events".into())
         .spawn(move || {
-            let _ = publish(file, scope, headless, recv, result_rx);
+            let _ = publish(file, scope, headless, recv, result_rx, ready_tx);
             let _ = done_tx.send(());
         })
         .map_err(|e| format!("cannot start event writer: {e}"))?;
+    ready_rx
+        .recv_timeout(Duration::from_secs(2))
+        .map_err(|e| match e {
+            mpsc::RecvTimeoutError::Timeout => "session hello timed out before loading",
+            mpsc::RecvTimeoutError::Disconnected => "cannot write session hello before loading",
+        })?;
     let result = launch(session::Outputs {
         observer: Some(observer),
         preview,
     });
-    let _ = result_tx.send(result.as_ref().ok().copied());
+    let _ = result_tx.send(result.as_ref().ok().map(|r| (r.outcome, r.written.is_ok())));
     // Give a healthy reader time to consume the terminal record. A stalled
     // pipe is never joined, including on errors or window close.
     let _ = done_rx.recv_timeout(Duration::from_millis(200));
-    result.map(|_| ())
+    result.and_then(|r| r.written)
 }
 
 fn publish(
-    mut file: File,
+    mut file: impl Write,
     scope: Scope,
     headless: bool,
-    events: session::Events,
-    result: mpsc::Receiver<Option<Outcome>>,
+    mut events: session::Events,
+    result: mpsc::Receiver<Option<(Outcome, bool)>>,
+    ready: mpsc::Sender<()>,
 ) -> io::Result<()> {
     let mut seq = 0u64;
-    let mut episode = 0u64;
-    let mut write = |mut record: Value, episode: u64| -> io::Result<()> {
+    let mut write = |mut record: Value, stamp: session::Progress| -> io::Result<()> {
         record["schema"] = json!(SCHEMA);
         record["sessionId"] = json!(std::process::id());
         record["seq"] = json!(seq);
-        record["episode"] = json!(episode);
+        record["episode"] = json!(stamp.episode);
+        record["simMs"] = json!(stamp.sim_ms);
         seq += 1;
         let mut bytes = serde_json::to_vec(&record)?;
         bytes.push(b'\n');
@@ -143,26 +156,31 @@ fn publish(
     if headless {
         hello["tickMs"] = json!(openkart_runtime::TICK_MS);
     }
-    write(hello, episode)?;
-    for event in events {
-        if let Event::Retry = event {
-            episode += 1;
-        }
-        write(serde_json::to_value(event)?, episode)?;
+    write(hello, Default::default())?;
+    let _ = ready.send(());
+    while let Some((stamp, event)) = events.next_stamped() {
+        write(serde_json::to_value(event)?, stamp)?;
     }
-    let outcome = match result.recv() {
-        Ok(Some(Outcome::Finished)) => "finished",
-        Ok(Some(Outcome::Quit)) => "quit",
-        Ok(Some(Outcome::TickLimit)) => "tickLimit",
-        _ => "error",
+    let terminal = events.terminal().map_err(io::Error::other)?;
+    let result = result.recv().ok().flatten();
+    let outcome = match result.map(|(outcome, _)| outcome) {
+        Some(Outcome::Finished) => "finished",
+        Some(Outcome::Quit) => "quit",
+        Some(Outcome::TickLimit) => "tickLimit",
+        None => "error",
     };
-    write(json!({"type":"end","outcome":outcome}), episode)
+    let mut end = serde_json::to_value(terminal)?;
+    end["type"] = json!("end");
+    end["outcome"] = json!(outcome);
+    end["summaryWritten"] = json!(result.is_some_and(|(_, ok)| ok));
+    end["observationComplete"] = json!(terminal.observation_reason.is_none());
+    write(end, terminal.progress)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use session::{Observation, Status, Step};
+    use session::{Event, Observation, Status, Step};
 
     #[test]
     fn advertised_layout_packs_the_same_raw_step_as_rl() {

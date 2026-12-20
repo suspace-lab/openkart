@@ -2,7 +2,7 @@
 mod batch;
 pub use batch::{Batch, VecEnv};
 pub use openkart_runtime::{
-    GhostMode, PreparedRace, RaceMode, RaceOptions, Region, SpeedGrade, TICK_MS,
+    Era, GhostMode, PreparedRace, RaceMode, RaceOptions, Region, SpeedGrade, TICK_MS,
 };
 use openkart_runtime::{InputEdge, RolloutSession, RolloutSnapshot};
 

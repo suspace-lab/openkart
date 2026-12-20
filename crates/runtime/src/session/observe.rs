@@ -4,8 +4,8 @@ use crate::{host::RaceEngine, NativeSession};
 use openkart_renderer::{BevyRenderer, HeadlessRaceHost, RuntimeError};
 use serde::Serialize;
 use std::sync::{
-    atomic::{AtomicBool, AtomicUsize, Ordering},
-    mpsc, Arc,
+    atomic::{AtomicUsize, Ordering},
+    mpsc, Arc, OnceLock,
 };
 
 pub const SAMPLE_INTERVAL_MS: u32 = 50;
@@ -31,6 +31,44 @@ pub enum Event {
     Finished,
     PreviewUnavailable,
     Unavailable,
+}
+
+/// Assigned on the simulation thread before enqueueing. A stalled writer
+/// cannot move lifecycle boundaries or change the final episode number.
+#[derive(Clone, Copy, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Progress {
+    pub episode: u64,
+    pub sim_ms: f64,
+    pub host_calls: u64,
+    pub episode_advances: u64,
+}
+
+impl Progress {
+    fn call(&mut self, now: f64) {
+        if self.host_calls > 0 && now > self.sim_ms {
+            self.episode_advances += 1;
+        }
+        self.host_calls += 1;
+        self.sim_ms = now;
+    }
+
+    fn retry(&mut self, now: f64) {
+        *self = Self {
+            episode: self.episode + 1,
+            sim_ms: now,
+            ..Default::default()
+        };
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Terminal {
+    #[serde(flatten)]
+    pub progress: Progress,
+    pub coalesced_steps: u64,
+    pub observation_reason: Option<&'static str>,
 }
 
 type Points = [Option<[f64; 3]>; DISTANCES.len()];
@@ -68,7 +106,9 @@ struct Episode {
 /// A bounded, read-only subscription. A blocked or disconnected consumer
 /// loses its subscription. It cannot stall the player or change race results.
 pub struct Observer {
-    sender: Option<mpsc::SyncSender<Event>>,
+    sender: Option<mpsc::SyncSender<(Progress, Event)>>,
+    terminal: Terminal,
+    done: mpsc::Sender<Terminal>,
     flow: Arc<Flow>,
     episode: Episode,
     drive: bool,
@@ -77,32 +117,54 @@ pub struct Observer {
 #[derive(Default)]
 struct Flow {
     pending: AtomicUsize,
-    failed: AtomicBool,
+    failed: OnceLock<Progress>,
 }
 
 /// Receive events on a separate thread. The last event is Unavailable if
 /// the consumer fell behind on lifecycle messages or an engine read failed.
 pub struct Events {
-    receiver: mpsc::Receiver<Event>,
+    receiver: mpsc::Receiver<(Progress, Event)>,
+    done: mpsc::Receiver<Terminal>,
+    reported: bool,
     flow: Arc<Flow>,
+}
+
+impl Events {
+    pub fn next_stamped(&mut self) -> Option<(Progress, Event)> {
+        match self.receiver.recv() {
+            Ok((stamp, event)) => {
+                if matches!(event, Event::Step { .. }) {
+                    self.flow.pending.fetch_sub(1, Ordering::Relaxed);
+                }
+                Some((stamp, event))
+            }
+            Err(_) if !self.reported => {
+                self.reported = true;
+                self.flow
+                    .failed
+                    .get()
+                    .map(|stamp| (*stamp, Event::Unavailable))
+            }
+            Err(_) => None,
+        }
+    }
+
+    /// Independent of the bounded sample queue, even after observation stops.
+    pub fn terminal(self) -> Result<Terminal, mpsc::RecvError> {
+        self.done.recv()
+    }
 }
 
 impl Iterator for Events {
     type Item = Event;
     fn next(&mut self) -> Option<Event> {
-        match self.receiver.recv() {
-            Ok(event) => {
-                if matches!(event, Event::Step { .. }) {
-                    self.flow.pending.fetch_sub(1, Ordering::Relaxed);
-                }
-                Some(event)
-            }
-            Err(_) => self
-                .flow
-                .failed
-                .swap(false, Ordering::Relaxed)
-                .then_some(Event::Unavailable),
-        }
+        self.next_stamped().map(|(_, event)| event)
+    }
+}
+
+impl Drop for Observer {
+    fn drop(&mut self) {
+        let _ = self.done.send(self.terminal);
     }
 }
 
@@ -120,19 +182,28 @@ impl Observer {
     fn new(drive: bool) -> (Self, Events) {
         let (sender, receiver) = mpsc::sync_channel(16);
         let flow = Arc::new(Flow::default());
+        let (done, terminal) = mpsc::channel();
         (
             Self {
                 drive,
                 sender: Some(sender),
+                done,
+                terminal: Default::default(),
                 flow: flow.clone(),
                 episode: Episode::default(),
             },
-            Events { receiver, flow },
+            Events {
+                receiver,
+                flow,
+                done: terminal,
+                reported: false,
+            },
         )
     }
 
-    fn stop(&mut self) {
-        self.flow.failed.store(true, Ordering::Relaxed);
+    fn stop(&mut self, reason: &'static str) {
+        self.terminal.observation_reason = Some(reason);
+        let _ = self.flow.failed.set(self.terminal.progress);
         self.sender = None;
     }
 
@@ -140,15 +211,21 @@ impl Observer {
         if self
             .sender
             .as_ref()
-            .is_some_and(|tx| tx.try_send(event).is_err())
+            .is_some_and(|tx| tx.try_send((self.terminal.progress, event)).is_err())
         {
-            self.stop();
+            self.stop("queueFull");
         }
     }
 
-    pub(crate) fn retry(&mut self) {
+    pub(crate) fn retry(&mut self, now: f64) {
+        self.terminal.progress.retry(now);
         self.episode = Episode::default();
         self.emit(Event::Retry);
+    }
+
+    pub(crate) fn presentation_time(&mut self, now: f64) {
+        // Post-finish rendering can advance the host clock without driving.
+        self.terminal.progress.sim_ms = now;
     }
 
     pub(crate) fn preview_unavailable(&mut self) {
@@ -180,6 +257,7 @@ impl Observer {
         edges: impl Iterator<Item = (u32, bool)>,
         limit: bool,
     ) {
+        self.terminal.progress.call(now);
         if self.sender.is_none() || self.episode.status.done() || Arc::strong_count(&self.flow) == 1
         {
             return;
@@ -189,7 +267,7 @@ impl Observer {
             return;
         }
         let Ok((drifting, crashes)) = session.engine.counters(session.session) else {
-            self.stop();
+            self.stop("engineRead");
             return;
         };
         let mut frame = session.last.driving_frame(drifting, crashes);
@@ -241,10 +319,11 @@ impl Observer {
                     || self.flow.pending.load(Ordering::Relaxed) > 0
             })
         {
+            self.terminal.coalesced_steps += 1;
             return;
         }
         let Ok(points) = points() else {
-            self.stop();
+            self.stop("engineRead");
             return;
         };
         let step = Step {
@@ -310,6 +389,7 @@ mod tests {
             true,
             empty,
         );
+        assert_eq!(observer.terminal.coalesced_steps, 2);
         drop(observer);
         let Some(Event::Step {
             step,
@@ -333,7 +413,7 @@ mod tests {
         assert_eq!(observer.episode.held.mask(), 0);
         observer.pause(false);
         observer.record(&f, 20., [(action::FORWARD, true)].into_iter(), false, empty);
-        observer.retry();
+        observer.retry(20.);
         observer.record(&f, 40., std::iter::empty(), true, empty);
         drop(observer);
         let all = events.collect::<Vec<_>>();
@@ -351,6 +431,32 @@ mod tests {
     }
 
     #[test]
+    fn pause_and_results_retries_reset_the_same_counters_before_publication() {
+        let (mut observer, mut events) = Observer::lifecycle();
+        for (episode, paused) in [(0, true), (1, false)] {
+            let start = episode as f64 * 32.;
+            for now in [start, start, start + 16.] {
+                observer.terminal.progress.call(now);
+                observer.lifecycle_frame(now, !paused && now > start, false);
+            }
+            if paused {
+                observer.pause(true);
+            }
+            assert_eq!(observer.terminal.progress.host_calls, 3);
+            assert_eq!(observer.terminal.progress.episode_advances, 1);
+            observer.retry(start + 16.);
+            for _ in 0..2 {
+                assert_eq!(events.next_stamped().unwrap().0.episode, episode);
+            }
+            let (stamp, Event::Retry) = events.next_stamped().unwrap() else {
+                panic!()
+            };
+            assert_eq!((stamp.episode, stamp.sim_ms), (episode + 1, start + 16.));
+            assert_eq!((stamp.host_calls, stamp.episode_advances), (0, 0));
+        }
+    }
+
+    #[test]
     fn lifecycle_omits_driving_data_and_a_stalled_queue_fails_closed() {
         let (mut observer, events) = Observer::lifecycle();
         observer.lifecycle_frame(0., false, false);
@@ -365,7 +471,19 @@ mod tests {
             observer.pause(i % 2 == 0);
         }
         assert!(observer.sender.is_none());
-        let all = events.collect::<Vec<_>>();
+        observer.retry(100.);
+        observer.retry(150.);
+        observer.terminal.progress.call(150.);
+        observer.terminal.progress.call(166.);
+        drop(observer);
+        let mut events = events;
+        let all = events.by_ref().collect::<Vec<_>>();
+        let terminal = events.terminal().unwrap();
+        assert_eq!(terminal.progress.episode, 2);
+        assert_eq!(terminal.progress.sim_ms, 166.);
+        assert_eq!(terminal.progress.host_calls, 2);
+        assert_eq!(terminal.progress.episode_advances, 1);
+        assert_eq!(terminal.observation_reason, Some("queueFull"));
         assert_eq!(all.len(), 17);
         assert!(matches!(all.last(), Some(Event::Unavailable)));
     }

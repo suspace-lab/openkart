@@ -6,9 +6,9 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "kebab-case")]
 pub enum Era {
     /// Resolved by the host once the pack and speed are known.
-    #[default]
     Auto,
     /// Preserve the original per-vehicle controls and pack-specific stock policy.
+    #[default]
     Peak,
     Origin,
     Classic,
@@ -23,6 +23,12 @@ pub enum Era {
 }
 
 impl Era {
+    pub const ALIASES: [(&'static str, Self); 3] = [
+        ("evolution", Self::Evolution),
+        ("evolution-plus", Self::EvolutionPlus),
+        ("adaptive", Self::Adaptive),
+    ];
+
     pub const ALL: [Self; 8] = [
         Self::Auto,
         Self::Peak,
@@ -92,6 +98,12 @@ impl std::str::FromStr for Era {
         Self::ALL
             .into_iter()
             .find(|era| era.as_str() == value)
+            .or_else(|| {
+                Self::ALIASES
+                    .into_iter()
+                    .find(|(alias, _)| *alias == value)
+                    .map(|(_, era)| era)
+            })
             .ok_or_else(|| {
                 format!(
                     "unknown era {value:?}, expected {}",

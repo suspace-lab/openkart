@@ -97,7 +97,9 @@ pub(super) fn prepare(
         None
     };
     session.resolve_appearance(&mut pack, &mut args.appearance, grade)?;
-    session.finish_and_print(args.bypass_param_confirm, std::env::args_os(), io::stderr())?;
+    if args.screenshot.is_none() {
+        session.finish_and_print(args.bypass_param_confirm, std::env::args_os(), io::stderr())?;
+    }
     Ok(Some((pack, catalog)))
 }
 
@@ -468,8 +470,7 @@ impl PendingChoices {
     }
 }
 
-// Keep the original executable, global flags and one-off options, including
-// arguments that were not part of resource selection.
+// Preserve portable options and remove inherited, process-specific endpoints.
 fn rerun_command(argv: impl IntoIterator<Item = OsString>, resolved: &Mapping) -> String {
     let mut argv = argv.into_iter();
     let mut words = Vec::new();
@@ -478,6 +479,12 @@ fn rerun_command(argv: impl IntoIterator<Item = OsString>, resolved: &Mapping) -
     }
     while let Some(arg) = argv.next() {
         let arg = arg.to_string_lossy();
+        if matches!(arg.split('=').next(), Some("--events-v1" | "--preview-v1")) {
+            if !arg.contains('=') {
+                argv.next();
+            }
+            continue;
+        }
         if let Some(id) = resolved.get(arg.as_ref()) {
             argv.next();
             words.push(arg.into_owned());
@@ -491,7 +498,10 @@ fn rerun_command(argv: impl IntoIterator<Item = OsString>, resolved: &Mapping) -
             words.push(quote(&arg));
         }
     }
-    let command = words.join(" ");
+    let mut command = words.join(" ");
+    if words.iter().any(|w| w == "session") {
+        command.push_str("  # recreate session endpoints before launching");
+    }
     if cfg!(windows) {
         format!("& {command}")
     } else {
@@ -590,6 +600,30 @@ mod tests {
             } else {
                 assert!(text.is_empty());
             }
+        }
+    }
+
+    #[test]
+    fn session_rerun_strips_both_endpoint_forms() {
+        for args in [
+            vec![
+                "openkart",
+                "session",
+                "--events-v1",
+                "12345",
+                "--preview-v1=private-service",
+            ],
+            vec![
+                "openkart",
+                "session",
+                "--events-v1=12345",
+                "--preview-v1",
+                "private-service",
+            ],
+        ] {
+            let hint = rerun_command(args.into_iter().map(OsString::from), &Mapping::new());
+            assert!(!hint.contains("12345") && !hint.contains("private-service"));
+            assert!(hint.contains("recreate session endpoints"));
         }
     }
 

@@ -305,7 +305,17 @@ impl Snapshot {
             .collect::<BTreeMap<_, _>>();
         // The desktop host accepts all public eras. Individual combinations
         // (including optional dependencies) still require race validation.
+        let era_by_speed = speeds
+            .iter()
+            .filter_map(|&name| {
+                openkart_runtime::SpeedGrade::parse(name)
+                    .ok()
+                    .map(|grade| (name, grade.driving_era(Era::Auto)))
+            })
+            .collect::<BTreeMap<_, _>>();
         let mut info = json!({"schema":"openkart.catalog-pack/1","region":region,
+            "defaultEra":Era::Auto, "eraBySpeed":era_by_speed,
+            "acceptedAliases":Era::ALIASES.into_iter().collect::<BTreeMap<_,_>>(),
             "speeds":speeds,"defaultSpeed":default,"eras":Era::ALL,"modes":RaceMode::SUPPORTED,
             "counts":{"tracks":rows.tracks.len(),"karts":rows.karts.len(),"characters":rows.characters.len(),"equipment":counts}});
         info["warnings"]=json!(rows.ambiguous.iter().map(|(tag,count)|json!({"code":"ambiguous_items_omitted","category":tag,"count":count})).collect::<Vec<_>>());
@@ -524,6 +534,26 @@ mod tests {
             vec!["slow", "swift"],
             "swift",
         )
+    }
+
+    #[test]
+    fn pack_advertises_canonical_eras_and_read_only_aliases() {
+        let info = Snapshot::new(
+            Rows::default(),
+            Region::En,
+            vec!["s1", "standard", "l1"],
+            "standard",
+        )
+        .info;
+        assert_eq!(info["defaultEra"], "auto");
+        assert_eq!(
+            info["eraBySpeed"],
+            json!({"s1":"peak","standard":"modern","l1":"origin"})
+        );
+        assert_eq!(
+            info["acceptedAliases"],
+            json!({"evolution":"wide-pack","evolution-plus":"wide","adaptive":"dual"})
+        );
     }
 
     #[test]

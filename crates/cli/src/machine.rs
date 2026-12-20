@@ -292,7 +292,8 @@ fn schema(name: Option<&str>) -> Result<Value, Failure> {
     let mut args = Vec::new();
     for arg in leaf.get_arguments() {
         let id = arg.get_id().as_str();
-        if matches!(id, "help" | "version")
+        if (arg.is_hide_set() && id != "config_path")
+            || matches!(id, "help" | "version")
             || (machine && id == "config_path" && !path.starts_with("api.config."))
         {
             continue;
@@ -333,6 +334,7 @@ fn schema(name: Option<&str>) -> Result<Value, Failure> {
         let conflicts = leaf
             .get_arg_conflicts_with(arg)
             .into_iter()
+            .filter(|a| !a.is_hide_set() || a.get_id().as_str() == "config_path")
             .filter_map(|a| a.get_long().map(|long| format!("--{long}")))
             .collect::<Vec<_>>();
         if !conflicts.is_empty() {
@@ -348,8 +350,19 @@ fn schema(name: Option<&str>) -> Result<Value, Failure> {
         if let Some(other) = requires {
             field["requires"] = json!([other]);
         }
+        if id == "records" {
+            field["default"] = json!(if path == "profile.check" {
+                "off"
+            } else {
+                "local"
+            });
+            field["scriptDefault"] = json!("off");
+        }
         if id == "era" {
-            field["default"] = json!(openkart_runtime::Era::default());
+            field["default"] = json!(openkart_runtime::Era::Auto);
+            field["acceptedAliases"] = json!(openkart_runtime::Era::ALIASES
+                .into_iter()
+                .collect::<std::collections::BTreeMap<_, _>>());
         }
         let choices = arg.get_possible_values();
         if !choices.is_empty() {
@@ -404,7 +417,7 @@ fn schema(name: Option<&str>) -> Result<Value, Failure> {
     } else if path == "session" {
         result["eventStream"] = crate::session::contract();
         result["preview"] = crate::session::preview_contract();
-        result["atLeastOne"] = json!(["--events-v1","--preview-v1"]);
+        result["atLeastOne"] = json!(["--events-v1", "--preview-v1"]);
         result["needsPack"] = json!(true);
     } else if path == "profile.edit" {
         result["exactlyOne"] = json!(["--profile", "--default-profile"]);

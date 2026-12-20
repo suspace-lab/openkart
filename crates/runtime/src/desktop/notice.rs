@@ -114,7 +114,6 @@ pub(super) fn draw(
     plan: RaceDisplayPlan,
     backdrop: Option<u32>,
     status: Option<&str>,
-    capture: Option<&Path>,
 ) -> Result<bool, RuntimeError> {
     if renderer.gpu_lost() {
         return Ok(false);
@@ -218,21 +217,10 @@ pub(super) fn draw(
             &[],
             0,
         )?;
-        if let Some(path) = capture {
-            renderer.save_presented_png(target, path)?;
-        }
         Ok(true)
     })();
-    let mut verified = true;
     for &image in &images {
-        verified &= renderer.port_remove(2, image).is_ok();
-    }
-    if capture.is_some() {
-        verified &= renderer.port_images_released(&images).unwrap_or(false);
-        eprintln!(
-            "capture race notice images={} released={verified}",
-            images.len()
-        );
+        let _ = renderer.port_remove(2, image);
     }
     match result {
         Err(error) if error.is_surface_retry() => Ok(false),

@@ -10,3 +10,7 @@
 --preview-v1 单独开启桌面 GPU 预览，也可和 --events-v1 同时使用。
 两者至少指定一项。预览使用独立端点，不能与 --headless 组合。
 查询 schema 的 preview.backends 获取候选后端。接入示例见 docs/preview.zh-CN.md。
+
+--era 默认 auto，按最终速度档选择。session 不接受 --screenshot。
+只读订阅不影响桌面比赛的个人纪录。要禁用纪录读写，请用 --records off。
+--ghost off 只关闭回放。--records-dir 优先于 OPENKART_GHOST_DIR。

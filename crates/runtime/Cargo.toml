@@ -6,6 +6,7 @@ license.workspace = true
 rust-version.workspace = true
 
 [features]
+capture-fixtures = []
 perf-timing = ["openkart-renderer/perf-timing"]
 capture-placement = ["openkart-renderer/diagnostics"]
 

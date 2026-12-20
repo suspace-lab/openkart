@@ -30,6 +30,30 @@ struct Config {
     policy: bool,
 }
 
+impl Config {
+    fn options(&self) -> Result<RaceOptions, String> {
+        let mut options = RaceOptions::new(self.laps);
+        // v1 has no era selector. Its trajectories predate CLI auto selection.
+        options.era = openkart_rl::Era::Peak;
+        options.mode = RaceMode::parse(&self.mode)?;
+        options.speed = SpeedGrade::parse(&self.speed)?;
+        Ok(options)
+    }
+}
+
+#[test]
+fn v1_keeps_the_original_rules_even_when_the_player_default_differs() {
+    let config: Config = serde_json::from_value(serde_json::json!({
+        "data":"pack","track":"course","kart":"example","character":"driver",
+        "region":"auto","speed":"standard","mode":"time-attack","laps":1,
+        "count":1,"threads":1,"limit":10,"preroll":0,"policy":false
+    }))
+    .unwrap();
+    let options = config.options().unwrap();
+    assert_eq!(options.era, openkart_rl::Era::Peak);
+    assert_eq!(options, RaceOptions::new(1));
+}
+
 enum Backend {
     One(Box<Env>, Option<Box<Snapshot>>),
     Many(VecEnv),
@@ -54,9 +78,7 @@ impl Trainer {
         {
             return Err("invalid batch size, thread count, laps or episode length".into());
         }
-        let mut options = RaceOptions::new(c.laps);
-        options.mode = RaceMode::parse(&c.mode)?;
-        options.speed = SpeedGrade::parse(&c.speed)?;
+        let options = c.options()?;
         let race = PreparedRace::load(
             c.data.as_ref(),
             &c.track,

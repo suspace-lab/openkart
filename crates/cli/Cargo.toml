@@ -10,6 +10,7 @@ name = "openkart"
 path = "src/main.rs"
 
 [features]
+capture-fixtures = ["openkart-runtime/capture-fixtures"]
 perf-timing = ["openkart-runtime/perf-timing"]
 
 [dependencies]

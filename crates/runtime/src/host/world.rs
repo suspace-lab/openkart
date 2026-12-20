@@ -1713,6 +1713,7 @@ impl WorldScene {
         Ok(frame.hud.finish)
     }
 
+    #[cfg(feature = "capture-fixtures")]
     pub(crate) fn rider_motion(&self, renderer: &mut BevyRenderer) -> Result<(u32, u32), String> {
         if self.diagnostics {
             let poses = renderer
@@ -1733,38 +1734,6 @@ impl WorldScene {
 
     /// Diagnostic fingerprint of the retained bone pose, skin palettes and
     /// controller states already published for the local rider.
-    pub(crate) fn rider_pose(&self, renderer: &mut BevyRenderer) -> Result<String, String> {
-        use sha2::{Digest, Sha256};
-        let mut bytes = Sha256::new();
-        for kind in [1, 2, 5] {
-            let words = renderer
-                .map_actor_state(self.view, self.driver_actor, kind)
-                .map_err(msg)?;
-            if words.is_empty() {
-                return Err(format!("Missing rider pose diagnostic kind {kind}"));
-            }
-            for value in words {
-                bytes.update(value.to_le_bytes());
-            }
-        }
-        Ok(format!("{:x}", bytes.finalize()))
-    }
-
-    pub(crate) fn verify_rider_pose(
-        &self,
-        renderer: &mut BevyRenderer,
-        before: &str,
-        tick: u32,
-        time: f64,
-    ) -> Result<(), String> {
-        let after = self.rider_pose(renderer)?;
-        eprintln!("capture rider redraw tick={tick} time={time} before={before} after={after}");
-        if before != after {
-            return Err("Same-time redraw changed the rider pose or controller".into());
-        }
-        Ok(())
-    }
-
     pub(crate) fn course_audio_plan(
         &self,
         admitted: &[serde_json::Value],

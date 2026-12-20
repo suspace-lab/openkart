@@ -542,11 +542,11 @@ fn execute_with_profile(
                 laps: catalog.default_laps(&track),
                 speed: catalog.resolve_speed(cfg.speed.map(|s| s.as_str()))?,
                 mode: cfg.mode,
-                era: openkart_runtime::Era::default(),
+                era: openkart_runtime::Era::Auto,
                 ghost: openkart_runtime::GhostMode::Off,
             };
             let race = Race::load_from_pack(
-                pack,
+                pack.with_records(openkart_runtime::Records::Disabled),
                 &track,
                 &kart,
                 &character,
@@ -555,7 +555,7 @@ fn execute_with_profile(
                 None,
                 &mut |_| {},
             )?;
-            let eligible = race.recording_disabled_reason().is_none();
+            let eligible = race.ineligible_reason().is_none();
             race.into_headless_session()?;
             eprintln!(
                 "Profile alone: official PB {}, {}",

@@ -3,7 +3,7 @@ use crate::{action, InputEdge, RolloutFrame, RolloutSession};
 use serde::Serialize;
 
 mod observe;
-pub use observe::{Event, Events, Observer, SAMPLE_INTERVAL_MS};
+pub use observe::{Event, Events, Observer, Progress, Terminal, SAMPLE_INTERVAL_MS};
 
 pub use openkart_renderer::preview::Preview;
 

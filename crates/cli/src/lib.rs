@@ -53,7 +53,7 @@ pub enum Command {
     /// Run a race from the local pack
     Run(RunArgs),
     /// Run a race with read-only events or a shared GPU preview.
-    #[command(after_help=include_str!("../help/session.zh-CN.md"))]
+    #[command(after_help=include_str!("../help/session.zh-CN.md"), mut_arg("screenshot", |a| a.hide(true)))]
     Session {
         /// Decimal inherited write descriptor (Unix) or pipe handle (Windows).
         #[arg(long, value_name = "PIPE", required_unless_present = "preview_v1")]
@@ -92,6 +92,12 @@ pub enum Command {
         #[command(subcommand)]
         command: ConfigCommand,
     },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, clap::ValueEnum)]
+pub enum RecordMode {
+    Local,
+    Off,
 }
 
 #[derive(Debug, Default, PartialEq, Args)]
@@ -144,16 +150,26 @@ pub struct RunArgs {
             include_str!("../help/era.zh-CN.md")
         ),
         value_parser = clap::builder::PossibleValuesParser::new(
-            openkart_runtime::Era::ALL.map(openkart_runtime::Era::as_str)
+            openkart_runtime::Era::ALL.map(|era| {
+                let aliases = openkart_runtime::Era::ALIASES.into_iter()
+                    .filter_map(|(alias, target)| (era == target).then_some(alias));
+                clap::builder::PossibleValue::new(era.as_str()).aliases(aliases)
+            })
         ).try_map(|s| s.parse::<openkart_runtime::Era>())
     )]
     pub era: Option<openkart_runtime::Era>,
     /// Race mode (time-attack, infinite-boost)
     #[arg(long, value_name = "MODE")]
     pub mode: Option<String>,
-    /// Ghost replay: "off", "best" (local best store), or a path to a .ksv file
+    /// Replay off, best or a .ksv path. Use --records off to disable PB access.
     #[arg(long, value_name = "GHOST")]
     pub ghost: Option<String>,
+    /// Local PB access. Desktop defaults to local. Scripts and captures default to off and allow read-only local access. Preflight never opens PB files.
+    #[arg(long, value_enum)]
+    pub records: Option<RecordMode>,
+    /// Isolate records under this directory instead of OPENKART_GHOST_DIR
+    #[arg(long, value_name = "DIR")]
+    pub records_dir: Option<PathBuf>,
     /// Named controls profile from the config file or built-ins
     #[arg(long, value_name = "PROFILE")]
     pub controls: Option<String>,
@@ -175,9 +191,12 @@ pub struct RunArgs {
     /// Maximum number of headless ticks, including countdown (requires --headless)
     #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
     pub ticks: Option<u32>,
-    /// Save the first rendered desktop frame as PNG and exit
+    /// Save one desktop PNG to a new file and exit (run only)
     #[arg(long, value_name = "PATH", conflicts_with = "headless")]
     pub screenshot: Option<PathBuf>,
+    #[cfg(feature = "capture-fixtures")]
+    #[arg(long, hide = true, conflicts_with_all = ["headless", "screenshot"])]
+    pub fixture_capture: Option<PathBuf>,
     /// Authorized local P872 stock JSON for beginner/l3/l2/l1 physics
     #[arg(long, value_name = "PATH")]
     pub p872_stock: Option<PathBuf>,
@@ -350,8 +369,19 @@ impl Cli {
     // Root shorthand has no defaults other than absence and false. Check before
     // dispatch, including when the library is called without the CLI binary.
     fn validate(&self) -> Result<(), &'static str> {
+        match &self.command {
+            Some(Command::Session { args, .. }) if args.screenshot.is_some() => {
+                return Err("session cannot use --screenshot")
+            }
+            Some(Command::Profile {
+                command: profile::ProfileCommand::Check { args, .. },
+            }) if args.ticks.is_some() || args.screenshot.is_some() || args.headless => {
+                return Err("profile check cannot use --ticks, --headless or --screenshot")
+            }
+            _ => {}
+        }
         if self.command.is_some() && self.run.era.is_some() {
-            return Err("place --era after run or profile check");
+            return Err("place --era after run, session or profile check");
         }
         if self.command.is_some() && self.run != RunArgs::default() {
             return Err("run options before a subcommand would be ignored. Move them after the matching command or remove the subcommand");
@@ -503,7 +533,30 @@ fn render_list(entries: &[&AssetEntry]) -> String {
 }
 
 fn run_race(config_flag: Option<&Path>, args: RunArgs, check: bool) -> Result<(), String> {
-    launch_race(config_flag, args, check, Default::default()).map(|_| ())
+    launch_race(config_flag, args, check, Default::default())?.map_or(Ok(()), |r| r.written)
+}
+
+fn records_policy(
+    args: &RunArgs,
+    check: bool,
+    ghost: &openkart_runtime::GhostMode,
+) -> Result<openkart_runtime::Records, String> {
+    use openkart_runtime::{GhostMode, Records};
+    let off = args.records == Some(RecordMode::Off);
+    let script = args.headless || args.screenshot.is_some();
+    let enabled = !off && (!script || check || args.records == Some(RecordMode::Local));
+    if !enabled && matches!(ghost, GhostMode::Best) {
+        return Err("--ghost best requires --records local".into());
+    }
+    Ok(
+        if check || !enabled || matches!(ghost, GhostMode::Path(_)) {
+            Records::Disabled
+        } else if script {
+            Records::ReadOnly(args.records_dir.clone())
+        } else {
+            Records::ReadWrite(args.records_dir.clone())
+        },
+    )
 }
 
 fn launch_race(
@@ -511,7 +564,30 @@ fn launch_race(
     mut args: RunArgs,
     check: bool,
     outputs: openkart_runtime::session::Outputs,
-) -> Result<Option<openkart_runtime::Outcome>, String> {
+) -> Result<Option<session::Receipt>, String> {
+    #[cfg(feature = "capture-fixtures")]
+    if let Some(path) = args.fixture_capture.clone() {
+        if check || outputs.observer.is_some() || outputs.preview.is_some() {
+            return Err("capture fixtures require a standalone run".into());
+        }
+        args.screenshot = Some(path);
+        args.records = Some(RecordMode::Off);
+    }
+    if let Some(path) = &args.screenshot {
+        match std::fs::symlink_metadata(path) {
+            Ok(_) => return Err("--screenshot target already exists".into()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.to_string()),
+        }
+        if !path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."))
+            .is_dir()
+        {
+            return Err("--screenshot requires an existing parent directory".into());
+        }
+    }
     if args.ticks.is_some() && !args.headless {
         return Err("--ticks requires --headless".into());
     }
@@ -542,6 +618,7 @@ fn launch_race(
     })?;
     let mode = ensure_supported_mode(request.mode)?;
     ensure_supported_ghost(&request.ghost)?;
+    let records = records_policy(&args, check, &request.ghost)?;
     if let openkart_runtime::GhostMode::Path(path) = &request.ghost {
         openkart_runtime::host::ghost::GhostPlayback::from_file(path)?;
     }
@@ -564,21 +641,22 @@ fn launch_race(
             &args,
             profile,
             mode,
+            records,
             &mut progress,
         )?;
         if check {
-            let reason = race.recording_disabled_reason().map(str::to_owned);
+            let reason = race.ineligible_reason().map(str::to_owned);
             race.into_headless_session()?;
-            println!(
-                "{}",
-                serde_json::json!({
+            write_summary(
+                std::io::stdout().lock(),
+                &serde_json::json!({
                     "race":share,
                     "officialPb":reason.is_none(),
                     "pbDisabledReason":reason,
                     "requiresGhostOff":share.profile.equipment.uses_explicit_build(),
                     "command":share.command()?
-                })
-            );
+                }),
+            )?;
             return Ok(None);
         }
         race.run_headless_observed(args.ticks.unwrap_or(300), outputs.observer)?
@@ -604,18 +682,33 @@ fn launch_race(
         let screenshot = args.screenshot.clone();
         let loader = move |progress: &mut dyn FnMut(&str)| {
             let (mut race, share) = load_race(
-                prepared, &request, &resolved, &args, profile, mode, progress,
+                prepared, &request, &resolved, &args, profile, mode, records, progress,
             )?;
+            #[cfg(feature = "capture-fixtures")]
+            if args.fixture_capture.is_some() {
+                race.enable_capture_fixture();
+            }
             race.set_share_command(share.command()?);
             Ok(race)
         };
         Race::run_desktop_observed(options, screenshot, loader, outputs)?
     };
-    println!(
-        "{}",
-        serde_json::to_string(&summary).map_err(|err| err.to_string())?
-    );
-    Ok(Some(summary.outcome))
+    Ok(Some(session::Receipt {
+        outcome: summary.outcome,
+        written: write_summary(std::io::stdout().lock(), &summary),
+    }))
+}
+
+fn write_summary(
+    mut output: impl std::io::Write,
+    summary: &impl serde::Serialize,
+) -> Result<(), String> {
+    let mut result = || -> std::io::Result<()> {
+        serde_json::to_writer(&mut output, summary)?;
+        output.write_all(b"\n")?;
+        output.flush()
+    };
+    result().map_err(|e| format!("Operation completed but stdout summary delivery failed: {e}"))
 }
 
 fn default_kart_row(config: &ResolvedConfig, profile: Option<&Profile>) -> Option<u16> {
@@ -634,6 +727,7 @@ fn load_race(
     args: &RunArgs,
     profile: Option<Profile>,
     mode: RaceMode,
+    records: openkart_runtime::Records,
     progress: &mut dyn FnMut(&str),
 ) -> Result<(Race, Share), String> {
     let client = request.client.as_deref().ok_or_else(no_client_error)?;
@@ -717,9 +811,9 @@ fn load_race(
     let speed = catalog.resolve_speed(request.speed.map(|grade| grade.as_str()))?;
     let laps = request.laps.unwrap_or_else(|| catalog.default_laps(&track));
     // Shares preserve auto so changing the shared speed reselects the era.
-    let era = args.era.unwrap_or_default();
+    let era = args.era.unwrap_or(openkart_runtime::Era::Auto);
     let mut race = Race::load_from_pack(
-        pack,
+        pack.with_records(records),
         &track,
         &kart,
         &character,
@@ -864,17 +958,64 @@ mod tests {
     }
 
     #[test]
+    fn records_policy_is_independent_of_replay_and_never_writes_for_scripts() {
+        use openkart_runtime::{GhostMode, Records};
+        let mut args = RunArgs {
+            records_dir: Some("isolated".into()),
+            ..Default::default()
+        };
+        let root = args.records_dir.clone();
+        assert_eq!(
+            records_policy(&args, false, &GhostMode::Off).unwrap(),
+            Records::ReadWrite(root.clone())
+        );
+        assert_eq!(
+            records_policy(&args, true, &GhostMode::Best).unwrap(),
+            Records::Disabled
+        );
+        assert_eq!(
+            records_policy(&args, false, &GhostMode::Path("race.ksv".into())).unwrap(),
+            Records::Disabled
+        );
+        for headless in [true, false] {
+            args.headless = headless;
+            args.screenshot = (!headless).then(|| "frame.png".into());
+            for mode in [None, Some(RecordMode::Off)] {
+                args.records = mode;
+                assert_eq!(
+                    records_policy(&args, false, &GhostMode::Off).unwrap(),
+                    Records::Disabled
+                );
+                assert!(records_policy(&args, false, &GhostMode::Best).is_err());
+            }
+            args.records = Some(RecordMode::Local);
+            assert_eq!(
+                records_policy(&args, false, &GhostMode::Best).unwrap(),
+                Records::ReadOnly(root.clone())
+            );
+        }
+    }
+
+    #[test]
     fn era_is_a_validated_run_setting() {
         for era in openkart_runtime::Era::ALL {
             for args in [
                 vec!["openkart", "--era", era.as_str()],
                 vec!["openkart", "run", "--era", era.as_str()],
+                vec![
+                    "openkart",
+                    "session",
+                    "--events-v1",
+                    "3",
+                    "--era",
+                    era.as_str(),
+                ],
                 vec!["openkart", "profile", "check", "--era", era.as_str()],
             ] {
                 let cli = parse(&args);
                 cli.validate().unwrap();
                 let run = match cli.command {
-                    Some(Command::Run(run)) => run,
+                    Some(Command::Run(run) | Command::Session { args: run, .. }) => run,
                     Some(Command::Profile {
                         command: profile::ProfileCommand::Check { args, .. },
                     }) => args,
@@ -885,7 +1026,12 @@ mod tests {
                 assert_eq!(serde_json::to_value(era).unwrap(), era.as_str());
             }
         }
-        for invalid in ["unknown", "evolution", "evolution-plus", "adaptive"] {
+        for (alias, era) in openkart_runtime::Era::ALIASES {
+            let cli = parse(&["openkart", "--era", alias]);
+            assert_eq!(cli.run.era, Some(era));
+            assert_eq!(serde_json::to_value(cli.run.era).unwrap(), era.as_str());
+        }
+        for invalid in ["unknown", "AUTO"] {
             assert!(Cli::try_parse_from(["openkart", "run", "--era", invalid]).is_err());
         }
         assert!(execute(parse(&["openkart", "--era", "modern", "run"]))
