@@ -63,6 +63,13 @@ pub struct RacePack {
 }
 
 impl RacePack {
+    pub fn effective_region(&self) -> Region {
+        self.prepared
+            .as_ref()
+            .and_then(|client| client.region().parse().ok())
+            .unwrap_or(self.region)
+    }
+
     pub fn discover(
         directory: &Path,
         region: Region,
@@ -148,6 +155,7 @@ impl PreparedRace {
 }
 
 pub struct Race {
+    share_command: Option<String>,
     pack: RacePack,
     visuals: Option<VisualAssets>,
     ids: [String; 3],
@@ -297,6 +305,23 @@ pub struct Summary {
 }
 
 impl Race {
+    pub fn set_share_command(&mut self, command: String) {
+        self.share_command = Some(command);
+    }
+    pub fn recording_disabled_reason(&self) -> Option<&str> {
+        if self.recording_allowed {
+            None
+        } else if self.p872_baseline {
+            Some(P872_BASELINE_WARNING)
+        } else {
+            Some(
+                self.record_notice
+                    .as_deref()
+                    .unwrap_or("Recording disabled for this race or ghost challenge"),
+            )
+        }
+    }
+
     pub fn set_rider_paint(&mut self, paint: ActorPaint) {
         if let Some(visuals) = &mut self.visuals {
             visuals.character_paint = Some(paint);
@@ -792,6 +817,7 @@ impl Race {
         }
         Ok(Self {
             pack,
+            share_command: None,
             visuals: Some(VisualAssets {
                 track: VisualAsset::new(
                     track_asset,

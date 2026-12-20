@@ -11,6 +11,7 @@ mod equipment_sweep;
 #[path = "tests/track_sweep/mod.rs"]
 mod track_sweep;
 pub mod ghost;
+pub mod tuning;
 pub(crate) mod hud;
 pub(crate) mod map_items;
 pub(crate) mod race_equipment;

@@ -15,3 +15,5 @@ openkart-runtime = { path = "../runtime" }
 serde.workspace = true
 serde_json.workspace = true
 serde_yaml.workspace = true
+base64 = "0.22"
+tempfile = "3"

@@ -1,0 +1,79 @@
+# 玩家配置
+
+[English](player-profiles.md) | **简体中文**
+
+一份 JSON 就能保存车辆、角色、喷漆、装备和改装。先[配置本地客户端](configuration.zh-CN.md)，再用查询结果替换下面的大写占位符。
+
+```sh
+openkart list karts
+openkart list characters
+openkart list equipment color
+openkart list skid-marks
+openkart profile init player.json --kart KART --character DRIVER
+openkart profile set player.json colorId=PAINT skidMarkId=MARK
+openkart profile check player.json
+openkart run --profile player.json
+```
+
+在已有配置的顶层加上下面这一行，之后直接运行 `openkart run` 即可。相对路径从 YAML 所在目录算起。首次创建配置也可以用 `openkart config init --client DATA --profile player.json`。
+
+```yaml
+profile: player.json
+```
+
+## 文件和优先级
+
+```json
+{
+  "format": "openkart.profile/1",
+  "kart": "KART",
+  "character": "DRIVER",
+  "equipment": {
+    "colorId": "PAINT",
+    "skidMarkId": "MARK"
+  }
+}
+```
+
+保存时只要求 `format`。启用 profile 后，合并完仍缺车辆或角色会阻止开跑。可以用 `--kart`、`--character`、YAML 默认值或对应装备行补齐。赛道沿用原有默认逻辑。未启用 profile 的旧命令仍可自动选车和角色。
+
+- `kart` 和 `character` 接受准确的资源键或显示名。车型对应多行时用 `equipment.kartItemId` 指定。性能改装和宠物可自动匹配唯一车行。
+- 可选整数 `riderColor` 只改变角色颜色，`equipment.colorId` 同时影响车和角色。命令行 `--rider-color` 优先。
+- `equipment` 支持[完整装备字段](../docs/race-equipment.md#loadout-fields)，包括各代改装、宠物、服饰、贴花、车牌、尾灯和特效。名字喷漆 `ridColorId`、必杀技 `specialKitId` 和奖励卡 `rpLucciBonusId` 可保存。单人竞速缺少名字显示、道具赛或奖励结算逻辑，带这些字段会明确报错。
+- `stockExceed: true` 清除下层配置继承来的换型，省略则继承。同一文件中不能同时设置 `equipment.exceed`。
+
+从高到低依次为本次运行的快捷参数、`--race-equipment`、所选 profile、YAML 的 `loadout.byKart` 和 `loadout.default`。每个装备字段整体替换，尾灯与涂装各自的不同代际互斥。换车时保留其他槽位并重新校验兼容性。`--profile FILE` 替换默认文件，`--no-profile` 跳过默认文件，`--no-loadout-defaults` 跳过 YAML 的两层装备。
+
+## 编辑和预检
+
+```sh
+openkart profile init converted.json --race-equipment legacy.json
+openkart profile show player.json
+openkart profile set player.json character=DRIVER equipment.plateId=PLATE
+openkart profile unset player.json plateId
+openkart profile check player.json --ghost off --track TRACK
+```
+
+`init` 只有加 `--force` 才会覆盖文件。`set` 接受字符串或 JSON 值，复杂对象请按所用终端的规则加引号。`unset` 恢复继承。编辑通过格式校验后原子写入。`show` 和 `check` 省略路径会读取默认配置。`check` 启动相同的模拟逻辑，不驾驶也不保存成绩，输出合并结果、幽灵限制、官方个人最佳成绩资格和启动命令。显式构建要求 `--ghost off`。改变物理的装备禁写官方纪录，纯外观保留资格。
+
+## 改装同一个文件
+
+先查当前车的能力。下面两条修改命令针对不同车型，按实际情况选用。
+
+```sh
+openkart tune show --kart KART
+openkart tune show --kart KART --section skills --json
+openkart tune set player.json --tunes KEY_A,KEY_B,KEY_C --tier max
+openkart tune set player.json --parts top --level max --research all --skills SKILL_A,SKILL_B,SKILL_C --points max --exceed stock
+openkart run --profile player.json --ghost off
+```
+
+两条子命令都支持 `--client`、`--region`、`--kart` 和 `--kart-item-id`。用 `--section tunes|skills|parts|exceed` 查看详情。粒子与技能可用 ID、效果键、本地名称或唯一子串。单项后加 `=N` 指定档位或点数，默认取最高可用档。`--level max` 只给出预算，不自动分配技能。首次选择时推导研究行，后续修改沿用原研究。`--parts top` 要求四槽全部开放，按品级和档位选择本机有商品且有参数的可用部件。`--exceed stock` 保留原车类型。本机类型表只包含部分驾驶参数，因此不自动换型，仍可使用完整的旧版显式字段。
+
+`set` 可加 `--dry-run` 预览，或用 `--reset` 先清除文件中的性能改装。命令会在关闭幽灵的条件下验证选择，写回本包的装备 ID 与分配结果。正式比赛前请用实际运行参数和 YAML 默认值再次预检。
+
+## 复制刚跑完的比赛
+
+结算和音乐结束后按 **C**，窗口标题会确认已复制 `openkart run --share TOKEN`。剪贴板失败时可从终端复制。需要应用持有剪贴板的桌面环境请在退出前粘贴。
+
+可用 `openkart profile decode TOKEN` 检查内容。令牌是 URL 安全的 Base64 JSON，任何拿到令牌的人都能读取。内容包括本场生效的 profile（含手填的 Exceed 字段）、赛道、圈数、速度、模式、区服和是否使用本地最佳幽灵。不会附带本机路径、录像文件、成绩、按键、画面或声音配置。文件幽灵会转为关闭，外置原车数据需自行在本机指定。接收者需要兼容的资源包，复跑使用自己的客户端，跳过自己的默认 profile 和 YAML 装备，仍可用运行参数覆盖。

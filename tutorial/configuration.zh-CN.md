@@ -68,10 +68,10 @@ defaults:
 
 loadout:
   default:                      # 所选卡丁车共用的基础装备
-    skidMarkId: 3
+    skidMarkId: MARK
   byKart:                       # 按车型覆盖基础装备中的槽位
     your_kart_id:
-      partsTailLamp12Id: 2
+      partsTailLamp12Id: LAMP
 
 video:
   width: 1280
@@ -109,6 +109,10 @@ controls:
 | --- | --- | --- | --- |
 | `client` | 路径字符串 | 无 | 包含 `aaa.pk` 及其归档文件的本地 `Data` 目录。相对路径相对于配置文件所在目录解析，可被 `--client <PATH>` 覆盖。 |
 
+### `profile`
+
+在 YAML 顶层设置 `profile: player.json`，路径相对于本文件。详见[玩家配置](player-profiles.zh-CN.md)。启用后，车辆和角色必须在合并配置与运行参数后确定。
+
 ### `defaults`
 
 | 键 | 类型 | 默认值 | 说明 |
@@ -121,7 +125,7 @@ controls:
 | `defaults.ghost` | 枚举或路径 | `off` | 支持 `off`、`best`（本地最佳幽灵存档）或以 `.ksv` 结尾的显式幽灵回放路径。见[幽灵](#幽灵)。 |
 
 `loadout.default` 和 `loadout.byKart` 使用与
-[`--race-equipment`](../docs/race-equipment.md) 相同的字段。本次比赛的优先级是：CLI 外观参数、`--race-equipment` JSON、匹配的 `byKart` 项、`loadout.default`。`byKart` 的键按车型 ID 不区分大小写匹配。若省略 `--kart`，loadout 中的 `kartItemId` 可以选择车型；传入 `--kart` 时，该装备 ID 必须对应所选车型。
+[`--race-equipment`](../docs/race-equipment.md) 相同的字段。本次比赛的优先级是：CLI 外观参数、`--race-equipment` JSON、所选 profile、匹配的 `byKart` 项、`loadout.default`。`byKart` 的键按车型 ID 不区分大小写匹配。若省略 `--kart`，loadout 中的 `kartItemId` 可以选择车型；传入 `--kart` 时，该装备 ID 必须对应所选车型。
 
 ### `loadout`
 

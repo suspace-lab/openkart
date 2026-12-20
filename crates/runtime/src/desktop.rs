@@ -250,6 +250,8 @@ struct Desktop {
     pause_keyboard: PauseKeyboard,
     pause_key: Option<KeyCode>,
     failure: Option<String>,
+    share_status: Option<&'static str>,
+    clipboard: Option<arboard::Clipboard>,
     display_title: Option<String>,
     painted_notice: Option<(
         openkart_renderer::race_display_handoff::RaceDisplayNotice,
@@ -631,6 +633,8 @@ impl Desktop {
             pause_keyboard: PauseKeyboard::default(),
             pause_key: None,
             failure: None,
+            share_status: None,
+            clipboard: None,
             display_title: None,
             painted_notice: None,
             loading_capture_pending,
@@ -1128,6 +1132,30 @@ impl Desktop {
         self.sync_display_notice();
     }
 
+    fn copy_race(&mut self) {
+        let Some(command) = self
+            .race
+            .as_ref()
+            .and_then(|race| race.share_command.as_deref())
+        else {
+            return;
+        };
+        // Retain ownership while the app lives on selection-based desktops.
+        let result = arboard::Clipboard::new().and_then(|mut clipboard| {
+            clipboard.set_text(command.to_owned())?;
+            self.clipboard = Some(clipboard);
+            Ok(())
+        });
+        self.share_status = Some(match result {
+            Ok(()) => " · Race command copied",
+            Err(err) => {
+                eprintln!("Clipboard unavailable ({err}). Launch command: {command}");
+                " · Copy failed, see terminal"
+            }
+        });
+        self.sync_display_notice();
+    }
+
     fn sync_display_notice(&mut self) {
         let Some(window) = &self.window else { return };
         let plan = self.display.plan();
@@ -1137,6 +1165,13 @@ impl Desktop {
         } else if plan.notice.is_none() {
             if self.results_ready() {
                 title.push_str(" — Enter: race again · Esc: exit");
+                if self
+                    .race
+                    .as_ref()
+                    .is_some_and(|race| race.share_command.is_some())
+                {
+                    title.push_str(self.share_status.unwrap_or(" · C: copy race"));
+                }
             }
             if let Some(notice) = &self.race.as_ref().expect("race is loaded").record_notice {
                 title.push_str(&format!(" — {notice}"));
@@ -2165,12 +2200,17 @@ impl ApplicationHandler for Desktop {
                             .is_some_and(|session| session.last.finished)
                         {
                             match key {
+                                KeyCode::KeyC if !event.repeat && self.results_ready() => {
+                                    self.copy_race();
+                                    Ok(None)
+                                }
                                 KeyCode::Escape if self.results_ready() => {
                                     Ok(Some(Outcome::Finished))
                                 }
                                 KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space
                                     if !event.repeat && self.results_ready() =>
                                 {
+                                    self.share_status = None;
                                     self.replay_after_results()
                                 }
                                 _ => Ok(None),
