@@ -42,19 +42,12 @@ pub(crate) fn kart_prepare_with_simulation_time(
     };
     if native.is_some() {
         let session = get_model(world, view).unwrap().session;
-        let placements = crate::race_lifecycle::closed::placements(world, session)?;
-        let coins = crate::race_lifecycle::closed::coin_placements(world, session)?;
-        if !coins.is_empty() {
-            apply_coin_placements(world, view, &coins)?;
-        }
-        let model = get_model_mut(world, view).unwrap();
-        for (scene, parent, visible) in placements {
-            for source in &mut model.instance.sources {
-                if !source.retired && source.scene == scene {
-                    source.parent = parent;
-                    source.visible = visible;
-                }
-            }
+        let mut placements = crate::race_lifecycle::closed::placements(world, session)?;
+        placements.extend(crate::race_lifecycle::closed::coin_placements(
+            world, session,
+        )?);
+        if !placements.is_empty() {
+            apply_scene_placements(world, view, &placements)?;
         }
     }
     let mut owned_packet = [0.; 31];

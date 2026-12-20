@@ -3,6 +3,7 @@
 use crate::RuntimeError;
 use bevy::prelude::*;
 use openkart_simulation::app_runtime as core;
+use openkart_simulation::race_driver::ScenePlacement;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 fn err(s: impl ToString) -> RuntimeError {
@@ -23,12 +24,6 @@ struct Binding {
     eaten: u32,
     stay_local: [f64; 16],
     eaten_local: [f64; 16],
-}
-pub(crate) struct ScenePlacement {
-    pub scene: u32,
-    pub parent: [f64; 16],
-    pub visible: bool,
-    pub restart_at: Option<u32>,
 }
 struct Coin {
     binding: Option<Binding>,

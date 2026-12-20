@@ -799,7 +799,7 @@ impl<K: crate::app_runtime::Kernel> DriverKernel<'_, K> {
         }
         .consume_rail_reset()
     }
-    pub fn scene_placements(&mut self) -> Result<Vec<(u32, [f64; 16], bool)>> {
+    pub fn scene_placements(&mut self) -> Result<Vec<ScenePlacement>> {
         DriverReadKernel {
             driver: &*self.driver,
             kernel: &mut *self.kernel,

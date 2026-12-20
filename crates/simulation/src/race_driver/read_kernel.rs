@@ -228,7 +228,7 @@ impl<K: crate::app_runtime::Kernel> DriverReadKernel<'_, K> {
             Ok(value)
         })
     }
-    pub fn scene_placements(&mut self) -> Result<Vec<(u32, [f64; 16], bool)>> {
+    pub fn scene_placements(&mut self) -> Result<Vec<ScenePlacement>> {
         let convert = [
             1., 0., 0., 0., 0., 0., -1., 0., 0., 1., 0., 0., 0., 0., 0., 1.,
         ];
@@ -237,18 +237,30 @@ impl<K: crate::app_runtime::Kernel> DriverReadKernel<'_, K> {
             let state = item.state(self.kernel)?;
             let map = crate::scene_math::multiply(convert, item.anchor);
             for &(phase, scene) in &item.models {
-                result.push((scene, map, state.phase == phase as f64));
+                let visible = state.phase == phase as f64;
+                result.push(ScenePlacement {
+                    scene,
+                    parent: map,
+                    visible,
+                    restart_at: state.phase_start.filter(|_| visible),
+                });
             }
             if let Some(scene) = item.affect_scene {
-                result.push((
+                result.push(ScenePlacement {
                     scene,
-                    crate::scene_math::multiply(convert, item.affect_anchor),
-                    state.effect_active,
-                ));
+                    parent: crate::scene_math::multiply(convert, item.affect_anchor),
+                    visible: state.effect_active,
+                    restart_at: state.effect_active.then_some(state.effect_start),
+                });
             }
         }
         if let Some((scene, anchor)) = self.driver.dynamic_affect {
-            result.push((scene, crate::scene_math::multiply(convert, anchor), true));
+            result.push(ScenePlacement {
+                scene,
+                parent: crate::scene_math::multiply(convert, anchor),
+                visible: true,
+                restart_at: None,
+            });
         }
         Ok(result)
     }

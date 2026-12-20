@@ -480,6 +480,58 @@ mod tests {
     }
 
     #[test]
+    fn water_mine_rearms_phase_and_effect_clocks_independently() {
+        let mut world = World::new();
+        core::in_world(&mut world, || {
+            core::prepare();
+            assert_eq!(crate::track::track_configure(1, 0, 0, 0, 0, 1), 0);
+            let mut kernel = core::LegacyKernel;
+            kernel.buffer(3, 10, 0, 8, 1, Some(&[2.])).unwrap();
+            kernel
+                .buffer(3, 11, 0, 2, 4, Some(&[1000., 2100., 0., 1500.]))
+                .unwrap();
+            let mut driver = Driver::new(&[0.; 38], 0, None).unwrap();
+            let mut mine = item(0);
+            mine.models
+                .push((2, crate::scene::scene_create(1, 0, 0, 0, 0, 1) as u32));
+            mine.affect_scene = Some(crate::scene::scene_create(1, 0, 0, 0, 0, 1) as u32);
+            driver.maps.push(mine);
+            let mut d = DriverKernel {
+                driver: &mut driver,
+                kernel: &mut kernel,
+            };
+            for at in [100, 4100] {
+                d.map_handlers(at as f64, false).unwrap();
+                d.map_handlers(at as f64, true).unwrap();
+                d.map_handlers((at + 10) as f64, true).unwrap();
+                let rows = d.scene_placements().unwrap();
+                assert_eq!(rows[0].restart_at, Some(at));
+                assert_eq!(rows[1].restart_at, Some(at + 10));
+                assert!(rows.iter().all(|row| row.visible));
+                if at == 4100 {
+                    // Retry while the second hit is still active.
+                    break;
+                }
+                // No authored motion in this fixture. Expire the effect without sampling it.
+                let scene = d.driver.maps[0].affect_scene.take();
+                d.map_handlers((at + 2600) as f64, false).unwrap();
+                d.driver.maps[0].affect_scene = scene;
+                assert!(d
+                    .scene_placements()
+                    .unwrap()
+                    .iter()
+                    .all(|row| !row.visible && row.restart_at.is_none()));
+            }
+            d.kernel.route(|track| track.reset_map(0)).unwrap();
+            assert!(d
+                .scene_placements()
+                .unwrap()
+                .iter()
+                .all(|row| row.restart_at.is_none()));
+        });
+    }
+
+    #[test]
     fn shared_banana_without_art_still_contacts_and_reappears() {
         let mut world = World::new();
         core::in_world(&mut world, || {

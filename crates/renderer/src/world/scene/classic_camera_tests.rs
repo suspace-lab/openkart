@@ -3,9 +3,8 @@
 //! archive is involved; this certifies timing/ownership, not a played intro.
 use super::*;
 
-#[derive(Default)]
-struct Writer(Vec<u8>);
-impl Writer {
+struct Writer<'a>(Vec<u8>, &'a [(u32, f32)]);
+impl Writer<'_> {
     fn u8(&mut self, value: u8) {
         self.0.push(value);
     }
@@ -80,8 +79,8 @@ impl Writer {
         self.base();
         self.field(301);
         self.u32(3);
-        self.u32(3);
-        for (time, value) in [(0, 0.25), (50, 0.5), (100, 0.75)] {
+        self.u32(self.1.len() as u32);
+        for &(time, value) in self.1 {
             self.u32(time);
             self.f(value);
         }
@@ -111,7 +110,15 @@ impl Writer {
 }
 
 fn bytes(animate_camera: bool, animate_parent: bool) -> Vec<u8> {
-    let mut w = Writer::default();
+    scene_bytes(
+        animate_camera,
+        animate_parent,
+        &[(0, 0.25), (50, 0.5), (100, 0.75)],
+    )
+}
+
+fn scene_bytes(animate_camera: bool, animate_parent: bool, alpha: &[(u32, f32)]) -> Vec<u8> {
+    let mut w = Writer(Vec::new(), alpha);
     w.head(0x0e07033c, 1, 2);
     w.head(0x0cf20300, 2, 0);
     w.tail(2, 2., animate_camera, false);
@@ -193,6 +200,10 @@ struct Fixture {
     camera: u32,
 }
 fn fixture(animate_camera: bool, animate_parent: bool, parent_x: f64) -> Fixture {
+    fixture_from_bytes(&bytes(animate_camera, animate_parent), parent_x)
+}
+
+fn fixture_from_bytes(data: &[u8], parent_x: f64) -> Fixture {
     let mut world = World::new();
     world.init_resource::<simulation::Owner>();
     let session = simulation::begin(&mut world).unwrap();
@@ -202,9 +213,7 @@ fn fixture(animate_camera: bool, animate_parent: bool, parent_x: f64) -> Fixture
     world.init_resource::<crate::gpu_publication::Queue>();
     let view = views::create_view(&mut world).unwrap();
     create(&mut world, view, session, false).unwrap();
-    let asset =
-        crate::asset_resources::ResourceAsset::new("track", &bytes(animate_camera, animate_parent))
-            .unwrap();
+    let asset = crate::asset_resources::ResourceAsset::new("track", data).unwrap();
     let mut parent = ident().to_vec();
     parent[12] = parent_x;
     parent.push(0.);
@@ -418,4 +427,48 @@ fn live_item_scenes_join_sealed_world_move_hide_respawn_and_retire() {
     );
     command(&mut f.world, f.view, 0, 0, 0.).unwrap();
     sample(&mut f, 0., 12.);
+}
+
+#[test]
+fn water_mine_repeated_hits_restart_clamped_materials_once() {
+    use openkart_simulation::race_driver::ScenePlacement;
+    // Representative clamped splash and bubble curves with transparent tails.
+    let curves: [(u32, &'static [(u32, f32)]); 2] = [
+        (500, &[(0, 0.), (100, 1.), (900, 0.), (1000, 0.)]),
+        (1500, &[(0, 0.), (166, 1.), (1900, 0.), (2100, 0.)]),
+    ];
+    for (age, keys) in curves {
+        let mut f = fixture_from_bytes(&scene_bytes(false, false, keys), 0.);
+        let mut row = ScenePlacement {
+            scene: f.scene,
+            parent: ident(),
+            visible: true,
+            restart_at: None,
+        };
+        let place = |f: &mut Fixture, row: &ScenePlacement| {
+            apply_scene_placements(&mut f.world, f.view, std::slice::from_ref(row)).unwrap();
+        };
+        let alpha =
+            |f: &Fixture| get_model(&f.world, f.view).unwrap().instance.materials[0].values[7];
+        // Skip the hidden frame between hits. Retry then reuses the same timestamp.
+        for start in [100, 4100, 4100] {
+            row.restart_at = Some(start);
+            place(&mut f, &row);
+            sample(&mut f, (start + age) as f64, 12.);
+            assert_eq!(alpha(&f), 1., "start={start}, age={age}");
+            // Another restart would republish the bank over this temporary override.
+            get_model_mut(&mut f.world, f.view)
+                .unwrap()
+                .instance
+                .materials[0]
+                .values[7] = 0.25;
+            place(&mut f, &row);
+            assert_eq!(alpha(&f), 0.25);
+            sample(&mut f, (start + 2500) as f64, 12.);
+            assert_eq!(alpha(&f), 0.);
+            if start == 4100 {
+                command(&mut f.world, f.view, 0, 1, 0.).unwrap();
+            }
+        }
+    }
 }

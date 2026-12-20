@@ -214,7 +214,7 @@ pub struct Presentation {
 pub fn placements(
     world: &mut World,
     session: u32,
-) -> Result<Vec<(u32, [f64; 16], bool)>, RuntimeError> {
+) -> Result<Vec<openkart_simulation::race_driver::ScenePlacement>, RuntimeError> {
     let id = find_race(world, session, Lifecycle::has_driver);
     if let Some(id) = id {
         with_driver(world, session, id, |driver| driver.scene_placements())
@@ -225,7 +225,7 @@ pub fn placements(
 pub(crate) fn coin_placements(
     world: &World,
     session: u32,
-) -> Result<Vec<crate::license_coins::ScenePlacement>, RuntimeError> {
+) -> Result<Vec<openkart_simulation::race_driver::ScenePlacement>, RuntimeError> {
     let Some(coins) = rule_driver::coins_handle(world, session) else {
         return Ok(vec![]);
     };

@@ -552,7 +552,7 @@ pub(crate) fn source_internal(
         visible: true,
         sample_hidden: false,
         sample_hidden_callbacks: false,
-        coin_eaten_at: None,
+        placement_started_at: None,
         frozen_publication: false,
         graphics_auto: false,
         parent: parent[..16].try_into().unwrap(),

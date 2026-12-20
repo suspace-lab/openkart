@@ -584,7 +584,7 @@ mod continuation_tests {
             visible: false,
             sample_hidden: false,
             sample_hidden_callbacks: false,
-            coin_eaten_at: None,
+            placement_started_at: None,
             frozen_publication: false,
             graphics_auto: false,
             parent: ident(),

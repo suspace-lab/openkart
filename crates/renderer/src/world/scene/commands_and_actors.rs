@@ -108,7 +108,11 @@ pub fn command(
         for c in &mut m.instance.controllers {
             c.command(op, time, arg)?;
         }
-        for (index, source) in m.instance.sources.iter().enumerate() {
+        for (index, source) in m.instance.sources.iter_mut().enumerate() {
+            if op == 0 {
+                // Retry can reuse both the resident scene and the original start time.
+                source.placement_started_at = None;
+            }
             if m.instance.live_sources.contains(&index) {
                 continue;
             }
@@ -227,10 +231,10 @@ pub(crate) fn source_command_columns(
     }
     Ok(())
 }
-pub(crate) fn apply_coin_placements(
+pub(crate) fn apply_scene_placements(
     world: &mut World,
     view: u32,
-    placements: &[crate::license_coins::ScenePlacement],
+    placements: &[openkart_simulation::race_driver::ScenePlacement],
 ) -> Result<(), RuntimeError> {
     preparation::run(world, view, |model, scenes| {
         let instance = &mut model.instance;
@@ -244,7 +248,7 @@ pub(crate) fn apply_coin_placements(
             };
             source.parent = row.parent;
             source.visible = row.visible;
-            let previous = std::mem::replace(&mut source.coin_eaten_at, row.restart_at);
+            let previous = source.placement_started_at;
             if let Some(time) = row.restart_at.filter(|time| Some(*time) != previous) {
                 // Apply the edge before this frame samples the source columns.
                 restart_source_columns(
@@ -259,6 +263,7 @@ pub(crate) fn apply_coin_placements(
                     time,
                 )?;
             }
+            instance.sources[index].placement_started_at = row.restart_at;
         }
         Ok(())
     })
