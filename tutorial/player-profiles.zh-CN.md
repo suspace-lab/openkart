@@ -10,8 +10,8 @@ openkart list characters
 openkart list equipment color
 openkart list skid-marks
 openkart profile init player.json --kart KART --character DRIVER
-openkart profile set player.json --color PAINT --skid-mark MARK
-openkart profile check player.json
+openkart profile edit --profile player.json --color PAINT --skid-mark MARK
+openkart check --profile player.json
 openkart run --profile player.json
 ```
 
@@ -49,31 +49,31 @@ profile: player.json
 ```sh
 openkart profile init converted.json --race-equipment legacy.json
 openkart profile show player.json
-openkart profile set player.json character=DRIVER equipment.plateId=PLATE
-openkart profile unset player.json plateId
-openkart profile check player.json --ghost off --track TRACK
+openkart profile edit --profile player.json --set 'character="DRIVER"' --set 'equipment.plateId="PLATE"'
+openkart profile edit --profile player.json --unset equipment.plateId
+openkart check --profile player.json --ghost off --track TRACK
 ```
 
-`init` 即使加 `--force` 也不会覆盖已有文件。修改已有档案请用 `profile edit`。`set` 接受字符串或 JSON 值，复杂对象请按所用终端的规则加引号。`unset` 恢复继承。编辑通过格式校验后原子写入。`show` 和 `check` 省略路径会读取默认配置。`check` 启动相同的模拟逻辑，不驾驶也不读取或保存个人成绩，输出合并结果、幽灵限制、官方个人最佳成绩资格和启动命令。显式构建要求 `--ghost off`。改变物理的装备禁写官方纪录，纯外观保留资格。
+`init` 即使加 `--force` 也不会覆盖已有文件。修改已有档案请用 `profile edit`。`--set` 接受 JSON 值，复杂对象请按所用终端的规则加引号。`--unset` 恢复继承。编辑通过格式校验后原子写入。`show` 和 `check` 省略路径会读取默认配置。`check` 启动相同的模拟逻辑，不驾驶也不读取或保存个人成绩，输出合并结果、幽灵限制、官方个人最佳成绩资格和启动命令。显式构建要求 `--ghost off`。改变物理的装备禁写官方纪录，纯外观保留资格。
 
-[驾驶时代](../docs/driving-eras.zh-CN.md) 默认由 `auto` 随速度档选择。跨时代对照时可用 `openkart profile check player.json --speed s1 --era modern` 预检。分享码中的 `auto` 会随速度档调整，用 `--era auto` 可取消分享码中固定的时代。
+[驾驶时代](../docs/driving-eras.zh-CN.md) 默认由 `auto` 随速度档选择。跨时代对照时可用 `openkart check --profile player.json --speed s1 --era modern` 预检。分享码中的 `auto` 会随速度档调整，用 `--era auto` 可取消分享码中固定的时代。
 
 ## 车辆外观
 
-`run`、`profile set` 和 `tune set` 共用 `--skid-mark`、`--exhaust`、`--tail-light`、`--wrap`、`--color`、`--plate`、`--decal`。喷漆同时影响车辆和角色。只想临时试装就用 `run`。
+`run`、`profile edit` 共用 `--skid-mark`、`--exhaust`、`--tail-light`、`--wrap`、`--color`、`--plate`、`--decal`。喷漆同时影响车辆和角色。只想临时试装就用 `run`。
 
 运行选项放在显式命令之后。只有省略子命令时才能使用根简写。空的 `tune set` 会报错，换车请显式指定车辆。纯外观修改保留继承关系，同值不重写文件。预览不询问、不读写选择记忆，歧义时请传精确 ID。只有编辑成功后才保存已确认的选择。
 
 ```sh
 openkart tune show --kart KART --section appearance
-openkart profile set player.json character=DRIVER --tail-light LAMP --wrap WRAP
-openkart tune set player.json --skid-mark MARK --exhaust EFFECT --dry-run
-openkart profile check player.json --ghost best
+openkart profile edit --profile player.json --character DRIVER --tail-light LAMP --wrap WRAP
+openkart profile edit --profile player.json --skid-mark MARK --exhaust EFFECT --dry-run
+openkart check --profile player.json --ghost best
 ```
 
-用本机 ID、名称或中文关键词替换占位符。查询按车辆代际筛选，写入前再检查槽位、挂点和资源。多项匹配时在终端选择，非交互环境请传准确 ID。`--bypass-param-confirm` 只跳过最后确认。编辑时自动选择对应代际的尾灯和车膜字段，替换另一代的选择。
+用本机 ID、名称或中文关键词替换占位符。查询按车辆代际筛选，写入前再检查槽位、挂点和资源。多项匹配时请传准确 ID。编辑时自动选择对应代际的尾灯和车膜字段，替换另一代的选择。
 
-`profile set` 只用 `字段=值` 时仍可离线操作。加外观参数时需配置客户端或传 `--client`，先应用字段再应用外观参数，校验成功才保存。用 `profile unset` 移除具体字段以恢复继承。纯外观保留官方 PB 资格，可用 `--ghost best`。请用 `profile check` 核对叠加 YAML 后的实际结果。
+`profile edit` 只用 `--set PATH=JSON` 时仍可离线操作。加外观参数时需配置客户端或传 `--client`，先应用字段再应用外观参数，校验成功才保存。用 `profile edit --unset` 移除具体字段以恢复继承。纯外观保留官方 PB 资格，可用 `--ghost best`。请用 `check` 核对叠加 YAML 后的实际结果。
 
 ## 改装同一个文件
 
@@ -82,20 +82,20 @@ openkart profile check player.json --ghost best
 ```sh
 openkart tune show --kart KART
 openkart tune show --kart KART --section skills --json
-openkart tune set player.json --tunes KEY_A,KEY_B,KEY_C --tier max
-openkart tune set player.json --wrap WRAP --parts top --level max --research all --skills SKILL_A,SKILL_B,SKILL_C --points max --exceed stock
+openkart profile edit --profile player.json --tunes KEY_A,KEY_B,KEY_C --tier max
+openkart profile edit --profile player.json --wrap WRAP --parts top --level max --research all --skills SKILL_A,SKILL_B,SKILL_C --points max --exceed stock
 openkart run --profile player.json --ghost off
 ```
 
 两条子命令都支持 `--client`、`--region`、`--kart` 和 `--kart-item-id`。用 `--section tunes|skills|parts|exceed|appearance` 查看详情。粒子与技能可用 ID、效果键、本地名称或唯一子串。单项后加 `=N` 指定档位或点数，默认取最高可用档。`--level max` 只给出预算，不自动分配技能。首次选择时推导研究行，后续修改沿用原研究。`--parts top` 要求四槽全部开放，按品级和档位选择本机有商品且有参数的可用部件。`--exceed stock` 保留原车类型。本机类型表只包含部分驾驶参数，因此不自动换型，仍可使用完整的旧版显式字段。
 
-`set` 可加 `--dry-run` 预览，或用 `--reset` 先清除文件中的性能改装及依赖旧代成长的涂装槽，保留独立外观。命令会在关闭幽灵的条件下验证选择，写回本包的装备 ID 与分配结果。正式比赛前请用实际运行参数和 YAML 默认值再次预检。
+`profile edit` 可加 `--dry-run` 预览，或用 `--reset-performance` 先清除文件中的性能改装及依赖旧代成长的涂装槽，保留独立外观。命令会在关闭幽灵的条件下验证选择，写回本包的装备 ID 与分配结果。正式比赛前请用实际运行参数和 YAML 默认值再次预检。
 
 ## 复制刚跑完的比赛
 
 结算和音乐结束后按 **C**，窗口标题会确认已复制 `openkart run --share TOKEN`。剪贴板失败时可从终端复制。需要应用持有剪贴板的桌面环境请在退出前粘贴。
 
-可用 `openkart profile decode TOKEN` 检查内容。令牌是 URL 安全的 Base64 JSON，任何拿到令牌的人都能读取。内容包括本场生效的 profile（含手填的 Exceed 字段）、赛道、圈数、速度、时代、模式、区服和是否使用本地最佳幽灵。不会附带本机路径、录像文件、成绩、按键、画面或声音配置。文件幽灵会转为关闭，外置原车数据需自行在本机指定。接收者需要兼容的资源包，复跑使用自己的客户端，跳过自己的默认 profile 和 YAML 装备，仍可用运行参数覆盖。
+可用 `openkart share decode TOKEN` 检查内容。令牌是 URL 安全的 Base64 JSON，任何拿到令牌的人都能读取。内容包括本场生效的 profile（含手填的 Exceed 字段）、赛道、圈数、速度、时代、模式、区服。不会附带本机路径、录像文件、成绩、按键、画面或声音配置。文件幽灵会转为关闭，外置原车数据需自行在本机指定。接收者需要兼容的资源包，复跑使用自己的客户端，跳过自己的默认 profile 和 YAML 装备，仍可用运行参数覆盖。
 
 ## 离线自动化
 
@@ -190,3 +190,27 @@ openkart api tune compile --client "$PACK" --region "$REGION" --input intent.jso
 `level`、`research`、`skills`（id、points 对象数组）、`exceed`（stock），或单独使用 `resetPerformance: true`。
 用 `schema --command api.tune.compile` 查看类型。校验车辆行、槽位和预算后直接输出含车型和行的补丁，
 不写文件。提交给 `api profile patch` 时带上原档修订号。
+
+## 批量配置、计划与录像
+
+用 `openkart schema --protocol openkart.config-patch/1` 查询可写字段。删除键后恢复继承，键位数组整体替换。请使用普通块映射。重复键、锚点、合并键、多文档或新旧显示配置共存会报告行号并保留原文件。
+
+```sh
+openkart config set --config "$CFG" --set video.width=1200 --set 'controls.profiles.custom.accelerate=["W","Up"]' --set 'controls.active="custom"' --dry-run --json
+openkart api config patch --config "$CFG" --input "$PATCH" --dry-run
+openkart api config patch --config "$CFG" --input "$PATCH" --if-revision "$REV"
+```
+
+提交时使用同一补丁预览返回的原始 `revision`。比赛规格用 `openkart.race-spec/1`，从本机目录指定精确的 `trackId`、`kartId`、`characterId`，有重名时加 `kartItemId`。可内联档案，幽灵仅接受关闭。计划执行不读取默认配置和个人纪录。资源或规则变动返回 `stale_plan`，需重新生成计划。
+
+```sh
+openkart api race plan --client "$PACK" --region "$REGION" --input "$SPEC" > "$PLAN"
+openkart api race simulate --client "$PACK" --input "$PLAN" --ticks 300
+openkart api race capture --client "$PACK" --input "$PLAN" --screenshot "$NEW_PNG"
+openkart run --plan "$PLAN" --client "$PACK"
+openkart api share encode --input "$PLAN" | openkart api share decode --input -
+openkart api replay inspect --file "$KSV"
+openkart api replay sample --file "$KSV" --at-ms 0 --rider 0
+```
+
+截图需要桌面设备和未占用的绝对路径。分享解码只返回待验证的规格。录像检查与采样不打开资源包，省略人员文本，区分记录值、推导值和缺失信息。文件上限 8 MiB，解压后 4 MiB，最多 8 名车手、共 65,536 个样本。时长按末帧和时间偏移计算。

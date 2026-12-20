@@ -10,6 +10,8 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, path::PathBuf};
 
+pub(super) const PAGE_LIMIT: u16 = 100;
+pub(super) const PAGE_DEFAULT: u16 = 20;
 pub(super) const MAX_ITEMS: usize = 4096;
 pub(super) const MAX_BYTES: usize = 8 * 1024 * 1024;
 type Result<T> = std::result::Result<T, Failure>;
@@ -21,7 +23,7 @@ pub struct Pack {
     pub(super) client: PathBuf,
     /// Explicit resource locale.
     #[arg(long, value_parser=["cn","kr","tw","en","zz"])]
-    region: String,
+    pub(super) region: String,
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum, Serialize, PartialEq, Eq)]
@@ -57,7 +59,7 @@ pub enum CatalogApi {
         kind: Kind,
         #[command(flatten)]
         filter: Filter,
-        #[arg(long,default_value_t=20,value_parser=clap::value_parser!(u16).range(1..=100))]
+        #[arg(long,default_value_t=PAGE_DEFAULT,value_parser=clap::value_parser!(u16).range(1..=i64::from(PAGE_LIMIT)))]
         limit: u16,
         #[arg(long, default_value_t = 0)]
         offset: usize,
@@ -72,7 +74,7 @@ pub enum CatalogApi {
         kind: Vec<Kind>,
         #[command(flatten)]
         filter: Filter,
-        #[arg(long,default_value_t=4096,value_parser=clap::value_parser!(u16).range(1..=4096))]
+        #[arg(long,default_value_t=MAX_ITEMS as u16,value_parser=clap::value_parser!(u16).range(1..=MAX_ITEMS as i64))]
         limit: u16,
         /// Opaque nextCursor from the previous batch.
         #[arg(long)]
@@ -280,18 +282,25 @@ impl Rows {
     }
 }
 
-struct Snapshot {
+pub(super) struct Snapshot {
     rows: Rows,
-    info: Value,
+    pub(super) info: Value,
 }
 
-fn digest(value: &impl Serialize) -> String {
+pub(super) fn digest(value: &impl Serialize) -> String {
     let mut hash = Sha256::new();
     serde_json::to_writer(&mut hash, value).expect("serializable catalog");
     format!("{:x}", hash.finalize())
 }
 
 impl Snapshot {
+    pub(super) fn kart_rows(&self, id: &str) -> &[u16] {
+        self.rows
+            .kart_rows
+            .get(&id.to_ascii_lowercase())
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    }
     fn new(rows: Rows, region: Region, speeds: Vec<&str>, default: &str) -> Self {
         let default = speeds
             .iter()
@@ -447,7 +456,7 @@ fn validate(kinds: &[Kind], filter: &Filter) -> Result<()> {
     Ok(())
 }
 
-fn load(source: &Pack) -> Result<(Snapshot, RacePack, Catalog)> {
+pub(super) fn load(source: &Pack) -> Result<(Snapshot, RacePack, Catalog)> {
     let (mut pack, catalog) = source.open()?;
     let snap = Snapshot::new(
         Rows::collect(&mut pack, &catalog)?,

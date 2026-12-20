@@ -24,8 +24,9 @@ pub const GHOST_DIR_ENV: &str = "OPENKART_GHOST_DIR";
 pub const BEST_GHOST_FILE: &str = "best.ksv";
 pub const GHOST_DIRECTORY: &str = ".openkart";
 pub const GHOST_SUBDIRECTORY: &str = "ghosts";
-const MAX_KSV_FILE_BYTES: u64 = 8 * 1024 * 1024;
-const MAX_KSV_SAMPLES: usize = 65_536;
+pub const MAX_KSV_FILE_BYTES: u64 = 8 * 1024 * 1024;
+pub const MAX_KSV_DECODED_BYTES: usize = 4 * 1024 * 1024;
+pub const MAX_KSV_SAMPLES: usize = 65_536;
 
 fn read_ksv(path: &Path) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
@@ -456,7 +457,7 @@ fn recover_saved<T>(
 
 fn decode_payload(payload: &[u8]) -> Result<(Value, f64), String> {
     let try_ceiling = |ceiling: f64| -> Result<Value, String> {
-        ksv::decode(payload, ceiling).map_err(|err| format!("invalid KSV payload: {err}"))
+        ksv::decode_bounded(payload, ceiling, MAX_KSV_SAMPLES).map_err(|err| format!("invalid KSV payload: {err}"))
     };
     let mut ceiling = 1500.0;
     let mut info = match try_ceiling(ceiling) {
@@ -503,6 +504,9 @@ impl GhostPlayback {
         }
         let payload = openkart_archive::krdata::decode(&bytes[4..])
             .map_err(|err| format!("invalid KSV container: {err}"))?;
+        if payload.len() > MAX_KSV_DECODED_BYTES {
+            return Err("KSV decoded payload exceeds 4 MiB".into());
+        }
         let (info, ceiling) = decode_payload(&payload)?;
         Self::from_info(info, ceiling)
     }

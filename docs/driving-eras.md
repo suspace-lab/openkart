@@ -22,7 +22,7 @@ selects the era.
 
 To compare the same kart and speed across eras, run `openkart run --speed s1`
 and then `openkart run --speed s1 --era modern`. An explicit era overrides the
-table above. You can also use `--era` after `session` or `profile check` or in the shorthand
+table above. You can also use `--era` after `session` or `check` or in the shorthand
 `openkart --era modern`.
 
 | Era | Handling and camera | Stock parameters |
@@ -49,7 +49,7 @@ to revisit those earlier records. Existing directory names are preserved.
 Distinct policies stay separate even if one kart happens to drive identically.
 
 The race summary reports the effective era. The `race.era` field from
-`profile check` and the share token preserve the **selection**. A shared `auto`
+`check` and the share token preserve the **selection**. A shared `auto`
 follows a new `--speed`, while a fixed era stays fixed. Pass `--era auto` to
 restore speed-based selection. Older tokens without an era retain `peak`.
 

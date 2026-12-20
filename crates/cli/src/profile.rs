@@ -196,6 +196,7 @@ pub struct Share {
     #[serde(default = "legacy_share_era")]
     pub era: openkart_runtime::Era,
     pub mode: String,
+    #[serde(default)]
     pub best: bool,
 }
 
@@ -206,19 +207,50 @@ fn legacy_share_era() -> openkart_runtime::Era {
 
 impl Share {
     pub fn command(&self) -> Result<String, String> {
-        let encoded = URL_SAFE_NO_PAD.encode(serde_json::to_vec(self).map_err(|e| e.to_string())?);
+        Ok(format!("openkart run --share {}", self.token()?))
+    }
+
+    pub(crate) fn token(&self) -> Result<String, String> {
+        if !machine::race::portable(&serde_json::json!([
+            self.track,
+            self.profile.kart,
+            self.profile.character,
+            self.profile.equipment,
+            self.mode,
+            self.speed
+        ])) {
+            return Err("Share contains a nonportable identifier".into());
+        }
+        let mut race = serde_json::json!(self);
+        race.as_object_mut().unwrap().remove("best");
+        let encoded = URL_SAFE_NO_PAD.encode(
+            serde_json::to_vec(&serde_json::json!({"schema":"openkart.share/1","race":race}))
+                .map_err(|e| e.to_string())?,
+        );
         if encoded.len() > 65536 {
             return Err("oversized share".into());
         }
-        Ok(format!("openkart run --share {encoded}"))
+        Ok(encoded)
     }
-    fn decode(token: &str) -> Result<Self, String> {
+    pub(crate) fn decode(token: &str) -> Result<Self, String> {
         if token.len() > 65536 {
             return Err("oversized share".into());
         }
         let bytes = URL_SAFE_NO_PAD
             .decode(token)
             .map_err(|e| format!("invalid share: {e}"))?;
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Envelope {
+            schema: String,
+            race: Share,
+        }
+        if let Ok(env) = serde_json::from_slice::<Envelope>(&bytes) {
+            if env.schema != "openkart.share/1" || env.race.best {
+                return Err("unsupported share".into());
+            }
+            return Ok(env.race);
+        }
         serde_json::from_slice(&bytes).map_err(|e| format!("invalid share: {e}"))
     }
 }
@@ -257,6 +289,7 @@ pub enum ProfileCommand {
     /// Display a file or the configured profile
     Show { path: Option<PathBuf> },
     /// Edit FIELD=VALUE offline or verify appearance flags with a local pack
+    #[command(hide = true)]
     Set {
         path: PathBuf,
         #[arg(value_name = "FIELD=VALUE")]
@@ -272,15 +305,18 @@ pub enum ProfileCommand {
         bypass_param_confirm: bool,
     },
     /// Remove fields so lower-priority defaults apply again
+    #[command(hide = true)]
     Unset {
         path: PathBuf,
         #[arg(required = true)]
         fields: Vec<String>,
     },
     /// Inspect the contents of a --share token without opening a pack
+    #[command(hide = true)]
     Decode { token: String },
     /// Validate a run and print effective profile, PB eligibility and launch command
     #[command(mut_arg("screenshot", |a| a.hide(true)), mut_arg("headless", |a| a.hide(true)), mut_arg("ticks", |a| a.hide(true)))]
+    #[command(hide = true)]
     Check {
         path: Option<PathBuf>,
         #[command(flatten)]
@@ -288,6 +324,14 @@ pub enum ProfileCommand {
     },
 }
 pub(super) fn execute(config: Option<&Path>, cmd: ProfileCommand) -> Result<(), machine::Failure> {
+    if matches!(
+        cmd,
+        ProfileCommand::Set { .. } | ProfileCommand::Unset { .. }
+    ) {
+        eprintln!(
+            "Deprecated: migrate to profile edit --profile FILE with explicit selection changes."
+        );
+    }
     match cmd {
         ProfileCommand::Edit(args) => machine::edit(config, *args),
         cmd => legacy(config, cmd).map_err(machine::Failure::legacy),

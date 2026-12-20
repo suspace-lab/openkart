@@ -57,7 +57,7 @@ fn offline_index_and_implemented_leaf_schemas_only() {
             .iter()
             .filter(|item| item["path"].as_str().unwrap().starts_with("api."))
             .count(),
-        11
+        19
     );
     for item in commands {
         let path = item["path"].as_str().unwrap();
@@ -214,7 +214,11 @@ fn errors_are_structured_even_before_dispatch() {
         assert_eq!(invoke(root, args, 2)["code"], "usage");
     }
     assert_eq!(
-        invoke(root, &["schema", "--command", "api.race.plan", "--json"], 3)["code"],
+        invoke(
+            root,
+            &["schema", "--command", "api.render.preview", "--json"],
+            3
+        )["code"],
         "not_found"
     );
     for (path, status, code) in [
@@ -250,6 +254,23 @@ fn windows_usage_retains_subcommands() {
         .unwrap()
         .render_long_help()
         .to_string();
+    for path in [
+        "check",
+        "share make",
+        "api race plan",
+        "api config patch",
+        "api replay inspect",
+        "api share encode",
+    ] {
+        let mut leaf = &mut cli;
+        for part in path.split_whitespace() {
+            leaf = leaf.find_subcommand_mut(part).unwrap()
+        }
+        assert!(leaf
+            .render_long_help()
+            .to_string()
+            .contains(&format!("Usage: openkart.exe {path}")));
+    }
     assert!(help.contains("Usage: openkart.exe session"));
     assert!(normalized_usage(&help).contains("Usage: openkart session"));
 }
@@ -448,4 +469,337 @@ fn catalog_contract_and_bounds_are_offline() {
         4,
     );
     assert_eq!(fs::read_dir(root).unwrap().count(), 0);
+}
+
+#[test]
+fn config_changes_are_atomic_and_preserve_source() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let target = root.join("settings.yaml");
+    let file = target.to_str().unwrap();
+    let original="# player\r\ndefaults:\r\n  track: 'old' # keep\r\nvideo:\r\n  width: 800\r\n  height: 600\r\n";
+    fs::write(&target, original).unwrap();
+    let doc = json!({"schema":"openkart.config-patch/1","set":{"defaults.track":"new","video.width":900,"controls.active":"custom","controls.profiles.custom.accelerate":["W","Up"]},"unset":["video.height"]});
+    fs::write(root.join("patch"), doc.to_string()).unwrap();
+    let mut args = vec![
+        "api",
+        "config",
+        "patch",
+        "--config",
+        file,
+        "--input",
+        "patch",
+        "--dry-run",
+    ];
+    let preview = invoke(root, &args, 0);
+    assert_eq!(preview["committed"], false);
+    assert_eq!(fs::read_to_string(&target).unwrap(), original);
+    assert_eq!(fs::read_dir(root).unwrap().count(), 2);
+    args.pop();
+    args.extend(["--if-revision", preview["revision"].as_str().unwrap()]);
+    let result = invoke(root, &args, 0);
+    assert_eq!(result["resultRevision"], preview["resultRevision"]);
+    assert_eq!(result["committed"], true);
+    assert_eq!(invoke(root, &args, 5)["code"], "stale_revision");
+    let text = fs::read_to_string(&target).unwrap();
+    assert!(text.starts_with(
+        "# player\r\ndefaults:\r\n  track: 'new' # keep\r\nvideo:\r\n  width: 900\r\n"
+    ));
+    assert!(text.contains("accelerate: [\"W\",\"Up\"]\r\n"));
+    assert!(!text.contains("height"));
+    let set = [
+        "config",
+        "set",
+        "--config",
+        file,
+        "--json",
+        "--set",
+        "video.width=900",
+        "--unset",
+        "video.height",
+    ];
+    let modified = target.metadata().unwrap().modified().unwrap();
+    assert_eq!(invoke(root, &set, 0)["changed"], false);
+    assert_eq!(modified, target.metadata().unwrap().modified().unwrap());
+    for bad in [
+        "video.width=901",
+        "video=0",
+        "video.height=0",
+        "controls.profiles.custom.left=\"invalid-key\"",
+        "defaults.foo=true",
+        "controls.profiles.a.b.left=\"A\"",
+    ] {
+        invoke(
+            root,
+            &[
+                "config",
+                "set",
+                "--config",
+                file,
+                "--json",
+                "--set",
+                "video.width=1000",
+                "--set",
+                bad,
+            ],
+            4,
+        );
+        assert_eq!(fs::read_to_string(&target).unwrap(), text);
+    }
+    for bad in [
+        "video:\n  width: 1\n  width: 2",
+        "video: &copy\n  width: 1",
+        "---\nvideo: {}\n---",
+        "video:\n  <<: *base",
+        "window:\n  width: 1\nvideo:\n  width: 2",
+    ] {
+        fs::write(&target, bad).unwrap();
+        let err = invoke(root, &set, 4);
+        assert_eq!(err["code"], "unsupported_layout");
+        assert!(err["message"].as_str().unwrap().contains("Line "));
+        assert_eq!(fs::read_to_string(&target).unwrap(), bad);
+    }
+}
+
+#[test]
+fn offline_replay_uses_stamp_duration_and_omits_private_text() {
+    use openkart_runtime::host::ghost::{encode_ksv_bytes, synthetic_ksv};
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    let g = synthetic_ksv("Synthetic", 0, &[(0, 0, 0, 0), (5, 10, 0, 0)]).unwrap();
+    let mut info = g.info().clone();
+    info["recorderName"] = json!("private");
+    fs::write(
+        root.join("sample"),
+        encode_ksv_bytes(&info, g.ceiling()).unwrap(),
+    )
+    .unwrap();
+    let inspect = ["api", "replay", "inspect", "--file", "sample"];
+    let result = invoke(root, &inspect, 0);
+    assert_eq!(result["durationMs"], 500.);
+    assert!(!result.to_string().contains("private"));
+    let mut sample = vec![
+        "api", "replay", "sample", "--file", "sample", "--at-ms", "250",
+    ];
+    let pose = invoke(root, &sample, 0);
+    assert_eq!(pose["sources"]["pose"], "derived");
+    assert_eq!(pose["sources"]["inputs"], "unavailable");
+    sample[6] = "501";
+    invoke(root, &sample, 4);
+    sample.extend(["--rider", "1"]);
+    invoke(root, &sample, 3);
+    fs::write(root.join("sample"), b"broken").unwrap();
+    assert_eq!(invoke(root, &inspect, 4)["code"], "invalid_replay");
+    fs::File::create(root.join("sample"))
+        .unwrap()
+        .set_len(8 * 1024 * 1024 + 1)
+        .unwrap();
+    invoke(root, &inspect, 4);
+    assert!(!root.join("records").exists());
+}
+
+#[test]
+fn protocol_discovery_and_new_leaf_errors_are_offline() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    for name in [
+        "race-spec",
+        "race-plan",
+        "race-result",
+        "share",
+        "replay-inspect",
+        "replay-sample",
+        "config-patch",
+        "file-change",
+    ] {
+        let p = format!("openkart.{name}/1");
+        let v = invoke(root, &["schema", "--protocol", &p], 0);
+        assert_eq!(v["definition"]["properties"]["schema"]["const"], p);
+    }
+    invoke(root, &["schema", "--protocol", "openkart.share/2"], 3);
+    invoke(
+        root,
+        &[
+            "schema",
+            "--protocol",
+            "openkart.share/1",
+            "--command",
+            "api.share.encode",
+        ],
+        2,
+    );
+    for (group, leaf) in [
+        ("race", "plan"),
+        ("race", "capture"),
+        ("race", "simulate"),
+        ("share", "encode"),
+        ("share", "decode"),
+        ("replay", "sample"),
+        ("replay", "inspect"),
+        ("config", "patch"),
+    ] {
+        let err = invoke(root, &["api", group, leaf], 2);
+        assert_eq!(err["command"], json!(["api", group, leaf]));
+    }
+    fs::write(
+        root.join("doc"),
+        r#"{"schema":"openkart.race-plan/1","planRevision":"drift"}"#,
+    )
+    .unwrap();
+    for leaf in ["simulate", "capture"] {
+        let output = root.join("new.png");
+        let extra = if leaf == "simulate" {
+            ["--ticks", "1"]
+        } else {
+            ["--screenshot", output.to_str().unwrap()]
+        };
+        let err = invoke(
+            root,
+            &[
+                "api", "race", leaf, "--client", ".", "--input", "doc", extra[0], extra[1],
+            ],
+            5,
+        );
+        assert_eq!(err["code"], "stale_plan");
+        assert!(!output.exists());
+    }
+    invoke(
+        root,
+        &["run", "--plan", "doc", "--client", ".", "--laps", "1"],
+        2,
+    );
+    invoke(root, &["api", "share", "encode", "--input", "doc"], 5);
+    invoke(root, &["api", "share", "decode", "--input", "doc"], 4);
+    invoke(
+        root,
+        &[
+            "api", "race", "plan", "--client", ".", "--region", "en", "--input", "doc",
+        ],
+        4,
+    );
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_CLIENT and OPENKART_TEST_REGION, optional OPENKART_TEST_CAPTURE=1"]
+fn exact_plan_loop() {
+    let dir = tempfile::tempdir().unwrap();
+    assert!(Command::new("python3")
+        .arg("tests/support/plan_loop.py")
+        .arg(env!("CARGO_BIN_EXE_openkart"))
+        .env("OPENKART_GHOST_DIR", dir.path().join("ghosts"))
+        .status()
+        .unwrap()
+        .success());
+}
+
+#[test]
+fn generated_controls_and_concurrent_config_writers() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let path = root.join("config.yaml");
+    let target = path.to_str().unwrap();
+    let created = Command::new(env!("CARGO_BIN_EXE_openkart"))
+        .args(["config", "init", "--config", target, "--client", "."])
+        .current_dir(root)
+        .env("OPENKART_GHOST_DIR", root.join("ghosts"))
+        .output()
+        .unwrap();
+    assert!(created.status.success());
+    let initial = invoke(
+        root,
+        &[
+            "config",
+            "set",
+            "--json",
+            "--config",
+            target,
+            "--set",
+            "controls.profiles.default.accelerate=[\"Up\",\"O\"]",
+        ],
+        0,
+    );
+    assert_eq!(initial["changed"], true);
+    let spawn = |value: &str| {
+        Command::new(env!("CARGO_BIN_EXE_openkart"))
+            .args([
+                "config",
+                "set",
+                "--json",
+                "--config",
+                target,
+                "--if-revision",
+                initial["resultRevision"].as_str().unwrap(),
+                "--set",
+                value,
+            ])
+            .env("OPENKART_GHOST_DIR", root.join("ghosts"))
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let children = [spawn("video.width=1010"), spawn("video.width=1020")];
+    let results = children.map(|p| p.wait_with_output().unwrap());
+    assert_eq!(results.iter().filter(|r| r.status.success()).count(), 1);
+    let failed = results.iter().find(|r| !r.status.success()).unwrap();
+    assert_eq!(failed.status.code(), Some(5));
+    let error: Value = serde_json::from_slice(&failed.stderr).unwrap();
+    assert!(matches!(
+        error["code"].as_str(),
+        Some("busy" | "stale_revision")
+    ));
+}
+
+#[test]
+fn legacy_token_decode_is_portable_and_never_opens_paths() {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut legacy = json!({"profile":{"format":"openkart.profile/1","kart":"vehicle","character":"driver"},"track":"course","region":"en","mode":"time-attack","speed":"standard","laps":1,"best":true});
+    let save = |doc: &Value| {
+        fs::write(root.join("token"), URL_SAFE_NO_PAD.encode(doc.to_string())).unwrap()
+    };
+    save(&legacy);
+    let args = ["api", "share", "decode", "--input", "token"];
+    let spec = invoke(root, &args, 0);
+    assert_eq!(spec["era"], "peak");
+    assert_eq!(spec["ghost"], "off");
+    assert_eq!(spec["trackId"], "course");
+    for field in ["client", "best", "records", "script", "endpoint"] {
+        assert!(spec.get(field).is_none())
+    }
+    save(&json!({"schema":"openkart.share/2","race":legacy}));
+    invoke(root, &args, 4);
+    legacy["track"] = json!("../local");
+    save(&legacy);
+    invoke(root, &args, 4);
+    assert_eq!(fs::read_dir(root).unwrap().count(), 1);
+}
+
+#[test]
+fn discovery_separates_read_create_and_exclusive_reset() {
+    let d = tempfile::tempdir().unwrap();
+    let leaf = |name| invoke(d.path(), &["schema", "--command", name], 0);
+    assert_eq!(
+        leaf("api.config.create")["input"]["required"],
+        json!(["client", "region"])
+    );
+    assert!(leaf("api.config.read")["output"]["properties"]["config"]
+        .get("required")
+        .is_none());
+    assert_eq!(
+        leaf("api.tune.compile")["input"]["properties"]["changes"]["oneOf"][0]["maxProperties"],
+        1
+    );
+    assert_eq!(
+        leaf("api.catalog.tuning")["output"]["properties"]["data"]["anyOf"]
+            .as_array()
+            .unwrap()
+            .len(),
+        5
+    );
+    assert_eq!(
+        leaf("profile.edit")["output"]["properties"]["validation"]["enum"],
+        json!(["offline", "catalog"])
+    );
 }

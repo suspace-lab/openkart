@@ -63,7 +63,7 @@ fn link(md: &fs::Metadata) -> bool {
     md.is_symlink()
 }
 
-fn check(path: &Path, field: &'static str, write: bool) -> Result<Option<fs::Metadata>> {
+pub(super) fn check(path: &Path, field: &'static str, write: bool) -> Result<Option<fs::Metadata>> {
     if path.file_name().is_none() || path.to_str().is_none() || (write && !path.is_absolute()) {
         return Err(unsafe_path(field));
     }
@@ -131,7 +131,7 @@ fn bounded(reader: impl Read, field: &'static str) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn open(path: &Path, field: &'static str) -> Result<Handle> {
+pub(super) fn open(path: &Path, field: &'static str) -> Result<Handle> {
     check(path, field, false)?.ok_or_else(|| io_error(field)(io::ErrorKind::NotFound.into()))?;
     let mut options = fs::OpenOptions::new();
     options.read(true);
@@ -287,6 +287,8 @@ fn create(path: PathBuf, field: &'static str, options: CreateOptions) -> Result<
 }
 
 pub(super) enum Edit {
+    Settings(PathBuf),
+    SettingsInline(Vec<u8>),
     Inline(Vec<u8>),
     Patch(PathBuf),
     SetProfile(Option<PathBuf>),
@@ -295,7 +297,7 @@ pub(super) enum Edit {
 pub(super) fn update(path: PathBuf, edit: Edit, options: Update) -> Result<Value> {
     let field = match edit {
         Edit::Patch(_) | Edit::Inline(_) => PROFILE,
-        Edit::SetProfile(_) => CONFIG,
+        Edit::SettingsInline(_) | Edit::Settings(_) | Edit::SetProfile(_) => CONFIG,
     };
     if !path.is_absolute() {
         return Err(unsafe_path(field));
@@ -306,6 +308,10 @@ pub(super) fn update(path: PathBuf, edit: Edit, options: Update) -> Result<Value
         return Err(conflict());
     }
     let (after, changes) = match edit {
+        Edit::Settings(source) => {
+            super::settings::apply(&before, &input(&source, INPUT, Some(&target))?, &path)?
+        }
+        Edit::SettingsInline(bytes) => super::settings::apply(&before, &bytes, &path)?,
         Edit::Patch(_) | Edit::Inline(_) => {
             let original = documents::profile(&before, PROFILE)?;
             let bytes = match edit {
@@ -360,9 +366,17 @@ pub(super) fn update(path: PathBuf, edit: Edit, options: Update) -> Result<Value
 
 pub(super) fn execute(command: Api) -> Result<Value> {
     match command {
+        Api::Race { command } => super::race::execute(command),
+        Api::Share { command } => super::race::share(command),
+        Api::Replay { command } => super::replay::execute(command),
         Api::Catalog { command } => super::catalog::execute(command),
         Api::Tune { command } => super::garage::execute(command),
         Api::Config { command } => match command {
+            ConfigApi::Patch {
+                config_path,
+                input,
+                options,
+            } => update(config_path, Edit::Settings(input), options),
             ConfigApi::Read { config_path } => read(&config_path, CONFIG),
             ConfigApi::Create {
                 config_path,

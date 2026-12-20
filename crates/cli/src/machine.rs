@@ -3,10 +3,13 @@ mod catalog;
 mod compile;
 mod contract;
 mod garage;
+pub(crate) mod race;
+mod replay;
+pub(crate) mod settings;
 pub(super) use garage::{edit, EditArgs};
 mod documents;
 mod files;
-use crate::{Cli, Command};
+use crate::Cli;
 use clap::{Args, CommandFactory, Parser, Subcommand};
 use serde_json::{json, Value};
 
@@ -38,6 +41,9 @@ pub enum Machine {
         /// Dotted command path, e.g. api.profile.read.
         #[arg(long, value_name = "PATH")]
         command: Option<String>,
+        /// Look up a versioned protocol offline.
+        #[arg(long, conflicts_with = "command", value_name = "NAME/MAJOR")]
+        protocol: Option<String>,
         #[command(flatten)]
         transport: Transport,
     },
@@ -52,6 +58,24 @@ pub enum Machine {
 }
 #[derive(Debug, Subcommand)]
 pub enum Api {
+    /// Plan and execute exact races.
+    #[command(after_help=include_str!("../help/machine.zh-CN.md"))]
+    Race {
+        #[command(subcommand)]
+        command: race::Api,
+    },
+    /// Portable race tokens.
+    #[command(after_help=include_str!("../help/machine.zh-CN.md"))]
+    Share {
+        #[command(subcommand)]
+        command: race::ShareApi,
+    },
+    /// Offline KSV metadata and poses.
+    #[command(after_help=include_str!("../help/machine.zh-CN.md"))]
+    Replay {
+        #[command(subcommand)]
+        command: replay::Api,
+    },
     /// Browse the explicit local pack without opening a race.
     #[command(after_help=include_str!("../help/machine.zh-CN.md"))]
     Catalog {
@@ -112,6 +136,16 @@ pub struct Update {
 
 #[derive(Debug, Subcommand)]
 pub enum ConfigApi {
+    /// Apply a single openkart.config-patch/1 transaction.
+    #[command(after_help=include_str!("../help/machine.zh-CN.md"))]
+    Patch {
+        #[arg(long = "config", value_name = "ABS")]
+        config_path: PathBuf,
+        #[arg(long)]
+        input: PathBuf,
+        #[command(flatten)]
+        options: Update,
+    },
     /// Read explicit YAML settings and their revision without following references.
     #[command(after_help=include_str!("../help/machine.zh-CN.md"))]
     Read {
@@ -195,7 +229,7 @@ pub(super) struct Failure {
     status: u8,
     code: &'static str,
     pub(super) message: String,
-    field: Option<&'static str>,
+    field: Option<String>,
     candidates: Vec<Value>,
     committed: bool,
 }
@@ -210,7 +244,7 @@ impl Failure {
             status,
             code,
             message: message.into(),
-            field,
+            field: field.map(str::to_owned),
             candidates: vec![],
             committed: false,
         }
@@ -313,6 +347,8 @@ fn schema(name: Option<&str>) -> Result<Value, Failure> {
         } else if matches!(
             id,
             "ticks"
+                | "at_ms"
+                | "rider"
                 | "events_v1"
                 | "width"
                 | "height"
@@ -351,12 +387,17 @@ fn schema(name: Option<&str>) -> Result<Value, Failure> {
             field["requires"] = json!([other]);
         }
         if id == "records" {
-            field["default"] = json!(if path == "profile.check" {
-                "off"
-            } else {
-                "local"
-            });
+            field["default"] = json!(if path == "check" { "off" } else { "local" });
             field["scriptDefault"] = json!("off");
+        }
+        if id == "mode" {
+            field["enum"] = json!(crate::RaceMode::SUPPORTED)
+        }
+        if id == "speed" {
+            field["enum"] = json!(openkart_runtime::SpeedGrade::ALL.map(|s| s.as_str()))
+        }
+        if id == "rider" {
+            field["default"] = json!(0)
         }
         if id == "era" {
             field["default"] = json!(openkart_runtime::Era::Auto);
@@ -368,13 +409,38 @@ fn schema(name: Option<&str>) -> Result<Value, Failure> {
         if !choices.is_empty() {
             field["enum"] = json!(choices.iter().map(|v| v.get_name()).collect::<Vec<_>>());
         }
+        match id {
+            "ticks" | "laps" | "width" | "height" | "at_ms" | "rider" | "rider_color"
+            | "kart_item_id" => {
+                field["minimum"] = json!(u32::from(matches!(
+                    id,
+                    "ticks" | "laps" | "width" | "height"
+                )));
+                field["maximum"] = json!(match id {
+                    "width" | "height" => crate::config::MAX_WINDOW_SIZE,
+                    "rider" => 7,
+                    "kart_item_id" => u16::MAX.into(),
+                    _ => u32::MAX,
+                });
+            }
+            "plan" => field["requires"] = json!(["--client"]),
+            _ => {}
+        }
         if path.starts_with("api.catalog.") {
             match id {
                 "limit" => {
                     let export = path.ends_with(".export");
-                    field["default"] = json!(if export { catalog::MAX_ITEMS } else { 20 });
+                    field["default"] = json!(if export {
+                        catalog::MAX_ITEMS
+                    } else {
+                        usize::from(catalog::PAGE_DEFAULT)
+                    });
                     field["minimum"] = json!(1);
-                    field["maximum"] = json!(if export { catalog::MAX_ITEMS } else { 100 });
+                    field["maximum"] = json!(if export {
+                        catalog::MAX_ITEMS
+                    } else {
+                        usize::from(catalog::PAGE_LIMIT)
+                    });
                 }
                 "offset" => {
                     field["default"] = json!(0);
@@ -419,6 +485,13 @@ fn schema(name: Option<&str>) -> Result<Value, Failure> {
         result["preview"] = crate::session::preview_contract();
         result["atLeastOne"] = json!(["--events-v1", "--preview-v1"]);
         result["needsPack"] = json!(true);
+    } else if path == "config.set" {
+        let mut desc = json!({});
+        contract::describe("api.config.patch", &mut desc);
+        result["patch"] = desc["input"].take();
+        result["output"] = desc["output"].take();
+        result["jsonFlag"] = json!("--json");
+        result["atLeastOne"] = json!(["--set", "--unset"]);
     } else if path == "profile.edit" {
         result["exactlyOne"] = json!(["--profile", "--default-profile"]);
         result["interactive"] = json!(false);
@@ -426,6 +499,10 @@ fn schema(name: Option<&str>) -> Result<Value, Failure> {
         result["errorSchema"] = json!("openkart.error/1");
         result["outputSchemas"] = json!(["openkart.file-change/1"]);
         result["patch"] = contract::patch();
+        let mut desc = json!({});
+        contract::describe("api.profile.patch", &mut desc);
+        result["output"] = desc["output"].take();
+        result["output"]["properties"]["validation"] = json!({"enum":["offline","catalog"]});
         result["jsonFlag"] = json!("--json");
         result["candidates"] = json!({"maxItems":5,"items":{"required":["id","name","hintArgv"]}});
         result["exitCodes"] = json!(EXITS);
@@ -438,13 +515,21 @@ fn schema(name: Option<&str>) -> Result<Value, Failure> {
 fn emit(value: Value) -> Result<(), Failure> {
     writeln!(io::stdout().lock(), "{value}").map_err(|_| {
         let mut error = Failure::new(6, "io_error", "Cannot write stdout", None);
-        error.committed = value["committed"] == true;
+        error.committed = value["committed"] == true || value["artifact"].is_string();
         error
     })
 }
 pub(super) fn execute(command: Machine) -> Result<(), Failure> {
     let result = match command {
-        Machine::Schema { command, .. } => schema(command.as_deref())?,
+        Machine::Schema {
+            command, protocol, ..
+        } => {
+            if let Some(p) = protocol {
+                contract::protocol(&p)?
+            } else {
+                schema(command.as_deref())?
+            }
+        }
         Machine::Api { command, .. } => files::execute(command)?,
     };
     emit(result)
@@ -452,50 +537,48 @@ pub(super) fn execute(command: Machine) -> Result<(), Failure> {
 
 // Before clap can report a parse failure, identify only the command path.
 // In particular, "api" or "schema" as a value of --track is not a command.
-fn protocol_path(argv: &[OsString]) -> Option<&'static str> {
-    let root = Cli::command();
+fn protocol_path(argv: &[OsString]) -> Option<String> {
+    let mut root = Cli::command();
+    root.build();
+    let mut cmd = &root;
+    let mut path = vec![];
     let mut args = argv.iter().skip(1);
     while let Some(token) = args.next() {
-        match token.to_str()? {
-            "schema" => return Some("schema"),
-            "profile" if argv.iter().any(|v| v == "--json") => {
-                return (args.next()? == "edit").then_some("profile.edit");
-            }
-            "api" => {
-                let mut words = args.filter(|x| *x != "--json" && *x != "--non-interactive");
-                return Some(
-                    match (
-                        words.next().and_then(|s| s.to_str()),
-                        words.next().and_then(|s| s.to_str()),
-                    ) {
-                        (Some("config"), Some("read")) => "api.config.read",
-                        (Some("config"), Some("create")) => "api.config.create",
-                        (Some("config"), Some("set-profile")) => "api.config.set-profile",
-                        (Some("profile"), Some("read")) => "api.profile.read",
-                        (Some("profile"), Some("create")) => "api.profile.create",
-                        (Some("profile"), Some("patch")) => "api.profile.patch",
-                        (Some("catalog"), Some("pack")) => "api.catalog.pack",
-                        (Some("catalog"), Some("list")) => "api.catalog.list",
-                        (Some("catalog"), Some("export")) => "api.catalog.export",
-                        (Some("catalog"), Some("tuning")) => "api.catalog.tuning",
-                        (Some("tune"), Some("compile")) => "api.tune.compile",
-                        _ => "api",
-                    },
-                );
-            }
-            s => {
-                let option = s.strip_prefix("--")?;
-                let (key, inline) = option
-                    .split_once('=')
-                    .map_or((option, false), |(k, _)| (k, true));
-                let flag = root.get_arguments().find(|a| a.get_long() == Some(key))?;
-                if !inline && flag.get_action().takes_values() {
-                    args.next()?;
-                }
-            }
+        let Some(word) = token.to_str() else { break };
+        if let Some(sub) = cmd.find_subcommand(word) {
+            cmd = sub;
+            path.push(cmd.get_name());
+            continue;
+        }
+        let Some(flag) = word.strip_prefix("--") else {
+            break;
+        };
+        let key = flag.split('=').next()?;
+        let Some(arg) = cmd.get_arguments().find(|a| a.get_long() == Some(key)) else {
+            break;
+        };
+        if !flag.contains('=') && arg.get_action().takes_values() {
+            args.next();
         }
     }
-    None
+    let dotted = path.join(".");
+    match dotted.as_str() {
+        "schema" | "api" => Some(dotted),
+        "run"
+            if argv
+                .iter()
+                .any(|a| a == "--plan" || a.to_string_lossy().starts_with("--plan=")) =>
+        {
+            Some(dotted)
+        }
+        "profile.edit" | "config.set" if argv.iter().any(|a| a == "--json") => Some(dotted),
+        _ if dotted.starts_with("api.") => Some(if cmd.has_subcommands() {
+            "api".into()
+        } else {
+            dotted
+        }),
+        _ => None,
+    }
 }
 
 pub fn run_cli() -> ExitCode {
@@ -521,7 +604,8 @@ pub fn run_cli() -> ExitCode {
     let cli = match Cli::try_parse_from(&argv) {
         Ok(cli) => cli,
         Err(error) => {
-            let path = protocol_path(&argv);
+            let owned = protocol_path(&argv);
+            let path = owned.as_deref();
             if path.is_none() || (error.exit_code() == 0 && !argv.iter().any(|s| s == "--json")) {
                 let _ = error.print();
                 return ExitCode::from(error.exit_code() as u8);
@@ -534,20 +618,29 @@ pub fn run_cli() -> ExitCode {
             }
             let mut failure =
                 Failure::usage("Invalid command arguments. Inspect openkart schema --json");
-            if error.kind() == clap::error::ErrorKind::MissingRequiredArgument
-                && path == Some("api.profile.read")
-            {
-                failure.field = Some("--profile");
+            // Only echo known flag names, never raw values or unknown options.
+            use clap::error::{ContextKind, ContextValue};
+            let flag = match error.get(ContextKind::InvalidArg) {
+                Some(ContextValue::String(s)) => Some(s),
+                Some(ContextValue::Strings(v)) => v.first(),
+                _ => None,
+            }
+            .and_then(|s| s.split_whitespace().next());
+            if let (Some(name), Some(path)) = (flag, path) {
+                if let Ok(descriptor) = schema(Some(path)) {
+                    if descriptor["flags"]
+                        .as_array()
+                        .is_some_and(|flags| flags.iter().any(|f| f["name"] == name))
+                    {
+                        failure.field = Some(name.to_owned())
+                    }
+                }
             }
             return failure.report(path);
         }
     };
-    let command = match &cli.command {
-        Some(Command::Machine(Machine::Api { .. })) => protocol_path(&argv),
-        Some(Command::Machine(Machine::Schema { .. })) => Some("schema"),
-        Some(Command::Profile { .. }) => protocol_path(&argv),
-        _ => None,
-    };
+    let owned = protocol_path(&argv);
+    let command = owned.as_deref();
     // Propagated clap globals can otherwise silently replace a value supplied
     // on a different level. Check only after parsing and before any file I/O.
     let mut seen = std::collections::HashSet::new();
@@ -568,6 +661,12 @@ pub fn run_cli() -> ExitCode {
         {
             return Failure::usage(&format!("{name} must be specified only once")).report(command);
         }
+    }
+    if matches!(
+        command,
+        Some("run" | "api.race.plan" | "api.race.simulate" | "api.race.capture")
+    ) {
+        race::isolate_diagnostics()
     }
     match crate::dispatch(cli) {
         Ok(()) => ExitCode::SUCCESS,

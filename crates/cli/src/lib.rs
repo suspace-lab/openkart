@@ -31,6 +31,7 @@ use std::path::{Path, PathBuf};
     name = "openkart",
     version,
     about = "Run and explore OpenKart races using a local Data pack",
+    mut_arg("plan",|a|a.hide(true)),
     arg_required_else_help = true
 )]
 pub struct Cli {
@@ -52,8 +53,23 @@ pub enum Command {
     Machine(machine::Machine),
     /// Run a race from the local pack
     Run(RunArgs),
+    /// Validate a race without writing records.
+    #[command(after_help=include_str!("../help/machine.zh-CN.md"))]
+    #[command(mut_arg("screenshot",|a|a.hide(true)),mut_arg("ticks",|a|a.hide(true)),mut_arg("headless",|a|a.hide(true)),mut_arg("plan",|a|a.hide(true)))]
+    Check {
+        #[arg(long)]
+        explain: bool,
+        #[command(flatten)]
+        args: RunArgs,
+    },
+    /// Create or decode a portable race token.
+    #[command(after_help=include_str!("../help/machine.zh-CN.md"))]
+    Share {
+        #[command(subcommand)]
+        command: machine::race::PlayerShare,
+    },
     /// Run a race with read-only events or a shared GPU preview.
-    #[command(after_help=include_str!("../help/session.zh-CN.md"), mut_arg("screenshot", |a| a.hide(true)))]
+    #[command(after_help=include_str!("../help/session.zh-CN.md"), mut_arg("screenshot", |a| a.hide(true)),mut_arg("plan",|a|a.hide(true)))]
     Session {
         /// Decimal inherited write descriptor (Unix) or pipe handle (Windows).
         #[arg(long, value_name = "PIPE", required_unless_present = "preview_v1")]
@@ -102,6 +118,9 @@ pub enum RecordMode {
 
 #[derive(Debug, Default, PartialEq, Args)]
 pub struct RunArgs {
+    /// Strict race plan, with explicit --client.
+    #[arg(long, requires = "client")]
+    pub plan: Option<PathBuf>,
     /// Use this player profile instead of the configured profile
     #[arg(long, conflicts_with_all=["share","no_profile"])]
     pub profile: Option<PathBuf>,
@@ -174,10 +193,10 @@ pub struct RunArgs {
     #[arg(long, value_name = "PROFILE")]
     pub controls: Option<String>,
     /// Override window width in logical pixels
-    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..=4096))]
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..=i64::from(config::MAX_WINDOW_SIZE)))]
     pub width: Option<u32>,
     /// Override window height in logical pixels
-    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..=4096))]
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..=i64::from(config::MAX_WINDOW_SIZE)))]
     pub height: Option<u32>,
     /// Override the configured window to fullscreen
     #[arg(long, conflicts_with = "windowed")]
@@ -197,8 +216,8 @@ pub struct RunArgs {
     #[cfg(feature = "capture-fixtures")]
     #[arg(long, hide = true, conflicts_with_all = ["headless", "screenshot"])]
     pub fixture_capture: Option<PathBuf>,
-    /// Authorized local P872 stock JSON for beginner/l3/l2/l1 physics
-    #[arg(long, value_name = "PATH")]
+    /// Authorized local legacy stock JSON
+    #[arg(long = "legacy-stock", value_name = "PATH")]
     pub p872_stock: Option<PathBuf>,
     /// JSON loadout. Performance builds require kartItemId and ghost mode off.
     #[arg(long, value_name = "PATH")]
@@ -307,6 +326,9 @@ pub struct ListArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum ConfigCommand {
+    /// Apply multiple settings atomically.
+    #[command(after_help=include_str!("../help/machine.zh-CN.md"))]
+    Set(machine::settings::Set),
     /// Write a new config file (creates parent directories)
     #[command(after_help = include_str!("../help/config-init.zh-CN.md"))]
     Init(ConfigInitArgs),
@@ -369,7 +391,17 @@ impl Cli {
     // Root shorthand has no defaults other than absence and false. Check before
     // dispatch, including when the library is called without the CLI binary.
     fn validate(&self) -> Result<(), &'static str> {
+        if self.run.plan.is_some()
+            || matches!(&self.command,Some(Command::Session{args,..}|Command::Check{args,..}|Command::Profile{command:profile::ProfileCommand::Check{args,..}}) if args.plan.is_some())
+        {
+            return Err("--plan requires run");
+        }
         match &self.command {
+            Some(Command::Check { args, .. })
+                if args.headless || args.ticks.is_some() || args.screenshot.is_some() =>
+            {
+                return Err("check cannot use execution options")
+            }
             Some(Command::Session { args, .. }) if args.screenshot.is_some() => {
                 return Err("session cannot use --screenshot")
             }
@@ -422,13 +454,45 @@ fn dispatch(cli: Cli) -> Result<(), machine::Failure> {
             preview_v1,
             args.headless,
             |outputs| {
-                launch_race(config_path.as_deref(), args, false, outputs)?
-                    .ok_or_else(|| "missing race outcome".into())
+                launch_race(
+                    config_path.as_deref(),
+                    args,
+                    false,
+                    outputs,
+                    Preflight::Summary,
+                )?
+                .ok_or_else(|| "missing race outcome".into())
             },
         ),
+        Some(Command::Config {
+            command: ConfigCommand::Set(args),
+        }) => return machine::settings::player(config_path, args),
+        Some(Command::Run(args)) if args.plan.is_some() => {
+            return machine::race::run(args, config_path)
+        }
+        Some(Command::Check { mut args, explain }) => {
+            args.headless = true;
+            launch_race(
+                config_path.as_deref(),
+                args,
+                true,
+                Default::default(),
+                if explain {
+                    Preflight::Explain
+                } else {
+                    Preflight::Summary
+                },
+            )
+            .map(|_| ())
+        }
+        Some(Command::Share { command }) => {
+            return machine::race::player(config_path.as_deref(), command)
+        }
         Some(Command::Run(args)) => run_race(config_path.as_deref(), args, false),
         Some(Command::Tune(args)) => tune::execute(config_path.as_deref(), args),
-        Some(Command::Profile { command }) => return profile::execute(config_path.as_deref(), command),
+        Some(Command::Profile { command }) => {
+            return profile::execute(config_path.as_deref(), command)
+        }
         Some(Command::List { kind, region }) => run_list(config_path.as_deref(), &kind, region),
         Some(Command::Config { command }) => run_config(config_path.as_deref(), command),
         None => run_race(config_path.as_deref(), run, false),
@@ -444,6 +508,7 @@ fn no_client_error() -> String {
 fn run_config(config_flag: Option<&Path>, command: ConfigCommand) -> Result<(), String> {
     let path = active_config_path(config_flag)?;
     match command {
+        ConfigCommand::Set(_) => unreachable!(),
         ConfigCommand::Path => {
             println!("{}", path.display());
             Ok(())
@@ -502,7 +567,9 @@ fn run_list(
         list_equipment(&client, region, slot).map_err(pack_error)?
     } else {
         let catalog = Catalog::load_with_region(&client, region).map_err(pack_error)?;
-        catalog.entries(kind.asset_kind().expect("asset list kind")).to_vec()
+        catalog
+            .entries(kind.asset_kind().expect("asset list kind"))
+            .to_vec()
     };
     let entries = filter_entries(&rows, args.search.as_deref());
     if args.json {
@@ -533,7 +600,14 @@ fn render_list(entries: &[&AssetEntry]) -> String {
 }
 
 fn run_race(config_flag: Option<&Path>, args: RunArgs, check: bool) -> Result<(), String> {
-    launch_race(config_flag, args, check, Default::default())?.map_or(Ok(()), |r| r.written)
+    launch_race(
+        config_flag,
+        args,
+        check,
+        Default::default(),
+        Preflight::Summary,
+    )?
+    .map_or(Ok(()), |r| r.written)
 }
 
 fn records_policy(
@@ -559,11 +633,17 @@ fn records_policy(
     )
 }
 
+enum Preflight {
+    Summary,
+    Explain,
+    Share,
+}
 fn launch_race(
     config_flag: Option<&Path>,
     mut args: RunArgs,
     check: bool,
     outputs: openkart_runtime::session::Outputs,
+    preflight: Preflight,
 ) -> Result<Option<session::Receipt>, String> {
     #[cfg(feature = "capture-fixtures")]
     if let Some(path) = args.fixture_capture.clone() {
@@ -647,16 +727,21 @@ fn launch_race(
         if check {
             let reason = race.ineligible_reason().map(str::to_owned);
             race.into_headless_session()?;
-            write_summary(
-                std::io::stdout().lock(),
-                &serde_json::json!({
-                    "race":share,
-                    "officialPb":reason.is_none(),
-                    "pbDisabledReason":reason,
-                    "requiresGhostOff":share.profile.equipment.uses_explicit_build(),
-                    "command":share.command()?
-                }),
-            )?;
+            if matches!(preflight, Preflight::Share) {
+                println!("{}", share.token()?);
+                return Ok(None);
+            }
+            let mut report = serde_json::json!({
+                "race":share,
+                "officialPb":reason.is_none(),
+                "pbDisabledReason":reason,
+                "requiresGhostOff":share.profile.equipment.uses_explicit_build(),
+                "command":share.command()?
+            });
+            if matches!(preflight, Preflight::Explain) {
+                report["explanation"] = serde_json::json!({"scope":"headlessInitialization","records":"off","effectiveEra":openkart_runtime::SpeedGrade::parse(&share.speed)?.driving_era(share.era),"desktopVerified":false,"omitted":["client","records","externalFiles"]});
+            }
+            write_summary(std::io::stdout().lock(), &report)?;
             return Ok(None);
         }
         race.run_headless_observed(args.ticks.unwrap_or(300), outputs.observer)?
@@ -1218,17 +1303,22 @@ mod tests {
         ] {
             assert!(matches!(
                 parse(&argv).command,
-                Some(Command::List { region: Some(Region::Tw), .. })
+                Some(Command::List {
+                    region: Some(Region::Tw),
+                    ..
+                })
             ));
         }
-        let cli = parse(&["openkart", "config", "init", "--client", "Data", "--region", "EN"]);
+        let cli = parse(&[
+            "openkart", "config", "init", "--client", "Data", "--region", "EN",
+        ]);
         assert!(matches!(
             cli.command,
             Some(Command::Config { command: ConfigCommand::Init(args) })
                 if args.region == Some(Region::En)
         ));
-        let error = Cli::try_parse_from(["openkart", "list", "karts", "--region", "unknown"])
-            .unwrap_err();
+        let error =
+            Cli::try_parse_from(["openkart", "list", "karts", "--region", "unknown"]).unwrap_err();
         assert!(error.to_string().contains("invalid region"));
     }
 

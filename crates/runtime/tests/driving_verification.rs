@@ -531,7 +531,7 @@ fn p872_scripted_driving_and_speed_tiers() {
         .expect("load P872 stock race");
     assert!(stock.physics_warning().is_none());
     let summary = stock.run_headless(300).expect("run P872 stock race");
-    assert_eq!(summary.physics_source, Some("p872_local_stock"));
+    assert_eq!(summary.physics_source, Some("legacy_local_stock"));
     assert_eq!(summary.ghost, "best");
 
     let race = Race::load_with_options(&dir, "village_R01", "practice4", "dao", options)
@@ -539,7 +539,7 @@ fn p872_scripted_driving_and_speed_tiers() {
     assert!(race.physics_warning().is_some());
     let summary = race.run_headless(300).expect("run P872 baseline race");
     assert!(summary.elapsed_ms > 0 && summary.distance > 0.);
-    assert_eq!(summary.physics_source, Some("p872_client_baseline"));
+    assert_eq!(summary.physics_source, Some("legacy_client_baseline"));
     assert_eq!(summary.ghost, "off");
     assert_eq!(summary.ghost_status, "disabled for P872 client baseline");
 

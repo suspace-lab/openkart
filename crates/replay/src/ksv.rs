@@ -275,9 +275,9 @@ fn write_stamp(w: &mut Writer, s: &Value, ceiling: f64) {
 fn records(v: &Value) -> Result<&Vec<Value>> {
     v.as_array().ok_or_else(|| error("Invalid KSV records"))
 }
-fn read_record(r: &mut Reader<'_>, ceiling: f64, code: &str) -> Result<Record> {
+fn read_record(r: &mut Reader<'_>, ceiling: f64, code: &str, remaining: usize) -> Result<Record> {
     let n = r.i32()?;
-    if n < 0 {
+    if n < 0 || n as usize > remaining {
         return Err(error(code));
     }
     let mut stamps = Vec::new();
@@ -289,7 +289,12 @@ fn read_record(r: &mut Reader<'_>, ceiling: f64, code: &str) -> Result<Record> {
 
 pub fn decode_record(bytes: &[u8], ceiling: f64) -> Result<Record> {
     let mut reader = Reader::new(bytes);
-    let record = read_record(&mut reader, ceiling, "invalid KSV record frame count.")?;
+    let record = read_record(
+        &mut reader,
+        ceiling,
+        "invalid KSV record frame count.",
+        usize::MAX,
+    )?;
     if reader.offset != bytes.len() {
         return Err(error("trailing bytes after KSV record."));
     }
@@ -297,6 +302,11 @@ pub fn decode_record(bytes: &[u8], ceiling: f64) -> Result<Record> {
 }
 
 pub fn decode(data: &[u8], ceiling: f64) -> Answer {
+    decode_bounded(data, ceiling, usize::MAX)
+}
+
+/// Check the total before allocating any over-budget trajectory.
+pub fn decode_bounded(data: &[u8], ceiling: f64, mut remaining: usize) -> Answer {
     let mut r = Reader::new(data);
     let version = version(r.u32()?, true)?;
     let mut out = json!({"headerVersion":version});
@@ -347,12 +357,14 @@ pub fn decode(data: &[u8], ceiling: f64) -> Answer {
     }
     out["recordVersion"] = json!(record_version);
     let count = r.i32()?;
-    if count < 0 {
+    if count < 0 || count > 8 {
         return Err(error("invalid KSV record count."));
     }
     let mut entries = Vec::new();
     for _ in 0..count {
-        entries.push(read_record(&mut r, ceiling, "invalid KSV frame count.")?);
+        let record = read_record(&mut r, ceiling, "invalid KSV frame count.", remaining)?;
+        remaining -= record.stamps.len();
+        entries.push(record);
     }
     out["records"] = json!(entries);
     if r.offset != data.len() {

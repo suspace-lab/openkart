@@ -1,5 +1,20 @@
 //! Thin native race host shared by desktop and headless runners over
 //! `crates/renderer`'s real simulation, lifecycle, camera, world, and HUD.
+/// Install a process-wide diagnostic sink before starting any host threads.
+/// One-shot machine commands count diagnostics without exposing local data.
+pub fn install_diagnostic_sink(sink: fn(std::fmt::Arguments<'_>)) {
+    let _ = DIAGNOSTICS.set(sink);
+}
+static DIAGNOSTICS: std::sync::OnceLock<fn(std::fmt::Arguments<'_>)> = std::sync::OnceLock::new();
+macro_rules! eprintln {
+    ($($arg:tt)*) => {{
+        if let Some(sink) = crate::DIAGNOSTICS.get() {
+            sink(format_args!($($arg)*));
+        } else {
+            std::eprintln!($($arg)*);
+        }
+    }};
+}
 mod assets;
 pub mod controls;
 mod desktop;
@@ -46,7 +61,7 @@ use std::{
 
 pub const TICK_MS: u32 = 16;
 const MAX_STOCK_BYTES: u64 = 4 * 1024 * 1024;
-const P872_BASELINE_WARNING: &str = "P872 is using local BodyParam and the shared speed baseline; exact stock values may differ. Ghosts and best records are disabled. Supply matching authorized JSON with --p872-stock.";
+const P872_BASELINE_WARNING: &str = "This legacy pack is using local body settings and the shared speed baseline; exact stock values may differ. Ghosts and best records are disabled. Supply matching authorized JSON with --legacy-stock.";
 
 fn levenshtein(a: &str, b: &str) -> usize {
     let b: Vec<_> = b.chars().collect();
@@ -124,7 +139,8 @@ impl RacePack {
     /// Look up CLI equipment selectors using the same client as race loading.
     pub fn equipment_catalog(
         &mut self,
-    ) -> Result<std::sync::Arc<openkart_resources::equipment::catalog::EquipmentCatalog>, String> {
+    ) -> Result<std::sync::Arc<openkart_resources::equipment::catalog::EquipmentCatalog>, String>
+    {
         let client = self.prepared.as_mut().ok_or("race pack already consumed")?;
         host::cosmetics::equipment_catalog(client)
     }
@@ -362,7 +378,8 @@ impl Race {
         if self.recording_allowed {
             None
         } else {
-            self.ineligible_reason().or(Some("Record storage is disabled or read-only"))
+            self.ineligible_reason()
+                .or(Some("Record storage is disabled or read-only"))
         }
     }
 
@@ -603,7 +620,7 @@ impl Race {
             );
         if p872_stock_path.is_some() && !p872_stock_speed {
             return Err(
-                "--p872-stock requires peak or origin, a P872 pack and beginner, l3, l2 or l1 speed".into(),
+                "--legacy-stock requires peak or origin, a compatible legacy pack and beginner, l3, l2 or l1 speed".into(),
             );
         }
         let identity = if p872_stock_speed {
@@ -624,7 +641,7 @@ impl Race {
                 .read_to_end(&mut bytes)
                 .map_err(|error| read(error.to_string()))?;
             if bytes.len() as u64 > MAX_STOCK_BYTES {
-                return Err(read("P872 stock file exceeds 4 MiB".into()));
+                return Err(read("Legacy stock file exceeds 4 MiB".into()));
             }
             let table = P872Stock::parse(&bytes).map_err(read)?;
             external_p872_stock = identity
@@ -876,7 +893,7 @@ impl Race {
                 GhostStatus {
                     mode: "off".into(),
                     status: if p872_baseline {
-                        "disabled for P872 client baseline"
+                        "disabled for legacy client baseline"
                     } else {
                         "off"
                     }
@@ -960,6 +977,20 @@ impl Race {
         })
     }
 
+    pub fn effective_kart_item_id(&self) -> Option<u16> {
+        self.competition
+            .record_metadata()
+            .and_then(|row| row.kart_item_id)
+    }
+    pub fn stock_source(&self) -> &'static str {
+        if self.p872_baseline {
+            "baseline"
+        } else if self.p872_stock.is_some() {
+            "legacy"
+        } else {
+            "pack"
+        }
+    }
     pub fn physics_warning(&self) -> Option<&'static str> {
         self.p872_baseline.then_some(P872_BASELINE_WARNING)
     }
@@ -1293,9 +1324,9 @@ impl Race {
             ghost: self.ghost.mode.clone(),
             ghost_status: self.ghost.status.clone(),
             physics_source: if self.p872_baseline {
-                Some("p872_client_baseline")
+                Some("legacy_client_baseline")
             } else {
-                self.p872_stock.as_ref().map(|_| "p872_local_stock")
+                self.p872_stock.as_ref().map(|_| "legacy_local_stock")
             },
         }
     }

@@ -96,17 +96,7 @@ pub(super) fn config() -> Value {
     let size = json!({"type":"integer","minimum":1,"maximum":crate::config::MAX_WINDOW_SIZE});
     let binding = json!({"oneOf":[text,{"type":"array","items":text},{"type":"null"}]});
     let mut actions = json!({});
-    for key in [
-        "accelerate",
-        "brake",
-        "left",
-        "right",
-        "drift",
-        "boost",
-        "reorder",
-        "instant",
-        "reset",
-    ] {
+    for key in openkart_runtime::controls::ACTIONS {
         actions[key] = binding.clone();
     }
     json!({"type":"object","required":["client","region"],"additionalProperties":false,"properties":{
@@ -131,11 +121,24 @@ pub(super) fn config() -> Value {
 pub(super) fn describe(path: &str, result: &mut Value) {
     if path == "schema" {
         result["effects"] = json!({"reads":[],"writes":[]});
-        result["outputSchemas"] = json!(["openkart.cli/1", "openkart.cli-command/1"]);
+        result["outputSchemas"] = json!([
+            "openkart.cli/1",
+            "openkart.cli-command/1",
+            "openkart.protocol/1",
+            "openkart.session/1",
+            "openkart.preview/1"
+        ]);
         return;
     }
     if path.starts_with("api.catalog.") || path == "api.tune.compile" {
         pack_command(path, result);
+        return;
+    }
+    if path.starts_with("api.race.")
+        || path.starts_with("api.share.")
+        || path.starts_with("api.replay.")
+    {
+        operation(path, result);
         return;
     }
     let config_file = path.starts_with("api.config.");
@@ -150,7 +153,11 @@ pub(super) fn describe(path: &str, result: &mut Value) {
     } else if !read {
         reads.push("input");
         result["stdin"] = json!({"flag":"--input","value":"-","maxBytes":LIMIT,"terminal":false});
-        result["inputFormat"] = json!(if config_file { "yaml" } else { "json" });
+        result["inputFormat"] = json!(if config_file && create {
+            "yaml"
+        } else {
+            "json"
+        });
         if path == "api.profile.patch" {
             result["constraints"] = json!([
                 "uniqueKeys",
@@ -160,7 +167,10 @@ pub(super) fn describe(path: &str, result: &mut Value) {
                 "exclusiveStockExceed"
             ]);
         }
-        result["input"] = if config_file {
+        result["input"] = if path == "api.config.patch" {
+            result["constraints"] = json!(["uniqueKeys", "disjointSetUnset", "plainBlockMappings"]);
+            settings()
+        } else if config_file {
             config()
         } else if create {
             profile(false)
@@ -176,7 +186,7 @@ pub(super) fn describe(path: &str, result: &mut Value) {
         result["outputSchemas"] = json!([schema]);
         result["output"] = json!({"type":"object","required":["schema",resource,"revision"],
             "properties":{"schema":{"const":schema},"revision":{"type":"string"},
-                (resource):if config_file {json!({"type":"object"})} else {profile(true)}}});
+                (resource):if config_file {let mut c=config();c.as_object_mut().unwrap().remove("required");c["additionalProperties"]=json!(true);for k in ["defaults","video","window","audio","controls"]{c["properties"][k]["additionalProperties"]=json!(true)}c} else {profile(true)}}});
     } else {
         result["absoluteTarget"] = json!(format!("--{resource}"));
         result["outputSchemas"] = json!(["openkart.file-change/1"]);
@@ -222,7 +232,7 @@ fn pack_command(path: &str, result: &mut Value) {
         result["input"] = json!({"type":"object","additionalProperties":false,
         "required":["schema","profile","kartId","kartItemId","changes"],"properties":{
             "schema":{"const":"openkart.tune-compile/1"},"profile":profile(false),"kartId":{"type":"string"},"kartItemId":id,
-            "changes":{"type":"object","minProperties":1,"additionalProperties":false,"properties":{
+            "changes":{"type":"object","oneOf":[{"required":["resetPerformance"],"maxProperties":1},{"not":{"required":["resetPerformance"]}}],"minProperties":1,"additionalProperties":false,"properties":{
                 "resetPerformance":{"const":true},"tunes":selection("tier"),"skills":selection("points"),
                 "level":byte,"research":byte,"exceed":{"const":"stock"},
                 "parts":{"type":"object","minProperties":1,"additionalProperties":false,"properties":{
@@ -255,7 +265,7 @@ fn pack_command(path: &str, result: &mut Value) {
         }
         "tuning" => {
             json!({"kartId":text,"kartItemId":integer(u16::MAX.into()),"effectiveKartItemId":integer(u16::MAX.into()),
-            "grade":{"type":["integer","null"]},"section":text,"data":{"type":"object"}})
+            "grade":{"type":["integer","null"]},"section":{"enum":["tunes","parts","skills","exceed","appearance"]},"data":tuning_data()})
         }
         _ => unreachable!(),
     };
@@ -269,4 +279,186 @@ fn pack_command(path: &str, result: &mut Value) {
     let required = fields.as_object().unwrap().keys().collect::<Vec<_>>();
     result["outputSchemas"] = json!([schema]);
     result["output"] = json!({"type":"object","required":required,"properties":fields});
+}
+
+pub(super) fn protocol(p: &str) -> Result<Value, super::Failure> {
+    if p == openkart_runtime::session::SCHEMA {
+        return Ok(
+            json!({"schema":"openkart.protocol/1","protocol":p,"definition":crate::session::contract()}),
+        );
+    }
+    if p == "openkart.preview/1" {
+        return Ok(crate::session::preview_contract());
+    }
+    if p == "openkart.profile/1" {
+        return Ok(
+            json!({"schema":"openkart.protocol/1","protocol":p,"definition":profile(false)}),
+        );
+    }
+    if p == crate::session::SCHEMA {
+        return Ok(crate::session::contract());
+    }
+    if p == "openkart.cli/1" {
+        return super::schema(None);
+    }
+    let index = super::schema(None)?;
+    for item in index["commands"].as_array().unwrap() {
+        let path = item["path"].as_str().unwrap();
+        if !path.starts_with("api.") {
+            continue;
+        }
+        let mut leaf = json!({});
+        describe(path, &mut leaf);
+        if p == "openkart.error/1" {
+            leaf = super::schema(Some(path))?;
+        }
+        for key in ["input", "output", "error"] {
+            let mut body = leaf[key].clone();
+            if body["properties"]["schema"]["const"] == p {
+                if p == "openkart.file-change/1" {
+                    body["properties"]["revision"] = json!({"type":["string","null"]});
+                    body["properties"]["validation"] = json!({"enum":["offline","catalog"]})
+                }
+                return Ok(json!({"schema":"openkart.protocol/1","protocol":p,"definition":body}));
+            }
+        }
+    }
+    Err(super::Failure::new(
+        3,
+        "not_found",
+        "Unknown protocol",
+        Some("--protocol"),
+    ))
+}
+
+fn settings() -> Value {
+    let c = config();
+    let mut fields = json!({});
+    for section in ["video", "defaults", "audio"] {
+        for (k, v) in c["properties"][section]["properties"].as_object().unwrap() {
+            fields[format!("{section}.{k}")] = v.clone()
+        }
+    }
+    fields["controls.active"] = json!({"type":"string"});
+    let actions = &c["properties"]["controls"]["properties"]["profiles"]["additionalProperties"]
+        ["properties"];
+    let pattern = format!(
+        r"^controls\.profiles\.[^./\s]+\.({})$",
+        actions
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("|")
+    );
+    let paths = fields.as_object().unwrap().keys().collect::<Vec<_>>();
+    json!({"type":"object","required":["schema"],"additionalProperties":false,"maxOperations":256,
+ "anyOf":[{"required":["set"],"properties":{"set":{"minProperties":1}}},{"required":["unset"],"properties":{"unset":{"minItems":1}}}],
+ "properties":{"schema":{"const":"openkart.config-patch/1"},"set":{"type":"object","properties":fields,"additionalProperties":false,"patternProperties":{(pattern.clone()):{"oneOf":[{"type":"string"},{"type":"array","items":{"type":"string"}}]}}},
+ "unset":{"type":"array","uniqueItems":true,"items":{"anyOf":[{"enum":paths},{"pattern":pattern,"type":"string"}]}}}})
+}
+fn tuning_data() -> Value {
+    let ability = json!({"type":"array","items":{"type":"object","required":["id","key","title","tiers"],"properties":{"id":integer(65535),"key":{"type":"string"},"title":{"type":["string","null"]},"tiers":{"type":"object","additionalProperties":{"type":"number"}}}}});
+    json!({"type":"object","anyOf":[
+ {"required":["sockets","fixed","tunes"],"properties":{"sockets":integer(u32::MAX),"fixed":{"type":["string","null"]},"tunes":ability}},
+ {"required":["skills","budgets"],"properties":{"skills":ability,"budgets":{"type":"array","items":integer(65535)}}},
+ {"required":["stockExceed","exceedTypes","exceedProhibited"],"properties":{"stockExceed":{"type":["integer","null"]},"exceedTypes":{"type":"object","additionalProperties":{"type":"string"}},"exceedProhibited":{"type":"boolean"}}},
+ {"additionalProperties":{"type":"object","required":["locked","stock","options"],"properties":{"locked":{"type":"boolean"},"stock":{"type":["integer","null"]},"options":{"type":"array","items":{"type":"object","required":["id","title","rarity","tier","value"]}}}}},
+ {"additionalProperties":{"type":"array","items":{"type":"object","required":["id","name"]}}}]})
+}
+fn shape(name: &str, required: &[&str], mut props: Value) -> Value {
+    props["schema"] = json!({"const":format!("openkart.{name}/1")});
+    let mut keys = vec!["schema"];
+    keys.extend_from_slice(required);
+    json!({"type":"object","required":keys,"properties":props})
+}
+fn operation(path: &str, result: &mut Value) {
+    let text = json!({"type":"string","minLength":1});
+    let mut spec = shape(
+        "race-spec",
+        &["trackId", "kartId", "characterId"],
+        json!({"trackId":text,"kartId":text,"characterId":text,"kartItemId":{"type":["integer","null"],"minimum":0,"maximum":65535},"profile":profile(false),"speed":text,"mode":{"enum":crate::RaceMode::SUPPORTED},"era":{"enum":openkart_runtime::Era::ALL},"laps":{"type":"integer","minimum":1,"maximum":u32::MAX},"ghost":{"const":"off"}}),
+    );
+    spec["additionalProperties"] = json!(false);
+    let plan = shape(
+        "race-plan",
+        &[
+            "requested",
+            "resolved",
+            "sources",
+            "dependencies",
+            "warnings",
+            "eligibility",
+            "catalogRevision",
+            "rulesRevision",
+            "planRevision",
+            "scope",
+        ],
+        json!({"requested":spec,"resolved":{"type":"object","required":["trackId","kartId","characterId","region","laps","speed","selectedEra","effectiveEra","stockSource"]},"sources":{"type":"object"},"dependencies":{"type":"array"},"warnings":{"type":"array"},"eligibility":{"type":"object"},"catalogRevision":text,"rulesRevision":text,"planRevision":text,"scope":text}),
+    );
+    let share = shape(
+        "share",
+        &["token"],
+        json!({"token":{"type":"string","maxLength":65536},"omitted":{"type":"array"}}),
+    );
+    let race = path.starts_with("api.race.");
+    let replay = path.starts_with("api.replay.");
+    result["needsPack"] = json!(race);
+    result["effects"] = json!({"reads":if race{vec!["pack","input"]}else if replay{vec!["file"]}else{vec!["input"]},"writes":if path.ends_with(".capture"){vec!["screenshot"]}else{vec![]},"records":"off"});
+    if replay {
+        use openkart_runtime::host::ghost::*;
+        result["maxFileBytes"] = json!(MAX_KSV_FILE_BYTES);
+        result["maxDecodedBytes"] = json!(MAX_KSV_DECODED_BYTES);
+        result["maxSamples"] = json!(MAX_KSV_SAMPLES)
+    } else {
+        result["stdin"] = json!({"flag":"--input","value":"-","maxBytes":LIMIT,"terminal":false});
+        result["inputFormat"] = json!("json");
+        result["input"] = match path {
+            "api.race.plan" => spec.clone(),
+            "api.share.decode" => share.clone(),
+            _ => plan.clone(),
+        }
+    }
+    let out = match path {
+        "api.share.encode" => share,
+        "api.share.decode" => spec,
+        "api.race.plan" => plan,
+        "api.replay.inspect" => shape(
+            "replay-inspect",
+            &["version", "durationMs", "timeOffsetMs", "sources", "riders"],
+            json!({"riders":{"type":"array","maxItems":8,"items":{"required":["index","durationMs","samples"]}}}),
+        ),
+        "api.replay.sample" => shape(
+            "replay-sample",
+            &[
+                "version",
+                "durationMs",
+                "timeOffsetMs",
+                "sources",
+                "rider",
+                "atMs",
+                "pose",
+            ],
+            json!({"pose":{"type":"object","required":["position","basis","velocity","speedKmh","status","visible"]}}),
+        ),
+        _ => shape(
+            "race-result",
+            &[
+                "planRevision",
+                "outcome",
+                "episode",
+                "episodeAdvances",
+                "hostCalls",
+                "elapsedMs",
+                "finishMs",
+                "records",
+                "warnings",
+                "artifact",
+            ],
+            json!({"outcome":{"enum":["finished","tickLimit","quit","captured"]},"records":{"const":"off"},"artifact":{"type":["string","null"]}}),
+        ),
+    };
+    result["outputSchemas"] = json!([out["properties"]["schema"]["const"]]);
+    result["output"] = out;
 }

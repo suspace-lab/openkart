@@ -12,8 +12,8 @@ openkart list characters
 openkart list equipment color
 openkart list skid-marks
 openkart profile init player.json --kart KART --character DRIVER
-openkart profile set player.json --color PAINT --skid-mark MARK
-openkart profile check player.json
+openkart profile edit --profile player.json --color PAINT --skid-mark MARK
+openkart check --profile player.json
 openkart run --profile player.json
 ```
 
@@ -73,13 +73,12 @@ mutually exclusive. Changing karts retains other slots and rechecks compatibilit
 ```sh
 openkart profile init converted.json --race-equipment legacy.json
 openkart profile show player.json
-openkart profile set player.json character=DRIVER equipment.plateId=PLATE
-openkart profile unset player.json plateId
-openkart profile check player.json --ghost off --track TRACK
+openkart profile edit --profile player.json --set 'character="DRIVER"' --set 'equipment.plateId="PLATE"'
+openkart profile edit --profile player.json --unset equipment.plateId
+openkart check --profile player.json --ghost off --track TRACK
 ```
 
-`init` refuses to overwrite files even with `--force`. Use `profile edit` for existing files. `set` accepts a plain string
-or JSON value per field. Quote structured JSON for your shell. `unset` restores
+`init` refuses to overwrite files even with `--force`. Use `profile edit` for existing files. `--set` accepts a JSON value per field. Quote structured JSON for your shell. `--unset` restores
 inheritance. Edits replace the file atomically after schema validation.
 `show` and `check` can use the configured file when the path is omitted.
 `check` boots the same simulation without driving or saving. Its JSON reports
@@ -88,12 +87,12 @@ and a launch command. Explicit builds require `--ghost off`. Physics changes
 disable official records. Cosmetic choices alone preserve eligibility.
 
 The [driving era](../docs/driving-eras.md) defaults to `auto` by speed.
-For a cross-era comparison, try `openkart profile check player.json --speed s1 --era modern`.
+For a cross-era comparison, try `openkart check --profile player.json --speed s1 --era modern`.
 A shared `auto` follows speed overrides. Use `--era auto` to clear a fixed shared era.
 
 ## Vehicle appearance
 
-`run`, `profile set` and `tune set` share `--skid-mark`, `--exhaust`,
+`run`, `profile edit` share `--skid-mark`, `--exhaust`,
 `--tail-light`, `--wrap`, `--color`, `--plate` and `--decal`. Paint affects
 both kart and rider. Use `run` for a one-race override.
 
@@ -101,22 +100,20 @@ Run options belong after the explicit command. Root shorthand works only without
 
 ```sh
 openkart tune show --kart KART --section appearance
-openkart profile set player.json character=DRIVER --tail-light LAMP --wrap WRAP
-openkart tune set player.json --skid-mark MARK --exhaust EFFECT --dry-run
-openkart profile check player.json --ghost best
+openkart profile edit --profile player.json --character DRIVER --tail-light LAMP --wrap WRAP
+openkart profile edit --profile player.json --skid-mark MARK --exhaust EFFECT --dry-run
+openkart check --profile player.json --ghost best
 ```
 
 Use local IDs, names or keywords. The list filters by engine grade. Saving
-also checks slot locks, mounts and assets. Choose among matches interactively
-or provide an exact ID in scripts. `--bypass-param-confirm` skips only the
-final confirmation. Editors select the correct tail-light and wrap fields
+also checks slot locks, mounts and assets. Use exact IDs for ambiguous matches. Editors select the correct tail-light and wrap fields
 and replace any previous generation's selection.
 
-`profile set FILE FIELD=VALUE` edits remain offline. Appearance flags need a
+`profile edit --profile FILE --set PATH=JSON` edits remain offline. Appearance flags need a
 configured pack or `--client`. They apply after field edits and the file is
-saved only after validation. Use `profile unset` on the stored field to restore
+saved only after validation. Use `profile edit --unset` on the stored field to restore
 inheritance. Cosmetic changes alone retain official PB eligibility and allow
-`--ghost best`. Use `profile check` to include YAML defaults in the verdict.
+`--ghost best`. Use `check` to include YAML defaults in the verdict.
 
 ## Tune the same file
 
@@ -126,8 +123,8 @@ families. Use the command that fits your kart.
 ```sh
 openkart tune show --kart KART
 openkart tune show --kart KART --section skills --json
-openkart tune set player.json --tunes KEY_A,KEY_B,KEY_C --tier max
-openkart tune set player.json --wrap WRAP --parts top --level max --research all --skills SKILL_A,SKILL_B,SKILL_C --points max --exceed stock
+openkart profile edit --profile player.json --tunes KEY_A,KEY_B,KEY_C --tier max
+openkart profile edit --profile player.json --wrap WRAP --parts top --level max --research all --skills SKILL_A,SKILL_B,SKILL_C --points max --exceed stock
 openkart run --profile player.json --ghost off
 ```
 
@@ -142,7 +139,7 @@ rarity then tier. `--exceed stock` uses the original kart. Automatic type change
 are unavailable because the local type table supplies only part of a driving
 profile. The legacy explicit selection remains available.
 
-`set` accepts `--dry-run` to preview and `--reset` to clear previous performance
+`profile edit` accepts `--dry-run` to preview and `--reset-performance` to clear previous performance
 choices and the dependent classic coating slot. Independent cosmetics survive.
 The editor verifies the selection with ghosts off and saves pack-relative IDs and point allocations. Check the final
 combination with your actual race flags and YAML defaults before driving.
@@ -154,10 +151,9 @@ After the results and audio finish, press **C** to copy
 clipboard fails, use the command printed in the terminal. On selection-based
 desktops, paste before closing the game.
 
-Inspect the URL-safe Base64 JSON with `openkart profile decode TOKEN`. It is
+Inspect the URL-safe Base64 JSON with `openkart share decode TOKEN`. It is
 readable by anyone with the token. It contains the effective profile (including
-any explicit Exceed fields), track, laps, speed, era, mode, region and local-best
-choice. It excludes local paths, replay files, records, controls, display and
+any explicit Exceed fields), track, laps, speed, era, mode and region. It excludes local paths, replay files, records, controls, display and
 audio settings. File-based ghosts become off. Supply any external stock file
 locally. Recipients need a compatible pack. The shared run ignores their profile
 and YAML equipment, uses their own client, and accepts explicit run overrides.

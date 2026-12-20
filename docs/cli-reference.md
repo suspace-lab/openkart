@@ -12,14 +12,14 @@ openkart [--config <PATH>] session [--events-v1 <PIPE> [--events-scope lifecycle
 openkart [--config <PATH>] run [OPTIONS]
 openkart [--config <PATH>] [OPTIONS]                  # shorthand for `run`
 openkart [--config <PATH>] list <tracks|karts|characters|skid-marks|exhausts|tail-lights|wraps|equipment> [OPTIONS]
-openkart [--config <PATH>] profile <init|show|set|unset|check|decode> [OPTIONS]
+openkart [--config <PATH>] profile <init|show> [OPTIONS]
 openkart [--config <PATH>] profile edit (--profile <FILE> | --default-profile) [OPTIONS]
 openkart [--config <PATH>] profile use (--profile <FILE> | --clear) [--dry-run]
-openkart [--config <PATH>] tune <show|set> [OPTIONS]
+openkart [--config <PATH>] tune show [OPTIONS]
 openkart [--config <PATH>] config init --client <PATH> [OPTIONS]
 openkart [--config <PATH>] config show
 openkart [--config <PATH>] config path
-openkart schema [--command <DOTTED_PATH>] [--json]
+openkart schema [--command <DOTTED_PATH> | --protocol <NAME/MAJOR>] [--json]
 openkart api catalog pack --client <DIR> --region <REGION>
 openkart api catalog list --client <DIR> --region <REGION> --kind <KIND> [--category <KEY>] [--search <QUERY>] [--limit <N>] [--offset <N>]
 openkart api catalog export --client <DIR> --region <REGION> --kind <KIND>... [--category <KEY>] [--search <QUERY>] [--limit <N>] [--cursor <TOKEN>]
@@ -31,14 +31,27 @@ openkart api config set-profile --config <FILE> (--profile <FILE> | --clear) [--
 openkart api profile read --profile <FILE> [--json]
 openkart api profile create --profile <FILE> --input <FILE|-> [--dry-run]
 openkart api profile patch --profile <FILE> --input <FILE|-> [--if-revision <REV>] [--dry-run]
+openkart config set --config <ABS> [--set PATH=JSON]... [--unset PATH]... [--dry-run] [--if-revision REV] [--json]
+openkart api config patch --config <ABS> --input <FILE|-> [--dry-run] [--if-revision REV]
+openkart check [OPTIONS] [--explain]
+openkart run --plan FILE --client DIR
+openkart share make [OPTIONS]
+openkart share decode TOKEN
+openkart api race plan --client DIR --region REGION --input <FILE|->
+openkart api race simulate --client DIR --input <FILE|-> --ticks N
+openkart api race capture --client DIR --input <FILE|-> --screenshot ABS
+openkart api share encode --input <FILE|->
+openkart api share decode --input <FILE|->
+openkart api replay inspect --file FILE
+openkart api replay sample --file FILE --at-ms N [--rider INDEX]
 openkart --help
 openkart --version
 ```
 
 A session needs an [event pipe](session.md), a [GPU preview endpoint](preview.md)
 or both. The preview requires a window. Each output uses its own transport.
-Session accepts the same race options as `run` except `--screenshot`.
-`profile check` rejects `--headless`, `--ticks` and `--screenshot`. It predicts
+Session accepts the same race options as `run` except `--screenshot` and `--plan`.
+`check` rejects `--headless`, `--ticks` and `--screenshot`. It predicts
 PB eligibility by race rules without opening local records.
 
 For player commands, `--config <PATH>` is a global option and may appear before or after a
@@ -147,7 +160,7 @@ config, saved choices, capture settings, a local pack or personal records.
   repeated or overlapping paths, aliases and format changes fail.
   When changing a selector with a pinned counterpart, explicitly set or
   unset the other field too. Resolve lamp, coating and stock Exceed conflicts
-  in the same patch. Use `profile check` separately for pack compatibility.
+  in the same patch. Use `check` separately for pack compatibility.
 
 ### Commit protocol
 
@@ -158,7 +171,7 @@ caller-controlled directory. Use separate regular files. Devices, symlink
 redirects and hard links between an input and its output are rejected.
 Creation never replaces an existing file.
 
-All four writes return `openkart.file-change/1`. Check `target`, the original
+All file writes return `openkart.file-change/1`. Check `target`, the original
 byte `revision` (null for creation), the planned `resultRevision` and
 `changes` with `path`, `before` and `after`. An empty path denotes the whole
 new document. Null denotes absence in a field change. `validation` is
@@ -186,17 +199,79 @@ The index lists these categories in exit-code order.
 | 1 | Internal failure | `internal_error` |
 | 2 | Invalid arguments | `usage` |
 | 3 | Missing path or interactive stdin | `not_found`, `interaction_required` |
-| 4 | Invalid document or unsafe YAML edit | `invalid_document` |
-| 5 | Write conflict or unsafe target | `already_exists`, `busy`, `stale_revision`, `unsafe_target` |
+| 4 | Invalid document or unsafe YAML edit | `invalid_document`, `unsupported_layout`, `invalid_replay` |
+| 5 | Write conflict or unsafe target | `already_exists`, `busy`, `stale_revision`, `stale_plan`, `unsafe_target` |
 | 6 | I/O failure | `io_error` |
+
+## Configuration transactions
+
+Use `schema --protocol openkart.config-patch/1` to inspect the editable paths.
+A patch contains up to 256 distinct replacements and deletions. Keys belong
+to `defaults`, `video`, `audio`, `controls.active` or
+`controls.profiles.NAME.ACTION`. Use a complete string or key array per
+action. Names accept letters, numbers, hyphens and underscores. Deleting a
+leaf restores inheritance and removes empty parents.
+
+```json
+{"schema":"openkart.config-patch/1","set":{"video.width":1200,"controls.active":"custom","controls.profiles.custom.accelerate":["W","Up"]},"unset":["defaults.track"]}
+```
+
+```sh
+openkart config set --config "$CFG" --set video.width=1200 --unset defaults.track --dry-run --json
+openkart api config patch --config "$CFG" --input "$PATCH" --dry-run
+openkart api config patch --config "$CFG" --input "$PATCH" --if-revision "$REV"
+```
+
+Use the original revision from the preview of the **same** input. Use plain
+block mappings, single-line scalars and arrays or the key lists emitted by
+`config init`. Duplicate keys, anchors, merges, multiple documents and
+ambiguous window/video layouts fail with a line number. The CLI verifies
+the entire reconstructed mapping before committing any change.
+
+## Exact races and sharing
+
+Start with exact catalog IDs and an explicit region. A minimal spec is
+`{"schema":"openkart.race-spec/1","trackId":"TRACK","kartId":"KART","characterId":"DRIVER"}`.
+Include `kartItemId` for ambiguous models. Optional fields include an inline
+`profile`, `laps`, `speed`, `mode`, `era` and `ghost` (off). The plan validates
+pack selections. Device startup is deferred to execution. Neither API races
+nor strict plan runs use the implicit config, saved choices or PB storage.
+
+```sh
+openkart api race plan --client "$PACK" --region "$REGION" --input "$SPEC" > "$PLAN"
+openkart api race simulate --client "$PACK" --input "$PLAN" --ticks 300
+openkart api race capture --client "$PACK" --input "$PLAN" --screenshot "$NEW_PNG"
+openkart api share encode --input "$PLAN" | openkart api share decode --input -
+```
+
+Keep the entire `openkart.race-plan/1` document. Consumers recompute the
+selection and revisions and reject drift with exit 5. A revision provides
+no authority to open files. Strict desktop runs accept only `--plan` and
+`--client`. Results distinguish host calls from episode advances. A capture
+needs a desktop GPU and one new absolute target in an existing directory.
+Its outcome is `captured`. All three consumers return `openkart.race-result/1`.
+
+Share encoding selects portable fields only. Decode accepts the JSON token
+envelope or a bare token, including legacy tokens without an era (peak).
+Revalidate the resulting spec locally. Tokens are readable by anyone and
+omit local bindings, records and scripts. Player commands use `share make`
+and `share decode TOKEN`.
+
+## Offline KSV
+
+Inspect lists zero-based riders and stamp counts. Duration uses the last
+stamp and playback offset. Sample accepts milliseconds from zero through
+the selected rider's duration. The response distinguishes recorded status,
+derived pose and unavailable input or telemetry. No personal text is returned.
+Limits are 8 MiB on disk, 4 MiB decoded, eight riders and 65,536 total samples.
 
 ## Player command migration
 
-Keep run options after `run`, or omit the command for shorthand. Run flags
-before a subcommand and empty `tune set` requests now exit with code 2.
-An appearance-only edit leaves inherited vehicle settings intact. Repeating
-the same change leaves the file untouched. `tune set --dry-run` never
-prompts or accesses saved choices. Supply an exact ID to resolve ambiguity.
+Use `check --profile FILE --explain` for preflight and `share decode TOKEN`
+for a portable spec. Hidden `profile check` and `profile decode` retain their
+old output. Move `profile set` and `profile unset` to `profile edit --profile FILE`
+with explicit `--set PATH=JSON` and `--unset PATH`. The hidden `tune set`
+reports migration instructions. Use `--reset-performance` alone for a reset.
 Existing files are protected even with `config init --force` and `profile init --force`. Use `profile edit` to change an existing profile. Use `profile use`
 to switch profiles, or specify a new config path for a fresh configuration.
 
@@ -249,7 +324,7 @@ openkart run --headless --ticks 300 --track YOUR_TRACK
 | `--width <N>` | Integer `1`–`4096` | Config `video.width`, else `1280` | Desktop window width in logical pixels. |
 | `--height <N>` | Integer `1`–`4096` | Config `video.height`, else `720` | Desktop window height in logical pixels. |
 | `--fullscreen` / `--windowed` | flag | Config `video.fullscreen`, else windowed | Select fullscreen or windowed desktop mode for this run; the flags conflict with each other. |
-| `--p872-stock <PATH>` | Authorized local stock JSON | none | Supplies exact stock overrides for P872 `beginner`, `l3`, `l2`, and `l1`. See the [input format](p872-stock.md). |
+| `--legacy-stock <PATH>` | Authorized local stock JSON | none | Supplies exact stock overrides for compatible legacy packs at `beginner`, `l3`, `l2`, and `l1`. See the [input format](p872-stock.md). |
 | `--profile <PATH>` | [Player profile](../tutorial/player-profiles.md) JSON | YAML `profile` | Select a file for this run. With a profile active, kart and character must resolve after merging. |
 | `--no-profile` | flag | off | Skip the configured profile. |
 | `--no-loadout-defaults` | flag | off | Skip both YAML loadout layers. |
@@ -263,7 +338,7 @@ openkart run --headless --ticks 300 --track YOUR_TRACK
 | `--headless` | flag | off | Run the fixed-tick simulation with scripted full throttle and no window or GPU. |
 | `--ticks <N>` | Integer `>= 1` | `300` | Maximum headless ticks, including countdown. Requires `--headless`; passing it without `--headless` is an error. |
 | `--screenshot <PATH>` | PNG output path | none | Save one race frame to a new file in an existing directory. No capture scripts, sibling images or overwrites. Only for desktop `run` and its shorthand. |
-| `--era <ERA>` | `auto`, `peak`, `origin`, `classic`, `wide-pack`, `wide`, `dual`, `modern` | Shared selection, else `auto` | Advanced override for [cross-era comparisons](driving-eras.md#advanced-comparisons). Available after `run`, `session` or `profile check`, or without a subcommand. |
+| `--era <ERA>` | `auto`, `peak`, `origin`, `classic`, `wide-pack`, `wide`, `dual`, `modern` | Shared selection, else `auto` | Advanced override for [cross-era comparisons](driving-eras.md#advanced-comparisons). Available after `run`, `session` or `check`, or without a subcommand. |
 
 Legacy inputs `evolution`, `evolution-plus` and `adaptive` normalize to
 `wide-pack`, `wide` and `dual` respectively.

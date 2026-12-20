@@ -41,6 +41,7 @@ enum TuneCommand {
     },
     /// Edit the vehicle in a profile (defaults to the configured file)
     #[command(after_help=include_str!("../help/tune-set.zh-CN.md"))]
+    #[command(hide = true)]
     Set {
         path: Option<PathBuf>,
         #[command(flatten)]
@@ -378,6 +379,9 @@ fn print_summary(kart: &str, t: &Tuning) {
 }
 
 pub fn execute(config: Option<&Path>, args: TuneArgs) -> Result<(), String> {
+    if matches!(args.command, TuneCommand::Set { .. }) {
+        return Err("Use profile edit --profile FILE. resetPerformance must be a separate, exclusive change".into());
+    }
     execute_with_profile(config, args, None)
 }
 
