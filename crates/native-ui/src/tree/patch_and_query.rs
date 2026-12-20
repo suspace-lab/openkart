@@ -148,13 +148,42 @@ fn paint_attributes<'a>(keys: impl IntoIterator<Item = &'a String>, text_safe: b
     })
 }
 
+// Visibility changes remove layouts even for decorative panels. Keep them
+// separate from paint-only attributes and recompute the actual layout.
+fn hud_leaf(tree: &Tree, node: &Node) -> bool {
+    matches!(node.kind.as_str(), "Panel" | "CharPanel")
+        && (node.a("hudSourceTemplate").is_some() || node.is("hudSlotIcon"))
+        && node.children.is_empty()
+        && ["windowRect", "windowSize", "leftTopWH", "leftTopTex"]
+            .iter()
+            .any(|key| node.a(key).is_some())
+        && node.motion.is_none()
+        && node.animation_inputs.icon.is_none()
+        && node.animation_inputs.panel.is_none()
+        && node.slot_binding.is_none()
+        && node.choice_binding.is_none()
+        && !node.is("useAlphaFade")
+        && !tree.fade_starts.contains_key(&node.id)
+        && node.presentation.hit_mask == 0
+        && !node.presentation.button
+        && !node.presentation.action
+        && !node.presentation.owner
+        && text_safe(node)
+        && tree.can_recompute_layout()
+}
+
+struct LocalPatch {
+    nodes: Vec<Node>,
+    relayout: bool,
+}
+
 // Only a closed allowlist can skip graph/layout validation. Stage every touched
 // node before mutation: a malformed later row must not partially apply a frame.
-fn paint_patch(
+fn local_patch(
     tree: &Tree,
     header: &PatchHeader,
     rows: Option<&[NodeEdit]>,
-) -> Result<Option<Vec<Node>>> {
+) -> Result<Option<LocalPatch>> {
     if !header.permits_local_edit(tree.root)? {
         return Ok(None);
     }
@@ -162,6 +191,7 @@ fn paint_patch(
         return Ok(None);
     };
     let mut seen = BTreeSet::new();
+    let mut relayout = false;
     let mut staged = Vec::with_capacity(rows.len());
     for row in rows {
         let node_id = row.node_id()?;
@@ -178,12 +208,20 @@ fn paint_patch(
                 let Some(patch) = row.partial() else {
                     return Ok(None);
                 };
-                if patch.changes_structure()
-                    || !paint_attributes(patch.attribute_keys()?, text_safe)
+                if patch.changes_structure() {
+                    return Ok(None);
+                }
+                let visibility = patch.attribute_keys()?.any(|key| key == "visible");
+                if visibility && !hud_leaf(tree, old)
+                    || !paint_attributes(
+                        patch.attribute_keys()?.filter(|key| *key != "visible"),
+                        text_safe,
+                    )
                     || !patch.paint_metadata(text_safe)?
                 {
                     return Ok(None);
                 }
+                relayout |= visibility;
                 staged.push(patch.apply(old)?);
             }
             NodeEdit::Change { delta, .. } => {
@@ -210,7 +248,10 @@ fn paint_patch(
             }
         }
     }
-    Ok(Some(staged))
+    Ok(Some(LocalPatch {
+        nodes: staged,
+        relayout,
+    }))
 }
 
 // A position sample cannot change graph topology, resources or animation
@@ -222,12 +263,7 @@ pub(super) fn motion_offsets(
     header: &PatchHeader,
     rows: Option<&[NodeEdit]>,
 ) -> Option<Vec<(u32, NodeMotion)>> {
-    if tree.geometry_dirty
-        || !tree.choices.is_empty()
-        || !tree.slots.0.is_empty()
-        || !tree.slots.1.is_empty()
-        || !header.permits_local_edit(tree.root).ok()?
-    {
+    if !tree.can_recompute_layout() || !header.permits_local_edit(tree.root).ok()? {
         return None;
     }
     let mut seen = BTreeSet::new();
@@ -670,10 +706,8 @@ pub(super) fn stage_raw_sources(
     Ok(staged)
 }
 
-// Geometry and structure changes clone the full owned tree before validation.
-// Paint-only rows stage touched nodes above. Any dirty-subtree or immutable
-// source-slab optimization must preserve failed-patch, dependency and snapshot
-// lifetime behavior.
+// Structural and general layout edits validate a full candidate. Paint,
+// decorative HUD visibility and motion samples can stage only touched rows.
 pub fn patch(world: &mut World, handle: u32, source: &str) -> Result<u32> {
     try_patch_with_fields(world, handle, source, &[], &[])
 }
@@ -750,18 +784,35 @@ pub(super) fn try_patch_with_fields(
             .field_metadata
             .append(&mut fields.metadata);
     }
-    let staged = paint_patch(
+    let staged = local_patch(
         world.get::<Tree>(e).ok_or("Stale UI entity")?,
         &header,
         rows.as_deref(),
     )?;
     if let Some(staged) = staged {
         let mut tree = world.get_mut::<Tree>(e).unwrap();
-        let changed = !staged.is_empty();
-        for node in staged {
-            tree.nodes.insert(node.id, node);
-        }
-        if changed {
+        if staged.relayout {
+            // Swap only staged rows. Layout and its revision are published
+            // together, before committing either source cache.
+            let previous: Vec<_> = staged
+                .nodes
+                .into_iter()
+                .map(|node| {
+                    tree.nodes
+                        .insert(node.id, node)
+                        .expect("existing local node")
+                })
+                .collect();
+            if let Err(error) = tree.recompute_layout() {
+                for node in previous {
+                    tree.nodes.insert(node.id, node);
+                }
+                return Err(error);
+            }
+        } else if !staged.nodes.is_empty() {
+            for node in staged.nodes {
+                tree.nodes.insert(node.id, node);
+            }
             tree.paint_dirty = true;
         }
         if let Some(rows) = source_rows {

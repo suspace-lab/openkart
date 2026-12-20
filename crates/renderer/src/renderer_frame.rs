@@ -4,6 +4,12 @@ use bevy::render::RenderApp;
 use std::sync::atomic::Ordering;
 
 impl BevyRenderer {
+    /// Consume the acquisition time of the last accepted window frame.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn take_presented_acquisition(&mut self) -> Option<std::time::Instant> {
+        self.presented_acquisition.take()
+    }
+
     pub(crate) fn run_port_frame(
         &mut self,
         time: f64,
@@ -17,6 +23,8 @@ impl BevyRenderer {
         let result =
             self.submit_port_frame(time, commands, floats, bytes, present, semantics, flags);
         if result.is_err() {
+            #[cfg(not(target_arch = "wasm32"))]
+            self.presented_acquisition.take();
             // Preparation can fail before run_frame. Abort only the submitted
             // revisions, keeping other trees and earlier ordered passes intact.
             if let Ok(mut world) = self.main_world() {
@@ -152,6 +160,8 @@ impl BevyRenderer {
         result
     }
     pub(crate) fn run_frame(&mut self, time: f64) -> Result<u32, RuntimeError> {
+        #[cfg(not(target_arch = "wasm32"))]
+        self.presented_acquisition.take();
         if self.gpu_lost() {
             return Err(world_scene::error(
                 "Graphics device lost; GPU recovery required",
@@ -235,6 +245,8 @@ impl BevyRenderer {
             }
             Some(result.map_err(RuntimeError::surface)?)
         };
+        #[cfg(not(target_arch = "wasm32"))]
+        let acquired = output.as_ref().map(|_| std::time::Instant::now());
         app.sub_app_mut(RenderApp)
             .world_mut()
             .resource_mut::<DrawState>()
@@ -310,6 +322,10 @@ impl BevyRenderer {
             .check_frame("native Bevy presentation before ACK", sync_gl)?;
         if !gpu_publication::accept_frame(&mut app) {
             return Err(world_scene::error("Native Bevy frame acceptance rejected"));
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.presented_acquisition = acquired;
         }
         self.last_time = Some(time);
         self.probe[0] = frames as f32;

@@ -38,10 +38,12 @@ use winit::{
 
 mod channels;
 pub(crate) mod notice;
+mod pacing;
 #[cfg(test)]
 use crate::host::{action, TimedInputEdge};
 use crate::session::live::{self, manual_reset_allowed, race_pause, DrivingInput as DesktopInput};
 use crate::session::remote::{Focus, Remote};
+use pacing::FramePacing;
 
 const MAX_BACKBUFFER_DIM: u32 = 4096;
 
@@ -151,7 +153,7 @@ struct Desktop {
     audio: Option<AudioEngine>,
     audio_reset_pending: bool,
     screenshot: Option<PathBuf>,
-    last_wall: Instant,
+    pacing: FramePacing,
     display: NormalRaceDisplay,
     loading_status_text: Option<String>,
     loading_stage_started: Instant,
@@ -323,7 +325,7 @@ impl Desktop {
             audio: None,
             audio_reset_pending: false,
             screenshot,
-            last_wall: Instant::now(),
+            pacing: FramePacing::new(Instant::now()),
             display,
             loading_status_text: None,
             loading_stage_started: Instant::now(),
@@ -472,6 +474,7 @@ impl Desktop {
             return Ok(None);
         };
         let command = race_pause(&mut self.observer, session, self.clock.sim_ms(), intent)?;
+        self.pacing.pause_transition(command, Instant::now());
         if command.is_some() {
             self.focus.release();
             self.pointer = None;
@@ -517,7 +520,11 @@ impl Desktop {
     }
 
     fn activity(&mut self, event: RaceDisplayEvent) -> Result<(), String> {
+        let active = self.display.plan().input_active;
         let update = display_event(&mut self.display, event, self.screenshot.is_some());
+        if active != update.plan.input_active {
+            self.pacing.discontinue();
+        }
         if !update.plan.input_active {
             self.focus.release();
             self.pointer = None;
@@ -535,6 +542,7 @@ impl Desktop {
                     self.clock.sim_ms(),
                     PauseIntent::Suspend,
                 )?;
+                self.pacing.pause_transition(command, Instant::now());
                 if self.screenshot.is_some() {
                     eprintln!(
                         "capture activity command={command:?} phase={} race_ms={}",
@@ -616,7 +624,7 @@ impl Desktop {
                                 return Ok(self.build_summary(outcome));
                             }
                         } else {
-                            self.last_wall = Instant::now();
+                            self.pacing = FramePacing::new(Instant::now());
                         }
                     }
                 }
@@ -878,7 +886,7 @@ impl Desktop {
         );
         self.audio = Some(audio);
 
-        self.last_wall = Instant::now();
+        self.pacing = FramePacing::new(Instant::now());
         self.clock = SimulationClock::with_max_frame_advance(boot.max_frame_advance_ms);
         self.ticks = 0;
         self.session = Some(session);
@@ -1290,9 +1298,7 @@ impl Desktop {
             .map_err(|err| err.to_string())?;
 
         let capture = self.screenshot.is_some();
-        let now = Instant::now();
-        let elapsed_ms = now.saturating_duration_since(self.last_wall).as_secs_f64() * 1000.0;
-        self.last_wall = now;
+        let elapsed_ms = self.pacing.advance(Instant::now());
 
         if draw_clock == FixedRaceDraw::Prime {
             let sim_ms = self.clock.sim_ms();
@@ -1420,6 +1426,7 @@ impl Desktop {
                 } else {
                     RaceDisplayEvent::SurfaceRetry
                 };
+                self.pacing = FramePacing::new(Instant::now());
                 display_event(&mut self.display, event, diagnostics);
                 if let Some(audio) = &mut self.audio {
                     audio.set_paused(true);
@@ -1429,7 +1436,7 @@ impl Desktop {
             Err(err) => return Err(err.to_string()),
         };
         if !advance_clock {
-            self.last_wall = Instant::now();
+            self.pacing = FramePacing::new(Instant::now());
             if let Some(window) = &self.window {
                 window.request_redraw();
             }
@@ -1463,6 +1470,15 @@ impl Desktop {
         } else {
             session.last.map_audio_cues.clear();
         }
+        let acquired = session.engine.take_presented_acquisition();
+        let continuous = advance_clock
+            && self.window.is_some()
+            && !capture
+            && !obs.finished
+            && obs.phase != 5
+            && self.display.plan().input_active;
+        self.pacing
+            .presented(acquired.filter(|_| continuous), Instant::now());
         let event = if let Some(finish) = finish {
             RaceDisplayEvent::FinishPresented {
                 stage: finish.stage,
@@ -1703,10 +1719,7 @@ impl ApplicationHandler for Desktop {
                 }
                 let event_wall = Instant::now();
                 let event_at_ms = self.clock.event_time_ms(
-                    event_wall
-                        .saturating_duration_since(self.last_wall)
-                        .as_secs_f64()
-                        * 1000.0,
+                    self.pacing.elapsed_ms(event_wall),
                     matches!(
                         plan.action,
                         RaceDisplayAction::Draw {
@@ -1861,7 +1874,7 @@ impl ApplicationHandler for Desktop {
             .filter(|_| !self.occluded && !self.physical_size.contains(&0))
         {
             let now = Instant::now();
-            let elapsed_ms = now.saturating_duration_since(self.last_wall).as_secs_f64() * 1000.0;
+            let elapsed_ms = self.pacing.elapsed_ms(now);
             if self.screenshot.is_some()
                 || self.clock.accumulator_ms() + elapsed_ms >= SimulationClock::SUBSTEP_MS
                 || self.input.has_pending_edges()
