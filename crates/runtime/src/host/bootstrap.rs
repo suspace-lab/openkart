@@ -968,41 +968,42 @@ fn item_identity(
     kind: &str,
     requested: &str,
 ) -> Result<Option<(u16, String)>, String> {
-    let mut locales = Vec::new();
-    for locale in [
-        client.pack_region().to_ascii_lowercase(),
-        "cn".into(),
-        "kr".into(),
-    ] {
-        if !locale.is_empty() && locale != "unknown" && !locales.contains(&locale) {
-            locales.push(locale);
-        }
-    }
-    let mut candidates = crate::discovery::item_table_base_candidates();
-    candidates.extend(crate::discovery::item_table_overlay_candidates(&locales));
-    for candidate in candidates {
-        let Some(root) = read_item_table(client, &candidate)? else {
-            continue;
-        };
-        for node in root["children"].as_array().into_iter().flatten() {
+    let tables = crate::discovery::item_table_roots(client);
+    item_identity_from_tables(&tables, kind, requested)
+}
+
+fn item_identity_from_tables(
+    tables: &[std::sync::Arc<Value>],
+    kind: &str,
+    requested: &str,
+) -> Result<Option<(u16, String)>, String> {
+    let mut matched = None;
+    for table in tables {
+        for node in table["children"].as_array().into_iter().flatten() {
             if node["name"].as_str() != Some(kind) {
                 continue;
             }
             let Some(name) = table_attr(node, "name")
                 .map(str::trim)
-                .filter(|name| name.eq_ignore_ascii_case(requested))
+                .filter(|name| !name.is_empty() && name.eq_ignore_ascii_case(requested.trim()))
             else {
                 continue;
             };
-            let id = table_attr(node, "id")
-                .and_then(|id| id.trim().parse::<u16>().ok())
-                .ok_or_else(|| {
-                    format!("{candidate}: {kind} \"{requested}\" has no valid numeric item id")
-                })?;
-            return Ok(Some((id, name.to_owned())));
+            matched = Some((table_attr(node, "id"), name));
         }
     }
-    Ok(None)
+    let Some((id, name)) = matched else {
+        return Ok(None);
+    };
+    let id = id
+        .and_then(|id| id.trim().parse::<u16>().ok())
+        .ok_or_else(|| {
+            format!(
+                "{kind} \"{}\" has no valid numeric item id",
+                requested.trim()
+            )
+        })?;
+    Ok(Some((id, name.to_owned())))
 }
 
 fn parse_f32_bits(text: &str) -> Result<f64, String> {
@@ -3377,6 +3378,36 @@ mod tests {
         FieldDisposition, BODY_PARAM_FIELD_COVERAGE, EXTRA_DRIVING_FIELD_COVERAGE,
     };
     use openkart_simulation::{simulate_driving_probe, DrivingProbe};
+
+    #[test]
+    fn bootstrap_item_identity_uses_the_same_last_row_as_discovery() {
+        let node = |id: &str| {
+            json!({
+                "name": "kart",
+                "attributes": [
+                    {"name": "id", "value": id},
+                    {"name": "name", "value": "turtle1"}
+                ],
+                "children": []
+            })
+        };
+        let roots = vec![
+            std::sync::Arc::new(json!({"children": [node("26")]})),
+            std::sync::Arc::new(json!({"children": [node("80")]})),
+        ];
+        let mut discovered = HashMap::new();
+        for root in &roots {
+            crate::discovery::collect_item_table(root, &mut discovered);
+        }
+        let discovered_id = discovered
+            .get(&(crate::AssetKind::Kart, "turtle1".to_owned()))
+            .unwrap();
+        let assembled = item_identity_from_tables(&roots, "kart", "turtle1")
+            .unwrap()
+            .unwrap();
+        assert_eq!(discovered_id, "80");
+        assert_eq!(assembled, (80, "turtle1".to_owned()));
+    }
 
     #[derive(Clone, Copy)]
     struct DrivingSensitivityCase {

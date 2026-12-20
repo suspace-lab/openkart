@@ -582,39 +582,8 @@ impl<'a> Client<'a> {
             if let Some(asset) = self.find_first(&candidates)? {
                 return Ok(asset);
             }
-            for root in AssetKind::Kart.roots() {
-                let logical = format!("{root}/{id}");
-                let Some((path, bytes)) = self.find_parameter(&logical)? else {
-                    continue;
-                };
-                let document = crate::host::bootstrap::parse_xml_bytes(&path, &bytes)?;
-                let body = if document["name"].as_str() == Some("BodyParam") {
-                    Some(&document)
-                } else {
-                    document["children"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .find(|node| node["name"] == "BodyParam")
-                };
-                let Some(shared) = shared_kart_folder(
-                    &logical,
-                    body.and_then(|node| table_attr(node, "addModelFolder")),
-                )?
-                else {
-                    continue;
-                };
-                let candidates = asset_files(AssetKind::Kart, &self.pack_region)
-                    .iter()
-                    .map(|file| format!("{shared}/{file}"))
-                    .collect::<Vec<_>>();
-                if let Some((source, model)) = self.find_first(&candidates)? {
-                    let (_, file) = source
-                        .rsplit_once('/')
-                        .ok_or("invalid shared kart model path")?;
-                    // Keep the selected owner for BodyParam and ItemKart lookups.
-                    return Ok((format!("{logical}/{file}"), model));
-                }
+            if let Some(asset) = self.read_shared_kart(id)? {
+                return Ok(asset);
             }
             if let Some(asset) = self.scan_asset_file(AssetKind::Kart, id)? {
                 return Ok((asset.path, asset.bytes));
@@ -971,7 +940,72 @@ impl<'a> Client<'a> {
                 }
             }
         }
+        drop(add);
+        if kind == AssetKind::Kart && !qualified {
+            for table in crate::discovery::item_table_roots(self) {
+                for kart in table["children"].as_array().into_iter().flatten() {
+                    if kart["name"].as_str() != Some("kart") {
+                        continue;
+                    }
+                    let Some(id) = crate::discovery::attr(kart, "name")
+                        .map(str::trim)
+                        .filter(|id| !id.is_empty())
+                    else {
+                        continue;
+                    };
+                    if seen.contains(&id.to_ascii_lowercase()) {
+                        continue;
+                    }
+                    let Ok(Some((_, model))) = self.read_shared_kart(id) else {
+                        continue;
+                    };
+                    if openkart_resources::parse_model(&model, "model").is_ok()
+                        && seen.insert(id.to_ascii_lowercase())
+                    {
+                        ids.push(id.to_owned());
+                    }
+                }
+            }
+        }
         Ok(ids)
+    }
+
+    fn read_shared_kart(&mut self, id: &str) -> Result<Option<(String, Vec<u8>)>, String> {
+        for root in AssetKind::Kart.roots() {
+            let logical = format!("{root}/{id}");
+            let Some((path, bytes)) = self.find_parameter(&logical)? else {
+                continue;
+            };
+            let document = crate::host::bootstrap::parse_xml_bytes(&path, &bytes)?;
+            let body = if document["name"].as_str() == Some("BodyParam") {
+                Some(&document)
+            } else {
+                document["children"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find(|node| node["name"] == "BodyParam")
+            };
+            let Some(shared) = shared_kart_folder(
+                &logical,
+                body.and_then(|node| table_attr(node, "addModelFolder")),
+            )?
+            else {
+                continue;
+            };
+            let candidates = asset_files(AssetKind::Kart, &self.pack_region)
+                .iter()
+                .map(|file| format!("{shared}/{file}"))
+                .collect::<Vec<_>>();
+            if let Some((source, model)) = self.find_first(&candidates)? {
+                let (_, file) = source
+                    .rsplit_once('/')
+                    .ok_or("invalid shared kart model path")?;
+                // Keep the selected owner for BodyParam and ItemKart lookups.
+                return Ok(Some((format!("{logical}/{file}"), model)));
+            }
+        }
+        Ok(None)
     }
 
     fn closest_available(
@@ -1551,6 +1585,25 @@ mod tests {
         let characters = asset_candidates(AssetKind::Character, "dao", "cn");
         assert!(characters.contains(&"character_/dao/model.1s".to_owned()));
         assert!(characters.contains(&"character/dao/model.1s".to_owned()));
+    }
+
+    #[test]
+    #[ignore = "requires OPENKART_TEST_P3563_DATA"]
+    fn p3563_catalog_enumerates_all_readable_shared_model_karts() {
+        let directory = std::env::var("OPENKART_TEST_P3563_DATA").unwrap();
+        let mut client = Client::open_with_region(Path::new(&directory), Region::Cn).unwrap();
+        let ids = client.available_ids(AssetKind::Kart).unwrap();
+        assert_eq!(
+            ids.len(),
+            1447,
+            "expected 1,310 existing karts + 137 shared-model karts"
+        );
+        for id in ["cotton6R", "jewelKart1R", "paragon1R", "bike5R", "dragon7R"] {
+            assert!(ids.iter().any(|candidate| candidate == id), "missing {id}");
+            let (path, bytes) = client.read_kart(id).unwrap();
+            openkart_resources::parse_model(&bytes, "model")
+                .unwrap_or_else(|error| panic!("{path}: {error}"));
+        }
     }
 
     #[test]
