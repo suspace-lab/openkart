@@ -3227,7 +3227,7 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 
 [[package]]
 name = "openkart-archive"
-version = "5.0.0-alpha.2"
+version = "5.0.0-alpha.3"
 dependencies = [
  "flate2",
  "md5",
@@ -3239,7 +3239,7 @@ dependencies = [
 
 [[package]]
 name = "openkart-cli"
-version = "5.0.0-alpha.2"
+version = "5.0.0-alpha.3"
 dependencies = [
  "base64",
  "clap",
@@ -3256,7 +3256,7 @@ dependencies = [
 
 [[package]]
 name = "openkart-native-ui"
-version = "5.0.0-alpha.2"
+version = "5.0.0-alpha.3"
 dependencies = [
  "bevy_ecs",
  "js-sys",
@@ -3266,7 +3266,7 @@ dependencies = [
 
 [[package]]
 name = "openkart-race-hud"
-version = "5.0.0-alpha.2"
+version = "5.0.0-alpha.3"
 dependencies = [
  "openkart-native-ui",
  "serde",
@@ -3275,7 +3275,7 @@ dependencies = [
 
 [[package]]
 name = "openkart-renderer"
-version = "5.0.0-alpha.2"
+version = "5.0.0-alpha.3"
 dependencies = [
  "ash",
  "bevy",
@@ -3314,7 +3314,7 @@ dependencies = [
 
 [[package]]
 name = "openkart-replay"
-version = "5.0.0-alpha.2"
+version = "5.0.0-alpha.3"
 dependencies = [
  "openkart-archive",
  "openkart-resources",
@@ -3325,7 +3325,7 @@ dependencies = [
 
 [[package]]
 name = "openkart-resources"
-version = "5.0.0-alpha.2"
+version = "5.0.0-alpha.3"
 dependencies = [
  "flate2",
  "openkart-archive",
@@ -3338,14 +3338,14 @@ dependencies = [
 
 [[package]]
 name = "openkart-rl"
-version = "5.0.0-alpha.2"
+version = "5.0.0-alpha.3"
 dependencies = [
  "openkart-runtime",
 ]
 
 [[package]]
 name = "openkart-rl-ffi"
-version = "5.0.0-alpha.2"
+version = "5.0.0-alpha.3"
 dependencies = [
  "openkart-rl",
  "serde",
@@ -3354,7 +3354,7 @@ dependencies = [
 
 [[package]]
 name = "openkart-rules"
-version = "5.0.0-alpha.2"
+version = "5.0.0-alpha.3"
 dependencies = [
  "bevy_ecs",
  "openkart-replay",
@@ -3366,7 +3366,7 @@ dependencies = [
 
 [[package]]
 name = "openkart-runtime"
-version = "5.0.0-alpha.2"
+version = "5.0.0-alpha.3"
 dependencies = [
  "ab_glyph",
  "arboard",
@@ -3396,7 +3396,7 @@ dependencies = [
 
 [[package]]
 name = "openkart-simulation"
-version = "5.0.0-alpha.2"
+version = "5.0.0-alpha.3"
 dependencies = [
  "bevy_ecs",
  "serde",
