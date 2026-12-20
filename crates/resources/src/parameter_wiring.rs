@@ -66,7 +66,7 @@ pub const BODY_PARAM_FIELD_COVERAGE: &[FieldCoverage] = &[
     FieldCoverage { name: "superBoosterTime", disposition: FieldDisposition::Ignored("super-item boost timing is outside the supported solo modes") },
     FieldCoverage { name: "teamBoosterTime", disposition: FieldDisposition::Ignored("team boost timing and team gauge are outside the supported modes") },
     FieldCoverage { name: "transAccelFactor", disposition: FieldDisposition::Parsed },
-    FieldCoverage { name: "useExtendedAfterBooster", disposition: FieldDisposition::Ignored("extended item recovery is outside the supported solo modes") },
+    FieldCoverage { name: "useExtendedAfterBooster", disposition: FieldDisposition::Parsed },
     FieldCoverage { name: "useTransformBooster", disposition: FieldDisposition::Parsed },
     FieldCoverage { name: "chargeAntiCollideBalance", disposition: FieldDisposition::Parsed },
 ];

@@ -490,6 +490,7 @@ impl<E: RaceEngine> NativeSession<E> {
             if raw.len() >= 12 {
                 frame.speed = raw[0].max(0.0);
                 frame.collision = raw[1].max(0.0);
+                frame.landing_strength = (raw[10] != 0.).then_some(raw[11]);
                 frame.steering_collision = raw[2].max(0.0);
                 frame.boost_state = raw[3].max(0.0) as u32;
                 frame.dual_boost = raw[4] as u32;

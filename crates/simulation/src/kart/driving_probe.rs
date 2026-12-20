@@ -18,6 +18,7 @@ pub enum DrivingProbe {
     ChargedSpeedGauge,
     DraftGate,
     PreserveGauge,
+    LandingRecovery,
     StartBoost,
     NormalBoost,
     DriftBoostWindow,
@@ -199,6 +200,12 @@ pub fn simulate_driving_probe(values: &[f64; LEN], probe: DrivingProbe) -> f64 {
             kart.flags[Flag::DriftGaugeWindow as usize] = 1;
             kart.preserve_gauge(true);
             kart.n(RuntimeField::PendingGauge)
+        }
+        DrivingProbe::LandingRecovery => {
+            let mut recovery = crate::race_driver::Recovery::default();
+            recovery.start(2000., 1500., 0.);
+            recovery.forward(1000.);
+            recovery.update_map(2000., &kart.values) as u8 as f64
         }
         DrivingProbe::StartBoost => {
             kart.start_booster();

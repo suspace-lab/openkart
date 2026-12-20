@@ -219,13 +219,7 @@ impl PhysicsPhase<'_> {
         super::outer_frame::press(self.step, self.kart, packet, 1, events);
     }
     pub fn item_recovery_boost(&mut self) {
-        if self.kart.flags[Flag::RaceMotionLocked as usize] != 0 {
-            return;
-        }
-        self.kart.flags[Flag::ItemRecoveryBoost as usize] = 1;
-        self.kart.values[RuntimeField::PhysicsState.word()] = 1.;
-        self.kart.values[RuntimeField::StateRemainingMs.word()] = 1000.;
-        self.kart.values[kart_word::BOOST_SECONDS] = 1.;
+        self.kart.request_start_boost(1000., true);
     }
     pub(crate) fn prepare_event_contacts(
         &mut self,

@@ -350,14 +350,33 @@ impl Kart {
         1
     }
     pub(super) fn start_booster(&mut self) {
-        if self.n(RuntimeField::PhysicsState) != 0.0 {
-            return;
-        }
-        self.flags[Flag::ItemRecoveryBoost as usize] = 0;
         let duration = max(
             0.0,
             self.values[kart_word::START_BOOSTER_TIME_SPEED].trunc(),
         );
+        self.request_start_boost(duration, false);
+    }
+    // State 1 replaces the current timed state. The caller of a race start
+    // additionally requires idle, while item recovery may replace a drift boost.
+    pub(super) fn request_start_boost(&mut self, duration: f64, recovery: bool) {
+        let previous = self.n(RuntimeField::PhysicsState);
+        if recovery {
+            if self.flag(Flag::RaceMotionLocked) || self.values[kart_word::THROTTLE] <= 0. {
+                return;
+            }
+        } else if previous != 0. {
+            return;
+        }
+        // Retire the displaced boost before publishing the new state to audio and FX.
+        if previous == 2. {
+            self.set(RuntimeField::DriftLifecycleB44, 0.);
+        } else if matches!(previous, 3. | 4. | 10.) {
+            self.cancel_booster_hud();
+            self.set(RuntimeField::DualBoosterState, 1.);
+            self.set(RuntimeField::DualBoosterMode, 0.);
+            self.set(RuntimeField::DualReadyRemainingMs, 0.);
+        }
+        self.flags[Flag::ItemRecoveryBoost as usize] = recovery as u8;
         self.set(RuntimeField::PhysicsState, 1.0);
         self.set(RuntimeField::StateRemainingMs, duration);
         self.values[kart_word::BOOST_SECONDS] = duration * 0.001;

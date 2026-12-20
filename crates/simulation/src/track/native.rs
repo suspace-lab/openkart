@@ -404,9 +404,17 @@ impl TrackPhase<'_> {
         }
     }
 
+    pub(crate) fn map_lifetime(&self, id: u32, phase: usize) -> Result<f64> {
+        self.state
+            .maps
+            .get(id as usize)
+            .and_then(|item| item.life.get(phase))
+            .copied()
+            .ok_or("Invalid map phase")
+    }
+
     pub(crate) fn map_contact_lifetime(&self, id: u32) -> Result<f64> {
-        let item = self.state.maps.get(id as usize).ok_or("Stale map item")?;
-        Ok(item.life[MAP_CONTACT_PHASE])
+        self.map_lifetime(id, MAP_CONTACT_PHASE)
     }
 
     pub(crate) fn reset_map(&mut self, id: u32) -> Result<()> {

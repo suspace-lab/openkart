@@ -1582,6 +1582,7 @@ mod tests {
             call(json!({"action":"input","time":10000,"transitions":[{"action":2,"down":true}]}),&mut driver)?;
             assert_eq!(call(json!({"action":"update","time":10000}),&mut driver)?["value"]["stunEnded"],true);
             call(json!({"action":"stun-end","eventId":7,"recover":true}),&mut driver)?;
+            driver.input(&[1.,0.,0.,0.,0.])?;
             put_kernel(&mut driver,0,222,&[1.])?;call(json!({"action":"render","time":10000}),&mut driver)?;
             assert_eq!(get_kernel(&mut driver,1,35,1)?,vec![1.]);assert_eq!(get_kernel(&mut driver,0,67,2)?,vec![1.,1000.]);
             put_kernel(&mut driver,0,68,&[900.])?;call(json!({"action":"render","time":10500}),&mut driver)?;assert_eq!(get_kernel(&mut driver,0,68,1)?,vec![1000.]);
@@ -1645,6 +1646,7 @@ mod tests {
                 command(&mut driver, json!({"action":"input", "time":landing + key_offset,
                     "transitions":[{"action":2,"down":true}]}))?;
                 command(&mut driver, json!({"action":"stun-end", "eventId":event, "recover":recover}))?;
+                driver.input(&[1.,0.,0.,0.,0.])?;
                 put_kernel(&mut driver, 0, GROUNDED_SLOT, &[0.])?;
                 put_kernel(&mut driver, 0, 68, &[0.])?;
                 command(&mut driver, json!({"action":"render", "time":until}))?;
@@ -1726,6 +1728,7 @@ mod tests {
                     "transitions":[{"action":2,"down":true}]}),
                     &mut driver,
                 )?;
+                driver.input(&[1.,0.,0.,0.,0.])?;
                 put_kernel(&mut driver, 0, 222, &[1.])?;
                 call(json!({"action":"render","time":9999}), &mut driver)?;
                 assert_eq!(get_kernel(&mut driver, 1, 35, 1)?, [0.]);

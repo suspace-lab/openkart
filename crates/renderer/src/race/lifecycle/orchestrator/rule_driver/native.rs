@@ -399,9 +399,13 @@ impl Rules<'_, '_, '_, '_, '_, '_> {
                 self.drive_segment(life, driver, at as f64, &input[16..24], &mut events)?;
                 timeline.record(driver);
             }
+            let press = life.input.map_press(edge.action, edge.down);
             let response = life.input.command(12, &edge.words()).map_err(error)?;
             if response[0] != 0. {
                 break;
+            }
+            if press {
+                driver.map_press(edge.action as u32, at as f64);
             }
             for command in response[24..].chunks_exact(3) {
                 let code = command[0] as u32;

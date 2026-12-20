@@ -241,9 +241,13 @@ pub(super) fn advance<K: core::Kernel>(
                 advance(&mut driver, ai, warp, at as f64, &input[16..24])?;
                 timeline.record(&driver);
             }
+            let press = clock.input.map_press(edge.action, edge.down);
             let response = clock.input.command(12, &edge.words())?;
             if response[0] != 0. {
                 break;
+            }
+            if press {
+                driver.map_press(edge.action as u32, at as f64);
             }
             for command in response[24..].chunks_exact(3) {
                 let window = clock.command(6, &[at as f64])?[0] != 0.;

@@ -105,57 +105,17 @@ impl<'de> Deserialize<'de> for RecoveryProfile {
 }
 
 #[derive(Default)]
-pub(super) struct Recovery {
-    at: Option<f64>,
-    input_from: f64,
-    life: f64,
-    land: Option<f64>,
-    key: Option<f64>,
-}
+pub(super) struct Recovery(openkart_simulation::race_driver::Recovery);
 impl Recovery {
     pub fn start(&mut self, at: f64, life: f64, input_from: f64) {
-        *self = Self {
-            at: Some(at),
-            input_from,
-            life,
-            ..Default::default()
-        };
+        self.0.start(at, life, input_from);
     }
     pub fn forward(&mut self, time: f64) {
-        if self.at.is_some() && time >= self.input_from {
-            self.key = Some(time);
-        }
+        self.0.forward(time);
     }
     pub fn update(&mut self, time: f64, grounded: bool, profile: RecoveryProfile) -> bool {
-        let Some(at) = self.at else { return false };
-        if time < at {
-            return false;
-        }
-        if self.life > 0. && time >= at + self.life {
-            *self = Self::default();
-            return false;
-        }
-        if self.land.is_none() && grounded {
-            self.land = Some(time);
-        }
-        let Some(land) = self.land else { return false };
-        let extension = profile.extension_ms();
-        let end = land + 500. + extension;
-        if time > end {
-            *self = Self::default();
-            return false;
-        }
-        let accepted = self
-            .key
-            .is_some_and(|key| key >= land - 250. - extension && key <= land + 100. + extension);
-        // Profiles newer than Classic clear recovery on acceptance or at the
-        // landing-window end.
-        if !matches!(profile, RecoveryProfile::Legacy | RecoveryProfile::Classic)
-            && (accepted || time == end)
-        {
-            *self = Self::default();
-        }
-        accepted
+        let consume = !matches!(profile, RecoveryProfile::Legacy | RecoveryProfile::Classic);
+        self.0.update(time, grounded, profile.extension_ms(), consume)
     }
 }
 struct Stroke {
