@@ -80,3 +80,49 @@ assert os.read(r,1) == b"" and os.stat("untouched").st_size == 0
         .unwrap();
     assert!(result.status.success(), "{result:?}");
 }
+
+#[test]
+fn preview_has_its_own_discovery_and_requires_a_desktop_endpoint() {
+    let root = tempfile::tempdir().unwrap();
+    let invoke = |args: &[&str]| {
+        Command::new(BIN)
+            .current_dir(root.path())
+            .env("OPENKART_GHOST_DIR", root.path().join("ghosts"))
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let schema = invoke(&["schema", "--command", "session", "--json"]);
+    assert!(schema.status.success());
+    let leaf: serde_json::Value = serde_json::from_slice(&schema.stdout).unwrap();
+    assert_eq!(leaf["preview"]["schema"], "openkart.preview/1");
+    assert_eq!(leaf["eventStream"]["schema"], "openkart.session/1");
+    assert_eq!(leaf["preview"]["frameBytes"], 64);
+    assert_eq!(leaf["preview"]["releaseBytes"], 24);
+    assert_eq!(leaf["preview"]["slots"], 3);
+    assert_eq!(
+        leaf["preview"]["backends"].as_array().unwrap().is_empty(),
+        !cfg!(any(target_os = "macos", windows))
+    );
+    for args in [
+        &["session"][..],
+        &["session", "--preview-v1", "invalid", "--headless"],
+        &[
+            "session",
+            "--preview-v1",
+            "invalid",
+            "--events-scope",
+            "drive",
+        ],
+        &["run", "--preview-v1", "invalid"],
+    ] {
+        let result = invoke(args);
+        assert_eq!(result.status.code(), Some(2), "{args:?}");
+        assert!(result.stdout.is_empty());
+    }
+    let result = invoke(&["session", "--preview-v1", "invalid"]);
+    assert_eq!(result.status.code(), Some(1));
+    assert!(result.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("preview"));
+    assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
+}

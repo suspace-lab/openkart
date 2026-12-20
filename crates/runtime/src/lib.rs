@@ -1206,7 +1206,7 @@ impl Race {
     where
         F: FnOnce(&mut dyn FnMut(&str)) -> Result<Self, String> + Send + 'static,
     {
-        Self::run_desktop_observed(options, screenshot, loader, None)
+        Self::run_desktop_observed(options, screenshot, loader, session::Outputs::default())
     }
 
     /// Run the normal desktop loop with an optional, read-only observer.
@@ -1214,7 +1214,7 @@ impl Race {
         options: DesktopOptions,
         screenshot: Option<PathBuf>,
         loader: F,
-        observer: Option<session::Observer>,
+        outputs: session::Outputs,
     ) -> Result<Summary, String>
     where
         F: FnOnce(&mut dyn FnMut(&str)) -> Result<Self, String> + Send + 'static,
@@ -1226,7 +1226,7 @@ impl Race {
         if options.width > 4096 || options.height > 4096 {
             return Err("window width and height must not exceed 4096 pixels".into());
         }
-        desktop::run_with_loader(loader, options, screenshot, observer)
+        desktop::run_with_loader(loader, options, screenshot, outputs)
     }
 
     pub(crate) fn summary_from_observation(

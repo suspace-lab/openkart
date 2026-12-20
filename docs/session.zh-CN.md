@@ -2,6 +2,8 @@
 
 [English](session.md) · [Python 示例](../examples/session.py)
 
+需要嵌入实时画面时，单独使用[共享纹理预览](preview.zh-CN.md)，也可以和本页的事件管道一起启用。
+
 启动器可直接启动发行包中的程序，订阅本场比赛。IPC 指进程间通信。这里用父进程传给游戏的专用管道，游戏只写事件。无需改源码、加载插件或开放端口。普通 `run` 没有事件流。已经运行的游戏不接受事后连接。
 
 ## 快速接入
@@ -41,6 +43,7 @@ python3 examples/session.py "$OPENKART" --client "$PACK" --region "$REGION" \
 | `retry` | 重新开跑成功，先递增轮次并清空本轮状态，随后可收到新的 `started` |
 | `step` | 仅 drive，见下节 |
 | `finished` | 本轮冲线，窗口可能仍在展示结算或接受重试 |
+| `previewUnavailable` | 可选画面预览失败或断开，继续推送事件 |
 | `unavailable` | 采样失败或队列溢出，停止观察，比赛继续 |
 | `end` | 本次进程的比赛结果。字段 `outcome` 为 `finished`、`quit`、`tickLimit` 或 `error` |
 

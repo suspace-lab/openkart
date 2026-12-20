@@ -339,6 +339,7 @@ fn schema(name: Option<&str>) -> Result<Value, Failure> {
             field["conflictsWith"] = json!(conflicts);
         }
         let requires = match id {
+            "events_scope" => Some("--events-v1"),
             "tier" => Some("--tunes"),
             "points" => Some("--skills"),
             "ticks" if matches!(path, "run" | "session") => Some("--headless"),
@@ -399,6 +400,8 @@ fn schema(name: Option<&str>) -> Result<Value, Failure> {
         contract::describe(path, &mut result);
     } else if path == "session" {
         result["eventStream"] = crate::session::contract();
+        result["preview"] = crate::session::preview_contract();
+        result["atLeastOne"] = json!(["--events-v1","--preview-v1"]);
         result["needsPack"] = json!(true);
     } else if path == "profile.edit" {
         result["exactlyOne"] = json!(["--profile", "--default-profile"]);

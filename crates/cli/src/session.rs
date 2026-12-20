@@ -22,6 +22,19 @@ pub enum Scope {
     Drive,
 }
 
+pub(super) fn preview_contract() -> Value {
+    let backends: &[&str] = if cfg!(target_os = "macos") {
+        &["metalIOSurface"]
+    } else if cfg!(windows) {
+        &["dx12SharedHandle"]
+    } else {
+        &[]
+    };
+    json!({"schema":"openkart.preview/1","flag":"--preview-v1","backends":backends,
+           "desktopOnly":true,"slots":3,"frameBytes":64,"releaseBytes":24,
+           "origin":"topLeft","hud":true,"formats":["bgra8unorm","rgba8unorm"]})
+}
+
 pub(super) fn contract() -> Value {
     json!({
         "schema": SCHEMA, "driveSchema":session::SCHEMA,
@@ -34,7 +47,7 @@ pub(super) fn contract() -> Value {
             "lap","section","distance","slots","gauge","boosterState","grounded",
             "wrongWay","finished","drifting","crashes","phase","elapsedMs","resetKart","ahead"],
         "statusFields":["advanced","ticks","collisions","driftStarts","terminated","truncated","finishMs"],
-        "events":["hello","started","step","paused","resumed","retry","reset","finished","unavailable","end"],
+        "events":["hello","started","step","paused","resumed","retry","reset","finished","previewUnavailable","unavailable","end"],
         "sampleIntervalMs":session::SAMPLE_INTERVAL_MS, "observationWidth":session::WIDTH,
         "aheadDistances":session::DISTANCES,
         "actionBits":["forward","brake","left","right","drift","boost","instantBoost","swap"]
@@ -42,11 +55,37 @@ pub(super) fn contract() -> Value {
 }
 
 pub(super) fn run(
-    pipe: usize,
+    pipe: Option<usize>,
     scope: Scope,
+    preview: Option<String>,
     headless: bool,
-    launch: impl FnOnce(Observer) -> Result<Outcome, String>,
+    launch: impl FnOnce(session::Outputs) -> Result<Outcome, String>,
 ) -> Result<(), String> {
+    #[cfg(windows)]
+    if let (Some(event), Some(endpoint)) = (
+        pipe,
+        preview.as_deref().and_then(|s| s.parse::<usize>().ok()),
+    ) {
+        // SAFETY: object identity comparison only, both handles remain borrowed.
+        if event == endpoint
+            || unsafe {
+                windows_sys::Win32::Foundation::CompareObjectHandles(event as _, endpoint as _)
+            } != 0
+        {
+            return Err("preview and events require separate pipes".into());
+        }
+    }
+    let preview = preview
+        .as_deref()
+        .map(session::Preview::connect)
+        .transpose()?;
+    let Some(pipe) = pipe else {
+        return launch(session::Outputs {
+            observer: None,
+            preview,
+        })
+        .map(|_| ());
+    };
     let file =
         pipe::writer(pipe).map_err(|_| "expected a dedicated inherited writable event pipe")?;
     let (observer, recv) = match scope {
@@ -62,7 +101,10 @@ pub(super) fn run(
             let _ = done_tx.send(());
         })
         .map_err(|e| format!("cannot start event writer: {e}"))?;
-    let result = launch(observer);
+    let result = launch(session::Outputs {
+        observer: Some(observer),
+        preview,
+    });
     let _ = result_tx.send(result.as_ref().ok().copied());
     // Give a healthy reader time to consume the terminal record. A stalled
     // pipe is never joined, including on errors or window close.

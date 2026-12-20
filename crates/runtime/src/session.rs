@@ -5,6 +5,15 @@ use serde::Serialize;
 mod observe;
 pub use observe::{Event, Events, Observer, SAMPLE_INTERVAL_MS};
 
+pub use openkart_renderer::preview::Preview;
+
+/// Independently requested, process-local outputs for a single race.
+#[derive(Default)]
+pub struct Outputs {
+    pub observer: Option<Observer>,
+    pub preview: Option<Preview>,
+}
+
 pub const SCHEMA: &str = "openkart.drive/1";
 
 pub const DISTANCES: [f64; 4] = [10., 25., 50., 100.];

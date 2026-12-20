@@ -270,8 +270,17 @@ impl BevyGpuReplacement {
         window: impl Into<wgpu::SurfaceTarget<'static>>,
         size: [u32; 2],
     ) -> Result<Self, RuntimeError> {
+        Self::create_desktop_with_preview(window, size, false).await
+    }
+
+    /// Prefer an export-capable adapter only for an explicit preview subscription.
+    pub async fn create_desktop_with_preview(
+        window: impl Into<wgpu::SurfaceTarget<'static>>,
+        size: [u32; 2],
+        preview: bool,
+    ) -> Result<Self, RuntimeError> {
         Ok(Self {
-            gpu: gpu_device::create_desktop(window.into(), size).await?,
+            gpu: gpu_device::create_desktop(window.into(), size, preview).await?,
         })
     }
 }
@@ -422,12 +431,22 @@ impl BevyRenderer {
         window: impl Into<wgpu::SurfaceTarget<'static>>,
         size: [u32; 2],
     ) -> Result<Self, RuntimeError> {
+        Self::create_desktop_with_preview(window, size, false).await
+    }
+
+    /// Prefer an export-capable adapter only for an explicit preview subscription.
+    pub async fn create_desktop_with_preview(
+        window: impl Into<wgpu::SurfaceTarget<'static>>,
+        size: [u32; 2],
+        preview: bool,
+    ) -> Result<Self, RuntimeError> {
         if APP_STARTED.swap(true, Ordering::Relaxed) {
             return Err(RuntimeError::message(
                 "Bevy App requires a fresh process after disposal",
             ));
         }
-        let replacement = match BevyGpuReplacement::create_desktop(window, size).await {
+        let replacement = BevyGpuReplacement::create_desktop_with_preview(window, size, preview).await;
+        let replacement = match replacement {
             Ok(replacement) => replacement,
             Err(error) => {
                 APP_STARTED.store(false, Ordering::Relaxed);

@@ -1,0 +1,319 @@
+//! Opt-in race preview. The game owns the storage, clock and number of slots.
+//! Consumers can only release a lease. They cannot enqueue GPU work on our queue.
+use crate::BevyRenderer;
+
+#[cfg(target_os = "macos")]
+#[path = "preview/macos.rs"]
+mod platform;
+#[cfg(windows)]
+#[path = "preview/windows.rs"]
+mod platform;
+
+#[cfg(any(windows, target_os = "macos", test))]
+#[derive(Clone, Copy, Default)]
+#[repr(C)]
+struct Frame {
+    magic: [u8; 4],
+    slot: u32,
+    generation: u64,
+    sequence: u64,
+    episode: u64,
+    sim_ms: f64,
+    width: u32,
+    height: u32,
+    format: u32,
+    pid: u32,
+    handle: u64,
+}
+#[cfg(any(windows, target_os = "macos", test))]
+#[derive(Clone, Copy, Default)]
+#[repr(C)]
+struct Release {
+    magic: [u8; 4],
+    slot: u32,
+    generation: u64,
+    sequence: u64,
+}
+
+#[cfg(any(windows, target_os = "macos", test))]
+impl Frame {
+    fn accepts(&self, ack: Release) -> bool {
+        ack.magic == *b"OKA1"
+            && ack.slot == self.slot
+            && ack.generation == self.generation
+            && ack.sequence == self.sequence
+            && ack.sequence != 0
+    }
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+mod pool {
+    use super::{platform, BevyRenderer, Frame};
+    use crate::{DrawState, RenderApp, RenderDevice, RenderQueue};
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    };
+    use std::time::{Duration, Instant};
+
+    struct Slot {
+        texture: wgpu::Texture,
+        export: Arc<platform::Export>,
+        frame: Frame,
+        ready: Arc<AtomicBool>,
+        leased: bool,
+    }
+
+    pub struct Preview {
+        endpoint: Arc<platform::Endpoint>,
+        slots: [Option<Slot>; 3],
+        failed: Arc<AtomicBool>,
+        generation: u64,
+        key: Option<(u64, [u32; 2], wgpu::TextureFormat)>,
+        sequence: u64,
+        episode: u64,
+        stalled: Option<Instant>,
+    }
+
+    impl Preview {
+        pub fn connect(name: &str) -> Result<Self, String> {
+            let endpoint = platform::Endpoint::open(name)
+                .ok_or("invalid or unavailable local preview endpoint")?;
+            Ok(Self {
+                endpoint: Arc::new(endpoint),
+                slots: Default::default(),
+                failed: Default::default(),
+                generation: 0,
+                key: None,
+                sequence: 0,
+                episode: 0,
+                stalled: None,
+            })
+        }
+
+        pub fn unavailable(&self) -> bool {
+            self.failed.load(Ordering::Acquire)
+        }
+
+        pub fn retry(&mut self) {
+            self.episode += 1;
+        }
+
+        fn reserve(
+            &mut self,
+            renderer: &mut BevyRenderer,
+            sim_ms: f64,
+        ) -> Result<Option<usize>, ()> {
+            // Bound the work even if a broken receiver keeps sending stale releases.
+            for _ in 0..self.slots.len() {
+                let Some(ack) = self.endpoint.poll()? else {
+                    break;
+                };
+                if let Some(Some(slot)) = self.slots.get_mut(ack.slot as usize) {
+                    if slot.leased && slot.ready.load(Ordering::Acquire) && slot.frame.accepts(ack)
+                    {
+                        slot.leased = false;
+                    }
+                }
+            }
+            let Some(index) = self
+                .slots
+                .iter()
+                .position(|s| s.as_ref().is_none_or(|s| !s.leased))
+            else {
+                if self.stalled.get_or_insert_with(Instant::now).elapsed() > Duration::from_secs(5)
+                {
+                    return Err(());
+                }
+                return Ok(None);
+            };
+            self.stalled = None;
+            let mut app = renderer.app.as_ref().ok_or(())?.app_mut().map_err(|_| ())?;
+            let world = app.sub_app_mut(RenderApp).world_mut();
+            let state = world.resource::<DrawState>();
+            let [width, height] = state.surface_size;
+            let format = renderer.config.format;
+            let key = (state.gpu_generation, [width, height], format);
+            if self.key != Some(key) {
+                self.key = Some(key);
+                self.generation += 1;
+            }
+            let code = match format {
+                wgpu::TextureFormat::Bgra8Unorm => 1,
+                wgpu::TextureFormat::Rgba8Unorm => 2,
+                _ => return Err(()),
+            };
+            // A leased output is never overwritten, even across a resize. Free
+            // slots acquire the new dimensions and device generation lazily.
+            if self.slots[index]
+                .as_ref()
+                .is_none_or(|s| s.frame.generation != self.generation)
+            {
+                self.slots[index] = None;
+                let device = world.resource::<RenderDevice>().wgpu_device();
+                let desc = wgpu::TextureDescriptor {
+                    label: Some("External race preview"),
+                    size: wgpu::Extent3d {
+                        width,
+                        height,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                    view_formats: &[],
+                };
+                let (texture, export) = platform::allocate(device, &desc, code).ok_or(())?;
+                let frame = Frame {
+                    magic: *b"OKP1",
+                    slot: index as u32,
+                    generation: self.generation,
+                    width,
+                    height,
+                    format: code,
+                    pid: std::process::id(),
+                    ..Default::default()
+                };
+                self.slots[index] = Some(Slot {
+                    texture,
+                    export: Arc::new(export),
+                    frame,
+                    ready: Default::default(),
+                    leased: false,
+                });
+            }
+            let slot = self.slots[index].as_mut().ok_or(())?;
+            self.sequence += 1;
+            slot.frame.sequence = self.sequence;
+            slot.frame.sim_ms = sim_ms;
+            slot.frame.episode = self.episode;
+            slot.ready.store(false, Ordering::Release);
+            slot.leased = true;
+            world.resource_mut::<DrawState>().preview = Some(slot.texture.clone());
+            Ok(Some(index))
+        }
+
+        fn submit(
+            &mut self,
+            renderer: &mut BevyRenderer,
+            index: usize,
+            accepted: bool,
+        ) -> Result<(), ()> {
+            let mut app = renderer.app.as_ref().ok_or(())?.app_mut().map_err(|_| ())?;
+            let world = app.sub_app_mut(RenderApp).world_mut();
+            world.resource_mut::<DrawState>().preview = None;
+            let slot = self.slots[index].as_mut().ok_or(())?;
+            if !accepted {
+                slot.leased = false;
+                return Ok(());
+            }
+            let (endpoint, export, frame, ready, failed) = (
+                self.endpoint.clone(),
+                slot.export.clone(),
+                slot.frame,
+                slot.ready.clone(),
+                self.failed.clone(),
+            );
+            // wgpu may invoke this during a later submission. Never wait for the
+            // external GPU or reader. No CPU map, polling loop or second submit.
+            world
+                .resource::<RenderQueue>()
+                .on_submitted_work_done(move || {
+                    if !failed.load(Ordering::Acquire) {
+                        ready.store(true, Ordering::Release);
+                        if !endpoint.send(&export, frame) {
+                            failed.store(true, Ordering::Release);
+                        }
+                    }
+                });
+            Ok(())
+        }
+
+        pub fn draw<T, E>(
+            &mut self,
+            renderer: &mut BevyRenderer,
+            sim_ms: f64,
+            draw: impl FnOnce(&mut BevyRenderer) -> Result<T, E>,
+        ) -> Result<T, E> {
+            if self.failed.load(Ordering::Acquire) {
+                self.slots = Default::default();
+                return draw(renderer);
+            }
+            let reserved = self.reserve(renderer, sim_ms);
+            let result = draw(renderer);
+            if reserved
+                .and_then(|idx| match idx {
+                    Some(i) => self.submit(renderer, i, result.is_ok()),
+                    None => Ok(()),
+                })
+                .is_err()
+            {
+                self.failed.store(true, Ordering::Release);
+                self.slots = Default::default();
+            }
+            result
+        }
+    }
+    impl Drop for Preview {
+        fn drop(&mut self) {
+            self.failed.store(true, Ordering::Release);
+        }
+    }
+}
+#[cfg(any(windows, target_os = "macos"))]
+pub use pool::Preview;
+
+#[cfg(not(any(windows, target_os = "macos")))]
+pub enum Preview {}
+#[cfg(not(any(windows, target_os = "macos")))]
+impl Preview {
+    pub fn connect(_: &str) -> Result<Self, String> {
+        Err("shared preview unavailable on this platform".into())
+    }
+    pub fn unavailable(&self) -> bool {
+        match *self {}
+    }
+    pub fn retry(&mut self) {
+        match *self {}
+    }
+    pub fn draw<T, E>(
+        &mut self,
+        _: &mut BevyRenderer,
+        _: f64,
+        _: impl FnOnce(&mut BevyRenderer) -> Result<T, E>,
+    ) -> Result<T, E> {
+        match *self {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn abi_and_lease_match_are_exact() {
+        assert_eq!(std::mem::size_of::<Frame>(), 64);
+        assert_eq!(std::mem::size_of::<Release>(), 24);
+        let f = Frame {
+            slot: 1,
+            generation: 3,
+            sequence: 8,
+            ..Default::default()
+        };
+        let a = Release {
+            magic: *b"OKA1",
+            slot: 1,
+            generation: 3,
+            sequence: 8,
+        };
+        assert!(f.accepts(a));
+        assert!(!f.accepts(Release { slot: 0, ..a }));
+        assert!(!f.accepts(Release { generation: 2, ..a }));
+        assert!(!f.accepts(Release { sequence: 7, ..a }));
+        assert!(!f.accepts(Release {
+            magic: *b"OKP1",
+            ..a
+        }));
+    }
+}

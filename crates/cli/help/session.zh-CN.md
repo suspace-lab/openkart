@@ -6,3 +6,7 @@
 
 --events-scope lifecycle 仅订阅比赛状态。默认 drive 还发送驾驶观测和区间统计。
 管道与标准输出相互独立。无人值守启动时关闭交互输入。详见 docs/session.zh-CN.md。
+
+--preview-v1 单独开启桌面 GPU 预览，也可和 --events-v1 同时使用。
+两者至少指定一项。预览使用独立端点，不能与 --headless 组合。
+查询 schema 的 preview.backends 获取候选后端。接入示例见 docs/preview.zh-CN.md。

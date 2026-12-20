@@ -2,6 +2,8 @@
 
 [简体中文](session.zh-CN.md) · [Python example](../examples/session.py)
 
+For a live image, use the separate [GPU preview](preview.md) with or without this event pipe.
+
 A launcher can start the packaged executable with a dedicated pipe for one
 race process. The game only writes to this pipe. There is no listener, attach
 operation, in-process plugin or network service. Plain `run` creates no stream.
@@ -58,6 +60,7 @@ scoped to this launch), `seq` (consecutive from zero) and `episode` (initially z
 | `retry` | Successful restart increments the episode before this event, clears state and allows another `started` |
 | `step` | Driving data below, drive scope only |
 | `finished` | Episode finished. The window can still show results or allow retry |
+| `previewUnavailable` | Optional preview disconnected or failed. Event delivery continues |
 | `unavailable` | Sampling failed or the queue overflowed. Observation stops and play continues |
 | `end` | Final `outcome` is `finished`, `quit`, `tickLimit` or `error` |
 

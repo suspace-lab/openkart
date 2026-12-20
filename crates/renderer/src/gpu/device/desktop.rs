@@ -3,6 +3,7 @@ use super::*;
 pub(crate) async fn create_desktop(
     target: wgpu::SurfaceTarget<'static>,
     size: [u32; 2],
+    preview: bool,
 ) -> Result<ProductionGpu, RuntimeError> {
     valid_extent(size).map_err(RuntimeError::message)?;
     let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
@@ -12,14 +13,33 @@ pub(crate) async fn create_desktop(
     let surface = instance
         .create_surface(target)
         .map_err(|error| RuntimeError::message(&error.to_string()))?;
-    let adapter = instance
-        .request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            force_fallback_adapter: false,
-            compatible_surface: Some(&surface),
+    // A preview can only export DX12 resources on Windows. The ordinary
+    // adapter policy remains available when no such adapter supports this surface.
+    let preferred = (cfg!(windows) && preview)
+        .then(|| {
+            instance
+                .enumerate_adapters(wgpu::Backends::DX12)
+                .into_iter()
+                .filter(|adapter| adapter.is_surface_supported(&surface))
+                .min_by_key(|adapter| match adapter.get_info().device_type {
+                    wgpu::DeviceType::DiscreteGpu => 0,
+                    wgpu::DeviceType::IntegratedGpu => 1,
+                    _ => 2,
+                })
         })
-        .await
-        .map_err(|error| RuntimeError::message(&error.to_string()))?;
+        .flatten();
+    let adapter = if let Some(adapter) = preferred {
+        adapter
+    } else {
+        instance
+            .request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::HighPerformance,
+                force_fallback_adapter: false,
+                compatible_surface: Some(&surface),
+            })
+            .await
+            .map_err(|error| RuntimeError::message(&error.to_string()))?
+    };
     let info = adapter.get_info();
     let config = surface_config(size, &surface.get_capabilities(&adapter), None)
         .map_err(RuntimeError::message)?;

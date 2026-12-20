@@ -75,7 +75,7 @@ pub(super) fn run_with_loader<F>(
     loader: F,
     options: DesktopOptions,
     screenshot: Option<PathBuf>,
-    observer: Option<Observer>,
+    outputs: super::session::Outputs,
 ) -> Result<Summary, String>
 where
     F: FnOnce(&mut dyn FnMut(&str)) -> Result<Race, String> + Send + 'static,
@@ -94,7 +94,8 @@ where
         let _ = sender.send(LoadingMessage::Ready(result));
     });
     let mut app = Desktop::new(None, options, screenshot, Some(receiver))?;
-    app.observer = observer;
+    app.observer = outputs.observer;
+    app.preview = outputs.preview;
     app.set_loading_status(crate::loading_text::get("reading_pack"));
     run_app(app)
 }
@@ -223,6 +224,7 @@ impl DesktopInput {
 }
 
 struct Desktop {
+    preview: Option<super::session::Preview>,
     observer: Option<Observer>,
     race: Option<Race>,
     loading_events: Option<mpsc::Receiver<LoadingMessage>>,
@@ -629,6 +631,7 @@ impl Desktop {
         };
         Ok(Self {
             observer: None,
+            preview: None,
             race,
             loading_events,
             assets,
@@ -913,9 +916,10 @@ impl Desktop {
             }
             Ok(renderer)
         } else {
-            pollster::block_on(BevyRenderer::create_desktop(
+            pollster::block_on(BevyRenderer::create_desktop_with_preview(
                 window.clone(),
                 self.physical_size,
+                self.preview.is_some(),
             ))
         };
         let renderer = match result {
@@ -1286,6 +1290,9 @@ impl Desktop {
         if let Some(observer) = &mut self.observer {
             observer.retry();
         }
+        if let Some(preview) = &mut self.preview {
+            preview.retry();
+        }
         Ok(())
     }
 
@@ -1526,9 +1533,10 @@ impl Desktop {
             if self.capture_script.fail_replacement {
                 return Err("Capture-injected GPU replacement failure".into());
             }
-            let device = pollster::block_on(BevyGpuReplacement::create_desktop(
+            let device = pollster::block_on(BevyGpuReplacement::create_desktop_with_preview(
                 window.clone(),
                 self.physical_size,
+                self.preview.is_some(),
             ))?;
             renderer.restore_gpu(device)
         });
@@ -1919,18 +1927,35 @@ impl Desktop {
             draw_clock.render_remainder_ms(self.clock.render_remainder_ms())
         };
         let client = self.client.as_mut().expect("race client is loaded");
-        let draw_res = world.draw(
-            &mut session.engine,
-            client,
-            &obs,
-            render_remainder_ms,
-            self.race.as_ref().expect("race is loaded").laps,
-            metrics,
-            (
-                self.race.as_ref().expect("race is loaded").new_record,
-                self.race.as_ref().expect("race is loaded").current_best_ms,
-            ),
-        );
+        let mut draw = |engine: &mut BevyRenderer| {
+            world.draw(
+                engine,
+                client,
+                &obs,
+                render_remainder_ms,
+                self.race.as_ref().expect("race is loaded").laps,
+                metrics,
+                (
+                    self.race.as_ref().expect("race is loaded").new_record,
+                    self.race.as_ref().expect("race is loaded").current_best_ms,
+                ),
+            )
+        };
+        let draw_res = match &mut self.preview {
+            Some(preview) => preview.draw(&mut session.engine, self.clock.sim_ms(), draw),
+            None => draw(&mut session.engine),
+        };
+        if self
+            .preview
+            .as_ref()
+            .is_some_and(|preview| preview.unavailable())
+        {
+            self.preview = None;
+            if let Some(observer) = &mut self.observer {
+                observer.preview_unavailable();
+            }
+            eprintln!("openkart: GPU preview unavailable or disconnected, continuing race");
+        }
         let finish = match draw_res {
             Ok(finish) => finish,
             Err(err) if err.is_surface_retry() || session.engine.gpu_lost() => {

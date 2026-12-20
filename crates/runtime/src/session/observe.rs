@@ -29,6 +29,7 @@ pub enum Event {
         step: Step,
     },
     Finished,
+    PreviewUnavailable,
     Unavailable,
 }
 
@@ -148,6 +149,10 @@ impl Observer {
     pub(crate) fn retry(&mut self) {
         self.episode = Episode::default();
         self.emit(Event::Retry);
+    }
+
+    pub(crate) fn preview_unavailable(&mut self) {
+        self.emit(Event::PreviewUnavailable);
     }
 
     pub(crate) fn reset(&mut self) {

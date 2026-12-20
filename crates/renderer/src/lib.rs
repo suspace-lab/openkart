@@ -33,6 +33,8 @@ mod hud;
 mod number_math;
 use openkart_rules::json_number;
 mod presentation;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod preview;
 mod race;
 pub mod race_camera_binding;
 pub mod race_course_audio;
@@ -151,6 +153,8 @@ static APP_STARTED: AtomicBool = AtomicBool::new(false);
 #[derive(Resource, Default)]
 struct DrawState {
     view: Option<wgpu::TextureView>,
+    #[cfg(any(target_os = "macos", windows))]
+    preview: Option<wgpu::Texture>,
     surface_size: [u32; 2],
     frames: AtomicU32,
     gpu_generation: u64,
