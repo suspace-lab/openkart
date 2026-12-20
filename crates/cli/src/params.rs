@@ -1,7 +1,7 @@
 //! Resolve explicit command-line keywords before opening the desktop window.
 use super::{
-    config::RunRequest, filter_entries, AssetEntry, AssetKind, Catalog, EquipmentSlot, RacePack,
-    RunArgs,
+    config::RunRequest, search::keyword_matches, AssetEntry, AssetKind, Catalog, EquipmentSlot,
+    RacePack, RunArgs,
 };
 use std::{
     collections::BTreeMap,
@@ -187,7 +187,7 @@ impl<R: BufRead> Session<R> {
             if let Some(id) = alias {
                 hits.extend(entries.iter().filter(|e| e.id == id));
             } else {
-                hits = filter_entries(entries, Some(query));
+                hits = keyword_matches(entries, query);
             }
         }
         let selected = match hits.as_slice() {
@@ -398,6 +398,40 @@ mod tests {
         args.headless = false;
         args.screenshot = Some("frame.png".into());
         assert!(!can_prompt(&args, false, true));
+    }
+
+    #[test]
+    fn ranked_keywords_keep_unique_hits_and_prompt_for_tied_classes() {
+        let mut entries = rows();
+        entries[0].name = Some("城镇 高速公路".into());
+        entries[1].name = Some("城镇大高速公路".into());
+        let mut s = session("1\nn\n", "ranked");
+        s.interactive = false;
+        for q in ["城镇高速公路", "城镇高速", "城镇 高"] {
+            assert_eq!(
+                s.resolve("track", q, &entries, None).unwrap().as_deref(),
+                Some("sky")
+            );
+        }
+        assert_eq!(
+            s.resolve("track", "高速", &entries, Some("sky2"))
+                .unwrap()
+                .as_deref(),
+            Some("sky2")
+        );
+        entries.reverse();
+        assert!(s
+            .resolve("track", "城高路", &entries, None)
+            .unwrap_err()
+            .contains("ambiguous"));
+        s.interactive = true;
+        assert_eq!(
+            s.resolve("track", "城高路", &entries, None)
+                .unwrap()
+                .as_deref(),
+            Some("sky")
+        );
+        s.finish(true).unwrap();
     }
 
     #[test]

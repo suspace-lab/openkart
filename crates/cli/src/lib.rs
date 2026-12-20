@@ -2,6 +2,7 @@
 //! display-name resolution, and native/headless race execution.
 pub mod config;
 mod params;
+mod search;
 
 use clap::{Args, Parser, Subcommand};
 use config::{
@@ -13,6 +14,7 @@ use openkart_runtime::{
     EquipmentItem, EquipmentSlot, Race, RaceEquipmentSelection, RaceMode, RaceOptions, RacePack,
     Region,
 };
+use search::filter_entries;
 use std::path::{Path, PathBuf};
 
 /// Run an OpenKart race using a local Data pack.
@@ -199,7 +201,7 @@ pub struct ListArgs {
     /// Local Data directory containing aaa.pk and its archives
     #[arg(long, value_name = "PATH")]
     pub client: Option<PathBuf>,
-    /// Filter by asset ID or localized display name (case-insensitive)
+    /// Search IDs and names in character order, ignoring case and separators
     #[arg(long, value_name = "QUERY")]
     pub search: Option<String>,
     /// Print machine-readable JSON
@@ -354,26 +356,6 @@ fn run_list(
         print!("{}", render_list(&entries));
     }
     Ok(())
-}
-
-fn filter_entries<'a>(entries: &'a [AssetEntry], search: Option<&str>) -> Vec<&'a AssetEntry> {
-    let query = search
-        .map(str::trim)
-        .filter(|query| !query.is_empty())
-        .map(str::to_lowercase);
-    match query {
-        Some(query) => entries
-            .iter()
-            .filter(|entry| {
-                entry.id.to_lowercase().contains(&query)
-                    || entry
-                        .name
-                        .as_deref()
-                        .is_some_and(|name| name.to_lowercase().contains(&query))
-            })
-            .collect(),
-        None => entries.iter().collect(),
-    }
 }
 
 fn render_list(entries: &[&AssetEntry]) -> String {

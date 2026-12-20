@@ -1,0 +1,193 @@
+//! Shared ranking for list output and explicit run parameters.
+use super::AssetEntry;
+
+fn compact(text: &str) -> String {
+    text.chars()
+        .map(|c| match c {
+            '\u{ff01}'..='\u{ff5e}' => char::from_u32(c as u32 - 0xfee0).unwrap(),
+            _ => c,
+        })
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Tier {
+    ExactId,
+    ExactName,
+    Full,
+    Contains,
+    Ordered,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Rank(Tier, usize, usize);
+
+fn score(value: &str, needle: &str) -> Option<Rank> {
+    let value = compact(value);
+    if value == needle {
+        return Some(Rank(Tier::Full, 0, 0));
+    }
+    if let Some((before, _)) = value.split_once(needle) {
+        return Some(Rank(
+            Tier::Contains,
+            before.chars().count(),
+            value.chars().count(),
+        ));
+    }
+
+    // Prefer tighter subsequences, then earlier starts. Count characters, not bytes.
+    let mut chars = value.chars().enumerate();
+    let mut start = 0;
+    let mut gaps = 0;
+    for (i, wanted) in needle.chars().enumerate() {
+        let (pos, _) = chars.find(|&(_, c)| c == wanted)?;
+        if i == 0 {
+            start = pos;
+        }
+        gaps = pos - start - i;
+    }
+    Some(Rank(Tier::Ordered, gaps, start))
+}
+
+fn ranked<'a>(entries: &'a [AssetEntry], query: &str) -> Vec<(Rank, &'a AssetEntry)> {
+    let needle = compact(query);
+    let mut hits = Vec::new();
+    for entry in entries {
+        let name = entry.name.as_deref().unwrap_or_default();
+        let rank = if entry.id.eq_ignore_ascii_case(query) {
+            Rank(Tier::ExactId, 0, 0)
+        } else if name.eq_ignore_ascii_case(query) {
+            Rank(Tier::ExactName, 0, 0)
+        } else if needle.is_empty() {
+            // Punctuation alone is a literal search, never an empty wildcard.
+            if !entry.id.contains(query) && !name.contains(query) {
+                continue;
+            }
+            Rank(Tier::Contains, 0, 0)
+        } else {
+            let Some(best) = [score(&entry.id, &needle), score(name, &needle)]
+                .into_iter()
+                .flatten()
+                .min()
+            else {
+                continue;
+            };
+            best
+        };
+        hits.push((rank, entry));
+    }
+    hits.sort_by_key(|&(rank, _)| rank);
+    hits
+}
+
+pub(super) fn filter_entries<'a>(
+    entries: &'a [AssetEntry],
+    search: Option<&str>,
+) -> Vec<&'a AssetEntry> {
+    match search.map(str::trim).filter(|q| !q.is_empty()) {
+        Some(query) => ranked(entries, query).into_iter().map(|(_, e)| e).collect(),
+        None => entries.iter().collect(),
+    }
+}
+
+// Run already checked exact selectors and pack aliases. Keep existing literal
+// candidates (including saved choices) before widening to more permissive matches.
+pub(super) fn keyword_matches<'a>(entries: &'a [AssetEntry], query: &str) -> Vec<&'a AssetEntry> {
+    let hits = ranked(entries, query);
+    let literal = query.to_lowercase();
+    let original: Vec<_> = hits
+        .iter()
+        .filter_map(|&(_, e)| {
+            (e.id.to_lowercase().contains(&literal)
+                || e.name
+                    .as_ref()
+                    .is_some_and(|n| n.to_lowercase().contains(&literal)))
+            .then_some(e)
+        })
+        .collect();
+    if !original.is_empty() {
+        return original;
+    }
+    let Some(&(best, _)) = hits.first() else {
+        return Vec::new();
+    };
+    hits.into_iter()
+        .take_while(|(rank, _)| rank.0 == best.0)
+        .map(|(_, e)| e)
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(id: &str, name: &str) -> AssetEntry {
+        AssetEntry {
+            id: id.into(),
+            name: Some(name.into()),
+        }
+    }
+
+    #[test]
+    fn folds_width_case_and_separators_without_reordering() {
+        let rows = [
+            entry("village_R01", "城镇 高速公路"),
+            entry("kart", "棉花糖·ＳＲ"),
+        ];
+        for query in [
+            "城镇高速公路",
+            "城镇高速",
+            "高速",
+            "城　镇-高，速",
+            "城高路",
+            "Ｖｉｌｌａｇｅ－ｒ０１",
+        ] {
+            assert_eq!(filter_entries(&rows, Some(query))[0].id, "village_R01");
+        }
+        for query in ["棉花糖sr", "棉花糖 S-R", "棉糖ｓＲ"] {
+            assert_eq!(filter_entries(&rows, Some(query))[0].id, "kart");
+        }
+        for query in ["速高", "高高速", "？！", "城镇r01"] {
+            assert!(filter_entries(&rows, Some(query)).is_empty());
+        }
+        assert_eq!(filter_entries(&rows, Some("_")).len(), 1);
+    }
+
+    #[test]
+    fn run_preserves_literal_candidates_when_search_widens() {
+        let rows = [
+            entry("a", "老城高速"),
+            entry("b", "新城高 速"),
+            entry("c", "城高架快速"),
+        ];
+        assert_eq!(filter_entries(&rows, Some("高速")).len(), 3);
+        let hits = keyword_matches(&rows, "高速");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].id, "a");
+        assert_eq!(keyword_matches(&rows, "高-速").len(), 2);
+    }
+
+    #[test]
+    fn ranks_both_fields_and_preserves_catalog_order_on_ties() {
+        let rows = [
+            entry("loose", "大甲乙道"),
+            entry("later", "城大道"),
+            entry("first", "大道北"),
+            entry("tight", "大甲道"),
+            entry("full", "大 道"),
+            entry("second", "大道南"),
+            entry("name", "大道"),
+            entry("大道", "其他"),
+        ];
+        let ids: Vec<_> = filter_entries(&rows, Some("大道"))
+            .into_iter()
+            .map(|e| e.id.as_str())
+            .collect();
+        assert_eq!(
+            ids,
+            ["大道", "name", "full", "first", "second", "later", "tight", "loose"]
+        );
+    }
+}

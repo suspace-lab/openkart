@@ -105,7 +105,7 @@ openkart run --track YOUR_TRACK --kart YOUR_KART --character YOUR_CHARACTER
 
 ### 用关键词选择资源
 
-`list` 的 `--search` 会查找 ID 或本地化名称里包含关键词的条目，忽略大小写。资源包有中文名称时，可以试试下面的命令。
+`list --search` 和 `run` 按字符顺序查找 ID 和本地化名称，忽略大小写、空格、标点和英数字的全半角差异。例如，`城镇高速公路` 和 `城高路` 都能找到 `城镇 高速公路`。`run` 优先保留原有的连续匹配，找不到时再尝试去除分隔符和跳字匹配。资源包有中文名称时，可以试试下面的命令。
 
 ```sh
 openkart list tracks --search 森林

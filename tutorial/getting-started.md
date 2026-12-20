@@ -131,7 +131,10 @@ of that kind in your pack.
 
 ### Keyword selection
 
-`list --search` filters IDs and localized names by case-insensitive substring.
+`list --search` and `run` search IDs and localized names in character order.
+For example, `城镇高速公路` and `城高路` both match `城镇 高速公路`.
+Search ignores case, spaces, punctuation and full-width ASCII differences.
+`run` keeps existing substring matches before trying compact and skipped-character matches.
 For example, try these with a pack that includes Chinese names.
 
 ```sh
