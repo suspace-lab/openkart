@@ -51,7 +51,7 @@ fn desktop_best_ghost_records_and_replays_with_cosmetics() {
     let store = temp.path().join("ghosts");
     let best_path =
         CompetitionIdentity::new("p3553", "village_R01", SpeedGrade::Standard, 2, RaceMode::TimeAttack)
-            .with_current_physics()
+            .with_driving_rules(openkart_runtime::Era::Auto)
             .path_in(&store)
             .unwrap();
     let capture = |name, ticks, finish_tick| {

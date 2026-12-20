@@ -8,6 +8,7 @@
 use crate::{
     host::{engine::RaceEngine, session::FrameObservation, NativeSession},
     options::{GhostStatus, RaceMode, SpeedGrade},
+    Era,
 };
 use openkart_replay::{ghost::Ghost, ksv};
 use serde_json::{json, Value};
@@ -114,6 +115,21 @@ pub struct StoredRecord {
     pub metadata: RecordMetadata,
 }
 
+// Auto shares records with its effective policy. Keep existing layout keys
+// stable across changes to the public selector names.
+fn record_era_suffix(era: Era) -> &'static str {
+    match era {
+        Era::Auto => unreachable!("resolve auto before selecting records"),
+        Era::Peak => "",
+        Era::Origin => "-era-origin",
+        Era::Classic => "-era-classic",
+        Era::Evolution => "-era-evolution",
+        Era::EvolutionPlus => "-era-evolution-plus",
+        Era::Adaptive => "-era-adaptive",
+        Era::Modern => "-era-modern",
+    }
+}
+
 impl CompetitionIdentity {
     pub fn new(layout: &str, track: &str, speed: SpeedGrade, laps: u32, mode: RaceMode) -> Self {
         Self {
@@ -125,6 +141,13 @@ impl CompetitionIdentity {
             record_metadata: None,
             physics: None,
         }
+    }
+
+    /// Apply the race's era and physics version to a base pack identity.
+    pub fn with_driving_rules(mut self, selection: Era) -> Self {
+        self.pack_layout
+            .push_str(record_era_suffix(self.speed.driving_era(selection)));
+        self.with_current_physics()
     }
 
     pub fn with_current_physics(mut self) -> Self {
@@ -1534,6 +1557,47 @@ mod tests {
         assert_eq!(explicit.ghost_playback.unwrap().best_time_ms(), 1800);
         assert!(!off.refresh_best_for_retry());
         assert!(off.ghost_playback.is_none());
+    }
+
+    #[test]
+    fn auto_follows_speed_and_preserves_explicit_record_keys() {
+        use crate::RaceOptions;
+        use SpeedGrade::*;
+        assert_eq!(RaceOptions::new(1).era, Era::Auto);
+        let mut seen = std::collections::HashSet::new();
+        for (speeds, expected, key) in [
+            (
+                &[Standard, Infinite, S0, S4, S5, S8][..],
+                Era::Modern,
+                "-era-modern",
+            ),
+            (
+                &[Rookie, Beginner, L3, L2, L1, Pro],
+                Era::Origin,
+                "-era-origin",
+            ),
+            (&[S1, S2, S3], Era::Peak, ""),
+        ] {
+            for &speed in speeds {
+                assert!(seen.insert(speed));
+                let auto = speed.driving_era(Era::Auto);
+                assert_eq!(auto, expected);
+                let base = CompetitionIdentity::new("pack", "track", speed, 1, RaceMode::TimeAttack);
+                let layout = |era| base.clone().with_driving_rules(era).pack_layout;
+                assert_eq!(layout(Era::Auto), format!("pack{key}"));
+                assert_eq!(layout(Era::Auto), layout(expected));
+                let mut keys = std::collections::HashSet::new();
+                for selected in Era::ALL.into_iter().filter(|e| *e != Era::Auto) {
+                    let effective = speed.driving_era(selected);
+                    assert_eq!(effective, selected);
+                    assert!(keys.insert(layout(selected)));
+                }
+            }
+        }
+        assert_eq!(seen.len(), SpeedGrade::ALL.len());
+        assert_eq!(record_era_suffix(Era::Evolution), "-era-evolution");
+        assert_eq!(record_era_suffix(Era::EvolutionPlus), "-era-evolution-plus");
+        assert_eq!(record_era_suffix(Era::Adaptive), "-era-adaptive");
     }
 
     #[test]

@@ -1,4 +1,5 @@
 //! Persistent run options: speed grades, race modes, and ghost replays.
+use crate::Era;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -230,6 +231,23 @@ impl SpeedGrade {
                         .join(", ")
                 )
             })
+    }
+
+    /// Select the policy before looking up stock, controls or records.
+    /// Protocol speed numbers overlap between modern and classic channels.
+    pub fn driving_era(self, selection: Era) -> Era {
+        if selection != Era::Auto {
+            return selection;
+        }
+        match self {
+            Self::Rookie | Self::Beginner | Self::L3 | Self::L2 | Self::L1 | Self::Pro => {
+                Era::Origin
+            }
+            Self::S1 | Self::S2 | Self::S3 => Era::Peak,
+            Self::Standard | Self::Infinite | Self::S0 | Self::S4 | Self::S5 | Self::S8 => {
+                Era::Modern
+            }
+        }
     }
 
     pub fn is_classic(self) -> bool {

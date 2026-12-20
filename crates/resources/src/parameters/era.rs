@@ -5,19 +5,26 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Era {
-    /// Preserve the original per-vehicle controls and pack-specific stock policy.
+    /// Resolved by the host once the pack and speed are known.
     #[default]
+    Auto,
+    /// Preserve the original per-vehicle controls and pack-specific stock policy.
     Peak,
     Origin,
     Classic,
+    // Keep the previous wire spellings readable in existing share tokens.
+    #[serde(rename = "wide-pack", alias = "evolution")]
     Evolution,
+    #[serde(rename = "wide", alias = "evolution-plus")]
     EvolutionPlus,
+    #[serde(rename = "dual", alias = "adaptive")]
     Adaptive,
     Modern,
 }
 
 impl Era {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
+        Self::Auto,
         Self::Peak,
         Self::Origin,
         Self::Classic,
@@ -29,12 +36,13 @@ impl Era {
 
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::Auto => "auto",
             Self::Peak => "peak",
             Self::Origin => "origin",
             Self::Classic => "classic",
-            Self::Evolution => "evolution",
-            Self::EvolutionPlus => "evolution-plus",
-            Self::Adaptive => "adaptive",
+            Self::Evolution => "wide-pack",
+            Self::EvolutionPlus => "wide",
+            Self::Adaptive => "dual",
             Self::Modern => "modern",
         }
     }
@@ -44,6 +52,7 @@ impl Era {
             return Err(format!("unsupported driving camera grade {grade}"));
         }
         Ok(match (self, grade as u8) {
+            (Self::Auto, _) => return Err("resolve auto by speed before selecting controls".into()),
             (Self::Peak, 0..=2) => Self::Origin,
             (Self::Peak, 3) => Self::Classic,
             (Self::Peak, 4..=5) => Self::EvolutionPlus,
@@ -63,7 +72,7 @@ impl Era {
             Self::Evolution | Self::EvolutionPlus => 1.,
             Self::Adaptive => 2.,
             Self::Modern => 3.,
-            Self::Peak => unreachable!("resolve peak before selecting a camera"),
+            Self::Auto | Self::Peak => unreachable!("resolve era before selecting a camera"),
         }
     }
 
@@ -72,7 +81,7 @@ impl Era {
             Self::Origin => "default",
             Self::Classic => "p1141",
             Self::Evolution | Self::EvolutionPlus | Self::Adaptive | Self::Modern => "p1141-later",
-            Self::Peak => unreachable!("resolve peak before selecting controls"),
+            Self::Auto | Self::Peak => unreachable!("resolve era before selecting controls"),
         }
     }
 }

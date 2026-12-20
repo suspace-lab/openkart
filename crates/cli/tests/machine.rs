@@ -64,10 +64,29 @@ fn offline_index_and_implemented_leaf_schemas_only() {
         let leaf = invoke(root, &["--json", "schema", "--command", path], 0);
         assert_eq!(leaf["command"], json!(path.split('.').collect::<Vec<_>>()));
         assert_eq!(leaf["protocol"], item["protocol"]);
+        if path == "api.catalog.pack" {
+            assert_eq!(
+                leaf["output"]["properties"]["eras"]["items"]["enum"],
+                json!(openkart_runtime::Era::ALL)
+            );
+        }
         if matches!(path, "run" | "profile.check") {
             let flags = leaf["flags"].as_array().unwrap();
             let era = flags.iter().find(|f| f["name"] == "--era").unwrap();
-            assert_eq!(era["enum"], json!(openkart_runtime::Era::ALL));
+            assert_eq!(era["default"], "auto");
+            assert_eq!(
+                era["enum"],
+                json!([
+                    "auto",
+                    "peak",
+                    "origin",
+                    "classic",
+                    "wide-pack",
+                    "wide",
+                    "dual",
+                    "modern"
+                ])
+            );
             for name in [
                 "--skid-mark",
                 "--exhaust",
@@ -202,6 +221,29 @@ fn errors_are_structured_even_before_dispatch() {
             invoke(root, &["api", "profile", "read", "--profile", "loop"], 5)["code"],
             "unsafe_target"
         );
+    }
+}
+
+#[test]
+fn era_help_is_optional_and_bilingual() {
+    let dir = tempfile::tempdir().unwrap();
+    let binary = Path::new(env!("CARGO_BIN_EXE_openkart"));
+    let usage = format!("Usage: {}", binary.file_name().unwrap().to_string_lossy());
+    for command in [&[][..], &["run"], &["profile", "check"]] {
+        let result = Command::new(binary)
+            .env("OPENKART_CONFIG", dir.path().join("config.yaml"))
+            .env("OPENKART_GHOST_DIR", dir.path().join("records"))
+            .args(command)
+            .arg("--help")
+            .output()
+            .unwrap();
+        assert!(result.status.success());
+        let text = String::from_utf8(result.stdout).unwrap();
+        assert!(text.contains(&usage));
+        let advanced = text.split_once("Advanced overrides:").unwrap().1;
+        for phrase in ["--era", "auto by speed", "高级选项", "wide-pack", "dual"] {
+            assert!(advanced.contains(phrase), "{text}");
+        }
     }
 }
 

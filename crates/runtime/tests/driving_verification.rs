@@ -491,7 +491,7 @@ fn p3563_scripted_driving_and_speed_tiers() {
         "dragonSaberX",
         "bazzi",
         SpeedGrade::Standard,
-        2.0, // engineGrade 7 -> adaptive camera profile
+        3.0, // Standard uses the extended camera.
         0.0, // later engine grade keeps per-kart physics policy
         -0.05, // modern grid offset
         true,  // p3553 parameter contract
@@ -1133,7 +1133,13 @@ fn p3563_headless_best_ghost_requires_finish_and_loads_from_local_store() {
         1,
         RaceMode::TimeAttack,
     );
-    let identity = legacy.clone().with_current_physics();
+    let identity = legacy.clone().with_driving_rules(opts.era);
+    let peak = legacy.clone().with_driving_rules(openkart_runtime::Era::Peak);
+    let modern = legacy
+        .clone()
+        .with_driving_rules(openkart_runtime::Era::Modern);
+    assert_eq!(identity.path().unwrap(), modern.path().unwrap());
+    assert_ne!(identity.path().unwrap(), peak.path().unwrap());
     let mut recorder =
         openkart_runtime::host::ghost::BestRecorder::new(identity.clone(), "village_R01");
     let mut forward = false;
@@ -1205,6 +1211,9 @@ fn p3563_headless_best_ghost_requires_finish_and_loads_from_local_store() {
     assert_eq!(saved.best_time_ms, finish.elapsed_ms.round() as i64);
     let playback = identity.load_best().unwrap().expect("reload complete best");
     assert!(legacy.load_best().unwrap().is_none());
+    assert!(peak.load_best().unwrap().is_none());
+    assert!(peak.import(&identity.path().unwrap()).is_err());
+    assert!(modern.load_best().unwrap().is_some());
     assert_eq!(playback.best_time_ms(), saved.best_time_ms);
     assert!(playback.samples() > 2);
     session.end();

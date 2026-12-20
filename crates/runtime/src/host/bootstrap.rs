@@ -3378,7 +3378,7 @@ pub(super) fn equipment_configuration(
         client,
         root,
         SpeedGrade::Standard,
-        Era::Peak,
+        SpeedGrade::Standard.driving_era(Era::Auto),
         mode,
         version,
         modern,
@@ -4314,7 +4314,10 @@ mod tests {
         assert_eq!(select("p3553", 5., None), Era::EvolutionPlus);
         assert_eq!(select("p3553", 3., None), Era::Classic);
         assert_eq!(select("p3553", 3., Some("default")), Era::Modern);
-        for era in Era::ALL.into_iter().skip(1) {
+        for era in Era::ALL
+            .into_iter()
+            .filter(|era| !matches!(era, Era::Auto | Era::Peak))
+        {
             assert_eq!(
                 stock_era(
                     era,

@@ -36,9 +36,18 @@ fn assembled(
     era: Era,
     selection: Option<RaceEquipmentSelection>,
 ) -> Result<(u16, BootstrappedRace, Vec<f64>, PathBuf), String> {
+    assembled_at(kart, SpeedGrade::S1, era, selection)
+}
+
+fn assembled_at(
+    kart: &str,
+    speed: SpeedGrade,
+    era: Era,
+    selection: Option<RaceEquipmentSelection>,
+) -> Result<(u16, BootstrappedRace, Vec<f64>, PathBuf), String> {
     let mut options = RaceOptions::new(1);
     options.era = era;
-    options.speed = SpeedGrade::S1;
+    options.speed = speed;
     let mut race = Race::load_with_equipment(
         &pack(),
         "pirate_I04",
@@ -58,6 +67,11 @@ fn assembled(
         race.summary_from_observation(crate::Outcome::TickLimit, &Default::default(), 0)
             .kart_item_id,
         Some(identity)
+    );
+    assert_eq!(
+        race.summary_from_observation(crate::Outcome::TickLimit, &Default::default(), 0)
+            .era,
+        speed.driving_era(era)
     );
     let client = &mut race.pack.take_client()?;
     let mut host = HeadlessRaceHost::new();
@@ -81,6 +95,18 @@ fn era_pack_stock_controls_camera_and_records() -> Result<(), String> {
     let (id, _, modern, modern_path) = assembled("paragon3", Era::Modern, None)?;
     let (_, _, classic, classic_path) = assembled("paragon3", Era::Classic, None)?;
     let (_, _, peak, peak_path) = assembled("paragon3", Era::Peak, None)?;
+    let (_, _, auto, auto_path) = assembled("paragon3", Era::Auto, None)?;
+    assert_eq!(auto_path, peak_path);
+    assert_eq!(auto, peak);
+    assert_ne!(auto, modern);
+    for speed in [SpeedGrade::Standard, SpeedGrade::Infinite] {
+        let (_, _, auto, auto_path) = assembled_at("paragon3", speed, Era::Auto, None)?;
+        let (_, _, current, current_path) = assembled_at("paragon3", speed, Era::Modern, None)?;
+        let (_, _, _, historical_path) = assembled_at("paragon3", speed, Era::Peak, None)?;
+        assert_eq!(auto, current, "{speed:?}");
+        assert_eq!(auto_path, current_path);
+        assert_ne!(auto_path, historical_path);
+    }
     assert_ne!(peak_path, modern_path);
     assert_ne!(peak_path, classic_path);
     assert_ne!(modern_path, classic_path);
@@ -111,10 +137,6 @@ fn era_pack_stock_controls_camera_and_records() -> Result<(), String> {
             "{field}"
         );
         assert_ne!(modern[index], classic[index]);
-        eprintln!(
-            "{field} modern={} classic={}",
-            modern[index] as f32, classic[index] as f32
-        );
     }
     assert_eq!((classic[340], classic[342], classic[348]), (1., 1., 0.));
     assert_eq!((modern[340], modern[342], modern[348]), (0., 0., 3.));

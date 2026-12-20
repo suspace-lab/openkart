@@ -259,7 +259,7 @@ pub fn stock_fields(
         Era::EvolutionPlus => legacy_stock()?.p1616.fields_for(id, internal_id, index),
         Era::Adaptive => p2626_stock()?.fields_for(id, internal_id, index),
         Era::Evolution | Era::Modern => None,
-        Era::Peak => return Err("resolve peak before looking up stock".into()),
+        Era::Auto | Era::Peak => return Err("resolve era before looking up stock".into()),
     })
 }
 

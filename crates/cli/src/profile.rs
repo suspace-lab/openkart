@@ -185,11 +185,17 @@ pub struct Share {
     pub track: String,
     pub laps: NonZeroU32,
     pub speed: String,
-    #[serde(default)]
+    #[serde(default = "legacy_share_era")]
     pub era: openkart_runtime::Era,
     pub mode: String,
     pub best: bool,
 }
+
+// Shares predating the era field always used the per-kart policy.
+fn legacy_share_era() -> openkart_runtime::Era {
+    openkart_runtime::Era::Peak
+}
+
 impl Share {
     pub fn command(&self) -> Result<String, String> {
         let encoded = URL_SAFE_NO_PAD.encode(serde_json::to_vec(self).map_err(|e| e.to_string())?);
@@ -431,6 +437,52 @@ mod tests {
         assert!(Profile::prepare(&mut args(&["--no-profile"]), &mut cfg)
             .unwrap()
             .is_none());
+    }
+
+    #[test]
+    fn shared_era_round_trips_and_cli_overrides_it() {
+        use openkart_runtime::{Era, SpeedGrade};
+        let mut doc = serde_json::json!({
+            "profile": {"format": "openkart.profile/1", "kart": "sample", "character": "driver"},
+            "region": "en", "track": "track", "laps": 1, "speed": "s1",
+            "mode": "time-attack", "best": false
+        });
+        let token = |v: &serde_json::Value| URL_SAFE_NO_PAD.encode(v.to_string());
+        assert_eq!(Share::decode(&token(&doc)).unwrap().era, Era::Peak);
+        for (old, canonical) in [
+            ("evolution", "wide-pack"),
+            ("evolution-plus", "wide"),
+            ("adaptive", "dual"),
+        ] {
+            doc["era"] = old.into();
+            let share = Share::decode(&token(&doc)).unwrap();
+            assert_eq!(serde_json::to_value(share).unwrap()["era"], canonical);
+        }
+        for era in Era::ALL {
+            doc["era"] = era.as_str().into();
+            let command = Share::decode(&token(&doc)).unwrap().command().unwrap();
+            let encoded = command.strip_prefix("openkart run --share ").unwrap();
+            let mut cfg = ResolvedConfig::from_file(Path::new("config.yaml"), None).unwrap();
+            let mut flags = args(&["--share", encoded, "--speed", "standard"]);
+            Profile::prepare(&mut flags, &mut cfg).unwrap();
+            assert_eq!(flags.era, Some(era));
+            let request = cfg
+                .with_cli_overrides(&CliOverrides {
+                    speed: flags.speed.as_deref(),
+                    ..Default::default()
+                })
+                .unwrap();
+            assert_eq!(request.speed, Some(SpeedGrade::Standard));
+            assert_eq!(
+                request.speed.unwrap().driving_era(flags.era.unwrap()),
+                if era == Era::Auto { Era::Modern } else { era }
+            );
+            for choice in [Era::Auto, Era::Classic] {
+                let mut flags = args(&["--share", encoded, "--era", choice.as_str()]);
+                Profile::prepare(&mut flags, &mut cfg).unwrap();
+                assert_eq!(flags.era, Some(choice));
+            }
+        }
     }
 
     #[test]

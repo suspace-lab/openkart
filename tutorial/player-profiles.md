@@ -87,10 +87,9 @@ the merged selection, ghost requirement, official personal-best eligibility,
 and a launch command. Explicit builds require `--ghost off`. Physics changes
 disable official records. Cosmetic choices alone preserve eligibility.
 
-Preview a [driving era](../README.md#driving-eras) with
-`openkart profile check player.json --era modern`. The share token carries
-the era. Use `openkart run --era modern` or `openkart --era modern` to
-select it for a single race. The default is `peak`.
+The [driving era](../docs/driving-eras.md) defaults to `auto` by speed.
+For a cross-era comparison, try `openkart profile check player.json --speed s1 --era modern`.
+A shared `auto` follows speed overrides. Use `--era auto` to clear a fixed shared era.
 
 ## Vehicle appearance
 
@@ -157,7 +156,7 @@ desktops, paste before closing the game.
 
 Inspect the URL-safe Base64 JSON with `openkart profile decode TOKEN`. It is
 readable by anyone with the token. It contains the effective profile (including
-any explicit Exceed fields), track, laps, speed, mode, region and local-best
+any explicit Exceed fields), track, laps, speed, era, mode, region and local-best
 choice. It excludes local paths, replay files, records, controls, display and
 audio settings. File-based ghosts become off. Supply any external stock file
 locally. Recipients need a compatible pack. The shared run ignores their profile

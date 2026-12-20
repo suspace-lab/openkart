@@ -341,6 +341,9 @@ fn schema(name: Option<&str>) -> Result<Value, Failure> {
         if let Some(other) = requires {
             field["requires"] = json!([other]);
         }
+        if id == "era" {
+            field["default"] = json!(openkart_runtime::Era::default());
+        }
         let choices = arg.get_possible_values();
         if !choices.is_empty() {
             field["enum"] = json!(choices.iter().map(|v| v.get_name()).collect::<Vec<_>>());
