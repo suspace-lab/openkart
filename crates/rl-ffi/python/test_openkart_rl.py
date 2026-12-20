@@ -1,0 +1,85 @@
+import os
+from threading import Thread
+import unittest
+
+import numpy as np
+
+from openkart_rl import ArenaClient, Env, KartWorker
+
+DATA = os.getenv("OPENKART_TEST_P3563_DATA")
+CONFIG = dict(data=DATA, region="cn", track="village_R01", kart="dragonSaberX",
+              character="bazzi")
+
+
+@unittest.skipUnless(DATA, "requires local P3563 data")
+class Pack(unittest.TestCase):
+    def test_branch_and_thread_ownership(self):
+        with Env(**CONFIG, preroll=187, repeat=8) as env:
+            _, status = env.reset()
+            self.assertEqual(status[0, 1], 187)
+            for _ in range(20):
+                env.step([1])
+            env.step([21])
+            env.save()
+            expected = env.step([21])
+            env.reset()
+            env.restore()
+            for actual, want in zip(env.step([21]), expected):
+                np.testing.assert_array_equal(actual.view("u4"), want.view("u4"))
+            errors = []
+
+            def foreign():
+                try:
+                    env.step([1])
+                except RuntimeError as exc:
+                    errors.append(str(exc))
+
+            thread = Thread(target=foreign)
+            thread.start()
+            thread.join()
+            self.assertEqual(errors, ["closed or foreign handle"])
+            self.assertRaises(ValueError, env.step, np.ones(1, dtype=np.int32))
+            self.assertRaises(IndexError, env.reset, -1)
+        self.assertRaises(RuntimeError, env.last)
+
+    def test_autoreset_and_final_observation(self):
+        with Env(**CONFIG, count=3, threads=2, policy=True, limit=390, repeat=8) as env:
+            start = env.reset()[0]
+            for _ in range(15):
+                env.step([1, 1, 1])
+            env.reset(1)
+            for _ in range(34):
+                nxt, final, tail = env.step([1, 1, 1])
+            np.testing.assert_array_equal(tail[:, 1], [2, 0, 2])
+            np.testing.assert_array_equal(tail[:, 4], [49, 34, 49])
+            np.testing.assert_array_equal(nxt[0], start[0])
+            np.testing.assert_array_equal(nxt[1], final[1])
+            self.assertGreater(final[0, 0], 0)
+            self.assertGreater(nxt[1, 0], 0)
+
+    def test_adapters(self):
+        def decode(i):
+            # Unique synthetic controls exercise byte translation and framing.
+            return (i >> 2 & 3, i & 3, i >> 4 & 1, i >> 5 & 1, i >> 6)
+
+        worker = KartWorker(decode, 3455.34, **CONFIG, limit=1)
+        arena = ArenaClient(**CONFIG, limit=1)
+        try:
+            worker.send(b"R")
+            np.testing.assert_array_equal(worker.read(40), arena.reset()[0])
+            worker.send(b"S\x01")
+            result = worker.read(86)
+            obs, reward, done, info = arena.step([1])
+            np.testing.assert_array_equal(result[:40], obs[0])
+            self.assertEqual(reward[0], result[80])
+            self.assertEqual(done[0], 1)
+            self.assertTrue(info[0]["truncated"])
+            self.assertRaises(ValueError, worker.send, b"S\x60")
+            self.assertRaises(ValueError, arena.step, [128])
+        finally:
+            arena.close()
+            worker.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

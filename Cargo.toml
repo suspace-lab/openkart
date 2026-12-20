@@ -9,6 +9,7 @@ members = [
     "crates/replay",
     "crates/resources",
     "crates/rl",
+    "crates/rl-ffi",
     "crates/rules",
     "crates/runtime",
     "crates/simulation",

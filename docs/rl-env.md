@@ -24,7 +24,7 @@ Supported races are one local driver in `RaceMode::TimeAttack` or
 `RaceMode::InfiniteBoost`. `RaceOptions::new(laps)` uses the supplied lap count;
 the example passes `1`. Its defaults are standard speed, time attack, and ghost
 off. Set the public `mode` field to select infinite boost. Team, item, and other runtime modes are
-not implemented by this environment. The environment does not add a reward
+not implemented by this environment. The raw Rust environment does not add a reward
 function, episode randomizer, or opponent population.
 
 ## Build and run
@@ -117,7 +117,7 @@ transitions such as drift starts and collision count changes are accumulated
 for the call.
 
 `reset()` calls the runtime's in-session restart, clears held buttons, and
-publishes the starting pose without reopening the pack or reconstructing the
+returns the starting pose without reopening the pack or reconstructing the
 world. In `VecEnv`, `reset()` resets all rows; `reset_at(index)` resets one row
 and returns that row's `Step`.
 
@@ -139,6 +139,31 @@ rules belong to the trainer.
 If a `VecEnv` call returns an error from a worker, discard that batch. Other
 workers may already have completed the submitted command, so the rows may no
 longer be synchronized.
+
+### Rollouts, checkpoints and neutral starts
+
+`PreparedRace::rollout()` creates a low-level `RolloutSession`. Call
+`advance(0., &[])` once after creation or `restart()`, then use increasing
+16 ms timestamps. It returns driving telemetry without route lookahead.
+Static courses use the same resident lifecycle and physics as the full
+headless path, skipping publication, HUD, audio and display revisions.
+Dynamic scenes retain the full scheduled frame path. Rows from one loader
+share identical immutable road and route tables after bootstrap. Each row
+keeps independent driving, query and event state.
+
+`let saved = env.snapshot()?;` and `env.restore(&saved)?;` allow repeated
+branches, including held controls, countdown, tick budget and the last step.
+Snapshots are in-memory, specific to the creating world and configuration,
+and unavailable for dynamic scenes. No portable serialization is implied.
+
+`reset_with_preroll(n)` is equivalent to reset followed by n neutral ticks,
+including their status. Zero performs a normal reset. Each environment caches
+one eligible prefix for later calls and replays it when snapshots are
+unavailable. For the example pack 187 ticks lead to the last frame before GO.
+A policy pressing forward during countdown has a different starting state.
+`VecEnv` also supports `reset_at_with_preroll(index, n)` and `reset_done(n)`.
+The latter resets all completed rows in one dispatch without changing active
+rows. Copy final observations before resetting.
 
 ## Observation layout
 
@@ -258,11 +283,11 @@ For a tap, step once with `boost: true` and then step with it false.
 
 ## Threads and vector batches
 
-`Env` is thread-affine because its `HeadlessSession` owns a Bevy world with
+`Env` is thread-affine because its `RolloutSession` owns a Bevy world with
 non-send resources. Construct, use, reset, and drop one `Env` on the same
 thread. `VecEnv` starts a fixed set of named worker threads. Each worker builds,
 advances, and drops its own `Env` values and worlds; rows are split into
-contiguous chunks. The parsed race assets and archive reader are reused while
+contiguous chunks. The selected item records, parsed race assets and archive reader are reused while
 sessions are built, then the loader is dropped. There is no shared simulation
 lock or global thread pool during stepping.
 
@@ -316,32 +341,167 @@ For each process, the example reports:
 | `reset_p50` / `reset_p95` | Sorted durations for 100 hot `Env::reset()` calls; the 50th and 95th indexed samples. |
 | `batch_cold` | One pack preparation plus four `Env` constructions in a `VecEnv`. |
 | `simulated_s_per_s` | Actual ticks reported across four rows after a 400-tick warmup request per row, divided by measured wall seconds; the timed loop uses `step_repeat(..., 8)`. |
+| `first`, `warm_p50`, `warm_p95` | First 187-tick neutral reset and 100 subsequent resets, each following 256 driving ticks. |
+| `solo_ticks_s`, `env_ticks_s` | 50 × 400 identical throttle ticks after the neutral prefix, through low-level telemetry and through `Env` including row conversion. |
 | peak RSS | Process peak resident memory from the external `time` command; it includes process and pack startup. |
 
 The example uses `village_R01`, `dragonSaberX`, and `bazzi` from P3563 as its
 measurement selection. Results depend on the pack, host, Rust toolchain, and
 worker count. The repository does not publish a universal throughput or RSS
-claim. No local P3563 `Data` path was configured in this checkout, so there
-are no measured numbers to quote here.
+claim.
+
+## Python and C
+
+Build the separate `openkart-rl-ffi` library. The Python binding needs NumPy.
+The optional imitation learning example also needs PyTorch. Run from the
+workspace root with the same local data variable as the throughput example.
+
+```sh
+cargo build --release -p openkart-rl-ffi
+export PYTHONPATH="$PWD/crates/rl-ffi/python"
+python3 crates/rl-ffi/python/test_openkart_rl.py
+python3 crates/rl-ffi/python/imitate.py policy.npz
+```
+
+For a custom target directory or profile, set `OPENKART_RL_LIB` to the full
+library filename. The example collects a demonstration, fits a linear steering
+classifier on the lateral lookahead, saves to a new file, then reloads it to
+drive a fresh environment. It tests imitation on a single course. It does not
+measure generalization or learning from reward alone.
+
+```python
+import os
+import numpy as np
+from openkart_rl import Env
+
+race = dict(data=os.environ["OPENKART_TEST_P3563_DATA"], region="cn",
+            track="village_R01", kart="dragonSaberX", character="bazzi")
+with Env(**race, count=4, threads=4, limit=12000, repeat=2) as env:
+    obs, status = env.reset()
+    obs, status = env.step(np.ones(4, dtype=np.uint8))  # forward
+    obs, status = env.reset(row=2)
+
+with Env(**race, policy=True, preroll=187) as env:
+    env.save()
+    next_obs, final_obs, tail = env.step([5])  # forward + left
+    env.restore()
+    other_next, other_final, other_tail = env.step([9])
+```
+
+Always use a context manager or call `close()` on the creating thread.
+The library releases the GIL during ctypes calls. A single row runs inline.
+Multiple rows use `VecEnv` with the requested number of workers. Returned
+arrays retain their own backing buffer across calls. No callbacks, sockets
+or background service are needed. Keep the handle on its original thread
+and create separate environments in separate processes.
+
+The [versioned C header](../crates/rl-ffi/openkart_rl.h) uses opaque numeric
+handles, UTF-8 JSON and caller-owned buffers. The full configuration for one
+row is shown below. All fields are required in C. In Python only the four
+asset selectors are required. `repeat` is a Python option passed as the STEP
+argument. Positive `limit` counts ticks including `preroll`, which must be
+smaller than the limit. The mode accepts `time-attack` and `infinite-boost`.
+
+```json
+{"data":"Data","track":"village_R01","kart":"dragonSaberX","character":"bazzi",
+ "region":"auto","speed":"standard","mode":"time-attack","laps":1,
+ "count":1,"threads":1,"limit":12000,"preroll":0,"policy":false}
+```
+
+The C and Python **mask** uses bits 0 through 7 for forward, brake, left,
+right, drift, boost, instant boost and swap. This differs from the Rust field
+order above. Use bytes or a one-dimensional uint8 array, one byte per row.
+
+- **Raw mode** returns 55 float32 values per row. The first 48 match the
+  Rust observation. The remaining seven are advanced, ticks, collisions,
+  drift starts, terminated, truncated and finish milliseconds (zero if absent).
+  Python returns two strided views. Done rows freeze. Integer precision in
+  float32 is limited beyond 2²⁴.
+- **Policy mode** concatenates three row-major float32 matrices with 40, 40
+  and 6 columns respectively. The first holds the next input (completed
+  episodes already reset), the second the actual final observation, and the
+  third the transition data. Non-step calls return identical observations
+  and zero transition data. A saved checkpoint captures the current state,
+  which after an automatic reset is the next episode's start.
+- **Transition columns** are reward, boundary (0 active, 1 finish, 2 timeout),
+  outcome (0 active, 1 finish, 5 timeout), continuous distance, decision count
+  and finish milliseconds. Decision count is the ceiling of ticks after
+  preroll divided by repeat. Keep repeat fixed. Reward clips distance change
+  to ±3 per actual tick advanced, subtracts 0.4 per debounced crash and
+  adds 10 for finishing. This baseline does not handle progress exploits
+  or add task-specific early termination. Use raw mode for custom rewards.
+
+| Policy columns | Values |
+| --- | --- |
+| 0–3 | Speed / 300 and velocity along forward, right, up / 80 |
+| 4–7 | Grounded, wrong way, finished, drifting |
+| 8–11 | Distance / 3500, section / 61, reset event, gauge |
+| 12–15 | Fraction of first two slots ≥ 0, their two values / 10, crash increment present |
+| 16–19 | Reserved zero, positive booster state, state / 10, elapsed ms / 100000 |
+| 20–23 | Drift start present, reserved zero, cumulative crashes / 10, lap |
+| 24–39 | Four lookahead groups in raw order, displacement divided by sample distance and unchanged valid bit |
+
+The scales are fixed constants, including on longer tracks. The positive
+booster flag is a proxy. This layout is specific to OpenKart.
+
+### Local trainer adapters
+
+With kart-train's Python modules on the import path, supply its decoder and
+the lap length used for reporting. The worker accepts the trainer's R/S byte
+requests and 96 action IDs. Its response includes the terminal observation
+needed for timeout bootstrapping.
+
+```python
+import train
+from action_space import decode_action
+from openkart_rl import KartWorker
+
+worker = KartWorker(decode_action, 3455.34, **race, count=4, threads=4,
+                    repeat=2, limit=1024)
+env = train.VecEnv([worker])
+try:
+    obs = env.reset()
+    obs, final, tail = env.step(np.full(4, 3, np.uint8))
+finally:
+    env.close()
+```
+
+ReKart Arena Starter Kit 03's local Python training loop can construct
+`ArenaClient(**race, count=4, threads=4, limit=512)` in place of its Node
+client. Use `env.obs_dim`, `env.reset()`, `env.step(masks)` and `env.close()`.
+This adapter takes seven-bit masks at repeat 1. It returns next observations,
+rewards, combined done flags and per-row info with speedKmh, distance,
+finished, truncated and finish_ms. The seventh bit maps to instant boost.
+
+For a complete local example with the trainer's own network, add the directory
+containing its Python module to `PYTHONPATH`. Install that trainer's Python
+dependencies first. Each command writes a fresh state dict, reloads it and
+runs a deterministic evaluation through the adapter.
+
+```sh
+# kart-train, with train.py and action_space.py on PYTHONPATH
+python3 crates/rl-ffi/python/warm_start.py kart-train steering.pt
+# Starter Kit 03, with train_ppo.py on PYTHONPATH
+python3 crates/rl-ffi/python/warm_start.py arena steering-arena.pt
+```
+
+The example uses 26,000 teacher labels from four independent rows with
+different probabilities of steering errors. It trains the actor with
+supervised loss on three lateral offsets. Load the saved weights with
+`load_state_dict` on the same architecture before policy optimization.
+The critic, optimizer and observation statistics still need training.
+
+These are local training interfaces. Configure the upstream entry point's
+environment factory and asset selection separately. Train fresh 40-input
+policies. The adapters do not load other observation layouts, implement a
+competition sampler, replace a judge or guarantee matching rewards or controls
+in another engine.
 
 ## Limits and integration choices
 
-- Steering and throttle are digital buttons. `from_axes` only applies the
-  thresholds above; it does not provide native continuous axis control.
-- There is no built-in reward, opponent population, curriculum, action-space
-  wrapper, or episode seed.
-- There is no PyO3 module or C ABI. The current interface is Rust.
-- A PyO3 shim can own a `VecEnv` behind a Python class, validate row counts and
-  action bytes, copy out the 48 `f32` values and status fields, then release the
-  GIL around the blocking step call using the GIL-release API for the PyO3
-  version in use. Copy the borrowed `Batch` data before the next mutable call.
-- A C-ABI shim can expose create/step/reset/drop functions around an opaque
-  handle and caller-owned fixed-width input/output buffers. Define and version
-  that wire layout in the shim; do not expose Rust struct or enum memory layout
-  as a C ABI.
-- A long-running process can also host `VecEnv` behind a pipe or socket and
-  exchange fixed-width action and observation buffers. Keep the Rust worlds in
-  their worker threads and copy data at the boundary.
+- Steering and throttle are digital buttons. There is no continuous axis force.
+- Opponents, curricula, environment seeds and recording are outside this API.
+- The raw Rust API leaves reward and reset policy to the caller.
 
 Use the older CLI when you want a one-off headless smoke run or the desktop
 application. `openkart run --headless --ticks N` is a CLI-owned, config-aware
