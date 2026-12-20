@@ -131,6 +131,14 @@ impl Input {
         }
         Ok(())
     }
+    pub(crate) fn map_press(&self, action: f64, down: f64) -> bool {
+        down != 0.
+            && match action as u32 {
+                0 | 1 => !self.yes(action as usize),
+                2 => !self.yes(5),
+                _ => false,
+            }
+    }
     fn yes(&self, i: usize) -> bool {
         self.state[i] != 0.
     }
@@ -336,6 +344,19 @@ mod steering_release {
 
     fn raw_steer(out: &[f64]) -> f64 {
         out[8]
+    }
+
+    #[test]
+    fn map_press_counts_represses_but_ignores_holds_and_releases() {
+        let mut input = Input::default();
+        for action in [0., 1., 2.] {
+            assert!(input.map_press(action, 1.));
+            input.command(12, &[action, 1.]).unwrap();
+            assert!(!input.map_press(action, 1.));
+            assert!(!input.map_press(action, 0.));
+            input.command(12, &[action, 0.]).unwrap();
+            assert!(input.map_press(action, 1.));
+        }
     }
 
     #[test]

@@ -6,6 +6,10 @@ mod local_item_effects;
 pub use local_item_effects::ai_item_drag_multiplier;
 mod interactions;
 mod maps;
+mod recovery;
+pub use recovery::Recovery;
+/// Optional vehicle configuration word. Older packets leave it zero.
+pub const EXTENDED_RECOVERY: usize = 355;
 #[cfg(test)]
 mod observation_tests;
 mod read_kernel;

@@ -155,7 +155,7 @@ struct KartRuntimeParameters {
     super_booster_time: f64,
     team_booster_time: f64,
     trans_accel_factor: f64,
-    use_extended_after_booster: f64,
+    use_extended_after_booster: bool,
     use_transform_booster: f64,
     wall_coll_gauge_cooldown_time: f64,
     wall_coll_gauge_max_vel_loss: f64,
@@ -273,7 +273,8 @@ impl KartRuntimeParameters {
             super_booster_time: json_f64(&spec["superBoosterTime"], 3500.0),
             team_booster_time: json_f64(&spec["teamBoosterTime"], 0.0),
             trans_accel_factor: json_f64(&spec["transAccelFactor"], 0.0),
-            use_extended_after_booster: json_f64(&spec["useExtendedAfterBooster"], 0.0),
+            use_extended_after_booster: json_switch(&spec["useExtendedAfterBooster"], 0.) != 0.
+                || json_switch(&spec["useExtendedAfterBoosterMore"], 0.) != 0.,
             use_transform_booster: json_f64(&spec["useTransformBooster"], 0.0),
             wall_coll_gauge_cooldown_time: json_f64(&spec["wallCollGaugeCooldownTime"], 0.0),
             wall_coll_gauge_max_vel_loss: json_f64(&spec["wallCollGaugeMaxVelLoss"], 200.0),
@@ -349,7 +350,7 @@ fn write_kart_driving_parameters(values: &mut [f64; 512], parameters: KartRuntim
         super_booster_time: _item_only_super_duration,
         team_booster_time,
         trans_accel_factor,
-        use_extended_after_booster: _item_only_extended_boost,
+        use_extended_after_booster,
         use_transform_booster,
         wall_coll_gauge_cooldown_time,
         wall_coll_gauge_max_vel_loss,
@@ -427,9 +428,8 @@ fn write_kart_driving_parameters(values: &mut [f64; 512], parameters: KartRuntim
         .encode(),
     );
 
-    // Explicit scope exclusions: item capacities/timings, item start force,
-    // item-only acceleration, and extended item recovery do not run in desktop
-    // single-player Time Attack or Infinite Boost.
+    values[openkart_simulation::race_driver::EXTENDED_RECOVERY] =
+        use_extended_after_booster as u8 as f64;
 }
 
 fn write_kart_mapped_driving_parameters(
@@ -3392,6 +3392,12 @@ mod tests {
     // reaches its consumer.
     const DRIVING_SENSITIVITY_CASES: &[DrivingSensitivityCase] = &[
         DrivingSensitivityCase {
+            field: "useExtendedAfterBooster",
+            baseline: 0.,
+            changed: 1.,
+            probe: DrivingProbe::LandingRecovery,
+        },
+        DrivingSensitivityCase {
             field: "airFriction",
             baseline: 3.0,
             changed: 6.0,
@@ -3952,6 +3958,26 @@ mod tests {
             } else {
                 json!(1.1)
             };
+        }
+    }
+
+    #[test]
+    fn map_recovery_extension_requires_a_vehicle_switch() {
+        for (spec, expected) in [
+            (json!({}), 0.),
+            (
+                json!({"useExtendedAfterBooster":0, "useExtendedAfterBoosterMore":false}),
+                0.,
+            ),
+            (json!({"useExtendedAfterBooster":1}), 1.),
+            (json!({"useExtendedAfterBoosterMore":true}), 1.),
+        ] {
+            let mut values = [0.; 512];
+            write_kart_driving_parameters(&mut values, KartRuntimeParameters::from_spec(&spec));
+            assert_eq!(
+                values[openkart_simulation::race_driver::EXTENDED_RECOVERY],
+                expected
+            );
         }
     }
 

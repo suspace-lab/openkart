@@ -48,6 +48,15 @@ struct PendingContact {
     water: bool,
 }
 #[derive(Clone)]
+struct Hit {
+    start: f64,
+    escape_at: Option<f64>,
+    strokes: u8,
+    forward: Option<f64>,
+    recovery: Option<Recovery>,
+}
+
+#[derive(Clone)]
 pub(super) struct Item {
     id: u32,
     kind: MapItemKind,
@@ -62,6 +71,7 @@ pub(super) struct Item {
     authoritative: bool,
     contact_token: u32,
     pending: Option<PendingContact>,
+    hit: Option<Hit>,
 }
 impl Item {
     pub(super) fn is_force_zone(&self) -> bool {
@@ -98,6 +108,7 @@ impl Item {
             authoritative: false,
             contact_token: 0,
             pending: None,
+            hit: None,
         };
         if !item.is_force_zone()
             && item
@@ -182,6 +193,30 @@ impl Item {
         if let Some(scene) = self.affect_scene {
             driver.kernel().scene_play(scene, time)?;
         }
+        if !self.authoritative
+            && matches!(
+                self.kind,
+                MapItemKind::Mine | MapItemKind::HiddenMine | MapItemKind::WaterMine
+            )
+        {
+            // The frozen kart otherwise retains the ground sample from before impact.
+            put_with(driver.kernel, kart_word::GROUNDED, &[0.])?;
+            let escape_at = if self.kind == MapItemKind::WaterMine {
+                let life = driver
+                    .kernel
+                    .route(|track| track.map_lifetime(self.id, 3))?;
+                Some(time + (life as u32 / 2) as f64)
+            } else {
+                None
+            };
+            self.hit = Some(Hit {
+                start: time,
+                escape_at,
+                strokes: 0,
+                forward: None,
+                recovery: None,
+            });
+        }
         self.affect(driver, true)?;
         self.notify(driver, 7., time, 1.);
         for column in 0..4 {
@@ -200,9 +235,50 @@ impl Item {
     fn end<K: Kernel>(&mut self, driver: &mut MapContext<'_, K>, time: f64) -> Result<()> {
         if self.call(driver.kernel(), MapCommand::StopEffect, 0., 0.)? != 0 {
             self.affect(driver, false)?;
+            if let Some(hit) = &mut self.hit {
+                let phase = if self.kind == MapItemKind::WaterMine {
+                    8
+                } else {
+                    3
+                };
+                let life = driver
+                    .kernel
+                    .route(|track| track.map_lifetime(self.id, phase))?;
+                let mut recovery = Recovery::default();
+                recovery.start(time, life, hit.start);
+                if let Some(at) = hit.forward {
+                    recovery.forward(at);
+                }
+                hit.recovery = Some(recovery);
+            }
             self.notify(driver, 7., time, 0.);
         }
         Ok(())
+    }
+    pub(super) fn press(&mut self, action: u32, time: f64) {
+        let Some(hit) = &mut self.hit else { return };
+        if time < hit.start {
+            return;
+        }
+        match action {
+            0 | 1 if hit.escape_at.is_some() && hit.recovery.is_none() => {
+                if hit.strokes < 11 {
+                    hit.strokes += 1;
+                    if hit.strokes == 11 {
+                        // A delayed tick can first visit an older field phase deadline.
+                        hit.escape_at = hit.escape_at.map(|half| half.max(time));
+                    }
+                }
+            }
+            2 => {
+                if let Some(recovery) = &mut hit.recovery {
+                    recovery.forward(time);
+                } else {
+                    hit.forward = Some(time);
+                }
+            }
+            _ => {}
+        }
     }
     fn motion<K: Kernel>(&mut self, driver: &mut MapContext<'_, K>, time: f64) -> Result<()> {
         if matches!(self.kind, MapItemKind::Banana | MapItemKind::ForceZone) {
@@ -245,6 +321,12 @@ impl Item {
         self.motion(driver, timing.sample)?;
         if result == 2 {
             self.end(driver, timing.end)?;
+        } else if self
+            .hit
+            .as_ref()
+            .is_some_and(|hit| hit.strokes == 11 && hit.escape_at.is_some_and(|at| time >= at))
+        {
+            self.end(driver, time)?;
         }
         Ok(())
     }
@@ -277,6 +359,18 @@ impl Item {
                 }
             }
             self.update_affect(driver, time)?;
+        }
+        // Personal recovery continues even when the field phase is idle.
+        if let Some(recovery) = self.hit.as_mut().and_then(|hit| hit.recovery.as_mut()) {
+            let active = driver.kernel.physics(|p| {
+                if recovery.update_map(time, p.values()) {
+                    p.item_recovery_boost();
+                }
+                Ok(recovery.active())
+            })?;
+            if !active {
+                self.hit = None;
+            }
         }
         if self.state(driver.kernel())?.phase == 1. {
             self.map_pose(driver.kernel())?;
@@ -375,6 +469,7 @@ impl Item {
         self.invalidate_contact();
     }
     pub(super) fn invalidate_contact(&mut self) {
+        self.hit = None;
         self.pending = None;
         self.contact_token = self.contact_token.wrapping_add(1).max(1);
     }
@@ -461,7 +556,167 @@ mod tests {
             authoritative: false,
             contact_token: 0,
             pending: None,
+            hit: None,
         }
+    }
+
+    #[test]
+    fn water_escape_releases_only_the_hit_at_half_life() {
+        let mut world = World::new();
+        for (count, release) in [(10, 2100.), (11, 1100.)] {
+            core::in_world(&mut world, || {
+                core::prepare();
+                assert_eq!(crate::track::track_configure(1, 0, 0, 0, 0, 1), 0);
+                let mut kernel = core::LegacyKernel;
+                set_flag_with(&mut kernel, Flag::ItemRecoveryBoost, false).unwrap();
+                kernel.buffer(3, 10, 0, 8, 1, Some(&[2.])).unwrap();
+                kernel
+                    .buffer(3, 11, 0, 2, 2, Some(&[3000., 2000.]))
+                    .unwrap();
+                let mut mine = item(0);
+                let mut events = vec![];
+                let mut basis = None;
+                let mut ctx = MapContext {
+                    kernel: &mut kernel,
+                    events: &mut events,
+                    affect_basis: &mut basis,
+                    interaction: &true,
+                };
+                mine.slot12(&mut ctx, 100.).unwrap();
+                mine.slot13(&mut ctx, 100.).unwrap();
+                mine.slot13(&mut ctx, 100.).unwrap();
+                for i in 0..count {
+                    mine.press(0, 200. + i as f64);
+                }
+                mine.slot12(&mut ctx, release - 1.).unwrap();
+                assert!(ctx.flag(Flag::FullPhysicsBypass).unwrap());
+                mine.press(2, release - 1.);
+                mine.slot12(&mut ctx, release).unwrap();
+                assert!(!ctx.flag(Flag::FullPhysicsBypass).unwrap());
+                assert!(!mine.state(ctx.kernel).unwrap().effect_active);
+                assert_eq!(mine.state(ctx.kernel).unwrap().phase, 2.);
+                mine.slot13(&mut ctx, release + 1.).unwrap();
+                assert!(!mine.state(ctx.kernel).unwrap().effect_active);
+                assert!(ctx
+                    .events
+                    .chunks_exact(6)
+                    .any(|row| row == [7., release, 0., 0., 0., 0.]));
+                put_with(ctx.kernel, kart_word::GROUNDED, &[1.]).unwrap();
+                put_with(ctx.kernel, kart_word::THROTTLE, &[1.]).unwrap();
+                mine.slot12(&mut ctx, release + 10.).unwrap();
+                assert!(ctx.flag(Flag::ItemRecoveryBoost).unwrap());
+                assert!(mine.hit.is_none());
+                crate::track::track_dispose();
+            });
+        }
+    }
+
+    #[test]
+    fn map_recovery_uses_first_ground_and_vehicle_window_once() {
+        let mut world = World::new();
+        for kind in [MapItemKind::Mine, MapItemKind::HiddenMine] {
+            for (extended, offset, accepted) in [
+                (false, -251., false),
+                (false, -250., true),
+                (false, 100., true),
+                (false, 101., false),
+                (true, -2250., true),
+                (true, 2100., true),
+                (true, 2101., false),
+            ] {
+                core::in_world(&mut world, || {
+                    core::prepare();
+                    assert_eq!(crate::track::track_configure(1, 0, 0, 0, 0, 1), 0);
+                    let mut kernel = core::LegacyKernel;
+                    set_flag_with(&mut kernel, Flag::ItemRecoveryBoost, false).unwrap();
+                    kernel
+                        .buffer(3, 10, 0, 8, 1, Some(&[kind as u32 as f64]))
+                        .unwrap();
+                    kernel
+                        .buffer(3, 11, 0, 2, 2, Some(&[2000., 3000.]))
+                        .unwrap();
+                    put_with(&mut kernel, EXTENDED_RECOVERY, &[extended as u8 as f64]).unwrap();
+                    put_with(&mut kernel, kart_word::THROTTLE, &[1.]).unwrap();
+                    let mut mine = item(0);
+                    mine.kind = kind;
+                    let mut events = vec![];
+                    let mut basis = None;
+                    let mut ctx = MapContext {
+                        kernel: &mut kernel,
+                        events: &mut events,
+                        affect_basis: &mut basis,
+                        interaction: &true,
+                    };
+                    mine.slot12(&mut ctx, 100.).unwrap();
+                    mine.contact(&mut ctx, 100., false).unwrap();
+                    if offset < 0. {
+                        mine.press(2, 2400. + offset);
+                    }
+                    mine.slot12(&mut ctx, 2100.).unwrap();
+                    assert_eq!(mine.state(ctx.kernel).unwrap().phase, 3.);
+                    assert!(!ctx.flag(Flag::ItemRecoveryBoost).unwrap());
+                    put_with(ctx.kernel, kart_word::GROUNDED, &[1.]).unwrap();
+                    mine.slot12(&mut ctx, 2400.).unwrap();
+                    if offset > 0. {
+                        mine.press(2, 2400. + offset);
+                        mine.slot12(&mut ctx, 2400. + offset).unwrap();
+                    }
+                    assert_eq!(ctx.flag(Flag::ItemRecoveryBoost).unwrap(), accepted);
+                    if accepted {
+                        assert!(mine.hit.is_none());
+                    }
+                    crate::track::track_dispose();
+                });
+            }
+        }
+    }
+
+    #[test]
+    fn map_recovery_request_respects_lock_and_throttle_before_replacing_state() {
+        let mut world = World::new();
+        core::in_world(&mut world, || {
+            core::prepare();
+            let mut kernel = core::LegacyKernel;
+            for state in [2., 10.] {
+                for (locked, throttle, accepted) in
+                    [(true, 1., false), (false, 0., false), (false, 1., true)]
+                {
+                    put_with(
+                        &mut kernel,
+                        RuntimeField::PhysicsState.word(),
+                        &[state, 300.],
+                    )
+                    .unwrap();
+                    let timer = if state == 2. {
+                        RuntimeField::DriftLifecycleB44
+                    } else {
+                        RuntimeField::DualBoosterMode
+                    };
+                    put_with(&mut kernel, timer.word(), &[3.]).unwrap();
+                    put_with(&mut kernel, kart_word::THROTTLE, &[throttle]).unwrap();
+                    set_flag_with(&mut kernel, Flag::RaceMotionLocked, locked).unwrap();
+                    set_flag_with(&mut kernel, Flag::ItemRecoveryBoost, false).unwrap();
+                    kernel
+                        .physics(|p| {
+                            p.item_recovery_boost();
+                            Ok(())
+                        })
+                        .unwrap();
+                    assert_eq!(
+                        flag_with(&mut kernel, Flag::ItemRecoveryBoost).unwrap(),
+                        accepted
+                    );
+                    assert_eq!(
+                        values_with(&mut kernel, timer.word(), 1).unwrap(),
+                        [if accepted { 0. } else { 3. }]
+                    );
+                    assert_eq!(
+                        values_with(&mut kernel, RuntimeField::PhysicsState.word(), 2).unwrap(),
+                        if accepted { [1., 1000.] } else { [state, 300.] }
+                    );
+                }
+            }
+        });
     }
 
     #[test]

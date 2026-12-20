@@ -69,6 +69,7 @@ pub const FINISH_CUE_FALLBACK_PATH: &str = "sound_/fx/etc/ro_count.flac";
 pub const MOTOR_SOUND_PATH: &str = "sound_/fx/kart/engine_common/motor.ogg";
 pub const DRIFT_SOUND_PATH: &str = "sound_/fx/kart/drift.ogg";
 pub const BOOST_SOUND_PATH: &str = "sound_/fx/kart/engine_common/boosterStart.ogg";
+pub const SHOCK_SOUND_PATH: &str = "sound_/fx/kart/shock.ogg";
 pub const COLLISION_SOUND_PATH: &str = "sound_/fx/kart/crash.ogg";
 pub const RESET_SOUND_PATH: &str = "sound_/fx/etc/reset.flac";
 pub const ROAD_CONFIG_PATH: &str = "sound_/fx/road/road.bml";
@@ -145,6 +146,7 @@ pub struct AudioAssetPaths {
     pub drift: Option<String>,
     pub boost: Option<String>,
     pub collision: Option<String>,
+    pub shock: Option<String>,
     pub reset: Option<String>,
     pub road_config: Option<String>,
     pub road_sounds: BTreeMap<String, String>,
@@ -175,6 +177,7 @@ pub struct AudioFrame {
     pub finish_outcome: Option<FinishOutcome>,
     pub wrong_way_since: Option<f64>,
     pub collision: f64,
+    pub landing_strength: Option<f64>,
     pub steering_collision: f64,
     pub road_sound: Option<String>,
     pub countdown_step: u32,
@@ -218,6 +221,7 @@ pub enum AudioEvent {
     DriftStop,
     ResultMusic(FinishOutcome),
     WrongWay(bool),
+    Landing { strength: f64 },
     Collision { strength: f64, time_ms: u32 },
     SteeringCollision { gain: f64 },
     Retry,
@@ -295,6 +299,9 @@ impl AudioDirector {
                 } else {
                     AudioEvent::DriftStop
                 });
+            }
+            if let Some(strength) = frame.landing_strength {
+                events.push(AudioEvent::Landing { strength });
             }
             if frame.collision > 0.0 {
                 events.push(AudioEvent::Collision {
@@ -568,6 +575,7 @@ enum ClipKind {
     Win,
     Lose,
     Collision,
+    Shock,
     Reset,
 }
 
@@ -620,6 +628,7 @@ impl AudioBank {
             (&paths.drift, DRIFT_SOUND_PATH),
             (&paths.boost, BOOST_SOUND_PATH),
             (&paths.collision, COLLISION_SOUND_PATH),
+            (&paths.shock, SHOCK_SOUND_PATH),
             (&paths.reset, RESET_SOUND_PATH),
         ] {
             if path.is_none() {
@@ -649,6 +658,7 @@ impl AudioBank {
                 .as_deref(),
             ),
             (ClipKind::Collision, paths.collision.as_deref()),
+            (ClipKind::Shock, paths.shock.as_deref()),
             (ClipKind::Reset, paths.reset.as_deref()),
         ] {
             if let Some(clip) = path.and_then(|path| load_clip(client, path, &mut bank.issues)) {
@@ -799,6 +809,7 @@ struct AudioOutput {
     countdown_one_shots: Vec<Player>,
     finish: Option<Player>,
     wrong_way: Option<Player>,
+    shock: Option<Player>,
     collision: Option<Player>,
     last_collision: Option<u32>,
     boost: Option<Player>,
@@ -856,6 +867,7 @@ impl AudioOutput {
             countdown_one_shots: Vec::new(),
             finish: None,
             wrong_way: None,
+            shock: None,
             collision: None,
             last_collision: None,
             boost: None,
@@ -888,6 +900,7 @@ impl AudioOutput {
             .chain(self.one_shots.iter())
             .chain(self.finish.iter())
             .chain(self.wrong_way.iter())
+            .chain(self.shock.iter())
             .chain(self.collision.iter())
             .chain(self.boost.iter())
             .chain(self.dual.iter())
@@ -1077,6 +1090,7 @@ impl AudioOutput {
             &mut self.dual,
             &mut self.charger,
             &mut self.exceed,
+            &mut self.shock,
             &mut self.collision,
             &mut self.wrong_way,
         ] {
@@ -1136,6 +1150,12 @@ impl AudioOutput {
                 stop_player(&mut self.wrong_way);
                 if active {
                     self.wrong_way = self.voice(ClipKind::WrongWay, fx);
+                }
+            }
+            AudioEvent::Landing { strength } => {
+                if self.shock.as_ref().is_none_or(Player::empty) {
+                    let gain = (strength * 0.04).clamp(0.1, 1.0) as f32 * fx;
+                    self.shock = self.voice(ClipKind::Shock, gain);
                 }
             }
             AudioEvent::Collision { strength, time_ms } => {
@@ -1216,6 +1236,7 @@ impl AudioOutput {
             .chain(self.countdown_one_shots.iter())
             .chain(self.finish.iter())
             .chain(self.wrong_way.iter())
+            .chain(self.shock.iter())
             .chain(self.collision.iter())
             .chain(self.boost.iter())
             .chain(self.dual.iter())
@@ -1464,6 +1485,7 @@ pub fn resolve_audio_paths(
             entries,
             &[BOOST_SOUND_PATH, "sound_/fx/kart/engine_common/booster.ogg"],
         ),
+        shock: find_fixed(entries, &[SHOCK_SOUND_PATH]),
         collision: find_fixed(
             entries,
             &[COLLISION_SOUND_PATH, "sound_/fx/kart/collide.ogg"],
@@ -1861,6 +1883,7 @@ mod tests {
             "sound_/fx/etc/ro_count.flac",
             "sound_/fx/etc/reset.flac",
             "sound_/fx/kart/crash.ogg",
+            "sound_/fx/kart/shock.ogg",
             "sound_/fx/kart/drift.ogg",
             "sound_/fx/kart/engine_common/motor.ogg",
             "sound_/fx/kart/engine_common/boosterStart.ogg",
@@ -1913,6 +1936,7 @@ mod tests {
             paths.boost.as_deref(),
             Some("sound_/fx/kart/engine_common/boosterStart.ogg")
         );
+        assert_eq!(paths.shock.as_deref(), Some(SHOCK_SOUND_PATH));
         assert_eq!(paths.collision.as_deref(), Some("sound_/fx/kart/crash.ogg"));
         assert_eq!(paths.reset.as_deref(), Some("sound_/fx/etc/reset.flac"));
         assert_eq!(
@@ -2175,6 +2199,41 @@ mod tests {
         frame.reset = false;
         frame.phase = 2;
         assert_eq!(director.frame(&frame), [AudioEvent::CountdownGo]);
+        assert!(director.frame(&frame).is_empty());
+    }
+
+    #[test]
+    fn landing_shock_uses_its_own_idle_voice_and_clamped_gain() {
+        let (mixer, samples) = rodio::mixer::mixer(1.try_into().unwrap(), 8000.try_into().unwrap());
+        let clip = SamplesBuffer::new(samples.channels(), samples.sample_rate(), vec![0.5; 8]);
+        let mut bank = AudioBank::default();
+        bank.clips.insert(ClipKind::Shock, clip.clone());
+        bank.clips.insert(ClipKind::Collision, clip);
+        let mut output = AudioOutput::new(mixer, None, bank);
+        let config = AudioConfig::default();
+        let mut director = AudioDirector::default();
+        let mut frame = AudioFrame {
+            phase: 2,
+            collision: 5.,
+            landing_strength: Some(0.),
+            ..Default::default()
+        };
+        for event in director.frame(&frame) {
+            output.play_event(&event, &config);
+        }
+        assert!(output.collision.is_some());
+        assert_eq!(output.shock.as_ref().unwrap().volume(), 0.1);
+        output.play_event(&AudioEvent::Landing { strength: 50. }, &config);
+        assert_eq!(output.shock.as_ref().unwrap().volume(), 0.1);
+        output.play_event(&AudioEvent::Retry, &config);
+        assert!(output.shock.is_none());
+        for (strength, gain) in [(12.5, 0.5), (50., 1.)] {
+            output.play_event(&AudioEvent::Landing { strength }, &config);
+            assert_eq!(output.shock.as_ref().unwrap().volume(), gain);
+            stop_player(&mut output.shock);
+        }
+        frame.landing_strength = None;
+        frame.collision = 0.;
         assert!(director.frame(&frame).is_empty());
     }
 

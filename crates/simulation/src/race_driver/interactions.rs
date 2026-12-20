@@ -547,6 +547,11 @@ impl<K: crate::app_runtime::Kernel> DriverKernel<'_, K> {
         }
         Ok(())
     }
+    pub fn map_press(&mut self, action: u32, time: f64) {
+        for item in &mut self.driver.maps {
+            item.press(action, time);
+        }
+    }
     pub fn map_authority(&mut self, enabled: bool, kind: Option<crate::track::MapItemKind>) {
         for item in &mut self.driver.maps {
             item.authority(enabled && kind.is_none_or(|kind| item.kind() == kind));
