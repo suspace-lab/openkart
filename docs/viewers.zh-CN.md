@@ -74,6 +74,11 @@ python3 examples/session_control.py "$OPENKART" --client "$PACK" --replay "$KSV"
 根据相邻位姿推算速度和转向。若缺少车辆或角色，可改用 `--view overview`
 查看全赛道和所选车手的位置标记。
 
+追尾回放按录像中的加速和漂移标记触发本地车辆特效。播放器每隔 25 毫秒采样一次，
+重建最近 1.5 秒的胎印和漂移粒子。轨迹没有车轮接地数据，胎印位置按车身姿态估算。
+回放省略刹车和碰撞特效。气球取自车手装备栏。若录像包含 OpenKart 扩展信息，
+还能读取首位车手的炫光、胎印贴图和尾焰装备。
+
 本机窗口可用 `openkart replay play FILE --client DIR` 或
 `openkart session --replay FILE --client DIR`。拖动底部进度条定位，
 空格暂停或恢复，左右键跳转五秒，上下键变速，Tab 切车手，Esc 关闭。

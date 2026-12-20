@@ -398,6 +398,7 @@ pub fn create(world: &mut World, view: u32, session: u32, rgba: bool) -> Result<
                 role: ViewRole::World,
                 scratch: UpdateScratch::default(),
                 race_fx: None,
+                recorded_fx: Vec::new(),
                 flag: None,
                 race_pose_revision: 0,
                 race_paused: false,

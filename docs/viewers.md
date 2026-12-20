@@ -83,6 +83,13 @@ local pack to assemble every recorded kart and rider. It derives speed and
 steering from successive poses. If a rider or kart is unavailable, use
 `--view overview` to see the selected rider's marker on the whole course.
 
+Chase playback uses recorded boost and drift flags to trigger the local
+kart's effects. It rebuilds the last 1.5 seconds of tire marks and drift
+particles on a fixed 25 ms grid. Marks follow the recorded pose because
+the trajectory lacks wheel contacts. Brake and impact effects are omitted.
+Balloon IDs come from the rider equipment. Optional OpenKart metadata can
+also select the first rider's aura, skid texture and exhaust.
+
 For a local window run `openkart replay play FILE --client DIR` or
 `openkart session --replay FILE --client DIR`. Drag the bottom timeline,
 press Space to pause or resume, Left/Right to seek five seconds, Up/Down to

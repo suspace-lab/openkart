@@ -1382,7 +1382,9 @@ pub fn scene_play(scene: u32, time: f64) -> Result<()> {
 pub fn kart_shadow(rect: [f64; 4], matrix: [f64; 16]) -> Result<Option<[f32; 12]>> {
     super::kart::substep::outer_frame::shadow(rect, matrix)
 }
-pub use super::kart::substep::drift_frame::{Drift, DriftParams, Timeline as DriftTimeline};
+pub use super::kart::substep::drift_frame::{
+    Drift, DriftParams, DriftPose, Timeline as DriftTimeline,
+};
 
 /// Shared KSV status packing. Motion requests retain f64 truncation and
 /// modulo-2^32 wrapping of encoded values; no f32 conversion occurs.

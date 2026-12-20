@@ -15,9 +15,9 @@ mod browser;
 #[cfg(not(target_arch = "wasm32"))]
 mod desktop_api;
 pub use desktop_api::{
-    display_camera, DriverActorOptions, DriverCoating, DriverDecoration,
-    DriverDecorationScene, DriverDecorationSlot, DriverLinkedCharacter, DriverPetModel, DriverPets,
-    HeadlessRaceHost, RolloutCheckpoint, RolloutFrame, SharedCourse,
+    display_camera, DriverActorOptions, DriverCoating, DriverDecoration, DriverDecorationScene,
+    DriverDecorationSlot, DriverLinkedCharacter, DriverPetModel, DriverPets, HeadlessRaceHost,
+    ReplayDriver, RolloutCheckpoint, RolloutFrame, SharedCourse,
 };
 #[cfg(not(target_arch = "wasm32"))]
 #[cfg(feature = "test-fixtures")]

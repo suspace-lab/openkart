@@ -612,20 +612,73 @@ impl DriftPlan {
             values.extend([f64::from(mesh.geometry), f64::from(mesh.draw)]);
         }
         values.push(boosters.len() as f64);
-        for row in boosters {
-            let node = actor_node(row.attachment).ok_or_else(|| {
-                RuntimeError::message("Race booster attachment missing from actor")
-            })?;
-            values.extend([
-                f64::from(row.source),
-                f64::from(row.kind),
-                f64::from(node),
-                f64::from(row.scene),
-                f64::from(row.flags),
-            ]);
-            values.extend(row.local);
-        }
+        append_boosters(&mut values, boosters, actor_node)?;
         Ok(values)
+    }
+}
+
+fn append_boosters(
+    values: &mut Vec<f64>,
+    boosters: &[BoosterSource],
+    actor_node: impl Fn(u16) -> Option<u32>,
+) -> Result<(), RuntimeError> {
+    for row in boosters {
+        let node = actor_node(row.attachment)
+            .ok_or_else(|| RuntimeError::message("Race booster attachment missing from actor"))?;
+        values.extend([
+            f64::from(row.source),
+            f64::from(row.kind),
+            f64::from(node),
+            f64::from(row.scene),
+            f64::from(row.flags),
+        ]);
+        values.extend(row.local);
+    }
+    Ok(())
+}
+
+impl RaceVehiclePlan {
+    /// Bind per-actor visual effects without requiring a live race or physics owner.
+    pub(crate) fn bind_replay(
+        &self,
+        renderer: &mut BevyRenderer,
+        view: u32,
+        actor: u32,
+        surfaces: &[EffectDraw],
+        boosters: &[BoosterSource],
+        actor_node: impl Fn(u16) -> Option<u32>,
+        stamps: &[f64],
+        offset: f64,
+    ) -> Result<(), RuntimeError> {
+        if self.drift.is_none() && boosters.is_empty() {
+            return Ok(());
+        }
+        let drift = self
+            .drift
+            .as_ref()
+            .map(|plan| {
+                let meshes = surfaces
+                    .try_into()
+                    .map_err(|_| RuntimeError::message("Missing replay drift surfaces"))?;
+                plan.binding(actor, meshes, &[], &actor_node)
+            })
+            .transpose()?;
+        let mut rows = Vec::new();
+        append_boosters(&mut rows, boosters, actor_node)?;
+        let mut world = renderer.main_world()?;
+        let actor = actor as usize;
+        let nodes = world_scene::actor(&world, view, actor)?.matrices.len();
+        world_scene::edit(&mut world, view, |model| {
+            crate::race_fx::RecordedFx::bind(
+                model,
+                actor,
+                nodes,
+                &rows,
+                drift.as_deref(),
+                stamps,
+                offset,
+            )
+        })
     }
 }
 

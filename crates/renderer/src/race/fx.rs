@@ -1,8 +1,10 @@
 //! Native attached booster timelines and bounded drift geometry consumers.
+mod recorded;
 use crate::world_animation::Controller;
 use crate::world_scene::{Animation, Draw, Geometry, Material, SceneInstance, Source, WorldMorph};
 use crate::world_scene::{AssetAccess, ModelParts, ModelRead};
 use openkart_simulation::app_runtime as core;
+pub(crate) use recorded::RecordedFx;
 /// Disjoint columns borrowed beside the resident Fx. No ownership transfer or
 /// replacement instance is needed for booster callbacks or partial failures.
 pub(crate) struct BoosterColumns<'a> {
@@ -50,11 +52,10 @@ impl Fx {
         self.timeline.boosters.iter().map(|b| (b.source, b.node, b.kind, b.head))
     }
 
-    pub fn parse(
+    fn parse_drift(
         model: &mut ModelParts<'_, impl AssetAccess>,
         values: &[f64],
-        actor_nodes: usize,
-    ) -> Result<Self, &'static str> {
+    ) -> Result<(core::Drift, [(usize, usize); 6], usize), &'static str> {
         if values.len() < 18
             || values.iter().any(|v| !v.is_finite())
             || ![1., 2.].contains(&values[4])
@@ -92,6 +93,23 @@ impl Fx {
             model.instance.geometries[g].indices.clear();
             model.instance.draws[d].count = 0;
         }
+        for &(_, draw) in &meshes {
+            model.instance.draws[draw].display_space_effect = true;
+        }
+        let drift = core::Drift::new(
+            core::number_word(values[0]),
+            sources,
+            values[3],
+            [values[1], values[2]],
+        );
+        Ok((drift, meshes, at))
+    }
+    pub fn parse(
+        model: &mut ModelParts<'_, impl AssetAccess>,
+        values: &[f64],
+        actor_nodes: usize,
+    ) -> Result<Self, &'static str> {
+        let (drift, meshes, mut at) = Self::parse_drift(model, values)?;
         let count = *values.get(at).ok_or("Native booster count")? as usize;
         at += 1;
         if count > MAX_BOOSTER_SOURCES || values.len() != at + count * 21 {
@@ -132,20 +150,12 @@ impl Fx {
                 local: row[5..21].try_into().unwrap(),
             });
         }
-        for &(_, draw) in &meshes {
-            model.instance.draws[draw].display_space_effect = true;
-        }
         crate::world_scene::mark_display_effect_sources(
             model.instance,
             boosters.iter().map(|booster| booster.source),
         );
         Ok(Self {
-            drift: core::Drift::new(
-                core::number_word(values[0]),
-                sources,
-                values[3],
-                [values[1], values[2]],
-            ),
+            drift,
             meshes,
             timeline: BoosterTimeline {
                 boosters,
@@ -207,24 +217,25 @@ impl Fx {
             true,
         )?;
         physics.advance(&mut fx.drift, time, *race_pose_revision, visible)?;
-        fx.publish_columns(columns.geometries, draws)
+        Self::publish_columns(&fx.drift, fx.meshes, columns.geometries, draws)
     }
     pub fn reset(&mut self) {
         self.drift.reset();
         self.timeline.reset();
     }
     fn publish_columns(
-        &self,
+        drift: &core::Drift,
+        meshes: [(usize, usize); 6],
         geometries: &mut [Geometry],
         draws: &mut [Draw],
     ) -> Result<(), &'static str> {
-        for (index, (geometry, draw)) in self.meshes.iter().copied().enumerate() {
+        for (index, (geometry, draw)) in meshes.iter().copied().enumerate() {
             let data = if index == 0 {
-                Some(&self.drift.skid)
-            } else if index == self.drift.mode as usize + 1 {
-                Some(&self.drift.trail)
-            } else if self.drift.mode > 0 && index == self.drift.mode as usize + 3 {
-                Some(&self.drift.second)
+                Some(&drift.skid)
+            } else if index == drift.mode as usize + 1 {
+                Some(&drift.trail)
+            } else if drift.mode > 0 && index == drift.mode as usize + 3 {
+                Some(&drift.second)
             } else {
                 None
             };
@@ -447,6 +458,35 @@ impl BoosterTimeline {
         team: bool,
         driving: bool,
     ) -> Result<(), &'static str> {
+        self.prepare_at(
+            columns,
+            scenes,
+            [time; 2],
+            [false; 2],
+            core::DriftTimeline {
+                state,
+                mode,
+                exceed,
+                team,
+            },
+            driving,
+        )
+    }
+
+    fn prepare_at(
+        &mut self,
+        columns: &mut BoosterColumns<'_>,
+        scenes: &mut crate::world_scene::preparation::Scenes<'_, '_, '_>,
+        [boost_time, exceed_time]: [u32; 2],
+        [boost_edge, exceed_edge]: [bool; 2],
+        core::DriftTimeline {
+            state,
+            mode,
+            exceed,
+            team,
+        }: core::DriftTimeline,
+        driving: bool,
+    ) -> Result<(), &'static str> {
         let changed = state != self.state;
         let old_exceed = self.exceed;
         let next_visual = if mode == 3 && state == 10 {
@@ -457,7 +497,7 @@ impl BoosterTimeline {
             0
         };
         let entering_idle = next_visual == 1 && self.mode != 1;
-        let restart = changed || entering_idle;
+        let restart = changed || entering_idle || boost_edge;
         if restart {
             self.visual = next_visual;
             self.team = team && self.has_team;
@@ -482,7 +522,11 @@ impl BoosterTimeline {
             source.visible = active && actor.visible[b.node];
             source.sample_hidden = active;
             source.sample_hidden_callbacks = active;
-            let reset = if b.kind == 7 { !old_exceed } else { restart };
+            let reset = if b.kind == 7 {
+                !old_exceed || exceed_edge
+            } else {
+                restart
+            };
             if active && reset {
                 crate::world_scene::restart_source_columns(
                     columns.sources,
@@ -493,7 +537,7 @@ impl BoosterTimeline {
                     columns.morphs,
                     scenes,
                     b.source,
-                    time,
+                    if b.kind == 7 { exceed_time } else { boost_time },
                 )?;
             }
         }

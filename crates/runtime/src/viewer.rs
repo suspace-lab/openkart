@@ -281,6 +281,11 @@ impl Viewer {
                 self.gpu
                     .map_command(self.scene.view, 0, 0., 0.)
                     .map_err(|e| e.to_string())?;
+                if self.scene.is_chase() {
+                    self.gpu
+                        .start_race_decorations(self.scene.view, true)
+                        .map_err(|e| e.to_string())?;
+                }
                 self.prepared = None;
                 self.revision = clock.revision;
                 self.drag = None;

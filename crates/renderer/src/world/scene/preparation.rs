@@ -445,6 +445,8 @@ impl Preparation<'_, '_> {
             events_owner::after_actors(model, scenes).map_err(error)?;
             attached_owner::after_actors(model, scenes).map_err(error)?;
             flag_owner::after_actors(model, scenes, time as u32).map_err(error)?;
+            crate::race_fx::RecordedFx::prepare(model.instance, scenes, time as u32)
+                .map_err(error)?;
             participants_owner::prepare_timelines(model.instance, scenes, time as u32)
                 .map_err(error)?;
             Ok(())
@@ -603,6 +605,10 @@ impl ActorPreparation<'_, '_> {
         self.publications.mark(entity, domains);
         #[cfg(feature = "diagnostics")]
         let _trace = crate::diagnostics::span(21);
+        for fx in &instance.recorded_fx {
+            fx.warm_kart(&instance.actors, &mut self.actors, time as u32)
+                .map_err(error)?;
+        }
         let result = actor_rows(
             &mut instance,
             packet.viewport,
