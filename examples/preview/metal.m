@@ -60,6 +60,11 @@ static bool receiveFrame(mach_port_t port, pid_t pid, id<MTLCommandQueue> queue,
     CFRelease(surface);
     if (!texture) { releaseFrame(reply, f); return false; }
 
+    if (!layer) {
+        // Import and validate only. A displaying owner defers release to GPU completion.
+        releaseFrame(reply, f);
+        return true;
+    }
     CGSize size = CGSizeMake(f.width, f.height);
     if (!CGSizeEqualToSize(size, layer.drawableSize)) layer.drawableSize = size;
     id<CAMetalDrawable> drawable = [layer nextDrawable];
@@ -78,6 +83,38 @@ static bool receiveFrame(mach_port_t port, pid_t pid, id<MTLCommandQueue> queue,
     return true;
 }
 
+static mach_port_t listenForFrames(NSString *endpoint) {
+    mach_port_t port;
+    name_t service;
+    if (![endpoint getCString:service maxLength:sizeof(service) encoding:NSASCIIStringEncoding]) return MACH_PORT_NULL;
+    // This standalone example runs outside the App Sandbox. A packaged
+    // launcher can instead arrange a launchd-managed receive right.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    if (mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &port) ||
+        mach_port_insert_right(mach_task_self(), port, port, MACH_MSG_TYPE_MAKE_SEND) ||
+        bootstrap_register(bootstrap_port, service, port)) return MACH_PORT_NULL;
+#pragma clang diagnostic pop
+
+    return port;
+}
+
+#ifdef HOSTED
+// A single consumer for the Python smoke test. No NSApplication or window.
+static id<MTLCommandQueue> hostQueue;
+unsigned host_open(const char *name) {
+    @autoreleasepool {
+        hostQueue = [MTLCreateSystemDefaultDevice() newCommandQueue];
+        return hostQueue ? listenForFrames([NSString stringWithUTF8String:name]) : 0;
+    }
+}
+int host_receive(unsigned port, int pid) {
+    static uint64_t last;
+    @autoreleasepool {
+        return receiveFrame(port, pid, hostQueue, nil, &last);
+    }
+}
+#else
 int main(int argc, const char **argv) {
     @autoreleasepool {
         if (argc < 2) { fprintf(stderr, "Usage: preview OPENKART [run flags...]\n"); return 2; }
@@ -101,18 +138,8 @@ int main(int argc, const char **argv) {
 
         NSString *suffix = [NSUUID.UUID.UUIDString stringByReplacingOccurrencesOfString:@"-" withString:@""];
         NSString *endpoint = [@"org.openkart.preview." stringByAppendingString:suffix];
-        mach_port_t port;
-        name_t service;
-        if (![endpoint getCString:service maxLength:sizeof(service) encoding:NSASCIIStringEncoding]) return 4;
-        // This standalone example runs outside the App Sandbox. A packaged
-        // launcher can instead arrange a launchd-managed receive right.
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wdeprecated-declarations"
-        if (mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &port) ||
-            mach_port_insert_right(mach_task_self(), port, port, MACH_MSG_TYPE_MAKE_SEND) ||
-            bootstrap_register(bootstrap_port, service, port)) return 4;
-#pragma clang diagnostic pop
-
+        mach_port_t port = listenForFrames(endpoint);
+        if (!port) return 4;
         NSTask *child = [[NSTask alloc] init];
         child.executableURL = [NSURL fileURLWithPath:[NSString stringWithUTF8String:argv[1]]];
         NSMutableArray *args = [NSMutableArray arrayWithObjects:@"session", @"--preview-v1", endpoint, nil];
@@ -148,3 +175,4 @@ int main(int argc, const char **argv) {
     }
     return 0;
 }
+#endif

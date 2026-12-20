@@ -107,7 +107,7 @@ openkart schema --protocol openkart.wheels/1 --json
 [Unix 示例](../examples/session_control.py) 启动窗口、短按油门、暂停再退出。
 运行 `python3 examples/session_control.py "$OPENKART" --config "$CONFIG"`。
 事件管道始终单向。启用事件后可用 `--control-v1 ENDPOINT`，再用
-`--input-v1 ENDPOINT` 授予独占驾驶权。两者仅适用于实时窗口。
+`--input-v1 ENDPOINT` 授予独占驾驶权。[无窗托管比赛](viewers.zh-CN.md)要求同时提供这两个端点。复盘与展厅禁止驾驶输入。
 分别传入 Unix 无名阻塞式流 socketpair 的文件描述符或 Windows 本机私有双向消息
 管道的客户端句柄，均用十进制。Windows 启动器应只允许当前用户、拒绝远程客户端，
 每条消息发一行。不可复用标准流、预览确认或事件端点。限制子进程继承范围，

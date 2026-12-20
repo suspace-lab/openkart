@@ -42,14 +42,18 @@ openkart api race simulate --client DIR --input <FILE|-> --ticks N
 openkart api race capture --client DIR --input <FILE|-> --screenshot ABS
 openkart api share encode --input <FILE|->
 openkart api share decode --input <FILE|->
+openkart api render preview --client DIR --region REGION --kind kart|character|track --id ID [--kart-item-id ROW] --size WxH --output ABS.png
+openkart replay play FILE --client DIR [--region REGION] [--at-ms N] [--rate R]
+openkart session --replay FILE --client DIR [--region REGION]
 openkart api replay inspect --file FILE
 openkart api replay sample --file FILE --at-ms N [--rider INDEX]
 openkart --help
 openkart --version
 ```
 
-A session needs an [event pipe](session.md), a [GPU preview endpoint](preview.md)
-or both. The preview requires a window. Each output uses its own transport.
+A race session needs an [event pipe](session.md), a [GPU preview endpoint](preview.md)
+or both. Each output uses its own transport. See [viewers](viewers.md) for
+windowless hosted races, the garage, single PNGs and read-only replay.
 Desktop control requires events and defaults records to `off`. External
 driving requires control. See [session channels](session.md#desktop-control-and-input).
 Session accepts the same race options as `run` except `--screenshot` and `--plan`.
@@ -315,6 +319,7 @@ openkart run --headless --ticks 300 --track YOUR_TRACK
 | `--speed <GRADE>` | `auto`, `standard`, `s0`, `s1`, `s2`, `s3`, `s4`, `s5`, `infinite`, `s8`, `rookie`, `beginner`, `l3`, `l2`, `l1`, `pro` (case-insensitive) | Config `defaults.speed`, else `standard` for modern packs or `l1` for classic packs | Speed grade. Modern packs expose `standard`, `s0`–`s5`, `infinite`, `s8` (`cn` channel); classic packs expose `rookie`, `beginner`, `l3`, `l2`, `l1`, `pro` (region-aware: `kr-retro` for Korean packs, `cn-retro` otherwise; P872 selectors `beginner`, `l3`, `l2`, `l1` can use a local stock table). |
 | `--mode <MODE>` | `time-attack`, `infinite-boost` (case-insensitive; `speed-solo`, `speed-team`, `item-solo`, `item-team`, RP, and item/bokbulbok modes are currently rejected as unimplemented) | Config `defaults.mode`, else `time-attack` | Race mode. |
 | `--ghost <VALUE>` | `off`, `best`, or a KSV path | Config `defaults.ghost`, else `off` | Selects playback. `off` still permits eligible local PB reads and writes. `best` requires local access. An explicit KSV challenge reads only the supplied replay and never saves a PB. |
+| `--record FILE` | New KSV | off | Save the first completed live episode independently of PB eligibility. See [recording](viewers.md#recording). |
 | `--records` | `local` or `off` | Desktop run and observer sessions use `local`. Control, headless and screenshot use `off`. | `off` skips all local PB access and rejects `--ghost best`. Scripts and captures can explicitly opt into read-only `local` access. |
 | `--records-dir <DIR>` | Directory | `OPENKART_GHOST_DIR`, then the user ghost directory | Explicit storage root. Does not enable records by itself. |
 | `--controls <PROFILE>` | Named profile from `controls.profiles` | Config `controls.active`, else `default` | Select a control profile for this run. |

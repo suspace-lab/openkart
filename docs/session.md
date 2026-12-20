@@ -163,8 +163,7 @@ writer budgets 512 KiB per wall second for ordinary extra samples. Read
 The [Unix example](../examples/session_control.py) starts a window, taps the
 throttle, pauses and exits. Run `python3 examples/session_control.py "$OPENKART" --config "$CONFIG"`.
 The event pipe stays one-way. Pass `--control-v1 ENDPOINT` with events, then
-optionally `--input-v1 ENDPOINT` for exclusive external driving. Both require
-a real-time window. Use distinct inherited decimal descriptors for unnamed
+optionally `--input-v1 ENDPOINT` for exclusive external driving. For [hosted races](viewers.md) both channels are mandatory. Viewers reject driving input. Use distinct inherited decimal descriptors for unnamed
 blocking Unix stream socket pairs, or decimal client handles for private local
 Windows duplex message pipes. On Windows restrict the ACL to the current
 user, reject remote clients and send one line per message. Never reuse standard

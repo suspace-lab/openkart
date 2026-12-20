@@ -2,6 +2,8 @@
 
 [English](preview.md) · [事件管道](session.zh-CN.md) · [消息头](../examples/preview/openkart_preview.h) · [Metal 接收端](../examples/preview/metal.m) · [Vulkan 接收端](../examples/preview/vulkan.c) · [DX12 接收端](../examples/preview/windows/src/main.rs)
 
+无游戏窗口直接渲染请看[托管模式与预览](viewers.zh-CN.md)。以下介绍保留游戏窗口的镜像模式。
+
 想在启动器里嵌入正在玩的比赛时，启动一次 `session`，在自己的窗口里显示游戏提供的 GPU 纹理。画面含 HUD，和游戏窗口使用同一个最终画面合成步骤。游戏把结果另绘到独立纹理，完成后才通知接收端。每帧需要一次额外的 GPU 绘制，无需逐帧读回 CPU 或编码。Linux 在同一次提交中额外执行一次 GPU 复制，隔离共享分配与内部纹理池。原游戏窗口仍然存在，键盘焦点和输入归它管理。
 
 ## 先运行示例

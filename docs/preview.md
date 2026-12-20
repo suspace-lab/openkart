@@ -2,6 +2,8 @@
 
 [简体中文](preview.zh-CN.md) · [Events](session.md) · [Wire header](../examples/preview/openkart_preview.h) · [Metal viewer](../examples/preview/metal.m) · [Vulkan viewer](../examples/preview/vulkan.c) · [DX12 viewer](../examples/preview/windows/src/main.rs)
 
+For direct rendering without a game window, see [hosted sessions and viewers](viewers.md). The following mirror mode keeps the game window.
+
 Embed the current desktop race and HUD in a launcher. The renderer repeats its
 final presentation pass into a dedicated GPU texture, then signals availability
 after GPU completion. This adds a GPU draw without mapping frames to CPU memory
@@ -40,8 +42,7 @@ running. Use the event stream alone to avoid allocating any preview textures.
    A listed backend is a build candidate. The first delivered frame confirms
    runtime support. The desktop candidates are `metalIOSurface` on macOS,
    `dx12SharedHandle` on Windows and `vulkanOpaqueFd` on Linux. Windows prefers
-   DX12 for preview. If only Vulkan runs there, use events alone. A preview
-   requires a desktop window.
+   DX12 for preview. If only Vulkan runs there, use events alone. Fixed-tick `--headless` has no GPU preview.
 2. Create one private endpoint per child and launch
    `openkart session --preview-v1 ENDPOINT [run options]`. Optionally add
    `--events-v1 PIPE` on a separate endpoint. Use null stdin and concurrently
