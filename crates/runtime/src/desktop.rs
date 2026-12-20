@@ -460,7 +460,6 @@ impl CaptureScript {
 
 fn race_pause(
     session: &mut NativeSession<BevyRenderer>,
-    ghost: &mut Option<BestRecorder>,
     now: f64,
     intent: PauseIntent,
 ) -> Result<Option<PauseCommand>, String> {
@@ -471,12 +470,6 @@ fn race_pause(
     match command {
         Some(PauseCommand::Pause | PauseCommand::Resume) => session.toggle_menu_pause(now)?,
         Some(PauseCommand::CancelInput) => session.cancel_inputs(),
-        Some(PauseCommand::Retry) => {
-            if let Some(ghost) = ghost {
-                ghost.cancel(session);
-            }
-            session.restart(now)?;
-        }
         _ => {}
     }
     Ok(command)
@@ -763,12 +756,7 @@ impl Desktop {
         let Some(session) = self.session.as_mut() else {
             return Ok(None);
         };
-        let command = race_pause(
-            session,
-            &mut self.ghost_recorder,
-            self.clock.sim_ms(),
-            intent,
-        )?;
+        let command = race_pause(session, self.clock.sim_ms(), intent)?;
         if command.is_some() {
             self.input.clear();
             self.pause_pointer.press(None);
@@ -776,13 +764,7 @@ impl Desktop {
             self.pause_key = None;
             self.set_pause_ui_interaction(None, None, None);
             if command == Some(PauseCommand::Retry) {
-                self.audio_reset_pending = true;
-                self.settlement_complete = false;
-                if let (Some(session), Some(world)) = (self.session.as_mut(), self.world.as_mut()) {
-                    world
-                        .reset_race_presentation(&mut session.engine)
-                        .map_err(|error| error.to_string())?;
-                }
+                self.restart_race()?;
                 self.send_display(RaceDisplayEvent::RaceRestarted);
             }
             if let Some(window) = &self.window {
@@ -825,12 +807,7 @@ impl Desktop {
         }
         if update.suspend_input {
             if let Some(session) = self.session.as_mut() {
-                let command = race_pause(
-                    session,
-                    &mut self.ghost_recorder,
-                    self.clock.sim_ms(),
-                    PauseIntent::Suspend,
-                )?;
+                let command = race_pause(session, self.clock.sim_ms(), PauseIntent::Suspend)?;
                 if self.capture_script.ticks > 0 {
                     eprintln!(
                         "capture activity command={command:?} phase={} race_ms={}",
@@ -1004,7 +981,7 @@ impl Desktop {
         let world = WorldScene::load(
             renderer,
             client,
-            visuals,
+            &visuals,
             &boot,
             self.video,
             self.screenshot.is_some(),
@@ -1012,6 +989,9 @@ impl Desktop {
             &track_textures,
         )?;
 
+        if self.race.as_ref().expect("race is loaded").refresh_best {
+            self.assets = Some(visuals);
+        }
         Ok((boot, world, ghost_recorder))
     }
 
@@ -1183,9 +1163,36 @@ impl Desktop {
         )
     }
 
-    fn replay_after_results(&mut self) -> Result<Option<Outcome>, String> {
+    fn restart_race(&mut self) -> Result<(), String> {
+        // The simulation spawn, recorder slot, actors, route owners and HUD are
+        // built together. Retire them together when the stored replay changes.
+        if self
+            .race
+            .as_mut()
+            .ok_or("Missing race")?
+            .refresh_best_for_retry()
+        {
+            let client = self.client.take().ok_or("Missing race client")?;
+            self.release_candidate();
+            let renderer = self.entry_renderer.take().ok_or("Missing race renderer")?;
+            self.load_candidate(renderer, client)?;
+        }
         let session = self.session.as_mut().ok_or("Missing race session")?;
+        if let Some(recorder) = &mut self.ghost_recorder {
+            recorder.cancel(session);
+        }
         session.restart(self.clock.sim_ms())?;
+        if let Some(world) = &mut self.world {
+            world.reset_race_presentation(&mut session.engine)?;
+        }
+        self.audio_reset_pending = true;
+        self.settlement_complete = false;
+        Ok(())
+    }
+
+    fn replay_after_results(&mut self) -> Result<Option<Outcome>, String> {
+        self.restart_race()?;
+        let session = self.session.as_mut().ok_or("Missing race session")?;
         session
             .engine
             .race_lifecycle_command(
@@ -1201,15 +1208,8 @@ impl Desktop {
                 )],
             )
             .map_err(|err| err.to_string())?;
-        if let Some(world) = &mut self.world {
-            world
-                .reset_race_presentation(&mut session.engine)
-                .map_err(|err| err.to_string())?;
-        }
         self.input.clear();
         self.pause_pointer.press(None);
-        self.audio_reset_pending = true;
-        self.settlement_complete = false;
         self.ticks = 0;
         self.race.as_mut().expect("race is loaded").new_record = false;
         self.send_display(RaceDisplayEvent::RaceRestarted);
@@ -1557,12 +1557,7 @@ impl Desktop {
                     let event = RaceDisplayEvent::FocusChanged { focused };
                     let update = display_event(&mut self.display, event, diagnostics);
                     let command = if update.suspend_input {
-                        race_pause(
-                            session,
-                            &mut self.ghost_recorder,
-                            sim_ms,
-                            PauseIntent::Suspend,
-                        )?
+                        race_pause(session, sim_ms, PauseIntent::Suspend)?
                     } else {
                         None
                     };
@@ -1576,19 +1571,14 @@ impl Desktop {
                     .pause
                     .is_some_and(|(start, end)| tick == start || tick == end);
                 if pause_edge {
-                    race_pause(
-                        session,
-                        &mut self.ghost_recorder,
-                        sim_ms,
-                        PauseIntent::Toggle,
-                    )?;
+                    race_pause(session, sim_ms, PauseIntent::Toggle)?;
                 }
                 if let Some((_, xy)) = script.pause_click.filter(|&(at, _)| at == tick) {
                     let hit = world.pause_hit(&mut session.engine, xy)?;
                     self.pause_pointer.press(hit);
                     let intent = self.pause_pointer.release(hit);
                     let command = if let Some(intent) = intent {
-                        race_pause(session, &mut self.ghost_recorder, sim_ms, intent)?
+                        race_pause(session, sim_ms, intent)?
                     } else {
                         None
                     };
@@ -1599,11 +1589,7 @@ impl Desktop {
                         return Ok(Some(Outcome::Quit));
                     }
                     if command == Some(PauseCommand::Retry) {
-                        self.audio_reset_pending = true;
-                        self.settlement_complete = false;
-                        world
-                            .reset_race_presentation(&mut session.engine)
-                            .map_err(|error| error.to_string())?;
+                        self.restart_race()?;
                         self.send_display(RaceDisplayEvent::RaceRestarted);
                         return Ok(None);
                     }
