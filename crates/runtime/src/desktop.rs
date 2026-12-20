@@ -1,7 +1,7 @@
 //! Minimal native desktop platform shell: winit window, keyboard edge
 //! routing, and swapchain present driving the shared `NativeSession` and
 //! `WorldScene` over `BevyRenderer`.
-use super::{DesktopOptions, Outcome, Race, Summary, TICK_MS};
+use super::{session::Observer, DesktopOptions, Outcome, Race, Summary, TICK_MS};
 use crate::{
     assets::Client,
     host::{
@@ -75,6 +75,7 @@ pub(super) fn run_with_loader<F>(
     loader: F,
     options: DesktopOptions,
     screenshot: Option<PathBuf>,
+    observer: Option<Observer>,
 ) -> Result<Summary, String>
 where
     F: FnOnce(&mut dyn FnMut(&str)) -> Result<Race, String> + Send + 'static,
@@ -93,6 +94,7 @@ where
         let _ = sender.send(LoadingMessage::Ready(result));
     });
     let mut app = Desktop::new(None, options, screenshot, Some(receiver))?;
+    app.observer = observer;
     app.set_loading_status(crate::loading_text::get("reading_pack"));
     run_app(app)
 }
@@ -221,6 +223,7 @@ impl DesktopInput {
 }
 
 struct Desktop {
+    observer: Option<Observer>,
     race: Option<Race>,
     loading_events: Option<mpsc::Receiver<LoadingMessage>>,
     assets: Option<super::VisualAssets>,
@@ -464,7 +467,26 @@ impl CaptureScript {
     }
 }
 
+fn advance_observed(
+    session: &mut NativeSession<BevyRenderer>,
+    observer: &mut Option<Observer>,
+    sim_ms: f64,
+    edges: &[TimedInputEdge],
+) -> Result<(), String> {
+    session.advance_timed(sim_ms, edges)?;
+    if let Some(observer) = observer {
+        observer.advance(
+            session,
+            sim_ms,
+            edges.iter().map(|edge| (edge.action, edge.down)),
+            false,
+        );
+    }
+    Ok(())
+}
+
 fn race_pause(
+    observer: &mut Option<Observer>,
     session: &mut NativeSession<BevyRenderer>,
     now: f64,
     intent: PauseIntent,
@@ -477,6 +499,14 @@ fn race_pause(
         Some(PauseCommand::Pause | PauseCommand::Resume) => session.toggle_menu_pause(now)?,
         Some(PauseCommand::CancelInput) => session.cancel_inputs(),
         _ => {}
+    }
+    if let Some(observer) = observer {
+        match command {
+            Some(PauseCommand::Pause) => observer.pause(true),
+            Some(PauseCommand::Resume) => observer.pause(false),
+            Some(PauseCommand::CancelInput) => observer.clear_input(),
+            _ => {}
+        }
     }
     Ok(command)
 }
@@ -598,6 +628,7 @@ impl Desktop {
             display.with_result_confirmation()
         };
         Ok(Self {
+            observer: None,
             race,
             loading_events,
             assets,
@@ -766,7 +797,7 @@ impl Desktop {
         let Some(session) = self.session.as_mut() else {
             return Ok(None);
         };
-        let command = race_pause(session, self.clock.sim_ms(), intent)?;
+        let command = race_pause(&mut self.observer, session, self.clock.sim_ms(), intent)?;
         if command.is_some() {
             self.input.clear();
             self.pause_pointer.press(None);
@@ -798,6 +829,9 @@ impl Desktop {
             .ok_or("Race session is unavailable")?
             .request_reset(self.clock.sim_ms())?;
         if accepted {
+            if let Some(observer) = &mut self.observer {
+                observer.reset();
+            }
             self.audio_reset_pending = true;
             if let Some(window) = &self.window {
                 window.request_redraw();
@@ -817,7 +851,12 @@ impl Desktop {
         }
         if update.suspend_input {
             if let Some(session) = self.session.as_mut() {
-                let command = race_pause(session, self.clock.sim_ms(), PauseIntent::Suspend)?;
+                let command = race_pause(
+                    &mut self.observer,
+                    session,
+                    self.clock.sim_ms(),
+                    PauseIntent::Suspend,
+                )?;
                 if self.capture_script.ticks > 0 {
                     eprintln!(
                         "capture activity command={command:?} phase={} race_ms={}",
@@ -1244,6 +1283,9 @@ impl Desktop {
         }
         self.audio_reset_pending = true;
         self.settlement_complete = false;
+        if let Some(observer) = &mut self.observer {
+            observer.retry();
+        }
         Ok(())
     }
 
@@ -1548,7 +1590,11 @@ impl Desktop {
 
         if draw_clock == FixedRaceDraw::Prime {
             let sim_ms = self.clock.sim_ms();
-            let primed = session.advance(sim_ms, &[])?;
+            session.advance(sim_ms, &[])?;
+            if let Some(observer) = &mut self.observer {
+                observer.advance(session, sim_ms, std::iter::empty(), false);
+            }
+            let primed = &session.last;
             if diagnostics {
                 eprintln!(
                     "capture race display prime tick={} sim_ms={sim_ms} race_ms={} phase={} generation={}",
@@ -1614,7 +1660,7 @@ impl Desktop {
                     let event = RaceDisplayEvent::FocusChanged { focused };
                     let update = display_event(&mut self.display, event, diagnostics);
                     let command = if update.suspend_input {
-                        race_pause(session, sim_ms, PauseIntent::Suspend)?
+                        race_pause(&mut self.observer, session, sim_ms, PauseIntent::Suspend)?
                     } else {
                         None
                     };
@@ -1628,14 +1674,14 @@ impl Desktop {
                     .pause
                     .is_some_and(|(start, end)| tick == start || tick == end);
                 if pause_edge {
-                    race_pause(session, sim_ms, PauseIntent::Toggle)?;
+                    race_pause(&mut self.observer, session, sim_ms, PauseIntent::Toggle)?;
                 }
                 if let Some((_, xy)) = script.pause_click.filter(|&(at, _)| at == tick) {
                     let hit = world.pause_hit(&mut session.engine, xy)?;
                     self.pause_pointer.press(hit);
                     let intent = self.pause_pointer.release(hit);
                     let command = if let Some(intent) = intent {
-                        race_pause(session, sim_ms, intent)?
+                        race_pause(&mut self.observer, session, sim_ms, intent)?
                     } else {
                         None
                     };
@@ -1687,7 +1733,7 @@ impl Desktop {
                         placement.section, placement.pose
                     );
                 }
-                session.advance_timed(sim_ms, &edges)?;
+                advance_observed(session, &mut self.observer, sim_ms, &edges)?;
                 let impact = session.audio_frame(
                     self.race.as_ref().expect("race is loaded").laps,
                     false,
@@ -1698,8 +1744,10 @@ impl Desktop {
                     finish_picture_at = Some(tick + 20);
                 }
                 let reset = script.reset_tick == Some(tick);
-                if reset {
-                    session.request_reset(sim_ms)?;
+                if reset && session.request_reset(sim_ms)? {
+                    if let Some(observer) = &mut self.observer {
+                        observer.reset();
+                    }
                 }
                 if script.audio {
                     if let Some(audio) = self.audio.as_mut().filter(|audio| audio.has_output()) {
@@ -1800,13 +1848,14 @@ impl Desktop {
         } else if let Some(sim_ms) = self.clock.accumulate(elapsed_ms) {
             let edges = self.input.take_edges_through(sim_ms);
             self.ticks += 1;
-            session.advance_timed(sim_ms, &edges)?;
+            advance_observed(session, &mut self.observer, sim_ms, &edges)?;
             if session.last.finished {
                 self.display.stage_finish_event();
             }
         } else if self.input.has_pending_edges() || session.has_pending_cancel() {
             let edges = self.input.take_edges_through(self.clock.sim_ms());
-            session.advance_timed(self.clock.sim_ms(), &edges)?;
+            let sim_ms = self.clock.sim_ms();
+            advance_observed(session, &mut self.observer, sim_ms, &edges)?;
             if session.last.finished {
                 self.display.stage_finish_event();
             }

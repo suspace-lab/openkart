@@ -8,6 +8,7 @@ race or a deterministic headless run.
 ## Synopsis
 
 ```text
+openkart [--config <PATH>] session --events-v1 <PIPE> [--events-scope lifecycle|drive] [OPTIONS]
 openkart [--config <PATH>] run [OPTIONS]
 openkart [--config <PATH>] [OPTIONS]                  # shorthand for `run`
 openkart [--config <PATH>] list <tracks|karts|characters|skid-marks|exhausts|tail-lights|wraps|equipment> [OPTIONS]
@@ -33,6 +34,8 @@ openkart api profile patch --profile <FILE> --input <FILE|-> [--if-revision <REV
 openkart --help
 openkart --version
 ```
+
+See [local race events](session.md) for inherited pipes and the standalone launcher example.
 
 For player commands, `--config <PATH>` is a global option and may appear before or after a
 subcommand. `openkart` with no arguments prints help and exits with the clap

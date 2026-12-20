@@ -54,10 +54,11 @@ jobs:
         run: |
           set -euo pipefail
           name="openkart-${GITHUB_REF_NAME}-${{ matrix.target }}"
-          mkdir -p "dist/$name/docs"
+          mkdir -p "dist/$name/docs" "dist/$name/examples"
           cp "target/${{ matrix.target }}/release/openkart" "dist/$name/openkart"
           cp README.md LICENSE-MIT LICENSE-APACHE THIRD-PARTY-NOTICES.md "dist/$name/"
-          cp docs/p872-stock.md "dist/$name/docs/"
+          cp docs/p872-stock.md docs/session.md docs/session.zh-CN.md "dist/$name/docs/"
+          cp examples/session.py "dist/$name/examples/"
           cp crates/renderer/vendor/bevy-fxaa/LICENSE-MIT "dist/$name/LICENSE-bevy-MIT"
           cp crates/renderer/vendor/bevy-fxaa/LICENSE-APACHE "dist/$name/LICENSE-bevy-APACHE"
           cp crates/renderer/vendor/zlib-1.3.2/LICENSE "dist/$name/LICENSE-zlib"
@@ -68,10 +69,11 @@ jobs:
         shell: pwsh
         run: |
           $name = "openkart-${env:GITHUB_REF_NAME}-${{ matrix.target }}"
-          New-Item -ItemType Directory -Force -Path "dist/$name/docs" | Out-Null
+          New-Item -ItemType Directory -Force -Path "dist/$name/docs","dist/$name/examples" | Out-Null
           Copy-Item "target/${{ matrix.target }}/release/openkart.exe" "dist/$name/openkart.exe"
           Copy-Item "README.md","LICENSE-MIT","LICENSE-APACHE","THIRD-PARTY-NOTICES.md" "dist/$name/"
-          Copy-Item "docs/p872-stock.md" "dist/$name/docs/"
+          Copy-Item "docs/p872-stock.md","docs/session.md","docs/session.zh-CN.md" "dist/$name/docs/"
+          Copy-Item "examples/session.py" "dist/$name/examples/"
           Copy-Item "crates/renderer/vendor/bevy-fxaa/LICENSE-MIT" "dist/$name/LICENSE-bevy-MIT"
           Copy-Item "crates/renderer/vendor/bevy-fxaa/LICENSE-APACHE" "dist/$name/LICENSE-bevy-APACHE"
           Copy-Item "crates/renderer/vendor/zlib-1.3.2/LICENSE" "dist/$name/LICENSE-zlib"

@@ -126,7 +126,7 @@ impl Trainer {
                     return Err("repeat must be positive".into());
                 }
                 for (action, &mask) in self.actions.iter_mut().zip(masks) {
-                    *action = decode(mask);
+                    *action = Action::from_mask(mask);
                 }
                 match &mut self.backend {
                     Backend::One(e, _) => {
@@ -163,15 +163,7 @@ impl Trainer {
             self.visit(|i, row, s| {
                 let dst = &mut output[i * (WIDTH + 7)..][..WIDTH + 7];
                 dst[..WIDTH].copy_from_slice(row);
-                dst[WIDTH..].copy_from_slice(&[
-                    s.advanced as _,
-                    s.ticks as _,
-                    s.collisions as _,
-                    s.drift_starts as _,
-                    s.terminated.into(),
-                    s.truncated.into(),
-                    s.finish_ms.unwrap_or_default() as _,
-                ]);
+                dst[WIDTH..].copy_from_slice(&s.row());
             });
             return Ok(());
         }
@@ -210,19 +202,6 @@ impl Trainer {
             next.copy_from_slice(last);
         }
         Ok(())
-    }
-}
-
-fn decode(m: u8) -> Action {
-    Action {
-        forward: m & 1 != 0,
-        brake: m & 2 != 0,
-        left: m & 4 != 0,
-        right: m & 8 != 0,
-        drift: m & 16 != 0,
-        boost: m & 32 != 0,
-        instant_boost: m & 64 != 0,
-        swap: m & 128 != 0,
     }
 }
 

@@ -1002,6 +1002,46 @@ impl Default for HeadlessRaceHost {
     }
 }
 
+fn sample_route<const N: usize>(
+    world: &mut World,
+    session: u32,
+    distances: [f64; N],
+) -> Result<[Option<[f64; 3]>; N], RuntimeError> {
+    crate::simulation::validate(world, session)?;
+    Ok(openkart_simulation::app_runtime::with_route(
+        world,
+        |route| {
+            let mut points = [None; N];
+            for (point, distance) in points.iter_mut().zip(distances) {
+                if !distance.is_finite() || distance < 0. {
+                    return Err("Invalid lookahead distance");
+                }
+                *point = route
+                    .sample_ahead(0, distance, 0)?
+                    .map(|p| [p[0], p[1], p[2]]);
+            }
+            Ok(points)
+        },
+    )?)
+}
+
+impl BevyRenderer {
+    /// Read the same counters as a CPU rollout without draining audio events.
+    pub fn driving_events(&self, session: u32) -> Result<(bool, u32), RuntimeError> {
+        let mut world = self.main_world()?;
+        crate::simulation::validate(&world, session)?;
+        Ok(crate::physics_observation::driving_events(&mut world)?)
+    }
+
+    pub fn sample_ahead<const N: usize>(
+        &self,
+        session: u32,
+        distances: [f64; N],
+    ) -> Result<[Option<[f64; 3]>; N], RuntimeError> {
+        sample_route(&mut *self.main_world()?, session, distances)
+    }
+}
+
 impl HeadlessRaceHost {
     /// Read drift and the race crash counter without acknowledging audio.
     pub fn driving_events(&mut self, session: u32) -> Result<(bool, u32), RuntimeError> {
@@ -1015,22 +1055,7 @@ impl HeadlessRaceHost {
         session: u32,
         distances: [f64; N],
     ) -> Result<[Option<[f64; 3]>; N], RuntimeError> {
-        crate::simulation::validate(&self.world, session)?;
-        Ok(openkart_simulation::app_runtime::with_route(
-            &mut self.world,
-            |route| {
-                let mut points = [None; N];
-                for (point, distance) in points.iter_mut().zip(distances) {
-                    if !distance.is_finite() || distance < 0. {
-                        return Err("Invalid lookahead distance");
-                    }
-                    *point = route
-                        .sample_ahead(0, distance, 0)?
-                        .map(|p| [p[0], p[1], p[2]]);
-                }
-                Ok(points)
-            },
-        )?)
+        sample_route(&mut self.world, session, distances)
     }
 
     pub fn new() -> Self {

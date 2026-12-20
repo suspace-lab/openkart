@@ -87,6 +87,7 @@ Developer and technical reference:
 
 - [Architecture](docs/architecture.md): crate layering and the native wgpu
   rendering pipeline.
+- [Local race events](docs/session.md) for launchers and dashboards.
 - [RL environment](docs/rl-env.md): the `openkart-rl` API, observation layout,
   batch semantics, and local performance procedure.
 - [CLI reference](docs/cli-reference.md): subcommands, flags, exit codes, and

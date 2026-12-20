@@ -83,6 +83,39 @@ pub struct FrameObservation {
     pub revision: FrameRevision,
 }
 
+impl FrameObservation {
+    pub(crate) fn driving_frame(
+        &self,
+        drifting: bool,
+        crashes: u32,
+    ) -> openkart_renderer::RolloutFrame {
+        openkart_renderer::RolloutFrame {
+            position: self.position,
+            velocity: self.velocity,
+            right: self.right,
+            forward: self.forward,
+            up: self.up,
+            slots: self.slots,
+            speed_kmh: self.speed_kmh,
+            gauge_ratio: self.gauge_ratio,
+            booster_state: self.booster_state,
+            wheel_contact: self.wheel_contact,
+            drifting,
+            crashes,
+            lap: self.lap,
+            section: self.section,
+            continuous_distance: self.continuous_distance,
+            phase: self.phase,
+            elapsed_ms: self.elapsed_ms,
+            finish_ms: self
+                .finished
+                .then(|| self.results.map_or(self.elapsed_ms, |r| r.finish_ms)),
+            wrong_way: self.wrong_way_since.is_some(),
+            reset_kart_action: self.reset_kart_action,
+        }
+    }
+}
+
 impl Default for FrameObservation {
     fn default() -> Self {
         Self {
@@ -246,6 +279,8 @@ pub struct NativeSession<E: RaceEngine> {
     pending_cancel: bool,
     packet: Vec<f64>,
     retain_audio_cues: bool,
+    /// Reset on this advance, before desktop audio carries pending cues forward.
+    pub(crate) advanced_reset: bool,
     road_sounds: Vec<Option<String>>,
     pub last: FrameObservation,
 }
@@ -276,6 +311,7 @@ impl<E: RaceEngine> NativeSession<E> {
             pending_cancel: false,
             packet: Vec::new(),
             retain_audio_cues: false,
+            advanced_reset: false,
             road_sounds,
             last,
         }
@@ -409,6 +445,7 @@ impl<E: RaceEngine> NativeSession<E> {
             .race_engine_advance_binary(self.session, self.race, self.request_id, &self.packet)
             .map_err(|err| err.to_string())?;
         let mut obs = decode_race_reply_with_feedback(&reply, &self.last)?;
+        self.advanced_reset = obs.reset_kart_action;
         self.carry_audio_cues(&mut obs);
         obs.gauge_full_revision = obs.gauge_full.then_some(obs.revision.simulation);
         if obs.finished && obs.revision.generation == self.last.revision.generation {
@@ -1069,30 +1106,7 @@ impl RolloutSession {
                 .engine
                 .driving_events(s.session)
                 .map_err(|e| e.to_string())?;
-            openkart_renderer::RolloutFrame {
-                position: f.position,
-                velocity: f.velocity,
-                right: f.right,
-                forward: f.forward,
-                up: f.up,
-                slots: f.slots,
-                speed_kmh: f.speed_kmh,
-                gauge_ratio: f.gauge_ratio,
-                booster_state: f.booster_state,
-                wheel_contact: f.wheel_contact,
-                drifting,
-                crashes,
-                lap: f.lap,
-                section: f.section,
-                continuous_distance: f.continuous_distance,
-                phase: f.phase,
-                elapsed_ms: f.elapsed_ms,
-                finish_ms: f
-                    .finished
-                    .then(|| f.results.map_or(f.elapsed_ms, |r| r.finish_ms)),
-                wrong_way: f.wrong_way_since.is_some(),
-                reset_kart_action: f.reset_kart_action,
-            }
+            f.driving_frame(drifting, crashes)
         } else {
             input_packet(
                 &mut s.packet,
