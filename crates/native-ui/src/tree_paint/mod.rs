@@ -101,6 +101,7 @@ struct Context {
 pub struct PaintState {
     sources: FrameResources<Source>,
     cache: BTreeMap<String, Arc<Vec<Batch>>>,
+    live_rasters: BTreeSet<String>,
     cache_allocations: BTreeMap<String, Vec<u32>>,
     requests: BTreeMap<String, Value>,
     pub snapshots: BTreeMap<u32, Arc<Snapshot>>,
@@ -110,6 +111,13 @@ pub struct PaintState {
     notice_blink: BTreeMap<u32, [u32; 4]>,
     scroll_arrow_blink: BTreeMap<u32, (u32, bool)>,
     bitmap_observation: Option<BitmapObservation>,
+}
+
+impl PaintState {
+    fn raster_blocks(&mut self, key: &str) -> Option<&[Batch]> {
+        self.live_rasters.insert(key.to_owned());
+        self.cache.get(key).map(|blocks| blocks.as_slice())
+    }
 }
 
 pub fn advance(
@@ -220,6 +228,7 @@ pub fn advance(
             snapshot.clone()
         } else {
             paint.requests.clear();
+            paint.live_rasters.clear();
             if let Some(observation) = &mut paint.bitmap_observation {
                 observation.samples.clear();
             }
@@ -467,8 +476,15 @@ pub fn resolve(
                 .map(|b| b.bytes.len())
                 .sum();
             while paint.cache.len() >= 1024 || used + size > 16 * 1024 * 1024 {
-                let Some(first) = paint.cache.keys().next().cloned() else {
-                    break;
+                // A retry needs both cache hits and newly resolved rows. Evicting
+                // either can make two live keys displace each other indefinitely.
+                let Some(first) = paint
+                    .cache
+                    .keys()
+                    .find(|k| !paint.live_rasters.contains(*k))
+                    .cloned()
+                else {
+                    return Err("UI raster cache budget".into());
                 };
                 if let Some(old) = paint.cache.remove(&first) {
                     paint.cache_allocations.remove(&first);

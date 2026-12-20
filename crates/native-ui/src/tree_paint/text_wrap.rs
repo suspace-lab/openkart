@@ -350,7 +350,7 @@ impl PaintState {
                 "extra": extra
             });
             let key = serde_json::to_string(&base).unwrap();
-            if let Some(blocks) = self.cache.get(&key) {
+            if let Some(blocks) = self.raster_blocks(&key) {
                 let inverse_scale = 1. / scale;
                 let projection = compose(ctx.matrix, [inverse_scale, 0., 0., inverse_scale, x, y]);
                 let clip = [
