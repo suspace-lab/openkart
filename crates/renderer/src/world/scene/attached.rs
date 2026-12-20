@@ -138,12 +138,38 @@ fn bind_attachments(
 
     let model = crate::world_scene::get_native_model_mut(world, view).unwrap();
     for row in &rows {
-        model.instance.sources[row.source].sample_hidden = row.head_band;
-        model.instance.sources[row.source].frozen_publication = row.particle.is_some();
+        let source = &mut model.instance.sources[row.source];
+        source.sample_hidden = row.head_band;
+        source.frozen_publication = row.particle.is_some();
+        // Raw scene materials are local to this source. Apply once before
+        // pipeline specialization, without changing the shared asset graph.
+        if let Some(bank) = &source.bank {
+            for &(_, material) in bank.targets.iter().flatten() {
+                decoration_depth(&mut model.instance.materials[material].values);
+            }
+        }
     }
     model.instance.attachments = rows.into();
     Ok(())
 }
+
+fn decoration_depth(m: &mut [f64; 32]) {
+    let (blend, src, dst, write) = (m[20], m[21], m[22], m[24]);
+    // Only textured, depth-writing SrcAlpha blends without an authored cutout.
+    if m[1] == 0. || blend == 0. || src != 5. || write == 0. || m[4] != 0. {
+        return;
+    }
+    match dst {
+        // Additive light has no solid coverage, even in the soft fringe.
+        // Keep depth testing against solid geometry and let later effects add.
+        2. => m[24] = 0.,
+        // Source-over surfaces still need self-occlusion. Discard only fully
+        // transparent fragments before they can write the depth buffer.
+        6. => m[4..7].copy_from_slice(&[1., 5., 0.]),
+        _ => {}
+    }
+}
+
 pub(super) fn before_sources(
     model: &mut ModelParts<'_, impl AssetAccess>,
     scenes: &mut super::preparation::Scenes<'_, '_, '_>,
@@ -333,6 +359,47 @@ fn initialize(world: &mut World) {
 mod typed_tests {
     use super::*;
     use crate::asset_core_scene::{bank, Banks};
+
+    fn blended(dst: f64) -> [f64; 32] {
+        let mut m = [0.; 32];
+        m[1] = 1.;
+        m[5] = 8.;
+        m[20..25].copy_from_slice(&[1., 5., dst, 4., 1.]);
+        m
+    }
+
+    #[test]
+    fn decoration_glow_tests_depth_without_occluding_later_effects() {
+        let mut glow = blended(2.);
+        let mut expected = glow;
+        expected[24] = 0.;
+        decoration_depth(&mut glow);
+        assert_eq!(glow, expected);
+    }
+
+    #[test]
+    fn decoration_source_over_keeps_depth_for_nonzero_coverage() {
+        let mut surface = blended(6.);
+        let mut expected = surface;
+        expected[4..7].copy_from_slice(&[1., 5., 0.]);
+        decoration_depth(&mut surface);
+        assert_eq!(surface, expected);
+    }
+
+    #[test]
+    fn decoration_depth_preserves_other_material_states() {
+        for dst in [2., 6.] {
+            for (column, value) in [(1, 0.), (4, 1.), (20, 0.), (21, 2.), (22, 1.), (24, 0.)] {
+                let mut m = blended(dst);
+                m[5..7].copy_from_slice(&[7., 0.5]);
+                m[column] = value;
+                let original = m;
+                decoration_depth(&mut m);
+                assert_eq!(m, original, "changed material with column {column}={value}");
+            }
+        }
+    }
+
     fn source(scene: u32, owner: bank::Shared) -> Source {
         Source {
             bank: Some(bank::Binding::new(owner, 0)),
