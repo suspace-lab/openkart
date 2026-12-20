@@ -198,12 +198,12 @@ pub(super) fn contract() -> Value {
         "direction":"outbound", "defaultScope":"drive","maxLineBytes":16384,
         "extraTopics":["openkart.hud/1","openkart.edges/1","openkart.wheels/1"],
         "readyFields":["era","speed","mode","laps","recordsPolicy","effectiveRecords","eligibility","host","inputSource","controlUsed","capabilities"],
-        "settledFields":["eligibility","saveAttempted","recordSaved","ghostSaved","newRecord","reasonCode","finishMs","resultsReady","host","inputSource","controlUsed"],
+        "settledFields":["raceMetadata","eligibility","saveAttempted","recordSaved","ghostSaved","newRecord","reasonCode","finishMs","resultsReady","host","inputSource","controlUsed"],
         "finishOrder":["finished","settled","resultsReady"],
         "settlementReasons":["scripted","ineligible","recordsOff","noRecording","saveFailed","ghostFailed","newRecord","notFaster"],
         "scopes":{"lifecycle":["lifecycle"],"drive":["lifecycle","observation","actionMask"]},
         "envelope":["schema","type","sessionId","seq","episode","simMs"],
-        "endFields":["outcome","hostCalls","episodeAdvances","observationComplete","observationReason","coalescedSteps","coalescedHud","coalescedWheels","edgeGaps","throttledSamples","resultsReady","summaryWritten"],
+        "endFields":["outcome","hostCalls","episodeAdvances","observationComplete","observationReason","lifecycleGaps","coalescedSteps","coalescedHud","coalescedWheels","edgeGaps","throttledSamples","resultsReady","summaryWritten"],
         "outcomes":["finished","quit","tickLimit","error"],
         "observationFields":["position","velocity","forward","right","up","speedKmh",
             "lap","section","distance","slots","gauge","boosterState","grounded",
@@ -225,11 +225,11 @@ pub(super) fn run(
     pipe: Option<usize>,
     scope: Scope,
     preview: Option<String>,
+    selected: session::Topics,
     channels: Channels,
     headless: bool,
     launch: impl FnOnce(session::Outputs) -> Result<Receipt, String>,
 ) -> Result<(), String> {
-    let selected = channels.topics()?;
     let endpoints = [
         pipe,
         preview.as_deref().and_then(|p| p.parse().ok()),

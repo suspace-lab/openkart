@@ -5,7 +5,7 @@ The [player profile](../tutorial/player-profiles.md) stores this entire object u
 A race equipment file selects catalog rows from the local pack. The desktop
 runner and headless runner resolve the same selection from the pack's ItemTable.
 Supply a local `Data` directory you have the right to use. The command
-`openkart list equipment <category>` shows the rows available there.
+`openkart list equipment --category <category>` shows the rows available there.
 
 ```sh
 openkart --client /path/to/Data --kart YOUR_KART --ghost off \
@@ -22,7 +22,7 @@ one. Catalog IDs and names are pack-relative.
 
 | JSON field | Type | Meaning and constraints |
 | --- | --- | --- |
-| `kartItemId` (`kartId`) | integer `u16` | Selects the ItemTable kart row for the build when `--kart` is omitted. If `--kart` is supplied, the item row must match that kart model. Garage or pet selections require it. If no cosmetic field is present, supplying it enters the explicit-build path and requires `--ghost off`; by itself it does not change physics. |
+| `kartItemId` (`kartId`) | integer `u16` | Selects the ItemTable kart row for the build when `--kart` is omitted. If `--kart` is supplied, the item row must match that kart model. Garage or pet selections require it. If no cosmetic field is present, supplying it enters the explicit-build path; by itself it does not change physics. |
 | `characterId` | item selector | Selects a rider row matching the chosen character model. `--character` takes precedence. |
 | `factoryAbilities` | array of integers `u16` | Player factory/enchant selections encoded as `group * 100 + tier`. Use the supported groups and tiers shown by `tune show`. Each group may appear once. A kart with authored default factory abilities keeps them and does not accept a player socket. |
 | `classicProgression` | object `{level, points}` | `level` is an integer `u8` in the supported level range. `points` contains four integer allocations within the level budget. Only catalog engine grades 0–6 support it. |
@@ -32,7 +32,7 @@ one. Catalog IDs and names are pack-relative.
 | `plantParts` | object with optional `engine`, `handle`, `wheel`, `booster` item selectors | The older four performance slots. Uses `tuneEnginePatch` (43), `tuneHandle` (44), `tuneWheel` (45), and `tuneSupportKit` (46). Requires engine grade 0–6 and authored Time Attack definitions; it cannot be combined with modern X/V1 or Xun garage parts. The older Plant environment-map selector and P2626 explicit-build path are unavailable. |
 | `xunProgression` | object `{level, research, skills}` | Grade-9 speed karts only. Both `level` and `research` are `u8` values within the supported ranges. See `tune show` for budgets. `skills` contains three `{id, points}` objects. Nonzero skill IDs must be unique, ID 0 requires 0 points, and the total must fit the level budget. A skill also has to belong to an open research row. |
 | `exceed` | object `{upgradeLevel, change}` | `upgradeLevel` is integer `u8` and must be 5. `change` is `{typeId, fields}` where `typeId` is integer `u8` and `fields` contains exactly the 21 non-negative finite numeric values listed below. Requires a compatible grade-9 speed kart, an Exceed type and rules in the local pack, and an eligible catalog row. When `xunProgression` is supplied, its level must match `upgradeLevel`. |
-| `petId`, `flyingPetId` | item selector | Select independent ordinary pet (category 21) and flying-pet (category 52) rows. Both use the explicit-build path and require `kartItemId` and `--ghost off`. An ordinary pet adds the rider attachment model. A flying pet also needs its localized parameter definition; its physics deltas are applied to the local driver. |
+| `petId`, `flyingPetId` | item selector | Select independent ordinary pet (category 21) and flying-pet (category 52) rows. Both use the explicit-build path and require `kartItemId`. An ordinary pet adds the rider attachment model. A flying pet also needs its localized parameter definition; its physics deltas are applied to the local driver. |
 | `colorId`, `plateId`, `decalId`, `uniformId` | item selector | Select the authored palette, plate, kart decal, or rider costume. `colorId` applies to the kart and rider. A plate row must honor the kart's fixed plate restriction. |
 | `goggleId`, `headBandId`, `headPhoneId`, `handGearLId`, `balloonId`, `auraId` | item selector | Select authored rider or vehicle-mounted decorations. |
 | `ridColorId`, `specialKitId`, `rpLucciBonusId` | item selector | These rows can be listed, but desktop solo races reject them because their consumers are outside the current solo race path. |
@@ -72,12 +72,12 @@ Time Attack and Infinite Boost accept cosmetic-only loadouts with any supported
 ghost mode. Cosmetic-only selections keep stock physics and the ordinary record
 identity. The four CLI shortcuts are also cosmetic-only:
 
-| CLI | JSON field | `openkart list` subcommand | ItemTable category |
+| CLI | JSON field | `list equipment --category` value | ItemTable category |
 | --- | --- | --- | --- |
-| `--skid-mark` | `skidMarkId` | `skid-marks` | `skidMark` (27) |
-| `--exhaust` | `partsBoosterEffect12Id` | `exhausts` | `partsBoosterEffect12` (78) |
-| `--tail-light` | `partsTailLampId` or `partsTailLamp12Id` | `tail-lights` | V1 `partsTailLamp` (69), Xun `partsTailLamp12` (77) |
-| `--wrap` | `partsCoatingId` or `partsCoating12Id` | `wraps` | V1 `partsCoating` (68), Xun `partsCoating12` (76) |
+| `--skid-mark` | `skidMarkId` | `skidMark` | `skidMark` (27) |
+| `--exhaust` | `partsBoosterEffect12Id` | `partsBoosterEffect12` | `partsBoosterEffect12` (78) |
+| `--tail-light` | `partsTailLampId` or `partsTailLamp12Id` | `partsTailLamp` | V1 `partsTailLamp` (69), Xun `partsTailLamp12` (77) |
+| `--wrap` | `partsCoatingId` or `partsCoating12Id` | `partsCoating` | V1 `partsCoating` (68), Xun `partsCoating12` (76) |
 
 In `~/.openkart/config.yaml`, use `loadout.default` for a baseline and
 `loadout.byKart` for model-specific overrides. Within each field, precedence
@@ -112,19 +112,14 @@ override for the rider palette. It overrides profile `riderColor` and leaves the
 
 ## Physics, ghost, and record eligibility
 
-Appearance-only item selections and the four CLI cosmetic shortcuts keep stock
-physics, the ordinary record identity, and can use `off`, `best`, or a
-supported `.ksv` challenge. Any explicit build must use `--ghost off`, including
-an ordinary pet or `kartItemId` by itself. `classicProgression` also uses the
-explicit-build path, so `classicCoatingSlot` paired with it requires `off` even
-when all point values are zero. An ordinary pet does not itself change record
-eligibility.
+Performance upgrades, parts and flying pets can save a PB and ghost under
+the same competition key as stock vehicles. The PB and ghost carry the
+equipment selection, resolved garage data and `performanceModified` flag.
+Cosmetics alone leave that flag false. Use `--ghost best` for local playback.
+An explicit KSV challenge disables PB saving. Use `--records off` to disable
+local record access or `--records-dir DIR` for separate storage.
 
-Physical factory abilities, nonzero classic or Xun progression, X/V1 or
-Plant parts, Xun parts, Exceed changes, and flying-pet stats are treated as
-physics changes for record eligibility. Runs with these resolved physics
-changes, or with flying-pet physics data, cannot save a best record. The native
-runtime currently supports only `time-attack` and `infinite-boost` for
+The native runtime currently supports only `time-attack` and `infinite-boost` for
 equipment. P2626 accepts stock vehicles in ordinary time attack only, so it
 rejects explicit equipment builds.
 

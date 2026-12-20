@@ -33,47 +33,50 @@ fn partial_profile_blocks_before_pack_discovery_and_edits_are_atomic() {
     invoke(
         &[
             "profile",
-            "set",
+            "edit",
+            "--profile",
             "player.json",
-            "kart=vehicle",
-            "character=driver",
-            "skidMarkId=stripe",
+            "--set",
+            r#"kart="vehicle""#,
+            "--set",
+            r#"character="driver""#,
+            "--set",
+            r#"equipment.skidMarkId="stripe""#,
         ],
         true,
     );
     let before = fs::read(&file).unwrap();
-    invoke(&["profile", "set", "player.json"], false);
-    assert!(invoke(
-        &[
-            "profile",
-            "set",
-            "player.json",
-            "character=other",
-            "--wrap",
-            "synthetic",
-        ],
-        false,
-    )
-    .contains("missing-pack"));
-    assert_eq!(fs::read(&file).unwrap(), before);
     invoke(
         &[
             "profile",
-            "set",
+            "edit",
+            "--profile",
             "player.json",
-            "kart=other",
-            "invalid=field",
+            "--set",
+            r#"kart="other""#,
+            "--set",
+            "invalid=1",
         ],
         false,
     );
     invoke(&["profile", "init", "player.json"], false);
     assert_eq!(fs::read(&file).unwrap(), before);
-    invoke(&["profile", "unset", "player.json", "character"], true);
+    invoke(
+        &[
+            "profile",
+            "edit",
+            "--profile",
+            "player.json",
+            "--unset",
+            "character",
+        ],
+        true,
+    );
     let profile: Value = serde_json::from_str(&invoke(&["profile", "show"], true)).unwrap();
     assert_eq!(profile["kart"], "vehicle");
     assert_eq!(profile["equipment"]["skidMarkId"], "stripe");
     assert!(profile.get("character").is_none());
-    assert!(invoke(&["profile", "check"], false).contains("missing character"));
+    assert!(invoke(&["check"], false).contains("missing character"));
     assert!(invoke(&["run", "--headless", "--no-profile"], false).contains("missing-pack"));
     assert!(!root.join("ghosts").exists());
 }
@@ -102,21 +105,22 @@ fn misplaced_and_empty_edits_fail_before_config_or_pack_access() {
         &["--config", "a", "profile", "use", "--config=b", "--clear"],
         &["--track", "run", "run", "--track", "other"],
         &["--headless", "run", "--headless"],
-        &["tune", "set", "file.json"],
-        &["tune", "set", "--dry-run"],
-        &["tune", "set", "--bypass-param-confirm"],
+        &["profile", "set", "file.json", "kart=vehicle"],
+        &["profile", "unset", "file.json", "kart"],
+        &["profile", "check"],
+        &["profile", "decode", "token"],
+        &["tune", "set", "--reset"],
+        &["list", "skid-marks"],
+        &["list", "exhausts"],
+        &["list", "tail-lights"],
+        &["list", "wraps"],
+        &["list", "equipment", "color"],
     ] {
         let result = invoke(args);
         assert_eq!(result.status.code(), Some(2), "{args:?}: {result:?}");
         assert!(result.stdout.is_empty());
         assert!(!String::from_utf8_lossy(&result.stderr).contains("invalid.yaml"));
     }
-    assert!(invoke(&["profile", "set", "file.json", "kart=vehicle"])
-        .status
-        .success());
-    assert!(invoke(&["profile", "unset", "file.json", "riderColor"])
-        .status
-        .success());
     assert_eq!(fs::read_to_string(&file).unwrap(), before);
     assert_eq!(fs::read_dir(root).unwrap().count(), 2);
 }
@@ -131,7 +135,7 @@ fn profile_use_only_changes_the_reference_and_refuses_unsafe_yaml() {
     fs::write(&profile, r#"{"format":"openkart.profile/1"}"#).unwrap();
     let invoke = |args: &[&str]| {
         Command::new(env!("CARGO_BIN_EXE_openkart"))
-            .env("OPENKART_CONFIG", &config)
+            .env("OPENKART_CONFIG", config.strip_prefix(root).unwrap())
             .env("OPENKART_GHOST_DIR", root.join("ghosts"))
             .current_dir(root)
             .args(["profile", "use"])

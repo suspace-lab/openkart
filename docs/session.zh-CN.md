@@ -35,7 +35,7 @@ python3 examples/session.py "$OPENKART" --client "$PACK" --region "$REGION" \
 
 每条记录都有 `schema=openkart.session/1`、`type`、`sessionId`（当前子进程 ID，只在本次启动有效）、`seq`（从 0 连续递增）及宿主在产生时标记的 `episode`（初始为 0）、`simMs`。暂停菜单和结果页重开均清空本轮计数，模拟钟可以延续。`end.hostCalls` 统计本轮驾驶调用，含首次和同刻输入，`episodeAdvances` 统计首次之后时间增加的次数，不含完赛动画。无头 `--ticks 1` 为 1 次调用、0 次推进，模拟钟为 0。
 
-`end` 独立取得最终轮次。`observationComplete` 说明观察是否持续到结束，`observationReason` 为空或 `engineRead`，`coalescedSteps` 累计因采样间隔或积压合并的普通步。比赛正常结束但 `summaryWritten=false` 表示标准输出回执失败，重试前应核对退出码与存档。
+`end` 独立取得最终轮次。`observationComplete` 说明观察是否持续到结束，`observationReason` 为空、`engineRead` 或 `lifecycleOverflow`，`coalescedSteps` 累计因采样间隔或积压合并的普通步。比赛正常结束但 `summaryWritten=false` 表示标准输出回执失败，重试前应核对退出码与存档。生命周期队列独立保留最近 1,024 条状态事件。溢出时丢弃最早的排队事件，累计到 `end.lifecycleGaps` 并标记观察不完整。即使关闭存档，`settled.raceMetadata` 也包含本次配装及 `performanceModified`。
 
 | 事件 | 时机和含义 |
 |---|---|

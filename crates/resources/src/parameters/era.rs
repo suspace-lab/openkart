@@ -12,31 +12,21 @@ pub enum Era {
     Peak,
     Origin,
     Classic,
-    // Keep the previous wire spellings readable in existing share tokens.
-    #[serde(rename = "wide-pack", alias = "evolution")]
-    Evolution,
-    #[serde(rename = "wide", alias = "evolution-plus")]
-    EvolutionPlus,
-    #[serde(rename = "dual", alias = "adaptive")]
-    Adaptive,
+    WidePack,
+    Wide,
+    Dual,
     Modern,
 }
 
 impl Era {
-    pub const ALIASES: [(&'static str, Self); 3] = [
-        ("evolution", Self::Evolution),
-        ("evolution-plus", Self::EvolutionPlus),
-        ("adaptive", Self::Adaptive),
-    ];
-
     pub const ALL: [Self; 8] = [
         Self::Auto,
         Self::Peak,
         Self::Origin,
         Self::Classic,
-        Self::Evolution,
-        Self::EvolutionPlus,
-        Self::Adaptive,
+        Self::WidePack,
+        Self::Wide,
+        Self::Dual,
         Self::Modern,
     ];
 
@@ -46,9 +36,9 @@ impl Era {
             Self::Peak => "peak",
             Self::Origin => "origin",
             Self::Classic => "classic",
-            Self::Evolution => "wide-pack",
-            Self::EvolutionPlus => "wide",
-            Self::Adaptive => "dual",
+            Self::WidePack => "wide-pack",
+            Self::Wide => "wide",
+            Self::Dual => "dual",
             Self::Modern => "modern",
         }
     }
@@ -61,8 +51,8 @@ impl Era {
             (Self::Auto, _) => return Err("resolve auto by speed before selecting controls".into()),
             (Self::Peak, 0..=2) => Self::Origin,
             (Self::Peak, 3) => Self::Classic,
-            (Self::Peak, 4..=5) => Self::EvolutionPlus,
-            (Self::Peak, 6..=7) => Self::Adaptive,
+            (Self::Peak, 4..=5) => Self::Wide,
+            (Self::Peak, 6..=7) => Self::Dual,
             (Self::Peak, _) => Self::Modern,
             _ => self,
         })
@@ -75,8 +65,8 @@ impl Era {
     pub(super) fn camera(self) -> f64 {
         match self {
             Self::Origin | Self::Classic => 0.,
-            Self::Evolution | Self::EvolutionPlus => 1.,
-            Self::Adaptive => 2.,
+            Self::WidePack | Self::Wide => 1.,
+            Self::Dual => 2.,
             Self::Modern => 3.,
             Self::Auto | Self::Peak => unreachable!("resolve era before selecting a camera"),
         }
@@ -86,7 +76,7 @@ impl Era {
         match self {
             Self::Origin => "default",
             Self::Classic => "p1141",
-            Self::Evolution | Self::EvolutionPlus | Self::Adaptive | Self::Modern => "p1141-later",
+            Self::WidePack | Self::Wide | Self::Dual | Self::Modern => "p1141-later",
             Self::Auto | Self::Peak => unreachable!("resolve era before selecting controls"),
         }
     }
@@ -98,12 +88,6 @@ impl std::str::FromStr for Era {
         Self::ALL
             .into_iter()
             .find(|era| era.as_str() == value)
-            .or_else(|| {
-                Self::ALIASES
-                    .into_iter()
-                    .find(|(alias, _)| *alias == value)
-                    .map(|(_, era)| era)
-            })
             .ok_or_else(|| {
                 format!(
                     "unknown era {value:?}, expected {}",

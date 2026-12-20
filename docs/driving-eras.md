@@ -45,12 +45,12 @@ PBs and best ghosts use the **effective era**. At the same speed and otherwise
 identical race settings, `auto` shares records with its explicit equivalent.
 S1–S3 keep the existing `peak` directory. Other speeds use the `modern` or
 `origin` directory because the rules can differ from `peak`. Use `--era peak`
-to revisit those earlier records. Existing directory names are preserved.
+to revisit those earlier records. V5 uses the public era names for directory suffixes. Older experimental directories are not migrated.
 Distinct policies stay separate even if one kart happens to drive identically.
 
 The race summary reports the effective era. The `race.era` field from
 `check` and the share token preserve the **selection**. A shared `auto`
 follows a new `--speed`, while a fixed era stays fixed. Pass `--era auto` to
-restore speed-based selection. Older tokens without an era retain `peak`.
+restore speed-based selection.
 
-CLI and share inputs still accept `evolution`, `evolution-plus` and `adaptive`. Output uses `wide-pack`, `wide` and `dual` respectively. Rust constructors, RL v1 and Python use the same `auto` default as the player CLI.
+Rust constructors, RL v1 and Python use the same `auto` default as the player CLI.

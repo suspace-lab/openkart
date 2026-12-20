@@ -26,7 +26,7 @@ pub(crate) struct ResolvedRaceEquipment {
     pub plant_tail_light: Option<String>,
 }
 
-pub(crate) fn modifies_record_physics(build: &RaceEquipment, player_enchant: bool) -> bool {
+pub(crate) fn modifies_physics(build: &RaceEquipment, player_enchant: bool) -> bool {
     player_enchant
         || build
             .classic_progression
@@ -713,7 +713,7 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn record_eligibility_checks_physics_instead_of_equipment_presence() {
+    fn performance_flag_distinguishes_physics_from_cosmetics() {
         let mut build = RaceEquipment {
             factory_abilities: vec![201],
             classic_progression: Some(ClassicProgression {
@@ -723,18 +723,18 @@ mod tests {
             xun_parts: Some(XunParts::default()),
             ..RaceEquipment::default()
         };
-        assert!(!modifies_record_physics(&build, false));
-        assert!(modifies_record_physics(&build, true));
+        assert!(!modifies_physics(&build, false));
+        assert!(modifies_physics(&build, true));
         build.classic_progression.as_mut().unwrap().points[1] = 1;
-        assert!(modifies_record_physics(&build, false));
+        assert!(modifies_physics(&build, false));
         build.classic_progression = None;
         build.xun_parts.as_mut().unwrap().booster = Some(130);
-        assert!(modifies_record_physics(&build, false));
+        assert!(modifies_physics(&build, false));
         build.xun_parts = None;
         build.flying_pet_stats = Some(Default::default());
-        assert!(modifies_record_physics(&build, false));
+        assert!(modifies_physics(&build, false));
         build.flying_pet_stats = None;
-        assert!(!modifies_record_physics(&build, false));
+        assert!(!modifies_physics(&build, false));
     }
 
     #[test]

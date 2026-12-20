@@ -549,7 +549,7 @@ fn edit_combines_changes_and_protects_the_original_revision() {
 }
 
 #[test]
-fn legacy_writes_respect_the_same_file_lock_and_force_cannot_replace() {
+fn profile_edits_respect_the_file_lock_and_init_cannot_replace() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let path = root.join("player");
@@ -557,24 +557,40 @@ fn legacy_writes_respect_the_same_file_lock_and_force_cannot_replace() {
     let owner = fs::File::open(&path).unwrap();
     owner.try_lock().unwrap();
     for args in [
-        ["profile", "set", "player", "kart=other"],
-        ["profile", "unset", "player", "kart"],
+        [
+            "profile",
+            "edit",
+            "--profile",
+            "player",
+            "--set",
+            r#"kart="other""#,
+        ],
+        ["profile", "edit", "--profile", "player", "--unset", "kart"],
     ] {
         let out = command(root).args(args).output().unwrap();
         assert!(!out.status.success());
         #[cfg(unix)]
-        assert!(String::from_utf8_lossy(&out.stderr).contains("busy"));
+        assert!(String::from_utf8_lossy(&out.stderr)
+            .to_lowercase()
+            .contains("another writer"));
     }
     drop(owner);
     let force = command(root)
-        .args(["profile", "init", "player", "--force"])
+        .args(["profile", "init", "player"])
         .output()
         .unwrap();
     assert!(!force.status.success());
     assert!(String::from_utf8_lossy(&force.stderr).contains("profile edit"));
     assert_eq!(fs::read_to_string(&path).unwrap(), PROFILE);
     assert!(command(root)
-        .args(["profile", "set", "player", "kart=other"])
+        .args([
+            "profile",
+            "edit",
+            "--profile",
+            "player",
+            "--set",
+            r#"kart="other""#
+        ])
         .status()
         .unwrap()
         .success());

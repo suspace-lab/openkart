@@ -11,7 +11,7 @@ race or a deterministic headless run.
 openkart [--config <PATH>] session [--events-v1 <PIPE> [--events-scope lifecycle|drive] [--events-extra <TOPIC>]... [--events-hz <TOPIC=N>]... [--control-v1 <ENDPOINT> [--input-v1 <ENDPOINT>]]] [--preview-v1 <ENDPOINT>] [OPTIONS]
 openkart [--config <PATH>] run [OPTIONS]
 openkart [--config <PATH>] [OPTIONS]                  # shorthand for `run`
-openkart [--config <PATH>] list <tracks|karts|characters|skid-marks|exhausts|tail-lights|wraps|equipment> [OPTIONS]
+openkart [--config <PATH>] list <tracks|karts|characters|equipment> [OPTIONS]
 openkart [--config <PATH>] profile <init|show> [OPTIONS]
 openkart [--config <PATH>] profile edit (--profile <FILE> | --default-profile) [OPTIONS]
 openkart [--config <PATH>] profile use (--profile <FILE> | --clear) [--dry-run]
@@ -76,7 +76,7 @@ Read the [stream and error rules](#offline-machine-protocol) below.
 
 - `pack` opens the pack once. The resulting `openkart.catalog-pack/1` has
   `region`, `catalogRevision`, `speeds`, `defaultSpeed`, desktop solo `modes`,
-  public `eras`, `defaultEra`, `eraBySpeed`, `acceptedAliases` and unfiltered `counts` by kind and equipment category.
+  public `eras`, `defaultEra`, `eraBySpeed` and unfiltered `counts` by kind and equipment category.
   Empty speeds have a null default. A listed era may still need additional
   resources. Race compatibility depends on the actual combination.
 - `list` returns `openkart.catalog-list/1`. Choose `tracks`, `karts`, `characters`
@@ -254,7 +254,7 @@ needs a desktop GPU and one new absolute target in an existing directory.
 Its outcome is `captured`. All three consumers return `openkart.race-result/1`.
 
 Share encoding selects portable fields only. Decode accepts the JSON token
-envelope or a bare token, including legacy tokens without an era (peak).
+envelope or a bare token. The encoded race requires the versioned share envelope and an explicit era.
 Revalidate the resulting spec locally. Tokens are readable by anyone and
 omit local bindings, records and scripts. Player commands use `share make`
 and `share decode TOKEN`.
@@ -270,12 +270,9 @@ Limits are 8 MiB on disk, 4 MiB decoded, eight riders and 65,536 total samples.
 ## Player command migration
 
 Use `check --profile FILE --explain` for preflight and `share decode TOKEN`
-for a portable spec. Hidden `profile check` and `profile decode` retain their
-old output. Move `profile set` and `profile unset` to `profile edit --profile FILE`
-with explicit `--set PATH=JSON` and `--unset PATH`. The hidden `tune set`
-reports migration instructions. Use `--reset-performance` alone for a reset.
-Existing files are protected even with `config init --force` and `profile init --force`. Use `profile edit` to change an existing profile. Use `profile use`
-to switch profiles, or specify a new config path for a fresh configuration.
+for a portable spec. Use `profile edit --profile FILE` with explicit
+`--set PATH=JSON` and `--unset PATH`. Use `--reset-performance` alone for a reset.
+Both init commands protect existing files. Use `profile use` to switch profiles, or specify a new config path for a fresh configuration.
 
 ## Global options and config lookup
 
@@ -342,8 +339,6 @@ openkart run --headless --ticks 300 --track YOUR_TRACK
 | `--screenshot <PATH>` | PNG output path | none | Save one race frame to a new file in an existing directory. No capture scripts, sibling images or overwrites. Only for desktop `run` and its shorthand. |
 | `--era <ERA>` | `auto`, `peak`, `origin`, `classic`, `wide-pack`, `wide`, `dual`, `modern` | Shared selection, else `auto` | Advanced override for [cross-era comparisons](driving-eras.md#advanced-comparisons). Available after `run`, `session` or `check`, or without a subcommand. |
 
-Legacy inputs `evolution`, `evolution-plus` and `adaptive` normalize to
-`wide-pack`, `wide` and `dual` respectively.
 See [defaults by speed](driving-eras.md#defaults-by-speed) and
 [record and share compatibility](driving-eras.md#records-and-sharing).
 
@@ -401,10 +396,11 @@ Behaviour notes:
   damaged. The desktop window title and stderr report the issue. Finishing an
   eligible race recovers the damaged active record; the damaged bytes are
   preserved beside the original file with a `.corrupt-N` suffix. Performance
-  equipment, flying-pet physics, P872 client-baseline races, explicit ghost
+  equipment and flying pets allow PB and ghost saves. P872 client-baseline races, explicit ghost
   challenges, and external courses disable record saving. The final summary
-  includes `best_ms`, `new_record`, and, when relevant, `record_notice` as the
-  settlement receipt.
+  includes `best_ms`, `new_record`, and any `record_notice`. Inspect
+  `race_metadata.equipment` and `race_metadata.performanceModified` for this
+  run. `best_metadata` describes the best result, which may be from a different run.
 - Desktop control profiles, speed grades, supported modes, video settings, and
   YAML templates are documented in
   [tutorial/configuration.md](../tutorial/configuration.md).
@@ -415,11 +411,7 @@ Behaviour notes:
 openkart list tracks     [--client <PATH>] [--region <REGION>] [--search <QUERY>] [--json]
 openkart list karts      [--client <PATH>] [--region <REGION>] [--search <QUERY>] [--json]
 openkart list characters [--client <PATH>] [--region <REGION>] [--search <QUERY>] [--json]
-openkart list skid-marks [--client <PATH>] [--region <REGION>] [--search <QUERY>] [--json]
-openkart list exhausts    [--client <PATH>] [--region <REGION>] [--search <QUERY>] [--json]
-openkart list tail-lights [--client <PATH>] [--region <REGION>] [--search <QUERY>] [--json]
-openkart list wraps       [--client <PATH>] [--region <REGION>] [--search <QUERY>] [--json]
-openkart list equipment <CATEGORY> [--client <PATH>] [--region <REGION>] [--search <QUERY>] [--json]
+openkart list equipment --category <CATEGORY> [--client <PATH>] [--region <REGION>] [--search <QUERY>] [--json]
 ```
 
 Lists every asset discovered in the local pack. Nothing is hardcoded in the
@@ -467,7 +459,7 @@ first, followed by shared (`@zz`) and unlocalized files.
 
 | Command | Behavior |
 | --- | --- |
-| `openkart config init --client <PATH> [--track <ID>] [--kart <ID>] [--character <ID>] [--force]` | Writes the active config file, creating parent directories. Stores the client path as an absolute path. Refuses to overwrite existing files, including with `--force`. |
+| `openkart config init --client <PATH> [--track <ID>] [--kart <ID>] [--character <ID>]` | Writes the active config file, creating parent directories. Stores the client path as an absolute path. Refuses to overwrite existing files. |
 | `openkart config show` | Prints the active config path and all resolved values (config values merged with built-in defaults) as YAML. Also works when the file does not exist yet. |
 | `openkart config path` | Prints the active config file path and nothing else. |
 
@@ -488,7 +480,6 @@ first, followed by shared (`@zz`) and unlocalized files.
 | `--width <N>` / `--height <N>` | no | Window dimensions, each from `1` to `4096`; defaults are `1280` × `720`. |
 | `--fullscreen` | no | Start in fullscreen mode; omitted means windowed. |
 | `--antialiasing <MODE>` | no | `off`, `fxaa`, or `smaa`; default `off`. |
-| `--force` | no | Deprecated. Choose a new `--config` path to create a separate file. |
 | `--config <PATH>` | no (global) | Write to a specific config path instead of the default. |
 
 All other persistent settings (`speed`, `mode`, `ghost`, `video`, `audio`,

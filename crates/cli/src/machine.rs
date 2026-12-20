@@ -11,6 +11,7 @@ mod documents;
 mod files;
 use crate::Cli;
 use clap::{Args, CommandFactory, Parser, Subcommand};
+pub(crate) use files::persist;
 use serde_json::{json, Value};
 
 use std::{
@@ -407,9 +408,6 @@ fn schema(name: Option<&str>) -> Result<Value, Failure> {
         }
         if id == "era" {
             field["default"] = json!(openkart_runtime::Era::Auto);
-            field["acceptedAliases"] = json!(openkart_runtime::Era::ALIASES
-                .into_iter()
-                .collect::<std::collections::BTreeMap<_, _>>());
         }
         let choices = arg.get_possible_values();
         if !choices.is_empty() {
@@ -681,4 +679,36 @@ pub fn run_cli() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => e.report(command),
     }
+}
+
+pub(super) fn select_profile(
+    path: PathBuf,
+    profile: Option<PathBuf>,
+    dry_run: bool,
+) -> Result<(), Failure> {
+    let absolute = std::path::absolute(&path).map_err(|e| Failure::legacy(e.to_string()))?;
+    let value = files::update(
+        absolute,
+        files::Edit::SetProfile(profile.clone()),
+        Update {
+            if_revision: None,
+            dry_run,
+        },
+    )?;
+    let action = if value["changed"] == false {
+        "Unchanged"
+    } else if dry_run {
+        "Would update"
+    } else {
+        "Updated"
+    };
+    println!(
+        "{action} {} profile -> {}",
+        path.display(),
+        profile
+            .as_deref()
+            .and_then(std::path::Path::to_str)
+            .unwrap_or("(clear)")
+    );
+    Ok(())
 }

@@ -395,8 +395,8 @@ pub fn apply_for_era(operation: &str, input: &Value, selection: Era) -> Result<V
                 out[name] = p[name].clone()
             }
             let era = selection.resolve(driving_grade)?;
-            let wide = matches!(era, Era::Evolution | Era::EvolutionPlus);
-            let dual = matches!(era, Era::Adaptive | Era::Modern) && driving_grade >= 7.;
+            let wide = matches!(era, Era::WidePack | Era::Wide);
+            let dual = matches!(era, Era::Dual | Era::Modern) && driving_grade >= 7.;
             let instant = era == Era::Modern && driving_grade >= 8.;
             let draft = match selection {
                 Era::Peak => match input["resourceVersion"].as_str() {
@@ -405,7 +405,7 @@ pub fn apply_for_era(operation: &str, input: &Value, selection: Era) -> Result<V
                     _ => false,
                 },
                 Era::Modern => true,
-                Era::Adaptive => matches!(grade, 6. | 7.),
+                Era::Dual => matches!(grade, 6. | 7.),
                 _ => false,
             };
             if draft {
@@ -427,7 +427,7 @@ pub fn apply_for_era(operation: &str, input: &Value, selection: Era) -> Result<V
             out["p872Physics"] = era.classic_physics().into();
             out["useDriftBooster"] = true.into();
             out["airborneDriftRequest"] = (!wide).into();
-            out["hwContactEnabled"] = (!wide && era != Era::Adaptive).into();
+            out["hwContactEnabled"] = (!wide && era != Era::Dual).into();
             out["transformForceFollowsAnimation"] = wide.into();
             out["dualBoosterSpeedRecoveryRearm"] = dual.into();
             out["instantGaugeRechargeOnDepletion"] = instant.into();
@@ -454,7 +454,7 @@ pub fn apply_for_era(operation: &str, input: &Value, selection: Era) -> Result<V
                     "p3563"
                 }
                 .into();
-            } else if era == Era::Adaptive {
+            } else if era == Era::Dual {
                 out["itemRecoveryProfile"] =
                     if extended { "p2626-extended" } else { "p2626" }.into();
             } else if wide {
@@ -721,9 +721,9 @@ mod capability_gate_tests {
         for (era, controls, lens, classic, animation) in [
             (Era::Origin, "default", 0., true, false),
             (Era::Classic, "p1141", 0., true, false),
-            (Era::Evolution, "p1141-later", 1., false, true),
-            (Era::EvolutionPlus, "p1141-later", 1., false, true),
-            (Era::Adaptive, "p1141-later", 2., false, false),
+            (Era::WidePack, "p1141-later", 1., false, true),
+            (Era::Wide, "p1141-later", 1., false, true),
+            (Era::Dual, "p1141-later", 2., false, false),
             (Era::Modern, "p1141-later", 3., false, false),
         ] {
             let out = apply_for_era("kartMapping", &input, era).unwrap();

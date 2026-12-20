@@ -455,7 +455,7 @@ pub(super) fn share(cmd: ShareApi) -> Result<Value, Failure> {
                 serde_json::from_value(r["profile"].clone()).map_err(|_| invalid())?;
             profile.kart = Some(r["kartId"].as_str().ok_or_else(invalid)?.into());
             profile.character = Some(r["characterId"].as_str().ok_or_else(invalid)?.into());
-            let s:Share=serde_json::from_value(json!({"profile":profile,"track":r["trackId"],"region":r["region"],"speed":r["speed"],"mode":r["mode"],"era":r["selectedEra"],"laps":r["laps"],"best":false})).map_err(|_|invalid())?;
+            let s:Share=serde_json::from_value(json!({"profile":profile,"track":r["trackId"],"region":r["region"],"speed":r["speed"],"mode":r["mode"],"era":r["selectedEra"],"laps":r["laps"]})).map_err(|_|invalid())?;
             let token = s.token().map_err(|_| invalid())?;
             decode(&token)?;
             Ok(json!({"schema":"openkart.share/1","token":token,"omitted":["client","records"]}))
@@ -465,12 +465,11 @@ pub(super) fn share(cmd: ShareApi) -> Result<Value, Failure> {
 pub(crate) fn player(config: Option<&Path>, command: PlayerShare) -> Result<(), Failure> {
     match command {
         PlayerShare::Decode { token } => emit(decode(&token)?),
-        PlayerShare::Make(mut a) => {
+        PlayerShare::Make(a) => {
             if a.headless || a.plan.is_some() || a.screenshot.is_some() || a.ticks.is_some() {
                 return Err(Failure::usage("share make accepts only race options"));
             }
-            a.headless = true;
-            crate::launch_race(config, a, true, Default::default(), crate::Preflight::Share)
+            crate::launch_race(config, a, Default::default(), Some(crate::Preflight::Share))
                 .map_err(Failure::legacy)?;
             Ok(())
         }

@@ -39,89 +39,20 @@ impl Profile {
         read(path)
     }
 
-    pub(super) fn snapshot(path: &Path) -> Result<(Self, Vec<u8>), String> {
-        let bytes = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let profile =
-            serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
-        Ok((profile, bytes))
-    }
-
-    fn bytes(&self) -> Result<Vec<u8>, String> {
-        let mut bytes = serde_json::to_vec_pretty(self).map_err(|e| e.to_string())?;
+    pub(crate) fn bytes(&self) -> Vec<u8> {
+        let mut bytes = serde_json::to_vec_pretty(self).expect("serializable profile");
         bytes.push(b'\n');
-        Ok(bytes)
+        bytes
     }
 
     pub(super) fn create(&self, path: &Path) -> Result<(), String> {
-        crate::profile_use::persist(path, &self.bytes()?, None).map_err(|e| {
+        machine::persist(path, &self.bytes(), None).map_err(|e| {
             if e.kind() == std::io::ErrorKind::AlreadyExists {
-                "profile already exists (--force cannot replace it, use profile edit or choose a new path)".into()
+                "profile already exists (use profile edit or choose a new path)".into()
             } else {
                 format!("{}: {e}", path.display())
             }
         })
-    }
-
-    pub(super) fn save_changed(&self, path: &Path, original: &[u8]) -> Result<bool, String> {
-        let changed =
-            self != &serde_json::from_slice::<Self>(original).map_err(|e| e.to_string())?;
-        let bytes = if changed {
-            self.bytes()?
-        } else {
-            original.to_vec()
-        };
-        crate::profile_use::replace(path, original, &bytes)
-            .map_err(|e| format!("{}: {e}", path.display()))?;
-        Ok(changed)
-    }
-
-    fn edit(self, edits: Vec<String>, unset: bool) -> Result<Self, String> {
-        let mut json = serde_json::to_value(self).map_err(|e| e.to_string())?;
-        for edit in edits {
-            let (key, value) = if unset {
-                (edit.as_str(), None)
-            } else {
-                let (k, v) = edit.split_once('=').ok_or("expected FIELD=VALUE")?;
-                (
-                    k,
-                    Some(
-                        serde_json::from_str(v)
-                            .unwrap_or_else(|_| serde_json::Value::String(v.to_owned())),
-                    ),
-                )
-            };
-            if !unset {
-                match key.strip_prefix("equipment.").unwrap_or(key) {
-                    "kart" => json["equipment"]["kartItemId"] = serde_json::Value::Null,
-                    "kartItemId" | "kartId" => json["kart"] = serde_json::Value::Null,
-                    "character" => json["equipment"]["characterId"] = serde_json::Value::Null,
-                    "characterId" => json["character"] = serde_json::Value::Null,
-                    "exceed" => json["stockExceed"] = false.into(),
-                    "stockExceed" if value.as_ref().and_then(|v| v.as_bool()) == Some(true) => {
-                        json["equipment"]["exceed"] = serde_json::Value::Null
-                    }
-                    _ => {}
-                }
-            }
-            let (object, field) = match key {
-                "kart" | "character" | "riderColor" | "stockExceed" => (&mut json, key),
-                _ => (
-                    &mut json["equipment"],
-                    key.strip_prefix("equipment.").unwrap_or(key),
-                ),
-            };
-            // Null still exercises serde's field-name validation before it is omitted.
-            let field = if field == "kartId" {
-                "kartItemId"
-            } else {
-                field
-            };
-            object[field] = value.unwrap_or_default();
-            if unset && field == "stockExceed" {
-                object[field] = false.into();
-            }
-        }
-        serde_json::from_value(json).map_err(|e| e.to_string())
     }
 
     pub fn prepare(
@@ -137,11 +68,7 @@ impl Profile {
             config.region = share.region;
             config.speed = Some(openkart_runtime::SpeedGrade::parse(&share.speed)?);
             config.mode = RaceMode::parse(&share.mode)?;
-            config.ghost = if share.best {
-                openkart_runtime::GhostMode::Best
-            } else {
-                openkart_runtime::GhostMode::Off
-            };
+            config.ghost = openkart_runtime::GhostMode::Off;
             args.laps.get_or_insert(share.laps.get());
             args.era.get_or_insert(share.era);
             Some(share.profile)
@@ -193,16 +120,8 @@ pub struct Share {
     pub track: String,
     pub laps: NonZeroU32,
     pub speed: String,
-    #[serde(default = "legacy_share_era")]
     pub era: openkart_runtime::Era,
     pub mode: String,
-    #[serde(default)]
-    pub best: bool,
-}
-
-// Shares predating the era field always used the per-kart policy.
-fn legacy_share_era() -> openkart_runtime::Era {
-    openkart_runtime::Era::Peak
 }
 
 impl Share {
@@ -221,10 +140,8 @@ impl Share {
         ])) {
             return Err("Share contains a nonportable identifier".into());
         }
-        let mut race = serde_json::json!(self);
-        race.as_object_mut().unwrap().remove("best");
         let encoded = URL_SAFE_NO_PAD.encode(
-            serde_json::to_vec(&serde_json::json!({"schema":"openkart.share/1","race":race}))
+            serde_json::to_vec(&serde_json::json!({"schema":"openkart.share/1","race":self}))
                 .map_err(|e| e.to_string())?,
         );
         if encoded.len() > 65536 {
@@ -245,13 +162,12 @@ impl Share {
             schema: String,
             race: Share,
         }
-        if let Ok(env) = serde_json::from_slice::<Envelope>(&bytes) {
-            if env.schema != "openkart.share/1" || env.race.best {
-                return Err("unsupported share".into());
-            }
-            return Ok(env.race);
+        let env: Envelope =
+            serde_json::from_slice(&bytes).map_err(|e| format!("invalid share: {e}"))?;
+        if env.schema != "openkart.share/1" {
+            return Err("unsupported share".into());
         }
-        serde_json::from_slice(&bytes).map_err(|e| format!("invalid share: {e}"))
+        Ok(env.race)
     }
 }
 
@@ -282,147 +198,56 @@ pub enum ProfileCommand {
         character: Option<String>,
         #[arg(long)]
         race_equipment: Option<PathBuf>,
-        /// Deprecated. Use profile edit for existing files.
-        #[arg(long)]
-        force: bool,
     },
     /// Display a file or the configured profile
     Show { path: Option<PathBuf> },
-    /// Edit FIELD=VALUE offline or verify appearance flags with a local pack
-    #[command(hide = true)]
-    Set {
-        path: PathBuf,
-        #[arg(value_name = "FIELD=VALUE")]
-        edits: Vec<String>,
-        #[command(flatten)]
-        appearance: Appearance,
-        #[arg(long)]
-        client: Option<PathBuf>,
-        #[arg(long)]
-        region: Option<Region>,
-        /// Skip final keyword confirmation
-        #[arg(long)]
-        bypass_param_confirm: bool,
-    },
-    /// Remove fields so lower-priority defaults apply again
-    #[command(hide = true)]
-    Unset {
-        path: PathBuf,
-        #[arg(required = true)]
-        fields: Vec<String>,
-    },
-    /// Inspect the contents of a --share token without opening a pack
-    #[command(hide = true)]
-    Decode { token: String },
-    /// Validate a run and print effective profile, PB eligibility and launch command
-    #[command(mut_arg("screenshot", |a| a.hide(true)), mut_arg("headless", |a| a.hide(true)), mut_arg("ticks", |a| a.hide(true)))]
-    #[command(hide = true)]
-    Check {
-        path: Option<PathBuf>,
-        #[command(flatten)]
-        args: RunArgs,
-    },
 }
 pub(super) fn execute(config: Option<&Path>, cmd: ProfileCommand) -> Result<(), machine::Failure> {
-    if matches!(
-        cmd,
-        ProfileCommand::Set { .. } | ProfileCommand::Unset { .. }
-    ) {
-        eprintln!(
-            "Deprecated: migrate to profile edit --profile FILE with explicit selection changes."
-        );
-    }
-    match cmd {
-        ProfileCommand::Edit(args) => machine::edit(config, *args),
-        cmd => legacy(config, cmd).map_err(machine::Failure::legacy),
-    }
-}
-
-fn legacy(config: Option<&Path>, cmd: ProfileCommand) -> Result<(), String> {
+    use machine::Failure;
     use ProfileCommand::*;
     match cmd {
-        Edit(_) => unreachable!("handled by the direct edit entry point"),
+        Edit(args) => machine::edit(config, *args),
         Use {
             profile, dry_run, ..
-        } => crate::profile_use::select(&active_config_path(config)?, profile.as_deref(), dry_run),
+        } => machine::select_profile(
+            active_config_path(config).map_err(Failure::legacy)?,
+            profile,
+            dry_run,
+        ),
         Init {
             path,
             kart,
             character,
             race_equipment,
-            force: _,
         } => Profile {
             kart,
             character,
             equipment: race_equipment
                 .as_deref()
                 .map(read)
-                .transpose()?
+                .transpose()
+                .map_err(Failure::legacy)?
                 .unwrap_or_default(),
             ..Default::default()
         }
-        .create(&path),
+        .create(&path)
+        .map_err(Failure::legacy),
         Show { path } => {
             let path = match path {
                 Some(p) => p,
-                None => ResolvedConfig::load(&active_config_path(config)?)?
+                None => active_config_path(config)
+                    .and_then(|path| ResolvedConfig::load(&path))
+                    .map_err(Failure::legacy)?
                     .profile
-                    .ok_or("no configured profile")?,
+                    .ok_or_else(|| Failure::legacy("no configured profile".into()))?,
             };
+            let profile = Profile::load(&path).map_err(Failure::legacy)?;
             println!(
                 "{}",
-                serde_json::to_string_pretty(&Profile::load(&path)?).map_err(|e| e.to_string())?
+                serde_json::to_string_pretty(&profile)
+                    .map_err(|e| Failure::legacy(e.to_string()))?
             );
             Ok(())
-        }
-        Set {
-            path,
-            edits,
-            appearance,
-            client,
-            region,
-            bypass_param_confirm,
-        } => {
-            if edits.is_empty() && appearance.is_empty() {
-                return Err("provide FIELD=VALUE or an appearance flag".into());
-            }
-            let (p, original) = Profile::snapshot(&path)?;
-            let p = p.edit(edits, false)?;
-            if appearance.is_empty() {
-                p.save_changed(&path, &original).map(|_| ())
-            } else {
-                tune::edit_appearance(
-                    config,
-                    path,
-                    (p, original),
-                    client,
-                    region,
-                    appearance,
-                    bypass_param_confirm,
-                )
-            }
-        }
-        Unset { path, fields } => {
-            let (p, original) = Profile::snapshot(&path)?;
-            p.edit(fields, true)?
-                .save_changed(&path, &original)
-                .map(|_| ())
-        }
-        Decode { token } => {
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&Share::decode(&token)?).map_err(|e| e.to_string())?
-            );
-            Ok(())
-        }
-        Check { path, mut args } => {
-            if path.is_some() && (args.profile.is_some() || args.share.is_some() || args.no_profile)
-            {
-                return Err("choose one profile source".into());
-            }
-            args.profile = path.or(args.profile);
-            args.headless = true;
-            run_race(config, args, true)
         }
     }
 }
@@ -447,24 +272,8 @@ mod tests {
         ] {
             assert!(serde_json::from_str::<Profile>(bad).is_err(), "{bad}");
         }
-        let mut profile: Profile =
-            serde_json::from_str(r#"{"format":"openkart.profile/1"}"#).unwrap();
-        profile = profile
-            .edit(
-                vec![
-                    "character=rider".into(),
-                    "skidMarkId=sample".into(),
-                    "equipment.colorId=42".into(),
-                ],
-                false,
-            )
-            .unwrap();
-        assert_eq!(profile.character.as_deref(), Some("rider"));
-        assert_eq!(profile.equipment.color_id, Some(EquipmentItem::Id(42)));
-        assert!(profile.clone().edit(vec!["invalid".into()], true).is_err());
-        let cleared = profile.edit(vec!["skidMarkId".into()], true).unwrap();
-        assert!(cleared.equipment.skid_mark_id.is_none());
-        assert_eq!(cleared.equipment.color_id, Some(EquipmentItem::Id(42)));
+        let profile: Profile = serde_json::from_str(r#"{"format":"openkart.profile/1"}"#).unwrap();
+        assert_eq!(profile, Profile::default());
     }
 
     #[test]
@@ -495,44 +304,24 @@ mod tests {
     }
 
     #[test]
-    fn stale_legacy_edit_including_noop_preserves_new_bytes() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("player");
-        Profile::default().create(&file).unwrap();
-        let (mut profile, before) = Profile::snapshot(&file).unwrap();
-        let newer = [before.as_slice(), b" "].concat();
-        fs::write(&file, &newer).unwrap();
-        for kart in [None, Some("sample".to_owned())] {
-            profile.kart = kart;
-            assert!(profile
-                .save_changed(&file, &before)
-                .unwrap_err()
-                .contains("stale_revision"));
-            assert_eq!(fs::read(&file).unwrap(), newer);
-        }
-    }
-
-    #[test]
     fn shared_era_round_trips_and_cli_overrides_it() {
         use openkart_runtime::{Era, SpeedGrade};
         let mut doc = serde_json::json!({
             "profile": {"format": "openkart.profile/1", "kart": "sample", "character": "driver"},
             "region": "en", "track": "track", "laps": 1, "speed": "s1",
-            "mode": "time-attack", "best": false
+            "mode": "time-attack", "era":"auto"
         });
-        let token = |v: &serde_json::Value| URL_SAFE_NO_PAD.encode(v.to_string());
-        assert_eq!(Share::decode(&token(&doc)).unwrap().era, Era::Peak);
+        let token = |v: &serde_json::Value| {
+            URL_SAFE_NO_PAD
+                .encode(serde_json::json!({"schema":"openkart.share/1","race":v}).to_string())
+        };
+        assert_eq!(Share::decode(&token(&doc)).unwrap().era, Era::Auto);
         let mut oversized = Share::decode(&token(&doc)).unwrap();
         oversized.track = "x".repeat(65536);
         assert!(oversized.command().is_err());
-        for (old, canonical) in [
-            ("evolution", "wide-pack"),
-            ("evolution-plus", "wide"),
-            ("adaptive", "dual"),
-        ] {
+        for old in ["evolution", "evolution-plus", "adaptive"] {
             doc["era"] = old.into();
-            let share = Share::decode(&token(&doc)).unwrap();
-            assert_eq!(serde_json::to_value(share).unwrap()["era"], canonical);
+            assert!(Share::decode(&token(&doc)).is_err());
         }
         for era in Era::ALL {
             doc["era"] = era.as_str().into();
@@ -575,7 +364,6 @@ mod tests {
             speed: "standard".into(),
             era: openkart_runtime::Era::Modern,
             mode: "time-attack".into(),
-            best: false,
         };
         let command = share.command().unwrap();
         let token = command.strip_prefix("openkart run --share ").unwrap();

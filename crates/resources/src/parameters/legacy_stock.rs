@@ -237,8 +237,8 @@ pub fn legacy_time_attack_fields(
     let era = match profile {
         "p872" => Era::Origin,
         "p1141" => Era::Classic,
-        "p1616" => Era::EvolutionPlus,
-        "p2626" => Era::Adaptive,
+        "p1616" => Era::Wide,
+        "p2626" => Era::Dual,
         _ => return Err(format!("unknown legacy stock profile {profile:?}")),
     };
     stock_fields(era, id, internal_id, selector)
@@ -256,9 +256,9 @@ pub fn stock_fields(
     Ok(match era {
         Era::Origin => p872_fields(id, internal_id, selector)?,
         Era::Classic => legacy_stock()?.p1141.fields_for(id, internal_id, index),
-        Era::EvolutionPlus => legacy_stock()?.p1616.fields_for(id, internal_id, index),
-        Era::Adaptive => p2626_stock()?.fields_for(id, internal_id, index),
-        Era::Evolution | Era::Modern => None,
+        Era::Wide => legacy_stock()?.p1616.fields_for(id, internal_id, index),
+        Era::Dual => p2626_stock()?.fields_for(id, internal_id, index),
+        Era::WidePack | Era::Modern => None,
         Era::Auto | Era::Peak => return Err("resolve era before looking up stock".into()),
     })
 }

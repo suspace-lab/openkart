@@ -109,6 +109,9 @@ pub struct RecordMetadata {
     pub character_color_id: Option<u32>,
     pub factory_abilities: Vec<u16>,
     pub garage: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub equipment: Option<Box<crate::RaceEquipmentSelection>>,
+    pub performance_modified: bool,
 }
 
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
@@ -119,21 +122,6 @@ pub struct StoredRecord {
     physics: Option<u32>,
     pub best_time_ms: u32,
     pub metadata: RecordMetadata,
-}
-
-// Auto shares records with its effective policy. Keep existing layout keys
-// stable across changes to the public selector names.
-fn record_era_suffix(era: Era) -> &'static str {
-    match era {
-        Era::Auto => unreachable!("resolve auto before selecting records"),
-        Era::Peak => "",
-        Era::Origin => "-era-origin",
-        Era::Classic => "-era-classic",
-        Era::Evolution => "-era-evolution",
-        Era::EvolutionPlus => "-era-evolution-plus",
-        Era::Adaptive => "-era-adaptive",
-        Era::Modern => "-era-modern",
-    }
 }
 
 impl CompetitionIdentity {
@@ -152,8 +140,11 @@ impl CompetitionIdentity {
 
     /// Apply the race's era and physics version to a base pack identity.
     pub fn with_driving_rules(mut self, selection: Era) -> Self {
-        self.pack_layout
-            .push_str(record_era_suffix(self.speed.driving_era(selection)));
+        let era = self.speed.driving_era(selection);
+        if era != Era::Peak {
+            self.pack_layout.push_str("-era-");
+            self.pack_layout.push_str(era.as_str());
+        }
         self.with_current_physics()
     }
 
@@ -1630,14 +1621,14 @@ mod tests {
                 for selected in Era::ALL.into_iter().filter(|e| *e != Era::Auto) {
                     let effective = speed.driving_era(selected);
                     assert_eq!(effective, selected);
+                    if selected != Era::Peak {
+                        assert_eq!(layout(selected), format!("pack-era-{}", selected.as_str()));
+                    }
                     assert!(keys.insert(layout(selected)));
                 }
             }
         }
         assert_eq!(seen.len(), SpeedGrade::ALL.len());
-        assert_eq!(record_era_suffix(Era::Evolution), "-era-evolution");
-        assert_eq!(record_era_suffix(Era::EvolutionPlus), "-era-evolution-plus");
-        assert_eq!(record_era_suffix(Era::Adaptive), "-era-adaptive");
     }
 
     #[test]

@@ -46,6 +46,7 @@ pub(crate) fn player(path: Option<PathBuf>, args: Set) -> Result<(), Failure> {
     let bytes = json!({"schema":"openkart.config-patch/1","set":set,"unset":args.unset})
         .to_string()
         .into_bytes();
+    let path = std::path::absolute(path).map_err(|e| Failure::legacy(e.to_string()))?;
     let value = files::update(path, files::Edit::SettingsInline(bytes), args.options)?;
     if args.json {
         emit(value)
@@ -193,14 +194,15 @@ pub(super) fn apply(
     }
     let mut text = String::from_utf8(before.to_vec()).map_err(|_| layout(1))?;
     let nl = if text.contains("\r\n") { "\r\n" } else { "\n" };
-    let mut tree = if text.trim() == "{}" {
+    if text.trim() == "{}" {
         text.clear();
+    }
+    let mut rows = index(&text)?;
+    let mut tree = if text.is_empty() {
         json!({})
     } else {
-        index(&text)?;
         parse(&text)?
     };
-    let rows = index(&text)?;
     if rows.contains_key("window")
         && (rows.contains_key("video") || patch.set.keys().any(|p| p.starts_with("video.")))
     {
@@ -242,7 +244,9 @@ pub(super) fn apply(
         if old == new {
             continue;
         }
-        let rows = index(&text)?;
+        if !changes.is_empty() {
+            rows = index(&text)?;
+        }
         let mut cursor = &mut tree;
         let mut prefix = String::new();
         let mut pos = text.len();

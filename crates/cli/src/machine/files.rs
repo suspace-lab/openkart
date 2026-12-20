@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
     fs,
-    io::{self, IsTerminal, Read},
+    io::{self, IsTerminal, Read, Write},
     path::{Path, PathBuf},
 };
 
@@ -198,10 +198,27 @@ fn read(path: &Path, field: &'static str) -> Result<Value> {
     }
 }
 
-fn profile_bytes(profile: &crate::Profile) -> Vec<u8> {
-    let mut bytes = serde_json::to_vec_pretty(profile).expect("serializable profile");
-    bytes.push(b'\n');
-    bytes
+pub(crate) fn persist(
+    path: &Path,
+    bytes: &[u8],
+    permissions: Option<fs::Permissions>,
+) -> std::io::Result<()> {
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
+    tmp.write_all(bytes)?;
+    if let Some(permissions) = &permissions {
+        tmp.as_file().set_permissions(permissions.clone())?;
+    }
+    tmp.as_file().sync_all()?;
+    if permissions.is_some() {
+        tmp.persist(path)?;
+    } else {
+        tmp.persist_noclobber(path)?;
+    }
+    Ok(())
 }
 
 struct FileChange<'a> {
@@ -228,23 +245,25 @@ impl FileChange<'_> {
         let committed = changed && !dry_run;
         if !dry_run {
             if let Some(old) = &before {
-                // Same lock as player profile use. Check again even on a no-op.
-                check(path, field, true)?.ok_or_else(conflict)?;
-                let locked = profile_use::lock(path).map_err(|e| match e.kind() {
-                    io::ErrorKind::WouldBlock => busy(field),
-                    io::ErrorKind::InvalidData => conflict(),
-                    _ => io_error(field)(e),
+                // Re-open under an exclusive lock even on a no-op. A previous
+                // writer may have atomically replaced the inode we planned on.
+                let locked = open(path, field)?;
+                locked.as_file().try_lock().map_err(|err| match err {
+                    fs::TryLockError::WouldBlock => busy(field),
+                    fs::TryLockError::Error(e) => io_error(field)(e),
                 })?;
                 let md = check(path, field, true)?.ok_or_else(conflict)?;
+                if locked != Handle::from_path(path).map_err(io_error(field))? {
+                    return Err(conflict());
+                }
                 if bounded(locked.as_file(), field)? != *old {
                     return Err(conflict());
                 }
                 if changed {
-                    profile_use::persist(path, &after, Some(md.permissions()))
-                        .map_err(io_error(field))?;
+                    persist(path, &after, Some(md.permissions())).map_err(io_error(field))?;
                 }
             } else {
-                profile_use::persist(path, &after, None).map_err(io_error(field))?;
+                persist(path, &after, None).map_err(io_error(field))?;
             }
         }
         Ok(
@@ -270,7 +289,7 @@ fn create(path: PathBuf, field: &'static str, options: CreateOptions) -> Result<
     let bytes = input(&options.input, INPUT, None)?;
     let (after, value) = if field == PROFILE {
         let p = documents::profile(&bytes, INPUT)?;
-        (profile_bytes(&p), json!(p))
+        (p.bytes(), json!(p))
     } else {
         let value = documents::config(&bytes, &path, true)?;
         let yaml = serde_yaml::to_string(&value).map_err(|_| documents::invalid(INPUT))?;
@@ -323,7 +342,7 @@ pub(super) fn update(path: PathBuf, edit: Edit, options: Update) -> Result<Value
             let after = if original == new {
                 before.clone()
             } else {
-                profile_bytes(&new)
+                new.bytes()
             };
             (after, changes)
         }
@@ -334,7 +353,6 @@ pub(super) fn update(path: PathBuf, edit: Edit, options: Update) -> Result<Value
                     std::path::absolute(file).map_err(io_error(PROFILE))
                 })
                 .transpose()?;
-            let old = documents::config(&before, &path, false)?;
             let text = std::str::from_utf8(&before).map_err(|_| documents::invalid(CONFIG))?;
             let after = profile_use::patch(text, reference.as_deref().and_then(Path::to_str))
                 .map_err(|_| {
@@ -345,6 +363,7 @@ pub(super) fn update(path: PathBuf, edit: Edit, options: Update) -> Result<Value
                         Some(CONFIG),
                     )
                 })?;
+            let old = documents::config(&before, &path, false)?;
             let changes = if text == after {
                 vec![]
             } else {

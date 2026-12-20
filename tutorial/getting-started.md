@@ -85,7 +85,7 @@ openkart config init --client /path/to/Data \
   --track YOUR_TRACK --kart YOUR_KART --character YOUR_CHARACTER
 ```
 
-`config init` protects existing files even with the deprecated `--force` option.
+`config init` protects existing files.
 Use `--config <PATH>` or the `OPENKART_CONFIG` environment variable to use a
 different config file; see the
 [configuration guide](configuration.md) for every setting.
@@ -141,7 +141,7 @@ For example, try these with a pack that includes Chinese names.
 
 ```sh
 openkart list tracks --search 森林
-openkart list wraps --search 蓝
+openkart list equipment --category partsCoating --search 蓝
 openkart run --track 森林 --wrap 蓝
 ```
 

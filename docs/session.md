@@ -60,10 +60,14 @@ headless race reports one call and zero advances at 0 ms. Finish animations
 do not count. The simulation clock may continue across retries.
 
 `end` gets the last episode independently of the sample queue. Check
-`observationComplete`, `observationReason` (null or `engineRead`)
+`observationComplete`, `observationReason` (null, `engineRead` or `lifecycleOverflow`)
 and cumulative `coalescedSteps` (ordinary samples skipped by timing or backlog).
 `summaryWritten=false` with a successful race outcome indicates failed stdout
 delivery. Check the exit code and records before retrying.
+The lifecycle queue holds 1,024 transitions independently of samples.
+Overflow evicts the oldest queued transition and increments `end.lifecycleGaps`.
+The final observation is marked incomplete. `settled.raceMetadata` includes
+the current equipment and `performanceModified` even with records off.
 
 | Event | Meaning |
 |---|---|

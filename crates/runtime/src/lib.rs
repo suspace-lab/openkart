@@ -354,6 +354,7 @@ pub struct Summary {
     pub new_record: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub record_notice: Option<String>,
+    pub race_metadata: Option<host::ghost::RecordMetadata>,
     pub best_metadata: Option<host::ghost::RecordMetadata>,
     pub position: [f64; 3],
     pub velocity: [f64; 3],
@@ -549,9 +550,6 @@ impl Race {
         let explicit_build = equipment
             .as_ref()
             .is_some_and(RaceEquipmentSelection::uses_explicit_build);
-        if explicit_build && options.ghost != GhostMode::Off {
-            return Err("an explicit race equipment build requires ghost mode off".into());
-        }
         let explicit_playback = match &options.ghost {
             GhostMode::Path(path) => Some(host::ghost::GhostPlayback::from_file(path)?),
             _ => None,
@@ -761,6 +759,11 @@ impl Race {
             })
             .transpose()?;
         let record_metadata = host::ghost::RecordMetadata {
+            performance_modified: equipment.as_ref().is_some_and(|e| {
+                host::race_equipment::modifies_physics(&e.build, e.player_enchant)
+            }),
+            equipment: (selection != RaceEquipmentSelection::default())
+                .then(|| Box::new(selection.clone())),
             kart: kart.to_owned(),
             player_name: "Player".into(),
             kart_item_id: item_identity.as_ref().map(|(id, _)| *id),
@@ -838,49 +841,36 @@ impl Race {
             .filter(|time| *time > 0 && *time <= i64::from(u32::MAX));
         let path_challenge = matches!(&options.ghost, GhostMode::Path(_));
         let external_route = !training && !discovery::is_catalog_track(&mut client, track_id);
-        let modified_physics = equipment.as_ref().is_some_and(|equipment| {
-            host::race_equipment::modifies_record_physics(
-                &equipment.build,
-                equipment.player_enchant,
-            )
-        });
-        let eligible_by_rules =
-            !training && !p872_baseline && !path_challenge && !external_route && !modified_physics;
+        let eligible_by_rules = !training && !p872_baseline && !path_challenge && !external_route;
         let recording_allowed = eligible_by_rules && can_write;
-        let mut record_notice = if external_route {
-            Some("Course is outside the pack track catalog. Records are disabled.".into())
-        } else if modified_physics {
-            Some("Performance equipment disables record saving.".into())
-        } else {
+        let mut record_notice = external_route
+            .then(|| "Course is outside the pack track catalog. Records are disabled.".to_string());
+        let saved_record = if !can_read || !eligible_by_rules {
             None
+        } else {
+            competition.report_legacy_best();
+            let (record, issues) = competition
+                .read_best_record()
+                .unwrap_or_else(|error| (None, vec![error]));
+            if !issues.is_empty() {
+                let reason = issues.join(" | ");
+                let useful_best = if record.is_some() {
+                    " Using readable PB."
+                } else {
+                    ""
+                };
+                let recovery = if recording_allowed {
+                    " Finish a race to recover damaged files."
+                } else {
+                    ""
+                };
+                let notice =
+                    format!("Best record needs attention.{useful_best}{recovery} {reason}");
+                eprintln!("{notice}");
+                record_notice = Some(notice);
+            }
+            record
         };
-        let saved_record =
-            if !can_read || training || p872_baseline || path_challenge || external_route {
-                None
-            } else {
-                competition.report_legacy_best();
-                let (record, issues) = competition
-                    .read_best_record()
-                    .unwrap_or_else(|error| (None, vec![error]));
-                if !issues.is_empty() {
-                    let reason = issues.join(" | ");
-                    let useful_best = if record.is_some() {
-                        " Using readable PB."
-                    } else {
-                        ""
-                    };
-                    let recovery = if recording_allowed {
-                        " Finish a race to recover damaged files."
-                    } else {
-                        ""
-                    };
-                    let notice =
-                        format!("Best record needs attention.{useful_best}{recovery} {reason}");
-                    eprintln!("{notice}");
-                    record_notice = Some(notice);
-                }
-                record
-            };
         let current_best_ms = saved_record.as_ref().map(|record| record.best_time_ms);
         let current_best_metadata = saved_record.map(|record| record.metadata);
         let previous_best_ms = if matches!(&options.ghost, GhostMode::Path(_)) {
@@ -1331,6 +1321,7 @@ impl Race {
             best_ms: self.current_best_ms,
             new_record: self.new_record,
             record_notice: self.record_notice.clone(),
+            race_metadata: self.competition.record_metadata().cloned(),
             best_metadata: self.current_best_metadata.clone(),
             position: obs.position,
             velocity: obs.velocity,
@@ -1360,6 +1351,99 @@ fn ensure_supported_runtime_antialiasing(_mode: AntialiasingMode) -> Result<(), 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires a local pack and isolated record storage"]
+    fn performance_build_completes_a_lap_and_reloads_its_record_and_ghost() -> Result<(), String> {
+        use host::ghost::BestRecorder;
+        use session::{Action, Observation, DISTANCES};
+        let data = PathBuf::from(std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap());
+        let root = PathBuf::from(std::env::var_os("OPENKART_GHOST_DIR").unwrap())
+            .join(format!("equipped-test-{}", std::process::id()));
+        std::fs::create_dir(&root).map_err(|e| e.to_string())?;
+        let track = "village_R01";
+        let kart = "dragonSaberX";
+        let load = || {
+            let (mut pack, _) = RacePack::discover(&data, Region::Cn, &mut |_| {})?;
+            let (id, _) = pack.registered_kart(kart)?.ok_or("missing vehicle")?;
+            let catalog = pack.equipment_catalog()?;
+            let pet = catalog
+                .items(EquipmentSlot::FlyingPet)?
+                .into_iter()
+                .find(|row| row.id != 0)
+                .ok_or("missing pet")?
+                .id;
+            let equipment = RaceEquipmentSelection {
+                kart_item_id: Some(id),
+                flying_pet_id: Some(EquipmentItem::Id(pet)),
+                ..Default::default()
+            };
+            Race::load_from_pack(
+                pack.with_records(Records::ReadWrite(Some(root.clone()))),
+                track,
+                kart,
+                "bazzi",
+                RaceOptions {
+                    ghost: GhostMode::Best,
+                    ..RaceOptions::new(1)
+                },
+                Some(equipment),
+                None,
+                &mut |_| {},
+            )
+        };
+        let mut race = load()?;
+        assert!(race.recording_allowed && race.ghost_playback.is_none());
+        let mut recorder = BestRecorder::new(race.competition.clone(), track);
+        let mut session = race.start_headless(race.start_slot())?;
+        let mut held = Action::default();
+        for tick in 0..12000 {
+            let points = session
+                .engine
+                .sample_ahead(session.session, DISTANCES)
+                .map_err(|e| e.to_string())?;
+            let obs = Observation::project(&session.last.driving_frame(false, 0), points);
+            let x = obs.ahead[1]
+                .or(obs.ahead[0])
+                .or(obs.ahead[2])
+                .unwrap_or_default()[0];
+            let next = Action {
+                forward: tick > 0,
+                left: x > 2.,
+                right: x < -2.,
+                ..Default::default()
+            };
+            let mut edges = [InputEdge::default(); 8];
+            let obs = session
+                .advance(f64::from(tick * TICK_MS), next.edges(held, &mut edges))?
+                .clone();
+            held = next;
+            recorder.arm_before_start(&mut session, &obs)?;
+            if obs.finished {
+                break;
+            }
+        }
+        assert!(session.last.finished);
+        let settlement = session::Settlement::new(&race, &session.last, false);
+        let meta = settlement.race_metadata.unwrap();
+        assert!(
+            meta.performance_modified && meta.equipment.as_ref().unwrap().flying_pet_id.is_some()
+        );
+        let saved = recorder.finish_and_save(&mut session)?.unwrap();
+        assert!(saved.new_record && saved.record_written && saved.ghost_saved);
+        let reloaded = load()?;
+        assert_eq!(reloaded.current_best_ms, Some(saved.best_time_ms as u32));
+        assert_eq!(reloaded.current_best_metadata.as_ref(), Some(meta.as_ref()));
+        assert_eq!(
+            reloaded
+                .ghost_playback
+                .unwrap()
+                .recorded_metadata()
+                .as_ref(),
+            Some(meta.as_ref())
+        );
+        std::fs::remove_dir_all(root).map_err(|e| e.to_string())
+    }
 
     #[test]
     fn training_rejects_playback_before_pack_or_replay_access() {
@@ -1392,6 +1476,7 @@ mod tests {
             best_ms: Some(12_345),
             new_record: true,
             record_notice: None,
+            race_metadata: None,
             best_metadata: Some(host::ghost::RecordMetadata {
                 kart: "dragonSaberX".into(),
                 kart_item_id: Some(107),

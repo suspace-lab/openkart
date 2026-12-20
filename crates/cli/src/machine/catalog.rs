@@ -324,7 +324,6 @@ impl Snapshot {
             .collect::<BTreeMap<_, _>>();
         let mut info = json!({"schema":"openkart.catalog-pack/1","region":region,
             "defaultEra":Era::Auto, "eraBySpeed":era_by_speed,
-            "acceptedAliases":Era::ALIASES.into_iter().collect::<BTreeMap<_,_>>(),
             "speeds":speeds,"defaultSpeed":default,"eras":Era::ALL,"modes":RaceMode::SUPPORTED,
             "counts":{"tracks":rows.tracks.len(),"karts":rows.karts.len(),"characters":rows.characters.len(),"equipment":counts}});
         info["warnings"]=json!(rows.ambiguous.iter().map(|(tag,count)|json!({"code":"ambiguous_items_omitted","category":tag,"count":count})).collect::<Vec<_>>());
@@ -546,7 +545,7 @@ mod tests {
     }
 
     #[test]
-    fn pack_advertises_canonical_eras_and_read_only_aliases() {
+    fn pack_advertises_only_canonical_eras() {
         let info = Snapshot::new(
             Rows::default(),
             Region::En,
@@ -559,10 +558,7 @@ mod tests {
             info["eraBySpeed"],
             json!({"s1":"peak","standard":"modern","l1":"origin"})
         );
-        assert_eq!(
-            info["acceptedAliases"],
-            json!({"evolution":"wide-pack","evolution-plus":"wide","adaptive":"dual"})
-        );
+        assert!(info.get("acceptedAliases").is_none());
     }
 
     #[test]

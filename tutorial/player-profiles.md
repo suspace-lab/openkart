@@ -9,8 +9,8 @@ from your pack.
 ```sh
 openkart list karts
 openkart list characters
-openkart list equipment color
-openkart list skid-marks
+openkart list equipment --category color
+openkart list equipment --category skidMark
 openkart profile init player.json --kart KART --character DRIVER
 openkart profile edit --profile player.json --color PAINT --skid-mark MARK
 openkart check --profile player.json
@@ -78,13 +78,13 @@ openkart profile edit --profile player.json --unset equipment.plateId
 openkart check --profile player.json --ghost off --track TRACK
 ```
 
-`init` refuses to overwrite files even with `--force`. Use `profile edit` for existing files. `--set` accepts a JSON value per field. Quote structured JSON for your shell. `--unset` restores
+`init` refuses to overwrite files. Use `profile edit` for existing files. `--set` accepts a JSON value per field. Quote structured JSON for your shell. `--unset` restores
 inheritance. Edits replace the file atomically after schema validation.
 `show` and `check` can use the configured file when the path is omitted.
 `check` boots the same simulation without driving or saving. Its JSON reports
-the merged selection, ghost requirement, official personal-best eligibility,
-and a launch command. Explicit builds require `--ghost off`. Physics changes
-disable official records. Cosmetic choices alone preserve eligibility.
+the merged selection, official personal-best eligibility,
+and a launch command. Performance upgrades and flying pets allow personal bests and ghost saving.
+The race summary records the loadout and `performanceModified` in `race_metadata`.
 
 The [driving era](../docs/driving-eras.md) defaults to `auto` by speed.
 For a cross-era comparison, try `openkart check --profile player.json --speed s1 --era modern`.
@@ -96,7 +96,7 @@ A shared `auto` follows speed overrides. Use `--era auto` to clear a fixed share
 `--tail-light`, `--wrap`, `--color`, `--plate` and `--decal`. Paint affects
 both kart and rider. Use `run` for a one-race override.
 
-Run options belong after the explicit command. Root shorthand works only without a subcommand. A bare `tune set` now fails. Select a vehicle explicitly to change it. Appearance edits keep inherited vehicles and unchanged files are left intact. Preview never prompts or reads or writes saved choices. Use exact IDs for ambiguous matches. Confirmed choices are saved only after a successful edit.
+Run options belong after the explicit command. Root shorthand works only without a subcommand. Select a vehicle explicitly to change it. Appearance edits keep inherited vehicles and unchanged files are left intact. Preview never prompts or reads or writes saved choices. Use exact IDs for ambiguous matches.
 
 ```sh
 openkart tune show --kart KART --section appearance
@@ -154,7 +154,7 @@ desktops, paste before closing the game.
 Inspect the URL-safe Base64 JSON with `openkart share decode TOKEN`. It is
 readable by anyone with the token. It contains the effective profile (including
 any explicit Exceed fields), track, laps, speed, era, mode and region. It excludes local paths, replay files, records, controls, display and
-audio settings. File-based ghosts become off. Supply any external stock file
+audio settings. Playback defaults to off for shared runs. Supply any external stock file
 locally. Recipients need a compatible pack. The shared run ignores their profile
 and YAML equipment, uses their own client, and accepts explicit run overrides.
 

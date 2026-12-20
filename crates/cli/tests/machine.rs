@@ -70,22 +70,16 @@ fn offline_index_and_implemented_leaf_schemas_only() {
                 json!(openkart_runtime::Era::ALL)
             );
         }
-        if matches!(path, "run" | "session" | "profile.check") {
+        if matches!(path, "run" | "session") {
             let flags = leaf["flags"].as_array().unwrap();
             assert_eq!(
                 flags.iter().any(|f| f["name"] == "--screenshot"),
                 path == "run"
             );
-            assert_eq!(
-                flags.iter().any(|f| f["name"] == "--ticks"),
-                path != "profile.check"
-            );
+            assert!(flags.iter().any(|f| f["name"] == "--ticks"));
             let era = flags.iter().find(|f| f["name"] == "--era").unwrap();
             assert_eq!(era["default"], "auto");
-            assert_eq!(
-                era["acceptedAliases"],
-                json!({"evolution":"wide-pack","evolution-plus":"wide","adaptive":"dual"})
-            );
+            assert!(era.get("acceptedAliases").is_none());
             assert_eq!(
                 era["enum"],
                 json!([
@@ -257,6 +251,9 @@ fn windows_usage_retains_subcommands() {
     for path in [
         "check",
         "share make",
+        "profile edit",
+        "list equipment",
+        "tune show",
         "api race plan",
         "api config patch",
         "api replay inspect",
@@ -288,7 +285,7 @@ fn era_help_is_optional_and_bilingual() {
     let dir = tempfile::tempdir().unwrap();
     let binary = Path::new(env!("CARGO_BIN_EXE_openkart"));
     let usage = "Usage: openkart";
-    for command in [&[][..], &["run"], &["session"], &["profile", "check"]] {
+    for command in [&[][..], &["run"], &["session"], &["check"]] {
         let result = Command::new(binary)
             .env("OPENKART_CONFIG", dir.path().join("config.yaml"))
             .env("OPENKART_GHOST_DIR", dir.path().join("records"))
@@ -759,7 +756,7 @@ fn generated_controls_and_concurrent_config_writers() {
 }
 
 #[test]
-fn legacy_token_decode_is_portable_and_never_opens_paths() {
+fn versioned_token_decode_rejects_legacy_and_never_opens_paths() {
     use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -769,8 +766,12 @@ fn legacy_token_decode_is_portable_and_never_opens_paths() {
     };
     save(&legacy);
     let args = ["api", "share", "decode", "--input", "token"];
+    invoke(root, &args, 4);
+    legacy.as_object_mut().unwrap().remove("best");
+    legacy["era"] = json!("auto");
+    save(&json!({"schema":"openkart.share/1","race":legacy}));
     let spec = invoke(root, &args, 0);
-    assert_eq!(spec["era"], "peak");
+    assert_eq!(spec["era"], "auto");
     assert_eq!(spec["ghost"], "off");
     assert_eq!(spec["trackId"], "course");
     for field in ["client", "best", "records", "script", "endpoint"] {
@@ -779,7 +780,7 @@ fn legacy_token_decode_is_portable_and_never_opens_paths() {
     save(&json!({"schema":"openkart.share/2","race":legacy}));
     invoke(root, &args, 4);
     legacy["track"] = json!("../local");
-    save(&legacy);
+    save(&json!({"schema":"openkart.share/1","race":legacy}));
     invoke(root, &args, 4);
     assert_eq!(fs::read_dir(root).unwrap().count(), 1);
 }

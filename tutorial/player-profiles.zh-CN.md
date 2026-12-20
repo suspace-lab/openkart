@@ -7,8 +7,8 @@
 ```sh
 openkart list karts
 openkart list characters
-openkart list equipment color
-openkart list skid-marks
+openkart list equipment --category color
+openkart list equipment --category skidMark
 openkart profile init player.json --kart KART --character DRIVER
 openkart profile edit --profile player.json --color PAINT --skid-mark MARK
 openkart check --profile player.json
@@ -54,7 +54,7 @@ openkart profile edit --profile player.json --unset equipment.plateId
 openkart check --profile player.json --ghost off --track TRACK
 ```
 
-`init` 即使加 `--force` 也不会覆盖已有文件。修改已有档案请用 `profile edit`。`--set` 接受 JSON 值，复杂对象请按所用终端的规则加引号。`--unset` 恢复继承。编辑通过格式校验后原子写入。`show` 和 `check` 省略路径会读取默认配置。`check` 启动相同的模拟逻辑，不驾驶也不读取或保存个人成绩，输出合并结果、幽灵限制、官方个人最佳成绩资格和启动命令。显式构建要求 `--ghost off`。改变物理的装备禁写官方纪录，纯外观保留资格。
+`init` 不会覆盖已有文件。修改已有档案请用 `profile edit`。`--set` 接受 JSON 值，复杂对象请按所用终端的规则加引号。`--unset` 恢复继承。编辑通过格式校验后原子写入。`show` 和 `check` 省略路径会读取默认配置。`check` 启动相同的模拟逻辑，不驾驶也不读取或保存个人成绩，输出合并结果、官方个人最佳成绩资格和启动命令。强化、部件和飞宠均可保存个人最佳成绩和幽灵。比赛摘要中的 `race_metadata` 记录本次配装及性能改装标志 `performanceModified`。
 
 [驾驶时代](../docs/driving-eras.zh-CN.md) 默认由 `auto` 随速度档选择。跨时代对照时可用 `openkart check --profile player.json --speed s1 --era modern` 预检。分享码中的 `auto` 会随速度档调整，用 `--era auto` 可取消分享码中固定的时代。
 
@@ -62,7 +62,7 @@ openkart check --profile player.json --ghost off --track TRACK
 
 `run`、`profile edit` 共用 `--skid-mark`、`--exhaust`、`--tail-light`、`--wrap`、`--color`、`--plate`、`--decal`。喷漆同时影响车辆和角色。只想临时试装就用 `run`。
 
-运行选项放在显式命令之后。只有省略子命令时才能使用根简写。空的 `tune set` 会报错，换车请显式指定车辆。纯外观修改保留继承关系，同值不重写文件。预览不询问、不读写选择记忆，歧义时请传精确 ID。只有编辑成功后才保存已确认的选择。
+运行选项放在显式命令之后。只有省略子命令时才能使用根简写。换车请显式指定车辆。纯外观修改保留继承关系，同值不重写文件。预览不询问、不读写选择记忆，歧义时请传精确 ID。
 
 ```sh
 openkart tune show --kart KART --section appearance

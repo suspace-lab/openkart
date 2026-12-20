@@ -216,7 +216,7 @@ fn config_init_show_path_round_trip_and_protects_existing_yaml() {
         client.as_os_str(),
     ]);
     assert!(!duplicate.status.success());
-    assert!(stderr(&duplicate).contains("--force"));
+    assert!(stderr(&duplicate).contains("already exists"));
     assert_eq!(
         load_config_file(&config).unwrap().unwrap().client,
         Some(client)
@@ -240,7 +240,7 @@ fn config_init_show_path_round_trip_and_protects_existing_yaml() {
         OsStr::new("--force"),
     ]);
     assert!(!forced.status.success());
-    assert!(stderr(&forced).contains("already exists"));
+    assert!(stderr(&forced).contains("--force"));
     assert_eq!(fs::read_to_string(&config).unwrap(), original);
 }
 

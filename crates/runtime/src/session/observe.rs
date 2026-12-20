@@ -107,6 +107,7 @@ impl Progress {
 pub struct Terminal {
     #[serde(flatten)]
     pub progress: Progress,
+    pub lifecycle_gaps: u64,
     pub coalesced_steps: u64,
     pub coalesced_hud: u64,
     pub coalesced_wheels: u64,
@@ -191,14 +192,14 @@ struct Flow {
 // Queue heads carry a production ordinal. The writer merges them without
 // moving an observation across a lifecycle boundary. Only subscribed lanes
 // allocate. Lifecycle transitions have dedicated capacity and never compete
-// with samples. They may spill past the reserve instead of dropping a finish.
+// with samples. A stalled reader keeps the newest transitions.
 const LIFE: usize = 0;
 const STEP: usize = 1;
 const HUD: usize = 2;
 const CHANGE: usize = 3;
 const WHEELS: usize = 4;
 const EDGES: usize = 5;
-const LIMITS: [usize; 6] = [usize::MAX, 8, 1, 32, 1, 32];
+const LIMITS: [usize; 6] = [1024, 8, 1, 32, 1, 32];
 
 #[derive(Default)]
 struct Queue {
@@ -333,7 +334,13 @@ impl Observer {
                     q.gaps += edges.len() as u64;
                     self.terminal.edge_gaps = q.gaps;
                 }
-                _ => unreachable!(),
+                _ => {
+                    debug_assert_eq!(lane, LIFE);
+                    self.terminal.lifecycle_gaps += 1;
+                    self.terminal
+                        .observation_reason
+                        .get_or_insert("lifecycleOverflow");
+                }
             }
         }
         let ordinal = q.ordinal;
@@ -671,6 +678,7 @@ mod tests {
         }
         o.lifecycle_frame(1000., true, false);
         let settlement = Settlement {
+            race_metadata: None,
             eligibility: true,
             save_attempted: false,
             record_saved: false,
@@ -681,7 +689,7 @@ mod tests {
             results_ready: false,
             origin: Default::default(),
         };
-        o.settle(settlement);
+        o.settle(settlement.clone());
         o.settle(settlement);
         o.results_ready();
         o.results_ready();
@@ -921,5 +929,21 @@ mod tests {
         assert_eq!(terminal.observation_reason, None);
         assert_eq!(all.len(), 1002);
         assert!(matches!(all.last(), Some(Event::Retry)));
+    }
+
+    #[test]
+    fn lifecycle_overflow_is_bounded_and_reports_loss() {
+        let (mut observer, mut events) = Observer::lifecycle();
+        for i in 0..2 * LIMITS[LIFE] {
+            observer.pause(i % 2 == 0);
+        }
+        observer.emit(Event::Finished);
+        drop(observer);
+        let all = events.by_ref().collect::<Vec<_>>();
+        let terminal = events.terminal().unwrap();
+        assert_eq!(all.len(), LIMITS[LIFE]);
+        assert!(matches!(all.last(), Some(Event::Finished)));
+        assert_eq!(terminal.lifecycle_gaps, LIMITS[LIFE] as u64 + 1);
+        assert_eq!(terminal.observation_reason, Some("lifecycleOverflow"));
     }
 }

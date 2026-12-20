@@ -507,10 +507,10 @@ fn stock_era(era: Era, layout: &str, driving: &KartDrivingIdentity) -> Result<Er
     }
     Ok(match layout {
         "p872" => Era::Origin,
-        "p2626" => Era::Adaptive,
+        "p2626" => Era::Dual,
         _ => match era.resolve(driving.driving_grade)? {
             Era::Classic if driving.input_profile.is_none() => Era::Classic,
-            Era::EvolutionPlus => Era::EvolutionPlus,
+            Era::Wide => Era::Wide,
             _ => Era::Modern,
         },
     })
@@ -4310,8 +4310,8 @@ mod tests {
             .unwrap()
         };
         assert_eq!(select("p872", 1., None), Era::Origin);
-        assert_eq!(select("p2626", 3., None), Era::Adaptive);
-        assert_eq!(select("p3553", 5., None), Era::EvolutionPlus);
+        assert_eq!(select("p2626", 3., None), Era::Dual);
+        assert_eq!(select("p3553", 5., None), Era::Wide);
         assert_eq!(select("p3553", 3., None), Era::Classic);
         assert_eq!(select("p3553", 3., Some("default")), Era::Modern);
         for era in Era::ALL
@@ -4340,15 +4340,15 @@ mod tests {
             Some(4)
         );
         assert_eq!(
-            legacy_time_attack_selector(Era::EvolutionPlus, SpeedGrade::S1),
+            legacy_time_attack_selector(Era::Wide, SpeedGrade::S1),
             Some(0)
         );
         assert_eq!(
-            legacy_time_attack_selector(Era::EvolutionPlus, SpeedGrade::S3),
+            legacy_time_attack_selector(Era::Wide, SpeedGrade::S3),
             Some(2)
         );
         assert_eq!(
-            legacy_time_attack_selector(Era::EvolutionPlus, SpeedGrade::Infinite),
+            legacy_time_attack_selector(Era::Wide, SpeedGrade::Infinite),
             None
         );
     }

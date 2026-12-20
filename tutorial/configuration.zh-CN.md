@@ -21,7 +21,7 @@ openkart --config /path/to/my-config.yaml config show
 OPENKART_CONFIG=/path/to/my-config.yaml openkart list tracks
 ```
 
-使用 `openkart config init --client /path/to/Data` 创建默认配置文件。该命令会自动创建父目录，即使传入已弃用的 `--force` 也会保护已有文件。另建配置请指定新路径。写入的 `client` 路径是绝对路径；如果你之后在 YAML 中手动写入相对 `client` 路径，该路径会相对于配置文件所在目录解析。
+使用 `openkart config init --client /path/to/Data` 创建默认配置文件。该命令会自动创建父目录，并保护已有文件。另建配置请指定新路径。写入的 `client` 路径是绝对路径；如果你之后在 YAML 中手动写入相对 `client` 路径，该路径会相对于配置文件所在目录解析。
 
 默认由 `auto` 从资源包检测地区。可在 `run` 和 `list` 中用 `--region` 临时覆盖，或通过 `config init --region kr` 写入配置。
 

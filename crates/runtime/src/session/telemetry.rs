@@ -26,9 +26,10 @@ impl Default for Origin {
     }
 }
 
-#[derive(Clone, Copy, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Settlement {
+    pub race_metadata: Option<Box<crate::host::ghost::RecordMetadata>>,
     pub eligibility: bool,
     pub save_attempted: bool,
     pub record_saved: bool,
@@ -43,6 +44,7 @@ pub struct Settlement {
 impl Settlement {
     pub(crate) fn new(race: &Race, f: &FrameObservation, scripted: bool) -> Self {
         Self {
+            race_metadata: race.competition.record_metadata().cloned().map(Box::new),
             eligibility: race.eligible_by_rules,
             save_attempted: false,
             record_saved: false,

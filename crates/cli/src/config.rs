@@ -4,7 +4,10 @@
 //! flags such as `--headless`, `--ticks`, `--search`, and `--json` stay on the
 //! command line. Precedence is always: CLI flags > config file > built-ins.
 pub use openkart_runtime::{AudioConfig, DisplayFilter, DEFAULT_BGM_VOLUME, DEFAULT_FX_VOLUME};
-use openkart_runtime::{ControlsConfig, GhostMode, RaceEquipmentSelection, RaceMode, Region, ResolvedControls, SpeedGrade};
+use openkart_runtime::{
+    ControlsConfig, GhostMode, RaceEquipmentSelection, RaceMode, Region, ResolvedControls,
+    SpeedGrade,
+};
 use serde::{de::Error as _, Deserialize, Deserializer, Serialize, Serializer};
 use std::{
     collections::BTreeMap,
@@ -160,12 +163,18 @@ pub struct LoadoutConfig {
 
 impl LoadoutConfig {
     pub fn for_kart(&self, kart: &str) -> Result<RaceEquipmentSelection, String> {
-        let mut overrides = self.by_kart.iter().filter(|(id, _)| id.eq_ignore_ascii_case(kart));
+        let mut overrides = self
+            .by_kart
+            .iter()
+            .filter(|(id, _)| id.eq_ignore_ascii_case(kart));
         let loadout = overrides.next().map(|(_, selection)| selection);
         if overrides.next().is_some() {
             return Err(format!("loadout.byKart has duplicate overrides for {kart}"));
         }
-        Ok(self.default.clone().overlay(loadout.cloned().unwrap_or_default()))
+        Ok(self
+            .default
+            .clone()
+            .overlay(loadout.cloned().unwrap_or_default()))
     }
 }
 
@@ -529,7 +538,6 @@ pub struct InitOptions {
     pub height: Option<u32>,
     pub fullscreen: Option<bool>,
     pub antialiasing: Option<String>,
-    pub force: bool,
 }
 
 impl Default for InitOptions {
@@ -549,7 +557,6 @@ impl Default for InitOptions {
             height: None,
             fullscreen: None,
             antialiasing: None,
-            force: false,
         }
     }
 }
@@ -610,7 +617,7 @@ pub fn init_config(path: &Path, options: &InitOptions) -> Result<(), String> {
     }
     if path.try_exists().map_err(|e| e.to_string())? {
         return Err(format!(
-            "config already exists at {} (--force cannot replace YAML, choose another --config path)",
+            "config already exists at {} (choose another --config path)",
             path.display()
         ));
     }
@@ -688,12 +695,10 @@ pub fn init_config(path: &Path, options: &InitOptions) -> Result<(), String> {
         audio: AudioConfig::default(),
         controls,
     };
-    save_config_file(path, &file, options.force)
+    save_config_file(path, &file)
 }
 
-/// The legacy force argument is accepted for source compatibility only.
-pub fn save_config_file(path: &Path, file: &ConfigFile, _force: bool) -> Result<(), String> {
-    use std::io::Write;
+pub fn save_config_file(path: &Path, file: &ConfigFile) -> Result<(), String> {
     let text = file.to_yaml()?;
     let parent = path
         .parent()
@@ -701,11 +706,7 @@ pub fn save_config_file(path: &Path, file: &ConfigFile, _force: bool) -> Result<
         .unwrap_or(Path::new("."));
     let create = || -> std::io::Result<()> {
         fs::create_dir_all(parent)?;
-        let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
-        tmp.write_all(text.as_bytes())?;
-        tmp.as_file().sync_all()?;
-        tmp.persist_noclobber(path)?;
-        Ok(())
+        crate::machine::persist(path, text.as_bytes(), None)
     };
     create().map_err(|e| format!("{}: {e}", path.display()))
 }
@@ -1066,7 +1067,7 @@ mod tests {
     }
 
     #[test]
-    fn init_creates_full_config_and_refuses_even_forced_overwrite() {
+    fn init_creates_full_config_and_refuses_overwrite() {
         let path = temp_path("nested/config.yaml");
         let root = path.parent().unwrap().parent().unwrap().to_path_buf();
         let _ = fs::remove_dir_all(&root);
@@ -1086,7 +1087,6 @@ mod tests {
             height: Some(900),
             fullscreen: Some(true),
             antialiasing: Some("fxaa".into()),
-            force: false,
         };
         init_config(&path, &options).unwrap();
         assert!(path.exists());
@@ -1115,16 +1115,15 @@ mod tests {
         assert!(loaded.controls.profiles.contains_key("wasd"));
 
         let err = init_config(&path, &options).unwrap_err();
-        assert!(err.contains("--force"));
+        assert!(err.contains("already exists"));
         let overwritten = InitOptions {
             kart: Some("otherKart".into()),
             region: None,
-            force: true,
             ..options
         };
         init_config(&path, &overwritten).unwrap_err();
         assert_eq!(fs::read_to_string(&path).unwrap(), text);
-        save_config_file(&path, &ConfigFile::default(), true).unwrap_err();
+        save_config_file(&path, &ConfigFile::default()).unwrap_err();
         assert_eq!(fs::read_to_string(&path).unwrap(), text);
         let _ = fs::remove_dir_all(&root);
     }

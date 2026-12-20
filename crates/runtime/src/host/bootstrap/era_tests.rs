@@ -229,7 +229,7 @@ fn era_pack_stock_rows_are_scoped_to_the_selected_channels() -> Result<(), Strin
     for (kart, era) in [
         ("paragon3", Era::Classic),
         ("monster10", Era::Classic),
-        ("volt_ht", Era::EvolutionPlus),
+        ("volt_ht", Era::Wide),
     ] {
         for speed in [
             SpeedGrade::S1,

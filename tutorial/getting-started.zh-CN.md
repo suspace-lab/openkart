@@ -70,7 +70,7 @@ openkart config init --client /path/to/Data \
   --track YOUR_TRACK --kart YOUR_KART --character YOUR_CHARACTER
 ```
 
-如果配置文件已经存在，`config init` 会拒绝覆盖，即使传入已弃用的 `--force`。可以用 `--config <PATH>` 或环境变量 `OPENKART_CONFIG` 指定其他配置文件；所有设置项见[配置指南](configuration.zh-CN.md)。
+如果配置文件已经存在，`config init` 会拒绝覆盖。可以用 `--config <PATH>` 或环境变量 `OPENKART_CONFIG` 指定其他配置文件；所有设置项见[配置指南](configuration.zh-CN.md)。
 
 接下来查看资源包里实际包含哪些内容。OpenKart 不会内置任何资源 ID，每次运行以下命令都会实时扫描本地资源包：
 
@@ -111,7 +111,7 @@ openkart run --track YOUR_TRACK --kart YOUR_KART --character YOUR_CHARACTER
 
 ```sh
 openkart list tracks --search 森林
-openkart list wraps --search 蓝
+openkart list equipment --category partsCoating --search 蓝
 openkart run --track 森林 --wrap 蓝
 ```
 
