@@ -39,6 +39,64 @@ fn main() -> Result<(), String> {
         "cold={cold:?} reset_p50={:?} reset_p95={:?}",
         resets[49], resets[94]
     );
+    // Include the first actual replay separately from subsequent restores.
+    let start = Instant::now();
+    let ready = env.reset_with_preroll(187)?;
+    let first = start.elapsed();
+    let mut warm = Vec::new();
+    for _ in 0..100 {
+        env.step_repeat(action, 256)?;
+        let start = Instant::now();
+        let step = env.reset_with_preroll(187)?;
+        warm.push(start.elapsed());
+        assert_eq!(step, ready);
+    }
+    warm.sort_unstable();
+    println!(
+        "preroll=187 first={first:?} warm_p50={:?} warm_p95={:?}",
+        warm[49], warm[94]
+    );
+    drop(env);
+
+    // Time identical inputs with and without lookahead and RL row assembly.
+    let mut solo = prepare()?.rollout()?;
+    let mut env = Env::new(prepare()?, STEPS)?;
+    let mut raw_time = std::time::Duration::ZERO;
+    let mut env_time = std::time::Duration::ZERO;
+    for _ in 0..50 {
+        solo.restart()?;
+        for tick in 0..=187 {
+            solo.advance(f64::from(tick * TICK_MS), &[])?;
+        }
+        let edge = [openkart_runtime::InputEdge {
+            action: openkart_runtime::action::FORWARD,
+            down: true,
+        }];
+        let start = Instant::now();
+        for tick in 188..588 {
+            std::hint::black_box(solo.advance(
+                f64::from(tick * TICK_MS),
+                if tick == 188 { &edge } else { &[] },
+            )?);
+        }
+        raw_time += start.elapsed();
+        env.reset_with_preroll(187)?;
+        let start = Instant::now();
+        for _ in 0..400 {
+            std::hint::black_box(env.step(action)?.observation.row());
+        }
+        env_time += start.elapsed();
+        assert_eq!(
+            env.last().observation.distance.to_bits(),
+            (solo.last().continuous_distance as f32).to_bits()
+        );
+    }
+    println!(
+        "solo_ticks_s={:.0} env_ticks_s={:.0}",
+        20000. / raw_time.as_secs_f64(),
+        20000. / env_time.as_secs_f64()
+    );
+    drop(solo);
     drop(env);
 
     let start = Instant::now();

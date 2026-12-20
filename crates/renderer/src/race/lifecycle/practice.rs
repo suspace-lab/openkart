@@ -304,3 +304,57 @@ pub fn command(
 // no normal/control simulation phase enters this barrier. A typed checkpoint
 // transaction context is NOT_MEASURED and must preserve full pre-validation,
 // recording ownership, shared snapshot leases, stale rejection and atomicity.
+
+/// Unlike a user-controlled practice rewind, a training branch restores
+/// device state and the exact clock, including a partial countdown.
+pub struct RolloutCheckpoint {
+    owner: Entity,
+    core: core::PracticeCheckpoint,
+    clock: Clock,
+    driver: openkart_simulation::race_driver::Driver,
+    warp: Option<closed::SessionWarp>,
+}
+
+impl RolloutCheckpoint {
+    pub(crate) fn capture(world: &World, session: u32, race: u32) -> Result<Self, RuntimeError> {
+        let owner = race_entity(world, session, race).ok_or("Stale training race")?;
+        let life = world
+            .get::<Lifecycle>(owner)
+            .ok_or("Missing training lifecycle")?;
+        if !life.is_ordinary_solo() || life.ai.is_some() || life.recording.is_some() {
+            return Err("Training requires a solo race without recording".into());
+        }
+        let driver = life.driver.as_ref().ok_or("Missing training driver")?;
+        Ok(Self {
+            owner,
+            core: core::capture_practice(world, driver.actor)?,
+            clock: life.clock.clone(),
+            driver: driver.clone(),
+            warp: life.warp.clone(),
+        })
+    }
+
+    pub(crate) fn restore(
+        &self,
+        world: &mut World,
+        session: u32,
+        race: u32,
+    ) -> Result<(), RuntimeError> {
+        if race_entity(world, session, race) != Some(self.owner) {
+            return Err("Foreign training checkpoint".into());
+        }
+        let life = world
+            .get::<Lifecycle>(self.owner)
+            .ok_or("Missing training lifecycle")?;
+        if !life.is_ordinary_solo() || life.ai.is_some() || life.recording.is_some() {
+            return Err("Training requires a solo race without recording".into());
+        }
+        // Also validates world identity and all configuration generations.
+        core::restore_practice(world, &self.core)?;
+        let mut life = world.get_mut::<Lifecycle>(self.owner).unwrap();
+        life.clock.clone_from(&self.clock);
+        life.driver = Some(self.driver.clone());
+        life.warp.clone_from(&self.warp);
+        Ok(())
+    }
+}

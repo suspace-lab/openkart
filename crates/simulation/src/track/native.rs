@@ -627,6 +627,11 @@ impl TrackPhase<'_> {
     pub fn state(&mut self, actor: u32) -> Result<[f64; 9]> {
         self.with_actor(actor, |w, id| Ok(w.actors.read(id).into_wire()))
     }
+    pub(crate) fn lap_progress(&mut self, actor: u32) -> Result<(f64, f64)> {
+        self.with_actor(actor, |w, id| {
+            Ok((w.actors.read(id).lap(), w.io[route_io::LAP_TARGET]))
+        })
+    }
     pub fn replace_state(&mut self, actor: u32, state: [f64; 9]) -> Result<()> {
         self.with_actor(actor, |w, id| {
             *w.actors.write(id) = ActorRouteState::from_wire(state);
@@ -713,7 +718,15 @@ impl TrackPhase<'_> {
     }
 
     pub fn direction_frames(&mut self, actor: u32) -> Result<Vec<(V, V)>> {
-        self.with_actor(actor, |w, id| w.direction_frames(id))
+        self.with_direction_frames(actor, <[_]>::to_vec)
+    }
+
+    pub(crate) fn with_direction_frames<R>(
+        &mut self,
+        actor: u32,
+        read: impl FnOnce(&[(V, V)]) -> R,
+    ) -> Result<R> {
+        self.with_actor(actor, |w, id| w.with_direction_frames(id, read))
     }
 
     pub fn section_surface(&mut self, section: u32) -> Result<usize> {

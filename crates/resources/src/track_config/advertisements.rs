@@ -73,7 +73,9 @@ pub fn p3563_advertisement_directories(
     theme_directories(common, folder, theme)
 }
 
-fn theme_directories(config: &Value, folder: &str, theme: &str) -> Result<Vec<String>> {
+/// Resolve a selected campaign's texture directories in authored priority
+/// order. A reverse substitution is valid only for a mirrored pair.
+pub fn theme_directories(config: &Value, folder: &str, theme: &str) -> Result<Vec<String>> {
     let mount = format!("{PPL_ROOT}/ingame/{}", segment(folder)?);
     let theme = segment(theme)?;
     let mut directories = vec![format!("{mount}/{theme}")];
@@ -128,6 +130,41 @@ mod tests {
                 })
                 .collect(),
         )
+    }
+
+    #[test]
+    fn campaign_theme_fallback_obeys_mirror_and_validates_segments() {
+        let config = |mirror| {
+            node(
+                "pplGeneral",
+                &[],
+                vec![node(
+                    "altTheme",
+                    &[],
+                    vec![node(
+                        "theme",
+                        &[
+                            ("orgTheme", "village"),
+                            ("altTheme", "forest"),
+                            ("mirror", mirror),
+                        ],
+                        vec![],
+                    )],
+                )],
+            )
+        };
+        assert_eq!(
+            theme_directories(&config("true"), "default", "forest").unwrap(),
+            [
+                "zeta_/cn/ppl/ingame/default/forest",
+                "zeta_/cn/ppl/ingame/default/village",
+            ]
+        );
+        assert_eq!(
+            theme_directories(&config("false"), "default", "forest").unwrap(),
+            ["zeta_/cn/ppl/ingame/default/forest"]
+        );
+        assert!(theme_directories(&config("true"), "../default", "forest").is_err());
     }
 
     #[test]

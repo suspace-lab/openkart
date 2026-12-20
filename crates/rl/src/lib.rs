@@ -1,7 +1,7 @@
 //! Resident headless training sessions. See the crate README for the row layout.
 mod batch;
 pub use batch::{Batch, VecEnv};
-use openkart_runtime::{action, FrameObservation, HeadlessSession, InputEdge};
+use openkart_runtime::{action, InputEdge, RolloutFrame, RolloutSession, RolloutSnapshot};
 pub use openkart_runtime::{
     GhostMode, PreparedRace, RaceMode, RaceOptions, Region, SpeedGrade, TICK_MS,
 };
@@ -89,7 +89,7 @@ pub struct Observation {
     pub ahead: [Option<[f32; 3]>; DISTANCES.len()],
 }
 
-fn body_coordinates(f: &FrameObservation, point: [f64; 3]) -> [f32; 3] {
+fn body_coordinates(f: &RolloutFrame, point: [f64; 3]) -> [f32; 3] {
     [f.right, f.up, f.forward].map(|axis| {
         (0..3)
             .map(|i| (point[i] - f.position[i]) * axis[i])
@@ -98,15 +98,9 @@ fn body_coordinates(f: &FrameObservation, point: [f64; 3]) -> [f32; 3] {
 }
 
 impl Observation {
-    fn read(
-        session: &mut HeadlessSession,
-        (drifting, crashes): (bool, u32),
-    ) -> Result<Self, String> {
-        let points = session
-            .engine
-            .sample_ahead(session.session, DISTANCES)
-            .map_err(|e| e.to_string())?;
-        let f = &session.last;
+    fn read(session: &mut RolloutSession) -> Result<Self, String> {
+        let points = session.sample_ahead(DISTANCES)?;
+        let f = session.last();
         let narrow = |x: f64| x as f32;
         Ok(Self {
             position: f.position.map(narrow),
@@ -122,10 +116,10 @@ impl Observation {
             gauge: f.gauge_ratio as f32,
             booster_state: f.booster_state,
             grounded: f.wheel_contact,
-            wrong_way: f.wrong_way_since.is_some(),
-            finished: f.finished,
-            drifting,
-            crashes,
+            wrong_way: f.wrong_way,
+            finished: f.finish_ms.is_some(),
+            drifting: f.drifting,
+            crashes: f.crashes,
             phase: f.phase,
             elapsed_ms: f.elapsed_ms as f32,
             reset_kart: f.reset_kart_action,
@@ -197,21 +191,29 @@ pub struct Step {
     pub status: Status,
 }
 
+/// Opaque branch point. Can only be restored on its original environment.
+pub struct Snapshot {
+    session: RolloutSnapshot,
+    held: Action,
+    last: Step,
+}
+
 /// Thread-affine: the engine world contains Bevy non-send resources.
 pub struct Env {
     _owner: std::marker::PhantomData<std::rc::Rc<()>>,
-    session: HeadlessSession,
+    session: RolloutSession,
     held: Action,
     limit: u32,
+    preroll: Option<Box<Snapshot>>,
     last: Step,
 }
 
 impl Env {
-    pub fn new(prepared: PreparedRace, limit: u32) -> Result<Self, String> {
-        Self::from_session(prepared.into_headless_session()?, limit)
+    pub fn new(mut prepared: PreparedRace, limit: u32) -> Result<Self, String> {
+        Self::from_session(prepared.rollout()?, limit)
     }
 
-    fn from_session(mut session: HeadlessSession, limit: u32) -> Result<Self, String> {
+    fn from_session(mut session: RolloutSession, limit: u32) -> Result<Self, String> {
         if limit == 0 {
             return Err("episode limit must be positive".into());
         }
@@ -221,19 +223,16 @@ impl Env {
             session,
             held: Action::default(),
             limit,
+            preroll: None,
             last,
         })
     }
 
-    fn initial(session: &mut HeadlessSession) -> Result<Step, String> {
+    fn initial(session: &mut RolloutSession) -> Result<Step, String> {
         // Establish the time origin, including the real starting pose and route.
         session.advance(0., &[])?;
-        let events = session
-            .engine
-            .driving_events(session.session)
-            .map_err(|e| e.to_string())?;
         Ok(Step {
-            observation: Observation::read(session, events)?,
+            observation: Observation::read(session)?,
             status: Status::default(),
         })
     }
@@ -242,11 +241,52 @@ impl Env {
         self.last
     }
 
+    pub fn snapshot(&self) -> Result<Snapshot, String> {
+        Ok(Snapshot {
+            session: self.session.snapshot()?,
+            held: self.held,
+            last: self.last,
+        })
+    }
+
+    pub fn restore(&mut self, snapshot: &Snapshot) -> Result<Step, String> {
+        self.session.restore(&snapshot.session)?;
+        self.held = snapshot.held;
+        self.last = snapshot.last;
+        Ok(self.last)
+    }
+
     pub fn reset(&mut self) -> Result<Step, String> {
-        self.session.restart(0.)?;
+        self.session.restart()?;
         self.held = Action::default();
         self.last = Self::initial(&mut self.session)?;
         Ok(self.last)
+    }
+
+    /// Start after a neutral prefix. Counts toward the episode limit, just
+    /// like reset followed by step_repeat. Cache at most one branch point.
+    /// Dynamic courses replay the prefix when snapshots are unavailable.
+    pub fn reset_with_preroll(&mut self, ticks: u32) -> Result<Step, String> {
+        if ticks == 0 {
+            return self.reset();
+        }
+        if ticks >= self.limit {
+            return Err("preroll must be shorter than the episode".into());
+        }
+        if let Some(saved) = self
+            .preroll
+            .as_ref()
+            .filter(|s| s.last.status.ticks == ticks)
+        {
+            self.session.restore(&saved.session)?;
+            self.held = saved.held;
+            self.last = saved.last;
+            return Ok(self.last);
+        }
+        self.reset()?;
+        let step = self.step_repeat(Action::default(), ticks)?;
+        self.preroll = self.snapshot().ok().map(Box::new);
+        Ok(step)
     }
 
     pub fn step(&mut self, action: Action) -> Result<Step, String> {
@@ -271,28 +311,22 @@ impl Env {
         let mut edges = action.edges(self.held, &mut storage);
         for _ in 0..repeat.min(self.limit - status.ticks) {
             let now = f64::from(status.ticks + 1) * f64::from(TICK_MS);
-            self.session.advance(now, edges)?;
-            let was_drifting = events.0;
-            events = self
-                .session
-                .engine
-                .driving_events(self.session.session)
-                .map_err(|e| e.to_string())?;
-            status.drift_starts += u32::from(!was_drifting && events.0);
-            let frame = &self.session.last;
+            let frame = self.session.advance(now, edges)?;
+            status.drift_starts += u32::from(!events.0 && frame.drifting);
+            events = (frame.drifting, frame.crashes);
             edges = &[];
             self.held = action;
             status.advanced += 1;
             status.ticks += 1;
-            if frame.finished {
+            if frame.finish_ms.is_some() {
                 status.terminated = true;
-                status.finish_ms = Some(frame.results.map_or(frame.elapsed_ms, |r| r.finish_ms));
+                status.finish_ms = frame.finish_ms;
                 break;
             }
         }
         status.truncated = !status.terminated && status.ticks == self.limit;
         status.collisions = events.1.saturating_sub(previous.crashes);
-        self.last.observation = Observation::read(&mut self.session, events)?;
+        self.last.observation = Observation::read(&mut self.session)?;
         Ok(self.last)
     }
 }
@@ -327,10 +361,11 @@ mod tests {
 
     #[test]
     fn body_coordinates_translate_then_project() {
-        let frame = FrameObservation {
+        let frame = RolloutFrame {
             position: [1., 2., 3.],
             right: [0., 0., -1.],
             forward: [1., 0., 0.],
+            up: [0., 1., 0.],
             ..Default::default()
         };
         assert_eq!(body_coordinates(&frame, [5., 8., 10.]), [-7., 6., 4.]);

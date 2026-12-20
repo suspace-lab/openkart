@@ -1,6 +1,11 @@
 //! Real capture entry point with the original local pack and Metal or another desktop GPU.
 use serde_json::Value;
 use std::process::Command;
+#[path = "support/clock.rs"]
+mod clock;
+mod support;
+use clock::{capture_ranges, capture_tick};
+use support::TempDir;
 
 #[derive(Clone, Copy)]
 struct Input<'a> {
@@ -9,9 +14,11 @@ struct Input<'a> {
     right: &'a str,
     drift: &'a str,
     boost: &'a str,
+    blur: bool,
 }
 
 const IDLE: Input<'static> = Input {
+    blur: false,
     forward: "",
     left: "",
     right: "",
@@ -19,6 +26,7 @@ const IDLE: Input<'static> = Input {
     boost: "",
 };
 const MODERN_DRIFT: Input<'static> = Input {
+    blur: false,
     forward: "187",
     left: "300:337",
     right: "420:460",
@@ -26,13 +34,17 @@ const MODERN_DRIFT: Input<'static> = Input {
     boost: "",
 };
 const CLASSIC_DRIFT: Input<'static> = Input {
+    blur: false,
     forward: "187",
     left: "300:312",
     right: "350:390",
     drift: "300:312,360:378",
     boost: "340:345",
 };
+// The drift grants a booster at tick 338, after that tick's input edges.
+// Press it on a later frame so the request sees the occupied slot.
 const SPEED_CONTROL: Input<'static> = Input {
+    blur: true,
     forward: "187",
     left: "300:310",
     right: "313:325",
@@ -59,12 +71,20 @@ fn capture(
     } else {
         ("dragonSaberX", "bazzi")
     };
-    let prefix =
-        std::env::temp_dir().join(format!("race-effects-{pack}-{name}-{}", std::process::id()));
-    let image = prefix.with_extension("png");
+    let temp = TempDir::new(name);
+    let tick = capture_tick(tick);
+    let image = temp.path().join("frame.png");
+    if input.blur {
+        std::fs::write(
+            temp.path().join("config.yaml"),
+            "video:\n  boost_blur: true\n",
+        )
+        .unwrap();
+    }
     let output = Command::new(env!("CARGO_BIN_EXE_openkart"))
         .arg("--config")
-        .arg(prefix.with_extension("yaml"))
+        .arg(temp.path().join("config.yaml"))
+        .env("OPENKART_GHOST_DIR", temp.path().join("ghosts"))
         .args([
             "--client",
             &data,
@@ -78,26 +98,34 @@ fn capture(
             "infinite-boost",
             "--ghost",
             "off",
+            "--windowed",
             "--screenshot",
         ])
         .arg(&image)
         .env("OPENKART_CAPTURE_TICKS", tick.to_string())
-        .env("OPENKART_CAPTURE_FORWARD", input.forward)
-        .env("OPENKART_CAPTURE_LEFT", input.left)
-        .env("OPENKART_CAPTURE_RIGHT", input.right)
-        .env("OPENKART_CAPTURE_DRIFT", input.drift)
-        .env("OPENKART_CAPTURE_BOOST", input.boost)
+        .env("OPENKART_CAPTURE_FORWARD", capture_ranges(input.forward))
+        .env("OPENKART_CAPTURE_LEFT", capture_ranges(input.left))
+        .env("OPENKART_CAPTURE_RIGHT", capture_ranges(input.right))
+        .env("OPENKART_CAPTURE_DRIFT", capture_ranges(input.drift))
+        .env("OPENKART_CAPTURE_BOOST", capture_ranges(input.boost))
         .env_remove("OPENKART_CAPTURE_RESET")
         .env_remove("OPENKART_CAPTURE_FINISH")
         .env_remove("OPENKART_CAPTURE_REVERSE")
-        .env_remove("OPENKART_CAPTURE_DRAW")
-        .envs(extra.iter().copied())
+        // Blur opacity depends on consecutive presentation frames around the boost.
+        .env(
+            "OPENKART_CAPTURE_DRAW",
+            capture_ranges(if input.blur { "338:400" } else { "" }),
+        )
+        .envs(
+            extra
+                .iter()
+                .map(|(key, value)| (key, capture_ranges(value))),
+        )
         .output()
         .unwrap();
     let log = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{pack}/{name}: {log}");
     assert!(image.metadata().unwrap().len() > 0);
-    std::fs::remove_file(image).unwrap();
     let prefix = format!("capture race vehicle tick={tick} boost={expected_boost} ");
     let values = log
         .lines()
@@ -222,7 +250,7 @@ fn speed_lines_and_boost_blur_have_independent_transitions() {
     assert_boosters_hidden(&grip);
 
     let input = Input {
-        boost: "338:348",
+        boost: "340:350",
         ..SPEED_CONTROL
     };
     let active = frame("P3563", "high-speed-boost", 355, 3, input);
@@ -323,7 +351,7 @@ fn tail_history_and_lamp_glare_follow_their_own_inputs() {
         355,
         3,
         Input {
-            boost: "338:348",
+            boost: "340:350",
             ..SPEED_CONTROL
         },
         &[("OPENKART_CAPTURE_DRAW", "338:355")],

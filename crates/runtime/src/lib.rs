@@ -24,6 +24,9 @@ pub use options::{
     DEFAULT_BGM_VOLUME, DEFAULT_FX_VOLUME,
 };
 
+pub use host::session::{RolloutSession, RolloutSnapshot};
+pub use openkart_renderer::RolloutFrame;
+
 pub type HeadlessSession = NativeSession<openkart_renderer::HeadlessRaceHost>;
 use openkart_renderer::HeadlessRaceHost;
 use openkart_resources::{
@@ -107,7 +110,7 @@ impl RacePack {
 
 /// Training-only selection. Reuse the parsed assets and archive index during
 /// batch construction. Every session owns its world and outlives this loader.
-pub struct PreparedRace(Race);
+pub struct PreparedRace(Race, openkart_renderer::SharedCourse);
 
 impl PreparedRace {
     pub fn load(
@@ -137,7 +140,11 @@ impl PreparedRace {
             &mut |_| {},
             true,
         )
-        .map(Self)
+        .map(|race| Self(race, Default::default()))
+    }
+
+    pub fn rollout(&mut self) -> Result<RolloutSession, String> {
+        Ok(RolloutSession::new(self.session()?, &mut self.1))
     }
 
     pub fn session(&mut self) -> Result<HeadlessSession, String> {
@@ -507,6 +514,9 @@ impl Race {
         progress(crate::loading_text::get("opening_race_pack"));
         let reuse = training || pack.prepared.is_some();
         let mut client = pack.take_client()?;
+        if training {
+            client.select_training_kart(kart_id);
+        }
         if kart_id != kart && !client.is_p2626() {
             return Err(format!("invalid asset ID: {kart:?}"));
         }
@@ -729,7 +739,7 @@ impl Race {
             .map(|playback| playback.best_time_ms())
             .filter(|time| *time > 0 && *time <= i64::from(u32::MAX));
         let path_challenge = matches!(&options.ghost, GhostMode::Path(_));
-        let external_route = !discovery::is_catalog_track(&mut client, track_id);
+        let external_route = !training && !discovery::is_catalog_track(&mut client, track_id);
         let modified_physics = equipment.as_ref().is_some_and(|equipment| {
             host::race_equipment::modifies_record_physics(
                 &equipment.build,

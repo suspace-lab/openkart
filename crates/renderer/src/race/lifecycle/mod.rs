@@ -286,6 +286,7 @@ impl RecordEligibility {
     }
 }
 
+#[derive(Clone)]
 pub struct Clock {
     pub(crate) state: [f64; STATE],
     records: RecordEligibility,
@@ -435,6 +436,17 @@ impl Clock {
         }
     }
     pub fn command(&mut self, op: u32, args: &[f64]) -> Result<Vec<f64>, &'static str> {
+        let (result, actions) = self.execute(op, args)?;
+        let mut out = Vec::with_capacity(1 + STATE + actions.len() * 5);
+        out.push(result);
+        out.extend(self.state);
+        out.extend(actions.into_iter().flatten());
+        Ok(out)
+    }
+
+    // Resident frames consume the scalar or actions directly. Only protocol
+    // callers need the state copied into a contiguous reply.
+    fn execute(&mut self, op: u32, args: &[f64]) -> Result<(f64, Vec<[f64; 5]>), &'static str> {
         let count = match op {
             0 | 1 | 5 | RESTRICT_RACE_RECORDS => 0,
             20 => args.len().min(1),
@@ -673,11 +685,7 @@ impl Clock {
             }
             _ => unreachable!(),
         }
-        let mut out = Vec::with_capacity(1 + STATE + actions.len() * 5);
-        out.push(result);
-        out.extend(self.state);
-        out.extend(actions.into_iter().flatten());
-        Ok(out)
+        Ok((result, actions))
     }
 }
 #[derive(Resource, Default)]
@@ -687,7 +695,10 @@ pub struct Sessions {
 }
 /// A cold reservation precedes any road/kart bootstrap writes. Views and
 /// clock-only lifecycles may coexist; the numerical columns have one Driver.
+// Claiming a driver must not move the large lifecycle and frame columns
+// into a second table. This marker is only queried by entity on admission.
 #[derive(Component)]
+#[component(storage = "SparseSet")]
 struct DrivingClaim;
 
 pub(crate) fn claim_driving(world: &mut World, session: u32, race: u32) -> core::Result<()> {
@@ -1214,11 +1225,11 @@ pub fn create(
                 session,
                 handle: id,
             },
+            crate::ecs_ownership::race_scope(session, id),
             Lifecycle::new(best.first().copied(), skip),
             crate::engine_frame::Frame::default(),
         ))
         .id();
-    crate::ecs_ownership::mark_race(world, entity, session, id);
     world
         .resource_mut::<Sessions>()
         .entries

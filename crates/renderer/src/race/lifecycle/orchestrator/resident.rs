@@ -52,7 +52,17 @@ pub(super) fn emit<K: core::Kernel>(
     response: &[f64],
     actions: &mut Vec<[f64; 5]>,
 ) -> Result<(), &'static str> {
-    for action in response[16..].chunks_exact(5) {
+    emit_actions(life, ai, driver, response[16..].as_chunks::<5>().0, actions)
+}
+
+fn emit_actions<K: core::Kernel>(
+    life: &mut Clock,
+    ai: &mut Option<crate::race_ai::Fleet>,
+    driver: &mut DriverKernel<'_, K>,
+    rows: &[[f64; 5]],
+    actions: &mut Vec<[f64; 5]>,
+) -> Result<(), &'static str> {
+    for action in rows {
         match action[0] as u32 {
             1 => driver.camera_mode = 0,
             5 => driver.camera_mode = 1,
@@ -70,7 +80,7 @@ pub(super) fn emit<K: core::Kernel>(
             9 => driver.camera_mode = 2,
             _ => {}
         }
-        actions.push(action.try_into().unwrap());
+        actions.push(*action);
     }
     Ok(())
 }
@@ -107,20 +117,20 @@ fn view_with_consumption<K: core::Kernel>(
     actions: &[[f64; 5]],
     consume: bool,
 ) -> Result<FrameResult, &'static str> {
-    let input = life.input.command(0, &[])?;
+    let input = life.input.snapshot();
     let driver = if consume {
         driver.observe_frame()?
     } else {
         driver.read_frame()?
     };
     // Elapsed evaluation remains after the consuming Driver observation.
-    let elapsed = life.command(12, &[time])?[0];
+    let elapsed = life.execute(12, &[time])?.0;
     Ok(FrameResult {
         time,
         origin: life.origin,
         low_speed: life.low_speed,
         life: life.state,
-        input: input[..24].try_into().unwrap(),
+        input,
         elapsed,
         actions: actions.to_vec(),
         driver,
@@ -153,20 +163,19 @@ pub(super) fn advance<K: core::Kernel>(
         driver.events.clear();
         driver.gauge_full = false;
         driver.acknowledge(input_frame.acknowledged)?;
-        let raw = clock.command(10, &[input_frame.now, 1.])?[0];
-        let time = clock.command(4, &[raw])?[0];
+        let raw = clock.execute(10, &[input_frame.now, 1.])?.0;
+        let time = clock.execute(4, &[raw])?.0;
         let timed = input_frame.has_timed_edges();
         if !timed {
             driver.update_moving_roads(time)?;
         }
         let previous_phase = clock.word(0);
-        let route = driver.route()?;
+        let (lap, total) = driver.lap_progress()?;
         // Ordinary TimeAttackLifecycle judges before physics. Other lifecycle
         // classes have a separate capability and cannot enter this handler.
-        let total = driver.kernel().buffer(3, 5, 0, 122, 1, None)?[0];
-        let frame = clock.command(2, &[raw, route[1], route[1], total, total])?;
+        let (_, frame) = clock.execute(2, &[raw, lap, lap, total, total])?;
         let mut actions = Vec::new();
-        emit(clock, ai, &mut driver, &frame, &mut actions)?;
+        emit_actions(clock, ai, &mut driver, &frame, &mut actions)?;
         if input_frame.cancel {
             clock.input.command(3, &[])?;
             driver.cancel(clock.word(0) == 5)?;
@@ -237,8 +246,8 @@ pub(super) fn advance<K: core::Kernel>(
                 clock.edge_time(now, input_frame.now, time as u32)
             });
             if timeline.before(at) {
-                let input = clock.input.command(0, &[])?;
-                advance(&mut driver, ai, warp, at as f64, &input[16..24])?;
+                let input = clock.input.controls();
+                advance(&mut driver, ai, warp, at as f64, &input)?;
                 timeline.record(&driver);
             }
             let press = clock.input.map_press(edge.action, edge.down);
@@ -250,7 +259,7 @@ pub(super) fn advance<K: core::Kernel>(
                 driver.map_press(edge.action as u32, at as f64);
             }
             for command in response[24..].chunks_exact(3) {
-                let window = clock.command(6, &[at as f64])?[0] != 0.;
+                let window = clock.execute(6, &[at as f64])?.0 != 0.;
                 if driver.driving_command(
                     command[0] as u32,
                     command[1],
@@ -264,26 +273,26 @@ pub(super) fn advance<K: core::Kernel>(
         }
         let racing = clock.word(0) == 2 && !input_frame.cancel;
         clock.input.auto_boost(&mut driver, racing)?;
-        let input = clock.input.command(0, &[])?;
+        let input = clock.input.controls();
         if timeline.needs_tail() {
-            advance(&mut driver, ai, warp, time, &input[16..24])?;
+            advance(&mut driver, ai, warp, time, &input)?;
             timeline.record(&driver);
         } else {
-            driver.input(&input[16..24])?;
+            driver.input(&input)?;
         }
         timeline.publish(&mut driver);
-        let after = driver.route()?;
-        if after[1] != route[1] {
-            let frame = clock.command(2, &[raw, after[1], after[1], total, total])?;
-            emit(clock, ai, &mut driver, &frame, &mut actions)?;
+        let (after, _) = driver.lap_progress()?;
+        if after != lap {
+            let (_, frame) = clock.execute(2, &[raw, after, after, total, total])?;
+            emit_actions(clock, ai, &mut driver, &frame, &mut actions)?;
         }
         driver.mode_inventory()?;
         if clock.word(0) == 2 {
             if driver.automatic_reset()? {
                 reset(clock, &mut driver, false, &mut actions)?;
             }
-            let active = driver.low_speed(&input[16..24])?;
-            let low = clock.command(13, &[time, active as u8 as f64])?[0];
+            let active = driver.low_speed(&input)?;
+            let low = clock.execute(13, &[time, active as u8 as f64])?.0;
             if low >= 4294967296. {
                 reset(clock, &mut driver, false, &mut actions)?;
             }

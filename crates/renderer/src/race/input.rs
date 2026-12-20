@@ -139,6 +139,34 @@ impl Input {
                 _ => false,
             }
     }
+    pub(crate) fn snapshot(&self) -> [f64; 24] {
+        let mut out = [0.; 24];
+        out[1..16].copy_from_slice(&self.state);
+        out[16..].copy_from_slice(&self.controls());
+        out
+    }
+
+    pub(crate) fn controls(&self) -> [f64; 8] {
+        [
+            if self.forward_reverse_swapped() {
+                self.state[6]
+            } else {
+                self.state[5]
+            },
+            if self.forward_reverse_swapped() {
+                self.state[5]
+            } else {
+                self.state[6]
+            },
+            self.state[7] * if self.yes(9) { -1. } else { 1. },
+            self.state[7],
+            self.state[9],
+            self.state[2],
+            self.state[3],
+            self.state[10],
+        ]
+    }
+
     fn yes(&self, i: usize) -> bool {
         self.state[i] != 0.
     }
@@ -314,26 +342,10 @@ impl Input {
             }
             _ => unreachable!(),
         }
-        let mut out = vec![stop];
+        let mut out = Vec::with_capacity(24 + commands.len() * 3);
+        out.push(stop);
         out.extend(self.state);
-        out.extend([
-            if self.forward_reverse_swapped() {
-                self.state[6]
-            } else {
-                self.state[5]
-            },
-            if self.forward_reverse_swapped() {
-                self.state[5]
-            } else {
-                self.state[6]
-            },
-            self.state[7] * if self.yes(9) { -1. } else { 1. },
-            self.state[7],
-            self.state[9],
-            self.state[2],
-            self.state[3],
-            self.state[10],
-        ]);
+        out.extend(self.controls());
         out.extend(commands.into_iter().flatten());
         Ok(out)
     }
@@ -344,6 +356,24 @@ mod steering_release {
 
     fn raw_steer(out: &[f64]) -> f64 {
         out[8]
+    }
+
+    #[test]
+    fn resident_input_reads_match_the_wire_snapshot() {
+        let mut input = Input::default();
+        for (op, args) in [
+            (12, &[2., 1.][..]),
+            (12, &[0., 1.]),
+            (5, &[1.]),
+            (4, &[1.]),
+            (12, &[4., 1.]),
+            (3, &[]),
+        ] {
+            input.command(op, args).unwrap();
+            let wire = input.command(0, &[]).unwrap();
+            assert_eq!(input.snapshot().as_slice(), wire);
+            assert_eq!(input.controls(), wire[16..]);
+        }
     }
 
     #[test]

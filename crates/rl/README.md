@@ -45,3 +45,7 @@ library and throughput example:
 ```sh
 cargo check -p openkart-rl --examples
 ```
+
+For static-course snapshots, cached neutral starts and the optional
+[C and NumPy interfaces](../../docs/rl-env.md#python-and-c), see the guide.
+Build the binding with `cargo build --release -p openkart-rl-ffi`.

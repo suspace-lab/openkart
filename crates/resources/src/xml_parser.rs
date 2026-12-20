@@ -3,6 +3,7 @@ use serde_json::{json, Value};
 use std::collections::BTreeSet;
 
 struct XmlParser<'a> {
+    retain_child: &'a dyn Fn(&Value) -> bool,
     names_2009: bool,
     source: &'a str,
     position: usize,
@@ -128,7 +129,10 @@ impl<'a> XmlParser<'a> {
                 continue;
             }
             if self.rest().starts_with('<') {
-                children.push(self.element(depth + 1)?);
+                let child = self.element(depth + 1)?;
+                if depth != 0 || (self.retain_child)(&child) {
+                    children.push(child);
+                }
                 continue;
             }
             if self.rest().is_empty() {
@@ -263,6 +267,16 @@ pub fn text_xml_mode(bytes: &[u8], names_2009: bool) -> Result<Value> {
 
 /// Parse UTF-16LE XML without materializing a JSON copy of its source bytes.
 pub fn text_xml_root(bytes: &[u8], names_2009: bool) -> Result<Value> {
+    text_xml_filtered(bytes, names_2009, &|_| true)
+}
+
+/// Parse and validate the entire document while retaining only selected
+/// direct children. Rejected rows are freed before reading the next one.
+pub fn text_xml_filtered(
+    bytes: &[u8],
+    names_2009: bool,
+    retain_child: &dyn Fn(&Value) -> bool,
+) -> Result<Value> {
     if !bytes.starts_with(&[255, 254]) {
         return Err("XML requires UTF-16LE BOM".into());
     }
@@ -280,7 +294,7 @@ pub fn text_xml_root(bytes: &[u8], names_2009: bool) -> Result<Value> {
         .strip_prefix("\r\n")
         .filter(|rest| rest.starts_with("<?xml"))
         .unwrap_or(&source);
-    xml_document(document_source, names_2009)
+    xml_document_filtered(document_source, names_2009, retain_child)
 }
 
 fn archive_xml_document(bytes: &[u8], names_2009: bool) -> Result<Value> {
@@ -321,7 +335,16 @@ pub fn text_content_config(bytes: &[u8]) -> Result<Value> {
 }
 
 pub fn xml_document(source: &str, names_2009: bool) -> Result<Value> {
+    xml_document_filtered(source, names_2009, &|_| true)
+}
+
+fn xml_document_filtered(
+    source: &str,
+    names_2009: bool,
+    retain_child: &dyn Fn(&Value) -> bool,
+) -> Result<Value> {
     let mut p = XmlParser {
+        retain_child,
         names_2009,
         source,
         position: 0,
@@ -349,6 +372,22 @@ pub fn xml_document(source: &str, names_2009: bool) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn filtered_children_keep_subtrees_order_and_validation() {
+        let encode = |body: &str| {
+            format!("\u{feff}<?xml version='1.0' encoding='UTF-16'?><items>{body}</items>")
+                .encode_utf16()
+                .flat_map(u16::to_le_bytes)
+                .collect::<Vec<_>>()
+        };
+        let keep = |row: &Value| row["name"] == "keep";
+        let bytes = encode("<keep><nested/></keep><other/><keep id='2'/>");
+        let mut reference = text_xml_root(&bytes, false).unwrap();
+        reference["children"].as_array_mut().unwrap().retain(keep);
+        assert_eq!(text_xml_filtered(&bytes, false, &keep).unwrap(), reference);
+        assert!(text_xml_filtered(&encode("<other id='1' id='2'/>"), false, &keep).is_err());
+    }
 
     #[test]
     fn utf16_archive_xml_reads_declarations_after_the_original_leading_crlf() {

@@ -3333,6 +3333,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "openkart-rl-ffi"
+version = "2.0.0"
+dependencies = [
+ "openkart-rl",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "openkart-rules"
 version = "2.0.0"
 dependencies = [

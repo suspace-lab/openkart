@@ -1026,3 +1026,38 @@ mod resident_tests {
         core::in_world(&mut world, core::reset);
     }
 }
+
+/// A dedicated solo owner never queries replay fleets, AI or mode entities.
+pub(crate) struct SoloAccess(
+    SystemState<(
+        super::super::DriverParams<'static, 'static>,
+        core::KernelParams<'static, 'static>,
+    )>,
+);
+
+impl SoloAccess {
+    pub(crate) fn new(world: &mut World) -> Self {
+        Self(SystemState::new(world))
+    }
+    pub(crate) fn advance(
+        &mut self,
+        world: &mut World,
+        session: u32,
+        race: u32,
+        input: &InputFrame,
+    ) -> Result<FrameResult, RuntimeError> {
+        let (mut owners, mut kernel) = self.0.get_mut(world);
+        let entity = owners.entity(session, race)?;
+        let (_, mut life) = owners
+            .rows
+            .get_mut(entity)
+            .map_err(|_| error("Stale native race"))?;
+        if !life.is_ordinary_solo() || life.ai.is_some() || life.recording.is_some() {
+            return Err(error("Training requires a solo race without recording"));
+        }
+        resident::advance(&mut life, &mut kernel, input, |_, _, _, _, _, _| {
+            Err("Unexpected training fleet")
+        })
+        .map_err(error)
+    }
+}

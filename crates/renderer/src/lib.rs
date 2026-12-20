@@ -18,6 +18,7 @@ pub use desktop_api::{driver_assembly_snapshot, driver_vehicle_snapshot};
 pub use desktop_api::{
     DriverActorOptions, DriverCoating, DriverDecoration, DriverDecorationScene,
     DriverDecorationSlot, DriverLinkedCharacter, DriverPetModel, DriverPets, HeadlessRaceHost,
+    RolloutCheckpoint, RolloutFrame, SharedCourse,
 };
 #[cfg(feature = "diagnostics")]
 mod diagnostics;

@@ -171,6 +171,7 @@ pub(crate) struct Client<'a> {
     region_override: Region,
     archives: HashMap<(String, u32), RhoArchive>,
     item_tables: HashMap<Vec<u8>, Arc<Value>>,
+    training_kart: Option<String>,
     rho5: Option<Vec<Rho5Container>>,
     p2626_toon: Option<Vec<u8>>,
     #[cfg(test)]
@@ -220,6 +221,7 @@ impl<'a> Client<'a> {
             region_override,
             archives: HashMap::new(),
             item_tables: HashMap::new(),
+            training_kart: None,
             rho5: None,
             p2626_toon: None,
             #[cfg(test)]
@@ -244,8 +246,16 @@ impl<'a> Client<'a> {
         self.archives = HashMap::new();
     }
 
-    pub(crate) fn release_item_tables(&mut self) {
+    pub(crate) fn select_training_kart(&mut self, kart: &str) {
         self.item_tables.clear();
+        self.training_kart = Some(kart.to_owned());
+    }
+
+    pub(crate) fn release_item_tables(&mut self) {
+        // A batch constructs multiple worlds from the same selected rows.
+        if self.training_kart.is_none() {
+            self.item_tables.clear();
+        }
     }
 
     pub(crate) fn region(&self) -> &str {
@@ -344,7 +354,22 @@ impl<'a> Client<'a> {
         if let Some(root) = self.item_tables.get(&bytes) {
             return Ok(Arc::clone(root));
         }
-        let root = Arc::new(read_pack_document(&bytes)?);
+        let root =
+            Arc::new(match self.training_kart.as_deref() {
+                Some(kart) if bytes.starts_with(&[0xff, 0xfe]) => {
+                    // Keep linked characters, paint metadata and every matching
+                    // kart row in authored order, including localized overrides.
+                    openkart_resources::xml_parser::text_xml_filtered(&bytes, false, &|node| {
+                        match node["name"].as_str() {
+                            Some("character" | "color") => true,
+                            Some("kart") => table_attr(node, "name")
+                                .is_some_and(|name| name.trim().eq_ignore_ascii_case(kart)),
+                            _ => false,
+                        }
+                    })?
+                }
+                _ => read_pack_document(&bytes)?,
+            });
         self.item_tables.insert(bytes, Arc::clone(&root));
         Ok(root)
     }

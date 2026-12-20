@@ -144,3 +144,154 @@ fn empty_home_stays_empty() {
     std::fs::remove_dir(home).expect("training must leave HOME empty");
     assert!(status.success());
 }
+
+#[test]
+#[ignore = "requires local P3563 data"]
+fn checkpoints_preserve_held_input_events_and_clocks() -> Result<(), String> {
+    let mut env = Env::new(race()?, 12000)?;
+    let mut other = Env::new(race()?, 12000)?;
+    let go = env.step_repeat(Action::default(), 187)?;
+    let mut trace = Vec::new();
+    while !env.last().status.done() {
+        let a = follow(env.last().observation);
+        trace.push((a, env.step(a)?));
+    }
+    assert!(env.last().status.terminated);
+    for _ in 0..2 {
+        assert_eq!(env.reset_with_preroll(187)?, go);
+        for &(action, step) in &trace {
+            let got = env.step(action)?;
+            assert_eq!(got.status, step.status);
+            assert_eq!(
+                got.observation.row().map(f32::to_bits),
+                step.observation.row().map(f32::to_bits)
+            );
+        }
+    }
+    env.reset()?;
+    let held = Action {
+        forward: true,
+        left: true,
+        drift: true,
+        boost: true,
+        ..Default::default()
+    };
+    env.step_repeat(Action::from_axes(0., 1.), 340)?;
+    let anchor = env.step_repeat(held, 24)?;
+    let snapshot = env.snapshot()?;
+    let start = other.last();
+    assert!(other.restore(&snapshot).is_err());
+    assert_eq!(other.last(), start);
+    let expected = env.step_repeat(held, 35)?;
+    env.reset()?;
+    assert_eq!(env.restore(&snapshot)?, anchor);
+    assert_eq!(env.step_repeat(held, 35)?, expected);
+    assert!(env.reset_with_preroll(12000).is_err());
+    let mut batch = VecEnv::new(race()?, 2, 400, 2)?;
+    assert!(batch.reset_with_preroll(400).is_err());
+    batch.reset_with_preroll(187)?;
+    batch.reset_at(1)?;
+    batch.step_repeat(&[held; 2], 250)?;
+    let second = batch.last().observations[WIDTH..].to_vec();
+    let b = batch.reset_done(187)?;
+    assert_eq!(b.statuses[0], go.status);
+    assert_eq!(&b.observations[WIDTH..], &second);
+    assert_eq!(b.statuses[1].ticks, 250);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires local P3563 data"]
+fn typed_rollout_matches_published_frames() -> Result<(), String> {
+    use openkart_runtime::{action, InputEdge};
+    let mut prepared = race()?;
+    let mut published = prepared.session()?;
+    let mut rollout = prepared.rollout()?;
+    let mut decisions = Env::new(prepared, 12000)?;
+    let mut previous = Action::default();
+    for tick in 0..=12000 {
+        let action = if tick == 0 {
+            Action::default()
+        } else {
+            follow(decisions.last().observation)
+        };
+        let mut edges = Vec::new();
+        for down in [false, true] {
+            for (code, held, next) in [
+                (action::LEFT, previous.left, action.left),
+                (action::RIGHT, previous.right, action.right),
+                (action::FORWARD, previous.forward, action.forward),
+            ] {
+                if held != next && next == down {
+                    edges.push(InputEdge { action: code, down });
+                }
+            }
+        }
+        previous = action;
+        let now = f64::from(tick * TICK_MS);
+        let f = published.advance(now, &edges)?;
+        let r = rollout.advance(now, &edges)?;
+        for (a, b) in [
+            (r.position, f.position),
+            (r.velocity, f.velocity),
+            (r.forward, f.forward),
+            (r.up, f.up),
+            (r.right, f.right),
+            (r.slots, f.slots),
+        ] {
+            assert_eq!(a.map(f64::to_bits), b.map(f64::to_bits), "tick {tick}");
+        }
+        for (a, b) in [
+            (r.speed_kmh, f.speed_kmh),
+            (r.gauge_ratio, f.gauge_ratio),
+            (r.continuous_distance, f.continuous_distance),
+            (r.elapsed_ms, f.elapsed_ms),
+        ] {
+            assert_eq!(a.to_bits(), b.to_bits(), "tick {tick}");
+        }
+        assert_eq!(
+            (r.lap, r.section, r.phase, r.booster_state),
+            (f.lap, f.section, f.phase, f.booster_state)
+        );
+        assert_eq!(
+            (r.wheel_contact, r.wrong_way, r.reset_kart_action),
+            (
+                f.wheel_contact,
+                f.wrong_way_since.is_some(),
+                f.reset_kart_action
+            )
+        );
+        assert_eq!(
+            r.finish_ms,
+            f.finished
+                .then(|| f.results.map_or(f.elapsed_ms, |result| result.finish_ms))
+        );
+        if tick > 0 {
+            decisions.step(action)?;
+        }
+        assert_eq!(r.finish_ms, decisions.last().status.finish_ms);
+        let events = (r.drifting, r.crashes);
+        assert_eq!(
+            events,
+            published
+                .engine
+                .driving_events(published.session)
+                .map_err(|e| e.to_string())?
+        );
+        let points = published
+            .engine
+            .sample_ahead(published.session, DISTANCES)
+            .map_err(|e| e.to_string())?;
+        assert_eq!(
+            rollout
+                .sample_ahead(DISTANCES)?
+                .map(|p| p.map(|v| v.map(f64::to_bits))),
+            points.map(|p| p.map(|v| v.map(f64::to_bits)))
+        );
+        if decisions.last().status.done() {
+            break;
+        }
+    }
+    assert!(decisions.last().status.terminated);
+    Ok(())
+}

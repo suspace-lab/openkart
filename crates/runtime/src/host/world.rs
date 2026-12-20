@@ -36,7 +36,8 @@ use openkart_renderer::{
 };
 use openkart_resources::scene_settings;
 use openkart_resources::track_config::{
-    p2626_advertisement_directories, p3563_advertisement_directories, P2626_ADVERTISEMENT_CONFIG,
+    advertisement_theme_directories, p2626_advertisement_directories,
+    p3563_advertisement_directories, P2626_ADVERTISEMENT_CONFIG,
     P3563_ADVERTISEMENT_COMMON, P3563_ADVERTISEMENT_GENERAL,
 };
 use serde::Deserialize;
@@ -414,6 +415,19 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires OPENKART_TEST_P872_DATA"]
+    fn forest_resolves_mirrored_advertisement_textures() -> Result<(), String> {
+        let path = std::path::PathBuf::from(
+            std::env::var_os("OPENKART_TEST_P872_DATA").ok_or("set OPENKART_TEST_P872_DATA")?,
+        );
+        let mut client = Client::open_with_region(&path, crate::Region::Cn)?;
+        let track = client.read_track("forest_R04")?;
+        let root = parent(&track.path)?;
+        let directories = track_texture_directories(&mut client, root, "forest_R04", false)?;
+        check_advertisements(&mut client, &directories, "default/village")
+    }
+
+    #[test]
     #[ignore = "requires OPENKART_TEST_P3563_DATA"]
     fn abyss_hairpin_resolves_authored_advertisements() -> Result<(), String> {
         let path = std::path::PathBuf::from(
@@ -422,6 +436,14 @@ mod tests {
         let mut client = Client::open_with_region(&path, crate::Region::Cn)?;
         let directories =
             track_texture_directories(&mut client, "track_/abyss_R02", "abyss_R02", false)?;
+        check_advertisements(&mut client, &directories, "tomb/village")
+    }
+
+    fn check_advertisements(
+        client: &mut Client<'_>,
+        directories: &[String],
+        campaign_theme: &str,
+    ) -> Result<(), String> {
         for name in [
             "ad_board_a",
             "ad_board_b",
@@ -431,11 +453,11 @@ mod tests {
             "ad_fence_c",
             "ad_start",
         ] {
-            let candidates = scene_texture_candidates(name, &directories, true);
+            let candidates = scene_texture_candidates(name, directories, true);
             let (path, bytes) = client
                 .find_first(&candidates)?
-                .ok_or_else(|| format!("abyss_R02 is missing {name}"))?;
-            assert_eq!(path, format!("zeta_/cn/ppl/ingame/tomb/village/{name}.png"));
+                .ok_or_else(|| format!("Missing {name} for {campaign_theme}"))?;
+            assert_eq!(path, format!("zeta_/cn/ppl/ingame/{campaign_theme}/{name}.png"));
             decode_texture(&path, &bytes).map_err(|error| format!("{path}: {error}"))?;
         }
         Ok(())
@@ -2190,7 +2212,13 @@ fn advertisement_directories(client: &mut Client<'_>, theme: &str) -> Result<Vec
                         .bytes()
                         .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'));
                 if safe && (folder == "default" || entries.len() == 1) {
-                    folders.push(format!("{base}/ingame/{folder}/{theme}"));
+                    // Older packs keep the alternate theme table in the same
+                    // document as the campaigns. An invalid optional mapping
+                    // must not hide a usable primary texture directory.
+                    match advertisement_theme_directories(&config, &folder, theme) {
+                        Ok(paths) => folders.extend(paths),
+                        Err(_) => folders.push(format!("{base}/ingame/{folder}/{theme}")),
+                    }
                 }
             }
         }

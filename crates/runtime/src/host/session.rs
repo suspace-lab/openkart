@@ -1009,3 +1009,132 @@ fn projected_dashboard(
         ..Input::default()
     }
 }
+
+/// Dedicated, thread-local training owner. Static courses use the typed
+/// lifecycle directly. Animated courses retain the full scene update path.
+pub struct RolloutSession {
+    inner: crate::HeadlessSession,
+    last: openkart_renderer::RolloutFrame,
+}
+
+pub struct RolloutSnapshot {
+    state: openkart_renderer::RolloutCheckpoint,
+    last: openkart_renderer::RolloutFrame,
+}
+
+impl RolloutSession {
+    pub(crate) fn new(
+        mut inner: crate::HeadlessSession,
+        course: &mut openkart_renderer::SharedCourse,
+    ) -> Self {
+        // Static rollouts never build presentation or road audio events.
+        // Animated tracks still use NativeSession::advance and its sound map.
+        if !inner.step_track_scene {
+            inner.road_sounds = Vec::new();
+        }
+        inner.engine.prepare_rollout(
+            course,
+            (!inner.step_track_scene).then_some(inner.track_scene),
+        );
+        Self {
+            inner,
+            last: Default::default(),
+        }
+    }
+    pub fn last(&self) -> &openkart_renderer::RolloutFrame {
+        &self.last
+    }
+    pub fn restart(&mut self) -> Result<(), String> {
+        let s = &mut self.inner;
+        if s.step_track_scene {
+            s.restart(0.)?;
+        } else {
+            s.engine
+                .restart_rollout(s.session, s.race)
+                .map_err(|e| e.to_string())?;
+        }
+        self.last = Default::default();
+        Ok(())
+    }
+    pub fn advance(
+        &mut self,
+        now_ms: f64,
+        edges: &[InputEdge],
+    ) -> Result<&openkart_renderer::RolloutFrame, String> {
+        let s = &mut self.inner;
+        self.last = if s.step_track_scene {
+            s.advance(now_ms, edges)?;
+            let f = &s.last;
+            let (drifting, crashes) = s
+                .engine
+                .driving_events(s.session)
+                .map_err(|e| e.to_string())?;
+            openkart_renderer::RolloutFrame {
+                position: f.position,
+                velocity: f.velocity,
+                right: f.right,
+                forward: f.forward,
+                up: f.up,
+                slots: f.slots,
+                speed_kmh: f.speed_kmh,
+                gauge_ratio: f.gauge_ratio,
+                booster_state: f.booster_state,
+                wheel_contact: f.wheel_contact,
+                drifting,
+                crashes,
+                lap: f.lap,
+                section: f.section,
+                continuous_distance: f.continuous_distance,
+                phase: f.phase,
+                elapsed_ms: f.elapsed_ms,
+                finish_ms: f
+                    .finished
+                    .then(|| f.results.map_or(f.elapsed_ms, |r| r.finish_ms)),
+                wrong_way: f.wrong_way_since.is_some(),
+                reset_kart_action: f.reset_kart_action,
+            }
+        } else {
+            input_packet(
+                &mut s.packet,
+                now_ms,
+                false,
+                edges.iter().map(|e| (e.action, e.down, None)),
+            );
+            s.engine
+                .advance_rollout(s.session, s.race, &s.packet, self.last.wrong_way)
+                .map_err(|e| e.to_string())?
+        };
+        Ok(&self.last)
+    }
+    pub fn sample_ahead<const N: usize>(
+        &mut self,
+        distances: [f64; N],
+    ) -> Result<[Option<[f64; 3]>; N], String> {
+        self.inner
+            .engine
+            .sample_ahead(self.inner.session, distances)
+            .map_err(|e| e.to_string())
+    }
+    pub fn snapshot(&self) -> Result<RolloutSnapshot, String> {
+        let s = &self.inner;
+        if s.step_track_scene {
+            return Err("Dynamic scenes cannot be checkpointed".into());
+        }
+        let state = s
+            .engine
+            .capture_rollout(s.session, s.race)
+            .map_err(|e| e.to_string())?;
+        Ok(RolloutSnapshot {
+            state,
+            last: self.last,
+        })
+    }
+    pub fn restore(&mut self, snapshot: &RolloutSnapshot) -> Result<(), String> {
+        let s = &mut self.inner;
+        s.engine
+            .restore_rollout(s.session, s.race, &snapshot.state)
+            .map_err(|e| e.to_string())?;
+        self.last = snapshot.last;
+        Ok(())
+    }
+}
