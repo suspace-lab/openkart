@@ -925,6 +925,8 @@ impl GpuWorld {
             for flip in 0..2 {
                 for gpu in 0..variants {
                     for fog_profile in 0..fog_variants {
+                        #[cfg(feature = "perf-timing")]
+                        let started = std::time::Instant::now();
                         let key = [
                             mat.values[20] as u32,
                             mat.values[21] as u32,
@@ -953,6 +955,8 @@ impl GpuWorld {
                             },
                             u32::from(model.instance.depth16),
                         ];
+                        #[cfg(feature = "perf-timing")]
+                        let key_ns = started.elapsed().as_nanos();
                         material_pipelines.push(material_pipelines_for_depth(
                             key,
                             mat.values[26],
@@ -960,6 +964,8 @@ impl GpuWorld {
                                 let id = if let Some(id) = keys.get(&key) {
                                     *id
                                 } else {
+                                    #[cfg(feature = "perf-timing")]
+                                    crate::perf_timing::event(format_args!("pipeline_key generation={gpu_generation} base_ns={key_ns} key={key:?}"));
                                     let pipeline = arena.assets.pipeline(
                                         context,
                                         &layouts,
@@ -1938,6 +1944,15 @@ impl GpuWorld {
             parameters,
             ..
         } = item.key;
+        #[cfg(feature = "perf-timing")]
+        if let Some((key, first)) = &self.pipelines[pipeline].timing {
+            first.call_once(|| {
+                crate::perf_timing::event(format_args!(
+                    "pipeline_bind generation={} key={key:?}",
+                    self.pipelines[pipeline].generation
+                ))
+            });
+        }
         pass.set_render_pipeline(&self.pipelines[pipeline]);
         let images = self.draw_images(&item.key);
         if let (Some(drift), Some(group)) = (&self.drift_ext, item.key.drift_group) {

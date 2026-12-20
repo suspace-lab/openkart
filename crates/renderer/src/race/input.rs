@@ -186,7 +186,7 @@ impl Input {
         self.mask(16, 32, value > 0.);
         self.mask(64, 128, value < 0.);
     }
-    fn chord(&mut self, down: bool, commands: &mut Vec<[f64; 3]>) {
+    fn chord(&mut self, down: bool, commands: &mut smallvec::SmallVec<[[f64; 3]; 1]>) {
         if down {
             if !self.yes(2) || self.state[7] == 0. {
                 return;
@@ -201,6 +201,16 @@ impl Input {
         }
     }
     pub fn command(&mut self, op: u32, args: &[f64]) -> Result<Vec<f64>, &'static str> {
+        self.command_inline(op, args)
+            .map(smallvec::SmallVec::into_vec)
+    }
+
+    // The wire header is 24 words. A fused driving edge adds at most one triple.
+    pub(crate) fn command_inline(
+        &mut self,
+        op: u32,
+        args: &[f64],
+    ) -> Result<smallvec::SmallVec<[f64; 32]>, &'static str> {
         let n = match op {
             0 | 3 => 0,
             1 | 2 | 12 | 13 => 2,
@@ -235,7 +245,7 @@ impl Input {
         {
             return Err("Invalid native input snapshot");
         }
-        let mut commands = vec![];
+        let mut commands = smallvec::SmallVec::new();
         let mut stop = 0.;
         match op {
             0 => {}
@@ -338,11 +348,11 @@ impl Input {
             10 => self.restore_opposite = args[0] != 0.,
             11 => {
                 self.touch_auto_boost = args[0] != 0.;
-                return Ok(Vec::new());
+                return Ok(smallvec::SmallVec::new());
             }
             _ => unreachable!(),
         }
-        let mut out = Vec::with_capacity(24 + commands.len() * 3);
+        let mut out = smallvec::SmallVec::new();
         out.push(stop);
         out.extend(self.state);
         out.extend(self.controls());
@@ -356,6 +366,21 @@ mod steering_release {
 
     fn raw_steer(out: &[f64]) -> f64 {
         out[8]
+    }
+
+    #[test]
+    fn fused_chord_keeps_the_command_triple_inline() {
+        let mut input = Input::default();
+        for (edge, triple) in [
+            ([0., 1.], &[][..]),
+            ([4., 1.], &[0., 1., 0.]),
+            ([1., 1.], &[0., -1., 0.]),
+            ([4., 0.], &[1., 0., 0.]),
+        ] {
+            let response = input.command_inline(12, &edge).unwrap();
+            assert!(!response.spilled());
+            assert_eq!(&response[24..], triple);
+        }
     }
 
     #[test]
