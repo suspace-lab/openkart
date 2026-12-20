@@ -555,7 +555,9 @@ fn sample_from(
     branch: u32,
 ) -> i32 {
     let mut remaining = f(super::kart::max(0.0, distance));
-    let mut visited = [false; 4096];
+    // Only a run of non-progressing edges can cycle. Ordinary lookahead
+    // never needs a visited set, even when it crosses several sections.
+    let mut visited = None;
     while remaining > 0.0 {
         let s = w.geometry.section(section);
         if f(local + remaining) <= s.length() {
@@ -563,12 +565,15 @@ fn sample_from(
         }
         let next = f(remaining - f(s.length() - local));
         if next < remaining {
-            visited.fill(false);
+            visited = None;
         } else {
-            if visited[section] {
+            let words = visited.get_or_insert_with(|| [0u64; 4096 / 64]);
+            let bit = 1u64 << (section % 64);
+            let word = &mut words[section / 64];
+            if *word & bit != 0 {
                 return -3;
             }
-            visited[section] = true;
+            *word |= bit;
         }
         remaining = next;
         let count = s.outgoing_count();
@@ -2003,4 +2008,21 @@ pub(crate) fn access_buffer_state<A: crate::app_runtime::BufferAccess>(
         11 => access.access(&mut w.maps.get_mut(id as usize).ok_or("Stale map item")?.life),
         _ => Err("Unknown track buffer"),
     }
+}
+
+#[test]
+fn lookahead_detects_cycles_and_resets_after_progress() {
+    let mut world = World::default();
+    assert_eq!(world.configure([65, 0, 0, 2, 0, 0], &[0; 512]), 0);
+    let geometry = Arc::make_mut(&mut world.geometry);
+    // Sections zero and 64 share a bit index in different words.
+    geometry.sections[4] = 1.;
+    let start = 64 * geometry::SECTION_WORDS;
+    geometry.sections[start + 3] = 1.;
+    geometry.sections[start + 4] = 1.;
+    geometry.edges[0] = 64;
+    assert_eq!(sample_from(&mut world, 0, 0., 3., 0), -3);
+    Arc::make_mut(&mut world.geometry).sections[start] = 1.;
+    assert_eq!(sample_from(&mut world, 0, 0., 3., 0), 0);
+    assert_eq!(world.io[route_io::SAMPLED_SECTION], 64.);
 }

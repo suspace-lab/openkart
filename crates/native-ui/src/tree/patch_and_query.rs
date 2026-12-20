@@ -219,7 +219,18 @@ fn local_patch(
                     )
                     || !patch.paint_metadata(text_safe)?
                 {
-                    return Ok(None);
+                    // Sliding windows mix geometry, visibility and paint.
+                    // The topology remains valid. Recompute every layout,
+                    // excluding trees whose layout mutates choices or slots.
+                    if !tree.can_recompute_layout()
+                        || rows.len() == 1
+                            && !patch.attribute_keys()?.any(|key| {
+                                matches!(key.as_str(), "windowRect" | "nativeControlStartMs")
+                            })
+                    {
+                        return Ok(None);
+                    }
+                    relayout = true;
                 }
                 relayout |= visibility;
                 staged.push(patch.apply(old)?);
@@ -794,16 +805,20 @@ pub(super) fn try_patch_with_fields(
         if staged.relayout {
             // Swap only staged rows. Layout and its revision are published
             // together, before committing either source cache.
+            let fades = tree.fade_starts.clone();
             let previous: Vec<_> = staged
                 .nodes
                 .into_iter()
                 .map(|node| {
+                    let hidden = tree.nodes[&node.id].hidden();
+                    update_fade(&mut tree, &node, hidden);
                     tree.nodes
                         .insert(node.id, node)
                         .expect("existing local node")
                 })
                 .collect();
             if let Err(error) = tree.recompute_layout() {
+                tree.fade_starts = fades;
                 for node in previous {
                     tree.nodes.insert(node.id, node);
                 }
@@ -841,13 +856,7 @@ pub(super) fn try_patch_with_fields(
             let old = next.nodes.get(&node_id);
             let was_hidden = old.is_some_and(Node::hidden);
             let node = row.apply(old)?;
-            if node.is("useAlphaFade") && !node.hidden() {
-                if was_hidden {
-                    next.fade_starts.insert(node_id, None);
-                }
-            } else {
-                next.fade_starts.remove(&node_id);
-            }
+            update_fade(&mut next, &node, was_hidden);
             next.nodes.insert(node.id, node);
         }
     }
@@ -870,4 +879,14 @@ pub(super) fn try_patch_with_fields(
     let revision = next.revision;
     world.entity_mut(e).insert(next);
     Ok(revision)
+}
+
+fn update_fade(tree: &mut Tree, node: &Node, was_hidden: bool) {
+    if node.is("useAlphaFade") && !node.hidden() {
+        if was_hidden {
+            tree.fade_starts.insert(node.id, None);
+        }
+    } else {
+        tree.fade_starts.remove(&node.id);
+    }
 }
