@@ -2,7 +2,9 @@
 pub use crate::kart::force_zone_vector;
 use bevy_ecs::{system::SystemState, world::World};
 pub type Result<T> = std::result::Result<T, &'static str>;
+mod course;
 mod native_kernel;
+pub use course::SharedCourse;
 #[cfg(any(test, feature = "test-fixtures"))]
 pub use native_kernel::LegacyKernel;
 pub use native_kernel::{fork_vehicle, release_vehicle, Kernel, KernelParams, VehicleBinding};
@@ -1041,6 +1043,15 @@ fn command_in_world(world: &mut World, op: u32, a: &[f64]) -> f64 {
         practice::invalidate_world_configuration(world);
     }
     result
+}
+
+/// Access just the resident route without constructing a full vehicle, scene
+/// and obstacle SystemState for a read of the local driver's lookahead.
+pub fn with_route<R>(
+    world: &mut World,
+    run: impl FnOnce(&mut route::TrackPhase<'_>) -> Result<R>,
+) -> Result<R> {
+    route_storage::with_phase_in(world, run)
 }
 
 pub fn with_kernel<R>(

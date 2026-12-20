@@ -746,3 +746,19 @@ pub(crate) fn acknowledge(
         })
         .unwrap_or(false)
 }
+
+pub(crate) fn training_slots(
+    world: &World,
+    session: u32,
+    race: u32,
+    section: usize,
+) -> Result<usize, RuntimeError> {
+    let cfg = world
+        .get_resource::<Owners>()
+        .and_then(|owners| owners.0.get(&(session, race)))
+        .ok_or("Native observation bindings missing")?;
+    cfg.surfaces
+        .get(section)
+        .ok_or("Native observation route binding missing")?;
+    Ok(cfg.slot_count)
+}

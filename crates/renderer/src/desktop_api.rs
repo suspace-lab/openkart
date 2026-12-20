@@ -967,6 +967,7 @@ fn ghost_driver_config(mut config: serde_json::Value) -> serde_json::Value {
 /// lifecycle orchestrator APIs as `BevyRenderer`, so headless execution and
 /// native desktop sessions share one identical engine pipeline.
 pub struct HeadlessRaceHost {
+    solo: Option<Box<race_lifecycle::orchestrator::native_phase::SoloAccess>>,
     world: World,
 }
 
@@ -989,10 +990,10 @@ impl HeadlessRaceHost {
         session: u32,
         distances: [f64; N],
     ) -> Result<[Option<[f64; 3]>; N], RuntimeError> {
-        use openkart_simulation::app_runtime::{with_kernel, Kernel as _};
         crate::simulation::validate(&self.world, session)?;
-        Ok(with_kernel(&mut self.world, |kernel| {
-            kernel.route(|route| {
+        Ok(openkart_simulation::app_runtime::with_route(
+            &mut self.world,
+            |route| {
                 let mut points = [None; N];
                 for (point, distance) in points.iter_mut().zip(distances) {
                     if !distance.is_finite() || distance < 0. {
@@ -1003,8 +1004,8 @@ impl HeadlessRaceHost {
                         .map(|p| [p[0], p[1], p[2]]);
                 }
                 Ok(points)
-            })
-        })?)
+            },
+        )?)
     }
 
     pub fn new() -> Self {
@@ -1015,7 +1016,7 @@ impl HeadlessRaceHost {
         world.init_resource::<actor_model::PoseCollector>();
         simulation::initialize(&mut world);
         world.init_resource::<race_lifecycle::Sessions>();
-        Self { world }
+        Self { world, solo: None }
     }
 
     pub fn simulation_begin(&mut self) -> Result<u32, RuntimeError> {
@@ -1277,3 +1278,8 @@ mod tests {
         assert_eq!(character[0], json!([201, {"ghost": true}]));
     }
 }
+
+mod rollout;
+pub use rollout::{RolloutCheckpoint, RolloutFrame};
+
+pub use openkart_simulation::app_runtime::SharedCourse;

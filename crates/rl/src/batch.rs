@@ -1,6 +1,6 @@
 use super::{Action, Env, PreparedRace, Status, Step, WIDTH};
 use std::sync::{
-    mpsc::{sync_channel, Receiver, SyncSender},
+    mpsc::{sync_channel, Receiver, RecvError, SyncSender, TryRecvError},
     Arc, Mutex,
 };
 use std::thread::{self, JoinHandle};
@@ -13,6 +13,7 @@ pub struct Batch<'a> {
 
 pub struct VecEnv {
     workers: Vec<Worker>,
+    limit: u32,
     rows: Vec<f32>,
     statuses: Vec<Status>,
 }
@@ -20,8 +21,9 @@ pub struct VecEnv {
 #[derive(Clone, Copy)]
 enum Command {
     Step(u32),
-    Reset,
-    ResetAt(usize),
+    Reset(u32),
+    ResetDone(u32),
+    ResetAt(usize, u32),
 }
 
 // A fixed chunk travels back and forth without allocating on each step.
@@ -41,6 +43,19 @@ struct Worker {
 
 const STOPPED: &str = "training worker stopped";
 
+// Keep a short handoff in userspace when collecting consecutive batches.
+// Always park for policy inference, idle clients or oversubscribed workers.
+fn receive_briefly<T>(rx: &Receiver<T>) -> Result<T, RecvError> {
+    for _ in 0..128 {
+        match rx.try_recv() {
+            Ok(value) => return Ok(value),
+            Err(TryRecvError::Disconnected) => return Err(RecvError),
+            Err(TryRecvError::Empty) => std::hint::spin_loop(),
+        }
+    }
+    rx.recv()
+}
+
 impl Worker {
     fn new(
         race: Arc<Mutex<PreparedRace>>,
@@ -57,7 +72,7 @@ impl Worker {
                     // The archive reader is shared only while bootstrapping.
                     let mut race = race.lock().map_err(|_| "training loader failed")?;
                     (0..len)
-                        .map(|_| Env::from_session(race.session()?, limit))
+                        .map(|_| Env::from_session(race.rollout()?, limit))
                         .collect()
                 };
                 let mut envs = match build() {
@@ -75,13 +90,18 @@ impl Worker {
                 if replies.send(Ok(initial)).is_err() {
                     return;
                 }
-                while let Ok(Some((command, mut chunk))) = requests.recv() {
+                while let Ok(Some((command, mut chunk))) = receive_briefly(&requests) {
                     let result = envs.iter_mut().enumerate().try_for_each(|(i, env)| {
                         let index = start + i;
                         chunk.steps[i] = match command {
                             Command::Step(n) => env.step_repeat(chunk.actions[i], n),
-                            Command::Reset => env.reset(),
-                            Command::ResetAt(target) if target == index => env.reset(),
+                            Command::Reset(ticks) => env.reset_with_preroll(ticks),
+                            Command::ResetDone(ticks) if env.last().status.done() => {
+                                env.reset_with_preroll(ticks)
+                            }
+                            Command::ResetAt(target, ticks) if target == index => {
+                                env.reset_with_preroll(ticks)
+                            }
                             _ => return Ok(()),
                         }
                         .map_err(|e| format!("environment {index}: {e}"))?;
@@ -103,7 +123,7 @@ impl Worker {
     }
 
     fn collect(&mut self, rows: &mut [f32], statuses: &mut [Status]) -> Result<(), String> {
-        let chunk = self.receive.recv().map_err(|_| STOPPED)??;
+        let chunk = receive_briefly(&self.receive).map_err(|_| STOPPED)??;
         for (i, step) in chunk.steps.iter().enumerate() {
             let index = self.start + i;
             rows[index * WIDTH..(index + 1) * WIDTH].copy_from_slice(&step.observation.row());
@@ -148,6 +168,7 @@ impl VecEnv {
         }
         Ok(Self {
             workers,
+            limit,
             rows,
             statuses,
         })
@@ -161,7 +182,11 @@ impl VecEnv {
     }
 
     pub fn reset_at(&mut self, index: usize) -> Result<Step, String> {
-        if index >= self.statuses.len() {
+        self.reset_at_with_preroll(index, 0)
+    }
+
+    pub fn reset_at_with_preroll(&mut self, index: usize, ticks: u32) -> Result<Step, String> {
+        if index >= self.statuses.len() || ticks >= self.limit {
             return Err("invalid environment index".into());
         }
         let worker = self
@@ -173,14 +198,23 @@ impl VecEnv {
         let chunk = worker.chunk.take().ok_or(STOPPED)?;
         worker
             .send
-            .send(Some((Command::ResetAt(index), chunk)))
+            .send(Some((Command::ResetAt(index, ticks), chunk)))
             .map_err(|_| STOPPED)?;
         worker.collect(&mut self.rows, &mut self.statuses)?;
         Ok(worker.chunk.as_ref().ok_or(STOPPED)?.steps[index - worker.start])
     }
 
     pub fn reset(&mut self) -> Result<Batch<'_>, String> {
-        self.apply(Command::Reset, &[])
+        self.reset_with_preroll(0)
+    }
+
+    pub fn reset_with_preroll(&mut self, ticks: u32) -> Result<Batch<'_>, String> {
+        self.apply(Command::Reset(ticks), &[])
+    }
+
+    /// Reset all finished rows in one dispatch. Active rows retain their last step.
+    pub fn reset_done(&mut self, ticks: u32) -> Result<Batch<'_>, String> {
+        self.apply(Command::ResetDone(ticks), &[])
     }
 
     pub fn step(&mut self, actions: &[Action]) -> Result<Batch<'_>, String> {
@@ -195,6 +229,9 @@ impl VecEnv {
     }
 
     fn apply(&mut self, command: Command, actions: &[Action]) -> Result<Batch<'_>, String> {
+        if matches!(command,Command::Reset(n)|Command::ResetDone(n) if n>=self.limit) {
+            return Err("preroll must be shorter than the episode".into());
+        }
         if self.workers.iter().any(|w| w.chunk.is_none()) {
             return Err(STOPPED.into());
         }

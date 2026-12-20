@@ -286,6 +286,7 @@ impl RecordEligibility {
     }
 }
 
+#[derive(Clone)]
 pub struct Clock {
     pub(crate) state: [f64; STATE],
     records: RecordEligibility,
