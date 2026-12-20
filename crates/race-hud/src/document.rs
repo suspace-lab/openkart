@@ -17,7 +17,7 @@ pub struct ScreenGroupMeta {
     pub anchor: Option<&'static str>,
 }
 
-const P2626_RANK_TEMPLATE: &str = "stage_/speedIndiGame/rankBoard.bml";
+const RANK_TEMPLATE: &str = "stage_/speedIndiGame/rankBoard.bml";
 
 fn has_frame(table: &Value, name: &str) -> bool {
     table["children"].as_array().is_some_and(|rows| {
@@ -296,7 +296,6 @@ fn hud_rect_string(rect: Rect) -> String {
 
 fn append_overlay_hud_nodes(
     root: &mut Value,
-    modern_layout: bool,
     slot_style: SlotStyle,
     slot_item_ids: &[u32],
 ) {
@@ -366,50 +365,29 @@ fn append_overlay_hud_nodes(
         ],
         slot_nodes,
     ));
-    if modern_layout {
-        let rank_children = vec![
-            hud_xml_node(
-                "CharPanel",
-                &[
-                    ("name", "openkartRankNumber"),
-                    ("leftTopWH", "24 2 64 80"),
-                    ("texture", "big_num"),
-                    ("alphaBlend", "true"),
-                    ("fontSize", "64 80"),
-                    ("fontStr", "0123456789"),
-                    ("fontPos", "0 0"),
-                    ("text", "1"),
-                    ("allowVertical", "true"),
-                ],
-                Vec::new(),
-            ),
-            hud_xml_node(
-                "CharPanel",
-                &[
-                    ("name", "openkartRankSuffix"),
-                    ("leftTopWH", "83 2 40 28"),
-                    ("texture", "st"),
-                    ("alphaBlend", "true"),
-                    ("fontSize", "40 28"),
-                    ("fontStr", "1230"),
-                    ("fontPos", "0 0"),
-                    ("align", "bottom"),
-                    ("text", "1"),
-                ],
-                Vec::new(),
-            ),
-        ];
-        children.push(hud_xml_node(
-            "Container",
-            &[
-                ("name", "openkartRankGroup"),
-                ("leftTopWH", "0 0 229 80"),
-                ("align", "vcenter"),
-                ("adjust", "0 -200"),
-            ],
-            rank_children,
-        ));
+}
+
+// Classic boards that include a denominator draw the slash in the same panel.
+fn bind_classic_count(root: &mut Value, ghost_count: usize) {
+    if let Some(count) = find_xml_mut(root, "rankboard")
+        .and_then(|board| find_xml_mut(board, "riderCount"))
+    {
+        set_xml_attr(count, "text", &format!("/{}", ghost_count + 1));
     }
+}
+
+fn modern_rank_board(
+    ghost_count: usize,
+    load: impl FnOnce() -> Result<Option<(String, Value)>, String>,
+) -> Result<Option<Value>, String> {
+    // Time attack attaches the separate rank widget only for a race roster.
+    if ghost_count == 0 {
+        return Ok(None);
+    }
+    let (_, mut board) = load()?.ok_or("Missing rankBoard template")?;
+    let count = find_xml_mut(&mut board, "riderCount").ok_or("Missing rider count")?;
+    set_xml_attr(count, "text", &(ghost_count + 1).to_string());
+    Ok(Some(board))
 }
 
 fn slot_spec(template: &Value, kind: &str) -> Result<SlotSpec, String> {
@@ -803,11 +781,8 @@ pub fn build_solo_hud_document_with_ghost_count(
                 .ok_or_else(|| format!("Missing authored solo boost template {template}"))?;
             children.push(boost);
         }
-        if early_monocoque && ghost_count > 0 {
-            let (_, mut rank) = load(&[P2626_RANK_TEMPLATE.into()])?
-                .ok_or("P2626 rank roster is missing its rankBoard template")?;
-            let count = find_xml_mut(&mut rank, "riderCount").ok_or("Missing P2626 rider count")?;
-            set_xml_attr(count, "text", &(ghost_count + 1).to_string());
+        let mut board = modern_rank_board(ghost_count, || load(&[RANK_TEMPLATE.into()]))?;
+        if let Some(rank) = board.as_mut().filter(|_| early_monocoque) {
             let rows = (0..=ghost_count)
                 .map(|slot| {
                     hud_xml_node(
@@ -841,10 +816,10 @@ pub fn build_solo_hud_document_with_ghost_count(
                     )
                 })
                 .collect();
-            let list = find_xml_mut(&mut rank, "ranklist").ok_or("Missing P2626 rank list")?;
+            let list = find_xml_mut(rank, "ranklist").ok_or("Missing rank list")?;
             list["children"] = Value::Array(rows);
-            children.push(rank);
         }
+        children.extend(board);
         let timing_paths = [
             "stage_/speedIndiGame/timeInfo@zz.bml".into(),
             "stage_/speedIndiGame/timeInfo.bml".into(),
@@ -990,13 +965,9 @@ pub fn build_solo_hud_document_with_ghost_count(
     } else {
         HudStyle::from_modern_layout(modern_layout).slot_style()
     };
-    append_overlay_hud_nodes(
-        &mut root,
-        modern_layout && !early_monocoque,
-        slot_style,
-        slot_item_ids,
-    );
+    append_overlay_hud_nodes(&mut root, slot_style, slot_item_ids);
     if !modern_layout {
+        bind_classic_count(&mut root, ghost_count);
         classic_finish_overlays(&mut root, logical_size[0])
             .map_err(|err| format!("{stage_path}: classic result: {err}"))?;
     }
@@ -1154,7 +1125,8 @@ pub fn build_solo_hud_document_with_ghost_count(
                     let anchor = match name.as_str() {
                         "minimap" => Some("minimap"),
                         "lefttimeinfo" | "mqBoost" => Some("center"),
-                        "openkartSlotsGroup" | "openkartRankGroup" => Some("left"),
+                        "openkartSlotsGroup" => Some("left"),
+                        "rankboard" if modern_layout && !early_monocoque => Some("left"),
                         _ => None,
                     };
                     let bounds_node = if name == "lefttimeinfo" {
@@ -1171,11 +1143,9 @@ pub fn build_solo_hud_document_with_ghost_count(
                     Some(ScreenGroupMeta {
                         node,
                         bounds_node,
-                        requirement: if matches!(
+                        requirement: if anchor == Some("left") || matches!(
                             name.as_str(),
                             "minimap"
-                                | "openkartSlotsGroup"
-                                | "openkartRankGroup"
                                 | "timeinfo"
                                 | "Time"
                                 | "bestinfo"
@@ -1282,25 +1252,14 @@ pub fn build_solo_hud_document_with_ghost_count(
                 .collect(),
         })
         .collect();
+    let rank_board = modern_layout.then(|| builder.first_named("rankboard")).flatten();
     let overlay_nodes = OverlayNodes {
         slot_frames,
         slot_icons,
         slot_background: None,
         countdown,
-        rank_number: if early_monocoque {
-            builder.first_named("rankboard").and_then(|board| builder.find_under(board, "myrank"))
-        } else if modern_layout {
-            builder.first_named("openkartRankNumber")
-        } else {
-            None
-        },
-        rank_suffix: if early_monocoque {
-            builder.first_named("rankboard").and_then(|board| builder.find_under(board, "st"))
-        } else if modern_layout {
-            builder.first_named("openkartRankSuffix")
-        } else {
-            None
-        },
+        rank_number: rank_board.and_then(|board| builder.find_under(board, "myrank")),
+        rank_suffix: rank_board.and_then(|board| builder.find_under(board, "st")),
     };
     let pack_nodes = PackNodes {
         lap: lap_node,
@@ -1321,7 +1280,7 @@ pub fn build_solo_hud_document_with_ghost_count(
 
     let mut images =
         crate::assets::overlay_images_with_items(&slot_frame, modern_layout, slot_item_ids);
-    if early_monocoque && ghost_count == 0 {
+    if modern_layout && ghost_count == 0 {
         images.retain(|image| !matches!(image.token.as_str(), "big_num" | "st"));
     }
     let core_nodes = [
@@ -1534,48 +1493,35 @@ mod tests {
     use crate::assets::AuthoredAssetError;
 
     #[test]
-    fn modern_rank_overlay_matches_the_p3563_rank_board_geometry_and_glyph_cells() {
-        let mut root = hud_xml_node(
-            "Window",
-            &[],
-            vec![hud_xml_node(
-                "Container",
-                &[("name", "ScreenUI"), ("windowRect", "fullscreen")],
-                Vec::new(),
-            )],
-        );
-        append_overlay_hud_nodes(&mut root, true, SlotStyle::Modern, &[]);
-        let screen = find_xml_mut(&mut root, "ScreenUI").unwrap();
-        let group = screen["children"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|node| xml_attr(node, "name") == Some("openkartRankGroup"))
-            .unwrap();
-        assert_eq!(xml_attr(group, "leftTopWH"), Some("0 0 229 80"));
-        assert_eq!(xml_attr(group, "align"), Some("vcenter"));
-        assert_eq!(xml_attr(group, "adjust"), Some("0 -200"));
+    fn rank_counts_follow_the_roster_and_authored_slash() {
+        let panel = |name| hud_xml_node("CharPanel", &[("name", name)], vec![]);
+        for ghosts in [0, 1, 4] {
+            let mut early = hud_xml_node("Container", &[("name", "rankboard")], vec![panel("myrank")]);
+            let original = early.clone();
+            bind_classic_count(&mut early, ghosts);
+            assert_eq!(early, original);
 
-        let children = group["children"].as_array().unwrap();
-        let number = children
-            .iter()
-            .find(|node| xml_attr(node, "name") == Some("openkartRankNumber"))
-            .unwrap();
-        assert_eq!(xml_attr(number, "leftTopWH"), Some("24 2 64 80"));
-        assert_eq!(xml_attr(number, "texture"), Some("big_num"));
-        assert_eq!(xml_attr(number, "fontSize"), Some("64 80"));
-        assert_eq!(xml_attr(number, "fontStr"), Some("0123456789"));
-        assert_eq!(xml_attr(number, "allowVertical"), Some("true"));
+            let mut wide = early;
+            wide["children"].as_array_mut().unwrap().push(panel("riderCount"));
+            bind_classic_count(&mut wide, ghosts);
+            let count = find_xml_mut(&mut wide, "riderCount").unwrap();
+            assert_eq!(xml_attr(count, "text"), Some(format!("/{}", ghosts + 1).as_str()));
 
-        let suffix = children
-            .iter()
-            .find(|node| xml_attr(node, "name") == Some("openkartRankSuffix"))
-            .unwrap();
-        assert_eq!(xml_attr(suffix, "leftTopWH"), Some("83 2 40 28"));
-        assert_eq!(xml_attr(suffix, "align"), Some("bottom"));
-        assert_eq!(xml_attr(suffix, "texture"), Some("st"));
-        assert_eq!(xml_attr(suffix, "fontSize"), Some("40 28"));
-        assert_eq!(xml_attr(suffix, "fontStr"), Some("1230"));
+            let board = modern_rank_board(ghosts, || {
+                assert_ne!(ghosts, 0);
+                let slash = hud_xml_node("Panel", &[("texture", "diagonal")], vec![]);
+                let children = vec![panel("myrank"), panel("st"), slash, panel("riderCount")];
+                Ok(Some((RANK_TEMPLATE.into(), hud_xml_node("Container", &[], children))))
+            }).unwrap();
+            assert_eq!(board.is_some(), ghosts > 0);
+            if let Some(board) = board {
+                let nodes = board["children"].as_array().unwrap();
+                assert_eq!(xml_attr(&nodes[0], "name"), Some("myrank"));
+                assert_eq!(xml_attr(&nodes[1], "name"), Some("st"));
+                assert_eq!(xml_attr(&nodes[2], "texture"), Some("diagonal"));
+                assert_eq!(xml_attr(&nodes[3], "text"), Some((ghosts + 1).to_string().as_str()));
+            }
+        }
     }
 
     #[test]

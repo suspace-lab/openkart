@@ -669,7 +669,7 @@ impl RaceHud {
                 classic_rank_digit(input.rank),
             );
         }
-        // Overlay rank badge (modern packs do not author a time-attack rank row).
+        // Only the place and suffix change during the race. The roster size is fixed at load.
         if let Some(node) = self.overlay.rank_number {
             self.push(
                 &mut patches,
@@ -1050,6 +1050,19 @@ mod tests {
         assert_eq!(frame(300, 1., false), (1., vec![4]));
         assert_eq!(frame(400, 0., true), (0., vec![2, 4]));
         assert_eq!(frame(420, 0., false), (0., vec![4]));
+    }
+
+    #[test]
+    fn modern_place_and_suffix_follow_overtakes() {
+        let (pack, overlay) = nodes();
+        let mut hud = RaceHud::new(HudStyle::Modern, pack, overlay, Vec::new());
+        let layout = DisplayLayout::from_metrics([1024, 768], 1., [1024., 768.], false);
+        for (rank, glyph) in [(1, "1"), (2, "2"), (1, "1")] {
+            let input = HudInput { rank, ..Default::default() };
+            let plan = hud.plan(&input, &layout).unwrap();
+            assert_eq!(find(&plan, 201, AttributeKind::Text), Some(glyph));
+            assert_eq!(find(&plan, 202, AttributeKind::Text), Some(glyph));
+        }
     }
 
     #[test]
