@@ -17,9 +17,13 @@ openkart profile check player.json
 openkart run --profile player.json
 ```
 
-To reuse the file, add a top-level entry to your existing config. The path is
-relative to the YAML file. For a new config, use
-`openkart config init --client DATA --profile player.json`.
+To switch the default in an existing config, run
+`openkart profile use --profile player.json --dry-run` first. Remove
+`--dry-run` to commit. The CLI validates the file and stores its absolute
+path. Use `openkart profile use --clear` to remove only the reference.
+Comments and other keys stay intact. For unsupported YAML, edit the
+top-level key manually. Relative paths in YAML start at its directory.
+For a new config, use `openkart config init --client DATA --profile player.json`.
 
 ```yaml
 profile: player.json

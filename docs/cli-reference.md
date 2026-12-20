@@ -12,6 +12,7 @@ openkart [--config <PATH>] run [OPTIONS]
 openkart [--config <PATH>] [OPTIONS]                  # shorthand for `run`
 openkart [--config <PATH>] list <tracks|karts|characters|skid-marks|exhausts|tail-lights|wraps|equipment> [OPTIONS]
 openkart [--config <PATH>] profile <init|show|set|unset|check|decode> [OPTIONS]
+openkart [--config <PATH>] profile use (--profile <FILE> | --clear) [--dry-run]
 openkart [--config <PATH>] tune <show|set> [OPTIONS]
 openkart [--config <PATH>] config init --client <PATH> [OPTIONS]
 openkart [--config <PATH>] config show
@@ -23,6 +24,13 @@ openkart --version
 `--config <PATH>` is a global option and may appear before or after a
 subcommand. `openkart` with no arguments prints help and exits with the clap
 usage code.
+
+Use `profile use` to switch the default without rebuilding the YAML. The
+config must already exist. The command validates the specified profile,
+stores an absolute path and preserves unrelated bytes. Use `--clear` to
+remove the reference. Preview with `--dry-run`. Edit the top-level
+`profile` key manually for unsupported layouts such as anchors, flow
+mappings or multi-document YAML.
 
 ## Global options and config lookup
 

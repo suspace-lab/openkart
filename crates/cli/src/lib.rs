@@ -3,6 +3,7 @@
 pub mod config;
 mod params;
 mod profile;
+mod profile_use;
 mod search;
 mod tune;
 

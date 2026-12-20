@@ -205,6 +205,19 @@ impl Share {
 
 #[derive(Debug, Subcommand)]
 pub enum ProfileCommand {
+    /// Set or clear the default profile in an existing YAML file.
+    #[command(after_help=include_str!("../help/profile-use.zh-CN.md"))]
+    Use {
+        /// Existing profile file.
+        #[arg(long, required_unless_present = "clear", conflicts_with = "clear")]
+        profile: Option<PathBuf>,
+        /// Remove the default reference.
+        #[arg(long)]
+        clear: bool,
+        /// Show the target without writing.
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Create a partial profile, optionally importing a legacy selection
     Init {
         path: PathBuf,
@@ -252,6 +265,9 @@ pub enum ProfileCommand {
 pub fn execute(config: Option<&Path>, cmd: ProfileCommand) -> Result<(), String> {
     use ProfileCommand::*;
     match cmd {
+        Use {
+            profile, dry_run, ..
+        } => crate::profile_use::select(&active_config_path(config)?, profile.as_deref(), dry_run),
         Init {
             path,
             kart,

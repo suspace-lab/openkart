@@ -15,7 +15,7 @@ openkart profile check player.json
 openkart run --profile player.json
 ```
 
-在已有配置的顶层加上下面这一行，之后直接运行 `openkart run` 即可。相对路径从 YAML 所在目录算起。首次创建配置也可以用 `openkart config init --client DATA --profile player.json`。
+在已有配置中切档，先运行 `openkart profile use --profile player.json --dry-run` 预览，去掉 `--dry-run` 后生效。命令会验证档案并写入绝对路径。`openkart profile use --clear` 只解除默认引用。其他键和注释保持原样。无法安全编辑时请手动修改下面的顶层键。YAML 中的相对路径以配置文件所在目录为准。首次创建配置也可以用 `openkart config init --client DATA --profile player.json`。
 
 ```yaml
 profile: player.json
