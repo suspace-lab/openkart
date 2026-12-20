@@ -1,20 +1,21 @@
 //! The versioned, offline boundary. Legacy commands keep their own streams.
-use crate::{Cli, Command, Profile};
+mod contract;
+mod documents;
+mod files;
+use crate::{Cli, Command};
 use clap::{Args, CommandFactory, Parser, Subcommand};
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
+
 use std::{
     ffi::OsString,
-    fs,
     io::{self, Write},
-    path::{Path, PathBuf},
+    path::PathBuf,
     process::ExitCode,
 };
 
 #[derive(Debug, Args)]
 pub struct Transport {
-    // Shadow the global player option so it does not appear in machine help.
-    // Clap still propagates it to the root for rejection before dispatch.
+    // Hide the player global. Only config leaves redeclare a required path.
     #[arg(long = "config", global = true, hide = true)]
     config_path: Option<PathBuf>,
     /// Emit one JSON value (default).
@@ -47,12 +48,92 @@ pub enum Machine {
 }
 #[derive(Debug, Subcommand)]
 pub enum Api {
+    /// Explicit YAML files. No implicit settings.
+    #[command(after_help=include_str!("../help/machine.zh-CN.md"))]
+    Config {
+        #[command(subcommand)]
+        command: ConfigApi,
+    },
     /// Explicit profile files.
+    #[command(after_help=include_str!("../help/machine.zh-CN.md"))]
     Profile {
         #[command(subcommand)]
         command: ProfileApi,
     },
 }
+
+impl Machine {
+    pub(super) fn accepts_config(&self) -> bool {
+        matches!(
+            self,
+            Self::Api {
+                command: Api::Config { .. },
+                ..
+            }
+        )
+    }
+}
+
+#[derive(Debug, Args)]
+pub struct CreateOptions {
+    /// Complete document file, or - for bounded standard input.
+    #[arg(long, value_name = "FILE")]
+    input: PathBuf,
+    /// Plan without writing or locking.
+    #[arg(long)]
+    dry_run: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct Update {
+    /// Require this exact revision, even for a no-op.
+    #[arg(long, value_name = "REV")]
+    if_revision: Option<String>,
+    /// Plan without writing or locking.
+    #[arg(long)]
+    dry_run: bool,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ConfigApi {
+    /// Read explicit YAML settings and their revision without following references.
+    #[command(after_help=include_str!("../help/machine.zh-CN.md"))]
+    Read {
+        /// Explicit YAML file. Use an absolute path for writes.
+        #[arg(long = "config", value_name = "FILE")]
+        config_path: PathBuf,
+    },
+    /// Create YAML from explicit settings without opening a pack.
+    #[command(after_help=include_str!("../help/machine.zh-CN.md"))]
+    Create {
+        /// Explicit YAML file. Use an absolute path for writes.
+        #[arg(long = "config", value_name = "FILE")]
+        config_path: PathBuf,
+        #[command(flatten)]
+        options: CreateOptions,
+    },
+    /// Change only the top-level profile reference in existing YAML.
+    #[command(after_help=include_str!("../help/machine.zh-CN.md"))]
+    SetProfile {
+        /// Explicit YAML file. Use an absolute path for writes.
+        #[arg(long = "config", value_name = "FILE")]
+        config_path: PathBuf,
+        /// Existing profile file. Store its absolute path.
+        #[arg(
+            long,
+            required_unless_present = "clear",
+            conflicts_with = "clear",
+            value_name = "FILE"
+        )]
+        profile: Option<PathBuf>,
+        /// Remove the reference.
+        #[arg(long)]
+        clear: bool,
+        #[command(flatten)]
+        options: Update,
+    },
+}
+
 #[derive(Debug, Subcommand)]
 pub enum ProfileApi {
     /// Read a profile and its revision offline.
@@ -61,6 +142,25 @@ pub enum ProfileApi {
         /// Existing profile JSON file.
         #[arg(long, value_name = "FILE")]
         profile: PathBuf,
+    },
+    /// Create a profile from JSON. Partial profiles are valid.
+    #[command(after_help=include_str!("../help/machine.zh-CN.md"))]
+    Create {
+        #[arg(long, value_name = "FILE")]
+        profile: PathBuf,
+        #[command(flatten)]
+        options: CreateOptions,
+    },
+    /// Apply a typed set/unset patch to one profile offline.
+    #[command(after_help=include_str!("../help/machine.zh-CN.md"))]
+    Patch {
+        #[arg(long, value_name = "FILE")]
+        profile: PathBuf,
+        /// openkart.profile-patch/1 JSON file or - for standard input.
+        #[arg(long, value_name = "FILE")]
+        input: PathBuf,
+        #[command(flatten)]
+        options: Update,
     },
 }
 
@@ -79,6 +179,7 @@ pub(super) struct Failure {
     code: &'static str,
     pub(super) message: String,
     field: Option<&'static str>,
+    committed: bool,
 }
 impl Failure {
     fn new(
@@ -92,6 +193,7 @@ impl Failure {
             code,
             message: message.into(),
             field,
+            committed: false,
         }
     }
     pub(super) fn usage(message: &str) -> Self {
@@ -104,7 +206,7 @@ impl Failure {
         if let Some(command) = command {
             let error = json!({"schema":"openkart.error/1","command":command.split('.').collect::<Vec<_>>(),
                 "code":self.code,"exitCode":self.status,"field":self.field,"message":self.message,
-                "retryable":false,"committed":false});
+                "retryable":false,"committed":self.committed});
             let _ = writeln!(io::stderr().lock(), "{error}");
         } else {
             eprintln!("openkart: {}", self.message);
@@ -113,40 +215,9 @@ impl Failure {
     }
 }
 
-fn read_profile(path: &Path) -> Result<Value, Failure> {
-    let field = Some("--profile");
-    let io_error = |e: io::Error| match e.kind() {
-        io::ErrorKind::NotFound => Failure::new(3, "not_found", "Profile file not found", field),
-        _ => Failure::new(6, "io_error", "Cannot read profile", field),
-    };
-    if !fs::metadata(path).map_err(io_error)?.is_file() {
-        return Err(Failure::new(
-            5,
-            "unsafe_target",
-            "Expected a regular file",
-            field,
-        ));
-    }
-    let bytes = fs::read(path).map_err(io_error)?;
-    let profile: Profile = serde_json::from_slice(&bytes).map_err(|e| {
-        Failure::new(
-            4,
-            "invalid_document",
-            format!(
-                "Invalid profile at line {}, column {}",
-                e.line(),
-                e.column()
-            ),
-            field,
-        )
-    })?;
-    let revision = format!("sha256:{:x}", Sha256::digest(&bytes));
-    Ok(json!({"schema":"openkart.profile-read/1","revision":revision,"profile":profile}))
-}
-
 fn leaves(cmd: &clap::Command, path: &str, output: &mut Vec<Value>) {
     if !cmd.has_subcommands() {
-        let protocol = matches!(path, "schema" | "api.profile.read");
+        let protocol = path == "schema" || path.starts_with("api.");
         output.push(json!({"path":path,"protocol":if protocol {"openkart.cli/1"}else{"legacy"}}));
     }
     for sub in cmd
@@ -191,14 +262,18 @@ fn schema(name: Option<&str>) -> Result<Value, Failure> {
     let mut args = Vec::new();
     for arg in leaf.get_arguments() {
         let id = arg.get_id().as_str();
-        if matches!(id, "help" | "version") || (machine && id == "config_path") {
+        if matches!(id, "help" | "version")
+            || (machine && id == "config_path" && !path.starts_with("api.config."))
+        {
             continue;
         }
         let name = arg
             .get_long()
             .map(|s| format!("--{s}"))
             .unwrap_or_else(|| id.to_owned());
-        let kind = if !arg.get_action().takes_values() {
+        let kind = if machine && id == "input" {
+            "pathOrStdin"
+        } else if !arg.get_action().takes_values() {
             "boolean"
         } else if arg.get_value_parser().type_id()
             == clap::builder::ValueParser::path_buf().type_id()
@@ -243,10 +318,9 @@ fn schema(name: Option<&str>) -> Result<Value, Failure> {
     let mut result = json!({"schema":"openkart.cli-command/1","command":path.split('.').collect::<Vec<_>>(),
         "protocol":entry["protocol"],"flags":args});
     if machine {
-        let read = path == "api.profile.read";
         result["interactive"] = json!(false);
         result["needsPack"] = json!(false);
-        result["effects"] = json!({"reads":if read {vec!["profile"]}else{vec![]},"writes":[]});
+
         result["errorSchema"] = json!("openkart.error/1");
         result["error"] = json!({
             "type":"object",
@@ -263,19 +337,7 @@ fn schema(name: Option<&str>) -> Result<Value, Failure> {
             }
         });
         result["exitCodes"] = json!(EXITS);
-        result["outputSchemas"] = if read {
-            json!(["openkart.profile-read/1"])
-        } else {
-            json!(["openkart.cli/1", "openkart.cli-command/1"])
-        };
-        if read {
-            result["output"] = json!({"type":"object","required":["schema","profile","revision"],
-                "properties":{"schema":{"const":"openkart.profile-read/1"},"revision":{"type":"string"},
-                "profile":{"type":"object","required":["format","equipment"],"properties":{
-                    "format":{"const":"openkart.profile/1"},"equipment":{"type":"object"},
-                    "kart":{"type":"string"},"character":{"type":"string"},"riderColor":{"type":"integer"},
-                    "stockExceed":{"type":"boolean"}}}}});
-        }
+        contract::describe(path, &mut result);
     } else if path == "profile.use" {
         result["exactlyOne"] = json!(["--profile", "--clear"]);
     }
@@ -283,19 +345,16 @@ fn schema(name: Option<&str>) -> Result<Value, Failure> {
 }
 
 fn emit(value: Value) -> Result<(), Failure> {
-    writeln!(io::stdout().lock(), "{value}")
-        .map_err(|_| Failure::new(6, "io_error", "Cannot write stdout", None))
+    writeln!(io::stdout().lock(), "{value}").map_err(|_| {
+        let mut error = Failure::new(6, "io_error", "Cannot write stdout", None);
+        error.committed = value["committed"] == true;
+        error
+    })
 }
 pub(super) fn execute(command: Machine) -> Result<(), Failure> {
     let result = match command {
         Machine::Schema { command, .. } => schema(command.as_deref())?,
-        Machine::Api {
-            command:
-                Api::Profile {
-                    command: ProfileApi::Read { profile },
-                },
-            ..
-        } => read_profile(&profile)?,
+        Machine::Api { command, .. } => files::execute(command)?,
     };
     emit(result)
 }
@@ -309,17 +368,21 @@ fn protocol_path(argv: &[OsString]) -> Option<&'static str> {
         match token.to_str()? {
             "schema" => return Some("schema"),
             "api" => {
+                let mut words = args.filter(|x| *x != "--json" && *x != "--non-interactive");
                 return Some(
-                    if args
-                        .filter(|x| *x != "--json" && *x != "--non-interactive")
-                        .take(2)
-                        .eq(["profile", "read"])
-                    {
-                        "api.profile.read"
-                    } else {
-                        "api"
+                    match (
+                        words.next().and_then(|s| s.to_str()),
+                        words.next().and_then(|s| s.to_str()),
+                    ) {
+                        (Some("config"), Some("read")) => "api.config.read",
+                        (Some("config"), Some("create")) => "api.config.create",
+                        (Some("config"), Some("set-profile")) => "api.config.set-profile",
+                        (Some("profile"), Some("read")) => "api.profile.read",
+                        (Some("profile"), Some("create")) => "api.profile.create",
+                        (Some("profile"), Some("patch")) => "api.profile.patch",
+                        _ => "api",
                     },
-                )
+                );
             }
             s => {
                 let option = s.strip_prefix("--")?;
@@ -375,7 +438,7 @@ pub fn run_cli() -> ExitCode {
         }
     };
     let command = match &cli.command {
-        Some(Command::Machine(Machine::Api { .. })) => Some("api.profile.read"),
+        Some(Command::Machine(Machine::Api { .. })) => protocol_path(&argv),
         Some(Command::Machine(Machine::Schema { .. })) => Some("schema"),
         _ => None,
     };

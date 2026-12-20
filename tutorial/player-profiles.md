@@ -160,11 +160,41 @@ and YAML equipment, uses their own client, and accepts explicit run overrides.
 
 ## Offline automation
 
-Run `openkart schema --json` to discover command paths and protocols.
-`openkart schema --command api.profile.read --json` describes the read
-operation. `openkart api profile read --profile player.json` returns a
-typed profile and a revision of the original bytes. These commands use
-no home directory, config or pack and never prompt. Read one JSON value
-from stdout on success or one `openkart.error/1` value from stderr on
-failure. See the [machine protocol](../docs/cli-reference.md#offline-machine-protocol)
-for the exit codes. Existing commands keep their output formats.
+Run `openkart schema --json` for the command index and
+`openkart schema --command api.profile.patch --json` for the patch fields.
+Set `PROFILE` and `CFG` to separate absolute paths in an existing directory.
+Prepare a new partial profile and a new YAML file without opening a pack.
+
+```sh
+printf '%s\n' '{"format":"openkart.profile/1"}' |
+  openkart api profile create --profile "$PROFILE" --input -
+printf '%s\n' '{"client":"PACK","region":"auto"}' |
+  openkart api config create --config "$CFG" --input -
+openkart api profile read --profile "$PROFILE"
+openkart api config read --config "$CFG"
+openkart api config set-profile --config "$CFG" --profile "$PROFILE" --dry-run
+```
+
+Replace `PACK` with your client path. Creation never overwrites an existing file.
+Only supplied settings are written. Read returns a revision of the original
+bytes without following references. To bind the profile, replace `--dry-run`
+with `--if-revision "$REV"` using the config preview's `revision`. To detach
+it, replace `--profile "$PROFILE"` with `--clear` and preview again.
+
+For a profile edit, save this JSON as `patch.json`. It sets a string selector
+and removes a color override. Leave either collection empty if unused.
+
+```json
+{"schema":"openkart.profile-patch/1","set":{"character":"DRIVER"},"unset":["riderColor"]}
+```
+
+```sh
+openkart api profile patch --profile "$PROFILE" --input patch.json --dry-run
+openkart api profile patch --profile "$PROFILE" --input patch.json --if-revision "$REV"
+```
+
+Use the **profile preview's** revision for the second command. Review
+`changes` before committing. A stale revision fails even for an identical
+edit. Reread after conflicts. These operations check document structure
+offline. See the [machine protocol](../docs/cli-reference.md#offline-machine-protocol)
+for file limits, streams and exit codes. Existing commands keep their output formats.

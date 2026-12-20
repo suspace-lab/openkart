@@ -57,7 +57,7 @@ fn offline_index_and_implemented_leaf_schemas_only() {
             .iter()
             .filter(|item| item["path"].as_str().unwrap().starts_with("api."))
             .count(),
-        1
+        6
     );
     for item in commands {
         let path = item["path"].as_str().unwrap();
@@ -166,11 +166,7 @@ fn errors_are_structured_even_before_dispatch() {
         assert_eq!(invoke(root, args, 2)["code"], "usage");
     }
     assert_eq!(
-        invoke(
-            root,
-            &["schema", "--command", "api.profile.patch", "--json"],
-            3
-        )["code"],
+        invoke(root, &["schema", "--command", "api.race.plan", "--json"], 3)["code"],
         "not_found"
     );
     for (path, status, code) in [
@@ -186,8 +182,94 @@ fn errors_are_structured_even_before_dispatch() {
     {
         std::os::unix::fs::symlink("loop", root.join("loop")).unwrap();
         assert_eq!(
-            invoke(root, &["api", "profile", "read", "--profile", "loop"], 6)["code"],
-            "io_error"
+            invoke(root, &["api", "profile", "read", "--profile", "loop"], 5)["code"],
+            "unsafe_target"
         );
+    }
+}
+
+#[test]
+fn file_leaf_flags_effects_and_bilingual_help_match_the_parser() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    for (name, flags, reads, writes) in [
+        ("config.read", "--config", "config", ""),
+        (
+            "config.create",
+            "--config --input --dry-run",
+            "input",
+            "config",
+        ),
+        (
+            "config.set-profile",
+            "--config --profile --clear --if-revision --dry-run",
+            "config profile",
+            "config",
+        ),
+        ("profile.read", "--profile", "profile", ""),
+        (
+            "profile.create",
+            "--profile --input --dry-run",
+            "input",
+            "profile",
+        ),
+        (
+            "profile.patch",
+            "--profile --input --if-revision --dry-run",
+            "profile input",
+            "profile",
+        ),
+    ] {
+        let path = format!("api.{name}");
+        let leaf = invoke(root, &["schema", "--command", &path], 0);
+        let mut args: Vec<_> = path.split('.').collect();
+        args.push("--help");
+        let help = Command::new(env!("CARGO_BIN_EXE_openkart"))
+            .current_dir(root)
+            .env("OPENKART_GHOST_DIR", root.join("records"))
+            .args(&args)
+            .output()
+            .unwrap();
+        assert!(help.status.success() && help.stderr.is_empty());
+        let text = String::from_utf8(help.stdout).unwrap();
+        assert!(text.contains("Usage: openkart api") && text.contains("离线机器接口"));
+        args.push("--json");
+        assert_eq!(leaf, invoke(root, &args, 0));
+        assert_eq!(leaf["needsPack"], false);
+        assert_eq!(leaf["interactive"], false);
+        assert_eq!(
+            leaf["effects"],
+            json!({"reads":reads.split_whitespace().collect::<Vec<_>>(),
+            "writes":writes.split_whitespace().collect::<Vec<_>>(),"dryRunWrites":[]})
+        );
+        let flags_seen = leaf["flags"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|arg| arg["name"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            flags_seen.join(" "),
+            format!("{flags} --json --non-interactive")
+        );
+        assert_eq!(
+            leaf["output"]["properties"]["schema"]["const"],
+            leaf["outputSchemas"][0]
+        );
+        if flags.contains("--input") {
+            assert_eq!(leaf["stdin"]["value"], "-");
+            assert_eq!(leaf["input"]["type"], "object");
+        }
+        if name == "profile.patch" {
+            let props = &leaf["input"]["properties"];
+            assert_eq!(props["schema"]["const"], "openkart.profile-patch/1");
+            assert_eq!(props["set"]["properties"]["riderColor"]["type"], "integer");
+            assert!(props["set"]["properties"].get("format").is_none());
+            assert!(props["unset"]["items"]["enum"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|k| k == "equipment.kartItemId"));
+        }
     }
 }

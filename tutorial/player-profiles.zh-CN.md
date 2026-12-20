@@ -97,16 +97,47 @@ openkart run --profile player.json --ghost off
 
 ## 离线自动化
 
-用 `openkart schema --json` 查看已实现的命令路径和协议。用
-`openkart schema --command api.profile.read --json` 查询参数与输出结构。
-`openkart api profile read --profile player.json` 读取指定文件，返回
-`profile` 和基于原始字节的 `revision`。空白变化也会影响修订号。
-这两个机器入口不依赖用户目录、配置或资源包，不会交互，拒绝
-`--config`。默认启用 `--json` 和 `--non-interactive`。
+用 `openkart schema --json` 查看命令索引，用
+`openkart schema --command api.profile.patch --json` 查看补丁字段和类型。
+将 `PROFILE` 和 `CFG` 设为已有目录下两个不同的绝对路径，把 `PACK` 换成资源目录。
+以下命令可离线创建部分档案和 YAML，仅读写显式指定的文件，不打开资源包或读取历史选择。
 
-成功时标准输出只有一个 JSON 值。失败时标准输出为空，标准错误只有一个
-`openkart.error/1` 对象。按 `exitCode` 和 `code` 分支处理，`field` 可为空。
-退出码 0 表示成功，1 表示内部错误，2 表示用法错误，3 表示未找到，
-4 表示档案无效，5 表示目标不安全，6 表示读写失败。
-索引中标记为 `legacy` 的命令沿用原有输出和退出码。
-详见[机器协议](../docs/cli-reference.md#offline-machine-protocol)。
+```sh
+printf '%s\n' '{"format":"openkart.profile/1"}' |
+  openkart api profile create --profile "$PROFILE" --input -
+printf '%s\n' '{"client":"PACK","region":"auto"}' |
+  openkart api config create --config "$CFG" --input -
+openkart api profile read --profile "$PROFILE"
+openkart api config read --config "$CFG"
+openkart api config set-profile --config "$CFG" --profile "$PROFILE" --dry-run
+```
+
+创建不覆盖已有文件。配置输入可用 YAML 或 JSON，须提供非空 `client` 和 `region`，其余部分按需填写。
+只保存明确给出的设置。读取返回原始字节的 `revision`，不追踪配置内的引用。
+切档时验证档案，仅修改顶层 `profile` 为绝对路径。把预览中的 `revision` 赋给 `REV`，
+将 `--dry-run` 换成 `--if-revision "$REV"` 即可提交。解除引用时把 `--profile "$PROFILE"`
+换成 `--clear` 并重新预览。遇到不能无损修改的复杂 YAML 请手动编辑。
+
+修改已有档案时，将以下 JSON 存入 `patch.json`。用 `set` 设置字符串选择器，用 `unset` 清除着色覆盖。
+两项都要提供，至少一项非空。字段使用规范顶层名称或 `equipment.FIELD`，整项替换，禁止重复、别名、
+空值赋值和修改格式。更换已有绑定行的车型时须显式处理旧行。灯、涂装和原车 Exceed 冲突也须同时解除。
+
+```json
+{"schema":"openkart.profile-patch/1","set":{"character":"DRIVER"},"unset":["riderColor"]}
+```
+
+```sh
+openkart api profile patch --profile "$PROFILE" --input patch.json --dry-run
+openkart api profile patch --profile "$PROFILE" --input patch.json --if-revision "$REV"
+```
+
+第二条命令使用**本次档案预览**的 `revision`。先检查 `changes`，再提交。
+预览不加锁、不写文件。`changed` 表示有差异，`committed` 表示已写入，`resultRevision` 是计划结果的修订号。
+同值不重写，过期修订即使同值也会失败。冲突后先重读。文件校验不保证能开跑。
+
+每份文档上限为 1 MiB。`--input -` 要求接入非终端输入并在传完一份文档后关闭。
+使用独立普通文件，禁止设备、链接跳转和输入输出硬链接同源。
+成功时标准输出只有一个 JSON 值，失败时标准错误只有一个 `openkart.error/1` 对象。
+退出码 0 表示成功，1 表示内部错误，2 表示用法错误，3 表示路径缺失或需要管道输入，
+4 表示文档无效，5 表示冲突或目标不安全，6 表示读写失败。
+旧命令保持原有输出。详见[机器协议](../docs/cli-reference.md#offline-machine-protocol)。

@@ -18,7 +18,12 @@ openkart [--config <PATH>] config init --client <PATH> [OPTIONS]
 openkart [--config <PATH>] config show
 openkart [--config <PATH>] config path
 openkart schema [--command <DOTTED_PATH>] [--json]
+openkart api config read --config <FILE>
+openkart api config create --config <FILE> --input <FILE|-> [--dry-run]
+openkart api config set-profile --config <FILE> (--profile <FILE> | --clear) [--if-revision <REV>] [--dry-run]
 openkart api profile read --profile <FILE> [--json]
+openkart api profile create --profile <FILE> --input <FILE|-> [--dry-run]
+openkart api profile patch --profile <FILE> --input <FILE|-> [--if-revision <REV>] [--dry-run]
 openkart --help
 openkart --version
 ```
@@ -49,16 +54,62 @@ marked `legacy` describe the player CLI grammar and retain their original
 streams, including the list array and tuning object. They may have
 additional runtime constraints. Only implemented leaf commands appear.
 
-Both machine commands always run with JSON and without prompts. The
-`--json` and `--non-interactive` switches are optional. Neither command
-opens a pack, YAML, saved choices or personal records. Explicit `--config`
-is rejected. Use plain `--help` for human help.
+Machine commands always run with JSON and without prompts. The
+`--json` and `--non-interactive` switches are optional. Use plain `--help`
+for human help or add `--json` for discovery. Only `api config` accepts
+`--config`, after the action. These file commands never consult an implicit
+config, saved choices, capture settings, a local pack or personal records.
 
-`api profile read` requires a regular file. Relative paths start at the
-working directory. The `openkart.profile-read/1` object contains `profile`
-in the existing profile format and an opaque `revision` for the exact input
-bytes. A whitespace change can change the revision. Reading checks the
-file format only. Use `profile check` for a race preflight.
+### File documents
+
+- `config read` returns `openkart.config-read/1` with the explicit YAML
+  settings in `config` and a `revision`. References remain literal. Missing
+  files fail. No settings are merged in.
+- `config create` accepts a [settings mapping](../tutorial/configuration.md#complete-config-schema)
+  in YAML or JSON. Supply a nonempty `client` path and a `region`, including
+  `auto` if desired. Other sections are optional. The file contains only the
+  supplied settings. Referenced paths are never opened.
+- `config set-profile` validates the selected profile and writes an absolute
+  reference. `--clear` removes the reference without following it. Other YAML
+  bytes, comments and line endings survive. Edit complex YAML manually if
+  the top-level key cannot be changed safely.
+- `profile read` returns `openkart.profile-read/1` with a typed `profile` and
+  a `revision`. `profile create` accepts the existing JSON file format.
+  A partial profile needs only `{"format":"openkart.profile/1"}`.
+- `profile patch` is the sole API for editing an existing profile. Supply a
+  JSON object such as `{"schema":"openkart.profile-patch/1","set":{"kart":"EXAMPLE"},"unset":["riderColor"]}`.
+  Both collections are required and at least one must contain an operation.
+  Use canonical top-level fields or `equipment.FIELD`. A value replaces the
+  complete field. Use the exact JSON types listed by
+  `schema --command api.profile.patch --json`. Null assignments, unknown,
+  repeated or overlapping paths, aliases and format changes fail.
+  When changing a selector with a pinned counterpart, explicitly set or
+  unset the other field too. Resolve lamp, coating and stock Exceed conflicts
+  in the same patch. Use `profile check` separately for pack compatibility.
+
+### Commit protocol
+
+Input files may be relative to the working directory. Use `--input -` for
+one document on non-terminal stdin and close the stream. Each file and
+input document is limited to 1 MiB. Use absolute write targets in an existing,
+caller-controlled directory. Use separate regular files. Devices, symlink
+redirects and hard links between an input and its output are rejected.
+Creation never replaces an existing file.
+
+All four writes return `openkart.file-change/1`. Check `target`, the original
+byte `revision` (null for creation), the planned `resultRevision` and
+`changes` with `path`, `before` and `after`. An empty path denotes the whole
+new document. Null denotes absence in a field change. `validation` is
+`offline`. A dry run takes no lock and writes nothing. It cannot test write
+permissions. `changed` reports a difference and `committed` records an actual
+write. Repeating an equivalent change preserves the original bytes and
+timestamp.
+
+For updates, pass the preview's `revision` as `--if-revision`. Any byte
+change, even whitespace, can invalidate it. A stale revision fails before
+the no-op check. Cooperating updates take a sibling lock, reread the file
+and replace it atomically. External editors can bypass the lock. On conflict
+or lost output, reread and review before trying again.
 
 On success, read one JSON value from stdout. On failure, stdout is empty
 and stderr contains one `openkart.error/1` object, including on parser
@@ -71,9 +122,9 @@ The index lists these categories in exit-code order.
 | 0 | Success | No error |
 | 1 | Internal failure | `internal_error` |
 | 2 | Invalid arguments | `usage` |
-| 3 | Missing command path or profile | `not_found` |
-| 4 | Invalid profile | `invalid_document` |
-| 5 | Unsafe target | `unsafe_target` |
+| 3 | Missing path or interactive stdin | `not_found`, `interaction_required` |
+| 4 | Invalid document or unsafe YAML edit | `invalid_document` |
+| 5 | Write conflict or unsafe target | `already_exists`, `revision_conflict`, `unsafe_target` |
 | 6 | I/O failure | `io_error` |
 
 ## Player command migration

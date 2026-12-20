@@ -319,8 +319,10 @@ impl Cli {
         if self.command.is_some() && self.run != RunArgs::default() {
             return Err("run options before a subcommand would be ignored. Move them after the matching command or remove the subcommand");
         }
-        if matches!(self.command, Some(Command::Machine(_))) && self.config_path.is_some() {
-            return Err("--config does not apply to api or schema");
+        if self.config_path.is_some()
+            && matches!(&self.command, Some(Command::Machine(cmd)) if !cmd.accepts_config())
+        {
+            return Err("--config requires api config or a player command");
         }
         if let Some(Command::Tune(args)) = &self.command {
             args.validate()?;

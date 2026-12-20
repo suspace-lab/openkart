@@ -47,25 +47,47 @@ pub(super) fn select(config: &Path, profile: Option<&Path>, preview: bool) -> Re
 
 // Serialize cooperating writers, then check the exact bytes observed during planning.
 fn commit(path: &Path, before: &str, after: &str) -> std::io::Result<()> {
+    let _lock = lock(path)?;
+    let metadata = fs::symlink_metadata(path)?;
+    if !metadata.is_file() || fs::read(path)? != before.as_bytes() {
+        return Err(std::io::Error::other("config changed, review it and retry"));
+    }
+    persist(path, after.as_bytes(), Some(metadata.permissions()))
+}
+
+pub(super) fn lock(path: &Path) -> std::io::Result<tempfile::NamedTempFile> {
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
     let mut name = path.file_name().unwrap().to_owned();
     name.push(".profile.lock");
-    let _lock = tempfile::Builder::new()
+    tempfile::Builder::new()
         .prefix(&name)
         .rand_bytes(0)
-        .tempfile_in(parent)?;
-    let metadata = fs::symlink_metadata(path)?;
-    if !metadata.is_file() || fs::read(path)? != before.as_bytes() {
-        return Err(std::io::Error::other("config changed, review it and retry"));
-    }
+        .tempfile_in(parent)
+}
+
+pub(super) fn persist(
+    path: &Path,
+    bytes: &[u8],
+    permissions: Option<fs::Permissions>,
+) -> std::io::Result<()> {
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
     let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
-    tmp.write_all(after.as_bytes())?;
-    tmp.as_file().set_permissions(metadata.permissions())?;
+    tmp.write_all(bytes)?;
+    if let Some(permissions) = &permissions {
+        tmp.as_file().set_permissions(permissions.clone())?;
+    }
     tmp.as_file().sync_all()?;
-    tmp.persist(path)?;
+    if permissions.is_some() {
+        tmp.persist(path)?;
+    } else {
+        tmp.persist_noclobber(path)?;
+    }
     Ok(())
 }
 
@@ -88,7 +110,7 @@ fn suffix<'a>(line: &'a str, original: &Value) -> Result<&'a str, ()> {
     Err(())
 }
 
-fn patch(before: &str, target: Option<&str>) -> Result<String, ()> {
+pub(super) fn patch(before: &str, target: Option<&str>) -> Result<String, ()> {
     let parse = |text: &str| {
         serde_yaml::from_str::<ConfigFile>(text).map_err(|_| ())?;
         serde_yaml::from_str::<Mapping>(text).map_err(|_| ())
@@ -115,7 +137,9 @@ fn patch(before: &str, target: Option<&str>) -> Result<String, ()> {
             .iter()
             .any(|s| text.starts_with(s))
             || (!line.starts_with("profile:")
-                && text.split_whitespace().any(|w| w.starts_with(['&', '*'])))
+                && text
+                    .split(|c: char| c.is_whitespace() || matches!(c, '[' | '{' | ','))
+                    .any(|w| w.starts_with(['&', '*']) || w.starts_with("<<:")))
         {
             return Err(());
         }
