@@ -35,6 +35,16 @@ contains the config file.
 `auto` detects the locale from the pack. Use `--region` with `run` or
 `list` for a one-time override, or set it with `config init --region kr`.
 
+## Saved keywords
+
+Use `openkart list karts --search QUERY` to find IDs for YAML defaults.
+Keyword search applies only to explicit run flags. When you choose to remember
+a match, OpenKart appends `.params.json` to the active config path for a
+separate file (normally `~/.openkart/config.yaml.params.json`). It writes the
+choice after confirmation, scoped to pack path, region, flag and keyword.
+A saved ID must still match the query. Delete the JSON file to reset all
+choices for that config.
+
 ## Resolution precedence
 
 Values are always resolved as **CLI flags > config file > built-in defaults**.

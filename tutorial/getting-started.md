@@ -129,6 +129,32 @@ openkart run --track YOUR_TRACK --kart YOUR_KART --character YOUR_CHARACTER
 `~/.openkart/config.yaml`; if that is also unset, it uses the first usable asset
 of that kind in your pack.
 
+### Keyword selection
+
+`list --search` filters IDs and localized names by case-insensitive substring.
+For example, try these with a pack that includes Chinese names.
+
+```sh
+openkart list tracks --search 森林
+openkart list wraps --search 蓝
+openkart run --track 森林 --wrap 蓝
+```
+
+On `run`, pass the keyword directly to `--track`, `--kart`, `--character`,
+`--skid-mark`, `--exhaust`, `--tail-light` or `--wrap`. Exact IDs need no
+confirmation. A full display name takes priority over partial matches.
+The CLI prints the resolved IDs to stderr before opening the window.
+
+If several entries match, enter a number or `q` to cancel. Press `y` to
+[remember the choice](configuration.md#saved-keywords) or Enter to skip saving.
+At the final `[Y/n]`, press Enter to run or `n` to cancel. Add
+`--bypass-param-confirm` to skip this last question. You still choose among
+multiple matches unless a saved choice applies.
+
+With `--headless`, `--screenshot`, `CI` set or any standard stream redirected,
+OpenKart never prompts. Unique and saved matches work. An unresolved tie
+prints the candidates and exits with an error. Use exact IDs in scripts.
+
 ### Tune the run
 
 | Flag | Values | Default |

@@ -23,6 +23,8 @@ openkart list characters
 openkart run --track YOUR_TRACK --kart YOUR_KART --character YOUR_CHARACTER
 ```
 
+用 `openkart list tracks --search 森林` 可以查找 ID 或名称里含“森林”的赛道。资源包有中文名称时，也可以直接运行 `openkart run --track 森林`，在终端确认匹配结果。精确 ID 无需确认。多项匹配和 `--bypass-param-confirm` 的用法见[用关键词选择资源](tutorial/getting-started.zh-CN.md#用关键词选择资源)。
+
 直接运行 `openkart run` 会使用配置文件里的默认值。某一类资源未设置默认值时，会选用该类中第一个可用的资源。以下命令以固定的油门输入进行确定性的无窗口模拟，并输出 JSON 摘要。
 
 ```sh

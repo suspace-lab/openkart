@@ -103,6 +103,22 @@ openkart run --track YOUR_TRACK --kart YOUR_KART --character YOUR_CHARACTER
 
 不写 `run` 子命令、直接运行 `openkart --track ... --kart ...` 等价于 `openkart run ...`。如果省略某个选择器，OpenKart 会使用 `~/.openkart/config.yaml` 中保存的值；如果配置里也没有，则使用资源包中该类型的第一个可用资源。
 
+### 用关键词选择资源
+
+`list` 的 `--search` 会查找 ID 或本地化名称里包含关键词的条目，忽略大小写。资源包有中文名称时，可以试试下面的命令。
+
+```sh
+openkart list tracks --search 森林
+openkart list wraps --search 蓝
+openkart run --track 森林 --wrap 蓝
+```
+
+运行 `run` 时，把关键词直接写在 `--track`、`--kart`、`--character`、`--skid-mark`、`--exhaust`、`--tail-light` 或 `--wrap` 后面。精确 ID 无需确认，完整显示名称优先于部分匹配。打开窗口前，终端会显示匹配到的 ID，输出走 stderr。
+
+有多个候选时，输入序号选择，或输入 `q` 取消。接着输入 `y` 可以[记住这次选择](configuration.zh-CN.md#保存关键词)，直接回车则不保存。最后看到 `[Y/n]` 时，回车启动，输入 `n` 取消。`--bypass-param-confirm` 只跳过最后一次确认。有多个候选且没有可用记录时，仍需自己选择。
+
+使用 `--headless`、`--screenshot`、设置了 `CI` 环境变量或重定向了任一标准流时，程序不会提问。唯一匹配和已保存的选择可以直接使用。仍有多个候选时，程序会列出候选并报错退出。脚本建议用精确 ID。
+
 ### 调整本次比赛
 
 | 参数 | 取值 | 默认值 |
