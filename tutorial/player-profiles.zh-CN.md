@@ -56,7 +56,7 @@ openkart profile check player.json --ghost off --track TRACK
 
 `init` 只有加 `--force` 才会覆盖文件。`set` 接受字符串或 JSON 值，复杂对象请按所用终端的规则加引号。`unset` 恢复继承。编辑通过格式校验后原子写入。`show` 和 `check` 省略路径会读取默认配置。`check` 启动相同的模拟逻辑，不驾驶也不保存成绩，输出合并结果、幽灵限制、官方个人最佳成绩资格和启动命令。显式构建要求 `--ghost off`。改变物理的装备禁写官方纪录，纯外观保留资格。
 
-用 `openkart profile check player.json --era modern` 预检[驾驶时代](../README.zh-CN.md#驾驶时代)。分享码会保留时代。单局指定时代可用 `openkart run --era modern` 或简写 `openkart --era modern`，默认值为 `peak`。
+[驾驶时代](../docs/driving-eras.zh-CN.md) 默认由 `auto` 随速度档选择。跨时代对照时可用 `openkart profile check player.json --speed s1 --era modern` 预检。分享码中的 `auto` 会随速度档调整，用 `--era auto` 可取消分享码中固定的时代。
 
 ## 车辆外观
 
@@ -95,7 +95,7 @@ openkart run --profile player.json --ghost off
 
 结算和音乐结束后按 **C**，窗口标题会确认已复制 `openkart run --share TOKEN`。剪贴板失败时可从终端复制。需要应用持有剪贴板的桌面环境请在退出前粘贴。
 
-可用 `openkart profile decode TOKEN` 检查内容。令牌是 URL 安全的 Base64 JSON，任何拿到令牌的人都能读取。内容包括本场生效的 profile（含手填的 Exceed 字段）、赛道、圈数、速度、模式、区服和是否使用本地最佳幽灵。不会附带本机路径、录像文件、成绩、按键、画面或声音配置。文件幽灵会转为关闭，外置原车数据需自行在本机指定。接收者需要兼容的资源包，复跑使用自己的客户端，跳过自己的默认 profile 和 YAML 装备，仍可用运行参数覆盖。
+可用 `openkart profile decode TOKEN` 检查内容。令牌是 URL 安全的 Base64 JSON，任何拿到令牌的人都能读取。内容包括本场生效的 profile（含手填的 Exceed 字段）、赛道、圈数、速度、时代、模式、区服和是否使用本地最佳幽灵。不会附带本机路径、录像文件、成绩、按键、画面或声音配置。文件幽灵会转为关闭，外置原车数据需自行在本机指定。接收者需要兼容的资源包，复跑使用自己的客户端，跳过自己的默认 profile 和 YAML 装备，仍可用运行参数覆盖。
 
 ## 离线自动化
 

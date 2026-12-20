@@ -244,7 +244,7 @@ pub(super) fn scan(
         kart_root,
         laps,
         speed,
-        crate::Era::Peak,
+        speed.driving_era(crate::Era::Auto),
         RaceMode::TimeAttack,
         0,
         true,

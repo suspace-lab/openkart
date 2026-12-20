@@ -119,10 +119,18 @@ pub struct RunArgs {
     /// Speed grade (standard, s0, s1, s2, s3, s4, s5, infinite, s8, beginner, l1, l2, l3, pro, rookie); classic grades resolve cn-retro or kr-retro from the selected region; auto-selects when omitted
     #[arg(long, value_name = "GRADE")]
     pub speed: Option<String>,
-    /// Driving era for stock, controls and camera. Defaults to peak (per kart).
-    #[arg(long, value_name = "ERA", value_parser = clap::builder::PossibleValuesParser::new(
-        openkart_runtime::Era::ALL.map(openkart_runtime::Era::as_str)
-    ).try_map(|s| s.parse::<openkart_runtime::Era>()))]
+    #[arg(
+        long,
+        value_name = "ERA",
+        help_heading = "Advanced overrides",
+        help = concat!(
+            "Compare handling, camera and stock across eras. Default: auto by speed.\n",
+            include_str!("../help/era.zh-CN.md")
+        ),
+        value_parser = clap::builder::PossibleValuesParser::new(
+            openkart_runtime::Era::ALL.map(openkart_runtime::Era::as_str)
+        ).try_map(|s| s.parse::<openkart_runtime::Era>())
+    )]
     pub era: Option<openkart_runtime::Era>,
     /// Race mode (time-attack, infinite-boost)
     #[arg(long, value_name = "MODE")]
@@ -668,6 +676,8 @@ fn load_race(
     let region = pack.effective_region();
     let speed = catalog.resolve_speed(request.speed.map(|grade| grade.as_str()))?;
     let laps = request.laps.unwrap_or_else(|| catalog.default_laps(&track));
+    // Shares preserve auto so changing the shared speed reselects the era.
+    let era = args.era.unwrap_or_default();
     let mut race = Race::load_from_pack(
         pack,
         &track,
@@ -677,7 +687,7 @@ fn load_race(
             laps,
             speed,
             mode,
-            era: args.era.unwrap_or_default(),
+            era,
             ghost: request.ghost.clone(),
         },
         Some(equipment),
@@ -706,7 +716,7 @@ fn load_race(
         track,
         laps: laps.try_into().map_err(|_| "zero laps")?,
         speed: speed.as_str().into(),
-        era: args.era.unwrap_or_default(),
+        era,
         mode: mode.as_str().into(),
         best: matches!(request.ghost, openkart_runtime::GhostMode::Best),
     };
@@ -835,7 +845,9 @@ mod tests {
                 assert_eq!(serde_json::to_value(era).unwrap(), era.as_str());
             }
         }
-        assert!(Cli::try_parse_from(["openkart", "run", "--era", "unknown"]).is_err());
+        for invalid in ["unknown", "evolution", "evolution-plus", "adaptive"] {
+            assert!(Cli::try_parse_from(["openkart", "run", "--era", invalid]).is_err());
+        }
         assert!(execute(parse(&["openkart", "--era", "modern", "run"]))
             .unwrap_err()
             .contains("--era"));

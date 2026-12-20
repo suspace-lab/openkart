@@ -227,7 +227,7 @@ impl RaceOptions {
         Self {
             laps,
             speed: SpeedGrade::Standard,
-            era: Era::Peak,
+            era: Era::default(),
             mode: RaceMode::TimeAttack,
             ghost: GhostMode::Off,
         }
@@ -489,6 +489,7 @@ impl Race {
         training: bool,
     ) -> Result<Self, String> {
         ensure_supported_runtime_mode(options.mode)?;
+        options.era = options.speed.driving_era(options.era);
         let explicit_build = equipment
             .as_ref()
             .is_some_and(RaceEquipmentSelection::uses_explicit_build);
@@ -717,12 +718,6 @@ impl Race {
                 .unwrap_or_default(),
             garage,
         };
-        // Keep existing peak records readable. Explicit eras compete separately,
-        // including when a particular kart happens to use identical stock.
-        if options.era != Era::Peak {
-            layout.push_str("-era-");
-            layout.push_str(options.era.as_str());
-        }
         let competition = host::ghost::CompetitionIdentity::new(
             &layout,
             track,
@@ -730,7 +725,7 @@ impl Race {
             options.laps,
             options.mode,
         )
-        .with_current_physics()
+        .with_driving_rules(options.era)
         .with_record_metadata(record_metadata);
         if let (GhostMode::Path(path), Some(playback)) = (&options.ghost, &explicit_playback) {
             competition.admit(path, playback, false)?;

@@ -241,7 +241,8 @@ fn pack_command(path: &str, result: &mut Value) {
         "properties":{"id":text,"name":{"type":["string","null"]},"match":{"enum":[null,"exactId","exactName","full","contains","ordered"]},
         "category":text,"kartItemIds":{"type":"array","items":integer(u16::MAX.into())}}}});
     let mut fields = match name {
-        "pack" => json!({"speeds":array,"defaultSpeed":{"type":["string","null"]},"eras":array,
+        "pack" => json!({"speeds":array,"defaultSpeed":{"type":["string","null"]},
+            "eras":{"type":"array","items":{"type":"string","enum":openkart_runtime::Era::ALL}},
             "modes":array,"counts":{"type":"object","required":["tracks","karts","characters","equipment"]}}),
         "list" => json!({"kind":text,"items":items,"nextOffset":{"type":["integer","null"]}}),
         "export" => {

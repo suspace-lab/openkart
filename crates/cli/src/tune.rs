@@ -546,7 +546,7 @@ fn execute_with_profile(
                 laps: catalog.default_laps(&track),
                 speed: catalog.resolve_speed(cfg.speed.map(|s| s.as_str()))?,
                 mode: cfg.mode,
-                era: openkart_runtime::Era::Peak,
+                era: openkart_runtime::Era::default(),
                 ghost: openkart_runtime::GhostMode::Off,
             };
             let race = Race::load_from_pack(

@@ -45,24 +45,10 @@ openkart run --headless --ticks 300
 
 ## Driving eras
 
-`openkart run --era modern` uses the pack's stock body and speed settings with
-modern handling and the extended driving camera. The default, `peak`, keeps
-the per-kart driving rules and existing personal bests. Each explicit era has
-its own bests and ghosts. Share codes retain the selection. Use
-`openkart profile check --era classic` to preview a race.
-
-| Era | Handling and camera | Stock overrides |
-| --- | --- | --- |
-| `origin` | Original controls, standard camera | Matching beginner and L3–L1 rows on classic packs |
-| `classic` | Opposite-key restoration, standard camera | Matching S1–S3 rows |
-| `evolution` | Animation-linked transformation, wide camera | Pack body |
-| `evolution-plus` | Same controls and camera as evolution | Matching S1–S3 rows |
-| `adaptive` | Later controls, adaptive camera | Matching S1–S3 rows |
-| `modern` | Later controls, extended camera | Pack body |
-
-Missing historical rows use the pack body and speed baseline. The pack still
-determines available assets and speeds. The kart must support features such as
-dual boost. Changing eras does not install another client or replace equipment.
+Choose a speed and the default `auto` selects the driving rules. Standard,
+infinite and extended speeds use the current pack's stock settings. S1–S3
+keep each kart family's peak handling, and classic speeds use original
+controls. See [speed defaults, records and advanced comparisons](docs/driving-eras.md).
 
 ## Runtime features
 

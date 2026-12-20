@@ -230,7 +230,6 @@ openkart run --headless --ticks 300 --track YOUR_TRACK
 | `--track <ID_OR_NAME>` | Asset ID (case-insensitive), localized display name or keyword | Config `defaults.track`, else first local track | Track selector. |
 | `--kart <ID_OR_NAME>` | Asset ID, localized display name or keyword | Config `defaults.kart`, else first local kart | Kart selector. |
 | `--character <ID_OR_NAME>` | Asset ID, localized display name or keyword | Config `defaults.character`, else first local character | Character selector. |
-| `--era <ERA>` | `peak`, `origin`, `classic`, `evolution`, `evolution-plus`, `adaptive`, `modern` | Shared era, else `peak` | Select [driving rules](../README.md#driving-eras) for this race. Each non-peak era has separate records. Use after `run` or `profile check`, or without a subcommand. |
 | `--speed <GRADE>` | `auto`, `standard`, `s0`, `s1`, `s2`, `s3`, `s4`, `s5`, `infinite`, `s8`, `rookie`, `beginner`, `l3`, `l2`, `l1`, `pro` (case-insensitive) | Config `defaults.speed`, else `standard` for modern packs or `l1` for classic packs | Speed grade. Modern packs expose `standard`, `s0`–`s5`, `infinite`, `s8` (`cn` channel); classic packs expose `rookie`, `beginner`, `l3`, `l2`, `l1`, `pro` (region-aware: `kr-retro` for Korean packs, `cn-retro` otherwise; P872 selectors `beginner`, `l3`, `l2`, `l1` can use a local stock table). |
 | `--mode <MODE>` | `time-attack`, `infinite-boost` (case-insensitive; `speed-solo`, `speed-team`, `item-solo`, `item-team`, RP, and item/bokbulbok modes are currently rejected as unimplemented) | Config `defaults.mode`, else `time-attack` | Race mode. |
 | `--ghost <VALUE>` | `off`, `best`, or a `<PATH.ksv>` file | Config `defaults.ghost`, else `off` | Ghost policy. `best` loads/records the local best ghost at `~/.openkart/ghosts/<pack-layout>/<track>/<speed>/<laps>/<mode>/best.ksv` (override the root with `OPENKART_GHOST_DIR`). Explicit KSV playback validates available track and speed metadata against the race. |
@@ -254,6 +253,10 @@ openkart run --headless --ticks 300 --track YOUR_TRACK
 | `--headless` | flag | off | Run the fixed-tick simulation with scripted full throttle and no window or GPU. |
 | `--ticks <N>` | Integer `>= 1` | `300` | Maximum headless ticks, including countdown. Requires `--headless`; passing it without `--headless` is an error. |
 | `--screenshot <PATH>` | PNG output path | none | Save the first native GPU frame as PNG, print render diagnostics to stderr, and exit. Conflicts with `--headless`. |
+| `--era <ERA>` | `auto`, `peak`, `origin`, `classic`, `wide-pack`, `wide`, `dual`, `modern` | Shared selection, else `auto` | Advanced override for [cross-era comparisons](driving-eras.md#advanced-comparisons). Available after `run` or `profile check`, or without a subcommand. |
+
+See [defaults by speed](driving-eras.md#defaults-by-speed) and
+[record and share compatibility](driving-eras.md#records-and-sharing).
 
 Video settings are configured under `video` in YAML. `z7_head_effect` defaults
 to `true`; set it to `false` to hide the Z7 vehicle head effect. The setting is
@@ -437,6 +440,7 @@ summary shape is printed by the desktop runner when the window exits.
 | `track` | string | Resolved track asset ID. |
 | `kart` | string | Resolved kart asset ID. |
 | `character` | string | Resolved character asset ID. |
+| `era` | string | Effective policy after resolving `auto` by speed. The `peak` policy still selects handling per kart. |
 | `laps` | integer | Effective lap count for the run (track value, or `--laps` override). |
 | `completed_laps` | integer | Completed laps, capped at `laps`. |
 | `section` | integer | Current route section index. |
