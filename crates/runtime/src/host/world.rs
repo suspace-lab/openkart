@@ -161,6 +161,25 @@ struct DriverAppearance {
 }
 
 impl TextureUploader<'_, '_> {
+    fn skydome(
+        &mut self,
+        track_root: &str,
+        directories: &[String],
+        missing: &mut BTreeSet<String>,
+    ) -> Result<(), String> {
+        let sky_path = format!("{track_root}/{}", RaceWorldLook::SKYDOME_NAME);
+        if let Some(bytes) = self.client.find(&sky_path)? {
+            let sky_raw = ResourceAsset::new("scene", &bytes).map_err(msg)?;
+            let sky = RaceWorldLook::skydome_variant(&sky_raw)
+                .map_err(|err| format!("{sky_path}: {err}"))?;
+            let bindings = self.scene_bindings(&sky, directories, missing)?;
+            self.renderer
+                .map_raw_source(self.view, &sky, &RaceWorldLook::SKYDOME_PARENT, &bindings)
+                .map_err(|err| format!("{sky_path}: {err}"))?;
+        }
+        Ok(())
+    }
+
     fn driver_appearance(
         &mut self,
         kart_root: &str,
@@ -699,17 +718,7 @@ impl WorldScene {
         uploader.renderer.map_toon(view, toon).map_err(msg)?;
 
         let mut missing = BTreeSet::new();
-        let sky_path = format!("{track_root}/{}", RaceWorldLook::SKYDOME_NAME);
-        if let Some(bytes) = uploader.client.find(&sky_path)? {
-            let sky_raw = ResourceAsset::new("scene", &bytes).map_err(msg)?;
-            let sky = RaceWorldLook::skydome_variant(&sky_raw)
-                .map_err(|err| format!("{sky_path}: {err}"))?;
-            let bindings = uploader.scene_bindings(&sky, directories, &mut missing)?;
-            uploader
-                .renderer
-                .map_raw_source(view, &sky, &RaceWorldLook::SKYDOME_PARENT, &bindings)
-                .map_err(|err| format!("{sky_path}: {err}"))?;
-        }
+        uploader.skydome(track_root, directories, &mut missing)?;
         let mut track_bindings =
             uploader.scene_bindings(&boot.track_variant, directories, &mut missing)?;
         if uploader.client.is_p2626() {
@@ -1130,11 +1139,12 @@ impl WorldScene {
                         .transpose()
                         .map_err(msg)?;
                     let driver_options = if ghost_kart.is_some() {
-                        super::bootstrap::ghost_driver_options(
+                        super::bootstrap::ghost_driver(
                             uploader.client,
                             ghost_kart_root,
                             boot.modern_layout,
                         )?
+                        .0
                     } else {
                         boot.driver_options.clone()
                     };

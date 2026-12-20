@@ -1,9 +1,10 @@
 //! A viewer owns only an asset session and a wall clock. It never constructs a Race.
+mod chase;
 mod panel;
 use crate::{
     assets::Client,
     host::{
-        ghost::{GhostPlayback, GhostSampler},
+        ghost::{GhostPlayback, GhostSample, GhostSampler},
         world::studio::{Display, Scene},
     },
     session::{
@@ -12,6 +13,7 @@ use crate::{
     },
     AssetKind, Catalog, RacePack, Region,
 };
+pub(crate) use chase::ChaseFrame;
 use openkart_renderer::{BevyGpuReplacement, BevyRenderer};
 pub(crate) use panel::Panel;
 use serde::Deserialize;
@@ -29,10 +31,17 @@ use winit::{
     window::{Window, WindowId},
 };
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ReplayView {
+    Chase,
+    Overview,
+}
+
 pub enum Mode {
     Replay {
         file: PathBuf,
         at_ms: u32,
+        view: ReplayView,
         rate: f64,
     },
     Showroom {
@@ -119,8 +128,8 @@ impl Clock {
         Ok(())
     }
     // Display speed uses a fixed interval, independent of pause and host frame rate.
-    fn sample(&mut self) -> Result<crate::host::ghost::GhostSample, String> {
-        let sampler = &mut self.samplers[self.rider];
+    fn sample_rider(&mut self, rider: usize) -> Result<GhostSample, String> {
+        let sampler = &mut self.samplers[rider];
         let before = (self.position - 100.).max(0.);
         let start = sampler.sample(before)?.position;
         let mut current = sampler.sample(self.position)?;
@@ -132,6 +141,24 @@ impl Clock {
             .sqrt();
         current.speed_kmh = distance * 3600. / (self.position - before).max(1.);
         Ok(current)
+    }
+
+    fn frame(&mut self, chase: bool) -> Result<(GhostSample, Option<ChaseFrame>), String> {
+        let selected = self.sample_rider(self.rider)?;
+        let frame = if chase {
+            let mut frame = ChaseFrame::new(&selected, self.samplers.len());
+            for i in 0..self.samplers.len() {
+                if i == self.rider {
+                    frame.push(&selected);
+                } else {
+                    frame.push(&self.sample_rider(i)?);
+                }
+            }
+            Some(frame)
+        } else {
+            None
+        };
+        Ok((selected, frame))
     }
 
     fn advance(&mut self, elapsed: f64) {
@@ -151,11 +178,12 @@ struct Viewer {
     catalog: Catalog,
     clock: Option<Clock>,
     panel: Option<Panel>,
+    prepared: Option<(f64, GhostSample)>,
     yaw: f64,
     zoom: f64,
     time: f64,
     drag: Option<f64>,
-    last: Instant,
+    last: Option<Instant>,
     report: Instant,
     revision: u64,
 }
@@ -172,7 +200,12 @@ impl Viewer {
         let mut client = pack.take_client()?;
         let session = gpu.simulation_begin().map_err(|e| e.to_string())?;
         let (scene, clock, panel, name) = match mode {
-            Mode::Replay { file, at_ms, rate } => {
+            Mode::Replay {
+                file,
+                at_ms,
+                rate,
+                view,
+            } => {
                 let replay = GhostPlayback::from_file(&file)?;
                 let clock = Clock::new(&replay, at_ms, rate)?;
                 let scene = Scene::load(
@@ -182,6 +215,7 @@ impl Viewer {
                     &catalog,
                     AssetKind::Track,
                     replay.track(),
+                    (view == ReplayView::Chase).then_some(&replay),
                 )?;
                 let panel = Panel::new(&mut gpu)?;
                 (scene, Some(clock), Some(panel), "replay")
@@ -218,6 +252,7 @@ impl Viewer {
             scene,
             clock,
             panel,
+            prepared: None,
             client,
             catalog,
             outputs,
@@ -225,7 +260,7 @@ impl Viewer {
             zoom: 1.,
             time: 0.,
             drag: None,
-            last: Instant::now(),
+            last: None,
             report: Instant::now(),
             revision: 0,
         })
@@ -246,10 +281,15 @@ impl Viewer {
                 self.gpu
                     .map_command(self.scene.view, 0, 0., 0.)
                     .map_err(|e| e.to_string())?;
+                self.prepared = None;
                 self.revision = clock.revision;
                 self.drag = None;
+                // The first published frame after a discontinuity must land
+                // exactly at the requested time, even during running playback.
+                self.last = None;
+            } else if self.last.is_some() {
+                self.last = Some(Instant::now());
             }
-            self.last = Instant::now();
         } else {
             match op {
                 Op::SetDisplay => {
@@ -365,18 +405,33 @@ impl Viewer {
                 .ok_or("missing preview")?
                 .can_present(&self.gpu)?
         {
-            self.last = Instant::now();
+            self.last = None;
             return Ok(true);
         }
-        let elapsed = self.last.elapsed().as_secs_f64() * 1000.;
-        self.last = Instant::now();
+        let now = Instant::now();
+        let elapsed = self
+            .last
+            .replace(now)
+            .map_or(0., |last| now.duration_since(last).as_secs_f64() * 1000.);
+        let mut chase = None;
         if let (Some(c), Some(panel)) = (&mut self.clock, &mut self.panel) {
             if self.drag.is_none() {
                 c.advance(elapsed);
             }
             self.time = c.position;
-            let sample = c.sample()?;
-            panel.update(&mut self.gpu, c, &sample, self.drag)?;
+            // Follow and actor animation filters advance on preparation, even
+            // at zero delta. Redraw a frozen world with only the panel updated.
+            if self
+                .prepared
+                .as_ref()
+                .is_none_or(|(time, _)| *time != self.time)
+            {
+                let (sample, frame) = c.frame(self.scene.is_chase())?;
+                chase = frame;
+                self.prepared = Some((self.time, sample));
+            }
+            let (_, sample) = self.prepared.as_ref().unwrap();
+            panel.update(&mut self.gpu, c, sample, self.drag)?;
             if self.report.elapsed() >= Duration::from_millis(100) {
                 if let Some(o) = &mut self.outputs.observer {
                     o.presentation_time(c.position);
@@ -403,6 +458,7 @@ impl Viewer {
                 self.zoom,
                 false,
                 self.panel.as_ref(),
+                chase.as_ref(),
             )
         };
         if let Some(p) = &mut self.outputs.preview {
@@ -597,18 +653,65 @@ mod tests {
         let replay = GhostPlayback::from_ksv_bytes(&bytes).unwrap();
         let mut clock = Clock::new(&replay, 500, 1.).unwrap();
         clock.change(Op::Pause, Value::Null).unwrap();
-        let original = clock.sample().unwrap().position;
+        let (first, original) = clock.frame(true).unwrap();
+        let original = original.unwrap();
+        assert_eq!(original.actors.len(), 2 * 64);
+        assert_eq!(&original.camera[..3], &original.actors[24..27]);
+        assert_eq!(&original.camera[12..15], &original.actors[28..31]);
         clock.change(Op::SelectRider, json!({"rider":1})).unwrap();
         assert_eq!((clock.rider, clock.revision, clock.position), (1, 1, 500.));
         assert!(clock.paused);
-        let switched = clock.sample().unwrap().position;
-        assert_ne!(original, switched);
+        let (second, switched) = clock.frame(true).unwrap();
+        let switched = switched.unwrap();
+        assert_ne!(first.position, second.position);
+        assert_ne!(original.camera, switched.camera);
+        assert_eq!(original.actors, switched.actors);
+        assert_eq!(&switched.camera[..3], &switched.actors[64 + 24..64 + 27]);
+        assert_eq!(&switched.camera[12..15], &switched.actors[64 + 28..64 + 31]);
         assert!(clock.change(Op::SelectRider, json!({"rider":2})).is_err());
         assert_eq!((clock.rider, clock.revision), (1, 1));
-        assert_eq!(clock.sample().unwrap().position, switched);
+        assert_eq!(clock.frame(true).unwrap().1.unwrap(), switched);
         clock.change(Op::SelectRider, json!({"rider":0})).unwrap();
         assert_eq!(clock.revision, 2);
-        assert_eq!(clock.sample().unwrap().position, original);
+        assert_eq!(clock.frame(true).unwrap().1.unwrap(), original);
+    }
+
+    #[test]
+    fn overview_only_samples_the_selected_marker() {
+        let replay =
+            crate::host::ghost::synthetic_ksv("example", 1000, &[(0, 0, 0, 0), (10, 100, 0, 0)])
+                .unwrap();
+        let mut clock = Clock::new(&replay, 500, 1.).unwrap();
+        let (marker, actors) = clock.frame(false).unwrap();
+        assert!(actors.is_none());
+        assert_eq!(marker.position[0], 5.);
+        let (target, chase) = clock.frame(true).unwrap();
+        assert!(chase.is_some());
+        assert_eq!(marker.position, target.position);
+        assert_eq!(marker.speed_kmh, target.speed_kmh);
+    }
+
+    #[test]
+    fn chase_maps_body_orientation_and_recorded_actions() {
+        let replay =
+            crate::host::ghost::synthetic_ksv("example", 1000, &[(0, 0, 0, 0), (10, 100, 0, 0)])
+                .unwrap();
+        let mut sample = Clock::new(&replay, 500, 1.)
+            .unwrap()
+            .sample_rider(0)
+            .unwrap();
+        sample.basis = [[0., 1., 0.], [-1., 0., 0.], [0., 0., 1.]];
+        sample.status = 128 | 8192 | 32768;
+        sample.animation_state = 10;
+        sample.wheel_steer = -0.2;
+        let mut frame = ChaseFrame::new(&sample, 1);
+        frame.push(&sample);
+        assert_eq!(&frame.camera[6..9], &[1., 0., 0.]);
+        assert_eq!(&frame.camera[24..26], &[10., 1.]);
+        assert_eq!(&frame.actors[20..23], &frame.camera[6..9]);
+        assert_eq!(&frame.actors[2..5], &[1., 10., 1.]);
+        assert_eq!(frame.actors[35], -0.2);
+        assert_eq!(&frame.actors[42..45], &[3., 10., sample.speed_kmh]);
     }
 
     #[test]
@@ -621,15 +724,16 @@ mod tests {
         .unwrap();
         let mut c = Clock::new(&recording, 0, 2.).unwrap();
         c.advance(250.);
-        let first = c.sample().unwrap();
+        let (first, initial) = c.frame(true).unwrap();
         assert_eq!(c.position, 500.);
         c.paused = true;
         c.advance(400.);
         assert_eq!(c.position, 500.);
         c.seek(1900.).unwrap();
-        c.sample().unwrap();
+        assert_ne!(c.frame(true).unwrap().1, initial);
         c.seek(500.).unwrap();
-        let again = c.sample().unwrap();
+        let (again, restored) = c.frame(true).unwrap();
+        assert_eq!(initial, restored);
         assert_eq!(first.position, again.position);
         assert!(first.speed_kmh > 0.);
         assert_eq!(first.speed_kmh, again.speed_kmh);

@@ -57,7 +57,7 @@ race flags with one of the following. Both viewers use episode zero, emit
 `displayReady`, reject driving input and keep personal records closed.
 
 - `--showroom --client DIR --region REGION --kart ID --character ID [--rider-color ROW]`
-- `--replay FILE --client DIR [--region REGION] [--at-ms N] [--rate R]`
+- `--replay FILE --client DIR [--region REGION] [--at-ms N] [--rate R] [--view chase|overview]`
 
 Send viewer operations in the [control envelope](session.md#desktop-control-and-input).
 Omit `args` for heartbeat, exit, leave, pause and resume.
@@ -75,8 +75,13 @@ Coalesce pointer motions locally and send the final seek on release.
 A seek, rider switch or showroom change advances `revision`. Use the reply's
 `generation` and `firstSequence` to reject older queued frames. Always return
 stale slots. Replay sends `playback` updates with time, duration, pause state,
-rate, rider, speed and revision. The silent overhead view projects the selected
-rider onto the course. It runs without race physics, driving effects or audio.
+rate, rider, speed and revision. Playback is silent and runs without race physics.
+
+Both replay commands default to `--view chase`. The 3D camera follows the
+selected rider and switches immediately on `selectRider`. The player uses the
+local pack to assemble every recorded kart and rider. It derives speed and
+steering from successive poses. If a rider or kart is unavailable, use
+`--view overview` to see the selected rider's marker on the whole course.
 
 For a local window run `openkart replay play FILE --client DIR` or
 `openkart session --replay FILE --client DIR`. Drag the bottom timeline,

@@ -51,7 +51,7 @@ python3 examples/session_control.py "$OPENKART" --client "$PACK" --replay "$KSV"
 两种模式都使用第 0 轮，发送 `displayReady`，禁止驾驶输入且不读写个人纪录。
 
 - `--showroom --client DIR --region REGION --kart ID --character ID [--rider-color ROW]`
-- `--replay FILE --client DIR [--region REGION] [--at-ms N] [--rate R]`
+- `--replay FILE --client DIR [--region REGION] [--at-ms N] [--rate R] [--view chase|overview]`
 
 使用[控制消息](session.zh-CN.md#桌面控制与输入)。心跳、退出、离开、暂停和恢复省略 `args`。
 
@@ -67,7 +67,12 @@ python3 examples/session_control.py "$OPENKART" --client "$PACK" --replay "$KSV"
 拖动时宿主只保留最新目标，松手后发送精确定位。定位、切车手和展厅操作会递增
 `revision`。用回执中的 `generation` 和 `firstSequence` 过滤已排队的旧帧，
 丢弃的帧也需归还。复盘以 `playback` 发送时间、时长、暂停状态、倍率、车手、
-速度和修订号。静音俯视图将所选车手的位置投影到赛道上，不运行竞赛物理、驾驶特效或音频。
+速度和修订号。复盘全程静音，不运行竞赛物理。
+
+两个复盘入口都默认使用 `--view chase`。3D 追尾相机跟随所选车手，
+`selectRider` 会立即切换跟拍目标。播放器用本地资源包装配录像中的每辆车与角色，
+根据相邻位姿推算速度和转向。若缺少车辆或角色，可改用 `--view overview`
+查看全赛道和所选车手的位置标记。
 
 本机窗口可用 `openkart replay play FILE --client DIR` 或
 `openkart session --replay FILE --client DIR`。拖动底部进度条定位，

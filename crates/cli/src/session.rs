@@ -62,6 +62,9 @@ pub struct Channels {
     pub showroom: bool,
     #[arg(long, requires = "replay")]
     pub at_ms: Option<u32>,
+    /// Replay camera (default chase).
+    #[arg(long, value_enum, requires = "replay")]
+    pub view: Option<super::ReplayView>,
     #[arg(long,requires="replay",value_parser=rate)]
     pub rate: Option<f64>,
     #[arg(long, value_enum, default_value = "desktop")]

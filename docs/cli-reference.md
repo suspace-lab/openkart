@@ -43,8 +43,8 @@ openkart api race capture --client DIR --input <FILE|-> --screenshot ABS
 openkart api share encode --input <FILE|->
 openkart api share decode --input <FILE|->
 openkart api render preview --client DIR --region REGION --kind kart|character|track --id ID [--kart-item-id ROW] --size WxH --output ABS.png
-openkart replay play FILE --client DIR [--region REGION] [--at-ms N] [--rate R]
-openkart session --replay FILE --client DIR [--region REGION]
+openkart replay play FILE --client DIR [--region REGION] [--at-ms N] [--rate R] [--view chase|overview]
+openkart session --replay FILE --client DIR [--region REGION] [--at-ms N] [--rate R] [--view chase|overview]
 openkart api replay inspect --file FILE
 openkart api replay sample --file FILE --at-ms N [--rider INDEX]
 openkart --help

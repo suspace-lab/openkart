@@ -8,6 +8,7 @@ pub struct Scene {
     pub(crate) target: u32,
     bounds: [[f64; 3]; 2],
     top: bool,
+    look: Option<RaceWorldLook>,
     pub(crate) pitch: f64,
 }
 
@@ -25,8 +26,8 @@ pub fn render_preview(
     let mut client = pack.take_client()?;
     let mut gpu = pollster::block_on(BevyRenderer::offscreen(size, false)).map_err(msg)?;
     let session = gpu.simulation_begin().map_err(msg)?;
-    let scene = Scene::load(&mut gpu, session, &mut client, catalog, kind, id)?;
-    scene.draw(&mut gpu, 0., 0.55, 1., true, None)?;
+    let scene = Scene::load(&mut gpu, session, &mut client, catalog, kind, id, None)?;
+    scene.draw(&mut gpu, 0., 0.55, 1., true, None, None)?;
     gpu.save_presented_png(scene.target, output).map_err(msg)?;
     Ok(gpu.backend())
 }
@@ -39,6 +40,7 @@ impl Scene {
         catalog: &Catalog,
         kind: AssetKind,
         id: &str,
+        chase: Option<&GhostPlayback>,
     ) -> Result<Self, String> {
         if !catalog.entries(kind).iter().any(|e| e.id == id) {
             return Err("unknown asset".into());
@@ -53,7 +55,14 @@ impl Scene {
             }
         };
         let root = parent(&path)?;
-        let asset = ResourceAsset::new(if top { "track" } else { "model" }, &bytes).map_err(msg)?;
+        let graph = if top {
+            crate::parse_track(&bytes)?
+        } else {
+            crate::parse_model(&bytes, "model")?
+        };
+        let look =
+            chase.map(|_| RaceWorldLook::from_scene(&scene_settings(&graph).unwrap_or_default()));
+        let asset = ResourceAsset::from_graph(graph, bytes.len()).map_err(msg)?;
 
         let [w, h] = gpu.surface_size();
         let target = gpu
@@ -77,11 +86,22 @@ impl Scene {
         uploader.renderer.map_toon(view, toon).map_err(msg)?;
         let bounds = if top {
             let dirs = track_texture_directories(uploader.client, root, id, false)?;
-            let bindings = uploader.scene_bindings(&asset, &dirs, &mut BTreeSet::new())?;
+            let mut missing = BTreeSet::new();
+            if let Some(look) = &look {
+                uploader.renderer.map_gpu_skin(view, true).map_err(msg)?;
+                if let Some(fog) = look.fog {
+                    uploader.renderer.map_fog(view, &fog).map_err(msg)?;
+                }
+                uploader.skydome(root, &dirs, &mut missing)?;
+            }
+            let bindings = uploader.scene_bindings(&asset, &dirs, &mut missing)?;
             uploader
                 .renderer
                 .map_raw_source(view, &asset, &CLIENT_TO_WORLD_TRACK, &bindings)
                 .map_err(msg)?;
+            if let Some(replay) = chase {
+                uploader.replay_drivers(catalog, replay, toon)?;
+            }
             asset.display_bounds().map_err(msg)?
         } else {
             let paint = catalog.actor_paint(kind, id);
@@ -133,21 +153,16 @@ impl Scene {
             target,
             bounds,
             top,
+            look,
             pitch: 0.29,
         })
     }
 
-    pub fn draw(
-        &self,
-        gpu: &mut BevyRenderer,
-        time: f64,
-        yaw: f64,
-        zoom: f64,
-        still: bool,
-        overlay: Option<&crate::viewer::Panel>,
-    ) -> Result<(), String> {
-        let size = gpu.surface_size();
-        let [w, h] = size.map(f64::from);
+    pub fn is_chase(&self) -> bool {
+        self.look.is_some()
+    }
+
+    fn display_camera(&self, [w, h]: [f64; 2], yaw: f64, zoom: f64, panel: bool) -> [f64; 53] {
         let [min, max] = self.bounds;
         let center = std::array::from_fn(|i| 0.5 * (min[i] + max[i]));
         let [dx, dy, dz]: [f64; 3] = std::array::from_fn(|i| 0.5 * (max[i] - min[i]));
@@ -158,7 +173,7 @@ impl Scene {
                 [0., 1., 0.],
                 dx.max(
                     dz * aspect
-                        * if overlay.is_some() {
+                        * if panel {
                             h / (h - 110.).max(h * 0.5)
                         } else {
                             1.
@@ -180,16 +195,42 @@ impl Scene {
         };
         let depth = if self.top { dy } else { radius };
         let distance = (span * 3.05 + depth) / zoom;
-        let camera =
-            openkart_renderer::display_camera(center, direction, distance, aspect, depth * 1.1);
-        gpu.map_actor_prepare(
-            self.view,
-            time,
-            &camera,
-            if self.top { &[] } else { &[0.; 64] },
-            &[w, h],
-        )
-        .map_err(msg)?;
+        openkart_renderer::display_camera(center, direction, distance, aspect, depth * 1.1)
+    }
+
+    pub fn draw(
+        &self,
+        gpu: &mut BevyRenderer,
+        time: f64,
+        yaw: f64,
+        zoom: f64,
+        still: bool,
+        overlay: Option<&crate::viewer::Panel>,
+        chase: Option<&crate::viewer::ChaseFrame>,
+    ) -> Result<(), String> {
+        let size = gpu.surface_size();
+        let [w, h] = size.map(f64::from);
+        let camera = if let Some(look) = &self.look {
+            if let Some(chase) = chase {
+                let mut camera = chase.camera;
+                camera[30] = w / h;
+                camera[31] = look.camera_far;
+                gpu.map_follow_prepare(self.view, time as u32, &camera, &chase.actors, "", &[w, h])
+                    .map_err(msg)?;
+            }
+            None
+        } else {
+            let camera = self.display_camera([w, h], yaw, zoom, overlay.is_some());
+            gpu.map_actor_prepare(
+                self.view,
+                time,
+                &camera,
+                if self.top { &[] } else { &[0.; 64] },
+                &[w, h],
+            )
+            .map_err(msg)?;
+            Some(camera)
+        };
         let mut commands = Vec::new();
         for pass in [
             FramePass::Clear,
@@ -201,13 +242,21 @@ impl Scene {
         }
         let mut bytes = vec![0; 256];
         if let Some(panel) = overlay {
-            panel.draw(self.target, &camera, size, &mut commands, &mut bytes)?;
+            panel.draw(
+                self.target,
+                camera.as_ref(),
+                size,
+                &mut commands,
+                &mut bytes,
+            )?;
         }
         gpu.port_frame(
             time,
             &commands,
             if still {
                 &[0.; 4]
+            } else if let Some(look) = &self.look {
+                &look.clear_color
             } else {
                 &[0.06, 0.1, 0.16, 1.]
             },
@@ -332,6 +381,7 @@ impl Scene {
                 target,
                 bounds,
                 top: false,
+                look: None,
                 pitch: 0.29,
             })
         })();
@@ -339,5 +389,97 @@ impl Scene {
             let _ = gpu.remove_view(view);
         }
         result
+    }
+}
+
+impl TextureUploader<'_, '_> {
+    fn replay_drivers(
+        &mut self,
+        catalog: &Catalog,
+        replay: &GhostPlayback,
+        toon: u32,
+    ) -> Result<(), String> {
+        let metadata = replay.recorded_metadata();
+        for (index, (_, player)) in replay.drivers().enumerate() {
+            let recorded = metadata.as_ref().filter(|_| index == 0);
+            self.replay_driver(catalog, player, recorded, toon)
+                .map_err(|err| {
+                    format!(
+                        "KSV rider {} unavailable: {err}. Try --view overview",
+                        index + 1
+                    )
+                })?;
+        }
+        Ok(())
+    }
+
+    fn replay_driver(
+        &mut self,
+        catalog: &Catalog,
+        player: &Value,
+        recorded: Option<&crate::host::ghost::RecordMetadata>,
+        toon: u32,
+    ) -> Result<(), String> {
+        let equipment = &player["equipment"];
+        let item = |field: &str| {
+            equipment[field]
+                .as_i64()
+                .and_then(|id| i16::try_from(id).ok())
+                .map(|id| id as u16)
+                .filter(|id| *id != 0)
+        };
+        let resolve = |kind: AssetKind, fallback: Option<&str>| {
+            if let Some(id) = item(kind.label()) {
+                return catalog.resolve_item(kind, &crate::EquipmentItem::Id(id));
+            }
+            let name = fallback
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| format!("Missing recorded {}", kind.label()))?;
+            catalog.resolve(kind, name)
+        };
+        let kart = resolve(AssetKind::Kart, recorded.map(|m| m.kart.as_str()))?;
+        let character = resolve(AssetKind::Character, recorded.map(|m| m.character.as_str()))?;
+        let (kp, kb) = self.client.read_kart(&kart)?;
+        let (cp, cb) = self.client.read_character(&character)?;
+        let root = parent(&kp)?;
+        let (options, presentation, grade) =
+            crate::host::bootstrap::ghost_driver(self.client, root, catalog.modern_pack())?;
+        let model = ResourceAsset::new("model", &kb).map_err(msg)?;
+        let animation = vehicle_effects(&model, root, &presentation, grade, false, None)?.animation;
+        let shared = shared_kart_folder(root, presentation["addModelFolder"].as_str())?;
+        let clips: Vec<_> = read_kart_clips(self.client, &animation.paths, shared.as_deref())?
+            .into_iter()
+            .map(|(_, clip)| clip)
+            .collect();
+        let paint = |field, kind, name: &str| {
+            item(field)
+                .and_then(|id| catalog.palette_color(id.into()))
+                .or_else(|| catalog.actor_paint(kind, name))
+        };
+        let appearance = self.driver_appearance(
+            root,
+            parent(&cp)?,
+            paint("kartPaint", AssetKind::Kart, &kart),
+            paint("characterColor", AssetKind::Character, &character),
+            None,
+            None,
+            None,
+            options,
+            &presentation,
+        )?;
+        let [body, suit, face] = appearance.textures;
+        self.renderer
+            .map_race_driver_actor(
+                self.view,
+                &model,
+                &ResourceAsset::new("model", &cb).map_err(msg)?,
+                &appearance.clips.iter().collect::<Vec<_>>(),
+                &appearance.motions,
+                [toon, body, suit, face],
+                &appearance.options,
+                Some((&animation, &clips)),
+            )
+            .map_err(msg)?;
+        Ok(())
     }
 }

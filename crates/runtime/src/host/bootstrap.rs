@@ -862,22 +862,23 @@ fn driver_actor_options(
     }
 }
 
-pub(super) fn ghost_driver_options(
+pub(super) fn ghost_driver(
     client: &mut Client<'_>,
     kart_root: &str,
     modern_layout: bool,
-) -> Result<DriverActorOptions, String> {
+) -> Result<(DriverActorOptions, Value, u16), String> {
     let kart_id = kart_root.rsplit('/').next().unwrap_or(kart_root);
     let kart = client.kart_animation_and_grade(kart_id)?;
     let params = load_kart_parameter_tree(client, kart_root)?;
     let presentation = vehicle::presentation(&params)?;
-    Ok(driver_actor_options(
+    let options = driver_actor_options(
         &presentation,
         modern_layout,
         kart.animation_type,
         kart.hide_character,
         presentation["motorcycleType"].as_bool().unwrap_or(false),
-    ))
+    );
+    Ok((options, presentation, kart.grade.unwrap_or_default() as u16))
 }
 
 pub(super) fn load_kart_parameter_tree(

@@ -60,7 +60,7 @@ impl Panel {
     pub(crate) fn draw(
         &self,
         target: u32,
-        camera: &[f64; 53],
+        camera: Option<&[f64; 53]>,
         size: [u32; 2],
         commands: &mut Vec<u32>,
         bytes: &mut Vec<u8>,
@@ -80,21 +80,23 @@ impl Panel {
                 bytes.extend(encoded);
             }
         };
-        let axis = |i: usize| {
-            camera[16 + i] * self.point[0]
-                + camera[20 + i] * self.point[1]
-                + camera[24 + i] * self.point[2]
-                + camera[28 + i]
-        };
-        let x = w * 0.5 * (1. - camera[0] * axis(0) / axis(2));
-        let y = h * 0.5 * (1. + camera[5] * axis(1) / axis(2));
         let cyan = [0.12, 0.9, 1., 1.];
-        quad(
-            self.white,
-            [x - 8., y - 8., 16., 16.],
-            [0.02, 0.04, 0.08, 1.],
-        );
-        quad(self.white, [x - 5., y - 5., 10., 10.], cyan);
+        if let Some(camera) = camera {
+            let axis = |i: usize| {
+                camera[16 + i] * self.point[0]
+                    + camera[20 + i] * self.point[1]
+                    + camera[24 + i] * self.point[2]
+                    + camera[28 + i]
+            };
+            let x = w * 0.5 * (1. - camera[0] * axis(0) / axis(2));
+            let y = h * 0.5 * (1. + camera[5] * axis(1) / axis(2));
+            quad(
+                self.white,
+                [x - 8., y - 8., 16., 16.],
+                [0.02, 0.04, 0.08, 1.],
+            );
+            quad(self.white, [x - 5., y - 5., 10., 10.], cyan);
+        }
         quad(self.white, [0., h - 54., w, 54.], [0.01, 0.03, 0.06, 0.95]);
         quad(self.white, [0., h - 12., w, 6.], [0.2, 0.24, 0.3, 1.]);
         quad(self.white, [0., h - 12., self.fraction * w, 6.], cyan);
