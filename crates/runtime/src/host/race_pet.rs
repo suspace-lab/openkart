@@ -260,7 +260,7 @@ impl OrdinaryPetAssets {
 }
 
 pub(super) struct OrdinaryPet {
-    ground_animation: ResourcePetAnimation,
+    pub(super) ground_animation: ResourcePetAnimation,
     id: u16,
     countdown: RacePetCountdown,
 }

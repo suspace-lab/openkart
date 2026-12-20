@@ -614,6 +614,10 @@ impl BevyRenderer {
         Ok((actor, nodes, root))
     }
 
+    pub fn start_race_decorations(&mut self, view: u32, retry: bool) -> Result<(), RuntimeError> {
+        world_scene::attached_owner::start_race_decorations(&mut *self.main_world()?, view, retry)
+    }
+
     fn map_driver_balloon_wire(
         &mut self,
         view: u32,

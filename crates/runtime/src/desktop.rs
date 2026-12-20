@@ -1070,6 +1070,9 @@ impl Desktop {
             self.screenshot.is_some() && !self.capture_script.audio,
         );
         if audio.has_output() {
+            if let Some(folder) = boot.pet.as_ref().and_then(|pet| pet.sound_folder.as_deref()) {
+                audio.load_pet_cues(&mut client, folder);
+            }
             audio.load_map_item_cues(&mut client, &boot.map_items);
             let result = world
                 .course_audio_plan(&boot.admitted_events)
@@ -1940,6 +1943,7 @@ impl Desktop {
                 audio.update_course(&mut session.engine, &obs, reset)?;
                 audio.update(&frame);
                 if obs.phase != 5 {
+                    audio.play_pet_cues(&world.take_pet_cues().map_err(|err| err.to_string())?);
                     let map_cues = std::mem::take(&mut session.last.map_audio_cues);
                     audio.play_map_item_cues(obs.phase, &map_cues);
                 }
