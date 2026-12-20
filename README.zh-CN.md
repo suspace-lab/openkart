@@ -60,7 +60,7 @@ openkart run --headless --ticks 300
 
 ## 安装
 
-每个 `v*` 标签都会在 GitHub Releases 上发布原生 `openkart` 构建：
+每个 `v*` 标签都会在 [GitHub Releases](https://github.com/suspace-lab/openkart/releases) 上发布原生 `openkart` 构建：
 
 | 平台 | Rust target | 归档格式 |
 | --- | --- | --- |

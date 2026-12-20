@@ -84,7 +84,7 @@ Developer and technical reference:
 
 ## Install
 
-Every `v*` tag publishes native `openkart` builds to GitHub Releases:
+Every `v*` tag publishes native `openkart` builds to [GitHub Releases](https://github.com/suspace-lab/openkart/releases):
 
 | Platform | Rust target | Archive |
 | --- | --- | --- |
