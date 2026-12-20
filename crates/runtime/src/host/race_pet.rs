@@ -101,6 +101,8 @@ fn textures(
 pub(super) struct FlyingPetAssets {
     model: ResourceAsset,
     idle: ResourcePetAnimation,
+    follower: ResourceAsset,
+    flight: ResourcePetAnimation,
     body: u32,
     faces: Vec<[u32; 2]>,
 }
@@ -126,31 +128,39 @@ impl FlyingPetAssets {
     ) -> Result<Self, String> {
         let model = ResourceAsset::new("model", &required(client, pet, "model.1s")?)
             .map_err(|err| err.to_string())?;
-        let sequence =
-            ResourceAsset::new("petSequence", &required(client, pet, "unequipped/f08.1s")?)
+        let follower = ResourceAsset::new("model", &required(client, pet, "model2.1s")?)
+            .map_err(|err| err.to_string())?;
+        let mut faces = BTreeSet::new();
+        let mut animation = |path| {
+            let sequence = ResourceAsset::new("petSequence", &required(client, pet, path)?)
                 .map_err(|err| err.to_string())?;
-        let idle = ResourcePetAnimation::new(sequence.handle()).map_err(|err| err.to_string())?;
-        let (body, faces) = textures(
-            upload,
-            client,
-            pet,
-            sequence.pet_faces().map_err(|err| err.to_string())?,
-        )?;
+            faces.extend(sequence.pet_faces().map_err(|err| err.to_string())?);
+            ResourcePetAnimation::new(sequence.handle()).map_err(|err| err.to_string())
+        };
+        let idle = animation("unequipped/f00.1s")?;
+        let flight = animation("equipped/f40.1s")?;
+        let (body, faces) = textures(upload, client, pet, faces)?;
         Ok(Self {
             model,
             idle,
+            follower,
+            flight,
             body,
             faces,
         })
     }
 
-    pub fn model(&self) -> DriverPetModel<'_> {
-        DriverPetModel {
-            model: &self.model,
-            animation: self.idle.handle(),
+    pub fn models(&self) -> [DriverPetModel<'_>; 2] {
+        let part = |model, animation| DriverPetModel {
+            model,
+            animation,
             body_texture: self.body,
             faces: &self.faces,
-        }
+        };
+        [
+            part(&self.model, self.idle.handle()),
+            part(&self.follower, self.flight.handle()),
+        ]
     }
 }
 

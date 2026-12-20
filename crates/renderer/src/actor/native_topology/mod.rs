@@ -844,7 +844,7 @@ pub(crate) fn driver_decoration_mounts<'a>(
     use crate::DriverDecorationSlot::*;
     let mut mounts = Vec::new();
     for decoration in decorations {
-        if hide_rider && !matches!(decoration.slot, Balloon | OpeningParticle | FlyingPetLaunch) {
+        if hide_rider && !matches!(decoration.slot, Balloon | OpeningParticle) {
             return Err(format!("{:?} requires a visible rider", decoration.slot));
         }
         let model = |index: usize, id| -> R<u32> {
@@ -874,10 +874,10 @@ pub(crate) fn driver_decoration_mounts<'a>(
         let mut balloon = None;
         let identity = actor_math::wide(actor_math::ID);
         let node = match decoration.slot {
-            FlyingPetLaunch => {
+            FlyingPetLaunch | FlyingPetAlive => {
                 let mut local = identity;
                 local[12..15].copy_from_slice(&crate::actor_model::FLYING_PET_START);
-                builder.node(model(0, kart_root)? as i32, true, true, local)?
+                builder.node(model(1, character_root)? as i32, true, true, local)?
             }
             OpeningParticle => {
                 let parent = model(0, kart_root)?;
@@ -927,7 +927,9 @@ pub(crate) fn driver_decoration_mounts<'a>(
                     HeadBand => [3, 3],
                     HeadPhone => [3, 4],
                     HandGearL => [4, 0],
-                    Balloon | Aura | OpeningParticle | FlyingPetLaunch => unreachable!(),
+                    Balloon | Aura | OpeningParticle | FlyingPetLaunch | FlyingPetAlive => {
+                        unreachable!()
+                    }
                 };
                 let branch = CharacterNode::read(character, character_root)?
                     .children()?
@@ -1560,6 +1562,45 @@ mod driver_topology_tests {
         assert_eq!(wheels[43].as_f64(), Some(0.1));
         assert_eq!(wheels[44].as_f64(), Some(0.2));
         assert_eq!(wheels[45].as_f64(), Some(0.3));
+    }
+
+    #[test]
+    fn flying_pet_effects_inherit_rider_seat_and_scale() {
+        use crate::DriverDecorationSlot::{FlyingPetAlive, FlyingPetLaunch};
+        let kart = minimal_kart("Relement", "ReToonRigid");
+        let character = minimal_character();
+        let options = crate::DriverActorOptions {
+            character_scale: 1.5,
+            ..Default::default()
+        };
+        let (mut skeleton, mut config, _) =
+            driver_topology(&kart, &character, [1, 2, 3, 4], &options, 1, &[], None).unwrap();
+        let decorations = [FlyingPetLaunch, FlyingPetAlive].map(|slot| crate::DriverDecoration {
+            slot,
+            scenes: vec![],
+            wire_color: 0,
+        });
+        let mounts = driver_decoration_mounts(
+            &mut skeleton,
+            &mut config,
+            &kart,
+            &character,
+            false,
+            &decorations,
+        )
+        .unwrap();
+        assert_eq!(mounts.len(), 2);
+        let parent = |node: usize| skeleton[1 + node * 19] as usize;
+        let local = |node: usize, index| skeleton[4 + node * 19 + index];
+        for mount in mounts {
+            let node = mount.node as usize;
+            let driver = parent(node);
+            assert_eq!(driver as u64, config["models"][1]["outlineRoot"]);
+            let scale = parent(driver);
+            let seat = parent(scale);
+            assert_eq!(local(seat, 14) + local(scale, 10) * local(node, 14), 1.25);
+            assert_eq!(local(node, 13), -0.75);
+        }
     }
 
     #[test]

@@ -36,6 +36,7 @@ pub enum DriverDecorationSlot {
     Aura,
     OpeningParticle,
     FlyingPetLaunch,
+    FlyingPetAlive,
 }
 
 pub struct DriverDecorationScene {
@@ -123,7 +124,7 @@ fn assemble_driver(
         &[resources::ResourceAsset],
     )>,
     pets: Option<&DriverPets<'_>>,
-    flying: Option<&DriverPetModel<'_>>,
+    flying: Option<&[DriverPetModel<'_>; 2]>,
     linked: Option<&DriverLinkedCharacter<'_>>,
 ) -> Result<DriverAssembly, RuntimeError> {
     if clips.is_empty() {
@@ -189,15 +190,23 @@ fn assemble_driver(
         )
         .map_err(|err| RuntimeError::message(&err))?;
     }
-    if let Some(flying) = flying {
-        let mut row =
-            actor_native_topology::append_pet_model(&mut skeleton, root, flying, &mut handles)
-                .map_err(|err| RuntimeError::message(&err))?;
-        row["flyingFollower"] = true.into();
+    if let Some([first, second]) = flying {
+        let driver = config["models"][1]["outlineRoot"]
+            .as_u64()
+            .ok_or_else(|| RuntimeError::message("Missing flying pet driver"))?
+            as u32;
+        let mut append = |part| {
+            actor_native_topology::append_pet_model(&mut skeleton, driver, part, &mut handles)
+                .map_err(|err| RuntimeError::message(&err))
+        };
+        let mut start = append(first)?;
+        let follower = append(second)?;
+        start["flyingFollower"] = true.into();
+        start["secondRoot"] = follower["outlineRoot"].clone();
         config["models"]
             .as_array_mut()
             .expect("Driver models")
-            .push(row);
+            .extend([start, follower]);
     }
     Ok(DriverAssembly {
         handles,
@@ -216,7 +225,7 @@ pub fn driver_assembly_snapshot(
     motions: &[[i32; 5]],
     options: &DriverActorOptions,
     pets: Option<&DriverPets<'_>>,
-    flying: Option<&DriverPetModel<'_>>,
+    flying: Option<&[DriverPetModel<'_>; 2]>,
 ) -> Result<serde_json::Value, RuntimeError> {
     let assembly = assemble_driver(
         kart,
@@ -577,7 +586,7 @@ impl BevyRenderer {
             &[resources::ResourceAsset],
         )>,
         pets: Option<&DriverPets<'_>>,
-        flying: Option<&DriverPetModel<'_>>,
+        flying: Option<&[DriverPetModel<'_>; 2]>,
     ) -> Result<(u32, std::collections::BTreeMap<u16, u32>, u32), RuntimeError> {
         self.map_race_driver_actor_with_pets_and_linked(
             view, kart, character, clips, motions, textures, options, animation, pets, flying, None,
@@ -598,7 +607,7 @@ impl BevyRenderer {
             &[resources::ResourceAsset],
         )>,
         pets: Option<&DriverPets<'_>>,
-        flying: Option<&DriverPetModel<'_>>,
+        flying: Option<&[DriverPetModel<'_>; 2]>,
         linked: Option<&DriverLinkedCharacter<'_>>,
     ) -> Result<(u32, std::collections::BTreeMap<u16, u32>, u32), RuntimeError> {
         self.map_equipped_race_driver(
@@ -631,7 +640,7 @@ impl BevyRenderer {
             &[resources::ResourceAsset],
         )>,
         pets: Option<&DriverPets<'_>>,
-        flying: Option<&DriverPetModel<'_>>,
+        flying: Option<&[DriverPetModel<'_>; 2]>,
         linked: Option<&DriverLinkedCharacter<'_>>,
         decorations: &[DriverDecoration],
     ) -> Result<(u32, std::collections::BTreeMap<u16, u32>, u32), RuntimeError> {
@@ -661,14 +670,30 @@ impl BevyRenderer {
             config["balloons"] = serde_json::json!([[owner, anchor, swing, geometry, scene]]);
             wire = Some((source, anchor));
         }
-        let launch = mounts.iter()
-            .find(|mount| mount.decoration.slot == DriverDecorationSlot::FlyingPetLaunch)
-            .map(|mount| mount.node as usize);
+        let mount = |slot| mounts.iter().find(|m| m.decoration.slot == slot);
+        let effects = if let Some(fired) = mount(DriverDecorationSlot::FlyingPetLaunch) {
+            let alive = mount(DriverDecorationSlot::FlyingPetAlive)
+                .ok_or_else(|| RuntimeError::message("Missing flying pet revival"))?;
+            let scene = alive
+                .decoration
+                .scenes
+                .first()
+                .ok_or_else(|| RuntimeError::message("Missing revival scene"))?;
+            let manifest: serde_json::Value =
+                serde_json::from_str(&scene.asset.scene_requirements()?)
+                    .map_err(|err| RuntimeError::message(&err.to_string()))?;
+            let duration = manifest["duration"]
+                .as_f64()
+                .ok_or_else(|| RuntimeError::message("Missing revival duration"))?;
+            Some((fired.node as usize, alive.node as usize, duration as u32))
+        } else {
+            None
+        };
         let decoration_sources = self.map_driver_decoration_sources(view, mounts, wire)?;
         let actor = self.map_raw_actor(view, &handles, &skeleton, &config.to_string())?;
-        if let Some(node) = launch {
+        if let Some((fired, alive, duration)) = effects {
             world_scene::actor_mut(&mut *self.main_world()?, view, actor as usize)?
-                .bind_flying_pet_launch(node);
+                .bind_flying_pet_launch(fired, alive, duration);
         }
         if !decoration_sources.is_empty() {
             let mut rows = vec![u32::MAX];

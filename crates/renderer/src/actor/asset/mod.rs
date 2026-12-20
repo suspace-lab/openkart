@@ -1191,6 +1191,9 @@ fn compile(
                 return Err("Flying follower must own an independent Pet rig".into());
             }
             actor.configure_flying_follower(rig)?;
+            if let Some(second) = source.config["secondRoot"].as_u64() {
+                actor.configure_flying_second(second as usize)?;
+            }
         }
         if binding.is_null() {
             continue;

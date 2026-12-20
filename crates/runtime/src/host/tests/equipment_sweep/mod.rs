@@ -325,7 +325,7 @@ fn resolved_assembly(
                     &motions,
                     &options,
                     pet.as_ref().map(OrdinaryPetAssets::models).as_ref(),
-                    flying.as_ref().map(FlyingPetAssets::model).as_ref(),
+                    flying.as_ref().map(FlyingPetAssets::models).as_ref(),
                 )
                 .map_err(|error| error.to_string())?;
                 let models = result.actor["models"]
@@ -580,7 +580,13 @@ fn references(client: &mut Client<'_>, category: &str, item: &mut Item) -> Resul
                     "equipped/f40.1s",
                 ]
             } else {
-                vec!["model.1s", "1.png", "unequipped/f08.1s"]
+                vec![
+                    "model.1s",
+                    "model2.1s",
+                    "1.png",
+                    "unequipped/f00.1s",
+                    "equipped/f40.1s",
+                ]
             } {
                 item.reference(
                     format!("pet/{file}"),

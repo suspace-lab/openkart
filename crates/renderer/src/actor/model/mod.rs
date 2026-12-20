@@ -332,17 +332,64 @@ pub struct Actor {
     collection_overrides: Vec<Option<[f64; 16]>>,
 }
 
-// The starting model sits behind the kart. Only the optional in-race
-// follower uses the forward spring anchor.
 pub(crate) const FLYING_PET_START: [f64; 3] = [0.59, -0.75, 0.5];
 
 #[derive(Default)]
 struct FlyingFollower {
-    launch_node: Option<usize>,
-    launched: bool,
-    effect_start: Option<u32>,
     node: usize,
+    second: Option<usize>,
+    effects: Option<FlyingEffects>,
+    race: FlyingRace,
     motion: openkart_resources::parameters::FlyingPetMotion,
+}
+
+struct FlyingEffects {
+    fired: usize,
+    alive: usize,
+    duration: u32,
+}
+
+#[derive(Default)]
+struct FlyingRace {
+    generation: Option<u32>,
+    previous: Option<u32>,
+    fired: Option<u32>,
+    enabled: Option<u32>,
+    alive: Option<u32>,
+    position: Option<[f32; 3]>,
+}
+
+impl FlyingRace {
+    fn update(&mut self, clock: openkart_resources::parameters::RacePetClock, time: u32) {
+        let previous = self.previous.unwrap_or(time);
+        if self.fired.is_none() && (clock.countdown_step >= 3 || matches!(clock.phase, 2..=4)) {
+            self.fired = Some(previous);
+        }
+        if self.enabled.is_none()
+            && self
+                .fired
+                .is_some_and(|start| time.saturating_sub(start) >= 400)
+        {
+            self.enabled = Some(previous);
+        }
+        self.previous = Some(time);
+    }
+
+    fn follow(&mut self, time: u32, position: [f32; 3]) {
+        // A stationary target holds the transition, even after a long countdown.
+        let moved = self
+            .position
+            .replace(position)
+            .is_some_and(|p| p != position);
+        if moved
+            && self.alive.is_none()
+            && self
+                .enabled
+                .is_some_and(|start| time.saturating_sub(start) > 500)
+        {
+            self.alive = Some(time);
+        }
+    }
 }
 impl Actor {
     pub fn presentation_command(
@@ -1044,9 +1091,29 @@ impl Actor {
         Ok(())
     }
 
-    pub(crate) fn bind_flying_pet_launch(&mut self, node: usize) {
+    pub(crate) fn configure_flying_second(&mut self, second: usize) -> Result<(), &'static str> {
+        let pet = self.flying_follower.as_mut().ok_or("Missing flying pet")?;
+        if !self
+            .characters
+            .iter()
+            .any(|rig| rig.pet_root == Some(second))
+            || pet.node == second
+            || self.nodes[second].parent != self.nodes[pet.node].parent
+        {
+            return Err("Invalid second flying pet rig");
+        }
+        pet.second = Some(second);
+        self.nodes[second].enabled = false;
+        Ok(())
+    }
+
+    pub(crate) fn bind_flying_pet_launch(&mut self, fired: usize, alive: usize, duration: u32) {
         if let Some(pet) = &mut self.flying_follower {
-            pet.launch_node = Some(node);
+            pet.effects = Some(FlyingEffects {
+                fired,
+                alive,
+                duration,
+            });
         }
     }
 
@@ -1056,37 +1123,53 @@ impl Actor {
         time: u32,
     ) {
         if let Some(pet) = &mut self.flying_follower {
-            // Recompute from the accepted countdown so Retry and skipped frames
-            // need no timer reset. Step three is the displayed number two.
-            pet.launched = clock.countdown_step >= 3 || matches!(clock.phase, 2..=4);
-            // The launch transition lasts 400 ms, then the fired effect
-            // remains for 500 ms before the optional follower would return.
-            pet.effect_start = clock.countdown_start_ms
-                .map(|start| start.saturating_add(1000))
-                .filter(|&start| pet.launched && time.saturating_sub(start) <= 400 + 500);
+            if pet.race.generation != Some(clock.generation)
+                || pet.race.previous.is_some_and(|t| t > time)
+            {
+                pet.race = FlyingRace {
+                    generation: Some(clock.generation),
+                    ..Default::default()
+                };
+                pet.motion.reset();
+            }
+            pet.race.update(clock, time);
         }
     }
 
-    // Outer None denotes an unrelated socket. Inner None hides the launch scene.
+    // Outer None denotes an unrelated socket. Inner None hides its scene.
     pub(crate) fn flying_pet_effect(&self, node: usize) -> Option<Option<u32>> {
-        self.flying_follower.as_ref()
-            .filter(|pet| pet.launch_node == Some(node))
-            .map(|pet| pet.effect_start)
+        let pet = self.flying_follower.as_ref()?;
+        let fx = pet.effects.as_ref()?;
+        let race = &pet.race;
+        if node == fx.fired {
+            Some(race.fired.filter(|_| race.alive.is_none()))
+        } else if node == fx.alive {
+            Some(race.alive.filter(|&start| {
+                race.previous.unwrap_or_default().saturating_sub(start) <= fx.duration
+            }))
+        } else {
+            None
+        }
     }
 
     pub(crate) fn reset_flying_follower(&mut self) {
         if let Some(follower) = &mut self.flying_follower {
+            follower.race.position = None;
             follower.motion.reset();
         }
     }
 
     fn prepare_flying_follower(&mut self, time: u32) -> Result<(), &'static str> {
         let Some(follower) = &mut self.flying_follower else { return Ok(()) };
-        let node = follower.node;
-        if follower.launch_node.is_some() {
-            self.nodes[node].enabled = !follower.launched;
+        let mut node = follower.node;
+        if let (Some(_), Some(second)) = (&follower.effects, follower.second) {
+            self.nodes[node].enabled = follower.race.fired.is_none();
             self.nodes[node].local[12..15].copy_from_slice(&FLYING_PET_START);
-            return Ok(());
+            self.nodes[second].enabled = false;
+            if follower.race.enabled.is_none() {
+                return Ok(());
+            }
+            node = second;
         }
         let parent = self.nodes[node].parent as usize;
         for i in 0..=parent {
@@ -1102,6 +1185,15 @@ impl Actor {
         let pose = follower.motion.step(self.matrices[parent], time, false)
             .map_err(|_| "Invalid resident flying-pet frame")?;
         self.nodes[node].local[12..15].copy_from_slice(&pose.local);
+        if let Some(fx) = &follower.effects {
+            let now = follower.race.previous.unwrap_or(time);
+            follower.race.follow(now, pose.position);
+            self.nodes[node].enabled = follower
+                .race
+                .alive
+                .is_some_and(|start| now.saturating_sub(start) > fx.duration.saturating_sub(600));
+            self.nodes[fx.alive].local[12..15].copy_from_slice(&pose.local);
+        }
         Ok(())
     }
     fn prepare_race_pets(
@@ -1710,6 +1802,14 @@ impl Actor {
         for n in &mut self.nodes {
             n.local = n.bind;
         }
+        if let Some(pet) = &mut self.flying_follower {
+            pet.race = FlyingRace::default();
+            if let Some(second) = pet.second {
+                self.nodes[pet.node].enabled = true;
+                self.nodes[pet.node].local[12..15].copy_from_slice(&FLYING_PET_START);
+                self.nodes[second].enabled = false;
+            }
+        }
         if let Some(linked) = &mut self.linked {
             linked.reset();
             if let Some(updates) = linked.updates() {
@@ -1853,7 +1953,11 @@ impl Actor {
                 let mut out = Vec::new();
                 for (index, rig) in self.characters.iter().enumerate() {
                     let Some(node) = rig.pet_root else { continue };
-                    let category = if self.flying_follower.as_ref().is_some_and(|pet| pet.node == node) {
+                    let category = if self
+                        .flying_follower
+                        .as_ref()
+                        .is_some_and(|pet| pet.node == node || pet.second == Some(node))
+                    {
                         52.
                     } else if self.race_pets.iter().any(|pet| pet.ground == index || pet.head == index) {
                         21.
@@ -1983,23 +2087,69 @@ pub(crate) mod actor_component_tests {
         }
     }
     #[test]
-    fn flying_pet_launch_hides_start_model_until_retry() {
-        let mut actor = actor_with_animation(&[-1, 0, 0], None);
-        actor.flying_follower = Some(FlyingFollower { node: 1, ..Default::default() });
-        actor.bind_flying_pet_launch(2);
-        let mut sample = |generation, phase, countdown_step, time| {
+    fn flying_pet_waits_for_motion_revives_and_retries() {
+        let mut actor = actor_with_animation(&[-1, 0, 0, 0, 0], None);
+        actor.flying_follower = Some(FlyingFollower {
+            node: 1,
+            second: Some(3),
+            ..Default::default()
+        });
+        actor.bind_flying_pet_launch(2, 4, 800);
+        let mut sample = |generation, countdown_step, time, x| {
+            actor.nodes[0].local[12] = x;
             actor.update_flying_pet(openkart_resources::parameters::RacePetClock {
-                generation, phase, countdown_step, countdown_start_ms: Some(100),
+                generation, phase: 1, countdown_step, countdown_start_ms: Some(100),
             }, time);
             actor.prepare_flying_follower(time).unwrap();
-            (actor.nodes[1].enabled, actor.flying_pet_effect(2).unwrap())
+            assert_eq!(actor.nodes[1].local[12..15], FLYING_PET_START);
+            if actor.nodes[3].enabled {
+                assert_eq!(actor.nodes[3].local[12..15], actor.nodes[4].local[12..15]);
+                assert_eq!(actor.nodes[3].local[13], 0.75);
+                // The damped spring can overshoot after a long frame.
+                if time == 3317 {
+                    assert!(actor.nodes[3].local[12] < FLYING_PET_START[0]);
+                }
+            }
+            (
+                actor.nodes[1].enabled,
+                actor.flying_pet_effect(2).unwrap(),
+                actor.flying_pet_effect(4).unwrap(),
+                actor.nodes[3].enabled,
+            )
         };
-        assert_eq!(sample(1, 1, 2, 1099), (true, None));
-        assert_eq!(sample(1, 1, 3, 1100), (false, Some(1100)));
-        assert_eq!(sample(1, 1, 4, 2100), (false, None));
-        assert_eq!(sample(1, 2, 4, 3100), (false, None));
-        assert_eq!(sample(2, 0, 0, 0), (true, None));
-        assert_eq!(sample(2, 2, 4, 3300), (false, None));
+        let opening = (true, None, None, false);
+        let fired = (false, Some(1090), None, false);
+        assert_eq!(sample(1, 2, 1090, 0.), opening);
+        assert_eq!(sample(1, 3, 1100, 0.), fired);
+        assert_eq!(sample(1, 3, 1490, 0.), fired);
+        assert_eq!(sample(1, 4, 3100, 0.), fired);
+        let alive = (false, None, Some(3116), false);
+        assert_eq!(sample(1, 4, 3116, 1.), alive);
+        assert_eq!(sample(1, 4, 3316, 2.), alive);
+        assert_eq!(sample(1, 4, 3317, 3.), (false, None, Some(3116), true));
+        assert_eq!(sample(1, 4, 3917, 4.), (false, None, None, true));
+        assert_eq!(sample(2, 0, 0, 0.), opening);
+        assert_eq!(sample(2, 3, 1100, 0.), (false, Some(0), None, false));
+        assert_eq!(sample(2, 4, 1700, 1.), (false, None, Some(1700), false));
+        assert_eq!(sample(3, 0, 0, 0.), opening);
+    }
+
+    #[test]
+    fn flying_pet_moving_window_uses_previous_frame_and_strict_delay() {
+        let mut race = FlyingRace::default();
+        let clock = openkart_resources::parameters::RacePetClock {
+            generation: 1,
+            phase: 1,
+            countdown_step: 3,
+            countdown_start_ms: None,
+        };
+        for time in [100, 490, 500, 990, 991] {
+            race.update(clock, time);
+            if race.enabled.is_some() {
+                race.follow(time, [time as f32, 0., 0.]);
+            }
+            assert_eq!(race.alive, (time > 990).then_some(991));
+        }
     }
 
     pub(crate) fn actor_with_animation(

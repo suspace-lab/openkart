@@ -1004,10 +1004,15 @@ impl WorldScene {
             slot: openkart_renderer::DriverDecorationSlot::FlyingPetLaunch,
             paths: vec!["flyingPet_/common/firedFx.1s".into()],
         });
+        let alive = flying.as_ref().map(|_| super::cosmetics::RiderDecoration {
+            slot: openkart_renderer::DriverDecorationSlot::FlyingPetAlive,
+            paths: vec!["flyingPet_/common/aliveFx.1s".into()],
+        });
         let decorations = visuals
             .decorations
             .iter()
             .chain(opening.iter())
+            .chain(alive.iter())
             .chain(launch.iter())
             .map(|decoration| {
                 let scenes = decoration
@@ -1063,7 +1068,7 @@ impl WorldScene {
                     .as_ref(),
                 flying
                     .as_ref()
-                    .map(super::race_pet::FlyingPetAssets::model)
+                    .map(super::race_pet::FlyingPetAssets::models)
                     .as_ref(),
                 linked_actor.as_ref(),
                 &decorations,
