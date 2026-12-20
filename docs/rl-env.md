@@ -296,8 +296,11 @@ For a tap, step once with `boost: true` and then step with it false.
 non-send resources. Construct, use, reset, and drop one `Env` on the same
 thread. `VecEnv` starts a fixed set of named worker threads. Each worker builds,
 advances, and drops its own `Env` values and worlds; rows are split into
-contiguous chunks. The selected item records, parsed race assets and archive reader are reused while
-sessions are built, then the loader is dropped. There is no shared simulation
+contiguous chunks. The selected item records, parsed race assets and archive
+reader are reused while sessions are built, then the loader is dropped.
+Bit-identical geometry, route tables and static surface descriptors are shared
+across worlds with copy-on-write access. Each row keeps its own road query
+scratch, moving surfaces, vehicle state and clocks. There is no shared simulation
 lock or global thread pool during stepping.
 
 The `VecEnv` handle communicates with those workers through bounded channels
@@ -358,6 +361,42 @@ The example uses `village_R01`, `dragonSaberX`, and `bazzi` from P3563 as its
 measurement selection. Results depend on the pack, host, Rust toolchain, and
 worker count. The repository does not publish a universal throughput or RSS
 claim.
+
+### Driving baseline and optional profile-guided build
+
+The `drive` example holds the throttle and steers toward a route sample 25 units
+ahead. It prints the tick count, finish time, distance and crashes. A missing
+finish time means the controller reached the 12,000-tick limit. Use it to
+check the selected track and controls before collecting training data.
+
+```sh
+cargo run --locked --release -p openkart-rl --example drive -- village_R01
+```
+
+On Linux or macOS, you can build a separate profile-guided training library
+with the same local pack. Use the LLVM tools from the active Rust toolchain,
+or set `LLVM_PROFDATA` to a matching `llvm-profdata` executable.
+
+```sh
+rustup component add llvm-tools-preview
+tools/build-rl-pgo.sh
+target/rl-pgo/release/examples/throughput 4
+```
+
+The script profiles the throughput workload and a drive on each of
+`village_R01`, `forest_R02` and `pirate_I01`. Pass track IDs as arguments
+to replace the three drives. It rebuilds the affected packages in
+`target/rl-pgo`, leaving the normal release build in place. It changes no
+physics settings. Run one build at a time in that directory. Compare both
+builds on your own workload and check the same input trace before switching.
+For Python, select the optimized library before importing the binding.
+
+```sh
+# On macOS use libopenkart_rl_ffi.dylib.
+export OPENKART_RL_LIB="$PWD/target/rl-pgo/release/libopenkart_rl_ffi.so"
+export PYTHONPATH="$PWD/crates/rl-ffi/python"
+python3 crates/rl-ffi/python/test_openkart_rl.py
+```
 
 ## Python and C
 
