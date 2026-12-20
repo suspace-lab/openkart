@@ -46,6 +46,7 @@ openkart run --headless --ticks 300
 开发者与技术参考：
 
 - [架构说明](docs/architecture.md)：工作区 crate 分层与原生 wgpu 渲染管线。
+- [RL 环境](docs/rl-env.md)：`openkart-rl` API、观测列、批处理语义与本地性能复测。
 - [CLI 参考](docs/cli-reference.md)：子命令、参数、退出码与无头 JSON 输出。
 - [比赛装备](docs/race-equipment.md)：装备配置、外观、性能改装与资源包扫描。
 - [P872 原厂参数输入](docs/p872-stock.md)：可选的本地原厂参数 JSON 格式。
