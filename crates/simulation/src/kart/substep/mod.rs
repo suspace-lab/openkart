@@ -320,14 +320,10 @@ impl Step {
         d: V,
         w: bool,
     ) -> Result<Option<Hit>, i32> {
-        let environment = std::cell::RefCell::new(environment);
-        self.ray_with(
-            o,
-            d,
-            w,
-            |o, d, w| environment.borrow_mut().static_ray(o, d, w),
-            |h, o, d, w, l| environment.borrow_mut().dynamic_ray(h, o, d, w, l),
-        )
+        let stationary = environment.static_ray(o, d, w)?;
+        self.select_ray(o, d, w, stationary, |h, o, d, w, l| {
+            environment.dynamic_ray(h, o, d, w, l)
+        })
     }
 
     #[cfg(feature = "app-world")]
@@ -341,15 +337,33 @@ impl Step {
             super::super::dynamic::simulation_ray,
         )
     }
+    #[cfg(feature = "app-world")]
     fn ray_with(
         &self,
         origin: V,
         direction: V,
         walls: bool,
         mut static_ray: impl FnMut(V, V, bool) -> Result<Option<(usize, f64, V)>, i32>,
+        dynamic_ray: impl FnMut(u32, V, V, bool, bool) -> Result<Option<(usize, f64, V, V)>, i32>,
+    ) -> Result<Option<Hit>, i32> {
+        self.select_ray(
+            origin,
+            direction,
+            walls,
+            static_ray(origin, direction, walls)?,
+            dynamic_ray,
+        )
+    }
+
+    #[inline]
+    fn select_ray(
+        &self,
+        origin: V,
+        direction: V,
+        walls: bool,
+        stationary: Option<(usize, f64, V)>,
         mut dynamic_ray: impl FnMut(u32, V, V, bool, bool) -> Result<Option<(usize, f64, V, V)>, i32>,
     ) -> Result<Option<Hit>, i32> {
-        let stationary = static_ray(origin, direction, walls)?;
         let moving = if self.io[step_word::MOVING_ROAD] >= 0.0 {
             dynamic_ray(
                 self.io[step_word::MOVING_ROAD] as u32,
@@ -393,6 +407,7 @@ impl Step {
             point: add(origin, scale(direction, fraction)),
         }))
     }
+    #[inline]
     fn triangle_descriptor(&self, id: usize) -> TriangleDescriptor {
         let static_rows = self.triangles.as_chunks::<TRIANGLE_DESCRIPTOR_WORDS>().0;
         if let Some(words) = static_rows.get(id) {
@@ -429,6 +444,7 @@ impl Step {
         }
     }
 
+    #[inline]
     fn road_id(&self, id: i32) -> usize {
         if id < 0 {
             0
@@ -436,9 +452,11 @@ impl Step {
             self.triangle_descriptor(id as usize).surface as usize
         }
     }
+    #[inline]
     fn road(&self, id: usize) -> RoadDescriptor {
         RoadDescriptor::from_wire(self.roads.as_chunks::<12>().0[id])
     }
+    #[inline]
     fn aux(&self, id: i32) -> V {
         if id < 0 {
             [0.0, 1.0, 0.0]
@@ -697,13 +715,23 @@ impl Step {
             self.io[step_word::WHEEL_POSITION],
         );
         let special = k.flag(Flag::MrContact) || k.flag(Flag::HwContact);
+        let walls = if special { !self.full } else { self.full };
+        let stationary_only =
+            self.io[step_word::MOVING_ROAD] < 0. && self.io[step_word::OBSTACLE_SNAPSHOT] < 0.;
+        let mut primary_surface = 0;
         for (wheel, (origin, direction)) in queries.into_iter().enumerate() {
-            let hit = self.ray_in(
-                environment,
-                origin,
-                direction,
-                if special { !self.full } else { self.full },
-            )?;
+            let hit = if stationary_only {
+                environment
+                    .static_ray(origin, direction, walls)?
+                    .map(|(id, fraction, normal)| Hit {
+                        id: id as i32,
+                        point: add(origin, scale(direction, fraction)),
+                        normal,
+                        motion: [0.; 3],
+                    })
+            } else {
+                self.ray_in(environment, origin, direction, walls)?
+            };
             publish_wheel_query(
                 &mut k.values,
                 wheel,
@@ -715,14 +743,16 @@ impl Step {
             );
             if let Some(hit) = hit {
                 self.io[step_word::OBSTACLE_WHEEL_HIT] = if hit.id < 0 { 1.0 } else { 0.0 };
-                let road = self.road(self.road_id(hit.id));
+                let surface = self.road_id(hit.id);
+                let road = self.road(surface);
                 if road.off_course {
                     self.io[step_word::OFF_COURSE_CONTACT] = 1.0;
                 }
                 if self.io[step_word::RAIL_WHEEL_TRIANGLE] < 0.0 && road.rail {
                     self.io[step_word::RAIL_WHEEL_TRIANGLE] = hit.id as f64;
                 }
-                if self.road_id(self.io[step_word::PRIMARY_WHEEL_TRIANGLE] as i32) == 0 {
+                if primary_surface == 0 {
+                    primary_surface = surface;
                     self.io[step_word::PRIMARY_WHEEL_TRIANGLE] = hit.id as f64;
                     let aux = self.aux(hit.id);
                     self.io[step_word::WHEEL_AUXILIARY..step_word::SEAMLESS_BOOST_STARTED]
@@ -734,11 +764,7 @@ impl Step {
         if k.n(RuntimeField::MotionMode) == 0.0 && self.io[step_word::RAIL_WHEEL_TRIANGLE] >= 0.0 {
             k.enter_rail();
         }
-        if self
-            .road(self.road_id(self.io[step_word::PRIMARY_WHEEL_TRIANGLE] as i32))
-            .kind
-            == 1.0
-        {
+        if self.road(primary_surface).kind == 1.0 {
             k.flags[Flag::RailResetRequest as usize] = 1;
         }
         self.busy = true;

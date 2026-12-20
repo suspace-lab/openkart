@@ -182,10 +182,22 @@ fn cross32(a: V32, b: V32) -> V32 {
 
 #[inline(always)]
 fn ray(t: &[f64], origin: V, direction: V) -> Option<f64> {
+    ray_impl::<false>(t, origin, direction)
+}
+
+// Suspension directions have already crossed the f32 rounding boundary.
+// For those rays, products and their ordered sums can stay in f32. Vertex
+// differences must still be computed in f64 before their first rounding.
+#[inline(always)]
+fn ray_impl<const ROUNDED: bool>(t: &[f64], origin: V, direction: V) -> Option<f64> {
     let vertex = v(t, 0);
     let e1 = sub(v(t, 3), vertex).map(|x| x as f32);
     let e2 = sub(v(t, 6), vertex);
-    let p = cross(direction, e2).map(|x| x as f32);
+    let p = if ROUNDED {
+        cross32(direction.map(|x| x as f32), e2.map(|x| x as f32))
+    } else {
+        cross(direction, e2).map(|x| x as f32)
+    };
     let det = dot32(e1, p);
     if det > -0.0001 && det < 0.0001 {
         return None;
@@ -197,7 +209,11 @@ fn ray(t: &[f64], origin: V, direction: V) -> Option<f64> {
         return None;
     }
     let q = cross32(relative, e1);
-    let w = dot(direction, q.map(f64::from)) as f32 * inverse;
+    let w = if ROUNDED {
+        dot32(direction.map(|x| x as f32), q)
+    } else {
+        dot(direction, q.map(f64::from)) as f32
+    } * inverse;
     if w < 0.0 || u + w > 1.0 {
         return None;
     }
@@ -306,6 +322,36 @@ struct RoadGeometry {
     grid: HashMap<i64, (usize, usize)>,
 }
 
+impl RoadGeometry {
+    #[inline(always)]
+    fn nearest<const ROUNDED: bool>(
+        &self,
+        ids: &[u32],
+        origin: V,
+        direction: V,
+        walls: bool,
+    ) -> (f64, f64) {
+        let mut nearest = f64::INFINITY;
+        let mut best = -1.0;
+        let triangles = self.triangles.as_chunks::<12>().0;
+        for &id in ids {
+            let t = &triangles[id as usize];
+            if !walls && t[10].abs() < 0.6499999761581421 {
+                continue;
+            }
+            if let Some(fraction) = ray_impl::<ROUNDED>(t, origin, direction) {
+                // Last equal-distance candidate wins in authored order.
+                if fraction > nearest {
+                    continue;
+                }
+                best = id as f64;
+                nearest = fraction;
+            }
+        }
+        (best, nearest)
+    }
+}
+
 // The grid is immutable after seal. Cache only the ordered triangle IDs, never
 // the hit or geometry: every ray and box still tests the current vertices.
 #[derive(Default)]
@@ -320,7 +366,7 @@ struct RoadCandidates {
 impl RoadCandidates {
     // Neighboring wheels commonly straddle a 2 x 2 block. Check the full key
     // on every lookup, including for negative coordinates and empty cells.
-    #[inline]
+    #[inline(always)]
     fn cell<'a>(&mut self, geometry: &'a RoadGeometry, x: i64, y: i64) -> &'a [u32] {
         let k = key(x, y);
         let slot = &mut self.cells[((x & 1) | ((y & 1) << 1)) as usize];
@@ -334,6 +380,7 @@ impl RoadCandidates {
         &geometry.indices[start..start + len]
     }
 
+    #[inline(always)]
     fn gather<'a>(
         &'a mut self,
         geometry: &'a RoadGeometry,
@@ -347,7 +394,15 @@ impl RoadCandidates {
             // that cell without touching the multi-cell contact scratch.
             return Some(self.cell(geometry, x0, y0));
         }
-        let area = [x0, x1, y0, y1];
+        self.gather_area(geometry, [x0, x1, y0, y1])
+    }
+
+    fn gather_area<'a>(
+        &'a mut self,
+        geometry: &'a RoadGeometry,
+        area: [i64; 4],
+    ) -> Option<&'a [u32]> {
+        let [x0, x1, y0, y1] = area;
         if self.area == Some(area) {
             return Some(&self.ids);
         }
@@ -571,48 +626,48 @@ impl World {
         }
         for i in 0..count {
             let b = i * 7;
-            if !self.input[b..b + 6]
-                .iter()
-                .all(|x| x.is_finite() && x.abs() <= 1_000_000.0)
-                || ![0.0, 1.0].contains(&self.input[b + 6])
-            {
+            let walls = self.input[b + 6];
+            if ![0.0, 1.0].contains(&walls) {
                 return -2;
             }
-            let origin = v(&self.input, b);
-            let direction = v(&self.input, b + 3);
-            let ex = f(origin[0] + direction[0]);
-            let ez = f(origin[2] + direction[2]);
-            let Some(ids) = self.query.gather(
+            let hit = match self.cast_ray(v(&self.input, b), v(&self.input, b + 3), walls != 0.) {
+                Ok(hit) => hit,
+                Err(code) => return code,
+            };
+            self.output[i * 2] = hit.0;
+            self.output[i * 2 + 1] = hit.1;
+        }
+        0
+    }
+
+    fn cast_ray(&mut self, origin: V, direction: V, walls: bool) -> Result<(f64, f64), i32> {
+        if !origin
+            .into_iter()
+            .chain(direction)
+            .all(|x| x.abs() <= 1_000_000.)
+        {
+            return Err(-2);
+        }
+        let ex = f(origin[0] + direction[0]);
+        let ez = f(origin[2] + direction[2]);
+        let ids = self
+            .query
+            .gather(
                 &self.geometry,
                 cell(origin[0].min(ex)),
                 cell(origin[0].max(ex)),
                 cell(-origin[2].max(ez)),
                 cell(-origin[2].min(ez)),
-            ) else {
-                return -3;
-            };
-            let mut nearest = f64::INFINITY;
-            let mut best = -1.0;
-            for &id in ids {
-                let id = id as usize;
-                let t = &self.geometry.triangles[id * 12..id * 12 + 12];
-                if self.input[b + 6] == 0.0 && t[10].abs() < 0.6499999761581421 {
-                    continue;
-                }
-                if let Some(fraction) = ray(t, origin, direction) {
-                    // Reference uses >, so the last equal-distance candidate wins.
-                    if fraction > nearest {
-                        continue;
-                    }
-                    best = id as f64;
-                    nearest = fraction;
-                }
-            }
-            self.output[i * 2] = best;
-            self.output[i * 2 + 1] = nearest;
-        }
-        0
+            )
+            .ok_or(-3)?;
+        let geometry = &self.geometry;
+        Ok(if direction == direction.map(f) {
+            geometry.nearest::<true>(ids, origin, direction, walls)
+        } else {
+            geometry.nearest::<false>(ids, origin, direction, walls)
+        })
     }
+
     fn obb(&mut self) -> i32 {
         if !self.sealed {
             return -1;

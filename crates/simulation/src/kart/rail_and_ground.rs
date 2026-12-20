@@ -7,6 +7,8 @@ impl Kart {
         self.values[GROUNDED] = 0.0;
         let a = &mut self.values;
         put(a, AVERAGE, [0.0; 3]);
+        let up = v(a, UP);
+        let base = f(dot(v(a, kart_word::POSITION), up) - 0.5);
         let mut hits = 0;
         for wheel in 0..4 {
             let Some(query) = wheel_query(a, wheel) else {
@@ -22,8 +24,7 @@ impl Kart {
             let normal = query.normal;
             put(a, NORMALS + wheel * 3, normal);
             plus(a, AVERAGE, normal);
-            let raw =
-                f(dot(query.point, v(a, UP)) - f(dot(v(a, kart_word::POSITION), v(a, UP)) - 0.5));
+            let raw = f(dot(query.point, up) - base);
             let adjusted = if flatten { f(raw + f(0.001)) } else { raw };
             let compression = min(1.0, max(0.0, adjusted));
             a[CHANGE + wheel] = f(compression - a[COMPRESSION + wheel]);

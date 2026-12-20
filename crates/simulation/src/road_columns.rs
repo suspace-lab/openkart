@@ -74,6 +74,7 @@ impl RoadColumns {
     pub fn output(&self) -> Option<&[f64]> {
         Some(&self.state.as_deref()?.as_ref()?.output)
     }
+    #[inline(always)]
     pub(crate) fn ray(
         &mut self,
         origin: [f64; 3],

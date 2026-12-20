@@ -86,6 +86,7 @@ fn wheel_query(words: &[f64], wheel: usize) -> Option<WheelQuery> {
     })
 }
 
+#[inline]
 fn publish_wheel_query(words: &mut [f64], wheel: usize, query: Option<WheelQuery>) {
     let row = &mut words[kart_word::WHEEL_QUERY..kart_word::COLLISION_BOX]
         .as_chunks_mut::<10>()
