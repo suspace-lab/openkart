@@ -2,53 +2,14 @@
 //! Consumers can only release a lease. They cannot enqueue GPU work on our queue.
 use crate::BevyRenderer;
 
-#[cfg(target_os = "macos")]
-#[path = "preview/macos.rs"]
-mod platform;
-#[cfg(windows)]
-#[path = "preview/windows.rs"]
-mod platform;
+#[cfg(any(windows, target_os = "linux", target_os = "macos", test))]
+mod native;
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+use native::{platform, Frame};
 
-#[cfg(any(windows, target_os = "macos", test))]
-#[derive(Clone, Copy, Default)]
-#[repr(C)]
-struct Frame {
-    magic: [u8; 4],
-    slot: u32,
-    generation: u64,
-    sequence: u64,
-    episode: u64,
-    sim_ms: f64,
-    width: u32,
-    height: u32,
-    format: u32,
-    pid: u32,
-    handle: u64,
-}
-#[cfg(any(windows, target_os = "macos", test))]
-#[derive(Clone, Copy, Default)]
-#[repr(C)]
-struct Release {
-    magic: [u8; 4],
-    slot: u32,
-    generation: u64,
-    sequence: u64,
-}
-
-#[cfg(any(windows, target_os = "macos", test))]
-impl Frame {
-    fn accepts(&self, ack: Release) -> bool {
-        ack.magic == *b"OKA1"
-            && ack.slot == self.slot
-            && ack.generation == self.generation
-            && ack.sequence == self.sequence
-            && ack.sequence != 0
-    }
-}
-
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 mod pool {
-    use super::{platform, BevyRenderer, Frame};
+    use super::{platform, BevyRenderer, Frame, Target};
     use crate::{DrawState, RenderApp, RenderDevice, RenderQueue};
     use std::sync::{
         atomic::{AtomicBool, Ordering},
@@ -57,8 +18,7 @@ mod pool {
     use std::time::{Duration, Instant};
 
     struct Slot {
-        texture: wgpu::Texture,
-        export: Arc<platform::Export>,
+        target: Target,
         frame: Frame,
         ready: Arc<AtomicBool>,
         leased: bool,
@@ -169,7 +129,7 @@ mod pool {
                     usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
                     view_formats: &[],
                 };
-                let (texture, export) = platform::allocate(device, &desc, code).ok_or(())?;
+                let target = Target::allocate(device, &desc, code).ok_or(())?;
                 let frame = Frame {
                     magic: *b"OKP1",
                     slot: index as u32,
@@ -181,8 +141,7 @@ mod pool {
                     ..Default::default()
                 };
                 self.slots[index] = Some(Slot {
-                    texture,
-                    export: Arc::new(export),
+                    target,
                     frame,
                     ready: Default::default(),
                     leased: false,
@@ -195,7 +154,7 @@ mod pool {
             slot.frame.episode = self.episode;
             slot.ready.store(false, Ordering::Release);
             slot.leased = true;
-            world.resource_mut::<DrawState>().preview = Some(slot.texture.clone());
+            world.resource_mut::<DrawState>().preview = Some(slot.target.clone());
             Ok(Some(index))
         }
 
@@ -209,13 +168,29 @@ mod pool {
             let world = app.sub_app_mut(RenderApp).world_mut();
             world.resource_mut::<DrawState>().preview = None;
             let slot = self.slots[index].as_mut().ok_or(())?;
+            #[cfg(target_os = "linux")]
+            let encoded = slot.target.export.take_encoded();
             if !accepted {
                 slot.leased = false;
+                #[cfg(target_os = "linux")]
+                if encoded {
+                    // The graph might have submitted before presentation failed.
+                    // Keep the allocation alive and invalidate receiver caches.
+                    let keep = slot.target.export.clone();
+                    world
+                        .resource::<RenderQueue>()
+                        .on_submitted_work_done(move || drop(keep));
+                    self.key = None;
+                }
                 return Ok(());
+            }
+            #[cfg(target_os = "linux")]
+            if !encoded {
+                return Err(());
             }
             let (endpoint, export, frame, ready, failed) = (
                 self.endpoint.clone(),
-                slot.export.clone(),
+                slot.target.export.clone(),
                 slot.frame,
                 slot.ready.clone(),
                 self.failed.clone(),
@@ -266,12 +241,14 @@ mod pool {
         }
     }
 }
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+pub(crate) use native::Target;
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub use pool::Preview;
 
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 pub enum Preview {}
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 impl Preview {
     pub fn connect(_: &str) -> Result<Self, String> {
         Err("shared preview unavailable on this platform".into())
@@ -294,7 +271,7 @@ impl Preview {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::native::{Frame, Release};
     #[test]
     fn abi_and_lease_match_are_exact() {
         assert_eq!(std::mem::size_of::<Frame>(), 64);

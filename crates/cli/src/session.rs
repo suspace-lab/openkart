@@ -26,12 +26,19 @@ pub(super) fn preview_contract() -> Value {
         &["metalIOSurface"]
     } else if cfg!(windows) {
         &["dx12SharedHandle"]
+    } else if cfg!(target_os = "linux") {
+        &["vulkanOpaqueFd"]
     } else {
         &[]
     };
-    json!({"schema":"openkart.preview/1","flag":"--preview-v1","backends":backends,
+    let mut preview = json!({"schema":"openkart.preview/1","flag":"--preview-v1","backends":backends,
            "desktopOnly":true,"slots":3,"frameBytes":64,"releaseBytes":24,
-           "origin":"topLeft","hud":true,"formats":["bgra8unorm","rgba8unorm"]})
+           "origin":"topLeft","hud":true,"formats":["bgra8unorm","rgba8unorm"]});
+    if cfg!(target_os = "linux") {
+        preview["transport"] = json!("unixSeqpacket");
+        preview["packetBytes"] = json!(112);
+    }
+    preview
 }
 
 pub(super) fn contract() -> Value {

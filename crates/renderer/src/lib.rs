@@ -153,8 +153,8 @@ static APP_STARTED: AtomicBool = AtomicBool::new(false);
 #[derive(Resource, Default)]
 struct DrawState {
     view: Option<wgpu::TextureView>,
-    #[cfg(any(target_os = "macos", windows))]
-    preview: Option<wgpu::Texture>,
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    preview: Option<preview::Target>,
     surface_size: [u32; 2],
     frames: AtomicU32,
     gpu_generation: u64,
