@@ -587,6 +587,9 @@ impl crate::kart::substep::environment::StepEnvironment for NativeEnvironment<'_
     ) -> Result<Option<(usize, f64, V, V)>, i32> {
         self.dynamic.ray(h, o, d, w, l)
     }
+    fn placement(&mut self, handle: u32, triangle: usize) -> Option<usize> {
+        self.dynamic.placement(handle, triangle)
+    }
     fn static_normals(&mut self, v: &[f64], out: &mut [V]) -> Result<usize, i32> {
         self.road.normals(v, out)
     }

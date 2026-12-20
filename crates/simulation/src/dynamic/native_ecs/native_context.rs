@@ -84,6 +84,17 @@ impl DynamicParams<'_, '_> {
             .value
             .simulation_ray(origin, direction, walls, latest_tie))
     }
+    pub(crate) fn placement(&mut self, handle: u32, triangle: usize) -> Option<usize> {
+        let entity = self.geometry_entity(handle)?;
+        let query = self.geometry.p0();
+        let geometry = query.get(entity).ok()?;
+        geometry
+            .value
+            .placements
+            .iter()
+            .find_map(|&(end, id)| (triangle < end).then_some(id))
+    }
+
     pub fn normals(&mut self, handle: u32, query: &[f64], output: &mut [V]) -> Result<usize, i32> {
         self.with_geometry(handle, Err(-21), |geometry| geometry.normals(query, output))
     }
@@ -555,7 +566,11 @@ mod tests {
             assert_eq!(native.prepare(1000, 0), 2);
             assert_eq!(native.update(1000), 0);
             assert_eq!(native.pair(), 2);
+            assert_eq!(native.placement(0, 0), None);
             assert_eq!(native.commit(), 2);
+            assert_eq!(native.placement(0, 0), Some(1));
+            assert_eq!(native.placement(0, 1), Some(2));
+            assert_eq!(native.placement(0, 2), None);
         }
         assert!(!crate::ecs_storage::app_scope_active());
         for (index, entity) in entities.iter().copied().enumerate() {

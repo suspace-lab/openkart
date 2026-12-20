@@ -7,6 +7,7 @@ use crate::{
         textures::scene_texture_candidates,
     },
     options::{RaceMode, SpeedGrade},
+    Era,
 };
 use openkart_renderer::{race_vehicle::RoadDust, resources::ResourceAsset, DriverActorOptions};
 use openkart_resources::{
@@ -61,8 +62,7 @@ pub struct BootstrappedRace {
     pub(crate) map_items: Vec<super::map_items::MapItemPresentation>,
     pub track_variant: ResourceAsset,
     pub has_dynamic_track: bool,
-    /// Authored road sound name per collision triangle; `None` when the road
-    /// node does not declare a `sound` attribute.
+    /// Static and moving triangle sounds, followed by placement sounds by dynamic handle.
     pub road_sounds: Vec<Option<String>>,
     pub(crate) pet: Option<super::race_equipment::RacePetModel>,
     pub(crate) flying_pet: Option<super::race_equipment::RacePetModel>,
@@ -497,22 +497,25 @@ fn kart_driving_identity(
     Ok(result)
 }
 
-fn legacy_time_attack_profile(
-    resource_version: &str,
-    driving_grade: f64,
-    input_profile: &str,
-) -> Option<&'static str> {
-    match resource_version {
-        "p872" => Some("p872"),
-        "p2626" => Some("p2626"),
-        _ if driving_grade == 4.0 || driving_grade == 5.0 => Some("p1616"),
-        _ if input_profile == "p1141" => Some("p1141"),
-        _ => None,
+// Peak preserves the stock tables shipped for each layout. On a modern
+// layout the adaptive generation originally kept its own pack body.
+fn stock_era(era: Era, layout: &str, driving: &KartDrivingIdentity) -> Result<Era, String> {
+    if era != Era::Peak {
+        return Ok(era);
     }
+    Ok(match layout {
+        "p872" => Era::Origin,
+        "p2626" => Era::Adaptive,
+        _ => match era.resolve(driving.driving_grade)? {
+            Era::Classic if driving.input_profile.is_none() => Era::Classic,
+            Era::EvolutionPlus => Era::EvolutionPlus,
+            _ => Era::Modern,
+        },
+    })
 }
 
-fn legacy_time_attack_selector(profile: &str, speed: SpeedGrade) -> Option<u8> {
-    if profile == "p872" {
+fn legacy_time_attack_selector(era: Era, speed: SpeedGrade) -> Option<u8> {
+    if era == Era::Origin {
         return match speed {
             SpeedGrade::Beginner => Some(1),
             SpeedGrade::L3 => Some(2),
@@ -977,7 +980,16 @@ fn item_identity_from_tables(
     kind: &str,
     requested: &str,
 ) -> Result<Option<(u16, String)>, String> {
+    // The first graded registration defines a vehicle. Locale overlays still
+    // own display names, character identities and ungraded legacy aliases.
     let mut matched = None;
+    if kind == "kart" {
+        if let Some((id, name, _)) =
+            crate::assets::registered_kart(tables.iter().map(AsRef::as_ref), requested.trim())
+        {
+            return Ok(Some((id, name.to_owned())));
+        }
+    }
     for table in tables {
         for node in table["children"].as_array().into_iter().flatten() {
             if node["name"].as_str() != Some(kind) {
@@ -1526,6 +1538,7 @@ fn configure_race_kart(
     client: &mut Client<'_>,
     kart_root: &str,
     speed: SpeedGrade,
+    era: Era,
     mode: RaceMode,
     resource_version: &str,
     modern_layout: bool,
@@ -1567,18 +1580,10 @@ fn configure_race_kart(
         presentation["partsBoosterEffect12"] = effect.as_str().into();
     }
     let (baseline_channel, baseline_speed) = speed.baseline_channel_in(client.region());
-    let baseline_input_profile = driving_identity.input_profile.unwrap_or_else(|| {
-        if driving_grade == 3.0 {
-            "p1141"
-        } else if driving_grade > 3.0 {
-            "p1141-later"
-        } else {
-            "default"
-        }
-    });
+    let stock = stock_era(era, resource_version, driving_identity)?;
     let solo_speed = matches!(mode, RaceMode::TimeAttack | RaceMode::InfiniteBoost);
     let p3563_launcher = client.is_p3563() && solo_speed;
-    let resolved = parameters::apply(
+    let resolved = parameters::apply_for_era(
         "staticDriverParameters",
         &json!({
             "parameters": param_tree,
@@ -1589,9 +1594,10 @@ fn configure_race_kart(
             "drivingGrade": driving_grade,
             "inputProfile": driving_identity.input_profile,
             "resourceVersion": resource_version,
-            "sharedStartTime": driving_grade == 3.0,
+            "sharedStartTime": era.resolve(driving_grade)? == Era::Classic,
             "p3563Launcher": p3563_launcher,
         }),
+        era,
     )?;
     let mut spec = resolved["spec"].clone();
     if let Some((item_id, _)) = kart_identity.filter(|_| p3563_launcher) {
@@ -1600,36 +1606,22 @@ fn configure_race_kart(
         spec["footprintExtent0"] = half_width.into();
         spec["footprintExtent1"] = half_length.into();
     }
-    if let Some(profile) =
-        legacy_time_attack_profile(resource_version, driving_grade, baseline_input_profile)
-    {
-        if let (Some(selector), Some((id, internal_id))) =
-            (legacy_time_attack_selector(profile, speed), kart_identity)
-        {
-            if profile != "p872" {
-                if let Some(fields) = parameters::legacy_stock::legacy_time_attack_fields(
-                    profile,
-                    *id,
-                    internal_id,
-                    selector,
-                )? {
-                    spec.as_object_mut()
-                        .ok_or("missing vehicle parameter object")?
-                        .extend(fields);
-                }
+    if let Some(selector) = legacy_time_attack_selector(stock, speed) {
+        let fields = if stock == Era::Origin {
+            if p872_stock.is_none() {
+                spec["teamBoosterTime"] = 3000.into();
             }
+            p872_stock.cloned()
+        } else if let Some((id, internal_id)) = kart_identity {
+            parameters::legacy_stock::stock_fields(stock, *id, internal_id, selector)?
+        } else {
+            None
+        };
+        if let Some(fields) = fields {
+            spec.as_object_mut()
+                .ok_or("missing vehicle parameter object")?
+                .extend(fields);
         }
-    }
-    if resource_version == "p872"
-        && legacy_time_attack_selector("p872", speed).is_some()
-        && p872_stock.is_none()
-    {
-        spec["teamBoosterTime"] = 3000.into();
-    }
-    if let Some(fields) = p872_stock {
-        spec.as_object_mut()
-            .ok_or("missing vehicle parameter object")?
-            .extend(fields.clone());
     }
     if let Some(row) = equipment.filter(|_| param_tree["body"]["name"].as_str().is_none()) {
         return Err(format!(
@@ -1723,7 +1715,7 @@ fn configure_race_kart(
             presentation["exceedWaveType"] = wave.into();
         }
     }
-    let mapped = parameters::apply(
+    let mapped = parameters::apply_for_era(
         "kartMapping",
         &json!({
             "parameters": spec,
@@ -1733,6 +1725,7 @@ fn configure_race_kart(
             "inputProfile": driving_identity.input_profile,
             "resourceVersion": resource_version,
         }),
+        era,
     )?;
 
     let driving_parameters = KartRuntimeParameters::from_spec(&spec);
@@ -1927,6 +1920,7 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
     kart_root: &str,
     laps: u32,
     speed: SpeedGrade,
+    era: Era,
     mode: RaceMode,
     start_slot: u8,
     skip_intro: bool,
@@ -2224,7 +2218,7 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
         race_kart_identity(client, kart_id, resource_version, equipment)?;
     let character_animation_type = kart_presentation.animation_type;
     let driving_grade = driving_identity.driving_grade;
-    let p872_physics = driving_grade <= 3.0;
+    let classic_physics = era.resolve(driving_grade)?.classic_physics();
     let route_start = if route["start"].is_object() {
         route["start"].clone()
     } else {
@@ -2242,7 +2236,7 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
     // Reference start pose: original BodyParam cars use the authored route
     // start frame; later engine grades recompute the 0.05 m grid offset from
     // the first section's frame 0 while keeping the authored start basis.
-    let start_pose = if p872_physics {
+    let start_pose = if classic_physics {
         route_start
     } else {
         let first = sections_json
@@ -2323,6 +2317,7 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
         client,
         kart_root,
         speed,
+        era,
         mode,
         resource_version,
         modern_layout,
@@ -2592,6 +2587,19 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
         None
     };
     let obstacle_first = dynamic_capacities.len() as u32;
+    // Every triangle belonging to a placement inherits its road sound. Its
+    // stable handle survives culling and reordering of the obstacle snapshot.
+    if admitted_obstacles
+        .iter()
+        .any(|row| row["roadSound"].is_string())
+    {
+        road_sounds.resize(descriptor_count + obstacle_first as usize, None);
+        road_sounds.extend(
+            admitted_obstacles
+                .iter()
+                .map(|row| row["roadSound"].as_str().map(str::to_owned)),
+        );
+    }
     for obstacle in admitted_obstacles {
         let count = obstacle["admission"]["bindings"]
             .as_array()
@@ -3115,7 +3123,7 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
     let (dual_auto, dual_auto_arm) = super::race_equipment::dual_boost_policy(
         mode,
         driving_grade,
-        modern_layout,
+        modern_layout && mapped["dualBoosterEnabled"] == true,
         kart_id,
         kart_identity.as_ref().map(|(id, _)| *id),
         solo_speed && json_f64(&spec["dualBoosterSetAuto"], 0.) != 0.,
@@ -3325,6 +3333,7 @@ pub(super) fn equipment_configuration(
         client,
         root,
         SpeedGrade::Standard,
+        Era::Peak,
         mode,
         version,
         modern,
@@ -3380,7 +3389,7 @@ mod tests {
     use openkart_simulation::{simulate_driving_probe, DrivingProbe};
 
     #[test]
-    fn bootstrap_item_identity_uses_the_same_last_row_as_discovery() {
+    fn ungraded_legacy_identity_uses_the_same_last_row_as_discovery() {
         let node = |id: &str| {
             json!({
                 "name": "kart",
@@ -4244,39 +4253,58 @@ mod tests {
 
     #[test]
     fn legacy_stock_selection_matches_time_attack_grade_channels() {
+        let select = |layout, grade, input_profile| {
+            stock_era(
+                Era::Peak,
+                layout,
+                &KartDrivingIdentity {
+                    driving_grade: grade,
+                    input_profile,
+                },
+            )
+            .unwrap()
+        };
+        assert_eq!(select("p872", 1., None), Era::Origin);
+        assert_eq!(select("p2626", 3., None), Era::Adaptive);
+        assert_eq!(select("p3553", 5., None), Era::EvolutionPlus);
+        assert_eq!(select("p3553", 3., None), Era::Classic);
+        assert_eq!(select("p3553", 3., Some("default")), Era::Modern);
+        for era in Era::ALL.into_iter().skip(1) {
+            assert_eq!(
+                stock_era(
+                    era,
+                    "p3553",
+                    &KartDrivingIdentity {
+                        driving_grade: 3.,
+                        input_profile: None
+                    }
+                )
+                .unwrap(),
+                era
+            );
+        }
         assert_eq!(
-            legacy_time_attack_profile("p872", 1.0, "default"),
-            Some("p872")
-        );
-        assert_eq!(
-            legacy_time_attack_profile("p2626", 3.0, "p1141"),
-            Some("p2626")
-        );
-        assert_eq!(
-            legacy_time_attack_profile("p3553", 5.0, "p1141-later"),
-            Some("p1616")
-        );
-        assert_eq!(
-            legacy_time_attack_profile("p3553", 3.0, "p1141"),
-            Some("p1141")
-        );
-        assert_eq!(legacy_time_attack_profile("p3553", 3.0, "default"), None);
-        assert_eq!(
-            legacy_time_attack_selector("p872", SpeedGrade::Beginner),
+            legacy_time_attack_selector(Era::Origin, SpeedGrade::Beginner),
             Some(1)
         );
-        assert_eq!(legacy_time_attack_selector("p872", SpeedGrade::L1), Some(4));
         assert_eq!(
-            legacy_time_attack_selector("p1616", SpeedGrade::S1),
+            legacy_time_attack_selector(Era::Origin, SpeedGrade::L1),
+            Some(4)
+        );
+        assert_eq!(
+            legacy_time_attack_selector(Era::EvolutionPlus, SpeedGrade::S1),
             Some(0)
         );
         assert_eq!(
-            legacy_time_attack_selector("p1616", SpeedGrade::S3),
+            legacy_time_attack_selector(Era::EvolutionPlus, SpeedGrade::S3),
             Some(2)
         );
         assert_eq!(
-            legacy_time_attack_selector("p1616", SpeedGrade::Infinite),
+            legacy_time_attack_selector(Era::EvolutionPlus, SpeedGrade::Infinite),
             None
         );
     }
 }
+
+#[cfg(test)]
+mod era_tests;

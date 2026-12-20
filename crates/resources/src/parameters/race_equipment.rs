@@ -513,6 +513,7 @@ pub fn prepare_speed_equipment_for_kart(
         {
             // The Launcher type-4 stock profile overrides this body's 160 km/h gate.
             set(&mut spec, "wallCollGaugeMinVelBound", 200.)?;
+            set(&mut spec, "useExtendedAfterBoosterMore", 0.)?;
         }
     }
     if let Some(build) = equipment {
@@ -936,7 +937,8 @@ mod tests {
         let prepared = apply("prepareRaceLoadout", &input).unwrap();
         let mut expected = prepared["spec"].clone();
         assert_eq!(expected["wallCollGaugeMinVelBound"], 200.);
-        assert_eq!(expected["useExtendedAfterBoosterMore"], 1.);
+        assert_eq!(expected["useExtendedAfterBoosterMore"], 0.);
+        expected["useExtendedAfterBoosterMore"] = 1.0.into();
         assert_eq!(input["spec"]["wallCollGaugeMinVelBound"], 160.);
         expected["wallCollGaugeMinVelBound"] = 160.0.into();
 

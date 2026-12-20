@@ -130,6 +130,7 @@ pub struct Step {
     configured: bool,
     busy: bool,
     obstacle_count: usize,
+    primary_placement: Option<usize>,
     contacts: Vec<[f64; 8]>,
     cursor: usize,
     positive: bool,
@@ -165,6 +166,7 @@ pub(crate) fn fresh_step() -> Step {
         configured: false,
         busy: false,
         obstacle_count: 0,
+        primary_placement: None,
         contacts: Vec::new(),
         cursor: 0,
         positive: false,
@@ -236,6 +238,15 @@ impl StepColumns {
             })
             .map_err(|_| "Native display ray rejected")
     }
+    pub(crate) fn placement_sound_index(&self) -> Option<usize> {
+        let step = self.state.as_ref()?;
+        Some(
+            step.static_descriptor_count()
+                + step.owned_moving_triangles.len()
+                + step.primary_placement?,
+        )
+    }
+
     pub fn io(&self) -> Option<&[f64; 64]> {
         self.state.as_ref().map(|value| &value.io)
     }
@@ -307,6 +318,7 @@ pub extern "C" fn simulation_ptr(kind: u32) -> usize {
 }
 #[derive(Clone, Copy)]
 struct Hit {
+    obstacle_triangle: Option<usize>,
     id: i32,
     point: V,
     normal: V,
@@ -387,8 +399,9 @@ impl Step {
                 ));
             }
         }
+        let mut obstacle_triangle = None;
         if self.io[step_word::OBSTACLE_SNAPSHOT] >= 0.0 {
-            if let Some((_, fraction, normal, motion)) = dynamic_ray(
+            if let Some((triangle, fraction, normal, motion)) = dynamic_ray(
                 self.io[step_word::OBSTACLE_SNAPSHOT] as u32,
                 origin,
                 direction,
@@ -396,11 +409,13 @@ impl Step {
                 false,
             )? {
                 if selected.is_none() || fraction < selected.unwrap().0 {
+                    obstacle_triangle = Some(triangle);
                     selected = Some((fraction, -1, normal, motion));
                 }
             }
         }
         Ok(selected.map(|(fraction, id, normal, motion)| Hit {
+            obstacle_triangle,
             id,
             normal,
             motion,
@@ -700,6 +715,7 @@ impl Step {
         } else {
             0.0
         };
+        self.primary_placement = None;
         self.io[step_word::PRIMARY_WHEEL_TRIANGLE] = -1.0;
         self.io[step_word::RAIL_WHEEL_TRIANGLE] = -1.0;
         self.io[step_word::OBSTACLE_WHEEL_HIT] = 0.0;
@@ -724,6 +740,7 @@ impl Step {
                 environment
                     .static_ray(origin, direction, walls)?
                     .map(|(id, fraction, normal)| Hit {
+                        obstacle_triangle: None,
                         id: id as i32,
                         point: add(origin, scale(direction, fraction)),
                         normal,
@@ -754,6 +771,10 @@ impl Step {
                 if primary_surface == 0 {
                     primary_surface = surface;
                     self.io[step_word::PRIMARY_WHEEL_TRIANGLE] = hit.id as f64;
+                    self.primary_placement = hit.obstacle_triangle.and_then(|triangle| {
+                        environment
+                            .placement(self.io[step_word::OBSTACLE_SNAPSHOT] as u32, triangle)
+                    });
                     let aux = self.aux(hit.id);
                     self.io[step_word::WHEEL_AUXILIARY..step_word::SEAMLESS_BOOST_STARTED]
                         .copy_from_slice(&aux);
@@ -1494,13 +1515,17 @@ mod contact_policy_tests {
         }
         fn dynamic_ray(
             &mut self,
-            _: u32,
+            handle: u32,
             _: V,
             _: V,
             _: bool,
             _: bool,
         ) -> Result<Option<(usize, f64, V, V)>, i32> {
-            Ok(None)
+            Ok((handle == 6).then_some((3, 0.25, [0., 1., 0.], [0.; 3])))
+        }
+        fn placement(&mut self, handle: u32, triangle: usize) -> Option<usize> {
+            assert_eq!((handle, triangle), (6, 3));
+            Some(2)
         }
         fn static_normals(&mut self, _: &[f64], _: &mut [V]) -> Result<usize, i32> {
             unreachable!()
@@ -1597,6 +1622,49 @@ mod contact_policy_tests {
         step.io[step_word::SEAMLESS_BOOST_STARTED] = 0.;
         step.begin_in(&mut road, &mut kart, f(0.001)).unwrap();
         assert_eq!(kart.booster_hud_event, event);
+    }
+
+    #[cfg(feature = "app-world")]
+    #[test]
+    fn placement_sound_follows_wheel_contact_without_replacing_the_surface() {
+        use crate::app_runtime::{self as core, physics::AudioContext};
+        let mut world = bevy_ecs::world::World::new();
+        core::in_world(&mut world, core::prepare);
+        let mut audio = AudioContext::new(&mut world);
+        let mut kart = fresh_kart();
+        kart.values[kart_word::SPEED_SLOT_COUNT] = 2.;
+        let mut road = Road {
+            rays: 0,
+            hazard_at: None,
+        };
+        for (snapshot, physics_id, sound_id) in [(6., -1., 3.), (-1., 0., 0.)] {
+            {
+                let mut columns = world
+                    .query::<&mut StepColumns>()
+                    .single_mut(&mut world)
+                    .unwrap();
+                let step = columns.state.as_mut().unwrap();
+                step.configured = true;
+                step.busy = false;
+                step.triangles = Arc::new(vec![1., 0., 1., 0.]);
+                step.roads = Arc::new(vec![0.; 24]);
+                step.io[step_word::OBSTACLE_SNAPSHOT] = snapshot;
+                step.io[step_word::MOVING_ROAD] = -1.;
+                step.begin_in(&mut road, &mut kart, f(0.001)).unwrap();
+                assert_eq!(step.io[step_word::PRIMARY_WHEEL_TRIANGLE], physics_id);
+            }
+            assert_eq!(
+                audio.extract_and_acknowledge(&mut world).unwrap().triangle,
+                physics_id
+            );
+            assert_eq!(
+                audio
+                    .extract_with_placement_sounds(&mut world)
+                    .unwrap()
+                    .triangle,
+                sound_id
+            );
+        }
     }
 
     #[test]

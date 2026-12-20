@@ -359,12 +359,16 @@ pub fn runtime_features_for_track(graph: &AssetGraph, mode: &str, track_id: &str
                 {
                     collect_invisible_nodes(graph, root_id, false, &mut invisible_nodes);
                     let admission = serde_json::to_value(&result?).map_err(|e| e.to_string())?;
-                    obstacles.push(json!({
+                    let mut obstacle = json!({
                         "name": placement.name,
                         "placementObjectId": id,
                         "renderRootObjectId": root_id,
                         "admission": admission,
-                    }));
+                    });
+                    if let Some(sound) = property.road_sound {
+                        obstacle["roadSound"] = sound.into();
+                    }
+                    obstacles.push(obstacle);
                 }
             }
             None | Some("") | Some("dummy") if shared(mode) => {

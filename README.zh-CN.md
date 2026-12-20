@@ -31,6 +31,21 @@ openkart run --track YOUR_TRACK --kart YOUR_KART --character YOUR_CHARACTER
 openkart run --headless --ticks 300
 ```
 
+## 驾驶时代
+
+`openkart run --era modern` 使用当前包的原装车身参数和速度基准，搭配现代操控与扩展镜头。默认的 `peak` 沿用按车系选择巅峰时代的规则和已有个人纪录。显式指定的每个时代单独保存纪录和幽灵，分享码也会保留时代。可用 `openkart profile check --era classic` 预检。
+
+| 时代 | 操控与镜头 | 原装参数来源 |
+| --- | --- | --- |
+| `origin` | 初始按键规则、标准镜头 | 经典包中匹配的新手及 L3–L1 历史参数 |
+| `classic` | 松开反向键后恢复按住的方向、标准镜头 | 匹配的 S1–S3 历史参数 |
+| `evolution` | 变形施力跟随动画、宽视角镜头 | 当前包 |
+| `evolution-plus` | 沿用 evolution 的操控和镜头 | 匹配的 S1–S3 历史参数 |
+| `adaptive` | 后期操作规则、自适应镜头 | 匹配的 S1–S3 历史参数 |
+| `modern` | 后期操作规则、扩展镜头 | 当前包 |
+
+车型或速度档未命中历史参数时，沿用当前包的车身参数和速度基准。可用资源和速度档仍由当前包决定，双喷等功能仍需车辆支持。选择时代不会更换装备。
+
 ## 运行功能
 
 - 桌面模式通过系统音频输出播放本地资源包中的赛道背景音乐（BGM）和比赛音效。

@@ -40,6 +40,9 @@ mod obstacle_word {
 
 #[derive(Clone, Default)]
 struct Dynamic {
+    /// Committed (exclusive triangle end, placement handle) ranges for native audio.
+    #[cfg(feature = "app-world")]
+    placements: [(usize, usize); 8],
     source: Vec<f64>,
     properties: Vec<f64>,
     geometry: Vec<f64>,
@@ -232,6 +235,8 @@ fn allocate_rows(counts: &[u32]) -> impl Iterator<Item = Option<Dynamic>> + '_ {
     counts.iter().map(|count| {
         let count = *count as usize;
         Some(Dynamic {
+            #[cfg(feature = "app-world")]
+            placements: Default::default(),
             source: vec![0.0; count * 25],
             properties: vec![0.0; count * 2],
             geometry: vec![0.0; count * 18],
@@ -637,6 +642,20 @@ fn commit_snapshot(d: &mut Dynamic, w: &mut ObstacleWorld) -> i32 {
     let count = w.pending_count;
     d.geometry[..count * 18].copy_from_slice(&w.pending[..count * 18]);
     d.properties[..count * 2].copy_from_slice(&w.properties[..count * 2]);
+    #[cfg(feature = "app-world")]
+    {
+        // Pairing prepares the next snapshot while wheel rays may still read
+        // this one. Publish the ownership ranges together with its geometry.
+        let mut end: usize = 0;
+        for (index, slot) in d.placements.iter_mut().enumerate() {
+            if index < w.io[ObstacleWorld::SELECTED_COUNT] as usize {
+                end = end.saturating_add(w.io[ObstacleWorld::TRIANGLE_COUNTS + index] as usize);
+                *slot = (end, w.io[ObstacleWorld::HANDLES + index] as usize);
+            } else {
+                *slot = (0, 0);
+            }
+        }
+    }
     d.active = count;
     w.pending_count = 0;
     count as i32

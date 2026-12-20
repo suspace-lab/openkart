@@ -249,8 +249,7 @@ impl BevyRenderer {
     pub fn race_audio_extract(&mut self, session: u32) -> Result<Vec<f64>, RuntimeError> {
         let world = &mut *self.main_world()?;
         crate::simulation::validate(world, session)?;
-        let input = crate::physics_observation::audio(world)?;
-        Ok(crate::physics_observation::audio_words(&input))
+        Ok(crate::physics_observation::host_audio(world)?)
     }
     pub fn replay_local_source(
         &mut self,

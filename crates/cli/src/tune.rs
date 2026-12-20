@@ -409,6 +409,7 @@ pub fn execute(config: Option<&Path>, args: TuneArgs) -> Result<(), String> {
                 laps: catalog.default_laps(&track),
                 speed: catalog.resolve_speed(cfg.speed.map(|s| s.as_str()))?,
                 mode: cfg.mode,
+                era: openkart_runtime::Era::Peak,
                 ghost: openkart_runtime::GhostMode::Off,
             };
             Race::load_from_pack(

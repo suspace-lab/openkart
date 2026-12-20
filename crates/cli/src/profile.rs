@@ -127,6 +127,7 @@ impl Profile {
                 openkart_runtime::GhostMode::Off
             };
             args.laps.get_or_insert(share.laps.get());
+            args.era.get_or_insert(share.era);
             Some(share.profile)
         } else if args.no_profile {
             None
@@ -176,6 +177,8 @@ pub struct Share {
     pub track: String,
     pub laps: NonZeroU32,
     pub speed: String,
+    #[serde(default)]
+    pub era: openkart_runtime::Era,
     pub mode: String,
     pub best: bool,
 }
@@ -365,6 +368,7 @@ mod tests {
             track: "track:variant".into(),
             laps: NonZeroU32::new(7).unwrap(),
             speed: "standard".into(),
+            era: openkart_runtime::Era::Modern,
             mode: "time-attack".into(),
             best: false,
         };
@@ -385,5 +389,6 @@ mod tests {
         assert_eq!(cfg.ghost, openkart_runtime::GhostMode::Off);
         assert_eq!(cfg.track, Some(share.track));
         assert_eq!(flags.laps, Some(9));
+        assert_eq!(flags.era, Some(openkart_runtime::Era::Modern));
     }
 }
