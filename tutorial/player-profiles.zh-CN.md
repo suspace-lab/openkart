@@ -94,3 +94,19 @@ openkart run --profile player.json --ghost off
 结算和音乐结束后按 **C**，窗口标题会确认已复制 `openkart run --share TOKEN`。剪贴板失败时可从终端复制。需要应用持有剪贴板的桌面环境请在退出前粘贴。
 
 可用 `openkart profile decode TOKEN` 检查内容。令牌是 URL 安全的 Base64 JSON，任何拿到令牌的人都能读取。内容包括本场生效的 profile（含手填的 Exceed 字段）、赛道、圈数、速度、模式、区服和是否使用本地最佳幽灵。不会附带本机路径、录像文件、成绩、按键、画面或声音配置。文件幽灵会转为关闭，外置原车数据需自行在本机指定。接收者需要兼容的资源包，复跑使用自己的客户端，跳过自己的默认 profile 和 YAML 装备，仍可用运行参数覆盖。
+
+## 离线自动化
+
+用 `openkart schema --json` 查看已实现的命令路径和协议。用
+`openkart schema --command api.profile.read --json` 查询参数与输出结构。
+`openkart api profile read --profile player.json` 读取指定文件，返回
+`profile` 和基于原始字节的 `revision`。空白变化也会影响修订号。
+这两个机器入口不依赖用户目录、配置或资源包，不会交互，拒绝
+`--config`。默认启用 `--json` 和 `--non-interactive`。
+
+成功时标准输出只有一个 JSON 值。失败时标准输出为空，标准错误只有一个
+`openkart.error/1` 对象。按 `exitCode` 和 `code` 分支处理，`field` 可为空。
+退出码 0 表示成功，1 表示内部错误，2 表示用法错误，3 表示未找到，
+4 表示档案无效，5 表示目标不安全，6 表示读写失败。
+索引中标记为 `legacy` 的命令沿用原有输出和退出码。
+详见[机器协议](../docs/cli-reference.md#offline-machine-protocol)。

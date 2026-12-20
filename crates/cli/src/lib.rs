@@ -1,6 +1,8 @@
 //! OpenKart command-line interface: persistent config, local-pack listing,
 //! display-name resolution, and native/headless race execution.
 pub mod config;
+mod machine;
+pub use machine::run_cli;
 mod params;
 mod profile;
 mod profile_use;
@@ -31,7 +33,7 @@ use std::path::{Path, PathBuf};
     arg_required_else_help = true
 )]
 pub struct Cli {
-    /// Path to the YAML config file (default: ~/.openkart/config.yaml or OPENKART_CONFIG)
+    /// YAML config for player commands only (not api or schema).
     #[arg(long = "config", global = true, value_name = "PATH")]
     pub config_path: Option<PathBuf>,
 
@@ -45,6 +47,8 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    #[command(flatten)]
+    Machine(machine::Machine),
     /// Run a race from the local pack
     Run(RunArgs),
     /// Inspect and edit vehicle performance and appearance
@@ -311,9 +315,12 @@ pub struct ConfigInitArgs {
 impl Cli {
     // Root shorthand has no defaults other than absence and false. Check before
     // dispatch, including when the library is called without the CLI binary.
-    pub fn validate(&self) -> Result<(), &'static str> {
+    fn validate(&self) -> Result<(), &'static str> {
         if self.command.is_some() && self.run != RunArgs::default() {
             return Err("run options before a subcommand would be ignored. Move them after the matching command or remove the subcommand");
+        }
+        if matches!(self.command, Some(Command::Machine(_))) && self.config_path.is_some() {
+            return Err("--config does not apply to api or schema");
         }
         if let Some(Command::Tune(args)) = &self.command {
             args.validate()?;
@@ -323,13 +330,18 @@ impl Cli {
 }
 
 pub fn execute(cli: Cli) -> Result<(), String> {
-    cli.validate()?;
+    dispatch(cli).map_err(|e| e.message)
+}
+
+fn dispatch(cli: Cli) -> Result<(), machine::Failure> {
+    cli.validate().map_err(machine::Failure::usage)?;
     let Cli {
         config_path,
         command,
         run,
     } = cli;
     match command {
+        Some(Command::Machine(command)) => return machine::execute(command),
         Some(Command::Run(args)) => run_race(config_path.as_deref(), args, false),
         Some(Command::Tune(args)) => tune::execute(config_path.as_deref(), args),
         Some(Command::Profile { command }) => profile::execute(config_path.as_deref(), command),
@@ -337,6 +349,7 @@ pub fn execute(cli: Cli) -> Result<(), String> {
         Some(Command::Config { command }) => run_config(config_path.as_deref(), command),
         None => run_race(config_path.as_deref(), run, false),
     }
+    .map_err(machine::Failure::legacy)
 }
 
 fn no_client_error() -> String {

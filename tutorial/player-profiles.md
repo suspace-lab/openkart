@@ -157,3 +157,14 @@ choice. It excludes local paths, replay files, records, controls, display and
 audio settings. File-based ghosts become off. Supply any external stock file
 locally. Recipients need a compatible pack. The shared run ignores their profile
 and YAML equipment, uses their own client, and accepts explicit run overrides.
+
+## Offline automation
+
+Run `openkart schema --json` to discover command paths and protocols.
+`openkart schema --command api.profile.read --json` describes the read
+operation. `openkart api profile read --profile player.json` returns a
+typed profile and a revision of the original bytes. These commands use
+no home directory, config or pack and never prompt. Read one JSON value
+from stdout on success or one `openkart.error/1` value from stderr on
+failure. See the [machine protocol](../docs/cli-reference.md#offline-machine-protocol)
+for the exit codes. Existing commands keep their output formats.

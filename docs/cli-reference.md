@@ -17,11 +17,13 @@ openkart [--config <PATH>] tune <show|set> [OPTIONS]
 openkart [--config <PATH>] config init --client <PATH> [OPTIONS]
 openkart [--config <PATH>] config show
 openkart [--config <PATH>] config path
+openkart schema [--command <DOTTED_PATH>] [--json]
+openkart api profile read --profile <FILE> [--json]
 openkart --help
 openkart --version
 ```
 
-`--config <PATH>` is a global option and may appear before or after a
+For player commands, `--config <PATH>` is a global option and may appear before or after a
 subcommand. `openkart` with no arguments prints help and exits with the clap
 usage code.
 
@@ -31,6 +33,58 @@ stores an absolute path and preserves unrelated bytes. Use `--clear` to
 remove the reference. Preview with `--dry-run`. Edit the top-level
 `profile` key manually for unsupported layouts such as anchors, flow
 mappings or multi-document YAML.
+
+## Offline machine protocol
+
+```sh
+openkart schema --json
+openkart schema --command api.profile.read --json
+openkart api profile read --profile player.json
+```
+
+`schema` returns the `openkart.cli/1` index. Each entry has a dotted
+`path` and a `protocol`. Use a path with `--command` to inspect its flags.
+Only entries marked `openkart.cli/1` use the new machine contract. Entries
+marked `legacy` describe the player CLI grammar and retain their original
+streams, including the list array and tuning object. They may have
+additional runtime constraints. Only implemented leaf commands appear.
+
+Both machine commands always run with JSON and without prompts. The
+`--json` and `--non-interactive` switches are optional. Neither command
+opens a pack, YAML, saved choices or personal records. Explicit `--config`
+is rejected. Use plain `--help` for human help.
+
+`api profile read` requires a regular file. Relative paths start at the
+working directory. The `openkart.profile-read/1` object contains `profile`
+in the existing profile format and an opaque `revision` for the exact input
+bytes. A whitespace change can change the revision. Reading checks the
+file format only. Use `profile check` for a race preflight.
+
+On success, read one JSON value from stdout. On failure, stdout is empty
+and stderr contains one `openkart.error/1` object, including on parser
+errors. Branch on `exitCode` and `code`. The other fields are `command`
+(an array), `field` (nullable), `message`, `committed` and `retryable`.
+The index lists these categories in exit-code order.
+
+| Exit | Meaning | Typical code |
+| --- | --- | --- |
+| 0 | Success | No error |
+| 1 | Internal failure | `internal_error` |
+| 2 | Invalid arguments | `usage` |
+| 3 | Missing command path or profile | `not_found` |
+| 4 | Invalid profile | `invalid_document` |
+| 5 | Unsafe target | `unsafe_target` |
+| 6 | I/O failure | `io_error` |
+
+## Player command migration
+
+Keep run options after `run`, or omit the command for shorthand. Run flags
+before a subcommand and empty `tune set` requests now exit with code 2.
+An appearance-only edit leaves inherited vehicle settings intact. Repeating
+the same change leaves the file untouched. `tune set --dry-run` never
+prompts or accesses saved choices. Supply an exact ID to resolve ambiguity.
+Existing YAML is protected even with `config init --force`. Use `profile use`
+to switch profiles, or specify a new config path for a fresh configuration.
 
 ## Global options and config lookup
 
@@ -250,13 +304,13 @@ supports `time-attack` and `infinite-boost`, and `defaults.ghost` supports
 `off`, `best`, and `.ksv` paths. Laps are not a YAML setting and can only be
 overridden per run with `--laps`.
 
-## Exit codes
+## Player command exit codes
 
 | Code | Meaning |
 | --- | --- |
 | `0` | Success: race completed or reached its headless tick limit, list/config command succeeded, or `--help` / `--version` was printed. |
 | `1` | Runtime, configuration, pack, or selection error. Examples: missing client, unreadable `aaa.pk`, malformed YAML, invalid YAML value, unknown profile/asset selector, missing asset files, missing or corrupt ghost file, or passing `--ticks` without `--headless`. The error is printed to stderr with an `openkart: ` prefix. |
-| `2` | Command-line usage error reported by argument parsing: unknown subcommand or flag, missing option value, invalid enum value or numeric range (for example `--laps 0` or `--ticks 0`), or conflicting flags (for example `--headless` with `--screenshot`). Clap prints usage to stderr. |
+| `2` | Command-line usage error reported by argument parsing: unknown subcommand or flag, missing option value, invalid enum value or numeric range (for example `--laps 0` or `--ticks 0`), or conflicting flags (for example `--headless` with `--screenshot`). Diagnostics go to stderr. |
 
 Successful command output goes to stdout. Errors and diagnostics go to stderr,
 so scripts can capture stdout without mixing in log lines.
