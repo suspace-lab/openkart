@@ -5,11 +5,10 @@ use super::{session::Observer, DesktopOptions, Outcome, Race, Summary};
 use crate::{
     assets::Client,
     host::{
-        action,
         ghost::BestRecorder,
         session::SimulationClock,
         world::{track_texture_directories, ViewportMetrics},
-        AudioEngine, NativeSession, TimedInputEdge, VideoSettings, WorldScene,
+        AudioEngine, NativeSession, VideoSettings, WorldScene,
     },
     AudioConfig,
 };
@@ -23,7 +22,6 @@ use openkart_renderer::{
     BevyGpuReplacement, BevyRenderer,
 };
 use std::{
-    collections::HashSet,
     path::PathBuf,
     sync::{mpsc, Arc},
     thread,
@@ -38,7 +36,12 @@ use winit::{
     window::{Fullscreen, Window, WindowId},
 };
 
+mod channels;
 mod notice;
+#[cfg(test)]
+use crate::host::{action, TimedInputEdge};
+use crate::session::live::{self, manual_reset_allowed, race_pause, DrivingInput as DesktopInput};
+use crate::session::remote::{Focus, Remote};
 
 const MAX_BACKBUFFER_DIM: u32 = 4096;
 
@@ -94,6 +97,7 @@ where
         let _ = sender.send(LoadingMessage::Ready(result));
     });
     let mut app = Desktop::new(None, options, screenshot, Some(receiver))?;
+    app.remote = outputs.remote;
     app.observer = outputs.observer;
     app.preview = outputs.preview;
     app.set_loading_status(crate::loading_text::get("reading_pack"));
@@ -114,116 +118,11 @@ fn run_app(mut app: Desktop) -> Result<Summary, String> {
     }
 }
 
-const ACTION_SLOTS: [u32; 8] = [
-    action::LEFT,
-    action::RIGHT,
-    action::FORWARD,
-    action::BRAKE,
-    action::DRIFT,
-    action::BOOST,
-    action::SWAP_SLOT,
-    action::INSTANT_BOOST,
-];
-
-fn manual_reset_allowed(phase: u32, finished: bool) -> bool {
-    phase == 2 && !finished
-}
-
-struct DesktopInput {
-    controls: super::ControlBindings,
-    keys: HashSet<KeyCode>,
-    action_state: [bool; 8],
-    pending_edges: Vec<TimedInputEdge>,
-}
-
-impl DesktopInput {
-    fn new(controls: super::ControlBindings) -> Self {
-        Self {
-            controls,
-            keys: HashSet::new(),
-            action_state: [false; 8],
-            pending_edges: Vec::new(),
-        }
-    }
-
-    fn action_bindings(&self) -> [&HashSet<KeyCode>; 8] {
-        [
-            &self.controls.left,
-            &self.controls.right,
-            &self.controls.accelerate,
-            &self.controls.brake,
-            &self.controls.drift,
-            &self.controls.boost,
-            &self.controls.reorder,
-            &self.controls.instant,
-        ]
-    }
-
-    fn is_bound(&self, key: KeyCode) -> bool {
-        self.controls.reset.contains(&key)
-            || self
-                .action_bindings()
-                .iter()
-                .any(|keys| keys.contains(&key))
-    }
-
-    fn is_pause_key(&self, key: KeyCode) -> bool {
-        matches!(key, KeyCode::Pause | KeyCode::F10) && !self.is_bound(key)
-    }
-
-    fn sync_action_edges(&mut self, event_at_ms: f64) {
-        let active = self
-            .action_bindings()
-            .map(|keys| keys.iter().any(|k| self.keys.contains(k)));
-        for (slot, pressed) in active.into_iter().enumerate() {
-            if pressed != self.action_state[slot] {
-                self.action_state[slot] = pressed;
-                self.pending_edges.push(TimedInputEdge {
-                    action: ACTION_SLOTS[slot],
-                    down: pressed,
-                    event_at_ms,
-                });
-            }
-        }
-    }
-
-    /// Returns true for a checkpoint request, independent of held driving actions.
-    fn press(&mut self, key: KeyCode, repeat: bool, event_at_ms: f64) -> bool {
-        if repeat {
-            return false;
-        }
-        if self.controls.reset.contains(&key) {
-            return true;
-        }
-        self.keys.insert(key);
-        self.sync_action_edges(event_at_ms);
-        false
-    }
-
-    fn release(&mut self, key: KeyCode, event_at_ms: f64) {
-        self.keys.remove(&key);
-        self.sync_action_edges(event_at_ms);
-    }
-
-    fn clear(&mut self) {
-        self.keys.clear();
-        self.action_state = [false; 8];
-        self.pending_edges.clear();
-    }
-
-    fn take_edges_through(&mut self, time_ms: f64) -> Vec<TimedInputEdge> {
-        let ready = self
-            .pending_edges
-            .partition_point(|edge| edge.event_at_ms <= time_ms);
-        self.pending_edges.drain(..ready).collect()
-    }
-
-    fn has_pending_edges(&self) -> bool {
-        !self.pending_edges.is_empty()
-    }
-}
-
 struct Desktop {
+    remote: Option<Remote>,
+    focus: Focus,
+    episode: u64,
+    handover: bool,
     preview: Option<super::session::Preview>,
     observer: Option<Observer>,
     race: Option<Race>,
@@ -273,50 +172,6 @@ struct Desktop {
 
 #[cfg(feature = "capture-fixtures")]
 mod fixture;
-
-fn advance_observed(
-    session: &mut NativeSession<BevyRenderer>,
-    observer: &mut Option<Observer>,
-    sim_ms: f64,
-    edges: &[TimedInputEdge],
-) -> Result<(), String> {
-    session.advance_timed(sim_ms, edges)?;
-    if let Some(observer) = observer {
-        observer.advance(
-            session,
-            sim_ms,
-            edges.iter().map(|edge| (edge.action, edge.down)),
-            false,
-        );
-    }
-    Ok(())
-}
-
-fn race_pause(
-    observer: &mut Option<Observer>,
-    session: &mut NativeSession<BevyRenderer>,
-    now: f64,
-    intent: PauseIntent,
-) -> Result<Option<PauseCommand>, String> {
-    let command = session
-        .engine
-        .normal_race_pause_command(session.session, session.race, intent)
-        .map_err(|error| error.to_string())?;
-    match command {
-        Some(PauseCommand::Pause | PauseCommand::Resume) => session.toggle_menu_pause(now)?,
-        Some(PauseCommand::CancelInput) => session.cancel_inputs(),
-        _ => {}
-    }
-    if let Some(observer) = observer {
-        match command {
-            Some(PauseCommand::Pause) => observer.pause(true),
-            Some(PauseCommand::Resume) => observer.pause(false),
-            Some(PauseCommand::CancelInput) => observer.clear_input(),
-            _ => {}
-        }
-    }
-    Ok(command)
-}
 
 fn display_event(
     display: &mut NormalRaceDisplay,
@@ -430,6 +285,10 @@ impl Desktop {
             display.with_result_confirmation()
         };
         Ok(Self {
+            remote: None,
+            focus: Default::default(),
+            episode: 0,
+            handover: false,
             observer: None,
             preview: None,
             race,
@@ -550,6 +409,12 @@ impl Desktop {
                 LoadingMessage::Ready(Ok(mut race)) => {
                     #[cfg(feature = "perf-timing")]
                     crate::perf_timing::event(format_args!("ready_received"));
+                    if let Some(remote) = &self.remote {
+                        race.origin.control_used = true;
+                        if remote.owns_input() {
+                            race.origin.input_source = "external";
+                        }
+                    }
                     self.loading_events = None;
                     match race.visuals.take() {
                         Some(assets) => {
@@ -597,6 +462,8 @@ impl Desktop {
         };
         let command = race_pause(&mut self.observer, session, self.clock.sim_ms(), intent)?;
         if command.is_some() {
+            self.focus.release();
+            self.pointer = None;
             self.input.clear();
             self.pause_pointer.press(None);
             self.pause_keyboard.cancel();
@@ -613,13 +480,13 @@ impl Desktop {
         Ok((command == Some(PauseCommand::Leave)).then_some(Outcome::Quit))
     }
 
-    fn manual_reset(&mut self) -> Result<(), String> {
+    fn manual_reset(&mut self) -> Result<bool, String> {
         if !self
             .session
             .as_ref()
             .is_some_and(|session| manual_reset_allowed(session.last.phase, session.last.finished))
         {
-            return Ok(());
+            return Ok(false);
         }
         let accepted = self
             .session
@@ -635,12 +502,14 @@ impl Desktop {
                 window.request_redraw();
             }
         }
-        Ok(())
+        Ok(accepted)
     }
 
     fn activity(&mut self, event: RaceDisplayEvent) -> Result<(), String> {
         let update = display_event(&mut self.display, event, self.screenshot.is_some());
         if !update.plan.input_active {
+            self.focus.release();
+            self.pointer = None;
             self.input.clear();
             self.pause_pointer.press(None);
             self.pause_keyboard.cancel();
@@ -950,6 +819,9 @@ impl Desktop {
         client.release_archives();
         self.client = Some(client);
         self.ghost_recorder = ghost_recorder;
+        if let Some(observer) = &mut self.observer {
+            observer.ready(self.race.as_ref().expect("loaded"), self.preview.is_some());
+        }
         Ok(())
     }
 
@@ -1071,6 +943,18 @@ impl Desktop {
         }
         self.audio_reset_pending = true;
         self.settlement_complete = false;
+        self.episode += 1;
+        if let Some(race) = &mut self.race {
+            if race.origin.input_source == "mixed" {
+                race.origin = Default::default();
+            }
+        }
+        self.input.clear();
+        self.focus.release();
+        self.pointer = None;
+        self.pause_pointer.press(None);
+        self.pause_keyboard.cancel();
+        self.pause_key = None;
         self.ticks = 0;
         self.race.as_mut().expect("race is loaded").new_record = false;
         if let Some(observer) = &mut self.observer {
@@ -1375,19 +1259,18 @@ impl Desktop {
                 session.advance(sim_ms, &[])?;
                 if let Some(observer) = &mut self.observer {
                     observer.presentation_time(sim_ms);
+                    observer.hud(&session.last, sim_ms);
                 }
             }
-        } else if let Some(sim_ms) = self.clock.accumulate(elapsed_ms) {
-            let edges = self.input.take_edges_through(sim_ms);
-            self.ticks += 1;
-            advance_observed(session, &mut self.observer, sim_ms, &edges)?;
-            if session.last.finished {
-                self.display.stage_finish_event();
-            }
-        } else if self.input.has_pending_edges() || session.has_pending_cancel() {
-            let edges = self.input.take_edges_through(self.clock.sim_ms());
-            let sim_ms = self.clock.sim_ms();
-            advance_observed(session, &mut self.observer, sim_ms, &edges)?;
+        } else {
+            live::drive(
+                session,
+                &mut self.observer,
+                &mut self.clock,
+                &mut self.input,
+                &mut self.ticks,
+                elapsed_ms,
+            )?;
             if session.last.finished {
                 self.display.stage_finish_event();
             }
@@ -1398,19 +1281,20 @@ impl Desktop {
             session.last.reset_kart_action = false;
         }
         let finished_obs = session.last.clone();
-        if let Some(recorder) = self.ghost_recorder.as_mut() {
-            if finished_obs.finished && !self.settlement_complete {
-                self.race.as_mut().expect("race is loaded").new_record = false;
-                self.race
-                    .as_mut()
-                    .expect("race is loaded")
-                    .apply_save_result(recorder.finish_and_save(session));
-            } else if let Err(error) = recorder.arm_before_start(session, &finished_obs) {
+        if finished_obs.finished {
+            if !self.settlement_complete {
+                live::settle(
+                    session,
+                    self.race.as_mut().expect("loaded"),
+                    self.ghost_recorder.as_mut(),
+                    &mut self.observer,
+                );
+                self.settlement_complete = true;
+            }
+        } else if let Some(recorder) = self.ghost_recorder.as_mut() {
+            if let Err(error) = recorder.arm_before_start(session, &finished_obs) {
                 eprintln!("{error}");
             }
-        }
-        if finished_obs.finished {
-            self.settlement_complete = true;
         }
         let obs = finished_obs;
         let render_remainder_ms = if capture {
@@ -1564,6 +1448,11 @@ impl Desktop {
         if update.release_candidate || !advance_clock {
             self.apply_display(update);
         }
+        if self.results_ready() {
+            if let Some(observer) = &mut self.observer {
+                observer.results_ready();
+            }
+        }
         Ok(complete.then_some(Outcome::Finished))
     }
 }
@@ -1595,6 +1484,17 @@ impl ApplicationHandler for Desktop {
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
         if !self.window.as_ref().is_some_and(|window| window.id() == id) {
+            return;
+        }
+        if self.remote.as_ref().is_some_and(Remote::owns_input)
+            && matches!(
+                event,
+                WindowEvent::KeyboardInput { .. }
+                    | WindowEvent::CursorMoved { .. }
+                    | WindowEvent::CursorLeft { .. }
+                    | WindowEvent::MouseInput { .. }
+            )
+        {
             return;
         }
         let result = match event {
@@ -1839,6 +1739,19 @@ impl ApplicationHandler for Desktop {
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         self.poll_loading_events();
+        if self.remote.is_some() || self.handover {
+            match self.pump_channels() {
+                Ok(Some(outcome)) => {
+                    self.close_race(event_loop, outcome);
+                    return;
+                }
+                Err(e) => {
+                    self.stop(event_loop, Err(e));
+                    return;
+                }
+                Ok(None) => {}
+            }
+        }
         if self.screenshot.is_some() {
             if let Some(error) = self.failure.take() {
                 self.stop(event_loop, Err(error));
@@ -1853,7 +1766,11 @@ impl ApplicationHandler for Desktop {
             return;
         }
         if self.display.plan().prompt.is_some() {
-            event_loop.set_control_flow(ControlFlow::Wait);
+            event_loop.set_control_flow(if self.remote.is_some() {
+                ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(20))
+            } else {
+                ControlFlow::Wait
+            });
             return;
         }
         if let Some(window) = self
@@ -1887,7 +1804,11 @@ impl ApplicationHandler for Desktop {
                 now + Duration::from_millis(interval),
             ));
         } else {
-            event_loop.set_control_flow(ControlFlow::Wait);
+            event_loop.set_control_flow(if self.remote.is_some() {
+                ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(20))
+            } else {
+                ControlFlow::Wait
+            });
         }
     }
 }

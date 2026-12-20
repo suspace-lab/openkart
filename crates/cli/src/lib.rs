@@ -68,7 +68,7 @@ pub enum Command {
         #[command(subcommand)]
         command: machine::race::PlayerShare,
     },
-    /// Run a race with read-only events or a shared GPU preview.
+    /// Run a race with events, GPU preview or explicit desktop control.
     #[command(after_help=include_str!("../help/session.zh-CN.md"), mut_arg("screenshot", |a| a.hide(true)),mut_arg("plan",|a|a.hide(true)))]
     Session {
         /// Decimal inherited write descriptor (Unix) or pipe handle (Windows).
@@ -80,6 +80,8 @@ pub enum Command {
         /// Lifecycle only, or lifecycle plus driving samples.
         #[arg(long, value_enum, default_value = "drive", requires = "events_v1")]
         events_scope: session::Scope,
+        #[command(flatten)]
+        channels: session::Channels,
         #[command(flatten)]
         args: RunArgs,
     },
@@ -183,7 +185,7 @@ pub struct RunArgs {
     /// Replay off, best or a .ksv path. Use --records off to disable PB access.
     #[arg(long, value_name = "GHOST")]
     pub ghost: Option<String>,
-    /// Local PB access. Desktop defaults to local. Scripts and captures default to off and allow read-only local access. Preflight never opens PB files.
+    /// Local PB access. Desktop defaults to local, controlled sessions to off. Scripts and captures default to off and allow read-only local access. Preflight never opens PB files.
     #[arg(long, value_enum)]
     pub records: Option<RecordMode>,
     /// Isolate records under this directory instead of OPENKART_GHOST_DIR
@@ -402,6 +404,9 @@ impl Cli {
             {
                 return Err("check cannot use execution options")
             }
+            Some(Command::Session { channels, .. }) if channels.topics().is_err() => {
+                return Err("use unique extra topics and one 1-60 Hz rate per selected hud or wheels topic")
+            }
             Some(Command::Session { args, .. }) if args.screenshot.is_some() => {
                 return Err("session cannot use --screenshot")
             }
@@ -446,12 +451,14 @@ fn dispatch(cli: Cli) -> Result<(), machine::Failure> {
         Some(Command::Session {
             events_v1,
             events_scope,
+            channels,
             preview_v1,
             args,
         }) => session::run(
             events_v1,
             events_scope,
             preview_v1,
+            channels,
             args.headless,
             |outputs| {
                 launch_race(
@@ -698,6 +705,9 @@ fn launch_race(
     })?;
     let mode = ensure_supported_mode(request.mode)?;
     ensure_supported_ghost(&request.ghost)?;
+    if outputs.remote.is_some() {
+        args.records.get_or_insert(RecordMode::Off);
+    }
     let records = records_policy(&args, check, &request.ghost)?;
     if let openkart_runtime::GhostMode::Path(path) = &request.ghost {
         openkart_runtime::host::ghost::GhostPlayback::from_file(path)?;

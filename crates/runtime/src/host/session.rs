@@ -65,6 +65,7 @@ pub struct FrameObservation {
     pub gauge_ratio: f64,
     pub wheel_contact: bool,
     pub slots: [f64; 3],
+    pub small_boost_ready: Option<bool>,
     pub gauge_full: bool,
     /// Simulation revision that produced the full-gauge receipt.
     pub gauge_full_revision: Option<u32>,
@@ -144,6 +145,7 @@ impl Default for FrameObservation {
             gauge_ratio: 0.0,
             wheel_contact: false,
             slots: [-1.0; 3],
+            small_boost_ready: None,
             gauge_full: false,
             gauge_full_revision: None,
             slot_reordered: false,
@@ -729,6 +731,7 @@ fn decode_race_reply_with_feedback(
         gauge_ratio: p[41].clamp(0.0, 1.0),
         wheel_contact: (mask & 1) != 0,
         slots: [p[47], p[48], p[49]],
+        small_boost_ready: Some(mask & (1 << 18) != 0),
         gauge_full: mask & (1 << 22) != 0,
         gauge_full_revision: None,
         slot_reordered: mask & (1 << 20) != 0,
@@ -855,6 +858,41 @@ mod tests {
             (cancel.sequence, cancel.at_ms, cancel.duration_ms),
             (8, 1234, None)
         );
+    }
+
+    #[test]
+    fn countdown_and_instant_boost_follow_the_same_binary_receipt() {
+        use crate::session::{Event, Observer, Topics};
+        let (mut o, mut events) = Observer::with_topics(
+            false,
+            Topics {
+                hud: Some(1),
+                ..Default::default()
+            },
+        );
+        let mut reply = [0.; 120];
+        reply[6..9].copy_from_slice(&[1., 2., 5000.]);
+        for (t, ready) in [(2100., false), (2102., true), (2104., false)] {
+            reply[46 + 5] = t;
+            reply[46 + 6] = if ready { f64::from(1 << 18) } else { 0. };
+            let frame = decode_race_reply(&reply).unwrap();
+            o.hud(&frame, t + 100.);
+        }
+        drop(o);
+        for (t, ready) in [(2100., false), (2102., true), (2104., false)] {
+            let Some(Event::Hud {
+                immediate: true,
+                snapshot,
+                ..
+            }) = events.next()
+            else {
+                panic!()
+            };
+            assert_eq!(snapshot.countdown_start_sim_ms, Some(2100.));
+            assert_eq!(snapshot.go_sim_ms, Some(5100.));
+            assert_eq!(snapshot.countdown_remaining_ms, Some(5000. - t));
+            assert_eq!(snapshot.small_boost_ready, Some(ready));
+        }
     }
 
     #[test]

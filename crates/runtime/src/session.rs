@@ -2,14 +2,19 @@
 use crate::{action, InputEdge, RolloutFrame, RolloutSession};
 use serde::Serialize;
 
+pub(crate) mod live;
 mod observe;
+pub mod remote;
+mod telemetry;
 pub use observe::{Event, Events, Observer, Progress, Terminal, SAMPLE_INTERVAL_MS};
+pub use telemetry::{Edge, Hud, Origin, Settlement, Topics};
 
 pub use openkart_renderer::preview::Preview;
 
 /// Independently requested, process-local outputs for a single race.
 #[derive(Default)]
 pub struct Outputs {
+    pub remote: Option<remote::Remote>,
     pub observer: Option<Observer>,
     pub preview: Option<Preview>,
 }

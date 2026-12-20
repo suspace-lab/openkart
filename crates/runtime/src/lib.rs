@@ -208,6 +208,7 @@ impl PreparedRace {
 }
 
 pub struct Race {
+    origin: session::Origin,
     share_command: Option<String>,
     pack: RacePack,
     visuals: Option<VisualAssets>,
@@ -336,6 +337,8 @@ pub enum Outcome {
 
 #[derive(Debug, Serialize)]
 pub struct Summary {
+    #[serde(flatten)]
+    pub origin: session::Origin,
     pub outcome: Outcome,
     pub track: String,
     pub kart: String,
@@ -770,6 +773,7 @@ impl Race {
                 .map(|equipment| equipment.build.factory_abilities.clone())
                 .unwrap_or_default(),
             garage,
+            ..Default::default()
         };
         let (can_read, can_write, root) = match &pack.records {
             Records::Disabled => (false, false, None),
@@ -928,6 +932,7 @@ impl Race {
         }
         Ok(Self {
             pack,
+            origin: Default::default(),
             share_command: None,
             visuals: Some(VisualAssets {
                 track: VisualAsset::new(
@@ -1120,6 +1125,14 @@ impl Race {
     ) -> Result<Summary, String> {
         let start_slot = self.start_slot();
         let mut session = self.start_headless(start_slot)?;
+        self.origin = session::Origin {
+            host: "headless",
+            input_source: "script",
+            control_used: false,
+        };
+        if let Some(observer) = &mut observer {
+            observer.ready(&self, false);
+        }
         // Scripted driving never submits a personal best.
         let mut outcome = Outcome::TickLimit;
         let mut completed_ticks = 0u32;
@@ -1155,6 +1168,9 @@ impl Race {
             completed_ticks = step + 1;
             sim_ms += f64::from(TICK_MS);
             if session.last.finished {
+                if let Some(observer) = &mut observer {
+                    observer.settle(session::Settlement::new(&self, &session.last, true));
+                }
                 outcome = Outcome::Finished;
                 break;
             }
@@ -1298,6 +1314,7 @@ impl Race {
             obs.lap.saturating_sub(1).min(self.laps)
         };
         Summary {
+            origin: self.origin,
             outcome,
             track: self.ids[0].clone(),
             kart: self.ids[1].clone(),
@@ -1361,6 +1378,7 @@ mod tests {
     #[test]
     fn cli_summary_serializes_best_time_new_record_and_loadout_metadata() {
         let summary = Summary {
+            origin: Default::default(),
             outcome: Outcome::Finished,
             track: "village_R01".into(),
             kart: "dragonSaberX".into(),

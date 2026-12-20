@@ -31,6 +31,11 @@ for scope in ["lifecycle", "drive"]:
     assert end["observationComplete"] and not end["summaryWritten"]
     assert all(e["simMs"] == 0 for e in events)
     assert "missing" not in str(events)
+records=[]
+assert session.watch(sys.argv[1],["--events-scope","lifecycle","--events-extra","edges","--events-extra","wheels","--events-extra","hud","--events-hz","hud=60","--headless","--client","missing"],records.append)==1
+hello=records[0]
+assert [(t["topic"], t["hz"]) for t in hello["topics"]]==[("lifecycle",None),("hud",60),("edges",None),("wheels",20)]
+assert hello["topics"][-1]["stability"]=="experimental"
 assert session.watch(sys.argv[1], ["--unknown-option"], lambda e: None) == 2
 "#,BIN]).output().unwrap();
     assert!(result.status.success(), "{result:?}");
@@ -207,7 +212,7 @@ for broken in [False, True]:
             child.stdout.close()
         out, err = child.communicate(timeout=45)
         records = list(map(json.loads, events))
-    assert [e["type"] for e in records] == ["hello","started","step","end"]
+    assert [e["type"] for e in records] == ["hello","ready","started","step","end"]
     assert all(e["episode"] == e["simMs"] == 0 for e in records)
     step, end = records[-2:]
     assert step["status"]["ticks"] == 0 and step["status"]["truncated"]
@@ -226,4 +231,106 @@ for broken in [False, True]:
         .unwrap();
     assert!(result.status.success(), "{result:?}");
     assert_eq!(fs::read_dir(root).unwrap().count(), 0);
+}
+
+#[test]
+fn reject_invalid_subscriptions_and_channel_dependencies_before_loading() {
+    let tmp = tempfile::tempdir().unwrap();
+    for args in [
+        &["--events-v1", "3", "--events-hz", "hud=20"][..],
+        &[
+            "--events-v1",
+            "3",
+            "--events-extra",
+            "hud",
+            "--events-hz",
+            "hud=0",
+        ],
+        &[
+            "--events-v1",
+            "3",
+            "--events-extra",
+            "edges",
+            "--events-hz",
+            "edges=10",
+        ],
+        &[
+            "--events-v1",
+            "3",
+            "--events-extra",
+            "hud",
+            "--events-hz",
+            "hud=1",
+            "--events-hz",
+            "hud=2",
+        ],
+        &[
+            "--events-v1",
+            "3",
+            "--events-extra",
+            "wheels",
+            "--events-hz",
+            "wheels=61",
+        ],
+        &["--events-v1", "3", "--events-extra", "future"],
+        &["--events-v1", "3", "--input-v1", "4"],
+        &["--preview-v1", "3", "--control-v1", "4"],
+        &["--events-v1", "3", "--control-v1", "4", "--headless"],
+    ] {
+        let r = Command::new(BIN)
+            .env("OPENKART_GHOST_DIR", tmp.path().join("records"))
+            .current_dir(tmp.path())
+            .arg("session")
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(r.status.code(), Some(2), "{args:?} {r:?}");
+    }
+    for topic in ["hud", "edges", "wheels", "control", "input"] {
+        let schema = format!("openkart.{topic}/1");
+        let r = Command::new(BIN)
+            .env("OPENKART_GHOST_DIR", tmp.path().join("records"))
+            .current_dir(tmp.path())
+            .args(["schema", "--protocol", &schema, "--json"])
+            .output()
+            .unwrap();
+        assert!(r.status.success());
+        let v: serde_json::Value = serde_json::from_slice(&r.stdout).unwrap();
+        assert_eq!(v["schema"], schema);
+        assert!(v["stability"].is_string());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn duplex_endpoint_binding_is_explicit_and_defaults_records_off() {
+    let tmp = tempfile::tempdir().unwrap();
+    let result=Command::new("python3").current_dir(tmp.path())
+        .env("OPENKART_GHOST_DIR",tmp.path().join("records"))
+        .env("OPENKART_CONFIG",tmp.path().join("config.yaml"))
+        .args(["-B","-c",r#"
+import json, os, socket, subprocess, sys
+a,control=socket.socketpair()
+b,inp=socket.socketpair()
+r,w=os.pipe()
+alias=os.dup(control.fileno())
+for fd in [alias, w, inp.fileno()]:
+    child=subprocess.run([sys.argv[1],"session","--events-v1",str(w),"--control-v1",str(control.fileno()),"--input-v1",str(fd),"--client","missing","--ghost","best"],
+        capture_output=True, pass_fds=(control.fileno(),fd,w),timeout=10)
+    assert child.returncode==1, child
+    assert (b"separate dedicated" if fd!=inp.fileno() else b"requires --records local") in child.stderr,child
+control.close()
+inp.close()
+os.close(alias)
+os.close(w)
+events=[json.loads(line) for line in os.fdopen(r)]
+assert [e["type"] for e in events]==["hello","end"]
+assert events[0]["control"] and events[0]["input"]
+for sock,topic in [(a,"control"),(b,"input")]:
+    hello=json.loads(sock.makefile("rb").readline())
+    assert hello["launchId"]==events[0]["launchId"]
+    assert hello["schema"]=="openkart."+topic+"/1"
+"#,BIN]).output().unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert!(!tmp.path().join("records").exists());
 }

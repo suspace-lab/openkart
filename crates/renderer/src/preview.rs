@@ -51,6 +51,10 @@ mod pool {
             })
         }
 
+        pub fn generation(&self) -> u64 {
+            self.generation
+        }
+
         pub fn unavailable(&self) -> bool {
             self.failed.load(Ordering::Acquire)
         }
@@ -250,6 +254,9 @@ pub use pool::Preview;
 pub enum Preview {}
 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 impl Preview {
+    pub fn generation(&self) -> u64 {
+        0
+    }
     pub fn connect(_: &str) -> Result<Self, String> {
         Err("shared preview unavailable on this platform".into())
     }

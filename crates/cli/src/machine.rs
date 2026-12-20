@@ -350,6 +350,8 @@ fn schema(name: Option<&str>) -> Result<Value, Failure> {
                 | "at_ms"
                 | "rider"
                 | "events_v1"
+                | "control_v1"
+                | "input_v1"
                 | "width"
                 | "height"
                 | "laps"
@@ -377,7 +379,8 @@ fn schema(name: Option<&str>) -> Result<Value, Failure> {
             field["conflictsWith"] = json!(conflicts);
         }
         let requires = match id {
-            "events_scope" => Some("--events-v1"),
+            "events_scope" | "events_extra" | "events_hz" | "control_v1" => Some("--events-v1"),
+            "input_v1" => Some("--control-v1"),
             "tier" => Some("--tunes"),
             "points" => Some("--skills"),
             "ticks" if matches!(path, "run" | "session") => Some("--headless"),
@@ -389,6 +392,9 @@ fn schema(name: Option<&str>) -> Result<Value, Failure> {
         if id == "records" {
             field["default"] = json!(if path == "check" { "off" } else { "local" });
             field["scriptDefault"] = json!("off");
+            if path == "session" {
+                field["controlledDefault"] = json!("off");
+            }
         }
         if id == "mode" {
             field["enum"] = json!(crate::RaceMode::SUPPORTED)
@@ -483,6 +489,9 @@ fn schema(name: Option<&str>) -> Result<Value, Failure> {
     } else if path == "session" {
         result["eventStream"] = crate::session::contract();
         result["preview"] = crate::session::preview_contract();
+        for name in ["control", "input", "hud", "edges", "wheels"] {
+            result[name] = crate::session::protocol(&format!("openkart.{name}/1")).unwrap();
+        }
         result["atLeastOne"] = json!(["--events-v1", "--preview-v1"]);
         result["needsPack"] = json!(true);
     } else if path == "config.set" {

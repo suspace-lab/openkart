@@ -8,7 +8,7 @@ race or a deterministic headless run.
 ## Synopsis
 
 ```text
-openkart [--config <PATH>] session [--events-v1 <PIPE> [--events-scope lifecycle|drive]] [--preview-v1 <ENDPOINT>] [OPTIONS]
+openkart [--config <PATH>] session [--events-v1 <PIPE> [--events-scope lifecycle|drive] [--events-extra <TOPIC>]... [--events-hz <TOPIC=N>]... [--control-v1 <ENDPOINT> [--input-v1 <ENDPOINT>]]] [--preview-v1 <ENDPOINT>] [OPTIONS]
 openkart [--config <PATH>] run [OPTIONS]
 openkart [--config <PATH>] [OPTIONS]                  # shorthand for `run`
 openkart [--config <PATH>] list <tracks|karts|characters|skid-marks|exhausts|tail-lights|wraps|equipment> [OPTIONS]
@@ -50,6 +50,8 @@ openkart --version
 
 A session needs an [event pipe](session.md), a [GPU preview endpoint](preview.md)
 or both. The preview requires a window. Each output uses its own transport.
+Desktop control requires events and defaults records to `off`. External
+driving requires control. See [session channels](session.md#desktop-control-and-input).
 Session accepts the same race options as `run` except `--screenshot` and `--plan`.
 `check` rejects `--headless`, `--ticks` and `--screenshot`. It predicts
 PB eligibility by race rules without opening local records.
@@ -316,7 +318,7 @@ openkart run --headless --ticks 300 --track YOUR_TRACK
 | `--speed <GRADE>` | `auto`, `standard`, `s0`, `s1`, `s2`, `s3`, `s4`, `s5`, `infinite`, `s8`, `rookie`, `beginner`, `l3`, `l2`, `l1`, `pro` (case-insensitive) | Config `defaults.speed`, else `standard` for modern packs or `l1` for classic packs | Speed grade. Modern packs expose `standard`, `s0`–`s5`, `infinite`, `s8` (`cn` channel); classic packs expose `rookie`, `beginner`, `l3`, `l2`, `l1`, `pro` (region-aware: `kr-retro` for Korean packs, `cn-retro` otherwise; P872 selectors `beginner`, `l3`, `l2`, `l1` can use a local stock table). |
 | `--mode <MODE>` | `time-attack`, `infinite-boost` (case-insensitive; `speed-solo`, `speed-team`, `item-solo`, `item-team`, RP, and item/bokbulbok modes are currently rejected as unimplemented) | Config `defaults.mode`, else `time-attack` | Race mode. |
 | `--ghost <VALUE>` | `off`, `best`, or a KSV path | Config `defaults.ghost`, else `off` | Selects playback. `off` still permits eligible local PB reads and writes. `best` requires local access. An explicit KSV challenge reads only the supplied replay and never saves a PB. |
-| `--records` | `local` or `off` | Desktop run and session use `local`. Headless and screenshot use `off`. | `off` skips all local PB access and rejects `--ghost best`. Scripts and captures can explicitly opt into read-only `local` access. |
+| `--records` | `local` or `off` | Desktop run and observer sessions use `local`. Control, headless and screenshot use `off`. | `off` skips all local PB access and rejects `--ghost best`. Scripts and captures can explicitly opt into read-only `local` access. |
 | `--records-dir <DIR>` | Directory | `OPENKART_GHOST_DIR`, then the user ghost directory | Explicit storage root. Does not enable records by itself. |
 | `--controls <PROFILE>` | Named profile from `controls.profiles` | Config `controls.active`, else `default` | Select a control profile for this run. |
 | `--rider-color <ID>` | Non-negative integer color ID | profile `riderColor` | Override the rider's palette color for this run. Unlike `colorId`, this does not recolor the kart. |

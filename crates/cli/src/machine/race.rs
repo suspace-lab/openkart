@@ -354,6 +354,7 @@ fn consume(
             target.clone(),
             move |_| Ok(race),
             openkart_runtime::session::Outputs {
+                remote: None,
                 observer: Some(observer),
                 preview: None,
             },

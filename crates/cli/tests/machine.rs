@@ -272,6 +272,14 @@ fn windows_usage_retains_subcommands() {
             .contains(&format!("Usage: openkart.exe {path}")));
     }
     assert!(help.contains("Usage: openkart.exe session"));
+    for flag in [
+        "--events-extra",
+        "--events-hz",
+        "--control-v1",
+        "--input-v1",
+    ] {
+        assert!(help.contains(flag));
+    }
     assert!(normalized_usage(&help).contains("Usage: openkart session"));
 }
 

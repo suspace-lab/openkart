@@ -126,6 +126,12 @@ pub(super) fn describe(path: &str, result: &mut Value) {
             "openkart.cli-command/1",
             "openkart.protocol/1",
             "openkart.session/1",
+            "openkart.drive/1",
+            "openkart.control/1",
+            "openkart.input/1",
+            "openkart.hud/1",
+            "openkart.edges/1",
+            "openkart.wheels/1",
             "openkart.preview/1"
         ]);
         return;
@@ -282,6 +288,9 @@ fn pack_command(path: &str, result: &mut Value) {
 }
 
 pub(super) fn protocol(p: &str) -> Result<Value, super::Failure> {
+    if let Some(spec) = crate::session::protocol(p) {
+        return Ok(spec);
+    }
     if p == openkart_runtime::session::SCHEMA {
         return Ok(
             json!({"schema":"openkart.protocol/1","protocol":p,"definition":crate::session::contract()}),

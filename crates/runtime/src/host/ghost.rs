@@ -97,6 +97,9 @@ pub struct CompetitionIdentity {
 #[derive(Clone, Debug, Default, PartialEq, serde::Deserialize, serde::Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct RecordMetadata {
+    pub host: Option<String>,
+    pub input_source: Option<String>,
+    pub control_used: Option<bool>,
     pub kart: String,
     pub player_name: String,
     pub kart_item_id: Option<u16>,
@@ -1209,6 +1212,7 @@ impl GhostSampler {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct SavedBest {
+    pub record_written: bool,
     pub path: PathBuf,
     pub best_time_ms: i64,
     pub samples: usize,
@@ -1245,6 +1249,14 @@ impl BestRecorder {
     pub(crate) fn with_start_slot(mut self, start_slot: u8) -> Self {
         self.start_slot = start_slot;
         self
+    }
+
+    pub(crate) fn set_origin(&mut self, origin: crate::session::Origin) {
+        if let Some(m) = &mut self.competition.record_metadata {
+            m.host = Some(origin.host.into());
+            m.input_source = Some(origin.input_source.into());
+            m.control_used = Some(origin.control_used);
+        }
     }
 
     pub fn is_recording(&self) -> bool {
@@ -1407,6 +1419,7 @@ impl BestRecorder {
             }
         };
         Ok(SavedBest {
+            record_written,
             path,
             best_time_ms: i64::from(best.best_time_ms),
             metadata: best.metadata,
