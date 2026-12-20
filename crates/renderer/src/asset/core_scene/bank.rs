@@ -288,16 +288,19 @@ pub(crate) struct Bank {
     pub(crate) presentation: crate::presentation_state::PresentationTree,
     base: Vec<f64>,
     visibility: Vec<Option<Controller>>,
-    materials: Vec<Option<MaterialClock>>,
+    // Most nodes have no animated material or morph. Keep indices aligned
+    // with authored nodes, but allocate the large clocks only when present.
+    // Cloning an event bank still deep-copies all clock and morph history.
+    materials: Vec<Option<Box<MaterialClock>>>,
     groups: Vec<usize>,
     group_values: Vec<[f64; 32]>,
-    morphs: Vec<Option<MorphClock>>,
+    morphs: Vec<Option<Box<MorphClock>>>,
     pub(crate) controllers: usize,
 }
 impl Bank {
     pub(crate) fn new(g: &AssetGraph, nodes: &[Node]) -> R<Self> {
         let mut bank = Self {
-            parents: vec![],
+            parents: Vec::with_capacity(nodes.len()),
             names: nodes
                 .iter()
                 .map(|node| node.source.name().to_owned())
@@ -305,12 +308,12 @@ impl Bank {
             presentation: crate::presentation_state::PresentationTree::new(
                 nodes.iter().map(|node| node.parent).collect(),
             ),
-            base: vec![],
-            visibility: vec![],
-            materials: vec![],
-            groups: vec![],
+            base: Vec::with_capacity(nodes.len()),
+            visibility: Vec::with_capacity(nodes.len()),
+            materials: Vec::with_capacity(nodes.len()),
+            groups: Vec::with_capacity(nodes.len()),
             group_values: vec![],
-            morphs: vec![],
+            morphs: Vec::with_capacity(nodes.len()),
             controllers: 0,
         };
         let mut groups = BTreeMap::<String, usize>::new();
@@ -399,7 +402,7 @@ impl Bank {
                 usize::MAX
             };
             bank.groups.push(group);
-            bank.materials.push(material);
+            bank.materials.push(material.map(Box::new));
             let morph = if flags & 2 != 0 {
                 let (vertices, normals, indices) = geometry_data(g, node.source)?;
                 let geometry = Geometry {
@@ -422,7 +425,7 @@ impl Bank {
             } else {
                 None
             };
-            bank.morphs.push(morph);
+            bank.morphs.push(morph.map(Box::new));
         }
         if bank.controllers > 16384
             || bank.materials.iter().filter(|v| v.is_some()).count() > 4096
@@ -695,6 +698,28 @@ mod tests {
     use super::*;
     use bevy::ecs::system::SystemState;
     #[test]
+    fn release_only_retires_the_selected_scene_after_its_last_lease() {
+        use super::super::{release_bank, Banks};
+        let mut world = World::new();
+        let owner = create(&mut world, fixture());
+        let entity = owner.entity;
+        let sibling = create(&mut world, fixture());
+        let other = sibling.entity;
+        world.init_resource::<Banks>();
+        world.resource_mut::<Banks>().insert(1, 10, owner.clone());
+        world.resource_mut::<Banks>().insert(2, 10, sibling);
+        release_bank(&mut world, 1, 10);
+        assert!(world.resource::<Banks>().get(1, 10).is_none());
+        assert!(world.get::<BankState>(entity).is_some());
+        drop(owner);
+        drain_retired(&mut world);
+        assert!(world.get::<BankState>(entity).is_none());
+        assert!(world.get::<BankState>(other).is_some());
+        release_bank(&mut world, 2, 10);
+        assert!(world.get::<BankState>(other).is_none());
+    }
+
+    #[test]
     fn diagnostics_do_not_retire_pending_owners() {
         let mut world = World::new();
         let owner = create(&mut world, fixture());
@@ -741,12 +766,12 @@ mod tests {
             names: vec!["root".into()],
             base: vec![1.],
             visibility: vec![Some(controller)],
-            materials: vec![Some(MaterialClock {
+            materials: vec![Some(Box::new(MaterialClock {
                 controllers,
                 colors: None,
                 values: [0.; 32],
                 mask,
-            })],
+            }))],
             groups: vec![0],
             group_values: vec![[0.; 32]],
             morphs: vec![None],

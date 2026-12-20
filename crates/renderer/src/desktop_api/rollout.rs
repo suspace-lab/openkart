@@ -34,6 +34,8 @@ impl HeadlessRaceHost {
         if let Some(scene) = static_scene {
             // Static geometry has already been admitted to the physics and
             // route owners. No scene sampling occurs on this path.
+            let session = self.world.resource::<crate::simulation::Owner>().generation;
+            crate::asset_core_scene::release_bank(&mut self.world, session, scene);
             openkart_simulation::app_runtime::scenes::dispose(&mut self.world, scene);
             self.solo = Some(Box::new(life::orchestrator::native_phase::SoloAccess::new(
                 &mut self.world,

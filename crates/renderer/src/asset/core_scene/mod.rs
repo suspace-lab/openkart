@@ -33,6 +33,13 @@ pub(crate) fn shared_bank(world: &World, session: u32, scene: u32) -> Option<ban
         .get_resource::<Banks>()
         .and_then(|banks| banks.get(session, scene))
 }
+pub(crate) fn release_bank(world: &mut World, session: u32, scene: u32) {
+    if let Some(mut banks) = world.get_resource_mut::<Banks>() {
+        banks.0.remove(&(session, scene));
+    }
+    bank::drain_retired(world);
+}
+
 pub fn clear(world: &mut World, session: u32) {
     if let Some(mut banks) = world.get_resource_mut::<Banks>() {
         banks.0.retain(|(owner, _), _| *owner != session);
@@ -1442,10 +1449,7 @@ pub fn access(
 ) -> Result<Vec<f64>, RuntimeError> {
     crate::simulation::validate(world, session)?;
     if op == 15 {
-        if let Some(mut banks) = world.get_resource_mut::<Banks>() {
-            banks.0.remove(&(session, scene));
-        }
-        bank::drain_retired(world);
+        release_bank(world, session, scene);
         return Ok(vec![]);
     }
     let bank = shared_bank(world, session, scene);
