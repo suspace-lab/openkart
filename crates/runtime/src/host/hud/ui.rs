@@ -205,7 +205,11 @@ fn resolve_hud_groups(
     Ok(groups)
 }
 
+mod opening;
+pub(super) use opening::OpeningWindows;
+
 fn vehicle_document(
+    windows: &[Value],
     client: &mut Client<'_>,
     pack: &str,
     modern_layout: bool,
@@ -220,6 +224,18 @@ fn vehicle_document(
         pack,
         |paths| {
             let mut loaded = load_bml_xml(client, paths)?;
+            if !windows.is_empty() {
+                if let Some((_, root)) = &mut loaded {
+                    if let Some(screen) =
+                        openkart_native_ui::host_tree::find_xml_mut(root, "ScreenUI")
+                    {
+                        screen["children"]
+                            .as_array_mut()
+                            .ok_or("Invalid ScreenUI")?
+                            .extend_from_slice(windows);
+                    }
+                }
+            }
             if let (Some((path, root)), Some([background, face])) = (&mut loaded, nine_faces) {
                 if Some(path.as_str()) == tachometer {
                     use openkart_native_ui::host_tree::{find_xml_mut, set_xml_attr};
@@ -308,7 +324,9 @@ fn build_ui_hud(
         VehicleHudArt::default()
     };
     let slot_item_ids = available_slot_items(client)?;
+    let (windows, mut opening) = OpeningWindows::load(client, vehicle.opening_tunes)?;
     let mut doc = vehicle_document(
+        &windows,
         client,
         &pack,
         modern_layout,
@@ -341,6 +359,10 @@ fn build_ui_hud(
         eprintln!("{pack}: {error}");
     }
 
+    if !windows.is_empty() {
+        opening.bind(&mut doc.source, &fonts)?;
+        doc.roots.push("gui_/windowTemplate".into());
+    }
     let uploaded_images = &mut build.images;
     let mut assets_map = serde_json::Map::new();
     for image in &doc.images {
@@ -566,6 +588,7 @@ fn build_ui_hud(
         panels,
         dashboard_source,
         dashboard_clock: None,
+        opening,
         node_values: Default::default(),
         manual_dual_boost: vehicle.manual_dual_boost,
         tree_id,
@@ -850,6 +873,7 @@ impl UiHud {
         // Later writes keep their original precedence within the frame.
         let pending = &mut self.node_values.pending_attrs;
         pending.clear();
+        self.opening.update(obs, &self.layout, pending)?;
         for patch in plan.patches {
             pending.insert((patch.node, patch.attribute_name()), patch.value);
         }
@@ -1824,6 +1848,7 @@ fn vehicle_dashboard_templates_bind_and_advance() {
     for folder in ["ht", "nine", "dual", "v1", "xun"] {
         let path = format!("gui_/tachometer/{folder}/tacho.bml");
         let doc = vehicle_document(
+            &[],
             &mut client,
             &pack,
             true,
@@ -1910,6 +1935,7 @@ fn p2626_binds_rank_only_for_a_roster_with_authored_glyph_cells() {
     for ghost_count in [0, 1, 8] {
         let roster = ghost_count != 0;
         let doc = vehicle_document(
+            &[],
             &mut client,
             "p2626",
             true,
@@ -1957,6 +1983,7 @@ fn p2626_retains_minimap_decorations_and_localizes_tab_from_the_pack() {
     let path = std::env::var("OPENKART_TEST_P2626_DATA").unwrap();
     let mut client = Client::open(std::path::Path::new(&path)).unwrap();
     let mut doc = vehicle_document(
+        &[],
         &mut client,
         "p2626",
         true,

@@ -10,13 +10,13 @@ pub struct Row {
 }
 
 impl Row {
-    fn target(self, index: usize) -> [f64; 2] {
+    fn target(self, index: usize, step: f64) -> [f64; 2] {
         let [x, y] = if self.sliding_window {
             self.template_origin
         } else {
             [110., 445.]
         };
-        [x + index as f64 * 20., y - index as f64 * 28.]
+        [x + index as f64 * 20., y - index as f64 * step]
     }
 }
 
@@ -42,6 +42,50 @@ impl EnchantIntro {
         rows: &[Row],
         time_ms: f64,
         anchor: Option<f64>,
+    ) -> Result<Vec<DrawRow>, &'static str> {
+        self.plan_rows(generation, rows, time_ms, anchor, 28.)
+    }
+
+    /// Slide from fully offscreen, tracking the right edge so a window
+    /// authored at x=0 still travels its full width.
+    pub fn plan_p3563(
+        &mut self,
+        generation: u32,
+        count: usize,
+        rect: [f64; 4],
+        canvas: [f64; 2],
+        time_ms: f64,
+        anchor: Option<f64>,
+    ) -> Result<Vec<DrawRow>, &'static str> {
+        let [_, top, right, _] = rect;
+        let row = Row {
+            template_origin: [
+                right + (canvas[0] - 1024.) / 2.,
+                top + (canvas[1] - 768.) / 2.,
+            ],
+            sliding_window: true,
+        };
+        let mut draws = self.plan_rows(
+            generation,
+            &[row; 10][..count.min(10)],
+            time_ms,
+            anchor,
+            38.,
+        )?;
+        for draw in &mut draws {
+            draw.offset[0] += row.template_origin[0] - right;
+            draw.offset[1] += row.template_origin[1] - top;
+        }
+        Ok(draws)
+    }
+
+    fn plan_rows(
+        &mut self,
+        generation: u32,
+        rows: &[Row],
+        time_ms: f64,
+        anchor: Option<f64>,
+        step: f64,
     ) -> Result<Vec<DrawRow>, &'static str> {
         if !time_ms.is_finite()
             || anchor.is_some_and(|time| !time.is_finite())
@@ -75,7 +119,7 @@ impl EnchantIntro {
         if let Some(elapsed) = elapsed.filter(|&elapsed| self.last_elapsed != Some(elapsed)) {
             if self.last_elapsed.is_none() || self.positions.iter().any(Option::is_some) {
                 for (index, (row, position)) in rows.iter().zip(&mut self.positions).enumerate() {
-                    let [x, _] = row.target(index);
+                    let [x, _] = row.target(index, step);
                     let previous = position.unwrap_or(0.);
                     if elapsed < COUNTDOWN_MS {
                         let next = previous + x * elapsed / 1000.;
@@ -96,7 +140,7 @@ impl EnchantIntro {
             .map(|(index, (row, position))| {
                 let [x, y] = row.template_origin;
                 DrawRow {
-                    offset: [position.unwrap_or(0.) - x, row.target(index)[1] - y],
+                    offset: [position.unwrap_or(0.) - x, row.target(index, step)[1] - y],
                     visible: position.is_some(),
                 }
             })
@@ -107,6 +151,30 @@ impl EnchantIntro {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opening_windows_use_canvas_and_own_clock() {
+        let mut intro = EnchantIntro::default();
+        let mut plan = |n, time| {
+            intro
+                .plan_p3563(1, n, [0., 10., 100., 30.], [1124., 808.], time, Some(500.))
+                .unwrap()
+        };
+        assert!(plan(0, 500.).is_empty());
+        assert!(!plan(12, 499.)[0].visible);
+        let start = plan(12, 500.);
+        assert_eq!(start.len(), 10);
+        assert_eq!(start[0].offset, [-100., 20.]);
+        let settled = plan(12, 1500.);
+        assert_eq!(settled[0].offset, [50., 20.]);
+        assert_eq!(settled[1].offset, [70., -18.]);
+        assert_eq!(settled, plan(12, 3500.));
+        let leaving = plan(12, 4000.);
+        assert_eq!(leaving[0].offset, [-25., 20.]);
+        assert_eq!(leaving, plan(12, 4000.));
+        assert!(plan(12, 4500.).iter().all(|row| !row.visible));
+        assert_eq!(plan(12, 500.), start);
+    }
 
     #[test]
     fn enchant_rows_keep_authored_steps_and_repeated_frames_are_idempotent() {

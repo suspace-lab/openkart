@@ -42,6 +42,8 @@ pub struct BootstrappedRace {
     pub driver_options: DriverActorOptions,
     pub vehicle_presentation: Value,
     pub engine_grade: u16,
+    pub opening_tunes: Vec<u16>,
+    pub opening_particle: Option<String>,
     pub driving_grade: u16,
     pub normal_booster_ms: f64,
     pub charger_ms: f64,
@@ -3216,7 +3218,50 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
         || map_item_count > 0;
     let (pet, flying_pet) = race_pet_models(equipment);
 
+    // Stock abilities affect physics but do not establish a player socket.
+    let selected = equipment.filter(|_| client.is_p3563());
+    let opening_tunes = selected
+        .filter(|row| row.player_enchant)
+        .map(|row| row.build.factory_abilities.clone())
+        .unwrap_or_default();
+    let opening_particle = match grade as u16 {
+        9 => {
+            let tier = selected
+                .and_then(|row| row.build.xun_progression.as_ref())
+                .and_then(|p| match p.selection.level {
+                    1..=2 => Some("1~2"),
+                    3..=4 => Some("3~4"),
+                    5 => Some("5"),
+                    _ => None,
+                });
+            tier.map(|key| {
+                // Localized stems identify the upgrade band by its numeric range.
+                let mut paths = client
+                    .entries_with_prefix("effect/enchant/")?
+                    .into_iter()
+                    .filter(|path| {
+                        path.ends_with(".1s")
+                            && path
+                                .trim_end_matches(".1s")
+                                .chars()
+                                .filter(|c| c.is_ascii_digit() || *c == '~')
+                                .collect::<String>()
+                                == key
+                    });
+                let path = paths.next().ok_or("Missing upgrade particle scene")?;
+                if paths.next().is_some() {
+                    return Err("Ambiguous upgrade particle scene".to_string());
+                }
+                Ok(path)
+            })
+            .transpose()?
+        }
+        0..=8 if !opening_tunes.is_empty() => Some("effect/enchant/enchant.1s".into()),
+        _ => None,
+    };
     Ok(BootstrappedRace {
+        opening_tunes,
+        opening_particle,
         session,
         race,
         spawn_position,
