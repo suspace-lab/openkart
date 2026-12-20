@@ -209,6 +209,11 @@ fn errors_are_structured_even_before_dispatch() {
 fn file_leaf_flags_effects_and_bilingual_help_match_the_parser() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
+    let binary = Path::new(env!("CARGO_BIN_EXE_openkart"));
+    let usage = format!(
+        "Usage: {} api",
+        binary.file_name().unwrap().to_string_lossy()
+    );
     for (name, flags, reads, writes) in [
         ("config.read", "--config", "config", ""),
         (
@@ -241,7 +246,7 @@ fn file_leaf_flags_effects_and_bilingual_help_match_the_parser() {
         let leaf = invoke(root, &["schema", "--command", &path], 0);
         let mut args: Vec<_> = path.split('.').collect();
         args.push("--help");
-        let help = Command::new(env!("CARGO_BIN_EXE_openkart"))
+        let help = Command::new(binary)
             .current_dir(root)
             .env("OPENKART_GHOST_DIR", root.join("records"))
             .args(&args)
@@ -249,7 +254,8 @@ fn file_leaf_flags_effects_and_bilingual_help_match_the_parser() {
             .unwrap();
         assert!(help.status.success() && help.stderr.is_empty());
         let text = String::from_utf8(help.stdout).unwrap();
-        assert!(text.contains("Usage: openkart api") && text.contains("离线机器接口"));
+        assert!(text.contains(&usage), "{text}");
+        assert!(text.contains("离线机器接口"), "{text}");
         args.push("--json");
         assert_eq!(leaf, invoke(root, &args, 0));
         assert_eq!(leaf["needsPack"], false);
