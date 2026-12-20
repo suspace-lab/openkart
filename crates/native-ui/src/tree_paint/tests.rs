@@ -155,6 +155,35 @@ mod retained_paint_tests {
     }
 
     #[test]
+    fn full_raster_cache_keeps_both_hits_and_new_responses_for_the_current_frame() {
+        let mut world = World::new();
+        let source = json!({"root":1,"nodes":[
+            {"id":1,"kind":"Container","attrs":[["windowRect","fullscreen"]],"children":[2],"meta":{}},
+            {"id":2,"kind":"Label","attrs":[["windowRect","0 0 100 60"],["multiLine","true"],
+                ["literalText","true"],["text","A\nB\nC"]],"children":[],
+                "meta":{"displayText":"A\nB\nC","font":{"height":12,"advances":{"A":7,"B":7,"C":7}}}}
+        ]});
+        let handle = crate::tree::create(&mut world, &source.to_string()).unwrap();
+        let frame =
+            |world: &mut World| advance(world, handle, 1., &FRAME, &[0; 3], &[]).unwrap()[2];
+        assert_eq!(frame(&mut world), 3.);
+        let rows: Vec<Value> = serde_json::from_str(&requests(&world, handle).unwrap()).unwrap();
+        {
+            // All cold entries sort after the three live raster keys.
+            let cache = &mut get_mut(&mut world, handle).unwrap().paint.cache;
+            cache.insert(rows[0]["key"].as_str().unwrap().into(), Arc::default());
+            for i in 1..1024 {
+                cache.insert(format!("~cold{i}"), Arc::default());
+            }
+        }
+        assert_eq!(frame(&mut world), 2.);
+        let replies = json!([{"key":rows[1]["key"]},{"key":rows[2]["key"]}]);
+        resolve(&mut world, handle, &replies.to_string(), &[], &[]).unwrap();
+        assert_eq!(frame(&mut world), 0.);
+        assert_eq!(get(&world, handle).unwrap().paint.cache.len(), 1024);
+    }
+
+    #[test]
     fn authored_inventory_label_measures_and_draws_multiline_tooltip_text() {
         let mut world = World::new();
         let source = json!({"root":1,"nodes":[

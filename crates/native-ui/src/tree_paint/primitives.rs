@@ -307,7 +307,7 @@ impl PaintState {
     }
 
     pub(super) fn request(&mut self, key: String, value: Value, out: &mut Vec<Batch>) {
-        if let Some(blocks) = self.cache.get(&key) {
+        if let Some(blocks) = self.raster_blocks(&key) {
             for b in blocks.iter() {
                 add_batch(out, b.image, b.premultiplied, b.depth, &b.bytes)
             }
