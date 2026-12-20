@@ -12,6 +12,9 @@ struct AcceptedRevision {
 }
 pub(super) struct UploadCache {
     rows: BTreeMap<(usize, u8), Vec<u8>>,
+    touched: BTreeMap<(usize, u8), u64>,
+    order: BTreeMap<u64, (usize, u8)>,
+    clock: u64,
     revisions: BTreeMap<(usize, u8), AcceptedRevision>,
     bytes: usize,
     byte_limit: usize,
@@ -21,6 +24,9 @@ impl Default for UploadCache {
     fn default() -> Self {
         Self {
             rows: BTreeMap::new(),
+            touched: BTreeMap::new(),
+            order: BTreeMap::new(),
+            clock: 0,
             revisions: BTreeMap::new(),
             bytes: 0,
             byte_limit: BYTE_LIMIT,
@@ -29,6 +35,13 @@ impl Default for UploadCache {
     }
 }
 impl UploadCache {
+    fn touch(&mut self, key: (usize, u8)) {
+        self.clock += 1;
+        if let Some(previous) = self.touched.insert(key, self.clock) {
+            self.order.remove(&previous);
+        }
+        self.order.insert(self.clock, key);
+    }
     fn eligible_len(&self, bytes: usize, capacity: u64) -> bool {
         bytes != 0
             && bytes % 4 == 0
@@ -43,7 +56,7 @@ impl UploadCache {
     /// must retain original geometry capacity checks before this pure fastpath.
     /// A saturated/unknown column stamp always uses the exact-byte fallback.
     pub(super) fn matches_revision(
-        &self,
+        &mut self,
         geometry: usize,
         kind: u8,
         columns: [Option<u64>; 2],
@@ -64,6 +77,9 @@ impl UploadCache {
                 });
         #[cfg(feature = "diagnostics")]
         crate::diagnostics::upload_revision_lookup(kind, hit);
+        if hit {
+            self.touch((geometry, kind));
+        }
         hit
     }
     /// Commit only after the original queue write returned or the exact-byte
@@ -93,7 +109,13 @@ impl UploadCache {
             );
         }
     }
-    pub(super) fn matches(&self, geometry: usize, kind: u8, input: &[u8], capacity: u64) -> bool {
+    pub(super) fn matches(
+        &mut self,
+        geometry: usize,
+        kind: u8,
+        input: &[u8],
+        capacity: u64,
+    ) -> bool {
         let hit = self.eligible(input, capacity)
             && self
                 .rows
@@ -101,6 +123,9 @@ impl UploadCache {
                 .is_some_and(|old| old == input);
         #[cfg(feature = "diagnostics")]
         crate::diagnostics::upload_byte_fallback(kind, hit);
+        if hit {
+            self.touch((geometry, kind));
+        }
         hit
     }
     /// Call only after the original queue write returned. A later geometry
@@ -112,6 +137,9 @@ impl UploadCache {
         }
         let key = (geometry, kind);
         self.revisions.remove(&key);
+        if let Some(stamp) = self.touched.remove(&key) {
+            self.order.remove(&stamp);
+        }
         let mut old = self.rows.remove(&key).unwrap_or_default();
         self.bytes -= old.capacity();
         // Even an uncacheable accepted write invalidates an older cached prefix.
@@ -125,15 +153,17 @@ impl UploadCache {
         if old.capacity() > self.byte_limit {
             return;
         }
-        if old.capacity() > self.byte_limit - self.bytes || self.rows.len() >= self.row_limit {
-            self.rows.clear();
-            self.revisions.clear();
-            self.bytes = 0;
+        while old.capacity() > self.byte_limit - self.bytes || self.rows.len() >= self.row_limit {
+            let (_, id) = self.order.pop_first().unwrap();
+            self.bytes -= self.rows.remove(&id).unwrap().capacity();
+            self.revisions.remove(&id);
+            self.touched.remove(&id);
         }
         old.clear();
         old.extend_from_slice(input);
         self.bytes += old.capacity();
         self.rows.insert(key, old);
+        self.touch(key);
     }
 }
 
@@ -244,16 +274,16 @@ mod tests {
         }
         assert!(!cache.matches_revision(0, 2, version, 8, 32));
         assert!(cache.matches_revision(2, 2, version, 8, 32));
-        assert_eq!(cache.revisions.len(), 1);
+        assert_eq!(cache.revisions.len(), 2);
         cache.accept_revision(2, 2, [None, Some(0)], 8, 32);
         assert!(!cache.matches_revision(2, 2, version, 8, 32));
         assert!(cache.matches(2, 2, &[2; 8], 32));
         cache.accept_revision(2, 2, version, 8, 32);
         cache.accept(2, 2, &[5; 20], 32);
         assert!(!cache.matches_revision(2, 2, version, 8, 32));
-        assert!(cache.revisions.is_empty());
+        assert!(cache.matches_revision(1, 2, version, 8, 32));
         // Device/buffer owner replacement starts with neither byte nor stamp.
-        let restored = UploadCache::default();
+        let mut restored = UploadCache::default();
         assert!(!restored.matches_revision(2, 2, version, 8, 32));
         assert!(!restored.matches(2, 2, &[2; 8], 32));
     }
@@ -296,6 +326,28 @@ mod tests {
     }
 
     #[test]
+    fn revision_and_byte_hits_keep_hot_prefixes() {
+        let mut cache = UploadCache {
+            byte_limit: 16,
+            row_limit: 2,
+            ..UploadCache::default()
+        };
+        let stamp = [Some(1), Some(1)];
+        cache.accept(0, 1, &[1; 8], 16);
+        cache.accept_revision(0, 1, stamp, 8, 16);
+        for i in 1..100 {
+            if i % 2 == 0 {
+                assert!(cache.matches_revision(0, 1, stamp, 8, 16));
+            } else {
+                assert!(cache.matches(0, 1, &[1; 8], 16));
+            }
+            cache.accept(i, 1, &[2; 8], 16);
+            assert_eq!(cache.bytes, 16);
+            assert_eq!(cache.order.len(), 2);
+        }
+    }
+
+    #[test]
     fn actual_capacity_and_entry_budget_rollover_never_retain_stale_prefix() {
         let mut cache = UploadCache {
             byte_limit: 16,
@@ -306,18 +358,18 @@ mod tests {
         cache.accept(1, 1, &[2; 8], 64);
         assert_eq!(cache.bytes, 16);
         cache.accept(2, 1, &[3; 8], 64);
-        assert_eq!(cache.bytes, 8);
+        assert_eq!(cache.bytes, 16);
         assert!(!cache.matches(0, 1, &[1; 8], 64));
         assert!(cache.matches(2, 1, &[3; 8], 64));
         // This write is valid for the GPU but too large for retained storage.
         cache.accept(2, 1, &[9; 20], 64);
         assert!(!cache.matches(2, 1, &[3; 8], 64));
-        assert_eq!(cache.bytes, 0);
+        assert_eq!(cache.bytes, 8);
         cache.byte_limit = 64;
         for index in 0..3 {
             cache.accept(index, 2, &[index as u8; 4], 64);
         }
-        assert_eq!(cache.rows.len(), 1);
+        assert_eq!(cache.rows.len(), 2);
         assert_eq!(
             cache.bytes,
             cache.rows.values().map(Vec::capacity).sum::<usize>()
@@ -336,7 +388,7 @@ mod tests {
         assert!(!cache.matches(1, 2, &[2; 8], 4));
         cache.accept(1, 2, &[2; 3], 16);
         assert!(!cache.matches(1, 2, &[2; 3], 16));
-        let recovered_owner = UploadCache::default();
+        let mut recovered_owner = UploadCache::default();
         assert!(!recovered_owner.matches(0, 1, &[1; 8], 16));
     }
 }

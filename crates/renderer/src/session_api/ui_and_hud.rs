@@ -153,6 +153,20 @@ impl BevyRenderer {
         hud_geometry::expand(values, depth, position as usize, uv as usize)
             .map_err(RuntimeError::message)
     }
+    pub fn ui_tree_create_desktop(&mut self, source: &str) -> Result<u32, RuntimeError> {
+        ui_tree_paint::create_desktop(&mut *self.main_world()?, source)
+            .map_err(|e| RuntimeError::message(&e))
+    }
+    pub fn ui_tree_leased_images(
+        &mut self,
+        id: u32,
+    ) -> Result<std::collections::BTreeSet<u32>, RuntimeError> {
+        ui_tree_paint::leased_images(&*self.hud_world()?, id).map_err(|e| RuntimeError::message(&e))
+    }
+    pub fn ui_tree_discard(&mut self, id: u32, version: u32) -> Result<(), RuntimeError> {
+        ui_tree_paint::discard(&mut *self.hud_world()?, id, version)
+            .map_err(|e| RuntimeError::message(&e))
+    }
     pub fn ui_tree_create(&mut self, source: &str) -> Result<u32, RuntimeError> {
         ui_tree::create(&mut *self.main_world()?, source)
     }

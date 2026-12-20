@@ -14,10 +14,8 @@ use crate::{
 };
 use openkart_native_ui::{
     host_tree::resolve_node_bounds,
-    quads::{
-        encode_fill_request, encode_image_request, encode_solid_response, encode_source_response,
-    },
-    raster::{encode_text_request, FontBank},
+    quads::{encode_solid_response, encode_source_response},
+    raster::FontBank,
 };
 use openkart_race_hud::{
     document::ScreenGroupMeta,
@@ -108,7 +106,7 @@ struct UiHud {
     fonts: FontBank,
     white_image: u32,
     uploaded_images: HashMap<String, (u32, [u32; 2])>,
-    resolved_keys: BTreeMap<String, Value>,
+    text_images: ui::TextImages,
     version: u32,
     barriers: u32,
     pause_interaction: [u32; 3],
@@ -137,6 +135,7 @@ struct BoostHud {
     views: Vec<u32>,
 }
 
+#[derive(Default)]
 pub struct HudRenderer {
     minimap: Option<MinimapHud>,
     ui: Option<UiHud>,
@@ -276,78 +275,79 @@ impl HudRenderer {
             diagnostics,
         )
         .map_err(|err| format!("failed to load HUD UI: {err}"))?;
-        let minimap = match minimap_proj {
-            Some(proj) => {
-                let window_rect = ui.minimap_bounds.ok_or_else(|| {
-                    "failed to load HUD minimap: minimap bounds missing in compiled UI tree"
-                        .to_string()
-                })?;
-                Some(
-                    load_minimap_hud(
-                        renderer,
-                        client,
-                        session,
-                        track_root,
-                        proj,
-                        window_rect,
-                        minimap_tint,
-                        ghost_names.len(),
-                    )
-                    .map_err(|err| format!("failed to load HUD minimap: {err}"))?,
-                )
-            }
-            None => None,
-        };
-        let boost = if ui.hud.dashboard_owns_boost() || ui.hud.has_retained_boost() {
-            None
-        } else {
-            load_boost_hud(renderer, client, session, modern_layout, diagnostics)
-                .map_err(|err| format!("failed to load HUD boost gauge: {err}"))?
-        };
-        let classic_start = if modern_layout {
-            None
-        } else {
-            Some(scene::load_classic_start(renderer, client, session)?)
-        };
-        let classic_finish = if modern_layout {
-            None
-        } else {
-            Some(scene::load_classic_finish(renderer, client, session)?)
-        };
-        let wrong_way = scene::load_feedback_action(renderer, client, session, "wrongway");
-        let lap_scenes = if modern_layout {
-            BTreeMap::new()
-        } else {
-            openkart_race_hud::document::LAP_ACTIONS
-                .into_iter()
-                .filter(|&name| name != "5lap")
-                .filter_map(|name| {
-                    scene::load_feedback_action(renderer, client, session, name)
-                        .map(|scene| (name, scene))
-                })
-                .collect()
-        };
-        if diagnostics {
-            eprintln!(
-                "hud loaded: minimap={} minimap_bounds={:?} boost={} ui=true",
-                minimap.is_some(),
-                minimap.as_ref().map(|m| m.window_rect),
-                boost.is_some(),
-            );
-            eprintln!("capture HUD minimap paint={:?}", minimap_tint);
-        }
-        Ok(Self {
-            minimap,
+        let mut hud = Self {
             ui: Some(ui),
-            ghost_markers: Vec::new(),
-            boost,
-            last_gauge_full_revision: None,
-            classic_start,
-            classic_finish,
-            lap_scenes,
-            wrong_way,
-            classic_rider: None,
-        })
+            ..Self::default()
+        };
+        let result = (|| -> Result<(), String> {
+            let ui = hud.ui.as_ref().unwrap();
+            hud.minimap = match minimap_proj {
+                Some(proj) => {
+                    let window_rect = ui.minimap_bounds.ok_or_else(|| {
+                        "failed to load HUD minimap: minimap bounds missing in compiled UI tree"
+                            .to_string()
+                    })?;
+                    Some(
+                        load_minimap_hud(
+                            renderer,
+                            client,
+                            session,
+                            track_root,
+                            proj,
+                            window_rect,
+                            minimap_tint,
+                            ghost_names.len(),
+                        )
+                        .map_err(|err| format!("failed to load HUD minimap: {err}"))?,
+                    )
+                }
+                None => None,
+            };
+            hud.boost = if ui.hud.dashboard_owns_boost() || ui.hud.has_retained_boost() {
+                None
+            } else {
+                load_boost_hud(renderer, client, session, modern_layout, diagnostics)
+                    .map_err(|err| format!("failed to load HUD boost gauge: {err}"))?
+            };
+            hud.classic_start = if modern_layout {
+                None
+            } else {
+                Some(scene::load_classic_start(renderer, client, session)?)
+            };
+            hud.classic_finish = if modern_layout {
+                None
+            } else {
+                Some(scene::load_classic_finish(renderer, client, session)?)
+            };
+            hud.wrong_way = scene::load_feedback_action(renderer, client, session, "wrongway");
+            hud.lap_scenes = if modern_layout {
+                BTreeMap::new()
+            } else {
+                openkart_race_hud::document::LAP_ACTIONS
+                    .into_iter()
+                    .filter(|&name| name != "5lap")
+                    .filter_map(|name| {
+                        scene::load_feedback_action(renderer, client, session, name)
+                            .map(|scene| (name, scene))
+                    })
+                    .collect()
+            };
+            if diagnostics {
+                eprintln!(
+                    "hud loaded: minimap={} minimap_bounds={:?} boost={} ui=true",
+                    hud.minimap.is_some(),
+                    hud.minimap.as_ref().map(|m| m.window_rect),
+                    hud.boost.is_some(),
+                );
+                eprintln!("capture HUD minimap paint={:?}", minimap_tint);
+            }
+            Ok(())
+        })();
+        if let Err(error) = result {
+            hud.dispose(renderer);
+            return Err(error);
+        }
+        Ok(hud)
     }
 
     pub(crate) fn set_ghost_markers(&mut self, markers: Vec<(u32, Option<u32>)>) {
@@ -509,6 +509,12 @@ impl HudRenderer {
         Ok(())
     }
 
+    pub(crate) fn abort_frame(&mut self, renderer: &mut BevyRenderer) {
+        if let Some(ui) = &mut self.ui {
+            let _ = renderer.ui_tree_discard(ui.tree_id, std::mem::take(&mut ui.version));
+        }
+    }
+
     pub(crate) fn emit_tree(
         &self, target: u32, commands: &mut Vec<u32>, floats: &mut Vec<f32>, semantics: &mut Vec<u8>,
     ) {
@@ -564,6 +570,7 @@ impl HudRenderer {
         if let Some(mut ui) = self.ui.take() {
             ui.panels.dispose(renderer);
             let _ = renderer.ui_tree_remove(ui.tree_id);
+            ui.text_images.dispose(renderer);
             let _ = renderer.port_remove(2, ui.white_image);
             for (img, _) in ui.uploaded_images.into_values() {
                 let _ = renderer.port_remove(2, img);

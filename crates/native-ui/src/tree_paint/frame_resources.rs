@@ -18,6 +18,9 @@ impl<T> Default for FrameResources<T> {
 }
 
 impl<T> FrameResources<T> {
+    pub(super) fn values(&self) -> impl Iterator<Item = &T> {
+        self.values.values()
+    }
     pub(super) fn begin(&mut self) {
         self.used.clear();
     }

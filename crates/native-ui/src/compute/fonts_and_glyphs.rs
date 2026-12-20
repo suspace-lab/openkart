@@ -3,6 +3,22 @@ use bevy_ecs::world::World;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+// Keep overflow local to a set instead of flushing every glyph on a scan
+// just larger than the cache. Empty sets borrow the globally oldest slot.
+fn victim<K>(queue: &VecDeque<K>, code: u32, glyph: impl Fn(&K) -> u32) -> usize {
+    queue
+        .iter()
+        .position(|key| glyph(key) % 64 == code % 64)
+        .unwrap_or(0)
+}
+
+fn touch<K: PartialEq + Copy>(queue: &mut VecDeque<K>, key: K) {
+    if let Some(index) = queue.iter().position(|k| *k == key) {
+        queue.remove(index);
+    }
+    queue.push_back(key);
+}
+
 #[derive(Clone)]
 pub(super) struct Raster {
     pub(super) width: usize,
@@ -444,6 +460,7 @@ pub(super) fn font_command(c: &mut Compute, op: u32, v: &[f64]) -> Result<Vec<f6
             c.fonts.remove(&id).ok_or("Stale UI font")?;
             c.rasters.retain(|key, _| key.0 != id);
             c.raster_order.retain(|key| key.0 != id);
+            c.raster_bytes = c.rasters.values().map(|r| r.data.len()).sum();
             Ok(vec![])
         }
         50 => {
@@ -556,16 +573,23 @@ pub(super) fn font_bytes(
             }
             let code = integer(v[0], 0x10ffff)? as u32;
             let cache_key = (id, code);
+            const MAX_BYTES: usize = 8 * 1024 * 1024;
             let raster = if let Some(r) = c.rasters.get(&cache_key) {
+                c.height(id)?;
+                touch(&mut c.raster_order, cache_key);
                 r.clone()
             } else {
                 let r = c.raster(id, code)?;
-                if c.raster_order.len() >= 512 {
-                    let old = c.raster_order.pop_front().unwrap();
-                    c.rasters.remove(&old);
+                if r.data.len() <= MAX_BYTES {
+                    while c.raster_order.len() >= 512 || c.raster_bytes + r.data.len() > MAX_BYTES {
+                        let index = victim(&c.raster_order, code, |key| key.1);
+                        let old = c.raster_order.remove(index).unwrap();
+                        c.raster_bytes -= c.rasters.remove(&old).unwrap().data.len();
+                    }
+                    c.raster_bytes += r.data.len();
+                    c.raster_order.push_back(cache_key);
+                    c.rasters.insert(cache_key, r.clone());
                 }
-                c.raster_order.push_back(cache_key);
-                c.rasters.insert(cache_key, r.clone());
                 r
             };
             Ok(raster_bytes(raster))
@@ -591,14 +615,16 @@ pub(super) fn font_bytes(
                     pixel[i] = clamped(background[i]);
                 }
             }
-            match c.fonts.get(&id).ok_or("Stale UI font")? {
+            match c.fonts.get_mut(&id).ok_or("Stale UI font")? {
                 Font::Face {
                     stroke,
                     style,
+                    order,
                     glyphs,
                     ..
                 } => {
                     let g = glyphs.get(&code).ok_or("Missing FreeType glyph")?;
+                    touch(order, code);
                     let mut apply = |r: &Raster, color: &[f64], [offset_x, offset_y]: [i32; 2]| {
                         for y in 0..r.height {
                             for x in 0..r.width {
@@ -722,15 +748,15 @@ pub(super) fn font_bytes(
             let mut evicted = u32::MAX;
             if !glyphs.contains_key(&code) {
                 if order.len() >= 512 {
-                    let oldest = order.pop_front().unwrap();
+                    let oldest = order.remove(victim(order, code, |k| *k)).unwrap();
                     glyphs.remove(&oldest);
                     if !advance_leases.iter().any(|lease| lease.contains(&oldest)) {
                         advances.remove(&oldest);
                     }
                     evicted = oldest;
                 }
-                order.push_back(code);
             }
+            touch(order, code);
             advances.insert(code, advance);
             glyphs.insert(
                 code,
@@ -788,4 +814,30 @@ pub(crate) fn measure_font(world: &World, id: u32, value: &str) -> Result<Measur
 
 pub fn font_metadata(world: &World, id: u32, value: &str) -> Result<Value, String> {
     measure_font(world, id, value).map(|font| json!(font))
+}
+
+#[test]
+fn cycling_513_glyphs_only_churns_one_set() {
+    let mut c = Compute::default();
+    c.fonts.insert(
+        1,
+        Font::Bitmap {
+            height: 4,
+            default: 3,
+            depth: 1,
+            data: vec![],
+            entries: BTreeMap::new(),
+        },
+    );
+    for pass in 0..4 {
+        let mut misses = 0;
+        for code in 0..513 {
+            misses += usize::from(!c.rasters.contains_key(&(1, code)));
+            font_bytes(&mut c, 1, 1, &[code as f64], &[]).unwrap();
+        }
+        assert!(pass == 0 || misses <= 9, "{misses}");
+        assert_eq!(c.raster_bytes, 512 * 12);
+    }
+    font_command(&mut c, 39, &[1.]).unwrap();
+    assert_eq!(c.raster_bytes, 0);
 }

@@ -244,6 +244,13 @@ fn vehicle_document(
     .map_err(|err| format!("{pack} HUD template: {err}"))
 }
 
+#[derive(Default)]
+struct UiBuild {
+    images: HashMap<String, (u32, [u32; 2])>,
+    tree: Option<u32>,
+    white: Option<u32>,
+}
+
 pub(super) fn load_ui_hud(
     renderer: &mut BevyRenderer,
     client: &mut Client<'_>,
@@ -252,6 +259,44 @@ pub(super) fn load_ui_hud(
     vehicle: VehicleDashboard<'_>,
     ghost_names: &[String],
     diagnostics: bool,
+) -> Result<UiHud, String> {
+    let mut build = UiBuild::default();
+    let result = build_ui_hud(
+        renderer,
+        client,
+        session,
+        modern_layout,
+        vehicle,
+        ghost_names,
+        diagnostics,
+        &mut build,
+    );
+    if result.is_err() {
+        if let Some(image) = build.white {
+            let _ = renderer.port_remove(2, image);
+        }
+        if let Some(tree) = build.tree {
+            let _ = renderer.ui_tree_remove(tree);
+        }
+        // Image and sampler IDs are issued monotonically by this Port.
+        let mut ids: Vec<_> = build.images.into_values().map(|(id, _)| id).collect();
+        ids.sort_unstable();
+        for id in ids.into_iter().rev() {
+            let _ = renderer.port_remove(2, id);
+        }
+    }
+    result
+}
+
+fn build_ui_hud(
+    renderer: &mut BevyRenderer,
+    client: &mut Client<'_>,
+    session: u32,
+    modern_layout: bool,
+    vehicle: VehicleDashboard<'_>,
+    ghost_names: &[String],
+    diagnostics: bool,
+    build: &mut UiBuild,
 ) -> Result<UiHud, String> {
     let pack = client.resource_version()?.to_owned();
     let tachometer = vehicle.path;
@@ -296,13 +341,13 @@ pub(super) fn load_ui_hud(
         eprintln!("{pack}: {error}");
     }
 
-    let mut uploaded_images: HashMap<String, (u32, [u32; 2])> = HashMap::new();
+    let uploaded_images = &mut build.images;
     let mut assets_map = serde_json::Map::new();
     for image in &doc.images {
         let result = resolve_explicit_image_into(
             renderer,
             client,
-            &mut uploaded_images,
+            uploaded_images,
             &image.token,
             &image.candidates,
         );
@@ -325,8 +370,7 @@ pub(super) fn load_ui_hud(
         if doc.images.iter().any(|image| image.token.as_str() == token.as_str()) || assets_map.contains_key(token) {
             continue;
         }
-        let result =
-            resolve_pack_image_into(renderer, client, &doc.roots, &mut uploaded_images, token);
+        let result = resolve_pack_image_into(renderer, client, &doc.roots, uploaded_images, token);
         let resolved = match doc.required_sources.get(&token.to_ascii_lowercase()) {
             Some(source) => Some(
                 source
@@ -352,7 +396,7 @@ pub(super) fn load_ui_hud(
             &mut doc.source,
             path,
             &mut assets_map,
-            &mut uploaded_images,
+            uploaded_images,
             diagnostics,
         )?;
     }
@@ -388,8 +432,9 @@ pub(super) fn load_ui_hud(
         }
     }
     let tree_id = renderer
-        .ui_tree_create(&doc.source.to_string())
+        .ui_tree_create_desktop(&doc.source.to_string())
         .map_err(msg)?;
+    build.tree = Some(tree_id);
     if diagnostics {
         eprintln!("capture HUD display nodes {:?} pauseButtons={:?} finish={finish:?}", doc.presentation_nodes, doc.pause_buttons);
     }
@@ -404,6 +449,7 @@ pub(super) fn load_ui_hud(
         )
         .map_err(msg)?;
 
+    build.white = Some(white_image);
     let minimap_bounds = resolve_hud_node_bounds(
         renderer,
         tree_id,
@@ -541,8 +587,8 @@ pub(super) fn load_ui_hud(
         roots: doc.roots,
         fonts,
         white_image,
-        uploaded_images,
-        resolved_keys: BTreeMap::new(),
+        uploaded_images: std::mem::take(uploaded_images),
+        text_images: TextImages::default(),
         version: 0,
         barriers: 0,
         pause_interaction: [0; 3],
@@ -553,15 +599,8 @@ pub(super) fn load_ui_hud(
     })
 }
 
-trait UiAssetHost {
-    fn resolve_image(&mut self, token: &str) -> Result<Option<(u32, [u32; 2])>, String>;
-    fn upload_raster(
-        &mut self,
-        cache_key: &str,
-        size: [u32; 2],
-        rgba: &[u8],
-    ) -> Result<u32, String>;
-}
+mod text_images;
+pub(super) use text_images::TextImages;
 
 struct PackUiAssetHost<'a, 'b> {
     renderer: &'a mut BevyRenderer,
@@ -573,7 +612,7 @@ struct PackUiAssetHost<'a, 'b> {
     uploaded_images: &'a mut HashMap<String, (u32, [u32; 2])>,
 }
 
-impl UiAssetHost for PackUiAssetHost<'_, '_> {
+impl PackUiAssetHost<'_, '_> {
     fn resolve_image(&mut self, token: &str) -> Result<Option<(u32, [u32; 2])>, String> {
         let requirement = if self.optional_sources.contains(&token.to_ascii_lowercase()) {
             Requirement::Optional
@@ -603,104 +642,6 @@ impl UiAssetHost for PackUiAssetHost<'_, '_> {
         .map_err(|err| err.to_string())
     }
 
-    fn upload_raster(
-        &mut self,
-        cache_key: &str,
-        [w, h]: [u32; 2],
-        rgba: &[u8],
-    ) -> Result<u32, String> {
-        if let Some(&(id, _)) = self.uploaded_images.get(cache_key) {
-            return Ok(id);
-        }
-        let id = self
-            .renderer
-            .port_image(w, h, &[1001, 1001, 1006, 1006], rgba, false)
-            .map_err(msg)?;
-        if self.uploaded_images.len() < 2048 {
-            self.uploaded_images
-                .insert(cache_key.to_owned(), (id, [w, h]));
-        }
-        Ok(id)
-    }
-}
-
-/// Dispatches a single NativeUI asset/raster request row through shared
-/// `openkart-native-ui` encoders and the host's resource callbacks.
-fn dispatch_ui_request<H: UiAssetHost>(
-    req_index: u32,
-    row: &Value,
-    white_image: u32,
-    fonts: &FontBank,
-    resolved_keys: &mut BTreeMap<String, Value>,
-    asset_rows: &mut Vec<u32>,
-    asset_bytes: &mut Vec<u8>,
-    host: &mut H,
-) -> Result<Value, String> {
-    let key = row["key"].as_str().unwrap_or_default();
-    let kind = row["kind"].as_str().unwrap_or_default();
-    if matches!(kind, "solid" | "source") {
-        if let Some(cached) = resolved_keys.get(key) {
-            return Ok(cached.clone());
-        }
-    }
-    let resolved = match kind {
-        "solid" => {
-            let style = row["style"].as_str().unwrap_or_default();
-            encode_solid_response(key, white_image, style)?
-        }
-        "source" => {
-            let source_token = row["source"].as_str().unwrap_or(key);
-            if let Some((img, size)) = host.resolve_image(source_token)? {
-                encode_source_response(key, img, size, [1.0, 1.0, 1.0, 1.0])
-            } else {
-                encode_source_response(key, white_image, [1, 1], [0.0, 0.0, 0.0, 0.0])
-            }
-        }
-        "image" => {
-            let source_token = row["source"].as_str().unwrap_or_default();
-            if let Some((img, [iw, ih])) = host.resolve_image(source_token)? {
-                if let Some(quad) = encode_image_request(row, f64::from(iw), f64::from(ih)) {
-                    let offset = asset_bytes.len() as u32;
-                    asset_bytes.extend_from_slice(&quad);
-                    asset_rows.extend_from_slice(&[req_index, img, 0, offset, quad.len() as u32]);
-                }
-            }
-            json!({"key": key, "image": Value::Null, "allocations": []})
-        }
-        "fill" => {
-            if let Some(quad) = encode_fill_request(row)? {
-                let offset = asset_bytes.len() as u32;
-                asset_bytes.extend_from_slice(&quad);
-                asset_rows.extend_from_slice(&[
-                    req_index,
-                    white_image,
-                    0,
-                    offset,
-                    quad.len() as u32,
-                ]);
-            }
-            json!({"key": key, "image": Value::Null, "allocations": []})
-        }
-        "text" => {
-            if let Some((img, quad)) =
-                encode_text_request(row, fonts, |k, sz, rgba| host.upload_raster(k, sz, rgba))?
-            {
-                let offset = asset_bytes.len() as u32;
-                asset_bytes.extend_from_slice(&quad);
-                asset_rows.extend_from_slice(&[req_index, img, 0, offset, quad.len() as u32]);
-            }
-            json!({"key": key, "image": Value::Null, "allocations": []})
-        }
-        other => {
-            return Err(format!(
-                "unsupported UI asset request kind {other:?} (key={key:?})"
-            ));
-        }
-    };
-    if matches!(kind, "solid" | "source") {
-        resolved_keys.insert(key.to_owned(), resolved.clone());
-    }
-    Ok(resolved)
 }
 
 enum RequestRound {
@@ -712,11 +653,11 @@ enum RequestRound {
 /// explicit error if pending requests fail to converge within `max_rounds`.
 fn run_request_convergence<F>(max_rounds: usize, mut run_round: F) -> Result<(u32, u32), String>
 where
-    F: FnMut() -> Result<RequestRound, String>,
+    F: FnMut(bool) -> Result<RequestRound, String>,
 {
     let mut last_pending = 0usize;
-    for _ in 0..max_rounds {
-        match run_round()? {
+    for round in 0..=max_rounds {
+        match run_round(round < max_rounds)? {
             RequestRound::Converged { version, barriers } => return Ok((version, barriers)),
             RequestRound::Fulfilled { pending } => last_pending = pending,
         }
@@ -946,14 +887,15 @@ impl UiHud {
         let roots = &self.roots;
         let fonts = &self.fonts;
         let uploaded_images = &mut self.uploaded_images;
-        let resolved_keys = &mut self.resolved_keys;
+        let text_images = &mut self.text_images;
+        let mut fulfilled = BTreeSet::new();
         let interaction = if presentation.pause_menu_visible {
             self.pause_interaction
         } else {
             [0; 3]
         };
 
-        let (version, barriers) = run_request_convergence(MAX_REQUEST_ROUNDS, || {
+        let (version, barriers) = run_request_convergence(MAX_REQUEST_ROUNDS, |can_resolve| {
             let status = renderer
                 .ui_tree_frame(tree_id, presentation.timing.time_ms, &frame, &interaction, &[])
                 .map_err(msg)?;
@@ -963,6 +905,9 @@ impl UiHud {
             if pending == 0 {
                 return Ok(RequestRound::Converged { version, barriers });
             }
+            if !can_resolve {
+                return Ok(RequestRound::Fulfilled { pending });
+            }
             let req_text = renderer.ui_tree_requests(tree_id).map_err(msg)?;
             let reqs: Value =
                 serde_json::from_str(&req_text).map_err(|e| format!("ui requests json: {e}"))?;
@@ -970,8 +915,11 @@ impl UiHud {
                 .as_array()
                 .ok_or_else(|| "ui_tree_requests payload was not a JSON array".to_string())?;
             let mut responses = Vec::with_capacity(rows.len());
-            let mut asset_rows: Vec<u32> = Vec::new();
-            let mut asset_bytes: Vec<u8> = Vec::new();
+            let leased = renderer.ui_tree_leased_images(tree_id).map_err(msg)?;
+            let free = renderer.port_free_image_slots().map_err(msg)?;
+            text_images.trim(&leased, free, rows.len(), |id| {
+                renderer.port_remove(2, id).map_err(msg)
+            })?;
             let mut host = PackUiAssetHost {
                 renderer,
                 client,
@@ -981,33 +929,76 @@ impl UiHud {
                 required_sources: &self.required_sources,
                 uploaded_images,
             };
-            for (req_index, row) in rows.iter().enumerate() {
-                let resolved = dispatch_ui_request(
-                    req_index as u32,
-                    row,
-                    white_image,
-                    fonts,
-                    resolved_keys,
-                    &mut asset_rows,
-                    &mut asset_bytes,
-                    &mut host,
-                )
-                .map_err(|err| format!("{} HUD draw [{}]: {err}", self.pack, self.stage_path))?;
-                responses.push(resolved);
+            let checkpoint = text_images.checkpoint();
+            let wave = (|| -> Result<(), String> {
+                for row in rows {
+                    let key = row["key"].as_str().ok_or("Missing UI request key")?;
+                    if !fulfilled.insert(key.to_owned()) {
+                        return Err(format!("Repeated HUD dependency {key:?}"));
+                    }
+                    let source = match row["kind"].as_str() {
+                        Some("solid") => encode_solid_response(
+                            key,
+                            white_image,
+                            row["style"].as_str().unwrap_or_default(),
+                        )?,
+                        Some("source") => {
+                            // Absence belongs only to this tree's active descriptors.
+                            // Read/decode/upload errors propagate and are retried.
+                            match host
+                                .resolve_image(row["source"].as_str().unwrap_or(key))
+                                .map_err(|err| {
+                                    format!("{} HUD draw [{}]: {err}", self.pack, self.stage_path)
+                                })? {
+                                Some((id, size)) => encode_source_response(key, id, size, [1.; 4]),
+                                None => encode_source_response(key, white_image, [1, 1], [0.; 4]),
+                            }
+                        }
+                        Some("textSource") => {
+                            let image = text_images.resolve(
+                                key,
+                                &row["extra"],
+                                fonts,
+                                |[w, h], rgba| {
+                                    host.renderer
+                                        .port_image(w, h, &[1001, 1001, 1006, 1006], rgba, false)
+                                        .map_err(msg)
+                                },
+                            )?;
+                            if let Some((id, size)) = image {
+                                encode_source_response(key, id, size, [1.; 4])
+                            } else {
+                                encode_source_response(key, white_image, [1, 1], [0.; 4])
+                            }
+                        }
+                        other => return Err(format!("Unsupported desktop UI source {other:?}")),
+                    };
+                    responses.push(source);
+                }
+                host.renderer
+                    .ui_tree_assets(tree_id, &Value::Array(responses).to_string(), &[], &[])
+                    .map_err(msg)
+            })();
+            if let Err(error) = wave {
+                text_images.rollback(checkpoint, |id| {
+                    host.renderer.port_remove(2, id).map_err(msg)
+                })?;
+                return Err(error);
             }
-            host.renderer
-                .ui_tree_assets(
-                    tree_id,
-                    &Value::Array(responses).to_string(),
-                    &asset_rows,
-                    &asset_bytes,
-                )
-                .map_err(msg)?;
             Ok(RequestRound::Fulfilled { pending })
         })?;
 
-        self.panels
-            .prepare(renderer, tree_id, version, &self.hud)?;
+        let prepared = (|| {
+            if text_images.over_budget() {
+                let leased = renderer.ui_tree_leased_images(tree_id).map_err(msg)?;
+                text_images.trim(&leased, 0, 0, |id| renderer.port_remove(2, id).map_err(msg))?;
+            }
+            self.panels.prepare(renderer, tree_id, version, &self.hud)
+        })();
+        if let Err(error) = prepared {
+            let _ = renderer.ui_tree_discard(tree_id, version);
+            return Err(error);
+        }
         self.version = version;
         self.barriers = barriers;
         Ok(plan.request_gauge_full)
@@ -1384,7 +1375,6 @@ mod tests {
 
     use openkart_native_ui::{
         host_tree::{compile_and_resolve_bounds, FlatTreeBuilder},
-        quads::{self, json_f64_array},
         raster::BitmapFont,
     };
 
@@ -1471,7 +1461,7 @@ mod tests {
         }
     }
 
-    fn synthetic_bitmap_font() -> BitmapFont {
+    pub(super) fn synthetic_bitmap_font() -> BitmapFont {
         // 3x3 single-bit glyphs for '1' and 'A'.
         let bmx = vec![0x92u8, 0x00, 0x7A, 0x01];
         let mut bmh = Vec::new();
@@ -1491,151 +1481,50 @@ mod tests {
         BitmapFont::from_bmh_bmx(&bmh, &bmx).unwrap()
     }
 
-    struct TestUiAssetHost {
-        next_raster_id: u32,
-    }
-
-    impl UiAssetHost for TestUiAssetHost {
-        fn resolve_image(&mut self, _token: &str) -> Result<Option<(u32, [u32; 2])>, String> {
-            Ok(None)
-        }
-
-        fn upload_raster(
-            &mut self,
-            _cache_key: &str,
-            _size: [u32; 2],
-            _rgba: &[u8],
-        ) -> Result<u32, String> {
-            let id = self.next_raster_id;
-            self.next_raster_id += 1;
-            Ok(id)
-        }
+    #[test]
+    fn text_image_hit_skips_font_lookup_and_upload() {
+        let mut fonts = FontBank::new();
+        fonts.insert_bitmap("hud", synthetic_bitmap_font());
+        let mut cache = TextImages::default();
+        let extra = json!({"font":"hud","fill":"white","outline":"black","text":"A1"});
+        let key = extra.to_string();
+        let image = cache.resolve(&key, &extra, &fonts, |_, _| Ok(77)).unwrap();
+        assert_eq!(image, Some((77, [6, 3])));
+        assert_eq!(
+            cache
+                .resolve(&key, &extra, &FontBank::new(), |_, _| panic!())
+                .unwrap(),
+            image
+        );
+        assert!(cache
+            .resolve("missing", &extra, &FontBank::new(), |_, _| panic!())
+            .is_err());
     }
 
     #[test]
-    fn dispatch_handles_solid_fill_authored_text_and_rejects_unknown_or_missing_font() {
-        let mut fonts = FontBank::new();
-        fonts.insert_bitmap(
-            "hud",
-            BitmapFont::filter_outline(synthetic_bitmap_font(), 1, 2),
-        );
-        let mut cache = BTreeMap::new();
-        let mut rows = Vec::new();
-        let mut bytes = Vec::new();
-        let mut host = TestUiAssetHost { next_raster_id: 77 };
-
-        // Solid with CSS rgba alpha 1.0 must stay opaque (1.0, not 1/255).
-        let solid_req =
-            json!({"kind": "solid", "key": "@solid:red", "style": "rgba(255, 0, 0, 1)"});
-        let solid = dispatch_ui_request(
-            0, &solid_req, 99, &fonts, &mut cache, &mut rows, &mut bytes, &mut host,
-        )
-        .unwrap();
-        assert_eq!(
-            json_f64_array::<4>(&solid["color"]).unwrap(),
-            [1.0, 0.0, 0.0, 1.0]
-        );
-
-        // Solid with named CSS color `white`.
-        let white_req = json!({"kind": "solid", "key": "@solid:white", "style": "white"});
-        let white = dispatch_ui_request(
-            1, &white_req, 99, &fonts, &mut cache, &mut rows, &mut bytes, &mut host,
-        )
-        .unwrap();
-        assert_eq!(
-            json_f64_array::<4>(&white["color"]).unwrap(),
-            [1.0, 1.0, 1.0, 1.0]
-        );
-
-        // Fill request with rgba(255, 0, 0, 0.5).
-        let fill_req = json!({
-            "kind": "fill",
-            "key": "fill-1",
-            "source": "rgba(255, 0, 0, 0.5)",
-            "args": [0.0, 0.0, 20.0, 10.0],
-            "matrix": [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
-            "clip": [0.0, 0.0, 800.0, 600.0],
-            "alpha": 1.0,
+    fn last_response_wave_gets_a_validation_pass() {
+        let result = run_request_convergence(1, |can_resolve| {
+            Ok(if can_resolve {
+                RequestRound::Fulfilled { pending: 1 }
+            } else {
+                RequestRound::Converged {
+                    version: 42,
+                    barriers: 0,
+                }
+            })
         });
-        dispatch_ui_request(
-            2, &fill_req, 99, &fonts, &mut cache, &mut rows, &mut bytes, &mut host,
-        )
-        .unwrap();
-        assert_eq!(rows.len(), 5);
-        let fill_verts = quads::expand(&bytes).unwrap();
-        assert!((fill_verts[7] - 0.5).abs() < 1e-6);
-
-        // Text request with authored bitmap font succeeds and uploads valid quad.
-        let text_req = json!({
-            "kind": "text",
-            "key": "text-1",
-            "args": [5.0, 6.0, 30.0],
-            "matrix": [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
-            "clip": [0.0, 0.0, 800.0, 600.0],
-            "alpha": 1.0,
-            "extra": {"font": "hud", "text": "A1", "fill": "white", "outline": "black"},
-        });
-        dispatch_ui_request(
-            3, &text_req, 99, &fonts, &mut cache, &mut rows, &mut bytes, &mut host,
-        )
-        .unwrap();
-        assert_eq!(rows.len(), 10);
-        assert_eq!(rows[6], 77);
-
-        // Missing font fails loudly (no 5x7 fallback).
-        let missing_font_req = json!({
-            "kind": "text",
-            "key": "text-missing",
-            "args": [0.0, 0.0, 20.0],
-            "matrix": [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
-            "clip": [0.0, 0.0, 800.0, 600.0],
-            "alpha": 1.0,
-            "extra": {"font": "unloaded", "text": "A1", "fill": "white", "outline": "black"},
-        });
-        let font_err = dispatch_ui_request(
-            4,
-            &missing_font_req,
-            99,
-            &fonts,
-            &mut cache,
-            &mut rows,
-            &mut bytes,
-            &mut host,
-        )
-        .unwrap_err();
-        assert!(
-            font_err.contains("missing authored UI bitmap font"),
-            "{font_err}"
-        );
-
-        // Unknown request kind fails loudly instead of silently returning empty allocations.
-        let unknown_req = json!({"kind": "mystery", "key": "k-unknown"});
-        let unknown_err = dispatch_ui_request(
-            5,
-            &unknown_req,
-            99,
-            &fonts,
-            &mut cache,
-            &mut rows,
-            &mut bytes,
-            &mut host,
-        )
-        .unwrap_err();
-        assert!(
-            unknown_err.contains("unsupported UI asset request kind"),
-            "{unknown_err}"
-        );
+        assert_eq!(result, Ok((42, 0)));
     }
 
     #[test]
     fn non_convergent_request_loop_returns_error() {
         let mut calls = 0usize;
-        let err = run_request_convergence(MAX_REQUEST_ROUNDS, || {
+        let err = run_request_convergence(MAX_REQUEST_ROUNDS, |_| {
             calls += 1;
             Ok(RequestRound::Fulfilled { pending: 3 })
         })
         .unwrap_err();
-        assert_eq!(calls, MAX_REQUEST_ROUNDS);
+        assert_eq!(calls, MAX_REQUEST_ROUNDS + 1);
         assert!(err.contains("did not converge"), "{err}");
     }
 

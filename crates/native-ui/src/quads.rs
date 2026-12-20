@@ -56,14 +56,27 @@ pub fn encode(
 
 /// Encodes an `"image"` raster request row against an uploaded texture's size.
 pub fn encode_image_request(row: &Value, iw: f64, ih: f64) -> Option<[u8; STRIDE]> {
-    if iw <= 0.0 || ih <= 0.0 {
+    encode_image(
+        json_f64_array(&row["args"])?,
+        json_f64_array(&row["matrix"])?,
+        json_f64_array(&row["clip"])?,
+        row["alpha"].as_f64().unwrap_or(1.),
+        iw,
+        ih,
+    )
+}
+
+pub(crate) fn encode_image(
+    [mut sx, mut sy, mut sw, mut sh, mut dx, mut dy, mut dw, mut dh]: [f64; 8],
+    matrix: [f64; 6],
+    clip: [f64; 4],
+    alpha: f64,
+    iw: f64,
+    ih: f64,
+) -> Option<[u8; STRIDE]> {
+    if iw <= 0. || ih <= 0. {
         return None;
     }
-    let [mut sx, mut sy, mut sw, mut sh, mut dx, mut dy, mut dw, mut dh] =
-        json_f64_array::<8>(&row["args"])?;
-    let matrix = json_f64_array::<6>(&row["matrix"])?;
-    let clip = json_f64_array::<4>(&row["clip"])?;
-    let alpha = row["alpha"].as_f64().unwrap_or(1.0);
     if sw < 0.0 {
         sx += sw;
         sw = -sw;

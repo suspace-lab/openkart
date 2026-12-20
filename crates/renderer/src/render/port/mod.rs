@@ -583,6 +583,9 @@ impl Port {
         let indices = (0..capacity as u32).collect::<Vec<_>>();
         self.geometry(device, &vec![0.; capacity * 3], &indices, 3)
     }
+    pub(crate) fn free_image_slots(&self) -> usize {
+        2048usize.saturating_sub(self.images.len())
+    }
     pub fn encoded_image(
         &mut self,
         device: &wgpu::Device,
@@ -593,7 +596,7 @@ impl Port {
         srgb: bool,
         base_rgba: Option<&[u8]>,
     ) -> Result<u32, String> {
-        if self.images.len() >= 2048 {
+        if self.free_image_slots() == 0 {
             return Err(fail("M4 image budget"));
         }
         let mut source = crate::world_scene::texture_data(layout, bytes).map_err(fail)?;
@@ -673,7 +676,7 @@ impl Port {
         rgba: &[u8],
         target: bool,
     ) -> Result<u32, String> {
-        if self.images.len() >= 2048
+        if self.free_image_slots() == 0
             || width == 0
             || height == 0
             || width > 4096
@@ -751,7 +754,10 @@ impl Port {
         filter: u32,
         address: u32,
     ) -> Result<u32, String> {
-        if self.images.len() >= 2048 || ![1003, 1006].contains(&filter) || ![1000, 1001].contains(&address) {
+        if self.free_image_slots() == 0
+            || ![1003, 1006].contains(&filter)
+            || ![1000, 1001].contains(&address)
+        {
             return Err(fail("M4 sampler alias budget"));
         }
         let source = self.images.get(&id).ok_or("Stale M4 sampler source")?;

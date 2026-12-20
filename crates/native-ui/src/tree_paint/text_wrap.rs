@@ -331,6 +331,39 @@ impl PaintState {
             .font_name
             .as_deref()
             .unwrap_or_else(|| n.s("textRender", "default"));
+        if self.desktop {
+            let visible = s.split('\0').next().unwrap_or_default();
+            if visible.is_empty() {
+                return;
+            }
+            let extra =
+                json!({"font":render,"text":visible,"fill":color(fill),"outline":color(outline)});
+            let key = format!("@text:{extra}");
+            let Some(source) = self.sources.get(&key) else {
+                self.requests
+                    .entry(key.clone())
+                    .or_insert_with(|| json!({"kind":"textSource","key":key,"extra":extra}));
+                return;
+            };
+            if source.color[3] == 0. {
+                return;
+            }
+            let w = if width > 0. {
+                width.min(source.w)
+            } else {
+                source.w
+            };
+            if let Some(bytes) = crate::quads::encode(
+                [x, y, w, source.h],
+                ctx.matrix,
+                [0., 0., 1., 1.],
+                [1., 1., 1., ctx.alpha],
+                ctx.clip.array(),
+            ) {
+                add_batch(out, source.image, 0, super::QuadDepth::None, &bytes);
+            }
+            return;
+        }
         let extra =
             json!({"node":n.id,"font":render,"text":s,"fill":color(fill),"outline":color(outline)});
         if ctx.animated {

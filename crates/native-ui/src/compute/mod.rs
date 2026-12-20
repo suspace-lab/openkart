@@ -63,6 +63,7 @@ struct Compute {
     text_colors: BTreeMap<Vec<u16>, Vec<f64>>,
     rasters: BTreeMap<(u32, u32), Raster>,
     raster_order: VecDeque<(u32, u32)>,
+    raster_bytes: usize,
     next: u32,
     navigation: BTreeMap<u32, Navigation>,
     fonts: BTreeMap<u32, Font>,
@@ -338,7 +339,12 @@ fn raster_cache_command(c: &mut Compute, op: u32, v: &[f64]) -> Result<Vec<f64>,
             let w = integer(v[1], 16384)?;
             let h = integer(v[2], 16384)?;
             let pixels = shape(w, h)?;
-            let key = key(&v[3..])?;
+            const MAX_PIXELS: usize = 8 * 1024 * 1024;
+            if pixels > MAX_PIXELS {
+                return Err("UI raster cache pixel budget".into());
+            }
+            let mut key = key(&v[3..])?;
+            key.extend([w as u16, h as u16]);
             let cache = c.raster_caches.get_mut(&id).ok_or("Stale raster cache")?;
             if let Some((token, _)) = cache.entries.get(&key) {
                 let token = *token;
@@ -346,8 +352,12 @@ fn raster_cache_command(c: &mut Compute, op: u32, v: &[f64]) -> Result<Vec<f64>,
                 cache.order.push_back(key);
                 return Ok(vec![token as f64, 1.]);
             }
+            let token = cache
+                .next
+                .checked_add(1)
+                .ok_or("Raster cache token overflow")?;
             let mut evicted = vec![];
-            while cache.entries.len() >= 512 || cache.pixels + pixels > 8 * 1024 * 1024 {
+            while cache.entries.len() >= 512 || cache.pixels + pixels > MAX_PIXELS {
                 let Some(old) = cache.order.pop_front() else {
                     break;
                 };
@@ -355,11 +365,7 @@ fn raster_cache_command(c: &mut Compute, op: u32, v: &[f64]) -> Result<Vec<f64>,
                 cache.pixels -= count;
                 evicted.push(token as f64);
             }
-            cache.next = cache
-                .next
-                .checked_add(1)
-                .ok_or("Raster cache token overflow")?;
-            let token = cache.next;
+            cache.next = token;
             cache.entries.insert(key.clone(), (token, pixels));
             cache.order.push_back(key);
             cache.pixels += pixels;
@@ -455,4 +461,19 @@ pub fn stats(world: &World) -> Vec<f64> {
         }
     }
     out
+}
+
+#[test]
+fn token_preflight_preserves_old_entries_and_dimensions() {
+    let mut c = Compute::default();
+    c.raster_caches.insert(1, RasterCache::default());
+    let query = |c: &mut Compute, w, h| raster_cache_command(c, 53, &[1., w, h, 8.]);
+    assert_eq!(query(&mut c, 4096., 2048.).unwrap(), [1., 0.]);
+    assert!(query(&mut c, 4096., 3072.).is_err());
+    assert_eq!(query(&mut c, 4096., 2048.).unwrap(), [1., 1.]);
+    assert_eq!(query(&mut c, 2048., 4096.).unwrap(), [2., 0., 1.]);
+    c.raster_caches.get_mut(&1).unwrap().next = u32::MAX;
+    assert!(query(&mut c, 1., 1.).is_err());
+    assert_eq!(query(&mut c, 2048., 4096.).unwrap(), [2., 1.]);
+    assert_eq!(c.raster_caches[&1].pixels, 8 * 1024 * 1024);
 }

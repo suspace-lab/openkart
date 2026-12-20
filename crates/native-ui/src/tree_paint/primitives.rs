@@ -280,30 +280,15 @@ impl PaintState {
 
     pub(super) fn invalidate_allocations(&mut self, invalid: &BTreeSet<u32>) -> bool {
         if invalid.contains(&0) {
-            let changed = !self.cache.is_empty() || !self.sources.is_empty();
-            self.cache.clear();
-            self.cache_allocations.clear();
+            let changed = self.cache.len() != 0 || !self.sources.is_empty();
+            self.cache = Default::default();
             self.sources.clear();
             return changed;
         }
-        let before = self.sources.len() + self.cache.len();
+        let before = self.sources.len();
         self.sources
             .retain(|_, source| !invalid.contains(&source.allocation));
-        let keys = self
-            .cache_allocations
-            .iter()
-            .filter(|(_, allocations)| {
-                allocations
-                    .iter()
-                    .any(|allocation| invalid.contains(allocation))
-            })
-            .map(|(key, _)| key.clone())
-            .collect::<Vec<_>>();
-        for key in keys {
-            self.cache.remove(&key);
-            self.cache_allocations.remove(&key);
-        }
-        before != self.sources.len() + self.cache.len()
+        self.cache.invalidate(invalid) || before != self.sources.len()
     }
 
     pub(super) fn request(&mut self, key: String, value: Value, out: &mut Vec<Batch>) {
@@ -375,6 +360,21 @@ impl PaintState {
                 .all(|n| integer(*n)))
         {
             self.observe_bitmap(src, r, ctx);
+            if self.desktop {
+                if source.color[3] > 0. {
+                    if let Some(bytes) = crate::quads::encode_image(
+                        [src.x, src.y, src.w, src.h, r.x, r.y, r.w, r.h],
+                        ctx.matrix,
+                        ctx.clip.array(),
+                        ctx.alpha,
+                        source.w,
+                        source.h,
+                    ) {
+                        add_batch(out, source.image, 0, super::QuadDepth::None, &bytes);
+                    }
+                }
+                return;
+            }
             self.raster(
                 "image",
                 key,
@@ -444,7 +444,8 @@ impl PaintState {
         };
         let [a, b, c, d, e, f] = ctx.matrix;
         let integer = |n: f64| (n - round(n)).abs() < 1e-7;
-        if ctx.depth == super::QuadDepth::None
+        if !self.desktop
+            && ctx.depth == super::QuadDepth::None
             && !ctx.animated
             && (b != 0.
                 || c != 0.

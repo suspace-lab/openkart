@@ -14,6 +14,30 @@ impl BevyRenderer {
         semantics: &[u8],
         flags: u32,
     ) -> Result<u32, RuntimeError> {
+        let result =
+            self.submit_port_frame(time, commands, floats, bytes, present, semantics, flags);
+        if result.is_err() {
+            // Preparation can fail before run_frame. Abort only the submitted
+            // revisions, keeping other trees and earlier ordered passes intact.
+            if let Ok(mut world) = self.main_world() {
+                for row in commands.chunks_exact(40).filter(|row| row[0] == 17) {
+                    let _ = ui_tree_paint::discard(&mut world, row[2], row[3]);
+                }
+            }
+        }
+        result
+    }
+
+    fn submit_port_frame(
+        &mut self,
+        time: f64,
+        commands: &[u32],
+        floats: &[f32],
+        bytes: &[u8],
+        present: u32,
+        semantics: &[u8],
+        flags: u32,
+    ) -> Result<u32, RuntimeError> {
         #[cfg(feature = "diagnostics")]
         let _port_frame_trace = diagnostics::span(12);
         #[cfg(feature = "diagnostics")]
@@ -122,7 +146,7 @@ impl BevyRenderer {
         })?;
         // Paint segments belong to the logical presentation frame, not to
         // an intermediate ordered submission of that same frame.
-        if flags & 2 == 0 {
+        if flags & 2 == 0 && result.is_ok() {
             ui_tree_paint::finish(&mut *self.main_world()?);
         }
         result

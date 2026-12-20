@@ -104,7 +104,7 @@ where
 {
     let mut includes = serde_json::Map::new();
     let mut last_missing: Vec<String> = Vec::new();
-    for _ in 0..MAX_INCLUDE_ROUNDS {
+    for round in 0..=MAX_INCLUDE_ROUNDS {
         let packet = json!({
             "dialect": dialect_name,
             "root": root,
@@ -123,6 +123,10 @@ where
             .filter_map(Value::as_str)
             .map(str::to_owned)
             .collect();
+        if round == MAX_INCLUDE_ROUNDS {
+            break;
+        }
+        let before = includes.len();
         let mut unresolved = Vec::new();
         for name in &last_missing {
             if includes.contains_key(name) {
@@ -133,6 +137,11 @@ where
             } else {
                 unresolved.push(name.clone());
             }
+        }
+        if unresolved.is_empty() && includes.len() == before {
+            return Err(format!(
+                "UI template includes made no progress: {last_missing:?}"
+            ));
         }
         if !unresolved.is_empty() {
             return Err(format!(
@@ -389,6 +398,25 @@ pub fn viewport_rect_for_logical_bounds(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn eighth_include_wave_is_validated_without_loading_a_ninth() {
+        let include = |i| json!({"name":"XmlFile","attributes":[{"name":"file","value":format!("part{i}")}],"children":[]});
+        for count in [8, 9] {
+            let mut calls = 0;
+            let result = expand_dialect_includes("Modern", include(0), |name| {
+                calls += 1;
+                let child = if calls == count {
+                    json!({"name":"Container","attributes":[],"children":[]})
+                } else {
+                    include(calls)
+                };
+                Ok(Some((format!("stage_/common/{name}.bml"), child)))
+            });
+            assert_eq!(calls, 8);
+            assert_eq!(result.is_ok(), count == 8, "{result:?}");
+        }
+    }
 
     #[test]
     fn expand_dialect_includes_resolves_and_fails_on_missing_include() {
