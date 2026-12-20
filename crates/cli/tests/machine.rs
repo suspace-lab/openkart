@@ -270,6 +270,18 @@ fn windows_usage_retains_subcommands() {
             .to_string()
             .contains(&format!("Usage: openkart.exe {path}")));
     }
+    let play = cli
+        .find_subcommand_mut("replay")
+        .unwrap()
+        .find_subcommand_mut("play")
+        .unwrap()
+        .render_long_help()
+        .to_string();
+    for text in [&play, &help] {
+        assert!(text.contains("--view <VIEW>"));
+        assert!(text.contains("chase") && text.contains("overview"));
+    }
+    assert!(play.contains("[default: chase]"));
     assert!(help.contains("Usage: openkart.exe session"));
     for flag in [
         "--events-extra",
@@ -871,6 +883,9 @@ fn viewer_commands_are_discoverable_and_reject_driving() {
         "session --host hosted --render-size 4097x1 --events-v1 3",
         "run --record output --headless",
         "replay play file --client dir --rate NaN",
+        "replay play file --client dir --view free",
+        "session --client dir --view chase",
+        "session --client dir --replay file --view free",
     ] {
         assert!(openkart_cli::Cli::try_parse_from(std::iter::once("openkart").chain(args.split_whitespace())).is_err(), "{args}");
     }
@@ -878,6 +893,20 @@ fn viewer_commands_are_discoverable_and_reject_driving() {
         "openkart", "session", "--replay", "file", "--client", "pack"
     ])
     .is_ok());
+    for args in [
+        "replay play file --client dir --view overview",
+        "replay play file --client dir --view chase",
+        "session --replay file --client dir --view overview",
+        "session --replay file --client dir --view chase",
+    ] {
+        assert!(
+            openkart_cli::Cli::try_parse_from(
+                std::iter::once("openkart.exe").chain(args.split_whitespace())
+            )
+            .is_ok(),
+            "{args}"
+        );
+    }
     let path = dir.path().join("keep.png");
     fs::write(&path, b"original").unwrap();
     let err = invoke(

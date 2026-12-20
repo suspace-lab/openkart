@@ -117,6 +117,22 @@ pub enum Command {
     },
 }
 
+#[derive(Debug, Default, Clone, Copy, clap::ValueEnum)]
+pub enum ReplayView {
+    #[default]
+    Chase,
+    Overview,
+}
+
+impl From<ReplayView> for openkart_runtime::viewer::ReplayView {
+    fn from(view: ReplayView) -> Self {
+        match view {
+            ReplayView::Chase => Self::Chase,
+            ReplayView::Overview => Self::Overview,
+        }
+    }
+}
+
 #[derive(Debug, Subcommand)]
 pub enum Player {
     /// Play, pause, scrub and switch riders.
@@ -129,6 +145,9 @@ pub enum Player {
         region: Option<Region>,
         #[arg(long, default_value_t = 0)]
         at_ms: u32,
+        /// Follow the selected rider or show the whole track.
+        #[arg(long, value_enum, default_value = "chase")]
+        view: ReplayView,
         #[arg(long,default_value="1",value_parser=session::rate)]
         rate: f64,
     },
@@ -440,12 +459,18 @@ fn dispatch(cli: Cli) -> Result<(), machine::Failure> {
                     client,
                     region,
                     at_ms,
+                    view,
                     rate,
                 },
         }) => openkart_runtime::viewer::run(
             client,
             region.unwrap_or_default(),
-            openkart_runtime::viewer::Mode::Replay { file, at_ms, rate },
+            openkart_runtime::viewer::Mode::Replay {
+                file,
+                at_ms,
+                rate,
+                view: view.into(),
+            },
             Default::default(),
         ),
         Some(Command::Session {
@@ -469,6 +494,7 @@ fn dispatch(cli: Cli) -> Result<(), machine::Failure> {
                 }
                 Mode::Replay {
                     file,
+                    view: channels.view.unwrap_or_default().into(),
                     at_ms: channels.at_ms.unwrap_or(0),
                     rate: channels.rate.unwrap_or(1.),
                 }
