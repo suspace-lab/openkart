@@ -85,7 +85,9 @@ def evaluate(actor, race, arena):
     import train
     from action_space import decode_action
 
-    env = train.VecEnv([KartWorker(decode_action, 3455.34, **race)])
+    # drive_race reads progress from the terminal row. It does not need the
+    # optional lap length used for the upstream trainer's startup message.
+    env = train.VecEnv([KartWorker(decode_action, None, **race)])
     try:
         result = train.drive_race(actor, env, "cpu", True, 1)
         print(result)
@@ -97,7 +99,11 @@ def evaluate(actor, race, arena):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("trainer", choices=["kart-train", "arena"])
-    parser.add_argument("output", type=Path)
+    parser.add_argument("weights", type=Path)
+    parser.add_argument("--evaluate-only", action="store_true",
+                        help="load an existing state dict and skip fitting")
+    parser.add_argument("--eval-track", action="append",
+                        help="track to evaluate, repeat for more tracks (default village_R01)")
     args = parser.parse_args()
     arena = args.trainer == "arena"
     if arena:
@@ -109,14 +115,21 @@ def main():
     torch.manual_seed(42)
     race = dict(data=os.environ["OPENKART_TEST_P3563_DATA"], region="cn",
                 track="village_R01", kart="dragonSaberX", character="bazzi")
-    actor = Policy(40)
-    fit(actor, race, arena, 42)
-    with args.output.open("xb") as file:
-        torch.save(actor.state_dict(), file)
+    if not args.evaluate_only:
+        actor = Policy(40)
+        fit(actor, race, arena, 42)
+        with args.weights.open("xb") as file:
+            torch.save(actor.state_dict(), file)
     restored = Policy(40)
-    restored.load_state_dict(torch.load(args.output, map_location="cpu", weights_only=True))
-    if not evaluate(restored.eval(), race, arena):
-        raise SystemExit("episode truncated")
+    restored.load_state_dict(torch.load(args.weights, map_location="cpu", weights_only=True))
+    tracks = args.eval_track or [race["track"]]
+    finished = 0
+    for track in tracks:
+        print(track)
+        finished += int(evaluate(restored.eval(), dict(race, track=track), arena))
+    print(f"finished {finished}/{len(tracks)}")
+    if finished != len(tracks):
+        raise SystemExit("one or more episodes truncated")
 
 
 if __name__ == "__main__":

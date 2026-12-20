@@ -491,6 +491,28 @@ supervised loss on three lateral offsets. Load the saved weights with
 `load_state_dict` on the same architecture before policy optimization.
 The critic, optimizer and observation statistics still need training.
 
+To evaluate the same weights on other courses without fitting again, pass
+one or more track IDs. The command reports each result and exits with a
+nonzero status if any episode reaches the 12,000-tick limit.
+
+```sh
+python3 crates/rl-ffi/python/warm_start.py kart-train steering.pt --evaluate-only --eval-track village_R02 --eval-track forest_R02
+```
+
+To fine-tune, create a fresh trainer run with matching 40-input heads. Insert
+the following after constructing its policy and before creating the optimizer.
+Use the same architecture and input normalization as in the example.
+
+```python
+policy.load_state_dict(torch.load(weights_path, map_location="cpu", weights_only=True))
+```
+
+One local PPO smoke configuration uses four rows, 256 decisions per rollout,
+repeat 1, a 6,500-tick training limit, learning rate 1e-5 and 24 updates.
+Set the evaluation limit to 12,000 ticks. Keep the best deterministic
+evaluation alongside the latest weights. A 512-tick episode on this course
+ends well before a full lap and is only useful for exercising the interface.
+
 These are local training interfaces. Configure the upstream entry point's
 environment factory and asset selection separately. Train fresh 40-input
 policies. The adapters do not load other observation layouts, implement a

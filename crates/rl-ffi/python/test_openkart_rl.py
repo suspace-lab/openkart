@@ -4,7 +4,7 @@ import unittest
 
 import numpy as np
 
-from openkart_rl import ArenaClient, Env, KartWorker
+from openkart_rl import ArenaClient, Env, KartWorker, _lib
 
 DATA = os.getenv("OPENKART_TEST_P3563_DATA")
 CONFIG = dict(data=DATA, region="cn", track="village_R01", kart="dragonSaberX",
@@ -41,6 +41,23 @@ class Pack(unittest.TestCase):
             self.assertRaises(ValueError, env.step, np.ones(1, dtype=np.int32))
             self.assertRaises(IndexError, env.reset, -1)
         self.assertRaises(RuntimeError, env.last)
+
+    def test_invalid_buffers_leave_state_and_storage_untouched(self):
+        with Env(**CONFIG) as env:
+            before = env.reset()
+            out = np.full(55, -17, np.float32)
+            for masks, count, dest, size in [
+                (None, 1, out.ctypes.data, 55),
+                (b"", 0, out.ctypes.data, 55),
+                (b"1", 1, None, 55),
+                (b"1", 1, out.ctypes.data + 1, 55),
+                (b"1", 1, out.ctypes.data, 54),
+            ]:
+                self.assertEqual(_lib.okrl_v1_call(env._id, 1, 1, masks, count, dest, size), 0)
+                self.assertEqual(_lib.okrl_v1_error(), b"invalid training buffer")
+                np.testing.assert_array_equal(out, -17)
+            for actual, want in zip(env.last(), before):
+                np.testing.assert_array_equal(actual.view("u4"), want.view("u4"))
 
     def test_autoreset_and_final_observation(self):
         with Env(**CONFIG, count=3, threads=2, policy=True, limit=390, repeat=8) as env:
