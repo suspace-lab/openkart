@@ -176,6 +176,25 @@ mod tests {
     }
 
     #[test]
+    fn reversed_ray_endpoints_keep_grid_order_at_negative_boundaries() {
+        let mut world = World::new(2, 1);
+        let grid = Arc::make_mut(&mut world.geometry);
+        grid.triangles = [-5., 0., 3., -1., 0., 3., -5., 0., 7., 0., 1., 0.].repeat(2);
+        grid.indices = vec![1, 0];
+        grid.grid.insert(key(-1, -1), (0, 1));
+        grid.grid.insert(key(0, 0), (1, 1));
+        world.sealed = true;
+        for sign in [-1., 1.] {
+            let origin = [-4. - sign, 0.5, 4. + sign];
+            let direction = [2. * sign, -1., -2. * sign];
+            assert_eq!(world.cast_ray(origin, direction, false), Ok((0., 0.5)));
+        }
+        // Rounding to f32 precedes truncation, even for negative cells.
+        assert_eq!(crate::cell(-4. + 1e-8), -1);
+        assert_eq!(crate::cell(-4. + 1e-5), 0);
+    }
+
+    #[test]
     fn box_extrema_preserve_first_corner_signed_zero() {
         let mut b = [0.; 15];
         b[0] = -0.;

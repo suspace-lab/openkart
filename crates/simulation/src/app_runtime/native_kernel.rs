@@ -573,6 +573,7 @@ struct NativeEnvironment<'a, 'b, 'w, 's> {
     dynamic: &'b mut crate::dynamic::ecs::DynamicParams<'w, 's>,
 }
 impl crate::kart::substep::environment::StepEnvironment for NativeEnvironment<'_, '_, '_, '_> {
+    #[inline(always)]
     fn static_ray(&mut self, o: V, d: V, w: bool) -> Result<Option<(usize, f64, V)>, i32> {
         self.road.ray(o, d, w)
     }

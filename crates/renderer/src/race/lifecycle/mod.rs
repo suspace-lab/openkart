@@ -695,7 +695,10 @@ pub struct Sessions {
 }
 /// A cold reservation precedes any road/kart bootstrap writes. Views and
 /// clock-only lifecycles may coexist; the numerical columns have one Driver.
+// Claiming a driver must not move the large lifecycle and frame columns
+// into a second table. This marker is only queried by entity on admission.
 #[derive(Component)]
+#[component(storage = "SparseSet")]
 struct DrivingClaim;
 
 pub(crate) fn claim_driving(world: &mut World, session: u32, race: u32) -> core::Result<()> {
@@ -1222,11 +1225,11 @@ pub fn create(
                 session,
                 handle: id,
             },
+            crate::ecs_ownership::race_scope(session, id),
             Lifecycle::new(best.first().copied(), skip),
             crate::engine_frame::Frame::default(),
         ))
         .id();
-    crate::ecs_ownership::mark_race(world, entity, session, id);
     world
         .resource_mut::<Sessions>()
         .entries

@@ -13,13 +13,16 @@ pub struct RaceOwned {
 pub fn mark_session(world: &mut World, entity: Entity, generation: u32) {
     world.entity_mut(entity).insert(SessionOwned { generation });
 }
-pub fn mark_race(world: &mut World, entity: Entity, session: u32, race: u32) {
-    world.entity_mut(entity).insert((
+pub(crate) fn race_scope(session: u32, race: u32) -> (SessionOwned, RaceOwned) {
+    (
         SessionOwned {
             generation: session,
         },
         RaceOwned { session, race },
-    ));
+    )
+}
+pub fn mark_race(world: &mut World, entity: Entity, session: u32, race: u32) {
+    world.entity_mut(entity).insert(race_scope(session, race));
 }
 /// Called only after the owner's explicit checkpoint/alias/render lease teardown.
 /// Shared asset banks and GPU leases are never registered as single-race children.

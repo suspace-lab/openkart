@@ -1027,6 +1027,11 @@ impl RolloutSession {
         mut inner: crate::HeadlessSession,
         course: &mut openkart_renderer::SharedCourse,
     ) -> Self {
+        // Static rollouts never build presentation or road audio events.
+        // Animated tracks still use NativeSession::advance and its sound map.
+        if !inner.step_track_scene {
+            inner.road_sounds = Vec::new();
+        }
         inner.engine.prepare_rollout(
             course,
             (!inner.step_track_scene).then_some(inner.track_scene),

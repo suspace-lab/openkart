@@ -86,7 +86,8 @@ fn v(a: &[f64], i: usize) -> V {
     [a[i], a[i + 1], a[i + 2]]
 }
 fn cell(value: f64) -> i64 {
-    f(value * f(0.25)).trunc() as i64
+    // A float-to-integer cast already truncates toward zero.
+    (value * 0.25) as f32 as i64
 }
 fn key(x: i64, y: i64) -> i64 {
     x * 67108864 + y
@@ -648,18 +649,22 @@ impl World {
         {
             return Err(-2);
         }
-        let ex = f(origin[0] + direction[0]);
-        let ez = f(origin[2] + direction[2]);
-        let ids = self
-            .query
-            .gather(
-                &self.geometry,
-                cell(origin[0].min(ex)),
-                cell(origin[0].max(ex)),
-                cell(-origin[2].max(ez)),
-                cell(-origin[2].min(ez)),
-            )
-            .ok_or(-3)?;
+        // Cell conversion is monotone for the validated coordinates. Most
+        // suspension rays stay in one cell, so only order split endpoints.
+        let x = cell(origin[0]);
+        let y = cell(-origin[2]);
+        let end_x = cell(f(origin[0] + direction[0]));
+        let end_y = cell(-f(origin[2] + direction[2]));
+        let ids = if x == end_x && y == end_y {
+            self.query.cell(&self.geometry, x, y)
+        } else {
+            self.query
+                .gather_area(
+                    &self.geometry,
+                    [x.min(end_x), x.max(end_x), y.min(end_y), y.max(end_y)],
+                )
+                .ok_or(-3)?
+        };
         let geometry = &self.geometry;
         Ok(if direction == direction.map(f) {
             geometry.nearest::<true>(ids, origin, direction, walls)
