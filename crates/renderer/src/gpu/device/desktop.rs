@@ -28,20 +28,63 @@ pub(crate) async fn create_desktop(
                 })
         })
         .flatten();
-    let adapter = if let Some(adapter) = preferred {
-        adapter
-    } else {
-        instance
-            .request_adapter(&wgpu::RequestAdapterOptions {
-                power_preference: wgpu::PowerPreference::HighPerformance,
-                force_fallback_adapter: false,
-                compatible_surface: Some(&surface),
-            })
-            .await
-            .map_err(|error| RuntimeError::message(&error.to_string()))?
-    };
-    let info = adapter.get_info();
-    let config = surface_config(size, &surface.get_capabilities(&adapter), None)
+    // Probe once before installing any Bevy state. A failed preview adapter
+    // must never prevent the normal rendering policy from being tried.
+    if let Some(adapter) = preferred {
+        match prepare(&surface, size, &adapter, false).await {
+            Ok(prepared) => return Ok(prepared.install(instance, surface, adapter)),
+            Err(error) => {
+                eprintln!("DX12 preview device unavailable: {error}. Retrying without preview.")
+            }
+        }
+    }
+    let adapter = instance
+        .request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            force_fallback_adapter: false,
+            compatible_surface: Some(&surface),
+        })
+        .await
+        .map_err(|error| RuntimeError::message(&error.to_string()))?;
+    let prepared = prepare(&surface, size, &adapter, cfg!(windows) && preview).await?;
+    Ok(prepared.install(instance, surface, adapter))
+}
+
+struct Prepared {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    config: wgpu::SurfaceConfiguration,
+    health: DeviceHealth,
+}
+
+impl Prepared {
+    fn install(
+        self,
+        instance: wgpu::Instance,
+        surface: wgpu::Surface<'static>,
+        adapter: wgpu::Adapter,
+    ) -> ProductionGpu {
+        ProductionGpu {
+            instance,
+            surface,
+            info: adapter.get_info(),
+            adapter,
+            device: self.device,
+            queue: self.queue,
+            config: self.config,
+            lost: self.health.lost.clone(),
+            health: self.health,
+        }
+    }
+}
+
+async fn prepare(
+    surface: &wgpu::Surface<'_>,
+    size: [u32; 2],
+    adapter: &wgpu::Adapter,
+    _disable_preview: bool,
+) -> Result<Prepared, RuntimeError> {
+    let config = surface_config(size, &surface.get_capabilities(adapter), None)
         .map_err(RuntimeError::message)?;
     let (device, queue) = adapter
         .request_device(&wgpu::DeviceDescriptor {
@@ -54,7 +97,9 @@ pub(crate) async fn create_desktop(
         .map_err(|error| RuntimeError::message(&error.to_string()))?;
     let (lost, first_error) = observe_device(&device);
     let health = DeviceHealth {
-        lost: lost.clone(),
+        lost,
+        #[cfg(windows)]
+        disable_preview: _disable_preview,
         first_error,
     };
     device.push_error_scope(wgpu::ErrorFilter::Validation);
@@ -65,15 +110,10 @@ pub(crate) async fn create_desktop(
         )));
     }
     health.check("production device creation")?;
-    Ok(ProductionGpu {
-        instance,
-        surface,
-        adapter,
-        info,
+    Ok(Prepared {
         device,
         queue,
         config,
-        lost,
         health,
     })
 }

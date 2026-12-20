@@ -104,6 +104,10 @@ mod pool {
             renderer: &mut BevyRenderer,
             sim_ms: f64,
         ) -> Result<Option<usize>, ()> {
+            #[cfg(windows)]
+            if renderer.health.disable_preview {
+                return Err(());
+            }
             // Bound the work even if a broken receiver keeps sending stale releases.
             for _ in 0..self.slots.len() {
                 let Some(ack) = self.endpoint.poll()? else {

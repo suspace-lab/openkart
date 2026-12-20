@@ -91,6 +91,10 @@ require a launchd-managed service.
 
 ### Windows
 
+If the preferred DX12 adapter cannot configure the surface or create a
+device, the renderer tries the default adapter policy once with preview
+disabled. The game can continue without a viewer if that succeeds.
+
 Create a local-only duplex message pipe. Pass the decimal inherited synchronous
 client HANDLE. Restrict inheritance and close the parent's client copy after
 launch. The game uses nonblocking mode with one message per frame or release.

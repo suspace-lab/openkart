@@ -286,7 +286,7 @@ fn main() -> Result<()> {
                 null_mut(),
             ) == 0
             {
-                break;
+                return Err(format!("PeekNamedPipe failed: {}", std::io::Error::last_os_error()).into());
             }
             if count == 0 {
                 thread::sleep(Duration::from_millis(2));

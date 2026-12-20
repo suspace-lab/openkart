@@ -26,6 +26,8 @@ pub(crate) struct ProductionGpu {
 /// No parallel epoch is introduced alongside DrawState::gpu_generation.
 #[derive(Clone)]
 pub(crate) struct DeviceHealth {
+    #[cfg(windows)]
+    pub(crate) disable_preview: bool,
     lost: Arc<AtomicBool>,
     // Retain the first fatal error, with bounded storage. Never drain an error
     // and accidentally turn a failed preparation/submission into a valid ACK.
@@ -269,6 +271,8 @@ mod tests {
 
     fn health() -> DeviceHealth {
         DeviceHealth {
+            #[cfg(windows)]
+            disable_preview: false,
             lost: Arc::new(AtomicBool::new(false)),
             first_error: Arc::new(Mutex::new(None)),
         }
