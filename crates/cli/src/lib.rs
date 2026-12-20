@@ -1,6 +1,7 @@
 //! OpenKart command-line interface: persistent config, local-pack listing,
 //! display-name resolution, and native/headless race execution.
 pub mod config;
+mod params;
 
 use clap::{Args, Parser, Subcommand};
 use config::{
@@ -62,15 +63,18 @@ pub struct RunArgs {
     /// Pack resource locale (auto, cn, kr, tw, en, zz)
     #[arg(long, value_name = "REGION")]
     pub region: Option<Region>,
-    /// Track asset ID or localized display name from the local pack
+    /// Track asset ID, localized name or keyword
     #[arg(long, value_name = "TRACK")]
     pub track: Option<String>,
-    /// Kart asset ID or localized display name from the local pack
+    /// Kart asset ID, localized name or keyword
     #[arg(long, value_name = "KART")]
     pub kart: Option<String>,
-    /// Character asset ID or localized display name from the local pack
+    /// Character asset ID, localized name or keyword
     #[arg(long, value_name = "CHARACTER")]
     pub character: Option<String>,
+    /// Skip the final keyword confirmation (ambiguous matches still require a choice)
+    #[arg(long)]
+    pub bypass_param_confirm: bool,
     /// ItemTable color ID for the selected rider's suit and portrait.
     #[arg(long, value_name = "ID")]
     pub rider_color: Option<u32>,
@@ -116,16 +120,16 @@ pub struct RunArgs {
     /// JSON loadout. Performance builds require kartItemId and ghost mode off.
     #[arg(long, value_name = "PATH")]
     pub race_equipment: Option<PathBuf>,
-    /// Skid mark item ID or localized name
+    /// Skid mark item ID, localized name or keyword
     #[arg(long)]
     pub skid_mark: Option<String>,
-    /// Boost exhaust item ID or localized name
+    /// Boost exhaust item ID, localized name or keyword
     #[arg(long)]
     pub exhaust: Option<String>,
-    /// Tail-light item ID or localized name
+    /// Tail-light item ID, localized name or keyword
     #[arg(long)]
     pub tail_light: Option<String>,
-    /// Coating item ID or localized name
+    /// Coating item ID, localized name or keyword
     #[arg(long)]
     pub wrap: Option<String>,
 }
@@ -388,7 +392,7 @@ fn render_list(entries: &[&AssetEntry]) -> String {
     out
 }
 
-fn run_race(config_flag: Option<&Path>, args: RunArgs) -> Result<(), String> {
+fn run_race(config_flag: Option<&Path>, mut args: RunArgs) -> Result<(), String> {
     if args.ticks.is_some() && !args.headless {
         return Err("--ticks requires --headless".into());
     }
@@ -401,7 +405,7 @@ fn run_race(config_flag: Option<&Path>, args: RunArgs) -> Result<(), String> {
     } else {
         None
     };
-    let request = resolved.with_cli_overrides(&CliOverrides {
+    let mut request = resolved.with_cli_overrides(&CliOverrides {
         client: args.client.as_deref(),
         region: args.region,
         track: args.track.as_deref(),
@@ -424,9 +428,10 @@ fn run_race(config_flag: Option<&Path>, args: RunArgs) -> Result<(), String> {
     let antialiasing = request.video.antialiasing.ensure_supported()?;
     request.audio.ensure_supported()?;
     let client = request.client.clone().ok_or_else(no_client_error)?;
+    let prepared = params::prepare(&config_path, &client, &mut request, &mut args)?;
     let summary = if args.headless {
         let mut progress = |_: &str| {};
-        let race = load_race(&client, &request, &resolved, &args, mode, &mut progress)?;
+        let race = load_race(prepared, &request, &resolved, &args, mode, &mut progress)?;
         race.run_headless(args.ticks.unwrap_or(300))?
     } else {
         let controls = request.controls.active_bindings()?;
@@ -449,7 +454,7 @@ fn run_race(config_flag: Option<&Path>, args: RunArgs) -> Result<(), String> {
         };
         let screenshot = args.screenshot.clone();
         let loader = move |progress: &mut dyn FnMut(&str)| {
-            load_race(&client, &request, &resolved, &args, mode, progress)
+            load_race(prepared, &request, &resolved, &args, mode, progress)
         };
         Race::run_desktop_with_loader(options, screenshot, loader)?
     };
@@ -461,15 +466,19 @@ fn run_race(config_flag: Option<&Path>, args: RunArgs) -> Result<(), String> {
 }
 
 fn load_race(
-    client: &Path,
+    prepared: Option<(RacePack, Catalog)>,
     request: &config::RunRequest,
     resolved: &ResolvedConfig,
     args: &RunArgs,
     mode: RaceMode,
     progress: &mut dyn FnMut(&str),
 ) -> Result<Race, String> {
-    let (pack, catalog) = RacePack::discover(client, request.region, progress)
-        .map_err(|err| format!("cannot read local pack {}: {err}", client.display()))?;
+    let client = request.client.as_deref().ok_or_else(no_client_error)?;
+    let (pack, catalog) = match prepared {
+        Some(pair) => pair,
+        None => RacePack::discover(client, request.region, progress)
+            .map_err(|err| format!("cannot read local pack {}: {err}", client.display()))?,
+    };
     let track = select_asset(
         &catalog,
         AssetKind::Track,

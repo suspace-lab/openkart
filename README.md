@@ -28,6 +28,12 @@ openkart list characters
 openkart run --track YOUR_TRACK --kart YOUR_KART --character YOUR_CHARACTER
 ```
 
+Use `openkart list tracks --search 森林` to find IDs or names containing
+`森林` in a pack with Chinese names. You can also run `openkart run --track 森林`
+and confirm the match in the terminal. Exact IDs skip the prompt.
+See [keyword selection](tutorial/getting-started.md#keyword-selection) for
+ambiguous matches and `--bypass-param-confirm`.
+
 `openkart run` with no selectors uses the defaults saved in your config file and
 falls back to the first available asset of each kind when no default is set.
 This command runs a deterministic, windowless simulation with scripted
@@ -78,7 +84,7 @@ Developer and technical reference:
 
 ## Install
 
-Every `v*` tag publishes native `openkart` builds to GitHub Releases:
+Every `v*` tag publishes native `openkart` builds to [GitHub Releases](https://github.com/suspace-lab/openkart/releases):
 
 | Platform | Rust target | Archive |
 | --- | --- | --- |

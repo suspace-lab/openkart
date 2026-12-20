@@ -57,9 +57,9 @@ openkart run --headless --ticks 300 --track YOUR_TRACK
 | --- | --- | --- | --- |
 | `--region <REGION>` | Pack resource locale | Config `region`, then `auto` | Selects localized HUD assets, countdown, and display names. Classic speed grades use `kr-retro` for Korean locale and `cn-retro` otherwise. Modern grades use `cn`. |
 | `--client <PATH>` | Local `Data` directory | Config `client` | Directory containing `aaa.pk` and its archives. Reads in place, read-only. |
-| `--track <ID_OR_NAME>` | Asset ID (case-insensitive) or localized display name | Config `defaults.track`, else first local track | Track selector. |
-| `--kart <ID_OR_NAME>` | Asset ID or localized display name | Config `defaults.kart`, else first local kart | Kart selector. |
-| `--character <ID_OR_NAME>` | Asset ID or localized display name | Config `defaults.character`, else first local character | Character selector. |
+| `--track <ID_OR_NAME>` | Asset ID (case-insensitive), localized display name or keyword | Config `defaults.track`, else first local track | Track selector. |
+| `--kart <ID_OR_NAME>` | Asset ID, localized display name or keyword | Config `defaults.kart`, else first local kart | Kart selector. |
+| `--character <ID_OR_NAME>` | Asset ID, localized display name or keyword | Config `defaults.character`, else first local character | Character selector. |
 | `--speed <GRADE>` | `auto`, `standard`, `s0`, `s1`, `s2`, `s3`, `s4`, `s5`, `infinite`, `s8`, `rookie`, `beginner`, `l3`, `l2`, `l1`, `pro` (case-insensitive) | Config `defaults.speed`, else `standard` for modern packs or `l1` for classic packs | Speed grade. Modern packs expose `standard`, `s0`–`s5`, `infinite`, `s8` (`cn` channel); classic packs expose `rookie`, `beginner`, `l3`, `l2`, `l1`, `pro` (region-aware: `kr-retro` for Korean packs, `cn-retro` otherwise; P872 selectors `beginner`, `l3`, `l2`, `l1` can use a local stock table). |
 | `--mode <MODE>` | `time-attack`, `infinite-boost` (case-insensitive; `speed-solo`, `speed-team`, `item-solo`, `item-team`, RP, and item/bokbulbok modes are currently rejected as unimplemented) | Config `defaults.mode`, else `time-attack` | Race mode. |
 | `--ghost <VALUE>` | `off`, `best`, or a `<PATH.ksv>` file | Config `defaults.ghost`, else `off` | Ghost policy. `best` loads/records the local best ghost at `~/.openkart/ghosts/<pack-layout>/<track>/<speed>/<laps>/<mode>/best.ksv` (override the root with `OPENKART_GHOST_DIR`). Explicit KSV playback validates available track and speed metadata against the race. |
@@ -71,10 +71,11 @@ openkart run --headless --ticks 300 --track YOUR_TRACK
 | `--fullscreen` / `--windowed` | flag | Config `video.fullscreen`, else windowed | Select fullscreen or windowed desktop mode for this run; the flags conflict with each other. |
 | `--p872-stock <PATH>` | Authorized local stock JSON | none | Supplies exact stock overrides for P872 `beginner`, `l3`, `l2`, and `l1`. See the [input format](p872-stock.md). |
 | `--race-equipment <PATH>` | JSON file | none | Selects pack-relative equipment for this race. See the [equipment reference](race-equipment.md) for fields and compatibility. |
-| `--skid-mark <ID_OR_NAME>` | Item ID or localized name | none | Select a drift mark cosmetic. |
-| `--exhaust <ID_OR_NAME>` | Item ID or localized name | none | Select a boost exhaust cosmetic. |
-| `--tail-light <ID_OR_NAME>` | Item ID or localized name | none | Select a tail-light cosmetic. |
-| `--wrap <ID_OR_NAME>` | Item ID or localized name | none | Select a vehicle wrap cosmetic. |
+| `--skid-mark <ID_OR_NAME>` | Item ID, localized name or keyword | none | Select a drift mark cosmetic. |
+| `--exhaust <ID_OR_NAME>` | Item ID, localized name or keyword | none | Select a boost exhaust cosmetic. |
+| `--tail-light <ID_OR_NAME>` | Item ID, localized name or keyword | none | Select a tail-light cosmetic. |
+| `--wrap <ID_OR_NAME>` | Item ID, localized name or keyword | none | Select a vehicle wrap cosmetic. |
+| `--bypass-param-confirm` | flag | off | Skip the final confirmation for matched parameters. Ambiguous keywords still require a choice or a saved match. |
 | `--headless` | flag | off | Run the fixed-tick simulation with scripted full throttle and no window or GPU. |
 | `--ticks <N>` | Integer `>= 1` | `300` | Maximum headless ticks, including countdown. Requires `--headless`; passing it without `--headless` is an error. |
 | `--screenshot <PATH>` | PNG output path | none | Save the first native GPU frame as PNG, print render diagnostics to stderr, and exit. Conflicts with `--headless`. |
@@ -93,8 +94,10 @@ Behaviour notes:
   first available asset of that kind in the local pack. If the pack has no
   assets of that kind, it exits with an error.
 - Selectors are matched against asset IDs case-insensitively, then against
-  localized display names case-insensitively. Unknown selectors report local
-  examples and point to `openkart list`.
+  localized display names case-insensitively. Explicit asset and cosmetic
+  flags also accept substrings as in `openkart list tracks --search QUERY`.
+  See [keyword selection](../tutorial/getting-started.md#keyword-selection)
+  for confirmation, saved choices and non-interactive use.
 - P872 stock speeds use the client's `BodyParam` and shared speed baseline when
   there is no matching local stock row. The CLI warns, reports
   `physics_source: "p872_client_baseline"`, and disables ghost and best record

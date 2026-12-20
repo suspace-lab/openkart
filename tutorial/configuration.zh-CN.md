@@ -2,7 +2,7 @@
 
 [English](configuration.md) | **简体中文**
 
-OpenKart 将所有持久化设置保存在一个小巧的 YAML 文件 `~/.openkart/config.yaml` 中；只影响单次运行的参数始终留在命令行上。本文档覆盖每个配置段、所有可用的速度等级和模式、完整的按键名称参考，以及可直接复制的配置模板。
+OpenKart 将比赛和按键设置保存在一个小巧的 YAML 文件 `~/.openkart/config.yaml` 中；只影响单次运行的参数始终留在命令行上。本文档覆盖每个配置段、所有可用的速度等级和模式、完整的按键名称参考，以及可直接复制的配置模板。
 
 ## 配置文件位置
 
@@ -24,6 +24,10 @@ OPENKART_CONFIG=/path/to/my-config.yaml openkart list tracks
 使用 `openkart config init --client /path/to/Data` 创建默认配置文件。该命令会自动创建父目录，并且除非传入 `--force`，否则拒绝覆盖已有文件。写入的 `client` 路径是绝对路径；如果你之后在 YAML 中手动写入相对 `client` 路径，该路径会相对于配置文件所在目录解析。
 
 默认由 `auto` 从资源包检测地区。可在 `run` 和 `list` 中用 `--region` 临时覆盖，或通过 `config init --region kr` 写入配置。
+
+## 保存关键词
+
+用 `openkart list karts --search 关键词` 查到 ID 后，可以把 ID 写进 YAML 默认值。只有命令行显式传入的比赛参数会自动搜索。选择记住匹配结果后，程序会在确认启动时把记录另存到当前配置路径加上 `.params.json` 的文件里，默认是 `~/.openkart/config.yaml.params.json`。记录按资源包路径、区域、参数和关键词区分，保存的 ID 仍在候选中才会复用。删除这个 JSON 文件即可清除该配置的全部选择。
 
 ## 取值优先级
 

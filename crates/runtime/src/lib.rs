@@ -82,6 +82,14 @@ impl RacePack {
         ))
     }
 
+    /// Look up CLI equipment selectors using the same client as race loading.
+    pub fn equipment_catalog(
+        &mut self,
+    ) -> Result<std::sync::Arc<openkart_resources::equipment::catalog::EquipmentCatalog>, String> {
+        let client = self.prepared.as_mut().ok_or("race pack already consumed")?;
+        host::cosmetics::equipment_catalog(client)
+    }
+
     fn take_client(&mut self) -> Result<assets::Client<'static>, String> {
         match self.prepared.take() {
             Some(client) => Ok(client),
