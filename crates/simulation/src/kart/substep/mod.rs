@@ -632,49 +632,50 @@ impl Step {
         environment: &mut impl environment::StepEnvironment,
         k: &mut Kart,
     ) -> Result<(), i32> {
-        let mut previous = self.io[step_word::PREVIOUS_ROAD_SURFACE] as usize;
-        for hw in [false, true] {
-            if hw
-                && (k.values[kart_word::CLASSIC_PHYSICS] != 0.0
-                    || k.values[kart_word::HW_CONTACT_DISABLED] != 0.0)
-            {
-                k.flags[Flag::HwContact as usize] = 0;
-                break;
-            }
-            k.special_probe();
-            if let Some(hit) = self.ray_in(
-                environment,
-                v(&k.values, kart_word::NORMAL),
-                v(&k.values, kart_word::CONTACT_MOTION),
-                true,
-            )? {
-                previous = self.road_id(hit.id);
-            }
-            if self.road(previous).kind != (if hw { 4.0 } else { 3.0 }) {
-                k.special_miss(hw);
-                continue;
-            }
-            let count = k.special_begin(hw, if hw { f(-10.0) } else { f(-2.0) }) as usize;
-            for i in 0..count {
-                let hit = self.ray_in(
-                    environment,
-                    v(&k.special_queries, i * 6),
-                    v(&k.special_queries, i * 6 + 3),
-                    true,
-                )?;
-                k.special_hits[i * 4] = if hit.is_some() { 1.0 } else { 0.0 };
-                if let Some(hit) = hit {
-                    put(&mut k.special_hits, i * 4 + 1, hit.normal);
-                }
-            }
-            k.special_finish(hw);
-            break;
-        }
-        if k.values[kart_word::CLASSIC_PHYSICS] != 0.0
-            || k.values[kart_word::HW_CONTACT_DISABLED] != 0.0
-        {
+        // MR and HW test the same ray. A miss only resets gravity and the
+        // contact flag, so the second policy can reuse the first surface.
+        k.special_probe();
+        let hit = self.ray_in(
+            environment,
+            v(&k.values, kart_word::NORMAL),
+            v(&k.values, kart_word::CONTACT_MOTION),
+            true,
+        )?;
+        let surface = hit.map_or_else(
+            || self.io[step_word::PREVIOUS_ROAD_SURFACE] as usize,
+            |hit| self.road_id(hit.id),
+        );
+        let kind = self.road(surface).kind;
+        let hw_disabled = k.values[kart_word::CLASSIC_PHYSICS] != 0.
+            || k.values[kart_word::HW_CONTACT_DISABLED] != 0.;
+        if hw_disabled {
             k.flags[Flag::HwContact as usize] = 0;
         }
+        let hw = kind != 3.;
+        if hw {
+            k.special_miss(false);
+            if hw_disabled {
+                return Ok(());
+            }
+            if kind != 4. {
+                k.special_miss(true);
+                return Ok(());
+            }
+        }
+        let count = k.special_begin(hw, if hw { f(-10.0) } else { f(-2.0) }) as usize;
+        for i in 0..count {
+            let hit = self.ray_in(
+                environment,
+                v(&k.special_queries, i * 6),
+                v(&k.special_queries, i * 6 + 3),
+                true,
+            )?;
+            k.special_hits[i * 4] = if hit.is_some() { 1.0 } else { 0.0 };
+            if let Some(hit) = hit {
+                put(&mut k.special_hits, i * 4 + 1, hit.normal);
+            }
+        }
+        k.special_finish(hw);
         Ok(())
     }
     pub(crate) fn begin_in(
@@ -1549,6 +1550,7 @@ mod contact_policy_tests {
     #[test]
     fn hw_disable_reaches_the_real_query_stage_without_disabling_mr() {
         for (kind, disabled, classic_physics, expected) in [
+            (0., 0., 0., false),
             (4., 0., 0., true),
             (4., 1., 0., false),
             (4., 0., 1., false),
@@ -1575,18 +1577,7 @@ mod contact_policy_tests {
             };
             step.special_contacts_in(&mut road, &mut kart).unwrap();
             assert_eq!(kart.flags[if kind == 4. { 19 } else { 18 }] != 0, expected);
-            assert_eq!(
-                road.rays,
-                if expected {
-                    if kind == 4. {
-                        27
-                    } else {
-                        26
-                    }
-                } else {
-                    1
-                }
-            );
+            assert_eq!(road.rays, if expected { 26 } else { 1 });
         }
     }
     #[test]
