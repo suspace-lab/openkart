@@ -29,11 +29,12 @@ enum TuneCommand {
         section: Option<String>,
     },
     /// Edit the vehicle in a profile (defaults to the configured file)
+    #[command(after_help=include_str!("../help/tune-set.zh-CN.md"))]
     Set {
         path: Option<PathBuf>,
         #[command(flatten)]
         changes: Changes,
-        /// Print the verified result without writing
+        /// Preview without prompts, saved choices or writes.
         #[arg(long)]
         dry_run: bool,
     },
@@ -71,6 +72,35 @@ struct Changes {
     /// Clear previous performance selections in this file first
     #[arg(long)]
     reset: bool,
+}
+
+impl Changes {
+    fn performance(&self) -> bool {
+        self.reset
+            || self.tunes.is_some()
+            || self.parts.is_some()
+            || self.level.is_some()
+            || self.research.is_some()
+            || self.skills.is_some()
+            || self.exceed.is_some()
+    }
+}
+
+impl TuneArgs {
+    pub(super) fn validate(&self) -> Result<(), &'static str> {
+        if let TuneCommand::Set { changes, .. } = &self.command {
+            if self.kart.is_none()
+                && self.kart_item_id.is_none()
+                && changes.appearance.is_empty()
+                && !changes.performance()
+            {
+                return Err(
+                    "tune set requires a change, such as --kart, an appearance option or --reset",
+                );
+            }
+        }
+        Ok(())
+    }
 }
 
 fn choices(
@@ -187,7 +217,7 @@ fn progression(changes: &Changes, info: &Tuning, previous: Value) -> Result<Valu
     Ok(json!({"level":level,"skills":skills,"research":research}))
 }
 
-fn apply(p: &mut Profile, kart: String, t: &Tuning, c: &Changes) -> Result<(), String> {
+fn apply(p: &mut Profile, kart: Option<String>, t: &Tuning, c: &Changes) -> Result<(), String> {
     let e = &mut p.equipment;
     if c.reset {
         e.factory_abilities = None;
@@ -251,11 +281,18 @@ fn apply(p: &mut Profile, kart: String, t: &Tuning, c: &Changes) -> Result<(), S
         e.exceed = None;
     }
     *e = std::mem::take(e).overlay(c.appearance.selection(t.grade));
-    p.kart = Some(kart);
-    let selected_row = e.kart_item_id == Some(t.kart_item_id);
-    e.kart_item_id = None;
-    if e.uses_explicit_build() || (selected_row && e.has_cosmetics() && !c.reset) {
-        e.kart_item_id = Some(t.kart_item_id)
+    // A vehicle borrowed for validation must not become a permanent choice.
+    if let Some(kart) = kart {
+        p.kart = Some(kart);
+        if e.kart_item_id != Some(t.kart_item_id) {
+            e.kart_item_id = None;
+        }
+    } else if !c.performance() {
+        return Ok(());
+    }
+    let selected_row = e.kart_item_id.take();
+    if e.uses_explicit_build() || (!c.reset && selected_row == Some(t.kart_item_id)) {
+        e.kart_item_id = Some(t.kart_item_id);
     }
     Ok(())
 }
@@ -321,7 +358,7 @@ pub fn execute(config: Option<&Path>, args: TuneArgs) -> Result<(), String> {
 pub(super) fn edit_appearance(
     config: Option<&Path>,
     path: PathBuf,
-    profile: Profile,
+    profile: (Profile, Profile),
     client: Option<PathBuf>,
     region: Option<Region>,
     appearance: Appearance,
@@ -351,7 +388,7 @@ pub(super) fn edit_appearance(
 fn execute_with_profile(
     config: Option<&Path>,
     args: TuneArgs,
-    edited: Option<Profile>,
+    edited: Option<(Profile, Profile)>,
 ) -> Result<(), String> {
     let config = active_config_path(config)?;
     let cfg = ResolvedConfig::load(&config)?;
@@ -366,14 +403,19 @@ fn execute_with_profile(
         _ => None,
     }
     .cloned();
-    let mut p = match edited {
-        Some(p) => p,
-        None => path
-            .as_ref()
-            .map(|p| Profile::load(p))
-            .transpose()?
-            .unwrap_or_default(),
+    let (mut p, original) = match edited {
+        Some(edited) => edited,
+        None => {
+            let profile = path
+                .as_ref()
+                .map(|p| Profile::load(p))
+                .transpose()?
+                .unwrap_or_default();
+            let original = profile.clone();
+            (profile, original)
+        }
     };
+    let switch = args.kart.is_some() || args.kart_item_id.is_some();
     let row = args.kart_item_id.or_else(|| {
         args.kart
             .is_none()
@@ -447,18 +489,19 @@ fn execute_with_profile(
             let path = path
                 .as_ref()
                 .ok_or("provide a profile file or configure profile in YAML")?;
-            changes.appearance.resolve(
+            let pending = changes.appearance.resolve(
                 &mut pack,
                 info.grade,
                 &config,
                 &client,
                 region,
                 changes.bypass_param_confirm,
+                dry_run,
             )?;
             if args.kart_item_id.is_some() {
                 p.equipment.kart_item_id = args.kart_item_id;
             }
-            apply(&mut p, kart.clone(), &info, &changes)?;
+            apply(&mut p, switch.then(|| kart.clone()), &info, &changes)?;
             // Bootstrap without starting a recorder. A partial profile can still
             // be edited before its rider is chosen.
             let track = select_asset(&catalog, AssetKind::Track, cfg.track.as_deref(), &client)?;
@@ -500,18 +543,34 @@ fn execute_with_profile(
                     "--ghost best allowed"
                 }
             );
-            if dry_run {
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&p).map_err(|e| e.to_string())?
-                )
-            } else {
-                p.save(path, true)?;
-                eprintln!(
-                    "Updated {}. Run profile check with your intended race flags.",
-                    path.display()
-                );
-            }
+            finish_edit(path, &original, &p, dry_run, || pending.commit())?;
+        }
+    }
+    Ok(())
+}
+
+// The one persistence boundary shared by tune set and profile appearance edits.
+fn finish_edit(
+    path: &Path,
+    original: &Profile,
+    p: &Profile,
+    dry_run: bool,
+    remember: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    if dry_run {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&p).map_err(|e| e.to_string())?
+        )
+    } else {
+        let changed = p.save_changed(path, original)?;
+        let status = if changed { "Updated" } else { "Unchanged" };
+        eprintln!(
+            "{status} {}. Run profile check with your intended race flags.",
+            path.display()
+        );
+        if let Err(error) = remember() {
+            eprintln!("Warning: profile operation succeeded, but choices were not saved: {error}");
         }
     }
     Ok(())
@@ -540,6 +599,63 @@ mod tests {
         }
     }
     #[test]
+    fn preview_and_failed_saves_never_commit_choices() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("missing").join("player.json");
+        let before = Profile::default();
+        let after = Profile {
+            kart: Some("example".into()),
+            ..before.clone()
+        };
+        finish_edit(&path, &before, &after, true, || {
+            panic!("preview wrote choices")
+        })
+        .unwrap();
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+        finish_edit(&path, &before, &after, false, || {
+            panic!("failed edit wrote choices")
+        })
+        .unwrap_err();
+        let path = dir.path().join("player.json");
+        before.save(&path, false).unwrap();
+        finish_edit(&path, &before, &after, false, || {
+            assert_eq!(Profile::load(&path)?, after);
+            Err("simulated mapping error".into())
+        })
+        .unwrap();
+        let compact = serde_json::to_vec(&after).unwrap();
+        std::fs::write(&path, &compact).unwrap();
+        finish_edit(&path, &after, &after, false, || Ok(())).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), compact);
+    }
+
+    #[test]
+    fn appearance_borrows_vehicle_and_respects_existing_row() {
+        let t = Tuning {
+            kart_item_id: 60123,
+            ..Default::default()
+        };
+        let changes = Changes {
+            appearance: Appearance {
+                decal: Some("synthetic".into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut p = Profile::default();
+        apply(&mut p, None, &t, &changes).unwrap();
+        assert_eq!(p.kart, None);
+        assert_eq!(p.equipment.kart_item_id, None);
+        p.equipment.kart_item_id = Some(t.kart_item_id);
+        let before = p.clone();
+        apply(&mut p, None, &t, &changes).unwrap();
+        assert_eq!(p, before);
+        apply(&mut p, Some("explicit".into()), &t, &changes).unwrap();
+        assert_eq!(p.kart.as_deref(), Some("explicit"));
+        assert_eq!(p.equipment.kart_item_id, Some(t.kart_item_id));
+    }
+
+    #[test]
     fn tuning_preserves_other_slots_and_enforces_limits() {
         let mut p = Profile {
             character: Some("driver".into()),
@@ -557,15 +673,15 @@ mod tests {
             tunes: Some("alpha".into()),
             ..Default::default()
         };
-        apply(&mut p, "vehicle".into(), &t, &c).unwrap();
+        apply(&mut p, None, &t, &c).unwrap();
         assert_eq!(p.equipment.skid_mark_id, original.skid_mark_id);
         assert_eq!(p.character.as_deref(), Some("driver"));
         assert_eq!(p.equipment.kart_item_id, Some(81));
         t.sockets = 0;
-        assert!(apply(&mut p, "vehicle".into(), &t, &c).is_err());
+        assert!(apply(&mut p, None, &t, &c).is_err());
         apply(
             &mut p,
-            "vehicle".into(),
+            None,
             &t,
             &Changes {
                 reset: true,
@@ -593,20 +709,20 @@ mod tests {
             },
             ..Default::default()
         };
-        apply(&mut p, "vehicle".into(), &t, &c).unwrap();
+        apply(&mut p, None, &t, &c).unwrap();
         assert_eq!(p.equipment.parts_tail_lamp_id, Some(EquipmentItem::Id(41)));
         assert_eq!(p.equipment.parts_coating_id, Some(EquipmentItem::Id(42)));
         assert!(!p.equipment.uses_explicit_build());
         assert!(p.equipment.kart_item_id.is_none());
         t.grade = Some(9);
         c.tunes = Some("alpha".into());
-        apply(&mut p, "vehicle".into(), &t, &c).unwrap();
+        apply(&mut p, None, &t, &c).unwrap();
         assert!(p.equipment.parts_tail_lamp_id.is_none() && p.equipment.parts_coating_id.is_none());
         assert!(p.equipment.uses_explicit_build());
         assert_eq!(p.equipment.kart_item_id, Some(t.kart_item_id));
         apply(
             &mut p,
-            "vehicle".into(),
+            None,
             &t,
             &Changes {
                 reset: true,

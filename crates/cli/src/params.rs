@@ -112,6 +112,7 @@ fn start(
     Session {
         input: io::stdin().lock(),
         interactive,
+        preview: false,
         path: path.into(),
         scope: format!(
             "{:?} {:?}",
@@ -186,14 +187,17 @@ impl Appearance {
         client: &Path,
         region: Region,
         bypass: bool,
-    ) -> Result<(), String> {
-        let interactive = std::env::var_os("CI").is_none()
+        preview: bool,
+    ) -> Result<PendingChoices, String> {
+        let interactive = !preview
+            && std::env::var_os("CI").is_none()
             && io::stdin().is_terminal()
             && io::stdout().is_terminal()
             && io::stderr().is_terminal();
         let mut session = start(config, client, region, interactive);
+        session.preview = preview;
         session.resolve_appearance(pack, self, Some(grade.unwrap_or_default()))?;
-        session.finish_and_print(bypass, std::env::args_os(), io::stderr())
+        session.confirm_choices(bypass)
     }
 
     pub(super) fn catalog(
@@ -279,11 +283,20 @@ impl<R: BufRead> Session<R> {
     }
 }
 
+fn mappings(path: &Path) -> Result<Mapping, String> {
+    match fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| e.to_string()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Mapping::new()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
 type Mapping = BTreeMap<String, String>;
 
 struct Session<R> {
     input: R,
     interactive: bool,
+    preview: bool,
     path: PathBuf,
     scope: String,
     pending: Mapping,
@@ -309,14 +322,6 @@ impl<R: BufRead> Session<R> {
                 "n" | "no" => return Ok(false),
                 _ => eprintln!("Enter y or n."),
             }
-        }
-    }
-
-    fn mappings(&self) -> Result<Mapping, String> {
-        match fs::read(&self.path) {
-            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| e.to_string()),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Mapping::new()),
-            Err(e) => Err(e.to_string()),
         }
     }
 
@@ -351,9 +356,11 @@ impl<R: BufRead> Session<R> {
             [one] => *one,
             _ => {
                 let key = format!("{} --{flag} {}", self.scope, query.to_lowercase());
-                let saved = self
-                    .mappings()
-                    .map_err(|e| format!("{}: {e}", self.path.display()))?;
+                let saved = if self.preview {
+                    Mapping::new()
+                } else {
+                    mappings(&self.path).map_err(|e| format!("{}: {e}", self.path.display()))?
+                };
                 if let Some(hit) = hits.iter().find(|e| saved.get(&key) == Some(&e.id)) {
                     *hit
                 } else {
@@ -366,7 +373,7 @@ impl<R: BufRead> Session<R> {
                             hit.name.as_deref().unwrap_or("")
                         );
                     }
-                    if !self.interactive {
+                    if self.preview || !self.interactive {
                         return Err(format!("ambiguous --{flag} {query:?}; pass an exact ID"));
                     }
                     let chosen = loop {
@@ -412,15 +419,35 @@ impl<R: BufRead> Session<R> {
     }
 
     fn finish(&mut self, bypass: bool) -> Result<(), String> {
+        self.confirm_choices(bypass)?.commit()
+    }
+
+    fn confirm_choices(&mut self, bypass: bool) -> Result<PendingChoices, String> {
         if !self.resolved.is_empty()
             && self.interactive
+            && !self.preview
             && !bypass
             && !self.confirm("Use these parameters? [Y/n]", true)?
         {
             return Err("run cancelled".into());
         }
+        Ok(PendingChoices {
+            path: self.path.clone(),
+            pending: std::mem::take(&mut self.pending),
+        })
+    }
+}
+
+// Dropping uncommitted choices on validation failure or preview is intentional.
+pub(super) struct PendingChoices {
+    path: PathBuf,
+    pending: Mapping,
+}
+
+impl PendingChoices {
+    pub(super) fn commit(mut self) -> Result<(), String> {
         if !self.pending.is_empty() {
-            let mut map = self.mappings()?;
+            let mut map = mappings(&self.path)?;
             map.append(&mut self.pending);
             let bytes = serde_json::to_vec_pretty(&map).map_err(|e| e.to_string())?;
             let tmp = self
@@ -507,6 +534,7 @@ mod tests {
         Session {
             input: input.as_bytes(),
             interactive: true,
+            preview: false,
             path: std::env::temp_dir().join(format!("openkart-{}-{name}.json", std::process::id())),
             scope: "test".into(),
             pending: Mapping::new(),
@@ -674,6 +702,35 @@ mod tests {
         next.scope = "other".into();
         assert!(next.resolve("track", "森", &rows(), None).is_err());
         fs::remove_file(next.path).unwrap();
+    }
+
+    #[test]
+    fn preview_ignores_saved_choices_and_edits_defer_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("new").join("choices.json");
+        let choices = rows();
+        let mut s = session("1\ny\ny\n", "defer");
+        s.path = path.clone();
+        s.resolve("track", "s", &choices, None).unwrap();
+        let pending = s.confirm_choices(false).unwrap();
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+        drop(pending); // validation or save failed
+        assert!(!path.exists());
+        let mut saved = session("1\ny\ny\n", "commit");
+        saved.path = path.clone();
+        saved.resolve("track", "s", &choices, None).unwrap();
+        saved.confirm_choices(false).unwrap().commit().unwrap();
+        let before = fs::read(&path).unwrap();
+        let mut preview = session("1\ny\ny\n", "preview");
+        preview.path = path.clone();
+        preview.preview = true;
+        assert!(preview
+            .resolve("track", "s", &choices, None)
+            .unwrap_err()
+            .contains("ambiguous"));
+        assert_eq!(preview.input, b"1\ny\ny\n");
+        assert!(preview.pending.is_empty());
+        assert_eq!(fs::read(&path).unwrap(), before);
     }
 
     #[test]

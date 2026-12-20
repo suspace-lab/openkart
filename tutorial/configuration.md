@@ -27,8 +27,8 @@ OPENKART_CONFIG=/path/to/my-config.yaml openkart list tracks
 ```
 
 Create the default file with `openkart config init --client /path/to/Data`. It
-creates parent directories and refuses to overwrite an existing file unless
-`--force` is passed. The stored client path is absolute; relative `client`
+creates parent directories and protects existing files even with the deprecated
+`--force` option. Use a new `--config` path to create a separate configuration. The stored client path is absolute; relative `client`
 paths that you edit into the YAML later are resolved against the directory that
 contains the config file.
 

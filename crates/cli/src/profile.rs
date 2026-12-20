@@ -4,14 +4,14 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use serde::{Deserialize, Serialize};
 use std::{fs, io::Write, num::NonZeroU32};
 
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
 pub enum Format {
     #[default]
     #[serde(rename = "openkart.profile/1")]
     V1,
 }
 
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Profile {
     pub format: Format,
@@ -57,6 +57,14 @@ impl Profile {
             Ok(())
         };
         write().map_err(|e| format!("{}: {e}", path.display()))
+    }
+
+    pub(super) fn save_changed(&self, path: &Path, original: &Self) -> Result<bool, String> {
+        if self == original {
+            return Ok(false);
+        }
+        self.save(path, true)?;
+        Ok(true)
     }
 
     fn edit(self, edits: Vec<String>, unset: bool) -> Result<Self, String> {
@@ -285,14 +293,16 @@ pub fn execute(config: Option<&Path>, cmd: ProfileCommand) -> Result<(), String>
             if edits.is_empty() && appearance.is_empty() {
                 return Err("provide FIELD=VALUE or an appearance flag".into());
             }
-            let p = Profile::load(&path)?.edit(edits, false)?;
+            let p = Profile::load(&path)?;
+            let original = p.clone();
+            let p = p.edit(edits, false)?;
             if appearance.is_empty() {
-                p.save(&path, true)
+                p.save_changed(&path, &original).map(|_| ())
             } else {
                 tune::edit_appearance(
                     config,
                     path,
-                    p,
+                    (p, original),
                     client,
                     region,
                     appearance,
@@ -300,7 +310,13 @@ pub fn execute(config: Option<&Path>, cmd: ProfileCommand) -> Result<(), String>
                 )
             }
         }
-        Unset { path, fields } => Profile::load(&path)?.edit(fields, true)?.save(&path, true),
+        Unset { path, fields } => {
+            let p = Profile::load(&path)?;
+            let original = p.clone();
+            p.edit(fields, true)?
+                .save_changed(&path, &original)
+                .map(|_| ())
+        }
         Decode { token } => {
             println!(
                 "{}",

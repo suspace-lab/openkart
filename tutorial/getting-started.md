@@ -85,7 +85,7 @@ openkart config init --client /path/to/Data \
   --track YOUR_TRACK --kart YOUR_KART --character YOUR_CHARACTER
 ```
 
-`config init` refuses to overwrite an existing file unless `--force` is passed.
+`config init` protects existing files even with the deprecated `--force` option.
 Use `--config <PATH>` or the `OPENKART_CONFIG` environment variable to use a
 different config file; see the
 [configuration guide](configuration.md) for every setting.
@@ -243,7 +243,7 @@ OpenKart prints actionable errors on stderr and exits with a non-zero status.
 | `no track asset matched "<QUERY>"; examples from the local pack: ...` | The selector does not match any local ID or localized display name. Run `openkart list tracks --client /path/to/Data --search <QUERY>` and copy an ID from that list. |
 | `no track assets were found in <PATH>; run \`openkart list tracks --client <PATH>\` ...` | The pack was opened but contains no assets of that kind under the expected layout. Verify the pack is complete and that you pointed at the right region/data directory. |
 | `--ticks requires --headless` | Add `--headless` when passing `--ticks`, or remove `--ticks` for a desktop run. |
-| `config already exists at <PATH> (pass --force to overwrite)` | `config init` protects an existing config file. Pass `--force` to overwrite it, or use `--config <PATH>` for a separate file. |
+| `config already exists at <PATH>` | `config init` protects an existing config file. Use `--config <PATH>` for a separate file. |
 | `defaults.laps` / invalid config error | `config.yaml` is malformed or contains an invalid value. Run `openkart config show` to inspect resolved values, and check the YAML syntax. |
 | GPU or surface error such as `No unorm surface format` or `Surface cannot present the production render attachment` | The window surface or GPU driver is unavailable. Update your GPU driver; on Linux make sure an X11/XWayland session and a Vulkan driver are present. Try `--headless` to confirm the pack and simulation work without a window. |
 | Display names show IDs only | Your pack has no localized string/item table for that asset, or the table lacks that entry. IDs always work as selectors; names come from your pack, not from OpenKart. |

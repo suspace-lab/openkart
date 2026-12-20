@@ -134,7 +134,7 @@ fn config_path_prints_explicit_config_path() {
 }
 
 #[test]
-fn config_init_show_path_round_trip_and_force_overwrite() {
+fn config_init_show_path_round_trip_and_protects_existing_yaml() {
     let temp = TempDir::new("roundtrip");
     let config = temp.path().join("nested").join("config.yaml");
     let client = temp.path().join("packs").join("Data");
@@ -259,6 +259,11 @@ fn config_init_show_path_round_trip_and_force_overwrite() {
     );
 
     let other_client = temp.path().join("packs").join("Other");
+    let original = format!(
+        "# custom settings\n{}\nloadout: {{default: {{}}}}\n",
+        fs::read_to_string(&config).unwrap()
+    );
+    fs::write(&config, &original).unwrap();
     let forced = openkart([
         OsStr::new("config"),
         OsStr::new("init"),
@@ -270,14 +275,9 @@ fn config_init_show_path_round_trip_and_force_overwrite() {
         OsStr::new("otherKart"),
         OsStr::new("--force"),
     ]);
-    assert_ok(&forced);
-    let loaded = load_config_file(&config).unwrap().unwrap();
-    assert_eq!(loaded.client, Some(other_client));
-    assert_eq!(loaded.defaults.kart.as_deref(), Some("otherKart"));
-    assert_eq!(loaded.defaults.track, None);
-    assert_eq!(loaded.defaults.character, None);
-    assert_eq!(loaded.defaults.mode.as_deref(), Some("time-attack"));
-    assert_eq!(loaded.defaults.ghost.as_deref(), Some("off"));
+    assert!(!forced.status.success());
+    assert!(stderr(&forced).contains("already exists"));
+    assert_eq!(fs::read_to_string(&config).unwrap(), original);
 }
 
 #[test]

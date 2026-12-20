@@ -60,6 +60,8 @@ openkart profile check player.json --ghost off --track TRACK
 
 `run`、`profile set` 和 `tune set` 共用 `--skid-mark`、`--exhaust`、`--tail-light`、`--wrap`、`--color`、`--plate`、`--decal`。喷漆同时影响车辆和角色。只想临时试装就用 `run`。
 
+运行选项放在显式命令之后。只有省略子命令时才能使用根简写。空的 `tune set` 会报错，换车请显式指定车辆。纯外观修改保留继承关系，同值不重写文件。预览不询问、不读写选择记忆，歧义时请传精确 ID。只有编辑成功后才保存已确认的选择。
+
 ```sh
 openkart tune show --kart KART --section appearance
 openkart profile set player.json character=DRIVER --tail-light LAMP --wrap WRAP

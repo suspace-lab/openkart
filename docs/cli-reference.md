@@ -206,7 +206,7 @@ first, followed by shared (`@zz`) and unlocalized files.
 
 | Command | Behavior |
 | --- | --- |
-| `openkart config init --client <PATH> [--track <ID>] [--kart <ID>] [--character <ID>] [--force]` | Writes the active config file, creating parent directories. Stores the client path as an absolute path. Refuses to overwrite an existing file unless `--force` is passed. |
+| `openkart config init --client <PATH> [--track <ID>] [--kart <ID>] [--character <ID>] [--force]` | Writes the active config file, creating parent directories. Stores the client path as an absolute path. Refuses to overwrite existing files, including with `--force`. |
 | `openkart config show` | Prints the active config path and all resolved values (config values merged with built-in defaults) as YAML. Also works when the file does not exist yet. |
 | `openkart config path` | Prints the active config file path and nothing else. |
 
@@ -215,7 +215,7 @@ first, followed by shared (`@zz`) and unlocalized files.
 | Option | Required | Meaning |
 | --- | --- | --- |
 | `--client <PATH>` | yes | Local `Data` directory. Must not be empty. Relative paths are stored as absolute paths. |
-| `--region <REGION>` | no | Write the top-level `region` setting. Defaults to `auto` for a new file and keeps the existing region with `--force` when omitted. |
+| `--region <REGION>` | no | Write the top-level `region` setting. Defaults to `auto`. |
 | `--track <ID>` | no | Default track selector; when omitted, runs fall back to the first local track. |
 | `--kart <ID>` | no | Default kart selector; when omitted, runs fall back to the first local kart. |
 | `--character <ID>` | no | Default character selector; when omitted, runs fall back to the first local character. |
@@ -227,7 +227,7 @@ first, followed by shared (`@zz`) and unlocalized files.
 | `--width <N>` / `--height <N>` | no | Window dimensions, each from `1` to `4096`; defaults are `1280` × `720`. |
 | `--fullscreen` | no | Start in fullscreen mode; omitted means windowed. |
 | `--antialiasing <MODE>` | no | `off`, `fxaa`, or `smaa`; default `off`. |
-| `--force` | no | Overwrite an existing config file. |
+| `--force` | no | Deprecated. Choose a new `--config` path to create a separate file. |
 | `--config <PATH>` | no (global) | Write to a specific config path instead of the default. |
 
 All other persistent settings (`speed`, `mode`, `ghost`, `video`, `audio`,

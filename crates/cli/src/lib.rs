@@ -68,7 +68,7 @@ pub enum Command {
     },
 }
 
-#[derive(Debug, Args)]
+#[derive(Debug, Default, PartialEq, Args)]
 pub struct RunArgs {
     /// Use this player profile instead of the configured profile
     #[arg(long, conflicts_with_all=["share","no_profile"])]
@@ -250,6 +250,7 @@ pub struct ListArgs {
 #[derive(Debug, Subcommand)]
 pub enum ConfigCommand {
     /// Write a new config file (creates parent directories)
+    #[command(after_help = include_str!("../help/config-init.zh-CN.md"))]
     Init(ConfigInitArgs),
     /// Print the effective config path and resolved values
     Show,
@@ -301,12 +302,27 @@ pub struct ConfigInitArgs {
     /// Default antialiasing mode (off, fxaa, smaa)
     #[arg(long, value_name = "MODE")]
     pub antialiasing: Option<String>,
-    /// Overwrite an existing config file
+    /// Deprecated. Existing YAML is protected even with --force.
     #[arg(long)]
     pub force: bool,
 }
 
+impl Cli {
+    // Root shorthand has no defaults other than absence and false. Check before
+    // dispatch, including when the library is called without the CLI binary.
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if self.command.is_some() && self.run != RunArgs::default() {
+            return Err("run options before a subcommand would be ignored. Move them after the matching command or remove the subcommand");
+        }
+        if let Some(Command::Tune(args)) = &self.command {
+            args.validate()?;
+        }
+        Ok(())
+    }
+}
+
 pub fn execute(cli: Cli) -> Result<(), String> {
+    cli.validate()?;
     let Cli {
         config_path,
         command,

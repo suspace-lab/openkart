@@ -608,9 +608,9 @@ pub fn init_config(path: &Path, options: &InitOptions) -> Result<(), String> {
     if options.client.as_os_str().is_empty() {
         return Err("--client must not be empty".into());
     }
-    if path.exists() && !options.force {
+    if path.try_exists().map_err(|e| e.to_string())? {
         return Err(format!(
-            "config already exists at {} (pass --force to overwrite)",
+            "config already exists at {} (--force cannot replace YAML, choose another --config path)",
             path.display()
         ));
     }
@@ -669,13 +669,7 @@ pub fn init_config(path: &Path, options: &InitOptions) -> Result<(), String> {
         }
         None => controls,
     };
-    let region = match options.region {
-        Some(region) => region,
-        None if options.force => load_config_file(path)?
-            .map(|file| file.region)
-            .unwrap_or_default(),
-        None => Region::Auto,
-    };
+    let region = options.region.unwrap_or_default();
     let file = ConfigFile {
         profile: options.profile.as_deref().map(absolutize).transpose()?,
         client: Some(absolutize(&options.client)?),
@@ -697,21 +691,23 @@ pub fn init_config(path: &Path, options: &InitOptions) -> Result<(), String> {
     save_config_file(path, &file, options.force)
 }
 
-pub fn save_config_file(path: &Path, file: &ConfigFile, force: bool) -> Result<(), String> {
-    if path.exists() && !force {
-        return Err(format!(
-            "config already exists at {} (pass --force to overwrite)",
-            path.display()
-        ));
-    }
-    if let Some(parent) = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-    {
-        fs::create_dir_all(parent).map_err(|err| format!("{}: {err}", parent.display()))?;
-    }
+/// The legacy force argument is accepted for source compatibility only.
+pub fn save_config_file(path: &Path, file: &ConfigFile, _force: bool) -> Result<(), String> {
+    use std::io::Write;
     let text = file.to_yaml()?;
-    fs::write(path, text).map_err(|err| format!("{}: {err}", path.display()))
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let create = || -> std::io::Result<()> {
+        fs::create_dir_all(parent)?;
+        let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
+        tmp.write_all(text.as_bytes())?;
+        tmp.as_file().sync_all()?;
+        tmp.persist_noclobber(path)?;
+        Ok(())
+    };
+    create().map_err(|e| format!("{}: {e}", path.display()))
 }
 
 fn absolutize(path: &Path) -> Result<PathBuf, String> {
@@ -1070,7 +1066,7 @@ mod tests {
     }
 
     #[test]
-    fn init_creates_full_config_and_refuses_overwrite_without_force() {
+    fn init_creates_full_config_and_refuses_even_forced_overwrite() {
         let path = temp_path("nested/config.yaml");
         let root = path.parent().unwrap().parent().unwrap().to_path_buf();
         let _ = fs::remove_dir_all(&root);
@@ -1126,10 +1122,10 @@ mod tests {
             force: true,
             ..options
         };
-        init_config(&path, &overwritten).unwrap();
-        let loaded = load_config_file(&path).unwrap().unwrap();
-        assert_eq!(loaded.defaults.kart.as_deref(), Some("otherKart"));
-        assert_eq!(loaded.region, Region::Kr);
+        init_config(&path, &overwritten).unwrap_err();
+        assert_eq!(fs::read_to_string(&path).unwrap(), text);
+        save_config_file(&path, &ConfigFile::default(), true).unwrap_err();
+        assert_eq!(fs::read_to_string(&path).unwrap(), text);
         let _ = fs::remove_dir_all(&root);
     }
 

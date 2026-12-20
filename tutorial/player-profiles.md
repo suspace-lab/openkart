@@ -89,6 +89,8 @@ disable official records. Cosmetic choices alone preserve eligibility.
 `--tail-light`, `--wrap`, `--color`, `--plate` and `--decal`. Paint affects
 both kart and rider. Use `run` for a one-race override.
 
+Run options belong after the explicit command. Root shorthand works only without a subcommand. A bare `tune set` now fails. Select a vehicle explicitly to change it. Appearance edits keep inherited vehicles and unchanged files are left intact. Preview never prompts or reads or writes saved choices. Use exact IDs for ambiguous matches. Confirmed choices are saved only after a successful edit.
+
 ```sh
 openkart tune show --kart KART --section appearance
 openkart profile set player.json character=DRIVER --tail-light LAMP --wrap WRAP
