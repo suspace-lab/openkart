@@ -66,7 +66,6 @@ pub struct Catalog {
     track_laps: HashMap<String, u32>,
     modern: bool,
     p2626: bool,
-    p3563: bool,
     paints: PaintTable,
 }
 
@@ -136,7 +135,6 @@ impl Catalog {
             track_laps,
             modern,
             p2626,
-            p3563: client.is_p3563(),
             paints,
         })
     }
@@ -252,52 +250,35 @@ impl Catalog {
             return Ok(entry.id.clone());
         }
         if self.p2626 && kind == AssetKind::Kart {
-            let mut matches = entries.iter().filter(|entry| {
+            let ids = matching_entries(entries, |entry| {
                 entry
                     .id
                     .rsplit('/')
                     .next()
                     .is_some_and(|id| id.eq_ignore_ascii_case(query))
-                    || entry
-                        .name
-                        .as_deref()
-                        .is_some_and(|name| name.eq_ignore_ascii_case(query))
             });
-            if let Some(entry) = matches.next() {
-                if let Some(other) = matches.next() {
-                    return Err(format!(
-                        "ambiguous P2626 kart {query:?}; choose {} or {}",
-                        entry.id, other.id
-                    ));
-                }
-                return Ok(entry.id.clone());
+            if !ids.is_empty() {
+                return resolve_matches(kind, query, ids);
             }
         }
-        if self.p3563 && kind == AssetKind::Kart {
-            let ids: Vec<_> = entries
-                .iter()
-                .filter(|entry| {
-                    entry
-                        .name
-                        .as_deref()
-                        .is_some_and(|name| name.eq_ignore_ascii_case(query))
-                })
-                .map(|entry| entry.id.as_str())
-                .collect();
-            if ids.len() > 1 {
-                return Err(format!(
-                    "ambiguous P3563 kart name {query:?}; choose an asset ID: {}",
-                    ids.join(", ")
-                ));
-            }
-        }
-        if let Some(entry) = entries.iter().find(|entry| {
+        let exact_names = matching_entries(entries, |entry| {
             entry
                 .name
                 .as_deref()
                 .is_some_and(|name| name.eq_ignore_ascii_case(query))
-        }) {
-            return Ok(entry.id.clone());
+        });
+        if !exact_names.is_empty() {
+            return resolve_matches(kind, query, exact_names);
+        }
+        let compact_query = compact_whitespace(query);
+        let whitespace_names = matching_entries(entries, |entry| {
+            entry
+                .name
+                .as_deref()
+                .is_some_and(|name| compact_whitespace(name).eq_ignore_ascii_case(&compact_query))
+        });
+        if !whitespace_names.is_empty() {
+            return resolve_matches(kind, query, whitespace_names);
         }
         let examples = entries
             .iter()
@@ -321,6 +302,39 @@ impl Catalog {
             kind.plural()
         ))
     }
+}
+
+fn matching_entries<'a>(
+    entries: &'a [AssetEntry],
+    mut matches: impl FnMut(&AssetEntry) -> bool,
+) -> Vec<&'a AssetEntry> {
+    entries.iter().filter(|entry| matches(entry)).collect()
+}
+
+fn resolve_matches(
+    kind: AssetKind,
+    query: &str,
+    matches: Vec<&AssetEntry>,
+) -> Result<String, String> {
+    if matches.len() == 1 {
+        return Ok(matches[0].id.clone());
+    }
+    let ids = matches
+        .iter()
+        .map(|entry| entry.id.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    Err(format!(
+        "ambiguous {} name {query:?}; choose an asset ID: {ids}",
+        kind.label()
+    ))
+}
+
+fn compact_whitespace(value: &str) -> String {
+    value
+        .chars()
+        .filter(|character| !character.is_whitespace())
+        .collect()
 }
 
 fn build_entries(
@@ -421,7 +435,7 @@ fn item_list_candidates(locales: &[String]) -> Vec<String> {
     out
 }
 
-fn item_table_roots(client: &mut Client<'_>) -> Vec<Arc<Value>> {
+pub(crate) fn item_table_roots(client: &mut Client<'_>) -> Vec<Arc<Value>> {
     let mut roots = Vec::new();
     let explicit = client.region_override().is_some();
     let mut locales = region_order(client.region(), explicit);
@@ -913,7 +927,6 @@ mod tests {
             track_laps: HashMap::new(),
             modern: true,
             p2626: false,
-            p3563: false,
             paints: PaintTable::default(),
         }
     }
@@ -954,38 +967,74 @@ mod tests {
     }
 
     #[test]
-    fn p3563_kart_display_names_do_not_hide_distinct_asset_ids() {
+    fn duplicate_kart_display_names_list_all_asset_id_candidates() {
         let entry = |id: &str, name: &str| AssetEntry {
             id: id.into(),
             name: Some(name.into()),
         };
-        let mut catalog = Catalog {
-            p3563: true,
-            ..test_catalog(
-                vec![],
-                vec![
-                    entry("taegeukV1", "赛博银翼 V1"),
-                    entry("taegeukV1_zz", "赛博银翼 V1"),
-                    entry("whiteKnightV1", "光明骑士 V1"),
-                ],
-                vec![],
-            )
-        };
-        let error = catalog.resolve(AssetKind::Kart, "赛博银翼 V1").unwrap_err();
-        assert!(error.contains("taegeukV1, taegeukV1_zz"), "{error}");
+        let catalog = test_catalog(
+            vec![],
+            vec![
+                entry("skuna1", "纵帆海盗船"),
+                entry("skuna1R", "纵帆海盗船"),
+                entry("whiteKnightV1", "光明骑士 V1"),
+            ],
+            vec![],
+        );
+        let error = catalog.resolve(AssetKind::Kart, "纵帆海盗船").unwrap_err();
+        assert!(error.contains("skuna1, skuna1R"), "{error}");
         assert_eq!(
-            catalog.resolve(AssetKind::Kart, "TAEGEUKV1_ZZ").unwrap(),
-            "taegeukV1_zz"
+            catalog.resolve(AssetKind::Kart, "skuna1R").unwrap(),
+            "skuna1R"
         );
         assert_eq!(
             catalog.resolve(AssetKind::Kart, "光明骑士 V1").unwrap(),
             "whiteKnightV1"
         );
-        catalog.p3563 = false;
-        assert_eq!(
-            catalog.resolve(AssetKind::Kart, "赛博银翼 V1").unwrap(),
-            "taegeukV1"
+    }
+
+    #[test]
+    fn kart_display_name_match_prefers_exact_spacing_then_ignores_whitespace() {
+        let entry = |id: &str, name: &str| AssetEntry {
+            id: id.into(),
+            name: Some(name.into()),
+        };
+        let catalog = test_catalog(
+            vec![],
+            vec![entry("cotton6R", "棉花糖 SR-R"), entry("cotton6", "棉花糖")],
+            vec![],
         );
+        assert_eq!(
+            catalog.resolve(AssetKind::Kart, "棉花糖 SR-R").unwrap(),
+            "cotton6R"
+        );
+        assert_eq!(
+            catalog.resolve(AssetKind::Kart, "棉花糖SR-R").unwrap(),
+            "cotton6R"
+        );
+        assert_eq!(
+            catalog.resolve(AssetKind::Kart, "COTTON6R").unwrap(),
+            "cotton6R"
+        );
+    }
+
+    #[test]
+    fn whitespace_fallback_reports_ambiguity_for_all_candidates() {
+        let entry = |id: &str, name: &str| AssetEntry {
+            id: id.into(),
+            name: Some(name.into()),
+        };
+        let catalog = test_catalog(
+            vec![],
+            vec![entry("one", "Silver Wing"), entry("two", "SilverWing")],
+            vec![],
+        );
+        assert_eq!(
+            catalog.resolve(AssetKind::Kart, "Silver Wing").unwrap(),
+            "one"
+        );
+        let error = catalog.resolve(AssetKind::Kart, "Silv er Wing").unwrap_err();
+        assert!(error.contains("one, two"), "{error}");
     }
 
     #[test]
