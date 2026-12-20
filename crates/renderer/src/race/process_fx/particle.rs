@@ -29,6 +29,27 @@ pub fn enabled(v: &[f64]) -> Vec<f64> {
         }) as u8 as f64,
     ]
 }
+#[test]
+fn opening_particle_shrinks_once_per_frame_and_retries() {
+    let mut particle = Particle::new(&[1.]).unwrap();
+    particle.advance_opening(1, 0, false).unwrap();
+    assert!(particle.visible());
+    for tick in 1..=72 {
+        particle.advance_opening(1, tick, true).unwrap();
+        let scale = particle.opening_scale().unwrap();
+        assert!((scale - 0.95_f64.powi(tick as i32)).abs() < 0.000001);
+        particle.advance_opening(1, tick, true).unwrap();
+        assert_eq!(particle.opening_scale(), Some(scale));
+        assert!(particle.visible());
+    }
+    particle.advance_opening(1, 73, true).unwrap();
+    assert!(!particle.visible());
+    assert_eq!(particle.state[3], 0.);
+    particle.advance_opening(2, 73, false).unwrap();
+    assert!(particle.visible());
+    assert_eq!(particle.opening_scale(), Some(1.));
+}
+
 pub struct Particle {
     state: [f64; 10],
     present: bool,
@@ -37,6 +58,7 @@ pub struct Particle {
     published_visible: bool,
     scratch_scale: [f64; 3],
     publication: Publication,
+    opening_generation: Option<u32>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -47,6 +69,38 @@ enum Publication {
 }
 
 impl Particle {
+    pub(crate) fn opening_scale(&self) -> Option<f64> {
+        self.opening_generation.map(|_| self.state[4])
+    }
+
+    pub(crate) fn advance_opening(
+        &mut self,
+        generation: u32,
+        time: u32,
+        shrinking: bool,
+    ) -> Result<(), RuntimeError> {
+        if self.opening_generation != Some(generation)
+            || self.sampled.is_some_and(|last| time < last)
+        {
+            self.command(4, &[])?;
+            self.command(1, &[0., 1.])?;
+            self.publication = Publication::Resident;
+            self.opening_generation = Some(generation);
+        } else if self.sampled == Some(time) || !self.visible() {
+            return Ok(());
+        }
+        self.sampled = Some(time);
+        if shrinking {
+            self.command(1, &[0., 0.])?;
+            if self.command(3, &[])?.get(1) == Some(&1.) {
+                self.command(5, &[])?;
+                self.command(6, &[])?;
+            }
+        }
+        self.command(13, &[])?;
+        Ok(())
+    }
+
     pub fn visible(&self) -> bool {
         self.published_visible
     }
@@ -74,6 +128,7 @@ impl Particle {
             published_visible: false,
             scratch_scale: [0.; 3],
             publication: Publication::Automatic,
+            opening_generation: None,
         })
     }
     fn state(&self) -> Vec<f64> {

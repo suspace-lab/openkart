@@ -363,6 +363,7 @@ pub struct WorldScene {
     diagnostics: bool,
     frame_evidence: Option<serde_json::Value>,
     ghost: Vec<WorldGhost>,
+    has_opening_particle: bool,
     pet: Option<super::race_pet::OrdinaryPet>,
     hud: HudRenderer,
 }
@@ -970,9 +971,17 @@ impl WorldScene {
                 view, index, [width, height], &rgba, mounts,
             ).map_err(msg)?);
         }
+        let opening =
+            boot.opening_particle
+                .as_ref()
+                .map(|path| super::cosmetics::RiderDecoration {
+                    slot: openkart_renderer::DriverDecorationSlot::OpeningParticle,
+                    paths: vec![path.to_owned()],
+                });
         let decorations = visuals
             .decorations
             .iter()
+            .chain(opening.iter())
             .map(|decoration| {
                 let scenes = decoration
                     .paths
@@ -1348,6 +1357,7 @@ impl WorldScene {
             track_root,
             boot.modern_layout,
             super::hud::VehicleDashboard {
+                opening_tunes: &boot.opening_tunes,
                 path: boot.tachometer.as_deref(),
                 nine_faces: boot.dashboard_faces,
                 manual_dual_boost: boot.manual_dual_boost,
@@ -1406,6 +1416,7 @@ impl WorldScene {
             diagnostics,
             frame_evidence: None,
             ghost: world_ghost,
+            has_opening_particle: opening.is_some(),
             pet: pet.map(|pet| pet.presentation),
             hud,
         })
@@ -1542,6 +1553,15 @@ impl WorldScene {
         }
         if let Some(pet) = &mut self.pet {
             pet.prepare(frame.pet_clock(obs.revision.generation, obs.countdown_step))?;
+        }
+        if self.has_opening_particle {
+            renderer.update_opening_particles(
+                self.view,
+                obs.revision.generation,
+                obs.time_ms as u32,
+                obs.countdown_start_ms
+                    .is_some_and(|start| obs.time_ms >= start + 2000.),
+            )?;
         }
         let time_ms = frame.world_time_ms(render_remainder_ms);
         let outline_aa = frame

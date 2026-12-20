@@ -32,6 +32,7 @@ pub enum DriverDecorationSlot {
     HandGearL,
     Balloon,
     Aura,
+    OpeningParticle,
 }
 
 pub struct DriverDecorationScene {
@@ -656,6 +657,18 @@ impl BevyRenderer {
         Ok((owner, geometry, source))
     }
 
+    pub fn update_opening_particles(
+        &mut self,
+        view: u32,
+        generation: u32,
+        time: u32,
+        shrinking: bool,
+    ) -> Result<(), RuntimeError> {
+        let world = self.main_world()?;
+        let model = world_scene::model(&world, view)?;
+        world_scene::attached_owner::update_opening(&model.instance, generation, time, shrinking)
+    }
+
     fn map_driver_decoration_sources(
         &mut self,
         view: u32,
@@ -713,6 +726,14 @@ impl BevyRenderer {
                             || RuntimeError::message("missing authored aura duration"),
                         )?);
                     }
+                }
+                if decoration.slot == DriverDecorationSlot::OpeningParticle {
+                    let owner = process_fx::create(&mut world, "particle-modification", &[1.], "")?;
+                    owners.push(owner);
+                    for (source, _) in bindings {
+                        rows.push([source, node, owner, 0, 2]);
+                    }
+                    continue;
                 }
                 let owner = if head_band || !durations.is_empty() {
                     let args = if head_band {

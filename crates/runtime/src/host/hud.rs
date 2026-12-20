@@ -86,6 +86,7 @@ struct MinimapHud {
 
 struct UiHud {
     tree_id: u32,
+    opening: ui::OpeningWindows,
     lap_action_nodes: BTreeMap<&'static str, u32>,
     active_lap_action: Option<(u32, f64)>,
 
@@ -122,6 +123,7 @@ struct UiHud {
 }
 
 pub(crate) struct VehicleDashboard<'a> {
+    pub opening_tunes: &'a [u16],
     pub path: Option<&'a str>,
     pub nine_faces: Option<[&'static str; 2]>,
     pub manual_dual_boost: bool,

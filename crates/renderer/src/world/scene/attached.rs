@@ -143,6 +143,25 @@ pub(super) fn before_sources(
     }
     Ok(())
 }
+pub(crate) fn update_opening(
+    instance: &SceneInstance,
+    generation: u32,
+    time: u32,
+    shrinking: bool,
+) -> Result<(), RuntimeError> {
+    for particle in instance
+        .attachments
+        .iter()
+        .filter_map(|row| row.particle.as_ref())
+    {
+        particle
+            .lock()
+            .map_err(|_| error("Particle owner poisoned"))?
+            .advance_opening(generation, time, shrinking)?;
+    }
+    Ok(())
+}
+
 pub(super) fn after_actors(
     model: &mut ModelParts<'_, impl AssetAccess>,
     scenes: &mut super::preparation::Scenes<'_, '_, '_>,
@@ -154,6 +173,17 @@ pub(super) fn after_actors(
             model.instance.sources[row.source].parent = scenes
                 .actor(model.instance.actors[row.actor])?
                 .attachment_matrix(row.node)?;
+            if let Some(particle) = &row.particle {
+                if let Some(scale) = particle
+                    .lock()
+                    .map_err(|_| "Particle owner poisoned")?
+                    .opening_scale()
+                {
+                    for value in &mut model.instance.sources[row.source].parent[..12] {
+                        *value *= scale;
+                    }
+                }
+            }
             model.instance.sources[row.source].visible =
                 scenes.actor(model.instance.actors[row.actor])?.visible[row.node];
         }

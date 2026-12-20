@@ -839,7 +839,7 @@ pub(crate) fn driver_decoration_mounts<'a>(
     use crate::DriverDecorationSlot::*;
     let mut mounts = Vec::new();
     for decoration in decorations {
-        if hide_rider && decoration.slot != Balloon {
+        if hide_rider && !matches!(decoration.slot, Balloon | OpeningParticle) {
             return Err(format!("{:?} requires a visible rider", decoration.slot));
         }
         let model = |index: usize, id| -> R<u32> {
@@ -869,6 +869,20 @@ pub(crate) fn driver_decoration_mounts<'a>(
         let mut balloon = None;
         let identity = actor_math::wide(actor_math::ID);
         let node = match decoration.slot {
+            OpeningParticle => {
+                let parent = model(0, kart_root)?;
+                for x in [-0.85, 0.85] {
+                    let mut local = identity;
+                    local[12..15].copy_from_slice(&[x, 1.25, 1.1]);
+                    mounts.push(DecorationMount {
+                        node: builder.node(parent as i32, true, true, local)?,
+                        decoration,
+                        balloon: None,
+                    });
+                }
+                *skeleton = builder.skeleton;
+                continue;
+            }
             Aura => {
                 let parent = model(1, character_root)?;
                 let kart = model(0, kart_root)?;
@@ -903,7 +917,7 @@ pub(crate) fn driver_decoration_mounts<'a>(
                     HeadBand => [3, 3],
                     HeadPhone => [3, 4],
                     HandGearL => [4, 0],
-                    Balloon | Aura => unreachable!(),
+                    Balloon | Aura | OpeningParticle => unreachable!(),
                 };
                 let branch = CharacterNode::read(character, character_root)?
                     .children()?
