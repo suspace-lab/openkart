@@ -146,7 +146,9 @@ openkart run --track 森林 --wrap 蓝
 On `run`, pass the keyword directly to `--track`, `--kart`, `--character`,
 `--skid-mark`, `--exhaust`, `--tail-light` or `--wrap`. Exact IDs need no
 confirmation. A full display name takes priority over partial matches.
-The CLI prints the resolved IDs to stderr before opening the window.
+The CLI prints the resolved IDs to stderr. After a successful keyword selection
+and any required confirmation, it also prints a command you can copy to rerun
+with those IDs and the same options (PowerShell on Windows, POSIX shell elsewhere).
 
 If several entries match, enter a number or `q` to cancel. Press `y` to
 [remember the choice](configuration.md#saved-keywords) or Enter to skip saving.

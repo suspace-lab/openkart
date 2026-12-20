@@ -113,7 +113,7 @@ openkart list wraps --search 蓝
 openkart run --track 森林 --wrap 蓝
 ```
 
-运行 `run` 时，把关键词直接写在 `--track`、`--kart`、`--character`、`--skid-mark`、`--exhaust`、`--tail-light` 或 `--wrap` 后面。精确 ID 无需确认，完整显示名称优先于部分匹配。打开窗口前，终端会显示匹配到的 ID，输出走 stderr。
+运行 `run` 时，把关键词直接写在 `--track`、`--kart`、`--character`、`--skid-mark`、`--exhaust`、`--tail-light` 或 `--wrap` 后面。精确 ID 无需确认，完整显示名称优先于部分匹配。终端会在 stderr 显示匹配到的 ID。关键词匹配成功并完成必要的确认后，还会打印保留其余参数、使用精确 ID 的命令，可直接复制到 Windows PowerShell 或其他平台的 POSIX shell 中复跑。
 
 有多个候选时，输入序号选择，或输入 `q` 取消。接着输入 `y` 可以[记住这次选择](configuration.zh-CN.md#保存关键词)，直接回车则不保存。最后看到 `[Y/n]` 时，回车启动，输入 `n` 取消。`--bypass-param-confirm` 只跳过最后一次确认。有多个候选且没有可用记录时，仍需自己选择。
 
