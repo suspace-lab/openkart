@@ -336,7 +336,10 @@ pub(super) fn advance_road<K: Kernel>(
 
 /// Shared geometry and lifetimes. Active contact indices are personal and are
 /// replaced only after every driver has consumed the previous publication.
+#[derive(Clone)]
 pub struct GridCourse {
+    snapshots: Vec<u32>,
+    published: bool,
     road: Option<(u32, u32)>,
     events: Events,
     active: Vec<Vec<usize>>,
@@ -351,6 +354,8 @@ impl GridCourse {
             .map(|item| (item, 0))
             .collect();
         Self {
+            snapshots: driver.obstacle.take().into_iter().collect(),
+            published: false,
             road: driver.moving_road.take(),
             active: vec![events.active.clone(); count],
             events,
@@ -358,12 +363,28 @@ impl GridCourse {
         }
     }
 
+    pub fn bind(&mut self, world: &mut bevy_ecs::world::World) -> Result<()> {
+        if let Some(&first) = self.snapshots.first() {
+            self.snapshots = dynamic::ecs::grid_snapshots(world, first, self.active.len())?;
+        }
+        Ok(())
+    }
+    pub fn capabilities(&self) -> [usize; 4] {
+        [
+            self.road.is_some() as usize,
+            self.events.rows.len(),
+            self.zones.len(),
+            self.snapshots.len(),
+        ]
+    }
     pub fn sample<K: Kernel>(&mut self, kernel: &mut K, time: f64) -> Result<()> {
         advance_road(kernel, &mut self.road, time)
     }
 
     pub fn prepare<K: Kernel>(&self, kernel: &mut K, driver: &mut super::Driver) -> Result<()> {
         driver.shared_course = true;
+        driver.obstacle = self.snapshots.get(driver.actor as usize).copied();
+        driver.committed = self.published;
         driver.moving_road = None;
         kernel.physics(|phase| {
             phase.configure_environment(self.road.map(|r| r.0), driver.rail_capture);
@@ -373,13 +394,27 @@ impl GridCourse {
             .prepare_for(kernel, &self.active[driver.actor as usize])
     }
 
-    pub fn publish<K: Kernel>(
+    pub fn publish(
         &mut self,
-        kernel: &mut K,
+        kernel: &mut core::KernelParams,
         time: u32,
         before: &[V],
         after: &[V],
     ) -> Result<()> {
+        if !self.snapshots.is_empty() {
+            if before.len() != self.snapshots.len()
+                || after.len() != before.len()
+                || kernel
+                    .dynamic
+                    .prepare_positions(time, self.published as u32, before)
+                    < 0
+                || kernel.obstacle_update(time) < 0
+            {
+                return Err("Grid obstacle update failed");
+            }
+            kernel.dynamic.publish_grid(&self.snapshots, after)?;
+            self.published = true;
+        }
         // The nearest previous actor determines whether throttling is safe.
         // Do not rearm or advance an animator once per actor.
         for event in &mut self.events.rows {
@@ -411,6 +446,14 @@ impl GridCourse {
         &self.events.expired
     }
 
+    pub fn road_time(&self) -> Option<u32> {
+        self.road.map(|(_, time)| time)
+    }
+    pub fn zone_contact(&self, index: usize) -> Option<(u32, usize)> {
+        self.zones
+            .get(index)
+            .map(|(item, actor)| (item.contact_token, *actor))
+    }
     pub fn has_zones(&self) -> bool {
         !self.zones.is_empty()
     }

@@ -216,7 +216,7 @@ pub struct KernelParams<'w, 's> {
     step_owner: Option<Res<'w, Owner<physics::StepColumns>>>,
     road_owner: Option<Res<'w, Owner<physics::RoadColumns>>>,
     track_owner: Option<Res<'w, TrackRoot>>,
-    dynamic: crate::dynamic::ecs::DynamicParams<'w, 's>,
+    pub(crate) dynamic: crate::dynamic::ecs::DynamicParams<'w, 's>,
     epoch: Option<ResMut<'w, super::practice::ConfigurationEpoch>>,
 }
 impl KernelParams<'_, '_> {

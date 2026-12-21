@@ -164,6 +164,10 @@ impl Default for SceneIndex {
     }
 }
 impl SceneIndex {
+    #[cfg(feature = "app-world")]
+    pub(crate) fn bindings(&self) -> impl Iterator<Item = (u32, bevy_ecs::entity::Entity)> + '_ {
+        self.slots.iter().map(|(&id, slot)| (id, slot.entity))
+    }
     fn admits(&self, payload_bytes: usize, create: bool) -> bool {
         self.next_handle <= MAX_SCENE_HANDLE
             && self.live < MAX_LIVE_SCENES

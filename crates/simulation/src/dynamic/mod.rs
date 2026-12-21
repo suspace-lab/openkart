@@ -69,6 +69,7 @@ type ObstacleOwner = std::sync::Arc<std::sync::RwLock<Box<ObstacleWorld>>>;
 type ObstacleOwner = ecs::SnapshotHandle;
 #[cfg(not(feature = "bevy-ecs"))]
 type ObstacleOwner = Box<ObstacleWorld>;
+#[derive(Clone)]
 struct ObstacleWorld {
     #[cfg(not(feature = "bevy-ecs"))]
     snapshot: usize,

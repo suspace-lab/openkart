@@ -365,7 +365,7 @@ impl<K: crate::app_runtime::Kernel> DriverKernel<'_, K> {
         // Obstacle slots follow the player, retaining previous-render
         // scene matrices. Track/course slots have no stateful handler here.
         let _position = self.position()?;
-        if self.driver.obstacle.is_some() {
+        if self.driver.obstacle.is_some() && !self.driver.shared_course {
             let paired_position = self.position()?;
             self.kernel.obstacle_position(paired_position)?;
             if self
@@ -448,7 +448,7 @@ impl<K: crate::app_runtime::Kernel> DriverKernel<'_, K> {
         }
         ai(1, self)?;
         actors(5, self)?;
-        if self.driver.obstacle.is_some() {
+        if self.driver.obstacle.is_some() && !self.driver.shared_course {
             let paired_position = self.position()?;
             self.kernel.obstacle_position(paired_position)?;
             if self.kernel.obstacle_pair() < 0 {
@@ -468,7 +468,7 @@ impl<K: crate::app_runtime::Kernel> DriverKernel<'_, K> {
         // Original commit order: player position anchor before obstacle snapshot.
         let committed_position = self.position()?;
         self.driver.previous.copy_from_slice(&committed_position);
-        if self.driver.obstacle.is_some() {
+        if self.driver.obstacle.is_some() && !self.driver.shared_course {
             if self.kernel.obstacle_commit() < 0 {
                 return Err("Native obstacle commit rejected");
             }

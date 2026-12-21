@@ -123,6 +123,7 @@ struct MapItem {
     state: MapState,
     life: [f64; 32],
 }
+#[derive(Clone)]
 struct Event {
     state: EventState,
     pub(crate) geometry: Vec<f64>,
