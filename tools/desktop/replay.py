@@ -16,7 +16,7 @@ def detailed(path):
         words = line.split()
         if not words:
             continue
-        if words[0] in ('PARTS', 'UPDATE', 'STEAL', 'SCHED'):
+        if words[0] in ('PARTS', 'UPDATE', 'STEAL', 'SCHED', 'DRAW_START_CPU', 'ACQUIRE_CPU'):
             block[words[0]] = words[1:]
         if words[0] != 'DRIVE':
             continue
@@ -26,6 +26,15 @@ def detailed(path):
         scene, scpu, advance, acpu, delivery, dcpu = map(int, block['PARTS'])
         update, ucpu = map(int, block['UPDATE'])
         draw_cpu, process, *schedule = block['SCHED']
+        # Both timestamps are absolute main-thread CPU clocks. Never infer
+        # preparation by subtracting app.update from the entire draw call.
+        if 'DRAW_START_CPU' in block or 'ACQUIRE_CPU' in block:
+            if not {'DRAW_START_CPU', 'ACQUIRE_CPU'} <= block.keys():
+                raise ValueError(f'{path}: incomplete preparation probes')
+            prepare = int(block['ACQUIRE_CPU'][0]) - int(block['DRAW_START_CPU'][0])
+            if not 0 <= prepare <= int(draw_cpu):
+                raise ValueError(f'{path}: preparation outside draw interval')
+            row['prepare_cpu'] = prepare / 1e6
         core = None
         counters = dict(sim=row['sim'])
         if schedule:
@@ -45,6 +54,8 @@ def detailed(path):
                    draw_cpu=int(draw_cpu)/1e6, draw_process=int(process)/1e6)
         extras.append(row)
         block.clear()
+    if any('prepare_cpu' in r for r in extras) and not all('prepare_cpu' in r for r in extras):
+        raise ValueError(f'{path}: inconsistent preparation probes')
     return extras
 
 
@@ -83,7 +94,10 @@ def run(args):
                            for r in selected)
             print(log.name, len(selected), 'matched', flush=True)
     with (args.out/'diagnostics.csv').open('w', newline='') as dest:
-        writer = csv.DictWriter(dest, fieldnames=list(samples[0]))
+        fields = list(samples[0])
+        if 'prepare_cpu' not in fields and any('prepare_cpu' in r for r in samples):
+            fields.append('prepare_cpu')
+        writer = csv.DictWriter(dest, fieldnames=fields)
         writer.writeheader()
         writer.writerows(samples)
 

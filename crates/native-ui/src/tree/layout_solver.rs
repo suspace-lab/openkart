@@ -227,33 +227,33 @@ impl Tree {
         if n.a("frame").is_some() && frame.is_none() {
             return Err("UI frame extent is unavailable".into());
         }
-        let mut attrs = n.attrs.clone();
-        if let Some(v) = n.dialect.client_rect {
+        // Only the derived window rectangle can override an authored attribute.
+        // Borrow all other strings, including during repeated HUD layout passes.
+        let derived = if let Some(v) = n.dialect.client_rect {
             if frame.is_none() {
                 return Err("Native client lacks frame".into());
             }
             let grid = layout_class(&n.kind) == LayoutClass::Grid;
             let x = if grid { v[0] } else { v[0] - left };
             let y = if grid { v[1] } else { v[1] - top };
-            attrs.insert(
-                "windowRect".into(),
-                format!("{} {} {} {}", x, y, v[2] + right, v[3] + bottom),
-            );
-        }
-        let key = [
-            "windowRect",
-            "clientRect",
-            "leftTopTex",
-            "leftTopWH",
-            "windowSize",
-            "clientSize",
-        ]
-        .iter()
-        .find(|k| attrs.contains_key(**k))
-        .copied();
-        let mut v = vec![0., 0., 10., 10.];
-        if let Some(k) = key {
-            let s = &attrs[k];
+            Some(format!("{} {} {} {}", x, y, v[2] + right, v[3] + bottom))
+        } else {
+            None
+        };
+        let selected = derived.as_deref().map(|s| ("windowRect", s)).or_else(|| {
+            [
+                "windowRect",
+                "clientRect",
+                "leftTopTex",
+                "leftTopWH",
+                "windowSize",
+                "clientSize",
+            ]
+            .into_iter()
+            .find_map(|key| n.a(key).map(|s| (key, s)))
+        });
+        let mut v;
+        if let Some((k, s)) = selected {
             let fullscreen = matches!(k, "windowRect" | "leftTopWH") && s == "fullscreen";
             v = if fullscreen {
                 vec![0., 0., parent.w, parent.h]
@@ -295,16 +295,23 @@ impl Tree {
                 }
                 _ => return Err("Unnormalized UI clientRect".into()),
             }
+        } else {
+            v = vec![0., 0., 10., 10.];
         }
-        let size = matches!(key, Some("windowSize" | "clientSize"));
+        let size = matches!(selected, Some(("windowSize" | "clientSize", _)));
         let mut align = bits(n.s("align", ""));
+        let pair = |name, default| -> Result<[f64; 2]> {
+            let Some(raw) = n.a(name) else {
+                return Ok(default);
+            };
+            let values = parse_numbers(raw)?;
+            require(&values, 2)?;
+            let rounded = [f(values[0]), f(values[1])];
+            require(&rounded, 2)?;
+            Ok(rounded)
+        };
         if size {
-            let a = n
-                .nums("anchor", "1 1")?
-                .into_iter()
-                .map(f)
-                .collect::<Vec<_>>();
-            require(&a, 2)?;
+            let a = pair("anchor", [1., 1.])?;
             if a == [1., 1.] {
                 if align & 7 == 0 {
                     align |= 1
@@ -314,13 +321,8 @@ impl Tree {
                 }
             }
         }
-        let adjust = n
-            .nums("adjust", "0 0")?
-            .into_iter()
-            .map(f)
-            .collect::<Vec<_>>();
-        require(&adjust, 2)?;
-        let has_adjust = size || key.is_some() && n.a("adjust").is_some();
+        let adjust = pair("adjust", [0., 0.])?;
+        let has_adjust = size || selected.is_some() && n.a("adjust").is_some();
         let w = f(natural[0].unwrap_or(v[2]));
         let h = f(natural[1].unwrap_or(v[3]));
         let coordinate = |position: f64, size: f64, extent: f64, bits: u32, adjust: f64| {

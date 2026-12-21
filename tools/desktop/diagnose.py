@@ -56,6 +56,7 @@ def diagnose(root):
         let cpu_draw = probe_cpu(3) - cpu_start;
         let process_draw = probe_cpu(2) - process_start;''')
     s = replace(s, 'if acquired.is_none()', '''static DELAY: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+            eprintln!("DRAW_START_CPU {cpu_start}");
             if let Some(delay) = *DELAY.get_or_init(|| std::env::var("DRIVE_DELAY_US").ok().map(|x| x.parse().unwrap())) {
                 if delay != 0 { std::thread::sleep(std::time::Duration::from_micros(delay)); }
                 eprintln!("SCHED {cpu_draw} {process_draw}");
@@ -79,7 +80,10 @@ def diagnose(root):
         let app_cpu = probe_cpu(3) - cpu0;
         let app_ns = u0.elapsed().as_nanos();
         let preparation_failure''')
-    s = replace(s, 'eprintln!("SURFACE', 'eprintln!("UPDATE {app_ns} {app_cpu}");\n                eprintln!("SURFACE')
+    s = replace(s, 'let surface_start = std::time::Instant::now();', """
+        let acquire_cpu = probe_cpu(3);
+        let surface_start = std::time::Instant::now();""")
+    s = replace(s, 'eprintln!("SURFACE', 'eprintln!("ACQUIRE_CPU {acquire_cpu}\\nUPDATE {app_ns} {app_cpu}");\n                eprintln!("SURFACE')
     engine.write_text(s + CLOCK)
     if not old:
         scene = crates / 'simulation/src/scene/mod.rs'

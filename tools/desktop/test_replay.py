@@ -40,6 +40,21 @@ DRIVE {tick} {sim} 2 122 {end} 4100000 16000000 20200000 640 360 1 2 3 0
                 dict(row, trace=0, gap='110', draw_cpu='7', update='101'),
             ])
             self.assertEqual(spikes['over100'], 3)
+            self.assertEqual(spikes['gap_p99'], 140)
+            self.assertIsNone(spikes['prepare_cpu_p99'])
+            old = p.read_text()
+            measured = old.replace('UPDATE ', 'ACQUIRE_CPU 13000000\nUPDATE ').replace(
+                'SCHED ', 'DRAW_START_CPU 10000000\nSCHED ')
+            p.write_text(measured)
+            timed = detailed(p)[1]
+            self.assertEqual(timed['prepare_cpu'], 3)
+            self.assertEqual(describe([timed])['prepare_cpu_p99'], 3)
+            for bad in [measured.replace('13000000', '9999999'),
+                        measured.replace('DRAW_START_CPU 10000000\n', '', 1)]:
+                p.write_text(bad)
+                with self.assertRaisesRegex(ValueError, 'preparation'):
+                    detailed(p)
+            p.write_text(old)
             self.assertEqual(spikes['gap_max'], 140)
             self.assertEqual(spikes['excess_over100_ms'], 75)
             self.assertEqual(spikes['draw_cpu_over50_in_over100'], 1)

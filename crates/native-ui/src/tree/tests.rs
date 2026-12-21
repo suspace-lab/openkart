@@ -8,6 +8,32 @@ mod class_contract_tests {
     use serde_json::json;
 
     #[test]
+    fn repeated_window_queries_preserve_precedence_defaults_and_validation() {
+        let mut world = World::new();
+        let source = json!({"root":1,"defaults":{},"nodes":[{
+            "id":1,"kind":"Panel","children":[],"meta":{},
+            "attrs":[["windowRect","2 3 12 23"],["windowSize","8 9"]]
+        }]});
+        let owner = create(&mut world, &source.to_string()).unwrap();
+        let tree = get(&world, owner).unwrap();
+        let mut node = tree.nodes[&1].clone();
+        let layout = |n: &Node| {
+            tree.window(n, Rect::default(), [None, None])
+                .map(Rect::array)
+        };
+        assert_eq!(layout(&node).unwrap(), [2., 3., 10., 20.]);
+        node.attrs.remove("windowRect");
+        assert_eq!(layout(&node).unwrap(), [0., 0., 8., 9.]);
+        node.attrs.insert("adjust".into(), "1 2".into());
+        assert_eq!(layout(&node).unwrap(), [1., 2., 8., 9.]);
+        node.attrs.insert("anchor".into(), "1".into());
+        assert!(layout(&node).is_err());
+        node.attrs.remove("anchor");
+        node.attrs.insert("adjust".into(), "1e100 0".into());
+        assert!(layout(&node).is_err());
+    }
+
+    #[test]
     fn scrollbar_authored_minimum_constrains_the_thumb_and_travel() {
         for (height, thumb, travel) in [(100., 25., 75.), (20., 20., 0.)] {
             let mut world = World::new();

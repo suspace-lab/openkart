@@ -17,6 +17,14 @@ def describe(rows):
         col = sorted(float(r[k]) for r in rows)
         data[k + '_p50'] = median(col)
         data[k + '_p95'] = col[math.ceil(.95*len(col))-1]
+        data[k + '_p99'] = col[math.ceil(.99*len(col))-1]
+    # Leave old recordings blank, including partial groups.
+    prep = sorted(float(r['prepare_cpu']) for r in rows if r.get('prepare_cpu') not in (None, ''))
+    complete = len(prep) == len(rows)
+    data['prepare_cpu_p50'] = median(prep) if complete else None
+    data['prepare_cpu_p99'] = prep[math.ceil(.99*len(prep))-1] if complete else None
+    data['prepare_cpu_over50_in_over100'] = (
+        sum(float(r['prepare_cpu']) > 50 for r in severe) if complete else None)
     data['outside_p50'] = median(float(r['gap']) - float(r['host']) for r in rows)
     # Count a long interval once even if several nested probes spike together.
     # CPU clocks describe thread time, including work inside graphics drivers.
