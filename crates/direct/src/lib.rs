@@ -1,4 +1,4 @@
-//! Direct static racing. Protocol values contain no engine identifiers.
+//! Direct racing. Protocol values contain no engine identifiers.
 //! Stream and datagram framing are independent of the underlying transport.
 use openkart_race_host::{
     action,
@@ -10,6 +10,8 @@ use openkart_race_host::{
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 pub mod prediction;
+mod world;
+pub use world::*;
 
 pub const VERSION: u16 = 1;
 pub const MTU: usize = 1200;
@@ -35,6 +37,12 @@ pub fn decode<T: serde::de::DeserializeOwned>(race: RaceId, bytes: &[u8]) -> Res
 #[derive(Serialize, Deserialize, Debug, PartialEq)]
 pub struct Agreement {
     roster: Vec<(u64, u64, u8)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    teams: Option<Vec<u8>>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    dynamic: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    contact: bool,
     protocol: u32,
     simulation: String,
     tick_ms: u32,
@@ -57,6 +65,9 @@ impl From<&Manifest> for Agreement {
                 .iter()
                 .map(|e| (e.participant.0, e.vehicle.0, e.slot))
                 .collect(),
+            teams: m.roster.teams().map(<[u8]>::to_vec),
+            dynamic: m.dynamic,
+            contact: m.contact,
             protocol: m.protocol,
             simulation: m.simulation.clone(),
             tick_ms: m.tick_ms,
@@ -90,6 +101,11 @@ impl Agreement {
                 })
                 .collect(),
         )?;
+        if let Some(ids) = &self.teams {
+            peer.roster = peer.roster.with_teams(ids.clone())?;
+        }
+        peer.dynamic = self.dynamic;
+        peer.contact = self.contact;
         peer.protocol = self.protocol;
         peer.simulation.clone_from(&self.simulation);
         peer.tick_ms = self.tick_ms;
@@ -138,10 +154,13 @@ pub struct Finish {
     pub steps: u32,
     pub ranked: Vec<Event>,
     pub dnf: Vec<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub teams: Vec<Score>,
 }
 impl From<&Results> for Finish {
     fn from(r: &Results) -> Self {
         Self {
+            teams: r.teams.iter().map(Score::from).collect(),
             steps: r.steps,
             ranked: r.finishers.iter().map(Event::from).collect(),
             dnf: r.dnf.iter().map(|id| id.0).collect(),
@@ -152,8 +171,23 @@ impl From<&Results> for Finish {
 #[derive(Serialize, Deserialize, Debug, PartialEq)]
 pub enum Reliable {
     Loaded(Box<Agreement>),
-    Start { first: u64, go: u64 },
+    Start {
+        first: u64,
+        go: u64,
+    },
     Gate(Event),
+    Contact {
+        id: u64,
+        slots: [u8; 2],
+    },
+    Item {
+        id: u64,
+        owner: u8,
+        target: u8,
+        item: Prize,
+        outcome: Effect,
+        cast: Option<u64>,
+    },
     Baseline(Box<NetworkSnapshot>),
     Result(Finish),
     Receipt(Finish),
@@ -342,6 +376,11 @@ impl From<&RolloutFrame> for State {
 }
 #[derive(Serialize, Deserialize, Debug, PartialEq, Clone)]
 pub struct NetworkSnapshot {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub world: Option<World>,
+    /// Owner-only lateral offsets at the first three route samples.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ahead: Option<[Option<f32>; 3]>,
     pub owner: u64,
     pub end: u32,
     pub cursor: u64,
@@ -387,12 +426,17 @@ impl NetworkSnapshot {
                 )
             })
             .collect();
-        let from = if full {
+        let world = requires_baselines(a.manifest()).then(|| World::capture(a));
+        let from = if world.is_some() {
+            row.tape.len()
+        } else if full {
             0
         } else {
             row.tape.len().saturating_sub(18)
         };
         Self {
+            world,
+            ahead: None,
             owner: row.id.0,
             end: a.steps(),
             cursor,
@@ -476,6 +520,8 @@ mod tests {
         let mut state = State::from(&RolloutFrame::default());
         state.position = [1234.567890123456; 3];
         let mut s = NetworkSnapshot {
+            world: None,
+            ahead: None,
             owner: 7,
             end: 100,
             cursor: u64::MAX,

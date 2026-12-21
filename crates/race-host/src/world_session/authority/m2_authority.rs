@@ -40,6 +40,8 @@ fn receipts_are_unique_and_reject_conflicts() {
         seeds: vec![],
         laps: 1,
         track: "test".into(),
+        dynamic: false,
+        contact: false,
         collision: [1; 32],
         checkpoints: [2; 32],
         vehicle: [3; 32],
@@ -128,9 +130,17 @@ fn mismatch_timeout_revalidation_and_common_go() -> Result<(), String> {
     assert_eq!(a.phase(), Phase::Racing);
     assert!(a.frames().iter().all(|f| f.phase == 2));
     assert!(!a.is_dnf(ParticipantId(1))?);
-    assert!(load("desert_I01")?
+    assert!(load("factory_I02")?
         .authority(roster(2), POLICY, LIMITS)
-        .is_err());
+        .err()
+        .unwrap()
+        .contains("personal map effect"));
+    assert!(
+        load("desert_I01")?
+            .authority(roster(2), POLICY, LIMITS)?
+            .manifest()
+            .dynamic
+    );
     Ok(())
 }
 

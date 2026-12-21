@@ -1,4 +1,4 @@
-# 静态直连比赛
+# 直连比赛
 
 两台机器使用相同版本、相同 P3563 资源。在仓库根目录构建，设置各自的资源路径和隔离目录。
 
@@ -40,6 +40,25 @@ cargo test --locked -p openkart-direct --lib -- --include-ignored --test-threads
 ```
 
 进程测试均杀掉 1 号再重连，最后一组还会暂停 8 号进程并检查超时。单元测试中的 TCP/UDP 夹具只用于可重复的延迟、丢包和乱序矩阵。
+
+## 动态赛道、接触、道具和组队
+
+主机、车手和观战端均使用同版本程序。移动路面、EventAnimator、障碍物和 ForceZone 随赛道自动启用。其他地图物件和故事模式仍拒绝准入。以下示例使用 desert_I01 的起点附近作为箱位。将同一配置文件放在各端，邀请和 PIN 仍按上面的步骤分发。
+
+```sh
+cat > /tmp/kart-rules.json <<'JSON'
+{"contact":true,"teams":[1,2],"items":{"seed":683,"boxes":[[535.3,30.2,-638.59]]}}
+JSON
+target/debug/direct-server --rules /tmp/kart-rules.json 0.0.0.0:4555 2 desert_I01 "$OPENKART_TEST_P3563_DATA" /tmp/desert-room
+# 在另一终端启动。第二名车手用 2.json，观战用 watch.json
+target/debug/direct-client --rules /tmp/kart-rules.json 127.0.0.1:4555 desert_I01 "$OPENKART_TEST_P3563_DATA" /tmp/desert-room/1.json "$PIN"
+```
+
+三个顶层字段均可省略，默认穿车、个人赛、无道具。teams 按发车位升序提供每车队号（1–8，至少两队）。items 需要 u32 种子和 1–4096 个有限世界坐标三元组，数组下标为箱号。箱位按顺序以小端 f64 计算 SHA-256。清单校验队伍、接触开关、种子和箱位摘要。多房间的 --rules 只在第一个五参数组前指定一次，配置应用于进程内所有房间，队号数量须匹配各房间人数。
+
+静态无接触、无道具个人赛沿用本车预测和输入回放。其他比赛只按可靠流中的完整权威快照更新，每三步一次，并在首步、重连、观战接入和结算时发送基准。车手按主机路线采样自动转向，道具模式每八步尝试按一次换槽键。观战端没有驾驶权限。事件按局和 ID 去重。此模式增加带宽与输入响应延迟，不支持客户端物理回滚。演示驾驶策略无法保证每条赛道完赛。
+
+运行 `python3 crates/direct/tests/process.py 2 --m6` 验证上述配置，包括中途观战、杀掉车手再重连、逐步比对共同快照、接触和道具事件、恢复和篡改拒绝。host_us 统计主机线程整步工作时间，over16 统计工作超过 16 ms，late16 统计超过计划步末时间，tx/rx B/s 为所有连接（含被替换连接）累计 UDP 字节除以模拟时长。恢复命令无需配置文件，按 RaceId 输出含 teams 的完整赛果。
 
 ## 多房间与容量复测
 

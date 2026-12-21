@@ -113,6 +113,8 @@ impl Wal {
         if self.poisoned {
             return Err("reopen WAL after failed write".into());
         }
+        // Check team standings before writing either part of the record.
+        let receipt = MemoryResults::default().commit(r.clone())?;
         let p = Pending::from(r.as_ref());
         if let Some(old) = self.records.get(&p.race) {
             if old != &p {
@@ -126,7 +128,7 @@ impl Wal {
             self.poisoned = false;
         }
         // Only race-host can issue its opaque in-process acknowledgement.
-        Ok(MemoryResults::default().commit(r)?)
+        Ok(receipt)
     }
 }
 

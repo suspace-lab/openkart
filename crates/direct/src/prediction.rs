@@ -43,6 +43,9 @@ impl Prediction {
         m: &Manifest,
         id: ParticipantId,
     ) -> Result<Self, String> {
+        if requires_baselines(m) {
+            return Err("This race requires authoritative snapshots".into());
+        }
         let race = m.roster.race();
         let entry = m.roster.entries()[m.roster.index(race, id)?];
         let world = prepared.world_session(Roster::new(race, vec![entry])?, m.policy, None)?;

@@ -45,6 +45,7 @@ fn m5_capacity() -> Outcome<()> {
                 run_rooms(0..n, |i| {
                     let path = root.join(format!("{n}-{i}"));
                     let times = serve(
+                        &Rules::default(),
                         "127.0.0.1:0",
                         8,
                         "village_R01",

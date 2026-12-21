@@ -1,4 +1,4 @@
-//! In-process authority for one static race. The host owns scheduling and
+//! In-process authority for one race. The host owns scheduling and
 //! storage. Nothing here polls a clock, waits for I/O or opens a connection.
 use super::*;
 use crate::{host::inputs::RaceId, GateEvent};
@@ -22,6 +22,8 @@ pub struct Manifest {
     pub seeds: Vec<(String, u64)>,
     pub laps: u32,
     pub track: String,
+    pub dynamic: bool,
+    pub contact: bool,
     pub collision: [u8; 32],
     pub checkpoints: [u8; 32],
     pub vehicle: [u8; 32],
@@ -47,6 +49,8 @@ impl Manifest {
             seeds,
             laps,
             track,
+            dynamic,
+            contact,
             collision,
             checkpoints,
             vehicle,
@@ -144,13 +148,13 @@ impl PreparedRace {
             .authority
             .get_or_insert_default();
         let world = self.world_session(roster.clone(), policy, None)?;
-        let [collision, checkpoints, vehicle] = self
+        let ([collision, checkpoints, vehicle], dynamic) = self
             .0
             .preparation
             .as_ref()
             .and_then(|p| p.authority.as_ref()?.get())
             .copied()
-            .ok_or("Authority requires a static course")?;
+            .ok_or("Missing course digests")?;
         let rules = Sha256::digest(
             serde_json::to_vec(&(
                 self.0.mode,
@@ -169,6 +173,8 @@ impl PreparedRace {
             tick_ms: header.tick_ms,
             seeds: header.seeds.clone(),
             laps: self.0.laps,
+            dynamic,
+            contact: false,
             track: self.0.ids[0].clone(),
             collision,
             checkpoints,
@@ -232,6 +238,7 @@ impl Authority {
             return Err("Contact policy already published".into());
         }
         self.world.enable_car_contact()?;
+        self.manifest.contact = true;
         self.manifest
             .simulation
             .clone_from(&self.world.header.simulation);
@@ -247,6 +254,15 @@ impl Authority {
             .clone_from(&self.world.header.simulation);
         self.manifest.seeds.clone_from(&self.world.header.seeds);
         Ok(())
+    }
+    pub fn observe(&mut self, id: ParticipantId) -> Result<crate::session::Observation, String> {
+        self.world.observe(id)
+    }
+    pub fn finishers(&self) -> &[GateEvent] {
+        self.world.finishers()
+    }
+    pub fn team_scores(&self) -> Result<Vec<TeamScore>, String> {
+        self.world.team_scores()
     }
     pub fn items(&self) -> Option<&items::ItemState> {
         self.world.items()

@@ -60,6 +60,12 @@ pub struct ItemState {
 }
 
 impl ItemState {
+    /// Cast ID, owner and target grid indices, and impact step in queue order.
+    pub fn flights(&self) -> impl Iterator<Item = (u64, usize, usize, u64)> + '_ {
+        self.flights
+            .iter()
+            .map(|f| (f.id, f.owner, f.target, f.impact))
+    }
     // Local corruption check for opaque snapshots, including RNG and inventory
     // values that have no invalid bit patterns. Never used as a wire digest.
     pub(super) fn checksum(&self, step: u32) -> u64 {

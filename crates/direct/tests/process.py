@@ -1,6 +1,7 @@
 """Run after cargo build --locked -p openkart-direct --bins (POSIX)."""
 import json
 import os
+import re
 from pathlib import Path
 import signal
 import subprocess
@@ -13,14 +14,22 @@ root = Path(tempfile.mkdtemp(prefix=f"direct-{n}-"))
 print(root, flush=True)
 data = os.environ["OPENKART_TEST_P3563_DATA"]
 assert os.environ["OPENKART_GHOST_DIR"]
-track = "village_R01"
+extended = "--m6" in sys.argv
+track = "desert_I01" if extended else "village_R01"
+flags = []
+if extended:
+    assert n == 2
+    rules = root / "rules.json"
+    rules.write_text(json.dumps(dict(contact=True, teams=[1, 2],
+                                     items=dict(seed=683, boxes=[[535.3, 30.2, -638.59]]))))
+    flags = ["--rules", rules]
 room = root / "room"
 children = []
 
 
 def spawn(name, role, *args):
     with (root / name).open("w") as log:
-        child = subprocess.Popen([f"target/debug/direct-{role}", *args],
+        child = subprocess.Popen([f"target/debug/direct-{role}", *flags, *args],
                                  stdout=log, stderr=subprocess.STDOUT)
     children.append(child)
     return child
@@ -61,6 +70,8 @@ try:
     wait_line("server", "start")
     reject("reuse")
     if n == 2:
+        if extended:
+            time.sleep(5)
         viewer = client("watch")
         wait_line("watch", "baseline=")
         viewer.kill()
@@ -102,6 +113,48 @@ try:
             ["target/debug/direct-server", "--recover", path], text=True)
         assert recovered.strip() == f"race={initial['race']} {result}"
     assert pending.read_bytes() == journal.read_bytes()
+    if extended:
+        finish = json.loads(result[7:])
+        assert [t["points"] for t in finish["teams"]] == [10, 8]
+        assert len(finish["ranked"]) == 2
+
+        def snapshots(name):
+            lines = (root / name).read_text().splitlines()
+            frames = {}
+            for line in lines:
+                if line.startswith("snapshot="):
+                    step, race, rest = line.split(" ", 2)
+                    assert race == f"race={initial['race']}"
+                    frames[int(step[9:])] = rest
+            return frames
+
+        live = snapshots("2")
+        for name in ["watch-again", "1"]:
+            frames = snapshots(name)
+            # Connection-specific first step may fall between periodic frames.
+            common = live.keys() & frames.keys()
+            assert len(common) > 20 and finish["steps"] in common
+            assert all(live[i] == frames[i] for i in common)
+        assert any('"flights":[[' in frame for frame in live.values())
+        events = [json.loads(line[6:]) for line in (root / "2").read_text().splitlines()
+                  if line.startswith("event=")]
+        ids = [next(iter(e.values()))["id"] for e in events]
+        assert ids == sorted(set(ids))
+        assert any("Contact" in e for e in events)
+        items = [e["Item"] for e in events if "Item" in e]
+        assert [i["outcome"] for i in items[:3]] == [{"Pickup": 0}, "Cast", "Hit"]
+        assert items[2]["cast"] == items[1]["id"]
+        corrupt = root / "corrupt.wal"
+        bad = journal.read_bytes().replace(b'"points":10', b'"points":99', 1)
+        assert bad != journal.read_bytes()
+        corrupt.write_bytes(bad)
+        assert subprocess.run(["target/debug/direct-server", "--recover", corrupt],
+                              capture_output=True).returncode != 0
+        assert corrupt.read_bytes() == bad
+        stats = re.findall(r"tx_B_pkt=(\d+)/\d+ rx_B_pkt=(\d+)/", (root / "server").read_text())
+        seconds = finish["steps"] * .016
+        print(wait_line("server", "host_us="), "tx/rx B/s",
+              [round(sum(map(int, col)) / seconds) for col in zip(*stats)])
     print("PASS", root)
 finally:
     for child in children:

@@ -1532,7 +1532,7 @@ fn race_kart_identity(
 pub(crate) struct TrainingPreparation {
     // Opt in only for authority admission. Reuse immutable resolved tables
     // across rematches, independent of renderer, sound and texture choices.
-    pub(crate) authority: Option<std::sync::OnceLock<[[u8; 32]; 3]>>,
+    pub(crate) authority: Option<std::sync::OnceLock<([[u8; 32]; 3], bool)>>,
     summary: std::sync::OnceLock<Value>,
     features: std::sync::OnceLock<Value>,
     kart: std::sync::OnceLock<KartConfiguration>,
@@ -3321,7 +3321,13 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
         || configured_obstacles.is_some()
         || !admitted_events.is_empty()
         || map_item_count > 0;
-    if let Some(digests) = cache.authority.as_ref().filter(|_| !has_dynamic_track) {
+    if let Some(digests) = cache.authority.as_ref() {
+        // Include authored transforms, animation bindings and obstacle descriptors.
+        let scene = if has_dynamic_track && digests.get().is_none() {
+            Some(serde_json::to_vec(&(track_graph.as_ref(), features)).map_err(|e| e.to_string())?)
+        } else {
+            None
+        };
         digests.get_or_init(|| {
             fn digest(tables: &[&[f64]]) -> [u8; 32] {
                 use sha2::{Digest, Sha256};
@@ -3334,7 +3340,7 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
                 }
                 hash.finalize().into()
             }
-            [
+            let mut tables = [
                 digest(&[
                     &road_verts,
                     &tri_descriptors,
@@ -3352,7 +3358,16 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
                 // Spawn position is a function of grid slot. Skip the pose
                 // and include the footprint, suspension and driving packet.
                 digest(&[&a[18..], &flags, &packet]),
-            ]
+            ];
+            if let Some(scene) = scene {
+                use sha2::{Digest, Sha256};
+                tables[0] = Sha256::new()
+                    .chain_update(tables[0])
+                    .chain_update(scene)
+                    .finalize()
+                    .into();
+            }
+            (tables, has_dynamic_track)
         });
     }
     let (pet, flying_pet) = race_pet_models(equipment);

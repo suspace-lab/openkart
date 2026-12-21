@@ -193,7 +193,8 @@ impl Pending {
     pub fn start(self, race: RaceId, token: Option<Token>) -> Link {
         let Pending(conn, mut s, mut r) = self;
         let (outgoing, mut send) = mpsc::channel(64);
-        let (receive, incoming) = mpsc::channel(16);
+        // A single eight-car tick can emit 28 pair contacts plus gates and items.
+        let (receive, incoming) = mpsc::channel(if token.is_some() { 16 } else { 64 });
         let (latest, mut updates) = watch::channel(Vec::<u8>::new());
         let (data, packets) = mpsc::channel(16);
         let c = conn.clone();
