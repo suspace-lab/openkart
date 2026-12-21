@@ -89,9 +89,19 @@ try:
     for i, child in clients.items():
         assert child.wait(10) == 0
         assert (root / str(i)).read_text().splitlines().count(result) == 1
-    recovered = subprocess.check_output(["target/debug/direct-server", "--recover",
-                                         room / "results.wal"], text=True)
-    assert recovered.strip() == f"race={initial['race']} {result}"
+    if n == 2:
+        watched = (root / "watch-again").read_text().splitlines()
+        assert any(line.startswith("snapshot=") for line in watched)
+        assert any(line.startswith("gate=") for line in watched)
+
+    journal = room / "results.wal"
+    pending = root / "pending.wal"
+    pending.write_bytes(journal.read_bytes().splitlines(keepends=True)[0])
+    for path in (journal, pending):
+        recovered = subprocess.check_output(
+            ["target/debug/direct-server", "--recover", path], text=True)
+        assert recovered.strip() == f"race={initial['race']} {result}"
+    assert pending.read_bytes() == journal.read_bytes()
     print("PASS", root)
 finally:
     for child in children:

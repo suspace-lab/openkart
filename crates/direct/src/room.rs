@@ -1,4 +1,4 @@
-//! Single-race static LAN runner. Invite files are bearer secrets.
+//! Isolated static LAN rooms. Invite files are bearer secrets.
 use super::*;
 use openkart_race_host::{
     authority::{Limits, Phase},
@@ -120,10 +120,39 @@ pub fn server() -> Outcome<()> {
             return Ok(());
         }
     }
-    let [_, bind, n, track, data, dir] = args.as_slice() else {
-        return Err("direct-server IP:PORT COUNT TRACK DATA NEW_INVITE_DIR".into());
-    };
-    serve(bind, n.parse()?, track, data, dir, |_| {})
+    if args.len() == 1 || (args.len() - 1) % 5 != 0 {
+        return Err("direct-server (IP:PORT COUNT TRACK DATA NEW_INVITE_DIR)...".into());
+    }
+    run_rooms(args[1..].chunks_exact(5), |args| {
+        let [bind, n, track, data, dir] = args else {
+            unreachable!()
+        };
+        serve(bind, n.parse()?, track, data, dir, |_| {}).map(drop)
+    })
+}
+
+// The room thread owns all state including its runtime and journal. Join
+// every room even after another fails or unwinds.
+fn run_rooms<T: Send>(
+    rooms: impl Iterator<Item = T>,
+    run: impl Fn(T) -> Outcome<()> + Sync,
+) -> Outcome<()> {
+    std::thread::scope(|scope| {
+        let jobs = rooms
+            .map(|room| {
+                let run = &run;
+                scope.spawn(move || run(room))
+            })
+            .collect::<Vec<_>>();
+        let mut result = Ok(());
+        for job in jobs {
+            if let Err(e) = job.join().unwrap_or_else(|_| Err("room panicked".into())) {
+                eprintln!("room failed: {e}");
+                result = Err(e)
+            }
+        }
+        result
+    })
 }
 
 fn serve(
@@ -133,7 +162,7 @@ fn serve(
     data: &str,
     dir: &str,
     ready: impl FnOnce(std::net::SocketAddr),
-) -> Outcome<()> {
+) -> Outcome<Vec<(u128, u128)>> {
     let race = RaceId(u64::from_be_bytes(transport::random()?[..8].try_into()?));
     let (_p, mut a) = prepare(data, track, n, race)?;
     let rt = runtime()?;
@@ -239,6 +268,11 @@ fn serve(
             }
         }
         if start.is_none() {
+            for (link, ticket) in links.iter_mut().zip(&mut tickets) {
+                if matches!(link.as_mut().and_then(Link::poll), Some(Reliable::Saved)) {
+                    ticket.saved()
+                }
+            }
             let now = lobby.elapsed().as_millis() as u64 / 16;
             if a.loading_timeout(now)? {
                 return Err("loading timeout".into());
@@ -320,7 +354,7 @@ fn serve(
                 }
             }
         }
-        times.push(begin.elapsed().as_micros());
+        times.push((begin.elapsed().as_micros(), next.elapsed().as_micros()));
         if a.phase() == Phase::Settling {
             break;
         }
@@ -331,10 +365,10 @@ fn serve(
         sleep(next.saturating_duration_since(Instant::now()));
     }
     times.sort_unstable();
-    let pct = [50, 95, 99, 100].map(|p| times[(times.len() * p).div_ceil(100) - 1]);
+    let pct = [50, 95, 99, 100].map(|p| times[(times.len() * p).div_ceil(100) - 1].0);
     println!(
         "host_us={pct:?} over16={}",
-        times.iter().filter(|&&v| v > 16000).count()
+        times.iter().filter(|v| v.0 > 16000).count()
     );
     let results = a.pending().ok_or("missing result")?;
 
@@ -356,14 +390,14 @@ fn serve(
                 if matches!(l.poll(), Some(Reliable::Receipt(r)) if r == result)
                     || l.conn.close_reason().is_some()
                 {
-                    stats(l, i + 1);
+                    stats(l, if i == seats.len() { 0 } else { i + 1 });
                     *slot = None;
                 }
             }
         }
         sleep(Duration::from_millis(5));
     }
-    Ok(())
+    Ok(times)
 }
 pub fn client() -> Outcome<()> {
     let args = std::env::args().collect::<Vec<_>>();
@@ -660,3 +694,7 @@ mod tests {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "soak.rs"]
+mod soak;

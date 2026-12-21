@@ -40,3 +40,18 @@ cargo test --locked -p openkart-direct --lib -- --include-ignored --test-threads
 ```
 
 进程测试均杀掉 1 号再重连，最后一组还会暂停 8 号进程并检查超时。单元测试中的 TCP/UDP 夹具只用于可重复的延迟、丢包和乱序矩阵。
+
+## 多房间与容量复测
+
+同一进程可重复传入五个参数，每组一个新目录和独立 UDP 地址，例如：
+
+```sh
+target/debug/direct-server \
+  127.0.0.1:4555 2 village_R01 "$OPENKART_TEST_P3563_DATA" /tmp/kart-a \
+  127.0.0.1:4556 8 village_R01 "$OPENKART_TEST_P3563_DATA" /tmp/kart-b
+cargo test --locked --release -p openkart-direct --lib m5_ -- --include-ignored --test-threads=1 --nocapture
+```
+
+每局独占房间线程、Tokio 运行时、证书、世界、邀请和 WAL。某局等待落盘时，其他局照常运行；所有局结束后进程汇总退出状态。进程崩溃会中断所有未完成比赛。
+
+在 macOS 用 ps 取样。SOAK 使用同一份预加载资源轮换 2–8 车，模拟输入后断流至 DNF，按固定步推进，编码快照并排空内存发送队列，结算后释放世界。CAP 使用真实回环 QUIC，8 车一房，逐档运行至 16 房（release 额外测试 32 房）。每档统计所有房间的整步微秒数 P50/P95/P99/max，over 为工作耗时超过 16 ms，late 为从计划步起点算起超期的次数。RSS 和 CPU 包含同进程压测客户端，CPU 按单核 100% 计。结果只适用于该负载，部署前需在目标硬件上复测。
