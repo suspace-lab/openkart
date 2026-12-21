@@ -1,6 +1,6 @@
 # Architecture
 
-OpenKart is a Cargo workspace containing ten crates that separate archive
+OpenKart is a Cargo workspace containing twelve crates that separate archive
 decoding, resource parsing, simulation, game rules, replay, native UI, GPU
 rendering, runtime orchestration, and the command-line front end. Every crate is
 Rust; there is no browser engine, script runtime, or web server. The dependency
@@ -9,29 +9,23 @@ window, GPU, or external game assets.
 
 ## Workspace layering
 
-```text
-applications        openkart-cli
-                          │
-runtime             openkart-runtime
-                    ├── openkart-renderer ──┬── openkart-native-ui
-                    │                       ├── openkart-rules
-                    │                       ├── openkart-simulation
-                    │                       ├── openkart-replay
-                    │                       ├── openkart-resources
-                    │                       └── openkart-archive
-                    ├── openkart-resources
-                    ├── openkart-simulation
-                    └── openkart-archive
+Direct internal dependencies from Cargo manifests, excluding dev dependencies.
+Names omit the common `openkart-` prefix. See the [P00 review](p00.md) for
+execution paths and [roadmap](roadmap.md) for proposed changes.
 
-pure compute        openkart-native-ui
-                    openkart-simulation
-                    openkart-rules ── openkart-replay ── openkart-simulation
-                                      └── openkart-resources
-                                          └── openkart-archive
-                    openkart-replay   ── openkart-archive
-                                      └── openkart-resources
-                    openkart-resources ── openkart-archive
-                    openkart-archive  (no internal dependencies)
+```text
+cli          -> runtime
+rl-ffi       -> rl
+rl           -> runtime
+runtime      -> archive, native-ui, race-hud, resources, renderer, replay, simulation
+renderer     -> replay, archive, resources, race-hud, native-ui, rules, simulation
+race-hud     -> native-ui
+rules        -> replay, resources, simulation
+replay       -> archive, resources, simulation
+resources    -> archive
+simulation   -> (none)
+native-ui    -> (none)
+archive      -> (none)
 ```
 
 ### Crate responsibilities
@@ -41,12 +35,15 @@ pure compute        openkart-native-ui
 | `crates/archive` | `openkart-archive` | Read-only `aaa.pk` pack index, mount table, RHO/RHO5 archive decoding, hashing, compression, and virtual file system ownership. | `serde`, `flate2`, `ruzstd`, `md5`, `sha2` |
 | `crates/resources` | `openkart-resources` | Raw resource decoding, XML and binary-XML parsers, asset graphs, image codecs, track admission/summary, road geometry, and vehicle parameter tables. | `openkart-archive` |
 | `crates/native-ui` | `openkart-native-ui` | Native UI tree, layout solver, text layout, CSS color parsing, quad encoding, authored bitmap-font rasterization, widget bindings, paint compute, dialog/dialect presentation. | `bevy_ecs`, `serde`, `serde_json` |
+| `crates/race-hud` | `openkart-race-hud` | Race HUD layout, gauges, item slots and minimap. | `openkart-native-ui` |
 | `crates/simulation` | `openkart-simulation` | Fixed-step kart dynamics (2 ms substeps), road/collision queries, driving camera, scene math, practice/infinite-drift state. | `bevy_ecs` (optional), `serde_json` (optional) |
 | `crates/rules` | `openkart-rules` | Pure compute race-rule, item-authority, special-slot, ability, AI, ghost, and lesson modules (note: the native runtime currently enables `time-attack` and `infinite-boost` and rejects team/item/speed-solo/bokbulbok modes as unimplemented). | `openkart-replay`, `openkart-resources`, `openkart-simulation`, `bevy_ecs` |
 | `crates/replay` | `openkart-replay` | KSV replay decoding, ghost trajectories, timelines, scale handling, and presentation sampling. | `openkart-archive`, `openkart-resources`, `openkart-simulation` |
 | `crates/renderer` | `openkart-renderer` | Bevy 0.17.3 application, native wgpu 26 render graph, track/actor bake, texture residency, skinning, HUD/UI composition, frame capture, device recovery. | all compute crates, `bevy`, `wgpu`, `naga`, `bytemuck`, `png` |
 | `crates/runtime` | `openkart-runtime` | Fixed-step race session, local-pack discovery and selector resolution, native winit window/input loop, deterministic headless runner, screenshot capture, local best-ghost store and KSV ghost playback. | `openkart-archive`, `openkart-resources`, `openkart-simulation`, `openkart-renderer`, `openkart-replay`, `winit`, `pollster` |
 | `crates/cli` | `openkart-cli` | The `openkart` binary: argument parsing, YAML config lifecycle, local-pack listing, selector resolution, and starting desktop or headless runs. | `openkart-runtime`, `clap`, `serde_yaml`, `serde_json` |
+| `crates/rl` | `openkart-rl` | Training environments, snapshots and batch stepping. | `openkart-runtime` |
+| `crates/rl-ffi` | `openkart-rl-ffi` | C ABI and Python bindings for training. | `openkart-rl` |
 
 The crates form four layers:
 
@@ -55,13 +52,13 @@ The crates form four layers:
    typed asset graphs and parameters.
 2. **Pure compute**: `simulation` advances physics with fixed-step math,
    `rules` owns race and item authority, `replay` samples timelines and ghosts,
-   and `native-ui` computes layout/paint trees. These crates need no GPU and
+   and `native-ui` and `race-hud` compute layout and paint data. These crates need no GPU and
    run on synthetic fixtures.
-3. **Render composition**: `renderer` binds compute state to a Bevy App and a
-   native wgpu render graph, including asset residency, shader compilation, and
-   frame capture.
-4. **Orchestration and front end**: `runtime` owns the race lifecycle and host
-   services; `cli` is the process entry point and configuration layer.
+3. **Race execution and rendering**: `renderer` currently hosts shared race
+   lifecycle code, the CPU host and the Bevy/wgpu rendering path.
+4. **Orchestration and front ends**: `runtime` loads races and adapts both
+   hosts. The CLI and training environment call it independently. The FFI
+   exposes training to C and Python.
 
 ### Feature flags
 
@@ -82,17 +79,15 @@ openkart process
                     ├── openkart list:
                     │     Catalog::load(client)  (scan aaa.pk + mounts, read-only)
                     │     live ID + localized display-name discovery
-                    └── openkart run:
-                          Catalog::load(client)
-                          resolve track / kart / character selectors
-                          Race::load(client, track, kart, character, laps)
-                            ├── parse track + model resources
-                            ├── compile course geometry (laps)
-                            └── SimSession::new(...)
-                          ├── --headless → run_headless(ticks)
-                          └── desktop → winit window + BevyRenderer
-                                └── print JSON Summary to stdout
+                    └── openkart run
+                          └── resolve selectors and load race assets
+                                ├── headless → NativeSession<HeadlessRaceHost>
+                                └── desktop  → NativeSession<BevyRenderer>
 ```
+
+Both paths return a Summary. Training enters through PreparedRace and
+RolloutSession without invoking the CLI.
+
 
 - **Discovery is always live.** No asset IDs or localized names are stored in
   the repository. `Catalog::load` scans the local pack and reads localized
