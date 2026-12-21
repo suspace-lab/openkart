@@ -57,9 +57,10 @@ impl PreparedRace {
             None => None,
         };
         let positions: Vec<_> = extra.into_iter().map(|(_, p)| p).collect();
+        let slots: Vec<_> = entries.iter().map(|e| e.slot).collect();
         let grid = session
             .engine
-            .into_course_grid(session.session, session.race, &positions, scene)
+            .into_course_grid(session.session, session.race, &positions, &slots, scene)
             .map_err(|e| e.to_string())?;
         Ok(WorldSession {
             grid,
@@ -99,6 +100,16 @@ impl WorldSession {
             &self.grid.frames()[index],
             points,
         ))
+    }
+    /// Step numbers use the same zero-based convention as StepInput.
+    pub fn gate_events(&self) -> &[crate::GateEvent] {
+        self.grid.gate_events()
+    }
+    pub fn finishers(&self) -> &[crate::GateEvent] {
+        self.grid.finishers()
+    }
+    pub fn all_finished(&self) -> bool {
+        self.grid.all_finished()
     }
     pub fn expired_events(&self) -> &[u32] {
         self.grid.expired_events()

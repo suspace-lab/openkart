@@ -11,7 +11,13 @@ type Access = SystemState<(
     Query<'static, 'static, (&'static mut Lifecycle, &'static mut Frame)>,
 )>;
 
+mod finish;
+pub use finish::GateEvent;
+
 pub struct StaticGrid {
+    grid_slots: Vec<u8>,
+    events: Vec<GateEvent>,
+    finishers: Vec<GateEvent>,
     world: World,
     owner: Entity,
     access: Access,
@@ -59,8 +65,12 @@ impl StaticGrid {
         session: u32,
         race: u32,
         positions: &[[f64; 3]],
+        grid_slots: &[u8],
         scene: Option<(u32, [f64; 36])>,
     ) -> Result<Self, RuntimeError> {
+        if grid_slots.len() != positions.len() + 1 || grid_slots.windows(2).any(|p| p[0] >= p[1]) {
+            return Err(error("Invalid published grid order"));
+        }
         let owner = validate_frame_owner(&world, session, race)?;
         let slots = crate::race_frame::training_slots(&world, session, race, 0)?;
         let life = world
@@ -105,6 +115,9 @@ impl StaticGrid {
         };
         let access = SystemState::new(&mut world);
         Ok(Self {
+            grid_slots: grid_slots.to_vec(),
+            events: Vec::new(),
+            finishers: Vec::with_capacity(grid_slots.len()),
             world,
             owner,
             access,
@@ -159,6 +172,17 @@ impl StaticGrid {
             self.frames.len()
         };
         grid_pairs(&self.before[..n])
+    }
+
+    /// Events of the last committed frame, in authoritative order.
+    pub fn gate_events(&self) -> &[GateEvent] {
+        &self.events
+    }
+    pub fn finishers(&self) -> &[GateEvent] {
+        &self.finishers
+    }
+    pub fn all_finished(&self) -> bool {
+        self.finishers.len() == self.grid_slots.len()
     }
 
     pub fn expired_events(&self) -> &[u32] {
@@ -271,8 +295,12 @@ impl StaticGrid {
                 .iter_mut()
                 .map(|(binding, life)| (*binding, life)),
         );
-        for ((((binding, life), input), prior), output) in
-            cars.zip(inputs).zip(&self.frames).zip(&mut self.staging)
+        let mut events = Vec::new();
+        for (i, ((((binding, life), input), prior), output)) in cars
+            .zip(inputs)
+            .zip(&self.frames)
+            .zip(&mut self.staging)
+            .enumerate()
         {
             *output = kernel.with_vehicle(binding, |k| {
                 if let Some(course) = &self.course {
@@ -294,6 +322,16 @@ impl StaticGrid {
                     prior.wrong_way,
                 ))
             })?;
+            if prior.finish_ms.is_none() {
+                let driver = life.driver.as_ref().ok_or("Missing grid car")?;
+                finish::collect(
+                    &mut events,
+                    request - 1,
+                    self.grid_slots[i],
+                    driver.gate_passes(),
+                    output.finish_ms.is_some(),
+                )?;
+            }
         }
         if let Some(course) = &mut self.course {
             let mut after = [[0.; 3]; 8];
@@ -332,6 +370,8 @@ impl StaticGrid {
         transaction.mark_simulated()?;
         transaction.commit(false)?;
         transaction.finish_host()?;
+        self.events = events;
+        finish::rank(&mut self.events, &mut self.finishers);
         std::mem::swap(&mut self.frames, &mut self.staging);
         self.before = before;
         self.request = request;

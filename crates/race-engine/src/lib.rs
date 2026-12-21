@@ -32,7 +32,7 @@ pub use desktop_api::{
     RolloutCheckpoint, RolloutFrame, SharedCourse,
 };
 #[cfg(not(target_arch = "wasm32"))]
-pub use race_lifecycle::orchestrator::grid::StaticGrid;
+pub use race_lifecycle::orchestrator::grid::{GateEvent, StaticGrid};
 #[cfg(feature = "diagnostics")]
 mod diagnostics;
 mod ecs_ownership;

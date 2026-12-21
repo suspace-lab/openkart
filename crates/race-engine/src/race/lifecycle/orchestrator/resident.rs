@@ -192,6 +192,10 @@ pub(super) fn advance<K: core::Kernel>(
         ..
     } = life;
     let raw_driver = driver.as_mut().ok_or("Native race is unconfigured")?;
+    if shared.is_some() {
+        // Clear once per world step. Timed edges can run several route jobs.
+        raw_driver.begin_gate_step();
+    }
     let mut driver = raw_driver.with_kernel(kernel);
     let result = (|| {
         driver.events.clear();

@@ -27,6 +27,23 @@ use crate::{
 mod packet;
 use packet::DrivePacket;
 
+/// A direct forward crossing accepted by the route traversal. Segment times
+/// are effective simulation milliseconds, independent of HUD lap rounding.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GatePass {
+    pub gate: u32,
+    pub lap: u32,
+    pub fraction: f64,
+    pub t0: f64,
+    pub t1: f64,
+    pub finish: bool,
+}
+impl GatePass {
+    pub fn time_ms(self) -> f64 {
+        self.t0 + self.fraction * (self.t1 - self.t0)
+    }
+}
+
 pub struct ScenePlacement {
     pub scene: u32,
     pub parent: [f64; 16],
@@ -194,6 +211,7 @@ pub struct Driver {
     track_events: event_sources::Events,
     moving_road: Option<(u32, u32)>,
     rail_capture: Option<f64>,
+    gate_passes: Option<Vec<GatePass>>,
     pub route_events: Vec<RouteEvent>,
     pub route_presentation: RoutePresentation,
     dynamic_affect: Option<(u32, [f64; 16])>,
@@ -203,6 +221,14 @@ pub struct Driver {
     wrong_way_visible: bool,
 }
 impl Driver {
+    pub fn begin_gate_step(&mut self) {
+        self.gate_passes.get_or_insert_with(Vec::new).clear();
+    }
+
+    pub fn gate_passes(&self) -> &[GatePass] {
+        self.gate_passes.as_deref().unwrap_or_default()
+    }
+
     pub fn needs_course_scene(&self) -> bool {
         self.moving_road.is_some()
             || self.packet.event_rows() != 0
@@ -310,6 +336,7 @@ impl Driver {
             shared_course: false,
             moving_road: None,
             rail_capture: None,
+            gate_passes: None,
             route_events: vec![],
             route_presentation: RoutePresentation::default(),
             dynamic_affect: None,

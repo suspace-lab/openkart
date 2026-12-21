@@ -223,6 +223,16 @@ fn first_finish_does_not_stop_another_driver() -> Result<(), String> {
             assert_eq!(frames[1].phase, 2);
             if frames[1].elapsed_ms - start >= 3500. {
                 assert_eq!(frames[0].phase, 4);
+                assert_eq!(pair.finishers().len(), 1);
+                let winner = pair.finishers()[0];
+                assert_eq!(winner.rank, Some(1));
+                assert_eq!(winner.slot, 0);
+                assert!(winner.pass.finish);
+                assert!(
+                    winner.pass.time_ms() >= winner.pass.t0
+                        && winner.pass.time_ms() <= winner.pass.t1
+                );
+                assert!(!pair.all_finished());
                 return pilot.try_end();
             }
         }
@@ -315,4 +325,83 @@ fn m1_course_event_publication_and_delivery_retry() -> Result<(), String> {
         assert_eq!(expired, vec![0]);
     }
     Ok(())
+}
+
+#[test]
+#[ignore = "requires P3563 and isolated ghost storage"]
+fn m1_finish_timed_segments_and_reversed_delivery_agree_through_settlement() -> Result<(), String> {
+    let mut prepared = load("village_R01")?;
+    let mut entries = roster(2).entries().to_vec();
+    entries[1].slot = 3;
+    let roster = Roster::new(RACE, entries)?;
+    let mut normal = prepared.world_session(roster.clone(), POLICY, None)?;
+    let mut replay = prepared.world_session(roster, POLICY, None)?;
+    let mut previous = [Action::default(); 2];
+    let mut storage = [InputEdge::default(); 8];
+    let mut hits = 0;
+    for tick in 0..12000 {
+        let mut batch = Vec::new();
+        let now = tick as f64 * TICK_MS as f64;
+        for (i, prior) in previous.iter_mut().enumerate() {
+            let participant = ParticipantId(i as u64 + 1);
+            let x = if tick == 0 {
+                0.
+            } else {
+                let obs = normal.observe(participant)?;
+                obs.ahead[1]
+                    .or(obs.ahead[0])
+                    .or(obs.ahead[2])
+                    .unwrap_or_default()[0]
+            };
+            let action = Action {
+                forward: tick > 0,
+                left: x > 2.,
+                right: x < -2.,
+                ..Default::default()
+            };
+            let mut packet = vec![now, 0., 0., f64::NEG_INFINITY];
+            for edge in action.edges(*prior, &mut storage) {
+                packet.extend([
+                    edge.action as f64,
+                    edge.down as u8 as f64,
+                    (now - 16.).max(0.),
+                ]);
+            }
+            if tick > 0 {
+                let key = action::SWAP_SLOT as f64;
+                packet.extend([key, 1., now - 10., key, 0., now - 4.]);
+            }
+            *prior = action;
+            batch.push(StepInput::decode(
+                RACE,
+                participant,
+                tick,
+                tick,
+                action.mask(),
+                &packet,
+            )?);
+        }
+        normal.advance(&batch)?;
+        batch.reverse();
+        replay.advance(&batch)?;
+        assert_eq!(normal.gate_events(), replay.gate_events());
+        assert_eq!(normal.finishers(), replay.finishers());
+        for event in normal.gate_events() {
+            assert_eq!(event.step as u64, tick);
+            assert!(matches!(event.slot, 0 | 3));
+            assert!((0.0..=6.).contains(&(event.pass.t1 - event.pass.t0)));
+            hits += 1;
+        }
+        if normal.all_finished() {
+            assert!(hits > 2);
+            assert_eq!(normal.finishers().len(), 2);
+            assert_eq!(normal.finishers()[1].rank, Some(2));
+            assert_ne!(normal.finishers()[0].slot, normal.finishers()[1].slot);
+            return Ok(());
+        }
+    }
+    Err(format!(
+        "Missing finish after {hits} gates: {:?}",
+        normal.finishers()
+    ))
 }
