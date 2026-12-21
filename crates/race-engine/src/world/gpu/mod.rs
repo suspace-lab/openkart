@@ -354,7 +354,6 @@ pub struct GpuWorld {
     phases: [SortedRenderPhase<ScenePhaseItem>; 5],
     prepared_phases: u8,
     // Unpublished scratch, scoped to this view and device generation.
-    previous_items: [Vec<ScenePhaseItem>; 5],
     display_scratch: Vec<draw_batches::Item>,
     phase_builds: u64,
     phase_items_built: u64,
@@ -1194,7 +1193,6 @@ impl GpuWorld {
             draw_function: context.draw_function,
             phases: std::array::from_fn(|_| SortedRenderPhase::default()),
             prepared_phases: 0,
-            previous_items: Default::default(),
             display_scratch: Vec::new(),
             phase_builds: 0,
             phase_items_built: 0,
@@ -1349,10 +1347,8 @@ impl GpuWorld {
         // A new token can change order, batch keys or uniform offsets. Failed
         // updates also invalidate old queues, while retaining their capacity.
         self.prepared_phases = 0;
-        for (phase, previous) in self.phases.iter_mut().zip(&mut self.previous_items) {
-            if !phase.items.is_empty() {
-                *previous = std::mem::take(&mut phase.items);
-            }
+        for phase in &mut self.phases {
+            phase.items.clear();
         }
         let required = self
             .domain_cursor
@@ -1870,19 +1866,17 @@ impl GpuWorld {
             if missing & (1 << phase) == 0 {
                 continue;
             }
-            let mut items = std::mem::take(&mut self.previous_items[phase]);
+            let mut items = std::mem::take(&mut self.phases[phase].items);
             let mut display = std::mem::take(&mut self.display_scratch);
-            let rebuilt = draw_batches::refresh(
-                &mut items,
+            draw_batches::emit_in_phase_order(
                 &mut display,
                 self.drift_ext.is_some(),
                 draw_batches::ordered(self.authored_draws(phase as u32)),
-                |item| &item.draw,
-                |ordinal, draw| self.phase_item(ordinal, draw),
+                |draw| items.push(self.phase_item(items.len(), draw)),
             );
             self.display_scratch = display;
             self.phase_builds += 1;
-            self.phase_items_built += rebuilt as u64;
+            self.phase_items_built += items.len() as u64;
             // Items were appended in ascending sort-key order from the
             // published draw stream. Bevy renders this list as supplied.
             self.phases[phase].items = items;

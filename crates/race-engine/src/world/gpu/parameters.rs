@@ -14,7 +14,6 @@ struct ParameterPlan {
     cameras: BankIndex,
     objects: BankIndex,
     materials: BankIndex,
-    object_offsets: Vec<u32>,
 }
 
 // Only store indices into the packed output. No second copy of each 256-byte key.
@@ -54,15 +53,6 @@ impl ParameterPlan {
         if expanded.len() % ROW_WORDS != 0 || expanded.len() / ROW_WORDS > capacity {
             return Err("World parameter row capacity");
         }
-        self.pack(
-            expanded,
-            cfg!(all(feature = "desktop", not(target_arch = "wasm32")))
-                && expanded.len() / ROW_WORDS >= 16384,
-        );
-        Ok(())
-    }
-
-    fn pack(&mut self, expanded: &[f32], parallel: bool) {
         let [camera_words, object_words, material_words] = &mut self.words;
         camera_words.clear();
         object_words.clear();
@@ -71,48 +61,19 @@ impl ParameterPlan {
         self.cameras.reset(expanded.len() / ROW_WORDS);
         self.objects.reset(expanded.len() / ROW_WORDS);
         self.materials.reset(expanded.len() / ROW_WORDS);
-        let mut object = |row: &[f32]| {
-            let key: [u32; 48] =
+        for row in expanded.chunks_exact(ROW_WORDS) {
+            let object: [u32; 48] =
                 std::array::from_fn(|i| row[if i < 16 { 16 + i } else { 48 + i }].to_bits());
-            intern(&mut self.objects, object_words, key)
-        };
-        let mut rest = |row: &[f32], offset| {
             let camera: [u32; 16] = std::array::from_fn(|i| row[i].to_bits());
             let material: [u32; 64] =
                 std::array::from_fn(|i| row[if i < 32 { 32 + i } else { 64 + i }].to_bits());
             self.offsets.push([
                 intern(&mut self.cameras, camera_words, camera),
-                offset,
+                intern(&mut self.objects, object_words, object),
                 intern(&mut self.materials, material_words, material),
             ]);
-        };
-        // Only independent CPU packing can overlap. All validation, queue writes
-        // and publication remain ordered on the render thread.
-        if parallel {
-            self.object_offsets.clear();
-            let done = std::thread::scope(|scope| {
-                let Ok(worker) = std::thread::Builder::new().spawn_scoped(scope, || {
-                    self.object_offsets
-                        .extend(expanded.chunks_exact(ROW_WORDS).map(&mut object));
-                }) else {
-                    return false;
-                };
-                for row in expanded.chunks_exact(ROW_WORDS) {
-                    rest(row, 0);
-                }
-                worker.join().unwrap();
-                true
-            });
-            if done {
-                for (row, &offset) in self.offsets.iter_mut().zip(&self.object_offsets) {
-                    row[1] = offset;
-                }
-                return;
-            }
         }
-        for row in expanded.chunks_exact(ROW_WORDS) {
-            rest(row, object(row));
-        }
+        Ok(())
     }
 }
 
@@ -449,21 +410,18 @@ mod tests {
     }
 
     #[test]
-    fn parallel_and_serial_packing_are_bit_identical_across_resizes() {
-        let mut serial = ParameterPlan::default();
-        let mut parallel = ParameterPlan::default();
+    fn packing_preserves_bits_and_offsets_across_resizes() {
+        let mut plan = ParameterPlan::default();
         for n in [16385, 0, 13, 1024] {
             let rows: Vec<_> = (0..n).flat_map(|i| row(0x7fc00000 + i % 911)).collect();
-            serial.pack(&rows, false);
-            parallel.pack(&rows, true);
-            assert_eq!(serial.words, parallel.words);
-            assert_eq!(serial.offsets, parallel.offsets);
+            plan.stage(&rows, n as usize).unwrap();
+            assert_eq!(plan.offsets.len(), n as usize);
             for (i, values) in rows.chunks_exact(ROW_WORDS).enumerate() {
                 assert_eq!(
-                    reconstruct(&parallel, i),
+                    reconstruct(&plan, i),
                     std::array::from_fn(|j| values[j].to_bits())
                 );
-                assert_eq!(serial.offsets[i], [(i as u32 % 911) * 256; 3]);
+                assert_eq!(plan.offsets[i], [(i as u32 % 911) * 256; 3]);
             }
         }
     }

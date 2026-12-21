@@ -55,31 +55,13 @@ impl<I: Iterator<Item = Item>> Iterator for Ordered<I> {
         Some(item)
     }
 }
-// Compare final ordered draws, after merging, with the previous occupant of
-// the same ordinal. The adapter owns all other (view-constant) fields.
-// A separate display tail preserves the original HDR resolve boundary.
-pub(super) fn refresh<T>(
-    items: &mut Vec<T>,
+// Display draws follow the HDR resolve. Keep authored order within both groups.
+pub(super) fn emit_in_phase_order(
     display: &mut Vec<Item>,
     hdr: bool,
     draws: impl Iterator<Item = Item>,
-    read: impl Fn(&T) -> &Item,
-    build: impl Fn(usize, Item) -> T,
-) -> usize {
-    let mut rebuilt = 0;
-    let mut ordinal = 0;
-    let mut emit = |draw| {
-        if let Some(old) = items.get_mut(ordinal) {
-            if *read(old) != draw {
-                *old = build(ordinal, draw);
-                rebuilt += 1;
-            }
-        } else {
-            items.push(build(ordinal, draw));
-            rebuilt += 1;
-        }
-        ordinal += 1;
-    };
+    mut emit: impl FnMut(Item),
+) {
     for draw in draws {
         if hdr && draw.key.drift_group.is_none() {
             display.push(draw);
@@ -88,8 +70,6 @@ pub(super) fn refresh<T>(
         }
     }
     display.drain(..).for_each(emit);
-    items.truncate(ordinal);
-    rebuilt
 }
 
 #[cfg(test)]
@@ -155,32 +135,22 @@ mod tests {
     }
 
     #[test]
-    fn refresh_preserves_hdr_tail_order_and_invalidates_changed_bindings() {
-        let mut items = Vec::<Item>::new();
+    fn hdr_display_tail_preserves_order_and_reuses_capacity() {
         let mut tail = Vec::new();
         let a = item(0, 3);
         let mut b = item(9, 3);
         b.key.drift_group = Some(1);
         let mut c = b;
         c.key.parameters[0] = 256;
-        let mut run = |input: &[Item], expected: &[Item], changed| {
-            let count = refresh(
-                &mut items,
-                &mut tail,
-                true,
-                ordered(input.iter().copied()),
-                |i| i,
-                |_, i| i,
-            );
-            assert_eq!(items, expected);
-            assert_eq!(count, changed);
-            assert!(tail.is_empty());
-        };
-        run(&[a, b], &[b, a], 2);
-        run(&[a, b], &[b, a], 0);
-        run(&[a, c], &[c, a], 1);
-        run(&[c], &[c], 0);
-        run(&[], &[], 0);
-        run(&[a, item(3, 3)], &[item(0, 6)], 1);
+        let d = item(21, 3);
+        let input = [a, b, d, c];
+        let mut items = Vec::new();
+        emit_in_phase_order(&mut tail, true, ordered(input), |draw| items.push(draw));
+        assert_eq!(items, [b, c, a, d]);
+        assert!(tail.is_empty());
+        assert!(tail.capacity() >= 2);
+        items.clear();
+        emit_in_phase_order(&mut tail, false, ordered(input), |draw| items.push(draw));
+        assert_eq!(items, input);
     }
 }
