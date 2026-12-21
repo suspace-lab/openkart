@@ -2,13 +2,16 @@
 
 **English** | [简体中文](README.zh-CN.md)
 
-OpenKart is a pure-Rust, cross-platform kart racing engine and CLI. The
-desktop runner and CLI are built as a single native executable. Rendering uses
-Metal on macOS, Direct3D 12 (DX12) or Vulkan on Windows, and Vulkan on Linux.
+OpenKart is an open-source, cross-platform kart racing engine and command-line
+tool written in Rust. It simulates driving physics, loads tracks and vehicles,
+runs races and plays replays. It also supports headless simulation and provides
+interfaces for external programs.
 
-This repository contains only engine source code, synthetic test fixtures, and
-documentation. To run a race, point `--client` at an existing local `Data`
-directory you have the right to use.
+The desktop runner and CLI share one executable. Rendering uses Metal on macOS,
+Direct3D 12 (DX12) or Vulkan on Windows, and Vulkan on Linux.
+
+The repository does not include a race resource pack. To run a race, point
+`--client` at a local `Data` directory you have the right to use.
 
 Upgrading from v4.0? See [v5.0 Alpha changes and platform checks](docs/v5-alpha.md).
 
@@ -73,6 +76,7 @@ controls. See [speed defaults, records and advanced comparisons](docs/driving-er
 
 Developer and technical reference:
 
+- [Project scope and priorities](docs/roadmap.md)
 - [Architecture](docs/architecture.md): crate layering and the native wgpu
   rendering pipeline.
 - [Local race events, control and input](docs/session.md) and [GPU preview](docs/preview.md) for launchers and dashboards.
@@ -123,7 +127,7 @@ and troubleshooting.
 
 ## Workspace
 
-The Rust workspace has 10 crates.
+The Rust workspace has 12 crates.
 
 | Crate | Responsibility |
 | --- | --- |
@@ -137,6 +141,8 @@ The Rust workspace has 10 crates.
 | `openkart-renderer` | Bevy and wgpu render graph, track and actor bake, texture residency, skinning, and native frame capture. |
 | `openkart-runtime` | Fixed-step race session, native window and input, deterministic headless runner, and local-pack discovery. |
 | `openkart-cli` | The `openkart` binary: config management, local-pack listing, selector resolution, and race execution. |
+| `openkart-rl` | Headless training environments, batch stepping and snapshots. |
+| `openkart-rl-ffi` | C interface and Python bindings for training environments. |
 
 See [docs/architecture.md](docs/architecture.md) for the layering and rendering
 pipeline in detail.

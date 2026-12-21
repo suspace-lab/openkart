@@ -2,9 +2,11 @@
 
 [English](README.md) | **简体中文**
 
-OpenKart 是纯 Rust 实现的跨平台卡丁车竞速引擎和命令行工具。桌面运行器和命令行工具构建在同一个原生可执行文件中。macOS 使用 Metal 渲染，Windows 使用 Direct3D 12（DX12）或 Vulkan，Linux 使用 Vulkan。
+OpenKart 是用 Rust 编写的开源跨平台卡丁车竞速引擎和命令行工具。它支持驾驶物理模拟、赛道与车辆资源读取、比赛运行和回放，也提供无头模拟和外部程序接口。
 
-本仓库只包含引擎源代码、合成测试数据和文档。运行比赛时，用 `--client` 指定一个你有权使用的现有本地 `Data` 目录。
+桌面运行器和命令行工具使用同一个可执行文件。macOS 使用 Metal 渲染，Windows 使用 Direct3D 12（DX12）或 Vulkan，Linux 使用 Vulkan。
+
+仓库不附带比赛资源包。运行比赛时，请用 `--client` 指定你有权使用的本地 `Data` 目录。
 
 从 v4.0 升级时，可先看 [v5.0 Alpha 迁移说明和平台验证情况](docs/v5-alpha.md#从-v40-升级到-v50-alpha)。
 
@@ -53,6 +55,7 @@ openkart run --headless --ticks 300
 
 开发者与技术参考：
 
+- [项目范围与开发计划](docs/roadmap.zh-CN.md)
 - [架构说明](docs/architecture.md)：工作区 crate 分层与原生 wgpu 渲染管线。
 - [本机比赛事件、控制与输入接口](docs/session.zh-CN.md)和[共享纹理预览](docs/preview.zh-CN.md)供启动器和仪表盘订阅。
 - [RL 环境](docs/rl-env.md)：`openkart-rl` API、观测列、批处理语义与本地性能复测。
@@ -91,7 +94,7 @@ cargo build --release -p openkart-cli
 
 ## 工作区
 
-Rust 工作区包含 10 个 crate。
+Rust 工作区包含 12 个 crate。
 
 | Crate | 职责 |
 | --- | --- |
@@ -105,6 +108,8 @@ Rust 工作区包含 10 个 crate。
 | `openkart-renderer` | Bevy 与 wgpu 渲染图、赛道与角色烘焙、纹理常驻、蒙皮和原生帧捕获。 |
 | `openkart-runtime` | 固定步长比赛会话、原生窗口与输入、确定性无头运行器和本地资源包发现。 |
 | `openkart-cli` | `openkart` 二进制入口：配置管理、资源枚举、选择器解析和比赛执行。 |
+| `openkart-rl` | 用于训练的无头环境、批量推进与快照。 |
+| `openkart-rl-ffi` | 训练环境的 C 接口及 Python 绑定。 |
 
 更详细的分层与渲染管线说明见 [docs/architecture.md](docs/architecture.md)。
 
