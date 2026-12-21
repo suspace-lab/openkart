@@ -1,0 +1,68 @@
+# P00 竞赛与渲染的职责边界
+
+[English](p00-boundaries.md) · [调用链](p00.md) · [开发计划](roadmap.zh-CN.md)
+
+本文以 v5.1.1 为基线。下面的两个内部 crate 是拆分建议，现有代码尚未迁移。
+
+**第一步只拆调度初始化。** 桌面与训练已经共用单人比赛的推进逻辑。保留这条路径，先让一次比赛推进可以独立于画面准备，再考虑移动代码。
+
+## 一次比赛由谁负责
+
+| 环节 | 当前实现和状态归属 | 拆分决定 |
+| --- | --- | --- |
+| 车辆和赛道 | [simulation](../crates/simulation/src/app_runtime/native_kernel.rs) 在同一份世界状态中读写物理、路线、碰撞和场景采样。 | 保持独立。保留自定义 Kernel 目前能用的向量接口。 |
+| 玩法判定 | [rules](../crates/rules/src/race_lifecycle.rs) 里的 Lifecycle 处理多人计时。[单人 Clock](../crates/renderer/src/race/lifecycle/mod.rs) 另管单人起跑、圈数、冲线和纪录资格。 | 保留两套不同的计时语义。纯规则继续归 rules，规则绑定和动作执行归竞赛层。 |
+| 比赛推进 | [普通入口与训练入口](../crates/renderer/src/race/lifecycle/orchestrator/native_phase.rs) 都会对普通单人赛调用 [resident::advance](../crates/renderer/src/race/lifecycle/orchestrator/resident.rs)。比赛实体持有时钟、驾驶员、录像和规则状态。 | 保持单一写入方。保留先检查圈数再推进物理的顺序，以及带时间戳输入的分段处理。静态训练保留直接调用，继续拒绝不支持的比赛。 |
+| 帧与事件 | [engine_frame](../crates/renderer/src/engine_frame.rs) 检查请求编号和帧版本。[观测模块](../crates/renderer/src/race/frame/mod.rs) 暂存事件，分发给效果系统，提交版本并编码。 | 保留事件分发和宿主签收两步。画面失败可以重试，不能重复踩一次油门或再发一次碰撞事件。无头模式也需要 present 的版本更新。回位、重开和恢复观测都会清理规则附加数据缓存，只有后两者会触发[控制协议](../crates/renderer/src/race/protocol.rs)中的帧代际切换。 |
+| 加载与会话 | [runtime](../crates/runtime/src/lib.rs) 选择资源和参数。[NativeSession](../crates/runtime/src/host/session.rs) 更新动态场景、提交输入、解码、确认并发布。 | 抽出共用加载和会话。桌面保留窗口、键盘、设备音频、预览和文件操作。声音事件与扬声器播放分别处理。 |
+| 训练 | [RL](../crates/rl/src/lib.rs) 保存按键、步数和训练状态。[引擎快照](../crates/renderer/src/race/lifecycle/practice.rs) 保存驾驶员、时钟、物理、传送和所属世界信息。 | 保持线程与世界归属检查。静态场景允许快照，动态场景沿用现有拒绝行为。训练期间不读写个人纪录。 |
+
+## 为什么不能直接搬走 HeadlessRaceHost
+
+1. **初始化有两处。** [CPU 宿主构造函数](../crates/renderer/src/desktop_api.rs) 和 [调度安装函数](../crates/renderer/src/engine_schedule.rs) 都会登记部分画面资源。只改一个入口，另一个仍会把依赖带回来。场景数据有物理用途，需逐项确认能否删掉。
+2. **外观数据参与计算。** [bootstrap_race](../crates/runtime/src/host/bootstrap.rs) 用车辆外观选项中的 `motorcycle` 配置物理。加载时应解析一次，分别交给物理和外观模块。移动道路、障碍、赛道事件和地图道具都可能要求逐步更新场景。
+3. **资源需要按顺序释放。** [ResourceAsset](../crates/renderer/src/asset/resources/mod.rs) 持有线程本地句柄，销毁时注销。静态训练在导入路线和碰撞后释放场景，动态训练要保留。桌面先释放显示对象，[会话结束](../crates/renderer/src/simulation.rs) 再清场景、重置世界、清比赛与帧状态并回收资源。必须覆盖加载中断、重复开局和旧句柄访问。
+4. **公开方法会把类型一起带出去。** 例如 `HeadlessRaceHost::simulation_raw_scene` 接受 `&ResourceAsset`。即使外面还能找到同名类型，两个独立定义也无法互换。迁移要保留原类型的全部公开方法。
+
+## 目标依赖图
+
+箭头表示左边依赖右边。省略基础库之间已有的依赖。
+
+```text
+cli → runtime → renderer → race-core → simulation / rules / replay / resources
+          └──→ race-host → race-core
+rl-ffi → rl → race-host
+```
+
+| 建议模块 | 放哪些代码 | 不引入哪些依赖 |
+| --- | --- | --- |
+| openkart-race-core | 比赛生命周期、输入时序、帧版本、事件签收、CPU 场景接口、快照、无头宿主和共用操作接口。 | runtime、renderer、窗口、GPU、设备音频 |
+| openkart-race-host | 资源准入、参数组装、比赛启动、NativeSession、PreparedRace、RolloutSession、驾驶观测。保留公开帧字段所需的纯计算 HUD 类型。 | 桌面 Race、预览、键盘映射、播放设备 |
+| renderer | 桌面 Bevy 应用、镜头呈现、模型、特效、GPU、设备恢复，在已有世界上实现共用操作接口。 | 训练环境、上层 runtime |
+| runtime | 桌面 Race、窗口和输入、音频播放、存档与外部通信，继续提供原有导入路径。 | 训练策略和批处理 |
+
+拆成两层有一个实际原因。加载器要创建比赛，比赛推进时无需知道资源目录、玩家档案或配置文件。把共用操作接口放在下层，让 renderer 为自己定义的 BevyRenderer 实现它，也能避免 Rust 禁止在第三个 crate 为外部类型实现外部 trait 的问题。
+
+## 迁移顺序和停手条件
+
+| 顺序 | 只做这一件事 | 合入前必须通过 |
+| --- | --- | --- |
+| 0 | 固定现有外部调用程序、C 头文件、输入、时钟、资源和结果基线。 | 原有调用方能直接运行，基线可重复。 |
+| 1 | 在 renderer 内把 install 拆成可独立重复调用的比赛、画面两个入口。第一版仍调用两者。 | 两种安装顺序、重复安装、空闲更新、一次输入只推进一次。随后验证缺少画面资源时能启动、推进和退出。 |
+| 2 | 分开帧提交、画面准备和释放。保留相同世界、事件顺序和版本号。 | 画面提交失败、晚到的确认、暂停、回位、重开和冲线均不重复推进或漏发事件。 |
+| 3 | 先迁移错误和协议、CPU 场景依赖，再迁移生命周期、调度和无头宿主。旧路径在同一提交中重新导出。 | 公开方法全部保留，旧客户端编译，静态和动态训练结果对齐。若 ResourceAsset 仍依赖渲染实现，暂停该类型迁移。 |
+| 4 | 提取共用加载和会话，最后切换 rl 的依赖。 | RL 和 FFI 单独构建不含 wgpu、bevy_render、winit 或 rodio。默认桌面构建、关闭默认功能构建和组合构建均通过。 |
+
+每步单独提交。任何旧调用方需要改代码、同条件下物理或事件出现未解释的差异，就停止后续迁移，退回上一个通过检查的版本。不要让新旧代码同时修改一份比赛状态。
+
+## 对外兼容检查
+
+- **Rust**　旧程序应能把 `openkart_runtime::PreparedRace` 直接传给 `openkart_rl::Env::new`。保留 `HeadlessSession` 与 `NativeSession<openkart_renderer::HeadlessRaceHost>` 的类型等价关系，以及公开字段、固有方法、线程限制和错误语义。SharedCourse 已定义在 simulation，沿用现有类型。
+- **命令行和会话**　比较命令参数、退出码、JSON、事件顺序、输入、控制和预览协议。用旧配置、档案、纪录和回放验证读写。不能把首个零时刻样本误计成一次推进。
+- **C 和 Python**　用旧头文件编译链接，核对五个 okrl_v1 符号、操作编号、错误处理和缓冲区大小。原始观测为 48+7 列，策略输出为 40+40+6 列。保持原有顺序。
+- **行为**　同一平台、资源、时间和输入下逐步比较位置、速度、方向、能量、计时和完赛结果。分别测静态快速路径、动态场景、快照恢复和外部世界快照拒绝。桌面帧长可变，跨路径比较要对齐模拟时间。
+- **发布**　分别检查 Linux、Windows、macOS 的桌面画面、音频、预览、重试和退出。独立构建训练依赖树，防止工作区合并功能掩盖依赖。用相同条件复测训练吞吐量。
+
+这些是后续每次迁移的验收要求。基线通过只说明当前实现具备对应行为。
+
+[外部 Rust、C 调用示例及复测命令](p00-checks.md)包含同版本两条路径的对照，以及迁移前后两次输出的逐字节比较。
