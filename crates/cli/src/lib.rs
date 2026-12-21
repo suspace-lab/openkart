@@ -1050,15 +1050,10 @@ fn load_race(
         .as_deref()
         .map(|id| pack.story_mission(id))
         .transpose()?;
-    let track = select_asset(
-        &catalog,
-        AssetKind::Track,
-        mission
-            .as_ref()
-            .map(|m| m.track.as_str())
-            .or(request.track.as_deref()),
-        client,
-    )?;
+    let track = match &mission {
+        Some(m) => m.resolve_track(&catalog)?,
+        None => select_asset(&catalog, AssetKind::Track, request.track.as_deref(), client)?,
+    };
     let mut per_race = args
         .race_equipment
         .as_ref()

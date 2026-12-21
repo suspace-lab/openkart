@@ -114,3 +114,17 @@ fn only_one_ring_counts_and_time_must_be_continuous() {
         assert!(z.since.is_none());
     }
 }
+
+#[cfg(test)]
+impl Zone {
+    pub(super) fn test_centers(&self) -> ([f64; 3], Option<[f64; 3]>) {
+        (
+            self.rings[self.target].center,
+            self.rings
+                .iter()
+                .enumerate()
+                .find(|(i, _)| *i != self.target)
+                .map(|(_, r)| r.center),
+        )
+    }
+}

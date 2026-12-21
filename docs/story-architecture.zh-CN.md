@@ -13,7 +13,18 @@
 
 每 100 毫秒根据赛道近点、远点和弯曲程度调整方向、油门和刹车。卡住时倒车 1.2 秒，每秒尝试使用道具。只发送普通按键，不改速度、位置、目标或判定。驾驶员不会针对特定目标规划路线。超时、判负、测试帧数耗尽分别记录。
 
+## 模拟通关
+
+`--story chapter1:8:0` 直接启动关卡。`--story play` 只在终端询问章节和关卡，自动回归使用直接 ID。模拟输入仅在 Rust 测试目标中编译，正式游戏没有强制通关开关。
+
+- 不操作和普通自动驾驶使用 CLI。前者检查判负条件，后者只使用驾驶按键。
+- `--scripted` 加载原关卡并进入比赛计时，再通过模拟观测验证通关。追逐先落后再反超，逃脱使用录像车位置计算距离。检查点按赛道编号触发，测速用目标值测试临界速度。攻击任务靠拾取或初始弹药发射，等待命中后核对实际销毁数量。寻宝先停错圈，再到正确位置等满 3 秒。
+- 需要冲线的关卡模拟最后一圈结束。AI 和录像对手实际加载，但模拟冲线不覆盖整局对手表现。淘汰赛模拟存活到最后一圈，不代表已验证每一轮的全部淘汰顺序。
+- `--scripted --all` 逐条运行可解析的驾驶任务。另有独立测试在缺少原赛道时借用 village_R01 的几何数据，只验证规则，标记 RULE_ONLY。正式 CLI 不替换赛道，缺少原赛道时会列出任务和缺失的文件，严格全量检查返回非零退出码。
+
 ## 适配与限制
+
+- 每圈检查点数量来自实际路面。限时任务的可用加时次数不能超过实际门数乘以圈数。gold_S01 两圈共十个门，配置多出一个加时值，实测十个门总计加时 133 秒。测速任务必须满足全部指定速度，最后一个目标完成时立即判定。
 
 - 反向赛道使用基础目录中的 track_rvs.1s。pirate_R02_sn05 的八个门编号为 1 至 7 和 9，任务按经过顺序把第 9 号当作第八个门。物理保留原标签。
 - 类型 35 读取已校验的 KAP 路线，坐标通过引擎的数值数组接口传递。mecha_1 第 6、8 关指定的录像标记为 village_I01，关卡为 village_I08。仅对这两关允许该组合。起点和方向一致，全程轨迹尚未比对。
@@ -27,8 +38,10 @@
 cargo build -p openkart-cli
 python3 tools/check-story.py target/debug/openkart /workspace/p3563/Data
 python3 tools/check-story.py target/debug/openkart /workspace/p3563/Data --all
+python3 tools/check-story.py target/debug/openkart /workspace/p3563/Data --scripted
+python3 tools/check-story.py target/debug/openkart /workspace/p3563/Data --scripted --all
 OPENKART_P3563_DATA=/workspace/p3563/Data cargo test -p openkart-race-host --features desktop --lib story_p3563_pack -- --ignored
 cargo test -p openkart-race-host -p openkart-race-engine -p openkart-simulation -p openkart-rules -p openkart-resources -p openkart-cli --features desktop --lib --no-fail-fast
 ```
 
-默认脚本要求不操作时判负原因匹配、自动驾驶实际判定数据自洽、菜单样本完成两圈并通过。加上 --all 后会继续检查每个驾驶条目是否进入比赛计时。缺少资源或无法启动会让检查返回非零状态。
+默认脚本要求不操作时判负原因匹配、自动驾驶实际判定数据自洽、直接指定关卡的样本完成两圈并通过。加上 --all 后会继续检查每个驾驶条目是否进入比赛计时。缺少资源或无法启动会让检查返回非零状态。

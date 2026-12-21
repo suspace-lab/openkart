@@ -1,6 +1,8 @@
 """P3563 CN. Exercise ordinary input and validate outcomes without saving game state."""
 import argparse
 import json
+import os
+from pathlib import Path
 import subprocess
 
 # WebKart headless-outcomes picks one per family, separating AI types 34 and 35.
@@ -71,6 +73,8 @@ def main():
     parser.add_argument("exe")
     parser.add_argument("data")
     parser.add_argument("--all", action="store_true", help="also check every driving entry")
+    parser.add_argument("--scripted", action="store_true",
+                        help="run the Rust tests with simulated inputs instead of driving")
     args = parser.parse_args()
 
     def invoke(choice, *flags, stdin=""):
@@ -86,15 +90,38 @@ def main():
         assert [row["mission"] for row in result] == ids
         return result
 
+    if args.scripted:
+        env = dict(os.environ, OPENKART_P3563_DATA=str(Path(args.data).resolve()))
+        env.pop("OPENKART_STORY_PROBES", None)
+        if args.all:
+            entries = json.loads(invoke("audit"))["missions"]
+            ready = [r for r in entries if r["status"] == "resolved"]
+            missing = [r for r in entries
+                       if r["status"] not in ("resolved", "requires_multiplayer")]
+            if not ready:
+                raise SystemExit("No driving missions resolved")
+            env["OPENKART_STORY_PROBES"] = "\n".join(
+                f"{r['mission']} {r['runtime_kind']}" for r in ready)
+        subprocess.run(
+            ["cargo", "test", "-p", "openkart-race-host", "--features", "desktop",
+             "--lib", "story_p3563_", "--", "--ignored", "--nocapture"],
+            cwd=Path(__file__).resolve().parents[1], env=env, check=True,
+        )
+        if args.all:
+            print(len(ready), "scripted wins on original courses")
+            if missing:
+                raise SystemExit("\n".join(f"{r['mission']} {r.get('error', r['status'])}"
+                                           for r in missing))
+        return
+
     for idle in (True, False):
         ids = [case[0] for case in CASES]
         if idle:
             ids[0] = "chapter1:2:0"
         sample(sweep(ids, 37700, "--story-idle" if idle else "--story-drive"), idle)
 
-    run = json.loads(invoke("play", "--headless", "--story-drive", "--ticks", "37700",
-                            stdin="chapter_NewMoonhill\n1\n"))
-    key = "chapter_NewMoonhill:1"
+    key = "chapter_NewMoonhill:1:0"
+    run = json.loads(invoke(key, "--headless", "--story-drive", "--ticks", "37700"))
     assert validate({"mission": key, "run": run}, key)["passed"] is True
     print(key, run["completed_laps"], run["story"]["finish_ms"])
     if args.all:
