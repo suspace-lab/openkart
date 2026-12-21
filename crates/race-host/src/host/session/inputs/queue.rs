@@ -99,6 +99,10 @@ impl InputQueue {
         row.future.insert(input.step, input);
     }
 
+    pub(crate) fn missing_steps(&self, index: usize) -> u64 {
+        self.rows[index].missing
+    }
+
     pub fn freeze(&mut self) -> Result<Vec<StepInput>, &'static str> {
         let step = self.step;
         let now = (step as f64) * f64::from(crate::TICK_MS);

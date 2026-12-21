@@ -242,6 +242,19 @@ impl StaticGrid {
         &mut self,
         inputs: impl ExactSizeIterator<Item = &'a InputFrame> + Clone,
     ) -> core::Result<()> {
+        self.advance_selected(inputs, [true; 8])
+    }
+
+    /// Inactive rows are terminal DNFs. Keep the shared clock alive even if
+    /// the original driving owner drops out before its peers.
+    pub fn advance_selected<'a>(
+        &mut self,
+        inputs: impl ExactSizeIterator<Item = &'a InputFrame> + Clone,
+        active: [bool; 8],
+    ) -> core::Result<()> {
+        if self.course.is_some() && active[..self.frames.len()].contains(&false) {
+            return Err("Inactive actors require static course");
+        }
         if self.failed {
             return Err("Rebuild failed grid");
         }
@@ -304,6 +317,10 @@ impl StaticGrid {
             .zip(&mut self.staging)
             .enumerate()
         {
+            if !active[i] {
+                *output = *prior;
+                continue;
+            }
             *output = kernel.with_vehicle(binding, |k| {
                 if let Some(course) = &self.course {
                     let driver = life.driver.as_mut().ok_or("Missing grid car")?;
@@ -393,6 +410,16 @@ impl StaticGrid {
 
 #[cfg(feature = "test-fixtures")]
 impl StaticGrid {
+    pub fn fixture_unverified_finish(&mut self) -> core::Result<()> {
+        use openkart_simulation::app_runtime::Kernel;
+        let (mut kernel, _) = self.access.get_mut(&mut self.world);
+        kernel.route(|route| {
+            let mut state = route.state(0)?;
+            state[1] = 99.;
+            route.replace_state(0, state)
+        })
+    }
+
     pub fn seed_event_fixture(&mut self) -> core::Result<()> {
         use openkart_simulation::app_runtime::Kernel;
         let (mut kernel, _) = self.access.get_mut(&mut self.world);

@@ -1,0 +1,257 @@
+use super::super::{m1_world::*, m2_checkpoint::pilot};
+use super::*;
+use crate::session::Action;
+
+const LIMITS: Limits = Limits {
+    loading_steps: 10,
+    grace_steps: 4,
+    finish_steps: 12,
+};
+
+fn start(a: &mut Authority) -> Result<u64, String> {
+    let manifest = a.manifest().clone();
+    let race = manifest.roster.race();
+    a.begin_loading(0)?;
+    assert_eq!(a.loaded(1, race, ParticipantId(1), &manifest)?, None);
+    let go = a.loaded(2, race, ParticipantId(2), &manifest)?.unwrap();
+    assert_eq!(a.phase(), Phase::Countdown { go });
+    Ok(go)
+}
+
+fn neutral(race: RaceId, step: u64, participant: u64) -> StepInput {
+    StepInput::from_edges(
+        race,
+        ParticipantId(participant),
+        step,
+        step,
+        Action::default(),
+        &[],
+    )
+    .unwrap()
+}
+
+#[test]
+fn receipts_are_unique_and_reject_conflicts() {
+    let manifest = Manifest {
+        roster: roster(2),
+        protocol: 1,
+        simulation: "v1".into(),
+        tick_ms: 16,
+        seeds: vec![],
+        laps: 1,
+        track: "test".into(),
+        collision: [1; 32],
+        checkpoints: [2; 32],
+        vehicle: [3; 32],
+        rules: [4; 32],
+        policy: POLICY,
+        limits: LIMITS,
+    };
+    let results = Results {
+        manifest,
+        steps: 10,
+        finishers: vec![],
+        dnf: vec![ParticipantId(1), ParticipantId(2)],
+    };
+    let mut store = MemoryResults::default();
+    let first = store.commit(Arc::new(results.clone())).unwrap();
+    let duplicate = store.commit(Arc::new(results.clone())).unwrap();
+    assert!(Arc::ptr_eq(&first.0, &duplicate.0));
+    assert!(store
+        .commit(Arc::new(Results {
+            steps: 11,
+            ..results
+        }))
+        .is_err());
+    assert_eq!(store.0.len(), 1);
+}
+
+#[test]
+#[ignore = "requires P3563 and isolated ghost storage"]
+fn mismatch_timeout_revalidation_and_common_go() -> Result<(), String> {
+    let mut prepared = load("village_R01")?;
+    let mut a = prepared.authority(roster(2), POLICY, LIMITS)?;
+    let m = a.manifest().clone();
+    assert_eq!(m.track, "village_R01");
+    assert_eq!(a.phase(), Phase::Preparing);
+    a.begin_loading(0)?;
+    macro_rules! mismatch {
+        ($field:ident,$value:expr) => {{
+            let mut bad = m.clone();
+            bad.$field = $value;
+            assert!(a
+                .loaded(1, RACE, ParticipantId(1), &bad)
+                .unwrap_err()
+                .contains(stringify!($field)));
+        }};
+    }
+    mismatch!(roster, roster(1));
+    mismatch!(protocol, 0);
+    mismatch!(simulation, String::new());
+    mismatch!(tick_ms, 0);
+    mismatch!(seeds, vec![("unexpected".into(), 7)]);
+    mismatch!(laps, 0);
+    mismatch!(track, String::new());
+    mismatch!(collision, [0; 32]);
+    mismatch!(checkpoints, [0; 32]);
+    mismatch!(vehicle, [0; 32]);
+    mismatch!(rules, [0; 32]);
+    mismatch!(
+        policy,
+        Policy {
+            ahead: 0,
+            hold_steps: 0
+        }
+    );
+    mismatch!(
+        limits,
+        Limits {
+            finish_steps: 0,
+            ..LIMITS
+        }
+    );
+    assert_eq!(a.loaded(2, RACE, ParticipantId(2), &m)?, None);
+    assert!(a.advance(RACE, 3, &[]).is_err());
+    assert!(a.loading_timeout(10)?);
+    assert_eq!(a.phase(), Phase::Preparing);
+    a.begin_loading(11)?;
+    assert_eq!(a.loaded(12, RACE, ParticipantId(1), &m)?, None);
+    let go = a.loaded(13, RACE, ParticipantId(2), &m)?.unwrap();
+    assert!(a.advance(RACE, 15, &[]).is_err());
+    for now in 14..=go {
+        a.advance(RACE, now, &[])?;
+        if now < go {
+            assert!(a.frames().iter().all(|f| f.phase == 1));
+        }
+    }
+    assert_eq!(a.phase(), Phase::Racing);
+    assert!(a.frames().iter().all(|f| f.phase == 2));
+    assert!(!a.is_dnf(ParticipantId(1))?);
+    assert!(load("desert_I01")?
+        .authority(roster(2), POLICY, LIMITS)
+        .is_err());
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires P3563 and isolated ghost storage"]
+fn independent_worlds_delay_loss_reconnect_dnf_and_receipt_retry() -> Result<(), String> {
+    let mut prepared = load("village_R01")?;
+    let mut a = prepared.authority(roster(2), POLICY, LIMITS)?;
+    let mut b = prepared.authority(roster(2), POLICY, LIMITS)?;
+    let go = start(&mut a)?;
+    assert_eq!(start(&mut b)?, go);
+    for now in 3..=go + 17 {
+        let tick = now - 3;
+        let mut packets = vec![];
+        if now == go + 1 {
+            packets.push(neutral(RACE, tick + 2, 1));
+        } else if now <= go || now == go + 7 {
+            packets.push(neutral(RACE, tick, 1));
+        }
+        if now <= go + 12 {
+            packets.push(neutral(RACE, tick, 2));
+        }
+        if now == go + 2 {
+            // The later packet arrived first. Reject reordering and duplicates
+            // before consuming a step or advancing the other participant.
+            for late in [tick, tick + 1] {
+                assert!(a.advance(RACE, now, &[neutral(RACE, late, 1)]).is_err());
+            }
+            assert!(a.advance(RaceId(1), now, &[]).is_err());
+            assert_eq!(a.steps() as u64, tick);
+        }
+        if now == go + 13 {
+            assert!(a.advance(RACE, now, &[neutral(RACE, tick, 1)]).is_err());
+        }
+        let branch = (now == go || now == go + 12 || now == go + 13)
+            .then(|| a.checkpoint())
+            .transpose()?;
+        a.advance(RACE, now, &packets)?;
+        if let Some(saved) = branch {
+            a.restore(&saved)?;
+            a.advance(RACE, now, &packets)?;
+        }
+        packets.reverse();
+        b.advance(RACE, now, &packets)?;
+        assert_eq!(a.frames(), b.frames());
+        assert_eq!(a.events(), b.events());
+        assert_eq!(a.phase(), b.phase());
+        assert_eq!(a.is_dnf(ParticipantId(1))?, now >= go + 12);
+        if now == go + 15 {
+            assert!(a.frames()[1].elapsed_ms > a.frames()[0].elapsed_ms);
+        }
+    }
+    assert_eq!(a.phase(), Phase::Settling);
+    assert_eq!(a.pending(), b.pending());
+    assert!(a.receipt().is_none());
+    assert!(a.advance(RACE, go + 18, &[]).is_err());
+    let first = a.pending().unwrap();
+    assert_eq!(first.dnf.len(), 2);
+    // A failed or delayed writer owns only an Arc, never an authority borrow.
+    let failed_writer = |_value: Arc<Results>| Err::<Receipt, _>("unavailable");
+    assert!(failed_writer(first.clone()).is_err());
+    assert!(Arc::ptr_eq(&first, &a.pending().unwrap()));
+    let mut store = MemoryResults::default();
+    let receipt = store.commit(b.pending().unwrap())?;
+    b.acknowledge(receipt.clone())?;
+    assert!(b.rematch(&mut prepared, RACE).is_err());
+    let next = RaceId(43);
+    b.rematch(&mut prepared, next)?;
+    start(&mut b)?;
+    assert!(b.advance(next, 3, &[neutral(RACE, 0, 1)]).is_err());
+    b.advance(next, 3, &[])?;
+    assert_eq!(b.steps(), 1);
+    assert!(b.acknowledge(receipt.clone()).is_err());
+    assert!(a.pending().is_some());
+    let retry = store.commit(first)?;
+    assert!(Arc::ptr_eq(&retry.0, &receipt.0));
+    assert_eq!(a.acknowledge(retry.clone())?, &receipt);
+    assert_eq!(a.acknowledge(retry)?, &receipt);
+    assert_eq!(a.phase(), Phase::Settled);
+    assert_eq!(store.0.len(), 1);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires P3563 and isolated ghost storage"]
+fn deadline_freezes_order_and_preserves_unverified_finish_diagnostic() -> Result<(), String> {
+    let mut prepared = load("village_R01")?;
+    let mut a = prepared.authority(roster(2), POLICY, LIMITS)?;
+    start(&mut a)?;
+    let mut prior = [Action::default(); 2];
+    for tick in 0..12000 {
+        let batch = pilot(&mut a.world, &mut prior, tick)?;
+        let branch = (!a.world.finishers().is_empty()
+            && a.world.finishers()[0].step + 1 == a.steps())
+        .then(|| a.checkpoint())
+        .transpose()?;
+        a.advance(RACE, tick + 3, &batch)?;
+        if let Some(saved) = branch {
+            a.restore(&saved)?;
+            a.advance(RACE, tick + 3, &batch)?;
+        }
+        if a.phase() == Phase::Settling {
+            break;
+        }
+    }
+    let result = a.pending().ok_or("No settlement")?;
+    assert_eq!(result.finishers.len(), 1);
+    let winner = result.finishers[0];
+    assert_eq!(winner.rank, Some(1));
+    assert_eq!(winner.step + 1 + LIMITS.finish_steps, result.steps);
+    assert_eq!(result.dnf.len(), 1);
+    assert!(!a.world.all_finished());
+    let mut invalid = prepared.authority(roster(2), POLICY, LIMITS)?;
+    let go = start(&mut invalid)?;
+    for now in 3..=go {
+        invalid.advance(RACE, now, &[])?;
+    }
+    invalid.world.grid.fixture_unverified_finish()?;
+    assert!(invalid.advance(RACE, go + 1, &[]).is_err());
+    assert_eq!(invalid.phase(), Phase::Failed);
+    let diagnostic = invalid.diagnostic().unwrap();
+    assert!(diagnostic.contains("Race 42 step") && diagnostic.contains("accepted gate"));
+    assert!(invalid.pending().is_none());
+    Ok(())
+}

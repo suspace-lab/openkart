@@ -2,6 +2,7 @@
 use crate::host::inputs::{Header, InputQueue, ParticipantId, Policy, Roster, StepInput};
 use crate::{PreparedRace, RaceMode, RolloutFrame};
 use openkart_race_engine::StaticGrid;
+pub mod authority;
 
 #[derive(Clone)]
 pub enum WorldRecord {
@@ -147,11 +148,21 @@ impl WorldSession {
 
     /// Submit zero or one packet per racer. Missing inputs follow the frozen policy.
     pub fn advance(&mut self, inputs: &[StepInput]) -> Result<&[RolloutFrame], String> {
+        self.advance_selected(inputs, |_| [true; 8])
+    }
+
+    fn advance_selected(
+        &mut self,
+        inputs: &[StepInput],
+        select: impl FnOnce(&InputQueue) -> [bool; 8],
+    ) -> Result<&[RolloutFrame], String> {
         self.ready()?;
         self.inputs.submit_batch(inputs)?;
         let batch = self.inputs.freeze()?;
+        let active = select(&self.inputs);
         self.failed = true;
-        self.grid.advance(batch.iter().map(StepInput::frame))?;
+        self.grid
+            .advance_selected(batch.iter().map(StepInput::frame), active)?;
         self.failed = false;
         if let Some(records) = &mut self.log {
             records.push(WorldRecord::Step(batch));
@@ -191,6 +202,7 @@ mod m2_checkpoint;
 /// to a later sibling branch cannot splice together unrelated input logs.
 #[derive(Clone)]
 pub struct RaceCheckpoint {
+    authority: Option<authority::Cursor>,
     grid: openkart_race_engine::GridCheckpoint,
     header: Header,
     inputs: InputQueue,
@@ -200,6 +212,7 @@ impl WorldSession {
     pub fn checkpoint(&self) -> Result<RaceCheckpoint, String> {
         self.ready()?;
         Ok(RaceCheckpoint {
+            authority: None,
             grid: self.grid.checkpoint()?,
             header: self.header.clone(),
             inputs: self.inputs.clone(),

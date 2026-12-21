@@ -1530,6 +1530,9 @@ fn race_kart_identity(
 // or mutable simulation buffers survive a session here.
 #[derive(Default)]
 pub(crate) struct TrainingPreparation {
+    // Opt in only for authority admission. Reuse immutable resolved tables
+    // across rematches, independent of renderer, sound and texture choices.
+    pub(crate) authority: Option<std::sync::OnceLock<[[u8; 32]; 3]>>,
     summary: std::sync::OnceLock<Value>,
     features: std::sync::OnceLock<Value>,
     kart: std::sync::OnceLock<KartConfiguration>,
@@ -3312,6 +3315,40 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
         || configured_obstacles.is_some()
         || !admitted_events.is_empty()
         || map_item_count > 0;
+    if let Some(digests) = cache.authority.as_ref().filter(|_| !has_dynamic_track) {
+        digests.get_or_init(|| {
+            fn digest(tables: &[&[f64]]) -> [u8; 32] {
+                use sha2::{Digest, Sha256};
+                let mut hash = Sha256::new();
+                for table in tables {
+                    hash.update((table.len() as u64).to_le_bytes());
+                    for n in *table {
+                        hash.update(n.to_le_bytes());
+                    }
+                }
+                hash.finalize().into()
+            }
+            [
+                digest(&[
+                    &road_verts,
+                    &tri_descriptors,
+                    &encoded_roads,
+                    &[rail_capture_distance.unwrap_or(-1.)],
+                ]),
+                digest(&[
+                    &section_words,
+                    &frame_words,
+                    &gate_words,
+                    &edge_words,
+                    &route_io[120..125],
+                    &a[9..18],
+                ]),
+                // Spawn position is a function of grid slot. Skip the pose
+                // and include the footprint, suspension and driving packet.
+                digest(&[&a[18..], &flags, &packet]),
+            ]
+        });
+    }
     let (pet, flying_pet) = race_pet_models(equipment);
 
     // Stock abilities affect physics but do not establish a player socket.

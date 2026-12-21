@@ -2,8 +2,8 @@
 use crate::{RuntimeError, RuntimeErrorExt};
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
-use openkart_race_hud::presentation::{CountdownDisplay, HudTiming};
 use openkart_race_hud::finish::FinishOutcome;
+use openkart_race_hud::presentation::{CountdownDisplay, HudTiming};
 use openkart_simulation::app_runtime as core;
 use std::collections::BTreeMap;
 pub mod orchestrator;
@@ -11,6 +11,7 @@ pub use orchestrator as closed;
 pub mod practice;
 
 pub const STATE: usize = 15;
+pub const GRID_COUNTDOWN_MS: u32 = 3000;
 /// Effective ordinary-race time at the first sample of each generation.
 pub(crate) const INITIAL_EFFECTIVE_TIME_MS: f64 = 10_000.;
 /// Disable records for the entire admitted race, including its retries.
@@ -53,11 +54,14 @@ impl Lifecycle {
     pub(crate) fn frame_display(
         &self,
         time: u32,
-    ) -> Result<(
-        crate::race_frame_presentation::FrameStage,
-        Option<openkart_rules::warp::WarpView>,
-        HudTiming,
-    ), RuntimeError> {
+    ) -> Result<
+        (
+            crate::race_frame_presentation::FrameStage,
+            Option<openkart_rules::warp::WarpView>,
+            HudTiming,
+        ),
+        RuntimeError,
+    > {
         use crate::race_frame_presentation::FrameStage;
         if let Some(multiplayer) = &self.multiplayer {
             let phase = multiplayer.life.state;
@@ -81,9 +85,15 @@ impl Lifecycle {
                 timing,
             ));
         }
-        let resetting = self.driver.as_ref().is_some_and(|driver| driver.reset_phase != 0.);
+        let resetting = self
+            .driver
+            .as_ref()
+            .is_some_and(|driver| driver.reset_phase != 0.);
         let timing = self.clock.hud_timing(time, resetting);
-        let warp = self.warp.as_ref().map(|warp| warp.state.view(timing.time_ms as u32));
+        let warp = self
+            .warp
+            .as_ref()
+            .map(|warp| warp.state.view(timing.time_ms as u32));
         Ok((FrameStage::from_phase(timing.phase)?, warp, timing))
     }
 
@@ -116,7 +126,10 @@ impl Lifecycle {
     }
 
     pub(crate) fn ordinary_finish_frame(&self) -> Option<openkart_race_hud::finish::FinishFrame> {
-        use openkart_race_hud::{finish::{FinishFrame, FinishStage}, orchestrator::RaceResults};
+        use openkart_race_hud::{
+            finish::{FinishFrame, FinishStage},
+            orchestrator::RaceResults,
+        };
 
         if self.multiplayer.is_some() || self.rule.is_some() || self.word(3) == 0 {
             return None;
@@ -128,7 +141,8 @@ impl Lifecycle {
             finish_ms: elapsed,
             whole_race_best_ms: self.clock.result_best(elapsed),
         });
-        let record_at_ms = if results.is_some() && self.clock.records.eligible()
+        let record_at_ms = if results.is_some()
+            && self.clock.records.eligible()
             && previous.is_none_or(|best| elapsed.round() < best.round())
         {
             self.clock.result_started_at.map(f64::from)
@@ -173,7 +187,10 @@ fn ordinary_finish_plan_uses_lifecycle_time_and_keeps_assisted_best() {
     life.set(3, 76_000);
     life.set(4, 59_000);
     let running = life.ordinary_finish_frame().unwrap();
-    assert_eq!((running.stage, running.finish_at_ms), (FinishStage::Finish, Some(76_000.)));
+    assert_eq!(
+        (running.stage, running.finish_at_ms),
+        (FinishStage::Finish, Some(76_000.))
+    );
     assert!(running.results.is_none());
     life.command(2, &[79_002., 3., 3., 2., 2.]).unwrap();
     let results = life.ordinary_finish_frame().unwrap();
@@ -245,18 +262,53 @@ fn ordinary_finish_cue_uses_one_native_edge_and_preserves_record_eligibility() {
             life.set(2, 17_000);
             let actions = life.command(2, &[22_000., 4., 4., 3., 3.]).unwrap();
             let events = &actions[1 + STATE..];
-            assert_eq!(events.chunks_exact(5).map(|row| row[0]).collect::<Vec<_>>(), [8., 9., 10.]);
+            assert_eq!(
+                events.chunks_exact(5).map(|row| row[0]).collect::<Vec<_>>(),
+                [8., 9., 10.]
+            );
             assert_eq!(events[11] != 0., outcome == FinishOutcome::BeatTarget);
-            let plan = life.ordinary_finish_outcome().unwrap().cue(ResultMusicBank::P3563);
+            let plan = life
+                .ordinary_finish_outcome()
+                .unwrap()
+                .cue(ResultMusicBank::P3563);
             assert_eq!(plan.rider_motion, motion);
-            assert_eq!(plan.music, ResultMusic::Numbered { directory: "sound_/bgm/main", prefix, extension: "ogg" });
-            assert_eq!(life.ordinary_finish_outcome().unwrap().cue(ResultMusicBank::Classic).music,
-                ResultMusic::Exact { path: if motion == 12 { "sound_/bgm/main/game_win.ogg" } else { "sound_/bgm/main/game_lose.ogg" } });
+            assert_eq!(
+                plan.music,
+                ResultMusic::Numbered {
+                    directory: "sound_/bgm/main",
+                    prefix,
+                    extension: "ogg"
+                }
+            );
+            assert_eq!(
+                life.ordinary_finish_outcome()
+                    .unwrap()
+                    .cue(ResultMusicBank::Classic)
+                    .music,
+                ResultMusic::Exact {
+                    path: if motion == 12 {
+                        "sound_/bgm/main/game_win.ogg"
+                    } else {
+                        "sound_/bgm/main/game_lose.ogg"
+                    }
+                }
+            );
             life.command(5, &[]).unwrap();
-            assert_eq!(life.command(2, &[22_000., 4., 4., 3., 3.]).unwrap().len(), 1 + STATE);
-            assert_eq!(life.ordinary_finish_outcome().unwrap().cue(ResultMusicBank::P3563), plan);
+            assert_eq!(
+                life.command(2, &[22_000., 4., 4., 3., 3.]).unwrap().len(),
+                1 + STATE
+            );
+            assert_eq!(
+                life.ordinary_finish_outcome()
+                    .unwrap()
+                    .cue(ResultMusicBank::P3563),
+                plan
+            );
             life.command(2, &[25_001., 4., 4., 3., 3.]).unwrap();
-            assert_eq!(life.ordinary_finish_frame().unwrap().record_at_ms.is_some(), motion == 12 && (!assisted || attempt == 1));
+            assert_eq!(
+                life.ordinary_finish_frame().unwrap().record_at_ms.is_some(),
+                motion == 12 && (!assisted || attempt == 1)
+            );
             life.command(1, &[]).unwrap();
         }
     }
@@ -370,7 +422,11 @@ impl Clock {
         HudTiming {
             phase,
             time_ms,
-            elapsed_ms: if phase == 0 { 0. } else { self.elapsed(time_ms) },
+            elapsed_ms: if phase == 0 {
+                0.
+            } else {
+                self.elapsed(time_ms)
+            },
             paused,
             resetting,
             countdown: CountdownDisplay::from_lifecycle(
@@ -513,7 +569,11 @@ impl Clock {
                             self.set(0, 1);
                             self.set(
                                 2,
-                                now.wrapping_add(if self.state[14] != 0. { 3000 } else { 7000 }),
+                                now.wrapping_add(if self.state[14] != 0. {
+                                    GRID_COUNTDOWN_MS
+                                } else {
+                                    7000
+                                }),
                             );
                             if self.state[14] != 0. {
                                 self.set(1, 1);
@@ -1092,7 +1152,12 @@ pub(crate) fn route_presentation(
     session: u32,
 ) -> Option<openkart_simulation::race_driver::RoutePresentation> {
     let race = find_race(world, session, |life| life.driver.is_some())?;
-    Some(read(world, session, race)?.driver.as_ref()?.route_presentation)
+    Some(
+        read(world, session, race)?
+            .driver
+            .as_ref()?
+            .route_presentation,
+    )
 }
 fn resolve(
     world: &World,
