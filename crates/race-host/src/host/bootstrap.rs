@@ -1539,6 +1539,12 @@ pub(crate) struct TrainingPreparation {
 }
 
 impl TrainingPreparation {
+    #[cfg(test)]
+    pub(crate) fn map_fixture(&mut self) -> &mut Vec<Value> {
+        self.features.get_mut().unwrap()["mapItemDescriptors"]
+            .as_array_mut()
+            .unwrap()
+    }
     pub(crate) fn driving_parameters(&self) -> Option<(&Value, &Value)> {
         self.kart.get().map(|kart| (&kart.spec, &kart.mapped))
     }

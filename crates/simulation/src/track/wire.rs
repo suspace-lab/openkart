@@ -249,6 +249,7 @@ pub(super) enum EventField {
     EffectCount = 5,
 }
 
+#[derive(Clone)]
 pub(super) struct EventState([f64; EVENT_EFFECTS_BASE + EFFECT_CAPACITY]);
 
 impl EventState {

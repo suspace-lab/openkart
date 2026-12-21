@@ -170,7 +170,10 @@ use crate::{
 /// only their mutable car columns and a route row, never a copy of geometry.
 #[derive(Clone)]
 pub struct GridPhysics {
-    primary: PracticeCheckpoint,
+    identity: Identity,
+    primary: VehicleCheckpoint,
+    track: routes::Checkpoint,
+    dynamic: crate::dynamic::ecs::GridState,
     peers: Vec<(VehicleBinding, VehicleCheckpoint)>,
     routes: Vec<ActorRouteState>,
 }
@@ -194,8 +197,9 @@ impl GridPhysics {
         Ok((kart, step))
     }
     pub fn capture(world: &World, bindings: &[VehicleBinding]) -> Result<Self> {
-        let primary = capture_practice(world, 0)?;
-        let id = primary.identity;
+        let id = Identity::resolve(world)?;
+        let (kart, step, track) = id.read(world)?;
+        let primary = VehicleCheckpoint::grid(kart, step)?;
         if bindings.is_empty()
             || bindings.len() > 8
             || bindings[0]
@@ -214,16 +218,26 @@ impl GridPhysics {
                 return Err("Duplicate grid vehicle");
             }
             let (kart, step) = Self::peer(world, b)?;
-            peers.push((b, VehicleCheckpoint::capture(kart, step)?));
+            peers.push((b, VehicleCheckpoint::grid(kart, step)?));
         }
         Ok(Self {
+            identity: id,
             primary,
+            track: routes::capture_grid(track, 0)?,
+            dynamic: crate::dynamic::ecs::GridState::capture(world)?,
             peers,
             routes,
         })
     }
     pub fn restore(&self, world: &mut World, bindings: &[VehicleBinding]) -> Result<()> {
-        let id = self.primary.identity;
+        let id = self.identity;
+        if Identity::resolve(world)? != id {
+            return Err("Grid configuration changed");
+        }
+        let (_, step, track) = id.read(world)?;
+        self.primary.validate_grid(step)?;
+        routes::validate(track, &self.track)?;
+        self.dynamic.validate(world)?;
         if bindings.len() != self.peers.len() + 1
             || bindings[0]
                 != (VehicleBinding {
@@ -240,10 +254,21 @@ impl GridPhysics {
             if b != current {
                 return Err("Grid vehicle generation changed");
             }
-            saved.validate(Self::peer(world, *b)?.1)?;
+            saved.validate_grid(Self::peer(world, *b)?.1)?;
         }
-        restore_practice(world, &self.primary)?;
         use crate::kart::storage::Columns;
+        let [mut kart, mut step] = world
+            .get_entity_mut([id.kart, id.step])
+            .map_err(|_| "Stale grid root")?;
+        let mut kart = kart.get_mut::<KartColumns>().unwrap();
+        let mut step = step.get_mut::<StepColumns>().unwrap();
+        self.primary.restore(
+            kart.state.as_deref_mut().unwrap(),
+            step.state.as_deref_mut().unwrap(),
+        );
+        kart.written();
+        step.written();
+        self.dynamic.restore(world);
         let mut query = world.query::<(&mut KartColumns, &mut StepColumns)>();
         for (b, saved) in &self.peers {
             let (mut kart, mut step) = query.get_mut(world, b.kart).unwrap();
@@ -255,6 +280,8 @@ impl GridPhysics {
             step.written();
         }
         let mut track = world.get_mut::<TrackColumns>(id.track).unwrap();
+        routes::restore(track.state.as_deref_mut().unwrap(), &self.track);
+        track.mark_written();
         routes::restore_peers(track.state.as_deref_mut().unwrap(), &self.routes);
         Ok(())
     }

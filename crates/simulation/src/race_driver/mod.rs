@@ -355,8 +355,8 @@ impl Driver {
     ) -> Result<Vec<(crate::app_runtime::VehicleBinding, Self)>> {
         use crate::app_runtime::{self as core, Kernel};
         self.require_route_listeners()?;
-        if self.obstacle.is_some() || self.maps.iter().any(|item| !item.is_force_zone()) {
-            return Err("Unsupported grid course: obstacle snapshot or personal map effect");
+        if self.maps.iter().any(|item| !item.is_force_zone()) {
+            return Err("Unsupported grid course: personal map effect");
         }
         if self.actor != 0
             || positions.len() > 7

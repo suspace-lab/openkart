@@ -1,10 +1,12 @@
-//! Same-world static branch. Mutable scratch is overwritten on the next advance.
+//! Same-world course branch. Mutable scratch is overwritten on the next advance.
 use super::*;
 use crate::race_lifecycle::practice::DrivingState;
 
 #[derive(Clone)]
 pub struct GridCheckpoint {
     physics: core::GridPhysics,
+    scene: Option<(u32, u32, [f64; 36])>,
+    course: Option<GridCourse>,
     drivers: Vec<DrivingState>,
     frame: Frame,
     owner: Entity,
@@ -19,8 +21,8 @@ pub struct GridCheckpoint {
 
 impl StaticGrid {
     fn boundary(&self) -> core::Result<&Frame> {
-        if self.failed || self.scene.is_some() || self.course.is_some() {
-            return Err("Checkpoint requires a healthy static grid");
+        if self.failed {
+            return Err("Checkpoint requires a healthy grid");
         }
         let id = self
             .world
@@ -50,7 +52,7 @@ impl StaticGrid {
             if !life.is_ordinary_solo()
                 || life.ai.is_some()
                 || life.recording.is_some()
-                || driver.needs_course_scene()
+                || (driver.needs_course_scene() && self.scene.is_none())
                 || driver.actor as usize != actor
             {
                 return Err("Incompatible grid driver");
@@ -75,6 +77,8 @@ impl StaticGrid {
             .collect::<core::Result<_>>()?;
         Ok(GridCheckpoint {
             physics: core::GridPhysics::capture(&self.world, &self.bindings())?,
+            scene: self.scene,
+            course: self.course.clone(),
             drivers,
             frame,
             owner: self.owner,
@@ -91,7 +95,10 @@ impl StaticGrid {
     pub fn restore(&mut self, saved: &GridCheckpoint) -> core::Result<()> {
         let frame = self.boundary()?;
         let id = self.world.get::<RaceIdentity>(self.owner).unwrap();
-        if saved.session != (id.session, id.handle)
+        if self.scene.map(|s| (s.0, s.1)) != saved.scene.map(|s| (s.0, s.1))
+            || self.course.as_ref().map(GridCourse::capabilities)
+                != saved.course.as_ref().map(GridCourse::capabilities)
+            || saved.session != (id.session, id.handle)
             || frame.revision().generation != saved.frame.revision().generation
             || self.owner != saved.owner
             || self.grid_slots != saved.slots
@@ -111,6 +118,8 @@ impl StaticGrid {
             .get_mut::<Frame>(self.owner)
             .unwrap()
             .clone_from(&saved.frame);
+        self.scene = saved.scene;
+        self.course.clone_from(&saved.course);
         self.request = saved.frame.revision().simulation;
         self.frames.clone_from(&saved.frames);
         self.before = saved.before;

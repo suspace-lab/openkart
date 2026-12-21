@@ -19,6 +19,7 @@ pub(crate) struct Checkpoint {
     primary: Vec<V>,
     contacts: Vec<[f64; 8]>,
     obstacle_count: usize,
+    primary_placement: Option<usize>,
     primary_cursor: usize,
     primary_last: f64,
     pending_motion: V,
@@ -102,6 +103,7 @@ fn capture_state(s: &Step) -> Checkpoint {
         primary: s.primary[..s.primary_count].to_vec(),
         contacts: s.contacts.clone(),
         obstacle_count: s.obstacle_count,
+        primary_placement: s.primary_placement,
         primary_cursor: s.primary_cursor,
         primary_last: s.primary_last,
         pending_motion: s.pending_motion,
@@ -118,6 +120,12 @@ pub(crate) fn validate(s: &Step, x: &Checkpoint) -> Result<()> {
     validate_shape(s, x, s.primary.len(), s.contacts.len())
 }
 
+#[cfg(feature = "app-world")]
+pub(crate) fn validate_grid(s: &Step, x: &Checkpoint) -> Result<()> {
+    completed_frame(s)?;
+    valid_collision_cursors(s)?;
+    validate_shape(s, x, s.primary.len(), s.contacts.len())
+}
 pub(crate) fn validate_owned(
     s: &Step,
     x: &Checkpoint,
@@ -147,6 +155,7 @@ pub(crate) fn restore(s: &mut Step, x: &Checkpoint) {
     s.remaining_ms = x.remaining_ms;
     s.busy = false;
     s.obstacle_count = x.obstacle_count;
+    s.primary_placement = x.primary_placement;
     s.contacts.copy_from_slice(&x.contacts);
     s.cursor = x.cursor;
     s.positive = x.positive;

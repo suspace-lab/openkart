@@ -17,6 +17,17 @@ pub(crate) struct DrivingCheckpoint {
 
 impl VehicleCheckpoint {
     #[cfg(feature = "app-world")]
+    pub(crate) fn grid(kart: &kart::Kart, step: &substep::Step) -> Result<Self> {
+        Ok(Self {
+            kart: kart::practice::capture(kart),
+            step: substep::practice::capture_owned(step)?,
+        })
+    }
+    #[cfg(feature = "app-world")]
+    pub(crate) fn validate_grid(&self, step: &substep::Step) -> Result<()> {
+        substep::practice::validate_grid(step, &self.step)
+    }
+    #[cfg(feature = "app-world")]
     pub(crate) fn capture(kart: &kart::Kart, step: &substep::Step) -> Result<Self> {
         Ok(Self {
             kart: kart::practice::capture(kart),

@@ -8,6 +8,8 @@ use super::{
 use crate::ecs_storage::with_world;
 use crate::scene::{SceneColumns, SceneIndex};
 use bevy_ecs::{prelude::*, schedule::ExecutorKind, world::WorldId};
+mod grid;
+pub(crate) use grid::{grid_snapshots, GridState};
 mod native_context;
 pub use native_context::DynamicParams;
 
@@ -49,7 +51,7 @@ impl GeometryIndex {
 struct ObstacleActor;
 #[derive(Resource)]
 struct Snapshot(Box<ObstacleWorld>);
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 struct Command {
     time: u32,
     paired: u32,
@@ -61,7 +63,7 @@ struct Command {
     commits: u32,
     actors: usize,
 }
-#[derive(Resource)]
+#[derive(Resource, Clone, PartialEq)]
 struct Order {
     actors: Vec<(usize, Entity)>,
     snapshot: Entity,
@@ -113,7 +115,7 @@ fn prepare_system(
         &index,
         &mut snapshot.0,
         c.time,
-        c.paired,
+        (c.paired, &[]),
         c.actors,
     );
     if c.result >= 0 {

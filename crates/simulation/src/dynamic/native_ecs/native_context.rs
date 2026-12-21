@@ -153,6 +153,9 @@ impl DynamicParams<'_, '_> {
         Ok(())
     }
     pub fn prepare(&mut self, time: u32, paired: u32) -> i32 {
+        self.prepare_positions(time, paired, &[])
+    }
+    pub(crate) fn prepare_positions(&mut self, time: u32, paired: u32, positions: &[V]) -> i32 {
         let Self {
             geometry,
             scenes,
@@ -177,7 +180,7 @@ impl DynamicParams<'_, '_> {
             index,
             &mut snapshot.0,
             time,
-            paired,
+            (paired, positions),
             command.actors,
         );
         if command.result >= 0 {
@@ -209,6 +212,35 @@ impl DynamicParams<'_, '_> {
             command.updates += 1;
         }
         command.result
+    }
+    pub(crate) fn publish_grid(&mut self, handles: &[u32], after: &[V]) -> NativeResult<()> {
+        let order = self.order.as_deref().ok_or("Missing grid obstacles")?;
+        let index = self.index.as_deref().ok_or("Missing geometry")?;
+        let scratch = &mut self
+            .snapshot
+            .as_deref_mut()
+            .ok_or("Missing obstacle scratch")?
+            .0;
+        let mut geometry = self.geometry.p0();
+        for (&handle, &position) in handles.iter().zip(after) {
+            scratch.set_position(position);
+            if pair_rows(&geometry.as_readonly(), order, scratch) < 0 {
+                return Err("Grid obstacle pair failed");
+            }
+            let entity = index.entity(handle).ok_or("Missing local snapshot")?;
+            let mut target = geometry
+                .get_mut(entity)
+                .map_err(|_| "Stale local snapshot")?;
+            commit_snapshot(&mut target.value, scratch);
+        }
+        // No vehicle reads the next publication until this world pass ends.
+        let command = self
+            .command
+            .as_deref_mut()
+            .ok_or("Missing obstacle command")?;
+        command.pairs += 1;
+        command.commits += 1;
+        Ok(())
     }
     pub fn pair(&mut self) -> i32 {
         let Self {
@@ -342,7 +374,7 @@ pub(super) fn prepare_rows(
     index: &SceneIndex,
     snapshot: &mut ObstacleWorld,
     time: u32,
-    paired: u32,
+    (paired, positions): (u32, &[V]),
     actors: usize,
 ) -> i32 {
     snapshot.pending_count = 0;
@@ -358,7 +390,15 @@ pub(super) fn prepare_rows(
     let mut count = 0;
     for mut geometry in geometry.iter_mut() {
         let bounds = bounds(&geometry.value, scenes, index).unwrap();
-        if prepare_actor_with_bounds(&mut geometry.value, time, paired, &position, bounds) {
+        // Compute bounds once. Throttle only if every frozen anchor is far.
+        let first = positions.first().unwrap_or(&position);
+        let needed = prepare_actor_with_bounds(&mut geometry.value, time, paired, first, bounds);
+        if needed
+            || positions.iter().skip(1).any(|p| {
+                !super::super::throttle_actor(&geometry.value.obstacle, time as f64, paired, p)
+            })
+        {
+            geometry.value.obstacle[obstacle_word::UPDATE_REQUIRED] = 1.;
             count += 1;
         }
     }
@@ -519,6 +559,41 @@ mod tests {
             ..Default::default()
         });
         (world, entities)
+    }
+    #[test]
+    fn m4a_one_update_independent_local_snapshots() {
+        let (mut world, entities) = setup();
+        let handles = grid_snapshots(&mut world, 0, 8).unwrap();
+        let mut state = SystemState::<DynamicParams>::new(&mut world);
+        let far = [1000.; 3];
+        let mut positions = [far; 8];
+        positions[3] = [0.; 3];
+        for (tick, near) in [(1000, 3), (1016, 5)] {
+            let mut native = state.get_mut(&mut world);
+            assert_eq!(
+                native.prepare_positions(tick, (tick > 1000) as u32, &positions),
+                2
+            );
+            assert_eq!(native.update(tick), 0);
+            positions.fill(far);
+            positions[near] = [0.; 3];
+            native.publish_grid(&handles, &positions).unwrap();
+            for (i, &handle) in handles.iter().enumerate() {
+                let e = world.resource::<GeometryIndex>().entity(handle).unwrap();
+                let g = world.get::<Geometry>(e).unwrap();
+                assert_eq!(g.active_triangles(), if i == near { 2 } else { 0 });
+                let hit = g.ray([0., 1., 0.], [0., -2., 0.], false, false);
+                assert_eq!(hit.is_some(), i == near);
+                if i == near {
+                    assert_eq!(g.value.placements[..2], [(1, 1), (2, 2)]);
+                }
+            }
+        }
+        let c = world.resource::<Command>();
+        assert_eq!([c.prepares, c.updates, c.pairs, c.commits], [2; 4]);
+        let saved = GridState::capture(&world).unwrap();
+        world.despawn(entities[2]);
+        assert!(saved.validate(&world).is_err());
     }
     fn bits(a: &[f64], b: &[f64]) {
         assert_eq!(

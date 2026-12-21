@@ -104,7 +104,7 @@ impl StaticGrid {
                 (binding, life)
             })
             .collect();
-        let course = if !positions.is_empty() && scene.is_some() {
+        let mut course = if !positions.is_empty() && scene.is_some() {
             let mut first = world
                 .get_mut::<Lifecycle>(owner)
                 .ok_or("Missing grid owner")?;
@@ -115,6 +115,9 @@ impl StaticGrid {
         } else {
             None
         };
+        if let Some(course) = &mut course {
+            course.bind(&mut world)?;
+        }
         let access = SystemState::new(&mut world);
         Ok(Self {
             grid_slots: grid_slots.to_vec(),
@@ -401,6 +404,27 @@ impl StaticGrid {
 
 #[cfg(feature = "test-fixtures")]
 impl StaticGrid {
+    pub fn geometry_fixture(&mut self) -> (Option<u32>, u64) {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut hash = DefaultHasher::new();
+        let mut query = self.world.query::<&core::physics::Geometry>();
+        for geometry in query.iter(&self.world) {
+            geometry.active_triangles().hash(&mut hash);
+            for word in geometry.obstacle_state().iter().chain(geometry.vertices()) {
+                word.to_bits().hash(&mut hash);
+            }
+        }
+        (
+            self.course.as_ref().and_then(GridCourse::road_time),
+            hash.finish(),
+        )
+    }
+    pub fn course_fixture(&self) -> [usize; 4] {
+        self.course.as_ref().unwrap().capabilities()
+    }
+    pub fn zone_fixture(&self) -> Option<(u32, usize)> {
+        self.course.as_ref()?.zone_contact(0)
+    }
     /// Simulate a stale binding during the final car's turn.
     pub fn retire_last_fixture_car(&mut self) {
         let binding = self.peers.last().unwrap().0;

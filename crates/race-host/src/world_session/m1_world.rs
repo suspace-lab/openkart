@@ -173,13 +173,16 @@ fn retry_only_delivers_and_kernel_failure_is_terminal() -> Result<(), String> {
 
 #[test]
 #[ignore = "requires P3563 and isolated ghost storage"]
-fn unsupported_obstacle_snapshot_rejected() -> Result<(), String> {
+fn m4a_obstacle_grid() -> Result<(), String> {
     let mut prepared = load("abyss_I01")?;
-    assert!(prepared
-        .world_session(roster(2), POLICY, None)
-        .err()
-        .unwrap()
-        .contains("obstacle"));
+    for n in [2, 8] {
+        let mut world = prepared.world_session(roster(n), POLICY, None)?;
+        assert_eq!(world.grid.course_fixture()[3], n as usize);
+        for tick in 0..320 {
+            world.advance(&script(tick, n))?;
+        }
+        assert_eq!(world.grid.samples, [320; 3]);
+    }
     Ok(())
 }
 
