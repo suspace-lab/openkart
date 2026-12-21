@@ -40,7 +40,7 @@ pub struct CheckpointSurface<'a> {
 #[derive(Clone, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CheckpointSnapshot {
-    passed: usize,
+    pub passed: usize,
     lap: f64,
     next: f64,
     pub failed: bool,
@@ -163,15 +163,29 @@ fn checkpoint_index(surface: &str) -> Option<usize> {
 }
 impl CheckpointConfig {
     pub fn from_wire(v: &Value) -> Result<Self, String> {
+        Self::parse(v, false)
+    }
+    // Some CN routes award no extra time at the final gate.
+    pub fn from_story(v: &Value) -> Result<Self, String> {
+        Self::parse(v, true)
+    }
+    fn parse(v: &Value, story: bool) -> Result<Self, String> {
         let values = v["values"]
             .as_array()
             .filter(|v| !v.is_empty() && v.len() <= 128)
             .ok_or_else(|| err("Invalid checkpoint values"))?
             .iter()
-            .map(|v| {
-                v.as_f64()
+            .enumerate()
+            .map(|(i, vv)| {
+                let final_gate = story
+                    && v["kind"] == "TimeAttack"
+                    && v["values"].as_array().is_some_and(|a| i + 1 == a.len());
+                vv.as_f64()
                     .filter(|v| {
-                        v.is_finite() && *v > 0. && v.fract() == 0. && *v <= 9007199254740991.
+                        v.is_finite()
+                            && (*v > 0. || final_gate && *v == 0.)
+                            && v.fract() == 0.
+                            && *v <= 9007199254740991.
                     })
                     .ok_or_else(|| err("Invalid checkpoint target"))
             })
@@ -190,6 +204,16 @@ impl CheckpointConfig {
 }
 
 impl Checkpoint {
+    pub fn next_speed(&self) -> Option<f64> {
+        if self.kind == CheckpointKind::MaxSpeed {
+            self.values.get(self.passed).copied()
+        } else {
+            None
+        }
+    }
+    pub fn all_passed(&self) -> bool {
+        self.passed == self.values.len()
+    }
     pub fn new(config: CheckpointConfig) -> Self {
         Self {
             kind: config.kind,
@@ -342,4 +366,16 @@ impl Checkpoint {
             CheckpointCommand::Unknown => Err(err("Unknown checkpoint operation")),
         }
     }
+}
+
+#[test]
+fn zero_bonus_allowed_only_on_final_story_time_gate() {
+    let mut v = serde_json::json!({"kind":"TimeAttack","laps":1,"values":[20,0]});
+    assert!(CheckpointConfig::from_wire(&v).is_err());
+    assert!(CheckpointConfig::from_story(&v).is_ok());
+    v["kind"] = "MaxSpeed".into();
+    assert!(CheckpointConfig::from_story(&v).is_err());
+    v["kind"] = "TimeAttack".into();
+    v["values"] = serde_json::json!([0, 20]);
+    assert!(CheckpointConfig::from_story(&v).is_err());
 }

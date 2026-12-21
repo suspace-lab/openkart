@@ -1,0 +1,34 @@
+# OpenKart 故事模式设计与实测范围
+
+## 从选关到结束
+
+1. CLI 的 `--story play` 读取章节和关卡 ID。也可以直接传入 `--story 章节:关卡:难度`，默认难度为 0。两条路径共用同一个比赛入口。类型 1、3、15 依赖多人比赛统计，没有独立赛道。
+2. RacePack 读取客户端关卡、车辆、角色、圈数和对手。故事模式复用计时赛驾驶物理，关闭个人纪录读写。关卡指定的 KSV 是只读的比赛对手。计时赛原有的影子功能保持独立。
+3. Mission 只保留本局目标、时限和判定状态。每帧读取真实车辆位置、过线、碰撞、检查点和对手状态。先检查是否超时，再处理检查点加时。追逐需要先落后再超过对手。逃脱时若已被赶超，优先判负。
+4. 结束时输出 passed、reason、finish_ms 等数据。passed 为空表示没有得出胜负。退出后不保留故事状态。批量运行只复用资源，每关都重新创建比赛。
+
+## 自动驾驶
+
+参考 WebKart 的 tools/headless-outcomes.mjs 和 tools/automation/driver.mjs。测试固定 12 种玩法，其中 AI 类型 34、35 分开，共 13 组。计时首关无时限，不操作时替换为有时限的第 2 关。
+
+每 100 毫秒根据赛道近点、远点和弯曲程度调整方向、油门和刹车。卡住时倒车 1.2 秒，每秒尝试使用道具。只发送普通按键，不改速度、位置、目标或判定。驾驶员不会针对特定目标规划路线。超时、判负、测试帧数耗尽分别记录。
+
+## 适配与限制
+
+- 反向赛道使用基础目录中的 track_rvs.1s。pirate_R02_sn05 的八个门编号为 1 至 7 和 9，任务按经过顺序把第 9 号当作第八个门。物理保留原标签。
+- 类型 35 读取已校验的 KAP 路线，坐标通过引擎的数值数组接口传递。mecha_1 第 6、8 关指定的录像标记为 village_I01，关卡为 village_I08。仅对这两关允许该组合。起点和方向一致，全程轨迹尚未比对。
+- village_C114 的三个 devil 事件由宿主处理。按资源中的延迟和持续时间反转转向，结束后恢复按键。尚未核对原版演出。
+- maple_S02 的八个红圈使用同一贴图，配置未指定目标。当前每局随机选择一个，连续停留 3 秒通过，选错时在窗口标题提示。该选择规则仍需和原版核对。xyy_I01、xyy_R01、village_R07 缺少可加载赛道。
+- 车辆能力、特殊道具、AI 策略、受击时序、动画和气球轨迹仍缺原版逐帧比对。测试不覆盖剧情过场和图形选关界面。
+
+## 复跑
+
+```sh
+cargo build -p openkart-cli
+python3 tools/check-story.py target/debug/openkart /workspace/p3563/Data
+python3 tools/check-story.py target/debug/openkart /workspace/p3563/Data --all
+OPENKART_P3563_DATA=/workspace/p3563/Data cargo test -p openkart-race-host --features desktop --lib story_p3563_pack -- --ignored
+cargo test -p openkart-race-host -p openkart-race-engine -p openkart-simulation -p openkart-rules -p openkart-resources -p openkart-cli --features desktop --lib --no-fail-fast
+```
+
+默认脚本要求不操作时判负原因匹配、自动驾驶实际判定数据自洽、菜单样本完成两圈并通过。加上 --all 后会继续检查每个驾驶条目是否进入比赛计时。缺少资源或无法启动会让检查返回非零状态。

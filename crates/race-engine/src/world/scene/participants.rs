@@ -5,6 +5,7 @@ use crate::RuntimeError;
 use bevy::prelude::*;
 use openkart_simulation::app_runtime as core;
 pub struct Participants {
+    pub(crate) story: Option<(u32, u32)>,
     bindings: Vec<[u32; 3]>,
     effects: Vec<(usize, crate::race_fx::BoosterTimeline)>,
     hidden: std::collections::BTreeSet<u32>,
@@ -274,6 +275,7 @@ pub fn participants(
         model.instance.geometries[geometry].dynamic = true;
     }
     model.instance.participants = Some(Participants {
+        story: None,
         bindings: bindings
             .chunks_exact(3)
             .map(|row| row.try_into().unwrap())
@@ -364,7 +366,9 @@ impl ParticipantPreparation<'_, '_> {
         let bindings = participants.bindings.clone();
         let players = participants.players.clone();
         for [_, pose, _] in &bindings {
-            let available = if pose & 0x80000000 != 0 {
+            let available = if let Some((id, _)) = participants.story {
+                self.modes.scenario_pose(id, pose & 0x7fffffff).is_some()
+            } else if pose & 0x80000000 != 0 {
                 self.drivers
                     .ai_pose(session, pose & 0x7fffffff, &self.modes)
                     .is_some()
@@ -397,7 +401,10 @@ impl ParticipantPreparation<'_, '_> {
                         .sample_authored_motion(node, elapsed)
                         .ok()
                 });
-            let mut input = if pose & 0x80000000 != 0 {
+            let mut input = if let Some((id, elapsed)) = participants.story {
+                self.modes
+                    .scenario_actor_input(id, pose & 0x7fffffff, elapsed, affect)
+            } else if pose & 0x80000000 != 0 {
                 self.drivers.ai_actor_input(
                     session,
                     pose & 0x7fffffff,

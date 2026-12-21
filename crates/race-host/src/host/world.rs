@@ -39,8 +39,8 @@ use openkart_race_engine::{
 use openkart_resources::scene_settings;
 use openkart_resources::track_config::{
     advertisement_theme_directories, p2626_advertisement_directories,
-    p3563_advertisement_directories, P2626_ADVERTISEMENT_CONFIG,
-    P3563_ADVERTISEMENT_COMMON, P3563_ADVERTISEMENT_GENERAL,
+    p3563_advertisement_directories, P2626_ADVERTISEMENT_CONFIG, P3563_ADVERTISEMENT_COMMON,
+    P3563_ADVERTISEMENT_GENERAL,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -215,7 +215,9 @@ impl TextureUploader<'_, '_> {
             details.insert(0, decal_path.to_owned());
         }
         let plate = if let Some(plate_path) = plate_path {
-            let bytes = uploader.client.find(plate_path)?
+            let bytes = uploader
+                .client
+                .find(plate_path)?
                 .ok_or_else(|| format!("missing equipped plate {plate_path}"))?;
             Some(decode_image(plate_path, &bytes)?)
         } else {
@@ -369,6 +371,7 @@ struct LinkedCharacterActorAssets {
 }
 
 pub struct WorldScene {
+    story_models: Vec<(String, usize, u32)>,
     session: u32,
     race: u32,
     view: u32,
@@ -480,7 +483,10 @@ mod tests {
             let (path, bytes) = client
                 .find_first(&candidates)?
                 .ok_or_else(|| format!("Missing {name} for {campaign_theme}"))?;
-            assert_eq!(path, format!("zeta_/cn/ppl/ingame/{campaign_theme}/{name}.png"));
+            assert_eq!(
+                path,
+                format!("zeta_/cn/ppl/ingame/{campaign_theme}/{name}.png")
+            );
             decode_texture(&path, &bytes).map_err(|error| format!("{path}: {error}"))?;
         }
         Ok(())
@@ -515,19 +521,20 @@ mod tests {
         let forward = [-0.354, 0., -0.935];
         let right = [-0.935, 0., 0.354];
         let up = [0., 1., 0.];
-        let write_pose = |race: &mut crate::NativeSession<openkart_race_engine::HeadlessRaceHost>,
-                          position: [f64; 3],
-                          velocity: [f64; 3],
-                          right: [f64; 3],
-                          forward: [f64; 3]| {
-            let values: Vec<_> = [position, velocity, [0.; 3], right, forward, up]
-                .into_iter()
-                .flatten()
-                .collect();
-            race.engine
-                .simulation_write(race.session, 1, 0, 0, 0, &values)
-                .map_err(|error| error.to_string())
-        };
+        let write_pose =
+            |race: &mut crate::NativeSession<openkart_race_engine::HeadlessRaceHost>,
+             position: [f64; 3],
+             velocity: [f64; 3],
+             right: [f64; 3],
+             forward: [f64; 3]| {
+                let values: Vec<_> = [position, velocity, [0.; 3], right, forward, up]
+                    .into_iter()
+                    .flatten()
+                    .collect();
+                race.engine
+                    .simulation_write(race.session, 1, 0, 0, 0, &values)
+                    .map_err(|error| error.to_string())
+            };
         write_pose(&mut race, position, velocity, right, forward)?;
         for tick in 451..=470 {
             let state = race.advance(f64::from(tick * 16), &[])?;
@@ -602,11 +609,93 @@ mod tests {
 }
 
 impl WorldScene {
+    pub(crate) fn update_story(
+        &self,
+        renderer: &mut BevyRenderer,
+        fleet: Option<u32>,
+        items: Option<&mut crate::story::items::RaceItems>,
+        now: u32,
+        clock: u32,
+    ) -> Result<(), String> {
+        if let Some(id) = fleet {
+            renderer.map_story_fleet(self.view, id, now).map_err(msg)?;
+        }
+        let Some(items) = items else { return Ok(()) };
+        let mut placements = Vec::with_capacity(self.story_models.len());
+        for (key, index, scene) in &self.story_models {
+            let mut parent: [f64; 16] = CLIENT_TO_WORLD_TRACK[..16].try_into().unwrap();
+            let value = if key == "target" {
+                items.targets[*index].then_some((items.positions[index + 1], None))
+            } else if key == "cube" {
+                let c = &items.cubes[*index];
+                parent = crate::story::items::anchor(c.pos, now);
+                (now >= c.ready).then_some((c.pos, None))
+            } else if key == "eaten" {
+                items
+                    .cubes
+                    .iter()
+                    .filter(|c| c.ready > now)
+                    .nth(*index)
+                    .map(|c| (c.pos, Some(c.ready - items.cube_ms)))
+            } else {
+                let (name, phase) = key.rsplit_once('-').unwrap_or((key.as_str(), ""));
+                items
+                    .casts
+                    .iter()
+                    .filter(|c| c.name == name && (if c.hit { c.phase } else { "" }) == phase)
+                    .nth(*index)
+                    .map(|c| {
+                        let p = items.positions[c.target];
+                        if c.hit {
+                            (p, Some(c.impact))
+                        } else if let Some(flight) = &c.flight {
+                            parent = openkart_rules::item_presentation::place_world_matrix(
+                                flight.matrix,
+                            );
+                            ([parent[12], parent[13], parent[14]], Some(c.start))
+                        } else if c.target == c.owner {
+                            (p, Some(c.start))
+                        } else {
+                            let t = (now.saturating_sub(c.start) as f64
+                                / (c.impact - c.start).max(1) as f64)
+                                .min(1.);
+                            (
+                                std::array::from_fn(|i| c.from[i] + (p[i] - c.from[i]) * t),
+                                Some(c.start),
+                            )
+                        }
+                    })
+            };
+            let mut restart_at = None;
+            if let Some((pos, stamp)) = value {
+                parent[12..15].copy_from_slice(&pos);
+                restart_at = stamp.map(|t| clock.saturating_sub(now.saturating_sub(t)));
+            }
+            placements.push(openkart_simulation::race_driver::ScenePlacement {
+                scene: *scene,
+                parent,
+                visible: value.is_some(),
+                restart_at,
+            });
+        }
+        if let Some(state) = items.balloon_state.take() {
+            renderer
+                .map_balloon_item(self.view, self.driver_actor, state, clock.into())
+                .map_err(msg)?;
+        }
+        if std::mem::take(&mut items.released) {
+            renderer
+                .map_actor_control(self.view, self.driver_actor, 0, 7, 15)
+                .map_err(msg)?;
+        }
+        renderer
+            .map_story_placements(self.view, &placements)
+            .map_err(msg)
+    }
     pub(crate) fn take_pet_cues(&self) -> Result<Vec<u32>, RuntimeError> {
-        self.pet.as_ref().map_or_else(
-            || Ok(Vec::new()),
-            |pet| pet.ground_animation.race_cues(),
-        )
+        self.pet
+            .as_ref()
+            .map_or_else(|| Ok(Vec::new()), |pet| pet.ground_animation.race_cues())
     }
 
     pub(crate) fn reset_race_presentation(
@@ -664,6 +753,7 @@ impl WorldScene {
         video: VideoSettings,
         diagnostics: bool,
         ghost: Option<GhostPlayback>,
+        story: Option<&crate::story::Mission>,
         directories: &[String],
     ) -> Result<Self, String> {
         if diagnostics {
@@ -773,6 +863,38 @@ impl WorldScene {
             }
         }
 
+        let mut story_models = Vec::new();
+        if let Some(items) = story.and_then(|m| m.items.as_ref()) {
+            for (key, path) in &items.models {
+                let count = match key.as_str() {
+                    "target" => items.targets.len(),
+                    "cube" => items.cubes.len(),
+                    "eaten" => items.positions.len(),
+
+                    _ => items.positions.len(),
+                };
+                let result = (|| -> Result<(), String> {
+                    let file = uploader
+                        .client
+                        .find_exact(path)?
+                        .ok_or("story visual missing")?;
+                    let asset = ResourceAsset::new("track", &file.bytes).map_err(msg)?;
+                    let roots = [parent(path)?.to_owned(), "item/common".to_owned()];
+                    let bindings = uploader.scene_bindings(&asset, &roots, &mut missing)?;
+                    for index in 0..count {
+                        let scene = uploader
+                            .renderer
+                            .map_raw_source(view, &asset, &CLIENT_TO_WORLD_TRACK, &bindings)
+                            .map_err(msg)?;
+                        story_models.push((key.clone(), index, scene));
+                    }
+                    Ok(())
+                })();
+                if let Err(e) = result {
+                    eprintln!("story visual {path}: {e}");
+                }
+            }
+        }
         let mut track_event_plan =
             RaceTrackEventPlan::from_admission(&boot.admitted_events).map_err(msg)?;
         let mut event_templates = Vec::new();
@@ -992,26 +1114,39 @@ impl WorldScene {
         };
         let mut player_options = options.clone();
         if let Some(index) = boot.coating {
-            let (width, height, rgba) = super::cosmetics::read_coating_texture(uploader.client, index)?;
+            let (width, height, rgba) =
+                super::cosmetics::read_coating_texture(uploader.client, index)?;
             let mounts = std::array::from_fn(|i| {
-                boot.vehicle_presentation["attachments"][i + 8].as_str().unwrap_or_default().to_owned()
+                boot.vehicle_presentation["attachments"][i + 8]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned()
             });
-            player_options.coating = Some(uploader.renderer.map_driver_coating(
-                view, index, [width, height], &rgba, mounts,
-            ).map_err(msg)?);
+            player_options.coating = Some(
+                uploader
+                    .renderer
+                    .map_driver_coating(view, index, [width, height], &rgba, mounts)
+                    .map_err(msg)?,
+            );
         }
         let opening =
             boot.opening_particle
                 .as_ref()
                 .map(|path| super::cosmetics::RiderDecoration {
+                    balloon_motion: None,
+                    balloon_gear: None,
                     slot: openkart_race_engine::DriverDecorationSlot::OpeningParticle,
                     paths: vec![path.to_owned()],
                 });
         let launch = flying.as_ref().map(|_| super::cosmetics::RiderDecoration {
+            balloon_motion: None,
+            balloon_gear: None,
             slot: openkart_race_engine::DriverDecorationSlot::FlyingPetLaunch,
             paths: vec!["flyingPet_/common/firedFx.1s".into()],
         });
         let alive = flying.as_ref().map(|_| super::cosmetics::RiderDecoration {
+            balloon_motion: None,
+            balloon_gear: None,
             slot: openkart_race_engine::DriverDecorationSlot::FlyingPetAlive,
             paths: vec!["flyingPet_/common/aliveFx.1s".into()],
         });
@@ -1058,13 +1193,13 @@ impl WorldScene {
             .map_err(msg)?;
 
         let mut world_ghost = Vec::new();
-        if let Some(playback) = ghost {
+        if story.is_some_and(|m| !m.actors.is_empty()) || ghost.is_some() {
             use crate::discovery::{AssetKind, PaintTable};
             let paints = PaintTable::load(uploader.client);
-            let metadata = playback.recorded_metadata();
-            let mut bindings = Vec::new();
-            for (index, (words, player)) in playback.drivers().enumerate() {
-                let recorded = metadata.as_ref().filter(|_| index == 0);
+            let mount_driver = |uploader: &mut TextureUploader<'_, '_>,
+                                player: &Value,
+                                recorded: Option<&super::ghost::RecordMetadata>,
+                                story_actor: bool| {
                 let equipment = &player["equipment"];
                 let item = |field: &str| {
                     equipment[field]
@@ -1145,84 +1280,108 @@ impl WorldScene {
                     )?;
                     let refs: Vec<_> = actor.clips.iter().collect();
                     let [body, suit, face] = actor.textures;
-                    uploader
-                        .renderer
-                        .map_ghost_driver_actor(
-                            view,
-                            ghost_kart.as_ref().unwrap_or(&kart),
-                            ghost_character.as_ref().unwrap_or(&character),
-                            &refs,
-                            &actor.motions,
-                            [toon, body, suit, face],
-                            &actor.options,
-                        )
-                        .map_err(msg)
+                    let renderer = &mut *uploader.renderer;
+                    let mount = if story_actor {
+                        BevyRenderer::map_driver_actor
+                    } else {
+                        BevyRenderer::map_ghost_driver_actor
+                    };
+                    mount(
+                        renderer,
+                        view,
+                        ghost_kart.as_ref().unwrap_or(&kart),
+                        ghost_character.as_ref().unwrap_or(&character),
+                        &refs,
+                        &actor.motions,
+                        [toon, body, suit, face],
+                        &actor.options,
+                    )
+                    .map_err(msg)
                 })();
-                let ghost_actor = match appearance {
-                    Ok(actor) => actor,
-                    Err(error) => {
-                        eprintln!("KSV driver {} appearance unavailable: {error}", index + 1);
-                        uploader
-                            .renderer
-                            .map_ghost_driver_actor(
-                                view,
-                                &kart,
-                                &character,
-                                &clip_refs,
-                                &motions,
-                                [toon, kart_tex, suit_tex, face_tex],
-                                &options,
-                            )
-                            .map_err(msg)?
-                    }
-                };
-                let owner = uploader.renderer.ghost_owner_create(words).map_err(msg)?;
-                bindings.extend([ghost_actor, owner, 2]);
-                let name = super::ghost::player_name(player)
-                    .unwrap_or_else(|| format!("Ghost {}", index + 1));
-                let mut sampler = GhostSampler::new(words, playback.time_offset_ms())?;
-                let initial = sampler.sample(0.)?;
+                (appearance, kart_paint.map(|paint| paint.rank))
+            };
+            if let Some(items) = story.filter(|m| !m.actors.is_empty()) {
+                let mut bindings = Vec::new();
+                for (i, player) in items.actors.iter().enumerate() {
+                    let actor = mount_driver(&mut uploader, player, None, true).0?;
+                    bindings.extend([actor, 0x80000000 | (i as u32 + 1), 0]);
+                }
                 uploader
                     .renderer
-                    .ghost_owner_sample(owner, sampler.effective_time_ms(0.))
+                    .map_participants(view, &bindings, &[], "[]")
                     .map_err(msg)?;
-                let route_owner = uploader
-                    .renderer
-                    .ghost_route_owner_create(boot.session, &boot.section_surfaces)
-                    .map_err(msg)?;
-                if let Err(error) = uploader.renderer.ghost_route_owner_seed(
-                    route_owner,
-                    [
-                        initial.position[0],
-                        initial.position[2],
-                        -initial.position[1],
-                    ],
-                    owner,
-                ) {
-                    uploader.renderer.ghost_route_owner_remove(route_owner);
-                    uploader.renderer.ghost_owner_remove(owner);
-                    return Err(msg(error));
-                }
-                let recorded_finish_ms =
-                    if playback.drivers().len() == 1 && playback.best_time_ms() > 0 {
-                        Some(playback.best_time_ms() as f64)
-                    } else {
-                        None
+            } else if let Some(playback) = ghost {
+                let metadata = playback.recorded_metadata();
+                let mut bindings = Vec::new();
+                for (index, (words, player)) in playback.drivers().enumerate() {
+                    let recorded = metadata.as_ref().filter(|_| index == 0);
+                    let (appearance, tint) = mount_driver(&mut uploader, player, recorded, false);
+                    let ghost_actor = match appearance {
+                        Ok(actor) => actor,
+                        Err(error) => {
+                            eprintln!("KSV driver {} appearance unavailable: {error}", index + 1);
+                            uploader
+                                .renderer
+                                .map_ghost_driver_actor(
+                                    view,
+                                    &kart,
+                                    &character,
+                                    &clip_refs,
+                                    &motions,
+                                    [toon, kart_tex, suit_tex, face_tex],
+                                    &options,
+                                )
+                                .map_err(msg)?
+                        }
                     };
-                world_ghost.push(WorldGhost {
-                    owner,
-                    route_owner,
-                    sampler,
-                    recorded_finish_ms,
-                    observed_finish_ms: None,
-                    name,
-                    tint: kart_paint.map(|paint| paint.rank),
-                });
+                    let owner = uploader.renderer.ghost_owner_create(words).map_err(msg)?;
+                    bindings.extend([ghost_actor, owner, 2]);
+                    let name = super::ghost::player_name(player)
+                        .unwrap_or_else(|| format!("Ghost {}", index + 1));
+                    let mut sampler = GhostSampler::new(words, playback.time_offset_ms())?;
+                    let initial = sampler.sample(0.)?;
+                    uploader
+                        .renderer
+                        .ghost_owner_sample(owner, sampler.effective_time_ms(0.))
+                        .map_err(msg)?;
+                    let route_owner = uploader
+                        .renderer
+                        .ghost_route_owner_create(boot.session, &boot.section_surfaces)
+                        .map_err(msg)?;
+                    if let Err(error) = uploader.renderer.ghost_route_owner_seed(
+                        route_owner,
+                        [
+                            initial.position[0],
+                            initial.position[2],
+                            -initial.position[1],
+                        ],
+                        owner,
+                    ) {
+                        uploader.renderer.ghost_route_owner_remove(route_owner);
+                        uploader.renderer.ghost_owner_remove(owner);
+                        return Err(msg(error));
+                    }
+                    let recorded_finish_ms =
+                        if playback.drivers().len() == 1 && playback.best_time_ms() > 0 {
+                            Some(playback.best_time_ms() as f64)
+                        } else {
+                            None
+                        };
+                    world_ghost.push(WorldGhost {
+                        owner,
+                        route_owner,
+                        sampler,
+                        recorded_finish_ms,
+                        observed_finish_ms: None,
+                        name,
+                        tint,
+                    });
+                }
+                uploader
+                    .renderer
+                    .map_participants(view, &bindings, &[], "[]")
+                    .map_err(msg)?;
             }
-            uploader
-                .renderer
-                .map_participants(view, &bindings, &[], "[]")
-                .map_err(msg)?;
         }
 
         effects
@@ -1414,6 +1573,7 @@ impl WorldScene {
             session: boot.session,
             race: boot.race,
             view,
+            story_models,
             driver_actor,
             target,
             size,
@@ -1975,6 +2135,7 @@ impl TextureUploader<'_, '_> {
                     .collect::<Result<Vec<_>, String>>()?;
                 let wire_color = paint.map_or(0xff1379db, |paint| paint.primary);
                 Ok(DriverDecoration {
+                    balloon_motion: decoration.balloon_motion,
                     slot: decoration.slot,
                     scenes,
                     wire_color,
@@ -2302,8 +2463,8 @@ pub(super) fn read_kart_clips(
         let Some((path, bytes)) = client.find_first(&paths)? else {
             break;
         };
-        let clip = ResourceAsset::new("kartAnimation", &bytes)
-            .map_err(|err| format!("{path}: {err}"))?;
+        let clip =
+            ResourceAsset::new("kartAnimation", &bytes).map_err(|err| format!("{path}: {err}"))?;
         clips.push((path, clip));
     }
     Ok(clips)

@@ -12,8 +12,6 @@ use crate::{
     },
     AudioConfig,
 };
-use openkart_race_hud::finish::FinishStage;
-use openkart_race_hud::presentation::{PauseCommand, PauseIntent, PauseKeyboard, PausePointer};
 use openkart_race_engine::{
     race_display_handoff::{
         FixedRaceDraw, NormalRaceDisplay, RaceBackdrop, RaceDisplayAction, RaceDisplayEvent,
@@ -21,6 +19,8 @@ use openkart_race_engine::{
     },
     BevyGpuReplacement, BevyRenderer,
 };
+use openkart_race_hud::finish::FinishStage;
+use openkart_race_hud::presentation::{PauseCommand, PauseIntent, PauseKeyboard, PausePointer};
 use std::{
     path::PathBuf,
     sync::{mpsc, Arc},
@@ -778,6 +778,7 @@ impl Desktop {
             self.video,
             self.screenshot.is_some(),
             ghost_playback,
+            self.race.as_ref().and_then(|r| r.story.as_ref()),
             &track_textures,
         )?;
 
@@ -816,6 +817,7 @@ impl Desktop {
             false,
             boot.road_sounds,
         );
+        session.scenario_config = boot.scenario_config;
         session.retain_audio_cues();
         if let Err(error) = session
             .begin()
@@ -848,6 +850,14 @@ impl Desktop {
                 .and_then(|pet| pet.sound_folder.as_deref())
             {
                 audio.load_pet_cues(&mut client, folder);
+            }
+            if let Some(items) = self
+                .race
+                .as_ref()
+                .and_then(|r| r.story.as_ref())
+                .and_then(|m| m.items.as_ref())
+            {
+                audio.load_story_cues(&mut client, items);
             }
             audio.load_map_item_cues(&mut client, &boot.map_items);
             let result = world
@@ -978,6 +988,25 @@ impl Desktop {
                 title.push_str(&format!(" — {notice}"));
             }
         }
+        if let Some(m) = self.race.as_ref().and_then(|r| r.story.as_ref()) {
+            title.push_str(&format!(" — {} · {}", m.report.title, m.report.goal));
+            if let Some(t) = m.report.limit_ms {
+                title.push_str(&format!(" · {:.2} s", t as f64 / 1000.));
+            }
+            if let Some(z) = &m.report.zone {
+                if z.wrong_ring {
+                    title.push_str(" · 目标不在这里");
+                } else if z.held_ms > 0 {
+                    title.push_str(&format!(" · 停留 {:.1} / 3 s", z.held_ms as f64 / 1000.));
+                }
+            }
+            if let Some(i) = &m.report.items {
+                title.push_str(&format!(" · [{}]", i.inventory.join(", ")));
+            }
+            if let Some(pass) = m.report.passed {
+                title.push_str(if pass { " · PASS" } else { " · FAIL" });
+            }
+        }
         if self.display_title.as_deref() == Some(&title) {
             return;
         }
@@ -1000,6 +1029,9 @@ impl Desktop {
     }
 
     fn restart_race(&mut self) -> Result<(), String> {
+        if let Some(m) = self.race.as_mut().and_then(|r| r.story.as_mut()) {
+            m.restart()?;
+        }
         // The simulation spawn, recorder slot, actors, route owners and HUD are
         // built together. Retire them together when the stored replay changes.
         if self
@@ -1306,7 +1338,9 @@ impl Desktop {
             self.restore_display_device();
         }
         if self.display.plan().notice
-            == Some(openkart_race_engine::race_display_handoff::RaceDisplayNotice::RecoveringGraphics)
+            == Some(
+                openkart_race_engine::race_display_handoff::RaceDisplayNotice::RecoveringGraphics,
+            )
         {
             self.paint_display_notice();
         }
@@ -1350,7 +1384,7 @@ impl Desktop {
                     &mut self.clock,
                     world,
                     self.client.as_mut().unwrap(),
-                    self.race.as_ref().unwrap(),
+                    self.race.as_mut().unwrap(),
                     metrics,
                 )?;
             }
@@ -1384,9 +1418,39 @@ impl Desktop {
             }
         }
 
+        if let Some(m) = self.race.as_mut().and_then(|r| r.story.as_mut()) {
+            if m.update(session)? {
+                if !self.settlement_complete {
+                    live::settle(
+                        session,
+                        self.race.as_mut().expect("loaded"),
+                        self.ghost_recorder.as_mut(),
+                        &mut self.observer,
+                    );
+                    self.settlement_complete = true;
+                }
+                return Ok(Some(Outcome::Finished));
+            }
+        }
         if session.last.reset_kart_action {
             self.audio_reset_pending = true;
             session.last.reset_kart_action = false;
+        }
+        if let Some(m) = self.race.as_mut().and_then(|r| r.story.as_mut()) {
+            world.update_story(
+                &mut session.engine,
+                session.story_fleet,
+                m.items.as_mut(),
+                session.last.elapsed_ms as u32,
+                session.last.time_ms as u32,
+            )?;
+            if let Some(items) = &mut m.items {
+                for cue in items.cues.drain(..) {
+                    if let Some(i) = items.sounds.keys().position(|s| s == &cue) {
+                        session.last.map_audio_cues.push((u32::MAX, i as u32));
+                    }
+                }
+            }
         }
         let finished_obs = session.last.clone();
         if finished_obs.finished {

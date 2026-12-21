@@ -1,6 +1,56 @@
 use crate::*;
 
 impl BevyRenderer {
+    pub fn story_local_item(
+        &mut self,
+        session: u32,
+        race: u32,
+        kind: &str,
+        velocity: [f64; 3],
+        duration: f64,
+    ) -> Result<(), RuntimeError> {
+        crate::race_lifecycle::closed::with_driver(
+            &mut *self.main_world()?,
+            session,
+            race,
+            |driver| {
+                use openkart_simulation::app_runtime::Kernel;
+                driver.kernel().physics(|physics| {
+                    match kind {
+                        "booster" => physics.story_booster(duration),
+                        "pull" => physics.set_velocity(velocity),
+                        "stop" => {
+                            physics.cancel_boost();
+                            physics.set_velocity(velocity);
+                        }
+                        _ => return Err("unknown story action"),
+                    }
+                    Ok(())
+                })
+            },
+        )
+    }
+    pub fn story_fleet_create(
+        &mut self,
+        source: &str,
+        routes: &[f64],
+    ) -> Result<u32, RuntimeError> {
+        crate::race_modes::create_packed(&mut *self.main_world()?, "scenario-fleet", source, routes)
+    }
+    pub fn story_fleet_command(&mut self, id: u32, cmd: &str) -> Result<String, RuntimeError> {
+        crate::race_modes::command(&mut *self.main_world()?, id, cmd)
+    }
+    pub fn story_route_drop(&mut self, pose: u32, route: u32) -> Result<(), RuntimeError> {
+        self.ghost_route_owner_remove(route);
+        self.ghost_owner_remove(pose);
+        Ok(())
+    }
+
+    pub fn story_fleet_drop(&mut self, id: u32) -> Result<(), RuntimeError> {
+        crate::race_modes::drop_owner(&mut *self.main_world()?, id);
+        Ok(())
+    }
+
     pub fn race_coordinator_command(
         &mut self,
         session: u32,

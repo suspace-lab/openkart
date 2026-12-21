@@ -23,7 +23,7 @@ pub(super) fn advance(
     clock: &mut SimulationClock,
     world: &mut WorldScene,
     client: &mut Client<'_>,
-    race: &Race,
+    race: &mut Race,
     metrics: ViewportMetrics,
 ) -> Result<u32, String> {
     let ranges = |name| {
@@ -81,6 +81,19 @@ pub(super) fn advance(
             eprintln!("capture finish fixture tick={tick} injects final route progress");
         }
         session.advance_timed(sim_ms, &edges)?;
+        if let Some(m) = &mut race.story {
+            let ended = m.update(session)?;
+            world.update_story(
+                &mut session.engine,
+                session.story_fleet,
+                m.items.as_mut(),
+                session.last.elapsed_ms as u32,
+                session.last.time_ms as u32,
+            )?;
+            if ended {
+                return Ok(tick);
+            }
+        }
         let impact = session.audio_frame(race.laps, false, false);
         let reset = reset_tick == Some(tick);
         if reset {

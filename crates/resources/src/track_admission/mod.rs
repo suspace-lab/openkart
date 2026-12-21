@@ -265,6 +265,56 @@ fn collect_invisible_nodes(
     }
 }
 
+/// Positions in the same Y-up coordinates as the race driver.
+pub fn story_targets(graph: &AssetGraph) -> Result<Vec<[f64; 3]>> {
+    let course = graph.root_course().ok_or("track has no course")?;
+    let mut targets = std::collections::BTreeMap::new();
+    for id in course.placement_ids() {
+        let Some(p) = graph.track_placement(id) else {
+            continue;
+        };
+        if p.kind != TrackObjectKind::Dummy {
+            continue;
+        }
+        let Some(index) = p
+            .name
+            .strip_prefix("target")
+            .and_then(|s| s.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        let [x, y, z] = p
+            .transform()
+            .ok_or("missing target pose")?
+            .position
+            .map(|v| f64::from(f32::from_bits(v.0)));
+        if ![x, y, z].iter().all(|v| v.is_finite()) || targets.insert(index, [x, z, -y]).is_some() {
+            return Err("invalid target position or id".into());
+        }
+    }
+    Ok(targets.into_values().collect())
+}
+
+pub fn story_cubes(graph: &AssetGraph) -> Result<Vec<[f64; 3]>> {
+    let course = graph.root_course().ok_or("track has no course")?;
+    let mut out = Vec::new();
+    for id in course.placement_ids() {
+        let Some(p) = graph.track_placement(id) else {
+            continue;
+        };
+        if p.kind != TrackObjectKind::ItemCube {
+            continue;
+        }
+        let t = p.transform().ok_or("missing item cube pose")?;
+        let [x, y, z] = t.position.map(|v| f64::from(f32::from_bits(v.0)));
+        if ![x, y, z].iter().all(|v| v.is_finite()) {
+            return Err("invalid cube position".into());
+        }
+        out.push([x, z, -y]);
+    }
+    Ok(out)
+}
+
 /// Admits the authored runtime feature set for a parsed track graph.
 ///
 /// Events and obstacles are decoded from their TrackObject / movable entries

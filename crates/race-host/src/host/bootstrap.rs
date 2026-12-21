@@ -36,6 +36,7 @@ pub struct MinimapProjection {
 }
 
 pub struct BootstrappedRace {
+    pub(crate) scenario_config: Value,
     pub session: u32,
     pub race: u32,
     pub spawn_position: [f64; 3],
@@ -534,7 +535,7 @@ fn legacy_time_attack_selector(era: Era, speed: SpeedGrade) -> Option<u8> {
     }
 }
 
-fn vec3(value: &Value) -> [f64; 3] {
+pub(crate) fn vec3(value: &Value) -> [f64; 3] {
     if let Some(arr) = value.as_array() {
         if arr.len() >= 3 {
             return [
@@ -1954,6 +1955,7 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
     cosmetics: &super::cosmetics::RaceCosmetics,
     track_textures: Option<&[String]>,
     restrict_race_records: bool,
+    story_track: Option<&str>,
     preparation: Option<&TrainingPreparation>,
 ) -> Result<BootstrappedRace, String> {
     let resource_version = client.resource_version()?;
@@ -1961,7 +1963,13 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
     let local = TrainingPreparation::default();
     let cache = preparation.unwrap_or(&local);
     let summary = prepared(&cache.summary, || {
-        track_summary::run(track_graph, "runtimeSummary", None, false, true)
+        track_summary::run(
+            track_graph,
+            "runtimeSummary",
+            None,
+            story_track.is_some_and(|id| id.ends_with(":track_rvs")),
+            true,
+        )
     })?;
     let route = &summary["route"];
     let collision = &summary["collision"];
@@ -1980,7 +1988,12 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
     })?;
     if let Some(record) = features["admissionLedger"]["records"]
         .as_array()
-        .and_then(|records| records.iter().find(|record| record["decision"] == "block"))
+        .and_then(|records| {
+            records.iter().find(|record| {
+                record["decision"] == "block"
+                    && !story_track.is_some_and(|track| crate::story::devil::handles(track, record))
+            })
+        })
     {
         return Err(format!(
             "Track admission rejected {} {}: {}",
@@ -2138,6 +2151,7 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
     let mut surfaces: Vec<String> = vec![String::new()];
     let mut surface_map: HashMap<String, usize> = HashMap::new();
     surface_map.insert(String::new(), 0);
+    let mut story_sections = Vec::new();
     let mut section_surfaces: Vec<String> = Vec::with_capacity(sections_json.len());
 
     let mut intern_surface = |tag: &str| -> usize {
@@ -2219,8 +2233,27 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
             edge_words.push(gate_id as f64);
         }
         let surface_tag = section["surface"].as_str().unwrap_or("");
-        section_surfaces.push(surface_tag.to_owned());
-        let surface_id = intern_surface(surface_tag);
+        // The eight gates on this scenario course are numbered 1..7,9.
+        // Preserve the original physics surface and map its last gate to objective 8.
+        let story_surface = match (story_track, surface_tag) {
+            (Some("pirate_R02_sn05"), "checkPoint9") => "checkPoint8",
+            _ => surface_tag,
+        };
+        if story_track.is_some() {
+            story_sections.push(story_surface.to_owned());
+        }
+        // These three steering events are consumed by the story session above
+        // the physics driver. Keep their section tags available to that owner.
+        let surface_id = if story_track == Some("village_C114")
+            && matches!(
+                surface_tag,
+                "event:devil0" | "event:devil1" | "event:devil2"
+            ) {
+            0
+        } else {
+            intern_surface(surface_tag)
+        };
+        section_surfaces.push((if surface_id == 0 { "" } else { surface_tag }).to_owned());
         let rail_bit = usize::from(surface_tag.contains("rail"));
         let encoded_surface = (surface_id * 2 + rail_bit) as f64;
         section_words.extend_from_slice(&[
@@ -2963,7 +2996,12 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
         .map_err(|err| err.to_string())?;
     if restrict_race_records {
         engine
-            .race_lifecycle_command(session, race, openkart_race_engine::RESTRICT_RACE_RECORDS, &[])
+            .race_lifecycle_command(
+                session,
+                race,
+                openkart_race_engine::RESTRICT_RACE_RECORDS,
+                &[],
+            )
             .map_err(|err| err.to_string())?;
     }
 
@@ -3306,6 +3344,25 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
         _ => None,
     };
     Ok(BootstrappedRace {
+        scenario_config: if story_track.is_some() {
+            let parameters = KartRuntimeParameters::from_spec(&spec);
+            json!({
+                "sections": story_sections,
+                "itemSlots": parameters.item_slot_capacity as u32,
+                "itemBoostMs": parameters.item_booster_time,
+                "surfaces": surfaces,
+                "roadSurfaces": road_keys.iter().map(|key| key.surface).collect::<Vec<_>>(),
+                "movingRoads": moving_road_id.into_iter().collect::<Vec<_>>(),
+                "obstacles": configured_obstacles.map(|v| v.0).into_iter().collect::<Vec<_>>(),
+                "start": {
+                    "position": {"x":spawn_position[0],"y":spawn_position[1],"z":spawn_position[2]},
+                    "forward": {"x":spawn_forward[0],"y":spawn_forward[1],"z":spawn_forward[2]},
+                    "up": {"x":spawn_up[0],"y":spawn_up[1],"z":spawn_up[2]}
+                }
+            })
+        } else {
+            Value::Null
+        },
         opening_tunes,
         opening_particle,
         session,

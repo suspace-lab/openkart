@@ -3335,6 +3335,7 @@ dependencies = [
  "openkart-race-hud",
  "openkart-replay",
  "openkart-resources",
+ "openkart-rules",
  "openkart-simulation",
  "pollster",
  "rand",

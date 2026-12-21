@@ -76,6 +76,29 @@ impl ScenarioFleet {
                 drop(actors);
                 self.info_with(access, w).map(ScenarioReply::Info)
             }
+            ScenarioCommand::StoryTick(time) => {
+                let mut actors = access.phase(&self.actors)?;
+                let time = time?;
+                for (index, a) in actors.iter_mut().enumerate() {
+                    if time < a.slow_until && a.item_factors.is_empty() {
+                        a.last = Some(time);
+                        a.shared.state.speed = 0.;
+                        a.shared.state.velocity = V::default();
+                    } else {
+                        a.update(&self.config, w, index, time, 0, false)?
+                    }
+                }
+                for a in actors.iter_mut() {
+                    a.course(&self.config, time, w)?
+                }
+                for a in actors.iter_mut() {
+                    a.shared.register_with(&self.config.obstacles, w)?;
+                    a.previous = a.shared.state.position.course();
+                }
+                drop(actors);
+                self.observe_with(access, w)
+                    .map(ScenarioReply::Observations)
+            }
             ScenarioCommand::DiagnosticHook {
                 time,
                 base,

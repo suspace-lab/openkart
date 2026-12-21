@@ -161,7 +161,7 @@ impl Motion {
         let now = uint(time);
         if self.last != 0 {
             if self.last < now {
-                let delta = self.hitch(f(f(now.wrapping_sub(self.last) as f64) * f(0.001)));
+                let delta = f(f(now.wrapping_sub(self.last) as f64) * f(0.001));
                 let output = self.integrate(m, delta);
                 self.last = now;
                 return (true, output);
@@ -540,3 +540,22 @@ pub fn compute(op: u32, v: &[f64]) -> Result<Vec<f64>, RuntimeError> {
 // glam/SIMD or another integrator could change hitch/curve/frame behavior. CPU,
 // init/memory gains NOT_MEASURED; require independent fields/aliases/geometry,
 // translated/scaled parents, wrap/reset and same-App native draw/release A/B.
+
+#[test]
+fn balloon_long_frame_uses_capped_elapsed_time() {
+    let matrix = [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0.];
+    let mut motion = Motion::new(&[0., 0.7, 1., 1.3, 80., 3.]).unwrap();
+    let start = motion.initial;
+    for i in 1..=31 {
+        motion.update(&matrix, start, (i * 16) as f64);
+    }
+    let mut moved = matrix;
+    moved[3] = 0.55;
+    let mut expected = motion.clone();
+    expected.integrate(&moved, 0.05);
+    motion.update(&moved, start, 596.);
+    assert_eq!(motion.world, expected.world);
+    assert_eq!(motion.velocity, expected.velocity);
+    assert_eq!(motion.reset(), start);
+    assert_eq!(motion.velocity, [0.; 3]);
+}

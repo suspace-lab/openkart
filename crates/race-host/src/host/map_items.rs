@@ -115,7 +115,7 @@ fn model<E: RaceEngine>(
     Err(format!("item/{kind}/{name}.1s: model unavailable"))
 }
 
-fn sound(client: &mut Client<'_>, kind: &str, name: &str) -> Result<String, String> {
+pub(crate) fn sound(client: &mut Client<'_>, kind: &str, name: &str) -> Result<String, String> {
     if !stem(name) {
         return Err(format!("invalid map item sound stem {name:?}"));
     }

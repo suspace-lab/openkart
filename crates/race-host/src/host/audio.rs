@@ -389,7 +389,9 @@ impl AudioEngine {
                 .and_then(|name| name.strip_suffix(".ogg"))
                 .is_some_and(|stem| openkart_archive::checksum(stem.as_bytes(), 0) == JUMP_STEM)
         });
-        if let Some(clip) = path.and_then(|path| load_clip(client, path, &mut self.missing_optional)) {
+        if let Some(clip) =
+            path.and_then(|path| load_clip(client, path, &mut self.missing_optional))
+        {
             output.bank.clips.insert(ClipKind::PetJump, clip);
         }
     }
@@ -400,6 +402,19 @@ impl AudioEngine {
         }
     }
 
+    pub(crate) fn load_story_cues(
+        &mut self,
+        client: &mut Client<'_>,
+        items: &crate::story::items::RaceItems,
+    ) {
+        if let Some(output) = &mut self.output {
+            for (i, path) in items.sounds.values().enumerate() {
+                if let Some(clip) = load_clip(client, path, &mut self.missing_optional) {
+                    output.bank.map_clips.insert((u32::MAX, i as u32), clip);
+                }
+            }
+        }
+    }
     pub(crate) fn load_map_item_cues(
         &mut self,
         client: &mut Client<'_>,
@@ -1522,8 +1537,8 @@ fn vehicle_audio_paths<'a>(
         .into_iter()
         .filter(|(_, _, enabled)| *enabled)
         .map(move |(kind, name, _)| {
-            let selected = find_fixed(entries, &[&engine_path(name), &common_path(name)])
-                .or_else(|| {
+            let selected =
+                find_fixed(entries, &[&engine_path(name), &common_path(name)]).or_else(|| {
                     (kind == ClipKind::Boost(1))
                         .then(|| boost_fallback.map(str::to_owned))
                         .flatten()
@@ -1543,8 +1558,10 @@ pub(super) fn vehicle_audio_snapshot(
         &[BOOST_SOUND_PATH, "sound_/fx/kart/engine_common/booster.ogg"],
     );
     std::iter::once(("motor", find_engine_motor(entries, engine)))
-        .chain(vehicle_audio_paths(entries, engine, grade, true, fallback.as_deref())
-            .map(|(_, name, path)| (name, path)))
+        .chain(
+            vehicle_audio_paths(entries, engine, grade, true, fallback.as_deref())
+                .map(|(_, name, path)| (name, path)),
+        )
         .collect::<Vec<_>>()
         .into_iter()
 }
@@ -2063,8 +2080,8 @@ mod tests {
 
     #[test]
     fn countdown_audio_matches_shared_lifecycle_hud_and_release() {
-        use openkart_race_hud::presentation::CountdownDisplay;
         use openkart_race_engine::HeadlessRaceHost;
+        use openkart_race_hud::presentation::CountdownDisplay;
 
         for skip_intro in [false, true] {
             let mut host = HeadlessRaceHost::new();
@@ -2382,7 +2399,8 @@ mod tests {
     fn original_pet_cues_resolve_and_decode_without_a_device() {
         let pack = std::env::var("OPENKART_TEST_P3563_DATA").unwrap();
         let mut client = Client::open(std::path::Path::new(&pack)).unwrap();
-        let (mixer, _samples) = rodio::mixer::mixer(1.try_into().unwrap(), 8000.try_into().unwrap());
+        let (mixer, _samples) =
+            rodio::mixer::mixer(1.try_into().unwrap(), 8000.try_into().unwrap());
         let mut engine = AudioEngine::headless(AudioConfig::default());
         engine.output = Some(AudioOutput::new(mixer, None, AudioBank::default()));
         engine.load_pet_cues(&mut client, "dog1");
@@ -2522,8 +2540,7 @@ mod tests {
 
     #[test]
     fn race_music_keeps_playing_when_race_audio_is_paused() {
-        let (mixer, samples) =
-            rodio::mixer::mixer(1.try_into().unwrap(), 8000.try_into().unwrap());
+        let (mixer, samples) = rodio::mixer::mixer(1.try_into().unwrap(), 8000.try_into().unwrap());
         let clip = SamplesBuffer::new(samples.channels(), samples.sample_rate(), vec![0.25; 80]);
         let mut output = AudioOutput::new(
             mixer,
@@ -2670,11 +2687,11 @@ mod tests {
     #[test]
     fn one_finish_event_drives_results_rider_and_cue_through_delayed_frames() {
         use crate::host::session::{results_from_actions, SimulationClock};
+        use openkart_race_engine::{finish_test_fixture::Rider, HeadlessRaceHost};
         use openkart_race_hud::{
             finish::{FinishPresentation, FinishStage},
             AttributeKind, DisplayLayout, HudInput, HudStyle, OverlayNodes, PackNodes, RaceHud,
         };
-        use openkart_race_engine::{finish_test_fixture::Rider, HeadlessRaceHost};
 
         let mut host = HeadlessRaceHost::new();
         let session = host.simulation_begin().unwrap();
@@ -2764,7 +2781,14 @@ mod tests {
             ..AudioFrame::default()
         });
         assert!(!presentation.presented(FinishStage::Finish, false, audio.result_music_complete()));
-        assert!(samples.by_ref().take(800).filter(|sample| *sample > 0.).count() > 400);
+        assert!(
+            samples
+                .by_ref()
+                .take(800)
+                .filter(|sample| *sample > 0.)
+                .count()
+                > 400
+        );
         assert!(audio
             .output
             .as_ref()

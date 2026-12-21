@@ -178,6 +178,15 @@ pub enum Vsync {
 
 #[derive(Debug, Default, PartialEq, Args)]
 pub struct RunArgs {
+    /// Local story chapter list, chapter steps or a specific mission.
+    #[arg(long,value_name="play|audit|list|CHAPTER|CHAPTER:STEP[:LEVEL]", conflicts_with_all=["plan","share","track","laps","mode","ghost","record"])]
+    pub story: Option<String>,
+    /// Drive a local story test with steering inputs. Never writes competitive records.
+    #[arg(long,requires_all=["story","headless"])]
+    pub story_drive: bool,
+    /// Observe a natural story result with no input.
+    #[arg(long,requires_all=["story","headless"],conflicts_with="story_drive")]
+    pub story_idle: bool,
     /// Strict race plan, with explicit --client.
     #[arg(long, requires = "client")]
     pub plan: Option<PathBuf>,
@@ -804,6 +813,38 @@ fn launch_race(
         height: args.height,
         fullscreen,
     })?;
+    if let Some(id) = &args.story {
+        let data = request.client.as_deref().ok_or_else(no_client_error)?;
+        if id == "audit" {
+            let audit = openkart_runtime::story::audit(data, request.region)?;
+            write_summary(std::io::stdout().lock(), &audit)?;
+            return Ok(None);
+        }
+        let mut chosen = id.clone();
+        if chosen == "play" {
+            let chapters = openkart_runtime::story::list(data, request.region, None)?;
+            chosen = story_choice(&chapters, "章节")?;
+            let menu = openkart_runtime::story::list(data, request.region, Some(&chosen))?;
+            chosen = format!("{}:{}", chosen, story_choice(&menu, "关卡")?);
+        }
+        let id = &chosen;
+        args.story = Some(chosen.clone());
+        if id != "sweep" && !id.contains(':') {
+            let rows = openkart_runtime::story::list(
+                request.client.as_deref().ok_or_else(no_client_error)?,
+                request.region,
+                (id != "list").then_some(id),
+            )?;
+            write_summary(std::io::stdout().lock(), &rows)?;
+            return Ok(None);
+        }
+        if check {
+            return Err("story sessions cannot be shared as time trials".into());
+        }
+        request.mode = RaceMode::TimeAttack;
+        request.ghost = openkart_runtime::GhostMode::Off;
+        args.records = Some(RecordMode::Off);
+    }
     let mode = ensure_supported_mode(request.mode)?;
     ensure_supported_ghost(&request.ghost)?;
     if outputs.remote.is_some() {
@@ -823,6 +864,46 @@ fn launch_race(
         &mut args,
         default_kart_row(&resolved, profile.as_ref()),
     )?;
+    if args.story.as_deref() == Some("sweep") {
+        if !args.headless || outputs.observer.is_some() {
+            return Err("story sweep requires headless mode without observers".into());
+        }
+        let mut active = prepared;
+        for line in std::io::stdin().lines() {
+            let id = line.map_err(|e| e.to_string())?;
+            if id.is_empty() {
+                continue;
+            }
+            args.story = Some(id.clone());
+            let (pack, catalog) = match active.take() {
+                Some(pair) => pair,
+                None => RacePack::discover(&client, request.region, &mut |_| {})?,
+            };
+            let result = match load_race(
+                Some((pack.for_story_sweep(), catalog.clone())),
+                &request,
+                &resolved,
+                &args,
+                profile.clone(),
+                mode,
+                openkart_runtime::Records::Disabled,
+                &mut |_| {},
+            ) {
+                Ok((race, _)) => {
+                    let (pack, result) = race.probe_story(args.ticks.unwrap_or(300));
+                    active = Some((pack, catalog));
+                    result
+                }
+                Err(e) => Err(e),
+            };
+            let row = match result {
+                Ok(summary) => serde_json::json!({"mission":id,"run":summary}),
+                Err(e) => serde_json::json!({"mission":id,"error":e}),
+            };
+            write_summary(std::io::stdout().lock(), &row)?;
+        }
+        return Ok(None);
+    }
     let summary = if args.headless {
         let mut progress = |_: &str| {};
         let (race, share) = load_race(
@@ -885,15 +966,46 @@ fn launch_race(
                 race.enable_capture_fixture();
             }
             race.record_to(args.record.clone());
-            race.set_share_command(share.command()?);
+            if args.story.is_none() {
+                race.set_share_command(share.command()?);
+            }
             Ok(race)
         };
         Race::run_desktop_observed_with_vsync(options, screenshot, loader, outputs, vsync)?
     };
+    if let Some(report) = &summary.story {
+        if let Some(pass) = report.passed {
+            eprintln!(
+                "{} · {} ms",
+                if pass { "通关" } else { "挑战失败" },
+                summary.elapsed_ms
+            );
+        }
+    }
     Ok(Some(session::Receipt {
         outcome: summary.outcome,
         written: write_summary(std::io::stdout().lock(), &summary),
     }))
+}
+
+fn story_choice(rows: &[serde_json::Value], prompt: &str) -> Result<String, String> {
+    for row in rows {
+        eprintln!(
+            "{}  {}",
+            row["id"].as_str().unwrap_or_default(),
+            row["title"].as_str().unwrap_or_default()
+        );
+    }
+    eprintln!("请选择{prompt} ID");
+    let mut line = String::new();
+    std::io::stdin()
+        .read_line(&mut line)
+        .map_err(|e| e.to_string())?;
+    let id = line.trim();
+    if !rows.iter().any(|r| r["id"] == id) {
+        return Err(format!("invalid selection {id}"));
+    }
+    Ok(id.to_owned())
 }
 
 fn write_summary(
@@ -933,8 +1045,21 @@ fn load_race(
         None => RacePack::discover(client, request.region, progress)
             .map_err(|err| format!("cannot read local pack {}: {err}", client.display()))?,
     };
-    let track = select_asset(&catalog, AssetKind::Track, request.track.as_deref(), client)?;
-    let per_race = args
+    let mut mission = args
+        .story
+        .as_deref()
+        .map(|id| pack.story_mission(id))
+        .transpose()?;
+    let track = select_asset(
+        &catalog,
+        AssetKind::Track,
+        mission
+            .as_ref()
+            .map(|m| m.track.as_str())
+            .or(request.track.as_deref()),
+        client,
+    )?;
+    let mut per_race = args
         .race_equipment
         .as_ref()
         .map(|path| {
@@ -944,6 +1069,21 @@ fn load_race(
         })
         .transpose()?
         .unwrap_or_default();
+    if let Some(m) = &mission {
+        eprintln!("{} — {}", m.report.title, m.report.goal);
+        if let Some(id) = m.kart {
+            if args.kart.is_some() {
+                return Err("this story mission has a fixed kart".into());
+            }
+            per_race.kart_item_id = Some(id);
+        }
+        if let Some(id) = m.character {
+            if args.character.is_some() {
+                return Err("this story mission has a fixed character".into());
+            }
+            per_race.character_id = Some(EquipmentItem::Id(id));
+        }
+    }
     let strict = profile.is_some();
     let empty = Profile::default();
     let player = profile.as_ref().unwrap_or(&empty);
@@ -1003,10 +1143,25 @@ fn load_race(
             )?
         }
     };
+    if let Some(m) = &mut mission {
+        m.test_drive = args.story_drive;
+        m.test_idle = args.story_idle;
+        pack.prepare_story_kart(m, &kart)?;
+    }
     let share_equipment = equipment.clone();
     let region = pack.effective_region();
-    let speed = catalog.resolve_speed(request.speed.map(|grade| grade.as_str()))?;
-    let laps = request.laps.unwrap_or_else(|| catalog.default_laps(&track));
+    let speed = catalog.resolve_speed(
+        mission
+            .as_ref()
+            .and_then(|m| m.speed)
+            .or(request.speed)
+            .map(|grade| grade.as_str()),
+    )?;
+    let laps = mission
+        .as_ref()
+        .map(|m| m.laps)
+        .or(request.laps)
+        .unwrap_or_else(|| catalog.default_laps(&track));
     // Shares preserve auto so changing the shared speed reselects the era.
     let era = args.era.unwrap_or(openkart_runtime::Era::Auto);
     let mut race = Race::load_from_pack(
@@ -1025,6 +1180,9 @@ fn load_race(
         args.p872_stock.as_deref(),
         progress,
     )?;
+    if let Some(m) = mission {
+        race.attach_story(m)?;
+    }
     if let Some(warning) = race.physics_warning() {
         eprintln!("openkart: warning: {warning}");
     }

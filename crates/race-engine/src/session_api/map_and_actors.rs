@@ -2,6 +2,25 @@ use crate::*;
 use bevy::render::RenderApp;
 
 impl BevyRenderer {
+    pub fn map_story_fleet(&mut self, view: u32, id: u32, time: u32) -> Result<(), RuntimeError> {
+        let mut world = self.main_world()?;
+        let model = world_scene::get_model_mut(&mut world, view)
+            .ok_or_else(|| RuntimeError::message("missing story view"))?;
+        let participants = model
+            .instance
+            .participants
+            .as_mut()
+            .ok_or_else(|| RuntimeError::message("missing story actors"))?;
+        participants.story = Some((id, time));
+        Ok(())
+    }
+    pub fn map_story_placements(
+        &mut self,
+        view: u32,
+        rows: &[openkart_simulation::race_driver::ScenePlacement],
+    ) -> Result<(), RuntimeError> {
+        world_scene::apply_scene_placements(&mut *self.main_world()?, view, rows)
+    }
     pub fn map_balloon_item(
         &mut self,
         view: u32,

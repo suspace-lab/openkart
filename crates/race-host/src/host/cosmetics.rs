@@ -146,12 +146,7 @@ pub(crate) fn resolve(
     };
     let resource = |item: EquipmentRow<'_>| {
         item.internal
-            .filter(|name| {
-                !name.is_empty()
-                    && name
-                        .chars()
-                        .all(|ch| ch.is_alphanumeric() || matches!(ch, '_' | '-'))
-            })
+            .filter(|name| decoration_name(name))
             .ok_or_else(|| format!("{}:{} has no valid resource identity", item.tag, item.id))
     };
     let mut skid_mark = choose(EquipmentSlot::SkidMark, &selection.skid_mark_id)?
@@ -341,8 +336,81 @@ pub(crate) fn resolve(
 
 #[derive(Debug)]
 pub(crate) struct RiderDecoration {
+    pub balloon_motion: Option<[f64; 6]>,
+    pub balloon_gear: Option<(u32, u32)>,
     pub slot: openkart_race_engine::DriverDecorationSlot,
     pub paths: Vec<String>,
+}
+
+pub(crate) fn decoration_name(s: &str) -> bool {
+    !s.is_empty()
+        && s.trim() == s
+        && s.chars()
+            .all(|v| v.is_alphanumeric() || matches!(v, '_' | '-' | ' ' | '+'))
+}
+#[test]
+fn decoration_path_component() {
+    for s in ["뮤즈 풍선", "윈드엣지HT+풍선"] {
+        assert!(decoration_name(s))
+    }
+    for s in ["..", "a/b", "a\\b", " ", "x:", "x."] {
+        assert!(!decoration_name(s))
+    }
+}
+pub(crate) fn balloon_parameters<'a>(
+    attr: impl Fn(&str) -> Option<&'a str>,
+) -> Result<[f64; 6], String> {
+    let mut values = [0., 0.7, 1., 1.3, 80., 3.];
+    let parse = |s: &str| {
+        s.trim()
+            .parse::<f32>()
+            .ok()
+            .filter(|x| x.is_finite())
+            .map(f64::from)
+            .ok_or_else(|| format!("invalid balloon value {s}"))
+    };
+    if let Some(pos) = attr("pos") {
+        let xyz = pos
+            .split_whitespace()
+            .map(parse)
+            .collect::<Result<Vec<_>, _>>()?;
+        if xyz.len() != 3 {
+            return Err("expected three balloon coordinates".into());
+        }
+        values[..3].copy_from_slice(&xyz);
+    }
+    for (dst, key) in
+        values[3..]
+            .iter_mut()
+            .zip(["wireLengthLimit", "floatingForce", "viscousDrag"])
+    {
+        if let Some(value) = attr(key) {
+            *dst = parse(value)?;
+        }
+    }
+    if values[2] <= 0. || values[3] <= 0. || values[5] < 0. {
+        return Err("invalid balloon length or drag".into());
+    }
+    Ok(values)
+}
+
+#[test]
+fn balloon_localized_motion() {
+    assert_eq!(
+        balloon_parameters(|_| None).unwrap(),
+        [0., 0.7, 1., 1.3, 80., 3.]
+    );
+    assert_eq!(
+        balloon_parameters(|k| match k {
+            "pos" => Some("0 0.7 1.5"),
+            "floatingForce" => Some("120.0"),
+            "wireLengthLimit" => Some("1.5"),
+            _ => None,
+        })
+        .unwrap(),
+        [0., 0.7f32 as f64, 1.5, 1.5, 120., 3.]
+    );
+    assert!(balloon_parameters(|_| Some("NaN")).is_err());
 }
 
 pub(crate) fn resolve_decorations(
@@ -433,6 +501,8 @@ pub(crate) fn resolve_decorations(
                 {
                     result.push(RiderDecoration {
                         slot,
+                        balloon_motion: None,
+                        balloon_gear: None,
                         paths: vec![path],
                     });
                     continue;
@@ -456,7 +526,22 @@ pub(crate) fn resolve_decorations(
             }
         }
         if !paths.is_empty() {
-            result.push(RiderDecoration { slot, paths });
+            let balloon_motion = (slot == Mount::Balloon)
+                .then(|| balloon_parameters(|key| item.row.attr(key)))
+                .transpose()?;
+            let balloon_gear = balloon_motion.map(|_| {
+                let get = |key: &str| item.row.attr(key).and_then(|s| s.parse::<u32>().ok());
+                (
+                    get("prob").unwrap_or(80).min(100),
+                    get("effect").unwrap_or(5),
+                )
+            });
+            result.push(RiderDecoration {
+                slot,
+                paths,
+                balloon_motion,
+                balloon_gear,
+            });
         }
     }
     Ok(result)

@@ -171,6 +171,7 @@ pub(crate) struct Client<'a> {
     region_override: Region,
     archives: HashMap<(String, u32), RhoArchive>,
     item_tables: HashMap<Vec<u8>, Arc<Value>>,
+    pub(crate) story_sweep: bool,
     training_kart: Option<String>,
     rho5: Option<Vec<Rho5Container>>,
     p2626_toon: Option<Vec<u8>>,
@@ -221,6 +222,7 @@ impl<'a> Client<'a> {
             region_override,
             archives: HashMap::new(),
             item_tables: HashMap::new(),
+            story_sweep: false,
             training_kart: None,
             rho5: None,
             p2626_toon: None,
@@ -253,7 +255,7 @@ impl<'a> Client<'a> {
 
     pub(crate) fn release_item_tables(&mut self) {
         // A batch constructs multiple worlds from the same selected rows.
-        if self.training_kart.is_none() {
+        if self.training_kart.is_none() && !self.story_sweep {
             self.item_tables.clear();
         }
     }

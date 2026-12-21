@@ -101,7 +101,7 @@ fn pet_model(
     })
 }
 
-pub(super) fn item_table(
+pub(crate) fn item_table(
     client: &mut Client<'_>,
     localized: bool,
 ) -> Result<Option<std::sync::Arc<Value>>, String> {

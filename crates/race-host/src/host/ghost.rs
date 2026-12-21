@@ -229,7 +229,10 @@ impl CompetitionIdentity {
         stored: bool,
     ) -> Result<(), String> {
         let error = |reason: String| format!("{}: incompatible KSV: {reason}", path.display());
-        let expected_track = self.track.split_once(':').map_or(self.track.as_str(), |(track, _)| track);
+        let expected_track = self
+            .track
+            .split_once(':')
+            .map_or(self.track.as_str(), |(track, _)| track);
         if !playback.track().eq_ignore_ascii_case(expected_track) {
             return Err(error(format!(
                 "track {:?} differs from {}",
@@ -451,7 +454,8 @@ fn recover_saved<T>(
 
 fn decode_payload(payload: &[u8]) -> Result<(Value, f64), String> {
     let try_ceiling = |ceiling: f64| -> Result<Value, String> {
-        ksv::decode_bounded(payload, ceiling, MAX_KSV_SAMPLES).map_err(|err| format!("invalid KSV payload: {err}"))
+        ksv::decode_bounded(payload, ceiling, MAX_KSV_SAMPLES)
+            .map_err(|err| format!("invalid KSV payload: {err}"))
     };
     let mut ceiling = 1500.0;
     let mut info = match try_ceiling(ceiling) {
@@ -665,6 +669,10 @@ impl GhostPlayback {
     }
     pub fn speed(&self) -> Option<i64> {
         self.speed
+    }
+    pub(crate) fn story_offset(&mut self, ms: i32) {
+        // Scenario recordings can include a post-finish sequence. Anchor on GO.
+        self.time_offset_ms = self.time_offset_ms.min(7000.) + f64::from(ms);
     }
     pub fn time_offset_ms(&self) -> f64 {
         self.time_offset_ms
@@ -1139,7 +1147,7 @@ pub struct GhostSample {
 
 pub struct GhostSampler {
     ghost: Ghost,
-    words: Vec<f64>,
+    pub(crate) words: Vec<f64>,
     time_offset_ms: f64,
     last_time_ms: Option<f64>,
 }
@@ -1149,12 +1157,12 @@ impl GhostSampler {
         Ok(Self {
             ghost: Ghost::new(words)?,
             words: words.to_vec(),
-            time_offset_ms: time_offset_ms.max(0.0),
+            time_offset_ms,
             last_time_ms: None,
         })
     }
     pub fn effective_time_ms(&self, elapsed_ms: f64) -> f64 {
-        elapsed_ms.max(0.0) + self.time_offset_ms
+        (elapsed_ms.max(0.0) + self.time_offset_ms).max(0.)
     }
     pub fn last_time_ms(&self) -> Option<f64> {
         self.last_time_ms
@@ -1673,7 +1681,8 @@ mod tests {
                 assert!(seen.insert(speed));
                 let auto = speed.driving_era(Era::Auto);
                 assert_eq!(auto, expected);
-                let base = CompetitionIdentity::new("pack", "track", speed, 1, RaceMode::TimeAttack);
+                let base =
+                    CompetitionIdentity::new("pack", "track", speed, 1, RaceMode::TimeAttack);
                 let layout = |era| base.clone().with_driving_rules(era).pack_layout;
                 assert_eq!(layout(Era::Auto), format!("pack{key}"));
                 assert_eq!(layout(Era::Auto), layout(expected));
@@ -2023,9 +2032,12 @@ mod tests {
             kart_paint_id: Some(3),
             character_color_id: Some(8),
             factory_abilities: vec![11, 29],
-            equipment: Some(Box::new(serde_json::from_value(json!({
-                "flyingPetId": 7, "xunParts": {"engine": 8}
-            })).unwrap())),
+            equipment: Some(Box::new(
+                serde_json::from_value(json!({
+                    "flyingPetId": 7, "xunParts": {"engine": 8}
+                }))
+                .unwrap(),
+            )),
             performance_modified: true,
             ..RecordMetadata::default()
         };
@@ -2034,7 +2046,9 @@ mod tests {
             "village_R01",
             7,
             700_000,
-            &[0., 0., 0., 0., 10000., 0., 0., 0., 0., 1., 80., 0., 0., 10000., 0., 0., 0., 0.],
+            &[
+                0., 0., 0., 0., 10000., 0., 0., 0., 0., 1., 80., 0., 0., 10000., 0., 0., 0., 0.,
+            ],
             Some(&metadata),
             0,
         )
@@ -2062,15 +2076,18 @@ mod tests {
         let restored: StoredRecord = serde_json::from_value(legacy).unwrap();
         let compact = serde_json::to_string(&restored).unwrap();
         assert!(compact.len() < 1024);
-        for key in ["garage", "kart12TuningData", "text", "attributes", "children"] {
+        for key in [
+            "garage",
+            "kart12TuningData",
+            "text",
+            "attributes",
+            "children",
+        ] {
             assert!(!compact.contains(key));
         }
         assert_eq!(restored.metadata, metadata);
         assert!(compare_record_and_replace(&identity, temp.path(), &first).unwrap());
-        let loaded = identity
-            .load_best_record_in(temp.path())
-            .unwrap()
-            .unwrap();
+        let loaded = identity.load_best_record_in(temp.path()).unwrap().unwrap();
         assert_eq!(loaded.best_time_ms, 700_000);
         assert_eq!(loaded.metadata, metadata);
         let slower = StoredRecord {
@@ -2080,27 +2097,27 @@ mod tests {
             metadata: RecordMetadata::default(),
         };
         assert!(!compare_record_and_replace(&identity, temp.path(), &slower).unwrap());
-        assert!(identity.path_in(temp.path()).unwrap().with_extension("json").exists());
+        assert!(identity
+            .path_in(temp.path())
+            .unwrap()
+            .with_extension("json")
+            .exists());
     }
 
     #[test]
     fn saved_ghost_accepts_times_over_ten_minutes_without_terminal_time_lockstep() {
         let identity = competition();
-        let mut info = synthetic_ksv(
-            "village_R01",
-            720_000,
-            &[(0, 0, 0, 0), (1, 80, 0, 0)],
-        )
-        .unwrap()
-        .info()
-        .clone();
+        let mut info = synthetic_ksv("village_R01", 720_000, &[(0, 0, 0, 0), (1, 80, 0, 0)])
+            .unwrap()
+            .info()
+            .clone();
         info["bestTimeMs"] = json!(720_000);
         identity.encode(&mut info).unwrap();
-        let playback = GhostPlayback::from_ksv_bytes(
-            &encode_ksv_bytes(&info, 1500.).unwrap(),
-        )
-        .unwrap();
-        identity.admit(Path::new("best.ksv"), &playback, true).unwrap();
+        let playback =
+            GhostPlayback::from_ksv_bytes(&encode_ksv_bytes(&info, 1500.).unwrap()).unwrap();
+        identity
+            .admit(Path::new("best.ksv"), &playback, true)
+            .unwrap();
     }
 
     #[test]

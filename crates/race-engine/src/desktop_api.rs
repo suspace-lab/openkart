@@ -50,6 +50,7 @@ pub struct DriverDecoration {
     pub slot: DriverDecorationSlot,
     pub scenes: Vec<DriverDecorationScene>,
     pub wire_color: u32,
+    pub balloon_motion: Option<[f64; 6]>,
 }
 
 /// View-owned environment texture and authored extra coating mounts.
@@ -146,6 +147,123 @@ fn sample_route<const N: usize>(
 }
 
 impl HeadlessRaceHost {
+    pub fn ghost_owner_create(&mut self, words: &[f64]) -> Result<u32, RuntimeError> {
+        replay_runtime::create(&mut self.world, 2, words, "")
+    }
+
+    pub fn ghost_owner_sample(&mut self, owner: u32, time_ms: f64) -> Result<(), RuntimeError> {
+        replay_runtime::command(&mut self.world, owner, 0, &[time_ms], "native").map(|_| ())
+    }
+
+    pub fn ghost_owner_remove(&mut self, owner: u32) {
+        {
+            let _ = replay_runtime::remove(&mut self.world, owner);
+        }
+    }
+
+    /// Attach a native route-progress owner to a sampled ghost pose stream.
+    pub fn ghost_route_owner_create(
+        &mut self,
+        session: u32,
+        surfaces: &[String],
+    ) -> Result<u32, RuntimeError> {
+        let config = serde_json::json!({ "surfaces": surfaces, "snowOnStart": false });
+        replay_runtime::create(
+            &mut self.world,
+            12,
+            &[f64::from(session), 0.],
+            &config.to_string(),
+        )
+    }
+
+    pub fn ghost_route_owner_seed(
+        &mut self,
+        route: u32,
+        position: [f64; 3],
+        playback: u32,
+    ) -> Result<(), RuntimeError> {
+        replay_runtime::command(
+            &mut self.world,
+            route,
+            6,
+            &[position[0], position[1], position[2], f64::from(playback)],
+            "",
+        )
+        .map(|_| ())
+    }
+
+    pub fn ghost_route_owner_sample(
+        &mut self,
+        route: u32,
+        time_ms: f64,
+    ) -> Result<[f64; 9], RuntimeError> {
+        let reply = replay_runtime::command(&mut self.world, route, 7, &[time_ms], "")?;
+        let value: serde_json::Value = serde_json::from_str(&reply)
+            .map_err(|_| RuntimeError::message("Native ghost route output is invalid"))?;
+        value["route"]
+            .as_array()
+            .filter(|route| route.len() == 9)
+            .and_then(|route| {
+                let words = route
+                    .iter()
+                    .map(serde_json::Value::as_f64)
+                    .collect::<Option<Vec<_>>>()?;
+                words.try_into().ok()
+            })
+            .ok_or_else(|| RuntimeError::message("Native ghost route snapshot is incomplete"))
+    }
+
+    pub fn ghost_route_owner_remove(&mut self, owner: u32) {
+        {
+            let _ = replay_runtime::remove(&mut self.world, owner);
+        }
+    }
+
+    pub fn story_local_item(
+        &mut self,
+        session: u32,
+        race: u32,
+        kind: &str,
+        velocity: [f64; 3],
+        duration: f64,
+    ) -> Result<(), RuntimeError> {
+        crate::race_lifecycle::closed::with_driver(&mut self.world, session, race, |driver| {
+            use openkart_simulation::app_runtime::Kernel;
+            driver.kernel().physics(|physics| {
+                match kind {
+                    "booster" => physics.story_booster(duration),
+                    "pull" => physics.set_velocity(velocity),
+                    "stop" => {
+                        physics.cancel_boost();
+                        physics.set_velocity(velocity);
+                    }
+                    _ => return Err("unknown story action"),
+                }
+                Ok(())
+            })
+        })
+    }
+    pub fn story_fleet_create(
+        &mut self,
+        source: &str,
+        routes: &[f64],
+    ) -> Result<u32, RuntimeError> {
+        crate::race_modes::create_packed(&mut self.world, "scenario-fleet", source, routes)
+    }
+    pub fn story_fleet_command(&mut self, id: u32, cmd: &str) -> Result<String, RuntimeError> {
+        crate::race_modes::command(&mut self.world, id, cmd)
+    }
+    pub fn story_route_drop(&mut self, pose: u32, route: u32) -> Result<(), RuntimeError> {
+        self.ghost_route_owner_remove(route);
+        self.ghost_owner_remove(pose);
+        Ok(())
+    }
+
+    pub fn story_fleet_drop(&mut self, id: u32) -> Result<(), RuntimeError> {
+        crate::race_modes::drop_owner(&mut self.world, id);
+        Ok(())
+    }
+
     pub fn wheel_snapshot(
         &mut self,
         session: u32,

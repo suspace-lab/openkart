@@ -440,13 +440,27 @@ fn kart_coating(
 ) -> R<Value> {
     use crate::race_vehicle::KART_CHANNELS;
     let child = |id, index| {
-        CharacterNode::read(graph, id).ok()?.children().ok()?
-            .id(index, "coating child").ok()
+        CharacterNode::read(graph, id)
+            .ok()?
+            .children()
+            .ok()?
+            .id(index, "coating child")
+            .ok()
     };
     let body = child(root, 0).ok_or("coating requires a kart body")?;
-    let is_rigid = |id| CharacterNode::read(graph, id).ok().and_then(CharacterNode::class) == Some("ReToonRigid");
+    let is_rigid = |id| {
+        CharacterNode::read(graph, id)
+            .ok()
+            .and_then(CharacterNode::class)
+            == Some("ReToonRigid")
+    };
     let mut draws = BTreeMap::new();
-    let mut add = |id: Option<u16>, matrix: Option<u16>, enabled: bool, reflection: bool, body_visibility: bool| -> R<()> {
+    let mut add = |id: Option<u16>,
+                   matrix: Option<u16>,
+                   enabled: bool,
+                   reflection: bool,
+                   body_visibility: bool|
+     -> R<()> {
         if let Some(id) = id.filter(|id| is_rigid(*id)) {
             let draw = json!({
                 "object": id, "enabled": enabled, "reflection": reflection,
@@ -461,20 +475,45 @@ fn kart_coating(
     };
     add(Some(body), Some(root), true, true, false)?;
     for index in 1..=5 {
-        add(child(root, index).and_then(|id| child(id, 0)), None, false, index == 1, false)?;
+        add(
+            child(root, index).and_then(|id| child(id, 0)),
+            None,
+            false,
+            index == 1,
+            false,
+        )?;
     }
-    for name in coating.attachments.iter().map(String::as_str).filter(|name| !name.is_empty()).chain(KART_CHANNELS.iter().copied()) {
+    for name in coating
+        .attachments
+        .iter()
+        .map(String::as_str)
+        .filter(|name| !name.is_empty())
+        .chain(KART_CHANNELS.iter().copied())
+    {
         let mut matching = nodes.keys().copied().filter(|&id| {
-            CharacterNode::read(graph, id).ok().and_then(CharacterNode::name) == Some(name)
+            CharacterNode::read(graph, id)
+                .ok()
+                .and_then(CharacterNode::name)
+                == Some(name)
         });
         if let Some(parent) = matching.next() {
             if matching.next().is_some() {
                 return Err(format!("ambiguous coating attachment {name}"));
             }
-            add(child(parent, 0), None, true, true, KART_CHANNELS.contains(&name))?;
+            add(
+                child(parent, 0),
+                None,
+                true,
+                true,
+                KART_CHANNELS.contains(&name),
+            )?;
         }
     }
-    if !draws.contains_key(&body) || nodes.keys().any(|id| is_rigid(*id) && !draws.contains_key(id)) {
+    if !draws.contains_key(&body)
+        || nodes
+            .keys()
+            .any(|id| is_rigid(*id) && !draws.contains_key(id))
+    {
         return Err("coating is incompatible with this kart's rigid model batches".into());
     }
     Ok(json!({
@@ -637,7 +676,9 @@ pub(crate) fn driver_topology(
             }))
         })
         .transpose()?;
-    let coating = options.coating.as_ref()
+    let coating = options
+        .coating
+        .as_ref()
         .map(|coating| kart_coating(kart, &builder.objects, root_id, coating))
         .transpose()?;
     let kart_bindings = std::mem::take(&mut builder.bindings);
@@ -1579,6 +1620,7 @@ mod driver_topology_tests {
             slot,
             scenes: vec![],
             wire_color: 0,
+            balloon_motion: None,
         });
         let mounts = driver_decoration_mounts(
             &mut skeleton,

@@ -286,6 +286,12 @@ struct Delivery {
 
 pub struct NativeSession<E: RaceEngine> {
     pub engine: E,
+    pub(crate) scenario_config: serde_json::Value,
+    pub(crate) story_routes: Vec<(u32, u32)>,
+    pub(crate) story_fleet: Option<u32>,
+    pub(crate) story_items_active: bool,
+    pub(crate) story_use: bool,
+    pub(crate) story_steering: Option<crate::story::devil::Steering>,
     pub session: u32,
     pub race: u32,
     pub total_laps: u32,
@@ -321,6 +327,12 @@ impl<E: RaceEngine> NativeSession<E> {
         last.position = spawn_position;
         Self {
             engine,
+            scenario_config: serde_json::Value::Null,
+            story_routes: vec![],
+            story_fleet: None,
+            story_items_active: false,
+            story_use: false,
+            story_steering: None,
             session,
             race,
             total_laps,
@@ -558,7 +570,31 @@ impl<E: RaceEngine> NativeSession<E> {
             .checked_add(1)
             .ok_or("race frame request counter exhausted")?;
         let cancel = std::mem::take(&mut self.pending_cancel);
-        input_packet(&mut self.packet, now_ms, cancel, edges);
+        let mut transformed;
+        let mut edges = edges;
+        let edges: &mut dyn Iterator<Item = _> = if let Some(effect) = &mut self.story_steering {
+            transformed = effect
+                .edges(self.last.elapsed_ms as u32, cancel, edges)
+                .into_iter();
+            &mut transformed
+        } else {
+            &mut edges
+        };
+        let story_use = &mut self.story_use;
+        let story_active = self.story_items_active;
+        input_packet(
+            &mut self.packet,
+            now_ms,
+            cancel,
+            edges.filter(|(action, down, _)| {
+                if story_active && *action == action::BOOST {
+                    *story_use |= *down;
+                    false
+                } else {
+                    true
+                }
+            }),
+        );
         let reply = self
             .engine
             .race_engine_advance_binary(self.session, self.race, self.request_id, &self.packet)
@@ -603,6 +639,7 @@ impl<E: RaceEngine> NativeSession<E> {
     }
 
     fn restart_frame(&mut self, now_ms: f64) -> Result<Delivery, String> {
+        self.clear_story()?;
         let control = [3.0, now_ms, 0.0, now_ms, 0.0];
         let reply = self
             .engine
@@ -690,7 +727,24 @@ impl<E: RaceEngine> NativeSession<E> {
         }
     }
 
+    fn clear_story(&mut self) -> Result<(), String> {
+        for (pose, route) in self.story_routes.drain(..) {
+            self.engine
+                .story_route_drop(pose, route)
+                .map_err(|e| e.to_string())?;
+        }
+        if let Some(id) = self.story_fleet.take() {
+            self.engine
+                .story_fleet_drop(id)
+                .map_err(|e| e.to_string())?;
+        }
+        self.story_items_active = false;
+        self.story_use = false;
+        self.story_steering = None;
+        Ok(())
+    }
     pub fn try_end(&mut self) -> Result<(), String> {
+        self.clear_story()?;
         self.engine
             .simulation_end(self.session)
             .map_err(|e| e.to_string())?;

@@ -384,6 +384,9 @@ impl PhysicsPhase<'_> {
         self.inventory_mode()?;
         Ok(self.kart.reorder())
     }
+    pub fn story_booster(&mut self, duration: f64) {
+        self.kart.apply_booster(false, false, Some(duration));
+    }
     pub fn start_booster(&mut self) {
         self.kart.start_booster();
     }

@@ -247,6 +247,7 @@ enum ScenarioCommand<'a> {
         now: Result<u32>,
         local: bool,
     },
+    StoryTick(Result<u32>),
     DiagnosticHook {
         time: Result<u32>,
         base: Result<u32>,
@@ -367,6 +368,7 @@ impl<'a> ScenarioCommand<'a> {
         matches!(
             self,
             Self::Initialize
+                | Self::StoryTick(_)
                 | Self::DiagnosticHook { .. }
                 | Self::ObservePose(_)
                 | Self::Sample { .. }
@@ -415,6 +417,7 @@ impl<'a> ScenarioCommand<'a> {
                 now: time(),
                 local: command["local"] == true,
             },
+            "story-tick" => Self::StoryTick(time()),
             "diagnostic-hook" => Self::DiagnosticHook {
                 time: time(),
                 base: checked_time(command, "base"),

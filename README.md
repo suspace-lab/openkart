@@ -91,6 +91,7 @@ Developer and technical reference:
 - [CLI reference](docs/cli-reference.md): subcommands, flags, exit codes, and
   headless JSON output.
 - [Player profiles](tutorial/player-profiles.md) combine drivers, karts, equipment and tuning. Press **C** after a race to copy a launch command.
+- [Story missions](docs/story.md) covers chapter selection, driving objectives and item controls.
 - [Race equipment](docs/race-equipment.md): loadouts, cosmetics, physical
   tuning, and pack-backed equipment scans.
 - [P872 stock input](docs/p872-stock.md): the optional local stock JSON format.

@@ -59,6 +59,7 @@ impl AssetEntry {
 }
 
 /// Asset IDs and localized display names read from one local `Data` pack.
+#[derive(Clone)]
 pub struct Catalog {
     tracks: Vec<AssetEntry>,
     karts: Vec<AssetEntry>,
@@ -1033,7 +1034,9 @@ mod tests {
             catalog.resolve(AssetKind::Kart, "Silver Wing").unwrap(),
             "one"
         );
-        let error = catalog.resolve(AssetKind::Kart, "Silv er Wing").unwrap_err();
+        let error = catalog
+            .resolve(AssetKind::Kart, "Silv er Wing")
+            .unwrap_err();
         assert!(error.contains("one, two"), "{error}");
     }
 

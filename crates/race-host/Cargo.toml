@@ -26,6 +26,7 @@ perf-timing = ["openkart-race-engine/perf-timing"]
 capture-placement = ["desktop", "openkart-race-engine/diagnostics"]
 
 [dependencies]
+openkart-rules = { path = "../rules" }
 arboard = { optional = true, version = "3", default-features = false }
 ab_glyph = { optional = true, version = "0.2" }
 openkart-archive = { path = "../archive" }

@@ -623,8 +623,14 @@ impl BevyRenderer {
         let mut wire = None;
         if let Some(mount) = mounts.iter().find(|mount| mount.balloon.is_some()) {
             let [anchor, swing, scene] = mount.balloon.unwrap();
-            let (owner, geometry, source) =
-                self.map_driver_balloon_wire(view, mount.decoration.wire_color)?;
+            let (owner, geometry, source) = self.map_driver_balloon_wire(
+                view,
+                mount.decoration.wire_color,
+                mount
+                    .decoration
+                    .balloon_motion
+                    .ok_or_else(|| RuntimeError::message("balloon motion missing"))?,
+            )?;
             config["balloons"] = serde_json::json!([[owner, anchor, swing, geometry, scene]]);
             wire = Some((source, anchor));
         }
@@ -700,6 +706,7 @@ impl BevyRenderer {
         &mut self,
         view: u32,
         argb: u32,
+        motion: [f64; 6],
     ) -> Result<(u32, u32, u32), RuntimeError> {
         let mut world = self.main_world()?;
         let (geometry, source) =
@@ -730,7 +737,7 @@ impl BevyRenderer {
                 )?;
                 Ok((geometry, source))
             })?;
-        let owner = process_fx::create(&mut world, "balloon", &[0., 0.7, 1., 1.3, 80., 3.], "")?;
+        let owner = process_fx::create(&mut world, "balloon", &motion, "")?;
         world_scene::get_native_model_mut(&mut world, view)
             .unwrap()
             .instance
@@ -745,8 +752,7 @@ impl BevyRenderer {
         clock: openkart_resources::parameters::RacePetClock,
         time: u32,
     ) -> Result<(), RuntimeError> {
-        world_scene::actor_mut(&mut *self.main_world()?, view, 0)?
-            .update_flying_pet(clock, time);
+        world_scene::actor_mut(&mut *self.main_world()?, view, 0)?.update_flying_pet(clock, time);
         Ok(())
     }
 

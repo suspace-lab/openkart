@@ -28,6 +28,7 @@ pub mod host;
 mod loading_text;
 pub mod options;
 pub mod session;
+pub mod story;
 #[cfg(feature = "desktop")]
 pub mod viewer;
 
@@ -155,6 +156,15 @@ impl RacePack {
         host::cosmetics::equipment_catalog(client)
     }
 
+    /// Retain immutable item tables across independent story smoke runs.
+    pub fn for_story_sweep(mut self) -> Self {
+        if let Some(c) = &mut self.prepared {
+            c.story_sweep = true
+        }
+        self.records = Records::Disabled;
+        self
+    }
+
     fn take_client(&mut self) -> Result<assets::Client<'static>, String> {
         match self.prepared.take() {
             Some(client) => Ok(client),
@@ -218,6 +228,7 @@ impl PreparedRace {
 }
 
 pub struct Race {
+    story: Option<story::Mission>,
     export_path: Option<PathBuf>,
     export_status: Option<&'static str>,
     origin: session::Origin,
@@ -353,6 +364,8 @@ pub enum Outcome {
 #[derive(Debug, Serialize)]
 pub struct Summary {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub story: Option<story::Report>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub recording: Option<&'static str>,
     #[serde(flatten)]
     pub origin: session::Origin,
@@ -386,6 +399,33 @@ pub struct Summary {
 }
 
 impl Race {
+    pub fn attach_story(&mut self, mut mission: story::Mission) -> Result<(), String> {
+        if self.ids[0] != mission.track
+            || self.laps != mission.laps
+            || self.mode != RaceMode::TimeAttack
+        {
+            return Err("story race selection mismatch".into());
+        }
+        self.recording_allowed = false;
+        self.refresh_best = false;
+        if let Some(ghost) = mission.opponent.take() {
+            self.ghost = host::ghost::status_for_playback("story".into(), &ghost);
+            self.ghost_playback = Some(ghost);
+        }
+        if let Some(items) = &mut mission.items {
+            items.balloon = self
+                .visuals
+                .as_ref()
+                .and_then(|v| v.decorations.iter().find_map(|d| d.balloon_gear));
+            if Some(items.karts[0]) != self.effective_kart_item_id() {
+                return Err("story kart mismatch".into());
+            }
+        }
+        mission.prepare(&self.visuals.as_ref().ok_or("no track")?.track.graph)?;
+        self.story = Some(mission);
+        Ok(())
+    }
+
     pub fn record_to(&mut self, path: Option<PathBuf>) {
         self.export_status = path.as_ref().map(|_| "unfinished");
         self.export_path = path;
@@ -985,6 +1025,7 @@ impl Race {
             recording_allowed,
             p872_stock,
             p872_baseline,
+            story: None,
             ghost_playback,
             equipment,
             cosmetics,
@@ -1082,6 +1123,7 @@ impl Race {
             &self.cosmetics,
             track_textures,
             !self.recording_allowed,
+            self.story.as_ref().map(|m| m.track.as_str()),
             self.preparation.as_deref(),
         )
     }
@@ -1098,7 +1140,12 @@ impl Race {
     ) -> Result<NativeSession<HeadlessRaceHost>, String> {
         let visuals = self.visuals.take().ok_or("Missing race assets")?;
         let mut client = self.pack.take_client()?;
-        self.bootstrap_headless(start_slot, &visuals, &mut client)
+        let session = self.bootstrap_headless(start_slot, &visuals, &mut client);
+        if client.story_sweep {
+            client.finish_discovery();
+            self.pack.prepared = Some(client);
+        }
+        session
     }
 
     fn bootstrap_headless(
@@ -1120,6 +1167,7 @@ impl Race {
             boot.has_dynamic_track,
             boot.road_sounds,
         );
+        session.scenario_config = boot.scenario_config;
         session.begin()?;
         Ok(session)
     }
@@ -1131,13 +1179,30 @@ impl Race {
     pub fn run_headless_observed(
         mut self,
         ticks: u32,
+        observer: Option<session::Observer>,
+    ) -> Result<Summary, String> {
+        self.drive_headless(ticks, observer)
+    }
+    pub fn probe_story(mut self, ticks: u32) -> (RacePack, Result<Summary, String>) {
+        let result = self.drive_headless(ticks, None);
+        (self.pack, result)
+    }
+    fn drive_headless(
+        &mut self,
+        ticks: u32,
         mut observer: Option<session::Observer>,
     ) -> Result<Summary, String> {
         let start_slot = self.start_slot();
         let mut session = self.start_headless(start_slot)?;
         self.origin = session::Origin {
             host: "headless",
-            input_source: "script",
+            input_source: if self.story.as_ref().is_some_and(|m| m.test_drive) {
+                "storyPilot"
+            } else if self.story.as_ref().is_some_and(|m| m.test_idle) {
+                "storyIdle"
+            } else {
+                "script"
+            },
             control_used: false,
         };
         if let Some(observer) = &mut observer {
@@ -1148,15 +1213,55 @@ impl Race {
         let mut completed_ticks = 0u32;
         let mut edges = Vec::with_capacity(3);
         let mut sim_ms = 0.0;
+        let cap = self
+            .story
+            .as_ref()
+            .filter(|m| m.test_drive)
+            .map(|m| m.pilot_cap);
+        let idle = self.story.as_ref().is_some_and(|m| m.test_idle);
+        let mut pilot = story::pilot::Pilot::default();
+        let mut next_control = 0;
+        let mut next_item = 0;
+        let mut held = session::Action::default();
         for step in 0..ticks {
             edges.clear();
-            if step == 0 {
+            let now = session.last.elapsed_ms as u32;
+            if let Some(cap) = cap {
+                if now > 0 && now >= next_control {
+                    let points = session
+                        .engine
+                        .sample_ahead(
+                            session.session,
+                            story::pilot::Pilot::lookahead(session.last.speed_kmh),
+                        )
+                        .map_err(|e| e.to_string())?;
+                    let mut next = pilot.buttons(&session.last, points, cap)?;
+                    if session
+                        .story_steering
+                        .as_ref()
+                        .is_some_and(|s| s.inverted(now))
+                    {
+                        std::mem::swap(&mut next.left, &mut next.right);
+                    }
+                    let mut inputs = [InputEdge::default(); 8];
+                    edges.extend_from_slice(next.edges(held, &mut inputs));
+                    held = next;
+                    next_control = now / 100 * 100 + 100;
+                }
+            } else if !idle && step == 0 {
                 edges.push(InputEdge {
                     action: action::FORWARD,
                     down: true,
                 });
             }
-            if self.mode == RaceMode::InfiniteBoost && step % 30 == 0 {
+            let pilot_item = cap.is_some() && now > 0 && now >= next_item;
+            if pilot_item
+                || (!idle
+                    && cap.is_none()
+                    && (self.mode == RaceMode::InfiniteBoost || session.story_items_active)
+                    && step % 30 == 0)
+            {
+                next_item = now / 1000 * 1000 + 1000;
                 edges.push(InputEdge {
                     action: action::BOOST,
                     down: true,
@@ -1167,6 +1272,10 @@ impl Race {
                 });
             }
             session.advance(sim_ms, &edges)?;
+            let story_end = match self.story.as_mut() {
+                Some(m) => m.update(&mut session)?,
+                None => false,
+            };
             if let Some(observer) = &mut observer {
                 observer.advance(
                     &mut session,
@@ -1177,7 +1286,7 @@ impl Race {
             }
             completed_ticks = step + 1;
             sim_ms += f64::from(TICK_MS);
-            if session.last.finished {
+            if story_end || session.last.finished {
                 if let Some(observer) = &mut observer {
                     observer.settle(session::Settlement::new(&self, &session.last, true));
                 }
@@ -1345,6 +1454,7 @@ impl Race {
             obs.lap.saturating_sub(1).min(self.laps)
         };
         Summary {
+            story: self.story.as_ref().map(|m| m.report.clone()),
             recording: self.export_status,
             origin: self.origin,
             outcome,
@@ -1370,7 +1480,12 @@ impl Race {
             distance: obs.continuous_distance,
             speed: self.speed.as_str().to_owned(),
             era: self.era,
-            mode: self.mode.as_str().to_owned(),
+            mode: if self.story.is_some() {
+                "story"
+            } else {
+                self.mode.as_str()
+            }
+            .to_owned(),
             ghost: self.ghost.mode.clone(),
             ghost_status: self.ghost.status.clone(),
             physics_source: if self.p872_baseline {
@@ -1506,6 +1621,7 @@ mod tests {
     #[test]
     fn cli_summary_serializes_best_time_new_record_and_loadout_metadata() {
         let summary = Summary {
+            story: None,
             recording: None,
             origin: Default::default(),
             outcome: Outcome::Finished,

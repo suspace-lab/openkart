@@ -255,6 +255,7 @@ pub(super) fn scan(
         Some(&directories),
         true,
         None,
+        None,
     )?;
     if !boot.spawn_position.iter().all(|v| v.is_finite()) {
         track.issue("start", "invalid assembled spawn position");
@@ -268,9 +269,10 @@ pub(super) fn scan(
                     || !item.models.iter().any(|(phase, model)| {
                         *phase == 1 && model.path == "item/mine/item01_abyss.1s"
                     })
-                    || !item.affect.as_ref().is_some_and(|(model, _)| {
-                        model.path == "item/mine/fired02_abyss.1s"
-                    })
+                    || !item
+                        .affect
+                        .as_ref()
+                        .is_some_and(|(model, _)| model.path == "item/mine/fired02_abyss.1s")
             }))
     {
         return Err("abyss_I02 did not assemble the seven authored hidden mines".into());

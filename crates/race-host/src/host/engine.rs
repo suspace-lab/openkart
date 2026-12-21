@@ -94,6 +94,34 @@ macro_rules! race_engine {
 }
 
 race_engine! {
+    fn ghost_owner_create(&mut self, words: &[f64]) -> Result<u32, RuntimeError>;
+    fn ghost_owner_sample(&mut self, owner: u32, time: f64) -> Result<(), RuntimeError>;
+    fn story_route_drop(&mut self, pose: u32, route: u32) -> Result<(), RuntimeError>;
+    fn ghost_route_owner_create(
+        &mut self,
+        session: u32,
+        surfaces: &[String],
+    ) -> Result<u32, RuntimeError>;
+    fn ghost_route_owner_seed(
+        &mut self,
+        route: u32,
+        pos: [f64; 3],
+        pose: u32,
+    ) -> Result<(), RuntimeError>;
+    fn ghost_route_owner_sample(&mut self, route: u32, time: f64)
+        -> Result<[f64; 9], RuntimeError>;
+    fn story_local_item(
+        &mut self,
+        session: u32,
+        race: u32,
+        kind: &str,
+        velocity: [f64; 3],
+        duration: f64,
+    ) -> Result<(), RuntimeError>;
+    fn driving_events(&mut self, session: u32) -> Result<(bool, u32), RuntimeError>;
+    fn story_fleet_create(&mut self, source: &str, routes: &[f64]) -> Result<u32, RuntimeError>;
+    fn story_fleet_command(&mut self, id: u32, cmd: &str) -> Result<String, RuntimeError>;
+    fn story_fleet_drop(&mut self, id: u32) -> Result<(), RuntimeError>;
     fn simulation_begin(&mut self) -> Result<u32, RuntimeError>;
     fn simulation_end(&mut self, session: u32) -> Result<(), RuntimeError>;
     fn simulation_batch(

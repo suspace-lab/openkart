@@ -312,6 +312,9 @@ impl Kart {
             return 0;
         }
         self.remove_first_slot();
+        self.apply_booster(team, animal, None)
+    }
+    pub(super) fn apply_booster(&mut self, team: bool, animal: bool, duration: Option<f64>) -> u32 {
         let duration = max(
             0.0,
             if animal {
@@ -319,7 +322,7 @@ impl Kart {
             } else if team {
                 self.values[kart_word::TEAM_BOOSTER_TIME]
             } else {
-                self.values[kart_word::NORMAL_BOOSTER_TIME]
+                duration.unwrap_or(self.values[kart_word::NORMAL_BOOSTER_TIME])
             }
             .trunc(),
         );
