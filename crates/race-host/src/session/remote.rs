@@ -253,6 +253,14 @@ fn link<T: Send + 'static>(
     let (tx, inbox) = mpsc::sync_channel(capacity);
     let writer = signals.clone();
     let token = launch_id.clone();
+    // The first frame is the connection handshake. Write it before returning
+    // from connect so a fast session failure cannot exit before this detached
+    // writer thread gets scheduled.
+    let hello = json!({"type":"hello","maxLineBytes":MAX_LINE,
+        "schema":schema,"launchId":&launch_id});
+    let mut bytes = serde_json::to_vec(&hello).unwrap();
+    bytes.push(b'\n');
+    out.write_all(&bytes)?;
     thread::Builder::new()
         .name(format!("{schema}-write"))
         .spawn(move || {
@@ -267,11 +275,6 @@ fn link<T: Send + 'static>(
                 }
             }
         })?;
-    send(
-        &replies,
-        &signals,
-        json!({"type":"hello","maxLineBytes":MAX_LINE}),
-    );
     let reply = replies.clone();
     thread::Builder::new()
         .name(format!("{schema}-read"))
