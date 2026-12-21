@@ -275,9 +275,9 @@ impl BevyRenderer {
                 .world_mut()
                 .resource_mut::<DrawState>()
                 .view = None;
-            // No graph was encoded and no publication receipt is accepted. The
-            // acquired surface drops unpresented; existing Port finish still
-            // releases its frame, so the caller can retry from producer edges.
+            // The graph may have recorded accepted buffer prefixes. Drop the
+            // surface unpresented and withhold the receipt. Port::finish still
+            // releases the frame so the caller can retry from producer edges.
             return Err(RuntimeError::message(error));
         }
         if let Some(error) = app

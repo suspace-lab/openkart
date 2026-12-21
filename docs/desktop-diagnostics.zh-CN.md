@@ -2,6 +2,8 @@
 
 [前次桌面基线](desktop-driving.zh-CN.md) · [复测程序](../tools/desktop/replay.py) · [探针](../tools/desktop/diagnose.py)
 
+Apple M5 的实机结论和剩余风险见 [Metal 专项](desktop-metal.zh-CN.md)。
+
 ## 结论
 
 在 abyss_I01 上复现了模拟段变慢，但换顺序复测时差值会反转。重构前也有偶发卡顿。两种现象的主要耗时落在不同地方，目前无法将它们归因于重构，也不能排除小幅退化。此次只增加诊断工具，保留原有运行路径和对外接口。

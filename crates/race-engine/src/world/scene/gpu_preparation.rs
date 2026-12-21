@@ -42,6 +42,8 @@ struct EmptyViewColumns {
     toon_tints: AssetColumns<[f32; 4]>,
 }
 struct RenderPacket {
+    #[cfg(target_os = "macos")]
+    panel_keys: std::collections::BTreeSet<[u32; 14]>,
     depth16: bool,
     assets: SceneAssets,
     view: ViewPacket,
@@ -78,6 +80,8 @@ impl Default for RenderPacket {
         let materials = empty.materials.clone();
         let draws = empty.draws.clone();
         Self {
+            #[cfg(target_os = "macos")]
+            panel_keys: Default::default(),
             assets: SceneAssets::default(),
             view,
             empty,
@@ -100,6 +104,22 @@ impl Default for RenderPacket {
     }
 }
 impl RenderPacket {
+    #[cfg(target_os = "macos")]
+    fn add_panel_pipelines(&mut self, panel: &SceneInstance) {
+        if panel.role != super::ViewRole::HudScene || panel.gpu_skin || panel.drift_pbr.is_some() {
+            return;
+        }
+        for draw in panel.draws.iter() {
+            if let Some(mat) = panel.materials.get(draw.material) {
+                self.panel_keys.extend(crate::world_gpu::panel_keys(
+                    &mat.values,
+                    panel.specialize_shaders,
+                    panel.depth16,
+                ));
+            }
+        }
+    }
+
     fn capture(
         &mut self,
         assets: &SceneAssets,
@@ -202,6 +222,8 @@ impl RenderPacket {
             self.diagnostic_snapshot = false;
         }
         self.assets.textures.clear();
+        #[cfg(target_os = "macos")]
+        self.panel_keys.clear();
         self.assets.geometry_leases.clear();
         self.geometries.clear();
         self.materials = self.empty.materials.clone();
@@ -352,6 +374,7 @@ pub(crate) fn extract(
             &ViewPacket,
         )>,
     >,
+    #[cfg(target_os = "macos")] panels: Extract<Option<Res<crate::panel_scene::Panels>>>,
     render_views: Query<(&MainEntity, Option<&crate::world_gpu::GpuWorld>)>,
     publications: Extract<Res<crate::gpu_publication::Queue>>,
     handles: Extract<Res<Handles>>,
@@ -383,7 +406,7 @@ pub(crate) fn extract(
         let Some(&entity) = handles.models.get(&view) else {
             continue;
         };
-        let Ok((_, render_entity, assets, instance, packet)) = model_rows.get(entity) else {
+        let Ok((_model, render_entity, assets, instance, packet)) = model_rows.get(entity) else {
             extracted.failure = Some("Native view is missing its Bevy render entity");
             break;
         };
@@ -418,6 +441,35 @@ pub(crate) fn extract(
                 gpu.required_domains(state.gpu_generation, token, publication)
             });
             snapshot.capture(assets, instance, packet, required);
+            // HUD portraits also set race_enabled. Only a cold, drawn race
+            // world should pin hidden dashboard pipelines for its session.
+            #[cfg(target_os = "macos")]
+            if gpu.is_none()
+                && requested_phases != 0
+                && instance.race_enabled
+                && instance.role == super::ViewRole::World
+            {
+                if let Some(panels) = panels.as_deref() {
+                    for id in panels.views(_model.session) {
+                        // Already selected panels prepare their own keys.
+                        if selected
+                            .binary_search_by_key(&id, |&(view, _)| view)
+                            .is_ok()
+                        {
+                            continue;
+                        }
+                        let Some(&entity) = handles.models.get(&id) else {
+                            continue;
+                        };
+                        let Ok((owner, _, _, panel, _)) = model_rows.get(entity) else {
+                            continue;
+                        };
+                        if owner.session == _model.session {
+                            snapshot.add_panel_pipelines(panel);
+                        }
+                    }
+                }
+            }
             extracted.captures = extracted.captures.wrapping_add(1);
             Some(snapshot)
         };
@@ -518,6 +570,13 @@ pub(crate) fn prepare(
     #[cfg(feature = "diagnostics")]
     let _trace = crate::diagnostics::span(13);
     extracted.preparations = extracted.preparations.wrapping_add(1);
+    #[cfg(target_os = "macos")]
+    state
+        .scene_assets
+        .uploads
+        .get_mut()
+        .unwrap()
+        .begin_prepare();
     if extracted.generation != state.gpu_generation {
         extracted.failure = Some("Stale extracted GPU generation");
         extracted.release_pending();
@@ -546,13 +605,27 @@ pub(crate) fn prepare(
                     .map_err(|_| "Native prepared view is missing"),
                 Some(packet) => {
                     let scene = packet.scene();
+                    let update = |gpu: &mut crate::world_gpu::GpuWorld,
+                                  _state: &mut crate::DrawState| {
+                        gpu.update(
+                            &scene,
+                            &queue,
+                            generation,
+                            view.publication,
+                            #[cfg(target_os = "macos")]
+                            (
+                                device.wgpu_device(),
+                                _state.scene_assets.uploads.get_mut().unwrap(),
+                            ),
+                        )
+                        .map(|()| gpu.prepare_phases(work.requested_phases))
+                    };
                     match render_views.get_mut(view.render) {
                         Ok(mut gpu)
                             if gpu.resource_generation == view.token.resource_generation
                                 && gpu.gpu_generation == generation =>
                         {
-                            gpu.update(&scene, &queue, generation, view.publication)
-                                .map(|()| gpu.prepare_phases(work.requested_phases))
+                            update(&mut gpu, &mut state)
                         }
                         _ => crate::world_gpu::GpuWorld::new(
                             view.view,
@@ -562,14 +635,14 @@ pub(crate) fn prepare(
                             generation,
                             &mut state.scene_assets,
                             &mut preparation,
+                            #[cfg(target_os = "macos")]
+                            &packet.panel_keys,
                             (view.main, view.render),
                         )
                         .and_then(|mut gpu| {
                             // Keep the resident owner even if its first update fails.
                             // Its unchanged token makes the next attempt retry.
-                            let result = gpu
-                                .update(&scene, &queue, generation, view.publication)
-                                .map(|()| gpu.prepare_phases(work.requested_phases));
+                            let result = update(&mut gpu, &mut state);
                             commands.entity(view.render).insert(gpu);
                             result
                         }),
@@ -906,8 +979,7 @@ mod tests {
         view.uniforms[1] = 11.0;
         assert_eq!(view.uniforms.identity(), leased);
     }
-    #[test]
-    fn material_and_draw_descriptors_are_short_leases_with_exact_writer_isolation() {
+    fn scene_with_one_draw() -> SceneInstance {
         let mut instance = SceneInstance::default();
         instance.materials.push(Material {
             values: [-0.; 32],
@@ -928,6 +1000,34 @@ mod tests {
             display_space_effect: false,
             hud_marker: None,
         });
+        instance
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn panel_warmup_only_pins_referenced_static_hud_materials_until_release() {
+        let mut panel = scene_with_one_draw();
+        let mut packet = RenderPacket::default();
+        packet.add_panel_pipelines(&panel);
+        assert!(packet.panel_keys.is_empty());
+        panel.role = crate::world_scene::ViewRole::HudScene;
+        panel.gpu_skin = true;
+        packet.add_panel_pipelines(&panel);
+        assert!(packet.panel_keys.is_empty());
+        panel.gpu_skin = false;
+        panel.materials.push(Material {
+            values: [1.; 32],
+            coating: None,
+        });
+        packet.add_panel_pipelines(&panel);
+        assert_eq!(packet.panel_keys.len(), 4);
+        packet.release();
+        assert!(packet.panel_keys.is_empty());
+    }
+
+    #[test]
+    fn material_and_draw_descriptors_are_short_leases_with_exact_writer_isolation() {
+        let mut instance = scene_with_one_draw();
         let mut packet = RenderPacket::default();
         let assets = SceneAssets::default();
         let view = ViewPacket::default();

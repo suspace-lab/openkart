@@ -1,6 +1,6 @@
 //! The production scene and surface copies have one submission owner: Bevy's
-//! RenderGraph runner. This module observes that execution; it never submits a
-//! command buffer, uploads a scene, or acknowledges a producer publication.
+//! RenderGraph runner. This node records prepared uploads and draws but never
+//! submits a command buffer or acknowledges a producer publication.
 use bevy::{
     prelude::*,
     render::{
@@ -204,6 +204,15 @@ impl Node for NativeSceneNode {
         world: &'w World,
     ) -> Result<(), NodeRunError> {
         let state = world.resource::<crate::DrawState>();
+        // Prepare accepts each recorded prefix independently. Drain it before
+        // any early return, including surface-less updates and rejected views.
+        #[cfg(target_os = "macos")]
+        state
+            .scene_assets
+            .uploads
+            .lock()
+            .unwrap()
+            .encode(context.command_encoder());
         let Some(surface) = state.view.as_ref() else {
             return Ok(());
         };

@@ -1,6 +1,6 @@
 //! Play1S state and camera; the existing M2 scene and Port consume every frame.
-use crate::{RuntimeError, RuntimeErrorExt};
 use crate::{actor_math::f, world_scene};
+use crate::{RuntimeError, RuntimeErrorExt};
 use bevy::prelude::*;
 use openkart_simulation::app_runtime as core;
 use serde::Deserialize;
@@ -88,6 +88,14 @@ struct Panel {
 }
 #[derive(Resource, Default)]
 pub struct Panels(BTreeMap<u32, Panel>);
+#[cfg(target_os = "macos")]
+impl Panels {
+    pub(crate) fn views(&self, session: u32) -> impl Iterator<Item = u32> + '_ {
+        self.0
+            .iter()
+            .filter_map(move |(&id, panel)| (panel.session == session).then_some(id))
+    }
+}
 pub fn stats(world: &World) -> serde_json::Value {
     let panels = world.get_resource::<Panels>();
     serde_json::json!({"panels":panels.map_or(0,|v|v.0.len()),"projectionOverrides":panels.map_or(0,|v|v.0.values().filter(|p|p.config.projection.is_some()).count())})

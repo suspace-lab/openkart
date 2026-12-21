@@ -152,7 +152,7 @@ impl AcceptedBank {
 }
 
 pub(super) struct ParameterUploadStats {
-    /// Actual queue-write bytes, including any unchanged gaps and row padding.
+    /// Actual upload bytes, including any unchanged gaps and row padding.
     #[cfg(feature = "diagnostics")]
     pub uploaded_bytes: [usize; 3],
 }
@@ -223,10 +223,11 @@ impl UniformBanks {
         &self.group
     }
     /// Invoke only after the original full row expansion and ordered geometry
-    /// validation succeeded. Mapping publication follows all queue writes.
+    /// validation succeeded. Mapping publication follows all ordered uploads.
     pub(super) fn stage_and_upload(
         &mut self,
-        queue: &wgpu::Queue,
+        #[cfg(not(target_os = "macos"))] queue: &wgpu::Queue,
+        #[cfg(target_os = "macos")] queue: &mut super::uploads::Writer<'_>,
         expanded_rows: &[f32],
         unchanged: bool,
     ) -> Result<ParameterUploadStats, &'static str> {

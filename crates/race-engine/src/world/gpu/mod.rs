@@ -74,6 +74,8 @@ mod draw_batches;
 pub(crate) mod drift_pbr;
 mod fog_capability;
 mod parameters;
+#[cfg(target_os = "macos")]
+pub(crate) mod uploads;
 use asset_leases::{DeviceAssets, ImageBindings, LayoutKey, Layouts, PipelineLease};
 
 struct GpuSkin {
@@ -143,6 +145,8 @@ pub struct ResourceArena {
     standard_meshes: StaticMeshAssets,
     generation: Option<u64>,
     assets: DeviceAssets,
+    #[cfg(target_os = "macos")]
+    pub(crate) uploads: Mutex<uploads::Uploads>,
 }
 impl ResourceArena {
     pub(crate) fn collect_unused(
@@ -389,6 +393,8 @@ pub struct GpuWorld {
     geometry_uploads: UploadCache,
     initial_geometry: Option<Token>,
     pipelines: Vec<Arc<PipelineLease>>,
+    #[cfg(target_os = "macos")]
+    _panel_leases: Vec<Arc<PipelineLease>>,
     pipeline_fog_modes: Vec<Option<u32>>,
     variants: usize,
     fog_variants: usize,
@@ -408,6 +414,58 @@ pub struct GpuWorld {
     pub compressed: u32,
     pub fallback: u32,
 }
+fn material_key(
+    values: &[f64; 32],
+    specialize: bool,
+    flip: u32,
+    skin: u32,
+    oriented: u32,
+    fog: Option<u32>,
+    depth16: bool,
+) -> [u32; 14] {
+    [
+        values[20] as u32,
+        values[21] as u32,
+        values[22] as u32,
+        values[23] as u32,
+        values[24] as u32,
+        values[25] as u32,
+        flip,
+        skin,
+        oriented,
+        if specialize {
+            shader_kind(values[26])
+        } else {
+            u32::MAX
+        },
+        if specialize {
+            (values[4] != 0. && values[5] != 8.) as u32
+        } else {
+            u32::MAX
+        },
+        values[31] as u32,
+        fog.unwrap_or(u32::MAX),
+        u32::from(depth16),
+    ]
+}
+
+// Play1S dashboard panels use static geometry. Request only their base
+// variants, using the very same keys as the eventual first visible frame.
+#[cfg(target_os = "macos")]
+pub(crate) fn panel_keys(values: &[f64; 32], specialize: bool, depth16: bool) -> [[u32; 14]; 4] {
+    std::array::from_fn(|i| {
+        material_key(
+            values,
+            specialize,
+            i as u32 / 2,
+            0,
+            i as u32 % 2,
+            None,
+            depth16,
+        )
+    })
+}
+
 fn material_pipelines_for_depth(
     key: [u32; 14],
     kind: f64,
@@ -720,6 +778,7 @@ impl GpuWorld {
         gpu_generation: u64,
         arena: &mut ResourceArena,
         context: &mut PreparationContext<'_>,
+        #[cfg(target_os = "macos")] panel_keys: &std::collections::BTreeSet<[u32; 14]>,
         (main_entity, render_entity): (bevy::prelude::Entity, bevy::prelude::Entity),
     ) -> Result<Self, &'static str> {
         crate::scene_budget::draw_growth(model.instance.draws.len(), 0)?;
@@ -930,34 +989,19 @@ impl GpuWorld {
                     for fog_profile in 0..fog_variants {
                         #[cfg(feature = "perf-timing")]
                         let started = std::time::Instant::now();
-                        let key = [
-                            mat.values[20] as u32,
-                            mat.values[21] as u32,
-                            mat.values[22] as u32,
-                            mat.values[23] as u32,
-                            mat.values[24] as u32,
-                            mat.values[25] as u32,
+                        let key = material_key(
+                            &mat.values,
+                            model.instance.specialize_shaders,
                             flip,
                             (gpu % base_variants) as u32,
                             (gpu / base_variants) as u32,
-                            if model.instance.specialize_shaders {
-                                shader_kind(mat.values[26])
-                            } else {
-                                u32::MAX
-                            },
-                            if model.instance.specialize_shaders {
-                                (mat.values[4] != 0. && mat.values[5] != 8.) as u32
-                            } else {
-                                u32::MAX
-                            },
-                            mat.values[31] as u32,
                             if fog_profile == 1 {
-                                material_fog_modes[material_index].unwrap_or(u32::MAX)
+                                material_fog_modes[material_index]
                             } else {
-                                u32::MAX
+                                None
                             },
-                            u32::from(model.instance.depth16),
-                        ];
+                            model.instance.depth16,
+                        );
                         #[cfg(feature = "perf-timing")]
                         let key_ns = started.elapsed().as_nanos();
                         material_pipelines.push(material_pipelines_for_depth(
@@ -989,6 +1033,18 @@ impl GpuWorld {
                 }
             }
         }
+        // The asset index is weak. Pin panel pipelines for this race and
+        // device generation, without adding draws or binding any textures.
+        #[cfg(target_os = "macos")]
+        let panel_leases = panel_keys
+            .iter()
+            .filter(|key| !keys.contains_key(*key))
+            .map(|key| {
+                arena
+                    .assets
+                    .pipeline(context, &layouts, *key, gpu_generation)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         let drift_display = if drift_ext.is_some() {
             model
                 .instance
@@ -1184,6 +1240,8 @@ impl GpuWorld {
                 .collect(),
             white,
             _layouts: layouts,
+            #[cfg(target_os = "macos")]
+            _panel_leases: panel_leases,
             viewport_identity,
             parameters,
             uniform_values: Vec::new(),
@@ -1269,7 +1327,16 @@ impl GpuWorld {
         queue: &wgpu::Queue,
         gpu_generation: u64,
         publication: Option<Publication>,
+        #[cfg(target_os = "macos")] staging: (&wgpu::Device, &mut uploads::Uploads),
     ) -> Result<(), &'static str> {
+        #[cfg(target_os = "macos")]
+        let writes = &mut uploads::Writer {
+            device: staging.0,
+            queue,
+            uploads: staging.1,
+        };
+        #[cfg(not(target_os = "macos"))]
+        let writes = queue;
         let token = Token {
             revision: model.view.revision,
             resource_generation: model.view.resource_generation,
@@ -1558,7 +1625,7 @@ impl GpuWorld {
                         let vertices = bytemuck::cast_slice(&self.vertex_scratch);
                         let write = !self.geometry_uploads.matches(i, 1, vertices, target.size());
                         if write {
-                            queue.write_buffer(target, 0, vertices);
+                            writes.write_buffer(target, 0, vertices);
                             self.geometry_uploads.accept(i, 1, vertices, target.size());
                         }
                         self.geometry_uploads
@@ -1583,7 +1650,7 @@ impl GpuWorld {
                         target.size(),
                     ) && !self.geometry_uploads.matches(i, 2, indices, target.size());
                     if write {
-                        queue.write_buffer(target, 0, indices);
+                        writes.write_buffer(target, 0, indices);
                         self.geometry_uploads.accept(i, 2, indices, target.size());
                     }
                     self.geometry_uploads.accept_revision(
@@ -1615,7 +1682,7 @@ impl GpuWorld {
                                 .geometry_uploads
                                 .matches(i, 3, palette, skin.palette.size());
                         if write {
-                            queue.write_buffer(&skin.palette, 0, palette);
+                            writes.write_buffer(&skin.palette, 0, palette);
                             self.geometry_uploads
                                 .accept(i, 3, palette, skin.palette.size());
                         }
@@ -1661,7 +1728,7 @@ impl GpuWorld {
             // Exact equality includes row count and a successful prior upload.
             // The draw-to-slot mapping and fog selection still publish below.
             let uploaded = self.parameters.stage_and_upload(
-                queue,
+                writes,
                 &self.uniform_values,
                 was_current && changed.is_none(),
             )?;
@@ -2033,6 +2100,26 @@ impl GpuWorld {
 #[cfg(test)]
 mod ownership_tests {
     use super::*;
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn panel_warmup_covers_both_orientations_and_windings_without_skin_or_fog() {
+        let mut material = [0.; 32];
+        material[4] = 1.;
+        material[20..27].copy_from_slice(&[1., 2., 3., 4., 5., 6., 2.]);
+        material[31] = 11.;
+        let keys = panel_keys(&material, true, false);
+        for (key, (flip, oriented)) in keys.into_iter().zip([(0, 0), (0, 1), (1, 0), (1, 1)]) {
+            assert_eq!(
+                key,
+                [1, 2, 3, 4, 5, 6, flip, 0, oriented, 2, 1, 11, u32::MAX, 0]
+            );
+        }
+        assert_eq!(
+            &panel_keys(&material, false, true)[0][9..],
+            &[u32::MAX, u32::MAX, 11, u32::MAX, 1]
+        );
+    }
+
     #[test]
     fn image_bindings_include_only_the_environment_the_shader_consumes() {
         let mut material = crate::world_scene::Material {

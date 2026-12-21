@@ -109,7 +109,13 @@ impl RenderPlan {
             7 => (DepthCopy, Some(row[2]), Some(row[1]), Unused, Preserve),
             10 | 13 | 23 => (Effect, Some(row[1]), Some(row[1]), Preserve, Unused),
             11 => (Hud, Some(row[1]), None, Preserve, Preserve),
-            12 => (Ui, Some(row[1]), None, Preserve, if row[8] == 0 { Unused } else { Preserve }),
+            12 => (
+                Ui,
+                Some(row[1]),
+                None,
+                Preserve,
+                if row[8] == 0 { Unused } else { Preserve },
+            ),
             _ => (Access::None, None, None, Unused, Unused),
         };
         self.steps.push(AttachmentStep {
@@ -240,7 +246,12 @@ impl RenderPlan {
         let mut covering_world = None;
         for index in (0..self.steps.len()).rev() {
             let step = &self.steps[index];
-            if rows[index][0] == 6
+            // Desktop D16 worlds also fully replace the destination: color
+            // is cleared and the D32 resolve writes every pixel (Always), or
+            // the next full depth clear makes that resolve unobservable.
+            if (rows[index][0] == 6
+                || (cfg!(not(target_arch = "wasm32"))
+                    && rows[index][0] == WORLD_WITH_DEPTH_RESOLVE))
                 && matches!(rows[index][3], 0 | 1 | 3 | 4)
                 && step.access == Access::World
                 && step.color == Load::Clear
@@ -297,6 +308,35 @@ impl RenderPlan {
     pub fn raster_depth(&self, row: usize) -> bool {
         self.raster_depth[row]
     }
+    /// A scoped clear is a raster draw and must keep its scissor. Only an
+    /// adjacent, full depth-only clear can become the HUD pass's load op.
+    pub fn clears_hud_depth(&self, row: usize) -> bool {
+        let clear = &self.steps[row];
+        clear.access == Access::Clear
+            && clear.color == Load::Unused
+            && clear.depth == Load::Clear
+            && self
+                .steps
+                .get(row + 1)
+                .is_some_and(|next| next.access == Access::Hud && next.target == clear.target)
+    }
+
+    /// D16 is still rendered and stored. Only skip its fullscreen D32
+    /// conversion if the same owner clears D32 before any potential reader.
+    /// FXAA, SMAA and boost blur consume color alone.
+    pub fn depth_overwritten(&self, world: usize) -> bool {
+        let target = self.steps[world].target;
+        for step in &self.steps[world + 1..] {
+            if step.target != target {
+                return false;
+            }
+            if step.access != Access::Effect || step.depth != Load::Unused {
+                return step.access == Access::Clear && step.depth == Load::Clear;
+            }
+        }
+        false
+    }
+
     pub fn clear_elided(&self, row: usize) -> bool {
         self.clear_elisions.get(row).copied().unwrap_or(false)
     }
@@ -446,6 +486,52 @@ mod tests {
         plan.seal(rows, |id| id);
         plan
     }
+    #[test]
+    fn only_adjacent_full_depth_only_clear_can_fold_into_same_hud_target() {
+        let hud = row(11, 7, 12, 0);
+        let clear = row(0, 7, 2, 0);
+        assert!(sealed(&[clear, hud], 7).clears_hud_depth(0));
+        assert!(!sealed(&[clear], 7).clears_hud_depth(0));
+        assert!(!sealed(&[clear, row(10, 7, 0, 0), hud], 7).clears_hud_depth(0));
+        for other in [
+            row(0, 8, 2, 0),
+            row(0, 7, 1, 0),
+            row(0, 7, 3, 0),
+            row(1, 7, 2, 0),
+        ] {
+            assert!(!sealed(&[other, hud], 7).clears_hud_depth(0));
+        }
+    }
+    #[test]
+    fn full_depth_clear_kills_only_unobserved_resolves() {
+        let world = row(WORLD_WITH_DEPTH_RESOLVE, 7, 11, 0);
+        let clear = row(0, 7, 2, 0);
+        let rows = [
+            row(0, 7, 3, 0),
+            world,
+            row(13, 7, 11, 0),
+            row(23, 7, 0, 0),
+            clear,
+        ];
+        let plan = sealed(&rows, 7);
+        assert_eq!(plan.clear_elided(0), cfg!(not(target_arch = "wasm32")));
+        assert!(plan.depth_overwritten(1));
+        assert!(!plan.clear_elided(4));
+        assert!(!sealed(&[world], 7).depth_overwritten(0));
+        assert!(!sealed(&[world, row(0, 8, 2, 0)], 7).depth_overwritten(0));
+        assert!(!sealed(&[world, row(0, 7, 1, 0)], 7).depth_overwritten(0));
+        for barrier in [
+            row(6, 7, 11, 2),
+            row(7, 7, 8, 0),
+            row(11, 7, 12, 0),
+            row(1, 7, 0, 0),
+            row(12, 7, 8, 0),
+            row(23, 8, 0, 0),
+        ] {
+            assert!(!sealed(&[world, barrier, clear], 7).depth_overwritten(0));
+        }
+    }
+
     #[test]
     fn pure_color_clear_and_semantic_ui_never_claim_depth() {
         let rows = [row(0, 4, 1, 0), row(12, 4, 8, 2)];

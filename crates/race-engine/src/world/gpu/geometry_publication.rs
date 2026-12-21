@@ -82,7 +82,7 @@ impl UploadCache {
         }
         hit
     }
-    /// Commit only after the original queue write returned or the exact-byte
+    /// Commit only after the ordered upload was recorded or the exact-byte
     /// fallback proved equality with that accepted prefix. There is no pending
     /// revision acceptance before a write or after a rejected later geometry.
     pub(super) fn accept_revision(
@@ -128,7 +128,7 @@ impl UploadCache {
         }
         hit
     }
-    /// Call only after the original queue write returned. A later geometry
+    /// Call only after the ordered upload was recorded. A later geometry
     /// rejection does not undo an earlier accepted GPU-prefix write.
     pub(super) fn accept(&mut self, geometry: usize, kind: u8, input: &[u8], capacity: u64) {
         // A zero-byte queue write cannot change any previous GPU prefix.

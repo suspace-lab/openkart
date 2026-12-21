@@ -33,6 +33,13 @@ impl Port {
                 i += 1;
                 continue;
             }
+            // HDR portraits may run additional passes before drawing.
+            let clear_hud = cfg!(not(target_arch = "wasm32"))
+                && f.plan.clears_hud_depth(i)
+                && scene(f.commands[i + 1][2]).drift_ext.is_none();
+            if clear_hud {
+                i += 1;
+            }
             let r = f.commands[i];
             let attachment = f.plan.step(i);
             if r[0] == 12 {
@@ -135,7 +142,11 @@ impl Port {
                         depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                             view: image.depth.as_ref().unwrap(),
                             depth_ops: Some(wgpu::Operations {
-                                load: wgpu::LoadOp::Load,
+                                load: if clear_hud {
+                                    wgpu::LoadOp::Clear(1.)
+                                } else {
+                                    wgpu::LoadOp::Load
+                                },
                                 store: wgpu::StoreOp::Store,
                             }),
                             stencil_ops: None,
@@ -335,7 +346,9 @@ impl Port {
                         executed.special += 1;
                     }
                 }
-                if let Some(depth) = depth {
+                if let Some(depth) =
+                    depth.filter(|_| cfg!(target_arch = "wasm32") || !f.plan.depth_overwritten(i))
+                {
                     // The direct world shader already oriented both attachments.
                     self.copy_depth(encoder, image, &depth.resolve_group, false);
                     executed.special += 1;
