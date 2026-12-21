@@ -1,6 +1,8 @@
 # OpenKart P00 后架构与性能审计
 
-审计基线为 [9551337](https://github.com/suspace-lab/openkart/tree/9551337)，分支 refactor/p00-host。范围包括构建依赖、会话与事件、赛道场景、训练、桌面和第三方接口。本次没有修改项目代码。下文的优先级是审计建议，未调整正式路线图。
+审计基线为 `9551337`，分支 refactor/p00-host。范围包括构建依赖、会话与事件、赛道场景、训练、桌面和第三方接口。本次没有修改项目代码。下文的优先级是审计建议，未调整正式路线图。
+
+以下结论记录审计时的行为。代码链接指向当前分支，历史实现可用 `git show 9551337:仓库内路径` 查看。后续改动见 [P0 复测](p0-results.zh-CN.md)。
 
 ## 结论
 
@@ -26,12 +28,12 @@
 | race-core | 继续拥有输入、帧版本、事件签收和场景编译。把重试和失败语义在这里定义清楚 |
 | race-engine | 生命周期与无头世界共用，desktop 增加视图和 GPU。层级计算仍包含朝向相机、裁剪和动画回调，需要先证明哪些节点影响道路或事件，才能省略计算 |
 | race-host | 负责准入、加载、会话、输入和观测。将数据读取、提交确认、画面发布区分为可诊断的步骤 |
-| runtime、renderer | [runtime](https://github.com/suspace-lab/openkart/blob/9551337d897b24831ccd57c91141cbf23c484e92/crates/runtime/src/lib.rs) 和 [renderer](https://github.com/suspace-lab/openkart/blob/9551337d897b24831ccd57c91141cbf23c484e92/crates/renderer/src/lib.rs) 均使用通配重新导出。保留旧路径并建立公开符号快照，新增符号经审查后再承诺稳定 |
+| runtime、renderer | [runtime](../crates/runtime/src/lib.rs) 和 [renderer](../crates/renderer/src/lib.rs) 均使用通配重新导出。保留旧路径并建立公开符号快照，新增符号经审查后再承诺稳定 |
 | rl、rl-ffi | 保留同一套推进逻辑。快照能力、并行策略和观察频率分开说明。批量训练需要明确错误后的恢复边界 |
 
-[RaceEngine](https://github.com/suspace-lab/openkart/blob/9551337d897b24831ccd57c91141cbf23c484e92/crates/race-host/src/host/engine.rs#L57) 的 21 个方法中有 13 个签名使用 f64。真正的维护负担在于操作号、数组位置和返回布局必须成对理解。例如 [宿主](https://github.com/suspace-lab/openkart/blob/9551337d897b24831ccd57c91141cbf23c484e92/crates/race-host/src/host/session.rs#L411) 发送 36 个数和操作号 8，[引擎](https://github.com/suspace-lab/openkart/blob/9551337d897b24831ccd57c91141cbf23c484e92/crates/race-engine/src/asset/core_scene/mod.rs#L396) 接受 20、36 或 40 个数。建议先为场景更新增加内部具名参数和唯一编解码器，保留旧入口。不要直接给公开 trait 增加第三方必须实现的方法。
+[RaceEngine](../crates/race-host/src/host/engine.rs) 的 21 个方法中有 13 个签名使用 f64。真正的维护负担在于操作号、数组位置和返回布局必须成对理解。例如 [宿主](../crates/race-host/src/host/session.rs) 发送 36 个数和操作号 8，[引擎](../crates/race-engine/src/asset/core_scene/mod.rs) 接受 20、36 或 40 个数。建议先为场景更新增加内部具名参数和唯一编解码器，保留旧入口。不要直接给公开 trait 增加第三方必须实现的方法。
 
-[模式表](https://github.com/suspace-lab/openkart/blob/9551337d897b24831ccd57c91141cbf23c484e92/crates/race-host/src/options.rs#L434) 当前只接通计时与无限加速。已有规则代码不代表第三方可以注册新玩法。近期先承诺经过测试的控制输入、观测、训练和错误语义。自定义赛道、车型、规则注册仍需用最小第三方示例验证。现有[类型测试](https://github.com/suspace-lab/openkart/blob/9551337d897b24831ccd57c91141cbf23c484e92/crates/runtime/tests/public_types.rs)覆盖部分类型等价关系，无法发现所有方法删除、字段改名或错误语义变化。
+[模式表](../crates/race-host/src/options.rs) 当前只接通计时与无限加速。已有规则代码不代表第三方可以注册新玩法。近期先承诺经过测试的控制输入、观测、训练和错误语义。自定义赛道、车型、规则注册仍需用最小第三方示例验证。现有[类型测试](../crates/runtime/tests/public_types.rs)覆盖部分类型等价关系，无法发现所有方法删除、字段改名或错误语义变化。
 
 ### 会话会隐藏真实错误
 
@@ -44,7 +46,7 @@
 | race_frame_acknowledge 返回错误或 Ok(false) | 两组均无上层错误，调用方不能判断本次签收结果 |
 | race_engine_present 返回错误 | 模拟版本到 400，呈现版本一直为 0。这里测的是版本提交，没有模拟显卡故障 |
 
-原因见 [read_velocity 和 acknowledge](https://github.com/suspace-lab/openkart/blob/9551337d897b24831ccd57c91141cbf23c484e92/crates/race-host/src/host/session.rs#L334)、[advance_edges](https://github.com/suspace-lab/openkart/blob/9551337d897b24831ccd57c91141cbf23c484e92/crates/race-host/src/host/session.rs#L433)、[速度初值](https://github.com/suspace-lab/openkart/blob/9551337d897b24831ccd57c91141cbf23c484e92/crates/race-host/src/host/session.rs#L724)。[事件队列](https://github.com/suspace-lab/openkart/blob/9551337d897b24831ccd57c91141cbf23c484e92/crates/race-core/src/delivery.rs#L57)封存后依靠确认或拒绝处理票据。同一代内持续缺失确认可能保留票据，未测得正常比赛有泄漏。Ok(false) 可能表示重复确认，需要和底层错误分别处理。退出时 [end](https://github.com/suspace-lab/openkart/blob/9551337d897b24831ccd57c91141cbf23c484e92/crates/race-host/src/host/session.rs#L549) 也忽略清理结果，属于同类风险。
+原因见 [read_velocity 和 acknowledge](../crates/race-host/src/host/session.rs)、[advance_edges](../crates/race-host/src/host/session.rs)、[速度初值](../crates/race-host/src/host/session.rs)。[事件队列](../crates/race-core/src/delivery.rs)封存后依靠确认或拒绝处理票据。同一代内持续缺失确认可能保留票据，未测得正常比赛有泄漏。Ok(false) 可能表示重复确认，需要和底层错误分别处理。退出时 [end](../crates/race-host/src/host/session.rs) 也忽略清理结果，属于同类风险。
 
 建议先加故障回归和可选诊断，旧接口保持兼容。记录会话、请求、版本和失败阶段。对已完成物理推进的帧，允许补读或重新提交同一版本，禁止为补交而重放输入。补测重复确认、解码失败、退出失败与下一帧恢复。故障注入证明了错误处理缺口，不能据此推断正常玩家已经频繁遇到问题。
 
@@ -67,11 +69,11 @@ Linux x86_64，AMD EPYC 9V74，容器配额 4 核、16 GiB，Rust 1.91.1，Relea
 
 - PreparedRace::load 中位数分别为 76.54 和 104.73 ms。随后首次创建普通会话为 55.41 和 104.39 ms。加载与创建分开计时，未包含桌面启动。
 - 在已有普通会话的条件下，再建 rollout 分别为 46.70 和 189.93 ms。动态样本三轮范围 90.75 至 578.53 ms，波动很大，暂不设硬阈值。
-- 首次预跑后再做 15 次 reset_with_preroll(187)，每次重置前推进 8 步。静态中位数 1.47 µs，动态 157.53 ms，返回的起始 Step 均一致。[Env](https://github.com/suspace-lab/openkart/blob/9551337d897b24831ccd57c91141cbf23c484e92/crates/rl/src/lib.rs#L85) 会缓存可用快照，[动态会话](https://github.com/suspace-lab/openkart/blob/9551337d897b24831ccd57c91141cbf23c484e92/crates/race-host/src/host/session.rs#L1155)明确拒绝快照，因而重放 187 步。建议区分“不支持快照”和其他错误，避免 snapshot().ok() 隐藏应当报告的故障。不要通过省略动态时钟和事件状态来复用静态快照。
+- 首次预跑后再做 15 次 reset_with_preroll(187)，每次重置前推进 8 步。静态中位数 1.47 µs，动态 157.53 ms，返回的起始 Step 均一致。[Env](../crates/rl/src/lib.rs) 会缓存可用快照，[动态会话](../crates/race-host/src/host/session.rs)明确拒绝快照，因而重放 187 步。建议区分“不支持快照”和其他错误，避免 snapshot().ok() 隐藏应当报告的故障。不要通过省略动态时钟和事件状态来复用静态快照。
 
 ### 动态场景的耗时集中在哪里
 
-另在临时源码副本中记录 [操作 8](https://github.com/suspace-lab/openkart/blob/9551337d897b24831ccd57c91141cbf23c484e92/crates/race-engine/src/asset/core_scene/mod.rs#L396) 的子阶段。取相同 800 个时刻、四个世界共 3,200 次调用，按各段总耗时占比计算。计时输出在区间外，分段数据只用于定位。该比例不代表整个游戏一帧的时间分布。
+另在临时源码副本中记录 [操作 8](../crates/race-engine/src/asset/core_scene/mod.rs) 的子阶段。取相同 800 个时刻、四个世界共 3,200 次调用，按各段总耗时占比计算。计时输出在区间外，分段数据只用于定位。该比例不代表整个游戏一帧的时间分布。
 
 | 阶段 | 占比 |
 |---|---:|
@@ -81,9 +83,9 @@ Linux x86_64，AMD EPYC 9V74，容器配额 4 核、16 GiB，Rust 1.91.1，Relea
 | 可见性与启用状态 | 4.35% |
 | 获取场景和准备输入 | 1.53% |
 
-[宿主](https://github.com/suspace-lab/openkart/blob/9551337d897b24831ccd57c91141cbf23c484e92/crates/race-host/src/host/session.rs#L411)将强制更新参数设为 1。[层级算法](https://github.com/suspace-lab/openkart/blob/9551337d897b24831ccd57c91141cbf23c484e92/crates/simulation/src/scene/mod.rs#L700)从根节点传播变化，启用的子节点也会重算。建议先给根节点、实际重算节点、姿态覆盖、移动道路、触发器和回调计数，再试验跳过依赖没有变化的子树。直接把参数改成 0 可能留下过期变换。先验证父节点变化、隐藏后重新出现、重开、移动道路接触和事件顺序，再看收益。
+[宿主](../crates/race-host/src/host/session.rs)将强制更新参数设为 1。[层级算法](../crates/simulation/src/scene/mod.rs)从根节点传播变化，启用的子节点也会重算。建议先给根节点、实际重算节点、姿态覆盖、移动道路、触发器和回调计数，再试验跳过依赖没有变化的子树。直接把参数改成 0 可能留下过期变换。先验证父节点变化、隐藏后重新出现、重开、移动道路接触和事件顺序，再看收益。
 
-次要成本包括[每步创建可见性向量](https://github.com/suspace-lab/openkart/blob/9551337d897b24831ccd57c91141cbf23c484e92/crates/race-engine/src/asset/core_scene/bank.rs#L438)和事件暂存。已有 enabled_into 可以复用空间。值得试验，但即使完全消除可见性阶段，对该样本的改善也有限。加载时[生成 JSON 清单](https://github.com/suspace-lab/openkart/blob/9551337d897b24831ccd57c91141cbf23c484e92/crates/race-engine/src/asset/core_scene/mod.rs#L82)，[宿主再解析](https://github.com/suspace-lab/openkart/blob/9551337d897b24831ccd57c91141cbf23c484e92/crates/race-host/src/host/bootstrap.rs#L1315)，两张图分别约 48 KB 和 375 KB。该开销发生在建世界时，不能解释持续驾驶的毫秒级差异。
+次要成本包括[每步创建可见性向量](../crates/race-engine/src/asset/core_scene/bank.rs)和事件暂存。已有 enabled_into 可以复用空间。值得试验，但即使完全消除可见性阶段，对该样本的改善也有限。加载时[生成 JSON 清单](../crates/race-engine/src/asset/core_scene/mod.rs)，[宿主再解析](../crates/race-host/src/host/bootstrap.rs)，两张图分别约 48 KB 和 375 KB。该开销发生在建世界时，不能解释持续驾驶的毫秒级差异。
 
 ### 四环境并行
 
@@ -97,7 +99,7 @@ Linux x86_64，AMD EPYC 9V74，容器配额 4 核、16 GiB，Rust 1.91.1，Relea
 
 四线程吞吐约为单线程的 1.97 倍，峰值内存约为 2.30 倍。短批次预试曾显示两线程最快，增加样本后顺序变化，不宜直接修改默认线程数。
 
-[VecEnv::new](https://github.com/suspace-lab/openkart/blob/9551337d897b24831ccd57c91141cbf23c484e92/crates/rl/src/batch.rs#L147) 启动一个线程后立即等待其初始化完成，[工作线程](https://github.com/suspace-lab/openkart/blob/9551337d897b24831ccd57c91141cbf23c484e92/crates/rl/src/batch.rs#L69) 又在整个环境创建阶段持有加载器锁。[共享赛道](https://github.com/suspace-lab/openkart/blob/9551337d897b24831ccd57c91141cbf23c484e92/crates/simulation/src/app_runtime/course.rs#L29) 在各自世界初始化后才比较和共享一致数据。优先测量重复解析、每世界内存和分配器保留量，再考虑将不可变数据提前编译并共享。单改启动顺序仍会受锁限制。峰值变化不足以证明内存泄漏。
+[VecEnv::new](../crates/rl/src/batch.rs) 启动一个线程后立即等待其初始化完成，[工作线程](../crates/rl/src/batch.rs) 又在整个环境创建阶段持有加载器锁。[共享赛道](../crates/simulation/src/app_runtime/course.rs) 在各自世界初始化后才比较和共享一致数据。优先测量重复解析、每世界内存和分配器保留量，再考虑将不可变数据提前编译并共享。单改启动顺序仍会受锁限制。峰值变化不足以证明内存泄漏。
 
 ### 桌面
 
@@ -108,7 +110,7 @@ Linux x86_64，AMD EPYC 9V74，容器配额 4 核、16 GiB，Rust 1.91.1，Relea
 | dragonSaberX 车辆预览，640×480 | 5.584 s | 299.2 MiB |
 | abyss_I01 比赛截图，1280×720，2021kclV1、BaiSuzhen | 24.425 s | 979.1 MiB |
 
-[截图读回](https://github.com/suspace-lab/openkart/blob/9551337d897b24831ccd57c91141cbf23c484e92/crates/race-engine/src/render/port/desktop_readback.rs#L15) 会等待 GPU 提交。[一般画面准备](https://github.com/suspace-lab/openkart/blob/9551337d897b24831ccd57c91141cbf23c484e92/crates/race-engine/src/renderer_frame.rs#L65)会多次遍历模型并构建集合。后者是待测点。本机没有独立显卡设备，不能把上述结果换算成 FPS，不能判断 Windows、macOS 或真实显卡的稳定帧率。建议下一轮在同一硬件、画质、输入下分别记录首帧、稳定驾驶 60 秒和恢复过程，分离 CPU 准备、GPU 用时、等待呈现和截图读回。
+[截图读回](../crates/race-engine/src/render/port/desktop_readback.rs) 会等待 GPU 提交。[一般画面准备](../crates/race-engine/src/renderer_frame.rs)会多次遍历模型并构建集合。后者是待测点。本机没有独立显卡设备，不能把上述结果换算成 FPS，不能判断 Windows、macOS 或真实显卡的稳定帧率。建议下一轮在同一硬件、画质、输入下分别记录首帧、稳定驾驶 60 秒和恢复过程，分离 CPU 准备、GPU 用时、等待呈现和截图读回。
 
 ## 三、执行建议
 
