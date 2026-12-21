@@ -392,6 +392,7 @@ impl SceneInstance<'_> {
         }
         s.fixed_chain.fill(false);
         s.culling[..words].copy_from_slice(&culling);
+        s.leaf_bounds_current[..count].fill(false);
         s.graphics[..words].copy_from_slice(&graphics);
         for revision in &mut s.graphics_revisions[..count] {
             *revision = revision.wrapping_add(1);

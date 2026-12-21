@@ -55,10 +55,42 @@ impl<I: Iterator<Item = Item>> Iterator for Ordered<I> {
         Some(item)
     }
 }
-// Optimization note (world-draw-reordering): only adjacent opaque non-outline complete
-// triangles with identical resource/parameter bindings may merge. Instancing,
-// sorting and bundles have gain NOT_MEASURED; keep authored transparent, equal-Z,
-// callback, primitive and target order before any wider batching policy.
+// Compare final ordered draws, after merging, with the previous occupant of
+// the same ordinal. The adapter owns all other (view-constant) fields.
+// A separate display tail preserves the original HDR resolve boundary.
+pub(super) fn refresh<T>(
+    items: &mut Vec<T>,
+    display: &mut Vec<Item>,
+    hdr: bool,
+    draws: impl Iterator<Item = Item>,
+    read: impl Fn(&T) -> &Item,
+    build: impl Fn(usize, Item) -> T,
+) -> usize {
+    let mut rebuilt = 0;
+    let mut ordinal = 0;
+    let mut emit = |draw| {
+        if let Some(old) = items.get_mut(ordinal) {
+            if *read(old) != draw {
+                *old = build(ordinal, draw);
+                rebuilt += 1;
+            }
+        } else {
+            items.push(build(ordinal, draw));
+            rebuilt += 1;
+        }
+        ordinal += 1;
+    };
+    for draw in draws {
+        if hdr && draw.key.drift_group.is_none() {
+            display.push(draw);
+        } else {
+            emit(draw);
+        }
+    }
+    display.drain(..).for_each(emit);
+    items.truncate(ordinal);
+    rebuilt
+}
 
 #[cfg(test)]
 mod tests {
@@ -120,5 +152,35 @@ mod tests {
         ] {
             assert_eq!(ordered([a, b]).collect::<Vec<_>>(), [a, b]);
         }
+    }
+
+    #[test]
+    fn refresh_preserves_hdr_tail_order_and_invalidates_changed_bindings() {
+        let mut items = Vec::<Item>::new();
+        let mut tail = Vec::new();
+        let a = item(0, 3);
+        let mut b = item(9, 3);
+        b.key.drift_group = Some(1);
+        let mut c = b;
+        c.key.parameters[0] = 256;
+        let mut run = |input: &[Item], expected: &[Item], changed| {
+            let count = refresh(
+                &mut items,
+                &mut tail,
+                true,
+                ordered(input.iter().copied()),
+                |i| i,
+                |_, i| i,
+            );
+            assert_eq!(items, expected);
+            assert_eq!(count, changed);
+            assert!(tail.is_empty());
+        };
+        run(&[a, b], &[b, a], 2);
+        run(&[a, b], &[b, a], 0);
+        run(&[a, c], &[c, a], 1);
+        run(&[c], &[c], 0);
+        run(&[], &[], 0);
+        run(&[a, item(3, 3)], &[item(0, 6)], 1);
     }
 }

@@ -272,8 +272,9 @@ pub type Key = [u32; 3];
 
 struct Capture {
     texture: wgpu::Texture,
-    edges: wgpu::Texture,
-    blend: wgpu::Texture,
+    // Same lifetime and dimensions as the bind groups sampling these targets.
+    edges_view: wgpu::TextureView,
+    blend_view: wgpu::TextureView,
     source_group: wgpu::BindGroup,
     weight_group: wgpu::BindGroup,
     blend_group: wgpu::BindGroup,
@@ -554,8 +555,8 @@ impl Smaa {
                 key,
                 Capture {
                     texture,
-                    edges,
-                    blend,
+                    edges_view,
+                    blend_view,
                     source_group,
                     weight_group,
                     blend_group,
@@ -626,21 +627,19 @@ impl Smaa {
             },
         );
         // Pass 1: luma/color edge detection -> edges_tex.
-        let edges_view = capture.edges.create_view(&Default::default());
         Self::draw_fullscreen(
             encoder,
             "SMAA edge detection",
-            &edges_view,
+            &capture.edges_view,
             &self.edge_pipeline,
             &capture.source_group,
             None,
         );
         // Pass 2: edge-run search -> blend_tex.
-        let blend_view = capture.blend.create_view(&Default::default());
         Self::draw_fullscreen(
             encoder,
             "SMAA blend weights",
-            &blend_view,
+            &capture.blend_view,
             &self.weight_pipeline,
             &capture.weight_group,
             None,
@@ -721,10 +720,19 @@ pub(crate) mod tests {
             ("below-threshold", false),
         ];
         assert_eq!(data.len(), 2 * SIZE * fixtures.len());
+        // Feed independent images through the same cached attachment views.
+        let mut smaa = Smaa::new(&device);
         for ((name, blends), fixture) in fixtures.into_iter().zip(data.chunks_exact(2 * SIZE)) {
             let (source, expected) = fixture.split_at(SIZE);
             assert_eq!(source != expected, blends, "{name} reference coverage");
-            let actual = gpu_apply(&device, &queue, WIDTH as u32, HEIGHT as u32, source);
+            let actual = gpu_apply(
+                &mut smaa,
+                &device,
+                &queue,
+                WIDTH as u32,
+                HEIGHT as u32,
+                source,
+            );
             for (byte, (&actual, &expected)) in actual.iter().zip(expected).enumerate() {
                 let tolerance = u8::from(source[byte] != expected);
                 assert!(
@@ -736,16 +744,19 @@ pub(crate) mod tests {
                 );
             }
         }
+        assert_eq!(smaa.captures.len(), 1);
+        smaa.prepare(&device, &Default::default());
+        assert!(smaa.captures.is_empty());
     }
 
     fn gpu_apply(
+        smaa: &mut Smaa,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         width: u32,
         height: u32,
         source: &[u8],
     ) -> Vec<u8> {
-        let mut smaa = Smaa::new(device);
         let target = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("SMAA test target"),
             size: wgpu::Extent3d {

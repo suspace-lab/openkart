@@ -1,6 +1,6 @@
 # 桌面驾驶中的 Bevy 渲染耗时
 
-[前一轮绘制分析](desktop-render-cost.zh-CN.md) · [桌面重放方法](desktop-diagnostics.zh-CN.md)
+[前一轮绘制分析](desktop-render-cost.zh-CN.md) · [桌面重放方法](desktop-diagnostics.zh-CN.md) · [场景与绘制数据复用](desktop-render-reuse.zh-CN.md)
 
 以 `54a4569` 为起点，只测试当前版本。环境为 Linux x86_64、4 核 CPU 配额、Mesa lavapipe 软件 Vulkan、3 个渲染工作线程、Xvfb、640 × 360、Rust 1.91.1 Release。没有独立显卡。本文时间单位为毫秒。每次在 abyss_I01 重放 430 个模拟时刻，校验步号、时刻、阶段、车速、位置、路段和窗口尺寸。统计比赛开始后跳过 16 帧的 345 个驾驶帧。
 

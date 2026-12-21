@@ -666,3 +666,33 @@ fn fixed_chains_preserve_publication_and_invalidate_on_writes_and_parent_changes
         }
     });
 }
+
+#[test]
+fn fixed_leaf_bounds_survive_republication_but_not_column_edits() {
+    scoped(|| {
+        let reference = fixture(false);
+        let typed = app_clone(reference).unwrap();
+        for step in 0..6 {
+            let mut frame = input(step as f64, false);
+            if step >= 4 {
+                frame.graphics_parent[12] = 42.;
+            }
+            for id in [reference, typed] {
+                if step == 2 {
+                    app_buffer(10, id, 8, 1, Some(&[999.])).unwrap();
+                }
+                if step == 3 {
+                    app_buffer(3, id, 49, 1, Some(&[-9.])).unwrap();
+                }
+            }
+            old_prepare(reference, 3, None, &frame).unwrap();
+            app_prepare_frame(typed, 3, None, &frame).unwrap();
+            compare_hierarchy(reference, typed);
+            assert_eq!(scene_command_for(reference, 5), 0);
+            assert_eq!(scene_command_for(typed, 5), 0);
+            equal_scenes(reference, typed);
+            scene_select(typed);
+            with_scene((), |s| assert!(s.leaf_bounds_current[1]));
+        }
+    });
+}

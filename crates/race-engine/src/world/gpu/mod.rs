@@ -349,6 +349,9 @@ pub struct GpuWorld {
     draw_function: DrawFunctionId,
     phases: [SortedRenderPhase<ScenePhaseItem>; 5],
     prepared_phases: u8,
+    // Unpublished scratch, scoped to this view and device generation.
+    previous_items: [Vec<ScenePhaseItem>; 5],
+    display_scratch: Vec<draw_batches::Item>,
     phase_builds: u64,
     phase_items_built: u64,
     encoded_standard_meshes: AtomicU64,
@@ -1135,6 +1138,8 @@ impl GpuWorld {
             draw_function: context.draw_function,
             phases: std::array::from_fn(|_| SortedRenderPhase::default()),
             prepared_phases: 0,
+            previous_items: Default::default(),
+            display_scratch: Vec::new(),
             phase_builds: 0,
             phase_items_built: 0,
             encoded_standard_meshes: AtomicU64::new(0),
@@ -1277,8 +1282,10 @@ impl GpuWorld {
         // A new token can change order, batch keys or uniform offsets. Failed
         // updates also invalidate old queues, while retaining their capacity.
         self.prepared_phases = 0;
-        for phase in &mut self.phases {
-            phase.items.clear();
+        for (phase, previous) in self.phases.iter_mut().zip(&mut self.previous_items) {
+            if !phase.items.is_empty() {
+                *previous = std::mem::take(&mut phase.items);
+            }
         }
         let required = self
             .domain_cursor
@@ -1650,10 +1657,14 @@ impl GpuWorld {
         // Expand with the original arithmetic before splitting exact words into
         // camera/object/material banks. Per-draw projections and texture
         // inheritance remain addressable; only identical packed rows share slots.
-        if let Some((_was_current, _changed)) = uniform_staging {
-            let uploaded = self
-                .parameters
-                .stage_and_upload(queue, &self.uniform_values)?;
+        if let Some((was_current, changed)) = uniform_staging {
+            // Exact equality includes row count and a successful prior upload.
+            // The draw-to-slot mapping and fog selection still publish below.
+            let uploaded = self.parameters.stage_and_upload(
+                queue,
+                &self.uniform_values,
+                was_current && changed.is_none(),
+            )?;
             #[cfg(feature = "diagnostics")]
             crate::diagnostics::upload_writes(
                 0,
@@ -1718,11 +1729,17 @@ impl GpuWorld {
         let Some(&(geometry, first, count)) = self.draws.get(draw) else {
             return 0;
         };
-        if count > 0 && self.order.contains(&draw)
-            && self.phases.iter().flat_map(|phase| &phase.items).any(|item| {
-                item.draw.key.geometry == geometry && item.draw.first <= first
-                    && item.draw.first + item.draw.count >= first + count
-            })
+        if count > 0
+            && self.order.contains(&draw)
+            && self
+                .phases
+                .iter()
+                .flat_map(|phase| &phase.items)
+                .any(|item| {
+                    item.draw.key.geometry == geometry
+                        && item.draw.first <= first
+                        && item.draw.first + item.draw.count >= first + count
+                })
         {
             count
         } else {
@@ -1786,23 +1803,19 @@ impl GpuWorld {
             if missing & (1 << phase) == 0 {
                 continue;
             }
-            let mut items = std::mem::take(&mut self.phases[phase].items);
-            items.clear();
-            // Keep display-space effects and bindings in the same prepared phase,
-            // after the HDR draws that will be resolved before this range.
-            let mut display = Vec::new();
-            for draw in draw_batches::ordered(self.authored_draws(phase as u32)) {
-                if self.drift_ext.is_some() && draw.key.drift_group.is_none() {
-                    display.push(draw);
-                } else {
-                    items.push(self.phase_item(items.len(), draw));
-                }
-            }
-            for draw in display {
-                items.push(self.phase_item(items.len(), draw));
-            }
+            let mut items = std::mem::take(&mut self.previous_items[phase]);
+            let mut display = std::mem::take(&mut self.display_scratch);
+            let rebuilt = draw_batches::refresh(
+                &mut items,
+                &mut display,
+                self.drift_ext.is_some(),
+                draw_batches::ordered(self.authored_draws(phase as u32)),
+                |item| &item.draw,
+                |ordinal, draw| self.phase_item(ordinal, draw),
+            );
+            self.display_scratch = display;
             self.phase_builds += 1;
-            self.phase_items_built += items.len() as u64;
+            self.phase_items_built += rebuilt as u64;
             // Items were appended in ascending sort-key order from the
             // published draw stream. Bevy renders this list as supplied.
             self.phases[phase].items = items;

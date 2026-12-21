@@ -88,6 +88,8 @@ struct Scene {
     // participate in this proof, even for a seemingly immutable node.
     #[cfg(feature = "app-world")]
     fixed_chain: Vec<bool>,
+    #[cfg(feature = "app-world")]
+    leaf_bounds_current: Vec<bool>,
     culling: Vec<f64>,
     bounds: Vec<f64>,
     visible: Vec<u8>,
@@ -416,6 +418,8 @@ fn allocate_scene(
         graphics_revisions: vec![0; n],
         #[cfg(feature = "app-world")]
         fixed_chain: vec![false; n],
+        #[cfg(feature = "app-world")]
+        leaf_bounds_current: vec![false; n],
         culling: vec![0.; n * 16],
         bounds: vec![0.; n * 7],
         visible: vec![1; n],
@@ -692,6 +696,10 @@ impl Scene {
         // billboard reconstruction and nonfinite products must retain their
         // publication math.
         self.graphics[id * 16..id * 16 + 16].copy_from_slice(&math::multiply(parent_world, local));
+        #[cfg(feature = "app-world")]
+        {
+            self.leaf_bounds_current[id] = false;
+        }
         self.mark_published(id);
     }
 
@@ -859,12 +867,23 @@ impl Scene {
                     self.bounds[i * 7] = 3.;
                 }
             } else {
+                // The typed fixed-chain path can publish a new revision without
+                // writing the matrix. Still propagate changes to every ancestor.
+                #[cfg(feature = "app-world")]
+                if self.fixed_chain[i] && self.leaf_bounds_current[i] {
+                    self.changed[i] = true;
+                    continue;
+                }
                 let bounds = self.input[i * 32 + 17..i * 32 + 23].try_into().unwrap();
                 let out = math::transform_bounds(bounds, Self::matrix(&self.graphics, i));
                 if out[0] == 1. {
                     self.bounds[i * 7..i * 7 + 7].copy_from_slice(&out);
                 } else {
                     self.bounds[i * 7] = out[0];
+                }
+                #[cfg(feature = "app-world")]
+                {
+                    self.leaf_bounds_current[i] = self.fixed_chain[i];
                 }
                 self.changed[i] = true;
             }
@@ -1328,6 +1347,9 @@ impl Scene {
         // published columns, including only a fragment of one matrix.
         if access.written_range().is_some() && matches!(kind, 0 | 2..=9 | 16) {
             self.fixed_chain.fill(false);
+        }
+        if access.written_range().is_some() && matches!(kind, 0 | 3 | 8 | 10) {
+            self.leaf_bounds_current.fill(false);
         }
         match kind {
             0 => access.access(&mut self.meta),

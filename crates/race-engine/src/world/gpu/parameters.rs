@@ -1,6 +1,7 @@
 //! Exact camera/object/material banks for the existing 128-word shader rows.
 //! Only storage and bindings change; no numerical expressions are recomputed.
-use std::{collections::BTreeMap, num::NonZeroU64, ops::Range};
+use bevy::platform::hash::FixedHasher;
+use std::{hash::BuildHasher, num::NonZeroU64, ops::Range};
 
 const ROW_WORDS: usize = 128;
 const STRIDE_WORDS: usize = 64;
@@ -8,61 +9,110 @@ const STRIDE_BYTES: usize = STRIDE_WORDS * 4;
 
 #[derive(Default)]
 struct ParameterPlan {
-    // Padding is always zero; retained GPU tails are never shader-addressable.
     words: [Vec<u32>; 3],
     offsets: Vec<[u32; 3]>,
-    cameras: BTreeMap<[u32; 16], u32>,
-    objects: BTreeMap<[u32; 48], u32>,
-    materials: BTreeMap<[u32; 64], u32>,
+    cameras: BankIndex,
+    objects: BankIndex,
+    materials: BankIndex,
+    object_offsets: Vec<u32>,
 }
+
+// Only store indices into the packed output. No second copy of each 256-byte key.
+#[derive(Default)]
+struct BankIndex(Vec<u32>);
+impl BankIndex {
+    fn reset(&mut self, rows: usize) {
+        self.0.clear();
+        self.0.resize((rows * 2).next_power_of_two(), u32::MAX);
+    }
+}
+
+// At most one new row per draw. The table stays at most half full.
+// Hash collisions always compare every word, including NaNs and signed zero.
+fn intern<const N: usize>(index: &mut BankIndex, words: &mut Vec<u32>, key: [u32; N]) -> u32 {
+    let mask = index.0.len() - 1;
+    let mut slot = FixedHasher.hash_one(key) as usize & mask;
+    loop {
+        let offset = index.0[slot];
+        if offset == u32::MAX {
+            let offset = (words.len() * 4) as u32;
+            index.0[slot] = offset;
+            words.extend_from_slice(&key);
+            words.resize(words.len() + STRIDE_WORDS - N, 0);
+            return offset;
+        }
+        let start = offset as usize / 4;
+        if words[start..start + N] == key {
+            return offset;
+        }
+        slot = (slot + 1) & mask;
+    }
+}
+
 impl ParameterPlan {
     fn stage(&mut self, expanded: &[f32], capacity: usize) -> Result<(), &'static str> {
         if expanded.len() % ROW_WORDS != 0 || expanded.len() / ROW_WORDS > capacity {
             return Err("World parameter row capacity");
         }
-        for words in &mut self.words {
-            words.clear();
-        }
-        self.offsets.clear();
-        self.cameras.clear();
-        self.objects.clear();
-        self.materials.clear();
-        for row in expanded.chunks_exact(ROW_WORDS) {
-            let camera = std::array::from_fn(|i| row[i].to_bits());
-            let camera_offset = if let Some(offset) = self.cameras.get(&camera) {
-                *offset
-            } else {
-                let offset = (self.words[0].len() * 4) as u32;
-                self.words[0].extend_from_slice(&camera);
-                self.words[0].resize(self.words[0].len() + 48, 0);
-                self.cameras.insert(camera, offset);
-                offset
-            };
-            let object =
-                std::array::from_fn(|i| row[if i < 16 { 16 + i } else { 48 + i }].to_bits());
-            let object_offset = if let Some(offset) = self.objects.get(&object) {
-                *offset
-            } else {
-                let offset = (self.words[1].len() * 4) as u32;
-                self.words[1].extend_from_slice(&object);
-                self.words[1].resize(self.words[1].len() + 16, 0);
-                self.objects.insert(object, offset);
-                offset
-            };
-            let material =
-                std::array::from_fn(|i| row[if i < 32 { 32 + i } else { 64 + i }].to_bits());
-            let material_offset = if let Some(offset) = self.materials.get(&material) {
-                *offset
-            } else {
-                let offset = (self.words[2].len() * 4) as u32;
-                self.words[2].extend_from_slice(&material);
-                self.materials.insert(material, offset);
-                offset
-            };
-            self.offsets
-                .push([camera_offset, object_offset, material_offset]);
-        }
+        self.pack(
+            expanded,
+            cfg!(all(feature = "desktop", not(target_arch = "wasm32")))
+                && expanded.len() / ROW_WORDS >= 16384,
+        );
         Ok(())
+    }
+
+    fn pack(&mut self, expanded: &[f32], parallel: bool) {
+        let [camera_words, object_words, material_words] = &mut self.words;
+        camera_words.clear();
+        object_words.clear();
+        material_words.clear();
+        self.offsets.clear();
+        self.cameras.reset(expanded.len() / ROW_WORDS);
+        self.objects.reset(expanded.len() / ROW_WORDS);
+        self.materials.reset(expanded.len() / ROW_WORDS);
+        let mut object = |row: &[f32]| {
+            let key: [u32; 48] =
+                std::array::from_fn(|i| row[if i < 16 { 16 + i } else { 48 + i }].to_bits());
+            intern(&mut self.objects, object_words, key)
+        };
+        let mut rest = |row: &[f32], offset| {
+            let camera: [u32; 16] = std::array::from_fn(|i| row[i].to_bits());
+            let material: [u32; 64] =
+                std::array::from_fn(|i| row[if i < 32 { 32 + i } else { 64 + i }].to_bits());
+            self.offsets.push([
+                intern(&mut self.cameras, camera_words, camera),
+                offset,
+                intern(&mut self.materials, material_words, material),
+            ]);
+        };
+        // Only independent CPU packing can overlap. All validation, queue writes
+        // and publication remain ordered on the render thread.
+        if parallel {
+            self.object_offsets.clear();
+            let done = std::thread::scope(|scope| {
+                let Ok(worker) = std::thread::Builder::new().spawn_scoped(scope, || {
+                    self.object_offsets
+                        .extend(expanded.chunks_exact(ROW_WORDS).map(&mut object));
+                }) else {
+                    return false;
+                };
+                for row in expanded.chunks_exact(ROW_WORDS) {
+                    rest(row, 0);
+                }
+                worker.join().unwrap();
+                true
+            });
+            if done {
+                for (row, &offset) in self.offsets.iter_mut().zip(&self.object_offsets) {
+                    row[1] = offset;
+                }
+                return;
+            }
+        }
+        for row in expanded.chunks_exact(ROW_WORDS) {
+            rest(row, object(row));
+        }
     }
 }
 
@@ -93,6 +143,7 @@ impl AcceptedBank {
             + 1;
         Some(first..last)
     }
+    #[cfg(test)]
     fn accept(&mut self, next: &[u32]) {
         self.words.clear();
         self.words.extend_from_slice(next);
@@ -177,7 +228,24 @@ impl UniformBanks {
         &mut self,
         queue: &wgpu::Queue,
         expanded_rows: &[f32],
+        unchanged: bool,
     ) -> Result<ParameterUploadStats, &'static str> {
+        if unchanged {
+            debug_assert_eq!(expanded_rows.len(), self.accepted_offsets.len() * ROW_WORDS);
+            #[cfg(feature = "diagnostics")]
+            for (i, bank) in self.accepted.iter().enumerate() {
+                crate::diagnostics::parameter_bank(
+                    i,
+                    self.accepted_offsets.len(),
+                    bank.words.len() / STRIDE_WORDS,
+                    0,
+                );
+            }
+            return Ok(ParameterUploadStats {
+                #[cfg(feature = "diagnostics")]
+                uploaded_bytes: [0; 3],
+            });
+        }
         {
             #[cfg(feature = "diagnostics")]
             let _trace = crate::diagnostics::span(33);
@@ -211,16 +279,17 @@ impl UniformBanks {
             #[cfg(feature = "diagnostics")]
             let _trace = crate::diagnostics::span(36);
             for i in 0..3 {
-                self.accepted[i].accept(&self.pending.words[i]);
+                std::mem::swap(&mut self.accepted[i].words, &mut self.pending.words[i]);
+                self.accepted[i].current = true;
             }
-            self.accepted_offsets.clone_from(&self.pending.offsets);
+            std::mem::swap(&mut self.accepted_offsets, &mut self.pending.offsets);
         }
         #[cfg(feature = "diagnostics")]
         for i in 0..3 {
             crate::diagnostics::parameter_bank(
                 i,
                 expanded_rows.len() / ROW_WORDS,
-                self.pending.words[i].len() / STRIDE_WORDS,
+                self.accepted[i].words.len() / STRIDE_WORDS,
                 uploaded_bytes[i],
             );
         }
@@ -233,13 +302,6 @@ impl UniformBanks {
         self.accepted_offsets[dense_slot]
     }
 }
-
-// Optimization note (world-parameter-bank-packing): exact first-use camera/material
-// and object dedup preserve every original bit, including NaN payload and signed zero.
-// Dynamic bindings require 256-byte alignment; tightly packed storage buffers,
-// retained hash indices, fewer bindings and native SIMD remain
-// NOT_MEASURED. Compare real CPU/GPU frames, cold pipeline count, multiple
-// projections, inherited materials, all shader kinds, retries and device loss.
 
 #[cfg(test)]
 mod tests {
@@ -361,6 +423,47 @@ mod tests {
         for words in &old_words {
             let fresh = AcceptedBank::default();
             assert_eq!(fresh.upload_range(words), Some(0..words.len()));
+        }
+    }
+
+    #[test]
+    fn collisions_never_alias_and_reset_forgets_old_offsets() {
+        let mut index = BankIndex::default();
+        index.reset(2);
+        let mut words = Vec::new();
+        let first = [0u32; 16];
+        let bucket = |key| FixedHasher.hash_one(key) & 3;
+        let second = (1..)
+            .map(|i| [i; 16])
+            .find(|&k| bucket(k) == bucket(first))
+            .unwrap();
+        assert_eq!(intern(&mut index, &mut words, first), 0);
+        assert_eq!(intern(&mut index, &mut words, second), 256);
+        assert_eq!(intern(&mut index, &mut words, second), 256);
+        assert_eq!(intern(&mut index, &mut words, first), 0);
+        index.reset(2);
+        words.clear();
+        assert_eq!(intern(&mut index, &mut words, second), 0);
+        assert_eq!(intern(&mut index, &mut words, first), 256);
+    }
+
+    #[test]
+    fn parallel_and_serial_packing_are_bit_identical_across_resizes() {
+        let mut serial = ParameterPlan::default();
+        let mut parallel = ParameterPlan::default();
+        for n in [16385, 0, 13, 1024] {
+            let rows: Vec<_> = (0..n).flat_map(|i| row(0x7fc00000 + i % 911)).collect();
+            serial.pack(&rows, false);
+            parallel.pack(&rows, true);
+            assert_eq!(serial.words, parallel.words);
+            assert_eq!(serial.offsets, parallel.offsets);
+            for (i, values) in rows.chunks_exact(ROW_WORDS).enumerate() {
+                assert_eq!(
+                    reconstruct(&parallel, i),
+                    std::array::from_fn(|j| values[j].to_bits())
+                );
+                assert_eq!(serial.offsets[i], [(i as u32 % 911) * 256; 3]);
+            }
         }
     }
 }
