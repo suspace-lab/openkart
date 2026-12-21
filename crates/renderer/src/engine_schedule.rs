@@ -26,8 +26,6 @@ enum Phase {
     Publication,
 }
 #[derive(Resource, Default)]
-struct Installed;
-#[derive(Resource, Default)]
 struct Counters {
     simulation_requests: u64,
     view_requests: u64,
@@ -76,20 +74,25 @@ fn error(s: &str) -> RuntimeError {
     RuntimeError::message(s)
 }
 fn install(world: &mut World) {
+    install_simulation(world);
+    install_view(world);
+}
+
+// A view can be requested before the first driving step. Both schedules
+// access the same resident race state, regardless of installation order.
+fn initialize_shared(world: &mut World) {
     crate::race_frame::initialize_observation(world);
     crate::race_lifecycle::closed::native_phase::initialize(world);
-    if world.contains_resource::<Installed>() {
+    world.init_resource::<Counters>();
+}
+
+fn install_simulation(world: &mut World) {
+    if world.contains_resource::<SimulationWork>() {
         return;
     }
-    world.init_resource::<Counters>();
+    initialize_shared(world);
     world.init_resource::<SimulationWork>();
-    world.init_resource::<ViewWork>();
-    world.init_resource::<crate::world_scene::EventWork>();
-    world.init_resource::<crate::actor_model::PoseCollector>();
-    world.init_resource::<crate::asset_core_scene::bank::Registry>();
-    world.init_resource::<crate::gpu_publication::Queue>();
     world.insert_non_send_resource(SimulationOutcome::default());
-    world.insert_non_send_resource(ViewOutcome::default());
     let mut simulation = Schedule::new(SimulationFrame);
     simulation.set_executor_kind(ExecutorKind::SingleThreaded);
     simulation.configure_sets((Phase::Input, Phase::Simulation, Phase::Observation).chain());
@@ -99,6 +102,19 @@ fn install(world: &mut World) {
         observe.in_set(Phase::Observation),
     ));
     world.add_schedule(simulation);
+}
+
+fn install_view(world: &mut World) {
+    if world.contains_resource::<ViewWork>() {
+        return;
+    }
+    initialize_shared(world);
+    world.init_resource::<ViewWork>();
+    world.init_resource::<crate::world_scene::EventWork>();
+    world.init_resource::<crate::actor_model::PoseCollector>();
+    world.init_resource::<crate::asset_core_scene::bank::Registry>();
+    world.init_resource::<crate::gpu_publication::Queue>();
+    world.insert_non_send_resource(ViewOutcome::default());
     let mut inputs = Schedule::new(ViewInputs);
     inputs.set_executor_kind(ExecutorKind::SingleThreaded);
     inputs.add_systems(
@@ -144,7 +160,6 @@ fn install(world: &mut World) {
             .in_set(Phase::Publication),
     ));
     world.add_schedule(view);
-    world.insert_resource(Installed);
 }
 fn input(work: Res<SimulationWork>, mut counters: ResMut<Counters>) {
     if work.active {
@@ -688,32 +703,74 @@ pub fn stats(world: &World) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn both_production_schedules_validate_actual_access_and_idle_never_advances() {
+    fn prepared_world() -> World {
         let mut world = World::new();
         world.init_resource::<crate::simulation::Owner>();
-        world.init_resource::<crate::views::Handles>();
         world.init_resource::<crate::race_lifecycle::Sessions>();
-        openkart_simulation::app_runtime::in_world(
+        openkart_simulation::app_runtime::prepare_world(&mut world);
+        world
+    }
+
+    fn run_idle_view(world: &mut World) {
+        world.run_schedule(ViewInputs);
+        world.run_schedule(ViewEvents);
+        world.run_schedule(ViewPreparation);
+    }
+
+    #[test]
+    fn simulation_alone_consumes_each_request_once_without_view_resources() {
+        let mut world = prepared_world();
+        install_simulation(&mut world);
+        world.run_schedule(SimulationFrame);
+        assert_eq!(world.resource::<Counters>().phases, [0; 6]);
+        // A missing race fails during simulation, after consuming the input.
+        let result = dispatch_simulation_raw(
             &mut world,
-            openkart_simulation::app_runtime::prepare,
+            1,
+            1,
+            Request::Race(InputFrame::decode(&[0., 0., 0.], false).unwrap()),
+            true,
         );
-        install(&mut world);
+        assert!(result.is_err());
+        let counters = world.resource::<Counters>();
+        assert_eq!(counters.simulation_requests, 1);
+        assert_eq!(counters.failures, 1);
+        assert_eq!(counters.phases, [1, 1, 0, 0, 0, 0]);
         let before = stats(&world);
-        // Even idle systems initialize/validate their complete real SystemParam
-        // access. This catches missing resources and aliasing before a GPU exists.
-        for _ in 0..2 {
-            world.run_schedule(SimulationFrame);
-            world.run_schedule(ViewInputs);
-            world.run_schedule(ViewEvents);
-            world.run_schedule(ViewPreparation);
-        }
+        install_simulation(&mut world);
+        world.run_schedule(SimulationFrame);
         assert_eq!(stats(&world), before);
-        assert!(world.non_send_resource::<SimulationOutcome>().0.is_none());
-        assert!(world.non_send_resource::<ViewOutcome>().0.is_none());
-        openkart_simulation::app_runtime::in_world(
-            &mut world,
-            openkart_simulation::app_runtime::reset,
-        );
+        openkart_simulation::app_runtime::reset_world(&mut world);
+    }
+
+    #[test]
+    fn either_schedule_can_run_first_and_reinstallation_preserves_state() {
+        for view_first in [true, false] {
+            let mut world = prepared_world();
+            world.init_resource::<crate::views::Handles>();
+            if view_first {
+                install_view(&mut world);
+                run_idle_view(&mut world);
+                assert!(!world.contains_resource::<SimulationWork>());
+            } else {
+                install_simulation(&mut world);
+                world.run_schedule(SimulationFrame);
+                assert!(!world.contains_resource::<ViewWork>());
+                assert!(!world.contains_resource::<crate::gpu_publication::Queue>());
+                assert!(!world.contains_resource::<crate::actor_model::PoseCollector>());
+            }
+            world.resource_mut::<Counters>().completed_simulation = 7;
+            let before = stats(&world);
+            for _ in 0..2 {
+                install_simulation(&mut world);
+                install_view(&mut world);
+                world.run_schedule(SimulationFrame);
+                run_idle_view(&mut world);
+                assert_eq!(stats(&world), before);
+                assert!(world.non_send_resource::<SimulationOutcome>().0.is_none());
+                assert!(world.non_send_resource::<ViewOutcome>().0.is_none());
+            }
+            openkart_simulation::app_runtime::reset_world(&mut world);
+        }
     }
 }
