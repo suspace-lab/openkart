@@ -1102,11 +1102,8 @@ impl RolloutSession {
         mut inner: crate::HeadlessSession,
         course: &mut openkart_renderer::SharedCourse,
     ) -> Self {
-        // Static rollouts never build presentation or road audio events.
-        // Animated tracks still use NativeSession::advance and its sound map.
-        if !inner.step_track_scene {
-            inner.road_sounds = Vec::new();
-        }
+        // Training reads driving events directly and never plays road audio.
+        inner.road_sounds = Vec::new();
         inner.engine.prepare_rollout(
             course,
             (!inner.step_track_scene).then_some(inner.track_scene),
@@ -1120,14 +1117,7 @@ impl RolloutSession {
         &self.last
     }
     pub fn restart(&mut self) -> Result<(), String> {
-        let s = &mut self.inner;
-        if s.step_track_scene {
-            s.restart(0.)?;
-        } else {
-            s.engine
-                .restart_rollout(s.session, s.race)
-                .map_err(|e| e.to_string())?;
-        }
+        self.inner.restart(0.)?;
         self.last = Default::default();
         Ok(())
     }
@@ -1137,25 +1127,20 @@ impl RolloutSession {
         edges: &[InputEdge],
     ) -> Result<&openkart_renderer::RolloutFrame, String> {
         let s = &mut self.inner;
-        self.last = if s.step_track_scene {
-            s.advance(now_ms, edges)?;
-            let f = &s.last;
-            let (drifting, crashes) = s
-                .engine
-                .driving_events(s.session)
-                .map_err(|e| e.to_string())?;
-            f.driving_frame(drifting, crashes)
-        } else {
-            input_packet(
-                &mut s.packet,
-                now_ms,
-                false,
-                edges.iter().map(|e| (e.action, e.down, None)),
-            );
-            s.engine
-                .advance_rollout(s.session, s.race, &s.packet, self.last.wrong_way)
-                .map_err(|e| e.to_string())?
-        };
+        // Scene sampling needs the previous pose, including the spawn pose
+        // on the first step. Static courses have no scene work.
+        s.update_track_scene(now_ms, s.last.position)?;
+        input_packet(
+            &mut s.packet,
+            now_ms,
+            false,
+            edges.iter().map(|e| (e.action, e.down, None)),
+        );
+        self.last = s
+            .engine
+            .advance_rollout(s.session, s.race, &s.packet, self.last.wrong_way)
+            .map_err(|e| e.to_string())?;
+        s.last.position = self.last.position;
         Ok(&self.last)
     }
     pub fn sample_ahead<const N: usize>(

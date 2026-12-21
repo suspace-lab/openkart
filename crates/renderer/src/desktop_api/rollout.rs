@@ -37,10 +37,10 @@ impl HeadlessRaceHost {
             let session = self.world.resource::<crate::simulation::Owner>().generation;
             crate::asset_core_scene::release_bank(&mut self.world, session, scene);
             openkart_simulation::app_runtime::scenes::dispose(&mut self.world, scene);
-            self.solo = Some(Box::new(life::orchestrator::native_phase::SoloAccess::new(
-                &mut self.world,
-            )));
         }
+        self.solo = Some(Box::new(life::orchestrator::native_phase::SoloAccess::new(
+            &mut self.world,
+        )));
     }
     pub fn restart_rollout(&mut self, session: u32, race: u32) -> Result<(), RuntimeError> {
         let control = crate::race_protocol::ControlFrame::decode(&[3., 0., 0., 0., 0.])?;

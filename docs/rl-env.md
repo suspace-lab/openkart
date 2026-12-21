@@ -149,16 +149,17 @@ longer be synchronized.
 `PreparedRace::rollout()` creates a low-level `RolloutSession`. Call
 `advance(0., &[])` once after creation or `restart()`, then use increasing
 16 ms timestamps. It returns driving telemetry without route lookahead.
-Static courses use the same resident lifecycle and physics as the full
-headless path, skipping publication, HUD, audio and display revisions.
-Once the physics and route tables are ready, static rollouts release their
-presentation scene and its animation bank. Dynamic scenes retain the full
-scheduled frame path. Rows from one loader share identical immutable road
+Every course uses the same training step and restart sequence. Each step
+updates any active scene using the previous kart position, then advances
+the resident lifecycle and physics without publishing a display frame.
+Static courses release the scene and animation bank once the physics and
+route tables are ready. Dynamic courses retain them for sampling.
+Rows from one loader share identical immutable road
 and route tables after bootstrap. Each row keeps independent driving, query
 and event state.
 
-Both paths consume the same fixed-size physics header and variable-length
-event list. The resident kernel returns these fields directly through
+Training and ordinary headless sessions consume the same fixed-size physics
+header and variable-length event list. The resident kernel returns them through
 `Kernel::drive_frame`. The existing `Kernel::outer_frame` interface still
 returns the contiguous packet, including the elapsed time, team queue
 commands and event count. Custom kernels that implement only the original

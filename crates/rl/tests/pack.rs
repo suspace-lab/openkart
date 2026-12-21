@@ -6,10 +6,14 @@ fn race() -> Result<PreparedRace, String> {
 }
 
 fn selected(options: RaceOptions) -> Result<PreparedRace, String> {
+    on_track("village_R01", options)
+}
+
+fn on_track(track: &str, options: RaceOptions) -> Result<PreparedRace, String> {
     let data = std::env::var("OPENKART_TEST_P3563_DATA").expect("set OPENKART_TEST_P3563_DATA");
     PreparedRace::load(
         data.as_ref(),
-        "village_R01",
+        track,
         "dragonSaberX",
         "bazzi",
         options,
@@ -238,15 +242,44 @@ fn checkpoints_preserve_held_input_events_and_clocks() -> Result<(), String> {
 #[test]
 #[ignore = "requires local P3563 data"]
 fn typed_rollout_matches_published_frames() -> Result<(), String> {
-    use openkart_runtime::{action, InputEdge};
     let mut prepared = race()?;
     let mut published = prepared.session()?;
     let mut rollout = prepared.rollout()?;
     let mut decisions = Env::new(prepared, 12000)?;
+    compare_frames(&mut published, &mut rollout, &mut decisions, 12000)?;
+    assert!(decisions.last().status.terminated);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires local P3563 data"]
+fn dynamic_rollout_matches_published_frames_before_and_after_restart() -> Result<(), String> {
+    let mut prepared = on_track("abyss_I01", RaceOptions::new(1))?;
+    let mut published = prepared.session()?;
+    let mut rollout = prepared.rollout()?;
+    let mut decisions = Env::new(prepared, 12000)?;
+    assert_eq!(
+        rollout.snapshot().err().as_deref(),
+        Some("Dynamic scenes cannot be checkpointed")
+    );
+    compare_frames(&mut published, &mut rollout, &mut decisions, 1000)?;
+    published.restart(0.)?;
+    rollout.restart()?;
+    decisions.reset()?;
+    compare_frames(&mut published, &mut rollout, &mut decisions, 500)
+}
+
+fn compare_frames(
+    published: &mut openkart_runtime::HeadlessSession,
+    rollout: &mut openkart_runtime::RolloutSession,
+    decisions: &mut Env,
+    ticks: u32,
+) -> Result<(), String> {
+    use openkart_runtime::{action, InputEdge};
     let mut status = Status::default();
     let mut prior = (false, 0);
     let mut previous = Action::default();
-    for tick in 0..=12000 {
+    for tick in 0..=ticks {
         let action = if tick == 0 {
             Action::default()
         } else {
@@ -335,6 +368,5 @@ fn typed_rollout_matches_published_frames() -> Result<(), String> {
             break;
         }
     }
-    assert!(decisions.last().status.terminated);
     Ok(())
 }

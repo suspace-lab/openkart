@@ -9,7 +9,7 @@ packages. Neither exists yet.
 ## Decision
 
 Split schedule installation inside the renderer first. Keep a single stepping
-implementation, the current world per session, and the static training shortcut.
+implementation, the current world per session, and one training path for all courses.
 Then extract the shared execution code below both hosts. Keep the existing
 runtime and renderer as public entry points. A process that happens to run
 without a window can still link desktop libraries.
@@ -27,8 +27,8 @@ the other one intact.
 both reach [resident::advance](../crates/renderer/src/race/lifecycle/orchestrator/resident.rs)
 for ordinary solo driving. The first can dispatch rule-bound races separately.
 The second refuses AI fleets, recording and non-ordinary races. Preserve those
-guards. The shortcut avoids publishing a display frame. It does not need a new
-physics loop.
+guards. Training skips display publication on every course. Dynamic scenes still
+sample their transforms before each step.
 
 ## State and dependency boundaries
 
@@ -51,8 +51,10 @@ and the existing distinction between a host call and an elapsed tick.
 
 - [Race::bootstrap](../crates/runtime/src/lib.rs) reads the track and kart
   graphs through VisualAssets. [bootstrap_race](../crates/runtime/src/host/bootstrap.rs)
-  uses `driver_options.motorcycle` in physics configuration. Separate the
-  numeric input from appearance **after** resolving it once. A moving road,
+  passes the mapped vehicle class through `driver_options.motorcycle` to
+  [vehicle physics](../crates/simulation/src/kart/dynamics.rs). Preserve the
+  distinct tire and steering behavior. Resolve the class once and pass it
+  independently to physics and presentation when separating the modules. A moving road,
   configured obstacle, admitted event or map item can require scene updates.
   A simple animated-mesh check would miss some of these cases.
 - [ResourceAsset](../crates/renderer/src/asset/resources/mod.rs) holds an Arc
@@ -131,7 +133,7 @@ rl-ffi → rl → race-host
 4. **Extract race-core.** Move protocol and error dependencies first, then
    CPU scene assets, lifecycle, scheduler and host. Move each existing type
    exactly once. Keep renderer forwarding paths in the same commit. Check the
-   CPU tree, owner cleanup and both rollout paths before proceeding.
+   CPU tree, owner cleanup and both course types before proceeding.
 5. **Extract race-host and switch RL.** Split common loading and session types,
    retain old imports, then point RL at the CPU host package. Keep rl-ffi's
    symbols, header, column order and Python wrapper unchanged. Check the

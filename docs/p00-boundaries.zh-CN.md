@@ -12,7 +12,7 @@
 | --- | --- | --- |
 | 车辆和赛道 | [simulation](../crates/simulation/src/app_runtime/native_kernel.rs) 在同一份世界状态中读写物理、路线、碰撞和场景采样。 | 保持独立。保留自定义 Kernel 目前能用的向量接口。 |
 | 玩法判定 | [rules](../crates/rules/src/race_lifecycle.rs) 里的 Lifecycle 处理多人计时。[单人 Clock](../crates/renderer/src/race/lifecycle/mod.rs) 另管单人起跑、圈数、冲线和纪录资格。 | 保留两套不同的计时语义。纯规则继续归 rules，规则绑定和动作执行归竞赛层。 |
-| 比赛推进 | [普通入口与训练入口](../crates/renderer/src/race/lifecycle/orchestrator/native_phase.rs) 都会对普通单人赛调用 [resident::advance](../crates/renderer/src/race/lifecycle/orchestrator/resident.rs)。比赛实体持有时钟、驾驶员、录像和规则状态。 | 保持单一写入方。保留先检查圈数再推进物理的顺序，以及带时间戳输入的分段处理。静态训练保留直接调用，继续拒绝不支持的比赛。 |
+| 比赛推进 | [普通入口与训练入口](../crates/renderer/src/race/lifecycle/orchestrator/native_phase.rs) 都会对普通单人赛调用 [resident::advance](../crates/renderer/src/race/lifecycle/orchestrator/resident.rs)。比赛实体持有时钟、驾驶员、录像和规则状态。 | 保持单一写入方。保留先检查圈数再推进物理的顺序，以及带时间戳输入的分段处理。所有赛道共用训练推进和重开逻辑。需要更新的场景先按上一帧车身位置采样，再执行同一次比赛推进。 |
 | 帧与事件 | [engine_frame](../crates/renderer/src/engine_frame.rs) 检查请求编号和帧版本。[观测模块](../crates/renderer/src/race/frame/mod.rs) 暂存事件，分发给效果系统，提交版本并编码。 | 保留事件分发和宿主签收两步。画面失败可以重试，不能重复踩一次油门或再发一次碰撞事件。无头模式也需要 present 的版本更新。回位、重开和恢复观测都会清理规则附加数据缓存，只有后两者会触发[控制协议](../crates/renderer/src/race/protocol.rs)中的帧代际切换。 |
 | 加载与会话 | [runtime](../crates/runtime/src/lib.rs) 选择资源和参数。[NativeSession](../crates/runtime/src/host/session.rs) 更新动态场景、提交输入、解码、确认并发布。 | 抽出共用加载和会话。桌面保留窗口、键盘、设备音频、预览和文件操作。声音事件与扬声器播放分别处理。 |
 | 训练 | [RL](../crates/rl/src/lib.rs) 保存按键、步数和训练状态。[引擎快照](../crates/renderer/src/race/lifecycle/practice.rs) 保存驾驶员、时钟、物理、传送和所属世界信息。 | 保持线程与世界归属检查。静态场景允许快照，动态场景沿用现有拒绝行为。训练期间不读写个人纪录。 |
@@ -20,7 +20,7 @@
 ## 为什么不能直接搬走 HeadlessRaceHost
 
 1. **初始化有两处。** [CPU 宿主构造函数](../crates/renderer/src/desktop_api.rs) 和 [调度安装函数](../crates/renderer/src/engine_schedule.rs) 都会登记部分画面资源。只改一个入口，另一个仍会把依赖带回来。场景数据有物理用途，需逐项确认能否删掉。
-2. **外观数据参与计算。** [bootstrap_race](../crates/runtime/src/host/bootstrap.rs) 用车辆外观选项中的 `motorcycle` 配置物理。加载时应解析一次，分别交给物理和外观模块。移动道路、障碍、赛道事件和地图道具都可能要求逐步更新场景。
+2. **车型决定物理行为。** [车辆动力学](../crates/simulation/src/kart/dynamics.rs) 保留两轮和四轮的轮胎与转向差异。[加载器](../crates/runtime/src/host/bootstrap.rs) 目前通过 `driver_options.motorcycle` 传递车型标志。后续拆分时，车型只解析一次，分别交给物理和外观模块。移动道路、障碍、赛道事件和地图道具都可能要求逐步更新场景。
 3. **资源需要按顺序释放。** [ResourceAsset](../crates/renderer/src/asset/resources/mod.rs) 持有线程本地句柄，销毁时注销。静态训练在导入路线和碰撞后释放场景，动态训练要保留。桌面先释放显示对象，[会话结束](../crates/renderer/src/simulation.rs) 再清场景、重置世界、清比赛与帧状态并回收资源。必须覆盖加载中断、重复开局和旧句柄访问。
 4. **公开方法会把类型一起带出去。** 例如 `HeadlessRaceHost::simulation_raw_scene` 接受 `&ResourceAsset`。即使外面还能找到同名类型，两个独立定义也无法互换。迁移要保留原类型的全部公开方法。
 
@@ -60,7 +60,7 @@ rl-ffi → rl → race-host
 - **Rust**　旧程序应能把 `openkart_runtime::PreparedRace` 直接传给 `openkart_rl::Env::new`。保留 `HeadlessSession` 与 `NativeSession<openkart_renderer::HeadlessRaceHost>` 的类型等价关系，以及公开字段、固有方法、线程限制和错误语义。SharedCourse 已定义在 simulation，沿用现有类型。
 - **命令行和会话**　比较命令参数、退出码、JSON、事件顺序、输入、控制和预览协议。用旧配置、档案、纪录和回放验证读写。不能把首个零时刻样本误计成一次推进。
 - **C 和 Python**　用旧头文件编译链接，核对五个 okrl_v1 符号、操作编号、错误处理和缓冲区大小。原始观测为 48+7 列，策略输出为 40+40+6 列。保持原有顺序。
-- **行为**　同一平台、资源、时间和输入下逐步比较位置、速度、方向、能量、计时和完赛结果。分别测静态快速路径、动态场景、快照恢复和外部世界快照拒绝。桌面帧长可变，跨路径比较要对齐模拟时间。
+- **行为**　同一平台、资源、时间和输入下逐步比较位置、速度、方向、能量、计时和完赛结果。分别测静态和动态赛道、快照恢复和外部世界快照拒绝。桌面帧长可变，跨路径比较要对齐模拟时间。
 - **发布**　分别检查 Linux、Windows、macOS 的桌面画面、音频、预览、重试和退出。独立构建训练依赖树，防止工作区合并功能掩盖依赖。用相同条件复测训练吞吐量。
 
 这些是后续每次迁移的验收要求。基线通过只说明当前实现具备对应行为。
