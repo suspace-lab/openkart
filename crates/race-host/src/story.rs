@@ -558,12 +558,14 @@ impl RacePack {
                 let mut ghost = GhostPlayback::from_ksv_bytes(&file.bytes)?;
                 // These two authored missions reuse the earlier village recording on the revised route.
                 // Only accept the references bundled inside their own scenario folders.
+                // Filenames must match the bundled Hangul recordings exactly.
                 let legacy_village = chapter == "mecha_1"
                     && track == "village_I08"
                     && ghost.track() == "village_I01"
                     && matches!(
                         (step, name),
-                        ("6", "6단계_result_20101216_1722") | ("8", "8단계_village_I01_1")
+                        ("6", "6\u{b2e8}\u{acc4}_result_20101216_1722")
+                            | ("8", "8\u{b2e8}\u{acc4}_village_I01_1")
                     );
                 if (!legacy_village && ghost.track() != track)
                     || (kind != "KnockOut" && ghost.best_time_ms() <= 0)

@@ -823,9 +823,9 @@ fn launch_race(
         let mut chosen = id.clone();
         if chosen == "play" {
             let chapters = openkart_runtime::story::list(data, request.region, None)?;
-            chosen = story_choice(&chapters, "章节")?;
+            chosen = story_choice(&chapters, "chapter")?;
             let menu = openkart_runtime::story::list(data, request.region, Some(&chosen))?;
-            chosen = format!("{}:{}", chosen, story_choice(&menu, "关卡")?);
+            chosen = format!("{}:{}", chosen, story_choice(&menu, "step")?);
         }
         let id = &chosen;
         args.story = Some(chosen.clone());
@@ -977,7 +977,7 @@ fn launch_race(
         if let Some(pass) = report.passed {
             eprintln!(
                 "{} · {} ms",
-                if pass { "通关" } else { "挑战失败" },
+                if pass { "Passed" } else { "Failed" },
                 summary.elapsed_ms
             );
         }
@@ -996,7 +996,7 @@ fn story_choice(rows: &[serde_json::Value], prompt: &str) -> Result<String, Stri
             row["title"].as_str().unwrap_or_default()
         );
     }
-    eprintln!("请选择{prompt} ID");
+    eprintln!("Select {prompt} ID");
     let mut line = String::new();
     std::io::stdin()
         .read_line(&mut line)

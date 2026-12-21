@@ -995,9 +995,9 @@ impl Desktop {
             }
             if let Some(z) = &m.report.zone {
                 if z.wrong_ring {
-                    title.push_str(" · 目标不在这里");
+                    title.push_str(" · Wrong target");
                 } else if z.held_ms > 0 {
-                    title.push_str(&format!(" · 停留 {:.1} / 3 s", z.held_ms as f64 / 1000.));
+                    title.push_str(&format!(" · Hold {:.1} / 3 s", z.held_ms as f64 / 1000.));
                 }
             }
             if let Some(i) = &m.report.items {

@@ -348,15 +348,6 @@ pub(crate) fn decoration_name(s: &str) -> bool {
         && s.chars()
             .all(|v| v.is_alphanumeric() || matches!(v, '_' | '-' | ' ' | '+'))
 }
-#[test]
-fn decoration_path_component() {
-    for s in ["뮤즈 풍선", "윈드엣지HT+풍선"] {
-        assert!(decoration_name(s))
-    }
-    for s in ["..", "a/b", "a\\b", " ", "x:", "x."] {
-        assert!(!decoration_name(s))
-    }
-}
 pub(crate) fn balloon_parameters<'a>(
     attr: impl Fn(&str) -> Option<&'a str>,
 ) -> Result<[f64; 6], String> {
@@ -661,6 +652,16 @@ pub(crate) fn resolve_uniform(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn decoration_path_component() {
+        for s in ["뮤즈 풍선", "윈드엣지HT+풍선"] {
+            assert!(decoration_name(s))
+        }
+        for s in ["..", "a/b", "a\\b", " ", "x:", "x."] {
+            assert!(!decoration_name(s))
+        }
+    }
 
     #[test]
     fn pack_selectors_distinguish_compatible_category_and_missing_item() {
