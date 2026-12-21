@@ -3255,6 +3255,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "openkart-direct"
+version = "5.1.1"
+dependencies = [
+ "openkart-race-host",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "openkart-native-ui"
 version = "5.1.1"
 dependencies = [
