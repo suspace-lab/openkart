@@ -1,6 +1,6 @@
 # 桌面驾驶性能基线
 
-[前期审计](p0-audit.zh-CN.md) · [训练侧对照](p0-results.zh-CN.md) · [P0 计划](p0.md) · [动态赛道分段排查](desktop-diagnostics.zh-CN.md) · [当前绘制优化](desktop-render-cost.zh-CN.md) · [Bevy 渲染分析](bevy-render.zh-CN.md) · [超过 100 ms 的慢帧](desktop-spikes.zh-CN.md) · [车轮、相机和角色动画 CPU 开销](desktop-cpu.zh-CN.md)
+[前期审计](p0-audit.zh-CN.md) · [训练侧对照](p0-results.zh-CN.md) · [P0 计划](p0.md) · [动态赛道分段排查](desktop-diagnostics.zh-CN.md) · [当前绘制优化](desktop-render-cost.zh-CN.md) · [Bevy 渲染分析](bevy-render.zh-CN.md) · [超过 100 ms 的慢帧](desktop-spikes.zh-CN.md) · [车轮、相机和角色动画 CPU 开销](desktop-cpu.zh-CN.md) · [桌面输入延迟](desktop-input-latency.zh-CN.md)
 
 ## 结论
 
