@@ -45,6 +45,25 @@ pub struct StepInput {
 }
 
 impl StepInput {
+    /// Adapt the existing digital controls without losing same-step taps.
+    pub fn from_edges(
+        race: RaceId,
+        participant: ParticipantId,
+        step: u64,
+        seq: u64,
+        held: Action,
+        edges: &[crate::InputEdge],
+    ) -> Result<Self, &'static str> {
+        let mut packet = Vec::with_capacity(3 + 2 * edges.len());
+        input_packet(
+            &mut packet,
+            step as f64 * f64::from(crate::TICK_MS),
+            false,
+            edges.iter().map(|e| (e.action, e.down, None)),
+        );
+        Self::decode(race, participant, step, seq, held.mask(), &packet)
+    }
+
     pub fn decode(
         race: RaceId,
         participant: ParticipantId,

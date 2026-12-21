@@ -4,7 +4,7 @@ use super::HeadlessRaceHost;
 use crate::{race_lifecycle as life, race_protocol::InputFrame, RuntimeError};
 pub use life::practice::RolloutCheckpoint;
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct RolloutFrame {
     pub position: [f64; 3],
     pub velocity: [f64; 3],
@@ -71,7 +71,7 @@ impl HeadlessRaceHost {
         session: u32,
         race: u32,
         packet: &[f64],
-        mut wrong_way: bool,
+        wrong_way: bool,
     ) -> Result<RolloutFrame, RuntimeError> {
         let input = InputFrame::decode(packet, false)?;
         let frame = self
@@ -79,9 +79,27 @@ impl HeadlessRaceHost {
             .as_mut()
             .ok_or("Missing training owner")?
             .advance(&mut self.world, session, race, &input)?;
+        let count = crate::race_frame::training_slots(
+            &self.world,
+            session,
+            race,
+            frame.driver.route[0] as usize,
+        )?;
+        Ok(crate::physics_observation::read(
+            &mut self.world,
+            |physics| Ok(RolloutFrame::project(frame, physics, count, wrong_way)),
+        )?)
+    }
+}
+
+impl RolloutFrame {
+    pub(crate) fn project(
+        frame: crate::race_protocol::FrameResult,
+        physics: openkart_simulation::app_runtime::physics::PhysicsRead<'_>,
+        count: usize,
+        mut wrong_way: bool,
+    ) -> Self {
         let route = frame.driver.route;
-        let count =
-            crate::race_frame::training_slots(&self.world, session, race, route[0] as usize)?;
         let phase = frame.life[0] as u32;
         let finished = matches!(phase, 3 | 4) || frame.life[3] > 0.;
         let elapsed_ms = frame.elapsed.max(0.);
@@ -98,37 +116,32 @@ impl HeadlessRaceHost {
                 wrong_way = effect[2] == 1.;
             }
         }
-        Ok(crate::physics_observation::read(
-            &mut self.world,
-            |physics| {
-                let a = physics.numbers();
-                let vector = |i: usize| [a[i], a[i + 1], a[i + 2]];
-                let mut slots = [0.; 3];
-                slots[..count].copy_from_slice(&a[240..240 + count]);
-                let (drifting, crashes) = physics.driving_events();
-                Ok(RolloutFrame {
-                    position: vector(0),
-                    velocity: vector(3),
-                    right: vector(9),
-                    forward: vector(12),
-                    up: vector(15),
-                    slots,
-                    speed_kmh: a[32 + 57].max(0.),
-                    gauge_ratio: a[223].clamp(0., 1.),
-                    booster_state: a[32 + 35] as u32,
-                    wheel_contact: a[222] != 0.,
-                    drifting,
-                    crashes,
-                    lap: (route[1] as u32).max(1).max(frame.life[6] as u32),
-                    section: route[0] as u32,
-                    continuous_distance: route[4],
-                    phase,
-                    elapsed_ms,
-                    finish_ms,
-                    wrong_way: wrong_way && !reset_kart_action && !finished,
-                    reset_kart_action,
-                })
-            },
-        )?)
+        let a = physics.numbers();
+        let vector = |i: usize| [a[i], a[i + 1], a[i + 2]];
+        let mut slots = [0.; 3];
+        slots[..count].copy_from_slice(&a[240..240 + count]);
+        let (drifting, crashes) = physics.driving_events();
+        Self {
+            position: vector(0),
+            velocity: vector(3),
+            right: vector(9),
+            forward: vector(12),
+            up: vector(15),
+            slots,
+            speed_kmh: a[32 + 57].max(0.),
+            gauge_ratio: a[223].clamp(0., 1.),
+            booster_state: a[32 + 35] as u32,
+            wheel_contact: a[222] != 0.,
+            drifting,
+            crashes,
+            lap: (route[1] as u32).max(1).max(frame.life[6] as u32),
+            section: route[0] as u32,
+            continuous_distance: route[4],
+            phase,
+            elapsed_ms,
+            finish_ms,
+            wrong_way: wrong_way && !reset_kart_action && !finished,
+            reset_kart_action,
+        }
     }
 }

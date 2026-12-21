@@ -31,6 +31,8 @@ pub use desktop_api::{
     DriverDecorationSlot, DriverLinkedCharacter, DriverPetModel, DriverPets, HeadlessRaceHost,
     RolloutCheckpoint, RolloutFrame, SharedCourse,
 };
+#[cfg(not(target_arch = "wasm32"))]
+pub use race_lifecycle::orchestrator::grid::StaticGrid;
 #[cfg(feature = "diagnostics")]
 mod diagnostics;
 mod ecs_ownership;

@@ -136,10 +136,44 @@ fn view_with_consumption<K: core::Kernel>(
         driver,
     })
 }
+/// One clock sample for a complete grid. Countdown actions are evaluated once
+/// and applied to each car (including the motion unlock on GO).
+pub(super) struct StepTime {
+    raw: f64,
+    effective: f64,
+    origin: Option<f64>,
+    countdown: Option<(u32, [f64; 3], Vec<[f64; 5]>)>,
+}
+
+impl StepTime {
+    pub(super) fn sample(clock: &mut Clock, now: f64) -> core::Result<Self> {
+        let raw = clock.execute(10, &[now, 1.])?.0;
+        let effective = clock.execute(4, &[raw])?.0;
+        let previous = clock.word(0);
+        let countdown = if previous <= 1 {
+            let actions = clock.execute(2, &[raw, 0., 0., 0., 0.])?.1;
+            Some((
+                previous,
+                [clock.state[0], clock.state[1], clock.state[2]],
+                actions,
+            ))
+        } else {
+            None
+        };
+        Ok(Self {
+            raw,
+            effective,
+            origin: clock.origin,
+            countdown,
+        })
+    }
+}
+
 pub(super) fn advance<K: core::Kernel>(
     life: &mut Lifecycle,
     kernel: &mut K,
     input_frame: &InputFrame,
+    shared: Option<&StepTime>,
     mut ai_hook: impl FnMut(
         &mut crate::race_ai::Fleet,
         u32,
@@ -163,19 +197,31 @@ pub(super) fn advance<K: core::Kernel>(
         driver.events.clear();
         driver.gauge_full = false;
         driver.acknowledge(input_frame.acknowledged)?;
-        let raw = clock.execute(10, &[input_frame.now, 1.])?.0;
-        let time = clock.execute(4, &[raw])?.0;
+        let (raw, time) = if let Some(sample) = shared {
+            clock.origin = sample.origin;
+            (sample.raw, sample.effective)
+        } else {
+            let raw = clock.execute(10, &[input_frame.now, 1.])?.0;
+            (raw, clock.execute(4, &[raw])?.0)
+        };
         let timed = input_frame.has_timed_edges();
         if !timed {
             driver.update_moving_roads(time)?;
         }
-        let previous_phase = clock.word(0);
+        let previous_phase;
         let (lap, total) = driver.lap_progress()?;
         // Ordinary TimeAttackLifecycle judges before physics. Other lifecycle
         // classes have a separate capability and cannot enter this handler.
-        let (_, frame) = clock.execute(2, &[raw, lap, lap, total, total])?;
         let mut actions = Vec::new();
-        emit_actions(clock, ai, &mut driver, &frame, &mut actions)?;
+        if let Some((prior, state, frame)) = shared.and_then(|s| s.countdown.as_ref()) {
+            previous_phase = *prior;
+            clock.state[..3].copy_from_slice(state);
+            emit_actions(clock, ai, &mut driver, frame, &mut actions)?;
+        } else {
+            previous_phase = clock.word(0);
+            let (_, frame) = clock.execute(2, &[raw, lap, lap, total, total])?;
+            emit_actions(clock, ai, &mut driver, &frame, &mut actions)?;
+        }
         if input_frame.cancel {
             clock.input.command(3, &[])?;
             driver.cancel(clock.word(0) == 5)?;
@@ -336,7 +382,11 @@ pub(super) fn control<K: core::Kernel>(
     control: &ControlFrame,
 ) -> Result<FrameResult, &'static str> {
     let Lifecycle {
-        clock, driver, ai, warp, ..
+        clock,
+        driver,
+        ai,
+        warp,
+        ..
     } = life;
     let raw_driver = driver.as_mut().ok_or("Native race is unconfigured")?;
     let mut driver = raw_driver.with_kernel(kernel);
@@ -453,6 +503,7 @@ mod timed_input_tests {
                         &mut life,
                         &mut core::LegacyKernel,
                         &frame,
+                        None,
                         |_, _, _, _, _, _| Ok(()),
                     )
                     .unwrap(),

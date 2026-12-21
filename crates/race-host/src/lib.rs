@@ -29,6 +29,8 @@ mod loading_text;
 pub mod options;
 pub mod session;
 pub mod story;
+mod world_session;
+pub use world_session::{WorldRecord, WorldSession};
 #[cfg(feature = "desktop")]
 pub mod viewer;
 
@@ -214,12 +216,20 @@ impl PreparedRace {
     }
 
     pub fn session(&mut self) -> Result<HeadlessSession, String> {
+        self.session_for_grid(0, &mut [])
+    }
+
+    fn session_for_grid(
+        &mut self,
+        slot: u8,
+        extra: &mut [(u8, [f64; 3])],
+    ) -> Result<HeadlessSession, String> {
         let race = &mut self.0;
         let visuals = race.visuals.as_ref().ok_or("Missing race assets")?;
         let mut client = race.pack.take_client()?;
-        let session = race.bootstrap_headless(0, visuals, &mut client)?;
+        let session = race.bootstrap_headless(slot, visuals, &mut client, extra);
         race.pack.prepared = Some(client);
-        Ok(session)
+        session
     }
 
     pub fn into_headless_session(self) -> Result<HeadlessSession, String> {
@@ -1142,7 +1152,7 @@ impl Race {
     ) -> Result<NativeSession<HeadlessRaceHost>, String> {
         let visuals = self.visuals.take().ok_or("Missing race assets")?;
         let mut client = self.pack.take_client()?;
-        let session = self.bootstrap_headless(start_slot, &visuals, &mut client);
+        let session = self.bootstrap_headless(start_slot, &visuals, &mut client, &mut []);
         if client.story_sweep {
             client.finish_discovery();
             self.pack.prepared = Some(client);
@@ -1155,9 +1165,10 @@ impl Race {
         start_slot: u8,
         visuals: &VisualAssets,
         client: &mut assets::Client<'_>,
+        extra: &mut [(u8, [f64; 3])],
     ) -> Result<HeadlessSession, String> {
         let mut host = HeadlessRaceHost::new();
-        let boot = self.bootstrap(&mut host, client, visuals, start_slot, true, None, &mut [])?;
+        let boot = self.bootstrap(&mut host, client, visuals, start_slot, true, None, extra)?;
         let mut session = NativeSession::new(
             host,
             boot.session,

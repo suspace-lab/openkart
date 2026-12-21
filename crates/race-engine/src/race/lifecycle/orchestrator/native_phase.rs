@@ -49,6 +49,7 @@ impl SimulationParams<'_, '_> {
                 &mut life,
                 &mut self.kernel,
                 input,
+                None,
                 |fleet, stage, time, active, half, driver| {
                     modes.hook(fleet, stage, time, active, half, driver)
                 },
@@ -1055,7 +1056,7 @@ impl SoloAccess {
         if !life.is_ordinary_solo() || life.ai.is_some() || life.recording.is_some() {
             return Err(error("Training requires a solo race without recording"));
         }
-        resident::advance(&mut life, &mut kernel, input, |_, _, _, _, _, _| {
+        resident::advance(&mut life, &mut kernel, input, None, |_, _, _, _, _, _| {
             Err("Unexpected training fleet")
         })
         .map_err(error)

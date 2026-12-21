@@ -1,0 +1,231 @@
+use super::*;
+use crate::{
+    action,
+    host::inputs::{Entry, RaceId, VehicleId},
+    session::{Action, Observation, DISTANCES},
+    InputEdge, RaceOptions, Region, TICK_MS,
+};
+
+const POLICY: Policy = Policy {
+    ahead: 2,
+    hold_steps: 1,
+};
+const RACE: RaceId = RaceId(42);
+fn roster(count: u8) -> Roster {
+    Roster::new(
+        RACE,
+        (0..count)
+            .rev()
+            .map(|slot| Entry {
+                slot,
+                participant: ParticipantId(slot as u64 + 1),
+                vehicle: VehicleId(20 - slot as u64),
+            })
+            .collect(),
+    )
+    .unwrap()
+}
+
+fn load(track: &str) -> Result<PreparedRace, String> {
+    assert!(std::env::var_os("OPENKART_GHOST_DIR").is_some());
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    PreparedRace::load(
+        data.as_ref(),
+        track,
+        "dragonSaberX",
+        "bazzi",
+        RaceOptions::new(1),
+        Region::Cn,
+    )
+}
+
+fn script(tick: u64, count: u8) -> Vec<StepInput> {
+    let buttons = |t: u64, i: u8| Action {
+        forward: t > i as u64 * 5,
+        left: t > 220 && i % 2 == 0,
+        right: t > 220 && i % 2 == 1,
+        drift: t > 240 && i % 3 == 0,
+        ..Default::default()
+    };
+    (0..count)
+        .map(|i| {
+            let mut storage = [InputEdge::default(); 8];
+            let next = buttons(tick, i);
+            let mut edges = next
+                .edges(buttons(tick.saturating_sub(1), i), &mut storage)
+                .to_vec();
+            if tick == 205 {
+                edges.extend([true, false].map(|down| InputEdge {
+                    action: action::BOOST,
+                    down,
+                }));
+            }
+            StepInput::from_edges(RACE, ParticipantId(i as u64 + 1), tick, tick, next, &edges)
+                .unwrap()
+        })
+        .collect()
+}
+
+#[test]
+fn atomic_batch_rejection_preserves_every_sequence() -> Result<(), String> {
+    let mut queue = InputQueue::new(roster(8), POLICY);
+    let mut inputs = script(0, 8);
+    inputs[7].held = 1;
+    assert!(queue.submit_batch(&inputs).is_err());
+    inputs[7].held = 0;
+    inputs.reverse();
+    queue.submit_batch(&inputs)?;
+    let batch = queue.freeze()?;
+    assert_eq!(batch[0].participant, ParticipantId(1));
+    assert_eq!(batch[7].participant, ParticipantId(8));
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires P3563 and isolated ghost storage"]
+fn static_grid_matches_solo_and_permutation_with_isolated_reset() -> Result<(), String> {
+    let mut prepared = load("village_R01")?;
+    let mut solo = prepared.rollout()?;
+    let mut one = prepared.world_session(roster(1), POLICY, None)?;
+    let mut two = prepared.world_session(roster(2), POLICY, None)?;
+    let mut eight = prepared.world_session(roster(8), POLICY, Some("fixture".into()))?;
+    let mut reversed = prepared.world_session(roster(8), POLICY, None)?;
+    let mut invalid = script(0, 8);
+    invalid[7].race = RaceId(7);
+    assert!(eight.advance(&invalid).is_err());
+    assert_eq!(eight.steps(), 0);
+    let generation = eight.generation();
+    for tick in 0..600 {
+        let mut inputs = script(tick, 8);
+        if tick == 275 {
+            assert!(eight.request_reset(ParticipantId(8))?);
+            assert!(reversed.request_reset(ParticipantId(8))?);
+            assert_eq!(eight.steps(), tick as u32);
+            assert_eq!(eight.generation(), generation);
+        }
+        let edges: Vec<_> = inputs[0]
+            .frame()
+            .edges
+            .iter()
+            .map(|edge| InputEdge {
+                action: edge.action as u32,
+                down: edge.down != 0.,
+            })
+            .collect();
+        let reference = *solo.advance(tick as f64 * TICK_MS as f64, &edges)?;
+        let individual = one.advance(&inputs[..1])?[0];
+        assert_eq!(reference, individual, "solo at tick {tick}");
+        let pair = two.advance(&inputs[..2])?;
+        let normal = eight.advance(&inputs)?;
+        inputs.reverse();
+        let other = reversed.advance(&inputs)?;
+        assert_eq!(normal, other, "permutation at tick {tick}");
+        assert_eq!(pair[0], reference, "primary at tick {tick}");
+        assert_eq!(pair, &normal[..2], "reset isolation at tick {tick}");
+        if tick == 255 {
+            for (index, frame) in normal.iter().enumerate() {
+                assert!(normal[..index]
+                    .iter()
+                    .all(|other| other.position != frame.position));
+            }
+            assert_ne!(normal[0].velocity, normal[1].velocity);
+        }
+    }
+    assert_eq!(eight.steps(), 600);
+    let records = eight.log().unwrap().1;
+    assert_eq!(records.len(), 601);
+    assert!(matches!(
+        &records[275],
+        WorldRecord::Reset {
+            step: 275,
+            accepted: true,
+            ..
+        }
+    ));
+    assert!(matches!(&records[276], WorldRecord::Step(batch) if batch.len()==8));
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires P3563 and isolated ghost storage"]
+fn retry_only_delivers_and_kernel_failure_is_terminal() -> Result<(), String> {
+    let mut prepared = load("village_R01")?;
+    let mut grid = prepared.world_session(roster(2), POLICY, Some("fixture".into()))?;
+    assert!(grid
+        .advance_with(&script(0, 2), |_| Err("failed sink".into()))
+        .is_err());
+    assert!(grid.advance(&script(1, 2)).is_err());
+    grid.retry_delivery(|frames| {
+        assert_eq!(frames.len(), 2);
+        Ok(())
+    })?;
+    assert_eq!(grid.steps(), 1);
+    assert_eq!(grid.log().unwrap().1.len(), 1);
+    let committed = grid.grid.frames().to_vec();
+    grid.grid.retire_last_fixture_car();
+    assert!(grid.advance(&script(1, 2)).unwrap_err().contains("Stale"));
+    assert_eq!(grid.steps(), 1);
+    assert_eq!(grid.log().unwrap().1.len(), 1);
+    assert_eq!(grid.grid.frames(), committed);
+    assert!(grid.advance(&script(1, 2)).unwrap_err().contains("Rebuild"));
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires P3563 and isolated ghost storage"]
+fn dynamic_track_rejected() -> Result<(), String> {
+    let mut prepared = load("abyss_I01")?;
+    assert!(prepared
+        .world_session(roster(2), POLICY, None)
+        .err()
+        .unwrap()
+        .contains("static"));
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires P3563 and isolated ghost storage"]
+fn first_finish_does_not_stop_another_driver() -> Result<(), String> {
+    let mut prepared = load("village_R01")?;
+    let mut pilot = prepared.session()?;
+    let mut pair = prepared.world_session(roster(2), POLICY, None)?;
+    let mut previous = Action::default();
+    let mut storage = [InputEdge::default(); 8];
+    let mut finished = None;
+    for tick in 0..12000u64 {
+        let points = pilot
+            .engine
+            .sample_ahead(pilot.session, DISTANCES)
+            .map_err(|e| e.to_string())?;
+        let obs = Observation::project(&pilot.last.driving_frame(false, 0), points);
+        let x = obs.ahead[1]
+            .or(obs.ahead[0])
+            .or(obs.ahead[2])
+            .unwrap_or_default()[0];
+        let next = Action {
+            forward: tick > 0,
+            left: x > 2.,
+            right: x < -2.,
+            ..Default::default()
+        };
+        let edges = next.edges(previous, &mut storage);
+        let input = StepInput::from_edges(RACE, ParticipantId(1), tick, tick, next, edges)?;
+        let reference = pilot.advance(tick as f64 * TICK_MS as f64, edges)?;
+        let frames = pair.advance(&[input])?;
+        assert_eq!(
+            frames[0].position.map(f64::to_bits),
+            reference.position.map(f64::to_bits)
+        );
+        assert_eq!(frames[0].finish_ms.is_some(), reference.finished);
+        previous = next;
+        if reference.finished {
+            let start = *finished.get_or_insert(frames[1].elapsed_ms);
+            assert_eq!(frames[1].phase, 2);
+            if frames[1].elapsed_ms - start >= 3500. {
+                assert_eq!(frames[0].phase, 4);
+                return pilot.try_end();
+            }
+        }
+    }
+    Err("Expected a completed lap".into())
+}

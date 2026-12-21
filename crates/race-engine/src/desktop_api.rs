@@ -292,6 +292,16 @@ impl HeadlessRaceHost {
         sample_route(&mut self.world, session, distances)
     }
 
+    /// Consume exclusive ownership so an ordinary session cannot drive the same world.
+    pub fn into_static_grid(
+        self,
+        session: u32,
+        race: u32,
+        positions: &[[f64; 3]],
+    ) -> Result<StaticGrid, RuntimeError> {
+        StaticGrid::new(self.world, session, race, positions)
+    }
+
     pub fn new() -> Self {
         let mut world = World::new();
         world.init_resource::<simulation::Owner>();

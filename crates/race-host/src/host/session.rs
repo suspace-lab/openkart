@@ -298,7 +298,7 @@ pub struct NativeSession<E: RaceEngine> {
     pub total_laps: u32,
     pub track_scene: u32,
     pub track_scene_nodes: usize,
-    step_track_scene: bool,
+    pub(crate) step_track_scene: bool,
     request_id: u32,
     journal: Option<Box<inputs::Journal>>,
     // Only allocate on failure. A committed step must never be driven again.

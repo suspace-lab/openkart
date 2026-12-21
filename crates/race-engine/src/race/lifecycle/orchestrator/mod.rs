@@ -3,6 +3,8 @@ use super::*;
 use crate::race_multiplayer::item_authority::ItemParticipants;
 use crate::race_protocol::{ControlFrame, ControlKind, FrameResult, InputFrame};
 use openkart_simulation::race_driver::{Driver, DriverFrame};
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod grid;
 mod input_timeline;
 pub(crate) mod native_phase;
 pub(crate) use native_phase::SimulationParams;

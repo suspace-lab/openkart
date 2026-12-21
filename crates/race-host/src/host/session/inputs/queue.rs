@@ -33,9 +33,37 @@ impl InputQueue {
         }
     }
 
+    pub fn roster(&self) -> &Roster {
+        &self.roster
+    }
+
     pub fn submit(&mut self, input: StepInput) -> Result<(), &'static str> {
+        let (index, seq) = self.validate(&input)?;
+        self.insert(index, seq, input);
+        Ok(())
+    }
+
+    /// At most one submission per racer. Validate the entire boundary before
+    /// mutating sequence watermarks or consuming any queued input.
+    pub(crate) fn submit_batch(&mut self, inputs: &[StepInput]) -> Result<(), &'static str> {
+        let mut validated = [None; 8];
+        for input in inputs {
+            let (index, seq) = self.validate(input)?;
+            if validated[index].replace((seq, input)).is_some() {
+                return Err("Duplicate participant in batch");
+            }
+        }
+        for (index, row) in validated.into_iter().enumerate() {
+            if let Some((seq, input)) = row {
+                self.insert(index, seq, input.clone());
+            }
+        }
+        Ok(())
+    }
+
+    fn validate(&self, input: &StepInput) -> Result<(usize, u64), &'static str> {
         let index = self.roster.index(input.race, input.participant)?;
-        let row = &mut self.rows[index];
+        let row = &self.rows[index];
         input.validate(&self.roster, self.step, self.policy.ahead, row.last)?;
         let Decision::Received(seq) = input.decision else {
             unreachable!()
@@ -61,9 +89,13 @@ impl InputQueue {
         {
             return Err("Input time or held buttons disagree with target step");
         }
+        Ok((index, seq))
+    }
+
+    fn insert(&mut self, index: usize, seq: u64, input: StepInput) {
+        let row = &mut self.rows[index];
         row.last = Some(seq);
         row.future.insert(input.step, input);
-        Ok(())
     }
 
     pub fn freeze(&mut self) -> Result<Vec<StepInput>, &'static str> {
