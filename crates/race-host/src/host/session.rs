@@ -1,8 +1,8 @@
 //! Thin shared race session driving `crates/race-engine`'s real
 //! `race/lifecycle/orchestrator` and binary hot-frame protocol over any
 //! `RaceEngine` (`BevyRenderer` or `HeadlessRaceHost`).
-use crate::host::AudioFrame;
 use crate::host::engine::RaceEngine;
+use crate::host::AudioFrame;
 
 /// Input action codes matching `crates/race-engine/src/race/input.rs`.
 pub mod action {
@@ -269,6 +269,21 @@ const CLIENT_TO_WORLD_TRACK_MATRIX: [f64; 16] = [
     0.0, 0.0, 0.0, 1.0, //
 ];
 
+#[derive(Clone, Copy, Debug)]
+enum DeliveryStage {
+    Velocity,
+    RestartScene,
+    Acknowledge,
+    Present,
+}
+
+struct Delivery {
+    stage: DeliveryStage,
+    observation: FrameObservation,
+    restart: bool,
+    present: bool,
+}
+
 pub struct NativeSession<E: RaceEngine> {
     pub engine: E,
     pub session: u32,
@@ -278,6 +293,9 @@ pub struct NativeSession<E: RaceEngine> {
     pub track_scene_nodes: usize,
     step_track_scene: bool,
     request_id: u32,
+    // Only allocate on failure. A committed step must never be driven again.
+    pending_delivery: Option<Box<Delivery>>,
+    invalid_reply: bool,
     pending_cancel: bool,
     packet: Vec<f64>,
     retain_audio_cues: bool,
@@ -310,6 +328,8 @@ impl<E: RaceEngine> NativeSession<E> {
             track_scene_nodes,
             step_track_scene,
             request_id: 0,
+            pending_delivery: None,
+            invalid_reply: false,
             pending_cancel: false,
             packet: Vec::new(),
             retain_audio_cues: false,
@@ -331,22 +351,106 @@ impl<E: RaceEngine> NativeSession<E> {
         }
     }
 
-    fn read_velocity(&mut self, obs: &mut FrameObservation) {
-        if let Ok(vel) = self.engine.simulation_read(self.session, 1, 0, 0, 3, 3) {
-            if vel.len() == 3 {
-                obs.velocity = [vel[0], vel[1], vel[2]];
-            }
+    fn ready(&self) -> Result<(), String> {
+        if self.invalid_reply {
+            return Err("Invalid committed reply, reopen the session".into());
         }
+        if self.pending_delivery.is_some() {
+            return Err(
+                "Frame already committed, call retry_delivery before submitting input".into(),
+            );
+        }
+        Ok(())
     }
 
-    fn acknowledge(&mut self, obs: &FrameObservation) {
-        let _ = self.engine.race_frame_acknowledge(
-            self.session,
-            self.race,
-            obs.revision.generation,
-            obs.revision.simulation,
-            true,
-        );
+    fn decoded(
+        &mut self,
+        result: Result<FrameObservation, String>,
+    ) -> Result<FrameObservation, String> {
+        result.map_err(|e| {
+            // The frame ticket is in the missing payload. Guessing it could
+            // acknowledge another delivery, so only teardown is safe here.
+            self.invalid_reply = true;
+            format!("Invalid committed reply, reopen the session: {e}")
+        })
+    }
+
+    fn deliver(&mut self, mut delivery: Delivery) -> Result<(), String> {
+        let v = delivery.observation.revision;
+        let result = (|| -> Result<(), String> {
+            if matches!(delivery.stage, DeliveryStage::Velocity) {
+                let values = self
+                    .engine
+                    .simulation_read(self.session, 1, 0, 0, 3, 3)
+                    .map_err(|e| e.to_string())?;
+                delivery.observation.velocity = values
+                    .as_slice()
+                    .try_into()
+                    .map_err(|_| "expected three velocity components")?;
+                delivery.stage = if delivery.restart {
+                    DeliveryStage::RestartScene
+                } else {
+                    DeliveryStage::Acknowledge
+                };
+            }
+            if matches!(delivery.stage, DeliveryStage::RestartScene) {
+                self.update_track_scene(0., delivery.observation.position)?;
+                delivery.stage = DeliveryStage::Acknowledge;
+            }
+            if matches!(delivery.stage, DeliveryStage::Acknowledge) {
+                let accepted = self
+                    .engine
+                    .race_frame_acknowledge(
+                        self.session,
+                        self.race,
+                        v.generation,
+                        v.simulation,
+                        true,
+                    )
+                    .map_err(|e| e.to_string())?;
+                if !accepted {
+                    return Err("receipt missing or already acknowledged".into());
+                }
+                if !delivery.present {
+                    return Ok(());
+                }
+                delivery.stage = DeliveryStage::Present;
+            }
+            self.engine
+                .race_engine_present(
+                    self.session,
+                    self.race,
+                    v.generation,
+                    v.simulation,
+                    v.presentation,
+                )
+                .map_err(|e| e.to_string())?;
+            Ok(())
+        })();
+        if let Err(e) = result {
+            let stage = delivery.stage;
+            self.pending_delivery = Some(Box::new(delivery));
+            return Err(format!("Committed frame {}/{} failed at {stage:?}: {e}. Use retry_delivery or reopen the session",v.generation,v.simulation));
+        }
+        if delivery.present {
+            self.advanced_reset = delivery.observation.reset_kart_action;
+        }
+        if !delivery.restart {
+            self.carry_audio_cues(&mut delivery.observation);
+        }
+        self.last = delivery.observation;
+        Ok(())
+    }
+
+    /// Retry only the unfinished part of an already committed reply.
+    /// No input, simulation, or successfully acknowledged event is replayed.
+    pub fn retry_delivery(&mut self) -> Result<&FrameObservation, String> {
+        let pending = self
+            .pending_delivery
+            .take()
+            .ok_or("No pending frame delivery")?;
+        self.deliver(*pending)?;
+        Ok(&self.last)
     }
 
     /// Mark that held engine input should be cancelled on the next advance.
@@ -360,21 +464,25 @@ impl<E: RaceEngine> NativeSession<E> {
 
     /// Forward a menu pause to the native lifecycle and request a fresh frame.
     pub(crate) fn toggle_menu_pause(&mut self, now_ms: f64) -> Result<(), String> {
+        self.ready()?;
         let control = [0., now_ms, 0., self.last.time_ms, 0., 1.];
         let reply = self
             .engine
             .race_frame_control_binary(self.session, self.race, &control)
             .map_err(|err| err.to_string())?;
-        let mut obs = decode_control_reply(&reply, &self.last)?;
-        self.carry_audio_cues(&mut obs);
+        let mut obs = self.decoded(decode_control_reply(&reply, &self.last))?;
         obs.velocity = self.last.velocity;
-        self.acknowledge(&obs);
-        self.last = obs;
-        Ok(())
+        self.deliver(Delivery {
+            stage: DeliveryStage::Acknowledge,
+            observation: obs,
+            restart: false,
+            present: false,
+        })
     }
 
     /// Begin the race lifecycle (countdown → racing).
     pub fn begin(&mut self) -> Result<(), String> {
+        self.ready()?;
         self.engine
             .race_lifecycle_command(self.session, self.race, 1, &[])
             .map_err(|err| err.to_string())?;
@@ -435,6 +543,7 @@ impl<E: RaceEngine> NativeSession<E> {
         now_ms: f64,
         edges: impl Iterator<Item = (u32, bool, Option<f64>)>,
     ) -> Result<&FrameObservation, String> {
+        self.ready()?;
         self.update_track_scene(now_ms, self.last.position)?;
         self.request_id = self
             .request_id
@@ -446,39 +555,36 @@ impl<E: RaceEngine> NativeSession<E> {
             .engine
             .race_engine_advance_binary(self.session, self.race, self.request_id, &self.packet)
             .map_err(|err| err.to_string())?;
-        let mut obs = decode_race_reply_with_feedback(&reply, &self.last)?;
-        self.advanced_reset = obs.reset_kart_action;
-        self.carry_audio_cues(&mut obs);
+        let mut obs = self.decoded(decode_race_reply_with_feedback(&reply, &self.last))?;
         obs.gauge_full_revision = obs.gauge_full.then_some(obs.revision.simulation);
         if obs.finished && obs.revision.generation == self.last.revision.generation {
             obs.results = obs.results.or(self.last.results);
         }
-        self.read_velocity(&mut obs);
-        self.acknowledge(&obs);
-        let _ = self.engine.race_engine_present(
-            self.session,
-            self.race,
-            obs.revision.generation,
-            obs.revision.simulation,
-            obs.revision.presentation,
-        );
-        self.last = obs;
+        self.deliver(Delivery {
+            stage: DeliveryStage::Velocity,
+            observation: obs,
+            restart: false,
+            present: true,
+        })?;
         Ok(&self.last)
     }
 
     /// Perform the shared engine's golden restart (reusing the admitted driver
     /// and returning cleanly to the start grid without recreating physics).
     pub fn restart(&mut self, now_ms: f64) -> Result<&FrameObservation, String> {
+        self.ready()?;
         let control = [3.0, now_ms, 0.0, now_ms, 0.0];
         let reply = self
             .engine
             .race_frame_control_binary(self.session, self.race, &control)
             .map_err(|err| err.to_string())?;
-        let mut obs = decode_race_reply(&reply)?;
-        self.read_velocity(&mut obs);
-        self.update_track_scene(0., obs.position)?;
-        self.acknowledge(&obs);
-        self.last = obs;
+        let obs = self.decoded(decode_race_reply(&reply))?;
+        self.deliver(Delivery {
+            stage: DeliveryStage::Velocity,
+            observation: obs,
+            restart: true,
+            present: false,
+        })?;
         Ok(&self.last)
     }
 
@@ -486,20 +592,23 @@ impl<E: RaceEngine> NativeSession<E> {
     pub fn request_reset(&mut self, now_ms: f64) -> Result<bool, String> {
         // Reset does not advance the lifecycle. Reuse the effective timestamp
         // just observed so the reset frame stays on the same display clock.
+        self.ready()?;
         let control = [2.0, now_ms, 1.0, self.last.time_ms, 0.0];
         let reply = self
             .engine
             .race_frame_control_binary(self.session, self.race, &control)
             .map_err(|err| err.to_string())?;
         let accepted = control_has_action(&reply, 17.);
-        let mut obs = decode_control_reply(&reply, &self.last)?;
-        self.carry_audio_cues(&mut obs);
-        self.read_velocity(&mut obs);
-        self.acknowledge(&obs);
+        let mut obs = self.decoded(decode_control_reply(&reply, &self.last))?;
         if accepted {
             obs.wrong_way_since = None;
         }
-        self.last = obs;
+        self.deliver(Delivery {
+            stage: DeliveryStage::Velocity,
+            observation: obs,
+            restart: false,
+            present: false,
+        })?;
         Ok(accepted)
     }
 
@@ -547,7 +656,16 @@ impl<E: RaceEngine> NativeSession<E> {
 
     /// End the simulation session cleanly.
     pub fn end(&mut self) {
-        let _ = self.engine.simulation_end(self.session);
+        if let Err(error) = self.try_end() {
+            eprintln!("Session teardown failed: {error}");
+        }
+    }
+
+    pub fn try_end(&mut self) -> Result<(), String> {
+        self.pending_delivery = None;
+        self.engine
+            .simulation_end(self.session)
+            .map_err(|e| e.to_string())
     }
 }
 
@@ -617,6 +735,9 @@ fn decode_race_reply_with_feedback(
     }
     let elapsed_ms = reply[5];
     let life = &reply[6..21];
+    if !(0.0..=((reply.len() - 46) / 5) as f64).contains(&reply[45]) || reply[45].fract() != 0. {
+        return Err("invalid frame action count".into());
+    }
     let action_count = reply[45] as usize;
     let base = 46 + action_count * 5;
     if reply.len() < base + 74 {
@@ -1173,5 +1294,48 @@ impl RolloutSession {
             .map_err(|e| e.to_string())?;
         self.last = snapshot.last;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod delivery_tests {
+    use super::*;
+    use crate::host::engine::DeliveryProbe;
+
+    #[test]
+    fn retry_only_repeats_the_failed_stage() {
+        for failed in [
+            "simulation_read",
+            "race_frame_acknowledge",
+            "reject",
+            "race_engine_present",
+        ] {
+            let engine = DeliveryProbe {
+                fail: failed,
+                ..Default::default()
+            };
+            let mut s = NativeSession::new(engine, 1, 1, 1, [4.; 3], 0, 0, false, vec![]);
+            assert!(s.advance(16., &[]).unwrap_err().contains("retry_delivery"));
+            assert_eq!(s.last.position, [4.; 3]);
+            assert!(s.advance(32., &[]).is_err());
+            assert!(s.restart(0.).is_err());
+            assert!(s.request_reset(0.).is_err());
+            s.engine.fail = "";
+            assert_eq!(s.retry_delivery().unwrap().velocity, [1., 2., 3.]);
+            assert!(s.retry_delivery().is_err());
+            let mut expected = vec![
+                "race_engine_advance_binary",
+                "simulation_read",
+                "race_frame_acknowledge",
+                "race_engine_present",
+            ];
+            let retry = if failed == "reject" {
+                "race_frame_acknowledge"
+            } else {
+                failed
+            };
+            expected.insert(expected.iter().position(|v| *v == retry).unwrap(), retry);
+            assert_eq!(s.engine.calls, expected);
+        }
     }
 }

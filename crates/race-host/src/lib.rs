@@ -1183,7 +1183,7 @@ impl Race {
             }
         }
         let summary = self.summary_from_observation(outcome, &session.last, completed_ticks);
-        session.end();
+        session.try_end()?;
         Ok(summary)
     }
 

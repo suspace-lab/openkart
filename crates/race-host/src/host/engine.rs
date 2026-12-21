@@ -31,6 +31,32 @@ pub(crate) fn sim_op(name: &str) -> Result<u32, String> {
         .ok_or_else(|| format!("unknown simulation operation: {name}"))
 }
 
+#[cfg(test)]
+#[derive(Default)]
+pub(super) struct DeliveryProbe {
+    pub fail: &'static str,
+    pub calls: Vec<&'static str>,
+}
+
+#[cfg(test)]
+macro_rules! probe_result {
+    ($s:ident, race_engine_advance_binary) => {
+        Ok(vec![0.; 120])
+    };
+    ($s:ident, simulation_read) => {
+        Ok(vec![1., 2., 3.])
+    };
+    ($s:ident, race_frame_acknowledge) => {
+        Ok($s.fail != "reject")
+    };
+    ($s:ident, race_engine_present) => {
+        Ok(String::new())
+    };
+    ($s:ident, $other:ident) => {
+        panic!("unexpected {}", stringify!($other))
+    };
+}
+
 // Declare each operation once so the desktop and headless adapters
 // cannot diverge in argument order, even for adjacent u32 handles.
 macro_rules! race_engine {
@@ -43,6 +69,16 @@ macro_rules! race_engine {
         impl RaceEngine for BevyRenderer {
             $(fn $name(&mut self $(, $arg: $ty)*) -> $result {
                 BevyRenderer::$name(self $(, $arg)*)
+            })*
+        }
+
+        #[cfg(test)]
+        impl RaceEngine for DeliveryProbe {
+            $(fn $name(&mut self $(, $arg: $ty)*) -> $result {
+                let _ = ($($arg,)*);
+                self.calls.push(stringify!($name));
+                if self.fail == stringify!($name) { return Err("injected".into()); }
+                probe_result!(self, $name)
             })*
         }
 
