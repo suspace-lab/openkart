@@ -257,6 +257,9 @@ impl Link {
         }
         true
     }
+    pub(crate) fn queued(&self) -> usize {
+        self.outgoing.max_capacity() - self.outgoing.capacity()
+    }
     pub fn poll(&mut self) -> Option<Reliable> {
         self.incoming.try_recv().ok()
     }

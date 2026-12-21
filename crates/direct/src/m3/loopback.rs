@@ -8,7 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-fn pair(id: ParticipantId) -> io::Result<(Link, Link)> {
+pub(crate) fn pair(id: ParticipantId) -> io::Result<(Link, Link)> {
     let addr = "127.0.0.1:0";
     let listener = TcpListener::bind(addr)?;
     let c = TcpStream::connect(listener.local_addr()?)?;
@@ -26,17 +26,17 @@ fn pair(id: ParticipantId) -> io::Result<(Link, Link)> {
 // Real UDP traverses loopback first. Then a reproducible delivery queue
 // imposes one-way latency and jitter on the simulation clock, never sleep.
 #[derive(Default)]
-struct Delay {
+pub(crate) struct Delay {
     queue: BTreeMap<u32, Vec<Vec<u8>>>,
     sent: u64,
-    dropped: u64,
+    pub(crate) dropped: u64,
     peak: usize,
     latency: Vec<u32>,
     last: u32,
-    reorders: u32,
+    pub(crate) reorders: u32,
 }
 impl Delay {
-    fn poll(
+    pub(crate) fn poll(
         &mut self,
         link: &Link,
         t: u32,

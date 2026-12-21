@@ -1,7 +1,7 @@
 use super::*;
 use openkart_race_host::{authority::Limits, PreparedRace, RaceOptions, Region};
 use prediction::{Correction, Prediction};
-const RACE: RaceId = RaceId(42);
+pub(crate) const RACE: RaceId = RaceId(42);
 const POLICY: Policy = Policy {
     ahead: 20,
     hold_steps: 3,
@@ -105,4 +105,4 @@ fn m3_prediction_delayed_authority_and_cold_recovery() -> Result<(), String> {
     Ok(())
 }
 mod fixture;
-mod loopback;
+pub(crate) mod loopback;

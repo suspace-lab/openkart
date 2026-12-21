@@ -119,3 +119,226 @@ fn m6_agreement_and_team_journal() -> Outcome<()> {
     std::fs::remove_file(path)?;
     Ok(())
 }
+
+#[test]
+#[ignore = "P3563 TCP/UDP loopback and isolated ghost storage"]
+fn m7_m6_faults() -> Outcome<()> {
+    for rtt in [50, 100, 200] {
+        for loss in [0, 5] {
+            faults(rtt, loss)?;
+        }
+    }
+    Ok(())
+}
+
+fn faults(rtt: u32, loss: u32) -> Outcome<()> {
+    use crate::m3::{
+        loopback::{pair, Delay},
+        RACE,
+    };
+    use openkart_race_host::authority::MemoryResults;
+    let rules = Rules {
+        contact: true,
+        teams: Some(vec![1, 2]),
+        items: Some(ItemRules {
+            seed: 683,
+            boxes: vec![[535.3, 30.2, -638.59]],
+        }),
+    };
+    let (_p, mut a) = prepare(
+        &rules,
+        &std::env::var("OPENKART_TEST_P3563_DATA")?,
+        "desert_I01",
+        2,
+        RACE,
+    )?;
+    let m = a.manifest().clone();
+    a.begin_loading(0)?;
+    let mut seats = vec![];
+    let mut peers = vec![];
+    for e in m.roster.entries() {
+        let id = e.participant;
+        a.loaded(0, RACE, id, &m)?;
+        seats.push(Seat::new(&m.roster, id, POLICY)?);
+        peers.push((
+            Some(pair(id)?),
+            Delay::default(),
+            Action::default(),
+            VecDeque::new(),
+            EventCursor::default(),
+        ));
+    }
+    let mut routes = [VecDeque::new(), VecDeque::new()];
+    let mut steering = [0.; 2];
+    let mut drift = false;
+    let mut taps = 0;
+    let mut contacts = 0;
+    let mut casts = 0;
+    let mut cursor = 0;
+    for t in 0..6000u32 {
+        let mut inputs = vec![];
+        for (i, (link, delay, prior, history, played)) in peers.iter_mut().enumerate() {
+            if i == 0 && t == 380 {
+                *link = None;
+                history.clear();
+                routes[i].clear();
+                *delay = Delay::default();
+            }
+            if i == 0 && t == 408 {
+                let seat = &seats[i];
+                assert_eq!(seat.held, 0);
+                let (mut c, mut s) = pair(seat.id)?;
+                let base = NetworkSnapshot::capture(&a, &seats, i, cursor, true);
+                s.send(&Reliable::Baseline(Box::new(base)))?;
+                let Reliable::Baseline(snap) = c.read()? else {
+                    panic!()
+                };
+                assert_eq!(snap.end, t);
+                played.admit(snap.cursor);
+                steering[i] = 0.;
+                *prior = Action::from_mask(snap.held);
+                *link = Some((c, s));
+            }
+            let seat = &mut seats[i];
+            if let Some((c, s)) = link {
+                let step = t + rtt.div_ceil(32) + 3;
+                // Apply reliable route samples in order after the return leg.
+                while routes[i].front().is_some_and(|&(due, _)| due <= t) {
+                    steering[i] = routes[i].pop_front().unwrap().1;
+                }
+                // Steer toward the other grid slot before resuming route following.
+                let x = if (195..220).contains(&step) {
+                    if i == 0 {
+                        -3.
+                    } else {
+                        3.
+                    }
+                } else {
+                    steering[i]
+                };
+                let drifting = i == 1 && (460..482).contains(&step);
+                let held = Action {
+                    forward: step != 510,
+                    left: x > 2. || drifting,
+                    right: x < -2. && !drifting,
+                    drift: drifting,
+                    swap: i == 0 && step == 300,
+                    ..Default::default()
+                };
+                let mut buf = [InputEdge::default(); 8];
+                let controls = Controls::from_edges(held, held.edges(*prior, &mut buf))?;
+                *prior = held;
+                history.push_back((step, u64::from(step) + 1, controls));
+                if history.len() > REDUNDANCY {
+                    history.pop_front();
+                }
+                let packet = encode(
+                    RACE,
+                    &Inputs {
+                        participant: seat.id.0,
+                        rows: history.iter().cloned().collect(),
+                    },
+                )?;
+                c.datagram(&packet)?;
+                if step % 31 == 0 || step == 300 {
+                    c.datagram(&packet)?;
+                }
+                for bytes in delay.poll(s, t, rtt, loss, i as u32 + 77)? {
+                    s.accept(seat, &bytes);
+                }
+            }
+            if let Some(input) = seat.due()? {
+                taps += input
+                    .frame()
+                    .edges
+                    .iter()
+                    .filter(|e| e.action as u32 == action::SWAP_SLOT && e.down != 0.)
+                    .count();
+                inputs.push(input);
+            }
+        }
+        a.advance(RACE, u64::from(t) + 1, &inputs)?;
+        for seat in &mut seats {
+            seat.commit();
+        }
+        drift |= a.frames()[1].drifting;
+        if t == 510 {
+            assert!(seats.iter().all(|s| !Action::from_mask(s.held).forward));
+        }
+        if t == 700 {
+            assert!(drift && !a.frames()[1].drifting);
+        }
+        let events = a
+            .contact_events()
+            .iter()
+            .map(|e| Reliable::Contact {
+                id: e.id,
+                slots: e.slots,
+            })
+            .chain(a.items().unwrap().events.iter().map(Reliable::from));
+        for event in events {
+            cursor = match event {
+                Reliable::Contact { id, .. } => {
+                    contacts += 1;
+                    id
+                }
+                Reliable::Item {
+                    id, ref outcome, ..
+                } => {
+                    casts += usize::from(*outcome == Effect::Cast);
+                    id
+                }
+                _ => unreachable!(),
+            };
+            for (link, _, _, _, played) in &mut peers {
+                if let Some((c, s)) = link {
+                    for first in [true, false] {
+                        s.send(&event)?;
+                        assert_eq!(c.read()?, event);
+                        assert_eq!(played.admit(cursor), first);
+                    }
+                }
+            }
+        }
+        if a.steps() % 3 == 0 {
+            for (i, (link, ..)) in peers.iter_mut().enumerate() {
+                if let Some((c, s)) = link {
+                    let mut snap = NetworkSnapshot::capture(&a, &seats, i, cursor, true);
+                    let obs = a.observe(seats[i].id)?;
+                    snap.ahead = Some(std::array::from_fn(|j| obs.ahead[j].map(|p| p[0])));
+                    s.send(&Reliable::Baseline(Box::new(snap)))?;
+                    let Reliable::Baseline(snap) = c.read()? else {
+                        panic!()
+                    };
+                    let [a, b, c] = snap.ahead.unwrap();
+                    let delay = (rtt / 2 + (t * 17 % 49) - 24 + 8) / 16;
+                    routes[i].push_back((snap.end + delay, b.or(a).or(c).unwrap_or_default()));
+                }
+            }
+        }
+        if a.phase() == Phase::Settling {
+            break;
+        }
+    }
+    let results = a.pending().ok_or("timeout")?;
+    let expected = Finish::from(results.as_ref());
+    println!(
+        "M6 rtt={rtt} loss={loss} contacts={contacts} casts={casts} taps={taps} drift={drift} ranked={} teams={:?}",
+        expected.ranked.len(), expected.teams
+    );
+    assert!(drift && contacts > 0);
+    assert_eq!((taps, casts), (1, 1));
+    assert_eq!((expected.ranked.len(), expected.teams.len()), (2, 2));
+    let receipt = MemoryResults::default().commit(results)?;
+    a.acknowledge(receipt.clone())?;
+    for (link, delay, _, _, _) in peers {
+        assert!(delay.reorders > 0);
+        assert_eq!(delay.dropped > 0, loss > 0);
+        let (mut c, mut s) = link.unwrap();
+        s.send(&Reliable::Result(expected.clone()))?;
+        assert_eq!(c.read()?, Reliable::Result(expected.clone()));
+        s.send(&Reliable::Receipt(Finish::from(receipt.results())))?;
+        assert_eq!(c.read()?, Reliable::Receipt(expected.clone()));
+    }
+    Ok(())
+}

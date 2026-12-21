@@ -1,4 +1,4 @@
-"""Run after cargo build --locked -p openkart-direct --bins (POSIX)."""
+"""Run after cargo build --locked -p openkart-direct --bins (POSIX). Pass --release to both for optimized binaries."""
 import json
 import os
 import re
@@ -14,14 +14,17 @@ root = Path(tempfile.mkdtemp(prefix=f"direct-{n}-"))
 print(root, flush=True)
 data = os.environ["OPENKART_TEST_P3563_DATA"]
 assert os.environ["OPENKART_GHOST_DIR"]
+bins = Path("target/release" if "--release" in sys.argv else "target/debug")
 extended = "--m6" in sys.argv
 track = "desert_I01" if extended else "village_R01"
 flags = []
 if extended:
-    assert n == 2
+    assert n in (2, 8)
+    # Put the box on the fourth grid slot for the larger contact pack.
+    box_x = 539.3 if n == 8 else 535.3
     rules = root / "rules.json"
-    rules.write_text(json.dumps(dict(contact=True, teams=[1, 2],
-                                     items=dict(seed=683, boxes=[[535.3, 30.2, -638.59]]))))
+    rules.write_text(json.dumps(dict(contact=True, teams=[1, 2] * (n // 2),
+                                     items=dict(seed=683, boxes=[[box_x, 30.2, -638.59]]))))
     flags = ["--rules", rules]
 room = root / "room"
 children = []
@@ -29,7 +32,7 @@ children = []
 
 def spawn(name, role, *args):
     with (root / name).open("w") as log:
-        child = subprocess.Popen([f"target/debug/direct-{role}", *flags, *args],
+        child = subprocess.Popen([bins / f"direct-{role}", *flags, *args],
                                  stdout=log, stderr=subprocess.STDOUT)
     children.append(child)
     return child
@@ -69,7 +72,7 @@ try:
     clients = {i: client(i) for i in range(1, n+1)}
     wait_line("server", "start")
     reject("reuse")
-    if n == 2:
+    if n == 2 or extended:
         if extended:
             time.sleep(5)
         viewer = client("watch")
@@ -96,11 +99,19 @@ try:
         assert client(8, "expired").wait(15) != 0
     assert server.wait(210) == 0
     result = wait_line("server", "result=")
-    assert json.loads(result[7:])["dnf"] == ([8] if 8 not in clients and n == 8 else [])
+    finish = json.loads(result[7:])
+    ranked = finish["ranked"]
+    assert sorted([e["slot"] + 1 for e in ranked] + finish["dnf"]) == list(range(1, n + 1))
+    if extended and n == 8 and "--dnf" not in sys.argv and finish["dnf"]:
+        # Contact can leave a bot behind the pack. Only accept a finish
+        # deadline with live input, never a disconnect or missing result.
+        assert finish["steps"] == ranked[0]["step"] + 601
+    else:
+        assert finish["dnf"] == ([8] if 8 not in clients and n == 8 else [])
     for i, child in clients.items():
         assert child.wait(10) == 0
         assert (root / str(i)).read_text().splitlines().count(result) == 1
-    if n == 2:
+    if n == 2 or extended:
         watched = (root / "watch-again").read_text().splitlines()
         assert any(line.startswith("snapshot=") for line in watched)
         assert any(line.startswith("gate=") for line in watched)
@@ -110,13 +121,15 @@ try:
     pending.write_bytes(journal.read_bytes().splitlines(keepends=True)[0])
     for path in (journal, pending):
         recovered = subprocess.check_output(
-            ["target/debug/direct-server", "--recover", path], text=True)
+            [bins / "direct-server", "--recover", path], text=True)
         assert recovered.strip() == f"race={initial['race']} {result}"
     assert pending.read_bytes() == journal.read_bytes()
     if extended:
-        finish = json.loads(result[7:])
-        assert [t["points"] for t in finish["teams"]] == [10, 8]
-        assert len(finish["ranked"]) == 2
+        print("race", initial["race"], result)
+        scores = {1: 0, 2: 0}
+        for event in finish["ranked"]:
+            scores[1 + event["slot"] % 2] += [10, 8, 6, 5, 4, 3, 2, 1][event["rank"] - 1]
+        assert {t["team_id"]: t["points"] for t in finish["teams"]} == scores
 
         def snapshots(name):
             lines = (root / name).read_text().splitlines()
@@ -129,7 +142,12 @@ try:
             return frames
 
         live = snapshots("2")
-        for name in ["watch-again", "1"]:
+        if finish["dnf"] and "--dnf" not in sys.argv:
+            cars = live[finish["steps"]].split(" world=")[0]
+            ack = re.findall(r"\], (\d+), (?:true|false)\)", cars)
+            assert len(ack) == n
+            assert all(int(ack[i-1]) >= finish["steps"] - 4 for i in finish["dnf"])
+        for name in map(str, clients):
             frames = snapshots(name)
             # Connection-specific first step may fall between periodic frames.
             common = live.keys() & frames.keys()
@@ -145,16 +163,19 @@ try:
         assert [i["outcome"] for i in items[:3]] == [{"Pickup": 0}, "Cast", "Hit"]
         assert items[2]["cast"] == items[1]["id"]
         corrupt = root / "corrupt.wal"
-        bad = journal.read_bytes().replace(b'"points":10', b'"points":99', 1)
+        bad = re.sub(rb'"points":\d+', b'"points":99', journal.read_bytes(), count=1)
         assert bad != journal.read_bytes()
         corrupt.write_bytes(bad)
-        assert subprocess.run(["target/debug/direct-server", "--recover", corrupt],
+        assert subprocess.run([bins / "direct-server", "--recover", corrupt],
                               capture_output=True).returncode != 0
         assert corrupt.read_bytes() == bad
-        stats = re.findall(r"tx_B_pkt=(\d+)/\d+ rx_B_pkt=(\d+)/", (root / "server").read_text())
+        stats = re.findall(r"seat=(\d+) tx_B_pkt=(\d+)/\d+ rx_B_pkt=(\d+)/", (root / "server").read_text())
         seconds = finish["steps"] * .016
-        print(wait_line("server", "host_us="), "tx/rx B/s",
-              [round(sum(map(int, col)) / seconds) for col in zip(*stats)])
+        print(wait_line("server", "host_us="), wait_line("server", "queue_p50_p95_max="))
+        for seat in [*range(n + 1), "total"]:
+            rows = [row[1:] for row in stats if seat == "total" or int(row[0]) == seat]
+            assert len(rows) == (n + 3 if seat == "total" else 1 + (seat in (0, 1)))
+            print(seat, "tx/rx B/s", [round(sum(map(int, col)) / seconds) for col in zip(*rows)])
     print("PASS", root)
 finally:
     for child in children:

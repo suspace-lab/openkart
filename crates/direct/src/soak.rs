@@ -286,3 +286,55 @@ fn m5_room_isolation() -> Outcome<()> {
     assert_eq!(result.unwrap_err().to_string(), "disk unavailable");
     Ok(())
 }
+
+// Count authorities and their rosters over the room thread lifetime.
+static ACTIVE: Mutex<(usize, usize)> = Mutex::new((0, 0));
+pub(super) struct ActiveRoom(usize);
+impl ActiveRoom {
+    pub(super) fn enter(cars: usize) -> Self {
+        let mut counts = ACTIVE.lock().unwrap();
+        counts.0 += 1;
+        counts.1 += cars;
+        Self(cars)
+    }
+}
+impl Drop for ActiveRoom {
+    fn drop(&mut self) {
+        let mut counts = ACTIVE.lock().unwrap();
+        counts.0 -= 1;
+        counts.1 -= self.0;
+    }
+}
+
+// Process-wide samples require --test-threads=1, as for m5_100_races.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "P3563 real-time QUIC room lifecycle, macOS ps and /dev/fd"]
+fn m7_quic_lifecycle() -> Outcome<()> {
+    let mut receipts = std::collections::BTreeSet::new();
+    let mut samples = vec![];
+    for round in 1..=50 {
+        // The helper joins the room (dropping the authority and all cars),
+        // checks drained peer queues and reopens the single-receipt WAL.
+        let (race, queued) = tests::spectator_room()?;
+        assert!(receipts.insert(race));
+        let (rooms, cars) = *ACTIVE.lock().unwrap();
+        assert_eq!((rooms, cars, queued), (0, 0, 0));
+        if round % 10 == 0 {
+            let out = Command::new("ps")
+                .args(["-M", "-p", &std::process::id().to_string()])
+                .output()?;
+            assert!(out.status.success());
+            let threads = std::str::from_utf8(&out.stdout)?.lines().skip(1).count();
+            let fds = std::fs::read_dir("/dev/fd")?.count();
+            let rss = usage().0;
+            println!("QUIC races={round} rss_kib={rss} fds={fds} threads={threads} rooms={rooms} cars={cars} queued={queued} receipts={}",receipts.len());
+            samples.push((rss, fds, threads));
+        }
+    }
+    let (rss, fds, threads) = samples[1];
+    for &(mem, files, workers) in &samples[2..] {
+        assert!(mem < rss + 32 * 1024 && files <= fds + 2 && workers <= threads + 2);
+    }
+    Ok(())
+}

@@ -234,6 +234,8 @@ fn serve(
     let addr = ep.local_addr()?;
     let mut pending = transport::listen(ep, race);
     let m = a.manifest().clone();
+    #[cfg(test)]
+    let _active = soak::ActiveRoom::enter(m.roster.entries().len());
     let mut tickets = vec![];
     let mut seats = vec![];
     let mut links: Vec<Option<Link>> = vec![];
@@ -271,6 +273,8 @@ fn serve(
     let mut start = None;
     let mut cursor = 0;
     let mut times = Vec::with_capacity(12001);
+    let extended = requires_baselines(&m);
+    let mut depths = Vec::new();
     let mut resync_after = [0; 8];
     let mut next = Instant::now();
     loop {
@@ -408,7 +412,7 @@ fn serve(
                 }
             }
         }
-        if requires_baselines(&m) {
+        if extended {
             if t == 0 || a.steps() % 3 == 0 || a.phase() == Phase::Settling {
                 if let Some(l) = &watch {
                     baseline(l, &a, &seats, cursor);
@@ -446,6 +450,17 @@ fn serve(
                 }
             }
         }
+        if extended {
+            depths.push(
+                links
+                    .iter()
+                    .flatten()
+                    .chain(&watch)
+                    .map(Link::queued)
+                    .max()
+                    .unwrap_or(0),
+            );
+        }
         times.push((begin.elapsed().as_micros(), next.elapsed().as_micros()));
         if a.phase() == Phase::Settling {
             break;
@@ -455,6 +470,13 @@ fn serve(
         }
         next += TICK;
         sleep(next.saturating_duration_since(Instant::now()));
+    }
+    if !depths.is_empty() {
+        depths.sort_unstable();
+        println!(
+            "queue_p50_p95_max={:?}",
+            [50, 95, 100].map(|p| depths[(depths.len() * p).div_ceil(100) - 1])
+        );
     }
     times.sort_unstable();
     let pct = [50, 95, 99, 100].map(|p| times[(times.len() * p).div_ceil(100) - 1].0);
@@ -784,6 +806,10 @@ mod tests {
     #[test]
     #[ignore = "P3563 and QUIC loopback"]
     fn m5_spectator_cannot_drive() -> Outcome<()> {
+        spectator_room().map(drop)
+    }
+
+    pub(super) fn spectator_room() -> Outcome<(u64, usize)> {
         let data = std::env::var("OPENKART_TEST_P3563_DATA")?;
         let dir = std::env::temp_dir().join(transport::fingerprint(&transport::random()?));
         let path = dir.clone();
@@ -862,10 +888,24 @@ mod tests {
         assert!(attacked);
         assert!(results.iter().all(|r| r == &results[0]));
         assert_eq!(results[0].as_ref().unwrap().dnf, [1, 2]);
-        drop(peers);
+        for (_, link, _) in &peers {
+            assert!(link.send(Reliable::Receipt(results[0].clone().unwrap())));
+        }
         server.join().unwrap()?;
+        let queued = peers
+            .iter()
+            .map(|(_, link, _)| link.queued())
+            .sum::<usize>();
+        assert_eq!(queued, 0);
+        drop(peers);
+        let wal = wal::Wal::open(&dir.join("results.wal"))?;
+        assert_eq!(
+            wal.receipts().collect::<Vec<_>>(),
+            [(race, results[0].as_ref().unwrap())]
+        );
+        drop(wal);
         std::fs::remove_dir_all(dir)?;
-        Ok(())
+        Ok((race.0, queued))
     }
 }
 

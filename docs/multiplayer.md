@@ -5,7 +5,7 @@
 This document describes the proposed architecture and acceptance criteria for
 multi-participant races. See [architecture](architecture.md) for current
 implementation and the [project roadmap](roadmap.md) for technical priorities.
-Names and network parameters below are design proposals.
+The design targets below are followed by implementation notes and M7 measurements.
 
 ## Race model
 
@@ -15,9 +15,7 @@ and rules. The initial reference scenario is a headless race on one static
 track with two to eight independently controlled participants.
 
 The baseline uses a common kart setup and individual scoring. It includes
-drifting, boost collection and use, resets, and track collisions. Karts do not
-collide with one another in this scenario; contact can be added after latency
-and prediction behavior have been measured.
+drifting, boost collection and use, resets, and track collisions. Karts pass through one another in this scenario. Contact is opt-in.
 
 | Decision | Reason and constraint |
 | --- | --- |
@@ -91,7 +89,7 @@ synchronization.
 
 ## Network transport and recovery
 
-Prototype native transport with Quinn over QUIC. Use reliable streams for room
+Direct rooms use Quinn over QUIC. Use reliable streams for room
 changes, load acknowledgments, start ticks, critical events, full baselines and
 results. Use datagrams for inputs and time-sensitive snapshots. Both use the
 same connection. Measure UDP reachability, congestion and bandwidth before
@@ -119,9 +117,11 @@ after reset, teleport or missing history. Deduplicate sound by event ID.
 Interpolate remote karts slightly behind server time, bound extrapolation and
 request synchronization after prolonged loss.
 
-Current training checkpoints exclude dynamic scenes. Before enabling dynamic
-tracks, verify that restored mechanisms, moving collision geometry and triggers
-take effect on the same ticks. Reconnecting participants and spectators start
+Training checkpoints cover static scenes. A time-trial `WorldSession` can save
+and restore a committed step in the same world, including moving surfaces,
+scene transforms, animated events, obstacles and ForceZone clocks. The direct
+collision digest also covers the dynamic track graph and admission features.
+Other map objects and story mode remain out of scope. Reconnecting participants and spectators start
 from a full network baseline, race phase and event cursor at the same tick,
 then consume newer messages. A reconnecting participant must prove ownership of
 the seat.
@@ -156,3 +156,114 @@ input log and test report.
 - Run 100 consecutive races. Check that memory, entity counts and queues
   stabilize after returning to the room. Increase concurrent rooms and set host
   limits from missed step deadlines and memory budgets.
+
+### Implementation through M6
+
+M0–M2 cover fixed-step inputs, a shared world for up to eight karts, gate order,
+checkpoints and authoritative settlement. M3 and M5 add direct rooms, rotating
+seat credentials, a read-only spectator, isolated room threads and a settlement
+journal. The WAL can complete an intact pending result after restart. It cannot
+restore a live race or its connections. Its SHA-256 detects corruption. Anyone
+able to rewrite the whole journal can also replace the checksum.
+
+M4 adds dynamic tracks and optional interactions. Contact uses swept kart
+bounds and accumulates pair corrections before applying them in grid order.
+A reset takes priority. Separation cannot add a gate crossing. Each pair emits
+at most one contact per step. Item boxes resolve by box index, distance at the
+end of the step and grid slot, with radius 2 and a 125-step cooldown. A
+`SWAP_SLOT` press can use the single slot starting on the next step. Shields
+last 125 steps and stop one hit. Rockets target the leading opponent, halve
+velocity after 16 steps and give 16 steps of protection on impact. Reset,
+teleport, finish and DNF exclude new hits. Teams score 10/8/6/5/4/3/2/1 in
+finish order, zero for DNF. Best rank then lower team ID break ties.
+
+M6 carries these rules through [direct rooms](../crates/direct/README.md),
+spectating and settlement recovery. Peers compare dynamic and contact flags,
+grid and team assignments, seed and ordered box digest. The default static
+individual race retains v1 datagrams, local prediction and replay. With any
+extension enabled, use matching builds. Drivers and spectators receive full
+ordered display baselines on the first step, every third step, on admission and
+at settlement. They include input acknowledgments, DNF flags, ranks, scores,
+contacts, inventories, cooldowns, protection and projectiles. Drivers also get
+held controls and route samples. Physical checkpoints stay on the host.
+Extended clients replace display state without local physics rollback.
+
+Gate, contact and item events precede each baseline in that order. IDs combine
+the zero-based step and the within-step index in two 32-bit halves. A per-race
+cursor suppresses duplicates and skips history covered by a reconnect baseline.
+Final ranks, scores and step count must match the result and receipt.
+
+### M7 loopback measurements
+
+Apple M5, 24 GiB, macOS, rustc 1.98.1, `--release --locked -p openkart-direct`,
+P3563 `original/Data`. Separate QUIC processes ran `desert_I01` with contact,
+seed 683, alternating teams and one spectator. No loss or delay was injected.
+The box was at (539.3, 30.2, −638.59) for eight karts and X = 535.3 for two.
+The host also ran other tests. These are individual runs.
+
+| Karts | Steps | Host P50/P95/P99/max (µs) | >16 ms / late | Queue P50/P95/max | TX/RX (B/s) |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 2 | 2947 | 212/359/549/1343 | 0/0 | 0/1/3 | 54808/7903 |
+| 8 | 2983 | 553/851/1180/2511 | 0/0 | 0/2/9 | 308371/33271 |
+
+| Seat | TX/RX (B/s) |
+| --- | ---: |
+| 1 | 35053/4173 |
+| 2 | 34835/3990 |
+| 3 | 34863/4012 |
+| 4 | 34845/3993 |
+| 5 | 34840/3986 |
+| 6 | 34854/3996 |
+| 7 | 34847/3995 |
+| 8 | 34849/4001 |
+| Spectator | 29385/1126 |
+
+The seat breakdown is for eight karts. Rates divide Quinn UDP bytes, including
+replaced connections, by simulated seconds. The step includes polling, simulation,
+snapshot construction and enqueueing. Async serialization, I/O, sleeping and
+final WAL sync are outside it. Late counts steps ending past their scheduled
+16 ms deadline. Queue depth samples the largest pending reliable channel at
+step end (64 messages per link). It excludes in-flight writes and Quinn buffers.
+
+The eight-kart run finished with all eight ranked. Driver 1 was killed and
+rejoined. The spectator joined mid-race and reconnected. Shared snapshots,
+RaceId, ranks, team scores and recovery from both complete and pending WALs
+agreed. Altered scores were rejected. Other runs saw bots miss the 600-step
+finish window with inputs still arriving. The test checks the deadline and
+recent input for such DNFs. Bot finish order varies with timing. In two repeats, driver 1
+missed the finish window. Host P99 was 1,238 and 1,263 µs, with aggregate
+TX/RX of 317071/32716 and 316860/32764 B/s. Neither run missed a step deadline.
+
+| Two-kart M6 fixture RTT | UDP loss | Contact IDs per run | Casts per run | Ranked per run |
+| --- | --- | ---: | ---: | ---: |
+| 50 ms | 0%, 5% | 21 | 1 | 2 |
+| 100 ms | 0%, 5% | 23 | 1 | 2 |
+| 200 ms | 0%, 5% | 26 | 1 | 2 |
+
+The TCP/UDP fixture delays input datagrams and ordered route feedback on the
+simulation clock, with ±24 ms jitter rounded to 16 ms steps. Only input
+datagrams are dropped. All six runs verified reordering, duplicates, a 28-step
+disconnect and rejoin, drift exit, key release, one swap and cast, contact and
+item deduplication and identical race, rank and team receipts within each run.
+This does not measure impaired QUIC congestion, two-machine latency or display
+response. Extended races have no client replay correction distance.
+
+The macOS lifecycle test ran 50 consecutive real-time rooms in one process
+(about six minutes). Each rebuilt Quinn endpoints, credentials, a two-kart
+`village_R01` room, spectator, runtimes and WAL. Both drivers stopped at DNF
+after 439 steps without inputs. Each reopened WAL held one verified receipt.
+The idle samples include the descriptor used to enumerate `/dev/fd`.
+
+| Round | RSS KiB | FD | Threads | Rooms | Karts | Queued | Receipts to date |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 10 | 88032 | 4 | 2 | 0 | 0 | 0 | 10 |
+| 20 | 88032 | 4 | 2 | 0 | 0 | 0 | 20 |
+| 30 | 88032 | 4 | 2 | 0 | 0 | 0 | 30 |
+| 40 | 88032 | 4 | 2 | 0 | 0 | 0 | 40 |
+| 50 | 88032 | 4 | 2 | 0 | 0 | 0 | 50 |
+
+Room and car counts returned to zero after each join. Peer reliable queues
+drained. Counts and RSS showed no sustained growth over this interval.
+The separate M5 in-memory test still covers 100 races. Run serially because
+RSS includes other tests in the same process. Neither workload establishes
+a production room limit or tests recovery of a live world after a host crash.
