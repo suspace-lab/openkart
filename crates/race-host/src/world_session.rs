@@ -1,4 +1,4 @@
-//! One fixed-step static race. Frames and committed inputs use immutable grid order.
+//! One fixed-step race. Frames and committed inputs use immutable grid order.
 use crate::host::inputs::{Header, InputQueue, ParticipantId, Policy, Roster, StepInput};
 use crate::{PreparedRace, RaceMode, RolloutFrame};
 use openkart_race_engine::StaticGrid;
@@ -38,9 +38,16 @@ impl PreparedRace {
             .map(|entry| (entry.slot, [0.; 3]))
             .collect();
         let session = self.session_for_grid(entries[0].slot, &mut extra)?;
-        if session.step_track_scene {
-            return Err("Shared grid requires a static track without mechanisms".into());
-        }
+        let scene = (session.step_track_scene && session.track_scene_nodes > 0).then(|| {
+            (
+                session.track_scene,
+                crate::host::session::track_scene_packet(
+                    session.track_scene_nodes,
+                    0.,
+                    session.last.position,
+                ),
+            )
+        });
         let log = match capture {
             Some(build) if !build.is_empty() => Some((
                 self.input_header(roster.clone(), policy, build)?,
@@ -50,9 +57,10 @@ impl PreparedRace {
             None => None,
         };
         let positions: Vec<_> = extra.into_iter().map(|(_, p)| p).collect();
+        let slots: Vec<_> = entries.iter().map(|e| e.slot).collect();
         let grid = session
             .engine
-            .into_static_grid(session.session, session.race, &positions)
+            .into_course_grid(session.session, session.race, &positions, &slots, scene)
             .map_err(|e| e.to_string())?;
         Ok(WorldSession {
             grid,
@@ -92,6 +100,19 @@ impl WorldSession {
             &self.grid.frames()[index],
             points,
         ))
+    }
+    /// Step numbers use the same zero-based convention as StepInput.
+    pub fn gate_events(&self) -> &[crate::GateEvent] {
+        self.grid.gate_events()
+    }
+    pub fn finishers(&self) -> &[crate::GateEvent] {
+        self.grid.finishers()
+    }
+    pub fn all_finished(&self) -> bool {
+        self.grid.all_finished()
+    }
+    pub fn expired_events(&self) -> &[u32] {
+        self.grid.expired_events()
     }
     pub fn physics_time(&self) -> std::time::Duration {
         self.grid.physics_time()

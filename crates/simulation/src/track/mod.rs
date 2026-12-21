@@ -382,38 +382,44 @@ fn rcross(a: V, b: V) -> V {
     let c = cross([a[0], f(-a[2]), a[1]], [b[0], f(-b[2]), b[1]]);
     [c[0], c[2], f(-c[1])]
 }
-fn triangle(t: &[f64], origin: V, direction: V) -> bool {
+fn triangle(t: &[f64], origin: V, direction: V) -> Option<f64> {
     let e1 = sub(v(t, 3), v(t, 0));
     let e2 = sub(v(t, 6), v(t, 0));
     let p = rcross(direction, e2);
     let det = rdot(e1, p);
     if det > -f(0.0001) && det < 0.0001 {
-        return false;
+        return None;
     }
     let inv = f(1.0 / det);
     let relative = sub(origin, v(t, 0));
     let u = f(rdot(relative, p) * inv);
     if u < 0.0 || u > 1.0 {
-        return false;
+        return None;
     }
     let q = rcross(relative, e1);
     let b = f(rdot(direction, q) * inv);
     if b < 0.0 || f(u + b) > 1.0 {
-        return false;
+        return None;
     }
     let fraction = f(rdot(e2, q) * inv);
-    fraction >= 0.0 && fraction <= 1.0
+    (fraction >= 0.0 && fraction <= 1.0).then_some(fraction)
 }
 fn crossing(g: Gate<'_>, from: V, to: V) -> i32 {
+    gate_hit(g, from, to).map_or(0, |(direction, _)| direction)
+}
+fn gate_hit(g: Gate<'_>, from: V, to: V) -> Option<(i32, f64)> {
     let direction = sub(to, from);
     let [first, second] = g.triangles();
-    if !triangle(first, from, direction) && !triangle(second, from, direction) {
-        0
-    } else if rdot(direction, g.forward()) >= 0.0 {
-        1
-    } else {
-        -1
-    }
+    let fraction =
+        triangle(first, from, direction).or_else(|| triangle(second, from, direction))?;
+    Some((
+        if rdot(direction, g.forward()) >= 0.0 {
+            1
+        } else {
+            -1
+        },
+        fraction,
+    ))
 }
 fn project(w: &World, section: usize, position: V) -> f64 {
     let s = w.geometry.section(section);
@@ -660,6 +666,13 @@ pub(crate) fn route_begin(w: &mut World, owner: u32, count: u32) -> i32 {
 }
 
 pub(crate) fn route_step(w: &mut World, id: usize) -> i32 {
+    route_step_with(w, id, |_, _, _, _| {})
+}
+
+// The same traversal drives both the route state and the optional timing tap.
+// A lookahead transition may repair section progress but has no physical hit
+// on the skipped gate. Never borrow a neighbouring triangle's fraction.
+fn route_step_with(w: &mut World, id: usize, mut accepted: impl FnMut(u32, f64, u32, bool)) -> i32 {
     if id >= w.jobs.len() || !w.jobs.read(id).active {
         return -1;
     }
@@ -735,8 +748,10 @@ pub(crate) fn route_step(w: &mut World, id: usize) -> i32 {
                 if j.visited[gate] {
                     continue;
                 }
-                let crossed = crossing(w.geometry.gate(gate), from, to);
-                let mut hit = if reverse { crossed < 0 } else { crossed > 0 };
+                let direct = gate_hit(w.geometry.gate(gate), from, to)
+                    .filter(|(direction, _)| (*direction < 0) == reverse)
+                    .map(|(_, fraction)| fraction);
+                let mut hit = direct.is_some();
                 if !hit && !reverse && (w.io[route_io::RULE_FLAGS] as u32 & 2) == 0 {
                     let n = w.geometry.section(next);
                     for other in n.encoded_outgoing() {
@@ -748,13 +763,13 @@ pub(crate) fn route_step(w: &mut World, id: usize) -> i32 {
                     }
                 }
                 if hit {
-                    selected = Some((next, gate));
+                    selected = Some((next, gate, direct));
                     break;
                 }
             }
             (reverse, selected)
         };
-        let Some((next, gate)) = selected else {
+        let Some((next, gate, direct)) = selected else {
             let mut job_guard = w.jobs.write(id);
             let j = job_guard.deref_mut();
             if !reverse && !j.forward {
@@ -791,6 +806,15 @@ pub(crate) fn route_step(w: &mut World, id: usize) -> i32 {
         } else {
             f(j.completed + w.geometry.section(previous).length())
         };
+        if let Some(fraction) = direct.filter(|_| !reverse) {
+            let target = w.io[route_io::LAP_TARGET];
+            accepted(
+                gate as u32,
+                fraction,
+                lap as u32,
+                j.lap <= target && lap > target,
+            );
+        }
         j.section = next;
         j.lap = lap;
         j.completed = completed;
@@ -920,7 +944,7 @@ fn event_consume(e: &mut Event, tick: u32, duration: u32) -> i32 {
     e.state[EventField::EffectCount] += 1.0;
     1
 }
-fn event_distance(a: V, b: V) -> f64 {
+pub(crate) fn event_distance(a: V, b: V) -> f64 {
     let d = sub(a, b);
     f(f(d[0] * d[0]) + f(f(d[1] * d[1]) + f(d[2] * d[2])))
 }
@@ -2025,4 +2049,63 @@ fn lookahead_detects_cycles_and_resets_after_progress() {
     Arc::make_mut(&mut world.geometry).sections[start] = 1.;
     assert_eq!(sample_from(&mut world, 0, 0., 3., 0), 0);
     assert_eq!(world.io[route_io::SAMPLED_SECTION], 64.);
+}
+
+#[cfg(all(test, feature = "app-world"))]
+mod m1_gate {
+    use super::*;
+    fn course() -> World {
+        let mut w = World::default();
+        assert_eq!(w.configure([3, 0, 2, 4, 0, 0], &[0; 512]), 0);
+        let g = Arc::make_mut(&mut w.geometry);
+        g.sections.copy_from_slice(&[
+            2., 0., 0., 0., 1., 0., 0., 0., 4., 0., 0., 1., 1., 2., 1., 0., 2., 0., 0., 0., 0., 3.,
+            1., 0.,
+        ]);
+        g.edges.copy_from_slice(&[1, 0, 2, 1, 0, 0, 1, 1]);
+        for (gate, z) in g.gates.chunks_mut(22).zip([2., 6.]) {
+            gate.copy_from_slice(&[
+                -2., -2., z, 2., -2., z, 2., 2., z, -2., -2., z, 2., 2., z, -2., 2., z, 0., 0., 1.,
+                0.,
+            ]);
+        }
+        w.io[route_io::FINISH_SECTION] = 2.;
+        w.io[route_io::LAP_TARGET] = 1.;
+        w.actors.write(0).set_progress(0, 1., 0., 0., 0.);
+        w
+    }
+    fn step(w: &mut World, from: f64, to: f64) -> Vec<(u32, f64, u32, bool)> {
+        w.positions[..6].copy_from_slice(&[0., 1., from, 0., 1., to]);
+        let slot = route_begin(w, 0, 2);
+        assert!(slot >= 0);
+        let mut hits = vec![];
+        assert_eq!(
+            route_step_with(w, slot as usize, |g, f, l, finish| hits
+                .push((g, f, l, finish))),
+            0
+        );
+        hits
+    }
+    #[test]
+    fn multiple_gates_and_reverse_use_the_accepted_direction() {
+        let mut w = course();
+        assert_eq!(
+            step(&mut w, 0., 8.),
+            [(0, 0.25, 1, false), (1, 0.75, 2, true)]
+        );
+        assert_eq!(w.actors.read(0).section(), 2);
+        assert!(step(&mut w, 8., 0.).is_empty());
+        assert_eq!(w.actors.read(0).section(), 0);
+    }
+    #[test]
+    fn a_shortcut_does_not_fabricate_a_skipped_gate_time() {
+        let mut w = course();
+        w.io[route_io::RULE_FLAGS] = 2.;
+        assert!(step(&mut w, 4., 8.).is_empty());
+        assert_eq!(w.actors.read(0).section(), 0);
+        w.io[route_io::RULE_FLAGS] = 0.;
+        // Ordinary lookahead can repair the skipped section. Only gate 1
+        // actually intersected the displacement.
+        assert_eq!(step(&mut w, 4., 8.), [(1, 0.5, 2, true)]);
+    }
 }

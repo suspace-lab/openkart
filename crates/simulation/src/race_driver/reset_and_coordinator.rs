@@ -341,6 +341,12 @@ impl<K: crate::app_runtime::Kernel> DriverKernel<'_, K> {
             p.use_obstacle_snapshot(self.driver.obstacle.filter(|_| self.driver.committed));
             Ok(())
         })?;
+        let t0 = if self.driver.gate_passes.is_some() {
+            self.retained_interval(crate::app_runtime::number_word(time))?
+                .1 as f64
+        } else {
+            time
+        };
         let result = self
             .kernel
             .drive_frame(self.driver.packet.as_wire(), policy)?;
@@ -386,7 +392,21 @@ impl<K: crate::app_runtime::Kernel> DriverKernel<'_, K> {
         loop {
             let status = self
                 .kernel
-                .route(|phase| Ok(phase.step_status(job)))
+                .route(|phase| {
+                    let Some(passes) = self.driver.gate_passes.as_mut() else {
+                        return Ok(phase.step_status(job));
+                    };
+                    Ok(phase.step_with_gates(job, |gate, fraction, lap, finish| {
+                        passes.push(super::GatePass {
+                            gate,
+                            fraction,
+                            lap,
+                            finish,
+                            t0,
+                            t1: time,
+                        });
+                    }))
+                })
                 .unwrap_or(-1);
             if status == 0 {
                 break;
@@ -746,15 +766,21 @@ impl<K: crate::app_runtime::Kernel> DriverKernel<'_, K> {
         }
         .cancel_boost()
     }
+    fn retained_interval(&mut self, end: u32) -> Result<(u32, u32)> {
+        let (last, limit) = self.kernel.physics(|phase| Ok(phase.clock_interval()))?;
+        let start = if last == 0 || last >= end {
+            end
+        } else {
+            last.max(end.saturating_sub(limit))
+        };
+        Ok((last, start))
+    }
+
     /// Use the same last tick and catch-up limit as Kart::clock. A timed
     /// interval may subdivide the retained time, but cannot reclaim skipped ms.
     pub fn input_interval_start(&mut self, end: u32) -> Result<u32> {
-        let (last, limit) = self.kernel.physics(|phase| Ok(phase.clock_interval()))?;
-        if last == 0 || last >= end {
-            return Ok(end);
-        }
-        let start = last.max(end.saturating_sub(limit));
-        if start > last {
+        let (last, start) = self.retained_interval(end)?;
+        if last != 0 && start > last {
             self.synchronize_clock(start as f64, true)?;
         }
         Ok(start)

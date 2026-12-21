@@ -69,7 +69,7 @@ pub(super) struct Item {
     fired: u32,
     pub models: Vec<(u32, u32)>,
     authoritative: bool,
-    contact_token: u32,
+    pub(super) contact_token: u32,
     pending: Option<PendingContact>,
     hit: Option<Hit>,
 }
@@ -813,8 +813,12 @@ mod tests {
             banana.slot12(&mut context, 210.).unwrap();
             assert_eq!(banana.state(context.kernel).unwrap().phase, 1.);
             assert!(!context.flag(Flag::DriveSteeringSuppressed).unwrap());
-            assert!(events.chunks_exact(6).any(|row| row == [7., 110., 0., 1., 0., 0.]));
-            assert!(events.chunks_exact(6).any(|row| row == [6., 210., 0., 1., 0., 0.]));
+            assert!(events
+                .chunks_exact(6)
+                .any(|row| row == [7., 110., 0., 1., 0., 0.]));
+            assert!(events
+                .chunks_exact(6)
+                .any(|row| row == [6., 210., 0., 1., 0., 0.]));
         });
     }
 

@@ -180,8 +180,11 @@ impl Events {
         Ok(out)
     }
     pub fn prepare<K: Kernel>(&self, kernel: &mut K) -> Result<()> {
+        self.prepare_for(kernel, &self.active)
+    }
+    fn prepare_for<K: Kernel>(&self, kernel: &mut K, active: &[usize]) -> Result<()> {
         kernel.physics(|phase| {
-            phase.prepare_event_contacts(self.active.iter().map(|index| {
+            phase.prepare_event_contacts(active.iter().map(|index| {
                 let event = &self.rows[*index];
                 EventContact {
                     id: event.id,
@@ -217,10 +220,7 @@ impl Events {
             if hit && self.pending.len() < 8 {
                 self.pending.push(index);
             }
-            if e.effect {
-                let expired = kernel.route(|track| track.expire_event(e.id, time, e.duration))?;
-                self.expired.extend(std::iter::repeat_n(e.id, expired));
-            }
+            e.expire(kernel, time, &mut self.expired)?;
         }
         Ok(())
     }
@@ -247,6 +247,13 @@ impl Events {
     }
 }
 impl Event {
+    fn expire<K: Kernel>(&self, kernel: &mut K, time: u32, expired: &mut Vec<u32>) -> Result<()> {
+        if self.effect {
+            let count = kernel.route(|track| track.expire_event(self.id, time, self.duration))?;
+            expired.extend(std::iter::repeat_n(self.id, count));
+        }
+        Ok(())
+    }
     fn update<K: Kernel>(&mut self, kernel: &mut K, time: u32) -> Result<()> {
         let elapsed = time.wrapping_sub(if self.last == 0 { time } else { self.last });
         let mut geometry = Vec::with_capacity(self.bindings.len() * 9);
@@ -306,6 +313,134 @@ impl Event {
             track.publish_event_geometry(self.id, &geometry, self.bindings.len() as u32)
         })?;
         self.last = time;
+        Ok(())
+    }
+}
+
+pub(super) fn advance_road<K: Kernel>(
+    kernel: &mut K,
+    road: &mut Option<(u32, u32)>,
+    time: f64,
+) -> Result<()> {
+    if let Some((id, last)) = road {
+        let now = core::number_word(time);
+        kernel.update_road(
+            *id,
+            now.wrapping_sub(if *last == 0 { now } else { *last }),
+            false,
+        )?;
+        *last = now;
+    }
+    Ok(())
+}
+
+/// Shared geometry and lifetimes. Active contact indices are personal and are
+/// replaced only after every driver has consumed the previous publication.
+pub struct GridCourse {
+    road: Option<(u32, u32)>,
+    events: Events,
+    active: Vec<Vec<usize>>,
+    zones: Vec<(super::maps::Item, usize)>,
+}
+
+impl GridCourse {
+    pub fn take(driver: &mut super::Driver, count: usize) -> Self {
+        let events = std::mem::take(&mut driver.track_events);
+        let zones = std::mem::take(&mut driver.maps)
+            .into_iter()
+            .map(|item| (item, 0))
+            .collect();
+        Self {
+            road: driver.moving_road.take(),
+            active: vec![events.active.clone(); count],
+            events,
+            zones,
+        }
+    }
+
+    pub fn sample<K: Kernel>(&mut self, kernel: &mut K, time: f64) -> Result<()> {
+        advance_road(kernel, &mut self.road, time)
+    }
+
+    pub fn prepare<K: Kernel>(&self, kernel: &mut K, driver: &mut super::Driver) -> Result<()> {
+        driver.shared_course = true;
+        driver.moving_road = None;
+        kernel.physics(|phase| {
+            phase.configure_environment(self.road.map(|r| r.0), driver.rail_capture);
+            Ok(())
+        })?;
+        self.events
+            .prepare_for(kernel, &self.active[driver.actor as usize])
+    }
+
+    pub fn publish<K: Kernel>(
+        &mut self,
+        kernel: &mut K,
+        time: u32,
+        before: &[V],
+        after: &[V],
+    ) -> Result<()> {
+        // The nearest previous actor determines whether throttling is safe.
+        // Do not rearm or advance an animator once per actor.
+        for event in &mut self.events.rows {
+            event.cached = before.iter().map(|p| p.map(f)).min_by(|a, b| {
+                let distance = |p| crate::track::event_distance(event.center, p);
+                distance(*a).total_cmp(&distance(*b))
+            });
+        }
+        self.events.slot12(kernel, time)?;
+        self.events.expired.clear();
+        for contacts in &mut self.active {
+            contacts.clear();
+        }
+        for (index, event) in self.events.rows.iter().enumerate() {
+            for (contacts, position) in self.active.iter_mut().zip(after) {
+                if contacts.len() < 8
+                    && kernel.route(|track| {
+                        track.register_event(event.id, event.center, event.radius, position.map(f))
+                    })?
+                {
+                    contacts.push(index);
+                }
+            }
+            event.expire(kernel, time, &mut self.events.expired)?;
+        }
+        Ok(())
+    }
+    pub fn expired(&self) -> &[u32] {
+        &self.events.expired
+    }
+
+    pub fn has_zones(&self) -> bool {
+        !self.zones.is_empty()
+    }
+
+    /// One temporal pass per item on its last recipient, then a separate
+    /// ordered contact pass. Personal mines and water recovery are not admitted.
+    pub fn zones<K: Kernel>(
+        &mut self,
+        kernel: &mut K,
+        driver: &mut super::Driver,
+        time: f64,
+        probe: bool,
+    ) -> Result<()> {
+        let mut context = super::maps::MapContext {
+            kernel,
+            events: &mut driver.events,
+            affect_basis: &mut driver.affect_basis,
+            interaction: &driver.interaction,
+        };
+        for (item, owner) in &mut self.zones {
+            if probe {
+                let token = item.contact_token;
+                item.slot13(&mut context, time)?;
+                if item.contact_token != token {
+                    *owner = driver.actor as usize;
+                }
+            } else if *owner == driver.actor as usize {
+                item.slot12(&mut context, time)?;
+            }
+        }
         Ok(())
     }
 }

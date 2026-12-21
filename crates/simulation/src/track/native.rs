@@ -782,6 +782,16 @@ impl TrackPhase<'_> {
                 .get(job.slot as usize)
                 .is_some_and(|row| row.generation == job.generation)
     }
+    pub(crate) fn step_with_gates(
+        &mut self,
+        job: RouteJob,
+        accepted: impl FnMut(u32, f64, u32, bool),
+    ) -> i32 {
+        if !self.valid(job) {
+            return -1;
+        }
+        route_step_with(self.state, job.slot as usize, accepted)
+    }
     pub fn step_status(&mut self, job: RouteJob) -> i32 {
         if !self.valid(job) {
             return -1;

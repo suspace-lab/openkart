@@ -140,7 +140,7 @@ fn view_with_consumption<K: core::Kernel>(
 /// and applied to each car (including the motion unlock on GO).
 pub(super) struct StepTime {
     raw: f64,
-    effective: f64,
+    pub(super) effective: f64,
     origin: Option<f64>,
     countdown: Option<(u32, [f64; 3], Vec<[f64; 5]>)>,
 }
@@ -192,6 +192,10 @@ pub(super) fn advance<K: core::Kernel>(
         ..
     } = life;
     let raw_driver = driver.as_mut().ok_or("Native race is unconfigured")?;
+    if shared.is_some() {
+        // Clear once per world step. Timed edges can run several route jobs.
+        raw_driver.begin_gate_step();
+    }
     let mut driver = raw_driver.with_kernel(kernel);
     let result = (|| {
         driver.events.clear();

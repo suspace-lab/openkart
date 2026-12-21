@@ -858,6 +858,22 @@ mod tests {
     fn bits(v: &[f64]) -> Vec<u64> {
         v.iter().map(|x| x.to_bits()).collect()
     }
+    #[test]
+    fn m1_gate_checkpoint_teleport_reanchors_the_next_segment() -> KernelResult<()> {
+        let mut world = World::new();
+        let mut driver = setup(&mut world);
+        let pose = [0., 1., 90., 0., 0., 1., 0., 1., 0.];
+        driver.begin_gate_step();
+        core::with_kernel(&mut world, |k| {
+            let mut d = driver.with_kernel(k);
+            d.complete_checkpoint_pose(&pose, true)?;
+            assert_eq!(d.previous, pose[..3]);
+            d.coordinator(10000., &[0.; 8])?;
+            assert!(d.gate_passes().is_empty());
+            Ok(())
+        })
+    }
+
     fn setup(world: &mut World) -> crate::race_driver::Driver {
         core::in_world(world, || {
             core::prepare();

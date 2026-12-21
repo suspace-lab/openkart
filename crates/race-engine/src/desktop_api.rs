@@ -299,7 +299,20 @@ impl HeadlessRaceHost {
         race: u32,
         positions: &[[f64; 3]],
     ) -> Result<StaticGrid, RuntimeError> {
-        StaticGrid::new(self.world, session, race, positions)
+        let slots = [0, 1, 2, 3, 4, 5, 6, 7];
+        let slots = slots.get(..=positions.len()).ok_or("Invalid grid size")?;
+        self.into_course_grid(session, race, positions, slots, None)
+    }
+
+    pub fn into_course_grid(
+        self,
+        session: u32,
+        race: u32,
+        positions: &[[f64; 3]],
+        grid_slots: &[u8],
+        scene: Option<(u32, [f64; 36])>,
+    ) -> Result<StaticGrid, RuntimeError> {
+        StaticGrid::new(self.world, session, race, positions, grid_slots, scene)
     }
 
     pub fn new() -> Self {

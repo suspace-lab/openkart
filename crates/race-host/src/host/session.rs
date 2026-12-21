@@ -263,6 +263,18 @@ impl Default for SimulationClock {
     }
 }
 
+pub(crate) fn track_scene_packet(nodes: usize, now_ms: f64, position: [f64; 3]) -> [f64; 36] {
+    let mut values = [0.; 36];
+    values[..4].copy_from_slice(&[nodes as f64, 0.0, now_ms.max(0.0), 1.0]);
+    values[4..20].copy_from_slice(&CLIENT_TO_WORLD_TRACK_MATRIX);
+    // Identity transform translated to the kart's current position.
+    for i in [20, 25, 30, 35] {
+        values[i] = 1.;
+    }
+    values[32..35].copy_from_slice(&position);
+    values
+}
+
 const CLIENT_TO_WORLD_TRACK_MATRIX: [f64; 16] = [
     1.0, 0.0, 0.0, 0.0, //
     0.0, 0.0, -1.0, 0.0, //
@@ -545,19 +557,7 @@ impl<E: RaceEngine> NativeSession<E> {
 
     fn update_track_scene(&mut self, now_ms: f64, position: [f64; 3]) -> Result<(), String> {
         if self.step_track_scene && self.track_scene_nodes > 0 {
-            let mut values = [0.; 36];
-            values[..4].copy_from_slice(&[
-                self.track_scene_nodes as f64,
-                0.0,
-                now_ms.max(0.0),
-                1.0,
-            ]);
-            values[4..20].copy_from_slice(&CLIENT_TO_WORLD_TRACK_MATRIX);
-            // Identity transform translated to the kart's current position.
-            for i in [20, 25, 30, 35] {
-                values[i] = 1.;
-            }
-            values[32..35].copy_from_slice(&position);
+            let values = track_scene_packet(self.track_scene_nodes, now_ms, position);
             self.engine
                 .simulation_scene_resource(self.session, self.track_scene, 8, &values)
                 .map_err(|err| err.to_string())?;

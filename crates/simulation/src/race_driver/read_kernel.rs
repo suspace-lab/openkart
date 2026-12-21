@@ -18,6 +18,10 @@ impl<K: crate::app_runtime::Kernel> DriverReadKernel<'_, K> {
         })
     }
     pub(super) fn capability_io(&mut self) -> Result<()> {
+        if self.driver.shared_course {
+            // The world supplied the previous contact list before any timed segment.
+            return Ok(());
+        }
         self.kernel.physics(|p| {
             p.configure_environment(
                 self.driver.moving_road.map(|(id, _)| id),
