@@ -662,10 +662,11 @@ impl<E: RaceEngine> NativeSession<E> {
     }
 
     pub fn try_end(&mut self) -> Result<(), String> {
-        self.pending_delivery = None;
         self.engine
             .simulation_end(self.session)
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string())?;
+        self.pending_delivery = None;
+        Ok(())
     }
 }
 
@@ -1248,6 +1249,7 @@ impl RolloutSession {
         edges: &[InputEdge],
     ) -> Result<&openkart_race_engine::RolloutFrame, String> {
         let s = &mut self.inner;
+        s.ready()?;
         // Scene sampling needs the previous pose, including the spawn pose
         // on the first step. Static courses have no scene work.
         s.update_track_scene(now_ms, s.last.position)?;
@@ -1268,6 +1270,7 @@ impl RolloutSession {
         &mut self,
         distances: [f64; N],
     ) -> Result<[Option<[f64; 3]>; N], String> {
+        self.inner.ready()?;
         self.inner
             .engine
             .sample_ahead(self.inner.session, distances)
@@ -1275,6 +1278,7 @@ impl RolloutSession {
     }
     pub fn snapshot(&self) -> Result<RolloutSnapshot, String> {
         let s = &self.inner;
+        s.ready()?;
         if s.step_track_scene {
             return Err("Dynamic scenes cannot be checkpointed".into());
         }
@@ -1289,6 +1293,7 @@ impl RolloutSession {
     }
     pub fn restore(&mut self, snapshot: &RolloutSnapshot) -> Result<(), String> {
         let s = &mut self.inner;
+        s.ready()?;
         s.engine
             .restore_rollout(s.session, s.race, &snapshot.state)
             .map_err(|e| e.to_string())?;
