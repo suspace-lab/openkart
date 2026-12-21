@@ -1261,6 +1261,25 @@ impl Desktop {
         }
     }
 
+    fn input_deadline(&self, now: Instant) -> Option<Instant> {
+        let edge = self.input.pending_edges.first()?;
+        let session = self.session.as_ref()?;
+        let plan = self.display.plan();
+        if self.screenshot.is_some()
+            || self.remote.is_some()
+            || self.handover
+            || self.audio_reset_pending
+            || session.has_pending_cancel()
+            || session.last.finished
+            || !plan.input_active
+            || plan.fixed_draw(session.last.phase) != Some(FixedRaceDraw::Advance)
+        {
+            return None;
+        }
+        self.pacing
+            .input_deadline(now, &self.clock, edge.event_at_ms)
+    }
+
     fn draw(&mut self) -> Result<Option<Outcome>, String> {
         let result = self.draw_candidate();
         if let Some(client) = self.client.as_mut() {
@@ -1823,7 +1842,14 @@ impl ApplicationHandler for Desktop {
                     }
                     Ok(None)
                 }
-                _ if self.session.is_some() => self.draw(),
+                // A redraw may already be queued when the keyboard event arrives.
+                _ if self.session.is_some() => {
+                    if let Some(deadline) = self.input_deadline(Instant::now()) {
+                        event_loop.set_control_flow(ControlFlow::WaitUntil(deadline));
+                        return;
+                    }
+                    self.draw()
+                }
                 _ => Ok(None),
             },
             _ => Ok(None),
@@ -1880,6 +1906,10 @@ impl ApplicationHandler for Desktop {
             .filter(|_| !self.occluded && !self.physical_size.contains(&0))
         {
             let now = Instant::now();
+            if let Some(deadline) = self.input_deadline(now) {
+                event_loop.set_control_flow(ControlFlow::WaitUntil(deadline));
+                return;
+            }
             let elapsed_ms = self.pacing.elapsed_ms(now);
             if self.screenshot.is_some()
                 || self.clock.accumulator_ms() + elapsed_ms >= SimulationClock::SUBSTEP_MS

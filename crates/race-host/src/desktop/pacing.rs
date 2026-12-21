@@ -1,6 +1,6 @@
 //! Map desktop wall time to the most recent accepted surface acquisition.
 //! Rendering after acquisition varies in cost even at steady display cadence.
-use super::PauseCommand;
+use super::{PauseCommand, SimulationClock};
 use std::time::{Duration, Instant};
 
 pub(super) struct FramePacing {
@@ -64,6 +64,27 @@ impl FramePacing {
         self.project(now).duration_since(self.sample).as_secs_f64() * 1000.
     }
 
+    // Wait only for the oldest edge. Later input must never move this deadline.
+    // Neither the projected clock nor the actual input timestamps are advanced here.
+    pub(super) fn input_deadline(
+        &self,
+        now: Instant,
+        clock: &SimulationClock,
+        event_ms: f64,
+    ) -> Option<Instant> {
+        let step = SimulationClock::SUBSTEP_MS;
+        let due = ((event_ms - clock.sim_ms()) / step).ceil() * step;
+        if due <= 0. || due > clock.max_frame_advance_ms() {
+            return None;
+        }
+        let remaining = due - (clock.accumulator_ms() + self.elapsed_ms(now));
+        if remaining <= 0. || remaining > step {
+            return None;
+        }
+        // Round up so the timer cannot land just short of a complete substep.
+        Some(now + Duration::from_nanos((remaining * 1e6).ceil() as u64))
+    }
+
     pub(super) fn advance(&mut self, now: Instant) -> f64 {
         let next = self.project(now);
         let elapsed = next.duration_since(self.sample);
@@ -76,7 +97,46 @@ impl FramePacing {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::desktop::{Desktop, DesktopOptions, RaceDisplayEvent, SimulationClock};
+    use crate::desktop::{Desktop, DesktopOptions, RaceDisplayEvent};
+
+    #[test]
+    fn short_tap_is_consumed_in_order_at_the_first_complete_step() {
+        let start = Instant::now();
+        let mut pacing = FramePacing::new(start);
+        let mut clock = SimulationClock::new();
+        let mut input = super::super::DesktopInput::new(Default::default());
+        let key = super::super::KeyCode::ArrowLeft;
+        let at = |us| start + Duration::from_micros(us);
+        clock.accumulate(pacing.advance(at(10_750)));
+        for (us, down) in [(11_250, true), (11_750, false)] {
+            let now = at(us);
+            let time = clock.event_time_ms(pacing.elapsed_ms(now), true);
+            if down {
+                input.press(key, false, time);
+            } else {
+                input.release(key, time);
+            }
+            let first = input.pending_edges[0].event_at_ms;
+            assert_eq!(pacing.input_deadline(now, &clock, first), Some(at(12_000)));
+        }
+        assert_eq!(pacing.input_deadline(at(12_000), &clock, 11.25), None);
+        let end = clock.accumulate(pacing.advance(at(12_000))).unwrap();
+        let edges = input.take_edges_through(end);
+        assert_eq!(edges.len(), 2);
+        assert!(edges[0].down && !edges[1].down);
+        assert_eq!(edges[1].event_at_ms - edges[0].event_at_ms, 0.5);
+    }
+
+    #[test]
+    fn ready_input_and_catch_up_never_delay_a_redraw() {
+        let start = Instant::now();
+        let pacing = FramePacing::new(start);
+        let clock = SimulationClock::with_max_frame_advance(500.);
+        for (us, event) in [(0, 0.), (2000, 2.), (3500, 1.), (500_100, 500.1)] {
+            let now = start + Duration::from_micros(us);
+            assert_eq!(pacing.input_deadline(now, &clock, event), None);
+        }
+    }
 
     #[test]
     fn window_cadence_tracks_acquisition_and_keeps_subframe_input_order() {
