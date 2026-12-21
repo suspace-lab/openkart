@@ -299,7 +299,17 @@ impl HeadlessRaceHost {
         race: u32,
         positions: &[[f64; 3]],
     ) -> Result<StaticGrid, RuntimeError> {
-        StaticGrid::new(self.world, session, race, positions)
+        self.into_course_grid(session, race, positions, None)
+    }
+
+    pub fn into_course_grid(
+        self,
+        session: u32,
+        race: u32,
+        positions: &[[f64; 3]],
+        scene: Option<(u32, [f64; 36])>,
+    ) -> Result<StaticGrid, RuntimeError> {
+        StaticGrid::new(self.world, session, race, positions, scene)
     }
 
     pub fn new() -> Self {

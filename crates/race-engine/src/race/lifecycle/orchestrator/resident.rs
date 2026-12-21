@@ -140,7 +140,7 @@ fn view_with_consumption<K: core::Kernel>(
 /// and applied to each car (including the motion unlock on GO).
 pub(super) struct StepTime {
     raw: f64,
-    effective: f64,
+    pub(super) effective: f64,
     origin: Option<f64>,
     countdown: Option<(u32, [f64; 3], Vec<[f64; 5]>)>,
 }

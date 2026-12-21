@@ -2,6 +2,7 @@
 //! effects.
 use crate::app_runtime::Result;
 mod event_sources;
+pub use event_sources::GridCourse;
 mod local_item_effects;
 pub use local_item_effects::ai_item_drag_multiplier;
 mod interactions;
@@ -189,6 +190,7 @@ pub struct Driver {
     initial_team_queue: Vec<f64>,
     body_scale: f64,
     local_item_effects: local_item_effects::Effects,
+    shared_course: bool,
     track_events: event_sources::Events,
     moving_road: Option<(u32, u32)>,
     rail_capture: Option<f64>,
@@ -201,6 +203,13 @@ pub struct Driver {
     wrong_way_visible: bool,
 }
 impl Driver {
+    pub fn needs_course_scene(&self) -> bool {
+        self.moving_road.is_some()
+            || self.packet.event_rows() != 0
+            || !self.maps.is_empty()
+            || self.obstacle.is_some()
+    }
+
     pub fn initial_position(&self) -> [f64; 3] {
         std::array::from_fn(|axis| self.initial_values[kart_word::POSITION + axis])
     }
@@ -298,6 +307,7 @@ impl Driver {
             body_scale: 1.,
             local_item_effects: Default::default(),
             track_events: Default::default(),
+            shared_course: false,
             moving_road: None,
             rail_capture: None,
             route_events: vec![],
@@ -309,7 +319,7 @@ impl Driver {
             wrong_way_visible: true,
         })
     }
-    /// Fork the unadvanced, ordinary static grid. The caller owns the returned
+    /// Fork the unadvanced, ordinary grid. The caller owns the returned
     /// bindings. No fork reads a previously positioned car as its template.
     pub fn fork_grid(
         &self,
@@ -318,15 +328,14 @@ impl Driver {
     ) -> Result<Vec<(crate::app_runtime::VehicleBinding, Self)>> {
         use crate::app_runtime::{self as core, Kernel};
         self.require_route_listeners()?;
+        if self.obstacle.is_some() || self.maps.iter().any(|item| !item.is_force_zone()) {
+            return Err("Unsupported grid course: obstacle snapshot or personal map effect");
+        }
         if self.actor != 0
-            || self.moving_road.is_some()
-            || self.obstacle.is_some()
-            || self.packet.event_rows() != 0
-            || !self.maps.is_empty()
             || positions.len() > 7
             || positions.iter().flatten().any(|v| !v.is_finite())
         {
-            return Err("Expected an ordinary static starting grid");
+            return Err("Invalid starting grid");
         }
         let primary = core::with_kernel(world, |k| k.primary_vehicle())?;
         let mut rows = Vec::with_capacity(positions.len());
@@ -355,6 +364,7 @@ impl Driver {
                         driver.check_framerate = self.check_framerate;
                         driver.body_scale = self.body_scale;
                         driver.rail_capture = self.rail_capture;
+                        driver.moving_road = self.moving_road;
                         driver.configure_wrong_way(self.wrong_way_enabled, self.wrong_way_visible);
                         driver.with_kernel(kernel).capability_io()?;
                         Ok(driver)

@@ -359,13 +359,7 @@ impl<K: crate::app_runtime::Kernel> DriverKernel<'_, K> {
         self.capability_io()
     }
     pub fn update_moving_roads(&mut self, time: f64) -> Result<()> {
-        if let Some((id, last)) = self.driver.moving_road {
-            let now = crate::app_runtime::number_word(time);
-            let elapsed = now.wrapping_sub(if last == 0 { now } else { last });
-            self.kernel.update_road(id, elapsed, false)?;
-            self.driver.moving_road = Some((id, now));
-        }
-        Ok(())
+        event_sources::advance_road(self.kernel, &mut self.driver.moving_road, time)
     }
     pub fn rebase_moving_road(&mut self) -> Result<()> {
         if let Some((id, _)) = self.driver.moving_road {

@@ -173,13 +173,13 @@ fn retry_only_delivers_and_kernel_failure_is_terminal() -> Result<(), String> {
 
 #[test]
 #[ignore = "requires P3563 and isolated ghost storage"]
-fn dynamic_track_rejected() -> Result<(), String> {
+fn unsupported_obstacle_snapshot_rejected() -> Result<(), String> {
     let mut prepared = load("abyss_I01")?;
     assert!(prepared
         .world_session(roster(2), POLICY, None)
         .err()
         .unwrap()
-        .contains("static"));
+        .contains("obstacle"));
     Ok(())
 }
 
@@ -228,4 +228,91 @@ fn first_finish_does_not_stop_another_driver() -> Result<(), String> {
         }
     }
     Err("Expected a completed lap".into())
+}
+
+#[test]
+#[ignore = "requires P3563 and isolated ghost storage"]
+fn m1_course_moving_road_once_per_grid_and_timed_solo_parity() -> Result<(), String> {
+    use crate::host::TimedInputEdge;
+    let mut prepared = load("desert_I01")?;
+    let mut solo = prepared.session()?;
+    let mut one = prepared.world_session(roster(1), POLICY, None)?;
+    let mut pair = prepared.world_session(roster(2), POLICY, None)?;
+    let mut eight = prepared.world_session(roster(8), POLICY, None)?;
+    for step in 0..320 {
+        let now = step as f64 * TICK_MS as f64;
+        let mut packet = vec![now, 0., 0., f64::NEG_INFINITY];
+        let mut edges = vec![];
+        let mut edge = |action, down, at| {
+            packet.extend([action as f64, if down { 1. } else { 0. }, at]);
+            edges.push(TimedInputEdge {
+                action,
+                down,
+                event_at_ms: at,
+            });
+        };
+        if step == 1 {
+            edge(action::FORWARD, true, now);
+        }
+        if step > 196 && step % 3 == 0 {
+            edge(action::LEFT, true, now - 12.);
+            edge(action::LEFT, false, now - 3.);
+        }
+        let held = Action {
+            forward: step >= 1,
+            ..Default::default()
+        }
+        .mask();
+        let mut inputs = script(step, 8);
+        inputs[0] = StepInput::decode(RACE, ParticipantId(1), step, step, held, &packet)?;
+        let reference = solo.advance_timed(now, &edges)?;
+        let single = one.advance(&inputs[..1])?[0];
+        assert_eq!(
+            single.position.map(f64::to_bits),
+            reference.position.map(f64::to_bits)
+        );
+        assert_eq!(
+            single.velocity.map(f64::to_bits),
+            reference.velocity.map(f64::to_bits)
+        );
+        let two = pair.advance(&inputs[..2])?;
+        inputs.reverse();
+        assert_eq!(two, &eight.advance(&inputs)?[..2]);
+        for (world, n) in [(&mut pair, 2usize), (&mut eight, 8)] {
+            let pairs = world.grid.pairs().collect::<Vec<_>>();
+            assert_eq!(pairs.len(), n * (n - 1) / 2);
+            assert!(pairs.iter().all(|(i, j, d)| i < j && *d != [0.; 3]));
+            assert!(pairs
+                .windows(2)
+                .all(|p| (p[0].0, p[0].1) < (p[1].0, p[1].1)));
+            world.observe(ParticipantId(n as u64))?;
+            let tick = step as u32;
+            assert!(world.grid.observed_samples[..n]
+                .iter()
+                .all(|s| *s == [tick + 1, tick + 1, tick]));
+            assert_eq!(world.grid.samples, [step as u32 + 1; 3]);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires P3563 and isolated ghost storage"]
+fn m1_course_event_publication_and_delivery_retry() -> Result<(), String> {
+    let mut prepared = load("castle_I01")?;
+    for n in [2, 8] {
+        let mut world = prepared.world_session(roster(n), POLICY, None)?;
+        world.grid.seed_event_fixture()?;
+        let mut expired = vec![];
+        for tick in 0..340 {
+            assert!(world
+                .advance_with(&script(tick, n), |_| Err("redraw".into()))
+                .is_err());
+            world.retry_delivery(|_| Ok(()))?;
+            assert_eq!(world.grid.samples, [tick as u32 + 1; 3]);
+            expired.extend_from_slice(world.expired_events());
+        }
+        assert_eq!(expired, vec![0]);
+    }
+    Ok(())
 }

@@ -920,7 +920,7 @@ fn event_consume(e: &mut Event, tick: u32, duration: u32) -> i32 {
     e.state[EventField::EffectCount] += 1.0;
     1
 }
-fn event_distance(a: V, b: V) -> f64 {
+pub(crate) fn event_distance(a: V, b: V) -> f64 {
     let d = sub(a, b);
     f(f(d[0] * d[0]) + f(f(d[1] * d[1]) + f(d[2] * d[2])))
 }
