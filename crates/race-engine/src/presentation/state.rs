@@ -82,10 +82,12 @@ impl NodePresentation {
 pub struct PresentationTree {
     parents: Vec<i32>,
     states: Vec<NodePresentation>,
+    local_overrides: usize,
 }
 impl PresentationTree {
     pub fn new(parents: Vec<i32>) -> Self {
         Self {
+            local_overrides: 0,
             states: vec![NodePresentation::default(); parents.len() + 1],
             parents,
         }
@@ -93,13 +95,23 @@ impl PresentationTree {
     // The extra final slot is the external scene root, without a host graph.
     pub fn set(&mut self, node: usize, values: &[f64]) -> Result<(), &'static str> {
         let state = NodePresentation::read(values)?;
-        *self
+        let slot = self
             .states
             .get_mut(node)
-            .ok_or("Presentation node outside owner")? = state;
+            .ok_or("Presentation node outside owner")?;
+        if node < self.parents.len() {
+            self.local_overrides -= usize::from(*slot != NodePresentation::default());
+            self.local_overrides += usize::from(state != NodePresentation::default());
+        }
+        *slot = state;
         Ok(())
     }
     pub fn resolve(&self, mut node: usize) -> NodePresentation {
+        // Identity ancestors leave the initial state unchanged. The external
+        // root still applies, including its original f32 alpha rounding.
+        if self.local_overrides == 0 && node <= self.parents.len() {
+            return NodePresentation::default().inherit(self.states[self.parents.len()]);
+        }
         let mut state = NodePresentation::default();
         loop {
             state = state.inherit(self.states[node]);
@@ -132,6 +144,28 @@ impl Default for OutlineSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn root_only_resolution_survives_local_edits_and_rejections() {
+        let mut tree = PresentationTree::new(vec![-1, 0, 1]);
+        let root = [-1., 0., -1., 0., 1., 0.7];
+        let local = [-1., 0., -1., 1., 0., 0.3];
+        tree.set(3, &root).unwrap();
+        let inherited = tree.resolve(3);
+        assert_eq!(tree.resolve(2), inherited);
+        for i in [0, 0, 1] {
+            tree.set(i, &local).unwrap();
+        }
+        assert!(tree.set(0, &[1.]).is_err());
+        assert!(tree.set(4, &local).is_err());
+        let state = NodePresentation::read(&local).unwrap();
+        assert_eq!(tree.resolve(2), state.inherit(state).inherit(inherited));
+        tree.set(1, &[]).unwrap();
+        assert_eq!(tree.resolve(2), state.inherit(inherited));
+        tree.set(0, &[]).unwrap();
+        assert_eq!(tree.local_overrides, 0);
+        assert_eq!(tree.resolve(2), inherited);
+    }
+
     #[test]
     fn toon_tint_is_normalized_nearest_and_keeps_the_existing_wire_valid() {
         let mut tree = PresentationTree::new(vec![-1, 0]);
