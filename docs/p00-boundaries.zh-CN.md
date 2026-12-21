@@ -18,13 +18,18 @@
 
 [宿主](../crates/renderer/src/engine_frame.rs) 验证会话与比赛实体，再交给核心检查请求顺序。[本地效果分发](../crates/renderer/src/race/frame/delivery.rs) 仍访问宿主的效果数据。迁移没有增加第二份比赛状态。
 
-下一步先处理 CPU 场景资源和句柄的归属。训练和 FFI 仍经 runtime 依赖 renderer，尚不能独立于桌面库构建。
+#### CPU 场景资源
 
-#### 迁移 ResourceAsset 之前
+| 工作 | 当前归属 | 保持的行为 |
+| --- | --- | --- |
+| 解析、编译与安装 | resources 解码文件，[race-core](../crates/race-core/src/scene/mod.rs) 从资源图生成场景，并安装到宿主提供的世界。 | 节点顺序、动画关键帧和变换矩阵保持不变。安装失败时释放新场景。 |
+| 资源查询 | [场景清单](../crates/race-core/src/scene/manifest.rs)计算绑定、纹理、相机和动画时长。[序列读取](../crates/race-core/src/sequence.rs)负责角色和宠物的表情索引读取。 | 桌面和训练使用同一套计算。保留第一个相机、索引顺序和重复项。 |
+| 资源生命周期 | [句柄表](../crates/race-core/src/registry.rs)由核心按线程管理。[ResourceAsset](../crates/renderer/src/asset/resources/mod.rs)持有句柄，继续提供原有方法。 | `retain` 返回独立句柄，共享原图。修改只替换当前句柄对应的图。先销毁任意一方，另一方仍可用。只有原件计入输入字节数。 |
+| 离线道路采样 | [宿主](../crates/renderer/src/asset/core_scene/mod.rs)从[当前世界](../crates/renderer/src/cold_runtime.rs)读取比赛状态，核心在同一世界内安装、采样并释放临时场景。 | 比赛中拒绝离线采样。保留参数校验顺序，不改变已安装的赛道。 |
 
-1. 从[场景清单](../crates/renderer/src/world/scene/asset.rs)提取节点、绑定和纹理需求计算，从[宠物动画](../crates/renderer/src/actor/asset/pet_animation/mod.rs)提取表情索引读取。两者只需要资源图。用同一份资源对比清单和索引顺序。
-2. [离线道路采样](../crates/renderer/src/asset/core_scene/mod.rs)需要访问[当前世界](../crates/renderer/src/cold_runtime.rs)。保留比赛中拒绝采样的检查，以及临时场景的释放顺序。另建一个世界会绕过这项检查。
-3. 上述方法脱离渲染实现后，一起迁移资源类型、方法和线程本地句柄表。验证原始资源和副本按不同顺序释放、修改副本不改变原图、过期句柄被拒绝、统计只计一次输入字节。
+`openkart_renderer::resources::ResourceAsset` 仍在原处定义。[显示边界](../crates/renderer/src/desktop_api/studio.rs)和当前世界的访问仍由宿主提供。这样旧调用方可以继续把同一个对象传给 `simulation_raw_scene`。
+
+下一步需要分开[场景回调](../crates/renderer/src/asset/core_scene/bank.rs)里的 CPU 动画状态和模型、材质更新。训练和 FFI 仍通过 runtime 依赖 renderer。
 
 ## 一次比赛由谁负责
 
@@ -70,7 +75,7 @@ rl-ffi → rl → race-host
 | 0 | 固定现有外部调用程序、C 头文件、输入、时钟、资源和结果基线。 | 原有调用方能直接运行，基线可重复。 |
 | 1 | 已拆分比赛与画面入口，按请求分别调用。 | 两种安装顺序、重复安装、空闲更新、一次输入只推进一次。随后验证缺少画面资源时能启动、推进和退出。 |
 | 2 | 已在 renderer 内分开帧提交、画面准备和释放。保留相同世界、事件顺序和版本号。 | 画面提交失败、晚到的确认、暂停、回位、重开和冲线均不重复推进或漏发事件。 |
-| 3 | 已迁移错误、协议、帧状态和事件队列。接下来处理 CPU 场景依赖、生命周期、调度和无头宿主。旧路径在同一提交中重新导出。 | 公开方法全部保留，旧客户端编译，静态和动态训练结果对齐。若 ResourceAsset 仍依赖渲染实现，暂停该类型迁移。 |
+| 3 | 已迁移错误、协议、帧状态、事件队列、场景编译和句柄表。接下来处理场景回调、生命周期、调度和无头宿主。旧路径在同一提交中重新导出。 | 公开方法全部保留，旧客户端编译，静态和动态训练结果对齐。若 ResourceAsset 仍依赖渲染实现，暂停该类型迁移。 |
 | 4 | 提取共用加载和会话，最后切换 rl 的依赖。 | RL 和 FFI 单独构建不含 wgpu、bevy_render、winit 或 rodio。默认桌面构建、关闭默认功能构建和组合构建均通过。 |
 
 每步单独提交。任何旧调用方需要改代码、同条件下物理或事件出现未解释的差异，就停止后续迁移，退回上一个通过检查的版本。不要让新旧代码同时修改一份比赛状态。

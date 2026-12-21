@@ -139,6 +139,22 @@ cc -std=c11 -Wall -Werror client.c -L"$LIBDIR" -Wl,-rpath,"$LIBDIR" -lopenkart_r
 nm -D --defined-only "$LIBDIR/libopenkart_rl_ffi.so" | grep ' okrl_v1_'
 ```
 
+## CPU scene compatibility
+
+Use the same track files for both builds. In a fresh process per build, open
+each file through `openkart_renderer::resources::ResourceAsset::new("track", bytes)`.
+Compare the full `scene_requirements()` string, `display_bounds()`, handle
+sequence and `resource_asset_stats()` at the same points. Retain the asset,
+drop the original, and read the manifest again. After the last drop, counts
+must match their starting values. Keep pack data and manifests local.
+
+The [lease tests](../crates/renderer/src/asset/resources/lease_tests.rs) also
+exercise the reverse drop order, failed edits, stale handles and active races.
+The [core tests](../crates/race-core/src/scene/manifest.rs) check repeated
+offline sampling with an existing scene. For the browser math path, install
+the wasm32-unknown-unknown target and run
+`cargo check --locked -p openkart-race-core --target wasm32-unknown-unknown --features browser-host`.
+
 ## Existing tests
 
 From the repository root, set OPENKART_TEST_P3563_DATA to the matching local

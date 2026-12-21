@@ -53,21 +53,30 @@ the session and entity before invoking the core component. The
 events to resident owners. Both operate on the existing race state.
 
 CI checks the isolated core dependency tree and runs its tests before building
-desktop targets. RL and FFI still depend on runtime and renderer. CPU scene
-resources and handle lifetimes are the next migration boundary.
+desktop targets. RL and FFI still depend on runtime and renderer.
 
-#### Before moving ResourceAsset
+#### CPU scene resources
 
-1. Separate [manifest generation](../crates/renderer/src/world/scene/asset.rs)
-   and [pet face lookup](../crates/renderer/src/actor/asset/pet_animation/mod.rs)
-   from view and actor setup. Compare node, binding, texture and face order.
-2. [Offline motion sampling](../crates/renderer/src/asset/core_scene/mod.rs)
-   checks the [current world](../crates/renderer/src/cold_runtime.rs) for an
-   active race. A fresh world would bypass that guard. Preserve rejection
-   during a race and cleanup of temporary scenes.
-3. Move the type, methods and thread-local table together once those methods
-   are independent of renderer. Check both release orders, isolated edits,
-   stale handles and source bytes counted once across retained handles.
+- The [scene compiler](../crates/race-core/src/scene/mod.rs) consumes decoded
+  resource graphs and installs their buffers in the caller's world. It releases
+  a new scene if installation fails. Both hosts use the same traversal, authored
+  transforms and key order.
+- [Manifest generation](../crates/race-core/src/scene/manifest.rs) resolves
+  bindings, textures, durations and the first authored camera. [Sequence
+  reading](../crates/race-core/src/sequence.rs) preserves face order and
+  duplicate indices without instantiating an actor.
+- The [registry](../crates/race-core/src/registry.rs) owns one table per thread.
+  Each retained handle shares the original graph until edited. Dropping either
+  handle leaves the other valid. Only the original accounts for source bytes.
+- For offline motion, the [host](../crates/renderer/src/asset/core_scene/mod.rs)
+  reads the active session from the [current world](../crates/renderer/src/cold_runtime.rs).
+  The core validates parameters before rejecting an active race, then uses
+  a temporary scene in that world and releases it after sampling.
+
+The public ResourceAsset type stays in renderer with all inherent methods,
+including [display bounds](../crates/renderer/src/desktop_api/studio.rs).
+The next step is to separate CPU animation state from model and material
+updates in the [scene callback bank](../crates/renderer/src/asset/core_scene/bank.rs).
 
 ### Shared driving paths
 
@@ -159,7 +168,7 @@ rl-ffi → rl → race-host
 | --- | --- |
 | `openkart_rl::PreparedRace` = `openkart_runtime::PreparedRace` | Re-export the same item from both. Use a single owner for options, region, action, status, observations and steps. Update RL examples and tests that currently import runtime so the CPU build does not silently depend on it. |
 | `HeadlessSession` = `NativeSession<openkart_renderer::HeadlessRaceHost>` | Keep the identity, public engine field, constructor, generics and inherent methods. Re-export the CPU host through renderer. SharedCourse is already defined in simulation. |
-| `HeadlessRaceHost::simulation_raw_scene(session, &ResourceAsset, roots)` | Move the resource type and all inherent methods together. Extract CPU graph operations such as scene requirements from world/actor helpers first. Preserve retain/drop and stale-handle behavior. Block the move if any method still requires renderer. |
+| `HeadlessRaceHost::simulation_raw_scene(session, &ResourceAsset, roots)` | Move the resource type and all inherent methods together. CPU graph queries now live in race-core. Preserve access to the existing world for offline sampling. Preserve retain/drop and stale-handle behavior. Block the move if any method still requires renderer. |
 | [Surface errors](../crates/renderer/src/error.rs) | Keep GPU error classification in renderer. The core constructor takes the message and retry flag. Preserve Display, error conversions and is_surface_retry. |
 | `NativeSession::audio_frame`, `FrameObservation`, `RolloutFrame` | Extract plain audio data from the device engine. Keep HUD result and dashboard field types. Test source assignments across both original import paths, plus Send/Sync expectations. |
 | `controls::KeyCode`, `session::Preview`, `AntialiasingMode` | Keep original winit and renderer types at the desktop facade. Split out the driving subset from these modules. Do not substitute lookalike enums. |
@@ -176,7 +185,7 @@ rl-ffi → rl → race-host
    preparation and release. Verify failed projection retries, no duplicate
    cues, stale acknowledgements, reset/retry and late presentation. Keep the
    desktop path on the same ECS world.
-4. **Extract race-core (in progress).** Continue with CPU scene assets,
+4. **Extract race-core (in progress).** Continue with scene callbacks,
    lifecycle, scheduler and host. Move each existing type
    exactly once. Keep renderer forwarding paths in the same commit. Check the
    CPU tree, owner cleanup and both course types before proceeding.
