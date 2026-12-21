@@ -1,0 +1,362 @@
+use super::super::{
+    items::{Item, Outcome},
+    m1_world::*,
+    m2_checkpoint::pilot,
+};
+use super::*;
+use crate::{session::Action, InputEdge};
+
+fn tap(t: u64, i: u64) -> StepInput {
+    StepInput::from_edges(
+        RACE,
+        ParticipantId(i),
+        t,
+        t,
+        Action::default(),
+        &[true, false].map(|down| InputEdge {
+            action: crate::action::SWAP_SLOT,
+            down,
+        }),
+    )
+    .unwrap()
+}
+fn point(p: &mut PreparedRace, n: u8) -> Result<[f64; 3], String> {
+    let mut w = p.world_session(roster(n), POLICY, None)?;
+    for _ in 0..210 {
+        w.advance(&[])?;
+    }
+    Ok(w.grid.frames()[0].position)
+}
+#[test]
+#[ignore = "P3563"]
+fn m4c_unique_pickup_respawn() -> Result<(), String> {
+    let mut p = load("village_R01")?;
+    for n in [2, 8] {
+        let mut pos = point(&mut p, n)?;
+        pos[0] += 10.;
+        let mut w = p.world_session(roster(n), POLICY, None)?;
+        w.enable_items(683, vec![pos])?;
+        for _ in 0..210 {
+            w.advance(&[])?;
+        }
+        for i in (0..n).rev() {
+            w.grid.contact_fixture(i.into(), pos, [0.; 3])?;
+        }
+        let saved = w.checkpoint()?;
+        for reverse in [false, true] {
+            w.restore(&saved)?;
+            let mut batch: Vec<_> = (1..=n).map(|i| tap(210, i.into())).collect();
+            if reverse {
+                batch.reverse();
+            }
+            w.advance(&batch)?;
+            let s = w.items().unwrap();
+            assert_eq!(s.events.len(), 1);
+            assert_eq!(s.events[0].owner, 0);
+            assert_eq!(s.cars[0].slot, Some(Item::Rocket));
+            assert!(s.cars[1..].iter().all(|c| c.slot.is_none()));
+            assert_eq!(s.ready, [335]);
+        }
+        for _ in 211..335 {
+            w.advance(&[])?;
+            assert!(w.items().unwrap().events.is_empty());
+        }
+        w.grid.contact_fixture(1, pos, [0.; 3])?;
+        w.advance(&[])?;
+        assert_eq!(w.items().unwrap().events[0].owner, 1);
+    }
+    Ok(())
+}
+#[test]
+#[ignore = "P3563"]
+fn m4c_shield_hit_reset_dnf() -> Result<(), String> {
+    let mut p = load("village_R01")?;
+    let pos = point(&mut p, 2)?;
+    let mut a = p.authority(
+        roster(2),
+        POLICY,
+        Limits {
+            loading_steps: 20,
+            grace_steps: 4,
+            finish_steps: 50,
+        },
+    )?;
+    let old = a.manifest.clone();
+    a.enable_items(683, vec![pos, pos])?;
+    assert!(a.manifest.validate(&old).is_err());
+    super::m2_authority::start(&mut a)?;
+    for t in 0..210 {
+        a.advance(
+            RACE,
+            t + 3,
+            &[
+                super::m2_authority::neutral(RACE, t, 1),
+                super::m2_authority::neutral(RACE, t, 2),
+            ],
+        )?;
+    }
+    a.world.grid.contact_fixture(1, pos, [0.; 3])?;
+    a.advance(RACE, 213, &[])?;
+    let before = a.checkpoint()?;
+    for outcome in [Outcome::Blocked, Outcome::Hit, Outcome::Miss, Outcome::Miss]
+        .into_iter()
+        .enumerate()
+    {
+        let (branch, expected) = outcome;
+        a.restore(&before)?;
+        let mut batch = vec![tap(211, 1)];
+        if branch == 0 {
+            batch.push(tap(211, 2));
+        }
+        a.advance(RACE, 214, &batch)?;
+        assert_eq!(a.items().unwrap().events[0].item, Item::Rocket);
+        for t in 212..=227 {
+            let mut inputs = vec![super::m2_authority::neutral(RACE, t, 1)];
+            if branch != 3 || t < 223 {
+                inputs.push(super::m2_authority::neutral(RACE, t, 2));
+            }
+            if t == 227 && branch == 2 {
+                assert!(a.world.request_reset(ParticipantId(2))?);
+            }
+            a.advance(RACE, t + 3, &inputs)?;
+        }
+        assert_eq!(a.is_dnf(ParticipantId(2))?, branch == 3);
+        let s = a.items().unwrap();
+        assert_eq!(s.events.len(), 1);
+        assert_eq!(s.events[0].outcome, expected);
+        assert_eq!(s.cars[1].shield_until, 0);
+        assert_eq!(s.cars[1].hit_until > 0, branch == 1);
+        a.advance(RACE, 231, &[])?;
+        assert!(a.items().unwrap().events.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn m4c_team_scores() {
+    for bad in [vec![1; 4], vec![0, 2, 2, 1], vec![1, 9, 1, 2], vec![1, 2]] {
+        assert!(roster(4).with_teams(bad).is_err());
+    }
+    let mut finishers: Vec<_> = (0..7)
+        .map(|slot| GateEvent {
+            id: slot as u64,
+            slot,
+            step: 0,
+            rank: Some(slot + 1),
+            pass: openkart_simulation::race_driver::GatePass {
+                gate: 0,
+                lap: 1,
+                t0: 0.,
+                t1: 1.,
+                fraction: 0.,
+                finish: true,
+            },
+        })
+        .collect();
+    let four = roster(4).with_teams(vec![1, 2, 2, 1]).unwrap();
+    let scores = teams::standings(&four, &finishers[..3]).unwrap();
+    assert_eq!(
+        (scores[0].team_id, scores[0].points, scores[1].points),
+        (2, 14, 10)
+    );
+    let eight = roster(8).with_teams(vec![2, 1, 1, 2, 2, 1, 1, 2]).unwrap();
+    let scores = teams::standings(&eight, &finishers).unwrap();
+    assert_eq!(
+        (scores[0].team_id, scores[0].points, scores[1].points),
+        (2, 19, 19)
+    );
+    assert_eq!(teams::standings(&eight, &[]).unwrap()[0].team_id, 1);
+    finishers[2].slot = 0;
+    assert!(teams::standings(&eight, &finishers).is_err());
+}
+
+#[test]
+#[ignore = "P3563"]
+fn m4c_eight_combined_branches() -> Result<(), String> {
+    let mut p = load("village_R01")?;
+    let pos = point(&mut p, 8)?;
+    let r = roster(8).with_teams(vec![1, 2, 1, 2, 1, 2, 1, 2])?;
+    let mut a = p.authority(
+        r,
+        POLICY,
+        Limits {
+            loading_steps: 20,
+            grace_steps: 10,
+            finish_steps: 6000,
+        },
+    )?;
+    a.enable_items(683, vec![pos])?;
+    a.enable_car_contact()?;
+    let m = a.manifest.clone();
+    a.begin_loading(0)?;
+    for i in 1..=8 {
+        a.loaded(1, RACE, ParticipantId(i), &m)?;
+    }
+    let mut prior = [Action::default(); 8];
+    let mut history = vec![];
+    let mut branches = vec![];
+    for t in 0..15000 {
+        let previous = prior[0];
+        let mut batch = pilot(&mut a.world, &mut prior, t)?;
+        if t == 210 {
+            let mut storage = [InputEdge::default(); 8];
+            let mut edges = prior[0].edges(previous, &mut storage).to_vec();
+            edges.extend([true, false].map(|down| InputEdge {
+                action: crate::action::SWAP_SLOT,
+                down,
+            }));
+            batch[0] = StepInput::from_edges(RACE, ParticipantId(1), t, t, prior[0], &edges)?;
+        }
+        a.advance(RACE, t + 2, &batch)?;
+        let state = a.items().unwrap();
+        if t == 210 {
+            assert_eq!(state.events[0].outcome, Outcome::Cast);
+        }
+        if t == 226 {
+            assert_eq!(state.events[0].outcome, Outcome::Hit);
+        }
+        history.push((
+            batch,
+            a.frames().to_vec(),
+            state.clone(),
+            a.events().to_vec(),
+            a.contact_events().to_vec(),
+            a.world.finishers().to_vec(),
+        ));
+        if matches!(t, 150 | 210 | 226) || (branches.len() == 3 && a.world.finishers().len() == 1) {
+            branches.push((history.len(), a.checkpoint()?));
+        }
+        if a.phase() == Phase::Settling {
+            break;
+        }
+    }
+    let result = a.pending().ok_or("Missing 8-car result")?;
+    eprintln!(
+        "finishers {} steps {} teams {:?}",
+        result.finishers.len(),
+        result.steps,
+        result.teams
+    );
+    assert_eq!(branches.len(), 4);
+    assert_eq!(result.finishers.len(), 8);
+    let mut store = MemoryResults::default();
+    let receipt = store.commit(result.clone())?;
+    assert_eq!(store.commit(result.clone())?, receipt);
+    let mut invalid = (*result).clone();
+    invalid.teams[0].points += 1;
+    assert!(MemoryResults::default().commit(Arc::new(invalid)).is_err());
+    assert_eq!(result.teams.iter().map(|s| s.points).sum::<u8>(), 39);
+    assert!(a.restore(&branches[0].1).is_err());
+    // Consume the settled authority. Only its underlying world may branch.
+    let mut world = a.world;
+    for (start, saved) in branches {
+        let original = world.checkpoint()?;
+        for field in 0..6 {
+            let mut bad = saved.clone();
+            let state = bad.items.as_mut().unwrap();
+            match field {
+                0 => state.rng ^= 1,
+                1 => state.ready[0] = u64::MAX,
+                2 => state.cars[0].shield_until = u64::MAX,
+                3 => state.last_resolved = Some(u64::MAX),
+                4 => bad.teams[0].points += 1,
+                _ => {
+                    if let Some(event) = state.events.first_mut() {
+                        event.id ^= 1
+                    } else {
+                        state.cars.clear()
+                    }
+                }
+            }
+            assert!(world.restore(&bad).is_err());
+            assert_eq!(world.steps(), original.grid.steps());
+            assert_eq!(world.items(), original.items.as_ref());
+            assert_eq!(world.grid.frames(), history.last().unwrap().1);
+            assert_eq!(world.finishers(), result.finishers);
+        }
+        world.restore(&saved)?;
+        for (inputs, frames, state, gates, contacts, ranks) in &history[start..] {
+            let mut reversed = inputs.clone();
+            reversed.reverse();
+            assert_eq!(world.advance(&reversed)?, frames);
+            assert_eq!(world.items(), Some(state));
+            assert_eq!(world.gate_events(), gates);
+            assert_eq!(world.contact_events(), contacts);
+            assert_eq!(world.finishers(), ranks);
+        }
+        assert_eq!(world.checkpoint()?.teams, result.teams);
+    }
+    world.items.as_mut().unwrap().cars[0].slot = Some(Item::Shield);
+    let t = u64::from(world.steps());
+    let input = StepInput::from_edges(
+        RACE,
+        ParticipantId(1),
+        t,
+        t,
+        prior[0],
+        &[true, false].map(|down| InputEdge {
+            action: crate::action::SWAP_SLOT,
+            down,
+        }),
+    )?;
+    world.advance(&[input])?;
+    assert!(world.items().unwrap().events.is_empty());
+    Ok(())
+}
+
+#[test]
+#[ignore = "P3563"]
+fn m4c_impact_after_finish_and_contact_order() -> Result<(), String> {
+    let mut p = load("village_R01")?;
+    let mut w = p.world_session(roster(2), POLICY, Some("items".into()))?;
+    w.enable_car_contact()?;
+    w.enable_items(683, vec![[1e5; 3]])?;
+    let mut prior = [Action::default()];
+    let mut history = vec![];
+    let mut recent = std::collections::VecDeque::new();
+    for t in 0..12000 {
+        if t > 200 {
+            recent.push_back(w.checkpoint()?);
+            if recent.len() > 16 {
+                recent.pop_front();
+            }
+        }
+        let batch = pilot(&mut w, &mut prior, t)?;
+        w.advance(&batch)?;
+        history.push(batch);
+        if !w.finishers().is_empty() {
+            break;
+        }
+    }
+    assert_eq!(w.finishers().len(), 1);
+    let finish = w.finishers()[0];
+    w.restore(&recent[0])?;
+    w.items.as_mut().unwrap().cars[1].slot = Some(Item::Rocket);
+    let mut batch = history[w.steps() as usize].clone();
+    batch.push(tap(w.steps().into(), 2));
+    w.advance(&batch)?;
+    assert_eq!(w.items().unwrap().events[0].target, 0);
+    for batch in &history[w.steps() as usize..] {
+        w.advance(batch)?;
+    }
+    assert_eq!(w.finishers(), [finish]);
+    w.advance(&[])?;
+    assert_eq!(w.items().unwrap().events[0].outcome, Outcome::Miss);
+    assert_eq!(w.items().unwrap().cars[0].hit_until, 0);
+
+    w.restore(recent.back().unwrap())?;
+    let leader = w.grid.frames()[0];
+    w.grid
+        .contact_fixture(1, leader.position, leader.velocity)?;
+    w.items.as_mut().unwrap().cars[1].slot = Some(Item::Shield);
+    let mut batch = history.last().unwrap().clone();
+    batch.push(tap(w.steps().into(), 2));
+    w.advance(&batch)?;
+    assert_eq!(w.finishers(), [finish]);
+    assert_eq!(w.contact_events().len(), 1);
+    assert_eq!(
+        w.items().unwrap().events[0].id,
+        w.contact_events()[0].id + 1
+    );
+    Ok(())
+}

@@ -166,3 +166,15 @@ impl GridCheckpoint {
         self.contacts.as_mut().unwrap()[0].id ^= 1;
     }
 }
+
+impl GridCheckpoint {
+    pub fn finishers(&self) -> &[GateEvent] {
+        &self.finishers
+    }
+    pub fn steps(&self) -> u32 {
+        self.frame.revision().simulation
+    }
+    pub fn event_count(&self) -> usize {
+        self.events.len() + self.contacts.as_ref().map_or(0, Vec::len)
+    }
+}

@@ -75,6 +75,8 @@ pub struct Results {
     pub steps: u32,
     pub finishers: Vec<GateEvent>,
     pub dnf: Vec<ParticipantId>,
+    /// Winning team first. Empty for individual races.
+    pub teams: Vec<TeamScore>,
 }
 
 /// Only the store issues a receipt. The same RaceId must resolve to the
@@ -91,6 +93,17 @@ impl Receipt {
 pub struct MemoryResults(HashMap<RaceId, Receipt>);
 impl MemoryResults {
     pub fn commit(&mut self, results: Arc<Results>) -> Result<Receipt, String> {
+        let roster = &results.manifest.roster;
+        if results.teams != teams::standings(roster, &results.finishers)?
+            || (roster.teams().is_some()
+                && (results.dnf.len() + results.finishers.len() != roster.entries().len()
+                    || roster.entries().iter().any(|e| {
+                        results.dnf.contains(&e.participant)
+                            == results.finishers.iter().any(|f| f.slot == e.slot)
+                    })))
+        {
+            return Err("Invalid team settlement".into());
+        }
         let key = results.manifest.roster.race();
         let receipt = self
             .0
@@ -224,6 +237,20 @@ impl Authority {
             .clone_from(&self.world.header.simulation);
         Ok(())
     }
+    pub fn enable_items(&mut self, seed: u32, boxes: Vec<[f64; 3]>) -> Result<(), String> {
+        if self.phase() != Phase::Preparing {
+            return Err("Item policy already published".into());
+        }
+        self.world.enable_items(seed, boxes)?;
+        self.manifest
+            .simulation
+            .clone_from(&self.world.header.simulation);
+        self.manifest.seeds.clone_from(&self.world.header.seeds);
+        Ok(())
+    }
+    pub fn items(&self) -> Option<&items::ItemState> {
+        self.world.items()
+    }
     pub fn contact_events(&self) -> &[crate::ContactEvent] {
         self.world.contact_events()
     }
@@ -334,16 +361,25 @@ impl Authority {
         );
         let finished: [bool; 8] =
             std::array::from_fn(|i| self.frames().get(i).is_some_and(|f| f.finish_ms.is_some()));
-        let result = self.world.advance_selected(inputs, |queue| {
-            if racing && u64::from(race_ticks) > grace {
-                for i in 0..count {
-                    if !finished[i] && queue.missing_steps(i) > grace {
-                        dnf[i] = true;
+        let deadline = self
+            .cursor
+            .deadline
+            .is_some_and(|end| self.steps().saturating_add(1) >= end);
+        let result = self.world.advance_selected(
+            inputs,
+            deadline,
+            self.manifest.limits.finish_steps == 0,
+            |queue| {
+                if racing && u64::from(race_ticks) > grace {
+                    for i in 0..count {
+                        if !finished[i] && queue.missing_steps(i) > grace {
+                            dnf[i] = true;
+                        }
                     }
                 }
-            }
-            dnf.map(|out| !out)
-        });
+                dnf.map(|out| !out)
+            },
+        );
         if let Err(reason) = result {
             if self.world.failed {
                 self.cursor.phase = Phase::Failed;
@@ -382,6 +418,7 @@ impl Authority {
                 manifest: self.manifest.clone(),
                 steps,
                 finishers: self.world.finishers().to_vec(),
+                teams: self.world.team_scores()?,
                 dnf,
             }));
             self.cursor.phase = Phase::Settling;
@@ -413,10 +450,21 @@ impl Authority {
         if self.cursor.phase != Phase::Settled || new_id.0 <= self.manifest.roster.race().0 {
             return Err("Expected settled race and fresh RaceId".into());
         }
-        let roster = Roster::new(new_id, self.manifest.roster.entries().to_vec())?;
+        let mut roster = Roster::new(new_id, self.manifest.roster.entries().to_vec())?;
+        if let Some(ids) = self.manifest.roster.teams() {
+            roster = roster.with_teams(ids.to_vec())?;
+        }
         let mut next = prepared.authority(roster, self.manifest.policy, self.manifest.limits)?;
         if self.world.grid.car_contact_enabled() {
             next.enable_car_contact()?;
+        }
+        if let Some((_, seed)) = self
+            .manifest
+            .seeds
+            .iter()
+            .find(|(name, _)| name == "items-v1")
+        {
+            next.enable_items(*seed as u32, self.world.boxes.clone())?;
         }
         *self = next;
         Ok(())
@@ -425,3 +473,5 @@ impl Authority {
 
 #[cfg(test)]
 mod m2_authority;
+#[cfg(test)]
+mod m4c_tests;

@@ -225,8 +225,22 @@ fn conversions(t: &Value, bonuses: &mut BTreeMap<u16, Bonus>) -> Result<(), Stri
     }
     Ok(())
 }
-fn diff(a: Point, b: Point) -> f64 {
+pub(crate) fn diff(a: Point, b: Point) -> f64 {
     a.iter().zip(b).map(|(x, y)| (x - y).powi(2)).sum::<f64>()
+}
+// Shared draw order, including gear rolls on karts without bonuses.
+pub(crate) fn roll(seed: &mut u32, n: u32) -> u32 {
+    *seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+    ((*seed as u64 * n as u64) >> 32) as u32
+}
+pub(crate) fn draw(seed: &mut u32, n: u32) -> (usize, u32) {
+    (roll(seed, n) as usize, roll(seed, 100))
+}
+pub(crate) fn impact_rolls(seed: &mut u32) -> (u32, u32) {
+    (roll(seed, 100), roll(seed, 100))
+}
+pub(crate) fn shield_blocks(until: u64, now: u64) -> bool {
+    until > now
 }
 impl RaceItems {
     pub fn load(c: &mut Client<'_>, level: &Value, track: &str) -> Result<Self, String> {
@@ -525,12 +539,10 @@ impl RaceItems {
         self.seed = 1;
     }
     fn roll(&mut self, n: u32) -> u32 {
-        self.seed = self.seed.wrapping_mul(1664525).wrapping_add(1013904223);
-        ((self.seed as u64 * n as u64) >> 32) as u32
+        roll(&mut self.seed, n)
     }
     fn pickup(&mut self, i: usize, now: u32) {
-        let idx = self.roll(self.pool.len() as u32) as usize;
-        let roll = self.roll(100);
+        let (idx, roll) = draw(&mut self.seed, self.pool.len() as u32);
         let mut name = self.pool[idx].clone();
         if let Some(b) = self.bonuses.get(&self.karts[i]) {
             name = b.convert(&name, roll)
@@ -732,8 +744,7 @@ impl RaceItems {
             if cast.hit || now < cast.impact {
                 continue;
             }
-            let roll = self.roll(100);
-            let gear_roll = self.roll(100);
+            let (roll, gear_roll) = impact_rolls(&mut self.seed);
             let c = &mut self.casts[j];
             c.hit = true;
             let target = c.target;
@@ -742,8 +753,8 @@ impl RaceItems {
                 continue;
             }
             let bonus = self.bonuses.get(&self.karts[target]);
-            let guard =
-                self.shields[target] > now || bonus.is_some_and(|b| b.resists(&c.name, roll));
+            let guard = shield_blocks(self.shields[target].into(), now.into())
+                || bonus.is_some_and(|b| b.resists(&c.name, roll));
             let escape = matches!(c.name.as_str(), "waterFly" | "waterBomb" | "waterMine")
                 && bonus.is_some_and(|b| b.applies("waterAngel", gear_roll));
             if guard || escape {

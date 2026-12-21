@@ -3,6 +3,9 @@ use crate::host::inputs::{Header, InputQueue, ParticipantId, Policy, Roster, Ste
 use crate::{PreparedRace, RaceMode, RolloutFrame};
 use openkart_race_engine::StaticGrid;
 pub mod authority;
+pub mod items;
+mod teams;
+pub use teams::TeamScore;
 
 #[derive(Clone)]
 pub enum WorldRecord {
@@ -15,6 +18,8 @@ pub enum WorldRecord {
 }
 
 pub struct WorldSession {
+    items: Option<items::ItemState>,
+    boxes: Vec<[f64; 3]>,
     grid: StaticGrid,
     inputs: InputQueue,
     header: Header,
@@ -56,7 +61,13 @@ impl PreparedRace {
         if build.is_empty() {
             return Err("Missing recording build".into());
         }
-        let header = self.input_header(roster.clone(), policy, build)?;
+        let mut header = self.input_header(roster.clone(), policy, build)?;
+        if let Some(ids) = roster.teams() {
+            header.simulation.push_str("+teams-v1-");
+            for id in ids {
+                header.simulation.push(char::from(b'0' + id));
+            }
+        }
         let positions: Vec<_> = extra.into_iter().map(|(_, p)| p).collect();
         let slots: Vec<_> = entries.iter().map(|e| e.slot).collect();
         let grid = session
@@ -64,6 +75,8 @@ impl PreparedRace {
             .into_course_grid(session.session, session.race, &positions, &slots, scene)
             .map_err(|e| e.to_string())?;
         Ok(WorldSession {
+            items: None,
+            boxes: vec![],
             grid,
             inputs: InputQueue::new(roster, policy),
             header,
@@ -81,7 +94,12 @@ impl WorldSession {
         let enabled = self.grid.car_contact_enabled();
         self.grid.enable_car_contact()?;
         if !enabled {
-            self.header.simulation.push_str("+car-contact-v1");
+            let index = self
+                .header
+                .simulation
+                .find("+items-v1-")
+                .unwrap_or(self.header.simulation.len());
+            self.header.simulation.insert_str(index, "+car-contact-v1");
         }
         Ok(())
     }
@@ -123,6 +141,10 @@ impl WorldSession {
     pub fn finishers(&self) -> &[crate::GateEvent] {
         self.grid.finishers()
     }
+    /// Current totals from accepted ranks, in tie-break order.
+    pub fn team_scores(&self) -> Result<Vec<TeamScore>, String> {
+        teams::standings(self.roster(), self.finishers())
+    }
     pub fn all_finished(&self) -> bool {
         self.grid.all_finished()
     }
@@ -161,12 +183,14 @@ impl WorldSession {
 
     /// Submit zero or one packet per racer. Missing inputs follow the frozen policy.
     pub fn advance(&mut self, inputs: &[StepInput]) -> Result<&[RolloutFrame], String> {
-        self.advance_selected(inputs, |_| [true; 8])
+        self.advance_selected(inputs, false, false, |_| [true; 8])
     }
 
     fn advance_selected(
         &mut self,
         inputs: &[StepInput],
+        deadline: bool,
+        zero_window: bool,
         select: impl FnOnce(&InputQueue) -> [bool; 8],
     ) -> Result<&[RolloutFrame], String> {
         self.ready()?;
@@ -174,8 +198,24 @@ impl WorldSession {
         let batch = self.inputs.freeze()?;
         let active = select(&self.inputs);
         self.failed = true;
-        self.grid
-            .advance_selected(batch.iter().map(StepInput::frame), active)?;
+        self.grid.advance_interactions(
+            batch.iter().map(StepInput::frame),
+            active,
+            |frames, eligible, offset| {
+                let Some(items) = &mut self.items else {
+                    return [false; 8];
+                };
+                let end = deadline || (zero_window && frames.iter().any(|f| f.finish_ms.is_some()));
+                items.advance(
+                    &self.boxes,
+                    self.inputs.roster(),
+                    &batch,
+                    frames,
+                    if end { [false; 8] } else { eligible },
+                    offset,
+                )
+            },
+        )?;
         self.failed = false;
         if let Some(records) = &mut self.log {
             records.push(WorldRecord::Step(batch));
@@ -215,6 +255,9 @@ mod m2_checkpoint;
 /// to a later sibling branch cannot splice together unrelated input logs.
 #[derive(Clone)]
 pub struct RaceCheckpoint {
+    items: Option<items::ItemState>,
+    item_checksum: Option<u64>,
+    teams: Vec<TeamScore>,
     authority: Option<authority::Cursor>,
     grid: openkart_race_engine::GridCheckpoint,
     header: Header,
@@ -226,6 +269,9 @@ impl WorldSession {
         self.ready()?;
         Ok(RaceCheckpoint {
             authority: None,
+            items: self.items.clone(),
+            item_checksum: self.items.as_ref().map(|s| s.checksum(self.steps())),
+            teams: self.team_scores()?,
             grid: self.grid.checkpoint()?,
             header: self.header.clone(),
             inputs: self.inputs.clone(),
@@ -238,7 +284,17 @@ impl WorldSession {
         if self.header != saved.header || saved.inputs.roster() != self.roster() {
             return Err("Checkpoint roster or configuration mismatch".into());
         }
+        if saved.teams != teams::standings(self.roster(), saved.grid.finishers())?
+            || saved.items.is_some() != self.items.is_some()
+            || saved
+                .items
+                .as_ref()
+                .is_some_and(|i| i.ready.len() != self.boxes.len() || !i.validate(saved))
+        {
+            return Err("Invalid item or team checkpoint".into());
+        }
         self.grid.restore(&saved.grid)?;
+        self.items.clone_from(&saved.items);
         self.inputs.clone_from(&saved.inputs);
         self.log.clone_from(&saved.log);
         Ok(())

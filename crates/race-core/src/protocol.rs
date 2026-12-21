@@ -20,6 +20,7 @@ pub struct Entry {
 /// Immutable starting order. Actor indices and ECS handles never identify a racer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Roster {
+    teams: Option<Vec<u8>>,
     race: RaceId,
     entries: Vec<Entry>,
 }
@@ -39,7 +40,27 @@ impl Roster {
                 return Err("Duplicate participant, vehicle or grid slot");
             }
         }
-        Ok(Self { race, entries })
+        Ok(Self {
+            race,
+            entries,
+            teams: None,
+        })
+    }
+
+    /// Assign team IDs 1..=8 in sorted grid order.
+    pub fn with_teams(mut self, ids: Vec<u8>) -> Result<Self, &'static str> {
+        if ids.len() != self.entries.len()
+            || ids.iter().any(|id| !(1..=8).contains(id))
+            || ids.iter().all(|id| *id == ids[0])
+        {
+            return Err("Expected at least two teams and one valid ID per racer");
+        }
+        self.teams = Some(ids);
+        Ok(self)
+    }
+
+    pub fn teams(&self) -> Option<&[u8]> {
+        self.teams.as_deref()
     }
 
     pub fn race(&self) -> RaceId {

@@ -272,6 +272,17 @@ impl StaticGrid {
         inputs: impl ExactSizeIterator<Item = &'a InputFrame> + Clone,
         active: [bool; 8],
     ) -> core::Result<()> {
+        self.advance_interactions(inputs, active, |_, _, _| [false; 8])
+    }
+
+    /// Resolve items after pair separation using the same frozen eligibility.
+    /// A successful rocket hit halves velocity once, before scene publication.
+    pub fn advance_interactions<'a>(
+        &mut self,
+        inputs: impl ExactSizeIterator<Item = &'a InputFrame> + Clone,
+        active: [bool; 8],
+        resolve: impl FnOnce(&[RolloutFrame], [bool; 8], usize) -> [bool; 8],
+    ) -> core::Result<()> {
         if self.course.is_some() && active[..self.frames.len()].contains(&false) {
             return Err("Inactive actors require static course");
         }
@@ -331,6 +342,7 @@ impl StaticGrid {
                 .map(|(binding, life)| (*binding, life)),
         );
         let mut events = Vec::new();
+        let mut receivers = [false; 8];
         let mut bodies: [Option<contact::Snapshot>; 8] = std::array::from_fn(|_| None);
         for (i, ((((binding, life), input), prior), output)) in cars
             .zip(inputs)
@@ -352,10 +364,8 @@ impl StaticGrid {
                     }
                 }
                 let driver = life.driver.as_ref().ok_or("Missing grid car")?;
-                let eligible = self.contacts.is_some()
-                    && prior.finish_ms.is_none()
-                    && driver.interaction
-                    && driver.reset_phase == 0.;
+                let eligible =
+                    prior.finish_ms.is_none() && driver.interaction && driver.reset_phase == 0.;
                 let revision = driver.pose_revision;
                 let result =
                     resident::advance(life, k, input, Some(&sample), |_, _, _, _, _, _| {
@@ -371,10 +381,13 @@ impl StaticGrid {
                     && driver.reset_phase == 0.
                     && driver.pose_revision == revision
                 {
-                    bodies[i] = Some(contact::Snapshot::read(
-                        &mut driver.with_kernel(k),
-                        before[i],
-                    )?);
+                    receivers[i] = frame.finish_ms.is_none();
+                    if self.contacts.is_some() {
+                        bodies[i] = Some(contact::Snapshot::read(
+                            &mut driver.with_kernel(k),
+                            before[i],
+                        )?);
+                    }
                 }
                 Ok(frame)
             })?;
@@ -414,6 +427,26 @@ impl StaticGrid {
                 }
             }
             *contacts = hits;
+        }
+        let hits = resolve(
+            &self.staging,
+            receivers,
+            events.len() + self.contacts.as_ref().map_or(0, Vec::len),
+        );
+        for (i, frame) in self.staging.iter_mut().enumerate() {
+            if hits[i] && receivers[i] {
+                use openkart_simulation::app_runtime::Kernel;
+                let binding = if i == 0 {
+                    self.primary
+                } else {
+                    self.peers[i - 1].0
+                };
+                frame.velocity = frame.velocity.map(|v| v * 0.5);
+                kernel.with_vehicle(binding, |k| {
+                    k.buffer(1, 0, 0, 3, 3, Some(&frame.velocity))?;
+                    Ok(())
+                })?;
+            }
         }
         if let Some(course) = &mut self.course {
             let mut after = [[0.; 3]; 8];

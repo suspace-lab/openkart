@@ -8,7 +8,7 @@ const LIMITS: Limits = Limits {
     finish_steps: 12,
 };
 
-fn start(a: &mut Authority) -> Result<u64, String> {
+pub(super) fn start(a: &mut Authority) -> Result<u64, String> {
     let manifest = a.manifest().clone();
     let race = manifest.roster.race();
     a.begin_loading(0)?;
@@ -18,7 +18,7 @@ fn start(a: &mut Authority) -> Result<u64, String> {
     Ok(go)
 }
 
-fn neutral(race: RaceId, step: u64, participant: u64) -> StepInput {
+pub(super) fn neutral(race: RaceId, step: u64, participant: u64) -> StepInput {
     StepInput::from_edges(
         race,
         ParticipantId(participant),
@@ -48,6 +48,7 @@ fn receipts_are_unique_and_reject_conflicts() {
         limits: LIMITS,
     };
     let results = Results {
+        teams: vec![],
         manifest,
         steps: 10,
         finishers: vec![],
