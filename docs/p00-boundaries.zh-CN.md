@@ -6,6 +6,14 @@
 
 **P00-1 已完成调度初始化拆分。** 比赛和画面现在按需初始化，先后顺序不限。两者仍共用同一份比赛状态和统计计数。无头运行时不再创建画面调度，编译时仍会引入桌面依赖。
 
+### P00-2 帧提交、画面准备和会话退出
+
+- [比赛调度](../crates/renderer/src/engine_schedule/driving.rs) 依次处理输入、模拟和观测。[帧状态](../crates/renderer/src/engine_frame.rs) 负责拦截重复请求和过期的画面提交。无头模式仍调用 `present` 更新画面版本，物理状态保持不变。
+- JSON 和二进制观测共用[事件队列](../crates/renderer/src/race/frame/delivery.rs)。先暂存一次性事件，再检查绑定。已交给本地效果系统的事件，编码重试时跳过分发。宿主按帧确认，重复确认无效。
+- [画面调度](../crates/renderer/src/engine_schedule/view.rs) 在同一世界中准备相机、角色和发布数据。画面失败时只重试画面。[桌面退出](../crates/renderer/src/simulation/view.rs) 先释放视图，清理比赛后再解绑角色。无头退出跳过这两步。即使释放视图报错，[共用退出流程](../crates/renderer/src/simulation.rs) 也会让旧会话失效。
+
+这些模块仍在 renderer 内。下一步先整理协议和错误类型的依赖，保留现有导入路径。
+
 ## 一次比赛由谁负责
 
 | 环节 | 当前实现和状态归属 | 拆分决定 |
@@ -19,7 +27,7 @@
 
 ## 为什么不能直接搬走 HeadlessRaceHost
 
-1. **画面资源已从无头启动流程移出。** [CPU 宿主](../crates/renderer/src/desktop_api.rs) 不再创建模型句柄表、GPU 发布队列、姿态收集器和角色姿态缓存。[比赛调度](../crates/renderer/src/engine_schedule.rs) 只在收到比赛请求时安装，输入、模拟、观测的执行顺序不变。移动道路和障碍仍会读取场景数据。
+1. **画面资源已从无头启动流程移出。** [CPU 宿主](../crates/renderer/src/desktop_api.rs) 不再创建模型句柄表、GPU 发布队列、姿态收集器和角色姿态缓存。[比赛调度](../crates/renderer/src/engine_schedule/driving.rs) 只在收到比赛请求时安装，输入、模拟、观测的执行顺序不变。移动道路和障碍仍会读取场景数据。
 2. **车型决定物理行为。** [车辆动力学](../crates/simulation/src/kart/dynamics.rs) 保留两轮和四轮的轮胎与转向差异。[加载器](../crates/runtime/src/host/bootstrap.rs) 目前通过 `driver_options.motorcycle` 传递车型标志。后续拆分时，车型只解析一次，分别交给物理和外观模块。移动道路、障碍、赛道事件和地图道具都可能要求逐步更新场景。
 3. **资源需要按顺序释放。** [ResourceAsset](../crates/renderer/src/asset/resources/mod.rs) 持有线程本地句柄，销毁时注销。静态训练在导入路线和碰撞后释放场景，动态训练要保留。桌面先释放显示对象，[会话结束](../crates/renderer/src/simulation.rs) 再清场景、重置世界、清比赛与帧状态并回收资源。必须覆盖加载中断、重复开局和旧句柄访问。
 4. **公开方法会把类型一起带出去。** 例如 `HeadlessRaceHost::simulation_raw_scene` 接受 `&ResourceAsset`。即使外面还能找到同名类型，两个独立定义也无法互换。迁移要保留原类型的全部公开方法。
@@ -49,7 +57,7 @@ rl-ffi → rl → race-host
 | --- | --- | --- |
 | 0 | 固定现有外部调用程序、C 头文件、输入、时钟、资源和结果基线。 | 原有调用方能直接运行，基线可重复。 |
 | 1 | 已拆分比赛与画面入口，按请求分别调用。 | 两种安装顺序、重复安装、空闲更新、一次输入只推进一次。随后验证缺少画面资源时能启动、推进和退出。 |
-| 2 | 分开帧提交、画面准备和释放。保留相同世界、事件顺序和版本号。 | 画面提交失败、晚到的确认、暂停、回位、重开和冲线均不重复推进或漏发事件。 |
+| 2 | 已在 renderer 内分开帧提交、画面准备和释放。保留相同世界、事件顺序和版本号。 | 画面提交失败、晚到的确认、暂停、回位、重开和冲线均不重复推进或漏发事件。 |
 | 3 | 先迁移错误和协议、CPU 场景依赖，再迁移生命周期、调度和无头宿主。旧路径在同一提交中重新导出。 | 公开方法全部保留，旧客户端编译，静态和动态训练结果对齐。若 ResourceAsset 仍依赖渲染实现，暂停该类型迁移。 |
 | 4 | 提取共用加载和会话，最后切换 rl 的依赖。 | RL 和 FFI 单独构建不含 wgpu、bevy_render、winit 或 rodio。默认桌面构建、关闭默认功能构建和组合构建均通过。 |
 

@@ -16,7 +16,8 @@ without a window can still link desktop libraries.
 
 ### P00-1 · Schedule installation
 
-[install_simulation and install_view](../crates/renderer/src/engine_schedule.rs)
+[install_simulation](../crates/renderer/src/engine_schedule/driving.rs) and
+[install_view](../crates/renderer/src/engine_schedule/view.rs)
 can run in either order. Each checks its own work resource before installing
 systems. Both share counters, observation state and native lifecycle owners.
 The single-threaded Input → Simulation → Observation order is unchanged.
@@ -24,9 +25,26 @@ Preparing a view alone does not install a driving schedule.
 
 The [CPU host](../crates/renderer/src/desktop_api.rs) starts without view
 handles, a GPU publication queue, a pose collector or an actor pose cache.
-[Session shutdown](../crates/renderer/src/simulation.rs) clears cached actor
-bindings only when that cache exists. Scene data for moving roads and
+Scene data for moving roads and
 obstacles remains available. The Cargo dependency graph is unchanged.
+
+### P00-2 · Frame commit, view preparation and shutdown
+
+[Frame state](../crates/renderer/src/engine_frame.rs) rejects duplicate requests
+and stale presentation revisions. A camera or publication retry uses the view
+schedule on the same world. Headless sessions still call `present` to update
+the presentation revision without stepping physics.
+
+JSON and binary observations share [event delivery](../crates/renderer/src/race/frame/delivery.rs).
+Stage one-shot events before checking bindings. Skip successful local effect
+routing on an encoding retry. The host acknowledges each sealed ticket once.
+
+[Desktop shutdown](../crates/renderer/src/simulation/view.rs) releases views
+before clearing the scene and detaches actor bindings before retiring entities.
+Headless sessions skip both callbacks. [Shared shutdown](../crates/renderer/src/simulation.rs)
+retires the session even if releasing a view fails.
+
+### Shared driving paths
 
 [SimulationParams::advance and SoloAccess::advance](../crates/renderer/src/race/lifecycle/orchestrator/native_phase.rs)
 both reach [resident::advance](../crates/renderer/src/race/lifecycle/orchestrator/resident.rs)
@@ -67,7 +85,7 @@ and the existing distinction between a host call and an elapsed tick.
   rollout releases the scene bank and disposes the sampled scene after course
   admission. Dynamic rollout retains the scene and rejects snapshots.
 - [Desktop](../crates/runtime/src/desktop.rs) disposes world presentation before
-  ending the session. [simulation::end](../crates/renderer/src/simulation.rs)
+  ending the session. [simulation::end](../crates/renderer/src/simulation/view.rs)
   validates the generation, disposes remaining views, clears scene and world
   state, lifecycle, presentation, audio and frames, drains retirements and
   releases ownership. Preserve cleanup on partial failure. Test failed load,
@@ -129,7 +147,7 @@ rl-ffi → rl → race-host
 2. **Schedule installation (implemented).** Keep the two installation orders,
    repeated installation, idle schedules and reopening after failed control
    requests covered by the renderer tests. Verify real races with the pack suite.
-3. **Separate projection and cleanup.** Split the frame transaction from view
+3. **Projection and cleanup (implemented inside renderer).** Split the frame transaction from view
    preparation and release. Verify failed projection retries, no duplicate
    cues, stale acknowledgements, reset/retry and late presentation. Keep the
    desktop path on the same ECS world.
