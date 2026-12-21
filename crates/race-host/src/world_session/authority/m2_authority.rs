@@ -255,3 +255,37 @@ fn deadline_freezes_order_and_preserves_unverified_finish_diagnostic() -> Result
     assert!(invalid.pending().is_none());
     Ok(())
 }
+
+#[test]
+#[ignore = "P3563"]
+fn m4b_dnf_on_contact_step() -> Result<(), String> {
+    let mut a = load("village_R01")?.authority(roster(2), POLICY, LIMITS)?;
+    let ghost = a.manifest().clone();
+    a.enable_car_contact()?;
+    assert!(a.manifest().validate(&ghost).is_err());
+    let go = start(&mut a)?;
+    assert!(a.enable_car_contact().is_err());
+    for now in 3..=go + 4 {
+        let mut batch = vec![neutral(RACE, now - 3, 1)];
+        if now <= go {
+            batch.push(neutral(RACE, now - 3, 2));
+        }
+        a.advance(RACE, now, &batch)?;
+    }
+    let pos = a.frames()[0].position;
+    a.world.grid.contact_fixture(1, pos, [0.; 3])?;
+    let saved = a.checkpoint()?;
+    a.advance(
+        RACE,
+        go + 5,
+        &[neutral(RACE, go + 2, 1), neutral(RACE, go + 2, 2)],
+    )?;
+    assert_eq!(a.contact_events().len(), 1);
+    a.restore(&saved)?;
+    for now in go + 5..=go + 6 {
+        a.advance(RACE, now, &[neutral(RACE, now - 3, 1)])?;
+        assert!(a.is_dnf(ParticipantId(2))?);
+        assert!(a.contact_events().is_empty());
+    }
+    Ok(())
+}

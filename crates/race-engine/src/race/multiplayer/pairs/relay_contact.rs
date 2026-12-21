@@ -48,17 +48,22 @@ pub(crate) fn contact(
     remote: &PairBody,
     previous: Option<&Sample>,
 ) -> Option<Contact> {
+    swept_contact(local, remote, previous.map(|s| (s.local, s.remote)))
+}
+
+pub(super) fn swept_contact(
+    local: &PairBody,
+    remote: &PairBody,
+    previous: Option<(V, V)>,
+) -> Option<Contact> {
     let first = std::array::from_fn::<_, 3, _>(|i| axis(&local.matrix, i));
     let second = std::array::from_fn::<_, 3, _>(|i| axis(&remote.matrix, i));
     let offset = remote
         .position
         .add(second[2])
         .sub(local.position.add(first[2]));
-    if let Some(previous) = previous {
-        let start = previous
-            .remote
-            .sub(previous.local)
-            .add(second[2].sub(first[2]));
+    if let Some((local_start, remote_start)) = previous {
+        let start = remote_start.sub(local_start).add(second[2].sub(first[2]));
         let mut axes = Vec::with_capacity(15);
         axes.extend(first);
         axes.extend(second);

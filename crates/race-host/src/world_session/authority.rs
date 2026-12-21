@@ -213,6 +213,20 @@ impl Authority {
         Ok(())
     }
 
+    /// Freeze the agreement before clients begin loading.
+    pub fn enable_car_contact(&mut self) -> Result<(), String> {
+        if self.cursor.phase != Phase::Preparing {
+            return Err("Contact policy already published".into());
+        }
+        self.world.enable_car_contact()?;
+        self.manifest
+            .simulation
+            .clone_from(&self.world.header.simulation);
+        Ok(())
+    }
+    pub fn contact_events(&self) -> &[crate::ContactEvent] {
+        self.world.contact_events()
+    }
     pub fn manifest(&self) -> &Manifest {
         &self.manifest
     }
@@ -400,7 +414,11 @@ impl Authority {
             return Err("Expected settled race and fresh RaceId".into());
         }
         let roster = Roster::new(new_id, self.manifest.roster.entries().to_vec())?;
-        *self = prepared.authority(roster, self.manifest.policy, self.manifest.limits)?;
+        let mut next = prepared.authority(roster, self.manifest.policy, self.manifest.limits)?;
+        if self.world.grid.car_contact_enabled() {
+            next.enable_car_contact()?;
+        }
+        *self = next;
         Ok(())
     }
 }

@@ -11,12 +11,15 @@ type Access = SystemState<(
     Query<'static, 'static, (&'static mut Lifecycle, &'static mut Frame)>,
 )>;
 
+use crate::race_multiplayer::pairs::grid as contact;
+pub use contact::ContactEvent;
 mod checkpoint;
 pub use checkpoint::GridCheckpoint;
 mod finish;
 pub use finish::GateEvent;
 
 pub struct StaticGrid {
+    contacts: Option<Vec<ContactEvent>>,
     grid_slots: Vec<u8>,
     events: Vec<GateEvent>,
     finishers: Vec<GateEvent>,
@@ -120,6 +123,7 @@ impl StaticGrid {
         }
         let access = SystemState::new(&mut world);
         Ok(Self {
+            contacts: None,
             grid_slots: grid_slots.to_vec(),
             events: Vec::new(),
             finishers: Vec::with_capacity(grid_slots.len()),
@@ -182,6 +186,19 @@ impl StaticGrid {
     /// Events of the last committed frame, in authoritative order.
     pub fn gate_events(&self) -> &[GateEvent] {
         &self.events
+    }
+    pub fn car_contact_enabled(&self) -> bool {
+        self.contacts.is_some()
+    }
+    pub fn enable_car_contact(&mut self) -> core::Result<()> {
+        if self.failed || self.request != 0 {
+            return Err("Contact policy requires a fresh grid");
+        }
+        self.contacts = Some(Vec::new());
+        Ok(())
+    }
+    pub fn contact_events(&self) -> &[ContactEvent] {
+        self.contacts.as_deref().unwrap_or_default()
     }
     pub fn finishers(&self) -> &[GateEvent] {
         &self.finishers
@@ -314,6 +331,7 @@ impl StaticGrid {
                 .map(|(binding, life)| (*binding, life)),
         );
         let mut events = Vec::new();
+        let mut bodies: [Option<contact::Snapshot>; 8] = std::array::from_fn(|_| None);
         for (i, ((((binding, life), input), prior), output)) in cars
             .zip(inputs)
             .zip(&self.frames)
@@ -333,16 +351,32 @@ impl StaticGrid {
                         self.observed_samples[driver.actor as usize] = self.samples;
                     }
                 }
+                let driver = life.driver.as_ref().ok_or("Missing grid car")?;
+                let eligible = self.contacts.is_some()
+                    && prior.finish_ms.is_none()
+                    && driver.interaction
+                    && driver.reset_phase == 0.;
+                let revision = driver.pose_revision;
                 let result =
                     resident::advance(life, k, input, Some(&sample), |_, _, _, _, _, _| {
                         Err("Unexpected grid AI")
                     })?;
-                Ok(RolloutFrame::project(
-                    result,
-                    k.observation()?,
-                    self.slots,
-                    prior.wrong_way,
-                ))
+                let frame =
+                    RolloutFrame::project(result, k.observation()?, self.slots, prior.wrong_way);
+                let driver = life.driver.as_mut().ok_or("Missing grid car")?;
+                if eligible
+                    && frame.phase >= 2
+                    && !frame.reset_kart_action
+                    && driver.interaction
+                    && driver.reset_phase == 0.
+                    && driver.pose_revision == revision
+                {
+                    bodies[i] = Some(contact::Snapshot::read(
+                        &mut driver.with_kernel(k),
+                        before[i],
+                    )?);
+                }
+                Ok(frame)
             })?;
             if prior.finish_ms.is_none() {
                 let driver = life.driver.as_ref().ok_or("Missing grid car")?;
@@ -354,6 +388,32 @@ impl StaticGrid {
                     output.finish_ms.is_some(),
                 )?;
             }
+        }
+        if let Some(contacts) = &mut self.contacts {
+            let (changes, hits) = contact::solve(
+                &bodies[..self.staging.len()],
+                &self.grid_slots,
+                request - 1,
+                events.len(),
+            );
+            for (i, (binding, life)) in std::iter::once((self.primary, &mut *first))
+                .chain(self.peers.iter_mut().map(|(b, l)| (*b, l)))
+                .enumerate()
+            {
+                if bodies[i].is_some() {
+                    kernel.with_vehicle(binding, |k| {
+                        changes[i].apply(
+                            &mut life
+                                .driver
+                                .as_mut()
+                                .ok_or("Missing grid car")?
+                                .with_kernel(k),
+                            &mut self.staging[i],
+                        )
+                    })?;
+                }
+            }
+            *contacts = hits;
         }
         if let Some(course) = &mut self.course {
             let mut after = [[0.; 3]; 8];
@@ -454,5 +514,35 @@ impl StaticGrid {
             }
             Ok(())
         })
+    }
+}
+
+#[cfg(feature = "test-fixtures")]
+impl StaticGrid {
+    /// Set up a controlled encounter without altering route progress.
+    pub fn contact_fixture(
+        &mut self,
+        index: usize,
+        position: [f64; 3],
+        velocity: [f64; 3],
+    ) -> core::Result<()> {
+        use openkart_simulation::app_runtime::Kernel;
+        let (mut kernel, mut owners) = self.access.get_mut(&mut self.world);
+        let (mut first, _) = owners
+            .get_mut(self.owner)
+            .map_err(|_| "Missing grid owner")?;
+        let (binding, life) = if index == 0 {
+            (self.primary, &mut *first)
+        } else {
+            let (binding, life) = &mut self.peers[index - 1];
+            (*binding, life)
+        };
+        kernel.with_vehicle(binding, |k| {
+            k.buffer(1, 0, 0, 0, 3, Some(&position))?;
+            k.buffer(1, 0, 0, 3, 3, Some(&velocity))?;
+            Ok(())
+        })?;
+        life.driver.as_mut().unwrap().previous = position;
+        Ok(())
     }
 }

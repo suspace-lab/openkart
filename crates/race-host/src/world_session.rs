@@ -75,6 +75,19 @@ impl PreparedRace {
 }
 
 impl WorldSession {
+    /// Opt in before the first advance. Replay with the same policy.
+    pub fn enable_car_contact(&mut self) -> Result<(), String> {
+        self.ready()?;
+        let enabled = self.grid.car_contact_enabled();
+        self.grid.enable_car_contact()?;
+        if !enabled {
+            self.header.simulation.push_str("+car-contact-v1");
+        }
+        Ok(())
+    }
+    pub fn contact_events(&self) -> &[crate::ContactEvent] {
+        self.grid.contact_events()
+    }
     pub fn roster(&self) -> &Roster {
         self.inputs.roster()
     }
@@ -231,3 +244,6 @@ impl WorldSession {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod m4b_contact;
