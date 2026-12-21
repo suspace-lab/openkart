@@ -355,10 +355,13 @@ pub struct NetworkSnapshot {
 impl NetworkSnapshot {
     /// Only shorten the redundant history. A receiver without enough overlap
     /// will request the reliable baseline, never guess the missing steps.
-    pub fn datagram(mut self, race: RaceId) -> Result<Vec<u8>, String> {
+    pub fn datagram(self, race: RaceId) -> Result<Vec<u8>, String> {
+        self.fit(race, MTU)
+    }
+    fn fit(mut self, race: RaceId, budget: usize) -> Result<Vec<u8>, String> {
         loop {
             let bytes = encode(race, &self)?;
-            if bytes.len() <= MTU {
+            if bytes.len() <= budget {
                 return Ok(bytes);
             }
             if self.history.is_empty() {
@@ -515,3 +518,4 @@ impl EventCursor {
         true
     }
 }
+pub mod room;

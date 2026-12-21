@@ -190,17 +190,27 @@ impl Pending {
                     }
                 }
             };
-            let datagrams = async {
-                loop {
-                    tokio::select! {
-                    v=updates.changed()=>{v?;let b=updates.borrow_and_update().clone();c.send_datagram(b.into())?;}
-                    v=c.read_datagram()=>{let b=v?;if b.len()<=MTU{let _=data.try_send(b.to_vec());}}
+            let transmit = async {
+                while updates.changed().await.is_ok() {
+                    let bytes = updates.borrow_and_update().clone();
+                    if c.send_datagram(bytes.into()).is_err() {
+                        break;
                     }
                 }
-                #[allow(unreachable_code)]
-                Ok::<_, Error>(())
             };
-            tokio::select! {_=writer=>(),_=reader=>(),_=datagrams=>()}
+            let receive_packets = async {
+                while let Ok(bytes) = c.read_datagram().await {
+                    if bytes.len() <= MTU {
+                        let _ = data.try_send(bytes.to_vec());
+                    }
+                }
+            };
+            tokio::select! {
+                _ = writer => (),
+                _ = reader => (),
+                _ = transmit => (),
+                _ = receive_packets => (),
+            }
             c.close(1u32.into(), b"stream ended");
         });
         Link {
@@ -253,4 +263,34 @@ fn rotation_and_limits() {
         [1, 100, 500].map(|ms| lead(Duration::from_millis(ms))),
         [4, 9, 20]
     );
+}
+
+#[tokio::test]
+async fn stalled_writer_is_bounded() -> Outcome<()> {
+    // A current-thread runtime cannot run the writer until this test yields.
+    let (ep, der) = server("127.0.0.1:0".parse()?)?;
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add(der.into())?;
+    let mut peer = Endpoint::client("127.0.0.1:0".parse()?)?;
+    peer.set_default_client_config(quinn::ClientConfig::with_root_certificates(Arc::new(
+        roots,
+    ))?);
+    let connect = peer.connect(ep.local_addr()?, "openkart.local")?;
+    let (client, host) = tokio::join!(connect, async { ep.accept().await.unwrap().await });
+    let client = client?;
+    let host = host?;
+    let (mut send, _recv) = client.open_bi().await?;
+    send.write_all(b"open").await?;
+    let (send, recv) = host.accept_bi().await?;
+    let link = Pending(host, send, recv).start(RaceId(1), None);
+    for i in 0..=255 {
+        link.datagram(vec![i]);
+    }
+    assert_eq!(&*link.latest.borrow(), &[255]);
+    for _ in 0..64 {
+        assert!(link.send(Reliable::Resync));
+    }
+    assert!(!link.send(Reliable::Resync));
+    assert!(link.conn.close_reason().is_some());
+    Ok(())
 }
