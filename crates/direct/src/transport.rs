@@ -1,82 +1,256 @@
-//! Framing for a pre-bound pair of streams and connected datagram sockets.
-//! An admission layer must bind both to the same seat before processing input.
-//! Stream operations are blocking: keep them outside the authority hot path.
+//! One ordered stream and latest-value datagrams per authenticated seat.
+//! All I/O runs on Tokio workers. The authority only polls bounded queues.
 use super::*;
-use std::io::{Read, Write};
-use std::net::{TcpStream, UdpSocket};
+use quinn::{Connection, Endpoint, RecvStream, SendStream};
+use ring::{
+    digest,
+    rand::{SecureRandom, SystemRandom},
+};
+use std::{net::SocketAddr, sync::Arc, time::Duration};
+use subtle::ConstantTimeEq;
+use tokio::sync::{mpsc, watch, Semaphore};
 
-pub struct Link {
-    stream: TcpStream,
-    udp: UdpSocket,
-    race: RaceId,
-    participant: ParticipantId,
-    pub bytes: u64,
-    pub packets: u64,
+pub type Error = Box<dyn std::error::Error + Send + Sync>;
+pub type Outcome<T> = Result<T, Error>;
+pub type Token = [u8; 32];
+pub fn random() -> Outcome<Token> {
+    let mut t = [0; 32];
+    SystemRandom::new()
+        .fill(&mut t)
+        .map_err(|_| "OS randomness unavailable")?;
+    Ok(t)
 }
-impl Link {
-    pub fn new(
-        stream: TcpStream,
-        udp: UdpSocket,
-        race: RaceId,
-        participant: ParticipantId,
-    ) -> std::io::Result<Self> {
-        udp.peer_addr()?;
-        udp.set_nonblocking(true)?;
-        stream.set_nodelay(true)?;
+pub fn fingerprint(cert: &[u8]) -> String {
+    digest::digest(&digest::SHA256, cert)
+        .as_ref()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+fn config() -> Arc<quinn::TransportConfig> {
+    let mut c = quinn::TransportConfig::default();
+    c.max_concurrent_bidi_streams(1u32.into())
+        .max_concurrent_uni_streams(0u32.into())
+        .receive_window((256 * 1024u32).into())
+        .send_window(256 * 1024)
+        .datagram_receive_buffer_size(Some(8 * MTU))
+        .datagram_send_buffer_size(2 * MTU)
+        .max_idle_timeout(Some(Duration::from_secs(10).try_into().unwrap()))
+        .keep_alive_interval(Some(Duration::from_secs(2)));
+    Arc::new(c)
+}
+pub fn server(bind: SocketAddr) -> Outcome<(Endpoint, Vec<u8>)> {
+    let key = rcgen::generate_simple_self_signed(vec!["openkart.local".into()])?;
+    let cert = key.cert.der().clone();
+    let mut cfg = quinn::ServerConfig::with_single_cert(
+        vec![cert.clone()],
+        rustls::pki_types::PrivatePkcs8KeyDer::from(key.signing_key.serialize_der()).into(),
+    )?;
+    cfg.transport_config(config());
+    Ok((Endpoint::server(cfg, bind)?, cert.to_vec()))
+}
+#[derive(Serialize, Deserialize)]
+pub struct Hello {
+    pub seat: u8,
+    pub token: Token,
+    pub loaded: Agreement,
+}
+async fn write(s: &mut SendStream, b: &[u8]) -> Outcome<()> {
+    if b.len() > MAX_STREAM {
+        return Err("frame too large".into());
+    }
+    s.write_all(&(b.len() as u32).to_be_bytes()).await?;
+    s.write_all(b).await?;
+    Ok(())
+}
+async fn read(s: &mut RecvStream, max: usize) -> Outcome<Vec<u8>> {
+    let mut h = [0; 4];
+    s.read_exact(&mut h).await?;
+    let n = u32::from_be_bytes(h) as usize;
+    if n > max {
+        return Err("frame too large".into());
+    }
+    let mut b = vec![0; n];
+    s.read_exact(&mut b).await?;
+    Ok(b)
+}
+pub struct Pending(Connection, SendStream, RecvStream);
+pub fn listen(ep: Endpoint, race: RaceId) -> mpsc::Receiver<(Hello, Pending)> {
+    let (tx, rx) = mpsc::channel(16);
+    tokio::spawn(async move {
+        let permits = Arc::new(Semaphore::new(16));
+        while let Some(incoming) = ep.accept().await {
+            let Ok(permit) = permits.clone().try_acquire_owned() else {
+                incoming.refuse();
+                continue;
+            };
+            let tx = tx.clone();
+            tokio::spawn(async move {
+                let _permit = permit;
+                let _ = tokio::time::timeout(Duration::from_secs(5), async {
+                    let conn = incoming.await?;
+                    let (send, mut recv) = conn.accept_bi().await?;
+                    let h = decode::<Hello>(race, &read(&mut recv, 8192).await?)?;
+                    let _ = tx.try_send((h, Pending(conn, send, recv)));
+                    Ok::<_, Error>(())
+                })
+                .await;
+            });
+        }
+    });
+    rx
+}
+pub async fn connect(
+    addr: SocketAddr,
+    der: &[u8],
+    pin: &str,
+    race: RaceId,
+    hello: Hello,
+) -> Outcome<(Endpoint, Link, Token)> {
+    if fingerprint(der) != pin {
+        return Err("certificate pin mismatch".into());
+    }
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add(der.to_vec().into())?;
+    let mut cfg = quinn::ClientConfig::with_root_certificates(Arc::new(roots))?;
+    cfg.transport_config(config());
+    let mut ep = Endpoint::client(
+        if addr.is_ipv4() {
+            "0.0.0.0:0"
+        } else {
+            "[::]:0"
+        }
+        .parse()?,
+    )?;
+    ep.set_default_client_config(cfg);
+    let c = ep.connect(addr, "openkart.local")?.await?;
+    let (mut s, mut r) = c.open_bi().await?;
+    write(&mut s, &encode(race, &hello)?).await?;
+    let token = decode(race, &read(&mut r, 256).await?)?;
+    Ok((ep, Pending(c, s, r).start(race, None), token))
+}
+pub struct Ticket {
+    seat: u8,
+    secret: Token,
+}
+impl Ticket {
+    pub fn new(seat: u8) -> Outcome<Self> {
         Ok(Self {
-            stream,
-            udp,
-            race,
-            participant,
-            bytes: 0,
-            packets: 0,
+            seat,
+            secret: random()?,
         })
     }
-    pub fn accept(&self, seat: &mut Seat, packet: &[u8]) -> bool {
-        self.race == seat.race && self.participant == seat.id && seat.receive(packet)
+    pub fn initial(&self) -> Token {
+        self.secret
     }
-    pub fn send(&mut self, msg: &Reliable) -> Result<(), String> {
-        let body = encode(self.race, msg)?;
-        if body.len() > MAX_STREAM {
-            return Err("Oversize stream frame".into());
+    pub fn rotate(&mut self, seat: u8, token: &Token, expired: bool) -> Outcome<Token> {
+        if expired || seat != self.seat || !bool::from(self.secret.ct_eq(token)) {
+            return Err("invalid ticket".into());
         }
-        let mut buf = (body.len() as u32).to_be_bytes().to_vec();
-        buf.extend(body);
-        self.stream.write_all(&buf).map_err(|e| e.to_string())?;
-        self.bytes += buf.len() as u64;
-        self.packets += 1;
-        Ok(())
+        self.secret = random()?;
+        Ok(self.secret)
     }
-    pub fn read(&mut self) -> Result<Reliable, String> {
-        let mut len = [0; 4];
-        self.stream
-            .read_exact(&mut len)
-            .map_err(|e| e.to_string())?;
-        let n = u32::from_be_bytes(len) as usize;
-        if n > MAX_STREAM {
-            return Err("Oversize stream frame".into());
+}
+pub struct Link {
+    pub conn: Connection,
+    outgoing: mpsc::Sender<Reliable>,
+    incoming: mpsc::Receiver<Reliable>,
+    latest: watch::Sender<Vec<u8>>,
+    packets: mpsc::Receiver<Vec<u8>>,
+}
+impl Drop for Link {
+    fn drop(&mut self) {
+        self.conn.close(0u32.into(), b"done")
+    }
+}
+impl Pending {
+    pub fn start(self, race: RaceId, token: Option<Token>) -> Link {
+        let Pending(conn, mut s, mut r) = self;
+        let (outgoing, mut send) = mpsc::channel(64);
+        let (receive, incoming) = mpsc::channel(16);
+        let (latest, mut updates) = watch::channel(Vec::<u8>::new());
+        let (data, packets) = mpsc::channel(16);
+        let c = conn.clone();
+        tokio::spawn(async move {
+            let writer = async {
+                if let Some(t) = token {
+                    write(&mut s, &encode(race, &t)?).await?
+                }
+                while let Some(m) = send.recv().await {
+                    write(&mut s, &encode(race, &m)?).await?
+                }
+                Ok::<_, Error>(())
+            };
+            let reader = async {
+                let max = if token.is_some() { 4096 } else { MAX_STREAM };
+                loop {
+                    let msg = decode(race, &read(&mut r, max).await?)?;
+                    if receive.try_send(msg).is_err() {
+                        return Err::<(), Error>("stream overflow".into());
+                    }
+                }
+            };
+            let datagrams = async {
+                loop {
+                    tokio::select! {
+                    v=updates.changed()=>{v?;let b=updates.borrow_and_update().clone();c.send_datagram(b.into())?;}
+                    v=c.read_datagram()=>{let b=v?;if b.len()<=MTU{let _=data.try_send(b.to_vec());}}
+                    }
+                }
+                #[allow(unreachable_code)]
+                Ok::<_, Error>(())
+            };
+            tokio::select! {_=writer=>(),_=reader=>(),_=datagrams=>()}
+            c.close(1u32.into(), b"stream ended");
+        });
+        Link {
+            conn,
+            outgoing,
+            incoming,
+            latest,
+            packets,
         }
-        let mut buf = vec![0; n];
-        self.stream
-            .read_exact(&mut buf)
-            .map_err(|e| e.to_string())?;
-        decode(self.race, &buf)
     }
-    pub fn datagram(&mut self, buf: &[u8]) -> Result<(), String> {
-        if buf.len() > MTU {
-            return Err(format!("Datagram {} exceeds budget", buf.len()));
+}
+impl Link {
+    pub fn send(&self, m: Reliable) -> bool {
+        if self.outgoing.try_send(m).is_err() {
+            self.conn.close(2u32.into(), b"slow consumer");
+            return false;
         }
-        let sent = self.udp.send(buf).map_err(|e| e.to_string())?;
-        self.bytes += sent as u64;
-        self.packets += 1;
-        Ok(())
+        true
     }
-    pub fn poll(&self) -> std::io::Result<Option<Vec<u8>>> {
-        let mut buf = [0; MTU + 1];
-        match self.udp.recv(&mut buf) {
-            Ok(n) => Ok(Some(buf[..n].to_vec())),
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Ok(None),
-            Err(e) => Err(e),
+    pub fn poll(&mut self) -> Option<Reliable> {
+        self.incoming.try_recv().ok()
+    }
+    pub fn packet(&mut self) -> Option<Vec<u8>> {
+        self.packets.try_recv().ok()
+    }
+    pub fn datagram(&self, b: Vec<u8>) {
+        if b.len() <= MTU {
+            self.latest.send_replace(b);
         }
     }
+    // Quinn reports the path's smoothed RTT. A snapshot already spent
+    // half a round trip in transit. Budget the return leg and two ticks.
+    pub fn ahead(&self) -> u32 {
+        lead(self.conn.rtt())
+    }
+}
+fn lead(rtt: Duration) -> u32 {
+    (rtt.as_millis().div_ceil(16) + 2).clamp(4, 20) as u32
+}
+#[test]
+fn rotation_and_limits() {
+    let mut t = Ticket::new(1).unwrap();
+    let k = t.initial();
+    assert!(t.rotate(2, &k, false).is_err());
+    assert!(t.rotate(1, &k, true).is_err());
+    let next = t.rotate(1, &k, false).unwrap();
+    assert!(t.rotate(1, &k, false).is_err());
+    assert_ne!(next, t.rotate(1, &next, false).unwrap());
+    assert_eq!(
+        [1, 100, 500].map(|ms| lead(Duration::from_millis(ms))),
+        [4, 9, 20]
+    );
 }

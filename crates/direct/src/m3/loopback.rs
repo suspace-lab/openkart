@@ -1,5 +1,5 @@
+use super::fixture::Link;
 use super::*;
-use crate::transport::Link;
 use openkart_race_host::authority::{MemoryResults, Phase};
 use std::{
     collections::VecDeque,

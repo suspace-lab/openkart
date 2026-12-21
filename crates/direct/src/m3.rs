@@ -104,4 +104,5 @@ fn m3_prediction_delayed_authority_and_cold_recovery() -> Result<(), String> {
     assert_eq!(cold.frame(), pred.frame());
     Ok(())
 }
+mod fixture;
 mod loopback;
