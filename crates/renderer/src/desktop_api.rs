@@ -1298,7 +1298,7 @@ impl HeadlessRaceHost {
     }
 
     pub fn simulation_end(&mut self, session: u32) -> Result<(), RuntimeError> {
-        simulation::end(&mut self.world, session)
+        simulation::end_headless(&mut self.world, session)
     }
 
     pub fn simulation_batch(

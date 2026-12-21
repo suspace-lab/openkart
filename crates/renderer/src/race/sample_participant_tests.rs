@@ -344,3 +344,20 @@ fn reset_and_paused_resize_use_the_restored_archived_native_camera() {
     assert!(instance.race_camera.previous.is_empty());
     core::in_world(&mut f.world, core::reset);
 }
+
+#[test]
+fn desktop_exit_releases_live_views_before_reopening() {
+    let mut f = fixture();
+    crate::simulation::initialize(&mut f.world);
+    sample_ghost(&mut f, 100.);
+    display(&mut f, 100.);
+    let foreign = SESSION + 1;
+    assert!(crate::simulation::end(&mut f.world, foreign).is_err());
+    assert!(world_scene::get_model(&f.world, f.view).is_some());
+    crate::simulation::end(&mut f.world, SESSION).unwrap();
+    assert!(world_scene::get_model(&f.world, f.view).is_none());
+    assert!(engine_frame::revision(&f.world, SESSION, f.race).is_err());
+    let next = crate::simulation::begin(&mut f.world).unwrap();
+    assert_ne!(next, SESSION);
+    crate::simulation::end(&mut f.world, next).unwrap();
+}

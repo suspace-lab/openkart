@@ -1,8 +1,9 @@
 //! The same numerical crate runs inside this App's Main World, not another host.
-use crate::views::{Actor, Handles};
+mod view;
 use crate::RuntimeError;
 use bevy::prelude::*;
 use openkart_simulation::app_runtime as core;
+pub use view::*;
 
 #[derive(Resource, Default)]
 pub struct Owner {
@@ -10,31 +11,6 @@ pub struct Owner {
     pub active: bool,
     pub stages: std::collections::BTreeMap<u32, std::sync::Arc<crate::stages::Stage>>,
     pub next_stage: u32,
-}
-#[derive(Component, Clone, Copy)]
-pub struct SceneBinding {
-    session: u32,
-    scene: u32,
-    node: u32,
-    revision: Option<u64>,
-}
-#[derive(Resource)]
-pub struct PoseCache {
-    query: bevy::ecs::query::QueryState<(Entity, &'static SceneBinding)>,
-    bindings: Vec<(Entity, SceneBinding)>,
-    pending: Vec<(Entity, u64, Option<[f32; 16]>)>,
-    pub visits: u64,
-    pub reads: u64,
-}
-pub fn initialize(world: &mut World) {
-    let query = world.query::<(Entity, &SceneBinding)>();
-    world.insert_resource(PoseCache {
-        query,
-        bindings: Vec::new(),
-        pending: Vec::new(),
-        visits: 0,
-        reads: 0,
-    });
 }
 fn error(message: &str) -> RuntimeError {
     RuntimeError::message(message)
@@ -77,24 +53,20 @@ pub fn release_driving(world: &mut World, session: u32) -> Result<(), RuntimeErr
     crate::presentation_rules::clear(world);
     Ok(())
 }
-pub fn end(world: &mut World, session: u32) -> Result<(), RuntimeError> {
+pub fn end_headless(world: &mut World, session: u32) -> Result<(), RuntimeError> {
+    end_session(world, session, |_, _| Ok(()), |_| {})
+}
+
+// Keep a single teardown order for both hosts. A failed view release must
+// still retire this generation and leave the world reusable.
+fn end_session(
+    world: &mut World,
+    session: u32,
+    dispose_views: impl FnOnce(&mut World, u32) -> Result<(), RuntimeError>,
+    detach_bindings: impl FnOnce(&mut World),
+) -> Result<(), RuntimeError> {
     validate(world, session)?;
-    let scene_views = world
-        .get_resource::<crate::views::Handles>()
-        .into_iter()
-        .flat_map(|handles| handles.models.iter())
-        .filter(|(_, entity)| {
-            world
-                .get::<crate::world_scene::Model>(**entity)
-                .is_some_and(|model| model.session == session)
-        })
-        .map(|(view, _)| *view)
-        .collect::<Vec<_>>();
-    let mut outcome = Ok(());
-    for view in scene_views {
-        let release = crate::world_scene::dispose(world, view);
-        outcome = outcome.and(release);
-    }
+    let outcome = dispose_views(world, session);
     crate::asset_core_scene::clear(world, session);
     core::flush_entity_retirements(world);
     core::reset_world(world);
@@ -110,23 +82,7 @@ pub fn end(world: &mut World, session: u32) -> Result<(), RuntimeError> {
         owner.active = false;
         owner.stages.clear();
     }
-    // Only a view host can bind actors to scene nodes.
-    world.try_resource_scope(|world, mut cache: Mut<PoseCache>| {
-        cache.bindings.clear();
-        let PoseCache {
-            query, bindings, ..
-        } = &mut *cache;
-        bindings.extend(
-            query
-                .iter(world)
-                .map(|(entity, binding)| (entity, *binding)),
-        );
-        for (entity, _) in &cache.bindings {
-            world.entity_mut(*entity).remove::<SceneBinding>();
-        }
-        cache.bindings.clear();
-        cache.pending.clear();
-    });
+    detach_bindings(world);
     crate::ecs_ownership::release_session(world, session);
     outcome
 }
@@ -176,112 +132,44 @@ pub fn stats(world: &mut World, session: u32) -> Result<Vec<u32>, RuntimeError> 
     values.extend(core::owned_roots_in_world(world));
     Ok(values)
 }
-pub fn bind(
-    world: &mut World,
-    session: u32,
-    view: u32,
-    actor: u32,
-    scene: u32,
-    node: u32,
-) -> Result<(), RuntimeError> {
-    validate(world, session)?;
-    let entity = *world
-        .resource::<Handles>()
-        .actors
-        .get(&actor)
-        .ok_or_else(|| error("Stale actor"))?;
-    if world.get::<Actor>(entity).unwrap().view != view {
-        return Err(error("Foreign actor"));
-    }
-    if core::scenes::matrix(world, scene, node).is_none() {
-        return Err(error("Stale scene node"));
-    }
-    world.entity_mut(entity).insert(SceneBinding {
-        session,
-        scene,
-        node,
-        revision: None,
-    });
-    Ok(())
-}
-pub fn unbind(world: &mut World, view: u32, actor: u32) -> Result<(), RuntimeError> {
-    let entity = *world
-        .resource::<Handles>()
-        .actors
-        .get(&actor)
-        .ok_or_else(|| error("Stale actor"))?;
-    let actor = world.get::<Actor>(entity).unwrap();
-    if actor.view != view {
-        return Err(error("Foreign actor"));
-    }
-    world.entity_mut(entity).remove::<SceneBinding>();
-    Ok(())
-}
-// Cached observation scratch keeps complete validation before any publication,
-// including inactive views. Source data is read directly from the actual ECS
-// SceneColumns; observation never samples PRS or advances a scene clock.
-// Optimization note (app-pose-extraction): grouping repeated nodes by scene could
-// reduce handle/index lookups (NOT_MEASURED). Preserve deletion, rebinding,
-// epochs, visit/read counters and invalid-sibling atomic commit before A/B.
-pub fn update_actors(world: &mut World) -> Result<(), RuntimeError> {
-    world.resource_scope(|world, mut cache: Mut<PoseCache>| {
-        let PoseCache {
-            query,
-            bindings,
-            pending,
-            visits,
-            reads,
-        } = &mut *cache;
-        bindings.clear();
-        pending.clear();
-        bindings.extend(
-            query
-                .iter(world)
-                .map(|(entity, binding)| (entity, *binding)),
-        );
-        if bindings.is_empty() {
-            return Ok(());
-        }
-        *visits += bindings.len() as u64;
-        let owner = world.resource::<Owner>();
-        if !owner.active
-            || bindings
-                .iter()
-                .any(|(_, binding)| binding.session != owner.generation)
-        {
-            return Err(error("Stale simulation session"));
-        }
-        for (entity, binding) in bindings.iter() {
-            let source = world
-                .get_resource::<core::SceneIndex>()
-                .and_then(|index| index.entity(binding.scene))
-                .and_then(|entity| world.get::<core::SceneColumns>(entity))
-                .ok_or_else(|| error("Stale bound scene node"))?;
-            let (revision, matrix) = source
-                .matrix_changed(binding.node, binding.revision)
-                .ok_or_else(|| error("Stale bound scene node"))?;
-            pending.push((
-                *entity,
-                revision,
-                matrix.map(|matrix| matrix.map(|value| value as f32)),
-            ));
-        }
-        // All source lookups succeeded. Commit both revisions and matrices only
-        // now, so an invalid sibling cannot hide a later pending matrix update.
-        for (entity, revision, matrix) in pending.iter() {
-            if let Some(matrix) = matrix {
-                *reads += 1;
-                crate::views::set_actor_matrix(world, *entity, matrix);
-                world.get_mut::<SceneBinding>(*entity).unwrap().revision = Some(*revision);
-            }
-        }
-        Ok(())
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_view_disposal_still_retires_the_race_and_invalidates_old_handles() {
+        let mut world = World::new();
+        world.init_resource::<Owner>();
+        world.init_resource::<crate::race_lifecycle::Sessions>();
+        let session = begin(&mut world).unwrap();
+        let race = crate::race_lifecycle::create(&mut world, session, &[], true).unwrap();
+        let entity = crate::race_lifecycle::race_entity(&world, session, race).unwrap();
+        let owned = world.spawn_empty().id();
+        crate::ecs_ownership::mark_session(&mut world, owned, session);
+        let err = end_session(
+            &mut world,
+            session,
+            |world, id| {
+                assert_eq!(id, session);
+                assert!(world.get_entity(entity).is_ok());
+                Err(error("view release failed"))
+            },
+            |world| {
+                assert!(world.get_entity(entity).is_err());
+                assert!(world.get_entity(owned).is_ok());
+                assert!(validate(world, session).is_err());
+            },
+        )
+        .unwrap_err();
+        assert_eq!(err.to_string(), "view release failed");
+        assert!(world.get_entity(owned).is_err());
+        let next = begin(&mut world).unwrap();
+        assert_ne!(next, session);
+        assert!(end_session(&mut world, session, |_, _| panic!(), |_| panic!()).is_err());
+        validate(&world, next).unwrap();
+        end_headless(&mut world, next).unwrap();
+    }
+
     #[test]
     fn release_driving_clears_held_source_inputs_under_shared_session_lease() {
         let mut world = World::new();
