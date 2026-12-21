@@ -14,8 +14,8 @@ and interfaces for external programs.
   execution, and training interfaces.
 - External programs can use the CLI, local session protocol, Rust APIs, C ABI,
   and Python bindings.
-- Running a race requires a local `Data` directory containing resources the
-  user is authorized to use. Specify it with `--client`.
+- Specify the local `Data` directory with `--client`; see the
+  [README](../README.md).
 
 ## Technical priorities
 
@@ -23,12 +23,12 @@ and interfaces for external programs.
 | --- | --- |
 | Content | Define an open content format and verify that an independently authored track can be loaded. |
 | Input and replay | Record inputs with stable tick and event order, reproduce races from those records, and verify replay results. Sampled telemetry may aggregate steps and is not a race record. |
-| Shared race world | Advance multiple participants in one world and clock. Define deterministic event ordering and a single result authority. |
-| Interfaces | Preserve documented CLI, session, Rust, C and Python contracts. |
+| Shared race world | Advance multiple participants in one world and clock. Define deterministic event ordering and a single result authority. See [Shared race world architecture](multiplayer.md). |
+| Interfaces | Preserve documented CLI, session, Rust, C and Python contracts. See [compatibility checks](p00-checks.md). |
 
 ## Compatibility
 
 Desktop, headless and training sessions use the same race progression. Training
 and FFI builds omit desktop dependencies. Changes to public interfaces should
 preserve supported calls, data layouts and existing configuration, profile,
-recording and replay formats.
+recording and replay formats. See the [compatibility checks](p00-checks.md).
