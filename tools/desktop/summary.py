@@ -8,8 +8,9 @@ import sys
 
 def describe(rows):
     slow = [r for r in rows if float(r['gap']) > 50]
+    severe = [r for r in slow if float(r['gap']) > 100]
     data = {'frames': len(rows), 'over50': len(slow),
-            'over100': sum(float(r['gap']) > 100 for r in rows),
+            'over100': len(severe),
             'draw_majority_over50': sum(float(r['draw']) > float(r['gap'])/2 for r in slow)}
     for k in ('gap', 'simulation', 'scene', 'advance', 'advance_cpu', 'delivery',
               'draw', 'draw_cpu', 'update', 'update_cpu', 'present'):
@@ -17,6 +18,13 @@ def describe(rows):
         data[k + '_p50'] = median(col)
         data[k + '_p95'] = col[math.ceil(.95*len(col))-1]
     data['outside_p50'] = median(float(r['gap']) - float(r['host']) for r in rows)
+    # Count a long interval once even if several nested probes spike together.
+    # CPU clocks describe thread time, including work inside graphics drivers.
+    data['gap_max'] = max(float(r['gap']) for r in rows)
+    data['excess_over100_ms'] = sum(float(r['gap']) - 100 for r in severe)
+    data['draw_cpu_over50_in_over100'] = sum(float(r['draw_cpu']) > 50 for r in severe)
+    data['main_cpu_over50_in_over100'] = sum(
+        float(r['sim_cpu']) + float(r['draw_cpu']) > 50 for r in severe)
     if 'steal_ticks_delta' in rows[0]:
         data['steal_frames'] = sum(int(r['steal_ticks_delta']) > 0 for r in rows)
         data['steal_over50'] = sum(int(r['steal_ticks_delta']) > 0 for r in slow)

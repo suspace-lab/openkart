@@ -32,6 +32,18 @@ DRIVE {tick} {sim} 2 122 {end} 4100000 16000000 20200000 640 360 1 2 3 0
             full = describe([row])
             self.assertEqual(full['steal_frames'], 1)
             self.assertEqual(full['over50'], 0)
+            self.assertEqual(full['excess_over100_ms'], 0)
+            spikes = describe([
+                dict(row, trace=0, gap='100', draw_cpu='80'),
+                dict(row, trace=0, gap='125', draw_cpu='48', sim_cpu='3'),
+                dict(row, trace=0, gap='140', draw_cpu='65', update_cpu='60'),
+                dict(row, trace=0, gap='110', draw_cpu='7', update='101'),
+            ])
+            self.assertEqual(spikes['over100'], 3)
+            self.assertEqual(spikes['gap_max'], 140)
+            self.assertEqual(spikes['excess_over100_ms'], 75)
+            self.assertEqual(spikes['draw_cpu_over50_in_over100'], 1)
+            self.assertEqual(spikes['main_cpu_over50_in_over100'], 2)
             lean = [line for line in p.read_text().splitlines() if not line.startswith('STEAL ')]
             p.write_text('\n'.join(' '.join(line.split()[:3]) if line.startswith('SCHED ')
                                    else line for line in lean))

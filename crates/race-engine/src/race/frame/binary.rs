@@ -70,7 +70,36 @@ pub(super) struct ProjectedInputs<'a> {
     pub expired_events: &'a [u32],
 }
 
-pub(super) fn append_projected(out: &mut Vec<f64>, input: &ProjectedInputs<'_>) {
+// Size the packet once. A fixed tail allowance made even an event-free race
+// reply exceed the small allocation cache on common Linux configurations.
+fn encode_projected(
+    input: &ProjectedInputs<'_>,
+    envelope_words: usize,
+    write_envelope: impl FnOnce(&mut Vec<f64>),
+) -> Vec<f64> {
+    let effects = input
+        .event_rows
+        .iter()
+        .filter_map(|&(row, _)| matches!(row[0] as u32, 11 | 1 | 3 | 4).then_some(row));
+    let map_effects = input
+        .event_rows
+        .iter()
+        .filter_map(|&(row, consumed)| match row[0] as u32 {
+            2 | 6..=9 => Some(row),
+            5 if !consumed => Some(row),
+            _ => None,
+        });
+    let effect_count = effects.clone().count();
+    let map_count = map_effects.clone().count();
+    let words = envelope_words
+        + PROJECTED_FIXED_WORDS
+        + input.expired_events.len()
+        + (effect_count + map_count) * 6
+        + usize::from(input.booster_hud_event.is_some());
+    let mut out = Vec::with_capacity(words);
+    write_envelope(&mut out);
+    debug_assert_eq!(out.len(), envelope_words);
+
     let a = input.numbers;
     let flags = input.flags;
     let obs = input.observation;
@@ -135,25 +164,7 @@ pub(super) fn append_projected(out: &mut Vec<f64>, input: &ProjectedInputs<'_>) 
     bit(input.slot_count > 2 && a[247] != 0., FLAG_SLOT2_DISABLED);
     bit(input.warp_active_or_pending, FLAG_WARP_ACTIVE_OR_PENDING);
 
-    let mut effects: Vec<[f64; 6]> = Vec::new();
-    let mut map_effects: Vec<[f64; 6]> = Vec::new();
-    for &(row, events_consumed) in input.event_rows {
-        match row[0] as u32 {
-            11 | 1 | 3 | 4 => effects.push(*row),
-            2 | 6..=9 => map_effects.push(*row),
-            5 if !events_consumed => map_effects.push(*row),
-            _ => {}
-        }
-    }
-
     let start = out.len();
-    out.reserve(
-        PROJECTED_FIXED_WORDS
-            + input.expired_events.len()
-            + effects.len() * 6
-            + map_effects.len() * 6,
-    );
-
     // [0..8] header
     out.extend_from_slice(&[
         PROJECTED_SCHEMA,
@@ -257,22 +268,24 @@ pub(super) fn append_projected(out: &mut Vec<f64>, input: &ProjectedInputs<'_>) 
     // [71..74] variable tail counts
     out.extend_from_slice(&[
         input.expired_events.len() as f64,
-        effects.len() as f64,
-        map_effects.len() as f64,
+        effect_count as f64,
+        map_count as f64,
     ]);
     debug_assert_eq!(out.len() - start, PROJECTED_FIXED_WORDS);
 
     // Variable tail
     out.extend(input.expired_events.iter().map(|&id| id as f64));
-    for row in &effects {
+    for row in effects {
         out.extend_from_slice(row);
     }
-    for row in &map_effects {
+    for row in map_effects {
         out.extend_from_slice(row);
     }
     if let Some(event) = event {
         out.push(f64::from(event.sequence));
     }
+    debug_assert_eq!(out.len(), words);
+    out
 }
 
 pub(super) fn encode_race_reply(
@@ -287,24 +300,24 @@ pub(super) fn encode_race_reply(
     if has_rule {
         env_flags |= ENVELOPE_FLAG_HAS_SIDEBAND;
     }
-    let mut out =
-        Vec::with_capacity(46 + frame_result.actions.len() * 5 + PROJECTED_FIXED_WORDS + 16);
-    out.extend_from_slice(&[
-        ENVELOPE_RACE,
-        env_flags as f64,
-        frame_result.time,
-        frame_result.origin.unwrap_or(0.),
-        frame_result.low_speed as f64,
-        frame_result.elapsed,
-    ]);
-    out.extend_from_slice(&frame_result.life);
-    out.extend_from_slice(&frame_result.input);
-    out.push(frame_result.actions.len() as f64);
-    for row in &frame_result.actions {
-        out.extend_from_slice(row);
-    }
-    append_projected(&mut out, projected);
-    out
+    let envelope_words =
+        7 + frame_result.life.len() + frame_result.input.len() + frame_result.actions.len() * 5;
+    encode_projected(projected, envelope_words, |out| {
+        out.extend_from_slice(&[
+            ENVELOPE_RACE,
+            env_flags as f64,
+            frame_result.time,
+            frame_result.origin.unwrap_or(0.),
+            frame_result.low_speed as f64,
+            frame_result.elapsed,
+        ]);
+        out.extend_from_slice(&frame_result.life);
+        out.extend_from_slice(&frame_result.input);
+        out.push(frame_result.actions.len() as f64);
+        for row in &frame_result.actions {
+            out.extend_from_slice(row);
+        }
+    })
 }
 
 pub(super) fn encode_multiplayer_reply(
@@ -318,11 +331,10 @@ pub(super) fn encode_multiplayer_reply(
     } else {
         0
     };
-    let mut out = Vec::with_capacity(26 + PROJECTED_FIXED_WORDS + 16);
-    out.extend_from_slice(&[ENVELOPE_MULTIPLAYER, env_flags as f64]);
-    out.extend_from_slice(&input[..24]);
-    append_projected(&mut out, projected);
-    out
+    encode_projected(projected, 26, |out| {
+        out.extend_from_slice(&[ENVELOPE_MULTIPLAYER, env_flags as f64]);
+        out.extend_from_slice(&input[..24]);
+    })
 }
 
 #[cfg(test)]
@@ -410,7 +422,7 @@ mod tests {
             simulation: 17,
             presentation: 15,
         };
-        let frame_result = FrameResult {
+        let mut frame_result = FrameResult {
             time: 1234.5,
             origin: Some(100.),
             low_speed: 4,
@@ -491,5 +503,41 @@ mod tests {
         assert_ne!(mask & FLAG_HAS_BOOSTER_HUD_EVENT, 0);
         assert_eq!(words.len(), tail + 2 + (2 + 1) * 6 + 1);
         assert_eq!(words.last(), Some(&8.));
+        assert_eq!(words.capacity(), words.len());
+
+        // Same projected payload, independently sized multiplayer envelope.
+        let multi = encode_multiplayer_reply(&frame_result.input, true, &projected);
+        assert_eq!(&multi[26..], &words[base..]);
+        assert_eq!(multi.capacity(), multi.len());
+
+        frame_result.actions.clear();
+        let mut quiet = ProjectedInputs {
+            event_rows: &[],
+            expired_events: &[],
+            booster_hud_event: None,
+            ..projected
+        };
+        let packet = encode_race_reply(&frame_result, false, &quiet);
+        assert_eq!(packet.len(), 46 + PROJECTED_FIXED_WORDS);
+        assert_eq!(packet.capacity(), packet.len());
+
+        // Kind 5 is delivered only once. Keep order within each effect group.
+        let events = [
+            (&[5.; 6], true),
+            (&[6.; 6], true),
+            (&[11.; 6], true),
+            (&[5.; 6], false),
+            (&[3.; 6], false),
+            (&[12.; 6], false),
+        ];
+        quiet.event_rows = &events;
+        let packet = encode_race_reply(&frame_result, false, &quiet);
+        let tail = 46 + PROJECTED_FIXED_WORDS;
+        assert_eq!(&packet[tail - 3..tail], &[0., 2., 2.]);
+        assert_eq!(
+            &packet[tail..],
+            &[[11.; 6], [3.; 6], [6.; 6], [5.; 6]].concat()
+        );
+        assert_eq!(packet.capacity(), packet.len());
     }
 }

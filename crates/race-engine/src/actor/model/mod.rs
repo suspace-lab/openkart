@@ -465,7 +465,7 @@ impl Actor {
                 .frame(time, input)
                 .map_err(|_| "Resident kart animation sampling")?;
             prepared = Some(previous);
-            for (node, matrix, visible) in updates {
+            for &(node, matrix, visible) in updates {
                 let target = self.nodes.get_mut(node).ok_or("Kart animated node index")?;
                 target.local = matrix;
                 target.enabled = visible;
@@ -1438,7 +1438,7 @@ impl Actor {
                     .frame(time, &self.input)
                     .map_err(|_| "Resident kart animation sampling")?;
                 self.input[37] = previous as f64;
-                for (node, matrix, visible) in updates {
+                for &(node, matrix, visible) in updates {
                     let target = self.nodes.get_mut(node).ok_or("Kart animated node index")?;
                     target.local = matrix;
                     target.enabled = visible;

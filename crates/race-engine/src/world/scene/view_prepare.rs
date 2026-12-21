@@ -73,8 +73,9 @@ pub(crate) fn kart_prepare_with_simulation_time(
         return Err(error("Resident kart requires one admitted actor"));
     }
     simulation::validate(world, model.session)?;
-    let v = core::buffer_in_world(world, 1, 0, 0, 0, 512, None).map_err(error)?;
-    let flags = core::buffer_in_world(world, 1, 1, 0, 0, 35, None).map_err(error)?;
+    // Capture both arrays before the camera and actor updates mutate the world.
+    let (v, flags) = crate::physics_observation::snapshot(world).map_err(error)?;
+    let flags = flags.map(f64::from);
     if v[..18].iter().any(|v| !v.is_finite()) {
         return Err(error("Invalid numerical kart pose"));
     }

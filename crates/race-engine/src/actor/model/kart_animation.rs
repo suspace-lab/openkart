@@ -517,7 +517,11 @@ impl Pose {
         out
     }
 }
+type NodeUpdate = (usize, [f64; 16], bool);
+
 pub struct Animation {
+    // Scratch for this sample only. Keep capacity with the owning animation.
+    updates: Vec<NodeUpdate>,
     clips: Vec<Option<Clip>>,
     poses: Vec<Option<Pose>>,
     bind: Vec<Option<Pose>>,
@@ -583,6 +587,7 @@ impl Animation {
         }
         let mut out = Self {
             clips,
+            updates: Vec::new(),
             bind: poses.clone(),
             poses,
             state: 0,
@@ -655,9 +660,10 @@ impl Animation {
         now.saturating_sub(self.entered)
             .wrapping_add(if self.p872 { self.offset } else { 0 })
     }
-    fn advance(&mut self, now: u32) -> R<Vec<(usize, [f64; 16], bool)>> {
+    fn advance(&mut self, now: u32) -> R<&[NodeUpdate]> {
+        self.updates.clear();
         if !self.has(self.state) {
-            return Ok(Vec::new());
+            return Ok(&[]);
         }
         let elapsed = self.sequence_elapsed(now);
         let clip = self.clips[self.state].as_ref().unwrap();
@@ -678,7 +684,7 @@ impl Animation {
             }
         }
         if !self.bound {
-            return Ok(Vec::new());
+            return Ok(&[]);
         }
         let clip = self.clips[self.state].as_mut().unwrap();
         let frequency = if self.duration > 0 {
@@ -687,7 +693,6 @@ impl Animation {
             f(1.)
         };
         let clamp = self.state == 6;
-        let mut updates = Vec::new();
         for (index, channel) in clip.channels.iter_mut().enumerate() {
             let Some(pose) = self.poses[index].as_mut() else {
                 continue;
@@ -733,7 +738,7 @@ impl Animation {
                 frequency,
                 clamp,
             );
-            updates.push((
+            self.updates.push((
                 pose.node,
                 pose.matrix(),
                 pose.enabled && channel.visible.sample(sample) != 0,
@@ -742,9 +747,9 @@ impl Animation {
         if self.p872 {
             self.elapsed = self.sequence_elapsed(now)
         }
-        Ok(updates)
+        Ok(&self.updates)
     }
-    pub fn frame(&mut self, now: u32, input: &[f64]) -> R<(usize, Vec<(usize, [f64; 16], bool)>)> {
+    pub fn frame(&mut self, now: u32, input: &[f64]) -> R<(usize, &[NodeUpdate])> {
         let previous = self.state;
         if input[45] != 0. && !self.custom && self.state < 4 {
             self.enter(4, 0, 1);
@@ -884,6 +889,7 @@ impl Animation {
             .collect();
         let mut out = Self {
             clips,
+            updates: Vec::new(),
             bind: poses.clone(),
             poses,
             state: 0,
@@ -1077,7 +1083,7 @@ impl ResourceKartAnimation {
             .frame(time, input)
             .map_err(|e| crate::RuntimeError::message(&e))?;
         let mut out = vec![previous as f64, updates.len() as f64];
-        for (node, matrix, visible) in updates {
+        for &(node, matrix, visible) in updates {
             out.extend([node as f64, if visible { 1. } else { 0. }]);
             out.extend(matrix)
         }
@@ -1096,6 +1102,35 @@ impl ResourceKartAnimation {
 #[cfg(test)]
 mod closeout_contract_tests {
     use super::*;
+    #[test]
+    fn sampling_reuses_storage_without_replaying_prior_nodes() {
+        let mut animation = Animation::test_visibility_animation(
+            &[Some(7), Some(8)],
+            &[
+                Some((100, vec![vec![(0, 1)], vec![(0, 1)]])),
+                Some((100, vec![vec![(0, 0)]])),
+            ],
+            false,
+        );
+        let input = [0.; 64];
+        assert!(animation.enter(0, 1, 100));
+        let (_, first) = animation.frame(2, &input).unwrap();
+        assert_eq!(first.len(), 2);
+        let storage = first.as_ptr();
+        assert!(animation.enter(1, 3, 100));
+        let (_, second) = animation.frame(4, &input).unwrap();
+        assert_eq!(second.as_ptr(), storage);
+        assert_eq!(second.len(), 1);
+        assert_eq!((second[0].0, second[0].2), (7, false));
+        animation.bound = false;
+        assert!(animation.frame(5, &input).unwrap().1.is_empty());
+        animation.reset().unwrap();
+        let (_, restored) = animation.frame(6, &input).unwrap();
+        assert_eq!(restored.as_ptr(), storage);
+        assert_eq!(restored.len(), 2);
+        assert!(restored.iter().all(|update| update.2));
+    }
+
     // Fixed clock inputs exercise the production sampler without constructing
     // the retired host actor tree or running a second animation implementation.
     fn animation() -> Animation {
@@ -1110,6 +1145,7 @@ mod closeout_contract_tests {
                 })
                 .collect(),
             poses: vec![],
+            updates: Vec::new(),
             bind: vec![],
             state: 0,
             bound: false,
