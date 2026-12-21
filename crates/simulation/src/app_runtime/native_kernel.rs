@@ -198,11 +198,11 @@ use crate::track::storage::Root as TrackRoot;
 #[derive(Component)]
 pub(super) struct ForkedVehicle;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct VehicleBinding {
-    world: bevy_ecs::world::WorldId,
-    kart: Entity,
-    step: Entity,
+    pub(super) world: bevy_ecs::world::WorldId,
+    pub(super) kart: Entity,
+    pub(super) step: Entity,
 }
 
 #[derive(SystemParam)]

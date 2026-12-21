@@ -310,9 +310,36 @@ pub fn command(
 pub struct RolloutCheckpoint {
     owner: Entity,
     core: core::PracticeCheckpoint,
+    driving: DrivingState,
+}
+
+#[derive(Clone)]
+pub(super) struct DrivingState {
     clock: Clock,
     driver: openkart_simulation::race_driver::Driver,
     warp: Option<closed::SessionWarp>,
+}
+
+impl DrivingState {
+    pub(super) fn capture(life: &Lifecycle) -> core::Result<Self> {
+        if !life.is_ordinary_solo() || life.ai.is_some() || life.recording.is_some() {
+            return Err("Training requires a solo race without recording");
+        }
+        Ok(Self {
+            clock: life.clock.clone(),
+            driver: life
+                .driver
+                .as_ref()
+                .ok_or("Missing training driver")?
+                .clone(),
+            warp: life.warp.clone(),
+        })
+    }
+    pub(super) fn restore(&self, life: &mut Lifecycle) {
+        life.clock.clone_from(&self.clock);
+        life.driver = Some(self.driver.clone());
+        life.warp.clone_from(&self.warp);
+    }
 }
 
 impl RolloutCheckpoint {
@@ -321,16 +348,11 @@ impl RolloutCheckpoint {
         let life = world
             .get::<Lifecycle>(owner)
             .ok_or("Missing training lifecycle")?;
-        if !life.is_ordinary_solo() || life.ai.is_some() || life.recording.is_some() {
-            return Err("Training requires a solo race without recording".into());
-        }
-        let driver = life.driver.as_ref().ok_or("Missing training driver")?;
+        let driving = DrivingState::capture(life)?;
         Ok(Self {
             owner,
-            core: core::capture_practice(world, driver.actor)?,
-            clock: life.clock.clone(),
-            driver: driver.clone(),
-            warp: life.warp.clone(),
+            core: core::capture_practice(world, driving.driver.actor)?,
+            driving,
         })
     }
 
@@ -352,9 +374,7 @@ impl RolloutCheckpoint {
         // Also validates world identity and all configuration generations.
         core::restore_practice(world, &self.core)?;
         let mut life = world.get_mut::<Lifecycle>(self.owner).unwrap();
-        life.clock.clone_from(&self.clock);
-        life.driver = Some(self.driver.clone());
-        life.warp.clone_from(&self.warp);
+        self.driving.restore(&mut life);
         Ok(())
     }
 }

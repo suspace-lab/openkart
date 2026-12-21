@@ -15,13 +15,16 @@ enum Phase {
     Simulated = 2,
     Prepared = 3,
 }
-#[derive(Component, Default)]
+#[derive(Component, Default, Clone)]
 pub struct Frame {
     revision: Revision,
     request: u32,
     phase: Phase,
 }
 impl Frame {
+    pub fn committed(&self) -> bool {
+        self.phase == Phase::Idle && self.revision.simulation != 0
+    }
     pub fn revision(&self) -> Revision {
         self.revision
     }
@@ -199,4 +202,18 @@ mod tests {
         assert!(frame.require_begun().is_err());
         assert!(frame.admit(1).is_err());
     }
+}
+
+#[test]
+fn m2_checkpoint_requires_host_completion() {
+    let mut f = Frame::default();
+    assert!(!f.committed());
+    f.admit(1).unwrap();
+    f.mark_simulated().unwrap();
+    f.commit(false).unwrap();
+    assert!(!f.committed());
+    f.finish_host().unwrap();
+    assert!(f.committed());
+    f.admit(2).unwrap();
+    assert!(!f.committed());
 }

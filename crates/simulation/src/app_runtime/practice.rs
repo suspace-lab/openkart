@@ -33,6 +33,7 @@ struct Identity {
     world: WorldId,
     generation: u64,
     route_generation: u64,
+    road_owner: Entity,
     kart: Entity,
     step: Entity,
     track: Entity,
@@ -46,9 +47,12 @@ impl Identity {
         if generation == u64::MAX {
             return Err("Practice configuration epoch exhausted");
         }
-        let road = world
+        let road_owner = world
             .get_resource::<Owner<RoadColumns>>()
-            .and_then(|owner| world.get::<RoadColumns>(owner.entity()))
+            .ok_or("Stale practice road")?
+            .entity();
+        let road = world
+            .get::<RoadColumns>(road_owner)
             .and_then(|root| root.state.as_deref()?.as_ref());
         if !road.is_some_and(|road| road.sealed) {
             return Err("Practice checkpoint requires sealed static roads");
@@ -71,6 +75,7 @@ impl Identity {
             world: world.id(),
             generation,
             route_generation,
+            road_owner,
             kart,
             step,
             track,
@@ -153,6 +158,106 @@ pub fn restore_practice(world: &mut World, checkpoint: &PracticeCheckpoint) -> R
     step.written();
     track.mark_written();
     Ok(())
+}
+
+use super::{native_kernel::ForkedVehicle, VehicleBinding};
+use crate::{
+    checkpoint::VehicleCheckpoint,
+    track::{practice as routes, ActorRouteState},
+};
+
+/// The existing primary snapshot owns the one shared track. Forks contribute
+/// only their mutable car columns and a route row, never a copy of geometry.
+#[derive(Clone)]
+pub struct GridPhysics {
+    primary: PracticeCheckpoint,
+    peers: Vec<(VehicleBinding, VehicleCheckpoint)>,
+    routes: Vec<ActorRouteState>,
+}
+impl GridPhysics {
+    fn peer(
+        world: &World,
+        b: VehicleBinding,
+    ) -> Result<(&crate::kart::Kart, &crate::kart::substep::Step)> {
+        if b.world != world.id() || b.kart != b.step || world.get::<ForkedVehicle>(b.kart).is_none()
+        {
+            return Err("Stale grid vehicle");
+        }
+        let kart = world
+            .get::<KartColumns>(b.kart)
+            .and_then(|c| c.state.as_deref())
+            .ok_or("Missing grid kart")?;
+        let step = world
+            .get::<StepColumns>(b.step)
+            .and_then(|c| c.state.as_deref())
+            .ok_or("Missing grid step")?;
+        Ok((kart, step))
+    }
+    pub fn capture(world: &World, bindings: &[VehicleBinding]) -> Result<Self> {
+        let primary = capture_practice(world, 0)?;
+        let id = primary.identity;
+        if bindings.is_empty()
+            || bindings.len() > 8
+            || bindings[0]
+                != (VehicleBinding {
+                    world: id.world,
+                    kart: id.kart,
+                    step: id.step,
+                })
+        {
+            return Err("Invalid grid primary");
+        }
+        let routes = routes::grid_routes(id.read(world)?.2, bindings.len())?;
+        let mut peers = Vec::with_capacity(routes.len());
+        for (i, &b) in bindings.iter().enumerate().skip(1) {
+            if bindings[..i].contains(&b) {
+                return Err("Duplicate grid vehicle");
+            }
+            let (kart, step) = Self::peer(world, b)?;
+            peers.push((b, VehicleCheckpoint::capture(kart, step)?));
+        }
+        Ok(Self {
+            primary,
+            peers,
+            routes,
+        })
+    }
+    pub fn restore(&self, world: &mut World, bindings: &[VehicleBinding]) -> Result<()> {
+        let id = self.primary.identity;
+        if bindings.len() != self.peers.len() + 1
+            || bindings[0]
+                != (VehicleBinding {
+                    world: id.world,
+                    kart: id.kart,
+                    step: id.step,
+                })
+        {
+            return Err("Grid binding mismatch");
+        }
+        // Validate even the final fork before the first write. Exclusive World
+        // access keeps all resolved columns live for the infallible copy below.
+        for ((b, saved), current) in self.peers.iter().zip(&bindings[1..]) {
+            if b != current {
+                return Err("Grid vehicle generation changed");
+            }
+            saved.validate(Self::peer(world, *b)?.1)?;
+        }
+        restore_practice(world, &self.primary)?;
+        use crate::kart::storage::Columns;
+        let mut query = world.query::<(&mut KartColumns, &mut StepColumns)>();
+        for (b, saved) in &self.peers {
+            let (mut kart, mut step) = query.get_mut(world, b.kart).unwrap();
+            saved.restore(
+                kart.state.as_deref_mut().unwrap(),
+                step.state.as_deref_mut().unwrap(),
+            );
+            kart.written();
+            step.written();
+        }
+        let mut track = world.get_mut::<TrackColumns>(id.track).unwrap();
+        routes::restore_peers(track.state.as_deref_mut().unwrap(), &self.routes);
+        Ok(())
+    }
 }
 
 #[cfg(test)]

@@ -10,7 +10,9 @@ pub use course::SharedCourse;
 pub use native_kernel::LegacyKernel;
 pub use native_kernel::{fork_vehicle, release_vehicle, Kernel, KernelParams, VehicleBinding};
 mod practice;
-pub use practice::{capture_practice, restore_practice, validate_practice, PracticeCheckpoint};
+pub use practice::{
+    capture_practice, restore_practice, validate_practice, GridPhysics, PracticeCheckpoint,
+};
 
 #[cfg(any(test, feature = "test-fixtures"))]
 pub fn in_world<R>(world: &mut World, action: impl FnOnce() -> R) -> R {

@@ -6,12 +6,12 @@ use crate::{
     InputEdge, RaceOptions, Region, TICK_MS,
 };
 
-const POLICY: Policy = Policy {
+pub(super) const POLICY: Policy = Policy {
     ahead: 2,
     hold_steps: 1,
 };
-const RACE: RaceId = RaceId(42);
-fn roster(count: u8) -> Roster {
+pub(super) const RACE: RaceId = RaceId(42);
+pub(super) fn roster(count: u8) -> Roster {
     Roster::new(
         RACE,
         (0..count)
@@ -26,7 +26,7 @@ fn roster(count: u8) -> Roster {
     .unwrap()
 }
 
-fn load(track: &str) -> Result<PreparedRace, String> {
+pub(super) fn load(track: &str) -> Result<PreparedRace, String> {
     assert!(std::env::var_os("OPENKART_GHOST_DIR").is_some());
     let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
     PreparedRace::load(
@@ -39,7 +39,7 @@ fn load(track: &str) -> Result<PreparedRace, String> {
     )
 }
 
-fn script(tick: u64, count: u8) -> Vec<StepInput> {
+pub(super) fn script(tick: u64, count: u8) -> Vec<StepInput> {
     let buttons = |t: u64, i: u8| Action {
         forward: t > i as u64 * 5,
         left: t > 220 && i % 2 == 0,

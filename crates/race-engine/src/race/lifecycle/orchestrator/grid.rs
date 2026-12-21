@@ -11,6 +11,8 @@ type Access = SystemState<(
     Query<'static, 'static, (&'static mut Lifecycle, &'static mut Frame)>,
 )>;
 
+mod checkpoint;
+pub use checkpoint::GridCheckpoint;
 mod finish;
 pub use finish::GateEvent;
 

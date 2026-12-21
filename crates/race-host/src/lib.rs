@@ -31,7 +31,7 @@ pub mod session;
 pub mod story;
 mod world_session;
 pub use openkart_race_engine::GateEvent;
-pub use world_session::{WorldRecord, WorldSession};
+pub use world_session::{RaceCheckpoint, WorldRecord, WorldSession};
 #[cfg(feature = "desktop")]
 pub mod viewer;
 

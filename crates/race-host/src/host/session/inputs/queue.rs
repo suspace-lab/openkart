@@ -1,7 +1,7 @@
 use super::*;
 use std::collections::BTreeMap;
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Pending {
     last: Option<u64>,
     held: u8,
@@ -11,6 +11,7 @@ struct Pending {
 
 /// One packet contains all ordered edges for one participant and step.
 /// Freeze once and retain the returned batch until the world commits it.
+#[derive(Clone)]
 pub struct InputQueue {
     roster: Roster,
     policy: Policy,

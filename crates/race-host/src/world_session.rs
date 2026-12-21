@@ -3,6 +3,7 @@ use crate::host::inputs::{Header, InputQueue, ParticipantId, Policy, Roster, Ste
 use crate::{PreparedRace, RaceMode, RolloutFrame};
 use openkart_race_engine::StaticGrid;
 
+#[derive(Clone)]
 pub enum WorldRecord {
     Step(Vec<StepInput>),
     Reset {
@@ -15,7 +16,8 @@ pub enum WorldRecord {
 pub struct WorldSession {
     grid: StaticGrid,
     inputs: InputQueue,
-    log: Option<(Header, Vec<WorldRecord>)>,
+    header: Header,
+    log: Option<Vec<WorldRecord>>,
     pending_delivery: bool,
     failed: bool,
 }
@@ -48,14 +50,12 @@ impl PreparedRace {
                 ),
             )
         });
-        let log = match capture {
-            Some(build) if !build.is_empty() => Some((
-                self.input_header(roster.clone(), policy, build)?,
-                Vec::new(),
-            )),
-            Some(_) => return Err("Missing recording build".into()),
-            None => None,
-        };
+        let log = capture.as_ref().map(|_| Vec::new());
+        let build = capture.unwrap_or_else(|| env!("CARGO_PKG_VERSION").into());
+        if build.is_empty() {
+            return Err("Missing recording build".into());
+        }
+        let header = self.input_header(roster.clone(), policy, build)?;
         let positions: Vec<_> = extra.into_iter().map(|(_, p)| p).collect();
         let slots: Vec<_> = entries.iter().map(|e| e.slot).collect();
         let grid = session
@@ -65,6 +65,7 @@ impl PreparedRace {
         Ok(WorldSession {
             grid,
             inputs: InputQueue::new(roster, policy),
+            header,
             log,
             pending_delivery: false,
             failed: false,
@@ -77,7 +78,7 @@ impl WorldSession {
         self.inputs.roster()
     }
     pub fn log(&self) -> Option<(&Header, &[WorldRecord])> {
-        self.log.as_ref().map(|(h, rows)| (h, rows.as_slice()))
+        self.log.as_deref().map(|rows| (&self.header, rows))
     }
     pub fn steps(&self) -> u32 {
         self.grid.revision().simulation
@@ -134,7 +135,7 @@ impl WorldSession {
         let accepted = self.grid.reset(index)?;
         self.failed = false;
         let step = self.steps();
-        if let Some((_, records)) = &mut self.log {
+        if let Some(records) = &mut self.log {
             records.push(WorldRecord::Reset {
                 step,
                 participant,
@@ -152,7 +153,7 @@ impl WorldSession {
         self.failed = true;
         self.grid.advance(batch.iter().map(StepInput::frame))?;
         self.failed = false;
-        if let Some((_, records)) = &mut self.log {
+        if let Some(records) = &mut self.log {
             records.push(WorldRecord::Step(batch));
         }
         Ok(self.grid.frames())
@@ -183,3 +184,37 @@ impl WorldSession {
 
 #[cfg(test)]
 mod m1_world;
+#[cfg(test)]
+mod m2_checkpoint;
+
+/// Opaque same-world checkpoint. Keep the optional log prefix so returning
+/// to a later sibling branch cannot splice together unrelated input logs.
+#[derive(Clone)]
+pub struct RaceCheckpoint {
+    grid: openkart_race_engine::GridCheckpoint,
+    header: Header,
+    inputs: InputQueue,
+    log: Option<Vec<WorldRecord>>,
+}
+impl WorldSession {
+    pub fn checkpoint(&self) -> Result<RaceCheckpoint, String> {
+        self.ready()?;
+        Ok(RaceCheckpoint {
+            grid: self.grid.checkpoint()?,
+            header: self.header.clone(),
+            inputs: self.inputs.clone(),
+            log: self.log.clone(),
+        })
+    }
+
+    pub fn restore(&mut self, saved: &RaceCheckpoint) -> Result<(), String> {
+        self.ready()?;
+        if self.header != saved.header || saved.inputs.roster() != self.roster() {
+            return Err("Checkpoint roster or configuration mismatch".into());
+        }
+        self.grid.restore(&saved.grid)?;
+        self.inputs.clone_from(&saved.inputs);
+        self.log.clone_from(&saved.log);
+        Ok(())
+    }
+}

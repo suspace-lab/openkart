@@ -5,10 +5,32 @@ use kart::substep;
 type Result<T> = std::result::Result<T, &'static str>;
 
 #[derive(Clone)]
-pub(crate) struct DrivingCheckpoint {
+pub(crate) struct VehicleCheckpoint {
     kart: kart::practice::Checkpoint,
     step: substep::practice::Checkpoint,
+}
+#[derive(Clone)]
+pub(crate) struct DrivingCheckpoint {
+    vehicle: VehicleCheckpoint,
     track: track::practice::Checkpoint,
+}
+
+impl VehicleCheckpoint {
+    #[cfg(feature = "app-world")]
+    pub(crate) fn capture(kart: &kart::Kart, step: &substep::Step) -> Result<Self> {
+        Ok(Self {
+            kart: kart::practice::capture(kart),
+            step: substep::practice::capture(step)?,
+        })
+    }
+    #[cfg(feature = "app-world")]
+    pub(crate) fn validate(&self, step: &substep::Step) -> Result<()> {
+        substep::practice::validate(step, &self.step)
+    }
+    pub(crate) fn restore(&self, kart: &mut kart::Kart, step: &mut substep::Step) {
+        kart::practice::restore(kart, &self.kart);
+        substep::practice::restore(step, &self.step);
+    }
 }
 
 impl DrivingCheckpoint {
@@ -20,8 +42,7 @@ impl DrivingCheckpoint {
         actor: u32,
     ) -> Result<Self> {
         Ok(Self {
-            kart: kart::practice::capture(kart),
-            step: substep::practice::capture(step)?,
+            vehicle: VehicleCheckpoint::capture(kart, step)?,
             track: track::practice::capture(track, actor)?,
         })
     }
@@ -33,8 +54,10 @@ impl DrivingCheckpoint {
         actor: u32,
     ) -> Result<Self> {
         Ok(Self {
-            kart: kart::practice::capture(kart),
-            step: substep::practice::capture_owned(step)?,
+            vehicle: VehicleCheckpoint {
+                kart: kart::practice::capture(kart),
+                step: substep::practice::capture_owned(step)?,
+            },
             track: track::practice::capture(track, actor)?,
         })
     }
@@ -46,13 +69,13 @@ impl DrivingCheckpoint {
         moving_count: usize,
         obstacles: usize,
     ) -> Result<()> {
-        substep::practice::validate_owned(step, &self.step, moving_count, obstacles)?;
+        substep::practice::validate_owned(step, &self.vehicle.step, moving_count, obstacles)?;
         track::practice::validate(track, &self.track)
     }
 
     #[cfg(feature = "app-world")]
     pub(crate) fn validate(&self, step: &substep::Step, track: &track::World) -> Result<()> {
-        substep::practice::validate(step, &self.step)?;
+        self.vehicle.validate(step)?;
         track::practice::validate(track, &self.track)
     }
 
@@ -62,12 +85,13 @@ impl DrivingCheckpoint {
         step: &mut substep::Step,
         track: &mut track::World,
     ) {
-        kart::practice::restore(kart, &self.kart);
-        substep::practice::restore(step, &self.step);
+        self.vehicle.restore(kart, step);
         track::practice::restore(track, &self.track);
     }
 
     pub(crate) fn retained_bytes(&self) -> usize {
-        self.kart.retained_bytes() + self.step.retained_bytes() + self.track.retained_bytes()
+        self.vehicle.kart.retained_bytes()
+            + self.vehicle.step.retained_bytes()
+            + self.track.retained_bytes()
     }
 }

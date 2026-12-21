@@ -33,6 +33,21 @@ impl Checkpoint {
             + self.maps.capacity() * std::mem::size_of::<(MapState, [f64; 32])>()
     }
 }
+#[cfg(feature = "app-world")]
+pub(crate) fn grid_routes(w: &World, count: usize) -> Result<Vec<ActorRouteState>> {
+    eligible(w, count - 1)?;
+    if !w.maps.is_empty() {
+        return Err("Grid checkpoints exclude map items");
+    }
+    Ok((1..count).map(|actor| *w.actors.read(actor)).collect())
+}
+#[cfg(feature = "app-world")]
+pub(crate) fn restore_peers(w: &mut World, routes: &[ActorRouteState]) {
+    for (i, route) in routes.iter().enumerate() {
+        *w.actors.write(i + 1) = *route;
+    }
+}
+
 pub(crate) fn capture(w: &World, actor: u32) -> Result<Checkpoint> {
     let actor = actor as usize;
     eligible(w, actor)?;
