@@ -271,11 +271,8 @@ impl ObservationParams<'_, '_> {
             .revision(session, race)
             .map_err(error)?
             .generation;
-        {
-            let pending = self.deliveries.0.entry((session, race)).or_default();
-            pending.rebase(current_generation);
-            pending.stage(&observation.effects, Vec::new());
-        }
+        self.deliveries
+            .stage(session, race, current_generation, &observation.effects);
         let cfg = self
             .bindings
             .0
@@ -288,16 +285,9 @@ impl ObservationParams<'_, '_> {
         }
         let expired = self.actors.take_expired(session, race)?;
         let warp_active = self.actors.warp_active_or_pending(session, race);
-        let pending = self.deliveries.0.entry((session, race)).or_default();
-        pending.stage(&[], expired);
-        pending.route(|rows, expired| {
-            let triggers = rows
-                .iter()
-                .filter(|row| row[0] == 5.)
-                .map(|row| (core::number_word(row[2]), row[1]))
-                .collect::<Vec<_>>();
-            self.effects.event_driver_frame(session, &triggers, expired)
-        })?;
+        let pending = self
+            .deliveries
+            .route(session, race, expired, &mut self.effects)?;
         let expired_events = pending.expired().collect::<Vec<_>>();
         let event_rows = pending.effects().collect::<Vec<_>>();
         let physics = self.physics.read().map_err(error)?;
@@ -450,9 +440,7 @@ impl ObservationParams<'_, '_> {
     }
     fn seal_delivery(&mut self, session: u32, race: u32) -> Result<(), RuntimeError> {
         let revision = self.frames.revision(session, race).map_err(error)?;
-        if let Some(pending) = self.deliveries.0.get_mut(&(session, race)) {
-            pending.seal([revision.generation, revision.simulation]);
-        }
+        self.deliveries.seal(session, race, revision);
         Ok(())
     }
     fn project_impl(
@@ -468,14 +456,13 @@ impl ObservationParams<'_, '_> {
             return Err(error("Stale simulation session"));
         }
         if mode == Projection::Delivery {
-            let pending = self.deliveries.0.entry((session, race)).or_default();
-            pending.rebase(
-                self.frames
-                    .revision(session, race)
-                    .map_err(error)?
-                    .generation,
-            );
-            pending.stage(&observation.effects, Vec::new());
+            let generation = self
+                .frames
+                .revision(session, race)
+                .map_err(error)?
+                .generation;
+            self.deliveries
+                .stage(session, race, generation, &observation.effects);
         }
         let read_only = mode == Projection::Compatibility;
         // Borrow authoritative columns while building owned output; no full
@@ -489,23 +476,18 @@ impl ObservationParams<'_, '_> {
             .0
             .get(&(session, race))
             .ok_or_else(|| error("Native observation bindings missing"))?;
-        let pending = self.deliveries.0.entry((session, race)).or_default();
-        if mode == Projection::Delivery {
-            pending.stage(&[], self.actors.take_expired(session, race)?);
-            pending.route(|rows, expired| {
-                let triggers = rows
-                    .iter()
-                    .filter(|row| row[0] == 5.)
-                    .map(|row| (core::number_word(row[2]), row[1]))
-                    .collect::<Vec<_>>();
-                self.effects.event_driver_frame(session, &triggers, expired)
-            })?;
-        }
-        let expired_events = if mode == Projection::Delivery {
-            pending.expired().collect::<Vec<_>>()
+        let pending = if mode == Projection::Delivery {
+            let expired = self.actors.take_expired(session, race)?;
+            Some(
+                self.deliveries
+                    .route(session, race, expired, &mut self.effects)?,
+            )
         } else {
-            Vec::new()
+            None
         };
+        let expired_events = pending
+            .map(|p| p.expired().collect::<Vec<_>>())
+            .unwrap_or_default();
         let n = |slot: usize| a[32 + slot];
         let flag = |slot: usize| flags[slot] != 0;
         let io = &observation.io[..];
@@ -554,7 +536,7 @@ impl ObservationParams<'_, '_> {
         }
         let mut effects = vec![];
         let mut map_effects = vec![];
-        let event_rows = if mode == Projection::Delivery {
+        let event_rows = if let Some(pending) = pending {
             pending.effects().collect::<Vec<_>>()
         } else if mode == Projection::Compatibility {
             observation.effects.iter().map(|row| (row, false)).collect()
@@ -719,9 +701,7 @@ pub(crate) fn seal_delivery(
 ) -> Result<(), RuntimeError> {
     let revision = crate::engine_frame::revision(world, session, race)?;
     if let Some(mut deliveries) = world.get_resource_mut::<Deliveries>() {
-        if let Some(pending) = deliveries.0.get_mut(&(session, race)) {
-            pending.seal([revision.generation, revision.simulation]);
-        }
+        deliveries.seal(session, race, revision);
     }
     Ok(())
 }

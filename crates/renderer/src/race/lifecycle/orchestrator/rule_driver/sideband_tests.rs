@@ -759,3 +759,28 @@ fn multiplayer_sideband_emits_exact_payload_for_actions_result_mode_and_reset() 
     );
     let _ = first;
 }
+
+#[test]
+fn failed_view_preserves_committed_frame_and_single_delivery_ack() {
+    use crate::{engine_frame, engine_schedule, race_frame};
+    let _guard = race_frame::test_probe::exclusive();
+    let (mut world, race, ..) =
+        rule_fixture("license-lifecycle", r#"{"examId":"00","timeLimit":600000}"#);
+    rule_frame(&mut world, race, 1, 1016.);
+    let rev = engine_frame::revision(&world, 7, race).unwrap();
+    world.init_resource::<crate::views::Handles>();
+    assert!(engine_schedule::prepare_view(&mut world, 1, 0., &[]).is_err());
+    assert!(engine_frame::advance_binary(&mut world, 7, race, 1, &[1016., 0., 0.]).is_err());
+    assert_eq!(engine_frame::revision(&world, 7, race).unwrap(), rev);
+    for expected in [true, false] {
+        assert_eq!(
+            race_frame::acknowledge(&mut world, 7, race, rev.generation, rev.simulation, true),
+            expected
+        );
+    }
+    engine_frame::present(&mut world, 7, race, rev).unwrap();
+    assert!(engine_frame::present(&mut world, 7, race, rev).is_err());
+    let stats: Value = serde_json::from_str(&engine_schedule::stats(&world)).unwrap();
+    assert_eq!(stats["simulationRequests"], 1);
+    assert_eq!(stats["completedSimulation"], 1);
+}
