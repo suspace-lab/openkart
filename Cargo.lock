@@ -3331,6 +3331,7 @@ dependencies = [
  "lewton",
  "openkart-archive",
  "openkart-native-ui",
+ "openkart-race-core",
  "openkart-race-engine",
  "openkart-race-hud",
  "openkart-replay",

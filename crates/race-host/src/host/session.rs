@@ -1,6 +1,7 @@
 //! Thin shared race session driving `crates/race-engine`'s real
 //! `race/lifecycle/orchestrator` and binary hot-frame protocol over any
 //! `RaceEngine` (`BevyRenderer` or `HeadlessRaceHost`).
+pub mod inputs;
 use crate::host::engine::RaceEngine;
 use crate::host::AudioFrame;
 

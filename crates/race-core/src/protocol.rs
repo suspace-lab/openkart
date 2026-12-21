@@ -3,7 +3,65 @@
 use openkart_simulation::race_driver::{DriverFrame, DriverObservation};
 
 pub use openkart_rules::input_edge::InputEdge;
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct RaceId(pub u64);
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ParticipantId(pub u64);
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct VehicleId(pub u64);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Entry {
+    pub participant: ParticipantId,
+    pub vehicle: VehicleId,
+    pub slot: u8,
+}
+
+/// Immutable starting order. Actor indices and ECS handles never identify a racer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Roster {
+    race: RaceId,
+    entries: Vec<Entry>,
+}
+
+impl Roster {
+    pub fn new(race: RaceId, mut entries: Vec<Entry>) -> Result<Self, &'static str> {
+        if entries.is_empty() || entries.len() > 8 {
+            return Err("Expected one to eight racers");
+        }
+        entries.sort_unstable_by_key(|entry| entry.slot);
+        for (i, entry) in entries.iter().enumerate() {
+            if entries[..i].iter().any(|prior| {
+                prior.slot == entry.slot
+                    || prior.participant == entry.participant
+                    || prior.vehicle == entry.vehicle
+            }) {
+                return Err("Duplicate participant, vehicle or grid slot");
+            }
+        }
+        Ok(Self { race, entries })
+    }
+
+    pub fn race(&self) -> RaceId {
+        self.race
+    }
+
+    pub fn entries(&self) -> &[Entry] {
+        &self.entries
+    }
+
+    pub fn index(&self, race: RaceId, participant: ParticipantId) -> Result<usize, &'static str> {
+        if self.race != race {
+            return Err("Wrong race");
+        }
+        self.entries
+            .iter()
+            .position(|entry| entry.participant == participant)
+            .ok_or("Unknown participant")
+    }
+}
+
+#[derive(Clone, Debug)]
 pub struct InputFrame {
     pub now: f64,
     pub cancel: bool,
