@@ -121,6 +121,9 @@ fn preview_and_viewer_discovery_match_session_requirements() {
         .any(|a| a["name"] == "--screenshot"));
     assert_eq!(leaf["preview"]["schema"], "openkart.preview/1");
     assert_eq!(leaf["eventStream"]["schema"], "openkart.session/1");
+    assert_eq!(leaf["eventStream"]["driveSchema"], "openkart.drive/1");
+    assert_eq!(leaf["eventStream"]["defaultScope"], "drive");
+    assert_eq!(leaf["hosted"]["stability"], "experimental");
     assert_eq!(leaf["preview"]["frameBytes"], 64);
     assert_eq!(leaf["preview"]["releaseBytes"], 24);
     assert_eq!(leaf["preview"]["slots"], 3);
@@ -319,7 +322,11 @@ fn reject_invalid_subscriptions_and_channel_dependencies_before_loading() {
         assert!(r.status.success());
         let v: serde_json::Value = serde_json::from_slice(&r.stdout).unwrap();
         assert_eq!(v["schema"], schema);
-        assert!(v["stability"].is_string());
+        let expected = match topic {
+            "hud" | "edges" => "stable",
+            _ => "experimental",
+        };
+        assert_eq!(v["stability"], expected, "{schema}");
     }
 }
 

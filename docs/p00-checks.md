@@ -1,5 +1,7 @@
 # Downstream compatibility checks
 
+[Public interfaces and migration rules](public-api.md) · [简体中文](public-api.zh-CN.md)
+
 Check each CPU package separately before Cargo combines desktop features.
 [CI](../.github/workflows/ci.yml) checks normal and build dependencies for
 desktop adapters, rendering, windows and audio, then runs the CPU library tests.
@@ -18,144 +20,35 @@ and pack tests and [desktop timing](desktop-timing.md) for performance checks.
 
 ## External callers
 
-Use an independent caller outside the workspace. Keep that caller and the
-baseline header unchanged across migrations. Run against a fixed checkout
-path or change only the dependency paths below. Save the lockfile and use
-the same compiler, target, profile, local pack and selectors for both runs.
-Keep paths, selectors and traces local.
+Run [the Linux downstream check](../tools/compat/check.sh) from the repository
+root with Cargo, Python 3 and a C11 compiler. CI runs the same command without a pack.
+It builds the CPU shared library in isolation, links a [C caller](../tools/compat/client.c)
+and builds a [Rust caller](../tools/compat/client.rs) in a separate Cargo package
+using the workspace lockfile as a starting point. The caller depends only on
+the three legacy package names. Keep the caller fixed across migrations.
 
-### Rust caller
-
-Create a temporary project with the following Cargo.toml. Replace /path/to/openkart
-with the absolute repository path. Copy the repository Cargo.lock as a starting
-point and allow Cargo to add the external package on its first build.
-
-```toml
-[package]
-name = "p00-client"
-version = "0.0.0"
-edition = "2021"
-
-[dependencies]
-openkart-runtime = { path = "/path/to/openkart/crates/runtime" }
-openkart-rl = { path = "/path/to/openkart/crates/rl" }
-openkart-renderer = { path = "/path/to/openkart/crates/renderer" }
-
-[profile.dev]
-debug = 0
+```sh
+bash tools/compat/check.sh
 ```
 
-Save the following as src/main.rs. It uses the CN region. Set PACK to a local
-Data directory, KART and RIDER to exact IDs, and TRACK to a known track ID.
-Set SCENE to static or dynamic according to the expected snapshot behavior.
-Use one track of each kind. Do not silently switch tracks after a failure.
-
-```rust
-use openkart_renderer::HeadlessRaceHost;
-use openkart_runtime::{
-    action, HeadlessSession, InputEdge, NativeSession, PreparedRace, RaceOptions, Region,
-};
-use std::env;
-
-fn main() -> Result<(), String> {
-    let data = env::var("PACK").unwrap();
-    let mut race: openkart_rl::PreparedRace = PreparedRace::load(
-        data.as_ref(),
-        &env::var("TRACK").unwrap(),
-        &env::var("KART").unwrap(),
-        &env::var("RIDER").unwrap(),
-        RaceOptions::new(1),
-        Region::Cn,
-    )?;
-    let mut train = race.rollout()?;
-    match (env::var("SCENE").unwrap().as_str(), train.snapshot()) {
-        ("static", Ok(_)) => (),
-        ("dynamic", Err(e)) if e == "Dynamic scenes cannot be checkpointed" => (),
-        _ => return Err("unexpected snapshot behavior".into()),
-    }
-    let mut ordinary: HeadlessSession = race.session()?;
-    let full: &mut NativeSession<HeadlessRaceHost> = &mut ordinary;
-    let go = [InputEdge {
-        action: action::FORWARD,
-        down: true,
-    }];
-    for tick in 0..=500 {
-        let edges: &[InputEdge] = if tick == 1 { &go } else { &[] };
-        let t = f64::from(tick * openkart_rl::TICK_MS);
-        let f = full.advance(t, edges)?;
-        let r: &openkart_renderer::RolloutFrame = train.advance(t, edges)?;
-        let _: &openkart_runtime::RolloutFrame = r;
-        let sample = (
-            f.position.map(f64::to_bits),
-            f.velocity.map(f64::to_bits),
-            f.elapsed_ms.to_bits(),
-            f.phase,
-            f.lap,
-            f.section,
-        );
-        assert_eq!(
-            sample,
-            (
-                r.position.map(f64::to_bits),
-                r.velocity.map(f64::to_bits),
-                r.elapsed_ms.to_bits(),
-                r.phase,
-                r.lap,
-                r.section
-            ),
-            "tick {tick}"
-        );
-        println!("{tick} {sample:?}");
-    }
-    full.end();
-    Ok(())
-}
-```
-
-Run once per track per revision from the caller directory. After the migration
-let Cargo refresh local package entries if needed and review the lockfile diff
-for unrelated version changes. Retain the original outputs in separate files.
+For a race comparison, set PACK to a local CN Data directory, KART and RIDER
+to exact IDs and TRACK to a known track ID. Set SCENE to static or dynamic.
+Use one track of each kind. Run the following on both revisions, keeping the
+same caller, compiler, pack and settings. Save traces outside the repository.
 
 ```sh
 # Baseline
-cargo run --quiet > "before-$SCENE.txt" && test "$(wc -l < "before-$SCENE.txt")" -eq 501
+bash tools/compat/check.sh --race > "before-$SCENE.txt" && test "$(wc -l < "before-$SCENE.txt")" -eq 501
 # Candidate
-cargo run --quiet > "after-$SCENE.txt" && cmp "before-$SCENE.txt" "after-$SCENE.txt"
+bash tools/compat/check.sh --race > "after-$SCENE.txt" && cmp "before-$SCENE.txt" "after-$SCENE.txt"
 ```
 
-The assertions compare the ordinary headless path to training in the same
-build. Comparing the files also detects a regression shared by both paths.
-The sample covers zero time and 500 ticks. Use the pack suite for full races,
-checkpoint restoration and additional fields.
-
-### Linux C caller
-
-Save the original crates/rl-ffi/openkart_rl.h beside this client.c before
-changing the library. This checks operation numbers, link symbols and failure
-handling without a pack. The Python suite exercises successful calls with data.
-
-```c
-#include "openkart_rl.h"
-#include <string.h>
-#include <assert.h>
-int main(void) {
-  _Static_assert(OKRL_RESET==0 && OKRL_STEP==1 && OKRL_RESET_AT==2 && OKRL_SAVE==3 && OKRL_RESTORE==4 && OKRL_LAST==5,"operations");
-  assert(strstr(okrl_v1_describe(),"rawWidths"));
-  assert(okrl_v1_create("{}")==0);
-  assert(okrl_v1_error() && *okrl_v1_error());
-  assert(!okrl_v1_call(0,OKRL_RESET,0,NULL,0,NULL,0));
-  assert(!okrl_v1_drop(0));
-}
-```
-
-Set LIBDIR to the absolute directory containing the candidate shared library.
-Compile from the directory containing client.c and the original header.
-
-```sh
-cc -std=c11 -Wall -Werror client.c -L"$LIBDIR" -Wl,-rpath,"$LIBDIR" -lopenkart_rl_ffi -o client
-./client
-nm -D --defined-only "$LIBDIR/libopenkart_rl_ffi.so" | grep ' okrl_v1_'
-```
+The Rust caller checks snapshot availability and compares published and
+rollout frames at zero time and for 500 ticks. Comparing files also catches
+changes shared by both paths. The C caller pins v1 declarations, operation
+numbers and invalid-call handling. For a release, also compile it against the
+previous release header with the candidate library. Use the Python and pack
+suites below for successful calls and full races.
 
 ## CPU scene compatibility
 
@@ -187,6 +80,8 @@ cargo test --locked -p openkart-race-core --lib
 cargo test --locked -p openkart-race-core --doc
 cargo test --locked -p openkart-race-engine --features desktop --lib
 cargo test --locked -p openkart-race-host -p openkart-rl -p openkart-rl-ffi --features openkart-race-host/desktop --lib
+cargo test --locked -p openkart-runtime --no-default-features --test public_types
+cargo test --locked -p openkart-rl --test public_api
 cargo test --locked -p openkart-cli --test skills --test machine --test session
 cargo test --locked -p openkart-cli --test session -- --ignored
 cargo test --locked -p openkart-rl --test pack -- --ignored --test-threads=1

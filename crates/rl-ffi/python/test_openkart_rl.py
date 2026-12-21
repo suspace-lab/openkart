@@ -14,6 +14,13 @@ CONFIG = dict(data=DATA, region="cn", track="village_R01", kart="dragonSaberX",
 class Contract(unittest.TestCase):
     def test_loaded_capabilities(self):
         caps = describe()
+        self.assertEqual(caps["abi"], "okrl_v1")
+        self.assertEqual(caps["driveSchema"], "openkart.drive/1")
+        self.assertEqual(caps["tickMs"], 16)
+        self.assertIs(caps["threadAffine"], True)
+        self.assertEqual(caps["actionBits"], [
+            "forward", "brake", "left", "right", "drift", "boost", "instantBoost", "swap",
+        ])
         self.assertEqual(caps["era"]["default"], "auto")
         self.assertEqual(caps["era"]["autoBySpeed"]["standard"], "modern")
         self.assertTrue({"peak", "modern", "origin"} <= set(caps["era"]["enum"]))

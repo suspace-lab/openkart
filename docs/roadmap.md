@@ -13,7 +13,7 @@ and interfaces for external programs.
 - The workspace provides a desktop runner, native rendering and audio, headless
   execution, and training interfaces.
 - External programs can use the CLI, local session protocol, Rust APIs, C ABI,
-  and Python bindings.
+  and Python bindings. See [supported interfaces](public-api.md).
 - Specify the local `Data` directory with `--client`; see the
   [README](../README.md).
 
@@ -31,4 +31,5 @@ and interfaces for external programs.
 Desktop, headless and training sessions use the same race progression. Training
 and FFI builds omit desktop dependencies. Changes to public interfaces should
 preserve supported calls, data layouts and existing configuration, profile,
-recording and replay formats. See the [compatibility checks](p00-checks.md).
+recording and replay formats. See [interface compatibility](public-api.md) and
+the [compatibility checks](p00-checks.md).

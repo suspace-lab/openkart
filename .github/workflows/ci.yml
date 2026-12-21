@@ -44,7 +44,12 @@ jobs:
             fi
           done
           cargo build --locked -p openkart-rl -p openkart-rl-ffi
+          cargo test --locked -p openkart-rl --test public_api
           cargo test --locked -p openkart-race-core -p openkart-race-engine -p openkart-race-host -p openkart-rl -p openkart-rl-ffi --lib
+
+      - name: Check independent Rust and C v1 callers
+        if: runner.os == 'Linux'
+        run: bash tools/compat/check.sh
 
       - name: Build asset-free preview producer
         run: cargo build --locked -p openkart-renderer --example preview_pattern

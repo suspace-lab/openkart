@@ -82,6 +82,7 @@ controls. See [speed defaults, records and advanced comparisons](docs/driving-er
 Developer and technical reference:
 
 - [Project scope and priorities](docs/roadmap.md)
+- [Public interfaces and compatibility](docs/public-api.md)
 - [Architecture](docs/architecture.md): crate layering and the native wgpu
   rendering pipeline.
 - [Local race events, control and input](docs/session.md) and [GPU preview](docs/preview.md) for launchers and dashboards.
