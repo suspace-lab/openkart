@@ -1,6 +1,6 @@
 //! Owned semantic and compatibility observations, projected in the Main World.
 use crate::race_protocol::FrameResult;
-use crate::RuntimeError;
+use crate::{RuntimeError, RuntimeErrorExt};
 use bevy::ecs::system::{SystemParam, SystemState};
 use bevy::prelude::*;
 use core::Kernel;

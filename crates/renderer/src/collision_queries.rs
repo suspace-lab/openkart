@@ -1,6 +1,7 @@
 //! Stateless compatibility queries reuse the native kart solver and OBB policy.
 use crate::race_ai::{f, V};
 use crate::scenario_ai::PairBody;
+use crate::RuntimeErrorExt;
 use serde::Deserialize;
 use serde_json::{json, Value};
 #[derive(Deserialize)]

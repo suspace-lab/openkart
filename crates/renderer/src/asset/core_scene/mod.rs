@@ -47,7 +47,7 @@ pub fn clear(world: &mut World, session: u32) {
     bank::drain_retired(world);
 }
 use crate::asset_resources::{AssetGraph, ResourceAsset};
-use crate::RuntimeError;
+use crate::{RuntimeError, RuntimeErrorExt};
 use bevy::prelude::*;
 pub(crate) use envelope::run as envelope;
 use openkart_resources::asset_graph::{

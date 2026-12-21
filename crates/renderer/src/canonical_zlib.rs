@@ -1,5 +1,5 @@
 //! Canonical KSV compression, one bounded call in the existing native module.
-use crate::RuntimeError;
+use crate::{RuntimeError, RuntimeErrorExt};
 use std::{
     alloc::{alloc_zeroed, dealloc, Layout},
     ffi::c_void,

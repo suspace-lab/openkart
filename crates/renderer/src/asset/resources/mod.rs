@@ -4,7 +4,7 @@
 #[cfg(test)]
 mod lease_tests;
 
-use crate::RuntimeError;
+use crate::{RuntimeError, RuntimeErrorExt};
 use serde_json::{json, Value};
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;

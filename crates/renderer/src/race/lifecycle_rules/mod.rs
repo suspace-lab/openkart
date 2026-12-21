@@ -3,7 +3,7 @@
 mod story;
 use crate::license_targets::TargetFlags;
 use crate::race_modes::{Lesson, LessonAction, LessonObservation};
-use crate::RuntimeError;
+use crate::{RuntimeError, RuntimeErrorExt};
 use bevy::prelude::*;
 pub(crate) use openkart_rules::lifecycle_rules::challenger::{
     Challenger, ChallengerSample, ChallengerSnapshot, PursuitFrame,

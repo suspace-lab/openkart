@@ -4,6 +4,7 @@ members = [
     "crates/archive",
     "crates/cli",
     "crates/native-ui",
+    "crates/race-core",
     "crates/race-hud",
     "crates/renderer",
     "crates/replay",

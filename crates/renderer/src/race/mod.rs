@@ -20,7 +20,7 @@ pub(crate) mod multiplayer;
 pub(crate) mod physics_observation;
 pub(crate) mod practice_view;
 pub(crate) mod process_fx;
-pub(crate) mod protocol;
+pub(crate) use openkart_race_core::protocol;
 pub(crate) mod recording;
 pub(crate) mod sample;
 #[cfg(test)]

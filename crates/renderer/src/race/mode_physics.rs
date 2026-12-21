@@ -1,5 +1,5 @@
 //! Remaining existing mode state and pure policy mathematics. No host objects.
-use crate::RuntimeError;
+use crate::{RuntimeError, RuntimeErrorExt};
 use openkart_rules::wire::{boolean_or_false, number_or_zero, text_or_empty};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};

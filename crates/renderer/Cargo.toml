@@ -36,6 +36,7 @@ serde_json = { workspace = true }
 naga = { workspace = true }
 openkart-archive = { path = "../archive" }
 openkart-resources = { path = "../resources" }
+openkart-race-core = { path = "../race-core" }
 openkart-race-hud = { path = "../race-hud" }
 openkart-native-ui = { path = "../native-ui" }
 openkart-rules = { path = "../rules" }

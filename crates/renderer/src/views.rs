@@ -1,5 +1,5 @@
 //! Main World owns legacy mesh handles, scoped actors and views.
-use crate::RuntimeError;
+use crate::{RuntimeError, RuntimeErrorExt};
 use bevy::prelude::*;
 use std::collections::{BTreeMap, HashSet};
 

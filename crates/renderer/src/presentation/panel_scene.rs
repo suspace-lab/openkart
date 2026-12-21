@@ -1,5 +1,5 @@
 //! Play1S state and camera; the existing M2 scene and Port consume every frame.
-use crate::RuntimeError;
+use crate::{RuntimeError, RuntimeErrorExt};
 use crate::{actor_math::f, world_scene};
 use bevy::prelude::*;
 use openkart_simulation::app_runtime as core;

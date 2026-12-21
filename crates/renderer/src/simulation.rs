@@ -1,6 +1,6 @@
 //! The same numerical crate runs inside this App's Main World, not another host.
 mod view;
-use crate::RuntimeError;
+use crate::{RuntimeError, RuntimeErrorExt};
 use bevy::prelude::*;
 use openkart_simulation::app_runtime as core;
 pub use view::*;

@@ -48,7 +48,7 @@ pub(crate) use vehicle_fx as vehicle_owner;
 pub use vehicle_owner::vehicle_sources;
 pub(crate) use vehicle_owner::VehiclePreparation;
 pub(crate) mod preparation;
-use crate::RuntimeError;
+use crate::{RuntimeError, RuntimeErrorExt};
 use crate::{simulation, view_frame::ViewCamera, views, world_animation::Controller};
 use bevy::prelude::*;
 use openkart_simulation::app_runtime as core;

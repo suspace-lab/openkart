@@ -1,6 +1,6 @@
 //! Host-requested ECS phases. These schedules never attach simulation to the
 //! renderer's App.update/FixedUpdate, recovery warmup or an observation read.
-use crate::RuntimeError;
+use crate::{RuntimeError, RuntimeErrorExt};
 use bevy::prelude::*;
 
 mod driving;

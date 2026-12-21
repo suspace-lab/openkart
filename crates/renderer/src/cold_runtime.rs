@@ -1,6 +1,6 @@
 //! Lazy CPU ownership before graphics initialization. The renderer takes this
 //! exact App (including entity IDs and Resources); no state is copied/mirrored.
-use crate::RuntimeError;
+use crate::{RuntimeError, RuntimeErrorExt};
 use bevy::prelude::*;
 use std::cell::RefCell;
 

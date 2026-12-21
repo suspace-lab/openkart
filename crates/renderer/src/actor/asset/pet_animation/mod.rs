@@ -6,7 +6,7 @@ use crate::{
     actor_animation::Track,
     actor_math::{self, f, Pose, Reader, M},
     asset_resources::{asset_graph, AssetGraph},
-    RuntimeError,
+    RuntimeError, RuntimeErrorExt,
 };
 use openkart_resources::asset_graph::ModelAnimationRef;
 use std::{

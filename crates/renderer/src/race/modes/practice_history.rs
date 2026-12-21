@@ -1,5 +1,5 @@
 //! Original bounded practice timeline. host retains only snapshot capabilities.
-use crate::RuntimeError;
+use crate::{RuntimeError, RuntimeErrorExt};
 use serde_json::{json, Value};
 pub struct History {
     times: [Option<f64>; 500],

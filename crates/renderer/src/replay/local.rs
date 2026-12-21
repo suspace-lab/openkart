@@ -1,7 +1,7 @@
 //! Network semantic extraction from the existing same-App Driver; no DTO writeback.
 use super::codec::MotionCollision;
 use crate::actor_math::f;
-use crate::RuntimeError;
+use crate::{RuntimeError, RuntimeErrorExt};
 use bevy::prelude::*;
 use openkart_simulation::{app_runtime::Result, kart_basis, race_driver::Driver};
 use serde::Serialize;

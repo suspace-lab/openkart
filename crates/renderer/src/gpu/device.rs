@@ -3,7 +3,7 @@
 //! Backend adapters supply a configured surface and device. The renderer
 //! installs those objects into its existing RenderApp and owns GPU publication
 //! and the device generation.
-use crate::RuntimeError;
+use crate::{RuntimeError, RuntimeErrorExt};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc, Mutex,

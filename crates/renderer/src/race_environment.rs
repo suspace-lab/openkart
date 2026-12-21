@@ -1,6 +1,7 @@
 //! Shared live/replay track presentation resource and view assembly.
 use crate::{
     process_fx, race_vehicle, resources::ResourceAsset, world_scene, BevyRenderer, RuntimeError,
+    RuntimeErrorExt,
 };
 use openkart_resources::{image_codecs, track_config};
 use serde::Serialize;

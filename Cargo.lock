@@ -3265,6 +3265,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "openkart-race-core"
+version = "5.1.1"
+dependencies = [
+ "bevy_ecs",
+ "openkart-rules",
+ "openkart-simulation",
+ "serde",
+ "smallvec",
+]
+
+[[package]]
 name = "openkart-race-hud"
 version = "5.1.1"
 dependencies = [
@@ -3292,6 +3303,7 @@ dependencies = [
  "naga",
  "openkart-archive",
  "openkart-native-ui",
+ "openkart-race-core",
  "openkart-race-hud",
  "openkart-replay",
  "openkart-resources",

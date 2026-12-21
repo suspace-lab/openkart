@@ -1,5 +1,5 @@
 //! Select authored cameras and attach them to the resident race view.
-use crate::{resources::ResourceAsset, world_scene, BevyRenderer, RuntimeError};
+use crate::{resources::ResourceAsset, world_scene, BevyRenderer, RuntimeError, RuntimeErrorExt};
 use openkart_resources::track_config;
 use openkart_simulation::app_runtime as core;
 use serde_json::{json, Value};

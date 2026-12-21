@@ -1,0 +1,18 @@
+[package]
+name = "openkart-race-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+description = "Shared race protocol, frame state and event delivery"
+
+[dependencies]
+bevy_ecs.workspace = true
+openkart-rules = { path = "../rules" }
+openkart-simulation = { path = "../simulation", features = ["app-world"] }
+serde.workspace = true
+smallvec = "1"
+
+[lints]
+workspace = true

@@ -2,7 +2,7 @@
 //! Three supplies capabilities on the compatibility path; resident actors call
 //! these same reducers directly with their owned matrices before rendering.
 use crate::process_fx::WeatherDraw;
-use crate::RuntimeError;
+use crate::{RuntimeError, RuntimeErrorExt};
 use openkart_simulation::app_runtime as core;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};

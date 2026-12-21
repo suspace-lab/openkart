@@ -5,6 +5,7 @@ use super::{
     local::KinematicPose,
     Answer,
 };
+use crate::RuntimeErrorExt;
 use bevy::prelude::*;
 use serde::Serialize;
 use serde_json::{json, value::RawValue, Value};

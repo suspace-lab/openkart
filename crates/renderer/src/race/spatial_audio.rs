@@ -1,6 +1,6 @@
 //! Ambient/dummy scheduling and spatial arithmetic in the renderer's App.
 //! host source nodes and onended callbacks are host capabilities only.
-use crate::RuntimeError;
+use crate::{RuntimeError, RuntimeErrorExt};
 use bevy::prelude::*;
 use serde::Deserialize;
 use std::collections::BTreeMap;

@@ -1,6 +1,6 @@
 //! Presentation of the main view. The inset has a separate time window and clip.
 use super::{FramePass, NormalRaceFrame};
-use crate::{race_lifecycle, BevyRenderer, RuntimeError};
+use crate::{race_lifecycle, BevyRenderer, RuntimeError, RuntimeErrorExt};
 use bevy::prelude::{Component, Entity, World};
 use openkart_race_hud::solo::HistoricalFrame;
 use serde::{Deserialize, Serialize};

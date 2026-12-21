@@ -1,6 +1,6 @@
 //! Ordered solid/panel quads. NativeUI remains the layout/font/hit-test owner.
 use crate::views::{Handles, View};
-use crate::RuntimeError;
+use crate::{RuntimeError, RuntimeErrorExt};
 use bevy::prelude::*;
 
 pub const STRIDE: usize = 13;

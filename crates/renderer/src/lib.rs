@@ -55,7 +55,8 @@ mod view_frame;
 mod views;
 mod world;
 
-pub use error::RuntimeError;
+pub use openkart_race_core::RuntimeError;
+use openkart_race_core::RuntimeErrorExt;
 
 /// Resource and animation handles used by the shared renderer.
 pub mod resources {

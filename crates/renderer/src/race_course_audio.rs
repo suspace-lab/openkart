@@ -1,6 +1,9 @@
 //! Course audio binds the admitted event driver and the shared spatial scheduler.
 //! Hosts resolve exact resource paths, decode clips and execute playback commands.
-use crate::{process_fx, race_lifecycle, spatial_audio, world_scene, BevyRenderer, RuntimeError};
+use crate::{
+    process_fx, race_lifecycle, spatial_audio, world_scene, BevyRenderer, RuntimeError,
+    RuntimeErrorExt,
+};
 use openkart_simulation::app_runtime::scenes;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;

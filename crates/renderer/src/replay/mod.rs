@@ -1,5 +1,5 @@
 //! Replay and network state shares the renderer App and its lifecycle.
-use crate::RuntimeError;
+use crate::{RuntimeError, RuntimeErrorExt};
 use bevy::ecs::{
     system::{SystemParam, SystemState},
     world::WorldId,

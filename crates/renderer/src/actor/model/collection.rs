@@ -1,6 +1,6 @@
 //! Collection body/rigid/socket publication, matching CharacterSocket's f32 sites.
 use crate::actor_math::{self as math, M};
-use crate::RuntimeError;
+use crate::{RuntimeError, RuntimeErrorExt};
 use serde_json::Value;
 #[derive(Clone)]
 pub struct Collection {

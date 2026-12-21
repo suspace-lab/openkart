@@ -1,6 +1,6 @@
 //! Original LteCoin slot12/slot13 in the existing Driver coordinator. No
 //! host collision/radius/clock/rotation computation remains in native mode.
-use crate::RuntimeError;
+use crate::{RuntimeError, RuntimeErrorExt};
 use bevy::prelude::*;
 use openkart_simulation::app_runtime as core;
 use openkart_simulation::race_driver::ScenePlacement;

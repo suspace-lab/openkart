@@ -1,6 +1,6 @@
 //! Cold resource and renderer bindings for a local race vehicle. Hosts resolve
 //! the ordered pack paths, supply bytes and map authored objects to actor nodes.
-use crate::{resources::ResourceAsset, world_scene, BevyRenderer, RuntimeError};
+use crate::{resources::ResourceAsset, world_scene, BevyRenderer, RuntimeError, RuntimeErrorExt};
 use openkart_resources::{image_codecs, resource_number, skid_metadata::actor_attachments};
 use openkart_simulation::app_runtime as core;
 use serde::{Deserialize, Serialize};

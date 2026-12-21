@@ -1,5 +1,5 @@
 //! HUD models borrow the admitted race session and the existing M2 consumer.
-use crate::RuntimeError;
+use crate::{RuntimeError, RuntimeErrorExt};
 use crate::{actor_camera as a, actor_math::f, world_scene};
 use bevy::prelude::*;
 use openkart_race_hud::minimap::{

@@ -2,7 +2,7 @@
 //! Inputs retain the original service-authority boundary; commands never invent
 //! inventory/results. Source semantics: engine/src/race/{warp,multiplayer-lifecycle,
 //! random-ability-runtime,magnet-runtime}, license/driving-lesson and maze/race.
-use crate::RuntimeError;
+use crate::{RuntimeError, RuntimeErrorExt};
 use bevy::prelude::*;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;

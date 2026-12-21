@@ -105,7 +105,7 @@ pub(super) fn update<T>(
     race: u32,
     project: impl FnOnce(&mut State, u32, u32, u32) -> T,
 ) -> Result<T, crate::RuntimeError> {
-    use crate::{engine_frame, race_lifecycle, RuntimeError};
+    use crate::{engine_frame, race_lifecycle, RuntimeError, RuntimeErrorExt};
     let entity = race_lifecycle::race_entity(world, session, race)
         .ok_or_else(|| RuntimeError::message("Foreign or stale ordinary menu owner"))?;
     let life = world

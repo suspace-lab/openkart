@@ -1,5 +1,7 @@
 //! Player-attached visual templates for admitted track event capabilities.
-use crate::{process_fx, resources::ResourceAsset, world_scene, BevyRenderer, RuntimeError};
+use crate::{
+    process_fx, resources::ResourceAsset, world_scene, BevyRenderer, RuntimeError, RuntimeErrorExt,
+};
 use serde::Deserialize;
 use serde_json::Value;
 

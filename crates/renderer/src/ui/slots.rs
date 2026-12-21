@@ -1,5 +1,5 @@
 //! Slot rules stay in ui_widgets; geometry is consumed by the tree, never host.
-use crate::RuntimeError;
+use crate::{RuntimeError, RuntimeErrorExt};
 use bevy::prelude::World;
 use openkart_native_ui::bindings::SlotBinding;
 

@@ -1,5 +1,5 @@
 //! Native audio input extraction. The host supplies source liveness.
-use crate::RuntimeError;
+use crate::{RuntimeError, RuntimeErrorExt};
 use bevy::prelude::*;
 use openkart_simulation::app_runtime as core;
 use serde::Deserialize;

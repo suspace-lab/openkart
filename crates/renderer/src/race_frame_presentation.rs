@@ -1,4 +1,5 @@
 //! Normal-race composition from the resident lifecycle and available encoders.
+use crate::RuntimeErrorExt;
 use crate::{race_lifecycle::INITIAL_EFFECTIVE_TIME_MS, BevyRenderer, RuntimeError};
 use openkart_race_hud::presentation::{
     native_ui_patch, HudPresentation, HudPresentationNodes, HudTiming, PauseMenuInput,

@@ -1,5 +1,6 @@
 //! Original 55-channel ReKart sequence clocks and transform state machine.
 //! Keys are decoded once from resident raw arenas; frame sampling never visits host.
+use crate::RuntimeErrorExt;
 use crate::{
     actor::animation_source::{animation_reference, ModelKeys},
     actor_math::f,

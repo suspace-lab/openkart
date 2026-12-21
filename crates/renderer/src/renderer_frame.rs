@@ -243,7 +243,7 @@ impl BevyRenderer {
                 surface.configure(device.wgpu_device(), &self.config);
                 self.surface_configurations += 1;
             }
-            Some(result.map_err(RuntimeError::surface)?)
+            Some(result.map_err(crate::error::surface)?)
         };
         #[cfg(not(target_arch = "wasm32"))]
         let acquired = output.as_ref().map(|_| std::time::Instant::now());

@@ -3,7 +3,7 @@ use crate::actor_camera::{
     add, basis, client, column, cross, dot, interpolate, qdot, quaternion, scale,
 };
 use crate::view_frame::ViewCamera;
-use crate::RuntimeError;
+use crate::{RuntimeError, RuntimeErrorExt};
 use bevy::ecs::system::{SystemParam, SystemState};
 use bevy::prelude::*;
 use core::Kernel;

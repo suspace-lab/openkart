@@ -1,6 +1,6 @@
 //! Original magnetic crosshair, beam and overlay Number arithmetic. Resource,
 //! visibility, model-controller and WebAudio callbacks stay at their old seams.
-use crate::RuntimeError;
+use crate::{RuntimeError, RuntimeErrorExt};
 use openkart_simulation::app_runtime as core;
 use serde::ser::SerializeMap;
 use serde::{Serialize, Serializer};

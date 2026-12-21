@@ -1,6 +1,6 @@
 //! NativeUI bindings are scoped to the existing race entity.
 use super::{FramePass, NormalRaceFrame};
-use crate::{engine_frame, race_lifecycle, RuntimeError};
+use crate::{engine_frame, race_lifecycle, RuntimeError, RuntimeErrorExt};
 use bevy::prelude::{Component, World};
 use openkart_race_hud::{
     commands::{dashboard_panel_draw, retained_paint, RetainedLayer, RetainedPaint, RewindOverviewDraw},

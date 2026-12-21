@@ -1,5 +1,5 @@
 //! Original TimeAttackLifecycle state machine, scoped to the existing App session.
-use crate::RuntimeError;
+use crate::{RuntimeError, RuntimeErrorExt};
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use openkart_race_hud::presentation::{CountdownDisplay, HudTiming};

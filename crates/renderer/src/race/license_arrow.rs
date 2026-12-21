@@ -1,5 +1,5 @@
 //! P872 ChallengeStage / ChallengeL1Stage guidance on the race clock.
-use crate::RuntimeError;
+use crate::{RuntimeError, RuntimeErrorExt};
 use bevy::math::{DMat3, DMat4, DQuat, DVec3};
 use openkart_simulation::app_runtime::route::{GuidanceGate, GuidanceRoute};
 use serde::Deserialize;

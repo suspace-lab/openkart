@@ -5,7 +5,6 @@ mod clip_source;
 mod mesh_wires;
 mod model_scene;
 pub(crate) mod pet_animation;
-use crate::RuntimeError;
 use crate::{
     actor_math::Reader,
     actor_model::Actor,
@@ -13,6 +12,7 @@ use crate::{
     asset_resources::{asset_graph, resource_number, AssetGraph},
     world_scene::{self, AssetAccess, ModelParts, ModelRead},
 };
+use crate::{RuntimeError, RuntimeErrorExt};
 use bevy::prelude::World;
 use clip_source::pack_clip;
 use mesh_wires::{authored_mesh, pack_outline_source, pack_skin_source};

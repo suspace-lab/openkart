@@ -1,6 +1,6 @@
 //! P872 authored ChallengeItem target selection, pose/quaternion and static
 //! route identity. Content/model bytes remain the existing resource catalog.
-use crate::RuntimeError;
+use crate::{RuntimeError, RuntimeErrorExt};
 use bevy::prelude::*;
 use openkart_rules::wire::{number_or_zero, text_or_empty};
 use serde_json::{json, Value};

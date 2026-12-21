@@ -1,7 +1,7 @@
 //! Ephemeral page presentation state, owned by the existing Main World.
 //! host calls carry input/time and consume snapshots; no simulation or score.
 use super::{alternating_frame, FLAG_COUNTDOWN_MS, FLAG_GRID_LEAD_MS};
-use crate::RuntimeError;
+use crate::{RuntimeError, RuntimeErrorExt};
 use bevy::prelude::*;
 use openkart_rules::flag_race::{hold_ms, regulation_clock, REGULATION_MS};
 use std::collections::BTreeMap;

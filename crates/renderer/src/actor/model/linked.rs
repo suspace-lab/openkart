@@ -1,4 +1,5 @@
 //! Original linked vehicle visibility/deadline owner (no host frame reducer).
+use crate::RuntimeErrorExt;
 use serde_json::Value;
 type R<T> = Result<T, String>;
 fn integer(v: &Value) -> R<f64> {

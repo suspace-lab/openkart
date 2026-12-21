@@ -1,6 +1,6 @@
 //! Read-only practice presentation from the resident Driver and lifecycle.
 //! No checkpoint, event acknowledgement, RNG draw or extra simulation tick.
-use crate::RuntimeError;
+use crate::{RuntimeError, RuntimeErrorExt};
 use bevy::prelude::*;
 use openkart_simulation::app_runtime as core;
 use openkart_simulation::app_runtime::Kernel;

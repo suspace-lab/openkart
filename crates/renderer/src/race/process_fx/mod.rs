@@ -15,7 +15,7 @@ pub use particle::SharedParticle;
 pub type SharedTail = std::sync::Arc<std::sync::Mutex<crate::lamp_fx::Tail>>;
 use openkart_race_hud::sine;
 pub(crate) mod weather;
-use crate::RuntimeError;
+use crate::{RuntimeError, RuntimeErrorExt};
 use bevy::prelude::*;
 use std::collections::BTreeMap;
 pub use weather::{Body, WeatherDraw, WeatherInput};

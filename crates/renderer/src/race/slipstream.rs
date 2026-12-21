@@ -3,7 +3,7 @@ use bevy::prelude::*;
 use openkart_simulation::peer_driving;
 use serde_json::{json, Value};
 
-use crate::RuntimeError;
+use crate::{RuntimeError, RuntimeErrorExt};
 use openkart_rules::wire::{boolean_or_false, number_or_zero, text_or_empty};
 fn f(v: f64) -> f64 {
     v as f32 as f64

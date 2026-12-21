@@ -1,6 +1,6 @@
 //! Same-World NativeUI HUD bindings: speedometer text/needle and MQ gauge
 //! directly consume `physics_observation::hud(world)` without host round-tripping.
-use crate::RuntimeError;
+use crate::{RuntimeError, RuntimeErrorExt};
 use bevy::prelude::{Mut, Resource, World};
 use std::collections::BTreeMap;
 

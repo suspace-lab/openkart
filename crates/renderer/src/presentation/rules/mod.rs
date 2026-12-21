@@ -3,7 +3,7 @@
 // rather than replacing chains with f32 SIMD, mul_add, or a layout math library.
 // Gains are NOT_MEASURED; prove signed-zero/rounding, glyph/window/control traces,
 // fractional/DPR/AA pixels and independent module/full-frame A/B first.
-use crate::RuntimeError;
+use crate::{RuntimeError, RuntimeErrorExt};
 use bevy::prelude::*;
 
 fn err(message: &str) -> RuntimeError {

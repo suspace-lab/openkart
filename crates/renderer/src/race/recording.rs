@@ -1,6 +1,6 @@
 //! KSV recording state belongs to this App, optionally consumed by its Driver.
 use crate::actor_math::{f, quat};
-use crate::RuntimeError;
+use crate::{RuntimeError, RuntimeErrorExt};
 use bevy::prelude::*;
 use openkart_simulation::app_runtime::number_word;
 use std::collections::BTreeMap;

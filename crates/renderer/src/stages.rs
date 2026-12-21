@@ -2,7 +2,7 @@
 //! returned values are owned copies. A stage is one optional atomic buffer write
 //! followed by the existing batch; it is not a cross-command transaction.
 use crate::simulation::{validate, Owner};
-use crate::RuntimeError;
+use crate::{RuntimeError, RuntimeErrorExt};
 use bevy::prelude::*;
 use openkart_simulation::app_runtime as core;
 use std::sync::Arc;

@@ -1,7 +1,7 @@
 //! Native authored event-effect pool, observation and sound-dispatch policy.
 //! Platform scene builds, attachment calls, and AudioBufferSource nodes remain
 //! capabilities. Every mutation follows the original call/acknowledgement phase.
-use crate::RuntimeError;
+use crate::{RuntimeError, RuntimeErrorExt};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 fn error(s: impl AsRef<str>) -> RuntimeError {

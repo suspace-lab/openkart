@@ -1,6 +1,6 @@
 //! Explicit diagnostic-build interventions. Ordinary builds contain no export.
 #[cfg(feature = "diagnostics")]
-use crate::RuntimeError;
+use crate::{RuntimeError, RuntimeErrorExt};
 #[cfg(feature = "diagnostics")]
 use bevy::prelude::World;
 #[cfg(feature = "diagnostics")]

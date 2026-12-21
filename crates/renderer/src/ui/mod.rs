@@ -12,7 +12,7 @@ pub(crate) mod dialect {
 }
 
 pub(crate) mod choices {
-    use crate::RuntimeError;
+    use crate::{RuntimeError, RuntimeErrorExt};
     use bevy::prelude::World;
 
     fn err(e: String) -> RuntimeError {
@@ -36,7 +36,7 @@ pub(crate) mod choices {
 }
 
 pub(crate) mod compute {
-    use crate::RuntimeError;
+    use crate::{RuntimeError, RuntimeErrorExt};
     use bevy::prelude::World;
 
     pub(crate) use openkart_native_ui::compute::stats;
@@ -61,7 +61,7 @@ pub(crate) mod compute {
 }
 
 pub(crate) mod widgets {
-    use crate::RuntimeError;
+    use crate::{RuntimeError, RuntimeErrorExt};
     use bevy::prelude::World;
 
     pub(crate) use openkart_native_ui::widgets::stats;
@@ -80,7 +80,7 @@ pub(crate) mod widgets {
 }
 
 pub(crate) mod tree {
-    use crate::RuntimeError;
+    use crate::{RuntimeError, RuntimeErrorExt};
     use bevy::prelude::{Mut, World};
 
     pub(crate) use openkart_native_ui::tree::{stats, Rect, Tree};
@@ -183,7 +183,7 @@ pub(crate) mod tree {
 }
 
 pub(crate) mod tree_paint {
-    use crate::RuntimeError;
+    use crate::{RuntimeError, RuntimeErrorExt};
     use bevy::prelude::World;
 
     pub(crate) use openkart_native_ui::tree_paint::{

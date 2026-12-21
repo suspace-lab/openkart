@@ -2,7 +2,7 @@
 //! grid and camera input associated with their existing scene and race owners.
 
 use super::{Antialiasing, WorldDraw};
-use crate::{race_lifecycle, world_scene, BevyRenderer, RuntimeError};
+use crate::{race_lifecycle, world_scene, BevyRenderer, RuntimeError, RuntimeErrorExt};
 use bevy::prelude::{Component, Entity, World};
 use serde::{Deserialize, Serialize};
 
