@@ -66,12 +66,12 @@ are useful while iterating:
 
 ```sh
 cargo test -p openkart-rules
-cargo test -p openkart-renderer
+cargo test -p openkart-race-engine --features desktop
 cargo test -p openkart-cli
 ```
 
 Rules and renderer tests load JSON fixtures from `crates/rules/tests/fixtures/`
-and `crates/renderer/tests/fixtures/`. Their filenames use neutral profile names
+and `crates/race-engine/tests/fixtures/`. Their filenames use neutral profile names
 (`classic-*`, `standard-*`, `modern-*`) instead of legacy patch numbers; keep
 that convention when adding fixtures, and update `include_str!` / path
 references in the same change when a fixture is renamed.
@@ -79,7 +79,7 @@ references in the same change when a fixture is renamed.
 The renderer also has an optional `diagnostics` feature for trace spans:
 
 ```sh
-cargo test -p openkart-renderer --features diagnostics
+cargo test -p openkart-race-engine --features diagnostics
 ```
 
 ## Pack-backed resource sweeps
@@ -98,7 +98,7 @@ pack, the track and vehicle sweeps skip; the fixture-free equipment trigger
 test can run separately with:
 
 ```sh
-cargo test -p openkart-runtime --lib equipment_trigger_handlers
+cargo test -p openkart-race-host --features desktop --lib equipment_trigger_handlers
 ```
 
 Set only the pack variables for the scans you want to run. Sweep reports are
@@ -191,7 +191,7 @@ The `build` job:
 1. Checks out the repo, installs the Rust toolchain with the target triple,
    restores the Cargo cache, and installs the Linux GUI dependencies on the
    Ubuntu runner.
-2. Runs `cargo build --release --locked -p openkart-cli -p openkart-rl-ffi --target <target>`.
+2. Builds the CLI and training library separately so Cargo keeps desktop features out of the library.
 3. Packages the CLI, native preview receiver, guides, examples, licenses
    and notices. Each archive includes the C header, Python bindings and the
    platform's RL library under `target/release` for Python discovery.
@@ -217,7 +217,8 @@ sudo apt-get install -y pkg-config libasound2-dev libx11-dev libxkbcommon-dev li
 
 # Cross-target release build example (add the target first)
 rustup target add x86_64-unknown-linux-gnu
-cargo build --release --locked -p openkart-cli -p openkart-rl-ffi --target x86_64-unknown-linux-gnu
+cargo build --release --locked -p openkart-cli --target x86_64-unknown-linux-gnu
+cargo build --release --locked -p openkart-rl-ffi --target x86_64-unknown-linux-gnu
 ```
 
 ### Cutting a release

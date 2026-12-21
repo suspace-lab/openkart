@@ -1,0 +1,11 @@
+pub(crate) mod lamp_fx;
+#[cfg(feature = "desktop")]
+pub(crate) mod materials;
+#[cfg(feature = "desktop")]
+pub(crate) mod panel_camera;
+#[cfg(feature = "desktop")]
+pub(crate) mod panel_scene;
+#[cfg(feature = "desktop")]
+pub(crate) mod panel_viewport;
+pub(crate) mod rules;
+pub(crate) mod state;

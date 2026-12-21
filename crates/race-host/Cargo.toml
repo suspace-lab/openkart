@@ -1,0 +1,56 @@
+[package]
+name = "openkart-race-host"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+publish = false
+
+[features]
+desktop = [
+    "dep:arboard",
+    "dep:ab_glyph",
+    "dep:pollster",
+    "dep:rodio",
+    "dep:hound",
+    "dep:lewton",
+    "dep:claxon",
+    "dep:symphonia-core",
+    "dep:symphonia-bundle-mp3",
+    "dep:winit",
+    "openkart-race-engine/desktop",
+]
+capture-fixtures = []
+perf-timing = ["openkart-race-engine/perf-timing"]
+capture-placement = ["desktop", "openkart-race-engine/diagnostics"]
+
+[dependencies]
+arboard = { optional = true, version = "3", default-features = false }
+ab_glyph = { optional = true, version = "0.2" }
+openkart-archive = { path = "../archive" }
+openkart-native-ui = { path = "../native-ui" }
+openkart-race-hud = { path = "../race-hud" }
+openkart-resources = { path = "../resources" }
+openkart-race-engine = { path = "../race-engine" }
+openkart-replay = { path = "../replay" }
+pollster = { optional = true, workspace = true }
+rodio = { optional = true, workspace = true }
+hound = { optional = true, workspace = true }
+lewton = { optional = true, workspace = true }
+claxon = { optional = true, workspace = true }
+symphonia-core = { optional = true, workspace = true }
+symphonia-bundle-mp3 = { optional = true, workspace = true }
+winit = { optional = true, workspace = true }
+sha2.workspace = true
+openkart-simulation = { path = "../simulation", features = ["app-world"] }
+rand = "0.9"
+serde.workspace = true
+serde_json.workspace = true
+fs2 = "0.4.3"
+tempfile = "3"
+
+[dev-dependencies]
+bevy_ecs = { workspace = true }
+openkart-race-engine = { path = "../race-engine", features = ["test-fixtures"] }
+openkart-simulation = { path = "../simulation", features = ["test-fixtures"] }

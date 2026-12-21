@@ -270,12 +270,12 @@ fn dynamic_rollout_matches_published_frames_before_and_after_restart() -> Result
 }
 
 fn compare_frames(
-    published: &mut openkart_runtime::HeadlessSession,
-    rollout: &mut openkart_runtime::RolloutSession,
+    published: &mut openkart_race_host::HeadlessSession,
+    rollout: &mut openkart_race_host::RolloutSession,
     decisions: &mut Env,
     ticks: u32,
 ) -> Result<(), String> {
-    use openkart_runtime::{action, InputEdge};
+    use openkart_race_host::{action, InputEdge};
     let mut status = Status::default();
     let mut prior = (false, 0);
     let mut previous = Action::default();

@@ -1,0 +1,86 @@
+[package]
+name = "openkart-race-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+description = "Bevy game runtime composing simulation, rules, UI, and rendering"
+
+[features]
+desktop = [
+    "dep:bevy_render",
+    "dep:naga",
+    "dep:wgpu",
+    "dep:metal",
+    "dep:windows",
+    "dep:windows-sys",
+    "dep:ash",
+    "bevy/bevy_asset",
+    "bevy/bevy_image",
+    "bevy/bevy_mesh",
+    "bevy/bevy_camera",
+    "bevy/bevy_shader",
+    "bevy/bevy_render",
+    "bevy/bevy_window",
+]
+perf-timing = []
+test-fixtures = []
+diagnostics = ["desktop", "bevy_render/trace", "dep:tracing"]
+browser = ["webgl"]
+browser-host = ["desktop", "openkart-race-core/browser-host", "dep:js-sys", "dep:web-sys", "dep:getrandom"]
+webgl = ["browser-host", "bevy_internal/webgl"]
+browser-gpu = ["browser-host"]
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+bevy_internal = { version = "=0.17.3", default-features = false, optional = true }
+js-sys = { version = "0.3.107", optional = true }
+web-sys = { version = "0.3", features = ["HtmlCanvasElement", "WebGl2RenderingContext"], optional = true }
+getrandom = { version = "0.3", features = ["wasm_js"], optional = true }
+
+[dependencies]
+smallvec = "1"
+openkart-replay = { path = "../replay" }
+# Diagnostic-only public Bevy trace spans; normal artifacts have no subscriber.
+bevy_render = { optional = true, workspace = true, features = [] }
+tracing = { workspace = true, optional = true }
+ryu-js = { workspace = true }
+flate2 = { workspace = true }
+sha2 = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+naga = { optional = true, workspace = true }
+openkart-archive = { path = "../archive" }
+openkart-resources = { path = "../resources" }
+openkart-race-core = { path = "../race-core" }
+openkart-race-hud = { path = "../race-hud" }
+openkart-native-ui = { path = "../native-ui" }
+openkart-rules = { path = "../rules" }
+openkart-simulation = { path = "../simulation", features = ["app-world"] }
+bevy = { workspace = true, features = ["std", "async_executor"] }
+bytemuck = { workspace = true }
+blake3 = { version = "1.8", features = ["pure"] }
+png = "0.18"
+tempfile = "3"
+wgpu = { optional = true, workspace = true }
+
+[build-dependencies]
+cc = "1"
+
+[dev-dependencies]
+pollster.workspace = true
+openkart-rules = { path = "../rules", features = ["test-fixtures"] }
+
+[lints]
+workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+metal = { optional = true, version = "0.32" }
+
+[target.'cfg(windows)'.dependencies]
+windows = { optional = true, version = "0.58", features = ["Win32_Graphics_Direct3D12", "Win32_Graphics_Dxgi_Common", "Win32_Security"] }
+windows-sys = { optional = true, version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Pipes", "Win32_System_Console", "Win32_System_IO", "Win32_System_Threading"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+ash = { optional = true, version = "0.38" }
+libc = "0.2"

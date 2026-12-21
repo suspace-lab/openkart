@@ -3,7 +3,7 @@
 #[cfg(target_os = "macos")]
 extern crate openkart_renderer; // Link the same Objective-C shim as the game.
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
-#[path = "../src/preview/native.rs"]
+#[path = "../../race-engine/src/preview/native.rs"]
 mod native;
 
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]

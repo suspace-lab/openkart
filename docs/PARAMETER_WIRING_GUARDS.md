@@ -17,11 +17,11 @@
 以下命令运行合成场景检查，不需要本地资源包：
 
 ```sh
-cargo test -p openkart-runtime every_connected_body_field_has_a_sensitive_headless_scenario -- --nocapture
-cargo test -p openkart-runtime authored_collision_extents_change_the_fixed_collision_box -- --nocapture
-cargo test -p openkart-runtime per_kart_host_binds_peer_parameters_and_neutral_defaults -- --nocapture
-cargo test -p openkart-renderer per_kart_collision_balances_change_the_pair_impulse -- --nocapture
-cargo test -p openkart-renderer per_kart_draft_changes_longitudinal_force_only_inside_burst -- --nocapture
+cargo test -p openkart-race-host --features desktop every_connected_body_field_has_a_sensitive_headless_scenario -- --nocapture
+cargo test -p openkart-race-host --features desktop authored_collision_extents_change_the_fixed_collision_box -- --nocapture
+cargo test -p openkart-race-host --features desktop per_kart_host_binds_peer_parameters_and_neutral_defaults -- --nocapture
+cargo test -p openkart-race-engine --features desktop per_kart_collision_balances_change_the_pair_impulse -- --nocapture
+cargo test -p openkart-race-engine --features desktop per_kart_draft_changes_longitudinal_force_only_inside_burst -- --nocapture
 cargo test -p openkart-resources parameter_wiring -- --nocapture
 ```
 

@@ -3279,16 +3279,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "openkart-race-hud"
-version = "5.1.1"
-dependencies = [
- "openkart-native-ui",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "openkart-renderer"
+name = "openkart-race-engine"
 version = "5.1.1"
 dependencies = [
  "ash",
@@ -3328,6 +3319,59 @@ dependencies = [
 ]
 
 [[package]]
+name = "openkart-race-host"
+version = "5.1.1"
+dependencies = [
+ "ab_glyph",
+ "arboard",
+ "bevy_ecs",
+ "claxon",
+ "fs2",
+ "hound",
+ "lewton",
+ "openkart-archive",
+ "openkart-native-ui",
+ "openkart-race-engine",
+ "openkart-race-hud",
+ "openkart-replay",
+ "openkart-resources",
+ "openkart-simulation",
+ "pollster",
+ "rand",
+ "rodio",
+ "serde",
+ "serde_json",
+ "sha2",
+ "symphonia-bundle-mp3",
+ "symphonia-core",
+ "tempfile",
+ "winit",
+]
+
+[[package]]
+name = "openkart-race-hud"
+version = "5.1.1"
+dependencies = [
+ "openkart-native-ui",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "openkart-renderer"
+version = "5.1.1"
+dependencies = [
+ "ash",
+ "libc",
+ "metal",
+ "openkart-race-engine",
+ "pollster",
+ "wgpu",
+ "windows 0.58.0",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "openkart-replay"
 version = "5.1.1"
 dependencies = [
@@ -3355,7 +3399,7 @@ dependencies = [
 name = "openkart-rl"
 version = "5.1.1"
 dependencies = [
- "openkart-runtime",
+ "openkart-race-host",
 ]
 
 [[package]]
@@ -3383,30 +3427,11 @@ dependencies = [
 name = "openkart-runtime"
 version = "5.1.1"
 dependencies = [
- "ab_glyph",
- "arboard",
- "bevy_ecs",
- "claxon",
- "fs2",
- "hound",
- "lewton",
- "openkart-archive",
- "openkart-native-ui",
- "openkart-race-hud",
+ "openkart-race-host",
  "openkart-renderer",
- "openkart-replay",
  "openkart-resources",
- "openkart-simulation",
- "pollster",
- "rand",
- "rodio",
- "serde",
+ "openkart-rl",
  "serde_json",
- "sha2",
- "symphonia-bundle-mp3",
- "symphonia-core",
- "tempfile",
- "winit",
 ]
 
 [[package]]

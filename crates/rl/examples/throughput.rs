@@ -68,8 +68,8 @@ fn main() -> Result<(), String> {
         for tick in 0..=187 {
             solo.advance(f64::from(tick * TICK_MS), &[])?;
         }
-        let edge = [openkart_runtime::InputEdge {
-            action: openkart_runtime::action::FORWARD,
+        let edge = [openkart_race_host::InputEdge {
+            action: openkart_race_host::action::FORWARD,
             down: true,
         }];
         let start = Instant::now();

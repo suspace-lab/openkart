@@ -1,6 +1,6 @@
 # Architecture
 
-OpenKart is a Cargo workspace containing twelve crates that separate archive
+OpenKart is a Cargo workspace with 15 crates that separate archive
 decoding, resource parsing, simulation, game rules, replay, native UI, GPU
 rendering, runtime orchestration, and the command-line front end. Every crate is
 Rust; there is no browser engine, script runtime, or web server. The dependency
@@ -16,9 +16,12 @@ execution paths and [roadmap](roadmap.md) for proposed changes.
 ```text
 cli          -> runtime
 rl-ffi       -> rl
-rl           -> runtime
-runtime      -> archive, native-ui, race-hud, resources, renderer, replay, simulation
-renderer     -> replay, archive, resources, race-hud, native-ui, rules, simulation
+rl           -> race-host
+runtime      -> race-host (desktop)
+renderer     -> race-engine (desktop)
+race-host    -> archive, native-ui, race-hud, resources, race-engine, replay, simulation
+race-engine  -> race-core, replay, archive, resources, race-hud, native-ui, rules, simulation
+race-core    -> resources, rules, simulation
 race-hud     -> native-ui
 rules        -> replay, resources, simulation
 replay       -> archive, resources, simulation
@@ -39,10 +42,13 @@ archive      -> (none)
 | `crates/simulation` | `openkart-simulation` | Fixed-step kart dynamics (2 ms substeps), road/collision queries, driving camera, scene math, practice/infinite-drift state. | `bevy_ecs` (optional), `serde_json` (optional) |
 | `crates/rules` | `openkart-rules` | Pure compute race-rule, item-authority, special-slot, ability, AI, ghost, and lesson modules (note: the native runtime currently enables `time-attack` and `infinite-boost` and rejects team/item/speed-solo/bokbulbok modes as unimplemented). | `openkart-replay`, `openkart-resources`, `openkart-simulation`, `bevy_ecs` |
 | `crates/replay` | `openkart-replay` | KSV replay decoding, ghost trajectories, timelines, scale handling, and presentation sampling. | `openkart-archive`, `openkart-resources`, `openkart-simulation` |
-| `crates/renderer` | `openkart-renderer` | Bevy 0.17.3 application, native wgpu 26 render graph, track/actor bake, texture residency, skinning, HUD/UI composition, frame capture, device recovery. | all compute crates, `bevy`, `wgpu`, `naga`, `bytemuck`, `png` |
-| `crates/runtime` | `openkart-runtime` | Fixed-step race session, local-pack discovery and selector resolution, native winit window/input loop, deterministic headless runner, screenshot capture, local best-ghost store and KSV ghost playback. | `openkart-archive`, `openkart-resources`, `openkart-simulation`, `openkart-renderer`, `openkart-replay`, `winit`, `pollster` |
+| `crates/race-core` | `openkart-race-core` | Frame validation, delivery, resource registry and CPU scene compilation. | ECS, resources, rules, simulation |
+| `crates/race-engine` | `openkart-race-engine` | Race world, lifecycle, animation callbacks and headless driver. Desktop adds Bevy rendering, actor preparation, capture and recovery. | Race core, Bevy, optional wgpu |
+| `crates/race-host` | `openkart-race-host` | Pack loading, race sessions, observations and rollout. Desktop adds windows, audio devices and preview. | Race engine, optional winit and rodio |
+| `crates/renderer` | `openkart-renderer` | Existing renderer API and preview example. | Race engine with desktop enabled |
+| `crates/runtime` | `openkart-runtime` | Existing desktop and headless API. | Race host with desktop enabled |
 | `crates/cli` | `openkart-cli` | The `openkart` binary: argument parsing, YAML config lifecycle, local-pack listing, selector resolution, and starting desktop or headless runs. | `openkart-runtime`, `clap`, `serde_yaml`, `serde_json` |
-| `crates/rl` | `openkart-rl` | Training environments, snapshots and batch stepping. | `openkart-runtime` |
+| `crates/rl` | `openkart-rl` | Training environments, snapshots and batch stepping. | `openkart-race-host` |
 | `crates/rl-ffi` | `openkart-rl-ffi` | C ABI and Python bindings for training. | `openkart-rl` |
 
 The crates form four layers:
@@ -54,11 +60,12 @@ The crates form four layers:
    `rules` owns race and item authority, `replay` samples timelines and ghosts,
    and `native-ui` and `race-hud` compute layout and paint data. These crates need no GPU and
    run on synthetic fixtures.
-3. **Race execution and rendering**: `renderer` currently hosts shared race
-   lifecycle code, the CPU host and the Bevy/wgpu rendering path.
-4. **Orchestration and front ends**: `runtime` loads races and adapts both
-   hosts. The CLI and training environment call it independently. The FFI
-   exposes training to C and Python.
+3. **Race execution and rendering** — `race-core` validates frames and compiles
+   scenes. `race-engine` owns the running world. Its desktop feature adds Bevy
+   rendering and GPU resources.
+4. **Orchestration and front ends** — `race-host` loads races and manages
+   sessions. Training uses it directly. The CLI uses `runtime`, which enables
+   desktop support. The FFI exposes training to C and Python.
 
 ### Feature flags
 
@@ -101,7 +108,7 @@ RolloutSession without invoking the CLI.
   (capped at 100 ms per frame while retaining backlog). Both paths emit the same
   `Summary` fields as JSON.
 - **Desktop input** is translated from W3C `KeyboardEvent.code` names through
-  the configured control profile in `crates/runtime`, with built-in defaults for
+  the configured control profile in `crates/race-host`, with built-in defaults for
   arrow keys, Shift, Ctrl, and R.
 
 ## Simulation model
@@ -210,16 +217,16 @@ conflict.
 - **HUD and native UI**: `openkart-native-ui` owns dialect/template include
   expansion, CSS color parsing, quad encoding, authored bitmap-font
   rasterization, layout, text rows, widget presentation, and paint trees.
-  `crates/runtime`'s HUD host stays a thin resource-marshaling layer, and the
+  `crates/race-host`'s HUD host stays a thin resource-marshaling layer, and the
   renderer encodes the resulting quads into HUD/view passes.
-- **Audio**: `crates/runtime/src/host/audio.rs` resolves track BGM and authored
+- **Audio**: `crates/race-host/src/host/audio.rs` resolves track BGM and authored
   race cues from the local pack (`sound_/bgm`, `sound_/fx/kart`,
   `sound_/fx/etc`, `sound_/fx/road`) and drives BGM, engine pitch/gain,
   drift, boost activation, collision, countdown, lap/finish, and
   speed-modulated road loops through `rodio` on the default OS output device.
   `--headless` runs, `--screenshot` captures, muted configurations, and systems
   without an output device degrade cleanly to an inert engine. Shared audio
-  presentation math stays in `crates/renderer/src/race/{audio,spatial_audio}.rs`.
+  presentation math stays in `crates/race-engine/src/race/{audio,spatial_audio}.rs`.
 
 ### Frame capture and diagnostics
 

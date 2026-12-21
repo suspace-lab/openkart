@@ -33,15 +33,18 @@ jobs:
           # The SMAA pixel comparison needs an adapter on headless runners.
           echo "VK_DRIVER_FILES=$(find /usr/share/vulkan/icd.d -name 'lvp_icd*.json' -print -quit)" >> "$GITHUB_ENV"
 
-      - name: Check race core without the desktop workspace features
+      - name: Check standalone CPU builds before workspace features are combined
         shell: bash
         run: |
-          tree=$(cargo tree --locked -p openkart-race-core -e normal,build --prefix none)
-          if grep -E '^(openkart-(renderer|runtime)|bevy_render|wgpu|winit|rodio) ' <<< "$tree"; then
-            echo "Unexpected desktop dependency in openkart-race-core"
-            exit 1
-          fi
-          cargo test --locked -p openkart-race-core --lib
+          for package in openkart-race-core openkart-rl openkart-rl-ffi; do
+            tree=$(cargo tree --locked -p "$package" -e normal,build --prefix none)
+            if grep -E '^(openkart-(renderer|runtime)|bevy_render|bevy_window|wgpu|winit|rodio) ' <<< "$tree"; then
+              echo "Unexpected desktop dependency in $package"
+              exit 1
+            fi
+          done
+          cargo build --locked -p openkart-rl -p openkart-rl-ffi
+          cargo test --locked -p openkart-race-core -p openkart-race-engine -p openkart-race-host -p openkart-rl -p openkart-rl-ffi --lib
 
       - name: Build asset-free preview producer
         run: cargo build --locked -p openkart-renderer --example preview_pattern

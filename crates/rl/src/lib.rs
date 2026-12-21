@@ -1,13 +1,13 @@
 //! Resident headless training sessions. See the crate README for the row layout.
 mod batch;
 pub use batch::{Batch, VecEnv};
-pub use openkart_runtime::{
+pub use openkart_race_host::{
     Era, GhostMode, PreparedRace, RaceMode, RaceOptions, Region, SpeedGrade, TICK_MS,
 };
-use openkart_runtime::{InputEdge, RolloutSession, RolloutSnapshot};
+use openkart_race_host::{InputEdge, RolloutSession, RolloutSnapshot};
 
 // Preserve the public RL API and its packed row layout.
-pub use openkart_runtime::session::{Action, Observation, Status, Step, DISTANCES, WIDTH};
+pub use openkart_race_host::session::{Action, Observation, Status, Step, DISTANCES, WIDTH};
 
 /// Opaque branch point. Can only be restored on its original environment.
 pub struct Snapshot {

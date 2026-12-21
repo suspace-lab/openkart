@@ -6,36 +6,15 @@ license.workspace = true
 rust-version.workspace = true
 
 [features]
-capture-fixtures = []
-perf-timing = ["openkart-renderer/perf-timing"]
-capture-placement = ["openkart-renderer/diagnostics"]
+capture-fixtures = ["openkart-race-host/capture-fixtures"]
+perf-timing = ["openkart-race-host/perf-timing"]
+capture-placement = ["openkart-race-host/capture-placement"]
 
 [dependencies]
-arboard = { version = "3", default-features = false }
-ab_glyph = "0.2"
-openkart-archive = { path = "../archive" }
-openkart-native-ui = { path = "../native-ui" }
-openkart-race-hud = { path = "../race-hud" }
-openkart-resources = { path = "../resources" }
-openkart-renderer = { path = "../renderer" }
-openkart-replay = { path = "../replay" }
-pollster.workspace = true
-rodio.workspace = true
-hound.workspace = true
-lewton.workspace = true
-claxon.workspace = true
-symphonia-core.workspace = true
-symphonia-bundle-mp3.workspace = true
-winit.workspace = true
-sha2.workspace = true
-openkart-simulation = { path = "../simulation", features = ["app-world"] }
-rand = "0.9"
-serde.workspace = true
-serde_json.workspace = true
-fs2 = "0.4.3"
-tempfile = "3"
+openkart-race-host = { path = "../race-host", features = ["desktop"] }
 
 [dev-dependencies]
-bevy_ecs = { workspace = true }
-openkart-renderer = { path = "../renderer", features = ["test-fixtures"] }
-openkart-simulation = { path = "../simulation", features = ["test-fixtures"] }
+openkart-renderer = { path = "../renderer" }
+openkart-rl = { path = "../rl" }
+openkart-resources = { path = "../resources" }
+serde_json.workspace = true

@@ -1,7 +1,7 @@
 # openkart-rl
 
 `openkart-rl` is the resident, CPU-only Rust API for stepping OpenKart races
-from a trainer. It uses the real `openkart-runtime` race session without the
+from a trainer. It shares the desktop race session through `openkart-race-host` without the
 CLI process, desktop window loop, or an external game client. Pass a local
 pack `Data` directory and explicit asset IDs; the crate does not read
 `~/.openkart` configuration or write best times and ghosts there.

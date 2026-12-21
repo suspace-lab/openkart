@@ -6,7 +6,7 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-openkart-runtime = { path = "../runtime" }
+openkart-race-host = { path = "../race-host" }
 
 [lints]
 workspace = true

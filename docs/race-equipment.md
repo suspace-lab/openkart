@@ -143,16 +143,16 @@ provided local `Data` directory. Set any of the six supported variables:
 requires `OPENKART_TEST_P3563_DATA`.
 
 ```sh
-cargo test -p openkart-runtime --lib equipment_trigger_handlers
+cargo test -p openkart-race-host --features desktop --lib equipment_trigger_handlers
 
 OPENKART_TEST_P3563_DATA=/path/to/p3563/Data \
 OPENKART_TEST_P872_DATA=/path/to/p872/Data \
-cargo test -p openkart-runtime --lib original_pack_equipment_sweep -- --ignored --nocapture
+cargo test -p openkart-race-host --features desktop --lib original_pack_equipment_sweep -- --ignored --nocapture
 ```
 
 The scan writes `openkart-equipment-sweep.md` in the system temporary directory unless
 `OPENKART_TEST_EQUIPMENT_REPORT` names another file. Entries in
-`crates/runtime/src/host/tests/equipment_sweep/known.tsv` identify findings by pack,
+`crates/race-host/src/host/tests/equipment_sweep/known.tsv` identify findings by pack,
 category, item ID and issue. Ranges represent consecutive IDs with that finding.
 The test allows resolved findings to disappear and fails on new findings or
 unclassified keys. An optional `OPENKART_TEST_EQUIPMENT_LEDGER` file records
@@ -171,7 +171,7 @@ Run the P3563 tuning sweep with the same Data fixture.
 
 ```sh
 OPENKART_TEST_P3563_DATA=/path/to/p3563/Data \
-cargo test -p openkart-runtime --lib original_pack_tuning_options -- --ignored --nocapture
+cargo test -p openkart-race-host --features desktop --lib original_pack_tuning_options -- --ignored --nocapture
 ```
 
 The tuning report defaults to `/tmp/openkart-equipment-tuning.md` and can be
@@ -199,7 +199,7 @@ Run the vehicle sweep with one or more local Data packs. It uses the same
 ```sh
 OPENKART_TEST_P3563_DATA=/path/to/p3563/Data \
 OPENKART_TEST_P872_DATA=/path/to/p872/Data \
-cargo test -p openkart-runtime --lib original_pack_vehicle_ -- --nocapture
+cargo test -p openkart-race-host --features desktop --lib original_pack_vehicle_ -- --nocapture
 ```
 
 The full sweep walks every kart row in each configured ItemTable. It assembles

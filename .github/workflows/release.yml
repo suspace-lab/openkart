@@ -45,8 +45,11 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y pkg-config libasound2-dev libx11-dev libxkbcommon-dev libxkbcommon-x11-dev libsdl2-dev libvulkan-dev
 
-      - name: Build CLI and RL library
-        run: cargo build --release --locked -p openkart-cli -p openkart-rl-ffi --target ${{ matrix.target }}
+      - name: Build CLI
+        run: cargo build --release --locked -p openkart-cli --target ${{ matrix.target }}
+
+      - name: Build RL library without desktop features
+        run: cargo build --release --locked -p openkart-rl-ffi --target ${{ matrix.target }}
 
       - name: Stage guides, examples and RL bindings
         shell: bash
@@ -56,7 +59,7 @@ jobs:
           mkdir -p "$dest/target/release"
           git archive HEAD README.md README.zh-CN.md LICENSE-MIT LICENSE-APACHE THIRD-PARTY-NOTICES.md \
             docs tutorial examples crates/rl-ffi/openkart_rl.h crates/rl-ffi/python \
-            crates/renderer/vendor crates/renderer/tests/fixtures/smaa/LICENSE.txt | tar -x -C "$dest"
+            crates/race-engine/vendor crates/race-engine/tests/fixtures/smaa/LICENSE.txt | tar -x -C "$dest"
           case "$RUNNER_OS" in
             macOS) lib=libopenkart_rl_ffi.dylib ;;
             Linux) lib=libopenkart_rl_ffi.so ;;
@@ -78,9 +81,9 @@ jobs:
           else
             cc -std=c11 -O2 examples/preview/vulkan.c -lSDL2 -lvulkan -o "dist/$name/examples/openkart-preview"
           fi
-          cp crates/renderer/vendor/bevy-fxaa/LICENSE-MIT "dist/$name/LICENSE-bevy-MIT"
-          cp crates/renderer/vendor/bevy-fxaa/LICENSE-APACHE "dist/$name/LICENSE-bevy-APACHE"
-          cp crates/renderer/vendor/zlib-1.3.2/LICENSE "dist/$name/LICENSE-zlib"
+          cp crates/race-engine/vendor/bevy-fxaa/LICENSE-MIT "dist/$name/LICENSE-bevy-MIT"
+          cp crates/race-engine/vendor/bevy-fxaa/LICENSE-APACHE "dist/$name/LICENSE-bevy-APACHE"
+          cp crates/race-engine/vendor/zlib-1.3.2/LICENSE "dist/$name/LICENSE-zlib"
           tar -czf "dist/$name.tar.gz" -C dist "$name"
 
       - name: Package archive (Windows)
@@ -92,9 +95,9 @@ jobs:
           cargo build --locked --release --target-dir target --target ${{ matrix.target }} --manifest-path examples/preview/windows/Cargo.toml
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Copy-Item "target/${{ matrix.target }}/release/openkart-preview.exe" "dist/$name/examples/openkart-preview.exe"
-          Copy-Item "crates/renderer/vendor/bevy-fxaa/LICENSE-MIT" "dist/$name/LICENSE-bevy-MIT"
-          Copy-Item "crates/renderer/vendor/bevy-fxaa/LICENSE-APACHE" "dist/$name/LICENSE-bevy-APACHE"
-          Copy-Item "crates/renderer/vendor/zlib-1.3.2/LICENSE" "dist/$name/LICENSE-zlib"
+          Copy-Item "crates/race-engine/vendor/bevy-fxaa/LICENSE-MIT" "dist/$name/LICENSE-bevy-MIT"
+          Copy-Item "crates/race-engine/vendor/bevy-fxaa/LICENSE-APACHE" "dist/$name/LICENSE-bevy-APACHE"
+          Copy-Item "crates/race-engine/vendor/zlib-1.3.2/LICENSE" "dist/$name/LICENSE-zlib"
           Compress-Archive -Path "dist/$name/*" -DestinationPath "dist/$name.zip"
 
       - name: Upload release archive

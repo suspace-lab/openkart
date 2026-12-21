@@ -1,0 +1,752 @@
+//! A viewer owns only an asset session and a wall clock. It never constructs a Race.
+mod chase;
+mod panel;
+use crate::{
+    assets::Client,
+    host::{
+        ghost::{GhostPlayback, GhostSample, GhostSampler},
+        world::studio::{Display, Scene},
+    },
+    session::{
+        remote::{Op, Remote},
+        Event, Outputs,
+    },
+    AssetKind, Catalog, RacePack, Region,
+};
+pub(crate) use chase::ChaseFrame;
+use openkart_race_engine::{BevyGpuReplacement, BevyRenderer};
+pub(crate) use panel::Panel;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::{
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+use winit::{
+    application::ApplicationHandler,
+    event::{ElementState, MouseButton, WindowEvent},
+    event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
+    keyboard::{KeyCode, PhysicalKey},
+    window::{Window, WindowId},
+};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ReplayView {
+    Chase,
+    Overview,
+}
+
+pub enum Mode {
+    Replay {
+        file: PathBuf,
+        at_ms: u32,
+        view: ReplayView,
+        rate: f64,
+    },
+    Showroom {
+        kart: String,
+        character: String,
+        color: Option<u32>,
+    },
+}
+
+struct Clock {
+    position: f64,
+    duration: f64,
+    paused: bool,
+    rate: f64,
+    rider: usize,
+    revision: u64,
+    samplers: Vec<GhostSampler>,
+}
+
+impl Clock {
+    fn new(replay: &GhostPlayback, at: u32, rate: f64) -> Result<Self, String> {
+        let offset = replay.time_offset_ms();
+        let duration = replay
+            .drivers()
+            .map(|(w, _)| w[w.len() - 9] * 100. - offset)
+            .fold(0., f64::max);
+        if at as f64 > duration || !(0.1..=8.).contains(&rate) {
+            return Err("Invalid playback time or rate".into());
+        }
+        let samplers = replay
+            .drivers()
+            .map(|(w, _)| GhostSampler::new(w, offset))
+            .collect::<Result<_, _>>()?;
+        Ok(Self {
+            position: at as f64,
+            duration,
+            paused: false,
+            rate,
+            rider: 0,
+            revision: 0,
+            samplers,
+        })
+    }
+
+    fn change(&mut self, op: Op, args: Value) -> Result<(), String> {
+        let value = |key: &str| {
+            args.as_object()
+                .filter(|a| a.len() == 1)
+                .and_then(|a| a.get(key))
+                .ok_or("invalid")
+        };
+        match op {
+            Op::Pause => self.paused = true,
+            Op::Resume => self.paused = false,
+            Op::SetRate => {
+                self.rate = value("rate")?
+                    .as_f64()
+                    .filter(|v| (0.1..=8.).contains(v))
+                    .ok_or("invalid")?
+            }
+            Op::Seek => self.seek(value("positionMs")?.as_f64().ok_or("invalid")?)?,
+            Op::SelectRider => {
+                let index = value("rider")?
+                    .as_u64()
+                    .filter(|i| *i < self.samplers.len() as u64)
+                    .ok_or("invalid")?;
+                self.seek(self.position)?;
+                self.rider = index as usize;
+            }
+            _ => return Err("invalidState".into()),
+        }
+        Ok(())
+    }
+
+    fn seek(&mut self, position: f64) -> Result<(), String> {
+        if !(0.0..=self.duration).contains(&position) {
+            return Err("outOfRange".into());
+        }
+        for s in &mut self.samplers {
+            s.reset()?;
+        }
+        self.position = position;
+        self.revision += 1;
+        Ok(())
+    }
+    // Display speed uses a fixed interval, independent of pause and host frame rate.
+    fn sample_rider(&mut self, rider: usize) -> Result<GhostSample, String> {
+        let sampler = &mut self.samplers[rider];
+        let before = (self.position - 100.).max(0.);
+        let start = sampler.sample(before)?.position;
+        let mut current = sampler.sample(self.position)?;
+        let distance = start
+            .into_iter()
+            .zip(current.position)
+            .map(|(a, b)| (a - b).powi(2))
+            .sum::<f64>()
+            .sqrt();
+        current.speed_kmh = distance * 3600. / (self.position - before).max(1.);
+        Ok(current)
+    }
+
+    fn frame(&mut self, chase: bool) -> Result<(GhostSample, Option<ChaseFrame>), String> {
+        let selected = self.sample_rider(self.rider)?;
+        let frame = if chase {
+            let mut frame = ChaseFrame::new(&selected, self.samplers.len());
+            for i in 0..self.samplers.len() {
+                if i == self.rider {
+                    frame.push(&selected);
+                } else {
+                    frame.push(&self.sample_rider(i)?);
+                }
+            }
+            Some(frame)
+        } else {
+            None
+        };
+        Ok((selected, frame))
+    }
+
+    fn advance(&mut self, elapsed: f64) {
+        if !self.paused {
+            self.position = (self.position + elapsed * self.rate).min(self.duration);
+            self.paused = self.position >= self.duration;
+        }
+    }
+}
+
+struct Viewer {
+    gpu: BevyRenderer,
+    session: u32,
+    scene: Scene,
+    outputs: Outputs,
+    client: Client<'static>,
+    catalog: Catalog,
+    clock: Option<Clock>,
+    panel: Option<Panel>,
+    prepared: Option<(f64, GhostSample)>,
+    yaw: f64,
+    zoom: f64,
+    time: f64,
+    drag: Option<f64>,
+    last: Option<Instant>,
+    report: Instant,
+    revision: u64,
+}
+
+impl Viewer {
+    fn new(
+        mut gpu: BevyRenderer,
+        path: PathBuf,
+        region: Region,
+        mode: Mode,
+        mut outputs: Outputs,
+    ) -> Result<Self, String> {
+        let (mut pack, catalog) = RacePack::discover(&path, region, &mut |_| {})?;
+        let mut client = pack.take_client()?;
+        let session = gpu.simulation_begin().map_err(|e| e.to_string())?;
+        let (scene, clock, panel, name) = match mode {
+            Mode::Replay {
+                file,
+                at_ms,
+                rate,
+                view,
+            } => {
+                let replay = GhostPlayback::from_file(&file)?;
+                let clock = Clock::new(&replay, at_ms, rate)?;
+                let scene = Scene::load(
+                    &mut gpu,
+                    session,
+                    &mut client,
+                    &catalog,
+                    AssetKind::Track,
+                    replay.track(),
+                    (view == ReplayView::Chase).then_some(&replay),
+                )?;
+                let panel = Panel::new(&mut gpu)?;
+                (scene, Some(clock), Some(panel), "replay")
+            }
+            Mode::Showroom {
+                kart,
+                character,
+                color,
+            } => {
+                let scene = Scene::garage(
+                    &mut gpu,
+                    session,
+                    &mut client,
+                    &catalog,
+                    Display {
+                        kart,
+                        character,
+                        color,
+                        uniform_id: None,
+                        plate_id: None,
+                        decal_id: None,
+                    },
+                )?;
+                (scene, None, None, "showroom")
+            }
+        };
+        client.release_archives();
+        if let Some(o) = outputs.observer.as_mut() {
+            o.emit(Event::DisplayReady { mode: name });
+        }
+        Ok(Self {
+            gpu,
+            session,
+            scene,
+            clock,
+            panel,
+            prepared: None,
+            client,
+            catalog,
+            outputs,
+            yaw: 0.55,
+            zoom: 1.,
+            time: 0.,
+            drag: None,
+            last: None,
+            report: Instant::now(),
+            revision: 0,
+        })
+    }
+
+    fn change(&mut self, op: Op, args: Value) -> Result<(), String> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Orbit {
+            x: f64,
+            y: f64,
+            zoom: f64,
+        }
+        let previous = self.revision;
+        if let Some(clock) = &mut self.clock {
+            clock.change(op, args)?;
+            if self.revision != clock.revision {
+                self.gpu
+                    .map_command(self.scene.view, 0, 0., 0.)
+                    .map_err(|e| e.to_string())?;
+                if self.scene.is_chase() {
+                    self.gpu
+                        .start_race_decorations(self.scene.view, true)
+                        .map_err(|e| e.to_string())?;
+                }
+                self.prepared = None;
+                self.revision = clock.revision;
+                self.drag = None;
+                // The first published frame after a discontinuity must land
+                // exactly at the requested time, even during running playback.
+                self.last = None;
+            } else if self.last.is_some() {
+                self.last = Some(Instant::now());
+            }
+        } else {
+            match op {
+                Op::SetDisplay => {
+                    let display = serde_json::from_value(args).map_err(|_| "invalid")?;
+                    let next = Scene::garage(
+                        &mut self.gpu,
+                        self.session,
+                        &mut self.client,
+                        &self.catalog,
+                        display,
+                    );
+                    self.client.release_archives();
+                    std::mem::replace(&mut self.scene, next?).dispose(&mut self.gpu);
+                    self.time = 0.;
+                }
+                Op::Orbit => {
+                    let Orbit { x, y, zoom } =
+                        serde_json::from_value(args).map_err(|_| "invalid")?;
+                    if !(0.0..=1.).contains(&x)
+                        || !(0.0..=1.).contains(&y)
+                        || !(0.5..=2.).contains(&zoom)
+                    {
+                        return Err("invalid".into());
+                    }
+                    self.yaw = x * std::f64::consts::TAU;
+                    self.zoom = zoom;
+                    self.scene.pitch = 0.05 + y * 1.1;
+                }
+                _ => return Err("invalidState".into()),
+            }
+            self.revision += 1;
+        }
+        if self.revision != previous {
+            if let Some(p) = &self.outputs.preview {
+                p.discard_pending();
+            }
+        }
+        Ok(())
+    }
+
+    fn pump(&mut self, remote: &mut Remote) -> bool {
+        for _ in 0..32 {
+            let Some(cmd) = remote.command() else { break };
+            let mut exit = false;
+            let mut remember = true;
+            let code = match remote.lookup(&cmd, 0) {
+                Ok(Some(reply)) => {
+                    remote.reply(None, reply);
+                    continue;
+                }
+                Err(e) => {
+                    remember = false;
+                    e
+                }
+                Ok(None) => match cmd.op {
+                    Op::Exit | Op::Leave => {
+                        exit = true;
+                        "ok"
+                    }
+                    Op::Heartbeat => "ok",
+                    op => match self.change(op, cmd.args.clone().unwrap_or(Value::Null)) {
+                        Ok(()) => "ok",
+                        Err(e) if e == "invalidState" => "invalidState",
+                        Err(_) => "invalid",
+                    },
+                },
+            };
+            let mut reply = json!({"id":cmd.id,"applied":code=="ok","code":code,"episode":0,"simMs":self.clock.as_ref().map_or(self.time,|c|c.position),"state":if self.clock.as_ref().is_some_and(|c|c.paused){"paused"}else{"running"},"revision":self.revision,"resultsReady":false});
+            if let Some(p) = &self.outputs.preview {
+                reply["firstSequence"] = json!(p.next_sequence());
+                reply["generation"] = json!(p.generation());
+            }
+            remote.reply(remember.then_some(cmd), reply);
+            if exit {
+                return false;
+            }
+        }
+        !remote.lost()
+    }
+
+    fn tick(&mut self, window: Option<&Arc<Window>>) -> Result<bool, String> {
+        if let Some(mut remote) = self.outputs.remote.take() {
+            let active = self.pump(&mut remote);
+            self.outputs.remote = Some(remote);
+            if !active {
+                return Ok(false);
+            }
+        }
+        if self.gpu.gpu_lost() {
+            let size = self.gpu.surface_size();
+            if let Some(p) = &mut self.outputs.preview {
+                p.retire_device();
+            }
+            self.gpu.gpu_retire_lost().map_err(|e| e.to_string())?;
+            let replacement = if let Some(window) = window {
+                pollster::block_on(BevyGpuReplacement::create_desktop_with_preview(
+                    window.clone(),
+                    size,
+                    self.outputs.preview.is_some(),
+                ))
+            } else {
+                pollster::block_on(BevyGpuReplacement::offscreen(size, true))
+            };
+            self.gpu
+                .restore_gpu(replacement.map_err(|e| e.to_string())?)
+                .map_err(|e| e.to_string())?;
+        }
+        if window.is_none()
+            && !self
+                .outputs
+                .preview
+                .as_mut()
+                .ok_or("missing preview")?
+                .can_present(&self.gpu)?
+        {
+            self.last = None;
+            return Ok(true);
+        }
+        let now = Instant::now();
+        let elapsed = self
+            .last
+            .replace(now)
+            .map_or(0., |last| now.duration_since(last).as_secs_f64() * 1000.);
+        let mut chase = None;
+        if let (Some(c), Some(panel)) = (&mut self.clock, &mut self.panel) {
+            if self.drag.is_none() {
+                c.advance(elapsed);
+            }
+            self.time = c.position;
+            // Follow and actor animation filters advance on preparation, even
+            // at zero delta. Redraw a frozen world with only the panel updated.
+            if self
+                .prepared
+                .as_ref()
+                .is_none_or(|(time, _)| *time != self.time)
+            {
+                let (sample, frame) = c.frame(self.scene.is_chase())?;
+                chase = frame;
+                self.prepared = Some((self.time, sample));
+            }
+            let (_, sample) = self.prepared.as_ref().unwrap();
+            panel.update(&mut self.gpu, c, sample, self.drag)?;
+            if self.report.elapsed() >= Duration::from_millis(100) {
+                if let Some(o) = &mut self.outputs.observer {
+                    o.presentation_time(c.position);
+                    o.emit(Event::Playback {
+                        position_ms: c.position,
+                        duration_ms: c.duration,
+                        paused: c.paused,
+                        rate: c.rate,
+                        rider: c.rider,
+                        revision: c.revision,
+                        speed_kmh: sample.speed_kmh,
+                    });
+                }
+                self.report = Instant::now();
+            }
+        } else {
+            self.time += elapsed;
+        }
+        let draw = |gpu: &mut BevyRenderer| {
+            self.scene.draw(
+                gpu,
+                self.time,
+                self.yaw,
+                self.zoom,
+                false,
+                self.panel.as_ref(),
+                chase.as_ref(),
+            )
+        };
+        if let Some(p) = &mut self.outputs.preview {
+            let result = p.draw(&mut self.gpu, self.time, draw);
+            if self.gpu.gpu_lost() {
+                return Ok(true);
+            }
+            result?;
+            if p.unavailable() {
+                if window.is_none() {
+                    return Err("shared preview lost".into());
+                }
+                self.outputs.preview = None;
+            }
+        } else {
+            let result = draw(&mut self.gpu);
+            if !self.gpu.gpu_lost() {
+                result?;
+            }
+        }
+        Ok(true)
+    }
+}
+
+pub fn run(path: PathBuf, region: Region, mode: Mode, outputs: Outputs) -> Result<(), String> {
+    if let Some((size, fps)) = outputs.hosted {
+        let gpu =
+            pollster::block_on(BevyRenderer::offscreen(size, true)).map_err(|e| e.to_string())?;
+        let mut viewer = Viewer::new(gpu, path, region, mode, outputs)?;
+        let interval = Duration::from_secs_f64(1. / fps as f64);
+        loop {
+            let start = Instant::now();
+            if !viewer.tick(None)? {
+                return Ok(());
+            }
+            std::thread::sleep(interval.saturating_sub(start.elapsed()));
+        }
+    }
+    let event_loop = EventLoop::new().map_err(|e| e.to_string())?;
+    let mut app = Player {
+        request: Some((path, region, mode, outputs)),
+        window: None,
+        viewer: None,
+        error: None,
+        cursor: [0.; 2],
+    };
+    event_loop.run_app(&mut app).map_err(|e| e.to_string())?;
+    app.error.map_or(Ok(()), Err)
+}
+
+struct Player {
+    request: Option<(PathBuf, Region, Mode, Outputs)>,
+    window: Option<Arc<Window>>,
+    viewer: Option<Viewer>,
+    error: Option<String>,
+    cursor: [f64; 2],
+}
+impl ApplicationHandler for Player {
+    fn resumed(&mut self, el: &ActiveEventLoop) {
+        let Some((path, region, mode, outputs)) = self.request.take() else {
+            return;
+        };
+        let result = (|| {
+            let size = [960, 640];
+            let w = Arc::new(
+                el.create_window(
+                    Window::default_attributes()
+                        .with_title("OpenKart Replay")
+                        .with_resizable(false)
+                        .with_inner_size(winit::dpi::PhysicalSize::new(size[0], size[1])),
+                )
+                .map_err(|e| e.to_string())?,
+            );
+            let gpu = pollster::block_on(BevyRenderer::create_desktop_with_preview(
+                w.clone(),
+                size,
+                outputs.preview.is_some(),
+            ))
+            .map_err(|e| e.to_string())?;
+            self.window = Some(w);
+            self.viewer = Some(Viewer::new(gpu, path, region, mode, outputs)?);
+            Ok::<_, String>(())
+        })();
+        if let Err(e) = result {
+            self.error = Some(e);
+            el.exit();
+        }
+    }
+    fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+        if let Some(w) = &self.window {
+            w.request_redraw();
+        }
+        el.set_control_flow(ControlFlow::WaitUntil(
+            Instant::now() + Duration::from_millis(16),
+        ));
+    }
+    fn window_event(&mut self, el: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+        let Some(v) = &mut self.viewer else { return };
+        let Some(c) = &v.clock else { return };
+        let fraction = (self.cursor[0] / 960.).clamp(0., 1.);
+        let change = match event {
+            WindowEvent::CloseRequested => {
+                el.exit();
+                return;
+            }
+            WindowEvent::RedrawRequested => {
+                match v.tick(self.window.as_ref()) {
+                    Ok(true) => {}
+                    Ok(false) => el.exit(),
+                    Err(e) => {
+                        self.error = Some(e);
+                        el.exit();
+                    }
+                }
+                return;
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                self.cursor = [position.x, position.y];
+                if v.drag.is_some() {
+                    v.drag = Some((position.x / 960.).clamp(0., 1.));
+                }
+                return;
+            }
+            WindowEvent::MouseInput {
+                state,
+                button: MouseButton::Left,
+                ..
+            } => {
+                if state == ElementState::Pressed {
+                    if self.cursor[1] > 590. {
+                        v.drag = Some(fraction);
+                    }
+                    return;
+                }
+                let Some(f) = v.drag.take() else { return };
+                (Op::Seek, json!({"positionMs":f*c.duration}))
+            }
+            WindowEvent::KeyboardInput { event, .. }
+                if event.state == ElementState::Pressed && !event.repeat =>
+            {
+                let PhysicalKey::Code(key) = event.physical_key else {
+                    return;
+                };
+                match key {
+                    KeyCode::Escape => {
+                        el.exit();
+                        return;
+                    }
+                    KeyCode::Space => (if c.paused { Op::Resume } else { Op::Pause }, Value::Null),
+                    KeyCode::Tab => (
+                        Op::SelectRider,
+                        json!({"rider":(c.rider+1)%c.samplers.len()}),
+                    ),
+                    KeyCode::ArrowLeft | KeyCode::ArrowRight => (
+                        Op::Seek,
+                        json!({"positionMs":(c.position+if key==KeyCode::ArrowRight{5000.}else{-5000.}).clamp(0.,c.duration)}),
+                    ),
+                    KeyCode::ArrowUp | KeyCode::ArrowDown => (
+                        Op::SetRate,
+                        json!({"rate":(c.rate*if key==KeyCode::ArrowUp{2.}else{0.5}).clamp(0.1,8.)}),
+                    ),
+                    _ => return,
+                }
+            }
+            _ => return,
+        };
+        if let Err(e) = v.change(change.0, change.1) {
+            self.error = Some(e);
+            el.exit();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn switching_riders_invalidates_the_frame_at_the_same_time() {
+        use crate::host::ghost::{encode_ksv_bytes, synthetic_ksv};
+        let first = synthetic_ksv("example", 1000, &[(0, 0, 0, 0), (10, 100, 0, 0)]).unwrap();
+        let second = synthetic_ksv("example", 1000, &[(0, 0, 0, 0), (10, 0, 100, 0)]).unwrap();
+        let mut info = first.info().clone();
+        info["players"]
+            .as_array_mut()
+            .unwrap()
+            .push(second.info()["players"][0].clone());
+        info["records"]
+            .as_array_mut()
+            .unwrap()
+            .push(second.info()["records"][0].clone());
+        let bytes = encode_ksv_bytes(&info, first.ceiling()).unwrap();
+        let replay = GhostPlayback::from_ksv_bytes(&bytes).unwrap();
+        let mut clock = Clock::new(&replay, 500, 1.).unwrap();
+        clock.change(Op::Pause, Value::Null).unwrap();
+        let (first, original) = clock.frame(true).unwrap();
+        let original = original.unwrap();
+        assert_eq!(original.actors.len(), 2 * 64);
+        assert_eq!(&original.camera[..3], &original.actors[24..27]);
+        assert_eq!(&original.camera[12..15], &original.actors[28..31]);
+        clock.change(Op::SelectRider, json!({"rider":1})).unwrap();
+        assert_eq!((clock.rider, clock.revision, clock.position), (1, 1, 500.));
+        assert!(clock.paused);
+        let (second, switched) = clock.frame(true).unwrap();
+        let switched = switched.unwrap();
+        assert_ne!(first.position, second.position);
+        assert_ne!(original.camera, switched.camera);
+        assert_eq!(original.actors, switched.actors);
+        assert_eq!(&switched.camera[..3], &switched.actors[64 + 24..64 + 27]);
+        assert_eq!(&switched.camera[12..15], &switched.actors[64 + 28..64 + 31]);
+        assert!(clock.change(Op::SelectRider, json!({"rider":2})).is_err());
+        assert_eq!((clock.rider, clock.revision), (1, 1));
+        assert_eq!(clock.frame(true).unwrap().1.unwrap(), switched);
+        clock.change(Op::SelectRider, json!({"rider":0})).unwrap();
+        assert_eq!(clock.revision, 2);
+        assert_eq!(clock.frame(true).unwrap().1.unwrap(), original);
+    }
+
+    #[test]
+    fn overview_only_samples_the_selected_marker() {
+        let replay =
+            crate::host::ghost::synthetic_ksv("example", 1000, &[(0, 0, 0, 0), (10, 100, 0, 0)])
+                .unwrap();
+        let mut clock = Clock::new(&replay, 500, 1.).unwrap();
+        let (marker, actors) = clock.frame(false).unwrap();
+        assert!(actors.is_none());
+        assert_eq!(marker.position[0], 5.);
+        let (target, chase) = clock.frame(true).unwrap();
+        assert!(chase.is_some());
+        assert_eq!(marker.position, target.position);
+        assert_eq!(marker.speed_kmh, target.speed_kmh);
+    }
+
+    #[test]
+    fn chase_maps_body_orientation_and_recorded_actions() {
+        let replay =
+            crate::host::ghost::synthetic_ksv("example", 1000, &[(0, 0, 0, 0), (10, 100, 0, 0)])
+                .unwrap();
+        let mut sample = Clock::new(&replay, 500, 1.)
+            .unwrap()
+            .sample_rider(0)
+            .unwrap();
+        sample.basis = [[0., 1., 0.], [-1., 0., 0.], [0., 0., 1.]];
+        sample.status = 128 | 8192 | 32768;
+        sample.animation_state = 10;
+        sample.wheel_steer = -0.2;
+        let mut frame = ChaseFrame::new(&sample, 1);
+        frame.push(&sample);
+        assert_eq!(&frame.camera[6..9], &[1., 0., 0.]);
+        assert_eq!(&frame.camera[24..26], &[10., 1.]);
+        assert_eq!(&frame.actors[20..23], &frame.camera[6..9]);
+        assert_eq!(&frame.actors[2..5], &[1., 10., 1.]);
+        assert_eq!(frame.actors[35], -0.2);
+        assert_eq!(&frame.actors[42..45], &[3., 10., sample.speed_kmh]);
+    }
+
+    #[test]
+    fn playback_seeks_are_repeatable_and_pause_freezes_time() {
+        let recording = crate::host::ghost::synthetic_ksv(
+            "example",
+            2000,
+            &[(0, 0, 0, 0), (10, 100, 20, 0), (20, 200, 40, 0)],
+        )
+        .unwrap();
+        let mut c = Clock::new(&recording, 0, 2.).unwrap();
+        c.advance(250.);
+        let (first, initial) = c.frame(true).unwrap();
+        assert_eq!(c.position, 500.);
+        c.paused = true;
+        c.advance(400.);
+        assert_eq!(c.position, 500.);
+        c.seek(1900.).unwrap();
+        assert_ne!(c.frame(true).unwrap().1, initial);
+        c.seek(500.).unwrap();
+        let (again, restored) = c.frame(true).unwrap();
+        assert_eq!(initial, restored);
+        assert_eq!(first.position, again.position);
+        assert!(first.speed_kmh > 0.);
+        assert_eq!(first.speed_kmh, again.speed_kmh);
+        assert!(c.seek(2001.).is_err());
+        assert_eq!(c.revision, 2);
+        c.paused = false;
+        c.advance(1000.);
+        assert_eq!(c.position, c.duration);
+        assert!(c.paused);
+    }
+}

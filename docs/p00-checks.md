@@ -148,7 +148,7 @@ sequence and `resource_asset_stats()` at the same points. Retain the asset,
 drop the original, and read the manifest again. After the last drop, counts
 must match their starting values. Keep pack data and manifests local.
 
-The [lease tests](../crates/renderer/src/asset/resources/lease_tests.rs) also
+The [lease tests](../crates/race-engine/src/asset/resources/lease_tests.rs) also
 exercise the reverse drop order, failed edits, stale handles and active races.
 The [core tests](../crates/race-core/src/scene/manifest.rs) check repeated
 offline sampling with an existing scene. For the browser math path, install
@@ -164,8 +164,8 @@ The session test uses OPENKART_TEST_DATA. Use an isolated records directory.
 ```sh
 cargo test --locked -p openkart-simulation -p openkart-rules --lib
 cargo test --locked -p openkart-race-core --lib
-cargo test --locked -p openkart-renderer --lib -- error:: race::lifecycle:: engine_schedule:: sample_participant_tests lease_tests::
-cargo test --locked -p openkart-runtime -p openkart-rl -p openkart-rl-ffi --lib
+cargo test --locked -p openkart-race-engine --features desktop --lib -- error:: race::lifecycle:: engine_schedule:: sample_participant_tests lease_tests::
+cargo test --locked -p openkart-race-host --features desktop -p openkart-rl -p openkart-rl-ffi --lib
 cargo test --locked -p openkart-cli --test machine --test session
 cargo test --locked -p openkart-cli --test session -- --ignored
 cargo test --locked -p openkart-rl --test pack -- --ignored --test-threads=1

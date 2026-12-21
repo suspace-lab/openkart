@@ -25,15 +25,15 @@ export RUSTC_WRAPPER="$work/compile"
 cat > "$RUSTC_WRAPPER" <<'WRAPPER'
 #!/usr/bin/env bash
 case "${3:-}" in
-    openkart_simulation|openkart_renderer|openkart_runtime|openkart_rl|openkart_rl_ffi|drive|throughput)
+    openkart_simulation|openkart_race_core|openkart_race_engine|openkart_race_host|openkart_rl|openkart_rl_ffi|drive|throughput)
         exec "$@" "$PROFILE_FLAG" -Cstrip=none ;;
     *) exec "$@" ;;
 esac
 WRAPPER
 chmod +x "$RUSTC_WRAPPER"
 invalidate() {
-    cargo clean --release -p openkart-simulation -p openkart-renderer \
-        -p openkart-runtime -p openkart-rl -p openkart-rl-ffi
+    cargo clean --release -p openkart-simulation -p openkart-race-core -p openkart-race-engine \
+        -p openkart-race-host -p openkart-rl -p openkart-rl-ffi
 }
 export PROFILE_FLAG="-Cprofile-generate=$work"
 invalidate

@@ -11,7 +11,7 @@ snapshots and policy projection. It never serializes events on the training path
 
 ## Scope and boundaries
 
-The crate depends only on `openkart-runtime`. It does not start `openkart-cli`,
+The crate depends directly on `openkart-race-host` with desktop features disabled. It does not start `openkart-cli`,
 resolve the CLI's configuration or default selectors, create a desktop window,
 start the desktop input/audio loop, or call an external game client. `PreparedRace::load`
 receives a pack `Data` directory, track/kart/character IDs, `RaceOptions`, and a

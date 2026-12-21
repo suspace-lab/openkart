@@ -8,7 +8,7 @@ prints a skip message under `--nocapture`.
 ```sh
 OPENKART_TEST_P3563_DATA=/path/to/p3563/Data \
 OPENKART_TEST_P872_DATA=/path/to/p872/Data \
-cargo test -p openkart-runtime --lib original_pack_track_sweep -- --nocapture
+cargo test -p openkart-race-host --features desktop --lib original_pack_track_sweep -- --nocapture
 ```
 
 The default report is `/tmp/openkart-track-sweep.md`. Set
@@ -82,8 +82,8 @@ from the pack scan.
 ```sh
 cargo test -p openkart-simulation --lib track_sweep
 cargo test -p openkart-simulation --features app-world --lib hidden_mine
-cargo test -p openkart-renderer --lib track_sweep
-cargo test -p openkart-renderer --lib route_environment_enables_real_draws
-cargo test -p openkart-renderer --lib ambient_route_sound_starts_at_range
-cargo test -p openkart-renderer --lib driver_triggers_publish_resident_frames_once
+cargo test -p openkart-race-engine --features desktop --lib track_sweep
+cargo test -p openkart-race-engine --features desktop --lib route_environment_enables_real_draws
+cargo test -p openkart-race-engine --features desktop --lib ambient_route_sound_starts_at_range
+cargo test -p openkart-race-engine --features desktop --lib driver_triggers_publish_resident_frames_once
 ```
