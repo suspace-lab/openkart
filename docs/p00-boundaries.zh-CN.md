@@ -2,17 +2,29 @@
 
 [English](p00-boundaries.md) · [调用链](p00.md) · [开发计划](roadmap.zh-CN.md)
 
-本文以 v5.1.1 为基线。下面的两个内部 crate 是拆分建议，现有代码尚未迁移。
+本文以 v5.1.1 为基线。内部模块 openkart-race-core 已开始接收比赛逻辑，openkart-race-host 仍在规划中。
 
 **P00-1 已完成调度初始化拆分。** 比赛和画面现在按需初始化，先后顺序不限。两者仍共用同一份比赛状态和统计计数。无头运行时不再创建画面调度，编译时仍会引入桌面依赖。
 
 ### P00-2 帧提交、画面准备和会话退出
 
-- [比赛调度](../crates/renderer/src/engine_schedule/driving.rs) 依次处理输入、模拟和观测。[帧状态](../crates/renderer/src/engine_frame.rs) 负责拦截重复请求和过期的画面提交。无头模式仍调用 `present` 更新画面版本，物理状态保持不变。
-- JSON 和二进制观测共用[事件队列](../crates/renderer/src/race/frame/delivery.rs)。先暂存一次性事件，再检查绑定。已交给本地效果系统的事件，编码重试时跳过分发。宿主按帧确认，重复确认无效。
+- [比赛调度](../crates/renderer/src/engine_schedule/driving.rs) 依次处理输入、模拟和观测。[帧状态](../crates/race-core/src/frame.rs) 负责拦截重复请求和过期的画面提交。无头模式仍调用 `present` 更新画面版本，物理状态保持不变。
+- JSON 和二进制观测共用[事件队列](../crates/race-core/src/delivery.rs)。先暂存一次性事件，再检查绑定。已交给本地效果系统的事件，编码重试时跳过分发。宿主按帧确认，重复确认无效。
 - [画面调度](../crates/renderer/src/engine_schedule/view.rs) 在同一世界中准备相机、角色和发布数据。画面失败时只重试画面。[桌面退出](../crates/renderer/src/simulation/view.rs) 先释放视图，清理比赛后再解绑角色。无头退出跳过这两步。即使释放视图报错，[共用退出流程](../crates/renderer/src/simulation.rs) 也会让旧会话失效。
 
-这些模块仍在 renderer 内。下一步先整理协议和错误类型的依赖，保留现有导入路径。
+### P00-3 已迁移的部分
+
+[比赛核心](../crates/race-core/src/lib.rs) 已能单独编译和测试。它负责输入与控制协议、帧版本、事件签收和错误类型。渲染层仍通过原路径导出 `openkart_renderer::RuntimeError`，并负责[判断显卡错误能否重试](../crates/renderer/src/error.rs)。
+
+[宿主](../crates/renderer/src/engine_frame.rs) 验证会话与比赛实体，再交给核心检查请求顺序。[本地效果分发](../crates/renderer/src/race/frame/delivery.rs) 仍访问宿主的效果数据。迁移没有增加第二份比赛状态。
+
+下一步先处理 CPU 场景资源和句柄的归属。训练和 FFI 仍经 runtime 依赖 renderer，尚不能独立于桌面库构建。
+
+#### 迁移 ResourceAsset 之前
+
+1. 从[场景清单](../crates/renderer/src/world/scene/asset.rs)提取节点、绑定和纹理需求计算，从[宠物动画](../crates/renderer/src/actor/asset/pet_animation/mod.rs)提取表情索引读取。两者只需要资源图。用同一份资源对比清单和索引顺序。
+2. [离线道路采样](../crates/renderer/src/asset/core_scene/mod.rs)需要访问[当前世界](../crates/renderer/src/cold_runtime.rs)。保留比赛中拒绝采样的检查，以及临时场景的释放顺序。另建一个世界会绕过这项检查。
+3. 上述方法脱离渲染实现后，一起迁移资源类型、方法和线程本地句柄表。验证原始资源和副本按不同顺序释放、修改副本不改变原图、过期句柄被拒绝、统计只计一次输入字节。
 
 ## 一次比赛由谁负责
 
@@ -21,7 +33,7 @@
 | 车辆和赛道 | [simulation](../crates/simulation/src/app_runtime/native_kernel.rs) 在同一份世界状态中读写物理、路线、碰撞和场景采样。 | 保持独立。保留自定义 Kernel 目前能用的向量接口。 |
 | 玩法判定 | [rules](../crates/rules/src/race_lifecycle.rs) 里的 Lifecycle 处理多人计时。[单人 Clock](../crates/renderer/src/race/lifecycle/mod.rs) 另管单人起跑、圈数、冲线和纪录资格。 | 保留两套不同的计时语义。纯规则继续归 rules，规则绑定和动作执行归竞赛层。 |
 | 比赛推进 | [普通入口与训练入口](../crates/renderer/src/race/lifecycle/orchestrator/native_phase.rs) 都会对普通单人赛调用 [resident::advance](../crates/renderer/src/race/lifecycle/orchestrator/resident.rs)。比赛实体持有时钟、驾驶员、录像和规则状态。 | 保持单一写入方。保留先检查圈数再推进物理的顺序，以及带时间戳输入的分段处理。所有赛道共用训练推进和重开逻辑。需要更新的场景先按上一帧车身位置采样，再执行同一次比赛推进。 |
-| 帧与事件 | [engine_frame](../crates/renderer/src/engine_frame.rs) 检查请求编号和帧版本。[观测模块](../crates/renderer/src/race/frame/mod.rs) 暂存事件，分发给效果系统，提交版本并编码。 | 保留事件分发和宿主签收两步。画面失败可以重试，不能重复踩一次油门或再发一次碰撞事件。无头模式也需要 present 的版本更新。回位、重开和恢复观测都会清理规则附加数据缓存，只有后两者会触发[控制协议](../crates/renderer/src/race/protocol.rs)中的帧代际切换。 |
+| 帧与事件 | [帧状态](../crates/race-core/src/frame.rs) 检查请求编号和帧版本。[观测模块](../crates/renderer/src/race/frame/mod.rs) 暂存事件，分发给效果系统，提交版本并编码。 | 保留事件分发和宿主签收两步。画面失败可以重试，不能重复踩一次油门或再发一次碰撞事件。无头模式也需要 present 的版本更新。回位、重开和恢复观测都会清理规则附加数据缓存，只有后两者会触发[控制协议](../crates/race-core/src/protocol.rs)中的帧代际切换。 |
 | 加载与会话 | [runtime](../crates/runtime/src/lib.rs) 选择资源和参数。[NativeSession](../crates/runtime/src/host/session.rs) 更新动态场景、提交输入、解码、确认并发布。 | 抽出共用加载和会话。桌面保留窗口、键盘、设备音频、预览和文件操作。声音事件与扬声器播放分别处理。 |
 | 训练 | [RL](../crates/rl/src/lib.rs) 保存按键、步数和训练状态。[引擎快照](../crates/renderer/src/race/lifecycle/practice.rs) 保存驾驶员、时钟、物理、传送和所属世界信息。 | 保持线程与世界归属检查。静态场景允许快照，动态场景沿用现有拒绝行为。训练期间不读写个人纪录。 |
 
@@ -58,7 +70,7 @@ rl-ffi → rl → race-host
 | 0 | 固定现有外部调用程序、C 头文件、输入、时钟、资源和结果基线。 | 原有调用方能直接运行，基线可重复。 |
 | 1 | 已拆分比赛与画面入口，按请求分别调用。 | 两种安装顺序、重复安装、空闲更新、一次输入只推进一次。随后验证缺少画面资源时能启动、推进和退出。 |
 | 2 | 已在 renderer 内分开帧提交、画面准备和释放。保留相同世界、事件顺序和版本号。 | 画面提交失败、晚到的确认、暂停、回位、重开和冲线均不重复推进或漏发事件。 |
-| 3 | 先迁移错误和协议、CPU 场景依赖，再迁移生命周期、调度和无头宿主。旧路径在同一提交中重新导出。 | 公开方法全部保留，旧客户端编译，静态和动态训练结果对齐。若 ResourceAsset 仍依赖渲染实现，暂停该类型迁移。 |
+| 3 | 已迁移错误、协议、帧状态和事件队列。接下来处理 CPU 场景依赖、生命周期、调度和无头宿主。旧路径在同一提交中重新导出。 | 公开方法全部保留，旧客户端编译，静态和动态训练结果对齐。若 ResourceAsset 仍依赖渲染实现，暂停该类型迁移。 |
 | 4 | 提取共用加载和会话，最后切换 rl 的依赖。 | RL 和 FFI 单独构建不含 wgpu、bevy_render、winit 或 rodio。默认桌面构建、关闭默认功能构建和组合构建均通过。 |
 
 每步单独提交。任何旧调用方需要改代码、同条件下物理或事件出现未解释的差异，就停止后续迁移，退回上一个通过检查的版本。不要让新旧代码同时修改一份比赛状态。

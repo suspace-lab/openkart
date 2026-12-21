@@ -2,9 +2,8 @@
 
 [中文](p00-boundaries.zh-CN.md) · [Call paths](p00.md) · [Priorities](roadmap.md)
 
-This design targets the v5.1.1 sources. Names beginning with
-`openkart-race-core` or `openkart-race-host` below describe proposed internal
-packages. Neither exists yet.
+The baseline is v5.1.1. The internal openkart-race-core package now
+contains the first shared components. The openkart-race-host package remains a proposal.
 
 ## Decision
 
@@ -30,12 +29,12 @@ obstacles remains available. The Cargo dependency graph is unchanged.
 
 ### P00-2 · Frame commit, view preparation and shutdown
 
-[Frame state](../crates/renderer/src/engine_frame.rs) rejects duplicate requests
+[Frame state](../crates/race-core/src/frame.rs) rejects duplicate requests
 and stale presentation revisions. A camera or publication retry uses the view
 schedule on the same world. Headless sessions still call `present` to update
 the presentation revision without stepping physics.
 
-JSON and binary observations share [event delivery](../crates/renderer/src/race/frame/delivery.rs).
+JSON and binary observations share [event delivery](../crates/race-core/src/delivery.rs).
 Stage one-shot events before checking bindings. Skip successful local effect
 routing on an encoding retry. The host acknowledges each sealed ticket once.
 
@@ -43,6 +42,32 @@ routing on an encoding retry. The host acknowledges each sealed ticket once.
 before clearing the scene and detaches actor bindings before retiring entities.
 Headless sessions skip both callbacks. [Shared shutdown](../crates/renderer/src/simulation.rs)
 retires the session even if releasing a view fails.
+
+### P00-3 · First race-core components
+
+[Race core](../crates/race-core/src/lib.rs) owns the frame protocol, revision
+state, event receipts and RuntimeError. The renderer re-exports the same error
+type. The [world adapter](../crates/renderer/src/engine_frame.rs) validates
+the session and entity before invoking the core component. The
+[effect adapter](../crates/renderer/src/race/frame/delivery.rs) still routes
+events to resident owners. Both operate on the existing race state.
+
+CI checks the isolated core dependency tree and runs its tests before building
+desktop targets. RL and FFI still depend on runtime and renderer. CPU scene
+resources and handle lifetimes are the next migration boundary.
+
+#### Before moving ResourceAsset
+
+1. Separate [manifest generation](../crates/renderer/src/world/scene/asset.rs)
+   and [pet face lookup](../crates/renderer/src/actor/asset/pet_animation/mod.rs)
+   from view and actor setup. Compare node, binding, texture and face order.
+2. [Offline motion sampling](../crates/renderer/src/asset/core_scene/mod.rs)
+   checks the [current world](../crates/renderer/src/cold_runtime.rs) for an
+   active race. A fresh world would bypass that guard. Preserve rejection
+   during a race and cleanup of temporary scenes.
+3. Move the type, methods and thread-local table together once those methods
+   are independent of renderer. Check both release orders, isolated edits,
+   stale handles and source bytes counted once across retained handles.
 
 ### Shared driving paths
 
@@ -60,8 +85,8 @@ sample their transforms before each step.
 | [simulation](../crates/simulation/src/app_runtime/native_kernel.rs) | Kernel parameters borrow the physics, route and scene data in the host world. The resident driver borrows the kernel for a step. | Keep numeric substeps, contacts, route progression, scene sampling and course sharing here. Preserve the vector fallback for custom kernel implementations. Never introduce a dependency on rules, runtime or renderer. |
 | [rules](../crates/rules/src/race_lifecycle.rs) | Rule objects update mode state and return actions. This particular Lifecycle handles **multiplayer** timing. [Bindings](../crates/renderer/src/race/lifecycle_rules/mod.rs) select rule objects and apply effects. | Keep rule decisions in rules, binding and synchronous application in shared execution. The ordinary solo Clock has different semantics. Merging the two clocks would change timing. |
 | [Lifecycle](../crates/renderer/src/race/lifecycle/mod.rs) | The race entity retains the clock, driver, recording, AI, multiplayer, rule and warp state. Session and race IDs locate the owner. | Move the resident state and its command handlers together. Split HUD timing, pause intent and finish visuals at read boundaries. Keep record eligibility and the effective best time on the race side. |
-| [Engine frame](../crates/renderer/src/engine_frame.rs) | Admits request IDs and owns generations and simulation/presentation revisions. Reset, restart and restore invalidate rule sideband data. Only restart and restore mark a [control discontinuity](../crates/renderer/src/race/protocol.rs). | Keep commit, stale checks and presentation acknowledgement with shared execution. GPU retry must not resubmit driving input. |
-| [Observation](../crates/renderer/src/race/frame/mod.rs) | Stages effects and expired events, routes them to FxOwners, commits a revision, encodes and seals a [delivery](../crates/renderer/src/race/frame/delivery.rs). | Preserve resident event routing and host receipt as distinct operations. Keep event consumption and rule sideband invalidation in the shared path. Let views read committed data. |
+| [Engine frame](../crates/race-core/src/frame.rs) | Admits request IDs and owns generations and simulation/presentation revisions. Reset, restart and restore invalidate rule sideband data. Only restart and restore mark a [control discontinuity](../crates/race-core/src/protocol.rs). | Keep commit, stale checks and presentation acknowledgement with shared execution. GPU retry must not resubmit driving input. |
+| [Observation](../crates/renderer/src/race/frame/mod.rs) | Stages effects and expired events, routes them to FxOwners, commits a revision, encodes and seals a [delivery](../crates/race-core/src/delivery.rs). | Preserve resident event routing and host receipt as distinct operations. Keep event consumption and rule sideband invalidation in the shared path. Let views read committed data. |
 | [Runtime](../crates/runtime/src/host/session.rs) | Converts input edges, updates dynamic scenes, submits a request, decodes observations, preserves cues and results, acknowledges and presents. Desktop drives the clock. CLI and RL supply explicit times. | Keep the public session, frame fields and call order. Separate audio events from playback, and typed driving data from the [preview and transport endpoints](../crates/runtime/src/session.rs). |
 | [Training](../crates/rl/src/lib.rs) | Owns held actions, status, episode limits and branch snapshots. [Engine checkpoint](../crates/renderer/src/race/lifecycle/practice.rs) retains driver, kernel state, clock, warp and owner identity. | Preserve world affinity, checkpoint validation and thread ownership. Keep training off the storage and ghost paths. No extra serialization per step. |
 
@@ -135,7 +160,7 @@ rl-ffi → rl → race-host
 | `openkart_rl::PreparedRace` = `openkart_runtime::PreparedRace` | Re-export the same item from both. Use a single owner for options, region, action, status, observations and steps. Update RL examples and tests that currently import runtime so the CPU build does not silently depend on it. |
 | `HeadlessSession` = `NativeSession<openkart_renderer::HeadlessRaceHost>` | Keep the identity, public engine field, constructor, generics and inherent methods. Re-export the CPU host through renderer. SharedCourse is already defined in simulation. |
 | `HeadlessRaceHost::simulation_raw_scene(session, &ResourceAsset, roots)` | Move the resource type and all inherent methods together. Extract CPU graph operations such as scene requirements from world/actor helpers first. Preserve retain/drop and stale-handle behavior. Block the move if any method still requires renderer. |
-| `RuntimeError::surface(wgpu::SurfaceError)` | Keep GPU error classification in renderer. Provide a CPU error constructor taking the message and retry flag. Preserve Display, error conversions and is_surface_retry. |
+| [Surface errors](../crates/renderer/src/error.rs) | Keep GPU error classification in renderer. The core constructor takes the message and retry flag. Preserve Display, error conversions and is_surface_retry. |
 | `NativeSession::audio_frame`, `FrameObservation`, `RolloutFrame` | Extract plain audio data from the device engine. Keep HUD result and dashboard field types. Test source assignments across both original import paths, plus Send/Sync expectations. |
 | `controls::KeyCode`, `session::Preview`, `AntialiasingMode` | Keep original winit and renderer types at the desktop facade. Split out the driving subset from these modules. Do not substitute lookalike enums. |
 
@@ -151,8 +176,8 @@ rl-ffi → rl → race-host
    preparation and release. Verify failed projection retries, no duplicate
    cues, stale acknowledgements, reset/retry and late presentation. Keep the
    desktop path on the same ECS world.
-4. **Extract race-core.** Move protocol and error dependencies first, then
-   CPU scene assets, lifecycle, scheduler and host. Move each existing type
+4. **Extract race-core (in progress).** Continue with CPU scene assets,
+   lifecycle, scheduler and host. Move each existing type
    exactly once. Keep renderer forwarding paths in the same commit. Check the
    CPU tree, owner cleanup and both course types before proceeding.
 5. **Extract race-host and switch RL.** Split common loading and session types,

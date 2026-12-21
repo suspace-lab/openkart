@@ -147,7 +147,8 @@ The session test uses OPENKART_TEST_DATA. Use an isolated records directory.
 
 ```sh
 cargo test --locked -p openkart-simulation -p openkart-rules --lib
-cargo test --locked -p openkart-renderer --lib -- engine_frame:: race::lifecycle:: engine_schedule:: delivery:: lease_tests::
+cargo test --locked -p openkart-race-core --lib
+cargo test --locked -p openkart-renderer --lib -- error:: race::lifecycle:: engine_schedule:: sample_participant_tests lease_tests::
 cargo test --locked -p openkart-runtime -p openkart-rl -p openkart-rl-ffi --lib
 cargo test --locked -p openkart-cli --test machine --test session
 cargo test --locked -p openkart-cli --test session -- --ignored
