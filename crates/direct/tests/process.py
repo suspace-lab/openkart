@@ -60,6 +60,13 @@ try:
     clients = {i: client(i) for i in range(1, n+1)}
     wait_line("server", "start")
     reject("reuse")
+    if n == 2:
+        viewer = client("watch")
+        wait_line("watch", "baseline=")
+        viewer.kill()
+        viewer.wait()
+        clients["watch-again"] = client("watch", "watch-again")
+        wait_line("watch-again", "baseline=")
     time.sleep(7)
     clients[1].kill()
     clients[1].wait()
@@ -78,10 +85,13 @@ try:
         assert client(8, "expired").wait(15) != 0
     assert server.wait(210) == 0
     result = wait_line("server", "result=")
-    assert json.loads(result[7:])["dnf"] == ([8] if len(clients) != n else [])
+    assert json.loads(result[7:])["dnf"] == ([8] if 8 not in clients and n == 8 else [])
     for i, child in clients.items():
         assert child.wait(10) == 0
         assert (root / str(i)).read_text().splitlines().count(result) == 1
+    recovered = subprocess.check_output(["target/debug/direct-server", "--recover",
+                                         room / "results.wal"], text=True)
+    assert recovered.strip() == f"race={initial['race']} {result}"
     print("PASS", root)
 finally:
     for child in children:

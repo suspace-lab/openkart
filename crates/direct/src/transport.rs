@@ -132,22 +132,48 @@ pub async fn connect(
 pub struct Ticket {
     seat: u8,
     secret: Token,
+    retry: Option<(Token, std::time::Instant)>,
 }
 impl Ticket {
     pub fn new(seat: u8) -> Outcome<Self> {
         Ok(Self {
             seat,
             secret: random()?,
+            retry: None,
         })
     }
     pub fn initial(&self) -> Token {
         self.secret
     }
+    pub fn saved(&mut self) {
+        self.retry = None
+    }
+    pub fn reclaim(
+        &mut self,
+        seat: u8,
+        token: &Token,
+        expired: bool,
+        disconnected: bool,
+    ) -> Outcome<Token> {
+        if !expired
+            && disconnected
+            && seat == self.seat
+            && self.retry.as_ref().is_some_and(|(old, at)| {
+                at.elapsed() < Duration::from_secs(4) && bool::from(old.ct_eq(token))
+            })
+        {
+            self.saved();
+            return Ok(self.secret);
+        }
+        self.rotate(seat, token, expired)
+    }
     pub fn rotate(&mut self, seat: u8, token: &Token, expired: bool) -> Outcome<Token> {
         if expired || seat != self.seat || !bool::from(self.secret.ct_eq(token)) {
             return Err("invalid ticket".into());
         }
-        self.secret = random()?;
+        let next = random()?;
+        self.retry = Some((self.secret, std::time::Instant::now()));
+        self.secret = next;
         Ok(self.secret)
     }
 }
@@ -292,5 +318,20 @@ async fn stalled_writer_is_bounded() -> Outcome<()> {
     }
     assert!(!link.send(Reliable::Resync));
     assert!(link.conn.close_reason().is_some());
+    Ok(())
+}
+
+#[test]
+fn m5_ticket_lost_before_save() -> Outcome<()> {
+    let mut t = Ticket::new(2)?;
+    let old = t.initial();
+    let next = t.rotate(2, &old, false)?;
+    assert!(t.reclaim(2, &old, false, false).is_err());
+    assert!(t.reclaim(2, &old, true, true).is_err());
+    assert_eq!(next, t.reclaim(2, &old, false, true)?);
+    assert!(t.reclaim(2, &old, false, true).is_err());
+    t.rotate(2, &next, false)?;
+    t.saved();
+    assert!(t.reclaim(2, &next, false, true).is_err());
     Ok(())
 }

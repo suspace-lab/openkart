@@ -158,6 +158,7 @@ pub enum Reliable {
     Result(Finish),
     Receipt(Finish),
     Resync,
+    Saved,
 }
 
 /// Absolute held mask plus ordered edges packed as (action << 1) | down.
@@ -519,3 +520,4 @@ impl EventCursor {
     }
 }
 pub mod room;
+pub mod wal;

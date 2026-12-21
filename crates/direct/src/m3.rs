@@ -6,7 +6,7 @@ const POLICY: Policy = Policy {
     ahead: 20,
     hold_steps: 3,
 };
-fn load() -> Result<PreparedRace, String> {
+pub(super) fn load() -> Result<PreparedRace, String> {
     assert!(std::env::var_os("OPENKART_GHOST_DIR").is_some());
     let data = std::env::var_os("OPENKART_TEST_P3563_DATA").expect("P3563 Data");
     PreparedRace::load(
@@ -18,7 +18,7 @@ fn load() -> Result<PreparedRace, String> {
         Region::Cn,
     )
 }
-fn authority(p: &mut PreparedRace, n: u8) -> Result<Authority, String> {
+pub(super) fn authority(p: &mut PreparedRace, n: u8) -> Result<Authority, String> {
     let entries = (0..n)
         .map(|slot| Entry {
             slot,
