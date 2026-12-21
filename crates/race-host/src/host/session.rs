@@ -300,6 +300,7 @@ pub struct NativeSession<E: RaceEngine> {
     pub track_scene_nodes: usize,
     step_track_scene: bool,
     request_id: u32,
+    journal: Option<Box<inputs::Journal>>,
     // Only allocate on failure. A committed step must never be driven again.
     pending_delivery: Option<Box<Delivery>>,
     invalid_reply: bool,
@@ -341,6 +342,7 @@ impl<E: RaceEngine> NativeSession<E> {
             track_scene_nodes,
             step_track_scene,
             request_id: 0,
+            journal: None,
             pending_delivery: None,
             invalid_reply: false,
             pending_cancel: false,
@@ -459,6 +461,9 @@ impl<E: RaceEngine> NativeSession<E> {
         if !delivery.restart {
             self.carry_audio_cues(&mut delivery.observation);
         }
+        if let Some(journal) = &mut self.journal {
+            journal.delivered(delivery.observation.velocity);
+        }
         self.last = delivery.observation;
         Ok(())
     }
@@ -492,6 +497,7 @@ impl<E: RaceEngine> NativeSession<E> {
             .race_frame_control_binary(self.session, self.race, &control)
             .map_err(|err| err.to_string())?;
         let mut obs = self.decoded(decode_control_reply(&reply, &self.last))?;
+        self.log_control(&control, reply)?;
         obs.velocity = self.last.velocity;
         self.deliver(Delivery {
             stage: DeliveryStage::Acknowledge,
@@ -565,11 +571,7 @@ impl<E: RaceEngine> NativeSession<E> {
         edges: impl Iterator<Item = (u32, bool, Option<f64>)>,
     ) -> Result<&FrameObservation, String> {
         self.ready()?;
-        self.update_track_scene(now_ms, self.last.position)?;
-        self.request_id = self
-            .request_id
-            .checked_add(1)
-            .ok_or("race frame request counter exhausted")?;
+        self.prepare_packet(now_ms)?;
         let cancel = std::mem::take(&mut self.pending_cancel);
         let mut transformed;
         let mut edges = edges;
@@ -596,11 +598,35 @@ impl<E: RaceEngine> NativeSession<E> {
                 }
             }),
         );
+        let input = self
+            .journal
+            .as_ref()
+            .map(|j| j.local(&self.packet))
+            .transpose()?;
+        self.advance_packet(input)
+    }
+
+    fn prepare_packet(&mut self, now_ms: f64) -> Result<(), String> {
+        self.update_track_scene(now_ms, self.last.position)?;
+        self.request_id = self
+            .request_id
+            .checked_add(1)
+            .ok_or("race frame request counter exhausted")?;
+        Ok(())
+    }
+
+    fn advance_packet(
+        &mut self,
+        input: Option<inputs::StepInput>,
+    ) -> Result<&FrameObservation, String> {
         let reply = self
             .engine
             .race_engine_advance_binary(self.session, self.race, self.request_id, &self.packet)
             .map_err(|err| err.to_string())?;
         let mut obs = self.decoded(decode_race_reply_with_feedback(&reply, &self.last))?;
+        if let (Some(journal), Some(input)) = (&mut self.journal, input) {
+            journal.commit(inputs::Operation::Drive(input), reply, self.story_use);
+        }
         obs.gauge_full_revision = obs.gauge_full.then_some(obs.revision.simulation);
         if obs.finished && obs.revision.generation == self.last.revision.generation {
             obs.results = obs.results.or(self.last.results);
@@ -647,6 +673,7 @@ impl<E: RaceEngine> NativeSession<E> {
             .race_frame_control_binary(self.session, self.race, &control)
             .map_err(|err| err.to_string())?;
         let obs = self.decoded(decode_race_reply(&reply))?;
+        self.log_control(&control, reply)?;
         Ok(Delivery {
             stage: DeliveryStage::Velocity,
             observation: obs,
@@ -667,6 +694,7 @@ impl<E: RaceEngine> NativeSession<E> {
             .map_err(|err| err.to_string())?;
         let accepted = control_has_action(&reply, 17.);
         let mut obs = self.decoded(decode_control_reply(&reply, &self.last))?;
+        self.log_control(&control, reply)?;
         if accepted {
             obs.wrong_way_since = None;
         }

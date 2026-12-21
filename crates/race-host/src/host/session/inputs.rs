@@ -1,4 +1,16 @@
 //! Accepted driving input. Keep logical buttons separate from native action codes.
+mod journal;
+mod queue;
+pub(super) use journal::Journal;
+pub use journal::{Header, InputLog, Record};
+pub use queue::InputQueue;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Policy {
+    pub ahead: u64,
+    pub hold_steps: u64,
+}
+
 use super::{action, input_packet};
 use crate::session::Action;
 pub use openkart_race_core::protocol::{
@@ -227,3 +239,6 @@ mod m0_input {
         assert!(ControlFrame::decode(&[5., 0., 0., 0., 0.]).is_err());
     }
 }
+
+#[cfg(test)]
+mod m0_replay;

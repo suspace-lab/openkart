@@ -1535,6 +1535,12 @@ pub(crate) struct TrainingPreparation {
     kart: std::sync::OnceLock<KartConfiguration>,
 }
 
+impl TrainingPreparation {
+    pub(crate) fn driving_parameters(&self) -> Option<(&Value, &Value)> {
+        self.kart.get().map(|kart| (&kart.spec, &kart.mapped))
+    }
+}
+
 fn prepared<T>(
     slot: &std::sync::OnceLock<T>,
     build: impl FnOnce() -> Result<T, String>,

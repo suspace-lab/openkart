@@ -1,0 +1,299 @@
+//! Optional in-memory log at the engine commit boundary. Delivery may still fail.
+use super::*;
+use crate::host::{NativeSession, RaceEngine};
+use openkart_race_core::protocol::ControlKind;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Header {
+    pub format: u32,
+    pub build: String,
+    pub simulation: String,
+    pub resources: [u8; 32],
+    pub rules: [u8; 32],
+    pub tick_ms: u32,
+    pub seeds: Vec<(String, u64)>,
+    pub policy: Policy,
+    pub roster: Roster,
+}
+
+impl crate::PreparedRace {
+    /// Construct after session bootstrap, when the resolved driving parameters
+    /// are available. Ordinary solo driving has no external random streams.
+    pub fn input_header(
+        &self,
+        roster: Roster,
+        policy: Policy,
+        build: String,
+    ) -> Result<Header, String> {
+        use sha2::{Digest, Sha256};
+        let race = &self.0;
+        let assets = race.visuals.as_ref().ok_or("Missing race assets")?;
+        let parameters = race
+            .preparation
+            .as_ref()
+            .and_then(|cache| cache.driving_parameters())
+            .ok_or("Bootstrap a session first")?;
+        let mut resources = Sha256::new();
+        for asset in [&assets.track, &assets.kart, &assets.character] {
+            resources.update(&asset.hash);
+        }
+        let rules = serde_json::to_vec(&(&race.competition, &race.ids, parameters))
+            .map_err(|error| error.to_string())?;
+        Ok(Header {
+            format: 1,
+            build,
+            simulation: env!("CARGO_PKG_VERSION").into(),
+            resources: resources.finalize().into(),
+            rules: Sha256::digest(rules).into(),
+            tick_ms: crate::TICK_MS,
+            seeds: vec![],
+            policy,
+            roster,
+        })
+    }
+}
+
+#[derive(Debug)]
+pub struct Record {
+    pub operation: Operation,
+    pub story_use: bool,
+    // Binary replies include lifecycle, input state, actions, route, pose and effects.
+    pub(super) reply: Vec<f64>,
+    velocity: Option<[f64; 3]>,
+}
+
+#[derive(Debug)]
+pub struct InputLog {
+    pub header: Header,
+    pub records: Vec<Record>,
+}
+
+pub(in crate::host::session) struct Journal {
+    log: InputLog,
+    capture: bool,
+    step: u64,
+    seq: Option<u64>,
+    held: u8,
+}
+
+impl Journal {
+    pub(in crate::host::session) fn local(
+        &self,
+        packet: &[f64],
+    ) -> Result<StepInput, &'static str> {
+        let roster = &self.log.header.roster;
+        let seq = self
+            .seq
+            .map_or(Some(0), |s| s.checked_add(1))
+            .ok_or("Sequence exhausted")?;
+        let mut input = StepInput::decode(
+            roster.race(),
+            roster.entries()[0].participant,
+            self.step,
+            seq,
+            0,
+            packet,
+        )?;
+        input.held = input.resulting_mask(self.held);
+        Ok(input)
+    }
+
+    pub(in crate::host::session) fn commit(
+        &mut self,
+        operation: Operation,
+        reply: Vec<f64>,
+        story_use: bool,
+    ) {
+        match &operation {
+            Operation::Drive(input) => {
+                self.step += 1;
+                self.held = input.held;
+                if let Decision::Received(seq) = input.decision {
+                    self.seq = Some(seq);
+                }
+            }
+            Operation::Control(control)
+                if control.kind == ControlKind::Restart
+                    || (control.kind == ControlKind::Pause && reply[45] > 0.) =>
+            {
+                self.held = 0
+            }
+            _ => {}
+        }
+        if !self.capture {
+            return;
+        }
+        self.log.records.push(Record {
+            operation,
+            story_use,
+            reply,
+            velocity: None,
+        });
+    }
+
+    pub(in crate::host::session) fn delivered(&mut self, velocity: [f64; 3]) {
+        if let Some(record) = self.log.records.last_mut() {
+            record.velocity = Some(velocity);
+        }
+    }
+}
+
+impl<E: RaceEngine> NativeSession<E> {
+    /// Start on a freshly bootstrapped ordinary session. The loader supplies
+    /// the build, content digests and initial random streams of this world.
+    pub fn bind_inputs(&mut self, header: Header, capture: bool) -> Result<(), String> {
+        self.ready()?;
+        if self.request_id != 0
+            || self.journal.is_some()
+            || header.build.is_empty()
+            || header.simulation.is_empty()
+            || header.format != 1
+            || header.tick_ms != crate::TICK_MS
+            || header.roster.entries().len() != 1
+        {
+            return Err("Expected a fresh single-car session and compatible input header".into());
+        }
+        self.journal = Some(Box::new(Journal {
+            capture,
+            log: InputLog {
+                header,
+                records: vec![],
+            },
+            step: 0,
+            seq: None,
+            held: 0,
+        }));
+        Ok(())
+    }
+
+    pub fn take_input_log(&mut self) -> Option<InputLog> {
+        self.journal
+            .take()
+            .filter(|j| j.capture)
+            .map(|journal| journal.log)
+    }
+
+    /// The input is already effective. Never transform steering or run an AI here.
+    pub fn advance_frozen(
+        &mut self,
+        input: &StepInput,
+    ) -> Result<&super::super::FrameObservation, String> {
+        self.ready()?;
+        {
+            let journal = self
+                .journal
+                .as_ref()
+                .ok_or("Bind inputs before driving a frozen step")?;
+            journal
+                .log
+                .header
+                .roster
+                .index(input.race, input.participant)?;
+            if input.step != journal.step
+                || input.resulting_mask(journal.held) != input.held
+                || matches!(input.decision, Decision::Received(seq) if journal.seq.is_some_and(|last| seq <= last))
+            {
+                return Err("Stale or inconsistent frozen input".into());
+            }
+        }
+        if self.has_pending_cancel() {
+            return Err("Include cancellation in the frozen input before submission".into());
+        }
+        self.prepare_packet(input.frame.now)?;
+        input.encode(&mut self.packet);
+        self.advance_packet(Some(input.clone()))
+    }
+
+    pub(in crate::host::session) fn log_control(
+        &mut self,
+        packet: &[f64],
+        reply: Vec<f64>,
+    ) -> Result<(), String> {
+        if let Some(journal) = &mut self.journal {
+            journal.commit(
+                Operation::Control(ControlFrame::decode(packet)?),
+                reply,
+                self.story_use,
+            );
+        }
+        Ok(())
+    }
+}
+
+impl InputLog {
+    /// Supply a fresh session created from the same manifest. Stop on the first
+    /// differing binary field, including one-shot events and delivery velocity.
+    pub fn replay<E: RaceEngine>(
+        &self,
+        session: &mut NativeSession<E>,
+        header: &Header,
+    ) -> Result<(), String> {
+        if &self.header != header {
+            return Err("Input log manifest mismatch".into());
+        }
+        session.bind_inputs(header.clone(), true)?;
+        let result = self.compare(session);
+        session.take_input_log();
+        result
+    }
+
+    fn compare<E: RaceEngine>(&self, session: &mut NativeSession<E>) -> Result<(), String> {
+        let vehicle = self.header.roster.entries()[0].vehicle;
+        for expected in &self.records {
+            let step = session.journal.as_ref().unwrap().step;
+            let at = |field: &str| format!("step {step} vehicle {} field {field}", vehicle.0);
+            session.story_use = expected.story_use;
+            match &expected.operation {
+                Operation::Drive(input) => session.advance_frozen(input).map(|_| ()),
+                Operation::Control(control) => match control.kind {
+                    ControlKind::Pause => session.toggle_menu_pause(control.now),
+                    ControlKind::Reset => session.request_reset(control.now).map(|_| ()),
+                    ControlKind::Restart => session.restart(control.now).map(|_| ()),
+                    _ => Err("Unsupported replay control".into()),
+                },
+            }
+            .map_err(|error| at(&error))?;
+            let actual = session.journal.as_mut().unwrap().log.records.pop().unwrap();
+            if let (Operation::Control(a), Operation::Control(b)) =
+                (&actual.operation, &expected.operation)
+            {
+                if a.kind != b.kind
+                    || a.now.to_bits() != b.now.to_bits()
+                    || a.flag != b.flag
+                    || a.observation_time.to_bits() != b.observation_time.to_bits()
+                    || a.acknowledged != b.acknowledged
+                    || a.allow_countdown != b.allow_countdown
+                {
+                    return Err(at("control"));
+                }
+            }
+            if actual.reply.len() != expected.reply.len() {
+                return Err(at("reply.length"));
+            }
+            if let Some(i) = actual
+                .reply
+                .iter()
+                .zip(&expected.reply)
+                .position(|(a, b)| a.to_bits() != b.to_bits())
+            {
+                let field = match i {
+                    5 => "elapsed_ms",
+                    6 => "phase",
+                    7 => "countdown_step",
+                    8..=20 => "lifecycle",
+                    21..=44 => "input",
+                    45 => "action_count",
+                    _ if i >= 46 && i < 46 + 5 * expected.reply[45] as usize => "action",
+                    _ => "projection",
+                };
+                return Err(at(&format!("{field} (reply[{i}])")));
+            }
+            if let Some(v) = expected.velocity {
+                if actual.velocity.map(|v| v.map(f64::to_bits)) != Some(v.map(f64::to_bits)) {
+                    return Err(at("velocity"));
+                }
+            }
+        }
+        Ok(())
+    }
+}

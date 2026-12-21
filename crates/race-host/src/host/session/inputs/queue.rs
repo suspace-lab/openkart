@@ -1,0 +1,109 @@
+use super::*;
+use std::collections::BTreeMap;
+
+#[derive(Default)]
+struct Pending {
+    last: Option<u64>,
+    held: u8,
+    missing: u64,
+    future: BTreeMap<u64, StepInput>,
+}
+
+/// One packet contains all ordered edges for one participant and step.
+/// Freeze once and retain the returned batch until the world commits it.
+pub struct InputQueue {
+    roster: Roster,
+    policy: Policy,
+    step: u64,
+    rows: Vec<Pending>,
+}
+
+impl InputQueue {
+    pub fn new(roster: Roster, policy: Policy) -> Self {
+        let rows = roster
+            .entries()
+            .iter()
+            .map(|_| Pending::default())
+            .collect();
+        Self {
+            roster,
+            policy,
+            step: 0,
+            rows,
+        }
+    }
+
+    pub fn submit(&mut self, input: StepInput) -> Result<(), &'static str> {
+        let index = self.roster.index(input.race, input.participant)?;
+        let row = &mut self.rows[index];
+        input.validate(&self.roster, self.step, self.policy.ahead, row.last)?;
+        let Decision::Received(seq) = input.decision else {
+            unreachable!()
+        };
+        if row
+            .future
+            .last_key_value()
+            .is_some_and(|(&step, _)| step >= input.step)
+        {
+            return Err("Duplicate or stale input step");
+        }
+        let previous = match row.future.last_key_value() {
+            Some((&step, last)) if input.step - step - 1 <= self.policy.hold_steps => last.held,
+            None if row.missing.saturating_add(input.step - self.step)
+                <= self.policy.hold_steps =>
+            {
+                row.held
+            }
+            _ => 0,
+        };
+        if input.frame.now != input.step as f64 * f64::from(crate::TICK_MS)
+            || input.resulting_mask(previous) != input.held
+        {
+            return Err("Input time or held buttons disagree with target step");
+        }
+        row.last = Some(seq);
+        row.future.insert(input.step, input);
+        Ok(())
+    }
+
+    pub fn freeze(&mut self) -> Result<Vec<StepInput>, &'static str> {
+        let step = self.step;
+        let now = (step as f64) * f64::from(crate::TICK_MS);
+        let mut batch = Vec::with_capacity(self.rows.len());
+        self.step = step.checked_add(1).ok_or("Step counter exhausted")?;
+        for (row, entry) in self.rows.iter_mut().zip(self.roster.entries()) {
+            if let Some(input) = row.future.remove(&step) {
+                row.missing = 0;
+                row.held = input.held;
+                batch.push(input);
+                continue;
+            }
+            let decision = if row.missing < self.policy.hold_steps {
+                Decision::Hold
+            } else if row.missing == self.policy.hold_steps {
+                Decision::Release
+            } else {
+                Decision::Neutral
+            };
+            row.missing = row.missing.saturating_add(1);
+            if decision == Decision::Release {
+                row.held = 0;
+            }
+            batch.push(StepInput {
+                race: self.roster.race(),
+                participant: entry.participant,
+                step,
+                decision,
+                held: row.held,
+                frame: InputFrame {
+                    now,
+                    cancel: decision == Decision::Release,
+                    acknowledged: 0,
+                    edges: Default::default(),
+                },
+                timed: false,
+            });
+        }
+        Ok(batch)
+    }
+}
