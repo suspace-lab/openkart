@@ -256,6 +256,7 @@ pub(super) fn scan(
         true,
         None,
         None,
+        &mut [],
     )?;
     if !boot.spawn_position.iter().all(|v| v.is_finite()) {
         track.issue("start", "invalid assembled spawn position");

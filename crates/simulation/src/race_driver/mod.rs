@@ -309,6 +309,75 @@ impl Driver {
             wrong_way_visible: true,
         })
     }
+    /// Fork the unadvanced, ordinary static grid. The caller owns the returned
+    /// bindings. No fork reads a previously positioned car as its template.
+    pub fn fork_grid(
+        &self,
+        world: &mut bevy_ecs::world::World,
+        positions: &[[f64; 3]],
+    ) -> Result<Vec<(crate::app_runtime::VehicleBinding, Self)>> {
+        use crate::app_runtime::{self as core, Kernel};
+        self.require_route_listeners()?;
+        if self.actor != 0
+            || self.moving_road.is_some()
+            || self.obstacle.is_some()
+            || self.packet.event_rows() != 0
+            || !self.maps.is_empty()
+            || positions.len() > 7
+            || positions.iter().flatten().any(|v| !v.is_finite())
+        {
+            return Err("Expected an ordinary static starting grid");
+        }
+        let primary = core::with_kernel(world, |k| k.primary_vehicle())?;
+        let mut rows = Vec::with_capacity(positions.len());
+        for (index, &position) in positions.iter().enumerate() {
+            let actor = index as u32 + 1;
+            let result = core::fork_vehicle(world, primary, actor).and_then(|vehicle| {
+                let driver = core::with_kernel(world, |kernel| {
+                    kernel.with_vehicle(vehicle, |kernel| {
+                        kernel.physics(|p| {
+                            p.values_mut()[..3].copy_from_slice(&position);
+                            Ok(())
+                        })?;
+                        kernel.route(|track| track.initialize(actor, position))?;
+                        let mut driver =
+                            Self::new_with(kernel, self.initial_packet.as_wire(), actor, None)?;
+                        driver.configure_registered_surfaces(
+                            self.surfaces.clone(),
+                            &self.registered_surfaces,
+                        )?;
+                        driver.surfaces_bound = true;
+                        let surface = kernel.route(|track| track.surface(actor))?;
+                        driver.route_presentation.initialize(
+                            driver.surfaces.get(surface).ok_or("Invalid grid surface")?,
+                        );
+                        driver.pose_revision = self.pose_revision;
+                        driver.check_framerate = self.check_framerate;
+                        driver.body_scale = self.body_scale;
+                        driver.rail_capture = self.rail_capture;
+                        driver.configure_wrong_way(self.wrong_way_enabled, self.wrong_way_visible);
+                        driver.with_kernel(kernel).capability_io()?;
+                        Ok(driver)
+                    })
+                });
+                if driver.is_err() {
+                    core::release_vehicle(world, vehicle);
+                }
+                driver.map(|driver| (vehicle, driver))
+            });
+            match result {
+                Ok(row) => rows.push(row),
+                Err(error) => {
+                    for (vehicle, _) in rows {
+                        core::release_vehicle(world, vehicle);
+                    }
+                    return Err(error);
+                }
+            }
+        }
+        Ok(rows)
+    }
+
     pub fn configure_surfaces(&mut self, surfaces: Vec<String>) -> Result<()> {
         self.configure_registered_surfaces(surfaces, &[])
     }

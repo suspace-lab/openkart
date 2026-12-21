@@ -207,6 +207,7 @@ pub struct VehicleBinding {
 
 #[derive(SystemParam)]
 pub struct KernelParams<'w, 's> {
+    selected: Local<'s, Option<VehicleBinding>>,
     karts: Query<'w, 's, &'static mut physics::KartColumns>,
     steps: Query<'w, 's, &'static mut physics::StepColumns>,
     roads: Query<'w, 's, &'static mut physics::RoadColumns>,
@@ -233,6 +234,47 @@ impl KernelParams<'_, '_> {
             kart: kart.entity(),
             step: step.entity(),
         })
+    }
+
+    fn vehicle(&self) -> KernelResult<VehicleBinding> {
+        match *self.selected {
+            Some(vehicle) => Ok(vehicle),
+            None => self.primary_vehicle(),
+        }
+    }
+
+    /// Select both columns for the whole Driver call, including nested reads.
+    /// A failed callback (or unwinding) restores the enclosing selection.
+    pub fn with_vehicle<R>(
+        &mut self,
+        vehicle: VehicleBinding,
+        run: impl FnOnce(&mut Self) -> KernelResult<R>,
+    ) -> KernelResult<R> {
+        self.validate_vehicle(vehicle)?;
+        if !self.karts.contains(vehicle.kart) || !self.steps.contains(vehicle.step) {
+            return Err("Stale native vehicle binding");
+        }
+        struct Scope<'a, 'w, 's>(&'a mut KernelParams<'w, 's>, Option<VehicleBinding>);
+        impl Drop for Scope<'_, '_, '_> {
+            fn drop(&mut self) {
+                *self.0.selected = self.1;
+            }
+        }
+        let previous = self.selected.replace(vehicle);
+        let scope = Scope(self, previous);
+        run(scope.0)
+    }
+
+    pub fn observation(&self) -> KernelResult<physics::PhysicsRead<'_>> {
+        let vehicle = self.vehicle()?;
+        physics::PhysicsRead::from_columns(
+            self.karts
+                .get(vehicle.kart)
+                .map_err(|_| "Native kart owner rejected")?,
+            self.steps
+                .get(vehicle.step)
+                .map_err(|_| "Native step owner rejected")?,
+        )
     }
 
     pub fn physics_for<R>(
@@ -308,7 +350,7 @@ impl KernelParams<'_, '_> {
         delta: f64,
         resume: u32,
     ) -> KernelResult<i32> {
-        self.with_environment(self.primary_vehicle()?, false, |phase, environment| {
+        self.with_environment(self.vehicle()?, false, |phase, environment| {
             let (step, kart) = phase.parts();
             Ok(if frame {
                 step.frame_in(environment, kart, delta, resume)
@@ -413,7 +455,7 @@ impl Kernel for KernelParams<'_, '_> {
         &mut self,
         run: impl FnOnce(&mut physics::PhysicsPhase<'_>) -> KernelResult<R>,
     ) -> KernelResult<R> {
-        self.physics_for(self.primary_vehicle()?, run)
+        self.physics_for(self.vehicle()?, run)
     }
 
     fn route<R>(
@@ -462,14 +504,14 @@ impl Kernel for KernelParams<'_, '_> {
         packet: &[f64],
         policy: impl FnMut(core::ModeFrame<'_>) -> KernelResult<()>,
     ) -> KernelResult<Vec<f64>> {
-        self.outer_frame_for(self.primary_vehicle()?, packet, policy)
+        self.outer_frame_for(self.vehicle()?, packet, policy)
     }
     fn drive_frame(
         &mut self,
         packet: &[f64],
         policy: impl FnMut(core::ModeFrame<'_>) -> KernelResult<()>,
     ) -> KernelResult<core::FrameOutput> {
-        self.drive_frame_for(self.primary_vehicle()?, packet, policy)
+        self.drive_frame_for(self.vehicle()?, packet, policy)
     }
     fn scene_sample(&mut self, s: u32, n: u32, t: f64) -> KernelResult<[f64; 16]> {
         self.dynamic.scene_sample(s, n, t)
@@ -518,7 +560,7 @@ impl Kernel for KernelParams<'_, '_> {
         hit.map(|(triangle, fraction, normal)| {
             let step = self
                 .steps
-                .get(self.primary_vehicle()?.step)
+                .get(self.vehicle()?.step)
                 .map_err(|_| "Native step owner rejected")?;
             let triangles = step.triangles().ok_or("Native step phase active")?;
             let road = *triangles
@@ -536,7 +578,7 @@ impl Kernel for KernelParams<'_, '_> {
     fn presentation_ray(&mut self, o: V, d: V) -> KernelResult<Option<physics::PresentationHit>> {
         let step = self
             .steps
-            .get(self.primary_vehicle()?.step)
+            .get(self.vehicle()?.step)
             .map_err(|_| "Native step owner rejected")?;
         let mut road = self
             .roads
@@ -752,6 +794,65 @@ mod tests {
             .get_mut(&mut world)
             .physics_for(fork, |_| Ok(()))
             .is_err());
+    }
+
+    #[test]
+    fn m1_kernel_scoped_grid_isolates_driver_and_observation() -> KernelResult<()> {
+        use crate::kart::layout::{kart_word, step_word};
+        let mut world = World::new();
+        let mut driver = setup(&mut world);
+        let before = state(&mut world);
+        let position = [2., 1., 0.];
+        let (fork, mut peer) = driver.fork_grid(&mut world, &[position])?.pop().unwrap();
+        assert_eq!(peer.initial_position(), position);
+        let mut access = SystemState::<KernelParams>::new(&mut world);
+        {
+            let mut kernel = access.get_mut(&mut world);
+            let primary = kernel.primary_vehicle()?;
+            kernel.with_vehicle(fork, |k| {
+                assert_eq!(k.observation()?.io()[step_word::ROUTE_ACTOR], 1.);
+                assert_eq!(k.buffer(1, 0, 0, 0, 3, None)?, position);
+                let input = [1., 0., -1., -1., 0., 0., 0., 0.];
+                peer.with_kernel(k).coordinator(10000., &input)?;
+                peer.with_kernel(k).coordinator(10016., &input)?;
+                peer.with_kernel(k).input(&input)?;
+                assert_eq!(
+                    k.observation()?.numbers()[kart_word::THROTTLE..kart_word::CONTROL_END],
+                    input[..kart_word::CONTROL_END - kart_word::THROTTLE]
+                );
+                assert!(peer.with_kernel(k).request_reset(true)?);
+                assert_eq!(
+                    k.with_vehicle(primary, |_| Err::<(), _>("nested")),
+                    Err("nested")
+                );
+                assert_eq!(k.buffer(2, 0, 0, step_word::ROUTE_ACTOR, 1, None)?, [1.]);
+                Ok(())
+            })?;
+            assert_eq!(
+                kernel.with_vehicle(fork, |_| Err::<(), _>("injected")),
+                Err("injected")
+            );
+            assert_eq!(bits(kernel.observation()?.numbers()), before[0]);
+            assert_eq!(bits(kernel.observation()?.io()), before[5]);
+            assert_eq!(driver.reset_phase, 0.);
+            assert_ne!(peer.reset_phase, 0.);
+            driver
+                .with_kernel(&mut kernel)
+                .input(&[0., 1., 1., 1., 0.])?;
+            kernel.with_vehicle(fork, |k| {
+                assert_eq!(k.observation()?.io()[step_word::ROUTE_ACTOR], 1.);
+                Ok(())
+            })?;
+        }
+        let mut other = World::new();
+        core::prepare_world(&mut other);
+        assert!(core::with_kernel(&mut other, |k| k.with_vehicle(fork, |_| Ok(()))).is_err());
+        assert!(release_vehicle(&mut world, fork));
+        assert!(access
+            .get_mut(&mut world)
+            .with_vehicle(fork, |_| Ok(()))
+            .is_err());
+        Ok(())
     }
 
     fn bits(v: &[f64]) -> Vec<u64> {

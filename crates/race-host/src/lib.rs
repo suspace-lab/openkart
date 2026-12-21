@@ -1101,6 +1101,7 @@ impl Race {
         start_slot: u8,
         skip_intro: bool,
         track_textures: Option<&[String]>,
+        extra_grid: &mut [(u8, [f64; 3])],
     ) -> Result<host::BootstrappedRace, String> {
         host::bootstrap::bootstrap_race(
             engine,
@@ -1125,6 +1126,7 @@ impl Race {
             !self.recording_allowed,
             self.story.as_ref().map(|m| m.track.as_str()),
             self.preparation.as_deref(),
+            extra_grid,
         )
     }
 
@@ -1155,7 +1157,7 @@ impl Race {
         client: &mut assets::Client<'_>,
     ) -> Result<HeadlessSession, String> {
         let mut host = HeadlessRaceHost::new();
-        let boot = self.bootstrap(&mut host, client, visuals, start_slot, true, None)?;
+        let boot = self.bootstrap(&mut host, client, visuals, start_slot, true, None, &mut [])?;
         let mut session = NativeSession::new(
             host,
             boot.session,

@@ -1963,6 +1963,7 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
     restrict_race_records: bool,
     story_track: Option<&str>,
     preparation: Option<&TrainingPreparation>,
+    extra_grid: &mut [(u8, [f64; 3])],
 ) -> Result<BootstrappedRace, String> {
     let resource_version = client.resource_version()?;
     let modern_layout = client.modern_layout()?;
@@ -2330,27 +2331,34 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
     let spawn_forward = vec3(&start_pose["forward"]);
     let spawn_up = vec3(&start_pose["up"]);
     let spawn_right = track_right_axis(spawn_forward, spawn_up);
-    let mut spawn_position = vec3(&start_pose["position"]);
-    // Grid slots alternate to either side of slot zero at two-metre intervals.
-    if start_slot != 0 {
-        let column = f64::from(start_slot / 2);
-        let offset = if start_slot % 2 == 0 {
-            column
-        } else {
-            -column - 1.
-        } * 2.;
-        for (axis, right) in spawn_position.iter_mut().zip(spawn_right) {
-            *axis = f32_round(*axis + f32_round(right * offset));
+    let grid_position = |start_slot: u8| {
+        let mut spawn_position = vec3(&start_pose["position"]);
+        // Grid slots alternate to either side of slot zero at two-metre intervals.
+        if start_slot != 0 {
+            let column = f64::from(start_slot / 2);
+            let offset = if start_slot % 2 == 0 {
+                column
+            } else {
+                -column - 1.
+            } * 2.;
+            for (axis, right) in spawn_position.iter_mut().zip(spawn_right) {
+                *axis = f32_round(*axis + f32_round(right * offset));
+            }
         }
-    }
-    // Ray-snap spawn position downward onto the authored road collision surface.
-    if let Some(hit_y) = raycast_down_road(
-        &road_verts,
-        spawn_position[0],
-        spawn_position[1] + 10.0,
-        spawn_position[2],
-    ) {
-        spawn_position[1] = f32_round(hit_y);
+        // Ray-snap spawn position downward onto the authored road collision surface.
+        if let Some(hit_y) = raycast_down_road(
+            &road_verts,
+            spawn_position[0],
+            spawn_position[1] + 10.0,
+            spawn_position[2],
+        ) {
+            spawn_position[1] = f32_round(hit_y);
+        }
+        spawn_position
+    };
+    let spawn_position = grid_position(start_slot);
+    for (slot, position) in extra_grid {
+        *position = grid_position(*slot);
     }
 
     // Extract minimap projection from track display metadata if available.

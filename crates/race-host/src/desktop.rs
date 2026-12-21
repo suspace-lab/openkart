@@ -758,6 +758,7 @@ impl Desktop {
             start_slot,
             false,
             Some(&track_textures),
+            &mut [],
         )?;
         #[cfg(feature = "perf-timing")]
         drop(_timing);

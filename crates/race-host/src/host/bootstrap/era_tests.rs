@@ -82,6 +82,7 @@ fn assembled_at(
         0,
         true,
         None,
+        &mut [],
     )?;
     let words = host
         .simulation_read(boot.session, 1, 0, 0, 0, 512)

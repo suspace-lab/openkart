@@ -30,10 +30,6 @@ impl PhysicsReadParams<'_, '_> {
                     .entity(),
             )
             .map_err(|_| "Native observation kart owner rejected")?;
-        let kart = columns
-            .state
-            .as_deref()
-            .ok_or("Native observation kart phase active")?;
         let step = self
             .steps
             .get(
@@ -43,6 +39,19 @@ impl PhysicsReadParams<'_, '_> {
                     .entity(),
             )
             .map_err(|_| "Native observation step owner rejected")?;
+        PhysicsRead::from_columns(columns, step)
+    }
+}
+
+impl<'a> PhysicsRead<'a> {
+    pub(crate) fn from_columns(
+        columns: &'a KartColumns,
+        step: &'a StepColumns,
+    ) -> NativeResult<Self> {
+        let kart = columns
+            .state
+            .as_deref()
+            .ok_or("Native observation kart phase active")?;
         let io = step.io().ok_or("Native observation step phase active")?;
         Ok(PhysicsRead {
             step,
