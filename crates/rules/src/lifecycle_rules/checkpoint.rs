@@ -212,7 +212,17 @@ impl Checkpoint {
         }
     }
     pub fn all_passed(&self) -> bool {
-        self.passed == self.values.len()
+        // CN time trials may contain an unused bonus after the final lap
+        // (gold_S01), or more road markers than bonuses (fengshen_S05).
+        // Speed targets are mandatory and retain their original count.
+        let required = match (&self.kind, self.per_lap) {
+            (CheckpointKind::TimeAttack, Some(per_lap)) => self
+                .values
+                .len()
+                .min(per_lap.saturating_mul(self.laps as usize)),
+            _ => self.values.len(),
+        };
+        self.passed == required && !self.failed
     }
     pub fn new(config: CheckpointConfig) -> Self {
         Self {
@@ -378,4 +388,56 @@ fn zero_bonus_allowed_only_on_final_story_time_gate() {
     v["kind"] = "TimeAttack".into();
     v["values"] = serde_json::json!([0, 20]);
     assert!(CheckpointConfig::from_story(&v).is_err());
+}
+
+#[test]
+fn story_time_gates_count_real_crossings_without_inventing_bonuses() -> Result<(), String> {
+    // P3563 gold_S01, extra1 step 11 has one more bonus than physical gates.
+    let mut course = Checkpoint::new(CheckpointConfig::from_story(&serde_json::json!({
+        "kind":"TimeAttack", "laps":2, "values":[15000,20000,5000,10000,25000,14000,19000,4000,9000,12000,13000]
+    }))?);
+    let tags: Vec<_> = (1..=5).map(|i| format!("checkPoint{i}")).collect();
+    course.apply(CheckpointRequest::from_wire(
+        &serde_json::json!({"op":"bind","surfaces":tags}),
+    ))?;
+    for lap in [1., 2.] {
+        for tag in &tags {
+            assert!(!course.all_passed());
+            for _ in 0..2 {
+                course.surface(CheckpointSurface {
+                    tag,
+                    lap,
+                    speed: Some(150.),
+                    elapsed: Some(1000.),
+                })?;
+            }
+        }
+    }
+    assert!(course.all_passed());
+    assert_eq!(course.diagnostics().passed, 10);
+    assert_eq!(course.bonus, 133000.);
+    assert!(!course.diagnostics().complete);
+    Ok(())
+}
+
+#[test]
+fn final_speed_gate_must_be_fast_enough() -> Result<(), String> {
+    for (speed, pass) in [(159.99, false), (160., true)] {
+        let mut c = Checkpoint::new(CheckpointConfig::from_story(&serde_json::json!({
+            "kind":"MaxSpeed","laps":1,"values":[160]
+        }))?);
+        c.apply(CheckpointRequest::from_wire(
+            &serde_json::json!({"op":"bind","surfaces":["checkPoint1"]}),
+        ))?;
+        c.surface(CheckpointSurface {
+            tag: "checkPoint1",
+            lap: 1.,
+            speed: Some(speed),
+            elapsed: Some(1000.),
+        })?;
+        assert_eq!(c.all_passed(), pass);
+        assert_eq!(c.diagnostics().complete, pass);
+        assert_eq!(c.diagnostics().failed, !pass);
+    }
+    Ok(())
 }

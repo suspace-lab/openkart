@@ -10,6 +10,8 @@ pub(crate) mod devil;
 pub(crate) mod items;
 pub(crate) mod pilot;
 pub use audit::audit;
+#[cfg(test)]
+mod outcomes;
 mod zone;
 use openkart_rules::lifecycle_rules::{
     checkpoint::{Checkpoint, CheckpointConfig, CheckpointRequest, CheckpointSurface},
@@ -161,6 +163,22 @@ pub struct Mission {
     pub(crate) items: Option<items::RaceItems>,
 }
 impl Mission {
+    /// Resolve the authored track without accepting a different course when
+    /// the pack only contains AI paths or minimap images for this mission.
+    pub fn resolve_track(&self, catalog: &crate::Catalog) -> Result<String, String> {
+        let (folder, stem) = self.track.split_once(':').unwrap_or((&self.track, "track"));
+        if !catalog
+            .entries(crate::AssetKind::Track)
+            .iter()
+            .any(|a| a.id.eq_ignore_ascii_case(folder))
+        {
+            return Err(format!(
+                "story {} requires the missing track model {folder}/{stem}.1s",
+                self.report.mission
+            ));
+        }
+        catalog.resolve(crate::AssetKind::Track, &self.track)
+    }
     pub(crate) fn prepare(&mut self, graph: &openkart_resources::AssetGraph) -> Result<(), String> {
         if let Some(zone) = &mut self.zone {
             zone.bind(graph)?;

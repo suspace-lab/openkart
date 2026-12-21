@@ -1,0 +1,395 @@
+//! Pack-backed integration checks. Only the input observations are scripted.
+//! The session, level data, opponents, item updates and verdict are production code.
+use super::*;
+use crate::{
+    AssetKind, Catalog, EquipmentItem, HeadlessSession, Race, RaceEquipmentSelection, RaceOptions,
+    Records, TICK_MS,
+};
+use std::collections::BTreeMap;
+
+const CASES: &[(&str, &str, &str)] = &[
+    ("chapter1:1:0", "TimeAttack", "finishLine"),
+    ("chapter1:3:0", "Shadow", "finishLine"),
+    ("chapter1:7:0", "Delivery", "finishLine"),
+    ("chapter1:8:0", "Tracing", "overtook"),
+    ("chapter1:11:0", "KnockOut", "survived"),
+    ("chapter1:12:0", "CheckpointTimeAttack", "finishLine"),
+    ("chapter2:2:0", "CheckpointMaxSpeed", "allSpeedGates"),
+    ("chapter2:3:0", "AiKart", "finishLine"),
+    ("chapter4:6:0", "Escape", "escaped"),
+    ("chapter_NewChina2:8:0", "AiKart", "finishLine"),
+    ("chapter_black1:20:0", "ItemAttack", "finishLine"),
+    ("chapter_black3:6:0", "StayZone", "heldZone"),
+    ("chapter_fengshen:3:0", "ItemAttackCheckPoint", "finishLine"),
+    ("extra1:11:0", "CheckpointTimeAttack", "finishLine"),
+    (
+        "chapter_fengshen2:6:0",
+        "CheckpointTimeAttack",
+        "finishLine",
+    ),
+    (
+        "chapter_fengshen:9:0",
+        "CheckpointMaxSpeed",
+        "allSpeedGates",
+    ),
+    ("chapter_maple:8:0", "StayZone", "heldZone"),
+    // Remaining historical losses, deduplicated against the representatives.
+    ("Castle_Episode2:3:0", "CheckpointTimeAttack", "finishLine"),
+    ("Castle_Episode3:6:0", "CheckpointMaxSpeed", "allSpeedGates"),
+    ("chapter_1920y:1:0", "TimeAttack", "finishLine"),
+    ("chapter_black2:9:0", "ItemAttack", "finishLine"),
+    ("chapter_tomb:15:0", "ItemAttackCheckPoint", "finishLine"),
+    ("Castle_Episode1:1:0", "Tracing", "overtook"),
+    ("chapter_black2:1:0", "Shadow", "finishLine"),
+    ("chapter_fengshen2:1:0", "Tracing", "overtook"),
+    ("chapter_northeu:1:0", "Escape", "escaped"),
+    ("chapter_world2:1:0", "Tracing", "overtook"),
+    ("mecha_3:1:0", "Escape", "escaped"),
+    ("Castle_Episode3:4:0", "Escape", "escaped"),
+    ("Castle_Episode4:2:0", "TimeAttack", "finishLine"),
+    ("chapter_beach:22:0", "Shadow", "finishLine"),
+    ("chapter_black2:8:0", "TimeAttack", "finishLine"),
+    ("chapter_sword:10:0", "Shadow", "finishLine"),
+    ("chapter_themePark:4:0", "TimeAttack", "finishLine"),
+    ("chapter_wkc:3:0", "Shadow", "finishLine"),
+    ("mecha_1:5:0", "TimeAttack", "finishLine"),
+    ("mecha_2:1:0", "TimeAttack", "finishLine"),
+    ("mecha_3:6:0", "TimeAttack", "finishLine"),
+    ("chapter_black2:17:0", "CheckpointMaxSpeed", "allSpeedGates"),
+    ("chapter_flowerBazzi:1:0", "TimeAttack", "finishLine"),
+    ("chapter_nemoBlock:5:0", "TimeAttack", "finishLine"),
+    ("chapter_tomb:6:0", "Delivery", "finishLine"),
+];
+
+fn load(
+    mut pack: RacePack,
+    catalog: &Catalog,
+    id: &str,
+    fixture_for: Option<&str>,
+) -> Result<Race, String> {
+    let mut m = pack.story_mission(id)?;
+    if let Some(missing) = fixture_for {
+        assert_eq!(m.track, missing);
+        // Test-only stand-in for geometry. Keep the original mission data,
+        // opponent recording, vehicles and rules. Never count as a real start.
+        if catalog.resolve(AssetKind::Track, missing).is_err() {
+            m.track = "village_R01".into();
+        }
+    }
+    assert_eq!(m.resolve_track(catalog)?, m.track);
+    let equipment = RaceEquipmentSelection {
+        kart_item_id: m.kart,
+        character_id: m.character.map(EquipmentItem::Id),
+        ..Default::default()
+    };
+    let kart = match m.kart {
+        Some(k) => catalog.resolve_item(AssetKind::Kart, &EquipmentItem::Id(k))?,
+        None => catalog.resolve(AssetKind::Kart, "cotton_9th")?,
+    };
+    let actor = match &equipment.character_id {
+        Some(c) => catalog.resolve_item(AssetKind::Character, c)?,
+        None => catalog.resolve(AssetKind::Character, "dao")?,
+    };
+    pack.prepare_story_kart(&mut m, &kart)?;
+    let options = RaceOptions {
+        speed: catalog.resolve_speed(m.speed.map(|g| g.as_str()))?,
+        ..RaceOptions::new(m.laps)
+    };
+    let mut race = Race::load_from_pack(
+        pack.for_story_sweep().with_records(Records::Disabled),
+        &m.track,
+        &kart,
+        &actor,
+        options,
+        Some(equipment),
+        None,
+        &mut |_| {},
+    )?;
+    race.attach_story(m)?;
+    Ok(race)
+}
+
+fn frame(m: &mut Mission, s: &mut HeadlessSession, delta: u32) -> Result<(), String> {
+    if m.report.passed.is_some() {
+        return Err(format!("premature verdict {:?}", m.report.reason));
+    }
+    s.last.revision.simulation += 1;
+    s.last.elapsed_ms += f64::from(delta);
+    s.last.time_ms += f64::from(delta);
+    m.update(s)?;
+    Ok(())
+}
+
+fn attack(m: &mut Mission, s: &mut HeadlessSession) -> Result<(), String> {
+    let targets = m.items.as_ref().unwrap().targets.len();
+    if targets == 0 {
+        s.last.position = m.items.as_ref().unwrap().cubes[0].pos;
+        frame(m, s, 16)?;
+        s.story_use = true;
+        frame(m, s, 16)?;
+        assert_eq!(m.report.items.as_ref().unwrap().used, 1);
+        return Ok(());
+    }
+    for i in 0..targets {
+        if m.report.items.as_ref().unwrap().ammo == 0 {
+            let item = m.items.as_ref().unwrap();
+            s.last.position = item.cubes.get(i).ok_or("missing ammo cube")?.pos;
+            frame(m, s, 16)?;
+        }
+        let [x, y, z] = m.items.as_ref().unwrap().positions[i + 1];
+        s.last.position = [x, y, z - 10.];
+        s.last.forward = [0., 0., 1.];
+        s.story_use = true;
+        frame(m, s, 16)?;
+        let hit = m
+            .items
+            .as_ref()
+            .unwrap()
+            .casts
+            .iter()
+            .find(|c| c.target == i + 1 && !c.hit)
+            .ok_or("no projectile")?
+            .impact;
+        frame(m, s, hit.saturating_sub(s.last.elapsed_ms as u32).max(1))?;
+        assert_eq!(m.report.items.as_ref().unwrap().destroyed, i + 1);
+    }
+    Ok(())
+}
+
+fn gates(m: &mut Mission, s: &mut HeadlessSession) -> Result<(), String> {
+    let sections = s.scenario_config["sections"].as_array().unwrap();
+    let mut gates = BTreeMap::new();
+    for (index, tag) in sections.iter().enumerate() {
+        if let Some(n) = tag
+            .as_str()
+            .and_then(|v| v.strip_prefix("checkPoint"))
+            .and_then(|v| v.parse::<u32>().ok())
+        {
+            gates.entry(n).or_insert(index as u32);
+        }
+    }
+    let mut count = 0;
+    'laps: for lap in 1..=m.laps {
+        for &index in gates.values() {
+            // Authored speed objectives can end before all physical laps.
+            if m.checkpoint.as_ref().unwrap().all_passed() {
+                break 'laps;
+            }
+            s.last.section = index;
+            s.last.lap = lap;
+            s.last.speed_kmh = m.checkpoint.as_ref().unwrap().next_speed().unwrap_or(180.);
+            frame(m, s, 16)?;
+            count += 1;
+            assert_eq!(m.report.checkpoints, count);
+        }
+    }
+    assert!(count > 0 && m.checkpoint.as_ref().unwrap().all_passed());
+    match m.report.mission.as_str() {
+        "chapter1:12:0" => assert_eq!(m.report.limit_ms, Some(110000)),
+        "extra1:11:0" => {
+            assert_eq!(count, 10);
+            assert_eq!(m.report.limit_ms, Some(m.initial_limit.unwrap() + 133000));
+        }
+        "chapter_fengshen2:6:0" => assert_eq!(count, 10),
+        "chapter_fengshen:9:0" => assert_eq!(count, 6),
+        _ => {}
+    }
+    Ok(())
+}
+
+fn challenge(
+    m: &mut Mission,
+    s: &mut HeadlessSession,
+    kind: &str,
+    reason: &str,
+) -> Result<(), String> {
+    assert_eq!(m.report.kind, kind);
+    for tick in 0..225 {
+        s.advance(f64::from(tick * TICK_MS), &[])?;
+        m.update(s)?;
+        if s.last.elapsed_ms > 0. {
+            break;
+        }
+    }
+    assert!(s.last.elapsed_ms > 0. && m.report.passed.is_none());
+    match kind {
+        "StayZone" => {
+            let (goal, other) = m.zone.as_ref().unwrap().test_centers();
+            if let Some(p) = other {
+                s.last.position = p;
+                frame(m, s, 16)?;
+                frame(m, s, 3100)?;
+                assert!(m.report.zone.as_ref().unwrap().wrong_ring);
+            }
+            s.last.position = goal;
+            frame(m, s, 16)?;
+            frame(m, s, 2999)?;
+            frame(m, s, 1)?;
+        }
+        "Tracing" | "Escape" => {
+            let delay = m.opponent_delay_ms + 120;
+            let [x, y, z] = m
+                .sampler
+                .as_mut()
+                .unwrap()
+                .sample(s.last.elapsed_ms + f64::from(delay))?
+                .position;
+            s.last.position = [x, z, -y];
+            if kind == "Tracing" {
+                s.last.continuous_distance = -1000.;
+                frame(m, s, delay)?;
+                assert!(m.report.lead_m.unwrap() < 0.);
+                s.last.continuous_distance = 1000.;
+                frame(m, s, 16)?;
+            } else {
+                s.last.continuous_distance = 1000.;
+                s.last.position[0] += 8. * (m.max_distance.unwrap() + 1.);
+                frame(m, s, delay)?;
+            }
+        }
+        "ItemAttack" | "ItemAttackCheckPoint" => attack(m, s)?,
+        "AiKart" => {
+            assert!(s.story_fleet.is_some() && m.report.opponents > 0);
+            match m.report.mission.as_str() {
+                "chapter_NewChina2:8:0" => assert!(m.report.ai_paths > 0),
+                "chapter2:3:0" => assert_eq!(m.report.ai_paths, 0),
+                _ => {}
+            }
+        }
+        "KnockOut" => assert!(!m.rivals.is_empty()),
+        _ => {}
+    }
+    if m.checkpoint.is_some() {
+        gates(m, s)?;
+    }
+    if reason == "finishLine" || kind == "KnockOut" {
+        s.last.lap = m.laps + 1;
+        s.last.finished = true;
+        frame(m, s, 16)?;
+    }
+    if m.report.passed != Some(true) || m.report.reason != Some(reason) {
+        return Err(format!("{:?}", m.report));
+    }
+    assert!(m.report.finish_ms.is_some());
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the P3563 CN client pack"]
+fn story_p3563_outcomes() -> Result<(), String> {
+    let root = std::env::var("OPENKART_P3563_DATA").map_err(|e| e.to_string())?;
+    let (mut pack, catalog) = RacePack::discover(Path::new(&root), Region::Cn, &mut |_| {})?;
+    let extra = std::env::var("OPENKART_STORY_PROBES").unwrap_or_default();
+    let mut cases = Vec::new();
+    if extra.is_empty() {
+        cases.extend_from_slice(CASES);
+    } else {
+        for row in extra.lines() {
+            let (id, kind) = row
+                .split_once(' ')
+                .ok_or("expected a mission ID and kind")?;
+            let reason = CASES
+                .iter()
+                .find(|c| c.1 == kind)
+                .ok_or("unknown story family")?
+                .2;
+            cases.push((id, kind, reason));
+        }
+    }
+    for (id, kind, reason) in cases {
+        eprintln!("START {id} {kind}");
+        let mut race = load(pack, &catalog, id, None)?;
+        let mut session = race.start_headless(race.start_slot())?;
+        let m = race.story.as_mut().unwrap();
+        challenge(m, &mut session, kind, reason)?;
+        eprintln!("PASS {id} {kind} {reason}");
+        session.try_end()?;
+        pack = race.pack;
+    }
+    Ok(())
+}
+
+#[test]
+fn finish_line_does_not_override_unmet_objectives() {
+    let mut target = Report {
+        items: Some(items::Stats {
+            targets: 2,
+            destroyed: 1,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    target.resolve(100., true, false, None);
+    assert_eq!(target.reason, Some("remainingTargets"));
+    let mut gate = Report::default();
+    gate.resolve(100., true, true, None);
+    assert_eq!(gate.reason, Some("missedGate"));
+    let mut zone = Report {
+        zone: Some(zone::Status {
+            held_ms: 2999,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    zone.resolve(100., true, false, None);
+    assert_eq!(zone.reason, Some("zoneNotHeld"));
+    let mut collision = Report {
+        collisions: 2,
+        collision_limit: Some(2),
+        ..Default::default()
+    };
+    collision.resolve(100., true, false, None);
+    assert_eq!(collision.reason, Some("collisionLimit"));
+    for report in [target, gate, zone, collision] {
+        assert_eq!(report.passed, Some(false))
+    }
+}
+
+#[test]
+fn only_a_timely_finish_counts_and_the_first_result_sticks() {
+    for (time, ok) in [(1000., true), (1001., false)] {
+        let mut r = Report {
+            limit_ms: Some(1000),
+            ..Default::default()
+        };
+        r.resolve(time, true, false, None);
+        r.resolve(time + 1., false, false, Some((!ok, "conflict")));
+        assert_eq!(r.passed, Some(ok));
+        assert_eq!(r.finish_ms, Some(time as u32));
+        assert_eq!(r.reason, Some(if ok { "finishLine" } else { "timeout" }));
+    }
+}
+
+#[test]
+#[ignore = "requires the P3563 CN client pack"]
+fn story_p3563_missing_track_rules_on_fixture() -> Result<(), String> {
+    let root = std::env::var("OPENKART_P3563_DATA").map_err(|e| e.to_string())?;
+    let (mut pack, catalog) = RacePack::discover(Path::new(&root), Region::Cn, &mut |_| {})?;
+    for (id, track, kind, reason) in [
+        (
+            "chapter_themePark:7:0",
+            "village_R07",
+            "TimeAttack",
+            "finishLine",
+        ),
+        ("xyy_1:1:0", "xyy_I01", "TimeAttack", "finishLine"),
+        ("xyy_1:3:0", "xyy_R01", "KnockOut", "survived"),
+        ("xyy_1:6:0", "xyy_R01", "TimeAttack", "finishLine"),
+        ("xyy_1:7:0", "xyy_I01", "Tracing", "overtook"),
+        ("xyy_1:8:0", "xyy_I01", "Shadow", "finishLine"),
+        ("xyy_1:9:0", "xyy_I01", "AiKart", "finishLine"),
+    ] {
+        let mut race = load(pack, &catalog, id, Some(track))?;
+        let mut session = race.start_headless(race.start_slot())?;
+        let m = race.story.as_mut().unwrap();
+        assert_eq!(m.report.mission, id);
+        challenge(m, &mut session, kind, reason)?;
+        eprintln!(
+            "RULE_ONLY {id} {kind} {reason} required={track} fixture={}",
+            m.track
+        );
+        session.try_end()?;
+        pack = race.pack;
+    }
+    Ok(())
+}

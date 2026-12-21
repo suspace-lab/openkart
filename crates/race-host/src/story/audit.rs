@@ -153,7 +153,9 @@ pub fn audit(data: &Path, region: Region) -> Result<Value, String> {
         }
         let result = (|| -> Result<(), String> {
             let mut m = pack.story_mission(row["mission"].as_str().unwrap())?;
-            catalog.resolve(AssetKind::Track, &m.track)?;
+            row["runtime_kind"] = m.report.kind.clone().into();
+            row["opponents"] = m.report.opponents.into();
+            m.resolve_track(&catalog)?;
             if let Some(id) = m.character {
                 catalog.resolve_item(AssetKind::Character, &EquipmentItem::Id(id))?;
             }
@@ -196,8 +198,7 @@ pub fn audit(data: &Path, region: Region) -> Result<Value, String> {
                     return Err("missing cube model".into());
                 }
             }
-            row["opponents"] = m.report.opponents.into();
-            row["runtime_kind"] = m.report.kind.into();
+
             let check = checks.get(&m.track).ok_or("missing track check")?;
             if let Some(e) = check["error"].as_str() {
                 return Err(e.into());
