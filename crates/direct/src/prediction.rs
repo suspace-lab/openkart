@@ -175,7 +175,12 @@ impl Prediction {
             return Ok(Correction::Stale);
         }
         let n = (s.end - self.confirmed) as usize;
-        if n > s.history.len() || n > self.depth() || s.state.reset {
+        let teleport = self
+            .points
+            .iter()
+            .find(|p| p.end == s.end)
+            .is_some_and(|p| distance(p.frame.position, s.state.position) > 10.);
+        if n > s.history.len() || n > self.depth() || s.state.reset || teleport {
             return Ok(Correction::NeedBaseline);
         }
         let authoritative = &s.history[s.history.len() - n..];
@@ -189,6 +194,8 @@ impl Prediction {
                 return Ok(Correction::NeedBaseline);
             };
             let old = self.frame().unwrap().position;
+            let prior = self.world.checkpoint()?;
+            let prior_points = self.points.clone();
             self.world
                 .restore(self.points[index].checkpoint.as_ref().unwrap())?;
             self.points.truncate(index + 1);
@@ -196,6 +203,8 @@ impl Prediction {
                 self.step(c)?;
             }
             if !self.matches(s) {
+                self.world.restore(&prior)?;
+                self.points = prior_points;
                 return Ok(Correction::NeedBaseline);
             }
             let tail: Vec<_> = self.unconfirmed.iter().skip(n).cloned().collect();

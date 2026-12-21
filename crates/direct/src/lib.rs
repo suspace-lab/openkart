@@ -160,17 +160,42 @@ pub enum Reliable {
     Resync,
 }
 
-// V1 supports canonical held changes plus ordered same-step taps.
+/// Absolute held mask plus ordered edges packed as (action << 1) | down.
 // A lost transition is repaired from the next absolute held mask.
 #[derive(Serialize, Deserialize, Debug, PartialEq, Eq, Clone, Default)]
 pub struct Controls(pub u8, pub Vec<u8>);
 impl Controls {
+    pub fn from_edges(held: Action, edges: &[InputEdge]) -> Result<Self, String> {
+        let mut packed = vec![];
+        for edge in edges {
+            if edge.action > 127 {
+                return Err("Invalid action".into());
+            }
+            packed.push((edge.action as u8) << 1 | u8::from(edge.down));
+        }
+        let result = Self(held.mask(), packed);
+        if !result.valid() {
+            return Err("Invalid edges".into());
+        }
+        Ok(result)
+    }
     fn valid(&self) -> bool {
-        self.1.len() <= 4
-            && self.1.iter().all(|&k| {
-                u32::from(k) == action::RESET
-                    || (u32::from(k) == action::BOOST && !Action::from_mask(self.0).boost)
-            })
+        if self.1.len() > 12 {
+            return false;
+        }
+        let mut held = Action::from_mask(self.0);
+        for &edge in &self.1 {
+            let key = u32::from(edge >> 1);
+            if key != action::RESET {
+                let mut probe = Action::default();
+                probe.apply_edge(key, true);
+                if probe.mask() == 0 {
+                    return false;
+                }
+            }
+            held.apply_edge(key, edge & 1 != 0);
+        }
+        held.mask() == self.0
     }
     pub fn input(
         &self,
@@ -180,17 +205,19 @@ impl Controls {
         before: u8,
     ) -> Result<StepInput, String> {
         if !self.valid() {
-            return Err("Invalid tap".into());
+            return Err("Invalid controls".into());
         }
         let held = Action::from_mask(self.0);
         let mut buf = [InputEdge::default(); 8];
-        let mut edges = held.edges(Action::from_mask(before), &mut buf).to_vec();
-        for &key in &self.1 {
-            edges.extend([true, false].map(|down| InputEdge {
-                action: key.into(),
-                down,
-            }));
+        let mut current = Action::from_mask(before);
+        let mut edges = Vec::with_capacity(self.1.len() + 8);
+        for &edge in &self.1 {
+            let action = u32::from(edge >> 1);
+            let down = edge & 1 != 0;
+            current.apply_edge(action, down);
+            edges.push(InputEdge { action, down });
         }
+        edges.extend_from_slice(held.edges(current, &mut buf));
         StepInput::from_edges(race, id, step.into(), u64::from(step) + 1, held, &edges)
             .map_err(String::from)
     }
@@ -326,6 +353,21 @@ pub struct NetworkSnapshot {
     pub history: Vec<Option<Controls>>,
 }
 impl NetworkSnapshot {
+    /// Only shorten the redundant history. A receiver without enough overlap
+    /// will request the reliable baseline, never guess the missing steps.
+    pub fn datagram(mut self, race: RaceId) -> Result<Vec<u8>, String> {
+        loop {
+            let bytes = encode(race, &self)?;
+            if bytes.len() <= MTU {
+                return Ok(bytes);
+            }
+            if self.history.is_empty() {
+                return Err("Use reliable baseline".into());
+            }
+            self.history.drain(..self.history.len().div_ceil(2));
+        }
+    }
+
     pub fn capture(a: &Authority, seats: &[Seat], index: usize, cursor: u64, full: bool) -> Self {
         let row = &seats[index];
         let cars = a
@@ -404,7 +446,13 @@ mod tests {
         ] {
             assert!(!seat.receive(&bad));
         }
-        let tap = packet(race, 2, 1, 2, vec![action::BOOST as u8]);
+        let tap = packet(
+            race,
+            2,
+            1,
+            2,
+            vec![action::BOOST as u8 * 2 + 1, action::BOOST as u8 * 2],
+        );
         assert!(seat.receive(&tap));
         assert!(!seat.receive(&tap));
         assert!(seat.receive(&packet(race, 2, 0, 1, vec![])));
@@ -417,6 +465,27 @@ mod tests {
         assert_eq!(seat.held, 1);
         seat.commit();
         assert_eq!(seat.held, 0);
+    }
+    #[test]
+    fn m3_mtu_keeps_newest_controls() {
+        let race = RaceId(u64::MAX);
+        let mut state = State::from(&RolloutFrame::default());
+        state.position = [1234.567890123456; 3];
+        let mut s = NetworkSnapshot {
+            owner: 7,
+            end: 100,
+            cursor: u64::MAX,
+            cars: vec![Remote([i32::MIN; 3], [i16::MIN; 3], 100, false); 8],
+            state,
+            held: 0,
+            history: vec![Some(Controls(0, vec![22; 12])); 18],
+        };
+        s.history[17] = None;
+        assert!(encode(race, &s).unwrap().len() > MTU);
+        let bytes = s.datagram(race).unwrap();
+        assert!(bytes.len() <= MTU);
+        let decoded: NetworkSnapshot = decode(race, &bytes).unwrap();
+        assert_eq!(decoded.history.last(), Some(&None));
     }
     #[test]
     fn m3_required_version_and_start() {
@@ -432,3 +501,17 @@ mod tests {
 
 #[cfg(test)]
 mod m3;
+pub mod transport;
+
+/// Reliable stream order permits a single cursor per race, including after resync.
+#[derive(Default)]
+pub struct EventCursor(Option<u64>);
+impl EventCursor {
+    pub fn admit(&mut self, id: u64) -> bool {
+        if self.0.is_some_and(|last| id <= last) {
+            return false;
+        }
+        self.0 = Some(id);
+        true
+    }
+}

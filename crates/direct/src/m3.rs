@@ -89,6 +89,12 @@ fn m3_prediction_delayed_authority_and_cold_recovery() -> Result<(), String> {
     }
     assert!(error > 0.);
     let full = NetworkSnapshot::capture(&a, &seats, 1, 0, true);
+    let mut discontinuity = full.clone();
+    discontinuity.state.reset = true;
+    assert_eq!(pred.reconcile(&discontinuity)?, Correction::NeedBaseline);
+    discontinuity.state.reset = false;
+    discontinuity.state.position[0] += 20.;
+    assert_eq!(pred.reconcile(&discontinuity)?, Correction::NeedBaseline);
     pred.reconcile(&full)?;
     assert_eq!(pred.depth(), 0);
     assert_eq!(pred.frame().unwrap(), &a.frames()[1]);
@@ -98,3 +104,4 @@ fn m3_prediction_delayed_authority_and_cold_recovery() -> Result<(), String> {
     assert_eq!(cold.frame(), pred.frame());
     Ok(())
 }
+mod loopback;
