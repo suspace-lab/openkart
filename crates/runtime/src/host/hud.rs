@@ -530,7 +530,9 @@ impl HudRenderer {
             match layer {
                 RetainedLayer::Ui { segment } => {
                     let mut row = [0; 40];
-                    row[..6].copy_from_slice(&[17, target, ui.tree_id, ui.version, segment, 0]);
+                    // Use the shared vertex/uniform arena and merge consecutive
+                    // compatible passes. Panel and depth boundaries stay ordered.
+                    row[..6].copy_from_slice(&[17, target, ui.tree_id, ui.version, segment, 3]);
                     commands.extend(row);
                 }
                 RetainedLayer::Panel { segment } => {

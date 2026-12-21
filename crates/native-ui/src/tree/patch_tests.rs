@@ -1327,3 +1327,48 @@ fn hud_visibility_keeps_fades_hit_targets_and_containers_on_full_path() {
         assert_eq!(tree.layouts.len(), if case == "container" { 3 } else { 2 });
     }
 }
+
+#[test]
+fn sliding_window_preserves_ancestors_and_rolls_back_fades() {
+    let mut input = fixture("0 0 10 10");
+    input["nodes"][1]["attrs"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!(["useAlphaFade", "true"]));
+    let mut fast = World::new();
+    let mut full = World::new();
+    let e = install(&mut fast, &input);
+    let other = install(&mut full, &input);
+    let before = geometry(&fast, 1).unwrap();
+    let mut update = json!({"nodes":[
+        {"id":1,"attrsPatch":{"hudOpacity":"0.5"}},
+        {"id":2,"attrsPatch":{"visible":"true","windowRect":"bad rectangle"}}
+    ]});
+    assert!(patch(&mut fast, 1, &update.to_string()).is_err());
+    assert_eq!(geometry(&fast, 1).unwrap(), before);
+    let tree = fast.get::<Tree>(e).unwrap();
+    assert!(tree.fade_starts.is_empty());
+    assert!(tree.nodes[&2].hidden());
+    assert_eq!(tree.nodes[&1].a("hudOpacity"), None);
+    // Successful slides only touch the child. The failed batch above also
+    // exercised rollback of the parent paint edit.
+    update["nodes"].as_array_mut().unwrap().remove(0);
+    let parent = tree.nodes[&1].kind.as_ptr();
+    for rect in ["-5 0 5 10", "0 0 10 10"] {
+        update["nodes"][0]["attrsPatch"]["windowRect"] = json!(rect);
+        let revision = patch(&mut fast, 1, &update.to_string()).unwrap();
+        let mut reference = update.clone();
+        reference["defaults"] = json!({});
+        assert_eq!(
+            patch(&mut full, 1, &reference.to_string()).unwrap(),
+            revision
+        );
+        assert_eq!(geometry(&fast, 1).unwrap(), geometry(&full, 1).unwrap());
+        let tree = fast.get::<Tree>(e).unwrap();
+        assert_eq!(tree.nodes[&1].kind.as_ptr(), parent);
+        assert_eq!(
+            tree.fade_starts,
+            full.get::<Tree>(other).unwrap().fade_starts
+        );
+    }
+}
