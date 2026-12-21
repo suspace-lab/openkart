@@ -1288,11 +1288,7 @@ impl HeadlessRaceHost {
 
     pub fn new() -> Self {
         let mut world = World::new();
-        world.init_resource::<views::Handles>();
         world.init_resource::<simulation::Owner>();
-        world.init_resource::<gpu_publication::Queue>();
-        world.init_resource::<actor_model::PoseCollector>();
-        simulation::initialize(&mut world);
         world.init_resource::<race_lifecycle::Sessions>();
         Self { world, solo: None }
     }
@@ -1526,6 +1522,32 @@ impl HeadlessRaceHost {
 mod tests {
     use super::ghost_driver_config;
     use serde_json::json;
+
+    #[test]
+    fn headless_sessions_can_fail_and_reopen_without_view_state() {
+        let mut host = super::HeadlessRaceHost::new();
+        for _ in 0..2 {
+            let session = host.simulation_begin().unwrap();
+            let race = host.race_lifecycle_create(session, &[], true).unwrap();
+            // This race deliberately has no configured driver.
+            let error = host
+                .race_frame_control_binary(session, race, &[3., 0., 0., 0., 0.])
+                .unwrap_err();
+            assert_eq!(error.to_string(), "Native race is unconfigured");
+            host.simulation_end(session).unwrap();
+            assert!(host.driving_events(session).is_err());
+            assert!(!host.world.contains_resource::<crate::views::Handles>());
+            assert!(!host
+                .world
+                .contains_resource::<crate::simulation::PoseCache>());
+            assert!(!host
+                .world
+                .contains_resource::<crate::gpu_publication::Queue>());
+            assert!(!host
+                .world
+                .contains_resource::<crate::actor_model::PoseCollector>());
+        }
+    }
 
     #[test]
     fn headless_observation_rejects_foreign_sessions() {

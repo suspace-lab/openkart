@@ -110,7 +110,8 @@ pub fn end(world: &mut World, session: u32) -> Result<(), RuntimeError> {
         owner.active = false;
         owner.stages.clear();
     }
-    world.resource_scope(|world, mut cache: Mut<PoseCache>| {
+    // Only a view host can bind actors to scene nodes.
+    world.try_resource_scope(|world, mut cache: Mut<PoseCache>| {
         cache.bindings.clear();
         let PoseCache {
             query, bindings, ..

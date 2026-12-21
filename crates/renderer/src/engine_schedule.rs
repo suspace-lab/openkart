@@ -73,10 +73,6 @@ struct ViewOutcome(Option<Result<(), RuntimeError>>);
 fn error(s: &str) -> RuntimeError {
     RuntimeError::message(s)
 }
-fn install(world: &mut World) {
-    install_simulation(world);
-    install_view(world);
-}
 
 // A view can be requested before the first driving step. Both schedules
 // access the same resident race state, regardless of installation order.
@@ -519,7 +515,7 @@ fn dispatch_simulation_raw(
     request: Request,
     binary: bool,
 ) -> Result<SimulationReply, RuntimeError> {
-    install(world);
+    install_simulation(world);
     if world.resource::<SimulationWork>().active {
         return Err(error("Reentrant engine simulation schedule"));
     }
@@ -630,7 +626,7 @@ pub fn prepare_view(
     // it in only the input system makes later phase residuals invalid.
     #[cfg(feature = "diagnostics")]
     let _scene_trace = crate::diagnostics::span(20);
-    install(world);
+    install_view(world);
     crate::asset_core_scene::bank::drain_retired(world);
     if let Ok(entity) = crate::world_scene::model_entity(world, view) {
         crate::gpu_publication::capture_frame_baseline(world, entity);
@@ -732,6 +728,10 @@ mod tests {
             true,
         );
         assert!(result.is_err());
+        assert!(!world.contains_resource::<ViewWork>());
+        assert!(!world.contains_resource::<crate::world_scene::EventWork>());
+        assert!(!world.contains_resource::<crate::gpu_publication::Queue>());
+        assert!(!world.contains_resource::<crate::actor_model::PoseCollector>());
         let counters = world.resource::<Counters>();
         assert_eq!(counters.simulation_requests, 1);
         assert_eq!(counters.failures, 1);
@@ -749,8 +749,9 @@ mod tests {
             let mut world = prepared_world();
             world.init_resource::<crate::views::Handles>();
             if view_first {
-                install_view(&mut world);
-                run_idle_view(&mut world);
+                // Exercise the real entry point without needing a window or GPU.
+                let err = prepare_view(&mut world, 1, 0., &[]).unwrap_err();
+                assert_eq!(err.to_string(), "Stale map");
                 assert!(!world.contains_resource::<SimulationWork>());
             } else {
                 install_simulation(&mut world);

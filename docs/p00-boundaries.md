@@ -8,20 +8,25 @@ packages. Neither exists yet.
 
 ## Decision
 
-Split schedule installation inside the renderer first. Keep a single stepping
+The renderer now installs each schedule on demand. Keep a single stepping
 implementation, the current world per session, and one training path for all courses.
 Then extract the shared execution code below both hosts. Keep the existing
 runtime and renderer as public entry points. A process that happens to run
 without a window can still link desktop libraries.
 
-### Why start here?
+### P00-1 · Schedule installation
 
-[engine_schedule::install](../crates/renderer/src/engine_schedule.rs) installs
-a single-threaded Input → Simulation → Observation chain and the view schedules
-together. It also initializes pose collection, scene banking and GPU publication.
-The [CPU constructor](../crates/renderer/src/desktop_api.rs) separately
-initializes some of these resources. Changing only one registration site leaves
-the other one intact.
+[install_simulation and install_view](../crates/renderer/src/engine_schedule.rs)
+can run in either order. Each checks its own work resource before installing
+systems. Both share counters, observation state and native lifecycle owners.
+The single-threaded Input → Simulation → Observation order is unchanged.
+Preparing a view alone does not install a driving schedule.
+
+The [CPU host](../crates/renderer/src/desktop_api.rs) starts without view
+handles, a GPU publication queue, a pose collector or an actor pose cache.
+[Session shutdown](../crates/renderer/src/simulation.rs) clears cached actor
+bindings only when that cache exists. Scene data for moving roads and
+obstacles remains available. The Cargo dependency graph is unchanged.
 
 [SimulationParams::advance and SoloAccess::advance](../crates/renderer/src/race/lifecycle/orchestrator/native_phase.rs)
 both reach [resident::advance](../crates/renderer/src/race/lifecycle/orchestrator/resident.rs)
@@ -121,11 +126,9 @@ rl-ffi → rl → race-host
 1. **Baseline only.** Save old downstream source and C header outside the
    changed workspace. Pin the pack, selectors, clock and input sequence locally.
    Record raw samples, statuses, events, results and failure responses.
-2. **Schedule installation only.** Introduce independent, idempotent simulation
-   and view installers inside renderer. Initially call both as today. Test
-   CPU-first, view-first, repeated installation and idle updates. Keep scene
-   banking available to admission. Move view-only registrations only after the
-   CPU path runs with those resources absent, including shutdown.
+2. **Schedule installation (implemented).** Keep the two installation orders,
+   repeated installation, idle schedules and reopening after failed control
+   requests covered by the renderer tests. Verify real races with the pack suite.
 3. **Separate projection and cleanup.** Split the frame transaction from view
    preparation and release. Verify failed projection retries, no duplicate
    cues, stale acknowledgements, reset/retry and late presentation. Keep the
