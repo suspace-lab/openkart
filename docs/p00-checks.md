@@ -1,4 +1,22 @@
-# P00 downstream compatibility checks
+# Downstream compatibility checks
+
+Check each CPU package separately before Cargo combines desktop features.
+[CI](../.github/workflows/ci.yml) checks normal and build dependencies for
+desktop adapters, rendering, windows and audio, then runs the CPU library tests.
+
+```sh
+for package in openkart-race-core openkart-rl openkart-rl-ffi; do
+    cargo tree --locked -p "$package" -e normal,build --prefix none
+done
+```
+
+A combined build checks type identity across the desktop and training APIs.
+Compare CLI output, exit codes, session events, stored profiles, records and
+replays under identical inputs. Test desktop audio, preview, focus, finish and
+restart on each supported OS. See [development](development.md) for fixture
+and pack tests and [desktop timing](desktop-timing.md) for performance checks.
+
+## External callers
 
 Use an independent caller outside the workspace. Keep that caller and the
 baseline header unchanged across migrations. Run against a fixed checkout
@@ -6,7 +24,7 @@ path or change only the dependency paths below. Save the lockfile and use
 the same compiler, target, profile, local pack and selectors for both runs.
 Keep paths, selectors and traces local.
 
-## Rust caller
+### Rust caller
 
 Create a temporary project with the following Cargo.toml. Replace /path/to/openkart
 with the absolute repository path. Copy the repository Cargo.lock as a starting
@@ -110,7 +128,7 @@ build. Comparing the files also detects a regression shared by both paths.
 The sample covers zero time and 500 ticks. Use the pack suite for full races,
 checkpoint restoration and additional fields.
 
-## Linux C caller
+### Linux C caller
 
 Save the original crates/rl-ffi/openkart_rl.h beside this client.c before
 changing the library. This checks operation numbers, link symbols and failure
@@ -146,7 +164,9 @@ each file through `openkart_renderer::resources::ResourceAsset::new("track", byt
 Compare the full `scene_requirements()` string, `display_bounds()`, handle
 sequence and `resource_asset_stats()` at the same points. Retain the asset,
 drop the original, and read the manifest again. After the last drop, counts
-must match their starting values. Keep pack data and manifests local.
+must match their starting values. Share only the immutable graph across
+threads and register a local lease on each thread. Keep pack data and
+manifests local.
 
 The [lease tests](../crates/race-engine/src/asset/resources/lease_tests.rs) also
 exercise the reverse drop order, failed edits, stale handles and active races.
@@ -164,31 +184,21 @@ The session test uses OPENKART_TEST_DATA. Use an isolated records directory.
 ```sh
 cargo test --locked -p openkart-simulation -p openkart-rules --lib
 cargo test --locked -p openkart-race-core --lib
-cargo test --locked -p openkart-race-engine --features desktop --lib -- error:: race::lifecycle:: engine_schedule:: sample_participant_tests lease_tests::
-cargo test --locked -p openkart-race-host --features desktop -p openkart-rl -p openkart-rl-ffi --lib
-cargo test --locked -p openkart-cli --test machine --test session
+cargo test --locked -p openkart-race-core --doc
+cargo test --locked -p openkart-race-engine --features desktop --lib
+cargo test --locked -p openkart-race-host -p openkart-rl -p openkart-rl-ffi --features openkart-race-host/desktop --lib
+cargo test --locked -p openkart-cli --test skills --test machine --test session
 cargo test --locked -p openkart-cli --test session -- --ignored
 cargo test --locked -p openkart-rl --test pack -- --ignored --test-threads=1
 cargo build --locked -p openkart-rl-ffi
 (cd crates/rl-ffi/python && python3 -m unittest test_openkart_rl)
 ```
 
-Run [dependency checks](p00.md) separately. The Rust caller deliberately
-links desktop packages to check type identity, so its own dependency tree
-cannot establish CPU isolation. See [acceptance criteria](p00-boundaries.md)
-for manual checks and platform coverage.
+The [pack suite](../crates/rl/tests/pack.rs) compares published and training
+frames on static and dynamic tracks, including restart and checkpoint behavior.
+After an incomplete committed restart, rebuild the rollout session. Only
+`NativeSession` exposes `retry_delivery`.
 
-## Baseline coverage at c7d635b
-
-On Linux x86-64, the simulation and rules library suites passed (121 and 120
-tests). The selected renderer checks passed (32 lifecycle, schedule and frame
-tests plus 5 delivery and asset lease tests). Runtime, RL and FFI library tests
-passed (189, 1 and 3). The CLI machine and session suites passed 14 and 7
-default tests. The separate local-pack session test, all 6 RL pack tests and
-all 6 Python tests passed. Other ignored tests were outside this run.
-
-An independent Rust client compared the six sample fields above at 501 points
-per track on one static and one dynamic course. Both paths matched within
-this build. The C client linked against the current header and called all five
-entry points. No pre/post-migration comparison, desktop GPU or audio-device
-test, cross-platform run or throughput comparison is implied by this baseline.
+For a separate profile-guided build, install `llvm-tools-preview` and run
+[`bash tools/build-rl-pgo.sh`](../tools/build-rl-pgo.sh) with the same P3563
+data. Its output stays under `target/rl-pgo`.

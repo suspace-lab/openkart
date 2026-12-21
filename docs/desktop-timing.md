@@ -1,6 +1,12 @@
-# Desktop CPU timing
+# Desktop retest guide
 
-Build with `cargo build --release -p openkart-cli --features perf-timing`.
+Compare release builds on the same machine with the same pack, track,
+equipment, resolution, refresh rate, [race arguments](cli-reference.md#openkart-run)
+and input sequence. Alternate revisions across fresh processes. Separate
+loading, first draw, steady driving and first boost. Report sample counts,
+medians and P95 by run. Check matching race state before comparing costs.
+
+Build with `cargo build --locked --release -p openkart-cli --features perf-timing`.
 Run the resulting binary with the usual race arguments and redirect stderr
 to a file. For isolated captures, set `OPENKART_GHOST_DIR` to a fresh
 temporary directory and use `--ghost off`. Filter lines beginning with
@@ -20,3 +26,8 @@ temporary directory and use `--ghost off`. Filter lines beginning with
 - The first `draw` reports CPU wall time through draw return. GPU execution
   and actual screen presentation require a separate measurement. Clock
   reads and stderr writes affect timings, especially on the first frame.
+
+Compare `--vsync on` and `--vsync off` separately. A refresh cap or waiting for
+a drawable can hide changes in CPU work. Check presentation intervals and GPU
+work with platform tools and repeat without instrumentation. See the
+[Apple M5 results](desktop-metal.zh-CN.md) for an example.

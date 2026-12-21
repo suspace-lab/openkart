@@ -10,8 +10,8 @@ window, GPU, or external game assets.
 ## Workspace layering
 
 Direct internal dependencies from Cargo manifests, excluding dev dependencies.
-Names omit the common `openkart-` prefix. See the [P00 review](p00.md) for
-execution paths and [roadmap](roadmap.md) for proposed changes.
+Names omit the common `openkart-` prefix. See the [compatibility checks](p00-checks.md)
+for build isolation and the [roadmap](roadmap.md) for proposed changes.
 
 ```text
 cli          -> runtime

@@ -76,6 +76,10 @@ and `crates/race-engine/tests/fixtures/`. Their filenames use neutral profile na
 that convention when adding fixtures, and update `include_str!` / path
 references in the same change when a fixture is renamed.
 
+See [downstream compatibility checks](p00-checks.md) for isolated CPU builds,
+external callers and PGO. Use the [desktop retest guide](desktop-timing.md)
+to compare rendering costs.
+
 The renderer also has an optional `diagnostics` feature for trace spans:
 
 ```sh
