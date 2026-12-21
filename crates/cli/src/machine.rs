@@ -334,10 +334,9 @@ fn schema(name: Option<&str>) -> Result<Value, Failure> {
     let mut args = Vec::new();
     for arg in leaf.get_arguments() {
         let id = arg.get_id().as_str();
-        if (arg.is_hide_set() && id != "config_path")
-            || matches!(id, "help" | "version")
-            || (machine && id == "config_path" && !path.starts_with("api.config."))
-        {
+        // Only api.config leaves reuse the hidden global as an explicit file argument.
+        let explicit_config = id == "config_path" && path.starts_with("api.config.");
+        if (arg.is_hide_set() && !explicit_config) || matches!(id, "help" | "version") {
             continue;
         }
         let name = arg

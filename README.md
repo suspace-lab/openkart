@@ -119,6 +119,10 @@ Download the archive for your platform plus `SHA256SUMS.txt`, verify the
 checksum, extract `openkart` (or `openkart.exe` on Windows), and put it on your
 `PATH`.
 
+For an optional agent skill, run `openkart skills install .agents/skills`
+from the project root or choose [another skills directory](docs/cli-reference.md#agent-skill).
+Use `openkart skills get` to read the guide without installing anything.
+
 Building from source requires Rust 1.89 or newer:
 
 ```sh

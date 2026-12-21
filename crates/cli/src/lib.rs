@@ -8,6 +8,7 @@ mod profile;
 mod profile_use;
 mod search;
 mod session;
+mod skills;
 mod tune;
 
 use profile::{Profile, Share};
@@ -51,6 +52,13 @@ pub struct Cli {
 pub enum Command {
     #[command(flatten)]
     Machine(machine::Machine),
+    /// Read or install the bundled OpenKart agent skill offline.
+    Skills {
+        #[arg(long = "config", global = true, hide = true)]
+        config_path: Option<PathBuf>,
+        #[command(subcommand)]
+        command: skills::Action,
+    },
     /// Watch a local KSV without entering a race.
     Replay {
         #[command(subcommand)]
@@ -448,7 +456,8 @@ impl Cli {
             return Err("run options before a subcommand would be ignored. Move them after the matching command or remove the subcommand");
         }
         if self.config_path.is_some()
-            && matches!(&self.command, Some(Command::Machine(cmd)) if !cmd.accepts_config())
+            && (matches!(&self.command, Some(Command::Machine(cmd)) if !cmd.accepts_config())
+                || matches!(&self.command, Some(Command::Skills { .. })))
         {
             return Err("--config requires api config or a player command");
         }
@@ -469,6 +478,7 @@ fn dispatch(cli: Cli) -> Result<(), machine::Failure> {
     } = cli;
     match command {
         Some(Command::Machine(command)) => return machine::execute(command),
+        Some(Command::Skills { command, .. }) => skills::execute(command),
         Some(Command::Replay {
             command:
                 Player::Play {

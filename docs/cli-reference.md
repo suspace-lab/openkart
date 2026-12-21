@@ -19,6 +19,8 @@ openkart [--config <PATH>] tune show [OPTIONS]
 openkart [--config <PATH>] config init --client <PATH> [OPTIONS]
 openkart [--config <PATH>] config show
 openkart [--config <PATH>] config path
+openkart skills get [--stub]
+openkart skills install <SKILLS_DIR>
 openkart schema [--command <DOTTED_PATH> | --protocol <NAME/MAJOR>] [--json]
 openkart api catalog pack --client <DIR> --region <REGION>
 openkart api catalog list --client <DIR> --region <REGION> --kind <KIND> [--category <KEY>] [--search <QUERY>] [--limit <N>] [--offset <N>]
@@ -70,6 +72,30 @@ stores an absolute path and preserves unrelated bytes. Use `--clear` to
 remove the reference. Preview with `--dry-run`. Edit the top-level
 `profile` key manually for unsupported layouts such as anchors, flow
 mappings or multi-document YAML.
+
+## Agent skill
+
+Run `openkart skills get` to print the Markdown guide bundled with this
+executable. It covers race checks, automation, safe file edits and replays.
+The command works offline without a config or resource pack.
+
+To make the skill discoverable, choose the skills directory your agent reads.
+For example, run one of these commands from the project root.
+
+```sh
+openkart skills install .agents/skills
+openkart skills install .claude/skills
+```
+
+For a personal installation, pass an absolute skills directory instead.
+The installer creates missing directories and adds only `openkart/SKILL.md`.
+This small file directs the agent to run `openkart skills get`. Keep the
+intended executable on the agent's `PATH`. Upgrading it updates the guide.
+
+Repeat the install command to check the discovery file. An identical file
+stays untouched. If it differs, installation stops with a nonzero exit.
+Compare your file with `openkart skills get --stub` and merge any changes
+you want to keep. To uninstall, remove just the installed `SKILL.md`.
 
 ## Local catalog and garage
 
