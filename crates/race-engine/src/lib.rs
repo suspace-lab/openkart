@@ -32,7 +32,7 @@ pub use desktop_api::{
     RolloutCheckpoint, RolloutFrame, SharedCourse,
 };
 #[cfg(not(target_arch = "wasm32"))]
-pub use race_lifecycle::orchestrator::grid::{GateEvent, GridCheckpoint, StaticGrid};
+pub use race_lifecycle::orchestrator::grid::{ContactEvent, GateEvent, GridCheckpoint, StaticGrid};
 pub use race_lifecycle::GRID_COUNTDOWN_MS;
 #[cfg(feature = "diagnostics")]
 mod diagnostics;

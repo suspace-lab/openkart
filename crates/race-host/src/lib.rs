@@ -30,7 +30,7 @@ pub mod options;
 pub mod session;
 pub mod story;
 mod world_session;
-pub use openkart_race_engine::GateEvent;
+pub use openkart_race_engine::{ContactEvent, GateEvent};
 pub use world_session::authority;
 pub use world_session::{RaceCheckpoint, WorldRecord, WorldSession};
 #[cfg(feature = "desktop")]

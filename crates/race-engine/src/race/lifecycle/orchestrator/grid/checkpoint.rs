@@ -14,6 +14,7 @@ pub struct GridCheckpoint {
     slots: Vec<u8>,
     frames: Vec<RolloutFrame>,
     before: [[f64; 3]; 8],
+    contacts: Option<Vec<ContactEvent>>,
     events: Vec<GateEvent>,
     finishers: Vec<GateEvent>,
     elapsed: Duration,
@@ -86,6 +87,7 @@ impl StaticGrid {
             slots: self.grid_slots.clone(),
             frames: self.frames.clone(),
             before: self.before,
+            contacts: self.contacts.clone(),
             events: self.events.clone(),
             finishers: self.finishers.clone(),
             elapsed: self.physics,
@@ -106,6 +108,26 @@ impl StaticGrid {
         {
             return Err("Grid generation or slots changed");
         }
+        if self.contacts.is_some() != saved.contacts.is_some() {
+            return Err("Grid contact policy changed");
+        }
+        if let Some(events) = &saved.contacts {
+            let mut previous = None;
+            for (seq, event) in events.iter().enumerate() {
+                let [a, b] = event.slots;
+                if event.step.checked_add(1) != Some(saved.frame.revision().simulation)
+                    || event.id
+                        != ((u64::from(event.step) << 32) | (saved.events.len() + seq) as u64)
+                    || a >= b
+                    || !saved.slots.contains(&a)
+                    || !saved.slots.contains(&b)
+                    || previous.is_some_and(|last| last >= event.slots)
+                {
+                    return Err("Invalid grid contact event");
+                }
+                previous = Some(event.slots);
+            }
+        }
         let bindings = self.bindings();
         saved.physics.restore(&mut self.world, &bindings)?;
         // All validation precedes the physics copy. Remaining values are
@@ -123,6 +145,7 @@ impl StaticGrid {
         self.request = saved.frame.revision().simulation;
         self.frames.clone_from(&saved.frames);
         self.before = saved.before;
+        self.contacts.clone_from(&saved.contacts);
         self.events.clone_from(&saved.events);
         self.finishers.clone_from(&saved.finishers);
         self.physics = saved.elapsed;
@@ -134,5 +157,12 @@ impl StaticGrid {
 impl GridCheckpoint {
     pub fn invalidate_generation(&mut self) {
         self.frame.bump_generation().unwrap();
+    }
+}
+
+#[cfg(feature = "test-fixtures")]
+impl GridCheckpoint {
+    pub fn invalidate_contact(&mut self) {
+        self.contacts.as_mut().unwrap()[0].id ^= 1;
     }
 }

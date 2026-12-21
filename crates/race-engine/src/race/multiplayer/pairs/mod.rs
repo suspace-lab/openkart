@@ -8,6 +8,7 @@ use crate::{
     replay::FleetAdvance,
     scenario_ai::{overlap, pair_is_closing, pair_response_with_normal, PairBody},
 };
+pub(crate) mod grid;
 pub(crate) mod relay_contact;
 use openkart_simulation::{app_runtime as core, peer_driving, race_driver::DriverKernel};
 use serde::{Deserialize, Serialize};
@@ -94,23 +95,31 @@ pub struct Configuration {
     charger: Option<f64>,
 }
 
+fn balance(
+    kernel: &mut impl core::Kernel,
+    ordinary: Option<f64>,
+    charger: Option<f64>,
+) -> Result<f64> {
+    let authored = peer_driving::Parameters::decode(&get_native(
+        kernel,
+        0,
+        peer_driving::CONFIG_OFFSET,
+        peer_driving::CONFIG_LEN,
+    )?)
+    .unwrap_or_default();
+    let charger_active = get_native(kernel, 1, 17, 1)?[0] != 0.;
+    let charger = charger.unwrap_or(authored.charger_balance);
+    // The reference kart-pair owner uses 1 as the no-override value.
+    Ok(if charger_active && charger != 1. {
+        charger
+    } else {
+        ordinary.unwrap_or(authored.ordinary_balance)
+    })
+}
+
 impl Configuration {
     fn balance(&self, kernel: &mut impl core::Kernel) -> Result<f64> {
-        let authored = peer_driving::Parameters::decode(&get_native(
-            kernel,
-            0,
-            peer_driving::CONFIG_OFFSET,
-            peer_driving::CONFIG_LEN,
-        )?)
-        .unwrap_or_default();
-        let charger_active = get_native(kernel, 1, 17, 1)?[0] != 0.;
-        let charger = self.charger.unwrap_or(authored.charger_balance);
-        // The reference kart-pair owner uses 1 as the no-override value.
-        Ok(if charger_active && charger != 1. {
-            charger
-        } else {
-            self.ordinary.unwrap_or(authored.ordinary_balance)
-        })
+        balance(kernel, self.ordinary, self.charger)
     }
 }
 
