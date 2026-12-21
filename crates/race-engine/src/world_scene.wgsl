@@ -109,7 +109,13 @@ fn shadeDriftLightmap(v:Fragment,front:bool)->vec4<f32> {
  if materialKind()==2.0 {return v.color;}
  if materialKind()==3.0||materialKind()==6.0 {return textureSample(image,imageSampler,v.uv)*v.color;}
  if materialKind()==4.0 {return textureSample(image,imageSampler,v.uv);}
- var primary=v.color;if m.stage.w!=0.0{primary=m.color;}let texel=textureSample(image,imageSampler,v.uv);var source=primary;
+ var primary=v.color;if m.stage.w!=0.0{primary=m.color;}var source=primary;
+ // Uniform material state determines whether a base sample can affect color
+ // or alpha. Toon and environment materials consume it independently.
+ var texel=vec4<f32>(0.0);
+ if materialKind()==1.0 || materialKind()==7.0 || (m.stage.y!=0.0 && (m.stage.z!=4.0 || m.factors.x==1.0)) {
+  texel=textureSample(image,imageSampler,v.uv);
+ }
  if m.stage.y!=0.0 {if m.stage.z==4.0 {if m.factors.x==1.0{source=texel*primary;}}else{source=vec4<f32>(texel.rgb,texel.a*m.alpha.w);}}
  if materialKind()==1.0||materialKind()==7.0 {let environment=textureSample(toonImage,toonSampler,v.toonUV);source=texel*environment;if materialKind()==7.0&&m.extra[1].w!=0.0{source=vec4<f32>(clamp(texel.rgb+environment.rgb-vec3<f32>(0.5),vec3<f32>(0.0),vec3<f32>(1.0)),texel.a);}}
  if alphaEnabled()&&!alphaPass(source.a){discard;}

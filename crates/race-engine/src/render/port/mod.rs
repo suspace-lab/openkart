@@ -128,6 +128,7 @@ pub struct Port {
     image_groups: BTreeMap<Vec<u32>, BindGroup>,
     next: u32,
     present_pipeline: wgpu::RenderPipeline,
+    exact_present_pipeline: wgpu::RenderPipeline,
     region_present: crate::surface_region::Presenter,
     present_layout: wgpu::BindGroupLayout,
     viewport_layout: wgpu::BindGroupLayout,
@@ -240,6 +241,13 @@ const PRESENT: &str = r#"
 struct V{@builtin(position) p:vec4<f32>,@location(0) uv:vec2<f32>}
 @vertex fn vertex(@builtin(vertex_index) i:u32)->V{var points=array<vec2<f32>,3>(vec2<f32>(-1.,-1.),vec2<f32>(3.,-1.),vec2<f32>(-1.,3.));var v:V;v.p=vec4<f32>(points[i],0.,1.);v.uv=(points[i]+vec2<f32>(1.))*0.5;return v;}
 @fragment fn fragment(v:V)->@location(0) vec4<f32>{return textureSample(image,imageSampler,v.uv);}
+// A 1:1 copy still needs PRESENT's vertical flip. Use pixel centers directly
+// to avoid filtering and implicit LOD calculation for this full-screen pass.
+@fragment fn exact(v:V)->@location(0) vec4<f32>{
+    let xy = vec2<i32>(v.p.xy);
+    let y = i32(textureDimensions(image, 0).y) - 1 - xy.y;
+    return textureLoad(image, vec2<i32>(xy.x, y), 0);
+}
 "#;
 fn scene_phase(row: &[u32; STRIDE]) -> Option<u32> {
     match row[0] {
@@ -333,31 +341,33 @@ impl Port {
             label: Some("M4 surface copy"),
             source: wgpu::ShaderSource::Wgsl(PRESENT.into()),
         });
-        let present_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("M4 surface present"),
-            layout: Some(&layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vertex"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fragment"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            primitive: Default::default(),
-            depth_stencil: None,
-            multisample: Default::default(),
-            multiview: None,
-            cache: None,
-        });
+        let present = |entry: &'static str| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("M4 surface present"),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vertex"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some(entry),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                primitive: Default::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                multiview: None,
+                cache: None,
+            })
+        };
         let depth_layout = execute::depth_copy_layout(device);
         let depth_pipelines = [
             execute::depth_copy_pipeline(
@@ -401,7 +411,8 @@ impl Port {
             outline_scope: Default::default(),
             image_groups: BTreeMap::new(),
             next: 1,
-            present_pipeline,
+            present_pipeline: present("fragment"),
+            exact_present_pipeline: present("exact"),
             region_present: crate::surface_region::Presenter::new(device, format, &present_layout),
             present_layout,
             viewport_layout: crate::world_gpu::viewport_layout(device),

@@ -184,9 +184,55 @@ impl Port {
             timestamp_writes: None,
             occlusion_query_set: None,
         });
-        pass.set_pipeline(&self.present_pipeline);
+        let target = surface.texture();
+        let exact =
+            image.size == [target.width(), target.height()] && image.texture.mip_level_count() == 1;
+        pass.set_pipeline(if exact {
+            &self.exact_present_pipeline
+        } else {
+            &self.present_pipeline
+        });
         pass.set_bind_group(0, group, &[]);
         pass.draw(0..3, 0..1);
         Ok(())
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn present_preserves_texels_and_scaled_sampling() {
+    let instance = wgpu::Instance::new(&Default::default());
+    let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
+    let (device, queue) =
+        pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).unwrap();
+    let mut port = Port::new(&device, wgpu::TextureFormat::Rgba8Unorm);
+    let pixels: Vec<u8> = (0..7 * 5 * 4).map(|i| (i * 73) as u8).collect();
+    for filter in [1003, 1006] {
+        let flags = [1001, 1001, filter, filter];
+        let src = port
+            .image(&device, &queue, 7, 5, &flags, &pixels, true)
+            .unwrap();
+        for [w, h] in [[7, 5], [14, 10]] {
+            let dst = port
+                .image(&device, &queue, w, h, &flags, &[], true)
+                .unwrap();
+            let mut encoder = device.create_command_encoder(&Default::default());
+            port.present_image(&device, &mut encoder, &port.images[&dst].view, src)
+                .unwrap();
+            queue.submit([encoder.finish()]);
+            // read_rgba flips the rows back after the presentation flip.
+            let (_, actual) = port.read_rgba(&device, &queue, dst).unwrap();
+            if w == 7 {
+                assert_eq!(actual, pixels);
+            } else {
+                assert_eq!(&actual[..4], &pixels[..4]);
+                assert_eq!(&actual[actual.len() - 4..], &pixels[pixels.len() - 4..]);
+                if filter == 1003 {
+                    assert_eq!(&actual[4..8], &pixels[..4]);
+                } else {
+                    assert_ne!(&actual[4..8], &pixels[..4]);
+                }
+            }
+        }
     }
 }
