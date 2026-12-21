@@ -682,11 +682,13 @@ impl WorldScene {
             fog,
         } = RaceWorldLook::from_scene(&settings);
 
-        let kart =
-            ResourceAsset::from_graph(visuals.kart.graph.clone(), visuals.kart.len).map_err(msg)?;
-        let character =
-            ResourceAsset::from_graph(visuals.character.graph.clone(), visuals.character.len)
-                .map_err(msg)?;
+        let kart = ResourceAsset::from_shared_graph(visuals.kart.graph.clone(), visuals.kart.len)
+            .map_err(msg)?;
+        let character = ResourceAsset::from_shared_graph(
+            visuals.character.graph.clone(),
+            visuals.character.len,
+        )
+        .map_err(msg)?;
 
         let size = renderer.surface_size();
         let target = renderer

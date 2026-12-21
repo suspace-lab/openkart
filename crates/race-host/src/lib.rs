@@ -224,6 +224,7 @@ pub struct Race {
     share_command: Option<String>,
     pack: RacePack,
     visuals: Option<VisualAssets>,
+    preparation: Option<Box<host::bootstrap::TrainingPreparation>>,
     ids: [String; 3],
     laps: u32,
     speed: SpeedGrade,
@@ -318,7 +319,7 @@ impl DesktopOptions {
 }
 
 pub(crate) struct VisualAsset {
-    pub(crate) graph: AssetGraph,
+    pub(crate) graph: std::sync::Arc<AssetGraph>,
     pub(crate) path: String,
     pub(crate) len: usize,
     pub(crate) hash: String,
@@ -332,7 +333,7 @@ impl VisualAsset {
 
     fn new(graph: AssetGraph, path: String, bytes: &[u8], absence_authoritative: bool) -> Self {
         Self {
-            graph,
+            graph: std::sync::Arc::new(graph),
             path,
             len: bytes.len(),
             hash: format!("{:x}", Sha256::digest(bytes)),
@@ -939,6 +940,7 @@ impl Race {
             pack,
             origin: Default::default(),
             share_command: None,
+            preparation: training.then(Default::default),
             visuals: Some(VisualAssets {
                 track: VisualAsset::new(
                     track_asset,
@@ -1080,6 +1082,7 @@ impl Race {
             &self.cosmetics,
             track_textures,
             !self.recording_allowed,
+            self.preparation.as_deref(),
         )
     }
 

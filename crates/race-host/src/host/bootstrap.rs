@@ -1244,7 +1244,7 @@ fn map_event_texture_roots(
 fn install_authored_track_scene<E: RaceEngine>(
     engine: &mut E,
     session: u32,
-    track_graph: &AssetGraph,
+    track_graph: &std::sync::Arc<AssetGraph>,
     track_len: usize,
     features: &Value,
     matrix_only: &[u16],
@@ -1289,8 +1289,8 @@ fn install_authored_track_scene<E: RaceEngine>(
         .filter_map(|v| v.as_u64().and_then(|id| u16::try_from(id).ok()))
         .collect();
 
-    let track_base =
-        ResourceAsset::from_graph(track_graph.clone(), track_len).map_err(|err| err.to_string())?;
+    let track_base = ResourceAsset::from_shared_graph(track_graph.clone(), track_len)
+        .map_err(|err| err.to_string())?;
     let track_variant =
         if roots.len() > 1 || !invisible.is_empty() || !track_object_poses.is_empty() {
             let options = json!({
@@ -1525,6 +1525,27 @@ fn race_kart_identity(
     ))
 }
 
+// Owned by one immutable PreparedRace selection. No world handles, clocks
+// or mutable simulation buffers survive a session here.
+#[derive(Default)]
+pub(crate) struct TrainingPreparation {
+    summary: std::sync::OnceLock<Value>,
+    features: std::sync::OnceLock<Value>,
+    kart: std::sync::OnceLock<KartConfiguration>,
+}
+
+fn prepared<T>(
+    slot: &std::sync::OnceLock<T>,
+    build: impl FnOnce() -> Result<T, String>,
+) -> Result<&T, String> {
+    if let Some(value) = slot.get() {
+        return Ok(value);
+    }
+    let value = build()?;
+    Ok(slot.get_or_init(|| value))
+}
+
+#[derive(Clone)]
 struct KartConfiguration {
     spec: Value,
     mapped: Value,
@@ -1915,7 +1936,7 @@ fn kart_configuration_words(
 pub(crate) fn bootstrap_race<E: RaceEngine>(
     engine: &mut E,
     client: &mut Client<'_>,
-    track_graph: &AssetGraph,
+    track_graph: &std::sync::Arc<AssetGraph>,
     track_len: usize,
     track_absence_authoritative: bool,
     kart_graph: &AssetGraph,
@@ -1933,10 +1954,15 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
     cosmetics: &super::cosmetics::RaceCosmetics,
     track_textures: Option<&[String]>,
     restrict_race_records: bool,
+    preparation: Option<&TrainingPreparation>,
 ) -> Result<BootstrappedRace, String> {
     let resource_version = client.resource_version()?;
     let modern_layout = client.modern_layout()?;
-    let summary = track_summary::run(track_graph, "runtimeSummary", None, false, true)?;
+    let local = TrainingPreparation::default();
+    let cache = preparation.unwrap_or(&local);
+    let summary = prepared(&cache.summary, || {
+        track_summary::run(track_graph, "runtimeSummary", None, false, true)
+    })?;
     let route = &summary["route"];
     let collision = &summary["collision"];
     let collision_summary = &collision["summary"];
@@ -1949,7 +1975,9 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
         RaceMode::ItemSolo | RaceMode::ItemTeam => "item",
         _ => "time-attack",
     };
-    let features = track_admission::runtime_features_for_track(track_graph, mode_tag, track_root)?;
+    let features = prepared(&cache.features, || {
+        track_admission::runtime_features_for_track(track_graph, mode_tag, track_root)
+    })?;
     if let Some(record) = features["admissionLedger"]["records"]
         .as_array()
         .and_then(|records| records.iter().find(|record| record["decision"] == "block"))
@@ -2306,6 +2334,26 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
 
     // 3. Compile authentic kart tuning & presentation from client pack data +
     // clean-room speed baseline descriptors and the kart's authored engine grade.
+    let mut configure = || {
+        configure_race_kart(
+            client,
+            kart_root,
+            speed,
+            era,
+            mode,
+            resource_version,
+            modern_layout,
+            engine_grade,
+            &driving_identity,
+            kart_identity.as_ref(),
+            p872_stock,
+            equipment,
+            cosmetics,
+            character_animation_type,
+            kart_presentation.hide_character,
+            kart_presentation.fixed_plate_id,
+        )
+    };
     let KartConfiguration {
         spec,
         mapped,
@@ -2316,24 +2364,11 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
         neg_damp,
         wheel_position,
         slot_count,
-    } = configure_race_kart(
-        client,
-        kart_root,
-        speed,
-        era,
-        mode,
-        resource_version,
-        modern_layout,
-        engine_grade,
-        &driving_identity,
-        kart_identity.as_ref(),
-        p872_stock,
-        equipment,
-        cosmetics,
-        character_animation_type,
-        kart_presentation.hide_character,
-        kart_presentation.fixed_plate_id,
-    )?;
+    } = if preparation.is_some() {
+        prepared(&cache.kart, configure)?.clone()
+    } else {
+        configure()?
+    };
     client.release_item_tables();
     let grade = engine_grade;
     let tachometer_type = presentation["tachometerType"].as_str().unwrap_or_default();
@@ -2488,7 +2523,7 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
             session,
             track_graph,
             track_len,
-            &features,
+            features,
             &matrix_only,
             spawn_position,
         )?;
@@ -3429,6 +3464,16 @@ pub(super) fn equipment_configuration(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn preparation_retries_errors_and_reuses_only_success() {
+        let cache = TrainingPreparation::default();
+        assert!(prepared(&cache.summary, || Err("missing".into())).is_err());
+        let first = prepared(&cache.summary, || Ok(Value::from(7))).unwrap();
+        let next = prepared(&cache.summary, || panic!("rebuilt")).unwrap();
+        assert!(std::ptr::eq(first, next));
+        assert!(TrainingPreparation::default().summary.get().is_none());
+    }
+
     use crate::host::engine::call_sim;
     use openkart_race_engine::HeadlessRaceHost;
     use openkart_resources::parameter_wiring::{

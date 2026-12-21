@@ -236,7 +236,7 @@ pub(super) fn scan(
     let boot = bootstrap_race(
         &mut host,
         client,
-        &graph,
+        &std::sync::Arc::new(graph),
         read.bytes.len(),
         read.absence_authoritative,
         kart,
@@ -254,6 +254,7 @@ pub(super) fn scan(
         &RaceCosmetics::default(),
         Some(&directories),
         true,
+        None,
     )?;
     if !boot.spawn_position.iter().all(|v| v.is_finite()) {
         track.issue("start", "invalid assembled spawn position");

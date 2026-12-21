@@ -94,10 +94,12 @@ impl ResourceAsset {
         graph: AssetGraph,
         source_bytes: usize,
     ) -> std::result::Result<Self, RuntimeError> {
-        Self::register(Arc::new(graph), source_bytes)
+        Self::from_shared_graph(Arc::new(graph), source_bytes)
     }
 
-    fn register(
+    /// Register an independent lease over an immutable graph. Edits publish a new graph.
+    #[doc(hidden)]
+    pub fn from_shared_graph(
         graph: Arc<AssetGraph>,
         source_bytes: usize,
     ) -> std::result::Result<Self, RuntimeError> {
@@ -227,7 +229,7 @@ impl ResourceAsset {
             crate::asset_core_scene::variant(&self.graph, &options)
                 .map_err(RuntimeError::message)?,
         );
-        Self::register(graph, 0)
+        Self::from_shared_graph(graph, 0)
     }
 
     pub fn handle(&self) -> u32 {
@@ -290,7 +292,7 @@ impl ResourceAsset {
     }
 
     pub fn retain(&self) -> std::result::Result<ResourceAsset, RuntimeError> {
-        Self::register(self.graph.clone(), 0)
+        Self::from_shared_graph(self.graph.clone(), 0)
     }
 
     pub fn projection_as(&self, kind: &str) -> std::result::Result<String, RuntimeError> {

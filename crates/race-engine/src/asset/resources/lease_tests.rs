@@ -146,3 +146,14 @@ fn pet_face_lookup_preserves_order_duplicates_and_invalid_ids() {
         assert_eq!(asset.pet_faces().map_err(|e| e.to_string()), expected);
     }
 }
+
+#[test]
+fn sessions_register_independent_leases_over_prepared_data() {
+    let graph = canonical();
+    let first = ResourceAsset::from_shared_graph(graph.clone(), 0).unwrap();
+    let second = ResourceAsset::from_shared_graph(graph.clone(), 0).unwrap();
+    assert_ne!(first.handle(), second.handle());
+    assert!(Arc::ptr_eq(&asset_graph(first.handle()).unwrap(), &graph));
+    drop(first);
+    assert!(Arc::ptr_eq(&asset_graph(second.handle()).unwrap(), &graph));
+}
