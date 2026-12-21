@@ -1308,6 +1308,21 @@ impl Race {
     where
         F: FnOnce(&mut dyn FnMut(&str)) -> Result<Self, String> + Send + 'static,
     {
+        Self::run_desktop_observed_with_vsync(options, screenshot, loader, outputs, true)
+    }
+
+    /// Set the presentation preference for this window and any replacement device.
+    #[cfg(feature = "desktop")]
+    pub fn run_desktop_observed_with_vsync<F>(
+        options: DesktopOptions,
+        screenshot: Option<PathBuf>,
+        loader: F,
+        outputs: session::Outputs,
+        vsync: bool,
+    ) -> Result<Summary, String>
+    where
+        F: FnOnce(&mut dyn FnMut(&str)) -> Result<Self, String> + Send + 'static,
+    {
         ensure_supported_runtime_antialiasing(options.antialiasing)?;
         if options.width == 0 || options.height == 0 {
             return Err("window width and height must be greater than zero".into());
@@ -1315,7 +1330,7 @@ impl Race {
         if options.width > 4096 || options.height > 4096 {
             return Err("window width and height must not exceed 4096 pixels".into());
         }
-        desktop::run_with_loader(loader, options, screenshot, outputs)
+        desktop::run_with_loader(loader, options, screenshot, outputs, vsync)
     }
 
     pub(crate) fn summary_from_observation(

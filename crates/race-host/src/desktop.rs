@@ -81,6 +81,7 @@ pub(super) fn run_with_loader<F>(
     options: DesktopOptions,
     screenshot: Option<PathBuf>,
     outputs: super::session::Outputs,
+    vsync: bool,
 ) -> Result<Summary, String>
 where
     F: FnOnce(&mut dyn FnMut(&str)) -> Result<Race, String> + Send + 'static,
@@ -99,6 +100,7 @@ where
         let _ = sender.send(LoadingMessage::Ready(result));
     });
     let mut app = Desktop::new(None, options, screenshot, Some(receiver))?;
+    app.vsync = vsync;
     app.remote = outputs.remote;
     app.observer = outputs.observer;
     app.preview = outputs.preview;
@@ -148,6 +150,7 @@ struct Desktop {
     physical_size: [u32; 2],
     scale_factor: f64,
     fullscreen: bool,
+    vsync: bool,
     video: VideoSettings,
     audio_config: AudioConfig,
     audio: Option<AudioEngine>,
@@ -314,6 +317,7 @@ impl Desktop {
             physical_size: [options.width, options.height],
             scale_factor: 1.0,
             fullscreen: options.fullscreen,
+            vsync: true,
             video: VideoSettings {
                 antialiasing: options.antialiasing,
                 boost_blur: options.boost_blur,
@@ -649,10 +653,11 @@ impl Desktop {
             }
             Ok(renderer)
         } else if let Some(window) = &window {
-            pollster::block_on(BevyRenderer::create_desktop_with_preview(
+            pollster::block_on(BevyRenderer::create_desktop_with_options(
                 window.clone(),
                 self.physical_size,
                 self.preview.is_some(),
+                self.vsync,
             ))
         } else {
             pollster::block_on(BevyRenderer::offscreen(self.physical_size, true))
@@ -1234,10 +1239,11 @@ impl Desktop {
         let Some(renderer) = renderer else { return };
         let result = renderer.gpu_retire_lost().and_then(|()| {
             let device = if let Some(window) = &window {
-                pollster::block_on(BevyGpuReplacement::create_desktop_with_preview(
+                pollster::block_on(BevyGpuReplacement::create_desktop_with_options(
                     window.clone(),
                     self.physical_size,
                     self.preview.is_some(),
+                    self.vsync,
                 ))?
             } else {
                 pollster::block_on(BevyGpuReplacement::offscreen(self.physical_size, true))?

@@ -48,6 +48,11 @@ throttle and prints a JSON summary.
 openkart run --headless --ticks 300
 ```
 
+Desktop windows use vertical sync by default. Run `openkart run --vsync off`
+to request immediate presentation. This may cause tearing. The terminal reports
+the selected mode and any fallback. Omit the flag or use `--vsync on` to restore
+the default.
+
 ## Driving eras
 
 Choose a speed and the default `auto` selects the driving rules. Standard,

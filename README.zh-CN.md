@@ -35,6 +35,9 @@ openkart run --track YOUR_TRACK --kart YOUR_KART --character YOUR_CHARACTER
 openkart run --headless --ticks 300
 ```
 
+桌面端默认开启垂直同步。可用 `openkart run --vsync off` 请求关闭，画面可能撕裂。
+终端会显示实际选择的呈现模式和回退情况。省略参数或传入 `--vsync on` 即可恢复默认。
+
 ## 驾驶时代
 
 平时只需选速度档。默认的 `auto` 让标准、无限和扩展档使用当前包原装参数，S1–S3 保留各车系的巅峰手感，经典档使用初始操控。详见[速度档映射、成绩与高级对照选项](docs/driving-eras.zh-CN.md)。

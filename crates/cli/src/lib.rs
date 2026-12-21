@@ -60,7 +60,7 @@ pub enum Command {
     Run(RunArgs),
     /// Validate a race without writing records.
     #[command(after_help=include_str!("../help/machine.zh-CN.md"))]
-    #[command(mut_arg("screenshot",|a|a.hide(true)),mut_arg("ticks",|a|a.hide(true)),mut_arg("headless",|a|a.hide(true)),mut_arg("plan",|a|a.hide(true)))]
+    #[command(mut_arg("vsync",|a|a.hide(true)),mut_arg("screenshot",|a|a.hide(true)),mut_arg("ticks",|a|a.hide(true)),mut_arg("headless",|a|a.hide(true)),mut_arg("plan",|a|a.hide(true)))]
     Check {
         #[arg(long)]
         explain: bool,
@@ -150,12 +150,21 @@ pub enum Player {
         view: ReplayView,
         #[arg(long,default_value="1",value_parser=session::rate)]
         rate: f64,
+        /// Desktop vertical sync (default on). Off may tear or fall back.
+        #[arg(long, value_enum)]
+        vsync: Option<Vsync>,
     },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, clap::ValueEnum)]
 pub enum RecordMode {
     Local,
+    Off,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, clap::ValueEnum)]
+pub enum Vsync {
+    On,
     Off,
 }
 
@@ -247,6 +256,9 @@ pub struct RunArgs {
     /// Override the configured window to windowed mode
     #[arg(long, conflicts_with = "fullscreen")]
     pub windowed: bool,
+    /// Desktop vertical sync (default on). Off may tear or fall back.
+    #[arg(long, value_enum, conflicts_with = "headless")]
+    pub vsync: Option<Vsync>,
     /// Run a fixed-tick simulation with scripted throttle and no window
     #[arg(long)]
     pub headless: bool,
@@ -416,6 +428,9 @@ impl Cli {
             return Err("--plan requires run");
         }
         match &self.command {
+            Some(Command::Check { args, .. }) if args.vsync.is_some() => {
+                return Err("--vsync requires a desktop window")
+            }
             Some(Command::Check { args, .. })
                 if args.headless || args.ticks.is_some() || args.screenshot.is_some() =>
             {
@@ -463,8 +478,9 @@ fn dispatch(cli: Cli) -> Result<(), machine::Failure> {
                     at_ms,
                     view,
                     rate,
+                    vsync,
                 },
-        }) => openkart_runtime::viewer::run(
+        }) => openkart_runtime::viewer::run_with_vsync(
             client,
             region.unwrap_or_default(),
             openkart_runtime::viewer::Mode::Replay {
@@ -474,6 +490,7 @@ fn dispatch(cli: Cli) -> Result<(), machine::Failure> {
                 view: view.into(),
             },
             Default::default(),
+            vsync != Some(Vsync::Off),
         ),
         Some(Command::Session {
             events_v1,
@@ -507,6 +524,7 @@ fn dispatch(cli: Cli) -> Result<(), machine::Failure> {
                     color: rider_color,
                 }
             };
+            let vsync = args.vsync.take() != Some(Vsync::Off);
             if args != RunArgs::default() || config_path.is_some() {
                 return Err(machine::Failure::usage(
                     "Unexpected race or window options in viewer",
@@ -520,11 +538,12 @@ fn dispatch(cli: Cli) -> Result<(), machine::Failure> {
                 channels,
                 false,
                 |outputs| {
-                    openkart_runtime::viewer::run(
+                    openkart_runtime::viewer::run_with_vsync(
                         client.unwrap(),
                         region.unwrap_or_default(),
                         mode,
                         outputs,
+                        vsync,
                     )?;
                     Ok(session::Receipt {
                         outcome: openkart_runtime::Outcome::Quit,
@@ -845,6 +864,7 @@ fn launch_race(
             controls,
             audio: request.audio.clone(),
         };
+        let vsync = args.vsync != Some(Vsync::Off);
         let screenshot = args.screenshot.clone();
         let loader = move |progress: &mut dyn FnMut(&str)| {
             let (mut race, share) = load_race(
@@ -858,7 +878,7 @@ fn launch_race(
             race.set_share_command(share.command()?);
             Ok(race)
         };
-        Race::run_desktop_observed(options, screenshot, loader, outputs)?
+        Race::run_desktop_observed_with_vsync(options, screenshot, loader, outputs, vsync)?
     };
     Ok(Some(session::Receipt {
         outcome: summary.outcome,
@@ -1250,6 +1270,43 @@ mod tests {
         let manual = classic.overlay(manual);
         assert!(manual.classic_coating_slot.is_none());
         assert_eq!(manual.parts_coating_id, Some(EquipmentItem::Id(60004)));
+    }
+
+    #[test]
+    fn vsync_is_a_desktop_only_launch_option() {
+        assert_eq!(parse(&["openkart", "--windowed"]).run.vsync, None);
+        assert_eq!(
+            parse(&["openkart", "--vsync", "off"]).run.vsync,
+            Some(Vsync::Off)
+        );
+        let Some(Command::Run(args)) = parse(&["openkart", "run", "--vsync", "on"]).command else {
+            panic!()
+        };
+        assert_eq!(args.vsync, Some(Vsync::On));
+        assert!(
+            Cli::try_parse_from(["openkart", "session", "--events-v1", "4", "--vsync", "off"])
+                .is_ok()
+        );
+        assert!(Cli::try_parse_from([
+            "openkart", "replay", "play", "race.ksv", "--client", "Data", "--vsync", "off"
+        ])
+        .is_ok());
+        assert!(Cli::try_parse_from(["openkart", "run", "--vsync", "auto"]).is_err());
+        assert!(Cli::try_parse_from(["openkart", "run", "--headless", "--vsync", "off"]).is_err());
+        assert!(Cli::try_parse_from([
+            "openkart",
+            "session",
+            "--events-v1",
+            "4",
+            "--render-size",
+            "800x600",
+            "--vsync",
+            "off"
+        ])
+        .is_err());
+        assert!(execute(parse(&["openkart", "check", "--vsync", "off"]))
+            .unwrap_err()
+            .contains("--vsync"));
     }
 
     #[test]

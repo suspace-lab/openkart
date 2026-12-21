@@ -182,7 +182,7 @@ pub fn driver_vehicle_snapshot(
 impl BevyGpuReplacement {
     pub async fn offscreen(size: [u32; 2], shared: bool) -> Result<Self, RuntimeError> {
         Ok(Self {
-            gpu: gpu_device::create_desktop(None, size, shared).await?,
+            gpu: gpu_device::create_desktop(None, size, shared, true).await?,
         })
     }
 
@@ -201,8 +201,18 @@ impl BevyGpuReplacement {
         size: [u32; 2],
         preview: bool,
     ) -> Result<Self, RuntimeError> {
+        Self::create_desktop_with_options(window, size, preview, true).await
+    }
+
+    /// Disabling vsync requests Immediate, then Mailbox, then FIFO.
+    pub async fn create_desktop_with_options(
+        window: impl Into<wgpu::SurfaceTarget<'static>>,
+        size: [u32; 2],
+        preview: bool,
+        vsync: bool,
+    ) -> Result<Self, RuntimeError> {
         Ok(Self {
-            gpu: gpu_device::create_desktop(Some(window.into()), size, preview).await?,
+            gpu: gpu_device::create_desktop(Some(window.into()), size, preview, vsync).await?,
         })
     }
 }
@@ -366,8 +376,18 @@ impl BevyRenderer {
         size: [u32; 2],
         preview: bool,
     ) -> Result<Self, RuntimeError> {
-        Self::initialize(BevyGpuReplacement::create_desktop_with_preview(
-            window, size, preview,
+        Self::create_desktop_with_options(window, size, preview, true).await
+    }
+
+    /// Disabling vsync requests Immediate, then Mailbox, then FIFO.
+    pub async fn create_desktop_with_options(
+        window: impl Into<wgpu::SurfaceTarget<'static>>,
+        size: [u32; 2],
+        preview: bool,
+        vsync: bool,
+    ) -> Result<Self, RuntimeError> {
+        Self::initialize(BevyGpuReplacement::create_desktop_with_options(
+            window, size, preview, vsync,
         ))
         .await
     }

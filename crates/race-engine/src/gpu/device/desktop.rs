@@ -4,6 +4,7 @@ pub(crate) async fn create_desktop(
     target: Option<wgpu::SurfaceTarget<'static>>,
     size: [u32; 2],
     preview: bool,
+    vsync: bool,
 ) -> Result<ProductionGpu, RuntimeError> {
     valid_extent(size).map_err(RuntimeError::message)?;
     let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
@@ -36,7 +37,7 @@ pub(crate) async fn create_desktop(
     // Probe once before installing any Bevy state. A failed preview adapter
     // must never prevent the normal rendering policy from being tried.
     if let Some(adapter) = preferred {
-        match prepare(&surface, size, &adapter, false).await {
+        match prepare(&surface, size, &adapter, false, vsync).await {
             Ok(prepared) => return Ok(prepared.install(instance, surface, adapter)),
             Err(error) => {
                 eprintln!("DX12 preview device unavailable: {error}. Retrying without preview.")
@@ -51,7 +52,7 @@ pub(crate) async fn create_desktop(
         })
         .await
         .map_err(|error| RuntimeError::message(&error.to_string()))?;
-    let prepared = prepare(&surface, size, &adapter, cfg!(windows) && preview).await?;
+    let prepared = prepare(&surface, size, &adapter, cfg!(windows) && preview, vsync).await?;
     Ok(prepared.install(instance, surface, adapter))
 }
 
@@ -88,10 +89,13 @@ async fn prepare(
     size: [u32; 2],
     adapter: &wgpu::Adapter,
     _disable_preview: bool,
+    vsync: bool,
 ) -> Result<Prepared, RuntimeError> {
     let config = if let Some(surface) = surface {
-        surface_config(size, &surface.get_capabilities(adapter), None)
-            .map_err(RuntimeError::message)?
+        let caps = surface.get_capabilities(adapter);
+        let mut config = surface_config(size, &caps, None).map_err(RuntimeError::message)?;
+        config.present_mode = present_mode(vsync, &caps.present_modes);
+        config
     } else {
         wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
@@ -130,10 +134,49 @@ async fn prepare(
         )));
     }
     health.check("production device creation")?;
+    if !vsync && surface.is_some() {
+        let status = match config.present_mode {
+            wgpu::PresentMode::Immediate => "Immediate (tearing possible)",
+            wgpu::PresentMode::Mailbox => {
+                "Immediate unavailable, using Mailbox (refresh synchronized)"
+            }
+            _ => "Immediate and Mailbox unavailable, using Fifo (vsync on)",
+        };
+        eprintln!("OpenKart --vsync off: {status}");
+    }
     Ok(Prepared {
         device,
         queue,
         config,
         health,
     })
+}
+
+// Resolve wgpu AutoNoVsync explicitly so the desktop can report the fallback.
+// The shared surface validator has already required FIFO support.
+fn present_mode(vsync: bool, supported: &[wgpu::PresentMode]) -> wgpu::PresentMode {
+    use wgpu::PresentMode::{Fifo, Immediate, Mailbox};
+    if vsync {
+        return Fifo;
+    }
+    [Immediate, Mailbox]
+        .into_iter()
+        .find(|mode| supported.contains(mode))
+        .unwrap_or(Fifo)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::present_mode;
+    use wgpu::PresentMode::{Fifo, FifoRelaxed, Immediate, Mailbox};
+
+    #[test]
+    fn desktop_vsync_is_fifo_by_default_and_off_prefers_immediate() {
+        let modes = [Mailbox, Fifo, Immediate];
+        assert_eq!(present_mode(true, &modes), Fifo);
+        assert_eq!(present_mode(false, &modes), Immediate);
+        assert_eq!(present_mode(false, &[Fifo, Mailbox]), Mailbox);
+        assert_eq!(present_mode(false, &[Fifo, FifoRelaxed]), Fifo);
+        assert_eq!(present_mode(false, &[Fifo]), Fifo);
+    }
 }

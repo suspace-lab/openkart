@@ -43,7 +43,7 @@ openkart api race capture --client DIR --input <FILE|-> --screenshot ABS
 openkart api share encode --input <FILE|->
 openkart api share decode --input <FILE|->
 openkart api render preview --client DIR --region REGION --kind kart|character|track --id ID [--kart-item-id ROW] --size WxH --output ABS.png
-openkart replay play FILE --client DIR [--region REGION] [--at-ms N] [--rate R] [--view chase|overview]
+openkart replay play FILE --client DIR [--region REGION] [--at-ms N] [--rate R] [--view chase|overview] [--vsync on|off]
 openkart session --replay FILE --client DIR [--region REGION] [--at-ms N] [--rate R] [--view chase|overview]
 openkart api replay inspect --file FILE
 openkart api replay sample --file FILE --at-ms N [--rider INDEX]
@@ -57,7 +57,7 @@ windowless hosted races, the garage, single PNGs and read-only replay.
 Desktop control requires events and defaults records to `off`. External
 driving requires control. See [session channels](session.md#desktop-control-and-input).
 Session accepts the same race options as `run` except `--screenshot` and `--plan`.
-`check` rejects `--headless`, `--ticks` and `--screenshot`. It predicts
+`check` rejects `--headless`, `--ticks`, `--vsync` and `--screenshot`. It predicts
 PB eligibility by race rules without opening local records.
 
 For player commands, `--config <PATH>` is a global option and may appear before or after a
@@ -331,6 +331,7 @@ openkart run --headless --ticks 300 --track YOUR_TRACK
 | `--width <N>` | Integer `1`–`4096` | Config `video.width`, else `1280` | Desktop window width in logical pixels. |
 | `--height <N>` | Integer `1`–`4096` | Config `video.height`, else `720` | Desktop window height in logical pixels. |
 | `--fullscreen` / `--windowed` | flag | Config `video.fullscreen`, else windowed | Select fullscreen or windowed desktop mode for this run; the flags conflict with each other. |
+| `--vsync <MODE>` | `on`, `off` | `on` | Set vertical sync for this desktop window only. Available with regular `run`, its shorthand, desktop `session` and `replay play`. |
 | `--legacy-stock <PATH>` | Authorized local stock JSON | none | Supplies exact stock overrides for compatible legacy packs at `beginner`, `l3`, `l2`, and `l1`. See the [input format](p872-stock.md). |
 | `--profile <PATH>` | [Player profile](../tutorial/player-profiles.md) JSON | YAML `profile` | Select a file for this run. With a profile active, kart and character must resolve after merging. |
 | `--no-profile` | flag | off | Skip the configured profile. |
@@ -349,6 +350,14 @@ openkart run --headless --ticks 300 --track YOUR_TRACK
 
 See [defaults by speed](driving-eras.md#defaults-by-speed) and
 [record and share compatibility](driving-eras.md#records-and-sharing).
+
+`--vsync on` keeps FIFO presentation. With `--vsync off`, OpenKart requests
+Immediate, which may tear. If unavailable, it uses Mailbox (newest frame at
+refresh), then FIFO (vertical sync remains on). The selected mode is reported
+on stderr when requesting `off`, including after device recovery. The OS or
+driver may still synchronize presentation. This launch option leaves simulation
+timing and frame limits unchanged. It does not apply to headless runs, hosted
+sessions or strict race plans and is never stored in config or share tokens.
 
 Video settings are configured under `video` in YAML. `z7_head_effect` defaults
 to `true`; set it to `false` to hide the Z7 vehicle head effect. The setting is

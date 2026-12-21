@@ -70,7 +70,7 @@ pub struct Channels {
     #[arg(long, value_enum, default_value = "desktop")]
     host: Host,
     /// Fixed physical extent for hosted sessions.
-    #[arg(long,value_parser=size,value_name="WxH", conflicts_with_all=["width","height","windowed","fullscreen","headless"])]
+    #[arg(long,value_parser=size,value_name="WxH", conflicts_with_all=["width","height","windowed","fullscreen","headless","vsync"])]
     render_size: Option<[u32; 2]>,
     #[arg(long,value_parser=clap::value_parser!(u32).range(15..=120))]
     render_fps: Option<u32>,

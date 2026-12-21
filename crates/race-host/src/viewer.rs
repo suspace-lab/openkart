@@ -170,6 +170,7 @@ impl Clock {
 }
 
 struct Viewer {
+    vsync: bool,
     gpu: BevyRenderer,
     session: u32,
     scene: Scene,
@@ -195,6 +196,7 @@ impl Viewer {
         region: Region,
         mode: Mode,
         mut outputs: Outputs,
+        vsync: bool,
     ) -> Result<Self, String> {
         let (mut pack, catalog) = RacePack::discover(&path, region, &mut |_| {})?;
         let mut client = pack.take_client()?;
@@ -247,6 +249,7 @@ impl Viewer {
             o.emit(Event::DisplayReady { mode: name });
         }
         Ok(Self {
+            vsync,
             gpu,
             session,
             scene,
@@ -390,10 +393,11 @@ impl Viewer {
             }
             self.gpu.gpu_retire_lost().map_err(|e| e.to_string())?;
             let replacement = if let Some(window) = window {
-                pollster::block_on(BevyGpuReplacement::create_desktop_with_preview(
+                pollster::block_on(BevyGpuReplacement::create_desktop_with_options(
                     window.clone(),
                     size,
                     self.outputs.preview.is_some(),
+                    self.vsync,
                 ))
             } else {
                 pollster::block_on(BevyGpuReplacement::offscreen(size, true))
@@ -489,10 +493,20 @@ impl Viewer {
 }
 
 pub fn run(path: PathBuf, region: Region, mode: Mode, outputs: Outputs) -> Result<(), String> {
+    run_with_vsync(path, region, mode, outputs, true)
+}
+
+pub fn run_with_vsync(
+    path: PathBuf,
+    region: Region,
+    mode: Mode,
+    outputs: Outputs,
+    vsync: bool,
+) -> Result<(), String> {
     if let Some((size, fps)) = outputs.hosted {
         let gpu =
             pollster::block_on(BevyRenderer::offscreen(size, true)).map_err(|e| e.to_string())?;
-        let mut viewer = Viewer::new(gpu, path, region, mode, outputs)?;
+        let mut viewer = Viewer::new(gpu, path, region, mode, outputs, vsync)?;
         let interval = Duration::from_secs_f64(1. / fps as f64);
         loop {
             let start = Instant::now();
@@ -504,6 +518,7 @@ pub fn run(path: PathBuf, region: Region, mode: Mode, outputs: Outputs) -> Resul
     }
     let event_loop = EventLoop::new().map_err(|e| e.to_string())?;
     let mut app = Player {
+        vsync,
         request: Some((path, region, mode, outputs)),
         window: None,
         viewer: None,
@@ -515,6 +530,7 @@ pub fn run(path: PathBuf, region: Region, mode: Mode, outputs: Outputs) -> Resul
 }
 
 struct Player {
+    vsync: bool,
     request: Option<(PathBuf, Region, Mode, Outputs)>,
     window: Option<Arc<Window>>,
     viewer: Option<Viewer>,
@@ -537,14 +553,15 @@ impl ApplicationHandler for Player {
                 )
                 .map_err(|e| e.to_string())?,
             );
-            let gpu = pollster::block_on(BevyRenderer::create_desktop_with_preview(
+            let gpu = pollster::block_on(BevyRenderer::create_desktop_with_options(
                 w.clone(),
                 size,
                 outputs.preview.is_some(),
+                self.vsync,
             ))
             .map_err(|e| e.to_string())?;
             self.window = Some(w);
-            self.viewer = Some(Viewer::new(gpu, path, region, mode, outputs)?);
+            self.viewer = Some(Viewer::new(gpu, path, region, mode, outputs, self.vsync)?);
             Ok::<_, String>(())
         })();
         if let Err(e) = result {
