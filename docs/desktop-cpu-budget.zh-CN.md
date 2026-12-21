@@ -60,7 +60,7 @@ cargo build --release --locked -p openkart-cli
 ./target/release/openkart run --track abyss_I01 --kart dragonSaberX --character bazzi --vsync off
 ```
 
-Windows 下可用 ` .\target\release\openkart.exe`。先跑默认设置，记录首次加载时的卡顿。预热后用相同分辨率和相同路线各跑两次，核对终端报告的实际呈现模式和回退情况。留意转向、漂移、动态机关、车辆描边和 HUD。若出现卡顿，记录赛道位置、是否每圈复现、显卡型号和驱动版本。有帧时间工具时，分别记录 P99 和超过 100 ms 的帧数。关闭垂直同步可能产生撕裂。
+Windows 下可用 `.\target\release\openkart.exe`。先跑默认设置，记录首次加载时的卡顿。预热后用相同分辨率和相同路线各跑两次，核对终端报告的实际呈现模式和回退情况。留意转向、漂移、动态机关、车辆描边和 HUD。若出现卡顿，记录赛道位置、是否每圈复现、显卡型号和驱动版本。有帧时间工具时，分别记录 P99 和超过 100 ms 的帧数。关闭垂直同步可能产生撕裂。
 
 - P0-4 待整理扩展入口、接口稳定性承诺及兼容性验证范围。
 - P0-5 已有固定回放与软件渲染基线，待补硬件显卡上的帧时间与呈现验证。截图检查单独跑，避免读回干扰计时。
