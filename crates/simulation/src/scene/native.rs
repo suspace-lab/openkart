@@ -72,6 +72,7 @@ impl SceneInstance<'_> {
         {
             return Err("Scene pose already has a different writer");
         }
+        self.scene.fixed_chain.fill(false);
         if let Some(pose) = pose {
             self.scene.pose_overrides.insert(node, (owner, pose));
         } else {
@@ -111,6 +112,7 @@ impl SceneInstance<'_> {
         {
             return Err("Invalid road trail deformation");
         }
+        self.scene.fixed_chain.fill(false);
         self.scene.trail_bend = if nodes.is_empty() {
             None
         } else {
@@ -213,7 +215,16 @@ impl SceneInstance<'_> {
         if let Some(enabled) = enabled {
             crate::app_runtime::exchange(&mut self.scene.flags, 0, nodes, Some(enabled))?;
         }
-        self.scene.io = input.io();
+        let io = input.io();
+        let parents = io_word::CLIENT_PARENT.start..io_word::GRAPHICS_PARENT.end;
+        if self.scene.io[parents.clone()]
+            .iter()
+            .zip(&io[parents])
+            .any(|(a, b)| a.to_bits() != b.to_bits())
+        {
+            self.scene.fixed_chain.fill(false);
+        }
+        self.scene.io = io;
         Ok(())
     }
     pub fn hierarchy(&mut self) -> SceneHierarchyStep {
@@ -379,6 +390,7 @@ impl SceneInstance<'_> {
             culling[at..at + 16].copy_from_slice(&world);
             graphics[at..at + 16].copy_from_slice(&matrix);
         }
+        s.fixed_chain.fill(false);
         s.culling[..words].copy_from_slice(&culling);
         s.graphics[..words].copy_from_slice(&graphics);
         for revision in &mut s.graphics_revisions[..count] {

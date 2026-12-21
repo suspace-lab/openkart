@@ -634,3 +634,35 @@ fn road_trail_bends_after_sampling_without_accumulating_or_touching_authored_mat
         assert_eq!(app_buffer(4, id, 0, 48, None).unwrap(), before);
     });
 }
+
+#[test]
+fn fixed_chains_preserve_publication_and_invalidate_on_writes_and_parent_changes() {
+    scoped(|| {
+        let reference = fixture(false);
+        let typed = app_clone(reference).unwrap();
+        for step in 0..7 {
+            let mut frame = input(step as f64, false);
+            if step >= 3 {
+                frame.graphics_parent[12] = 17.;
+            }
+            if step >= 5 {
+                frame.client_parent[13] = -4.;
+            }
+            let enabled = [1., if step == 3 { 0. } else { 1. }, 1.];
+            if step == 2 {
+                for id in [typed, reference] {
+                    app_buffer(4, id, 12, 1, Some(&[9.])).unwrap();
+                }
+            }
+            // The legacy path writes the whole I/O column, forcing recomputation.
+            old_prepare(reference, 3, Some(&enabled), &frame).unwrap();
+            app_prepare_frame(typed, 3, Some(&enabled), &frame).unwrap();
+            scene_select(typed);
+            with_scene((), |s| {
+                assert_eq!(s.fixed_chain[0], matches!(step, 1 | 4 | 6));
+            });
+            compare_hierarchy(reference, typed);
+            equal_scenes(reference, typed);
+        }
+    });
+}

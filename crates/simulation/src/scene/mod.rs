@@ -84,6 +84,10 @@ struct Scene {
     graphics: Vec<f64>,
     #[cfg(feature = "app-world")]
     graphics_revisions: Vec<u64>,
+    // Only the typed owner controls writes. Legacy raw pointers cannot
+    // participate in this proof, even for a seemingly immutable node.
+    #[cfg(feature = "app-world")]
+    fixed_chain: Vec<bool>,
     culling: Vec<f64>,
     bounds: Vec<f64>,
     visible: Vec<u8>,
@@ -410,6 +414,8 @@ fn allocate_scene(
         graphics: vec![0.; n * 16],
         #[cfg(feature = "app-world")]
         graphics_revisions: vec![0; n],
+        #[cfg(feature = "app-world")]
+        fixed_chain: vec![false; n],
         culling: vec![0.; n * 16],
         bounds: vec![0.; n * 7],
         visible: vec![1; n],
@@ -686,6 +692,12 @@ impl Scene {
         // billboard reconstruction and nonfinite products must retain their
         // publication math.
         self.graphics[id * 16..id * 16 + 16].copy_from_slice(&math::multiply(parent_world, local));
+        self.mark_published(id);
+    }
+
+    // Even when every matrix word is reusable, consumers must see the same
+    // revisions, dirty order, bounds updates and subsequent callbacks.
+    fn mark_published(&mut self, id: usize) {
         #[cfg(feature = "app-world")]
         {
             self.graphics_revisions[id] = self.graphics_revisions[id].wrapping_add(1);
@@ -751,6 +763,13 @@ impl Scene {
             }) || self.flags[self.n + i] != 0
                 || self.flags[self.n * 3 + i] != 0 && self.flags[self.n * 5 + i] == 0;
             if changed {
+                #[cfg(feature = "app-world")]
+                if self.fixed_chain[i] {
+                    self.mark_published(i);
+                    self.changed[i] = true;
+                    self.descend[i] = true;
+                    continue;
+                }
                 let time = if self.io[io_word::USE_NODE_TIME] != 0. {
                     self.input[i * 32 + 15]
                 } else {
@@ -759,6 +778,19 @@ impl Scene {
                 if !self.update_node(i, time, self.input[i * 32 + 16] != 0.)? {
                     self.hierarchy_cursor = Some(i);
                     return Ok(3);
+                }
+                // A forced traversal computes every enabled ancestor before
+                // its child. Cache only chains rooted at unchanged parents
+                // and containing no controller, billboard, pose or trail.
+                #[cfg(feature = "app-world")]
+                if self.io[io_word::FORCE_HIERARCHY] != 0.
+                    && (parent < 0 || self.fixed_chain[parent as usize])
+                    && self.m(i, 3) < 0
+                    && self.m(i, 9) == 0
+                    && self.trail_bend.is_none()
+                    && !self.pose_overrides.contains_key(&i)
+                {
+                    self.fixed_chain[i] = true;
                 }
             }
             self.changed[i] = changed;
@@ -779,6 +811,8 @@ impl Scene {
         Ok(0)
     }
     fn sample(&mut self, id: usize) -> Result<(), i32> {
+        #[cfg(feature = "app-world")]
+        self.fixed_chain.fill(false);
         if self.busy || self.hierarchy_cursor.is_some() || id >= self.n {
             return Err(-8);
         }
@@ -1290,6 +1324,11 @@ impl Scene {
         kind: u32,
         access: &A,
     ) -> crate::app_runtime::Result<A::Output> {
+        // Numeric compatibility writes may replace either inputs or
+        // published columns, including only a fragment of one matrix.
+        if access.written_range().is_some() && matches!(kind, 0 | 2..=9 | 16) {
+            self.fixed_chain.fill(false);
+        }
         match kind {
             0 => access.access(&mut self.meta),
             1 => access.access(&mut self.children),
@@ -1397,6 +1436,7 @@ pub(crate) fn app_clone(handle: u32) -> Result<u32, &'static str> {
 
 #[cfg(feature = "app-world")]
 fn prepare_template_clone(clone: &mut Scene) {
+    clone.fixed_chain.fill(false);
     clone.busy = false;
     clone.prepared = None;
     clone.hierarchy_cursor = None;
