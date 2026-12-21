@@ -104,6 +104,8 @@ impl<const N: usize> Track<N> {
         }))
     }
 }
+const TRACK_COUNT: usize = 24;
+
 #[derive(Clone)]
 pub struct Clip {
     tracks: Vec<(Track<3>, Track<4>)>,
@@ -115,7 +117,7 @@ impl Clip {
     fn read(r: &mut Reader) -> Result<Self, &'static str> {
         let span = r.count(u32::MAX as usize)? as u32;
         let mut tracks = vec![];
-        for _ in 0..24 {
+        for _ in 0..TRACK_COUNT {
             tracks.push((Track::read(r)?, Track::read(r)?));
         }
         let root = Track::read(r)?;
@@ -141,13 +143,13 @@ impl Clip {
         }
         self.root.reset();
     }
-    fn sample(&mut self, time: u32) -> Result<(Vec<Pose>, f64, f64), &'static str> {
-        let mut poses = vec![];
-        for (p, q) in &mut self.tracks {
-            let mut pose = [0.; 7];
+    fn sample(&mut self, time: u32) -> Result<([Pose; TRACK_COUNT], f64, f64), &'static str> {
+        // Stage the whole sample before publishing. A late root/face error
+        // must not overwrite the transition's last accepted bone poses.
+        let mut poses = [[0.; 7]; TRACK_COUNT];
+        for (pose, (p, q)) in poses.iter_mut().zip(&mut self.tracks) {
             pose[..3].copy_from_slice(&p.sample(time, false)?);
             pose[3..].copy_from_slice(&q.sample(time, true)?);
-            poses.push(pose);
         }
         let root = self.root.sample(time, false)?[0];
         let face = *self.faces.get(root as usize).ok_or("Character face slot")?;
@@ -251,10 +253,10 @@ impl Transition {
             source,
             initial,
             target: m.clip,
-            samples: from.clone(),
+            samples: from.to_vec(),
             pose,
-            from,
-            to,
+            from: from.to_vec(),
+            to: to.to_vec(),
             root,
             face,
             blend: m.enter,
@@ -277,11 +279,11 @@ impl Transition {
         })
     }
     fn begin(&mut self, m: Motion) -> Result<(), &'static str> {
-        self.from = self.samples.clone();
+        self.from.copy_from_slice(&self.samples);
         self.target = m.clip;
         self.clips[self.target].reset();
         let (to, root, face) = self.clips[self.target].sample(0)?;
-        self.to = to;
+        self.to.copy_from_slice(&to);
         // The P872 binder sets the target expression before the bone blend.
         self.root = root;
         self.face = face;
@@ -386,17 +388,17 @@ impl Transition {
             } else {
                 f(self.elapsed as f64 / self.blend as f64)
             };
-            for i in 0..24 {
+            for i in 0..TRACK_COUNT {
                 self.samples[i] = blend(self.from[i], self.to[i], t);
             }
         } else {
             let (samples, root, face) =
                 self.clips[self.target].sample(self.elapsed.wrapping_sub(self.blend))?;
-            self.samples = samples;
+            self.samples.copy_from_slice(&samples);
             self.root = root;
             self.face = face;
         }
-        for i in 0..24 {
+        for i in 0..TRACK_COUNT {
             self.pose[i] = matrix(self.samples[i]);
         }
         Ok(())
@@ -419,9 +421,9 @@ impl Transition {
         let m = self.motions[&self.initial].clone();
         let (to, root, face) = self.clips[m.clip].sample(0)?;
         self.clips[m.clip].reset();
-        self.samples = from.clone();
-        self.from = from;
-        self.to = to;
+        self.samples.copy_from_slice(&from);
+        self.from.copy_from_slice(&from);
+        self.to.copy_from_slice(&to);
         self.target = m.clip;
         self.blend = m.enter;
         self.root = root;
@@ -437,7 +439,7 @@ impl Transition {
         } else {
             self.initial
         };
-        for i in 0..24 {
+        for i in 0..TRACK_COUNT {
             self.pose[i] = matrix(self.samples[i]);
         }
         Ok(())
@@ -834,6 +836,20 @@ pub mod finish_test_fixture {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_late_sample_error_keeps_the_last_published_pose() {
+        let mut t = finish_test_fixture::transition_fixture(0);
+        t.blend = 0;
+        let storage = t.samples.as_ptr();
+        t.update(1).unwrap();
+        assert_eq!(storage, t.samples.as_ptr());
+        t.samples[0][0] = 123.;
+        let accepted = (t.samples.clone(), t.pose.clone(), t.root, t.face);
+        t.clips[t.target].faces.clear();
+        assert_eq!(t.update(2), Err("Character face slot"));
+        assert_eq!((t.samples, t.pose, t.root, t.face), accepted);
+    }
 
     #[test]
     fn publishes_target_face_when_binding_a_boost_blend() {

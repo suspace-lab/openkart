@@ -8,19 +8,43 @@ pub(crate) fn kart_prepare(
     packet: &[f64],
     external: &[f64],
 ) -> Result<Vec<f64>, RuntimeError> {
-    kart_prepare_with_simulation_time(world, view, time, time, packet, external)
+    Ok(prepare_kart(world, view, time, time, packet, external)?.packet(true))
+}
+
+// Keep the internal frame typed. Only the requested public packet crosses
+// the boundary as a Vec, and observations never need the kart matrix.
+struct PreparedKart {
+    projection: [f64; 53],
+    fov: f64,
+    pose: [f64; 16],
+    drift_random: Option<f64>,
+}
+
+impl PreparedKart {
+    fn packet(&self, include_pose: bool) -> Vec<f64> {
+        let mut out = Vec::with_capacity(
+            54 + if include_pose { 16 } else { 0 } + usize::from(self.drift_random.is_some()),
+        );
+        out.extend_from_slice(&self.projection);
+        out.push(self.fov);
+        if include_pose {
+            out.extend_from_slice(&self.pose);
+        }
+        out.extend(self.drift_random);
+        out
+    }
 }
 
 /// Prepare kart presentation with a world/animation clock and the accepted
 /// effective simulation clock used only for reset visibility.
-pub(crate) fn kart_prepare_with_simulation_time(
+fn prepare_kart(
     world: &mut World,
     view: u32,
     time: u32,
     simulation_time: u32,
     packet: &[f64],
     external: &[f64],
-) -> Result<Vec<f64>, RuntimeError> {
+) -> Result<PreparedKart, RuntimeError> {
     use openkart_simulation::app_runtime as core;
     if packet.len() != 31
         || packet.iter().any(|v| !v.is_finite())
@@ -133,7 +157,7 @@ pub(crate) fn kart_prepare_with_simulation_time(
     actor_mut(world, view, 0)?
         .prepare_kart_animations(time, &actor)
         .map_err(error)?;
-    let projection = match (|| -> Result<Vec<f64>, RuntimeError> {
+    let projection = match (|| -> Result<[f64; 53], RuntimeError> {
         if native.as_ref().is_some_and(|p| p.follow_reset) {
             let instance = &mut get_model_mut(world, view).unwrap().instance;
             instance.follow.reset();
@@ -162,7 +186,7 @@ pub(crate) fn kart_prepare_with_simulation_time(
             .map_err(error)?
             .flatten();
         let projection = if let Some((projection, _)) = cached {
-            projection.to_vec()
+            projection
         } else {
             let mut camera = [0.; 36];
             camera[..3].copy_from_slice(&v[..3]);
@@ -227,33 +251,20 @@ pub(crate) fn kart_prepare_with_simulation_time(
                 get_model_mut(world, view).unwrap().instance.race_camera = camera_owner;
                 result.map_err(error)?
             } else if packet[3] != 0. {
-                let paused_follow = if packet[4] != 0.
+                if packet[4] != 0.
                     && get_model(world, view).unwrap().instance.follow.camera.len() == 53
                 {
-                    Some(
-                        get_model(world, view)
-                            .unwrap()
-                            .instance
-                            .follow
-                            .camera
-                            .clone(),
-                    )
-                } else {
-                    None
-                };
-                if let Some(previous) = paused_follow {
+                    let previous = &mut get_model_mut(world, view).unwrap().instance.follow.camera;
                     if native.is_some() {
                         let resized = crate::actor_camera::refit_race_projection(
-                            &previous,
+                            previous,
                             packet[0] / packet[1],
                         )
-                        .map_err(error)?
-                        .to_vec();
-                        get_model_mut(world, view).unwrap().instance.follow.camera =
-                            resized.clone();
+                        .map_err(error)?;
+                        previous.copy_from_slice(&resized);
                         resized
                     } else {
-                        previous
+                        previous.as_slice().try_into().unwrap()
                     }
                 } else {
                     let group = usize::from(camera[35] != 0.);
@@ -271,8 +282,7 @@ pub(crate) fn kart_prepare_with_simulation_time(
                             &surface,
                             native.as_ref().and_then(|p| p.fairy_fov),
                         )
-                        .map_err(error)?
-                        .to_vec();
+                        .map_err(error)?;
                     let height_following = follow.height_following;
                     if native.is_some() {
                         world.init_resource::<crate::actor_camera::ProcessHeights>();
@@ -283,7 +293,9 @@ pub(crate) fn kart_prepare_with_simulation_time(
                     frame
                 }
             } else {
-                external.to_vec()
+                external
+                    .try_into()
+                    .map_err(|_| error("Invalid map camera/time"))?
             };
             if let Some(key) = camera_key {
                 let instance = get_model_mut(world, view).unwrap().instance;
@@ -332,22 +344,26 @@ pub(crate) fn kart_prepare_with_simulation_time(
         }
     }
     let model = get_model(world, view).unwrap();
-    let mut out = projection;
-    out.push(if native.as_ref().is_some_and(|p| p.mode != 1) {
+    let fov = if native.as_ref().is_some_and(|p| p.mode != 1) {
         model.instance.race_camera.fov
     } else if packet[3] != 0. {
         model.instance.follow.vertical_fov
     } else {
         0.
-    });
-    out.extend([
-        r[0], r[1], r[2], 0., up[0], up[1], up[2], 0., fw[0], fw[1], fw[2], 0., v[0], v[1], v[2],
-        1.,
-    ]);
-    if let Some(fx) = &model.instance.race_fx {
-        out.push(fx.drift.random as f64);
-    }
-    Ok(out)
+    };
+    Ok(PreparedKart {
+        projection,
+        fov,
+        pose: [
+            r[0], r[1], r[2], 0., up[0], up[1], up[2], 0., fw[0], fw[1], fw[2], 0., v[0], v[1],
+            v[2], 1.,
+        ],
+        drift_random: model
+            .instance
+            .race_fx
+            .as_ref()
+            .map(|fx| fx.drift.random as f64),
+    })
 }
 pub(crate) fn race_camera(
     world: &mut World,
@@ -411,6 +427,16 @@ pub(crate) fn native_prepare_with_simulation_time(
     simulation_time: u32,
     viewport: &[f64],
 ) -> Result<Vec<f64>, RuntimeError> {
+    Ok(prepare_native(world, view, time, simulation_time, viewport)?.packet(false))
+}
+
+fn prepare_native(
+    world: &mut World,
+    view: u32,
+    time: u32,
+    simulation_time: u32,
+    viewport: &[f64],
+) -> Result<PreparedKart, RuntimeError> {
     if viewport.len() != 6
         || viewport.iter().any(|v| !v.is_finite())
         || ![0., 1.].contains(&viewport[3])
@@ -425,7 +451,11 @@ pub(crate) fn native_prepare_with_simulation_time(
     }
     let mut packet = [0.; 31];
     packet[..3].copy_from_slice(&viewport[..3]);
-    packet[2] = model.instance.race_camera.viewport_far(viewport[2]).map_err(error)?;
+    packet[2] = model
+        .instance
+        .race_camera
+        .viewport_far(viewport[2])
+        .map_err(error)?;
     packet[3] = 1.;
     packet[5] = 1.;
     packet[14] = viewport[3];
@@ -435,12 +465,7 @@ pub(crate) fn native_prepare_with_simulation_time(
         .instance
         .follow
         .adaptive_fov = viewport[5] != 0.;
-    let out = kart_prepare_with_simulation_time(world, view, time, simulation_time, &packet, &[])?;
-    let mut camera = out[..54].to_vec();
-    if out.len() > 70 {
-        camera.push(out[70]);
-    }
-    Ok(camera)
+    prepare_kart(world, view, time, simulation_time, &packet, &[])
 }
 /// Presentation observation only. Session/camera authority stays inside the
 /// successful native preparation; no host matrix/actor mirrors are needed.
@@ -466,15 +491,15 @@ pub(crate) fn native_view_prepare_with_simulation_time(
     } else {
         viewport
     };
-    let prepared =
-        native_prepare_with_simulation_time(world, view, time, simulation_time, viewport)?;
-    let mut observation = crate::race_sample::camera_observation(&prepared[..53], prepared[53])
-        .map_err(error)?
-        .to_vec();
+    let prepared = prepare_native(world, view, time, simulation_time, viewport)?;
+    let camera = crate::race_sample::camera_observation(&prepared.projection, prepared.fov)
+        .map_err(error)?;
+    let mut observation = Vec::with_capacity(if trace_forward { 13 } else { 10 });
+    observation.extend_from_slice(&camera);
     if trace_forward {
         // A filtered follow basis can be non-orthonormal. Trace the drawn
         // forward column exactly, without round-tripping the quaternion.
-        observation.extend([-prepared[40], -prepared[41], -prepared[42]]);
+        observation.extend(prepared.projection[40..43].iter().map(|v| -*v));
     }
     Ok(observation)
 }
@@ -765,6 +790,28 @@ mod tests {
     use crate::race_lifecycle;
 
     #[test]
+    fn camera_and_kart_packets_keep_distinct_optional_tail_offsets() {
+        for drift_random in [None, Some(123.)] {
+            let prepared = PreparedKart {
+                projection: std::array::from_fn(|i| i as f64),
+                fov: 53.,
+                pose: std::array::from_fn(|i| (54 + i) as f64),
+                drift_random,
+            };
+            for (include_pose, len) in [(false, 54), (true, 70)] {
+                let values = prepared.packet(include_pose);
+                assert_eq!(values.len(), len + usize::from(drift_random.is_some()));
+                assert_eq!(values.capacity(), values.len());
+                assert!(values[..len]
+                    .iter()
+                    .enumerate()
+                    .all(|(i, v)| *v == i as f64));
+                assert_eq!(values.get(len).copied(), drift_random);
+            }
+        }
+    }
+
+    #[test]
     fn paused_and_unpaused_follow_camera_prepare_keep_projection_and_aspect() {
         let session = 1;
         let mut world = World::new();
@@ -825,6 +872,14 @@ mod tests {
             get_model(&world, view).unwrap().instance.follow.camera,
             archived.to_vec()
         );
+        let mut trace = viewport.to_vec();
+        trace.push(1.);
+        let observed = native_view_prepare(&mut world, view, 100, &trace).unwrap();
+        assert_eq!(
+            observed[..10],
+            crate::race_sample::camera_observation(&paused[..53], paused[53]).unwrap()
+        );
+        assert_eq!(observed[10..], [-paused[40], -paused[41], -paused[42]]);
         let wide_viewport = [1600., 600., 250., 1., 0., 0.];
         let wide = crate::actor_camera::refit_race_projection(&archived, 1600. / 600.).unwrap();
         let paused_wide = native_prepare(&mut world, view, 101, &wide_viewport).unwrap();

@@ -178,11 +178,11 @@ impl Camera {
         aspect: f64,
         far: f64,
         paused: bool,
-    ) -> Result<Vec<f64>, &'static str> {
+    ) -> Result<[f64; 53], &'static str> {
         if paused && self.previous.len() == 53 {
             let refitted = crate::actor_camera::refit_race_projection(&self.previous, aspect)?;
-            self.previous = refitted.to_vec();
-            return Ok(self.previous.clone());
+            self.previous.copy_from_slice(&refitted);
+            return Ok(refitted);
         }
         let epoch = *self.epoch.get_or_insert(time);
         let (out, fov) = if mode == 0 {
@@ -313,8 +313,9 @@ impl Camera {
             return Err("Nonfinite native race camera");
         }
         self.fov = fov;
-        self.previous = out.to_vec();
-        Ok(self.previous.clone())
+        self.previous.clear();
+        self.previous.extend_from_slice(&out);
+        Ok(out)
     }
 }
 

@@ -17,7 +17,21 @@ impl OutputDemand {
     }
 }
 
+// One pair of buffers for the world's serial rig pass. The accepted mesh
+// and each outline own their results. A checkpoint only needs pose history.
+#[derive(Default)]
+pub(super) struct Scratch {
+    positions: Vec<[f64; 3]>,
+    normals: Vec<[f64; 3]>,
+}
+impl Clone for Scratch {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
 pub(super) fn publish(
+    scratch: &mut Scratch,
     skin: &Skin,
     geometry: &mut Geometry,
     gpu_skin: bool,
@@ -32,9 +46,14 @@ pub(super) fn publish(
     } else {
         OutputDemand::CpuMesh
     };
-    let mut positions = vec![];
-    let mut normals = vec![];
+    let Scratch { positions, normals } = scratch;
+    positions.clear();
+    normals.clear();
     if demand.positions() {
+        positions.reserve(skin.vertices.len());
+        if demand.normals() {
+            normals.reserve(skin.vertices.len());
+        }
         for v in &skin.vertices {
             let deform = |point: bool| {
                 let at = if point { 0 } else { 3 };
@@ -78,7 +97,7 @@ pub(super) fn publish(
     }
     for edge in edges {
         if edge.body == skin.geometry {
-            edge.outline.positions.clone_from(&positions);
+            edge.outline.positions.clone_from(positions);
         }
     }
     Ok(())
@@ -89,7 +108,7 @@ pub(super) fn publish(
 // keep the legacy f32 rounding sites, including hidden readers. Device skin is
 // still opt-in: hardware/FPS gains NOT_MEASURED; default admission needs real
 // rig/outline/attachment images, partial failures, rewind and recovery first.
-// A GPU outline or retained deformation scratch remains a separate candidate.
+// A GPU outline remains a separate candidate.
 
 #[cfg(test)]
 mod tests {
@@ -176,13 +195,40 @@ mod tests {
     }
 
     #[test]
+    fn a_shorter_skin_reuses_space_without_changing_the_previous_outline() {
+        let mut scratch = Scratch::default();
+        let mut first = [outline(0, true)];
+        let mut second = [outline(0, true)];
+        let mut mesh = geometry(false);
+        publish(&mut scratch, &skin(), &mut mesh, false, &mut first).unwrap();
+        let saved = first[0].outline.positions.clone();
+        let storage = scratch.positions.as_ptr();
+        let mut shorter = skin();
+        shorter.vertices.truncate(1);
+        shorter.wedges.fill(0);
+        publish(&mut scratch, &shorter, &mut mesh, false, &mut second).unwrap();
+        assert_eq!(scratch.positions.as_ptr(), storage);
+        assert_eq!(scratch.normals.len(), 1);
+        assert_eq!(first[0].outline.positions, saved);
+        assert_eq!(second[0].outline.positions, saved[..1]);
+        assert_eq!(scratch.clone().positions.capacity(), 0);
+    }
+
+    #[test]
     fn cpu_mesh_and_nonempty_gpu_outline_keep_exact_legacy_outputs() {
         let skin = skin();
         let expected_positions = [[1.875, 1., 4.625], [0., -0.5, -0.5], [0., 0., 1.25]];
         let expected_normals = [[0., 1.75, 0.], [1., 0., 0.], [0., 0., 1.]];
         let mut cpu = geometry(false);
         let mut cpu_edges = [outline(0, true)];
-        publish(&skin, &mut cpu, false, &mut cpu_edges).unwrap();
+        publish(
+            &mut Scratch::default(),
+            &skin,
+            &mut cpu,
+            false,
+            &mut cpu_edges,
+        )
+        .unwrap();
         assert_eq!(
             position_bits(&cpu_edges[0].outline.positions),
             position_bits(&expected_positions)
@@ -200,7 +246,14 @@ mod tests {
         }
         let mut gpu = geometry(true);
         let mut gpu_edges = [outline(0, true)];
-        publish(&skin, &mut gpu, true, &mut gpu_edges).unwrap();
+        publish(
+            &mut Scratch::default(),
+            &skin,
+            &mut gpu,
+            true,
+            &mut gpu_edges,
+        )
+        .unwrap();
         assert_eq!(
             position_bits(&gpu_edges[0].outline.positions),
             position_bits(&cpu_edges[0].outline.positions)
@@ -217,7 +270,7 @@ mod tests {
         let mut gpu = geometry(true);
         let mut edges = [outline(1, true)];
         let before = position_bits(&edges[0].outline.positions);
-        publish(&skin, &mut gpu, true, &mut edges).unwrap();
+        publish(&mut Scratch::default(), &skin, &mut gpu, true, &mut edges).unwrap();
         assert_eq!(&*gpu.vertices, &[23.; 36]);
         assert_eq!(&*gpu.normals, &[-9.; 12]);
         assert_eq!(position_bits(&edges[0].outline.positions), before);
@@ -235,13 +288,13 @@ mod tests {
         let mut skin = skin();
         let mut gpu = geometry(true);
         let mut edges = [outline(0, false)];
-        publish(&skin, &mut gpu, true, &mut edges).unwrap();
+        publish(&mut Scratch::default(), &skin, &mut gpu, true, &mut edges).unwrap();
         let original = position_bits(&edges[0].outline.positions);
         skin.palette[0][3] = 4.;
-        publish(&skin, &mut gpu, true, &mut edges).unwrap();
+        publish(&mut Scratch::default(), &skin, &mut gpu, true, &mut edges).unwrap();
         assert_ne!(position_bits(&edges[0].outline.positions), original);
         skin.palette[0][3] = 2.;
-        publish(&skin, &mut gpu, true, &mut edges).unwrap();
+        publish(&mut Scratch::default(), &skin, &mut gpu, true, &mut edges).unwrap();
         assert_eq!(position_bits(&edges[0].outline.positions), original);
         assert!(!edges[0].outline.enabled);
         assert_eq!(edges[0].outline.classes, [3]);
@@ -252,14 +305,27 @@ mod tests {
         let skin = skin();
         let mut accepted = geometry(true);
         let mut accepted_edges = [outline(0, true)];
-        publish(&skin, &mut accepted, true, &mut accepted_edges).unwrap();
+        publish(
+            &mut Scratch::default(),
+            &skin,
+            &mut accepted,
+            true,
+            &mut accepted_edges,
+        )
+        .unwrap();
         let palette = accepted.skin.as_ref().unwrap().palette.to_vec();
         let positions = position_bits(&accepted_edges[0].outline.positions);
         let mut failed = geometry(false);
         let mut failed_edges = [outline(0, true)];
         let old_failed = position_bits(&failed_edges[0].outline.positions);
         assert_eq!(
-            publish(&skin, &mut failed, true, &mut failed_edges),
+            publish(
+                &mut Scratch::default(),
+                &skin,
+                &mut failed,
+                true,
+                &mut failed_edges
+            ),
             Err("GPU skin metadata missing")
         );
         assert_eq!(

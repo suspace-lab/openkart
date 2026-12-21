@@ -42,11 +42,13 @@ pub(crate) struct PoseCollector {
     // previous rows across actors and the Pet second publication. Never clear
     // this per actor/view/frame or replace it with copied output snapshots.
     rows: Vec<M>,
+    deformation: skin_outputs::Scratch,
 }
 impl Default for PoseCollector {
     fn default() -> Self {
         Self {
             rows: vec![[0.; 12]; 256],
+            deformation: Default::default(),
         }
     }
 }
@@ -1447,9 +1449,10 @@ impl Actor {
         }
         if self.input[38] != 0. {
             if let Some(wheels) = &mut self.wheels {
-                for (node, matrix) in wheels.frame(time, &self.input) {
+                // Bindings may alias. Publish in authored order, including ghost rolls.
+                wheels.frame(time, &self.input, |node, matrix| {
                     self.nodes[node].local = matrix;
-                }
+                });
             }
         }
         for morph in &mut self.morphs {
@@ -1626,6 +1629,7 @@ impl Actor {
                 }
                 let gpu_skin = model.gpu_skin && model.geometries[skin.geometry].skin.is_some();
                 skin_outputs::publish(
+                    &mut model.pose_collector.deformation,
                     skin,
                     &mut model.geometries[skin.geometry],
                     gpu_skin,

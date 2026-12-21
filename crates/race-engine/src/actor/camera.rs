@@ -573,12 +573,12 @@ impl Follow {
             world(column(view_basis, 1)),
             world(column(view_basis, 2)),
         ];
-        self.snapshot = [
-            position.to_vec(),
-            basis.concat(),
-            vec![hfov, 1.5, if input[31] > 1.5 { input[31] } else { 250. }],
-        ]
-        .concat();
+        self.snapshot.clear();
+        self.snapshot.reserve(15);
+        self.snapshot.extend(position);
+        self.snapshot.extend_from_slice(basis.as_flattened());
+        self.snapshot
+            .extend([hfov, 1.5, if input[31] > 1.5 { input[31] } else { 250. }]);
         let camera_dot =
             |v: V| f(f(f(v[0] * position[0]) + f(v[2] * position[2])) + f(v[1] * position[1]));
         let [r, fw, u] = basis;
@@ -651,7 +651,8 @@ impl Follow {
         self.entering = input[26] != 0.;
         self.instant = input[25] != 0.;
         self.motorcycle = bike;
-        self.camera = out.to_vec();
+        self.camera.clear();
+        self.camera.extend_from_slice(&out);
         Ok(out)
     }
 }

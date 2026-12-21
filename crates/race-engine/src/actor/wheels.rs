@@ -74,7 +74,7 @@ impl Wheels {
             previous: 0,
         })
     }
-    pub fn frame(&mut self, time: u32, input: &[f64]) -> Vec<(usize, [f64; 16])> {
+    pub fn frame(&mut self, time: u32, input: &[f64], mut publish: impl FnMut(usize, [f64; 16])) {
         let speed = f(f(
             f(f(input[28] * input[28]) + f(input[29] * input[29])) + f(input[30] * input[30])
         )
@@ -111,20 +111,18 @@ impl Wheels {
         // authored translations and does not own handle/rider/compression.
         if input[38] == 2. {
             let roll = rotation(self.angle, true);
-            let mut out = self
-                .main
-                .iter()
-                .map(|b| (b.node, transform(b, b.p, roll)))
-                .collect::<Vec<_>>();
+            for b in &self.main {
+                publish(b.node, transform(b, b.p, roll));
+            }
             for (i, b) in self.ext.iter().enumerate() {
                 if let Some(b) = b {
-                    out.push((
+                    publish(
                         b.node,
                         transform(b, b.p, rotation(self.ext_angles[i], true)),
-                    ));
+                    );
                 }
             }
-            return out;
+            return;
         }
         if !self.fixed {
             for i in 0..4 {
@@ -139,42 +137,41 @@ impl Wheels {
         };
         let roll = rotation(self.angle, true);
         let front = mul(steer, roll);
-        let mut out = vec![(
+        publish(
             self.handle.node,
             transform(&self.handle, self.handle.p, steer),
-        )];
+        );
         if let Some(b) = &self.rider {
-            out.push((
+            publish(
                 b.node,
                 transform(
                     b,
                     [f(input[36] * f(-0.05)), 0., 0.],
                     motorcycle(f(input[36] * f(-0.2))),
                 ),
-            ));
+            );
         }
         for (i, b) in self.main.iter().enumerate() {
-            out.push((
+            publish(
                 b.node,
                 transform(
                     b,
                     [0., 0., self.compression[i]],
                     if i < 2 { front } else { roll },
                 ),
-            ));
+            );
         }
         for b in self.steer.iter().flatten() {
-            out.push((b.node, transform(b, b.p, steer)));
+            publish(b.node, transform(b, b.p, steer));
         }
         for (i, b) in self.ext.iter().enumerate() {
             if let Some(b) = b {
-                out.push((
+                publish(
                     b.node,
                     transform(b, b.p, rotation(self.ext_angles[i], true)),
-                ));
+                );
             }
         }
-        out
     }
     pub fn reset(&mut self) {
         self.compression = [0.; 4];
@@ -242,4 +239,50 @@ fn motorcycle(a: f64) -> [f64; 9] {
         f(yz - xs),
         f(f(f(z * z) * inverse) + cosine),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn publishes_in_binding_order_and_ghost_only_rolls_wheels() {
+        // The last extension shares the handle node, so last-write order matters.
+        let mut data = vec![0., 0., 1., 0.8];
+        for (i, node) in [0, 1, 2, 3, 4, 5, 0, 6, 7, 8].into_iter().enumerate() {
+            if i >= 5 {
+                data.push(1.);
+            }
+            data.extend([node as f64, i as f64, 0., 0., 1., 1., 1.]);
+        }
+        let mut wheels = Wheels::read(&mut Reader { data: &data, at: 0 }, 9).unwrap();
+        let mut input = [0.; 64];
+        input[28] = 10.;
+        input[31..35].fill(0.55);
+        input[36] = 0.5;
+        input[38] = 1.;
+        let mut rows = Vec::new();
+        wheels.frame(100, &input, |node, matrix| rows.push((node, matrix)));
+        assert_eq!(
+            rows.iter().map(|r| r.0).collect::<Vec<_>>(),
+            [0, 8, 1, 2, 3, 4, 6, 7, 5, 0]
+        );
+        assert_eq!(rows[1].1[12], f(-0.025));
+        assert_eq!(rows.last().unwrap().1[12], 6.);
+        let compression = wheels.compression;
+        rows.clear();
+        input[38] = 2.;
+        input[31..35].fill(0.);
+        wheels.frame(150, &input, |node, matrix| rows.push((node, matrix)));
+        assert_eq!(
+            rows.iter().map(|r| r.0).collect::<Vec<_>>(),
+            [1, 2, 3, 4, 5, 0]
+        );
+        assert_eq!(rows[0].1[12], 1.);
+        assert_eq!(wheels.compression, compression);
+        assert_ne!(wheels.angle, 0.);
+        wheels.reset();
+        assert_eq!(wheels.angle, 0.);
+        assert_eq!(wheels.compression, [0.; 4]);
+    }
 }
