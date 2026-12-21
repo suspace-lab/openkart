@@ -27,32 +27,7 @@ use std::{
     sync::{Arc, OnceLock},
 };
 type R<T> = Result<T, String>;
-fn arr(v: &Value) -> R<&Vec<Value>> {
-    v.as_array().ok_or("Raw actor array missing".into())
-}
-fn number_error(kind: &str, at: &std::panic::Location<'_>) -> String {
-    format!(
-        "Raw actor number invalid at {}:{} ({kind})",
-        at.file(),
-        at.line()
-    )
-}
-#[track_caller]
-fn num(v: &Value) -> R<f64> {
-    let at = std::panic::Location::caller();
-    v.as_f64().filter(|n| n.is_finite()).ok_or_else(|| {
-        number_error(
-            if v.is_null() {
-                "missing"
-            } else if v.is_object() {
-                "encoded value"
-            } else {
-                "non-numeric or nonfinite"
-            },
-            at,
-        )
-    })
-}
+use openkart_race_core::sequence::{arr, num, number_error};
 fn index(v: &Value, max: usize) -> R<usize> {
     let n = num(v)?;
     if n < 0. || n.fract() != 0. || n >= max as f64 {

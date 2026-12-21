@@ -7,7 +7,15 @@ rust-version.workspace = true
 publish = false
 description = "Shared race protocol, frame state and event delivery"
 
+[features]
+browser-host = ["dep:js-sys"]
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys = { version = "0.3.107", optional = true }
+
 [dependencies]
+openkart-resources = { path = "../resources" }
+serde_json.workspace = true
 bevy_ecs.workspace = true
 openkart-rules = { path = "../rules" }
 openkart-simulation = { path = "../simulation", features = ["app-world"] }

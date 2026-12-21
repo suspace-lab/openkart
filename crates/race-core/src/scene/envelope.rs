@@ -1,6 +1,6 @@
 //! Conservative transfer envelopes over native raw authored geometry/PRS.
-use crate::asset_core_scene::{compile, field, flt, vec3, word, SceneKeys, SceneNode};
-use crate::asset_resources::AssetGraph;
+use super::AssetGraph;
+use super::{compile, field, flt, vec3, word, SceneKeys, SceneNode};
 use serde_json::{json, Value};
 type Interval = [f64; 2];
 type Bounds = [Interval; 3];
@@ -247,7 +247,7 @@ fn compute(g: &AssetGraph, id: u16) -> Option<Value> {
     }
     result.map(|r| json!({"min":[r[0][0],r[2][0],-r[1][1]],"max":[r[0][1],r[2][1],-r[1][0]]}))
 }
-pub(crate) fn run(graph: &AssetGraph, id: u16) -> Value {
+pub fn run(graph: &AssetGraph, id: u16) -> Value {
     compute(graph, id).unwrap_or(Value::Null)
 }
 // Optimization note (raw-transfer-intervals): preserve original Number interval order,

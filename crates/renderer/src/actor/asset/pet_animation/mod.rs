@@ -19,14 +19,6 @@ pub(crate) type SharedPet = crate::actor_animation_owner::Shared<PetAnimation>;
 use crate::actor_animation_owner::WorldAnimations;
 pub(crate) mod presentation;
 
-pub(crate) fn face_ids(graph: &AssetGraph) -> R<Vec<u32>> {
-    Sequence::pet(graph)?.map()?.into_vec()?.into_iter().map(|id| {
-        if !id.is_finite() || id.fract() != 0. || !(0. ..=u32::MAX as f64).contains(&id) {
-            return Err("invalid Pet face identity".into());
-        }
-        Ok(id as u32)
-    }).collect()
-}
 #[derive(Clone)]
 struct Channel {
     id: u16,

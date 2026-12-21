@@ -1,7 +1,7 @@
 //! Resident M2 map/sky resources and original scene/material ordering.
 pub(crate) mod asset;
 mod parent_inverse;
-pub use asset::{live_source, raw_source, requirements as raw_requirements};
+pub use asset::{live_source, raw_source};
 pub(crate) mod participants;
 pub(crate) use openkart_rules::ghost_pose::plain_ghost_matrix;
 pub(crate) use participants as participants_owner;

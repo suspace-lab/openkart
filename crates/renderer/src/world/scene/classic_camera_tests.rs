@@ -188,8 +188,8 @@ fn parsed_scene_matches_edited_node_and_controller_buffers_and_manifest() {
         );
     }
     assert_eq!(
-        super::asset::requirements(&asset).unwrap(),
-        super::asset::requirements(&projected).unwrap()
+        asset.scene_requirements().unwrap(),
+        projected.scene_requirements().unwrap()
     );
 }
 

@@ -1,63 +1,43 @@
 //! Raw resource decoding bridge. Pure decoders, asset graphs, codecs, and
-//! parameter tables live in `openkart-resources`; this module owns the
-//! thread-local `ResourceAsset` handle table and `runtime` ABI.
+//! parameter tables live in `openkart-resources`; the shared registry owns asset
+//! handles. This module preserves the renderer-facing resource API.
 #[cfg(test)]
 mod lease_tests;
 
 use crate::{RuntimeError, RuntimeErrorExt};
 use serde_json::{json, Value};
-use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 pub(crate) use openkart_resources::{
     asset_graph::{scene_settings, AssetGraph},
     binary_xml, parse_model, parse_track, read_binary_xml, resource_number, text_archive_xml,
-    text_content_config, text_xml, text_xml_root, Reader, Result,
+    text_content_config, text_xml, text_xml_root, Reader,
 };
 
 fn byte_error(error: String) -> RuntimeError {
     RuntimeError::message(&error)
 }
 
-// Lifetime belongs to the explicit native scene/resource owner; callers must
-// release/free it on failure and disposal. No host finalization is required.
-thread_local! {
-    static NEXT_ASSET: Cell<u32> = const { Cell::new(1) };
-    static ASSETS: RefCell<BTreeMap<u32, (Arc<AssetGraph>, usize)>> = const { RefCell::new(BTreeMap::new()) };
-}
-
-pub(crate) fn asset_graph(handle: u32) -> Result<Arc<AssetGraph>> {
-    ASSETS
-        .with(|assets| assets.borrow().get(&handle).map(|entry| entry.0.clone()))
-        .ok_or_else(|| "Stale native resource handle".into())
-}
-
-fn next_handle() -> std::result::Result<u32, RuntimeError> {
-    NEXT_ASSET.with(|next| {
-        let handle = next.get();
-        let next_id = handle
-            .checked_add(1)
-            .ok_or_else(|| RuntimeError::message("Native resource handle space exhausted"))?;
-        next.set(next_id);
-        Ok(handle)
-    })
-}
+pub(crate) use openkart_race_core::registry::asset_graph;
+pub use openkart_race_core::registry::resource_asset_stats;
+use openkart_race_core::registry::Lease;
 
 pub struct ResourceAsset {
     pub(crate) graph: Arc<AssetGraph>,
-    handle: u32,
+    lease: Option<Lease>,
 }
 
 impl Drop for ResourceAsset {
     fn drop(&mut self) {
-        ASSETS.with(|assets| assets.borrow_mut().remove(&self.handle));
+        // Retire the handle before releasing the graph, as in the original API.
+        drop(self.lease.take());
     }
 }
 
 impl ResourceAsset {
     pub fn pet_faces(&self) -> std::result::Result<Vec<u32>, RuntimeError> {
-        crate::actor::asset::pet_animation::face_ids(&self.graph).map_err(byte_error)
+        openkart_race_core::sequence::pet_faces(&self.graph).map_err(byte_error)
     }
 
     /// Texture indices authored by this character animation's integer channel.
@@ -114,14 +94,21 @@ impl ResourceAsset {
         graph: AssetGraph,
         source_bytes: usize,
     ) -> std::result::Result<Self, RuntimeError> {
-        let handle = next_handle()?;
+        Self::register(Arc::new(graph), source_bytes)
+    }
+
+    fn register(
+        graph: Arc<AssetGraph>,
+        source_bytes: usize,
+    ) -> std::result::Result<Self, RuntimeError> {
+        let lease = Some(Lease::register(&graph, source_bytes)?);
+        Ok(Self { graph, lease })
+    }
+
+    fn publish_edit(&mut self, graph: AssetGraph) {
         let graph = Arc::new(graph);
-        ASSETS.with(|assets| {
-            assets
-                .borrow_mut()
-                .insert(handle, (graph.clone(), source_bytes))
-        });
-        Ok(Self { graph, handle })
+        self.lease.as_mut().expect("live asset").replace(&graph);
+        self.graph = graph;
     }
 
     pub fn scene_scale(
@@ -148,12 +135,7 @@ impl ResourceAsset {
         graph.object_mut(object).unwrap()["nativeSerializedScale"] = json!(scale);
         let local = crate::asset_core_scene::authored_local(graph.object(object).unwrap())
             .map_err(RuntimeError::message)?;
-        self.graph = Arc::new(graph);
-        ASSETS.with(|assets| {
-            let mut assets = assets.borrow_mut();
-            let entry = assets.get_mut(&self.handle).unwrap();
-            entry.0 = self.graph.clone();
-        });
+        self.publish_edit(graph);
         Ok(local.to_vec())
     }
 
@@ -189,12 +171,7 @@ impl ResourceAsset {
         row["nativeSerializedPosition"] = json!(position);
         let local = crate::asset_core_scene::authored_local(graph.object(object).unwrap())
             .map_err(RuntimeError::message)?;
-        self.graph = Arc::new(graph);
-        ASSETS.with(|assets| {
-            let mut assets = assets.borrow_mut();
-            let entry = assets.get_mut(&self.handle).unwrap();
-            entry.0 = self.graph.clone();
-        });
+        self.publish_edit(graph);
         Ok(local.to_vec())
     }
 
@@ -215,10 +192,7 @@ impl ResourceAsset {
                     alpha;
             }
         }
-        self.graph = Arc::new(graph);
-        ASSETS.with(|assets| {
-            assets.borrow_mut().get_mut(&self.handle).unwrap().0 = self.graph.clone();
-        });
+        self.publish_edit(graph);
         Ok(())
     }
 
@@ -252,13 +226,11 @@ impl ResourceAsset {
             crate::asset_core_scene::variant(&self.graph, &options)
                 .map_err(RuntimeError::message)?,
         );
-        let handle = next_handle()?;
-        ASSETS.with(|assets| assets.borrow_mut().insert(handle, (graph.clone(), 0)));
-        Ok(Self { graph, handle })
+        Self::register(graph, 0)
     }
 
     pub fn handle(&self) -> u32 {
-        self.handle
+        self.lease.as_ref().expect("live asset").id()
     }
 
     pub fn track_data(
@@ -291,7 +263,7 @@ impl ResourceAsset {
     }
 
     pub fn scene_requirements(&self) -> std::result::Result<String, RuntimeError> {
-        crate::world_scene::raw_requirements(self)
+        openkart_race_core::scene::requirements(&self.graph)
     }
 
     pub fn track_admission(
@@ -317,12 +289,7 @@ impl ResourceAsset {
     }
 
     pub fn retain(&self) -> std::result::Result<ResourceAsset, RuntimeError> {
-        let handle = next_handle()?;
-        ASSETS.with(|assets| assets.borrow_mut().insert(handle, (self.graph.clone(), 0)));
-        Ok(Self {
-            graph: self.graph.clone(),
-            handle,
-        })
+        Self::register(self.graph.clone(), 0)
     }
 
     pub fn projection_as(&self, kind: &str) -> std::result::Result<String, RuntimeError> {
@@ -439,25 +406,6 @@ pub fn resource_body_spec(
     )
     .map_err(byte_error)?;
     serde_json::to_string(&value).map_err(|e| RuntimeError::message(&e.to_string()))
-}
-
-/// Counts only: source byte sum is parsed input volume, not resident allocation.
-pub fn resource_asset_stats() -> Vec<f64> {
-    ASSETS.with(|assets| {
-        let assets = assets.borrow();
-        vec![
-            assets.len() as f64,
-            assets.values().map(|entry| entry.1).sum::<usize>() as f64,
-            assets
-                .values()
-                .map(|entry| entry.0.object_ids().len())
-                .sum::<usize>() as f64,
-            assets
-                .values()
-                .map(|entry| entry.0.fields_view().len())
-                .sum::<usize>() as f64,
-        ]
-    })
 }
 
 pub fn resource_decode_tga(bytes: &[u8]) -> std::result::Result<Vec<u8>, RuntimeError> {

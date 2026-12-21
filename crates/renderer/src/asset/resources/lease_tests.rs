@@ -68,3 +68,81 @@ fn owner_first_release_and_failed_override_leave_shared_graph_valid() {
     drop(a);
     assert!(weak.upgrade().is_none());
 }
+
+#[test]
+fn retained_handles_share_one_registry_and_retire_independently() {
+    for owner_first in [true, false] {
+        let before = resource_asset_stats();
+        let mut graph = canonical().as_ref().clone();
+        graph.object_mut(1).unwrap()["transform"] =
+            json!([[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]]);
+        let owner = ResourceAsset::from_graph(graph, 123).unwrap();
+        let mut copy = owner.retain().unwrap();
+        let (a, b) = (owner.handle(), copy.handle());
+        assert_ne!(a, b);
+        assert!(Arc::ptr_eq(
+            &asset_graph(a).unwrap(),
+            &asset_graph(b).unwrap()
+        ));
+        assert_eq!(resource_asset_stats()[0], before[0] + 2.);
+        assert_eq!(resource_asset_stats()[1], before[1] + 123.);
+        assert!(copy.scene_scale(99, &[1.; 3]).is_err());
+        assert!(Arc::ptr_eq(
+            &asset_graph(a).unwrap(),
+            &asset_graph(b).unwrap()
+        ));
+        copy.scene_scale(1, &[2.; 3]).unwrap();
+        assert_eq!(
+            asset_graph(b).unwrap().object(1).unwrap()["nativeSerializedScale"],
+            json!([2., 2., 2.])
+        );
+        assert!(asset_graph(a).unwrap().object(1).unwrap()["nativeSerializedScale"].is_null());
+        let (first, last) = if owner_first {
+            (owner, copy)
+        } else {
+            (copy, owner)
+        };
+        let (old, live) = (first.handle(), last.handle());
+        drop(first);
+        assert_eq!(
+            asset_graph(old).err().as_deref(),
+            Some("Stale native resource handle")
+        );
+        assert!(Arc::ptr_eq(&asset_graph(live).unwrap(), &last.graph));
+        assert_eq!(
+            resource_asset_stats()[1],
+            before[1] + if owner_first { 0. } else { 123. }
+        );
+        drop(last);
+        assert!(asset_graph(live).is_err());
+        assert_eq!(resource_asset_stats(), before);
+    }
+}
+
+#[test]
+fn offline_motion_checks_the_session_before_resolving_roots() {
+    let mut world = bevy::prelude::World::new();
+    world.insert_resource(crate::simulation::Owner {
+        active: true,
+        generation: 1,
+        ..Default::default()
+    });
+    let graph = canonical();
+    assert_eq!(
+        crate::asset_core_scene::sample_track_motion(&mut world, &graph, &[999], &[0.]),
+        Err("Offline motion sampling requires an idle runtime")
+    );
+}
+
+#[test]
+fn pet_face_lookup_preserves_order_duplicates_and_invalid_ids() {
+    for (map, expected) in [
+        (json!([3, 1, 3, 0]), Ok(vec![3, 1, 3, 0])),
+        (json!([1.5]), Err("invalid Pet face identity".to_owned())),
+    ] {
+        let mut graph = canonical().as_ref().clone();
+        graph.root = json!({"className":"PetSequence","map":map});
+        let asset = ResourceAsset::from_graph(graph, 0).unwrap();
+        assert_eq!(asset.pet_faces().map_err(|e| e.to_string()), expected);
+    }
+}

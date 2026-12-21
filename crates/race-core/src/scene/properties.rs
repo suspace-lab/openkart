@@ -3,7 +3,7 @@ use openkart_resources::asset_graph::{MaterialKey, TrackRecordRef, TrackRenderPr
 use serde_json::{json, Value};
 
 #[derive(Clone, Copy)]
-pub(crate) enum Property<'a> {
+pub enum Property<'a> {
     Default,
     Native { id: u16, record: TrackRecordRef<'a> },
     Edited(&'a Value),
@@ -55,7 +55,7 @@ impl<'a> Property<'a> {
         }
     }
 
-    pub(crate) fn aura_alpha(self, graph: &AssetGraph) -> R<Value> {
+    pub fn aura_alpha(self, graph: &AssetGraph) -> R<Value> {
         let default = json!({
             "blendEnable": 0, "srcBlend": 2, "dstBlend": 1,
             "alphaTestEnable": 0, "compare": 8, "alphaRef": 0,
@@ -83,7 +83,7 @@ impl<'a> Property<'a> {
         }
     }
 
-    pub(crate) fn texture_scalar(self) -> R<f64> {
+    pub fn texture_scalar(self) -> R<f64> {
         match self {
             Self::Default => Ok(1.),
             Self::Edited(row) => num(&row["scalar"]),
@@ -100,7 +100,7 @@ impl<'a> Property<'a> {
         }
     }
 
-    pub(crate) fn toon_words(self) -> R<[f64; 9]> {
+    pub fn toon_words(self) -> R<[f64; 9]> {
         match self {
             Self::Default => Ok(DEFAULT_TOON_WORDS.map(f64::from)),
             Self::Edited(row) => super::numbers(&row["words"])?
@@ -113,7 +113,7 @@ impl<'a> Property<'a> {
         }
     }
 
-    pub(crate) fn toon_enabled(self) -> R<bool> {
+    pub fn toon_enabled(self) -> R<bool> {
         match self {
             Self::Default => Ok(true),
             Self::Edited(row) => Ok(num(&row["flags"][1])? != 0.),
@@ -124,7 +124,7 @@ impl<'a> Property<'a> {
         }
     }
 
-    pub(crate) fn alpha_controller(self, graph: &'a AssetGraph) -> R<ControllerSource<'a>> {
+    pub fn alpha_controller(self, graph: &'a AssetGraph) -> R<ControllerSource<'a>> {
         match self {
             Self::Edited(row) => ControllerSource::from_reference(graph, &row["alphaController"]),
             _ => {
@@ -137,7 +137,7 @@ impl<'a> Property<'a> {
         }
     }
 
-    pub(crate) fn uv_controllers(self) -> R<ControllerLinks<'a, 5>> {
+    pub fn uv_controllers(self) -> R<ControllerLinks<'a, 5>> {
         match self {
             Self::Default => Ok(ControllerLinks::Native([None; 5])),
             Self::Edited(row) => Ok(ControllerLinks::Edited(arr(&row["uvControllers"])?)),
@@ -150,7 +150,7 @@ impl<'a> Property<'a> {
         }
     }
 
-    pub(crate) fn color_controllers(self) -> R<ControllerLinks<'a, 4>> {
+    pub fn color_controllers(self) -> R<ControllerLinks<'a, 4>> {
         match self {
             Self::Default => Ok(ControllerLinks::Native([None; 4])),
             Self::Edited(row) => Ok(ControllerLinks::Edited(arr(&row["controllers"])?)),
@@ -163,7 +163,7 @@ impl<'a> Property<'a> {
         }
     }
 
-    pub(crate) fn decoration_uv(self, graph: &'a AssetGraph) -> R<ControllerLinks<'a, 5>> {
+    pub fn decoration_uv(self, graph: &'a AssetGraph) -> R<ControllerLinks<'a, 5>> {
         if let Self::Edited(row) = self {
             return Ok(ControllerLinks::Edited(
                 field(graph, row, "uvControllers")?
@@ -179,7 +179,7 @@ impl<'a> Property<'a> {
         })
     }
 
-    pub(crate) fn decoration_colors(self, graph: &'a AssetGraph) -> R<ControllerLinks<'a, 4>> {
+    pub fn decoration_colors(self, graph: &'a AssetGraph) -> R<ControllerLinks<'a, 4>> {
         if let Self::Edited(row) = self {
             return Ok(ControllerLinks::Edited(
                 field(graph, row, "controllers")?
@@ -199,7 +199,7 @@ impl<'a> Property<'a> {
 // Preserve the manifest's key order, including null fields on edited textures.
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct TextureBinding<'a> {
+pub struct TextureBinding<'a> {
     address_u: Value,
     address_v: Value,
     mag_filter: Value,
@@ -215,7 +215,7 @@ pub(crate) struct TextureBinding<'a> {
 }
 
 impl<'a> Properties<'a> {
-    pub(crate) fn texture_binding(
+    pub fn texture_binding(
         &self,
         graph: &'a AssetGraph,
         node: usize,
@@ -315,7 +315,7 @@ const DEFAULT_TOON_WORDS: [u32; 9] = [1, 4, u32::MAX, 1065353216, 0, 2, 0, 42781
 // its value is used. Missing or malformed edits retain the old validation.
 macro_rules! number_field {
     ($method:ident, $key:literal, $default:expr, $pattern:pat => $value:expr) => {
-        pub(crate) fn $method(self) -> R<f64> {
+        pub fn $method(self) -> R<f64> {
             match self {
                 Self::Default => Ok($default),
                 Self::Edited(row) => num(&row[$key]),
@@ -349,20 +349,20 @@ impl Property<'_> {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) enum ControllerLinks<'a, const N: usize> {
+pub enum ControllerLinks<'a, const N: usize> {
     Native([Option<u16>; N]),
     Edited(&'a [Value]),
 }
 
 impl<'a, const N: usize> ControllerLinks<'a, N> {
-    pub(crate) fn len(self) -> usize {
+    pub fn len(self) -> usize {
         match self {
             Self::Native(links) => links.len(),
             Self::Edited(links) => links.len(),
         }
     }
 
-    pub(crate) fn get(self, graph: &'a AssetGraph, index: usize) -> R<ControllerSource<'a>> {
+    pub fn get(self, graph: &'a AssetGraph, index: usize) -> R<ControllerSource<'a>> {
         match self {
             Self::Native(links) => ControllerSource::from_optional_id(graph, links[index]),
             Self::Edited(links) => {
@@ -371,16 +371,13 @@ impl<'a, const N: usize> ControllerLinks<'a, N> {
         }
     }
 
-    pub(crate) fn iter(
-        self,
-        graph: &'a AssetGraph,
-    ) -> impl Iterator<Item = R<ControllerSource<'a>>> {
+    pub fn iter(self, graph: &'a AssetGraph) -> impl Iterator<Item = R<ControllerSource<'a>>> {
         (0..self.len()).map(move |index| self.get(graph, index))
     }
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct Properties<'a> {
+pub struct Properties<'a> {
     pub alpha: Property<'a>,
     pub back: Property<'a>,
     pub fog: Property<'a>,

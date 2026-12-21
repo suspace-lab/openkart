@@ -89,7 +89,7 @@ pub(crate) use actor::{
     native_topology as actor_native_topology, outline as actor_outline, wheels as actor_wheels,
 };
 pub(crate) use asset::{
-    core_scene as asset_core_scene, preview as resource_scene_preview, resources as asset_resources,
+    core_scene as asset_core_scene, resources as asset_resources,
 };
 use bevy::{
     app::PluginsState,

@@ -12,7 +12,7 @@ perf-timing = []
 test-fixtures = []
 diagnostics = ["bevy_render/trace", "dep:tracing"]
 browser = ["webgl"]
-browser-host = ["dep:js-sys", "dep:web-sys", "dep:getrandom"]
+browser-host = ["openkart-race-core/browser-host", "dep:js-sys", "dep:web-sys", "dep:getrandom"]
 webgl = ["browser-host", "bevy_internal/webgl"]
 browser-gpu = ["browser-host"]
 

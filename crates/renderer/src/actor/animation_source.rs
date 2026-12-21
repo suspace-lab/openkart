@@ -1,21 +1,11 @@
 //! Borrow the model parser's animation records; edited Object47/Typed27 rows
 //! still use the host-compatible format.
-use crate::{asset_core_scene::object_reference, asset_resources::AssetGraph};
-use openkart_resources::{asset_graph::ModelAnimationRef, AssetField, KeyCategory, KeyTrack};
+use crate::asset_resources::AssetGraph;
+use openkart_resources::{AssetField, KeyCategory, KeyTrack};
 use serde_json::Value;
 use std::borrow::Cow;
 
-pub(super) fn animation_reference<'a>(
-    graph: &'a AssetGraph,
-    reference: &'a Value,
-) -> Result<ModelAnimationRef<'a>, &'static str> {
-    if let Some(id) = object_reference(reference) {
-        return graph
-            .model_animation(id)
-            .ok_or("Asset graph object reference is dangling");
-    }
-    Ok(ModelAnimationRef::Edited(graph.resolve(reference)?))
-}
+pub(super) use openkart_race_core::sequence::animation_reference;
 
 #[derive(Clone, Copy)]
 pub(super) enum ModelKeys<'a> {

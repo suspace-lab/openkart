@@ -2,7 +2,8 @@
 //! import a child resource at an authored Object47 socket before Scene compile;
 //! spray colors edit the authored material through a copy-on-write overlay.
 //! No host hierarchy or second scene registry participates in either operation.
-use crate::asset_resources::{asset_graph, AssetGraph};
+use crate::registry::asset_graph;
+use openkart_resources::asset_graph::AssetGraph;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
