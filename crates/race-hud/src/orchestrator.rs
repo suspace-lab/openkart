@@ -321,6 +321,25 @@ pub struct HudFramePlan {
     pub minimap_rect: Option<[f64; 4]>,
 }
 
+// Preserve authored patch order, including aliases. Only visibility is cached:
+// an active icon can move on every frame during a slot swap.
+#[derive(Clone)]
+struct IconRow {
+    nodes: Vec<u32>,
+    active: Option<u32>,
+    initialized: bool,
+}
+
+impl IconRow {
+    fn new(icons: &SlotIconNodes) -> Self {
+        Self {
+            nodes: icons.all().into_iter().flatten().collect(),
+            active: None,
+            initialized: false,
+        }
+    }
+}
+
 /// Stateful HUD orchestrator. Diffs emitted patches against the last accepted
 /// values so hosts can marshal only real node edits.
 #[derive(Clone)]
@@ -334,6 +353,7 @@ pub struct RaceHud {
     pub slot_style: SlotStyle,
     pack: PackNodes,
     overlay: OverlayNodes,
+    icon_rows: Vec<IconRow>,
     groups: Vec<HudGroup>,
     cache: BTreeMap<(u32, AttributeKind), String>,
     last_gauge_ratio: f64,
@@ -358,6 +378,7 @@ impl RaceHud {
             slot_definitions: style.slot_style().definitions(),
             slot_style: style.slot_style(),
             pack,
+            icon_rows: overlay.slot_icons.iter().map(IconRow::new).collect(),
             overlay,
             groups,
             cache: BTreeMap::new(),
@@ -378,11 +399,18 @@ impl RaceHud {
             dashboard.reset();
         }
         self.dashboard_patches.clear();
-        self.cache.clear();
+        self.clear_patch_cache();
         self.last_gauge_ratio = 0.35;
         self.last_horizontal.clear();
         self.reorder_start = None;
         self.last_presentation_time = None;
+    }
+
+    fn clear_patch_cache(&mut self) {
+        self.cache.clear();
+        for row in &mut self.icon_rows {
+            row.initialized = false;
+        }
     }
 
     fn push(
@@ -399,8 +427,64 @@ impl RaceHud {
         if self.cache.get(&key).map(String::as_str) == Some(value.as_str()) {
             return;
         }
+        // A pack can bind the same node to multiple slots or other HUD controls.
+        if kind == AttributeKind::Visible {
+            for row in &mut self.icon_rows {
+                if row.initialized && row.nodes.contains(&node) {
+                    row.initialized = false;
+                }
+            }
+        }
         self.cache.insert(key, value.clone());
         patches.push(NodePatch { node, kind, value });
+    }
+
+    fn update_icons(
+        &mut self,
+        patches: &mut Vec<NodePatch>,
+        index: usize,
+        icon: Option<(u32, Rect)>,
+    ) {
+        let Some(row) = self.icon_rows.get(index) else {
+            return;
+        };
+        let active = icon.map(|(node, _)| node);
+        let previous = row.active;
+        let full = !row.initialized;
+        if !full && previous == active {
+            if let Some((node, rect)) = icon {
+                self.push(
+                    patches,
+                    Some(node),
+                    AttributeKind::WindowRect,
+                    Self::rect_edges(rect),
+                );
+            }
+            return;
+        }
+        for i in 0..row.nodes.len() {
+            let node = self.icon_rows[index].nodes[i];
+            let visible = active == Some(node);
+            if !full && !visible && previous != Some(node) {
+                continue;
+            }
+            self.push(
+                patches,
+                Some(node),
+                AttributeKind::Visible,
+                visible.to_string(),
+            );
+            if let Some((_, rect)) = icon.filter(|_| visible) {
+                self.push(
+                    patches,
+                    Some(node),
+                    AttributeKind::WindowRect,
+                    Self::rect_edges(rect),
+                );
+            }
+        }
+        self.icon_rows[index].active = active;
+        self.icon_rows[index].initialized = true;
     }
 
     fn rect_edges(rect: Rect) -> String {
@@ -473,7 +557,7 @@ impl RaceHud {
     }
 
     pub(crate) fn invalidate_patches(&mut self) {
-        self.cache.clear();
+        self.clear_patch_cache();
         self.last_horizontal = self.groups.iter().map(|group| (group.node, f64::NAN)).collect();
     }
 
@@ -754,16 +838,7 @@ impl RaceHud {
                 (index < slot_count).to_string(),
             );
             if index >= slot_count {
-                if let Some(nodes) = self.overlay.slot_icons.get(index) {
-                    for node in nodes.all().into_iter().flatten() {
-                        self.push(
-                            &mut patches,
-                            Some(node),
-                            AttributeKind::Visible,
-                            "false".into(),
-                        );
-                    }
-                }
+                self.update_icons(&mut patches, index, None);
             }
         }
         for (index, layout) in layouts.iter().enumerate() {
@@ -790,27 +865,7 @@ impl RaceHud {
             };
             if let Some(nodes) = self.overlay.slot_icons.get(index) {
                 let active = nodes.for_icon(icon);
-                for candidate in nodes.all().into_iter().flatten() {
-                    let visible = active == Some(candidate);
-                    self.push(
-                        &mut patches,
-                        Some(candidate),
-                        AttributeKind::Visible,
-                        if visible {
-                            "true".into()
-                        } else {
-                            "false".into()
-                        },
-                    );
-                    if visible {
-                        self.push(
-                            &mut patches,
-                            Some(candidate),
-                            AttributeKind::WindowRect,
-                            Self::rect_edges(layout.icon),
-                        );
-                    }
-                }
+                self.update_icons(&mut patches, index, active.map(|node| (node, layout.icon)));
             }
         }
         // Gauge pulse signal for renderer-native boost scenes.
@@ -1018,6 +1073,71 @@ mod tests {
         assert_eq!(nodes.for_icon(SlotIcon::Item(-31)), Some(302));
         assert!(nodes.all().contains(&Some(301)));
         assert!(nodes.all().contains(&Some(302)));
+    }
+
+    #[test]
+    fn cached_icons_preserve_patch_order_movement_and_invalidation() {
+        let (pack, mut overlay) = nodes();
+        overlay.slot_icons[0].extra_items.insert(31, 301);
+        let mut hud = RaceHud::new(HudStyle::Classic, pack, overlay, Vec::new());
+        let rect = Rect::new(1., 2., 3., 4.);
+        let moved = Rect::new(2., 2., 3., 4.);
+        let mut patches = Vec::new();
+        hud.update_icons(&mut patches, 0, Some((301, rect)));
+        let first = std::mem::take(&mut patches);
+        assert_eq!(first.len(), 6);
+        hud.update_icons(&mut patches, 0, Some((301, rect)));
+        assert!(patches.is_empty());
+        hud.update_icons(&mut patches, 0, Some((301, moved)));
+        assert_eq!(patches.len(), 1);
+        assert_eq!(patches[0].kind, AttributeKind::WindowRect);
+        patches.clear();
+        hud.update_icons(&mut patches, 0, Some((110, rect)));
+        let changes = patches
+            .iter()
+            .map(|p| (p.node, p.kind, p.value.as_str()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            changes,
+            [
+                (110, AttributeKind::Visible, "true"),
+                (110, AttributeKind::WindowRect, "1 2 4 6"),
+                (301, AttributeKind::Visible, "false"),
+            ]
+        );
+        patches.clear();
+        hud.update_icons(&mut patches, 0, None);
+        assert_eq!(patches.len(), 1);
+        assert_eq!(patches[0].node, 110);
+        assert_eq!(patches[0].value, "false");
+        patches.clear();
+        hud.invalidate_patches();
+        hud.update_icons(&mut patches, 0, Some((301, rect)));
+        assert_eq!(patches, first);
+        patches.clear();
+        hud.reset();
+        hud.update_icons(&mut patches, 0, Some((301, rect)));
+        assert_eq!(patches, first);
+    }
+
+    #[test]
+    fn shared_icons_are_rechecked_after_another_slot_changes_visibility() {
+        let (pack, mut overlay) = nodes();
+        overlay.slot_icons[1].item6 = Some(110);
+        let mut hud = RaceHud::new(HudStyle::Classic, pack, overlay, Vec::new());
+        let icon = Some((110, Rect::new(1., 2., 3., 4.)));
+        let mut patches = Vec::new();
+        hud.update_icons(&mut patches, 0, icon);
+        hud.update_icons(&mut patches, 1, None);
+        patches.clear();
+        hud.update_icons(&mut patches, 0, icon);
+        hud.update_icons(&mut patches, 1, None);
+        assert_eq!(patches.len(), 2);
+        assert_eq!(patches[0].value, "true");
+        assert_eq!(patches[1].value, "false");
+        assert!(patches
+            .iter()
+            .all(|p| p.node == 110 && p.kind == AttributeKind::Visible));
     }
 
     #[test]
