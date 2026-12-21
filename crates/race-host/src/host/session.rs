@@ -375,7 +375,12 @@ impl<E: RaceEngine> NativeSession<E> {
         })
     }
 
-    fn deliver(&mut self, mut delivery: Delivery) -> Result<(), String> {
+    fn deliver(&mut self, delivery: Delivery) -> Result<(), String> {
+        self.try_deliver(delivery)
+            .map_err(|e| format!("{e}. Use retry_delivery or reopen the session"))
+    }
+
+    fn try_deliver(&mut self, mut delivery: Delivery) -> Result<(), String> {
         let v = delivery.observation.revision;
         let result = (|| -> Result<(), String> {
             if matches!(delivery.stage, DeliveryStage::Velocity) {
@@ -430,7 +435,10 @@ impl<E: RaceEngine> NativeSession<E> {
         if let Err(e) = result {
             let stage = delivery.stage;
             self.pending_delivery = Some(Box::new(delivery));
-            return Err(format!("Committed frame {}/{} failed at {stage:?}: {e}. Use retry_delivery or reopen the session",v.generation,v.simulation));
+            return Err(format!(
+                "Committed frame {}/{} failed at {stage:?}: {e}",
+                v.generation, v.simulation
+            ));
         }
         if delivery.present {
             self.advanced_reset = delivery.observation.reset_kart_action;
@@ -573,19 +581,40 @@ impl<E: RaceEngine> NativeSession<E> {
     /// and returning cleanly to the start grid without recreating physics).
     pub fn restart(&mut self, now_ms: f64) -> Result<&FrameObservation, String> {
         self.ready()?;
+        let delivery = self.restart_frame(now_ms)?;
+        self.deliver(delivery)?;
+        Ok(&self.last)
+    }
+
+    // Rollouts have no retry_delivery entry point. A committed but undelivered
+    // restart must block every subsequent operation, including another reset.
+    fn rollout_ready(&self) -> Result<(), String> {
+        if self.pending_delivery.is_some() || self.invalid_reply {
+            return Err("Incomplete restart, rebuild the rollout session".into());
+        }
+        Ok(())
+    }
+
+    fn restart_rollout(&mut self) -> Result<(), String> {
+        self.rollout_ready()?;
+        let delivery = self.restart_frame(0.)?;
+        self.try_deliver(delivery)
+            .map_err(|e| format!("{e}. Please rebuild the rollout session"))
+    }
+
+    fn restart_frame(&mut self, now_ms: f64) -> Result<Delivery, String> {
         let control = [3.0, now_ms, 0.0, now_ms, 0.0];
         let reply = self
             .engine
             .race_frame_control_binary(self.session, self.race, &control)
             .map_err(|err| err.to_string())?;
         let obs = self.decoded(decode_race_reply(&reply))?;
-        self.deliver(Delivery {
+        Ok(Delivery {
             stage: DeliveryStage::Velocity,
             observation: obs,
             restart: true,
             present: false,
-        })?;
-        Ok(&self.last)
+        })
     }
 
     /// A checkpoint reset suspends physics while preserving held driving inputs.
@@ -1239,7 +1268,7 @@ impl RolloutSession {
         &self.last
     }
     pub fn restart(&mut self) -> Result<(), String> {
-        self.inner.restart(0.)?;
+        self.inner.restart_rollout()?;
         self.last = Default::default();
         Ok(())
     }
@@ -1249,7 +1278,7 @@ impl RolloutSession {
         edges: &[InputEdge],
     ) -> Result<&openkart_race_engine::RolloutFrame, String> {
         let s = &mut self.inner;
-        s.ready()?;
+        s.rollout_ready()?;
         // Scene sampling needs the previous pose, including the spawn pose
         // on the first step. Static courses have no scene work.
         s.update_track_scene(now_ms, s.last.position)?;
@@ -1270,7 +1299,7 @@ impl RolloutSession {
         &mut self,
         distances: [f64; N],
     ) -> Result<[Option<[f64; 3]>; N], String> {
-        self.inner.ready()?;
+        self.inner.rollout_ready()?;
         self.inner
             .engine
             .sample_ahead(self.inner.session, distances)
@@ -1278,7 +1307,7 @@ impl RolloutSession {
     }
     pub fn snapshot(&self) -> Result<RolloutSnapshot, String> {
         let s = &self.inner;
-        s.ready()?;
+        s.rollout_ready()?;
         if s.step_track_scene {
             return Err("Dynamic scenes cannot be checkpointed".into());
         }
@@ -1293,7 +1322,7 @@ impl RolloutSession {
     }
     pub fn restore(&mut self, snapshot: &RolloutSnapshot) -> Result<(), String> {
         let s = &mut self.inner;
-        s.ready()?;
+        s.rollout_ready()?;
         s.engine
             .restore_rollout(s.session, s.race, &snapshot.state)
             .map_err(|e| e.to_string())?;
@@ -1306,6 +1335,30 @@ impl RolloutSession {
 mod delivery_tests {
     use super::*;
     use crate::host::engine::DeliveryProbe;
+
+    #[test]
+    fn incomplete_rollout_restart_requires_rebuilding_without_replaying() {
+        let engine = DeliveryProbe {
+            fail: "simulation_read",
+            ..Default::default()
+        };
+        let mut s = NativeSession::new(engine, 1, 1, 1, [4.; 3], 0, 0, false, vec![]);
+        let error = s.restart_rollout().unwrap_err();
+        assert!(error.contains("Velocity") && error.contains("injected"));
+        s.engine.fail = "";
+        for message in [
+            error,
+            s.rollout_ready().unwrap_err(),
+            s.restart_rollout().unwrap_err(),
+        ] {
+            assert!(message.contains("rebuild the rollout session"));
+            assert!(!message.contains("retry_delivery"));
+        }
+        assert_eq!(
+            s.engine.calls,
+            ["race_frame_control_binary", "simulation_read"]
+        );
+    }
 
     #[test]
     fn retry_only_repeats_the_failed_stage() {

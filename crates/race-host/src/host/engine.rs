@@ -43,6 +43,9 @@ macro_rules! probe_result {
     ($s:ident, race_engine_advance_binary) => {
         Ok(vec![0.; 120])
     };
+    ($s:ident, race_frame_control_binary) => {
+        Ok(vec![0.; 120])
+    };
     ($s:ident, simulation_read) => {
         Ok(vec![1., 2., 3.])
     };
