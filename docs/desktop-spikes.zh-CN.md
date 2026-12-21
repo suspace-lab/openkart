@@ -1,6 +1,6 @@
 # 桌面驾驶超过 100 ms 的慢帧
 
-[Bevy 渲染分析](bevy-render.zh-CN.md) · [重放方法](desktop-diagnostics.zh-CN.md) · [统计脚本](../tools/desktop/summary.py)
+[Bevy 渲染分析](bevy-render.zh-CN.md) · [重放方法](desktop-diagnostics.zh-CN.md) · [统计脚本](../tools/desktop/summary.py) · [渲染准备与内存分配](desktop-preparation.zh-CN.md)
 
 本轮以 `455e321` 为起点。Linux x86_64，glibc 2.41，Rust 1.91.1 Release，虚拟机可见 5 个逻辑 CPU，配额 4 核，Mesa lavapipe 软件 Vulkan 使用 3 个工作线程，Xvfb，640 × 360。使用 P3563 资源和 abyss_I01，关闭音频输出。计时以 ms 为单位。
 
