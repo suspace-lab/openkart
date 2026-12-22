@@ -2181,3 +2181,60 @@ fn magnet_recipient_gets_one_reward_per_attack() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn full_magnet_recipient_cannot_defer_the_reward_to_impact() -> Result<(), String> {
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    let mut client = Client::open_with_region(data.as_ref(), Region::Cn)?;
+    for team in [false, true] {
+        let mut cars = [racer(0, 10.), racer(1, 0.)];
+        cars[0].parameters.capacity = 3;
+        if team {
+            cars[0].team = Some(1);
+            cars[1].team = Some(2);
+        }
+        let bank = RaceItems::field_for_grid(
+            &mut client,
+            "village_R01",
+            vec![1432, 799],
+            &[cars[0].pos; 2],
+            team,
+            Purpose::Grid,
+        )?;
+        let rules = &bank.rules;
+        let mut state = ItemState::new(2, 2, 42);
+        state.cars[0].slot = Some(Item::Siren);
+        // Each step can claim one box. Fill both reserve slots before launch.
+        for t in 0..2 {
+            state.tick(rules, &cars, t * 16, t.into(), 0, fixed_destination)?;
+        }
+        let full = state.cars[0].names().collect::<Vec<_>>();
+        assert_eq!(full.len(), 3);
+        // Drive off the boxes before they respawn during the delayed hit.
+        for car in &mut cars {
+            car.pos[0] += 50.;
+            car.anchor = matrix(car.pos);
+        }
+        state.cars[1].slot = Some(Item::SuperMagnet);
+        cars[1].pressed = true;
+        state.tick(rules, &cars, 32, 2, 0, fixed_destination)?;
+        assert_eq!(state.cars[0].names().collect::<Vec<_>>(), full);
+        cars[1].pressed = false;
+        cars[0].pressed = true;
+        state.tick(rules, &cars, 48, 3, 0, fixed_destination)?;
+        cars[0].pressed = false;
+        let def = &rules.defs[Item::SuperMagnet.name()];
+        let set = 2 + def.use_ms.div_ceil(16);
+        for t in [set, set + def.life("set").div_ceil(16)] {
+            state.tick(rules, &cars, t * 16, t.into(), 0, fixed_destination)?;
+        }
+        assert!(state
+            .events
+            .iter()
+            .any(|e| e.item == Item::SuperMagnet && e.outcome == Outcome::Hit));
+        assert_eq!(state.cars[0].names().collect::<Vec<_>>(), full[1..]);
+        assert_eq!(state.awards, 0);
+    }
+    Ok(())
+}
