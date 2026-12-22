@@ -11,7 +11,7 @@ a two-car room on one machine.
 
 Use the same build, track and locally installed P3563 data on every machine.
 The native window requires a server that supports full driver frames. Rooms
-use the CN region, standard speed, one lap and one shared kart and rider.
+use the CN region, standard speed, one lap and a shared loadout by default.
 Replace `YOUR_TRACK` with an exact track ID. Leave vehicle, profile, equipment, local record, ghost, story and
 lap options unset. Two-machine testing with human drivers is still pending.
 
@@ -99,7 +99,7 @@ All participants must agree on the rules and use a build supporting the same
 item simulation. Native players and spectators receive active effects, recent
 cues and slot contents with each authoritative snapshot. See [the full rules example](README.zh-CN.md#动态赛道接触道具和组队).
 
-### Shared kart and equipment
+### Karts and equipment
 
 A room can select a different kart, character, goggles, headband, balloon, pet and flying pet by adding
 `rider` to the same rules file. For example, this individual item race gives
@@ -109,7 +109,16 @@ everyone a `waveX`, whose P3563 CN item table converts water bombs into snow bom
 {"items":{"seed":938},"rider":{"kart":"waveX","character":"brodi","goggleId":251,"headBandId":55,"balloonId":1,"petId":87,"flyingPetId":1}}
 ```
 
-All seven fields are optional. The defaults are `dragonSaberX`, `bazzi` and no
+To assign different loadouts, replace `rider` with `riders`. List one object
+per driving seat in invitation order, starting with seat 1. Spectators follow
+seat 1 and need no entry. Supply the same ordered list to every participant.
+For example, these two drivers have different pets and only seat 1 has a flying pet.
+
+```json
+{"teams":[1,2],"items":{"seed":42},"riders":[{"kart":"DolphintubeXUN","petId":87,"flyingPetId":1},{"kart":"waveX","character":"brodi","petId":178}]}
+```
+
+All seven fields are optional in each entry. Use `{}` for a default seat. The defaults are `dragonSaberX`, `bazzi` and no
 equipment. Use exact asset IDs for `kart` and `character`, and
 numeric ItemTable IDs for the equipment. To find them, run `openkart list karts`,
 `openkart list characters`, `openkart list equipment --category goggle`, `--category headBand`,
@@ -118,12 +127,12 @@ the room selection, including after reconnects and during recording verification
 The native window ignores saved loadouts and rejects individual overrides.
 A different selection fails the room agreement check.
 
-With `petId`, drivers and spectators see an ordinary pet on every rider.
+With `petId`, drivers and spectators see an ordinary pet on each equipped rider.
 Each pet jumps onto its own rider's head during the countdown. Rejoining
 after the start places it directly on the head. Simultaneous jumps use
-one shared sound so adding riders does not increase the volume.
+the focused rider’s sound only.
 
-`flyingPetId` selects the same flying pet for every seat. Each peer loads its
+`flyingPetId` selects a flying pet for the specified rider. Each peer loads its
 performance adjustments from the pack. All participants, including spectators,
 must agree on the pet ID and the resulting vehicle parameters. Update all
 participants together. The pack's `inGameFlyingPetVisible` switch controls

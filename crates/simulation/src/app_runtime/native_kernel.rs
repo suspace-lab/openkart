@@ -404,13 +404,21 @@ impl KernelParams<'_, '_> {
 
 /// Copy resolved physics data into a separately addressable car. Static
 /// metadata is shared while the vehicle, substeps and scratch remain private.
+pub struct VehicleSeed {
+    kart: Box<crate::kart::Kart>,
+    step: Box<crate::kart::substep::Step>,
+}
+
 pub fn fork_vehicle(
     world: &mut World,
     source: VehicleBinding,
     route_actor: u32,
 ) -> KernelResult<VehicleBinding> {
-    use crate::kart::storage::Columns;
-    if source.world != world.id() || route_actor >= crate::track::ACTOR_CAPACITY {
+    vehicle_seed(world, source)?.spawn(world, route_actor)
+}
+
+pub fn vehicle_seed(world: &mut World, source: VehicleBinding) -> KernelResult<VehicleSeed> {
+    if source.world != world.id() {
         return Err("Invalid native vehicle fork");
     }
     let kart = world
@@ -418,26 +426,36 @@ pub fn fork_vehicle(
         .and_then(|columns| columns.state.as_ref())
         .cloned()
         .ok_or("Native kart owner rejected")?;
-    let mut step = world
+    let step = world
         .get::<physics::StepColumns>(source.step)
         .and_then(|columns| columns.state.as_ref())
         .cloned()
         .ok_or("Native step owner rejected")?;
-    step.configure_vehicle_fork(route_actor)?;
-    let entity = world
-        .spawn((
-            ForkedVehicle,
-            physics::KartColumns::new(kart),
-            physics::StepColumns::new(step),
-        ))
-        .id();
-    Ok(VehicleBinding {
-        world: world.id(),
-        kart: entity,
-        step: entity,
-    })
+    Ok(VehicleSeed { kart, step })
 }
 
+impl VehicleSeed {
+    pub(crate) fn spawn(self, world: &mut World, route_actor: u32) -> KernelResult<VehicleBinding> {
+        use crate::kart::storage::Columns;
+        if route_actor >= crate::track::ACTOR_CAPACITY {
+            return Err("Invalid route actor");
+        }
+        let Self { kart, mut step } = self;
+        step.configure_vehicle_fork(route_actor)?;
+        let entity = world
+            .spawn((
+                ForkedVehicle,
+                physics::KartColumns::new(kart),
+                physics::StepColumns::new(step),
+            ))
+            .id();
+        Ok(VehicleBinding {
+            world: world.id(),
+            kart: entity,
+            step: entity,
+        })
+    }
+}
 /// The caller that owns a fork also owns its release. A primary car survives
 /// until its driving lease is reset.
 pub fn release_vehicle(world: &mut World, vehicle: VehicleBinding) -> bool {

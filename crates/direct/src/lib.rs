@@ -116,6 +116,9 @@ impl Agreement {
     }
 
     fn check_rules(&self) -> Result<(), String> {
+        if !self.rules.peers.is_empty() && self.rules.peers.len() + 1 != self.roster.len() {
+            return Err("Invalid room loadout count".into());
+        }
         if self.rules.digest() != self.rules_digest {
             return Err("Incompatible rules digest".into());
         }

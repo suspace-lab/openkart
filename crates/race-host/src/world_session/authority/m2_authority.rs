@@ -499,3 +499,86 @@ fn display_resolves_course_markers_before_comparing_layout() -> Result<(), Strin
     assert!(check(&display).unwrap_err().contains("item layout"));
     Ok(())
 }
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA and isolated ghost storage"]
+fn mixed_grid_matches_each_vehicle_and_restores() -> Result<(), String> {
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    let load_peer = |flight: bool| {
+        PreparedRace::load_with_equipment(
+            data.as_ref(),
+            "village_R01",
+            "waveX",
+            "brodi",
+            crate::RaceOptions::new(1),
+            crate::Region::Cn,
+            Some(crate::RaceEquipmentSelection {
+                pet_id: Some(crate::EquipmentItem::Id(178)),
+                flying_pet_id: flight.then_some(crate::EquipmentItem::Id(1)),
+                balloon_id: Some(crate::EquipmentItem::Id(1)),
+                ..Default::default()
+            }),
+        )
+    };
+    let mut primary = load("village_R01")?;
+    let mut secondary = load_peer(true)?;
+    for items in [false, true] {
+        let mut mixed = primary.authority_with_peers(
+            roster(2),
+            POLICY,
+            LIMITS,
+            std::iter::once(load_peer(true)),
+        )?;
+        let mut first = primary.authority(roster(2), POLICY, LIMITS)?;
+        let mut second = secondary.authority(roster(2), POLICY, LIMITS)?;
+        let mut plain = load_peer(false)?.authority(roster(2), POLICY, LIMITS)?;
+        for a in [&mut mixed, &mut first, &mut second, &mut plain] {
+            if items {
+                a.enable_items(938, vec![[1e5; 3]])?;
+            }
+            start(a)?;
+        }
+        if items {
+            let field = mixed.world.item_field.as_ref().unwrap();
+            assert_eq!(field.bank.gear[0].pet_snow_bomb, None);
+            assert_eq!(field.bank.gear[1].pet_snow_bomb, Some(30));
+            assert!(field.balloons[0].is_none() && field.balloons[1].is_some());
+        }
+        let mut different = false;
+        let mut flight_effect = false;
+        for tick in 0u64..330 {
+            let held = |t: u64| Action {
+                forward: t >= 190,
+                ..Default::default()
+            };
+            let batch = [1u64, 2].map(|id| {
+                let mut storage = [crate::InputEdge::default(); 8];
+                StepInput::from_edges(
+                    RACE,
+                    ParticipantId(id),
+                    tick,
+                    tick,
+                    held(tick),
+                    &held(tick).edges(held(tick.saturating_sub(1)), &mut storage),
+                )
+                .unwrap()
+            });
+            let saved = (tick == 240).then(|| mixed.checkpoint()).transpose()?;
+            for a in [&mut mixed, &mut first, &mut second, &mut plain] {
+                a.advance(RACE, tick + 3, &batch)?;
+            }
+            if let Some(saved) = saved {
+                assert!(first.restore(&saved).is_err());
+                mixed.restore(&saved)?;
+                mixed.advance(RACE, tick + 3, &batch)?;
+            }
+            assert_eq!(mixed.frames()[0], first.frames()[0], "leader at {tick}");
+            assert_eq!(mixed.frames()[1], second.frames()[1], "peer at {tick}");
+            different |= mixed.frames()[1].velocity != first.frames()[1].velocity;
+            flight_effect |= mixed.frames()[1].velocity != plain.frames()[1].velocity;
+        }
+        assert!(different);
+        assert!(flight_effect, "flight start, items={items}");
+    }
+    Ok(())
+}

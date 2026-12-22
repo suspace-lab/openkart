@@ -36,6 +36,7 @@ pub struct WorldSession {
     items: Option<items::ItemState>,
     item_field: Option<Box<items::Field>>,
     item_source: Option<items::Source>,
+    peer_sources: Vec<items::Source>,
     grid: StaticGrid,
     inputs: InputQueue,
     header: Header,
@@ -82,6 +83,16 @@ impl PreparedRace {
         policy: Policy,
         capture: Option<String>,
     ) -> Result<WorldSession, String> {
+        self.world_with_peers(roster, policy, capture, std::iter::empty())
+    }
+
+    fn world_with_peers(
+        &mut self,
+        roster: Roster,
+        policy: Policy,
+        capture: Option<String>,
+        peers: impl Iterator<Item = Result<PreparedRace, String>>,
+    ) -> Result<WorldSession, String> {
         if self.0.story.is_some() || self.0.mode != RaceMode::TimeAttack {
             return Err("Shared grid requires ordinary time attack".into());
         }
@@ -102,14 +113,86 @@ impl PreparedRace {
         if build.is_empty() {
             return Err("Missing recording build".into());
         }
-        let header = self.input_header(roster.clone(), policy, build)?;
+        let mut header = self.input_header(roster.clone(), policy, build)?;
+        let mut vehicles = Vec::new();
+        let mut peer_sources = Vec::new();
+        for peer in peers {
+            let mut peer = peer?;
+            if vehicles.len() >= entries.len() - 1
+                || peer.0.ids[0] != self.0.ids[0]
+                || peer.0.laps != self.0.laps
+                || peer.0.speed != self.0.speed
+                || peer.0.mode != self.0.mode
+                || peer.0.story.is_some()
+            {
+                return Err("Incompatible grid vehicle".into());
+            }
+            peer.0
+                .legacy_mut()?
+                .preparation
+                .as_mut()
+                .ok_or("Missing peer preparation")?
+                .authority
+                .get_or_insert_default();
+            let other = peer.session_for_grid(entries[0].slot, &mut [])?;
+            let legacy = peer.0.legacy()?;
+            let digests = |race: &crate::Race| {
+                race.legacy()
+                    .ok()?
+                    .preparation
+                    .as_ref()?
+                    .authority
+                    .as_ref()?
+                    .get()
+                    .copied()
+            };
+            let ([collision, route, vehicle], dynamic) =
+                digests(&peer.0).ok_or("Missing peer digests")?;
+            let ([host_collision, host_route, _], host_dynamic) =
+                digests(&self.0).ok_or("Missing host digests")?;
+            if (collision, route, dynamic) != (host_collision, host_route, host_dynamic)
+                || legacy.pack.region != self.0.legacy()?.pack.region
+            {
+                return Err("Mismatched peer course".into());
+            }
+            let rules = crate::match_rules::MatchRules::solo(&peer.0);
+            header.rules.peers.push(crate::match_rules::PeerRules {
+                kart: rules.kart,
+                source: rules.source,
+                era: rules.era,
+                vehicle,
+            });
+            peer_sources.push(items::Source {
+                rider: peer.0.loadout.rider,
+                path: legacy.pack.directory.clone().ok_or("Missing peer pack")?,
+                region: legacy.pack.region,
+                track: peer.0.ids[0].clone(),
+                kart: peer.0.loadout.kart_item_id,
+                parameters: other.item_parameters,
+                start: other.item_start,
+            });
+            vehicles.push(
+                other
+                    .engine
+                    .into_grid_vehicle(other.session, other.race)
+                    .map_err(|e| e.to_string())?,
+            );
+        }
         let positions: Vec<_> = extra.into_iter().map(|(_, p)| p).collect();
         let slots: Vec<_> = entries.iter().map(|e| e.slot).collect();
         let grid = session
             .engine
-            .into_course_grid(session.session, session.race, &positions, &slots, scene)
+            .into_vehicle_grid(
+                session.session,
+                session.race,
+                &positions,
+                &slots,
+                scene,
+                vehicles,
+            )
             .map_err(|e| e.to_string())?;
         Ok(WorldSession {
+            peer_sources,
             items: None,
             item_field: None,
             item_source: self.0.legacy().ok().and_then(|l| {

@@ -1,3 +1,15 @@
+pub struct GridOpponent<'a> {
+    pub kart: &'a resources::ResourceAsset,
+    pub character: &'a resources::ResourceAsset,
+    pub clips: &'a [resources::ResourceAsset],
+    pub motions: &'a [[i32; 5]],
+    pub textures: [u32; 4],
+    pub options: &'a DriverActorOptions,
+    pub pets: Option<DriverPets<'a>>,
+    pub flying: Option<[DriverPetModel<'a>; 2]>,
+    pub decorations: &'a [DriverDecoration],
+}
+
 pub struct EquippedPeer {
     pub actor: u32,
     /// Retained by the host to broadcast countdown commands to this rider.
@@ -584,6 +596,7 @@ impl BevyRenderer {
             linked,
             decorations,
             None,
+            &[],
         )
         .map(|(actor, nodes, root, _)| (actor, nodes, root))
     }
@@ -609,6 +622,7 @@ impl BevyRenderer {
         linked: Option<&DriverLinkedCharacter<'_>>,
         decorations: &[DriverDecoration],
         rivals: Option<(usize, &DriverActorOptions, &[DriverDecoration])>,
+        custom: &[GridOpponent<'_>],
     ) -> Result<
         (
             u32,
@@ -618,7 +632,7 @@ impl BevyRenderer {
         ),
         RuntimeError,
     > {
-        if rivals.is_some_and(|(count, _, _)| count > 7) {
+        if custom.len() > 7 || rivals.is_some_and(|(count, _, _)| count > 7 || !custom.is_empty()) {
             return Err(RuntimeError::message("Too many equipped race opponents"));
         }
         let driver = self.prepare_driver(
@@ -675,6 +689,24 @@ impl BevyRenderer {
                 )?;
                 opponents.push((peer, ground));
             }
+        }
+        for row in custom {
+            let clips = row.clips.iter().collect::<Vec<_>>();
+            let peer = self.prepare_driver(
+                view,
+                row.kart,
+                row.character,
+                &clips,
+                row.motions,
+                row.textures,
+                row.options,
+                None,
+                row.pets.as_ref(),
+                row.flying.as_ref(),
+                None,
+                row.decorations,
+            )?;
+            opponents.push((peer, None));
         }
         let mut rows = vec![u32::MAX];
         let (actor, nodes, root) = self.install_driver(view, driver, &mut rows)?;

@@ -367,10 +367,23 @@ fn opening_slots_survive_native_rejoin_and_recording() -> Outcome<()> {
 
 #[test]
 #[ignore = "P3563 and QUIC loopback"]
+fn mixed_opening_slots_survive_native_rejoin_and_recording() -> Outcome<()> {
+    check_room(
+        "desert_I01",
+        Some(serde_json::from_str(
+            r#"{"teams":[1,2],"riders":[{"kart":"DolphintubeXUN","petId":87,"flyingPetId":1},{"kart":"waveX","character":"brodi","petId":178}],"items":{"seed":42,"boxes":[[100000,100000,100000]]}}"#,
+        )?),
+        false,
+    )
+}
+
+#[test]
+#[ignore = "P3563 and QUIC loopback"]
 fn native_client_and_automatic_driver_agree_through_team_settlement() -> Outcome<()> {
     check_room(
         "desert_I01",
         Some(Rules {
+            riders: None,
             rider: Some(serde_json::from_str(r#"{"petId":87}"#)?),
             contact: true,
             teams: Some(vec![1, 2]),
@@ -416,6 +429,17 @@ fn check_room(track: &'static str, rules: Option<Rules>, automatic: bool) -> Out
     let join = |name: &str| -> Outcome<NativeClient> {
         let file = root.join(format!("{name}.json"));
         let inv: Invite = serde_json::from_slice(&std::fs::read(&file)?)?;
+        if let Some(config) = rules.as_ref().filter(|r| r.riders.is_some()) {
+            let focus = config.display_rider(&file)?;
+            assert_eq!(
+                focus.kart(),
+                if name == "2" {
+                    "waveX"
+                } else {
+                    "DolphintubeXUN"
+                }
+            );
+        }
         let pin = transport::fingerprint(&inv.cert);
         let mut client = NativeClient::new(
             &addr,
@@ -560,10 +584,15 @@ fn check_room(track: &'static str, rules: Option<Rules>, automatic: bool) -> Out
     }
     let mut two = join("2")?;
     two.drive(1)?;
+    let second_slot = if rules.as_ref().is_some_and(|r| r.riders.is_some()) {
+        -1.
+    } else {
+        6.
+    };
     let check_slots = |frame: &NativeFrame| {
         if rules.is_some() {
             let slots = &frame.status.item_view.as_ref().unwrap().slots;
-            assert_eq!((slots[0].0[0], slots[1].0[0]), (8., 6.));
+            assert_eq!((slots[0].0[0], slots[1].0[0]), (8., second_slot));
         } else {
             assert!(frame.status.item_view.is_none());
         }
@@ -619,10 +648,10 @@ fn check_room(track: &'static str, rules: Option<Rules>, automatic: bool) -> Out
     let mut retry = join("1")?;
     let resumed = wait(&mut retry, prior.step + 1)?;
     if rules.is_some() {
-        // A fresh baseline must preserve both the spent slot and the other
-        // driver's unused item, even though both began with an opening grant.
+        // Rejoining must neither refill a spent slot nor grant the other
+        // driver an opening item their own vehicle never received.
         let slots = &resumed.status.item_view.as_ref().unwrap().slots;
-        assert_eq!((slots[0].0[0], slots[1].0[0]), (-1., 6.));
+        assert_eq!((slots[0].0[0], slots[1].0[0]), (-1., second_slot));
     } else {
         check_slots(&resumed);
     }
@@ -831,5 +860,98 @@ fn ordinary_rooms_keep_pet_skills_and_timed_grants_out_of_pickups() -> Outcome<(
             assert_eq!(pickups[1] > 0, nearby);
         }
     }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn mixed_grid_admission_and_pickup() -> Outcome<()> {
+    let data = std::env::var("OPENKART_TEST_P3563_DATA")?;
+    let race = RaceId(39);
+    let start = |rules: &Rules| prepare(rules, &data, "desert_I01", 2, race).map(|(_, a)| a);
+    let mut rules: Rules = serde_json::from_str(
+        r#"{"riders":[{},{"kart":"waveX","character":"brodi","petId":178,"flyingPetId":1,"balloonId":1}],"items":{"seed":938,"boxes":[[537.298,30.199,-638.592]]}}"#,
+    )?;
+    let mut a = start(&rules)?;
+    let m = a.manifest().clone();
+    let agreement = Agreement::from(&m);
+    agreement.check(start(&serde_json::from_slice(&serde_json::to_vec(&rules)?)?)?.manifest())?;
+    assert_eq!(m.rules.peers[0].kart, "waveX");
+    let mut stale = Agreement::from(&m);
+    stale.rules.peers.clear();
+    stale.rules_digest = stale.rules.digest();
+    assert!(stale.check(&m).is_err());
+    let mut changed = rules.clone();
+    changed.riders.as_mut().unwrap()[1].pet_id = Some(87);
+    let swapped = start(&changed)?;
+    assert_ne!(m.rules.items, swapped.manifest().rules.items);
+    assert!(agreement.check(swapped.manifest()).is_err());
+    let mut other = rules.clone();
+    other.riders.as_mut().unwrap()[1].flying_pet_id = None;
+    let plain = start(&other)?;
+    assert_ne!(
+        m.rules.peers[0].vehicle,
+        plain.manifest().rules.peers[0].vehicle
+    );
+    assert!(agreement.check(plain.manifest()).is_err());
+    other.riders.as_mut().unwrap()[1].pet_id = Some(u16::MAX);
+    assert!(start(&other).is_err());
+    rules.riders.as_mut().unwrap().reverse();
+    assert!(agreement.check(start(&rules)?.manifest()).is_err());
+    a.begin_loading(0)?;
+    for entry in m.roster.entries() {
+        a.loaded(0, race, entry.participant, &m)?;
+    }
+    for t in 1..=220 {
+        a.advance(race, t, &[])?;
+    }
+    assert_eq!(a.items().unwrap().cars[1].slot, Some(Prize::SnowBomb));
+    Ok(())
+}
+
+#[test]
+fn mixed_grid_requires_one_selection_per_slot() -> Outcome<()> {
+    for spec in [
+        r#"{"riders":[]}"#,
+        r#"{"riders":[{}]}"#,
+        r#"{"rider":{},"riders":[{},{}]}"#,
+    ] {
+        assert!(serde_json::from_str::<Rules>(spec)?
+            .validate_grid(2)
+            .is_err());
+    }
+    assert!(serde_json::from_str::<Rules>(r#"{"riders":[{},{"tuning":1}]}"#).is_err());
+    let rules: Rules = serde_json::from_str(r#"{"riders":[{},{"kart":"waveX"}]}"#)?;
+    rules.validate_grid(2)?;
+    assert_ne!(rules.at(0).kart(), rules.at(1).kart());
+    assert!(rules.validate_grid(3).is_err());
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn mixed_speed_grid_fits_admission_stream() -> Outcome<()> {
+    let data = std::env::var("OPENKART_TEST_P3563_DATA")?;
+    let race = RaceId(9);
+    let rider: Rider = serde_json::from_str(
+        r#"{"kart":"waveX","character":"brodi","goggleId":251,"headBandId":55,"balloonId":1,"petId":178,"flyingPetId":1}"#,
+    )?;
+    let mut rules = Rules {
+        riders: Some(vec![rider; 8]),
+        ..Default::default()
+    };
+    rules.riders.as_mut().unwrap()[0] = serde_json::from_str("{}")?;
+    let (_, a) = prepare(&rules, &data, "village_R01", 8, race)?;
+    assert!(requires_baselines(a.manifest()));
+    let hello = Hello {
+        predict_grid: true,
+        render_grid: true,
+        seat: 8,
+        token: [255; 32],
+        loaded: Agreement::from(a.manifest()),
+    };
+    let bytes = encode(race, &hello)?;
+    assert!(bytes.len() <= 8192, "{} byte admission", bytes.len());
+    decode::<Hello>(race, &bytes)?.loaded.check(a.manifest())?;
     Ok(())
 }

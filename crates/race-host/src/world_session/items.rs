@@ -26,7 +26,8 @@ pub(super) struct Source {
 pub(super) struct Field {
     pub seed: u32,
     pub bank: openkart_rules::race_items::ItemRules,
-    pub parameters: ItemParameters,
+    pub parameters: Vec<ItemParameters>,
+    pub(super) balloons: Vec<Option<(u32, u32)>>,
     pub motion: MotionBank,
 }
 
@@ -98,8 +99,8 @@ pub(super) fn advance(
                     batch[i].decision,
                     crate::host::session::inputs::Decision::Release
                 ),
-            parameters: field.parameters,
-            balloon: field.bank.balloon,
+            parameters: field.parameters[i],
+            balloon: field.balloons[i],
         })
         .collect::<Vec<_>>();
     let actions = state.tick_on_course(&field.bank, &cars, now, step, offset, sample)?;
@@ -182,14 +183,30 @@ impl WorldSession {
             .item_source
             .as_ref()
             .ok_or("unsupported_feature: content items")?;
-        let parameters = source.parameters?;
+
         let n = self.roster().entries().len();
         let mut client = crate::assets::Client::open_with_region(&source.path, source.region)?;
-        let mut bank = RaceItems::field_for_kart(
+        let rows: Vec<_> = (0..n)
+            .map(|i| {
+                if i == 0 || self.peer_sources.is_empty() {
+                    source
+                } else {
+                    &self.peer_sources[i - 1]
+                }
+            })
+            .collect();
+        let parameters = rows
+            .iter()
+            .map(|row| row.parameters)
+            .collect::<Result<Vec<_>, _>>()?;
+        let starts = rows.iter().map(|row| row.start).collect::<Vec<_>>();
+        let balloons = rows.iter().map(|row| row.rider.balloon).collect::<Vec<_>>();
+        let mut bank = RaceItems::field_for_grid(
             &mut client,
             &source.track,
-            source.kart.ok_or("missing kart item identity")?,
-            n,
+            rows.iter()
+                .map(|r| r.kart.ok_or("missing kart item identity"))
+                .collect::<Result<Vec<_>, _>>()?,
             &boxes,
             self.roster().teams().is_some(),
             crate::story::items::Purpose::Grid,
@@ -197,11 +214,26 @@ impl WorldSession {
         if bank.rules.cubes.is_empty() || bank.rules.cubes.len() > 4096 {
             return Err("Expected 1..4096 item boxes".into());
         }
-        bank.equip(source.rider, n)?;
-        let digest = bank.item_digest(parameters, source.start)?;
+        bank.equip(source.rider, 1)?;
+        for (i, row) in rows.iter().enumerate().skip(1) {
+            bank.equip_slot(row.rider, i)?;
+        }
+        let mut digest = bank.item_digest(parameters[0], source.start)?;
+        if !self.peer_sources.is_empty() {
+            use sha2::{Digest, Sha256};
+            let mut hash = Sha256::new()
+                .chain_update(b"openkart.items.grid/1\0")
+                .chain_update(digest);
+            for (&start, (param, balloon)) in starts.iter().zip(parameters.iter().zip(&balloons)) {
+                hash.update(start.duration_ms.to_le_bytes());
+                hash.update(start.forward_accel.to_le_bytes());
+                hash.update(serde_json::to_vec(&(param, balloon)).map_err(|e| e.to_string())?);
+            }
+            digest = hash.finalize().into();
+        }
         let mut motion = bank.motion;
         motion.install(&mut self.grid)?;
-        self.grid.configure_item_start(source.start)?;
+        self.grid.configure_item_starts(&starts)?;
         self.items = Some(ItemState::new(n, bank.rules.cubes.len(), seed));
         self.header.rules.items = Some(crate::match_rules::ItemRules {
             revision: crate::match_rules::ITEM_REVISION,
@@ -213,6 +245,7 @@ impl WorldSession {
             seed,
             bank: bank.rules,
             parameters,
+            balloons,
             motion,
         }));
         Ok(())

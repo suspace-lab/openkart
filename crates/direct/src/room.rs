@@ -95,12 +95,13 @@ impl Invite {
 pub struct Rules {
     #[serde(skip_serializing_if = "Option::is_none")]
     rider: Option<Rider>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    riders: Option<Vec<Rider>>,
     contact: bool,
     teams: Option<Vec<u8>>,
     items: Option<ItemRules>,
 }
-/// Only shared pack selectors are accepted. Never interpret a room rule as
-/// a local profile, performance build, file path or per-seat override.
+/// Room selectors refer only to pack entries, never local profiles or tuning.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Rider {
@@ -122,6 +123,62 @@ impl Rules {
             Some(path) => read_rules(path).map_err(|e| format!("{}: {e}", path.display())),
             None => Ok(Self::default()),
         }
+    }
+
+    fn validate_grid(&self, count: u8) -> Result<(), String> {
+        if !(2..=8).contains(&count)
+            || self
+                .riders
+                .as_ref()
+                .is_some_and(|r| self.rider.is_some() || r.len() != usize::from(count))
+        {
+            return Err("Expected one shared rider or one rider per grid slot".into());
+        }
+        Ok(())
+    }
+    fn at(&self, slot: usize) -> Self {
+        Self {
+            rider: self
+                .riders
+                .as_ref()
+                .map(|v| v[slot].clone())
+                .or_else(|| self.rider.clone()),
+            ..Self::default()
+        }
+    }
+
+    pub fn display_rider(&self, path: &Path) -> Result<Self, String> {
+        let invite: Invite =
+            serde_json::from_slice(&std::fs::read(path).map_err(|e| e.to_string())?)
+                .map_err(|e| e.to_string())?;
+        self.validate_grid(invite.count)?;
+        if invite.seat > invite.count {
+            return Err("Invalid invitation seat".into());
+        }
+        Ok(self.at(usize::from(invite.seat.saturating_sub(1))))
+    }
+
+    fn load_driver(&self, data: &Path, track: &str) -> Result<PreparedRace, String> {
+        PreparedRace::load_with_equipment(
+            data,
+            track,
+            self.kart(),
+            self.character(),
+            RaceOptions::new(LAPS),
+            REGION,
+            self.equipment(),
+        )
+    }
+
+    pub fn other_drivers<'a>(
+        &'a self,
+        data: &'a Path,
+        track: &'a str,
+        focus: usize,
+    ) -> impl Iterator<Item = Result<PreparedRace, String>> + 'a {
+        (0..self.riders.as_ref().map_or(0, Vec::len))
+            .filter(move |i| *i != focus)
+            .map(move |i| self.at(i).load_driver(data, track))
     }
 
     pub fn kart(&self) -> &str {
@@ -185,26 +242,32 @@ fn prepare(
     count: u8,
     race: RaceId,
 ) -> Outcome<(PreparedRace, Authority)> {
-    if !(2..=8).contains(&count) {
-        return Err("expected 2..8 racers".into());
-    }
-    let mut p = PreparedRace::load_with_equipment(
-        data.as_ref(),
-        track,
-        rules.kart(),
-        rules.character(),
-        RaceOptions::new(LAPS),
-        REGION,
-        rules.equipment(),
+    rules.validate_grid(count)?;
+    let mut p = rules.at(0).load_driver(data.as_ref(), track)?;
+    let a = configure_grid(
+        &mut p,
+        count,
+        race,
+        rules,
+        rules.other_drivers(data.as_ref(), track, 0),
     )?;
-    let a = configured(&mut p, count, race, rules)?;
     Ok((p, a))
 }
 #[cfg(test)]
 fn build(p: &mut PreparedRace, count: u8, race: RaceId) -> Outcome<Authority> {
     configured(p, count, race, &Rules::default())
 }
+#[cfg(test)]
 fn configured(p: &mut PreparedRace, count: u8, race: RaceId, rules: &Rules) -> Outcome<Authority> {
+    configure_grid(p, count, race, rules, std::iter::empty())
+}
+fn configure_grid(
+    p: &mut PreparedRace,
+    count: u8,
+    race: RaceId,
+    rules: &Rules,
+    peers: impl Iterator<Item = Result<PreparedRace, String>>,
+) -> Outcome<Authority> {
     let entries = (0..count)
         .map(|slot| Entry {
             slot,
@@ -216,7 +279,7 @@ fn configured(p: &mut PreparedRace, count: u8, race: RaceId, rules: &Rules) -> O
     if let Some(ids) = &rules.teams {
         roster = roster.with_teams(ids.clone())?;
     }
-    let mut a = p.authority(roster, POLICY, LIMITS)?;
+    let mut a = p.authority_with_peers(roster, POLICY, LIMITS, peers)?;
     if rules.contact {
         a.enable_car_contact()?;
     }

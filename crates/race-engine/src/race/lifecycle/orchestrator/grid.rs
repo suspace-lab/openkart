@@ -174,6 +174,20 @@ fn m1_course_frozen_pairs_are_unique_and_in_slot_order() {
     }
 }
 
+pub(crate) fn vehicle(
+    mut world: World,
+    session: u32,
+    race: u32,
+) -> Result<openkart_simulation::race_driver::GridVehicle, RuntimeError> {
+    let owner = validate_frame_owner(&world, session, race)?;
+    let life = world.get::<Lifecycle>(owner).ok_or("Missing race owner")?;
+    if life.clock.origin.is_some() || !life.is_ordinary_solo() {
+        return Err(error("Expected fresh vehicle"));
+    }
+    let driver = life.driver.clone().ok_or("Missing grid driver")?;
+    Ok(driver.grid_vehicle(&mut world)?)
+}
+
 impl StaticGrid {
     pub(crate) fn new(
         mut world: World,
@@ -182,6 +196,7 @@ impl StaticGrid {
         positions: &[[f64; 3]],
         grid_slots: &[u8],
         scene: Option<(u32, [f64; 36])>,
+        vehicles: Vec<openkart_simulation::race_driver::GridVehicle>,
     ) -> Result<Self, RuntimeError> {
         let owner = validate_frame_owner(&world, session, race)?;
         let life = world
@@ -198,13 +213,14 @@ impl StaticGrid {
             return Err(error("Expected a fresh ordinary driving owner"));
         }
         let primary = core::with_kernel(&mut world, |k| k.primary_vehicle())?;
-        RaceField::attach(
+        RaceField::attach_vehicles(
             &mut world,
             session,
             race,
             positions,
             grid_slots,
             scene.is_some(),
+            vehicles,
         )?;
         let access = SystemState::new(&mut world);
         Ok(Self {
@@ -276,15 +292,27 @@ impl StaticGrid {
         &mut self,
         start: openkart_simulation::race_driver::StartBoost,
     ) -> core::Result<()> {
+        self.configure_item_starts(&vec![start; self.field().progress.frames.len()])
+    }
+    pub fn configure_item_starts(
+        &mut self,
+        starts: &[openkart_simulation::race_driver::StartBoost],
+    ) -> core::Result<()> {
         use openkart_simulation::app_runtime::Kernel;
-        if self.failed || self.field().progress.request != 0 {
+        if starts.len() != self.field().progress.frames.len()
+            || self.failed
+            || self.field().progress.request != 0
+        {
             return Err("Item start requires a fresh grid");
         }
         let (mut kernel, mut owners) = self.access.get_mut(&mut self.world);
         let (_, _, field) = owners
             .get_mut(self.owner)
             .map_err(|_| "Missing grid owner")?;
-        for binding in std::iter::once(self.primary).chain(field.peers.iter().map(|p| p.0)) {
+        for (binding, &start) in std::iter::once(self.primary)
+            .chain(field.peers.iter().map(|p| p.0))
+            .zip(starts)
+        {
             kernel.with_vehicle(binding, |k| {
                 k.physics(|p| {
                     start.write(p.values_mut());
@@ -603,6 +631,7 @@ impl RaceField {
         grid_slots: &[u8],
         slots: usize,
         has_scene: bool,
+        vehicles: Vec<openkart_simulation::race_driver::GridVehicle>,
     ) -> Result<Self, RuntimeError> {
         let life = world.get::<Lifecycle>(owner).ok_or("Missing race owner")?;
         let clock = life.clock.clone();
@@ -611,7 +640,7 @@ impl RaceField {
             return Err(error("Missing grid course scene"));
         }
         let peers = template
-            .fork_grid(world, positions)?
+            .fork_grid_with(world, positions, vehicles)?
             .into_iter()
             .map(|(binding, driver)| {
                 let mut life = Lifecycle::new(None, true);
@@ -1020,6 +1049,25 @@ impl RaceField {
         slots: &[u8],
         has_scene: bool,
     ) -> Result<(), RuntimeError> {
+        Self::attach_vehicles(
+            world,
+            session,
+            race,
+            positions,
+            slots,
+            has_scene,
+            Vec::new(),
+        )
+    }
+    pub(crate) fn attach_vehicles(
+        world: &mut World,
+        session: u32,
+        race: u32,
+        positions: &[[f64; 3]],
+        slots: &[u8],
+        has_scene: bool,
+        vehicles: Vec<openkart_simulation::race_driver::GridVehicle>,
+    ) -> Result<(), RuntimeError> {
         let owner = validate_frame_owner(world, session, race)?;
         let life = world.get::<Lifecycle>(owner).ok_or("Missing race owner")?;
         let field = world.get::<Self>(owner).ok_or("Missing race field")?;
@@ -1036,7 +1084,7 @@ impl RaceField {
             return Err(error("Expected fresh race and ordered starting slots"));
         }
         let count = crate::race_frame::training_slots(world, session, race, 0)?;
-        let field = Self::create(world, owner, positions, slots, count, has_scene)?;
+        let field = Self::create(world, owner, positions, slots, count, has_scene, vehicles)?;
         world.entity_mut(owner).insert(field);
         Ok(())
     }

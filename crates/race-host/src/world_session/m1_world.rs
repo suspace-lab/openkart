@@ -859,7 +859,7 @@ fn item_parameters_drive_story_and_grid_boosts() -> Result<(), String> {
         native.item_parameters = Ok(parameters);
         native.story_items_active = true;
         grid.enable_items(23, vec![[1e5; 3]])?;
-        assert_eq!(grid.item_field.as_ref().unwrap().parameters, parameters);
+        assert_eq!(grid.item_field.as_ref().unwrap().parameters[0], parameters);
         let mut stats = Stats::default();
         let mut active_ms = 0u32;
         for tick in 0..=285 {

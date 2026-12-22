@@ -200,6 +200,12 @@ struct InitialState {
     team_queue: Vec<f64>,
 }
 
+/// Fresh vehicle state only. Route bindings and course ownership stay in the host world.
+pub struct GridVehicle {
+    seed: crate::app_runtime::VehicleSeed,
+    packet: DrivePacket,
+    scale: f64,
+}
 #[derive(Clone)]
 pub struct Driver {
     packet: DrivePacket,
@@ -376,7 +382,30 @@ impl Driver {
         world: &mut bevy_ecs::world::World,
         positions: &[[f64; 3]],
     ) -> Result<Vec<(crate::app_runtime::VehicleBinding, Self)>> {
+        self.fork_grid_with(world, positions, vec![])
+    }
+
+    pub fn grid_vehicle(&self, world: &mut bevy_ecs::world::World) -> Result<GridVehicle> {
+        use crate::app_runtime as core;
+        let binding = core::with_kernel(world, |k| k.primary_vehicle())?;
+        Ok(GridVehicle {
+            seed: core::vehicle_seed(world, binding)?,
+            packet: self.initial.packet.clone(),
+            scale: self.body_scale,
+        })
+    }
+
+    pub fn fork_grid_with(
+        &self,
+        world: &mut bevy_ecs::world::World,
+        positions: &[[f64; 3]],
+        vehicles: Vec<GridVehicle>,
+    ) -> Result<Vec<(crate::app_runtime::VehicleBinding, Self)>> {
         use crate::app_runtime::{self as core, Kernel};
+        if !vehicles.is_empty() && vehicles.len() != positions.len() {
+            return Err("Grid vehicle count mismatch");
+        }
+        let mut vehicles = vehicles.into_iter();
         self.require_route_listeners()?;
         if self.maps.iter().any(|item| !item.is_force_zone()) {
             return Err("Unsupported grid course: personal map effect");
@@ -391,7 +420,19 @@ impl Driver {
         let mut rows = Vec::with_capacity(positions.len());
         for (index, &position) in positions.iter().enumerate() {
             let actor = index as u32 + 1;
-            let result = core::fork_vehicle(world, primary, actor).and_then(|vehicle| {
+            let (vehicle, packet, scale) = match vehicles.next() {
+                Some(v) => (
+                    v.seed.spawn(world, actor),
+                    std::borrow::Cow::Owned(v.packet),
+                    v.scale,
+                ),
+                None => (
+                    core::fork_vehicle(world, primary, actor),
+                    std::borrow::Cow::Borrowed(&self.initial.packet),
+                    self.body_scale,
+                ),
+            };
+            let result = vehicle.and_then(|vehicle| {
                 let driver = core::with_kernel(world, |kernel| {
                     kernel.with_vehicle(vehicle, |kernel| {
                         kernel.physics(|p| {
@@ -399,8 +440,7 @@ impl Driver {
                             Ok(())
                         })?;
                         kernel.route(|track| track.initialize(actor, position))?;
-                        let mut driver =
-                            Self::new_with(kernel, self.initial.packet.as_wire(), actor, None)?;
+                        let mut driver = Self::new_with(kernel, packet.as_wire(), actor, None)?;
                         driver.configure_registered_surfaces(
                             self.surfaces.clone(),
                             &self.registered_surfaces,
@@ -412,7 +452,7 @@ impl Driver {
                         );
                         driver.pose_revision = self.pose_revision;
                         driver.check_framerate = self.check_framerate;
-                        driver.body_scale = self.body_scale;
+                        driver.body_scale = scale;
                         driver.rail_capture = self.rail_capture;
                         driver.moving_road = self.moving_road;
                         driver.configure_wrong_way(self.wrong_way_enabled, self.wrong_way_visible);

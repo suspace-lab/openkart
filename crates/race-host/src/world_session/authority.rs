@@ -34,6 +34,7 @@ pub struct Manifest {
 impl Manifest {
     pub fn requires_baselines(&self) -> bool {
         self.dynamic
+            || !self.rules.peers.is_empty()
             || self.rules.contact.is_some()
             || self.rules.items.is_some()
             || self.rules.teams.is_some()
@@ -154,6 +155,18 @@ impl PreparedRace {
         policy: Policy,
         limits: Limits,
     ) -> Result<Authority, String> {
+        self.authority_with_peers(roster, policy, limits, std::iter::empty())
+    }
+
+    /// Resolve secondary vehicles one at a time so the shared world retains
+    /// one course instead of keeping an entire client per seat.
+    pub fn authority_with_peers(
+        &mut self,
+        roster: Roster,
+        policy: Policy,
+        limits: Limits,
+        peers: impl Iterator<Item = Result<PreparedRace, String>>,
+    ) -> Result<Authority, String> {
         if limits.loading_steps == 0 {
             return Err("Invalid loading_steps".into());
         }
@@ -167,7 +180,7 @@ impl PreparedRace {
                 .authority
                 .get_or_insert_default();
         }
-        let world = self.world_session(roster.clone(), policy, None)?;
+        let world = self.world_with_peers(roster.clone(), policy, None, peers)?;
         let ([collision, checkpoints, vehicle], dynamic) = if let Some(c) = self.0.content() {
             let id = c.identity;
             ([id.collision, id.checkpoints, id.vehicle], false)

@@ -196,11 +196,16 @@ impl Tables {
 impl RaceItems {
     /// A direct race shares the prepared vehicle and outfit across the roster.
     /// A mission supplies separate opponent rows, leaving only the driver to fill.
-    pub(crate) fn equip(&mut self, rider: Rider, count: usize) -> Result<(), String> {
+    pub(crate) fn equip_slot(&mut self, rider: Rider, slot: usize) -> Result<(), String> {
         rider.character.ok_or("missing character item identity")?;
         if rider.balloon.is_some() && self.rules.balloon_lives.contains(&0) {
             return Err("missing balloon recovery timing".into());
         }
+        self.rules.gear[slot] = rider.gear;
+        Ok(())
+    }
+    pub(crate) fn equip(&mut self, rider: Rider, count: usize) -> Result<(), String> {
+        self.equip_slot(rider, 0)?;
         self.rules.gear[..count].fill(rider.gear);
         let kart = self
             .rules

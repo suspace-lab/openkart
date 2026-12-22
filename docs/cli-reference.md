@@ -440,7 +440,9 @@ It cannot be combined with `--headless`, `--story`, `--plan`, `--share` or `--co
 
 Use [direct race setup](../crates/direct/README.md) for the server and invitation commands.
 `--invite`, `--pin` and `--rules` require `--connect`. Use a matching server build.
-The room fixes the region, kart, rider, equipment, speed, laps and rules.
+The room fixes the region, speed, laps and rules. Set `rider` for a shared
+loadout or `riders` for one kart, character and equipment selection per driving
+seat in invitation order. Every participant needs the same rules file.
 Omit local overrides, including `--era`, `--mode`, `--profile`, `--ghost`,
 `--record`, `--records` and `--records-dir`. Direct play also rejects
 `--local-player`, `--story`, `--plan`, `--share`, `--headless` and `--screenshot`.

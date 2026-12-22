@@ -378,6 +378,7 @@ impl RaceItems {
             .0;
         Self::field_for_kart(c, track, id, n, boxes, teams, Purpose::Story)
     }
+    #[cfg(test)]
     pub(crate) fn field_for_kart(
         c: &mut Client<'_>,
         track: &str,
@@ -387,7 +388,17 @@ impl RaceItems {
         teams: bool,
         purpose: Purpose,
     ) -> Result<Self, String> {
-        let mut bank = Self::from_pack(c, None, track, false, vec![id; n], teams, purpose)?;
+        Self::field_for_grid(c, track, vec![id; n], boxes, teams, purpose)
+    }
+    pub(crate) fn field_for_grid(
+        c: &mut Client<'_>,
+        track: &str,
+        karts: Vec<u16>,
+        boxes: &[Point],
+        teams: bool,
+        purpose: Purpose,
+    ) -> Result<Self, String> {
+        let mut bank = Self::from_pack(c, None, track, false, karts, teams, purpose)?;
         if boxes.is_empty() {
             let asset = c.read_track(track)?;
             bank.prepare(&openkart_resources::parse_track(&asset.bytes)?)?;

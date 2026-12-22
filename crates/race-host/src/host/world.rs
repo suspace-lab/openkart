@@ -157,6 +157,38 @@ struct SceneManifest {
     textures: Vec<TextureBinding>,
 }
 
+struct RoomActor {
+    kart: ResourceAsset,
+    character: ResourceAsset,
+    appearance: DriverAppearance,
+    pet: Option<super::race_pet::OrdinaryPetAssets>,
+    flying: Option<super::race_pet::FlyingPetAssets>,
+    decorations: Vec<DriverDecoration>,
+}
+
+impl RoomActor {
+    fn binding(&self, toon: u32) -> openkart_race_engine::GridOpponent<'_> {
+        let [body, suit, face] = self.appearance.textures;
+        openkart_race_engine::GridOpponent {
+            kart: &self.kart,
+            character: &self.character,
+            clips: &self.appearance.clips,
+            motions: &self.appearance.motions,
+            textures: [toon, body, suit, face],
+            options: &self.appearance.options,
+            pets: self
+                .pet
+                .as_ref()
+                .map(super::race_pet::OrdinaryPetAssets::models),
+            flying: self
+                .flying
+                .as_ref()
+                .map(super::race_pet::FlyingPetAssets::models),
+            decorations: &self.decorations,
+        }
+    }
+}
+
 struct DriverAppearance {
     textures: [u32; 3],
     clips: Vec<ResourceAsset>,
@@ -486,6 +518,7 @@ pub struct WorldScene {
     has_opening_particle: bool,
     flying_riders: Vec<FlyingRider>,
     pet: Option<super::race_pet::OrdinaryPet>,
+    peer_pets: Vec<super::race_pet::OrdinaryPet>,
     hud: HudRenderer,
 }
 
@@ -1005,6 +1038,7 @@ impl WorldScene {
         diagnostics: bool,
         ghost: Option<GhostPlayback>,
         (live_count, primary_slot, shared): (usize, usize, bool),
+        peers: &[crate::session::feed::PeerVisual],
         story: Option<&crate::story::Mission>,
         field_items: Option<&crate::story::items::ItemMedia>,
         directories: &[String],
@@ -1426,30 +1460,94 @@ impl WorldScene {
                     slot: openkart_race_engine::DriverDecorationSlot::OpeningParticle,
                     paths: vec![path.to_owned()],
                 });
-        let launch = flying.as_ref().map(|_| super::cosmetics::RiderDecoration {
+        let launch = super::cosmetics::RiderDecoration {
             balloon_motion: None,
             slot: openkart_race_engine::DriverDecorationSlot::FlyingPetLaunch,
             paths: vec!["flyingPet_/common/firedFx.1s".into()],
-        });
-        let alive = flying.as_ref().map(|_| super::cosmetics::RiderDecoration {
+        };
+        let alive = super::cosmetics::RiderDecoration {
             balloon_motion: None,
             slot: openkart_race_engine::DriverDecorationSlot::FlyingPetAlive,
             paths: vec!["flyingPet_/common/aliveFx.1s".into()],
-        });
+        };
+        let flight_effects = [alive, launch];
+        let mut custom = Vec::new();
+        for peer in peers {
+            let v = &peer.assets;
+            let kart =
+                ResourceAsset::from_shared_graph(v.kart.graph.clone(), v.kart.len).map_err(msg)?;
+            let character =
+                ResourceAsset::from_shared_graph(v.character.graph.clone(), v.character.len)
+                    .map_err(msg)?;
+            let root = parent(&v.kart.path)?;
+            let (options, presentation, _) =
+                super::bootstrap::ghost_driver(uploader.client, root, boot.modern_layout)?;
+            let show = !options.hide_character;
+            let appearance = uploader.driver_appearance(
+                root,
+                &v.character_root,
+                v.kart_paint,
+                v.character_paint,
+                v.plate_path.as_deref(),
+                v.decal_path.as_deref(),
+                v.rider_costume.as_ref(),
+                options,
+                &presentation,
+            )?;
+            let pet = peer
+                .pet
+                .as_ref()
+                .filter(|_| show)
+                .map(|p| {
+                    super::race_pet::OrdinaryPetAssets::load(
+                        uploader.renderer,
+                        view,
+                        uploader.client,
+                        p,
+                    )
+                })
+                .transpose()?;
+            let flying = match &peer.flying {
+                Some(p) if show && super::race_pet::flying_pet_visible(uploader.client, true)? => {
+                    Some(super::race_pet::FlyingPetAssets::load(
+                        uploader.renderer,
+                        view,
+                        uploader.client,
+                        p,
+                    )?)
+                }
+                _ => None,
+            };
+            let decorations = uploader.driver_decorations(
+                v.decorations
+                    .iter()
+                    .chain(flight_effects.iter().filter(|_| flying.is_some())),
+                v.kart_paint,
+                &mut missing,
+            )?;
+            custom.push(RoomActor {
+                kart,
+                character,
+                appearance,
+                pet,
+                flying,
+                decorations,
+            });
+        }
         let decorations = uploader.driver_decorations(
             visuals
                 .decorations
                 .iter()
-                .chain(alive.iter())
-                .chain(launch.iter())
+                .chain(flight_effects.iter().filter(|_| flying.is_some()))
                 .chain(opening.iter()),
             visuals.kart_paint,
             &mut missing,
         )?;
-        // Room riders share the same equipment, but each has independent
+        // In a shared outfit every rider still needs independent
         // follower motion and effect sockets. Opening particles stay local.
         let peer_decorations = &decorations[..decorations.len() - usize::from(opening.is_some())];
-        let peer_equipment = (live_count > 0
+        let peer_equipment = (custom.is_empty()
+            && live_count > 0
             && shared
             && (pet.is_some()
                 || flying.is_some()
@@ -1476,6 +1574,7 @@ impl WorldScene {
                 linked_actor.as_ref(),
                 &decorations,
                 peer_equipment,
+                &custom.iter().map(|p| p.binding(toon)).collect::<Vec<_>>(),
             )
             .map_err(msg)?;
 
@@ -1899,19 +1998,31 @@ impl WorldScene {
                 slot: primary_slot,
                 hits: Vec::new(),
             });
-            flying_riders.extend(item_rivals.iter().take(equipped_peers.len()).map(|r| {
-                FlyingRider {
+        }
+        flying_riders.extend(
+            item_rivals
+                .iter()
+                .take(equipped_peers.len())
+                .enumerate()
+                .filter(|(i, _)| {
+                    custom
+                        .get(*i)
+                        .map_or(flying.is_some(), |v| v.flying.is_some())
+                })
+                .map(|(_, r)| FlyingRider {
                     actor: r.actor,
                     slot: r.slot,
                     hits: Vec::new(),
-                }
-            }));
-        }
+                }),
+        );
+        let peer_pets = custom
+            .into_iter()
+            .filter_map(|v| v.pet.map(|p| p.presentation))
+            .collect::<Vec<_>>();
         let mut pet = pet.map(|pet| pet.presentation);
         if let Some(pet) = &mut pet {
-            for peer in equipped_peers {
-                pet.add_peer(peer.ground.ok_or("Missing room pet animation")?)
-                    .map_err(msg)?;
+            for ground in equipped_peers.into_iter().filter_map(|v| v.ground) {
+                pet.add_peer(ground).map_err(msg)?;
             }
         }
         Ok(Self {
@@ -1945,8 +2056,9 @@ impl WorldScene {
             receipt: None,
             ghost: world_ghost,
             has_opening_particle: opening.is_some(),
-            flying_riders,
             pet,
+            peer_pets,
+            flying_riders,
             hud,
         })
     }
@@ -2077,7 +2189,7 @@ impl WorldScene {
             },
             (new_record, best_ms),
         )?;
-        if let Some(pet) = &mut self.pet {
+        for pet in self.pet.iter_mut().chain(&mut self.peer_pets) {
             pet.prepare(frame.pet_clock(obs.revision.generation, obs.countdown_step))?;
         }
         for rider in &self.flying_riders {
@@ -2355,6 +2467,7 @@ impl WorldScene {
         };
         let pets_before = self.diagnostics.then(|| pet_count(renderer)).flatten();
         self.pet.take();
+        self.peer_pets.clear();
         let portrait = self.hud.classic_rider_view();
         self.hud.dispose(renderer);
         self.insets.dispose(renderer);

@@ -50,8 +50,9 @@ fn room_flying_pets_follow_grid_targets_across_device_restore() -> Result<(), St
     let mut gpu =
         pollster::block_on(BevyRenderer::offscreen(SIZE, true)).map_err(|e| e.to_string())?;
     for (ordinary, flying) in [(Some(87), Some(1)), (Some(87), None), (None, Some(1))] {
-        gpu = check_pets(gpu, ordinary, flying)?;
+        gpu = check_pets(gpu, ordinary, flying, false)?;
     }
+    check_pets(gpu, Some(87), Some(1), true)?;
     Ok(())
 }
 
@@ -61,6 +62,7 @@ fn check_pets(
     mut gpu: BevyRenderer,
     ordinary: Option<u16>,
     flying: Option<u16>,
+    mixed: bool,
 ) -> Result<BevyRenderer, String> {
     let data = PathBuf::from(std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap());
     let (track, kart, character) = ("village_R01", "dragonSaberX", "bazzi");
@@ -70,15 +72,30 @@ fn check_pets(
         flying_pet_id: flying.map(EquipmentItem::Id),
         ..Default::default()
     };
-    let mut prepared = PreparedRace::load_with_equipment(
-        &data,
-        track,
-        kart,
-        character,
-        options.clone(),
-        Region::Cn,
-        Some(equipment.clone()),
-    )?;
+    let first = RaceEquipmentSelection {
+        pet_id: Some(EquipmentItem::Id(178)),
+        ..Default::default()
+    };
+    let rider = |slot| {
+        if mixed && slot == 0 {
+            ("waveX", "brodi", &first)
+        } else {
+            (kart, character, &equipment)
+        }
+    };
+    let prepared_for = |slot| {
+        let (k, c, e) = rider(slot);
+        PreparedRace::load_with_equipment(
+            &data,
+            track,
+            k,
+            c,
+            options.clone(),
+            Region::Cn,
+            Some(e.clone()),
+        )
+    };
+    let mut prepared = prepared_for(0)?;
     let race_id = RaceId(42);
     let roster = Roster::new(
         race_id,
@@ -90,7 +107,7 @@ fn check_pets(
             })
             .collect(),
     )?;
-    let mut grid = prepared.authority(
+    let mut grid = prepared.authority_with_peers(
         roster,
         Policy {
             ahead: 2,
@@ -102,6 +119,7 @@ fn check_pets(
             first_finish_steps: None,
             finish_steps: 100,
         },
+        mixed.then(|| prepared_for(1)).into_iter(),
     )?;
     // The second driver leads. The first collects a rocket and fires at step 284.
     grid.enable_items(88, BOXES.to_vec())?;
@@ -163,6 +181,8 @@ fn check_pets(
     }
     let size = SIZE;
     for seat in [Some(1), Some(0), None] {
+        let focus = seat.unwrap_or(0);
+        let (kart, character, equipment) = rider(focus);
         let (mut pack, _) = RacePack::discover_for_race(
             &data,
             Region::Cn,
@@ -181,13 +201,14 @@ fn check_pets(
             None,
             &mut |_| {},
         )?;
-        race.follow_field(
+        race.follow_field_with_peers(
             2,
             seat,
             Feed {
                 manifest: manifest.clone(),
                 updates: updates.clone().into_iter(),
             },
+            mixed.then(|| prepared_for(1 - focus)).into_iter(),
         )?;
         let client = race.legacy_mut()?.pack.take_client()?;
         let mut app = Desktop::new(
@@ -262,7 +283,7 @@ fn check_pets(
                         }
                         assert!((pet[10] - driver.position[0]).abs() < 1.5);
                     }
-                    if flying.is_none() {
+                    if flying.is_none() || (mixed && slot == 0) {
                         assert!(pose.is_empty());
                         continue;
                     }
@@ -287,10 +308,14 @@ fn check_pets(
                         Some(_) => "attacker",
                         None => "watch",
                     };
-                    let prefix = match (ordinary, flying) {
-                        (Some(_), Some(_)) => "mixed-",
-                        (Some(_), None) => "ordinary-",
-                        _ => "",
+                    let prefix = if mixed {
+                        "seats-"
+                    } else {
+                        match (ordinary, flying) {
+                            (Some(_), Some(_)) => "mixed-",
+                            (Some(_), None) => "ordinary-",
+                            _ => "",
+                        }
                     };
                     scene
                         .save_png(
@@ -304,7 +329,7 @@ fn check_pets(
         if ordinary.is_some() {
             assert_eq!(jumps.len(), 1);
             assert!((46..=99).contains(&jumps[0].0));
-            assert_eq!(jumps[0].1, 2);
+            assert_eq!(jumps[0].1, if mixed { 1 } else { 2 });
         } else {
             assert!(jumps.is_empty());
         }

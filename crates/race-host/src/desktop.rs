@@ -900,13 +900,19 @@ impl Desktop {
             let race = self.race.as_mut().unwrap();
             if let Some(feed) = &mut race.feed {
                 if let Some(boxes) = &feed.boxes {
-                    let mut items = crate::story::items::RaceItems::field_for_kart(
+                    // Display-only resources use focus first for opening cues, icons and goggles.
+                    let kart = race
+                        .loadout
+                        .kart_item_id
+                        .ok_or("missing kart item identity")?;
+                    let mut karts = vec![kart; feed.count];
+                    for (dst, peer) in karts[1..].iter_mut().zip(&feed.peers) {
+                        *dst = peer.kart.ok_or("missing peer kart identity")?;
+                    }
+                    let mut items = crate::story::items::RaceItems::field_for_grid(
                         client,
                         &race.ids[0],
-                        race.loadout
-                            .kart_item_id
-                            .ok_or("missing kart item identity")?,
-                        feed.count,
+                        karts,
                         boxes,
                         feed.item_teams,
                         crate::story::items::Purpose::Display,
@@ -927,6 +933,7 @@ impl Desktop {
                 self.screenshot.is_some(),
                 ghost_playback,
                 (extra.len(), primary_slot, race.feed.is_some()),
+                race.feed.as_ref().map_or(&[], |f| f.peers.as_slice()),
                 race.story.as_ref(),
                 race.feed.as_ref().and_then(|f| f.items.as_ref()),
                 &track_textures,

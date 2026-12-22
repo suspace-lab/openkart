@@ -28,7 +28,7 @@ mod browser;
 #[cfg(not(target_arch = "wasm32"))]
 mod desktop_api;
 #[cfg(feature = "desktop")]
-pub use desktop_api::{display_camera, ReplayDriver};
+pub use desktop_api::{display_camera, GridOpponent, ReplayDriver};
 #[cfg(not(target_arch = "wasm32"))]
 #[cfg(all(feature = "desktop", feature = "test-fixtures"))]
 pub use desktop_api::{driver_assembly_snapshot, driver_vehicle_snapshot};

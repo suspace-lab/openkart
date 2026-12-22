@@ -10,11 +10,12 @@ use openkart_runtime::{
 };
 use std::path::Path;
 
-pub(super) fn configure(args: &mut RunArgs) -> Result<room::Rules, String> {
+pub(super) fn configure(args: &mut RunArgs) -> Result<(room::Rules, room::Rules), String> {
     let rules = room::Rules::load(args.rules.as_deref())?;
+    let focus = rules.display_rider(args.invite.as_deref().ok_or("missing invitation")?)?;
     args.region = Some(room::REGION);
-    args.kart = Some(rules.kart().into());
-    args.character = Some(rules.character().into());
+    args.kart = Some(focus.kart().into());
+    args.character = Some(focus.character().into());
     args.laps = Some(room::LAPS);
     args.mode = Some("time-attack".into());
     args.speed = Some("standard".into());
@@ -22,7 +23,7 @@ pub(super) fn configure(args: &mut RunArgs) -> Result<room::Rules, String> {
     args.records = Some(super::RecordMode::Off);
     args.no_loadout_defaults = true;
     args.no_profile = true;
-    Ok(rules)
+    Ok((rules, focus))
 }
 
 struct Connection(NativeClient);
@@ -40,10 +41,15 @@ pub(super) fn attach(
         data,
         args.invite.as_deref().ok_or("missing invitation")?,
         args.pin.as_deref().ok_or("missing server fingerprint")?,
-        rules,
+        rules.clone(),
     )?;
     let slot = client.seat().checked_sub(1).map(usize::from);
-    race.follow_field(client.count().into(), slot, Connection(client))
+    race.follow_field_with_peers(
+        client.count().into(),
+        slot,
+        Connection(client),
+        rules.other_drivers(data, track, slot.unwrap_or(0)),
+    )
 }
 
 impl RaceFeed for Connection {

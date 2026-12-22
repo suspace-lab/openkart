@@ -61,7 +61,19 @@ pub struct ItemRules {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct PeerRules {
+    pub kart: String,
+    pub source: RuleSource,
+    pub era: Era,
+    pub vehicle: [u8; 32],
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct MatchRules {
+    /// Ordered seats after the primary. Shared grids retain their original wire bytes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub peers: Vec<PeerRules>,
     pub physics: u16,
     pub mode: RaceMode,
     pub speed: SpeedGrade,
@@ -113,6 +125,7 @@ impl MatchRules {
             }
         };
         Self {
+            peers: vec![],
             physics: PHYSICS_REVISION,
             mode: race.mode,
             speed: race.speed,
@@ -142,7 +155,7 @@ impl MatchRules {
         self
     }
 
-    /// Compact UTF-8 JSON in declaration order. No maps, floats or skipped
+    /// Compact UTF-8 JSON in declaration order. No maps or floating-point
     /// fields. Hash the entire typed value, never the peer's original bytes.
     pub fn digest(&self) -> [u8; 32] {
         Sha256::new()
@@ -184,6 +197,7 @@ impl MatchRules {
 #[cfg(test)]
 pub(crate) fn sample(policy: Policy) -> MatchRules {
     MatchRules {
+        peers: vec![],
         physics: PHYSICS_REVISION,
         mode: RaceMode::TimeAttack,
         speed: SpeedGrade::Standard,

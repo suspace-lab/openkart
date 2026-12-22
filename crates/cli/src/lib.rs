@@ -901,7 +901,7 @@ fn launch_race(
     }
     let config_path = active_config_path(config_flag)?;
     let mut resolved = ResolvedConfig::load(&config_path)?;
-    let profile = if let Some(rules) = &room_rules {
+    let profile = if let Some((_, rules)) = &room_rules {
         // Only the room supplies equipment. Keep local profiles and stored
         // loadouts out of both the renderer and the network worker.
         resolved.loadout = None;
@@ -1094,7 +1094,7 @@ fn launch_race(
             if args.local_player {
                 race.add_local_driver(openkart_runtime::ControlBindings::numeric_keypad())?;
             }
-            if let Some(rules) = room_rules {
+            if let Some((rules, _)) = room_rules {
                 room::attach(&mut race, &args, &client, &share.track, rules)?;
             } else if args.story.is_none() {
                 race.set_share_command(share.command()?);

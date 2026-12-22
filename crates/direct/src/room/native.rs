@@ -47,7 +47,8 @@ impl Connection {
         rules: Rules,
     ) -> Outcome<Self> {
         let invite: Invite = serde_json::from_slice(&std::fs::read(file)?)?;
-        if !(2..=8).contains(&invite.count) || invite.seat > invite.count {
+        rules.validate_grid(invite.count)?;
+        if invite.seat > invite.count {
             return Err("invalid room roster".into());
         }
         if transport::fingerprint(&invite.cert) != pin {

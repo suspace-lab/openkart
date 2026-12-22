@@ -9,6 +9,7 @@ pub use course::SharedCourse;
 #[cfg(any(test, feature = "test-fixtures"))]
 pub use native_kernel::LegacyKernel;
 pub use native_kernel::{fork_vehicle, release_vehicle, Kernel, KernelParams, VehicleBinding};
+pub(crate) use native_kernel::{vehicle_seed, VehicleSeed};
 mod practice;
 pub use practice::{
     capture_practice, restore_practice, validate_practice, GridPhysics, PracticeCheckpoint,

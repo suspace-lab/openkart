@@ -48,7 +48,16 @@ impl OpeningCue {
     }
 }
 
+pub(crate) struct PeerVisual {
+    pub assets: crate::VisualAssets,
+    pub pet: Option<crate::host::race_equipment::RacePetModel>,
+    pub flying: Option<crate::host::race_equipment::RacePetModel>,
+    pub kart: Option<u16>,
+    selection: crate::match_rules::MatchRules,
+}
+
 pub(crate) struct Subscription {
+    pub peers: Vec<PeerVisual>,
     pub opening_cue: OpeningCue,
     source: Box<dyn RaceFeed>,
     track: String,
@@ -74,6 +83,17 @@ impl Race {
         slot: Option<usize>,
         source: impl RaceFeed + 'static,
     ) -> Result<(), String> {
+        self.follow_field_with_peers(count, slot, source, std::iter::empty())
+    }
+
+    /// Peer models follow the same order as projected frames (focus omitted).
+    pub fn follow_field_with_peers(
+        &mut self,
+        count: usize,
+        slot: Option<usize>,
+        source: impl RaceFeed + 'static,
+        peers: impl Iterator<Item = Result<crate::PreparedRace, String>>,
+    ) -> Result<(), String> {
         self.legacy()?;
         if !(1..=8).contains(&count)
             || slot.is_some_and(|i| i >= count)
@@ -88,6 +108,37 @@ impl Race {
                 "Expected a fresh field with valid seats and local records disabled".into(),
             );
         }
+        let mut visuals = Vec::new();
+        for peer in peers {
+            let mut race = peer?.0;
+            if race.ids[0] != self.ids[0] || visuals.len() >= count - 1 {
+                return Err("Invalid display peer".into());
+            }
+            let selection = crate::match_rules::MatchRules::solo(&race);
+            let mut assets = race
+                .legacy_mut()?
+                .visuals
+                .take()
+                .ok_or("Missing peer models")?;
+            // Keep only one copy of the course graph for device recreation.
+            if let Some(focus) = self.legacy()?.visuals.as_ref() {
+                assets.track.graph = focus.track.graph.clone();
+            }
+            let (pet, flying) = race
+                .equipment
+                .map(|e| (e.pet, e.flying_pet))
+                .unwrap_or_default();
+            visuals.push(PeerVisual {
+                assets,
+                pet,
+                flying,
+                kart: race.loadout.kart_item_id,
+                selection,
+            });
+        }
+        if !visuals.is_empty() && visuals.len() + 1 != count {
+            return Err("Incomplete display grid".into());
+        }
         self.refresh_best = false;
         self.origin.input_source = if slot.is_some() {
             "network"
@@ -95,6 +146,7 @@ impl Race {
             "spectator"
         };
         self.feed = Some(Subscription {
+            peers: visuals,
             opening_cue: OpeningCue::default(),
             track: self.ids[0].clone(),
             selection: crate::match_rules::MatchRules::solo(self),
@@ -184,7 +236,22 @@ impl Subscription {
                 .items
                 .as_ref()
                 .map(|media| crate::items::layout_digest(media.cubes.iter().map(|cube| cube.pos)));
-            manifest.validate_presentation(&self.track, &self.selection, layout)?;
+            if self.peers.len() != manifest.rules.peers.len() {
+                return Err("Display roster differs from admission".into());
+            }
+            let mut ordered = self.peers.iter().map(|p| &p.selection).collect::<Vec<_>>();
+            // A shared loadout has one selection regardless of camera seat.
+            ordered.insert(if ordered.is_empty() { 0 } else { focus }, &self.selection);
+            let mut selection = ordered[0].clone();
+            for (row, admitted) in ordered[1..].iter().zip(&manifest.rules.peers) {
+                selection.peers.push(crate::match_rules::PeerRules {
+                    kart: row.kart.clone(),
+                    source: row.source.clone(),
+                    era: row.era,
+                    vehicle: admitted.vehicle,
+                });
+            }
+            manifest.validate_presentation(&self.track, &selection, layout)?;
             self.admitted = Some(manifest.clone());
         }
         let team = manifest
