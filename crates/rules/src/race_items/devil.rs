@@ -34,7 +34,16 @@ impl ItemState {
         self.signal_at(item, "use", owner, owner, self.now, Some(id));
         self.casts.push(launch.clone());
         for (target, other) in field.iter().enumerate() {
-            if car.opponent(other) {
+            // Team Angel filters recipients before Preaffect. Other forms
+            // of immunity share the generic deadline but do not block Devil.
+            let protected = car.team.is_some()
+                && self.casts.iter().any(|c| {
+                    c.target == target
+                        && c.name == Item::Angel.name()
+                        && c.impact <= self.now
+                        && self.now < c.end
+                });
+            if car.opponent(other) && !protected {
                 self.signal_at(item, "pre", owner, target, self.now, Some(id));
                 self.casts.push(Cast {
                     target,
@@ -66,7 +75,11 @@ impl ItemState {
         let bonus = bank.bonuses.get(&bank.karts[j]);
         let chance = roll(&mut self.rng, 100);
         let d = &bank.defs[&c.name];
-        let (phase, outcome, life) = if bonus.is_some_and(|b| b.applies("devil", chance)) {
+        let resisted = bonus.is_some_and(|b| b.applies("devil", chance))
+            || bank.gear[j]
+                .pet_devil
+                .is_some_and(|p| roll(&mut self.rng, 100) < p);
+        let (phase, outcome, life) = if resisted {
             ("escape", Outcome::Blocked, d.life("escape"))
         } else if self.cars[j].special_shield_until > self.step {
             ("special", Outcome::Blocked, d.life("special"))
@@ -197,6 +210,64 @@ mod tests {
             let hits = tick(&mut game, &bank, &field, now);
             assert_eq!(hits.len(), if now < 4000 { 2 } else { 0 });
             assert!(game.casts.iter().all(|c| (c.impact, c.end) == (1000, 4000)));
+        }
+    }
+
+    #[test]
+    fn pet_roll_is_independent_and_skipped_after_kart_success() {
+        for item in [Item::Devil, Item::NewDevil] {
+            let (mut game, mut bank, field) = setup(item);
+            bank.gear[2].pet_devil = Some(100);
+            bank.gear[3].pet_devil = Some(0);
+            bank.bonuses
+                .entry(3)
+                .or_default()
+                .chance
+                .insert("devil".into(), 100);
+            tick(&mut game, &bank, &field, 0);
+            let mut expected = game.rng;
+            for _ in 0..3 {
+                roll(&mut expected, 100);
+            }
+            assert!(tick(&mut game, &bank, &field, 1000).is_empty());
+            assert!(game.casts.iter().all(|c| c.phase == "escape"));
+            assert_eq!(game.rng, expected);
+        }
+    }
+
+    #[test]
+    fn angel_filters_team_targets_only_during_affect() {
+        for item in [Item::Devil, Item::NewDevil] {
+            for (at, team, protected) in [
+                (499, true, false),
+                (500, true, true),
+                (500, false, false),
+                (4500, true, false),
+            ] {
+                let (mut game, mut bank, mut field) = setup(item);
+                bank.defs.insert(
+                    "angel".into(),
+                    Definition {
+                        use_ms: 500,
+                        affect_ms: 4000,
+                        ..Default::default()
+                    },
+                );
+                field[0].pressed = false;
+                field[2].pressed = true;
+                game.cars[2].slot = Some(Item::Angel);
+                tick(&mut game, &bank, &field, 0);
+                field[2].pressed = false;
+                field[0].pressed = true;
+                if !team {
+                    field[0].team = None;
+                }
+                tick(&mut game, &bank, &field, at);
+                assert_eq!(
+                    game.casts.iter().any(|c| c.target == 2 && c.phase == "pre"),
+                    !protected
+                );
+            }
         }
     }
 

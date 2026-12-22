@@ -129,6 +129,9 @@ pub struct Cast {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
 pub struct Accessories {
     pub headband: u32,
+    /// An equipped ordinary pet gets a separate draw after the kart fails.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pet_devil: Option<u32>,
     pub lucci_ufo: u32,
     pub lucci_mine: u32,
     pub lucci_force_zone: u32,

@@ -25,6 +25,7 @@ impl Rider {
             character: id,
             gear: Accessories {
                 headband: 0,
+                pet_devil: None,
                 lucci_ufo: chance("lucciUfo")?,
                 lucci_mine: chance("lucciMine")?,
                 lucci_force_zone: chance("lucciForceZone")?,
@@ -34,6 +35,13 @@ impl Rider {
     }
     pub(crate) fn equip(&mut self, item: &EquipmentRow<'_>) -> Result<(), String> {
         match item.tag {
+            "pet" => {
+                self.gear.pet_devil = Some(match item.row.attr("devil") {
+                    None => 0,
+                    Some(raw) => probability(raw)
+                        .ok_or_else(|| format!("invalid pet defense for {}", item.id))?,
+                });
+            }
             "headBand" => {
                 self.gear.headband = item
                     .row
@@ -154,9 +162,11 @@ mod tests {
             row("character",&[("id","4"),("name","pilot"),("lucciUfo","25")]),
             row("headBand",&[("id","5"),("name","band"),("probability","50")]),
             row("balloon",&[("id","6"),("name","orb"),("prob","100"),("effect","1")]),
+            row("pet",&[("id","7"),("name","buddy")]),
         ]});
-        let local = json!({"children":[row("headBand",&[("id","5"),("probability","100")])]});
+        let local = json!({"children":[row("pet",&[("id","7"),("devil","85,100")]),row("headBand",&[("id","5"),("probability","100")])]});
         let selection = RaceEquipmentSelection {
+            pet_id: Some(EquipmentItem::Id(7)),
             head_band_id: Some(EquipmentItem::Id(5)),
             balloon_id: Some(EquipmentItem::Id(6)),
             ..Default::default()
@@ -167,6 +177,7 @@ mod tests {
                 Ok(models && path.starts_with("stuff/"))
             })?;
             assert_eq!(mounts.len(), if models { 2 } else { 0 });
+            assert_eq!(rider.gear.pet_devil, Some(85));
             assert_eq!(rider.gear.headband, 100);
             assert_eq!(rider.gear.lucci_ufo, 25);
             assert_eq!(rider.balloon, Some((100, 1)));
@@ -263,6 +274,8 @@ mod tests {
             crate::RaceOptions::new(mission.laps),
             Some(crate::RaceEquipmentSelection {
                 head_band_id: Some(crate::EquipmentItem::Id(55)),
+                kart_item_id: Some(19),
+                pet_id: Some(crate::EquipmentItem::Id(87)),
                 ..Default::default()
             }),
             None,
@@ -275,6 +288,7 @@ mod tests {
             Accessories {
                 headband: 100,
                 lucci_ufo: 100,
+                pet_devil: Some(100),
                 ..Default::default()
             }
         );
