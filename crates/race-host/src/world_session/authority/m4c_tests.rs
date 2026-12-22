@@ -717,6 +717,8 @@ fn ice_banana_in_mixed_rooms() -> Result<(), String> {
         ("ice_I01", "rudolf1", Outcome::Blocked),
         ("ice_I01", "waveX", Outcome::Hit),
         ("village_R01", "rudolf1", Outcome::Hit),
+        ("ice_I01", "rabbit2", Outcome::Blocked),
+        ("village_R01", "rabbit2", Outcome::Blocked),
     ] {
         let load = |id: &str| {
             PreparedRace::load(
