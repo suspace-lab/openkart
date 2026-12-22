@@ -3,9 +3,10 @@
 OpenKart is a Cargo workspace with 16 crates that separate archive
 decoding, resource parsing, simulation, game rules, replay, native UI, GPU
 rendering, runtime orchestration, and the command-line front end. Every crate is
-Rust; there is no browser engine, script runtime, or web server. The dependency
-direction is deliberately one-way so pure compute layers stay testable without a
-window, GPU, or external game assets.
+Rust; the native application does not embed a browser engine, script runtime, or
+web server. `race-engine` also contains experimental wasm Canvas, WebGL, and
+Web GPU backend branches. The dependency direction is deliberately one-way so
+pure compute layers stay testable without a window, GPU, or external game assets.
 
 ## Workspace layering
 
@@ -41,7 +42,7 @@ archive      -> (none)
 | `crates/native-ui` | `openkart-native-ui` | Native UI tree, layout solver, text layout, CSS color parsing, quad encoding, authored bitmap-font rasterization, widget bindings, paint compute, dialog/dialect presentation. | `bevy_ecs`, `serde`, `serde_json` |
 | `crates/race-hud` | `openkart-race-hud` | Race HUD layout, gauges, item slots and minimap. | `openkart-native-ui` |
 | `crates/simulation` | `openkart-simulation` | Fixed-step kart dynamics (2 ms substeps), road/collision queries, driving camera, scene math, practice/infinite-drift state. | `bevy_ecs` (optional), `serde_json` (optional) |
-| `crates/rules` | `openkart-rules` | Pure compute race-rule, item-authority, special-slot, ability, AI, ghost, and lesson modules (note: the native runtime currently enables `time-attack` and `infinite-boost` and rejects team/item/speed-solo/bokbulbok modes as unimplemented). | `openkart-replay`, `openkart-resources`, `openkart-simulation`, `bevy_ecs` |
+| `crates/rules` | `openkart-rules` | Pure compute race-rule, item-authority, special-slot, ability, AI, ghost, and lesson modules (the standard CLI race selector enables `time-attack` and `infinite-boost` and rejects team/item/speed-solo/bokbulbok modes as unimplemented; story and direct-room item flows are separate). | `openkart-replay`, `openkart-resources`, `openkart-simulation`, `bevy_ecs` |
 | `crates/replay` | `openkart-replay` | KSV replay decoding, ghost trajectories, timelines, scale handling, and presentation sampling. | `openkart-archive`, `openkart-resources`, `openkart-simulation` |
 | `crates/race-core` | `openkart-race-core` | Frame validation, delivery, resource registry and CPU scene compilation. | ECS, resources, rules, simulation |
 | `crates/race-engine` | `openkart-race-engine` | Race world, lifecycle, animation callbacks and headless driver. Desktop adds Bevy rendering, actor preparation, capture and recovery. | Race core, Bevy, optional wgpu |
@@ -133,10 +134,13 @@ Both paths return a Summary. Training enters through PreparedRace and
 RolloutSession without invoking the CLI.
 
 
-- **Discovery is always live.** No asset IDs or localized names are stored in
-  the repository. `Catalog::load` scans the local pack and reads localized
-  string/item tables from that same pack when present; otherwise names fall back
-  to IDs.
+- **Discovery reads the local pack.** There is no bundled complete static asset
+  catalog. For a confirmed exact P3563 track, kart, and character ID triple,
+  `RacePack::discover_for_race` uses an on-demand shortcut that still queries
+  the mounted pack. If the triple is unconfirmed, malformed, ambiguous, or
+  missing, discovery falls back to the full catalog scan. Localized string and
+  item tables are read from that same pack when present; otherwise names fall
+  back to IDs.
 - **Laps come from the track asset.** `Race::load` receives an optional CLI
   override; otherwise the lap count is taken from the track data (fallback `3`).
 - **Headless and desktop share one simulation.** Headless mode advances
@@ -160,7 +164,8 @@ continuous render clock for animation interpolation. The desktop presents the fi
 results for five seconds after the first finish frame. Escape, Enter, or Space
 dismisses the presentation earlier.
 
-The native runtime currently supports `time-attack` and `infinite-boost` modes,
+The standard CLI race selector currently supports `time-attack` and
+`infinite-boost` modes,
 `--ghost off`, `--ghost best` (local best store under
 `~/.openkart/ghosts/<pack-layout>/<track>/<speed>/<laps>/<mode>/best.ksv`, overridable with
 `--records-dir` or `OPENKART_GHOST_DIR`), explicit `--ghost <PATH.ksv>` playback,
@@ -168,7 +173,9 @@ The native runtime currently supports `time-attack` and `infinite-boost` modes,
 with luma edges, analytic crossing-edge coverage, and dominant-axis blending), and
 native desktop audio configured through `audio.*`. Unimplemented features
 (`speed-solo`, `speed-team`, `item-solo`, `item-team`, bokbulbok/item rules) are
-explicitly rejected at configuration and launch time.
+explicitly rejected by that selector at configuration and launch time. Story
+and direct rooms have separate item-rule paths, so this list does not describe
+their mode support.
 
 Race bootstrap passes the resolved vehicle's collision balances and supported
 draft parameters to the native driving owners. The legacy Web kart-pair
@@ -192,8 +199,10 @@ Determinism is treated as an invariant rather than an implementation detail:
 
 ## Native wgpu rendering pipeline
 
-OpenKart renders directly through Bevy 0.17.3 and wgpu 26.0.1. There is no
-canvas, browser compositor, or JavaScript bridge in the pipeline.
+The native desktop pipeline renders directly through Bevy 0.17.3 and wgpu
+26.0.1. It has no canvas, browser compositor, or JavaScript bridge. Experimental
+wasm Canvas, WebGL, and Web GPU branches also exist in `race-engine`; they are not
+part of this native desktop pipeline.
 
 ### Device and surface bootstrap
 
