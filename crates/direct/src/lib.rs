@@ -431,7 +431,7 @@ impl NetworkSnapshot {
     pub fn capture(a: &Authority, seats: &[Seat], index: usize, cursor: u64, full: bool) -> Self {
         let world = requires_baselines(a.manifest()).then(|| World::capture(a));
         let cars = Self::cars(a, seats);
-        Self::for_owner(a, &seats[index], index, cursor, full, cars, world)
+        Self::for_owner(a, Some(&seats[index]), index, cursor, full, cars, world)
     }
 
     fn cars(a: &Authority, seats: &[Seat]) -> Vec<Remote> {
@@ -451,31 +451,41 @@ impl NetworkSnapshot {
 
     fn for_owner(
         a: &Authority,
-        row: &Seat,
+        row: Option<&Seat>,
         index: usize,
         cursor: u64,
         full: bool,
-        cars: Vec<Remote>,
+        mut cars: Vec<Remote>,
         world: Option<World>,
     ) -> Self {
-        let from = if world.is_some() {
-            row.tape.len()
-        } else if full {
-            0
+        // Spectators see the leading grid slot as a camera target only.
+        // Never copy that driver's input tape or acknowledgements to them.
+        let (owner, held, history) = if let Some(row) = row {
+            let from = if world.is_some() {
+                row.tape.len()
+            } else if full {
+                0
+            } else {
+                row.tape.len().saturating_sub(18)
+            };
+            (row.id.0, row.held, row.tape[from..].to_vec())
         } else {
-            row.tape.len().saturating_sub(18)
+            for car in &mut cars {
+                car.2 = 0;
+            }
+            (0, 0, Vec::new())
         };
         Self {
             frames: vec![],
             world,
             ahead: None,
-            owner: row.id.0,
+            owner,
             end: a.steps(),
             cursor,
             cars,
             state: State::from(&a.frames()[index]),
-            held: row.held,
-            history: row.tape[from..].to_vec(),
+            held,
+            history,
         }
     }
 }

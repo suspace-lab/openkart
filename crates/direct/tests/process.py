@@ -83,7 +83,9 @@ try:
         reject("old", race=initial["race"] ^ 1)
         assert client(1, "pin", cert="0" * 64).wait(15) != 0
         assert client(1, "track", course="village_R02").wait(15) != 0
-        assert "manifest rejected" in (root / "server").read_text()
+        assert "incompatible track" in (root / "track").read_text()
+        for name in ("wrong", "cross", "old"):
+            assert "Invalid invitation or agreement" in (root / name).read_text()
         if extended:
             # Same track, kart and seed. A rider disagreement still prevents admission.
             rules.write_text(json.dumps(dict(config, rider={"kart": "dragonSaberX"})))
@@ -152,20 +154,25 @@ try:
             subprocess.run([*verify, damaged, data], check=False, capture_output=True).returncode
             != 0
         )
-        for field in ("agreement", "steps"):
+        for field, reason in [
+            ("agreement", b"incompatible vehicle"),
+            ("rules", b"rules.laps"),
+            ("steps", b"divergence at step 0"),
+        ]:
             record = json.loads(raw.split(b"\n", 1)[1])
             if field == "agreement":
                 record["agreement"]["vehicle"][0] ^= 1
+            elif field == "rules":
+                agreement = record["agreement"]
+                agreement["rules"]["laps"] += 1
+                encoded = json.dumps(agreement["rules"], ensure_ascii=False, separators=(",", ":")).encode()
+                agreement["rules_digest"] = list(hashlib.sha256(b"openkart.match/1\0" + encoded).digest())
             else:
                 record["steps"][0]["digest"] = "wrong"
             body = json.dumps(record, separators=(",", ":")).encode()
             damaged.write_bytes(hashlib.sha256(body).hexdigest().encode() + b"\n" + body)
             rejected = subprocess.run([*verify, damaged, data], check=False, capture_output=True)
-            assert (
-                rejected.returncode
-                and (b"incompatible vehicle" if field == "agreement" else b"divergence at step 0")
-                in rejected.stderr
-            )
+            assert rejected.returncode and reason in rejected.stderr, rejected.stderr
     journal = room / "results.wal"
     pending = root / "pending.wal"
     pending.write_bytes(journal.read_bytes().splitlines(keepends=True)[0])
@@ -201,7 +208,14 @@ try:
             # Connection-specific first step may fall between periodic frames.
             common = live.keys() & frames.keys()
             assert len(common) > 20 and finish["steps"] in common
-            assert all(live[i] == frames[i] for i in common)
+            if name == "watch-again":
+                # No input acknowledgements on spectator links. Every other field must match.
+                for i in common:
+                    cars, world = live[i].split(" world=")
+                    public, count = re.subn(r"\], \d+, (true|false)\)", r"], 0, \1)", cars)
+                    assert count == n and frames[i] == f"{public} world={world}"
+            else:
+                assert all(live[i] == frames[i] for i in common)
         assert any('"flights":[[' in frame for frame in live.values())
         events = [
             json.loads(line[6:])

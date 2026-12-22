@@ -171,20 +171,47 @@ to logs, checkpoints, load acknowledgments, recordings and settlement.
 For another client, serialize the entire typed `rules` object in declaration
 order as compact UTF-8 JSON. Use decimal integers, explicit nulls for
 disabled features, and arrays of 32 unsigned bytes for digests. Team IDs
-follow sorted grid slots. The item block binds the seed and a digest of
-resolved placements, parameters, tables and motion. Advance the relevant
+follow sorted grid slots. Each team uses the same rank-to-points array.
+Legacy equipment includes the resolved pet ID. Advance the relevant
 component revision when changing algorithm behavior without changing data.
 Package versions, UI, sound and rendering options are outside the rules.
 
 Compute `rules_digest = SHA256("openkart.match/1\0" || JSON(rules))` with
 one trailing zero byte in the prefix. The [test vector](../crates/direct/src/agreement_tests.rs)
 has digest `0c76a92e489f3cbc18e40f329bbc4e0f9b83eb6abbf71e6533cff2436b2f98a6`.
+Keep IDs as unsigned 64-bit integers throughout parsing and encoding.
+The Python round trip uses race ID 9007199254740993 and participant ID
+18446744073709551615. A JSON parser that converts numbers to binary64
+will lose precision. Race and participant IDs are outside the rules digest.
+
+For item races, concatenate the following bytes in order. Each domain
+prefix includes one trailing zero. Nested SHA-256 values are 32 raw bytes.
+
+- `layout = SHA256("openkart.layout/1\0" || xyz...)` uses the resolved
+  boxes in index order. Encode each coordinate as little-endian binary64,
+  preserving signed zero.
+- `digest = SHA256("openkart.items/1\0" || layout || duration_ms || forward_accel || params || SHA256(tables))`.
+  The two binary64 values are the effective **item** launch settings in
+  little-endian order. `params` is compact JSON with integer values in field
+  order `capacity`, `boost_ms`, `animal_ms`.
+  `tables` is the exact UTF-8 output of
+  [rules_fingerprint](../crates/race-host/src/story/items.rs), including
+  draw, gear and motion data. Preserve the encoded float bytes.
+  The [local P3563 test](../crates/race-host/src/story/items/motion.rs)
+  recomputes both hashes in Python from the loaded data.
+
 Reconstruct typed fields before hashing. Compare the full agreement against
 local preparation, including roster, track, dynamic features, collision,
 checkpoints, vehicle and room deadlines. A matching digest alone cannot
-admit a client. Both drivers and spectators receive the mismatching field
-on rejection. Native feeds must expose the admitted manifest before
-delivering frames and preserve team assignments and item layout.
+admit a client. Only holders of valid seat or spectator credentials get
+field-level diagnostics. A malformed handshake or invalid invitation gets a
+generic rejection. A rejected agreement does not rotate the token.
+
+Native feeds expose the admitted manifest before delivering frames. The
+renderer checks the track, loadout, team assignments and resolved box
+coordinates. Solo input logs bind to a freshly prepared session even when
+empty. Open content supports local play and in-process authority checks.
+Direct QUIC rooms currently load P3563 data only.
 
 ### Implementation through M6
 
@@ -210,17 +237,19 @@ finish order, zero for DNF. Best rank then lower team ID break ties.
 
 M6 carries these rules through [direct rooms](../crates/direct/README.md),
 spectating and settlement recovery. Peers compare dynamic and contact flags,
-grid and team assignments, shared kart, character, headband and balloon,
-seed and ordered box digest. The standalone client uses v1
+grid and team assignments, shared kart, character, protective gear, pet,
+seed and ordered box digest. The standalone client uses version 2
 datagrams, prediction and replay for a default static individual race. Native
 windows request full ordered frames even in a default room. Use matching
 builds for native windows and for optional rules. In these cases drivers
 and spectators receive full
 ordered display baselines on the first step, every third step, on admission and
-at settlement. They include input acknowledgments, DNF flags, ranks, scores,
+at settlement. They include DNF flags, ranks, scores,
 contacts, inventories, cooldowns, protection, live item stages, flight transforms
-and recent sounds. Drivers also get
-held controls and route samples. Physical checkpoints stay on the host.
+and recent sounds. Drivers also get input acknowledgments, their own held
+controls and route samples. Drivers using grid prediction can receive the
+whole grid's accepted commands. Spectators receive no input tape, held mask,
+acknowledgments or prediction commands. Physical checkpoints stay on the host.
 Default extended bots replace display state from baselines.
 
 Gate, contact and item events precede each baseline in that order. IDs combine
@@ -234,7 +263,7 @@ Direct rooms publish `first_finish_steps` in the agreement. The authority
 processes gates before checking the deadline of 12,000 committed steps including
 countdown. With no winner it settles all drivers as DNF through the usual WAL
 path. A first finish on step 12,000 still opens the full 600-step window.
-Use matching client and host builds. Old WALs without this field remain readable.
+Use matching client and host builds. Read old WALs with the build that wrote them.
 
 By default, extended drivers send inputs every 16 ms between baselines,
 extrapolating at most two extra ticks. With interaction prediction enabled,

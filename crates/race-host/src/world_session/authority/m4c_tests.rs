@@ -152,7 +152,7 @@ fn m4c_team_scores() {
     for bad in [vec![1; 4], vec![0, 2, 2, 1], vec![1, 9, 1, 2], vec![1, 2]] {
         assert!(roster(4).with_teams(bad).is_err());
     }
-    let mut finishers: Vec<_> = (0..7)
+    let mut finishers: Vec<_> = (0..8)
         .map(|slot| GateEvent {
             id: slot as u64,
             slot,
@@ -175,6 +175,13 @@ fn m4c_team_scores() {
         (2, 14, 10)
     );
     let eight = roster(8).with_teams(vec![2, 1, 1, 2, 2, 1, 1, 2]).unwrap();
+    let individual = roster(8).with_teams((1..=8).collect()).unwrap();
+    let table = teams::standings(&individual, &finishers).unwrap();
+    assert_eq!(
+        table.iter().map(|s| s.points).collect::<Vec<_>>(),
+        [10, 8, 6, 5, 4, 3, 2, 1]
+    );
+    finishers.pop();
     let scores = teams::standings(&eight, &finishers).unwrap();
     assert_eq!(
         (scores[0].team_id, scores[0].points, scores[1].points),

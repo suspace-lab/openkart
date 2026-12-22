@@ -372,3 +372,130 @@ fn typed_rules_are_order_independent_and_survive_rematch() -> Result<(), String>
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "P3563"]
+fn item_launch_mismatch_blocks_both_peers_before_go() -> Result<(), String> {
+    let mut host = load("village_R01")?;
+    let mut peer = load("village_R01")?;
+    let boxes = vec![[20., 30., 40.], [50., 60., 70.]];
+    let mut a = host.authority(roster(2), POLICY, LIMITS)?;
+    let plain = a.manifest().clone();
+    a.enable_items(42, boxes.clone())?;
+    let agreed = a.manifest().clone();
+    a.begin_loading(0)?;
+    for field in 0..=2 {
+        let mut b = peer.authority(roster(2), POLICY, LIMITS)?;
+        let start = &mut b.world.item_source.as_mut().unwrap().start;
+        match field {
+            0 => start.duration_ms += 1.,
+            1 => start.forward_accel += 1.,
+            _ => (),
+        }
+        plain.validate(b.manifest())?;
+        b.enable_items(42, boxes.clone())?;
+        let other = b.manifest().clone();
+        b.begin_loading(0)?;
+        if field == 2 {
+            agreed.validate(&other)?;
+            assert!(a.loaded(1, RACE, ParticipantId(1), &other)?.is_none());
+            continue;
+        }
+        assert_eq!(agreed.vehicle, other.vehicle);
+        assert_ne!(agreed.rules.digest(), other.rules.digest());
+        for (authority, remote) in [(&mut a, &other), (&mut b, &agreed)] {
+            let error = authority
+                .loaded(1, RACE, ParticipantId(1), remote)
+                .unwrap_err();
+            assert!(error.contains("rules.items.digest"), "{error}");
+            assert_eq!(authority.steps(), 0);
+        }
+    }
+    let layout = |points: &[[f64; 3]]| Some(items::layout_digest(points.iter().copied()));
+    agreed.validate_presentation("village_R01", &plain.rules, layout(&boxes))?;
+    assert!(agreed
+        .validate_presentation("desert_I01", &plain.rules, layout(&boxes))
+        .is_err());
+    let mut changed = boxes.clone();
+    changed[0][1] += 0.125;
+    assert!(agreed
+        .validate_presentation("village_R01", &plain.rules, layout(&changed))
+        .is_err());
+    changed = boxes;
+    changed.reverse();
+    assert!(agreed
+        .validate_presentation("village_R01", &plain.rules, layout(&changed))
+        .is_err());
+    let mut wrong = plain.rules;
+    wrong.kart.push('x');
+    assert!(agreed
+        .validate_presentation(
+            "village_R01",
+            &wrong,
+            Some(agreed.rules.items.as_ref().unwrap().layout)
+        )
+        .is_err());
+    Ok(())
+}
+
+#[test]
+#[ignore = "P3563"]
+fn empty_log_requires_the_actual_track_and_rules() -> Result<(), String> {
+    let mut source = load("village_R01")?;
+    let mut session = source.session()?;
+    let header = source.input_header(roster(1), POLICY, "test".into())?;
+    session.bind_inputs(header.clone(), true)?;
+    let log = session.take_input_log().unwrap();
+    let mut destination = load("desert_I01")?.session()?;
+    assert!(log
+        .replay(&mut destination, &header)
+        .unwrap_err()
+        .contains("session resources"));
+    let mut different = header.clone();
+    different.rules.laps += 1;
+    let mut correct = source.session()?;
+    assert!(correct
+        .bind_inputs(different, true)
+        .unwrap_err()
+        .contains("rules.laps"));
+    log.replay(&mut correct, &header)?;
+    Ok(())
+}
+
+#[cfg(feature = "desktop")]
+#[test]
+#[ignore = "P3563"]
+fn display_resolves_course_markers_before_comparing_layout() -> Result<(), String> {
+    use crate::{
+        assets::Client,
+        story::items::{Purpose, RaceItems},
+        Region,
+    };
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    let mut client = Client::open_with_region(data.as_ref(), Region::Cn)?;
+    let mut prepared = load("desert_I01")?;
+    let mut a = prepared.authority(roster(2), POLICY, LIMITS)?;
+    a.enable_items(9, vec![])?;
+    let mut display = RaceItems::field_for_kart(
+        &mut client,
+        "desert_I01",
+        prepared.0.loadout.kart_item_id.unwrap(),
+        2,
+        &[],
+        false,
+        Purpose::Display,
+    )?
+    .media;
+    let check = |media: &crate::story::items::ItemMedia| {
+        let layout = items::layout_digest(media.cubes.iter().map(|cube| cube.pos));
+        a.manifest().validate_presentation(
+            &prepared.0.ids[0],
+            &MatchRules::solo(&prepared.0),
+            Some(layout),
+        )
+    };
+    check(&display)?;
+    display.cubes[0].pos[2] += 0.25;
+    assert!(check(&display).unwrap_err().contains("item layout"));
+    Ok(())
+}

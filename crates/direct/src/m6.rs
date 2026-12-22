@@ -328,7 +328,7 @@ fn faults(rtt: u32, loss: u32) -> Outcome<()> {
             let update = Broadcast::new(&a, &seats, cursor, World::capture(&a));
             for (i, (link, ..)) in peers.iter_mut().enumerate() {
                 if let Some((c, s)) = link {
-                    let mut snap = update.snapshot(&a, i, true, true);
+                    let mut snap = update.snapshot(&a, Some(i), true, true);
                     assert_eq!(snap, NetworkSnapshot::capture(&a, &seats, i, cursor, true));
                     let obs = a.observe(seats[i].id)?;
                     snap.ahead = Some(std::array::from_fn(|j| obs.ahead[j].map(|p| p[0])));

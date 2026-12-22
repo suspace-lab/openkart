@@ -38,6 +38,27 @@ impl Manifest {
             || self.rules.items.is_some()
             || self.rules.teams.is_some()
     }
+    /// A renderer independently loads the track, vehicle and pickup positions.
+    /// The feed owns the input policy and interaction simulation.
+    #[cfg(any(feature = "desktop", test))]
+    pub(crate) fn validate_presentation(
+        &self,
+        track: &str,
+        selection: &MatchRules,
+        layout: Option<[u8; 32]>,
+    ) -> Result<(), String> {
+        if self.track != track {
+            return Err("Presentation track differs from admitted track".into());
+        }
+        if self.rules.items.as_ref().map(|items| items.layout) != layout {
+            return Err("Presentation item layout differs from admitted layout".into());
+        }
+        let mut expected = selection.clone().with_grid(&self.roster, self.rules.policy);
+        expected.contact = self.rules.contact;
+        expected.items.clone_from(&self.rules.items);
+        self.rules.validate(&expected)
+    }
+
     pub fn validate(&self, other: &Self) -> Result<(), String> {
         if self == other {
             return Ok(());
@@ -49,9 +70,11 @@ impl Manifest {
                 }
             )+}
         }
-        compare!(track, dynamic, collision, checkpoints, vehicle);
+        compare!(track, dynamic);
+        // A lap override also affects route data. Report the actionable
+        // setting before the derived checkpoint or vehicle digest.
         self.rules.validate(&other.rules)?;
-        compare!(roster, limits);
+        compare!(collision, checkpoints, vehicle, roster, limits);
         Err("Incompatible race manifest".into())
     }
 }

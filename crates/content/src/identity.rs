@@ -42,6 +42,9 @@ impl DrivingProfile {
 }
 
 impl RaceInputs {
+    /// Fixed by the content-v1 rules table. Hosts must use the same grid tick.
+    pub const TICK_MS: u32 = 16;
+
     /// The host supplies the shared ordinary-road encoder output and grid clock.
     pub fn identity(&self, road: &[f64; 12], countdown_ms: u32) -> Result<RaceIdentity> {
         let c = &self.course;
@@ -71,7 +74,14 @@ impl RaceInputs {
         let version = f64::from(v.profile.revision());
         let rules = tables(
             "rules",
-            &[&[version, 16., 2., countdown_ms.into(), self.laps.into(), 4.]],
+            &[&[
+                version,
+                Self::TICK_MS.into(),
+                2.,
+                countdown_ms.into(),
+                self.laps.into(),
+                4.,
+            ]],
         )?;
         let mut h = Sha256::new();
         h.update(b"openkart.resources/1\0");

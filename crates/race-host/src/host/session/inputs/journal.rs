@@ -179,8 +179,8 @@ impl Journal {
 }
 
 impl<E: RaceEngine> NativeSession<E> {
-    /// Start on a freshly bootstrapped ordinary session. The loader supplies
-    /// the build, content digests and initial random streams of this world.
+    /// Bind an ordinary solo session to the resources and rules frozen
+    /// during preparation. The build label is diagnostic metadata.
     pub fn bind_inputs(&mut self, header: Header, capture: bool) -> Result<(), String> {
         self.ready()?;
         if self.request_id != 0

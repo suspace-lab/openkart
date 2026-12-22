@@ -189,6 +189,24 @@ mod tests {
         wal.file.write_all(b"partial")?;
         drop(wal);
         assert!(Wal::open(&path).is_err());
+
+        // An intact outer checksum must not make an obsolete or inconsistent
+        // pending record eligible for a commit marker.
+        let mut old = serde_json::to_value(&pending)?;
+        old["manifest"]["limits"]
+            .as_object_mut()
+            .unwrap()
+            .remove("first_finish_steps");
+        let mut stale = serde_json::to_value(&pending)?;
+        stale["manifest"]["rules"]["laps"] = serde_json::json!(99);
+        for (bad, reason) in [(old, "first_finish_steps"), (stale, "rules digest")] {
+            let body = serde_json::to_string(&bad)?;
+            let line = format!("{} {body}\n", transport::fingerprint(body.as_bytes()));
+            std::fs::write(&path, &line)?;
+            let error = Wal::open(&path).err().unwrap().to_string();
+            assert!(error.contains(reason), "{error}");
+            assert_eq!(std::fs::read_to_string(&path)?, line);
+        }
         std::fs::remove_file(path)?;
         Ok(())
     }

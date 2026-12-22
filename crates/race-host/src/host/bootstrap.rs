@@ -1523,9 +1523,10 @@ fn race_kart_identity(
 // or mutable simulation buffers survive a session here.
 #[derive(Default)]
 pub(crate) struct TrainingPreparation {
+    // Solo replay binds the local pack and competition settings.
+    pub(crate) input_resources: std::sync::OnceLock<[u8; 32]>,
     // Opt in only for authority admission. Reuse immutable resolved tables
     // across rematches, independent of renderer, sound and texture choices.
-    pub(crate) input_resources: std::sync::OnceLock<[u8; 32]>,
     pub(crate) authority: Option<std::sync::OnceLock<([[u8; 32]; 3], bool)>>,
     summary: std::sync::OnceLock<Value>,
     features: std::sync::OnceLock<Value>,

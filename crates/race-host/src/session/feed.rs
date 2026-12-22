@@ -27,6 +27,9 @@ pub trait RaceFeed: Send + Sync {
 
 pub(crate) struct Subscription {
     source: Box<dyn RaceFeed>,
+    track: String,
+    selection: crate::match_rules::MatchRules,
+    admitted: Option<crate::authority::Manifest>,
     pub item_teams: bool,
     pub boxes: Option<Vec<[f64; 3]>>,
     pub items: Option<crate::story::items::ItemMedia>,
@@ -68,6 +71,9 @@ impl Race {
             "spectator"
         };
         self.feed = Some(Subscription {
+            track: self.ids[0].clone(),
+            selection: crate::match_rules::MatchRules::solo(self),
+            admitted: None,
             item_teams: source.item_teams(),
             boxes: source.item_boxes().map(<[_]>::to_vec),
             items: None,
@@ -144,6 +150,18 @@ impl Subscription {
             .source
             .manifest()
             .ok_or("Missing admitted race manifest")?;
+        if let Some(first) = &self.admitted {
+            first.validate(manifest)?;
+        } else {
+            // Check the actual media after resolving course markers. Comparing
+            // requested box counts would miss moves and reorderings.
+            let layout = self
+                .items
+                .as_ref()
+                .map(|media| crate::items::layout_digest(media.cubes.iter().map(|cube| cube.pos)));
+            manifest.validate_presentation(&self.track, &self.selection, layout)?;
+            self.admitted = Some(manifest.clone());
+        }
         let team = manifest
             .roster
             .teams()

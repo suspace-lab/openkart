@@ -527,6 +527,11 @@ fn check_room(track: &'static str, rules: Option<Rules>) -> Outcome<()> {
     assert!(racing.frames[1].speed_kmh > racing.frames[0].speed_kmh + 1.);
     let watched = wait(&mut spectator, 300)?;
     assert!(watched.frames[1].speed_kmh > watched.frames[0].speed_kmh + 1.);
+    let agreed = spectator.manifest().unwrap().clone();
+    drop(spectator);
+    let mut spectator = join("watch")?;
+    wait(&mut spectator, watched.step + 1)?;
+    assert_eq!(spectator.manifest(), Some(&agreed));
     two.reset()?;
     // Wait through the input horizon before disconnecting either driver.
     let prior = wait(&mut one, racing.step + 40)?;

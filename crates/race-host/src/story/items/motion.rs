@@ -390,6 +390,52 @@ mod tests {
             false,
         )?;
         authority.enable_items(7, vec![[1e5; 3]])?;
+
+        // Rebuild both digests outside Rust, using only local runtime data.
+        // Pass the exact table bytes on stdin to preserve their float encoding.
+        use std::{
+            io::Write,
+            process::{Command, Stdio},
+        };
+        let script = r#"
+import hashlib, json, struct, sys
+def digest(data):
+    return hashlib.sha256(data).digest()
+def encode(value):
+    return json.dumps(value, ensure_ascii=False, separators=(',', ':')).encode()
+rules, expected, boxes, start, params = json.loads(sys.stdin.buffer.readline())
+tables = sys.stdin.buffer.read()
+layout = digest(b'openkart.layout/1\0' + b''.join(struct.pack('<3d', *xyz) for xyz in boxes))
+assert list(layout) == rules['items']['layout']
+item = digest(b'openkart.items/1\0' + layout + struct.pack('<2d', *start) + encode(params) + digest(tables))
+assert list(item) == rules['items']['digest']
+assert list(digest(b'openkart.match/1\0' + encode(rules))) == expected
+"#;
+        let rules = &authority.manifest().rules;
+        let start = session.item_start;
+        let mut vector = serde_json::to_vec(&(
+            rules,
+            rules.digest(),
+            &bank.rules.cubes,
+            [start.duration_ms, start.forward_accel],
+            parameters,
+        ))
+        .map_err(|e| e.to_string())?;
+        vector.push(b'\n');
+        vector.extend(bank.rules_fingerprint()?);
+        let mut child = Command::new("python3")
+            .args(["-c", script])
+            .stdin(Stdio::piped())
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(&vector)
+            .map_err(|e| e.to_string())?;
+        assert!(child.wait().map_err(|e| e.to_string())?.success());
+
         let check = |bank: &RaceItems| -> Result<(), String> {
             let mut candidate = authority.manifest().clone();
             candidate.rules.items.as_mut().unwrap().digest =

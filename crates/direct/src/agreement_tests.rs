@@ -116,18 +116,24 @@ async fn quic_reports_rule_mismatch_to_driver_and_spectator() -> Outcome<()> {
     let mut incoming = transport::listen(ep, race);
     let pin = transport::fingerprint(&cert);
     for seat in [0, 1] {
+        let mut ticket = transport::Ticket::new(seat)?;
         let mut peer = m.clone();
         peer.rules.items.as_mut().unwrap().seed = 12;
         let hello = transport::Hello {
             seat,
-            token: [0; 32],
+            token: ticket.initial(),
             render_grid: true,
             predict_grid: false,
             loaded: Agreement::from(&peer),
         };
         let server = async {
             let (hello, pending) = incoming.recv().await.unwrap();
-            pending.reject(&hello.loaded.check(&m).unwrap_err());
+            pending.reject(
+                &ticket
+                    .admit(&hello, false, true, &m)
+                    .unwrap_err()
+                    .to_string(),
+            );
         };
         let (_, result) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
             tokio::join!(server, transport::connect(addr, &cert, &pin, race, hello))
@@ -136,5 +142,83 @@ async fn quic_reports_rule_mismatch_to_driver_and_spectator() -> Outcome<()> {
         let error = result.err().unwrap().to_string();
         assert!(error.contains("rules.items.seed"), "{error}");
     }
+    Ok(())
+}
+
+#[test]
+fn only_authenticated_peers_get_details_and_rejections_preserve_retries() -> Outcome<()> {
+    let m = manifest();
+    for seat in [0, 1] {
+        let mut ticket = transport::Ticket::new(seat)?;
+        let mut hello = transport::Hello {
+            seat,
+            token: ticket.initial(),
+            render_grid: false,
+            predict_grid: false,
+            loaded: Agreement::from(&m),
+        };
+        let valid = hello.token;
+        hello.token[0] ^= 1;
+        for laps in [1, 2] {
+            hello.loaded.rules.laps = laps;
+            assert_eq!(
+                ticket
+                    .admit(&hello, false, true, &m)
+                    .unwrap_err()
+                    .to_string(),
+                transport::invalid_invitation()
+            );
+        }
+        hello.token = valid;
+        assert!(ticket
+            .admit(&hello, false, true, &m)
+            .unwrap_err()
+            .to_string()
+            .contains("rules.laps"));
+        hello.loaded = Agreement::from(&m);
+        let next = ticket.admit(&hello, false, true, &m)?;
+        hello.loaded.rules.laps += 1;
+        assert!(ticket
+            .admit(&hello, false, true, &m)
+            .unwrap_err()
+            .to_string()
+            .contains("rules.laps"));
+        hello.loaded = Agreement::from(&m);
+        assert_eq!(ticket.admit(&hello, false, true, &m)?, next);
+        assert!(ticket.admit(&hello, false, true, &m).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn python_round_trips_unsigned_ids_and_rule_vector() -> Outcome<()> {
+    let race = RaceId(9_007_199_254_740_993);
+    let mut m = manifest();
+    let mut entries = m.roster.entries().to_vec();
+    entries[0].participant = ParticipantId(u64::MAX);
+    m.roster = Roster::new(race, entries)?.with_teams(vec![1, 2])?;
+    let packet = encode(race, &Agreement::from(&m))?;
+    let script = r#"
+import hashlib, json, sys
+def encode(value):
+    return json.dumps(value, ensure_ascii=False, separators=(',', ':')).encode()
+version, race, agreement = json.loads(sys.argv[1])
+assert version == 2 and race == 2**53 + 1
+assert agreement['roster'][0][0] == 2**64 - 1
+digest = hashlib.sha256(b'openkart.match/1\0' + encode(agreement['rules'])).digest()
+assert list(digest) == agreement['rules_digest']
+sys.stdout.buffer.write(encode([version, race, agreement]))
+"#;
+    let out = std::process::Command::new("python3")
+        .args(["-c", script, std::str::from_utf8(&packet)?])
+        .output()?;
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(out.stdout, packet);
+    decode::<Agreement>(race, &out.stdout)?.check(&m)?;
+    assert!(decode::<Agreement>(RaceId(1 << 53), &out.stdout).is_err());
     Ok(())
 }

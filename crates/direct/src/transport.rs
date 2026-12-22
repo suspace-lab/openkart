@@ -101,14 +101,9 @@ pub fn listen(ep: Endpoint, race: RaceId) -> mpsc::Receiver<(Hello, Pending)> {
                     let (send, mut recv) = conn.accept_bi().await?;
                     let h = match decode::<Hello>(race, &read(&mut recv, 8192).await?) {
                         Ok(h) => h,
-                        Err(reason) => {
-                            // No ticket or user-supplied field contents in the response.
-                            let message = if reason.starts_with("Unsupported direct protocol") {
-                                reason
-                            } else {
-                                "Invalid or incomplete race agreement".into()
-                            };
-                            conn.close(AGREEMENT_REJECTED.into(), message.as_bytes());
+                        Err(_) => {
+                            // Advertise only the public envelope version before authentication.
+                            conn.close(AGREEMENT_REJECTED.into(), invalid_invitation().as_bytes());
                             return Ok(());
                         }
                     };
@@ -163,6 +158,10 @@ pub async fn connect(
     let token = decode(race, &reply)?;
     Ok((ep, Pending(c, s, r).start(race, None), token))
 }
+pub(crate) fn invalid_invitation() -> String {
+    format!("Invalid invitation or agreement (expected direct protocol {VERSION})")
+}
+
 pub struct Ticket {
     seat: u8,
     secret: Token,
@@ -189,13 +188,40 @@ impl Ticket {
         expired: bool,
         disconnected: bool,
     ) -> Outcome<Token> {
-        if !expired
-            && disconnected
-            && seat == self.seat
+        self.reclaim_checked(seat, token, expired, disconnected, || Ok(()))
+    }
+
+    pub(crate) fn admit(
+        &mut self,
+        hello: &Hello,
+        expired: bool,
+        disconnected: bool,
+        manifest: &Manifest,
+    ) -> Outcome<Token> {
+        self.reclaim_checked(hello.seat, &hello.token, expired, disconnected, || {
+            hello.loaded.check(manifest)
+        })
+    }
+
+    // Authenticate before revealing field differences. A rejected agreement
+    // must never rotate the invitation or consume the lost-ack retry.
+    fn reclaim_checked(
+        &mut self,
+        seat: u8,
+        token: &Token,
+        expired: bool,
+        disconnected: bool,
+        check: impl FnOnce() -> Result<(), String>,
+    ) -> Outcome<Token> {
+        let retry = disconnected
             && self.retry.as_ref().is_some_and(|(old, at)| {
                 at.elapsed() < Duration::from_secs(4) && bool::from(old.ct_eq(token))
-            })
-        {
+            });
+        if expired || seat != self.seat || (!retry && !bool::from(self.secret.ct_eq(token))) {
+            return Err(invalid_invitation().into());
+        }
+        check()?;
+        if retry {
             self.saved();
             return Ok(self.secret);
         }

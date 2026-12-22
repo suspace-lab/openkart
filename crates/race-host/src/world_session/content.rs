@@ -309,6 +309,44 @@ fn replace(path: &Path, from: &[u8], to: &[u8]) {
 }
 
 #[test]
+fn content_peers_require_matching_laps_and_contact() -> Result<(), String> {
+    let (tmp, loose) = fixture();
+    let packed = tmp.path().join("packed");
+    pack(&loose, &packed).unwrap();
+    for (a, b) in [(&loose, &packed), (&packed, &loose)] {
+        let mut server = load(a).authority(roster(2), POLICY, LIMITS)?;
+        server.enable_car_contact()?;
+        server.begin_loading(0)?;
+        for (laps, contact, field) in [(1, false, "rules.contact"), (2, true, "rules.laps")] {
+            let mut peer = PreparedRace::load_content(b, "ring", "box", "pilot", Some(laps))?
+                .authority(roster(2), POLICY, LIMITS)?;
+            if contact {
+                peer.enable_car_contact()?;
+            }
+            peer.begin_loading(0)?;
+            let local = server.manifest().clone();
+            let other = peer.manifest().clone();
+            for (receiver, remote) in [(&mut server, &other), (&mut peer, &local)] {
+                let error = receiver
+                    .loaded(1, RACE, ParticipantId(1), remote)
+                    .unwrap_err();
+                assert!(error.contains(field), "{error}");
+                assert_eq!(receiver.steps(), 0);
+            }
+        }
+        let mut peer = load(b).authority(roster(2), POLICY, LIMITS)?;
+        peer.enable_car_contact()?;
+        assert!(server
+            .loaded(2, RACE, ParticipantId(1), peer.manifest())?
+            .is_none());
+        assert!(server
+            .loaded(2, RACE, ParticipantId(2), peer.manifest())?
+            .is_some());
+    }
+    Ok(())
+}
+
+#[test]
 fn content_agreement_and_lazy_media() -> Result<(), String> {
     let (tmp, src) = fixture();
     let mut original = load(&src);
@@ -408,7 +446,7 @@ def chunk(key,b):
             src.join("karts/box/physics.json"),
             b"standard/1".to_vec(),
             b"standard/2".to_vec(),
-            "vehicle",
+            "rules.source.content_v1.driving_profile",
         ),
     ]
     .into_iter()

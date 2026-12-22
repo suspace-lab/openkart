@@ -270,14 +270,14 @@ impl<'a> Broadcast<'a> {
     fn snapshot(
         &self,
         a: &Authority,
-        i: usize,
+        driver: Option<usize>,
         full: bool,
         include_world: bool,
     ) -> NetworkSnapshot {
         NetworkSnapshot::for_owner(
             a,
-            &self.seats[i],
-            i,
+            driver.map(|i| &self.seats[i]),
+            driver.unwrap_or(0),
             self.cursor,
             full,
             self.cars.clone(),
@@ -293,7 +293,7 @@ impl<'a> Broadcast<'a> {
         render: bool,
     ) -> Outcome<()> {
         let i = driver.unwrap_or(0);
-        let mut s = self.snapshot(a, i, true, render || requires_baselines(a.manifest()));
+        let mut s = self.snapshot(a, driver, true, render || requires_baselines(a.manifest()));
         if render {
             s.frames.extend_from_slice(a.frames());
             if !s.frames.iter().all(native::finite) {
@@ -308,9 +308,9 @@ impl<'a> Broadcast<'a> {
         Ok(())
     }
 
-    fn datagram(&self, l: &Link, a: &Authority, i: usize, race: RaceId) {
+    fn datagram(&self, l: &Link, a: &Authority, driver: Option<usize>, race: RaceId) {
         let budget = l.conn.max_datagram_size().unwrap_or(0).min(MTU);
-        if let Ok(bytes) = self.snapshot(a, i, false, false).fit(race, budget) {
+        if let Ok(bytes) = self.snapshot(a, driver, false, false).fit(race, budget) {
             l.datagram(bytes)
         }
     }
@@ -478,15 +478,24 @@ fn serve(
             let Ok((h, p)) = pending.try_recv() else {
                 break;
             };
-            if let Err(reason) = h.loaded.check(&m) {
-                eprintln!("manifest rejected: {reason}");
-                p.reject(&reason);
-                continue;
-            }
-            if h.seat == 0 {
-                let Ok(token) = viewer.reclaim(0, &h.token, false, closed(&watch)) else {
+            let admission = if h.seat == 0 {
+                viewer.admit(&h, false, closed(&watch), &m)
+            } else {
+                let i = usize::from(h.seat - 1);
+                let Some(ticket) = tickets.get_mut(i) else {
+                    p.reject(&transport::invalid_invitation());
                     continue;
                 };
+                ticket.admit(&h, a.is_dnf(seats[i].id)?, closed(&links[i]), &m)
+            };
+            let token = match admission {
+                Ok(token) => token,
+                Err(reason) => {
+                    p.reject(&reason.to_string());
+                    continue;
+                }
+            };
+            if h.seat == 0 {
                 render_watch = h.render_grid;
                 let l = p.start(race, Some(token));
                 if let Some((first, go)) = start {
@@ -501,15 +510,6 @@ fn serve(
                 continue;
             }
             let i = usize::from(h.seat - 1);
-            let Some(ticket) = tickets.get_mut(i) else {
-                continue;
-            };
-            let Ok(token) =
-                ticket.reclaim(h.seat, &h.token, a.is_dnf(seats[i].id)?, closed(&links[i]))
-            else {
-                eprintln!("ticket rejected");
-                continue;
-            };
             render[i] = h.render_grid;
             let link = p.start(race, Some(token));
             if let Some(old) = links[i].take() {
@@ -645,7 +645,7 @@ fn serve(
                 if t == 0 || extended || render_watch {
                     update.baseline(l, &mut a, None, render_watch)?;
                 } else if periodic {
-                    update.datagram(l, &a, 0, race);
+                    update.datagram(l, &a, None, race);
                 }
             }
             for (i, l) in links.iter().enumerate() {
@@ -653,7 +653,7 @@ fn serve(
                 if extended || render[i] {
                     update.baseline(l, &mut a, Some(i), render[i])?;
                 } else if periodic && !a.is_dnf(seats[i].id)? {
-                    update.datagram(l, &a, i, race);
+                    update.datagram(l, &a, Some(i), race);
                 }
             }
         }
@@ -1191,6 +1191,32 @@ mod tests {
         spectator_room().map(drop)
     }
 
+    #[test]
+    #[ignore = "P3563"]
+    fn spectator_never_inherits_a_driver_input_stream() -> Outcome<()> {
+        let race = RaceId(42);
+        let a = build(&mut crate::m3::load()?, 2, race)?;
+        let mut seats = (1..=2)
+            .map(|i| Seat::new(&a.manifest().roster, ParticipantId(i), POLICY))
+            .collect::<Result<Vec<_>, _>>()?;
+        seats[0].held = 1;
+        seats[0].ack = 42;
+        seats[0].tape.push(Some(Controls(1, vec![1])));
+        let update = Broadcast::new(&a, &seats, 0, World::capture(&a));
+        for full in [false, true] {
+            let own = update.snapshot(&a, Some(0), full, false);
+            assert_eq!((own.owner, own.held, own.cars[0].2), (1, 1, 42));
+            assert_eq!(own.history, seats[0].tape);
+            for render in [false, true] {
+                let snapshot = update.snapshot(&a, None, full, render);
+                let public: NetworkSnapshot = decode(race, &encode(race, &snapshot)?)?;
+                assert_eq!((public.owner, public.held, public.cars[0].2), (0, 0, 0));
+                assert!(public.history.is_empty() && public.ahead.is_none());
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn spectator_room() -> Outcome<(u64, usize)> {
         let data = std::env::var("OPENKART_TEST_P3563_DATA")?;
         let dir = std::env::temp_dir().join(transport::fingerprint(&transport::random()?));
@@ -1244,7 +1270,8 @@ mod tests {
                     match m {
                         Reliable::Baseline(s) if i == 2 => {
                             assert_eq!(s.cars.len(), 2);
-                            assert_eq!(s.history.len(), s.end as usize);
+                            assert_eq!((s.owner, s.held), (0, 0));
+                            assert!(s.history.is_empty() && s.ahead.is_none());
                             baseline = true;
                         }
                         Reliable::Result(r) => results[i] = Some(r),
@@ -1255,6 +1282,8 @@ mod tests {
                     let s: NetworkSnapshot = decode(race, &b)?;
                     assert!(s.cars.iter().all(|c| c.2 == 0));
                     if i == 2 && baseline {
+                        assert_eq!((s.owner, s.held), (0, 0));
+                        assert!(s.history.is_empty() && s.ahead.is_none());
                         let t = s.end + 5;
                         link.datagram(encode(
                             race,

@@ -357,7 +357,7 @@ impl FrameSink {
         if usize::from(seat.max(1)) > self.count
             || s.frames.len() != self.count
             || s.cars.len() != self.count
-            || s.owner != u64::from(seat.max(1))
+            || s.owner != u64::from(seat)
             || s.frames.iter().any(|f| !finite(f))
         {
             return Err("invalid native presentation baseline".into());
