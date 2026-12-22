@@ -216,7 +216,7 @@ pub(crate) fn drive(
 }
 
 pub(crate) fn settle(
-    session: &mut NativeSession<BevyRenderer>,
+    session: &mut NativeSession<impl crate::host::RaceEngine>,
     race: &mut Race,
     recorder: Option<&mut BestRecorder>,
     observer: &mut Option<Observer>,

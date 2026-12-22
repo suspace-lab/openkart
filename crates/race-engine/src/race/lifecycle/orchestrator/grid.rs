@@ -438,13 +438,29 @@ impl StaticGrid {
         position: [f64; 3],
         velocity: [f64; 3],
     ) -> core::Result<()> {
+        Self::place_car(
+            &mut self.world,
+            self.owner,
+            &mut self.access,
+            index,
+            position,
+            velocity,
+        )
+    }
+
+    fn place_car(
+        world: &mut World,
+        owner: Entity,
+        access: &mut Access,
+        index: usize,
+        position: [f64; 3],
+        velocity: [f64; 3],
+    ) -> core::Result<()> {
         use openkart_simulation::app_runtime::Kernel;
-        let (mut kernel, mut owners) = self.access.get_mut(&mut self.world);
-        let (mut first, _, mut field) = owners
-            .get_mut(self.owner)
-            .map_err(|_| "Missing grid owner")?;
+        let (mut kernel, mut owners) = access.get_mut(world);
+        let (mut first, _, mut field) = owners.get_mut(owner).map_err(|_| "Missing grid owner")?;
         let (binding, life) = if index == 0 {
-            (self.primary, &mut *first)
+            (kernel.primary_vehicle()?, &mut *first)
         } else {
             let (binding, life) = &mut field.peers[index - 1];
             (*binding, life)
@@ -815,6 +831,35 @@ impl RaceField {
         Ok(result)
     }
 
+    #[cfg(feature = "test-fixtures")]
+    pub(crate) fn contact_fixture(
+        world: &mut World,
+        session: u32,
+        race: u32,
+        index: usize,
+        position: [f64; 3],
+        velocity: [f64; 3],
+    ) -> Result<(), RuntimeError> {
+        let owner = validate_frame_owner(world, session, race)?;
+        let mut access = SystemState::new(world);
+        StaticGrid::place_car(world, owner, &mut access, index, position, velocity)?;
+        Ok(())
+    }
+
+    pub(crate) fn enable_car_contact(
+        world: &mut World,
+        session: u32,
+        race: u32,
+    ) -> Result<(), RuntimeError> {
+        let owner = validate_frame_owner(world, session, race)?;
+        let mut field = world.get_mut::<Self>(owner).ok_or("Missing race field")?;
+        if field.peers.is_empty() || field.progress.request != 0 {
+            return Err(error("Contact policy requires a fresh multiplayer grid"));
+        }
+        field.progress.contacts = Some(Vec::new());
+        Ok(())
+    }
+
     pub(crate) fn attach(
         world: &mut World,
         session: u32,
@@ -919,6 +964,9 @@ impl RaceField {
             self.progress.request = 0;
             self.progress.events.clear();
             self.progress.finishers.clear();
+            if let Some(contacts) = &mut self.progress.contacts {
+                contacts.clear();
+            }
             self.progress.frames.fill(RolloutFrame::default());
             self.progress.pose_origins = [0; 8];
             self.progress.before = [[0.; 3]; 8];

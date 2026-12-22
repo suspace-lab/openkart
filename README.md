@@ -48,7 +48,7 @@ throttle and prints a JSON summary.
 openkart run --headless --ticks 300
 ```
 
-Add `--local-player` to a desktop time trial for a second local driver. Both cars share the primary driver's camera. On the numeric keypad, use 8/5/4/6 for throttle, brake, left and right, 7 to drift, 9 to boost, 1 for instant boost, 3 to swap slots and 0 to reset. Both drivers race offline. The primary driver's time is saved at the finish when eligible. The race ends when both drivers finish. Press Esc to leave early.
+Add `--local-player` to a desktop time trial for a second local driver. Both cars share the primary driver's camera. On the numeric keypad, use 8/5/4/6 for throttle, brake, left and right, 7 to drift, 9 to boost, 1 for instant boost, 3 to swap slots and 0 to reset. The two local karts collide. This offline multiplayer race never updates solo personal bests or best ghosts. The race ends when both drivers finish. Press Esc to leave early.
 
 To drive or watch online, use the same window with `--connect`, `--invite` and `--pin`. To host a room or run an automatic driver, [build the direct tools from source](crates/direct/README.md). Release archives omit `direct-server` and `direct-client`.
 

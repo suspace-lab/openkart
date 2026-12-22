@@ -219,9 +219,10 @@ committed inputs and state digests for fresh-process verification separately
 from settlement recovery.
 
 The [native client](../crates/direct/README.md) forwards controls and manual
-resets to the room. The window draws all cars from one field update. Personal
-bests and local ghost recording stay offline. A local keyboard race waits for
-both drivers or an explicit exit. Only direct rooms enforce the finish deadline.
+resets to the room. The window draws all cars from one field update. Local
+keyboard drivers collide with each other. Replay ghosts remain non-colliding.
+Local multiplayer leaves solo bests and best ghosts untouched. The race waits
+for both drivers or an explicit exit. Only direct rooms enforce the finish deadline.
 
 Extended drivers present at the start can subscribe to all applied inputs.
 A local replica confirms those steps in order, forecasts interactions using

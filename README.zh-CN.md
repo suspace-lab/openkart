@@ -35,7 +35,7 @@ openkart run --track YOUR_TRACK --kart YOUR_KART --character YOUR_CHARACTER
 openkart run --headless --ticks 300
 ```
 
-桌面计时赛可加 `--local-player`，在原场景加入第二名本地车手。两车共用跟随主车的镜头。第二名车手用数字小键盘 8/5/4/6 加速、刹车、左转和右转，7 漂移，9 加速器，1 瞬间加速，3 换位，0 复位。本地比赛无需联网。主车冲线时按原有条件保存个人纪录。两车均到达后结算，也可按 Esc 提前退出。
+桌面计时赛可加 `--local-player`，在原场景加入第二名本地车手。两车共用跟随主车的镜头。第二名车手用数字小键盘 8/5/4/6 加速、刹车、左转和右转，7 漂移，9 加速器，1 瞬间加速，3 换位，0 复位。本地多人比赛无需联网，真人车手之间有碰撞，不更新单人个人纪录或最佳幽灵。两车均到达后结算，也可按 Esc 提前退出。
 
 联机驾驶和观战用同一个游戏窗口，加上 `--connect`、`--invite` 和 `--pin`。发行包不含 `direct-server` 和 `direct-client`。开房或使用自动驾驶客户端时，请按[直连比赛指南](crates/direct/README.zh-CN.md)从源码构建这两个程序。
 

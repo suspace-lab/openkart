@@ -167,6 +167,15 @@ impl BevyRenderer {
             has_scene,
         )
     }
+    /// Enable kart contact on a newly attached multiplayer field before its first step.
+    pub fn race_enable_car_contact(&mut self, session: u32, race: u32) -> Result<(), RuntimeError> {
+        crate::race_lifecycle::closed::grid::RaceField::enable_car_contact(
+            &mut *self.main_world()?,
+            session,
+            race,
+        )
+    }
+
     pub fn race_peer_inputs(
         &mut self,
         session: u32,

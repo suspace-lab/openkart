@@ -47,6 +47,42 @@ use pacing::FramePacing;
 
 const MAX_BACKBUFFER_DIM: u32 = 4096;
 
+impl Race {
+    pub(super) fn attach_desktop_drivers(
+        &self,
+        engine: &mut impl crate::host::RaceEngine,
+        session: u32,
+        race: u32,
+        extra: &[(u8, [f64; 3])],
+        has_scene: bool,
+    ) -> Result<(), String> {
+        if extra.is_empty() {
+            return Ok(());
+        }
+        let positions: Vec<_> = extra.iter().map(|r| r.1).collect();
+        let slots: Vec<_> = std::iter::once(self.start_slot())
+            .chain(extra.iter().map(|r| r.0))
+            .collect();
+        engine
+            .race_attach_drivers(session, race, &positions, &slots, has_scene)
+            .map_err(|e| e.to_string())?;
+        // Remote rooms supply authoritative positions. Only local humans interact here.
+        if !self.local_drivers.is_empty() {
+            engine
+                .race_enable_car_contact(session, race)
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn desktop_recorder(&self, screenshot: bool) -> Option<BestRecorder> {
+        ((self.recording_allowed || self.export_path.is_some()) && !screenshot).then(|| {
+            BestRecorder::new(self.competition.clone(), &self.ids[0])
+                .with_start_slot(self.start_slot())
+        })
+    }
+}
+
 fn clamp_physical_size(width: u32, height: u32) -> [u32; 2] {
     [
         width.min(MAX_BACKBUFFER_DIM),
@@ -799,29 +835,17 @@ impl Desktop {
             Some(&track_textures),
             &mut extra,
         )?;
-        if !extra.is_empty() {
-            let positions: Vec<_> = extra.iter().map(|r| r.1).collect();
-            let slots: Vec<_> = std::iter::once(start_slot)
-                .chain(extra.iter().map(|r| r.0))
-                .collect();
-            renderer
-                .race_attach_drivers(
-                    boot.session,
-                    boot.race,
-                    &positions,
-                    &slots,
-                    boot.has_dynamic_track,
-                )
-                .map_err(|e| e.to_string())?;
-        }
+        race.attach_desktop_drivers(
+            renderer,
+            boot.session,
+            boot.race,
+            &extra,
+            boot.has_dynamic_track,
+        )?;
         #[cfg(feature = "perf-timing")]
         drop(_timing);
         let ghost_playback = race.ghost_playback.clone();
-        let ghost_recorder = ((race.recording_allowed || race.export_path.is_some())
-            && self.screenshot.is_none())
-        .then(|| {
-            BestRecorder::new(race.competition.clone(), &race.ids[0]).with_start_slot(start_slot)
-        });
+        let ghost_recorder = race.desktop_recorder(self.screenshot.is_some());
         self.set_loading_status_with_renderer(crate::loading_text::get("loading_actors"), renderer);
         #[cfg(feature = "perf-timing")]
         let _timing = crate::perf_timing::Span::start("actors");

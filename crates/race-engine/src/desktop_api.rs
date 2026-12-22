@@ -455,6 +455,34 @@ impl HeadlessRaceHost {
             has_scene,
         )
     }
+    /// Enable kart contact on a newly attached multiplayer field before its first step.
+    pub fn race_enable_car_contact(&mut self, session: u32, race: u32) -> Result<(), RuntimeError> {
+        crate::race_lifecycle::closed::grid::RaceField::enable_car_contact(
+            &mut self.world,
+            session,
+            race,
+        )
+    }
+
+    #[cfg(feature = "test-fixtures")]
+    pub fn race_contact_fixture(
+        &mut self,
+        session: u32,
+        race: u32,
+        index: usize,
+        position: [f64; 3],
+        velocity: [f64; 3],
+    ) -> Result<(), RuntimeError> {
+        crate::race_lifecycle::closed::grid::RaceField::contact_fixture(
+            &mut self.world,
+            session,
+            race,
+            index,
+            position,
+            velocity,
+        )
+    }
+
     pub fn race_peer_inputs(
         &mut self,
         session: u32,

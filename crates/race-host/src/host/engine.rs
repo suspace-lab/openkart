@@ -205,6 +205,7 @@ race_engine! {
         slots: &[u8],
         has_scene: bool,
     ) -> Result<(), RuntimeError> => unsupported;
+    fn race_enable_car_contact(&mut self, session: u32, race: u32) -> Result<(), RuntimeError> => unsupported;
     fn race_peer_inputs(
         &mut self,
         session: u32,

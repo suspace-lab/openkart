@@ -441,6 +441,9 @@ impl Race {
         {
             return Err("Expected an available ordinary time-trial slot".into());
         }
+        // Local drivers can push each other, so this result cannot qualify for solo records.
+        self.recording_allowed = false;
+        self.eligible_by_rules = false;
         self.local_drivers.push(controls);
         Ok(())
     }
@@ -501,6 +504,10 @@ impl Race {
 
     /// Predict eligibility without consulting personal records or write access.
     pub fn ineligible_reason(&self) -> Option<&str> {
+        #[cfg(feature = "desktop")]
+        if !self.local_drivers.is_empty() {
+            return Some("Local multiplayer does not qualify for solo records");
+        }
         if self.eligible_by_rules {
             None
         } else if self.p872_baseline {
@@ -1617,38 +1624,84 @@ mod tests {
                 &mut |_| {},
             )
         };
+        fn drive_lap(
+            session: &mut HeadlessSession,
+            mut recorder: Option<&mut BestRecorder>,
+        ) -> Result<(), String> {
+            let mut held = Action::default();
+            for tick in 0..12000 {
+                let points = session
+                    .engine
+                    .sample_ahead(session.session, DISTANCES)
+                    .map_err(|e| e.to_string())?;
+                let obs = Observation::project(&session.last.driving_frame(false, 0), points);
+                let x = obs.ahead[1]
+                    .or(obs.ahead[0])
+                    .or(obs.ahead[2])
+                    .unwrap_or_default()[0];
+                let next = Action {
+                    forward: tick > 0,
+                    left: x > 2.,
+                    right: x < -2.,
+                    ..Default::default()
+                };
+                let mut edges = [InputEdge::default(); 8];
+                let obs = session
+                    .advance(f64::from(tick * TICK_MS), next.edges(held, &mut edges))?
+                    .clone();
+                held = next;
+                if let Some(recorder) = recorder.as_deref_mut() {
+                    recorder.arm_before_start(session, &obs)?;
+                }
+                if obs.finished {
+                    break;
+                }
+            }
+            assert!(session.last.finished);
+            Ok(())
+        }
+
         let mut race = load()?;
         assert!(race.recording_allowed && race.ghost_playback.is_none());
+        #[cfg(feature = "desktop")]
+        {
+            let mut local = load()?;
+            assert!(local.desktop_recorder(false).is_some());
+            local.add_local_driver(ControlBindings::default())?;
+            assert!(!local.recording_allowed && !local.eligible_by_rules);
+            assert!(local.desktop_recorder(false).is_none());
+            assert!(local
+                .recording_disabled_reason()
+                .unwrap()
+                .contains("multiplayer"));
+            let mut extra = [(1, [0.; 3])];
+            let mut client = local.pack.take_client()?;
+            let mut field = local.bootstrap_headless(
+                0,
+                local.visuals.as_ref().unwrap(),
+                &mut client,
+                &mut extra,
+            )?;
+            local.attach_desktop_drivers(
+                &mut field.engine,
+                field.session,
+                field.race,
+                &extra,
+                field.step_track_scene && field.track_scene_nodes > 0,
+            )?;
+            field
+                .local_drivers
+                .push(session::live::DrivingInput::new(ControlBindings::default()));
+            let mut recorder = local.desktop_recorder(false);
+            drive_lap(&mut field, recorder.as_mut())?;
+            session::live::settle(&mut field, &mut local, recorder.as_mut(), &mut None);
+            assert!(!local.new_record);
+            assert!(local.competition.read_best_record()?.0.is_none());
+            assert!(local.competition.load_best()?.is_none());
+        }
         let mut recorder = BestRecorder::new(race.competition.clone(), track);
         let mut session = race.start_headless(race.start_slot())?;
-        let mut held = Action::default();
-        for tick in 0..12000 {
-            let points = session
-                .engine
-                .sample_ahead(session.session, DISTANCES)
-                .map_err(|e| e.to_string())?;
-            let obs = Observation::project(&session.last.driving_frame(false, 0), points);
-            let x = obs.ahead[1]
-                .or(obs.ahead[0])
-                .or(obs.ahead[2])
-                .unwrap_or_default()[0];
-            let next = Action {
-                forward: tick > 0,
-                left: x > 2.,
-                right: x < -2.,
-                ..Default::default()
-            };
-            let mut edges = [InputEdge::default(); 8];
-            let obs = session
-                .advance(f64::from(tick * TICK_MS), next.edges(held, &mut edges))?
-                .clone();
-            held = next;
-            recorder.arm_before_start(&mut session, &obs)?;
-            if obs.finished {
-                break;
-            }
-        }
-        assert!(session.last.finished);
+        drive_lap(&mut session, Some(&mut recorder))?;
         let settlement = session::Settlement::new(&race, &session.last, false);
         let event = serde_json::to_string(&session::Event::Settled(settlement.clone())).unwrap();
         assert!(event.len() < 2048 && !event.contains("garage"));

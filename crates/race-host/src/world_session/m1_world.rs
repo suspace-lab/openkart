@@ -514,3 +514,69 @@ fn local_keyboard_and_pause_share_the_field() -> Result<(), String> {
     assert!(session.driver_frames()?.iter().all(|f| f.phase == 2));
     Ok(())
 }
+
+#[cfg(feature = "desktop")]
+#[test]
+#[ignore = "requires a local pack and isolated record storage"]
+fn local_contact_separates_and_impulses_both_drivers_after_restart() -> Result<(), String> {
+    use crate::{session::live::DrivingInput, ControlBindings};
+    let encounter = |enabled: bool| -> Result<_, String> {
+        let mut prepared = load("village_R01")?;
+        let (mut session, extra) = prepared.start_roster(&roster(2))?;
+        let (s, r) = (session.session, session.race);
+        if enabled {
+            prepared.0.add_local_driver(ControlBindings::default())?;
+        }
+        prepared.0.attach_desktop_drivers(
+            &mut session.engine,
+            s,
+            r,
+            &extra,
+            session.step_track_scene && session.track_scene_nodes > 0,
+        )?;
+        session
+            .local_drivers
+            .push(DrivingInput::new(ControlBindings::default()));
+        let mut hits = Vec::new();
+        for side in [false, true] {
+            if side {
+                session.restart(0.)?;
+            }
+            for tick in 0..210 {
+                session.advance(tick as f64 * 16., &[])?;
+            }
+            let f = session.driver_frames()?[0];
+            assert_eq!(f.phase, 2);
+            let axis = if side { f.right } else { f.forward };
+            let gap = if side { 1. } else { 2.1 };
+            let speeds = if side { [7., -2.] } else { [10., -10.] };
+            for (i, speed) in speeds.into_iter().enumerate() {
+                let position = std::array::from_fn(|k| f.position[k] + axis[k] * gap * i as f64);
+                let along = if side { [18., 12.][i] } else { 0. };
+                let velocity = std::array::from_fn(|k| axis[k] * speed + f.forward[k] * along);
+                session
+                    .engine
+                    .race_contact_fixture(s, r, i, position, velocity)
+                    .map_err(|e| e.to_string())?;
+            }
+            session.advance(210. * 16., &[])?;
+            hits.push(session.driver_frames()?);
+        }
+        Ok(hits)
+    };
+    let ghost = encounter(false)?;
+    let solid = encounter(true)?;
+    let separation = |frames: &[crate::RolloutFrame]| {
+        (0..3)
+            .map(|i| (frames[0].position[i] - frames[1].position[i]).powi(2))
+            .sum::<f64>()
+    };
+    for (hit, pass) in solid.iter().zip(&ghost) {
+        assert!(separation(hit) > separation(pass));
+        for i in 0..2 {
+            assert_ne!(hit[i].velocity, pass[i].velocity);
+            assert_ne!(hit[i].position, pass[i].position);
+        }
+    }
+    Ok(())
+}

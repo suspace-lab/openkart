@@ -792,7 +792,7 @@ fn records_policy(
     Ok(
         if check || !enabled || matches!(ghost, GhostMode::Path(_)) {
             Records::Disabled
-        } else if script {
+        } else if script || args.local_player {
             Records::ReadOnly(args.records_dir.clone())
         } else {
             Records::ReadWrite(args.records_dir.clone())
@@ -1415,6 +1415,14 @@ mod tests {
             records_policy(&args, false, &GhostMode::Path("race.ksv".into())).unwrap(),
             Records::Disabled
         );
+        args.local_player = true;
+        for ghost in [GhostMode::Off, GhostMode::Best] {
+            assert_eq!(
+                records_policy(&args, false, &ghost).unwrap(),
+                Records::ReadOnly(root.clone())
+            );
+        }
+        args.local_player = false;
         for headless in [true, false] {
             args.headless = headless;
             args.screenshot = (!headless).then(|| "frame.png".into());

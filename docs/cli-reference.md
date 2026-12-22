@@ -354,7 +354,7 @@ openkart run --headless --ticks 300 --track YOUR_TRACK
 | `--character <ID_OR_NAME>` | Asset ID, localized display name or keyword | Config `defaults.character`, else first local character | Character selector. |
 | `--speed <GRADE>` | `auto`, `standard`, `s0`, `s1`, `s2`, `s3`, `s4`, `s5`, `infinite`, `s8`, `rookie`, `beginner`, `l3`, `l2`, `l1`, `pro` (case-insensitive) | Config `defaults.speed`, else `standard` for modern packs or `l1` for classic packs | Speed grade. Modern packs expose `standard`, `s0`–`s5`, `infinite`, `s8` (`cn` channel); classic packs expose `rookie`, `beginner`, `l3`, `l2`, `l1`, `pro` (region-aware: `kr-retro` for Korean packs, `cn-retro` otherwise; P872 selectors `beginner`, `l3`, `l2`, `l1` can use a local stock table). |
 | `--mode <MODE>` | `time-attack`, `infinite-boost` (case-insensitive; `speed-solo`, `speed-team`, `item-solo`, `item-team`, RP, and item/bokbulbok modes are currently rejected as unimplemented) | Config `defaults.mode`, else `time-attack` | Race mode. |
-| `--local-player` | flag | off | Add a second local keyboard driver in a desktop time trial with a free grid slot. Use the [numeric keypad controls](../README.md). Both drivers share the primary camera. |
+| `--local-player` | flag | off | Add a second local keyboard driver in a desktop time trial with a free grid slot. Use the [numeric keypad controls](../README.md). Both drivers share the primary camera. Local karts collide. Solo records and best ghosts are read-only. |
 | `--connect HOST:PORT` | numeric IP and port | off | Drive or spectate in the native window. Requires an exact `--track`, a writable invitation and a server fingerprint. |
 | `--invite FILE` | private invitation | none | Use the seat in this file. Successful connections update the file for reconnects. |
 | `--pin HEX` | certificate fingerprint | none | Verify this value with the host over a trusted channel. |
@@ -389,7 +389,7 @@ openkart run --headless --ticks 300 --track YOUR_TRACK
 See [defaults by speed](driving-eras.md#defaults-by-speed) and
 [record and share compatibility](driving-eras.md#records-and-sharing).
 
-`--local-player` requires `time-attack`. Replays reserve their starting slots.
+`--local-player` requires `time-attack`. Replays reserve their starting slots and remain non-colliding. Explicit `--record` exports are separate from solo bests.
 It cannot be combined with `--headless`, `--story`, `--plan`, `--share` or `--connect`.
 
 Use [direct race setup](../crates/direct/README.md) for the server and invitation commands.
