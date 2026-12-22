@@ -425,19 +425,32 @@ impl Drop for Scratch {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
+#[test]
+#[ignore = "P3563 and eight QUIC loopback drivers"]
+fn eight_drivers_accept_input_after_last_seat_rejoins() -> Outcome<()> {
+    check_room(
+        "village_R01",
+        Some(serde_json::from_str(
+            r#"{"riders":[{},{"kart":"waveX"},{"kart":"DolphintubeXUN"},{"kart":"protoXUN_item"},{"kart":"protoBikeV1"},{"kart":"fireEngine9"},{"kart":"bear1R"},{"kart":"rudolf4"}],"items":{"seed":42,"boxes":[[100000,100000,100000]]}}"#,
+        )?),
+        false,
+    )
+}
+
 fn check_room(track: &'static str, rules: Option<Rules>, automatic: bool) -> Outcome<()> {
     let data = std::env::var("OPENKART_TEST_P3563_DATA")?;
     let root = std::env::temp_dir().join(transport::fingerprint(&transport::random()?));
     let _scratch = Scratch(root.clone());
     let dir = root.clone();
     let config = rules.clone().unwrap_or_default();
+    let count = config.riders.as_ref().map_or(2, Vec::len);
     let pack = data.clone();
     let (tx, rx) = mpsc::channel();
     let server = std::thread::spawn(move || {
         serve(
             &config,
             "127.0.0.1:0",
-            2,
+            count.try_into().unwrap(),
             track,
             &pack,
             dir.to_str().unwrap(),
@@ -454,7 +467,10 @@ fn check_room(track: &'static str, rules: Option<Rules>, automatic: bool) -> Out
         let inv: Invite = serde_json::from_slice(&std::fs::read(&file)?)?;
         if let Some(config) = rules.as_ref().filter(|r| r.riders.is_some()) {
             let focus = config.display_rider(&file)?;
-            assert_eq!(focus.kart(), config.at(usize::from(name == "2")).kart());
+            assert_eq!(
+                focus.kart(),
+                config.at(usize::from(inv.seat.saturating_sub(1))).kart()
+            );
         }
         let pin = transport::fingerprint(&inv.cert);
         let mut client = NativeClient::new(
@@ -465,7 +481,7 @@ fn check_room(track: &'static str, rules: Option<Rules>, automatic: bool) -> Out
             &pin,
             rules.as_ref().map(|_| path.as_path()),
         )?;
-        assert_eq!(client.count(), 2);
+        assert_eq!(usize::from(client.count()), count);
         assert_eq!(
             client.item_boxes(),
             rules
@@ -496,7 +512,7 @@ fn check_room(track: &'static str, rules: Option<Rules>, automatic: bool) -> Out
     let wait = |client: &mut NativeClient, end: u32| -> Outcome<NativeFrame> {
         while Instant::now() < until {
             if let Some(f) = client.poll()? {
-                assert_eq!(f.frames.len(), 2);
+                assert_eq!(f.frames.len(), count);
                 for car in &f.frames {
                     assert!(finite(car));
                     for axis in [car.right, car.up, car.forward] {
@@ -511,6 +527,40 @@ fn check_room(track: &'static str, rules: Option<Rules>, automatic: bool) -> Out
         }
         Err("no native room frame".into())
     };
+    if count == 8 {
+        let others = (2..8)
+            .map(|i| join(&i.to_string()))
+            .collect::<Outcome<Vec<_>>>()?;
+        let mut last = join("8")?;
+        let prior = wait(&mut last, 270)?;
+        assert!(prior.receipt.is_none());
+        drop(last);
+        // Exercise the network client only. Window and GPU startup are not
+        // part of this reconnect test. Only the spectator can confirm that
+        // the server applied the new input, independently of prediction.
+        sleep(Duration::from_millis(120));
+        let mut resumed = join("8")?;
+        let baseline = wait(&mut resumed, prior.step + 1)?;
+        assert!(baseline.receipt.is_none());
+        resumed.drive(
+            Action {
+                forward: true,
+                ..Default::default()
+            }
+            .mask(),
+        )?;
+        let moved = wait(&mut resumed, baseline.step + 70)?;
+        let watched = wait(&mut spectator, moved.step)?;
+        for frame in [&moved, &watched] {
+            assert!(frame.frames[7].speed_kmh > baseline.frames[7].speed_kmh + 5.);
+            assert!(frame.frames[0].speed_kmh < 5.);
+        }
+        drop((resumed, others, one));
+        let finish = wait(&mut spectator, u32::MAX)?;
+        assert_eq!(finish.receipt.unwrap().dnf.len(), count);
+        server.join().unwrap()?;
+        return record::verify(root.join("race.okr").to_str().unwrap(), &data);
+    }
     if automatic {
         let rules = rules.unwrap();
         let file = root.join("2.json");
