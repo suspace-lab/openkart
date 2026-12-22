@@ -1,6 +1,6 @@
 //! HUD models borrow the admitted race session and the existing M2 consumer.
-use crate::{RuntimeError, RuntimeErrorExt};
 use crate::{actor_camera as a, actor_math::f, world_scene};
+use crate::{RuntimeError, RuntimeErrorExt};
 use bevy::prelude::*;
 use openkart_race_hud::minimap::{
     self as map_math, MinimapSmoothing, MinimapSource, Vec3 as MapVec,
@@ -452,7 +452,7 @@ pub(crate) fn driver_markers(
     id: u32,
     handles: &[u32],
     tints: &[f64],
-    drivers: &[openkart_race_hud::scene::MarkerPose],
+    drivers: &[Option<openkart_race_hud::scene::MarkerPose>],
 ) -> Result<(), RuntimeError> {
     validate(world, id)?;
     let mut groups = world.resource_mut::<Groups>();
@@ -461,7 +461,7 @@ pub(crate) fn driver_markers(
     if group.config.kind != "minimap"
         || handles.is_empty()
         || handles.len() + drivers.len() > group.config.participants
-        || drivers.iter().any(|d| {
+        || drivers.iter().flatten().any(|d| {
             [d.position, d.right, d.forward, d.up]
                 .iter()
                 .flatten()
@@ -501,7 +501,7 @@ pub(crate) fn driver_markers(
     group.marker_poses[0] = selected;
     for (i, d) in drivers.iter().enumerate() {
         let slot = i + handles.len();
-        group.marker_poses[slot] = Some(body(d.position, d.right, d.forward, d.up));
+        group.marker_poses[slot] = d.map(|d| body(d.position, d.right, d.forward, d.up));
     }
     for (target, row) in group
         .marker_tints
@@ -1196,8 +1196,10 @@ mod rewind_tests {
             forward: [0., 0., 1.],
             up: [0., 1., 0.],
         };
-        assert!(driver_markers(&mut world, id, &[0], &selected, &[peer, peer]).is_err());
-        driver_markers(&mut world, id, &[0], &selected, &[peer]).unwrap();
+        assert!(
+            driver_markers(&mut world, id, &[0], &selected, &[Some(peer), Some(peer)]).is_err()
+        );
+        driver_markers(&mut world, id, &[0], &selected, &[Some(peer)]).unwrap();
         command(&mut world, id, 0, 1000., 0.).unwrap();
         let historical = state(&world, id).unwrap();
         assert_eq!(historical.len(), 69 + 18);
@@ -1225,6 +1227,15 @@ mod rewind_tests {
             .hud_markers[1];
         assert!(other.visible);
         assert_ne!(other.matrix[12], marker.matrix[12]);
+        driver_markers(&mut world, id, &[0], &selected, &[None]).unwrap();
+        command(&mut world, id, 0, 1000., 0.).unwrap();
+        let markers_now = &world_scene::get_model(&world, views[1])
+            .unwrap()
+            .instance
+            .hud_markers;
+        assert!(markers_now[0].visible);
+        assert!(!markers_now[1].visible);
+        driver_markers(&mut world, id, &[0], &selected, &[Some(peer)]).unwrap();
         command(&mut world, id, 0, 1000., 0.).unwrap();
         assert_eq!(
             state(&world, id).unwrap(),

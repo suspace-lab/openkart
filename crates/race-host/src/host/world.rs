@@ -2024,8 +2024,10 @@ impl WorldScene {
                 .or(ghost.observed_finish_ms);
             progress.replay(route[4], finish);
         }
-        for frame in peers {
-            progress.driver(frame);
+        // Item rivals and peer frames both retain grid order without the focus.
+        for (index, frame) in peers.iter().enumerate() {
+            let hidden = self.item_rivals.get(index).is_some_and(|r| r.hidden);
+            progress.driver(frame, hidden);
         }
         progress.receipt = self.receipt;
         let aim = surface
