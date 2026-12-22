@@ -21,6 +21,39 @@ impl BevyRenderer {
     ) -> Result<(), RuntimeError> {
         world_scene::apply_scene_placements(&mut *self.main_world()?, view, rows)
     }
+    /// Override the texture scalar on this item instance alone, after sampling
+    /// its authored material. Other instances may share the decoded asset.
+    pub fn map_item_alpha(
+        &mut self,
+        view: u32,
+        scene: u32,
+        alpha: f32,
+    ) -> Result<(), RuntimeError> {
+        if !(0.0..=1.0).contains(&alpha) {
+            return Err(RuntimeError::message("invalid item alpha"));
+        }
+        let mut world = self.main_world()?;
+        let model = world_scene::get_model_mut(&mut world, view)
+            .ok_or_else(|| RuntimeError::message("missing item view"))?;
+        let source = model
+            .instance
+            .sources
+            .iter()
+            .position(|s| s.scene == scene && !s.retired)
+            .ok_or_else(|| RuntimeError::message("missing item scene"))?;
+        for (index, draw) in model.instance.draws.iter().enumerate() {
+            if draw.source.scene() == Some(source) {
+                model.instance.presentation_materials.set_override(
+                    index,
+                    crate::presentation_materials::MaterialOverride {
+                        alpha: Some(alpha),
+                        ..Default::default()
+                    },
+                );
+            }
+        }
+        Ok(())
+    }
     pub fn map_item_outline(
         &mut self,
         view: u32,

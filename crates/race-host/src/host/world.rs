@@ -385,6 +385,7 @@ struct LinkedCharacterActorAssets {
 // A scene has its own pose and material clocks. Share the decoded geometry
 // and texture bindings, and grow this pool only for overlapping effects.
 struct ItemScenes {
+    alpha: Option<f32>,
     asset: ResourceAsset,
     bindings: Vec<f64>,
     keys: Vec<String>,
@@ -396,6 +397,9 @@ impl ItemScenes {
         let scene = renderer
             .map_item_source(view, &self.asset, &CLIENT_TO_WORLD_TRACK, &self.bindings)
             .map_err(msg)?;
+        if let Some(alpha) = self.alpha {
+            renderer.map_item_alpha(view, scene, alpha).map_err(msg)?;
+        }
         self.scenes.push((scene, 0));
         Ok(())
     }
@@ -1046,9 +1050,14 @@ impl WorldScene {
             item_screens.load(uploader.renderer, uploader.client, boot.session, items);
             let mut paths = std::collections::BTreeMap::new();
             for (key, path) in &items.models {
-                paths.entry(path).or_insert_with(Vec::new).push(key.clone());
+                // A path may also be used by a different, unmodified cloud profile.
+                let alpha = items.texture_alpha(key).map(f32::to_bits);
+                paths
+                    .entry((path, alpha))
+                    .or_insert_with(Vec::new)
+                    .push(key.clone());
             }
-            for (path, keys) in paths {
+            for ((path, alpha), keys) in paths {
                 let result = (|| -> Result<(), String> {
                     let file = uploader
                         .client
@@ -1072,6 +1081,7 @@ impl WorldScene {
                         .sum::<usize>()
                         .max(1);
                     let mut pool = ItemScenes {
+                        alpha: alpha.map(f32::from_bits),
                         asset,
                         bindings,
                         keys,

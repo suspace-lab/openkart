@@ -258,6 +258,8 @@ fn all_item_stages() -> Result<(), String> {
             | Item::GoldShield
             | Item::ProtectShield
             | Item::DarkCloud
+            | Item::Cloud
+            | Item::RainbowCloud
             | Item::Cloud2
             | Item::DarkCloud2 => (),
             _ => assert!(outcomes.contains(&Outcome::Hit), "no impact for {name}"),
@@ -589,6 +591,7 @@ fn double_launch_and_optional_audio_are_deterministic() -> Result<(), String> {
 
 fn test_rules(item: Item) -> ItemRules {
     ItemRules {
+        mode: Default::default(),
         cubes: vec![],
         cube_ms: 0,
         radius: 1.,
@@ -904,5 +907,405 @@ fn lockdown_late_shield_stops_primary_without_suppressing_secondary() -> Result<
         .active
         .iter()
         .any(|c| c.phase == "countdown" || c.phase == "hit"));
+    Ok(())
+}
+
+#[test]
+fn goggles_only_shorten_the_wearers_ordinary_cloud_screen() -> Result<(), String> {
+    use game::{Goggles, ItemMode::*};
+    for (item, mode, scale, ms) in [
+        (Item::Cloud2, Ordinary, 0.35, 1400),
+        (Item::Cloud2, CrossoverIndi, 0.7, 1400),
+        (Item::Cloud2, CrossoverIndi, 0.35, 700),
+        (Item::DarkCloud2, CrossoverIndi, 0.35, 2000),
+        (Item::RainbowCloud2, Ordinary, 0.35, 2000),
+    ] {
+        let mut rules = test_rules(item);
+        rules.mode = mode;
+        rules.gear[0].goggles = Some(Goggles {
+            trans: 0.85,
+            cloud_time: scale,
+        });
+        let mut game = ItemState::new(3, 0, 42);
+        let mut cars = field();
+        cars[1].pressed = true;
+        game.cars[1].slot = Some(item);
+        game.tick(&rules, &cars, 0, 0, 0, fixed_destination)?;
+        cars[1].pressed = false;
+        game.tick(&rules, &cars, 1504, 94, 0, fixed_destination)?;
+        for i in [0, 2] {
+            cars[i].pos[2] = -3.;
+        }
+        game.tick(&rules, &cars, 1520, 95, 0, fixed_destination)?;
+        let view = game.presentation();
+        let mut remote: ItemView =
+            serde_json::from_slice(&serde_json::to_vec(&view).unwrap()).unwrap();
+        assert_eq!(remote, view);
+        assert!(remote.validate(3, 96, 0));
+        let mut invalid = remote.clone();
+        invalid
+            .cues
+            .iter_mut()
+            .find(|c| c.phase == "cloudScreen")
+            .unwrap()
+            .cloud_ms = Some(2001);
+        assert!(!invalid.validate(3, 96, 0));
+        remote.now = 1520 + ms - 1;
+        assert!(remote.cloud_screen(0).is_some());
+        remote.now += 1;
+        assert_eq!(remote.cloud_screen(0), None);
+        assert_eq!(remote.cloud_screen(2).is_some(), ms < 2000);
+        // A second crossing at equality is still suppressed. One tick later
+        // the same curtain can be crossed again by the same driver.
+        cars[0].pos[2] = 1.;
+        game.tick(
+            &rules,
+            &cars,
+            remote.now,
+            u64::from(remote.now / 16),
+            0,
+            fixed_destination,
+        )?;
+        assert_eq!(game.presentation().cloud_screen(0), None);
+        cars[0].pos[2] = -3.;
+        game.tick(
+            &rules,
+            &cars,
+            remote.now + 16,
+            u64::from(remote.now / 16) + 1,
+            0,
+            fixed_destination,
+        )?;
+        assert_eq!(
+            game.presentation().cloud_screen(0).unwrap().1,
+            remote.now + 16
+        );
+        assert_eq!(game.casts[0].end, 31504);
+    }
+    Ok(())
+}
+
+#[test]
+fn siren_checks_the_receiver_after_existing_defenses() -> Result<(), String> {
+    use game::ItemMode::*;
+    for item in [Item::Siren, Item::SirenShield] {
+        for (mode, defense, resistant, blocked) in [
+            (Ordinary, None, false, false),
+            (Ordinary, None, true, true),
+            (DeathMatchTeam, None, true, false),
+            (Ordinary, Some(Item::Shield), true, true),
+            (Ordinary, Some(Item::GoldShield), false, true),
+            (Ordinary, Some(Item::Angel), false, true),
+            (Ordinary, Some(Item::SirenShield), false, false),
+        ] {
+            let mut rules = test_rules(item);
+            rules.mode = mode;
+            rules.karts = vec![if resistant { 1 } else { 2 }, 1, 1];
+            rules
+                .bonuses
+                .entry(1)
+                .or_default()
+                .chance
+                .insert("siren".into(), 100);
+            if let Some(d) = defense {
+                rules.defs.extend(test_rules(d).defs);
+            }
+            for d in rules.defs.values_mut() {
+                d.duration.insert("siren", 2000);
+            }
+            let mut game = ItemState::new(3, 0, 42);
+            let mut cars = field();
+            cars[0] = racer(0, 1.);
+            cars[0].balloon = Some((100, 1));
+            cars[0].pressed = defense.is_some();
+            cars[1].pressed = true;
+            cars[1].team = Some(1);
+            cars[2] = racer(2, 1.);
+            cars[2].team = Some(1);
+            game.cars[0].slot = defense;
+            game.cars[1].slot = Some(item);
+            let actions = game.tick(&rules, &cars, 0, 0, 0, fixed_destination)?;
+            assert!(actions.iter().any(|a| matches!(a, Action::Boost(1, _))));
+            if item == Item::SirenShield {
+                cars[0].pressed = false;
+                cars[1].pressed = false;
+                game.tick(&rules, &cars, 1504, 94, 0, fixed_destination)?;
+            }
+            let event = game
+                .events
+                .iter()
+                .find(|e| e.owner == 1 && e.target == 0)
+                .unwrap();
+            assert_eq!(
+                event.outcome,
+                if blocked {
+                    Outcome::Blocked
+                } else {
+                    Outcome::Hit
+                },
+                "{item:?} {mode:?} {defense:?}"
+            );
+            assert_eq!(game.cars[0].hit_until > 0, !blocked);
+            assert!(game.events.iter().all(|e| e.owner != 1 || e.target != 2));
+            assert_eq!(game.presentation().balloons[0], 0);
+            if defense == Some(Item::Shield) {
+                assert!(game.cars[0].shield_until > game.step);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn mines_share_egg_defenses_but_only_plain_mines_can_award_lucci() -> Result<(), String> {
+    for item in [
+        Item::Mine,
+        Item::DuckMine,
+        Item::EggMine,
+        Item::GoldEggMine,
+        Item::SpringMine,
+        Item::CogWheelMine,
+        Item::WaterMine,
+    ] {
+        for (keys, lucci, shield) in [
+            (&["mineWithEggMine"][..], 0, false),
+            (&["mineWithKindOfEgg"][..], 0, false),
+            (&["mine"][..], 0, false),
+            (&["eatMine"][..], 0, false),
+            (&["eatMine", "mine"][..], 0, false),
+            (&["eatMine", "mine"][..], 100, false),
+            (&["eatMine", "mineWithEggMine"][..], 100, true),
+            (&["waterMine"][..], 0, false),
+        ] {
+            let mut rules = test_rules(item);
+            rules.karts[0] = 1;
+            let d = rules.defs.get_mut(item.name()).unwrap();
+            d.duration.extend([
+                ("eat", 800),
+                ("eatBonus", 900),
+                ("guard", 500),
+                ("explode", 1000),
+            ]);
+            d.blast = 1.;
+            for key in keys {
+                rules
+                    .bonuses
+                    .entry(1)
+                    .or_default()
+                    .chance
+                    .insert((*key).into(), 100);
+            }
+            rules.gear[0].lucci_mine = lucci;
+            let mut cars = field();
+            let mut game = ItemState::new(3, 0, 42);
+            game.cars[1].slot = Some(item);
+            cars[1].pressed = true;
+            game.tick(&rules, &cars, 0, 0, 0, fixed_destination)?;
+            cars[1].pressed = false;
+            cars[0] = racer(0, -2.);
+            cars[0].balloon = Some((100, 1));
+            if shield {
+                game.cars[0].shield_until = 200;
+            }
+            let actions = game.tick(&rules, &cars, 1504, 94, 0, fixed_destination)?;
+            let award = item == Item::Mine && lucci == 100 && !shield;
+            let eat = (item == Item::Mine && keys.contains(&"mine"))
+                || (item != Item::WaterMine && keys.iter().any(|s| s.starts_with("mineWith")));
+            let blocked = shield || eat || (item == Item::WaterMine && keys.contains(&"waterMine"));
+            assert_eq!(
+                game.events[0].outcome,
+                if blocked {
+                    Outcome::Blocked
+                } else {
+                    Outcome::Hit
+                },
+                "{item:?} {keys:?}"
+            );
+            assert_eq!(game.awards, u32::from(award));
+            assert_eq!(game.cars[0].shield_until, 0);
+            assert_eq!(game.cars[0].slot, None);
+            assert_eq!(actions.is_empty(), blocked);
+            if eat {
+                let phase = game.casts.iter().find(|c| c.target == 0).map(|c| c.phase);
+                assert_eq!(
+                    phase,
+                    if shield {
+                        None
+                    } else if award {
+                        Some("eatBonus")
+                    } else {
+                        Some("eat")
+                    }
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn pack_goggles_and_kart_contact_columns() -> Result<(), String> {
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    let mut client = Client::open_with_region(data.as_ref(), Region::Cn)?;
+    let mut bank = bank(&mut client)?;
+    let bonuses = &bank.rules.bonuses;
+    for (key, count) in [
+        ("siren", 2),
+        ("mine", 32),
+        ("eatMine", 4),
+        ("mineWithKindOfEgg", 2),
+        ("mineWithEggMine", 8),
+    ] {
+        assert_eq!(
+            bonuses
+                .values()
+                .filter(|b| b.chance.contains_key(key))
+                .count(),
+            count,
+            "{key}"
+        );
+    }
+    for id in [1457, 1482] {
+        assert!(bonuses[&id].applies("siren", 99));
+    }
+    assert_eq!(bonuses[&62].chance["mine"], 70);
+    assert!(bonuses[&610].applies("mineWithEggMine", 99));
+    assert!(!bonuses[&610].applies("mine", 0));
+    for key in ["mine", "eatMine", "mineWithEggMine", "mineWithKindOfEgg"] {
+        assert!(bonuses[&799].applies(key, 99));
+    }
+    let mut gear = gear::Tables::default();
+    for local in [false, true] {
+        gear.merge(&crate::host::race_equipment::item_table(&mut client, local)?.unwrap());
+    }
+    for name in ["cloud", "darkCloud", "rainbowCloud", "cloud2"] {
+        bank.load_items(&mut client, vec![name.into()])?;
+        assert!(model_columns(&mut client, &bank, name)? > 0);
+    }
+    for (kart, id, alpha, time) in [
+        (19, 0, None, None),
+        (61, 0, Some(0.7), None),
+        (182, 3, Some(0.7), Some(0.7)),
+        (61, 115, Some(0.5), Some(0.7)),
+        (19, 3, Some(0.85), Some(0.7)),
+        (19, 251, Some(0.7), Some(0.35)),
+        (19, 252, Some(0.7), Some(0.35)),
+    ] {
+        let actor = json!({"attributes":[{"name":"goggleId","value":id.to_string()}]});
+        let outfit = gear.opponent(&actor);
+        assert_eq!(outfit.goggles.map(|g| g.cloud_time), time);
+        bank.rules.karts[0] = kart;
+        bank.equip(
+            Rider {
+                character: Some(1),
+                gear: outfit,
+                ..Default::default()
+            },
+            3,
+        )?;
+        assert_eq!(bank.rules.gear[2], outfit);
+        for key in ["cloud", "cloud-set", "cloud-disappear"] {
+            assert_eq!(bank.media.texture_alpha(key), alpha, "{key} {kart} {id}");
+        }
+        for key in ["darkCloud-set", "rainbowCloud-set", "cloud2-set"] {
+            assert_eq!(bank.media.texture_alpha(key), None);
+        }
+    }
+    bank.media.spectator = true;
+    assert_eq!(bank.media.texture_alpha("cloud-set"), Some(0.5));
+    Ok(())
+}
+
+#[test]
+fn special_shield_bypasses_siren_but_mines_still_check_the_kart() -> Result<(), String> {
+    for item in [Item::Siren, Item::Mine, Item::EggMine] {
+        let run = |resistant: bool| -> Result<_, String> {
+            let mut rules = test_rules(item);
+            rules.karts[0] = 1;
+            if resistant {
+                let bonus = rules.bonuses.entry(1).or_default();
+                bonus.chance.insert("siren".into(), 100);
+                bonus.chance.insert("mineWithEggMine".into(), 100);
+            }
+            let mut game = ItemState::new(3, 0, 42);
+            let mut cars = field();
+            cars[1].pressed = true;
+            game.cars[1].slot = Some(item);
+            game.cars[0].special_shield_until = 200;
+            game.tick(&rules, &cars, 0, 0, 0, fixed_destination)?;
+            cars[1].pressed = false;
+            cars[0] = racer(0, -2.);
+            assert!(game
+                .tick(&rules, &cars, 1504, 94, 0, fixed_destination)?
+                .is_empty());
+            assert_eq!(game.events[0].outcome, Outcome::Blocked);
+            assert_eq!(game.cars[0].special_shield_until, 200);
+            assert_eq!(game.awards, 0);
+            Ok(game.rng)
+        };
+        assert_eq!(run(false)? == run(true)?, item == Item::Siren);
+    }
+    Ok(())
+}
+
+#[test]
+fn siren_contact_keeps_overlapping_shields_independent() -> Result<(), String> {
+    for defenses in [
+        [Item::Shield, Item::SirenShield],
+        [Item::SirenShield, Item::Shield],
+    ] {
+        let mut rules = test_rules(Item::Siren);
+        rules.defs.extend(test_rules(Item::Shield).defs);
+        rules.defs.extend(test_rules(Item::SirenShield).defs);
+        let shield = rules.defs.get_mut("shield").unwrap();
+        shield.use_ms = 200;
+        shield.affect_ms = 0;
+        let mut game = ItemState::new(3, 0, 42);
+        let mut cars = field();
+        cars[0].pressed = true;
+        for (step, item) in defenses.into_iter().enumerate() {
+            game.cars[0].slot = Some(item);
+            game.tick(
+                &rules,
+                &cars,
+                step as u32 * 16,
+                step as u64,
+                0,
+                fixed_destination,
+            )?;
+        }
+        cars[0] = racer(0, 1.);
+        cars[1].pressed = true;
+        game.cars[1].slot = Some(Item::Siren);
+        game.tick(&rules, &cars, 32, 2, 0, fixed_destination)?;
+        assert_eq!(game.events.last().unwrap().outcome, Outcome::Blocked);
+        // The ordinary shield has now expired. The longer siren shield alone
+        // must not block another siren, even though it still protects from mines.
+        cars[1].pressed = false;
+        cars[2] = racer(2, 3.);
+        cars[2].pressed = true;
+        game.cars[2].slot = Some(Item::Siren);
+        game.tick(&rules, &cars, 240, 15, 0, fixed_destination)?;
+        assert!(game
+            .events
+            .iter()
+            .any(|e| e.owner == 2 && e.target == 0 && e.outcome == Outcome::Hit));
+        assert_eq!(game.cars[0].shield_until, 0);
+        assert!(game.cars[0].shield_expiry() > game.step);
+        rules.defs.extend(test_rules(Item::EggMine).defs);
+        cars[1].pressed = true;
+        cars[2].pressed = false;
+        game.cars[1].slot = Some(Item::EggMine);
+        game.tick(&rules, &cars, 256, 16, 0, fixed_destination)?;
+        cars[1].pressed = false;
+        cars[0] = racer(0, -2.);
+        game.tick(&rules, &cars, 1760, 110, 0, fixed_destination)?;
+        assert!(game
+            .events
+            .iter()
+            .any(|e| e.item == Item::EggMine && e.target == 0 && e.outcome == Outcome::Blocked));
+        assert_eq!(game.cars[0].shield_expiry(), 0);
+    }
     Ok(())
 }

@@ -343,6 +343,7 @@ struct ItemLoadout {
     rider: story::items::Rider,
     kart_item_id: Option<u16>,
     // Preserve the original selectors for the v1 agreement digest.
+    goggle: Option<EquipmentItem>,
     head_band: Option<EquipmentItem>,
     balloon: Option<EquipmentItem>,
 }
@@ -1182,6 +1183,7 @@ impl Race {
             loadout: ItemLoadout {
                 rider,
                 kart_item_id,
+                goggle: selection.goggle_id,
                 head_band: selection.head_band_id,
                 balloon: selection.balloon_id,
             },

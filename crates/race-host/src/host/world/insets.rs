@@ -372,6 +372,7 @@ mod tests {
 
     fn cue(serial: u64, item: Item, phase: &str, owner: usize, target: usize) -> PhaseEvent {
         PhaseEvent {
+            cloud_ms: None,
             anchor: None,
             serial,
             item,

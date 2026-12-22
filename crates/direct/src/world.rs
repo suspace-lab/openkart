@@ -94,7 +94,7 @@ impl World {
                     .iter()
                     .map(|c| Inventory {
                         slot: c.slot,
-                        shield_until: c.shield_until,
+                        shield_until: c.shield_expiry(),
                         hit_until: c.hit_until,
                     })
                     .collect(),

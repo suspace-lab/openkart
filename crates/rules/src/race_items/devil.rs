@@ -102,6 +102,7 @@ mod tests {
             ..Default::default()
         };
         let bank = ItemRules {
+            mode: Default::default(),
             cubes: vec![],
             cube_ms: 1000,
             radius: 1.,
