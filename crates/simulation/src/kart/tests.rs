@@ -1,5 +1,36 @@
 use super::*;
 
+#[test]
+fn ordinary_wheel_support_includes_the_cutoff_but_high_body_response_is_strict() {
+    // Preserve the distinct queries in the original driving kernel. Both
+    // see the same unit normal and the body is moving into the surface.
+    let cutoff = 0.65_f32.to_bits();
+    for (bits, supported, response) in [
+        (cutoff - 1, false, 2),
+        (cutoff, true, 2),
+        (cutoff + 1, true, 1),
+    ] {
+        let y = f64::from(f32::from_bits(bits));
+        let z = f((1. - y * y).sqrt());
+        let mut world = crate::World::new(1, 4);
+        std::sync::Arc::get_mut(&mut world.geometry)
+            .unwrap()
+            .triangles = vec![0., 0., 0., 0., z, y, 1., 0., 0., 0., y, -z];
+        assert_eq!(world.build_index(), 0);
+        let ray = |world: &mut crate::World, walls| {
+            world
+                .simulation_ray([0.25, 0.75, 0.125], [0., -1., 0.], walls)
+                .unwrap()
+        };
+        assert_eq!(ray(&mut world, false).is_some(), supported);
+        let (_, _, normal) = ray(&mut world, true).unwrap();
+        let mut kart = fresh_kart();
+        put(&mut kart.values, NORMAL, normal);
+        put(&mut kart.values, VELOCITY, [0., -2., 0.]);
+        assert_eq!(kart.collision(), response);
+    }
+}
+
 #[cfg(test)]
 mod animal_booster {
     use super::*;

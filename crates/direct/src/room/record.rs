@@ -137,7 +137,7 @@ fn decode_record(bytes: &[u8]) -> Outcome<Recording> {
     {
         return Err("unsupported or incomplete recording".into());
     }
-    record.agreement.check_digest()?;
+    record.agreement.check_rules()?;
     Ok(record)
 }
 
@@ -310,6 +310,16 @@ fn recording_checks_rules_independently_of_file_checksum() -> Outcome<()> {
         decode_record(bytes.as_bytes())
     };
     read(&record)?.agreement.check(&m)?;
+    // A recording produced before the grid fix has a valid checksum and
+    // rules digest but must fail before loading a course or replaying inputs.
+    record.agreement.rules.physics = 1;
+    record.agreement.rules_digest = record.agreement.rules.digest();
+    assert!(read(&record)
+        .err()
+        .unwrap()
+        .to_string()
+        .contains("rules.physics"));
+    record.agreement = Agreement::from(&m);
     record.agreement.rules.items.as_mut().unwrap().seed = 1;
     assert!(read(&record)
         .err()

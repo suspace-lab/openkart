@@ -121,39 +121,6 @@ fn wheel_queries(
         )
     })
 }
-type P2 = [f64; 2];
-fn edge_side(polygon: &[P2], start: P2, end: P2) -> i32 {
-    let dx = f(end[0] - start[0]);
-    let dy = f(end[1] - start[1]);
-    let negative_dx = f(-dx);
-    let (mut positive, mut negative) = (false, false);
-    for p in polygon {
-        let side = f(f(f(p[1] - end[1]) * negative_dx) + f(f(p[0] - end[0]) * dy));
-        if side == 0.0 {
-            return 0;
-        }
-        positive |= side > 0.0;
-        negative |= side < 0.0;
-        if positive && negative {
-            return 0;
-        }
-    }
-    if positive {
-        1
-    } else {
-        -1
-    }
-}
-fn separates(first: &[P2], second: &[P2]) -> bool {
-    let mut previous = first[first.len() - 1];
-    for &point in first {
-        if edge_side(second, previous, point) > 0 {
-            return true;
-        }
-        previous = point;
-    }
-    false
-}
 fn triangle_center(t: &[f64]) -> V {
     // Average vertices with a fixed f32 rounding order and the reference
     // centroid scale; a generic 1/3 centroid or vectorized sum changes contact
@@ -321,9 +288,26 @@ struct RoadGeometry {
     centers: Vec<f64>,
     indices: Vec<u32>,
     grid: HashMap<i64, (usize, usize)>,
+    // Additional cells in key order, with offsets into the same ID array.
+    overflow: Vec<(i64, u32)>,
 }
 
 impl RoadGeometry {
+    fn cell_range(&self, k: i64) -> (usize, usize) {
+        if let Some(&range) = self.grid.get(&k) {
+            return range;
+        }
+        let Ok(i) = self.overflow.binary_search_by_key(&k, |entry| entry.0) else {
+            return (0, 0);
+        };
+        let start = self.overflow[i].1 as usize;
+        let end = self
+            .overflow
+            .get(i + 1)
+            .map_or(self.indices.len(), |entry| entry.1 as usize);
+        (start, end - start)
+    }
+
     #[inline(always)]
     fn nearest<const ROUNDED: bool>(
         &self,
@@ -341,7 +325,7 @@ impl RoadGeometry {
                 continue;
             }
             if let Some(fraction) = ray_impl::<ROUNDED>(t, origin, direction) {
-                // Last equal-distance candidate wins in authored order.
+                // Last equal-distance candidate wins in grid traversal order.
                 if fraction > nearest {
                     continue;
                 }
@@ -376,7 +360,7 @@ impl RoadCandidates {
                 return &geometry.indices[start..start + len];
             }
         }
-        let (start, len) = geometry.grid.get(&k).copied().unwrap_or_default();
+        let (start, len) = geometry.cell_range(k);
         *slot = Some((k, start, len));
         &geometry.indices[start..start + len]
     }
@@ -448,6 +432,7 @@ impl World {
                 centers: vec![0.; triangles * 3],
                 indices: Vec::new(),
                 grid: HashMap::new(),
+                overflow: Vec::new(),
             }),
             batch,
             false,
@@ -456,10 +441,14 @@ impl World {
 
     fn with_geometry(geometry: Arc<RoadGeometry>, batch: usize, sealed: bool) -> Self {
         let triangles = geometry.triangles.len() / 12;
+        // The same stable buffer publishes ray pairs, an OBB count and
+        // face IDs, four index statistics or (for batch >= 4) four wheel
+        // hits with an ID, fraction and three position coordinates each.
+        let fixed_output = if batch >= 4 { 4 * 5 } else { 4 };
         Self {
             geometry,
             input: vec![0.; (batch * 7).max(15)],
-            output: vec![0.; (batch * 2).max(triangles + 1)],
+            output: vec![0.; (batch * 2).max(triangles + 1).max(fixed_output)],
             query: RoadCandidates {
                 seen: vec![0; triangles],
                 ids: Vec::with_capacity(triangles),
@@ -482,63 +471,43 @@ impl World {
         {
             return -2;
         }
-        let mut buckets: HashMap<i64, Vec<u32>> = HashMap::new();
-        let mut visits = 0_i64;
-        let mut references = 0;
+        // One flat entry per visit. Keep both build work and
+        // storage bounded even when almost every cell has a single face.
+        let mut entries = Vec::new();
         for (id, t) in geometry.triangles.chunks_exact(12).enumerate() {
-            let mut polygon = [[t[0], -t[2]], [t[3], -t[5]], [t[6], -t[8]]];
-            let mut low = polygon[0];
-            let mut high = polygon[0];
-            for p in &polygon[1..] {
-                for axis in 0..2 {
-                    if p[axis] < low[axis] {
-                        low[axis] = p[axis];
-                    }
-                    if p[axis] > high[axis] {
-                        high[axis] = p[axis];
-                    }
-                }
-            }
-            let (x0, x1, y0, y1) = (cell(low[0]), cell(high[0]), cell(low[1]), cell(high[1]));
-            visits += (x1 - x0 + 1) * (y1 - y0 + 1);
-            if visits > 2_000_000 {
+            // Use the same monotone rounding and truncation as queries,
+            // including at grid lines and on either side of zero.
+            let [a, b, c] = [0, 3, 6].map(|i| cell(t[i]));
+            let (x0, x1) = (a.min(b).min(c), a.max(b).max(c));
+            let [a, b, c] = [2, 5, 8].map(|i| cell(-t[i]));
+            let (y0, y1) = (a.min(b).min(c), a.max(b).max(c));
+            if entries.len() as i64 + (x1 - x0 + 1) * (y1 - y0 + 1) > 2_000_000 {
                 return -3;
             }
-            if t[10] < 0.0 {
-                polygon.swap(1, 2);
-            }
-            // Deferred optimization (index-predicate): retain the ordered f32
-            // polygon test and truncating cells. A geometry/spatial-tree library
-            // may change boundary membership or tie order. Gain is not yet
-            // measured; require full independent index fingerprints and query/physics A/B.
+            // Keep every cell in the projected bounds. A signed edge test
+            // at a cell corner can round outside even when both the wheel
+            // ray and the body SAT accept it. Leave that decision to them.
             for x in x0..=x1 {
                 for y in y0..=y1 {
-                    let (px, py) = ((x * 4) as f64, (y * 4) as f64);
-                    let square = [
-                        [px, py],
-                        [px + 4.0, py],
-                        [px + 4.0, py + 4.0],
-                        [px, py + 4.0],
-                    ];
-                    if separates(&square, &polygon) || separates(&polygon, &square) {
-                        continue;
-                    }
-                    buckets.entry(key(x, y)).or_default().push(id as u32);
-                    references += 1;
-                    if buckets.len() > 250_000 || references > 2_000_000 {
-                        return -3;
-                    }
+                    entries.push((key(x, y), id as u32));
                 }
             }
         }
-        geometry.indices = Vec::with_capacity(references);
-        let mut ordered: Vec<_> = buckets.into_iter().collect();
-        ordered.sort_unstable_by_key(|(key, _)| *key);
-        geometry.grid.reserve(ordered.len());
-        for (key, ids) in ordered {
+        // Sorting by (cell, ID) preserves authored order within each cell.
+        // Keep the hash-table budget, with a compact sorted tail for wide
+        // courses. Neither representation changes query order or cell size.
+        const HASH_CELLS: usize = 250_000;
+        entries.sort_unstable();
+        geometry.indices = Vec::with_capacity(entries.len());
+        for cell in entries.chunk_by(|a, b| a.0 == b.0) {
+            let k = cell[0].0;
             let start = geometry.indices.len();
-            geometry.grid.insert(key, (start, ids.len()));
-            geometry.indices.extend(ids);
+            if geometry.grid.len() < HASH_CELLS {
+                geometry.grid.insert(k, (start, cell.len()));
+            } else {
+                geometry.overflow.push((k, start as u32));
+            }
+            geometry.indices.extend(cell.iter().map(|entry| entry.1));
         }
         for (id, t) in geometry.triangles.chunks_exact(12).enumerate() {
             geometry.centers[id * 3..id * 3 + 3].copy_from_slice(&triangle_center(t));
@@ -554,19 +523,20 @@ impl World {
         // ray/OBB/wheel queries themselves remain allocation-free.
         let mut keys: Vec<_> = self.geometry.grid.keys().copied().collect();
         keys.sort_unstable();
+        keys.extend(self.geometry.overflow.iter().map(|entry| entry.0));
+        self.output[0] = keys.len() as f64;
         let mut hash = 0xcbf29ce484222325_u64;
         let mut mix = |value: u64| {
             hash = (hash ^ value).wrapping_mul(0x100000001b3);
         };
         for key in keys {
-            let (start, len) = self.geometry.grid[&key];
+            let (start, len) = self.geometry.cell_range(key);
             mix(key as u64);
             mix(len as u64);
             for id in &self.geometry.indices[start..start + len] {
                 mix(*id as u64);
             }
         }
-        self.output[0] = self.geometry.grid.len() as f64;
         self.output[1] = self.geometry.indices.len() as f64;
         self.output[2] = (hash as u32) as f64;
         self.output[3] = (hash >> 32) as f64;

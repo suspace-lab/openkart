@@ -170,9 +170,12 @@ change per frame. No bone palette or animation lookup is required.
   rebuild from retained CPU columns, without advancing the race.
 - Use a small native HUD backed by procedural geometry and digits. Display
   countdown, current lap and target, speed, elapsed time, boost inventory,
-  position on the minimap, pause state and final time. Read each value
-  from the committed frame or settlement. Clamp the displayed lap to
-  `1..target`. No additional timer or scoring state.
+  position on the minimap, pause state and final time. Use the shared
+  `HudInput`, speed formatter and screen visibility. The charge bar includes
+  pending drift charge. Only usable nitro lights a slot. Show wrong-way,
+  small-boost readiness and active boost from the accepted driver sample.
+  Clamp the displayed lap to `1..target`. The result replaces the instruments
+  and keeps millisecond precision.
 - Project the road vertex XZ bounding box onto a square centered on its
   midpoint with side `1.1 * max(spanX,spanZ)`. Reject zero span.
   Map +X to right and +Z to down. Authored minimaps use this same extent.

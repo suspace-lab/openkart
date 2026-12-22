@@ -195,6 +195,20 @@ Determinism is treated as an invariant rather than an implementation detail:
 - Numeric intermediates round explicitly at the f32 boundary where the wire
   format and collision thresholds require it, so contact ordering and
   trajectories stay stable across platforms.
+- The static collision grid maps X and −Z by rounding to binary32 and
+  truncating the scaled coordinate toward zero. Cell zero spans both sides
+  of the origin. Physics revision 2 indexes every cell in the triangle's
+  projected bounding box. Only the ray and body tests decide contact,
+  using the original vertices. The first 250,000 occupied cells in key
+  order use a hash table. Remaining cells use sorted offsets into the
+  same ID array. The build limit is 2,000,000 cell visits across all faces.
+- Multi-cell queries visit rows in increasing −Z cell order, then increasing
+  X within each row. Each cell lists faces in authored order. Only the first
+  visit to each face counts, and the last equal-distance ray hit wins.
+  Enlarging coverage can therefore change which face wins a shared edge.
+- Ordinary wheel rays accept an absolute normal Y of at least `0.65_f32`.
+  The ordinary body response uses a strict signed comparison above that
+  cutoff, with separate contact flags. These tests serve different purposes.
 - Collision, road query, and vehicle code keep typed wire inputs and explicit
   call frames; no wall-clock time or host scheduler enters the simulation step.
 - Tests compare synthetic fixture vectors instead of running against an external

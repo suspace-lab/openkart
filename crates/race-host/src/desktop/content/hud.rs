@@ -2,44 +2,26 @@
 use super::*;
 use openkart_content::SceneData;
 use openkart_native_ui::quads;
-const MENU: [PauseIntent; 3] = [PauseIntent::Resume, PauseIntent::Retry, PauseIntent::Leave];
+pub(super) const MENU: [PauseIntent; 3] =
+    [PauseIntent::Resume, PauseIntent::Retry, PauseIntent::Leave];
 const INK: [f64; 4] = [0.035, 0.08, 0.16, 0.91];
 const GOLD: [f64; 4] = [1., 0.83, 0.16, 1.];
 const WHITE: [f64; 4] = [1.; 4];
 const CYAN: [f64; 4] = [0.29, 0.94, 1., 1.];
 const MAP: usize = 384;
 
-pub(super) fn next(c: Option<PauseIntent>, d: i8) -> PauseIntent {
-    let i = MENU
-        .iter()
-        .position(|i| Some(*i) == c)
-        .map_or(if d < 0 { 2 } else { 0 }, |i| {
-            (i as i8 + d).rem_euclid(3) as usize
-        });
-    MENU[i]
-}
 struct Projection {
     center: [f64; 2],
     side: f64,
 }
 impl Projection {
-    fn new(triangles: &[[f64; 12]]) -> ResultGpu<Self> {
-        let mut lo = [f64::INFINITY; 2];
-        let mut hi = [f64::NEG_INFINITY; 2];
-        for row in triangles.iter().filter(|r| r[10] >= 0.65) {
-            for p in row[..9].chunks_exact(3) {
-                for (i, v) in [p[0], p[2]].into_iter().enumerate() {
-                    lo[i] = lo[i].min(v);
-                    hi[i] = hi[i].max(v);
-                }
-            }
-        }
-        let side = 1.1 * (hi[0] - lo[0]).max(hi[1] - lo[1]);
+    fn new([(x0, x1), (z0, z1)]: [(f64, f64); 2]) -> ResultGpu<Self> {
+        let side = 1.1 * (x1 - x0).max(z1 - z0);
         if side <= 0. || !side.is_finite() {
             return Err("Invalid minimap extent".into());
         }
         Ok(Self {
-            center: std::array::from_fn(|i| (hi[i] + lo[i]) * 0.5),
+            center: [(x0 + x1) * 0.5, (z0 + z1) * 0.5],
             side,
         })
     }
@@ -74,6 +56,12 @@ impl Projection {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+pub(super) struct Standing {
+    pub rank: Option<u8>,
+    pub field: bool,
+}
+
 pub(super) struct Hud {
     map: Projection,
     route: Vec<u8>,
@@ -85,7 +73,7 @@ pub(super) struct Hud {
 }
 impl Hud {
     pub(super) fn new(c: &crate::content::StaticRace) -> ResultGpu<Self> {
-        let map = Projection::new(&c.inputs.course.triangles)?;
+        let map = Projection::new(c.inputs.course.road_bounds_xz())?;
         let route = map.route(c.lines());
         Ok(Self {
             map,
@@ -146,7 +134,7 @@ impl Hud {
         obs: &FrameObservation,
         hud: openkart_race_hud::presentation::HudPresentation,
         laps: u32,
-        ranks: Option<&[Option<u8>]>,
+        standing: Standing,
         commands: &mut Vec<u32>,
         bytes: &mut Vec<u8>,
     ) -> ResultGpu<()> {
@@ -161,58 +149,83 @@ impl Hud {
             bytes,
             batch: None,
         };
-        let time = clock(
-            hud.finish
-                .and_then(|f| f.results)
-                .map_or(hud.timing.elapsed_ms, |r| r.finish_ms),
-        );
-        ui.rect([28., 26., 250., 102.], INK);
-        ui.rect([28., 26., 6., 102.], CYAN);
-        ui.text(52., 42., 3., "LAP", CYAN);
-        ui.text(
-            120.,
-            40.,
-            4.,
-            &format!("{}/{}", obs.lap.clamp(1, laps), laps),
-            WHITE,
-        );
-        ui.text(52., 86., 3., &time, WHITE);
-        ui.rect([w - 230., 26., 202., 202.], INK);
-        let map = [w - 224., 32., 190., 190.];
-        if let Some(id) = self.minimap {
-            ui.image(id, map, WHITE)
-        }
-        if let Some(id) = self.line {
-            ui.image(id, map, CYAN)
-        }
-        let [x, y] = self.map.project(obs.position);
-        let x = map[0] + x.clamp(0., 1.) * map[2];
-        let y = map[1] + y.clamp(0., 1.) * map[3];
-        ui.rect([x - 9., y - 9., 18., 18.], INK);
-        ui.rect([x - 6., y - 6., 12., 12.], GOLD);
-        ui.rect([w - 270., h - 132., 242., 104.], INK);
-        ui.text(
-            w - 248.,
-            h - 117.,
-            6.,
-            &format!("{:03}", obs.speed_kmh.abs().round() as u32),
-            WHITE,
-        );
-        ui.text(w - 102., h - 94., 2., "KM/H", CYAN);
-        ui.text(w - 248., h - 59., 2., "BOOST", CYAN);
-        for i in 0..obs.slot_count.min(3) as usize {
-            ui.rect(
-                [w - 170. + i as f64 * 42., h - 60., 34., 16.],
-                if obs.slots[i] > 0. {
-                    GOLD
-                } else {
-                    [0.27, 0.37, 0.48, 1.]
-                },
+        let input = obs.hud_input(hud, laps);
+        let time = clock(input.results.map_or(input.elapsed_ms, |r| r.finish_ms));
+        if hud.screen_visible {
+            ui.rect([28., 26., 250., 102.], INK);
+            ui.rect([28., 26., 6., 102.], CYAN);
+            ui.text(52., 42., 3., "LAP", CYAN);
+            ui.text(
+                120.,
+                40.,
+                4.,
+                &format!(
+                    "{}/{}",
+                    input.lap.clamp(1, input.total_laps),
+                    input.total_laps
+                ),
+                WHITE,
             );
+            ui.text(52., 86., 3., &time, WHITE);
+            ui.rect([w - 230., 26., 202., 202.], INK);
+            let map = [w - 224., 32., 190., 190.];
+            if let Some(id) = self.minimap {
+                ui.image(id, map, WHITE)
+            }
+            if let Some(id) = self.line {
+                ui.image(id, map, CYAN)
+            }
+            let [x, y] = self.map.project(obs.position);
+            let x = map[0] + x.clamp(0., 1.) * map[2];
+            let y = map[1] + y.clamp(0., 1.) * map[3];
+            ui.rect([x - 9., y - 9., 18., 18.], INK);
+            ui.rect([x - 6., y - 6., 12., 12.], GOLD);
+
+            let empty = [0.27, 0.37, 0.48, 1.];
+            ui.rect([w - 270., h - 152., 242., 124.], INK);
+            ui.text(
+                w - 248.,
+                h - 137.,
+                6.,
+                &openkart_race_hud::format_speed_text(input.speed_kmh),
+                WHITE,
+            );
+            ui.text(w - 102., h - 112., 2., "KM/H", CYAN);
+            // Pending charge is already part of the driver's gauge. Only a
+            // settled, usable nitro belongs in the inventory row.
+            ui.rect([w - 248., h - 82., 198., 8.], empty);
+            if input.gauge_ratio > 0. {
+                ui.rect([w - 248., h - 82., 198. * input.gauge_ratio, 8.], CYAN);
+            }
+            ui.text(w - 248., h - 59., 2., "BOOST", CYAN);
+            let slots = openkart_race_hud::touch::nitro_slots(
+                input.slots.into_iter().zip(input.slot_disabled),
+            );
+            for (i, available) in slots.into_iter().take(input.slot_count).enumerate() {
+                ui.rect(
+                    [w - 170. + i as f64 * 42., h - 60., 34., 16.],
+                    if available { GOLD } else { empty },
+                );
+            }
+            if !hud.pause_menu_visible {
+                let cue = if obs.wrong_way_since.is_some() {
+                    Some(("WRONG WAY", GOLD))
+                } else if obs.small_boost_ready == Some(true) {
+                    Some(("MINI READY", CYAN))
+                } else if obs.booster_state != 0 {
+                    Some(("BOOST", GOLD))
+                } else {
+                    None
+                };
+                if let Some((label, color)) = cue {
+                    ui.rect([w / 2. - 120., 94., 240., 48.], INK);
+                    ui.center(w / 2., 108., 3., label, color);
+                }
+            }
         }
         let x = w / 2.;
         let y = h / 2.;
-        if hud.timing.paused {
+        if hud.pause_menu_visible {
             ui.rect([x - 188., y - 152., 376., 320.], INK);
             ui.center(x, y - 122., 5., "PAUSED", GOLD);
             for (i, label) in ["RESUME", "RETRY", "LEAVE"].into_iter().enumerate() {
@@ -227,18 +240,29 @@ impl Hud {
         } else if let Some(finish) = hud.finish {
             ui.rect([x - 276., y - 145., 552., 290.], INK);
             ui.rect([x - 276., y - 145., 552., 6.], GOLD);
-            ui.center(x, y - 109., 5., "FINISH", GOLD);
-            ui.center(x, y - 27., 7., &time, WHITE);
-            if let Some(Some(rank)) = ranks.and_then(|r| r.first()) {
-                ui.center(x, y + 51., 3., &format!("RANK {rank}"), CYAN);
+            // The finish animation can precede a result. Only a settled
+            // frame without a personal time means the driver did not finish.
+            if finish.lifecycle_complete && finish.results.is_none() {
+                ui.center(x, y - 27., 7., "DNF", GOLD);
+            } else {
+                ui.center(x, y - 109., 5., "FINISH", GOLD);
+                ui.center(x, y - 27., 7., &time, WHITE);
+                if let Some(rank) = standing.rank {
+                    ui.center(x, y + 51., 3., &format!("RANK {rank}"), CYAN);
+                }
             }
             if finish.lifecycle_complete {
-                ui.center(x, y + 93., 2., "ENTER RETRY   ESC EXIT", CYAN)
+                let prompt = if standing.field {
+                    "ESC EXIT"
+                } else {
+                    "ENTER RETRY   ESC EXIT"
+                };
+                ui.center(x, y + 93., 2., prompt, CYAN)
             }
             if let Some(id) = self.preview {
                 ui.image(id, [28., h - 155., 208., 127.], WHITE)
             }
-        } else if hud.timing.countdown.visible {
+        } else if hud.screen_visible && hud.timing.countdown.visible {
             ui.rect([x - 52., 100., 104., 112.], INK);
             ui.center(
                 x,
@@ -339,6 +363,7 @@ fn alphabet() -> Vec<u8> {
         (b'D', [30, 17, 17, 17, 17, 17, 30]),
         (b'E', [31, 16, 16, 30, 16, 16, 31]),
         (b'F', [31, 16, 16, 30, 16, 16, 16]),
+        (b'G', [15, 16, 16, 23, 17, 17, 15]),
         (b'H', [17, 17, 17, 31, 17, 17, 17]),
         (b'I', [14, 4, 4, 4, 4, 4, 14]),
         (b'K', [17, 18, 20, 24, 20, 18, 17]),
@@ -352,6 +377,7 @@ fn alphabet() -> Vec<u8> {
         (b'T', [31, 4, 4, 4, 4, 4, 4]),
         (b'U', [17, 17, 17, 17, 17, 17, 14]),
         (b'V', [17, 17, 17, 17, 17, 10, 4]),
+        (b'W', [17, 17, 17, 21, 21, 21, 10]),
         (b'X', [17, 17, 10, 4, 10, 17, 17]),
         (b'Y', [17, 17, 10, 4, 4, 4, 4]),
     ] {
@@ -384,12 +410,37 @@ impl Hud {
     }
 }
 #[test]
-fn content_projection_uses_road_only() {
-    let road = [1., 0., 1., 11., 0., 1., 1., 0., 3., 0., 1., 0.];
-    let map = Projection::new(&[road, [0.; 12]]).unwrap();
+#[cfg(unix)]
+fn content_projection_admits_boundary_ramp() {
+    use super::tests::{ramps, EDGE, STEEP};
+    let (_tmp, path) = ramps(EDGE, STEEP);
+    let race = Race::load_content(&path, "ring", "box", "pilot", None).unwrap();
+    let course = &race.content().unwrap().inputs.course;
+    let edge = course.triangles.iter().find(|t| t[0] == 100.).unwrap();
+    let wall = course.triangles.iter().find(|t| t[0] == 200.).unwrap();
+    assert_eq!(edge[10], f64::from(0.65_f32));
+    assert_eq!(wall[10], f64::from(f32::from_bits(0.65_f32.to_bits() - 1)));
+    let map = Hud::new(race.content().unwrap()).unwrap().map;
+    assert_eq!(map.center, [14.5, 0.]);
+    assert_eq!(map.side, 1.1 * 173.);
+    assert!(map.project([101., 0., 0.])[0] < 1.);
+    assert!(map.project([200., 0., 0.])[0] > 1.);
+    // Reject each wrong label independently, including equality as wall.
+    for (road, wall) in [(STEEP, STEEP), (EDGE, EDGE)] {
+        let (_tmp, path) = ramps(road, wall);
+        let err = Race::load_content(&path, "ring", "box", "pilot", None)
+            .err()
+            .unwrap();
+        assert!(err.contains("invalid_glb"), "{err}");
+    }
+}
+
+#[test]
+fn content_projection_centers_and_preserves_aspect() {
+    let map = Projection::new([(1., 11.), (1., 3.)]).unwrap();
     assert_eq!(map.center, [6., 2.]);
     assert_eq!(map.side, 11.);
     assert_eq!(map.project([6., 1., 2.]), [0.5; 2]);
     assert!(map.project([7., 0., 3.]).iter().all(|v| *v > 0.5));
-    assert!(Projection::new(&[]).is_err());
+    assert!(Projection::new([(0., 0.); 2]).is_err());
 }

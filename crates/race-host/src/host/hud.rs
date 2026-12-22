@@ -33,6 +33,33 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+impl FrameObservation {
+    /// Project the accepted driver sample and lifecycle clock once for both
+    /// dashboard styles. Edge deduplication and roster rank belong to the view.
+    pub(crate) fn hud_input(&self, presentation: HudPresentation, total_laps: u32) -> HudInput {
+        HudInput {
+            phase: presentation.timing.phase,
+            time_ms: presentation.timing.time_ms,
+            elapsed_ms: presentation.timing.elapsed_ms,
+            countdown_start_ms: presentation.countdown_start_ms(),
+            best_lap_ms: self.best_lap_ms,
+            results: presentation.finish.and_then(|finish| finish.results),
+            lap: self.lap,
+            total_laps,
+            speed_kmh: self.speed_kmh,
+            gauge_ratio: self.gauge_ratio,
+            gauge_full: self.gauge_full,
+            slot_reordered: self.slot_reordered,
+            slot_window_start_ms: self.slot_window_start_ms,
+            slots: self.slots,
+            slot_disabled: self.slot_disabled,
+            slot_count: self.slot_count as usize,
+            finished: self.finished,
+            ..HudInput::default()
+        }
+    }
+}
+
 const MAX_REQUEST_ROUNDS: usize = 8;
 
 const IDENTITY_PARENT: [f64; 17] = [

@@ -1,6 +1,10 @@
 use super::*;
 type V = [f32; 3];
 pub type Triangle = [V; 3];
+pub struct CollisionFaces {
+    pub roads: Vec<Triangle>,
+    pub walls: Vec<Triangle>,
+}
 pub fn sub(a: V, b: V) -> V {
     std::array::from_fn(|i| a[i] - b[i])
 }
@@ -107,24 +111,22 @@ pub struct CourseData {
 fn xyz(p: V) -> [f64; 3] {
     p.map(|x| f64::from(x + 0.))
 }
-pub fn compile(mut route: Route, mut faces: Vec<Triangle>, laps: u32) -> Result<CourseData> {
+pub fn compile(mut route: Route, faces: CollisionFaces, laps: u32) -> Result<CourseData> {
     let sections = &mut route.sections;
-    let mut triangles = Vec::with_capacity(faces.len());
-    let mut count = 0;
-    for &t in &faces {
+    // Preserve the admission decision and canonical road-first upload order.
+    let CollisionFaces { roads, walls } = faces;
+    let mut triangles = Vec::with_capacity(roads.len() + walls.len());
+    for &t in roads.iter().chain(&walls) {
         let n = normal(t);
         let len = length(n);
         let unit = n.map(|x| x / len);
-        count += usize::from(unit[1] >= 0.65);
         let mut row = [0.; 12];
         for (dst, v) in row.chunks_exact_mut(3).zip(t.into_iter().chain([unit])) {
             dst.copy_from_slice(&xyz(v));
         }
         triangles.push(row);
     }
-    // GLB admission emits road faces first, regardless of the node order.
-    let walls = faces.split_off(count);
-    let roads = Roads::build(faces);
+    let roads = Roads::build(roads);
     let mut compiled = Vec::new();
     let mut frames = Vec::new();
     let mut gates = Vec::new();
@@ -278,6 +280,11 @@ pub fn compile(mut route: Route, mut faces: Vec<Triangle>, laps: u32) -> Result<
 }
 
 impl CourseData {
+    /// Min/max X and Z of the admitted road faces, excluding walls.
+    pub fn road_bounds_xz(&self) -> [(f64, f64); 2] {
+        [self.roads.bounds[0], self.roads.bounds[2]]
+    }
+
     /// Validate just the selected oriented footprints before creating any actors.
     pub fn grid(&self, vehicle: &VehicleData, slots: &[u8]) -> Result<Vec<[f64; 3]>> {
         let w = vehicle.values[257] as f32;

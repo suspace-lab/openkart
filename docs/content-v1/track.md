@@ -56,8 +56,10 @@ the rendered model. Cap the combined result at 100,000 triangles and
 For each consecutive index triple `[i,j,k]` read `A,B,C`. Reject repeated
 indices, a cross-product length below `0.000001` square metres, and
 out-of-range references. Compute `N = unit((B-A) × (C-A))`.
-Roads require `N.y >= 0.65`. Walls require `abs(N.y) < 0.65` and should
-face the drivable side. Split upper caps into road geometry only if drivable.
+Compare the normal and cutoff in binary32. Roads require `N.y >= 0.65`.
+Walls require `abs(N.y) < 0.65` and should face the drivable side. Preserve
+the admitted groups for the spatial index and minimap bounds. Split upper
+caps into road geometry only if drivable.
 Both use ordinary surface ID 0. The normal distinguishes wheel support
 from body contact. The surfacing table contains one record. Use
 [encodeRoad](../../crates/resources/src/road.rs) with empty surface,

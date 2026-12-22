@@ -149,8 +149,7 @@ impl CompetitionIdentity {
     }
 
     pub fn with_current_physics(mut self) -> Self {
-        // Bump when the stock tables or driving rules change incompatibly.
-        self.physics = Some(1);
+        self.physics = Some(u32::from(crate::match_rules::PHYSICS_REVISION));
         self
     }
 
@@ -1970,6 +1969,38 @@ mod tests {
         );
         assert!(result.is_err());
         assert_eq!(fs::read(path).unwrap(), incumbent);
+    }
+
+    #[test]
+    fn pre_grid_fix_bests_and_imports_stay_separate() {
+        let temp = TempDir::new("grid-physics");
+        let current = competition().with_driving_rules(crate::Era::Peak);
+        let mut old = current.clone();
+        old.physics = Some(1);
+        let old_path = old.path_in(temp.path()).unwrap();
+        let path = current.path_in(temp.path()).unwrap();
+        assert_ne!(old_path, path);
+        let bytes = candidate(&old, 2000);
+        fs::create_dir_all(old_path.parent().unwrap()).unwrap();
+        fs::write(&old_path, &bytes).unwrap();
+        let record = record_from_ghost(&old.load_at(&old_path).unwrap().unwrap()).unwrap();
+        let json = serde_json::to_vec(&record).unwrap();
+        fs::write(old_path.with_extension("json"), &json).unwrap();
+        assert!(current.load_best_record_in(temp.path()).unwrap().is_none());
+        assert!(current
+            .import(&old_path)
+            .err()
+            .unwrap()
+            .contains("physics version"));
+        // Even a manual copy into the new directory cannot establish a PB.
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, &bytes).unwrap();
+        fs::write(path.with_extension("json"), &json).unwrap();
+        let (best, issues) = current.read_best_record_in(temp.path()).unwrap();
+        assert!(best.is_none());
+        assert_eq!(issues.len(), 2);
+        assert!(issues.iter().all(|issue| issue.contains("physics version")));
+        assert_eq!(fs::read(old_path).unwrap(), bytes);
     }
 
     #[test]

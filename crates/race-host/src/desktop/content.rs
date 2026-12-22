@@ -37,7 +37,7 @@ impl Scene {
         match self {
             Self::Legacy(s) => s.reset_race_presentation(g),
             Self::Content(s) => {
-                s.receipt = None;
+                s.standing = Default::default();
                 g.map_command(s.view, 0, 0., 0.).map_err(|e| e.to_string())
             }
         }
@@ -68,17 +68,25 @@ impl Scene {
         g: &mut Gpu,
         frames: &[crate::RolloutFrame],
         step: u32,
-        ranks: Option<&[Option<u8>]>,
+        receipt: Option<(&[Option<u8>], usize)>,
     ) -> Result<(), String> {
         match self {
-            Self::Legacy(s) => s.project_drivers(g, frames, step, ranks),
+            Self::Legacy(s) => s.project_drivers(g, frames, step, receipt.map(|(r, _)| r)),
             Self::Content(s) => {
                 if frames.len() != s.drivers.len() {
                     return Err("Wrong content driver count".into());
                 }
+                // Only the frames follow the camera. Receipts stay in grid order.
+                let rank = match receipt {
+                    Some((ranks, focus)) if ranks.len() == frames.len() && focus < ranks.len() => {
+                        ranks[focus]
+                    }
+                    Some(_) => return Err("Mismatched receipt".into()),
+                    None => None,
+                };
                 g.map_race_projection(s.view, frames, step)
                     .map_err(|e| e.to_string())?;
-                s.receipt = ranks.map(<[_]>::to_vec);
+                s.standing = hud::Standing { rank, field: true };
                 Ok(())
             }
         }
@@ -90,7 +98,10 @@ impl Scene {
                 if ranks.len() != s.drivers.len() {
                     return Err("Mismatched receipt".into());
                 }
-                s.receipt = Some(ranks.to_vec());
+                s.standing = hud::Standing {
+                    rank: ranks.first().copied().flatten(),
+                    field: false,
+                };
                 Ok(())
             }
         }
@@ -160,7 +171,7 @@ impl Scene {
     pub(super) fn next_pause_focus(&self, c: Option<PauseIntent>, d: i8) -> Option<PauseIntent> {
         match self {
             Self::Legacy(s) => s.next_pause_focus(c, d),
-            Self::Content(_) => Some(hud::next(c, d)),
+            Self::Content(_) => openkart_race_hud::presentation::next_pause_focus(&hud::MENU, c, d),
         }
     }
 }
@@ -260,7 +271,7 @@ pub(super) struct StaticScene {
     video: VideoSettings,
     hud: Hud,
     audio: Option<audio::Output>,
-    receipt: Option<Vec<Option<u8>>>,
+    standing: hud::Standing,
 }
 
 fn target(g: &mut Gpu, [w, h]: [u32; 2]) -> ResultGpu<u32> {
@@ -363,7 +374,7 @@ impl StaticScene {
                 video: VideoSettings::default(),
                 hud,
                 audio,
-                receipt: None,
+                standing: Default::default(),
             }),
             Err(e) => {
                 hud.dispose(g);
@@ -417,7 +428,7 @@ impl StaticScene {
                     obs,
                     frame.hud,
                     laps,
-                    self.receipt.as_deref(),
+                    self.standing,
                     commands,
                     bytes,
                 )?;

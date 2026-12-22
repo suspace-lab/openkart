@@ -717,10 +717,34 @@ fn raycast_down_road(road_verts: &[f64], ox: f64, oy: f64, oz: f64) -> Option<f6
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
-struct RoadKey<'a> {
+pub(crate) struct RoadKey<'a> {
     surface: &'a str,
     movable: bool,
     rail: &'a str,
+}
+
+impl RoadKey<'_> {
+    pub(crate) fn encode(self) -> Result<[f64; 12], String> {
+        let row = road::run(
+            "encodeRoad",
+            &json!({
+                "surface": self.surface,
+                "movable": self.movable,
+                "rail": (!self.rail.is_empty()).then_some(self.rail),
+                "auxiliary": {"x": 0.0, "y": 0.0, "z": 0.0},
+            }),
+        )?;
+        let words = row
+            .as_array()
+            .filter(|a| a.len() == 12)
+            .ok_or("encodeRoad did not return 12 words")?;
+        // Authored special surfaces can encode missing attributes. The
+        // ordinary road used for admission and hashing must be fully numeric.
+        if self == Self::default() && words.iter().any(|word| !word.is_number()) {
+            return Err("Invalid ordinary road word".into());
+        }
+        Ok(std::array::from_fn(|i| json_f64(&words[i], 0.0)))
+    }
 }
 
 pub(crate) fn parse_xml_bytes(path: &str, bytes: &[u8]) -> Result<Value, String> {
@@ -2085,6 +2109,46 @@ pub(crate) fn upload_driver(
     Ok(race)
 }
 
+pub(crate) struct TrackCapabilities<'a> {
+    pub surfaces: &'a [String],
+    pub section_surfaces: &'a [String],
+    pub moving_road_id: Option<u32>,
+    pub rail_capture_distance: Option<f64>,
+    pub events: &'a [Value],
+}
+
+/// Both adapters have finished resolving authored data at this boundary.
+pub(crate) fn configure_native_race(
+    engine: &mut impl RaceEngine,
+    session: u32,
+    race: u32,
+    packet: &[f64],
+    slot_count: usize,
+    track: TrackCapabilities<'_>,
+) -> Result<(), String> {
+    engine
+        .race_native_configure(session, race, packet)
+        .map_err(|err| err.to_string())?;
+    let capabilities = json!({
+        "surfaces": track.surfaces,
+        "movingRoadId": track.moving_road_id,
+        "railCaptureDistance": track.rail_capture_distance,
+        "events": track.events,
+    });
+    engine
+        .race_capabilities_configure(session, race, &capabilities.to_string())
+        .map_err(|err| err.to_string())?;
+    let frame = json!({
+        "slotCount": slot_count,
+        "bodyScale": 1.0,
+        "auxiliaryDirection": {"x": 0.0, "y": 1.0, "z": 0.0},
+        "surfaces": track.section_surfaces,
+    });
+    engine
+        .race_frame_configure(session, race, &frame.to_string())
+        .map_err(|err| err.to_string())
+}
+
 pub(crate) fn bootstrap_race<E: RaceEngine>(
     engine: &mut E,
     client: &mut Client<'_>,
@@ -2260,22 +2324,7 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
     let mut encoded_roads = Vec::with_capacity(road_keys.len() * 12);
     let mut rail_rows: Vec<[f64; 5]> = Vec::new();
     for (id, key) in road_keys.iter().enumerate() {
-        let row = road::run(
-            "encodeRoad",
-            &json!({
-                "surface": key.surface,
-                "movable": key.movable,
-                "rail": (!key.rail.is_empty()).then_some(key.rail),
-                "auxiliary": {"x": 0.0, "y": 0.0, "z": 0.0},
-            }),
-        )?;
-        let arr = row
-            .as_array()
-            .filter(|a| a.len() == 12)
-            .ok_or("encodeRoad did not return 12 words")?;
-        for value in arr {
-            encoded_roads.push(json_f64(value, 0.0));
-        }
+        encoded_roads.extend_from_slice(&key.encode()?);
         if !key.rail.is_empty() {
             let cfg = rail_row(&rail_config, key.rail)?;
             rail_rows.push([id as f64, cfg[0], cfg[1], cfg[2], cfg[3]]);
@@ -3373,37 +3422,20 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
         packet.extend_from_slice(row);
     }
 
-    engine
-        .race_native_configure(session, race, &packet)
-        .map_err(|err| err.to_string())?;
-
-    let moving_road_value = match moving_road_id {
-        Some(id) => Value::from(u64::from(id)),
-        None => Value::Null,
-    };
-    let rail_capture_value = match rail_capture_distance {
-        Some(distance) => Value::from(distance),
-        None => Value::Null,
-    };
-    let capabilities = json!({
-        "surfaces": surfaces,
-        "movingRoadId": moving_road_value,
-        "railCaptureDistance": rail_capture_value,
-        "events": event_capabilities,
-    });
-    engine
-        .race_capabilities_configure(session, race, &capabilities.to_string())
-        .map_err(|err| err.to_string())?;
-
-    let frame_config = json!({
-        "slotCount": slot_count,
-        "bodyScale": 1.0,
-        "auxiliaryDirection": {"x": 0.0, "y": 1.0, "z": 0.0},
-        "surfaces": section_surfaces,
-    });
-    engine
-        .race_frame_configure(session, race, &frame_config.to_string())
-        .map_err(|err| err.to_string())?;
+    configure_native_race(
+        engine,
+        session,
+        race,
+        &packet,
+        slot_count,
+        TrackCapabilities {
+            surfaces: &surfaces,
+            section_surfaces: &section_surfaces,
+            moving_road_id,
+            rail_capture_distance,
+            events: &event_capabilities,
+        },
+    )?;
 
     let has_dynamic_track = moving_road_id.is_some()
         || configured_obstacles.is_some()
@@ -3688,6 +3720,38 @@ pub(super) fn equipment_configuration(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    #[test]
+    fn content_matches_equivalent_ordinary_kart_inputs() {
+        // Hold forces, dimensions, suspension and steering constant. Comparing
+        // two different stock karts would also measure the authored tuning.
+        let (_tmp, src) = crate::world_session::content::suncoast();
+        let race = crate::Race::load_content(&src, "suncoast", "pebble", "mochi", None).unwrap();
+        let vehicle = &race.content().unwrap().inputs.vehicle;
+        let spec = json!({
+            "mass": 100., "forwardAccel": 2250., "dragFactor": 0.7,
+            "maxSteerDeg": 10., "steerConstraint": 24.2, "boostAccelFactor": 1.5,
+        });
+        let spring = f32_round(f32_round(100. * 58.80000305175781) * 0.5);
+        let (words, flags) = kart_configuration_words(
+            &spec,
+            false,
+            &json!({}),
+            false,
+            false,
+            2,
+            1.112,
+            1.51,
+            spring,
+            0.,
+            f32_round(spring * 0.20000000298023224),
+        );
+        for (i, (a, b)) in vehicle.values.iter().zip(words).enumerate() {
+            assert_eq!(a.to_bits(), b.to_bits(), "vehicle word {i}: {a} vs {b}");
+        }
+        assert_eq!(vehicle.flags.map(f64::to_bits), flags.map(f64::to_bits));
+    }
+
     #[test]
     fn content_shared_upload_preserves_legacy_order_and_word_bits() {
         use crate::host::engine::{sim_op, DeliveryProbe};

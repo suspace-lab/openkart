@@ -16,6 +16,10 @@ use std::{
 };
 
 pub(crate) fn fixture() -> (tempfile::TempDir, PathBuf) {
+    fixture_with("")
+}
+
+pub(crate) fn fixture_with(extra: &str) -> (tempfile::TempDir, PathBuf) {
     let tmp = tempfile::tempdir().unwrap();
     let src = tmp.path().join("loose");
     let script = include_str!("../../../../docs/content-v1/example.md")
@@ -26,7 +30,7 @@ pub(crate) fn fixture() -> (tempfile::TempDir, PathBuf) {
         .next()
         .unwrap();
     assert!(Command::new("python3")
-        .args(["-c", script])
+        .args(["-c", &format!("{script}\n{extra}")])
         .arg(&src)
         .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
         .output()
@@ -37,6 +41,66 @@ pub(crate) fn fixture() -> (tempfile::TempDir, PathBuf) {
 }
 fn load(p: &Path) -> PreparedRace {
     PreparedRace::load_content(p, "ring", "box", "pilot", None).unwrap()
+}
+
+#[test]
+fn content_tiled_start_holds_the_kart() -> Result<(), String> {
+    // Subdivide the first straight around the grid without changing its
+    // footprint or the start pose. Each axle starts in a different cell.
+    let (_tmp, src) = fixture_with(
+        r#"
+a,b,c,d = road.pop(0)
+cuts = [(a,b)] + [((x,0,-72),(x,0,-48)) for x in range(-8, 9)] + [(d,c)]
+for (p,q),(s,r) in zip(cuts, cuts[1:]):
+    road.append((p,q,r,s))
+glb(track / "collision.glb", [("road", road, None), ("wall", walls, None)])
+"#,
+    );
+    let mut race = load(&src);
+    let mut s = race.session()?;
+    let (_plain, path) = fixture();
+    let mut control = load(&path).session()?;
+    let edge = InputEdge {
+        action: crate::action::FORWARD,
+        down: true,
+    };
+    for tick in 0..=240 {
+        let input = if tick == 1 {
+            std::slice::from_ref(&edge)
+        } else {
+            &[]
+        };
+        let time = f64::from(tick * TICK_MS);
+        let f = s.advance(time, input)?;
+        let expected = control.advance(time, input)?;
+        assert_eq!(f.wheel_contact, expected.wheel_contact, "tick {tick}");
+        assert_eq!(f.position, expected.position, "tick {tick}");
+        assert_eq!(f.velocity, expected.velocity, "tick {tick}");
+    }
+    assert!(s.last.position[0] > 8. && s.last.speed_kmh > 0.);
+    Ok(())
+}
+
+#[test]
+fn content_boundary_ramp_reaches_static_queries() -> Result<(), String> {
+    let (_tmp, src) = fixture_with(
+        r#"
+h = 3.5073885917663574
+road.append(((100,0,0.5),(100,h,3.5),(101,h,3.5),(101,0,0.5)))
+glb(track / "collision.glb", [("road", road, None), ("wall", walls, None)])
+"#,
+    );
+    let mut race = load(&src);
+    let mut s = race.session()?;
+    // From half a metre above the middle of the slope, in cell (25, 0).
+    let ray = [100.25, 2.2536942958831787, 2., 0., -1., 0., 0.];
+    s.engine
+        .simulation_write(s.session, 0, 2, 0, 0, &ray)
+        .unwrap();
+    crate::host::engine::call_sim(&mut s.engine, s.session, "rays", &[1.])?;
+    let hit = s.engine.simulation_read(s.session, 0, 3, 0, 0, 2).unwrap();
+    assert!(hit[0] >= 0. && (hit[1] - 0.5).abs() < 1e-6);
+    Ok(())
 }
 
 #[test]
@@ -317,6 +381,14 @@ fn content_peers_require_matching_laps_and_contact() -> Result<(), String> {
         let mut server = load(a).authority(roster(2), POLICY, LIMITS)?;
         server.enable_car_contact()?;
         server.begin_loading(0)?;
+        let mut old = server.manifest().clone();
+        old.rules.physics = 1;
+        assert_ne!(old.rules.digest(), server.manifest().rules.digest());
+        assert!(server
+            .loaded(1, RACE, ParticipantId(1), &old)
+            .unwrap_err()
+            .contains("rules.physics"));
+        assert_eq!(server.steps(), 0);
         for (laps, contact, field) in [(1, false, "rules.contact"), (2, true, "rules.laps")] {
             let mut peer = PreparedRace::load_content(b, "ring", "box", "pilot", Some(laps))?
                 .authority(roster(2), POLICY, LIMITS)?;
@@ -688,8 +760,7 @@ fn content_profile_controls_boost_and_countersteering() -> Result<(), String> {
     Ok(())
 }
 
-#[test]
-fn content_suncoast_steering_drift_and_boosts() -> Result<(), String> {
+pub(crate) fn suncoast() -> (tempfile::TempDir, PathBuf) {
     let tmp = tempfile::tempdir().unwrap();
     let src = tmp.path().join("suncoast");
     assert!(Command::new("python3")
@@ -700,6 +771,12 @@ fn content_suncoast_steering_drift_and_boosts() -> Result<(), String> {
         .status()
         .unwrap()
         .success());
+    (tmp, src)
+}
+
+#[test]
+fn content_suncoast_steering_drift_and_boosts() -> Result<(), String> {
+    let (_tmp, src) = suncoast();
     let mut race = PreparedRace::load_content(&src, "suncoast", "pebble", "mochi", None)?;
     check_suncoast_boosts(&mut race)?;
     for drift in [false, true] {

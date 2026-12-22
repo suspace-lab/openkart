@@ -116,6 +116,15 @@ fn failed_submit_and_delivery_retry_are_distinct() -> Result<(), String> {
     assert_eq!(input.frame.edges.len(), 2);
     assert_eq!(input.held, 0);
     log.replay(&mut probe(), &header())?;
+    // Supplying the old header twice cannot bypass the prepared session.
+    log.header.rules.physics = 1;
+    for supplied in [&header(), &log.header] {
+        assert!(log
+            .replay(&mut probe(), supplied)
+            .unwrap_err()
+            .contains("rules.physics"));
+    }
+    log.header.rules.physics = crate::match_rules::PHYSICS_REVISION;
     let mut wrong = header();
     wrong.build = "another client".into();
     log.replay(&mut probe(), &wrong)?;

@@ -918,21 +918,9 @@ impl UiHud {
             })
             .transpose()?;
         let input = HudInput {
-            best_lap_ms: obs.best_lap_ms,
-            results: presentation.finish.and_then(|finish| finish.results),
-            lap: obs.lap,
-            total_laps,
-            speed_kmh: obs.speed_kmh,
-            gauge_ratio: obs.gauge_ratio,
             gauge_full,
-            slot_reordered: obs.slot_reordered,
-            slot_window_start_ms: obs.slot_window_start_ms,
-            slots: obs.slots,
-            slot_disabled: obs.slot_disabled,
-            slot_count: obs.slot_count as usize,
-            finished: obs.finished,
             rank: progress[0].1,
-            ..HudInput::default()
+            ..obs.hud_input(presentation, total_laps)
         };
         let dashboard = sample_dashboard.then(|| {
             let mut sample = obs.dashboard.clone();

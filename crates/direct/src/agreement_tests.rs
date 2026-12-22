@@ -11,7 +11,8 @@ pub(super) fn manifest() -> Manifest {
         "policy":{"hold_steps":3,"ahead":20},"laps":1,"countdown_ms":3000,"tick_ms":16,
         "source":{"legacy":{"flying_pet_id":1,"pet_id":87,"balloon":"blue","head_band":null,"goggle":5,
             "character_id":4,"kart_id":3,"character":"driver"}},
-        "kart":"kart","era":"modern","speed":"standard","mode":"time-attack","physics":1
+        "kart":"kart","era":"modern","speed":"standard","mode":"time-attack",
+        "physics":openkart_race_host::match_rules::PHYSICS_REVISION
     }))
     .unwrap();
     let entries = (0..2)
@@ -49,8 +50,8 @@ fn direct_rule_vector_and_admission_errors() -> Outcome<()> {
     assert_eq!(
         wire.rules_digest,
         [
-            102, 233, 3, 44, 224, 213, 94, 108, 38, 11, 157, 170, 253, 178, 254, 42, 6, 88, 74, 19,
-            188, 180, 180, 72, 68, 3, 85, 54, 218, 14, 76, 176
+            34, 64, 112, 133, 235, 99, 110, 16, 36, 196, 48, 139, 213, 52, 243, 107, 27, 22, 138,
+            75, 201, 201, 217, 215, 125, 78, 40, 231, 93, 88, 36, 218
         ]
     );
     let packet = encode(race, &wire)?;
@@ -65,7 +66,7 @@ fn direct_rule_vector_and_admission_errors() -> Outcome<()> {
     bad.rules_digest[0] ^= 1;
     assert!(bad.check(&m).unwrap_err().contains("rules digest"));
     for (path, value) in [
-        ("/physics", json!(2)),
+        ("/physics", json!(1)),
         ("/mode", json!("infinite-boost")),
         ("/speed", json!("s1")),
         ("/era", json!("classic")),
@@ -122,10 +123,19 @@ async fn quic_reports_rule_mismatch_to_driver_and_spectator() -> Outcome<()> {
     let addr = ep.local_addr()?;
     let mut incoming = transport::listen(ep, race);
     let pin = transport::fingerprint(&cert);
-    for seat in [0, 1] {
+    for (seat, reason) in [
+        (0, "rules.items.seed"),
+        (1, "rules.items.seed"),
+        (0, "rules.physics"),
+        (1, "rules.physics"),
+    ] {
         let mut ticket = transport::Ticket::new(seat)?;
         let mut peer = m.clone();
-        peer.rules.items.as_mut().unwrap().seed = 12;
+        if reason == "rules.physics" {
+            peer.rules.physics = 1;
+        } else {
+            peer.rules.items.as_mut().unwrap().seed = 12;
+        }
         let hello = transport::Hello {
             seat,
             token: ticket.initial(),
@@ -147,7 +157,7 @@ async fn quic_reports_rule_mismatch_to_driver_and_spectator() -> Outcome<()> {
         })
         .await?;
         let error = result.err().unwrap().to_string();
-        assert!(error.contains("rules.items.seed"), "{error}");
+        assert!(error.contains(reason), "{error}");
     }
     Ok(())
 }

@@ -2,6 +2,7 @@ use super::{course::*, *};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 const BAD: &str = "invalid_glb";
+const ROAD_MIN_NORMAL_Y: f32 = 0.65;
 fn bad() -> Error {
     err(BAD, "Invalid GLB structure or reference")
 }
@@ -177,7 +178,7 @@ pub(crate) struct Budget {
     indices: usize,
     pixels: u64,
 }
-pub fn validate(bytes: &[u8], collision: bool) -> Result<Vec<Triangle>> {
+pub fn validate(bytes: &[u8], collision: bool) -> Result<CollisionFaces> {
     parse(bytes, collision, &mut Budget::default(), None)
 }
 pub(crate) fn visual(bytes: &[u8], budget: &mut Budget) -> Result<ModelData> {
@@ -190,7 +191,7 @@ fn parse(
     collision: bool,
     budget: &mut Budget,
     mut output: Option<&mut ModelData>,
-) -> Result<Vec<Triangle>> {
+) -> Result<CollisionFaces> {
     require(
         bytes.len() >= 12
             && &bytes[..4] == b"glTF"
@@ -394,9 +395,9 @@ fn parse(
                     require(
                         l >= 1e-6
                             && if name == "road" {
-                                y >= 0.65
+                                y >= ROAD_MIN_NORMAL_Y
                             } else {
-                                y.abs() < 0.65
+                                y.abs() < ROAD_MIN_NORMAL_Y
                             },
                     )?;
                     if name == "road" {
@@ -438,6 +439,5 @@ fn parse(
         budget.vertices = vertices;
         budget.indices = indices;
     }
-    roads.extend(walls);
-    Ok(roads)
+    Ok(CollisionFaces { roads, walls })
 }

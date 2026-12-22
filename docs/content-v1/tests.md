@@ -105,6 +105,22 @@ precision. Also perform isolated tests of the route kernel.
    after each allocation. Count live worlds, voices, HUD handles and mesh
    leases at teardown. Require baseline counts after each cycle and one
    settlement after a forced delivery retry.
+4. `content_gpu_trace_and_teardown` also drives Suncoast through desktop
+   key presses and releases at 16 ms intervals. It redraws the same accepted
+   frame with one HUD field changed and compares GPU pixels for speed,
+   drift charge, small-boost readiness, active boost, nitro availability
+   and the wrong-way warning. The test sets a backwards pose on the
+   straight and grants one nitro before the last sample. It also opens
+   the pause menu and resumes through keyboard navigation.
+   Set `OPENKART_C2_CAPTURE_DIR` to a fresh empty directory to save PNGs.
+5. The ring fixture adds two remote slopes to the collision mesh. Include
+   the road at the exact binary32 cutoff in the minimap bounds and exclude
+   the farther wall one float below it. Reject either incorrect label.
+6. Project synthetic results with the second grid slot on camera. Changing
+   elapsed time must leave a DNF frame unchanged. A finisher gets the
+   personal time and the rank from the original grid slot. This exercises
+   rendering only. Desktop content races still reject `follow_field` and
+   `add_local_driver`.
 
 ```sh
 cargo test --locked -p openkart-race-engine --features desktop --lib -- content_

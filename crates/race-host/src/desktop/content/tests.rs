@@ -6,6 +6,22 @@ use crate::{
 };
 use openkart_content::Collection;
 
+// Two ramps beyond the ring. Their normalized Y values are exactly the
+// inclusive road threshold in f32 and the next smaller float, respectively.
+pub(super) const EDGE: f64 = 3.5073885917663574;
+pub(super) const STEEP: f64 = 3.5073893070220947;
+pub(super) fn ramps(road: f64, wall: f64) -> (tempfile::TempDir, PathBuf) {
+    crate::world_session::content::fixture_with(&format!(
+        r#"
+def ramp(x, h):
+    return ((x,0,0), (x,h,3), (x+1,h,3), (x+1,0,0))
+road.append(ramp(100, {road}))
+walls.append(ramp(200, {wall}))
+glb(track / "collision.glb", [("wall", walls, None), ("road", road, None)])
+"#
+    ))
+}
+
 fn prepare(path: &Path) -> Race {
     let source = Collection::open(path).unwrap();
     Race::prepare_content(&source, None, None, None, None)
@@ -91,7 +107,7 @@ fn content_same_snapshot_required() {
 #[test]
 #[cfg_attr(not(target_os = "macos"), ignore = "requires a graphics adapter")]
 fn content_gpu_trace_and_teardown() -> Result<(), String> {
-    let (tmp, path) = fixture();
+    let (tmp, path) = ramps(EDGE, STEEP);
     let packed = tmp.path().join("packed");
     openkart_content_tools::pack(&path, &packed).unwrap();
     let mut headless = PreparedRace::load_content(&path, "ring", "box", "pilot", None)?;
@@ -176,6 +192,7 @@ fn content_gpu_trace_and_teardown() -> Result<(), String> {
         if !finished && actual.finished {
             assert!(!s.fail_finish_delivery);
             settlements += 1;
+            snapshot(world, s, "crossing");
             live::settle(s, app.race.as_mut().unwrap(), None, &mut None);
         }
         if tick == 0 {
@@ -232,13 +249,36 @@ fn content_gpu_trace_and_teardown() -> Result<(), String> {
         unreachable!()
     };
     scene.flags = 4;
+    let target = scene.target;
     let s = app.session.as_mut().unwrap();
     s.advance(0., &[])?;
-    let frames = s.driver_frames()?;
+    let mut frames = s.driver_frames()?;
     assert_ne!(frames[0].position, frames[1].position);
     snapshot(world, s, "pair");
     world.project_drivers(&mut s.engine, &frames, 1, None)?;
     snapshot(world, s, "projected");
+    // The second grid slot is now first on camera. A DNF has no personal
+    // clock, even if the field elapsed time changes. Compare actual pixels.
+    frames[0].phase = 4;
+    frames[1].finish_ms = Some(43210.);
+    let mut result = |step, elapsed, finish, rank, name| -> Result<Vec<u8>, String> {
+        frames[0].elapsed_ms = elapsed;
+        frames[0].finish_ms = finish;
+        let ranks = [Some(1), rank];
+        world.project_drivers(&mut s.engine, &frames, step, Some((&ranks, 1)))?;
+        s.last.project(&frames[0], step, true);
+        snapshot(world, s, name);
+        let Scene::Content(scene) = world else {
+            unreachable!()
+        };
+        assert_eq!(scene.standing.rank, rank);
+        Ok(s.engine.read_presented_rgba(target).unwrap().1)
+    };
+    let dnf = result(2, 45678., None, None, "dnf")?;
+    assert!(dnf == result(3, 56789., None, None, "dnf-later")?);
+    let ranked = result(4, 56789., Some(45000.), Some(2), "ranked")?;
+    assert!(dnf != ranked);
+    assert!(ranked != result(5, 56789., Some(45123.), Some(2), "ranked-later")?);
     app.release_candidate();
     renderer = app.entry_renderer.take().unwrap();
     clean(&mut renderer, &baseline);
@@ -321,5 +361,155 @@ fn content_gpu_trace_and_teardown() -> Result<(), String> {
         clean(&mut renderer, &baseline);
     }
     eprintln!("20 cycles and {stages} allocation failures released");
+    check_live_feedback(renderer)
+}
+
+// Keep one graphics owner for the whole test process. Feed the same timed
+// key transitions as a window and vary only one HUD value on a repeated draw.
+fn check_live_feedback(gpu: Gpu) -> Result<(), String> {
+    use KeyCode::*;
+    let (_tmp, src) = crate::world_session::content::suncoast();
+    let [w, h] = gpu.surface_size();
+    let mut app = Desktop::new(Some(prepare(&src)), DesktopOptions::new(w, h), None, None)?;
+    app.send_display(RaceDisplayEvent::BeginEntry {
+        previous_owns_simulation: false,
+    });
+    app.load_content_candidate(gpu)?;
+    app.send_display(RaceDisplayEvent::ResourcesReady { attempt: 1 });
+    app.send_display(RaceDisplayEvent::FramePresented);
+    let s = app.session.as_mut().unwrap();
+    let Scene::Content(scene) = app.world.as_mut().unwrap() else {
+        unreachable!()
+    };
+    scene.flags = 4;
+    s.advance(0., &[])?;
+    for tick in 1..=440 {
+        let now = f64::from(tick * TICK_MS);
+        if tick == 440 {
+            s.engine
+                .simulation_write(s.session, 1, 0, 0, 240, &[6.])
+                .unwrap();
+        }
+        for (key, press, release) in [
+            (ArrowUp, 1, 309),
+            (ArrowLeft, 250, 290),
+            (ShiftLeft, 250, 275),
+            (ArrowRight, 290, 314),
+            (ArrowUp, 310, 441),
+        ] {
+            if tick == press {
+                app.input.press(key, false, now);
+            } else if tick == release {
+                app.input.release(key, now);
+            }
+        }
+        live::drive(
+            s,
+            &mut None,
+            &mut app.clock,
+            &mut app.input,
+            &mut app.ticks,
+            TICK_MS.into(),
+        )?;
+        if tick == 350 {
+            // Face backwards on the start straight. Leave detection, its
+            // delay and warning delivery entirely to the running driver.
+            s.engine
+                .simulation_write(
+                    s.session,
+                    1,
+                    0,
+                    0,
+                    0,
+                    &[
+                        50., 0., -190., 0., 0., -15., 0., 0., 0., -1., 0., 0., 0., 0., -1., 0., 1.,
+                        0.,
+                    ],
+                )
+                .unwrap();
+            assert!(s.last.wrong_way_since.is_none());
+        }
+        // Sample the chase camera on approach, mid-drift and just before
+        // the throttle lift so the captures follow the actual turn.
+        if matches!(tick, 249 | 274 | 308) {
+            scene.draw(&mut s.engine, &s.last, 0., 1).unwrap();
+        }
+        if !matches!(tick, 309 | 314 | 440) {
+            continue;
+        }
+        let frame = &s.last;
+        let mut draw = |sample: &FrameObservation, capture: bool| {
+            scene.draw(&mut s.engine, sample, 0., 1).unwrap();
+            if capture {
+                if let Some(dir) = std::env::var_os("OPENKART_C2_CAPTURE_DIR") {
+                    let path = PathBuf::from(dir).join(format!("live-{tick}.png"));
+                    s.engine.save_presented_png(scene.target, &path).unwrap();
+                }
+            }
+            s.engine.read_presented_rgba(scene.target).unwrap().1
+        };
+        let pixels = draw(frame, true);
+        assert!(pixels == draw(frame, false), "unstable redraw");
+        let mut control = frame.clone();
+        match tick {
+            309 => {
+                assert!((93.5..94.).contains(&frame.speed_kmh));
+                assert!((0.07..0.08).contains(&frame.gauge_ratio));
+                assert_eq!(frame.small_boost_ready, Some(true));
+                control.speed_kmh = frame.speed_kmh.trunc();
+                assert!(pixels == draw(&control, false), "speed must truncate");
+                control.speed_kmh += 1.;
+                assert!(pixels != draw(&control, false), "missing speed digits");
+                control = frame.clone();
+                control.gauge_ratio = 0.;
+                assert!(pixels != draw(&control, false), "missing drift gauge");
+                control = frame.clone();
+                control.small_boost_ready = Some(false);
+            }
+            314 => {
+                assert_eq!(frame.small_boost_ready, Some(false));
+                assert_eq!(frame.booster_state, 2);
+                control.booster_state = 0;
+            }
+            _ => {
+                assert!(frame.wrong_way_since.is_some());
+                assert_eq!(frame.slots[0], 6.);
+                assert!(!frame.slot_disabled[0]);
+                control.slot_disabled[0] = true;
+                let disabled = draw(&control, false);
+                assert!(pixels != disabled, "missing nitro slot");
+                control.slot_disabled[0] = false;
+                control.slots[0] = -1.;
+                assert!(
+                    disabled == draw(&control, false),
+                    "disabled nitro must look empty"
+                );
+                control = frame.clone();
+                control.wrong_way_since = None;
+            }
+        }
+        assert!(
+            pixels != draw(&control, false),
+            "missing cue at tick {tick}"
+        );
+    }
+    app.pause_input(PauseIntent::Escape)?;
+    assert!(app.pause_menu_open());
+    app.pause_menu_key(ArrowDown, ElementState::Pressed, false)?;
+    let Scene::Content(scene) = app.world.as_mut().unwrap() else {
+        unreachable!()
+    };
+    let s = app.session.as_mut().unwrap();
+    assert_eq!(scene.hud.focus, Some(PauseIntent::Resume));
+    scene.draw(&mut s.engine, &s.last, 0., 1).unwrap();
+    if let Some(dir) = std::env::var_os("OPENKART_C2_CAPTURE_DIR") {
+        s.engine
+            .save_presented_png(scene.target, &PathBuf::from(dir).join("pause.png"))
+            .unwrap();
+    }
+    app.pause_menu_key(Enter, ElementState::Pressed, false)?;
+    app.pause_menu_key(Enter, ElementState::Released, false)?;
+    assert!(!app.pause_menu_open());
+    app.release_candidate();
     Ok(())
 }

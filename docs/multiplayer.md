@@ -179,9 +179,15 @@ the flying pet field. Advance the relevant
 component revision when changing algorithm behavior without changing data.
 Package versions, UI, sound and rendering options are outside the rules.
 
+Physics revision 2 corrects static collision coverage on negative grid
+coordinates and at corners. Drivers and spectators must match the host's
+physics revision. Use a revision 1 build for old recordings and settlement
+journals. Local bests and tagged ghosts use the same physics revision in
+their competition identity. Earlier files remain in their own directories.
+
 Compute `rules_digest = SHA256("openkart.match/1\0" || JSON(rules))` with
 one trailing zero byte in the prefix. The [test vector](../crates/direct/src/agreement_tests.rs)
-has digest `66e9032ce0d55e6c260b9daafdb2fe2a06584a13bcb4b44844035536da0e4cb0`.
+has digest `22407085eb636e1024c4308bd534f36b1b168a4bc9c9d9d77d4e28e75d5824da`.
 Keep IDs as unsigned 64-bit integers throughout parsing and encoding.
 The Python round trip uses race ID 9007199254740993 and participant ID
 18446744073709551615. A JSON parser that converts numbers to binary64

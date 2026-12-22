@@ -81,7 +81,7 @@ impl Wal {
                 }
                 let p: Pending = serde_json::from_str(json)
                     .map_err(|e| format!("Incompatible WAL record: {e}"))?;
-                p.manifest.check_digest()?;
+                p.manifest.check_rules()?;
                 if records.contains_key(&p.race) {
                     return Err("duplicate WAL record".into());
                 }
@@ -118,6 +118,7 @@ impl Wal {
         // Check team standings before writing either part of the record.
         let receipt = MemoryResults::default().commit(r.clone())?;
         let p = Pending::from(r.as_ref());
+        p.manifest.check_rules()?;
         if let Some(old) = self.records.get(&p.race) {
             if old != &p {
                 return Err("conflicting result".into());
@@ -167,6 +168,11 @@ mod tests {
             transport::fingerprint(&transport::random()?)
         ));
         let pending = Pending::from(r.as_ref());
+        let mut obsolete = (*r).clone();
+        obsolete.manifest.rules.physics = 1;
+        let error = Wal::open(&path)?.commit(Arc::new(obsolete)).err().unwrap();
+        assert!(error.to_string().contains("rules.physics"));
+        assert_eq!(std::fs::metadata(&path)?.len(), 0);
         Wal::open(&path)?.stage(&pending)?;
         let mut wal = Wal::open(&path)?;
         assert_eq!(
@@ -199,7 +205,14 @@ mod tests {
             .remove("first_finish_steps");
         let mut stale = serde_json::to_value(&pending)?;
         stale["manifest"]["rules"]["laps"] = serde_json::json!(99);
-        for (bad, reason) in [(old, "first_finish_steps"), (stale, "rules digest")] {
+        let mut previous = Pending::from(r.as_ref());
+        previous.manifest.rules.physics = 1;
+        previous.manifest.rules_digest = previous.manifest.rules.digest();
+        for (bad, reason) in [
+            (old, "first_finish_steps"),
+            (stale, "rules digest"),
+            (serde_json::to_value(previous)?, "rules.physics"),
+        ] {
             let body = serde_json::to_string(&bad)?;
             let line = format!("{} {body}\n", transport::fingerprint(body.as_bytes()));
             std::fs::write(&path, &line)?;

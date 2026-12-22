@@ -124,18 +124,26 @@ impl PauseButtons {
             .into_iter()
             .filter(|intent| self.node(*intent).is_some())
             .collect::<Vec<_>>();
-        if actions.is_empty() {
-            return None;
-        }
-        let index = current
-            .and_then(|focus| actions.iter().position(|action| *action == focus))
-            .map(|index| {
-                (index as isize + isize::from(direction)).rem_euclid(actions.len() as isize)
-                    as usize
-            })
-            .unwrap_or_else(|| if direction < 0 { actions.len() - 1 } else { 0 });
-        Some(actions[index])
+        next_pause_focus(&actions, current, direction)
     }
+}
+
+/// Cycle through the actions offered by a menu in its visual order.
+pub fn next_pause_focus(
+    actions: &[PauseIntent],
+    current: Option<PauseIntent>,
+    direction: i8,
+) -> Option<PauseIntent> {
+    if actions.is_empty() {
+        return None;
+    }
+    let index = current
+        .and_then(|focus| actions.iter().position(|action| *action == focus))
+        .map(|index| {
+            (index as isize + isize::from(direction)).rem_euclid(actions.len() as isize) as usize
+        })
+        .unwrap_or_else(|| if direction < 0 { actions.len() - 1 } else { 0 });
+    Some(actions[index])
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -392,6 +400,21 @@ mod tests {
             buttons.next_focus(Some(PauseIntent::Retry), -1),
             Some(PauseIntent::Resume)
         );
+
+        let vertical = [PauseIntent::Resume, PauseIntent::Retry, PauseIntent::Leave];
+        assert_eq!(
+            next_pause_focus(&vertical, None, 1),
+            Some(PauseIntent::Resume)
+        );
+        assert_eq!(
+            next_pause_focus(&vertical, None, -1),
+            Some(PauseIntent::Leave)
+        );
+        assert_eq!(
+            next_pause_focus(&vertical, Some(PauseIntent::Leave), 1),
+            Some(PauseIntent::Resume)
+        );
+        assert_eq!(next_pause_focus(&[], None, 1), None);
 
         let mut keyboard = PauseKeyboard::default();
         keyboard.select(Some(PauseIntent::Retry));

@@ -1615,7 +1615,10 @@ impl Desktop {
                         &mut session.engine,
                         &update.frames,
                         update.step,
-                        update.receipt.as_deref(),
+                        update
+                            .receipt
+                            .as_deref()
+                            .map(|r| (r, feed.slot.unwrap_or(0))),
                     )?;
                     session
                         .last

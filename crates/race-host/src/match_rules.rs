@@ -8,7 +8,8 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-pub const PHYSICS_REVISION: u16 = 1;
+/// Revision 2 corrects static collision coverage at negative cells and grid corners.
+pub const PHYSICS_REVISION: u16 = 2;
 pub const CONTACT_REVISION: u16 = 2;
 pub const ITEM_REVISION: u16 = 5;
 pub const TEAM_POINTS: [u8; 8] = [10, 8, 6, 5, 4, 3, 2, 1];

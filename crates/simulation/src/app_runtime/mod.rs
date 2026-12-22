@@ -1511,6 +1511,27 @@ mod world_command_tests {
     }
 
     #[test]
+    fn one_face_road_exports_complete_diagnostics_and_wheel_hits() {
+        let mut world = World::new();
+        prepare_world(&mut world);
+        for (batch_size, op, count) in [(1., 20, 4), (4., 62, 20)] {
+            // Configure one triangle, seal and invoke the public operation.
+            assert_eq!(
+                batch_in_world(&mut world, &[1, 43, op], &[1., batch_size]).unwrap(),
+                [0.; 3]
+            );
+            let result = buffer_in_world(&mut world, 0, 3, 0, 0, count, None).unwrap();
+            if op == 20 {
+                assert_eq!(result[..2], [1., 1.]);
+            } else {
+                // A zero-area face produces four complete miss records.
+                assert_eq!(result, [-1., f64::INFINITY, 0., 0., 0.].repeat(4));
+            }
+            assert_eq!(batch_in_world(&mut world, &[2], &[]).unwrap(), [0.]);
+        }
+    }
+
+    #[test]
     fn native_batches_and_buffers_match_legacy_and_isolate_worlds() {
         let mut first = World::new();
         let mut second = World::new();

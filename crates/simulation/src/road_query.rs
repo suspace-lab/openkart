@@ -78,6 +78,177 @@ mod tests {
     use std::sync::Arc;
 
     #[test]
+    fn minimal_road_publishes_all_index_stats() {
+        let mut state = None;
+        assert_eq!(World::configure(&mut state, 1, 1), 0);
+        let mut world = state.unwrap();
+        assert_eq!(world.index_stats(), -1);
+        assert_eq!(world.build_index(), 0);
+        let output = world.output.as_ptr();
+        assert_eq!(world.index_stats(), 0);
+        assert_eq!(world.output.as_ptr(), output);
+        assert_eq!(world.output[..2], [1., 1.]);
+        let stats = world.output[..4].to_vec();
+        let mut larger = World::with_geometry(world.geometry.clone(), 2, true);
+        assert_eq!(larger.index_stats(), 0);
+        assert_eq!(larger.output[..4], stats);
+    }
+
+    #[test]
+    fn minimal_wheel_batch_publishes_four_hit_positions() {
+        let mut world = World::new(1, 4);
+        Arc::get_mut(&mut world.geometry).unwrap().triangles =
+            vec![-2., 0., -2., 0., 0., 2., 2., 0., -2., 0., 1., 0.];
+        assert_eq!(world.build_index(), 0);
+        world.input[..16].copy_from_slice(&[
+            0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 1., 0., 0.25, 0.5, 1., 0.,
+        ]);
+        assert_eq!(world.wheel_rays(), 0);
+        for (i, hit) in world.output[..20].chunks_exact(5).enumerate() {
+            let x = if i % 2 == 0 { 0.25 } else { -0.25 };
+            let z = if i < 2 { 0.5 } else { -0.5 };
+            assert_eq!(hit, [0., 0.5, x, 0., z]);
+        }
+    }
+
+    #[test]
+    fn diagonal_ray_keeps_last_tie_across_four_cells() {
+        // The far half of the square is authored first. Its projected
+        // bounds also cover the starting cell, ahead of the shared edge.
+        let (lo, hi) = (2.125, 6.125);
+        let far = [hi, 0., -lo, hi, 0., -hi, lo, 0., -hi, 0., 1., 0.];
+        let near = [lo, 0., -lo, hi, 0., -lo, lo, 0., -hi, 0., 1., 0.];
+        let p = [3.875, f(0.5_f64.sqrt()) / 2., -3.875];
+        let d = [0.5, -f(0.5_f64.sqrt()), -0.5];
+        let fraction = ray(&near, p, d).unwrap();
+        assert_eq!(ray(&far, p, d), Some(fraction));
+        let mut world = World::new(2, 1);
+        Arc::get_mut(&mut world.geometry).unwrap().triangles = [far, near].concat();
+        assert_eq!(world.build_index(), 0);
+        assert_eq!(world.cast_ray(p, d, false), Ok((1., fraction)));
+        assert_eq!(world.query.ids, [0, 1]);
+        assert_eq!(world.query.cell(&world.geometry, 0, 0), [0, 1]);
+    }
+
+    #[test]
+    fn near_collinear_grid_corner_keeps_wheel_and_body_candidates() {
+        let t = [-1., 0., 1., -10., 0., -1., f(-1.6), 0., 6., 0., 1., 0.];
+        let p = [-4., 0.5, 4.];
+        let d = [0., -1., 0.];
+        let b = [
+            -4.5, 0., 5., 1., 0., 0., 0., 0., 1., 0., 1., 0., 0.5, 1., 0.25,
+        ];
+        assert_eq!(ray(&t, p, d), Some(0.5));
+        assert!(crate::intersects(&t, &b));
+        let mut world = World::new(1, 4);
+        Arc::get_mut(&mut world.geometry)
+            .unwrap()
+            .triangles
+            .copy_from_slice(&t);
+        assert_eq!(world.build_index(), 0);
+        let wheel = world.simulation_ray(p, d, false).unwrap();
+        let body = world.simulation_normals(&b, &mut [[0.; 3]]).unwrap();
+        assert_eq!((wheel, body), (Some((0, 0.5, [0., 1., 0.])), 1));
+        // The same cell also contains empty space beyond the edge.
+        assert_eq!(world.simulation_ray([-5., 0.5, 5.], d, false), Ok(None));
+        let mut outside = b;
+        outside[0] -= 1.;
+        assert_eq!(world.simulation_normals(&outside, &mut [[0.; 3]]), Ok(0));
+    }
+
+    #[test]
+    fn large_floor_keeps_every_cell_within_the_build_budget() {
+        let mut world = World::new(2, 4);
+        Arc::get_mut(&mut world.geometry).unwrap().triangles = vec![
+            -2001., 0., 1., -2001., 0., 2001., -1., 0., 1., 0., 1., 0., -1., 0., 1., -2001., 0.,
+            2001., -1., 0., 2001., 0., 1., 0.,
+        ];
+        assert_eq!(world.build_index(), 0);
+        assert_eq!(world.index_stats(), 0);
+        assert_eq!(world.output[0], 501. * 501.);
+        assert_eq!(world.geometry.grid.len(), 250_000);
+        assert_eq!(world.geometry.overflow.len(), 1001);
+        for (x, z, id) in [
+            (-2000.5, 1.5, 0.),
+            (-1.5, 2000.5, 1.),
+            (-1001., 1001., 1.),
+            (-1., 1., 1.),
+        ] {
+            assert_eq!(
+                world.cast_ray([x, 0.5, z], [0., -1., 0.], false),
+                Ok((id, 0.5))
+            );
+        }
+        // Straddle the transition into the sorted tail, exactly on the
+        // diagonal. Each face must reach the body once, in authored order.
+        let b = [
+            -8., 0., 8., 1., 0., 0., 0., 0., 1., 0., 1., 0., 0.5, 1., 0.25,
+        ];
+        assert_eq!(world.simulation_normals(&b, &mut [[0.; 3]; 2]), Ok(2));
+        assert_eq!(&world.output[..3], &[2., 0., 1.]);
+        assert_eq!(
+            world.simulation_ray([4., 0.5, 1.], [0., -1., 0.], false),
+            Ok(None)
+        );
+        let mut huge = World::new(1, 4);
+        Arc::get_mut(&mut huge.geometry).unwrap().triangles =
+            vec![0., 0., 0., 0., 0., 6000., 6000., 0., 0., 0., 1., 0.];
+        assert_eq!(huge.build_index(), -3);
+        assert!(!huge.sealed);
+    }
+
+    #[test]
+    fn sealed_vertex_uses_the_same_rounding_as_the_ray_cell() {
+        // A wire coordinate just inside a grid line rounds onto that line.
+        // Keep the original f64 vertex for the actual intersection.
+        for x in [-4. + 1e-8, -4. + 1e-5] {
+            let t = [x, 0., 1., x, 0., 2., x + 1., 0., 1., 0., 1., 0.];
+            let mut world = World::new(1, 4);
+            Arc::get_mut(&mut world.geometry)
+                .unwrap()
+                .triangles
+                .copy_from_slice(&t);
+            assert_eq!(world.build_index(), 0);
+            let p = [x, 0.5, 1.25];
+            let d = [0., -1., 0.];
+            assert_eq!(ray(&t, p, d), Some(0.5));
+            assert_eq!(world.cast_ray(p, d, false), Ok((0., 0.5)));
+            assert_eq!(world.cast_ray([-4., 0.5, 1.25], d, false).unwrap().0, -1.);
+        }
+    }
+
+    #[test]
+    fn sealed_cells_cover_both_axes_and_their_boundary_vertices() {
+        // A small face wholly inside each quadrant, then a face touching
+        // the exact four-metre boundary from either side. Test the built
+        // index against the narrow phase, without seeding any buckets.
+        for x in [-9., -8., -5., -4., -2., 0., 2., 4.] {
+            for z in [-5., -4., -2., 0., 2., 4., 5., 8.] {
+                let t = [x, 0., z, x, 0., z + 1., x + 1., 0., z, 0., 1., 0.];
+                let mut world = World::new(2, 4);
+                Arc::get_mut(&mut world.geometry).unwrap().triangles = t.repeat(2);
+                assert_eq!(world.build_index(), 0);
+                for (dx, dz) in [(0.25, 0.25), (0., 0.), (1., 0.), (0., 1.)] {
+                    let p = [x + dx, 0.5, z + dz];
+                    let d = [0., -1., 0.];
+                    assert_eq!(ray(&t, p, d), Some(0.5));
+                    assert_eq!(world.cast_ray(p, d, false), Ok((1., 0.5)), "{p:?}");
+                    let b = [
+                        p[0], 0., p[2], 1., 0., 0., 0., 0., 1., 0., 1., 0., 0.05, 0.05, 0.05,
+                    ];
+                    assert!(crate::intersects(&t, &b));
+                    assert_eq!(
+                        world.simulation_normals(&b, &mut [[0.; 3]; 2]),
+                        Ok(2),
+                        "{p:?}"
+                    );
+                    assert_eq!(&world.output[..3], &[2., 0., 1.]);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn rounded_rays_match_ordered_product_rounding() {
         let mut seed = 32u32;
         let mut sample = || {

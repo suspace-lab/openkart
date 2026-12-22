@@ -112,12 +112,17 @@ impl Agreement {
             vehicle: self.vehicle,
             limits: self.limits,
         })?;
-        self.check_digest()
+        self.check_rules()
     }
 
-    fn check_digest(&self) -> Result<(), String> {
+    fn check_rules(&self) -> Result<(), String> {
         if self.rules.digest() != self.rules_digest {
             return Err("Incompatible rules digest".into());
+        }
+        // Recordings and settlement journals can be read before a local
+        // manifest exists. A valid historic digest alone cannot admit them.
+        if self.rules.physics != openkart_race_host::match_rules::PHYSICS_REVISION {
+            return Err("Incompatible rules.physics".into());
         }
         Ok(())
     }

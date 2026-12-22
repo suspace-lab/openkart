@@ -174,7 +174,7 @@ impl Reader<'_> {
         let bytes = self.bytes(path, if role == "route" { 16 * MIB } else { MIB })?;
         document::parse(&bytes, role).map_err(|e| e.at(path))
     }
-    fn model(&mut self, path: &str, collision: bool) -> Result<Vec<course::Triangle>> {
+    fn model(&mut self, path: &str, collision: bool) -> Result<course::CollisionFaces> {
         glb::validate(&self.bytes(path, 256 * MIB)?, collision).map_err(|e| e.at(path))
     }
     fn optional(&mut self, dir: &str, name: &Option<String>, role: &str) -> Result<()> {

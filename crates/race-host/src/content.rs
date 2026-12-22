@@ -1,12 +1,14 @@
 //! Static content joins the legacy path at the numerical upload boundary.
 use super::*;
 use host::{
-    bootstrap::{upload_collision, upload_driver, upload_route},
+    bootstrap::{
+        configure_native_race, upload_collision, upload_driver, upload_route, RoadKey,
+        TrackCapabilities,
+    },
     engine::call_sim,
     RaceEngine,
 };
 use openkart_content::{Collection, RaceIdentity, RaceInputs};
-use serde_json::json;
 
 pub(super) struct StaticRace {
     pub(super) inputs: RaceInputs,
@@ -78,18 +80,7 @@ impl Race {
         let inputs = collection
             .prepare(track, kart, character, laps)
             .map_err(|e| e.to_string())?;
-        let row = openkart_resources::road::run(
-            "encodeRoad",
-            &json!({"surface":"","movable":false,"rail":null,"auxiliary":{"x":0.,"y":0.,"z":0.}}),
-        )?;
-        let mut road = [0.; 12];
-        for (dst, word) in road.iter_mut().zip(
-            row.as_array()
-                .filter(|r| r.len() == 12)
-                .ok_or("Invalid ordinary road")?,
-        ) {
-            *dst = word.as_f64().ok_or("Invalid ordinary road word")?;
-        }
+        let road = RoadKey::default().encode()?;
         const { assert!(openkart_content::RaceInputs::TICK_MS == crate::TICK_MS) };
         let identity = inputs
             .identity(&road, openkart_race_engine::GRID_COUNTDOWN_MS)
@@ -298,18 +289,20 @@ impl StaticRace {
             restore_opposite,
             true,
         )?;
-        engine
-            .race_native_configure(session, race, &v.packet)
-            .map_err(|e| e.to_string())?;
-        let capabilities =
-            json!({"surfaces":[""],"movingRoadId":null,"railCaptureDistance":null,"events":[]});
-        engine
-            .race_capabilities_configure(session, race, &capabilities.to_string())
-            .map_err(|e| e.to_string())?;
-        let frame = json!({"slotCount":v.slots,"bodyScale":1.,"auxiliaryDirection":{"x":0.,"y":1.,"z":0.},"surfaces":vec!["";c.sections.len()]});
-        engine
-            .race_frame_configure(session, race, &frame.to_string())
-            .map_err(|e| e.to_string())?;
+        configure_native_race(
+            engine,
+            session,
+            race,
+            &v.packet,
+            v.slots,
+            TrackCapabilities {
+                surfaces: &[String::new()],
+                section_surfaces: &vec![String::new(); c.sections.len()],
+                moving_road_id: None,
+                rail_capture_distance: None,
+                events: &[],
+            },
+        )?;
         Ok(race)
     }
 }
