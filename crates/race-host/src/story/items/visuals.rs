@@ -407,7 +407,11 @@ impl ItemMedia {
             Attach::Target | Attach::Screen | Attach::Alert | Attach::Lucci => target(),
             Attach::Owner => self.poses[row.owner],
             Attach::Projectile => row.flight.unwrap_or(self.poses[row.owner]),
-            Attach::Ground => row.ground.unwrap_or_else(|| matrix(row.from)),
+            // An impact anchor belongs to the target, not to a settled trap.
+            Attach::Ground if row.item.cloud() || row.phase == "use" => {
+                row.ground.unwrap_or_else(|| matrix(row.from))
+            }
+            Attach::Ground => matrix(row.from),
             Attach::Beam => magnet_pose(self.poses[row.owner], target()),
         };
         Some((

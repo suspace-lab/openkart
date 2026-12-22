@@ -511,7 +511,7 @@ fn room_mine_release() -> Result<(), String> {
         ("panda13", Item::WaterMine, &[3., -3.][..]),
         ("chicken2", Item::EggMine, &[0., 6., -6.][..]),
         ("chicken3", Item::GoldEggMine, &[0., 6., -6.][..]),
-        ("duck3R", Item::DuckMine, &[0., 6., -6.][..]),
+        ("duck3", Item::DuckMine, &[0., 6., -6.][..]),
         ("SteamIV1", Item::CogWheelMine, &[0., 6., -6.][..]),
         ("skunaV1", Item::SpringMine, &[0., 6., -6.][..]),
     ] {
@@ -588,6 +588,8 @@ fn room_mine_release() -> Result<(), String> {
                         let frame = &w.grid.frames()[owner];
                         for (idx, (&distance, site)) in offsets.iter().zip(&v.active).enumerate() {
                             assert_eq!(site.cast, s.events[idx].id);
+                            assert_eq!(site.at, v.now);
+                            assert_eq!(site.until, v.active[0].until);
                             assert_eq!(site.phase, "use");
                             let lateral: f64 = (0..3)
                                 .map(|a| (site.from[a] - frame.position[a]) * frame.right[a])

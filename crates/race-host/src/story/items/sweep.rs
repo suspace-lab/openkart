@@ -675,6 +675,30 @@ fn test_rules(item: Item) -> ItemRules {
 }
 
 #[test]
+fn scenario_mines_keep_a_single_rear_trap() -> Result<(), String> {
+    for item in [
+        Item::Mine,
+        Item::WaterMine,
+        Item::DuckMine,
+        Item::EggMine,
+        Item::GoldEggMine,
+        Item::SpringMine,
+        Item::CogWheelMine,
+    ] {
+        let mut game = ItemState::new(3, 0, 42);
+        let mut cars = field();
+        cars[1].pressed = true;
+        game.cars[1].slot = Some(item);
+        game.tick(&test_rules(item), &cars, 0, 0, 0, fixed_destination)?;
+        assert!(game.cars[1].slot.is_none());
+        assert_eq!(game.casts.len(), 1);
+        assert_eq!(game.casts[0].from, [0., 0., -2.]);
+        assert!(game.casts[0].mine_launch.is_none());
+    }
+    Ok(())
+}
+
+#[test]
 fn placed_mine_requires_strict_up_alignment_at_the_same_distance() -> Result<(), String> {
     let rules = test_rules(Item::Mine);
     for dot in [-1., 0.4999, 0.5, 0.5001, 1.] {
