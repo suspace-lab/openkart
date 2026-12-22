@@ -197,7 +197,9 @@ over QUIC on loopback and stop before step 400. The test checks input
 acknowledgements and all eight settlement receipts. These short races end
 by timeout. Run `bash tools/verify-direct.sh` for the full suite, including
 separate processes through the finish and recording verification. It requires
-Python 3.11+, `pygame-ce==2.5.6` and NumPy. The two- and eight-driver
+Python 3.11+, `pygame-ce==2.5.6`, NumPy and the
+[Linux desktop build dependencies](../../docs/development.md#prerequisites)
+for the item layout test. The two- and eight-driver
 `process.py` runs use `--release --m6 --check-deadlines` to enforce the same
 timing budgets on full dynamic races. Without `--check-deadlines`, the
 process script reports timing without enforcing the budgets.

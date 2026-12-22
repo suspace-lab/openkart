@@ -235,7 +235,8 @@ target/release/direct-server --verify /tmp/kart-room/race.okr "$OPENKART_TEST_P3
 ## 隔离验收
 
 在具有本地 P3563 和 Python 3.11+ 依赖 `pygame-ce==2.5.6`、`numpy` 的 Linux 环境执行
-`bash tools/verify-direct.sh`。任务创建隔离的纪录目录，列出默认跳过项，再运行指定的真实资源测试。
+`bash tools/verify-direct.sh`。画面箱位测试还需要安装 [Linux 桌面构建依赖](../../docs/development.md#prerequisites)。
+任务创建隔离的纪录目录，列出默认跳过项，再运行指定的真实资源测试。
 默认 CI 只使用合成数据。独立进程测试覆盖新进程重演、截断和重算校验和后的篡改。
 `tests/desktop.py` 用 SDL 虚拟设备注入键盘操作。`tests/impaired.py` 在回环地址上双向转发
 实际 QUIC 流量，单向延迟为 RTT 一半加均匀 ±24 ms 抖动，每方向独立丢包。

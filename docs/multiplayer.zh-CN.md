@@ -192,8 +192,9 @@ World 内的 `RaceCheckpoint`，包括移动路面、场景矩阵、事件、障
 
 [命令示例和独立进程验收](../crates/direct/README.zh-CN.md)使用可选的 `--rules FILE`。
 默认静态个人赛中，独立命令行客户端使用第 2 版数据报、冗余输入、预测和回退重演。
-原生窗口即使在默认房间也接收可靠、有序的全场画面。双方分别从本地配置生成清单，验证 dynamic、
-contact、发车位与队伍、种子和 simulation 中的有序箱位 SHA-256。
+原生窗口即使在默认房间也接收可靠、有序的全场画面。双方分别从本地配置生成清单，核对
+`dynamic`、`rules.contact`、发车位与队伍。道具赛还核对种子（`rules.items.seed`）、
+有序箱位摘要（`rules.items.layout`）和道具规则摘要（`rules.items.digest`）。
 任一扩展启用时，各端须使用支持该扩展的同版程序。
 
 扩展比赛的车手与观战端使用同一可靠有序流协议。Start 后的 Baseline
