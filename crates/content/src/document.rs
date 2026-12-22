@@ -318,7 +318,7 @@ pub struct Dependency {
     pub sha256: String,
 }
 
-#[derive(Deserialize, Debug, Clone)]
+#[derive(Deserialize, Debug, Clone, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Track {
     pub schema: String,
@@ -333,7 +333,7 @@ pub struct Track {
     pub music: Option<String>,
 }
 
-#[derive(Deserialize, Debug, Clone)]
+#[derive(Deserialize, Debug, Clone, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Kart {
     pub schema: String,
@@ -345,7 +345,7 @@ pub struct Kart {
     pub engine_sound: Option<String>,
 }
 
-#[derive(Deserialize, Debug, Clone)]
+#[derive(Deserialize, Debug, Clone, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Character {
     pub schema: String,

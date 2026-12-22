@@ -7,6 +7,7 @@ rust-version.workspace = true
 description = "CPU-only OpenKart content discovery and validation"
 
 [dependencies]
+openkart-archive = { path = "../archive" }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

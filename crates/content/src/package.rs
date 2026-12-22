@@ -38,19 +38,19 @@ impl Validation {
         )
     }
 }
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct Catalog {
     pub tracks: BTreeMap<String, Track>,
     pub karts: BTreeMap<String, Kart>,
     pub characters: BTreeMap<String, Character>,
 }
 pub struct Collection {
-    source: LooseSource,
+    source: Source,
     package: Package,
     catalog: Catalog,
     descriptors: Inventory,
 }
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct Selection<'a> {
     pub track: &'a Track,
     pub kart: &'a Kart,
@@ -121,7 +121,7 @@ impl Catalog {
     }
 }
 struct Reader<'a> {
-    source: &'a LooseSource,
+    source: &'a Source,
     files: Inventory,
 }
 impl Reader<'_> {
@@ -164,6 +164,26 @@ impl Reader<'_> {
 }
 impl LooseSource {
     pub fn discover(self) -> Result<Collection> {
+        Source::Loose(self).discover()
+    }
+}
+impl PackedSource {
+    pub fn discover(self) -> Result<Collection> {
+        Source::Packed(Box::new(self)).discover()
+    }
+}
+enum Source {
+    Loose(LooseSource),
+    Packed(Box<PackedSource>),
+}
+impl Source {
+    fn read(&self, path: &str, max: u64) -> Result<Vec<u8>> {
+        match self {
+            Self::Loose(s) => s.read(path, max),
+            Self::Packed(s) => s.read(path, max),
+        }
+    }
+    fn discover(self) -> Result<Collection> {
         let mut r = Reader {
             source: &self,
             files: Inventory::new(),
@@ -245,6 +265,15 @@ impl LooseSource {
     }
 }
 impl Collection {
+    pub fn read(&self, path: &str, max: u64) -> Result<Vec<u8>> {
+        self.source.read(path, max)
+    }
+    pub fn unchanged(&self) -> Result<()> {
+        match &self.source {
+            Source::Loose(s) => s.unchanged(),
+            Source::Packed(s) => s.disk.unchanged(),
+        }
+    }
     pub fn catalog(&self) -> &Catalog {
         &self.catalog
     }
@@ -305,10 +334,16 @@ impl Collection {
             r.optional(&dir, &t.minimap, "minimap")?;
             r.optional(&dir, &t.music, "music")?;
         }
-        if let Some(extra) = self.source.paths().find(|p| !r.files.contains_key(*p)) {
-            return Err(err(DOC, "Undeclared file").at(extra));
-        }
-        self.source.unchanged()?;
+        let (manifest_sha256, packlets) = match &self.source {
+            Source::Loose(s) => {
+                if let Some(extra) = s.paths().find(|p| !r.files.contains_key(*p)) {
+                    return Err(err(DOC, "Undeclared file").at(extra));
+                }
+                (None, 0)
+            }
+            Source::Packed(s) => s.verify_plan(&self.catalog, &r.files)?,
+        };
+        self.unchanged()?;
         let mut h = Sha256::new();
         h.update(b"openkart.package/1\0");
         h.update((r.files.len() as u32).to_le_bytes());
@@ -321,13 +356,17 @@ impl Collection {
         Ok(Validation {
             report: Report {
                 schema: "openkart.content-report/1",
-                operation: "validate",
+                operation: if manifest_sha256.is_some() {
+                    "verify"
+                } else {
+                    "validate"
+                },
                 id: self.package.id.clone(),
                 version: self.package.version.clone(),
                 package_sha256: format!("{:x}", h.finalize()),
-                manifest_sha256: None,
+                manifest_sha256,
                 files: r.files.len(),
-                packlets: 0,
+                packlets,
                 tracks: self.catalog.tracks.len(),
                 karts: self.catalog.karts.len(),
                 characters: self.catalog.characters.len(),

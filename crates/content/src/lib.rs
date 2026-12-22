@@ -1,10 +1,13 @@
-//! Bounded loose content discovery and validation. No runtime or device access.
+//! Bounded loose and packed content discovery and validation. No runtime or device access.
 #![forbid(unsafe_code)]
 mod course;
 mod document;
 mod glb;
 mod media;
 mod package;
+mod packed;
+pub mod storage;
+pub use packed::PackedSource;
 mod source;
 pub use document::{
     Attachments, Character, Dependency, Frame, Kart, Package, Physics, Route, Section, Track,
@@ -28,7 +31,7 @@ impl Error {
     pub fn exit_code(&self) -> u8 {
         match self.code {
             "not_found" | "missing_asset" => 3,
-            "stale_revision" => 5,
+            "already_exists" | "unsafe_target" | "stale_revision" => 5,
             "io_error" => 6,
             _ => 4,
         }

@@ -3436,11 +3436,23 @@ name = "openkart-content"
 version = "5.1.1"
 dependencies = [
  "crc32fast",
+ "openkart-archive",
  "png",
  "rustix 1.1.6",
  "serde",
  "serde_json",
  "sha2",
+ "tempfile",
+]
+
+[[package]]
+name = "openkart-content-tools"
+version = "5.1.1"
+dependencies = [
+ "openkart-archive",
+ "openkart-content",
+ "rustix 1.1.6",
+ "serde_json",
  "tempfile",
 ]
 

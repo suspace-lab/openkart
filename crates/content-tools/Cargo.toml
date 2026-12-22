@@ -1,0 +1,19 @@
+[package]
+name = "openkart-content-tools"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Deterministic offline OpenKart content packaging"
+
+[dependencies]
+openkart-content = { path = "../content" }
+openkart-archive = { path = "../archive" }
+serde_json.workspace = true
+tempfile = "=3.27.0"
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "=1.1.6", features = ["fs"] }
+
+[lints]
+workspace = true
