@@ -1,6 +1,6 @@
 # Architecture
 
-OpenKart is a Cargo workspace with 15 crates that separate archive
+OpenKart is a Cargo workspace with 16 crates that separate archive
 decoding, resource parsing, simulation, game rules, replay, native UI, GPU
 rendering, runtime orchestration, and the command-line front end. Every crate is
 Rust; there is no browser engine, script runtime, or web server. The dependency
@@ -15,11 +15,12 @@ for build isolation and the [roadmap](roadmap.md) for proposed changes.
 
 ```text
 cli          -> runtime
+direct       -> race-host
 rl-ffi       -> rl
 rl           -> race-host
 runtime      -> race-host (desktop)
 renderer     -> race-engine (desktop)
-race-host    -> archive, native-ui, race-hud, resources, race-engine, replay, simulation
+race-host    -> race-core, rules, archive, native-ui, race-hud, resources, race-engine, replay, simulation
 race-engine  -> race-core, replay, archive, resources, race-hud, native-ui, rules, simulation
 race-core    -> resources, rules, simulation
 race-hud     -> native-ui
@@ -47,6 +48,7 @@ archive      -> (none)
 | `crates/race-host` | `openkart-race-host` | Pack loading, race sessions, observations and rollout. Desktop adds windows, audio devices and preview. | Race engine, optional winit and rodio |
 | `crates/renderer` | `openkart-renderer` | Existing renderer API and preview example. | Race engine with desktop enabled |
 | `crates/runtime` | `openkart-runtime` | Existing desktop and headless API. | Race host with desktop enabled |
+| `crates/direct` | `openkart-direct` | Headless QUIC rooms, automated drivers, spectators and durable result receipts. | `openkart-race-host`, Quinn, Tokio |
 | `crates/cli` | `openkart-cli` | The `openkart` binary: argument parsing, YAML config lifecycle, local-pack listing, selector resolution, and starting desktop or headless runs. | `openkart-runtime`, `clap`, `serde_yaml`, `serde_json` |
 | `crates/rl` | `openkart-rl` | Training environments, snapshots and batch stepping. | `openkart-race-host` |
 | `crates/rl-ffi` | `openkart-rl-ffi` | C ABI and Python bindings for training. | `openkart-rl` |
@@ -66,6 +68,13 @@ The crates form four layers:
 4. **Orchestration and front ends** — `race-host` loads races and manages
    sessions. Training uses it directly. The CLI uses `runtime`, which enables
    desktop support. The FFI exposes training to C and Python.
+
+[Direct rooms](../crates/direct/README.md) load a `PreparedRace` and drive an
+`Authority` over a `WorldSession` backed by the engine's `StaticGrid`. The
+authority accepts finishes, applies deadlines and freezes results. The room
+persists them before sending receipts. Solo `NativeSession` and grid sessions
+still commit steps separately. [R1](roadmap.md#architecture-convergence)
+tracks their convergence.
 
 ### Feature flags
 

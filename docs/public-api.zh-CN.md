@@ -28,7 +28,7 @@ openkart schema --protocol openkart.hud/1 --json
 
 ## 稳定性范围
 
-[共享竞速世界架构](multiplayer.zh-CN.md)中的类型和网络参数仍处于设计阶段。
+[共享竞速世界架构](multiplayer.zh-CN.md)列出了已实现的共享世界、直连协议及后续目标。相关 Rust 类型和网络参数仍属内部实现，直连房间请使用匹配版本。
 
 - **稳定**。保留已记录的命令语义、旧参数和退出码。机器协议、`openkart.session/1`、`openkart.drive/1`、`openkart.hud/1`、`openkart.edges/1` 和 C ABI 按各自的主版本兼容。预览 v1 保留帧与释放消息的布局，具体平台能力另行探测。
 - **实验性**。`openkart.wheels/1`、`openkart.control/1`、`openkart.input/1`、无窗口托管比赛和 DX12 预览仍可能调整。即使名称带有版本号，也要检查对应的 `stability` 和平台文档。固定所测版本，并准备关闭可选功能。

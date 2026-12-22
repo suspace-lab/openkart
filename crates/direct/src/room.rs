@@ -14,6 +14,32 @@ use std::{
 };
 use transport::{Hello, Link, Outcome, Ticket, Token};
 
+/// The transport coalesces datagrams. Every datagram must stand alone and
+/// carry recent edges even when the previous datagram was never delivered.
+#[derive(Default)]
+struct InputSender {
+    rows: VecDeque<(u32, u64, Controls)>,
+}
+
+impl InputSender {
+    fn push(&mut self, step: u32, controls: Controls) {
+        self.rows.push_back((step, u64::from(step) + 1, controls));
+        if self.rows.len() > REDUNDANCY {
+            self.rows.pop_front();
+        }
+    }
+
+    fn packet(&self, race: RaceId, participant: u64) -> Result<Vec<u8>, String> {
+        encode(
+            race,
+            &Inputs {
+                participant,
+                rows: self.rows.iter().cloned().collect(),
+            },
+        )
+    }
+}
+
 const POLICY: Policy = Policy {
     ahead: 20,
     hold_steps: 3,
@@ -115,6 +141,7 @@ fn configured(p: &mut PreparedRace, count: u8, race: RaceId, rules: &Rules) -> O
         POLICY,
         Limits {
             loading_steps: 7500,
+            first_finish_steps: Some(12_000),
             grace_steps: 250,
             finish_steps: 600,
         },
@@ -465,9 +492,6 @@ fn serve(
         if a.phase() == Phase::Settling {
             break;
         }
-        if t >= 12000 {
-            return Err("race timeout".into());
-        }
         next += TICK;
         sleep(next.saturating_duration_since(Instant::now()));
     }
@@ -546,7 +570,7 @@ pub fn client() -> Outcome<()> {
     }
     let mut pred = Prediction::new(&mut p, m, id)?;
     let mut clock = None;
-    let mut commands = VecDeque::new();
+    let mut commands = InputSender::default();
     let mut prior = Action::default();
     let mut cursor = EventCursor::default();
     let mut corrections = vec![];
@@ -569,7 +593,7 @@ pub fn client() -> Outcome<()> {
                     pred.baseline(&mut p, m, &s)?;
                     prior = Action::from_mask(s.held);
                     cursor.admit(s.cursor);
-                    commands.clear();
+                    commands.rows.clear();
                     latest = s.end;
                     clock = Some(Instant::now());
                     waiting = false;
@@ -623,7 +647,7 @@ pub fn client() -> Outcome<()> {
                 Correction::Replayed(d) => corrections.push(d),
                 Correction::Verified => (),
             }
-            commands.retain(|&(_, seq, _)| seq > me.2);
+            commands.rows.retain(|&(_, seq, _)| seq > me.2);
             latest = s.end;
             clock = Some(Instant::now());
         }
@@ -650,20 +674,51 @@ pub fn client() -> Outcome<()> {
                 let c = Controls::from_edges(held, held.edges(prior, &mut buf))?;
                 prior = held;
                 pred.predict(Some(c.clone()))?;
-                commands.push_back((t, u64::from(t) + 1, c));
-                if commands.len() > REDUNDANCY {
-                    commands.pop_front();
-                }
-                l.datagram(encode(
-                    race,
-                    &Inputs {
-                        participant: id.0,
-                        rows: commands.iter().cloned().collect(),
-                    },
-                )?);
+                commands.push(t, c);
+                l.datagram(commands.packet(race, id.0)?);
             }
         }
         sleep(Duration::from_millis(2));
+    }
+}
+
+#[derive(Default)]
+struct FollowDriver {
+    commands: InputSender,
+    next: u32,
+    prior: Action,
+}
+
+impl FollowDriver {
+    fn update(
+        &mut self,
+        end: u32,
+        held: u8,
+        target: u32,
+        steering: f32,
+        items: bool,
+    ) -> Result<bool, String> {
+        if self.next < end {
+            self.next = end;
+            self.prior = Action::from_mask(held);
+        }
+        self.commands.rows.retain(|&(step, _, _)| step >= end);
+        let changed = self.next < target;
+        while self.next < target {
+            let action = Action {
+                forward: true,
+                left: steering > 2.,
+                right: steering < -2.,
+                swap: items && self.next % 8 == 0,
+                ..Default::default()
+            };
+            let mut buf = [InputEdge::default(); 8];
+            let controls = Controls::from_edges(action, action.edges(self.prior, &mut buf))?;
+            self.commands.push(self.next, controls);
+            self.prior = action;
+            self.next += 1;
+        }
+        Ok(changed)
     }
 }
 
@@ -678,8 +733,8 @@ fn follow(
 ) -> Outcome<()> {
     let mut start = None;
     let mut end = 0;
-    let mut next = 0;
-    let mut prior = Action::default();
+    let mut driver = FollowDriver::default();
+    let mut route = None;
     let mut state = None;
     let mut cursor = EventCursor::default();
     let mut result = None;
@@ -702,38 +757,14 @@ fn follow(
                             if s.owner != seat as u64 {
                                 return Err("wrong baseline owner".into());
                             }
-                            if next < end {
-                                next = end;
-                                prior = Action::from_mask(s.held);
-                            }
                             let [a, b, c] = s.ahead.ok_or("missing route samples")?;
-                            let x = b.or(a).or(c).unwrap_or_default();
-                            // The sender coalesces datagrams. Keep the latest four commands.
-                            let mut rows = Vec::new();
-                            while next < end + l.ahead() {
-                                let held = Action {
-                                    forward: true,
-                                    left: x > 2.,
-                                    right: x < -2.,
-                                    swap: world.items.is_some() && next % 8 == 0,
-                                    ..Default::default()
-                                };
-                                let mut buf = [InputEdge::default(); 8];
-                                let c = Controls::from_edges(held, held.edges(prior, &mut buf))?;
-                                prior = held;
-                                rows.push((next, u64::from(next) + 1, c));
-                                next += 1;
-                            }
-                            if !rows.is_empty() {
-                                rows.drain(..rows.len().saturating_sub(REDUNDANCY));
-                                l.datagram(encode(
-                                    race,
-                                    &Inputs {
-                                        participant: seat.into(),
-                                        rows,
-                                    },
-                                )?);
-                            }
+                            route = Some((
+                                Instant::now(),
+                                l.ahead(),
+                                s.held,
+                                b.or(a).or(c).unwrap_or_default(),
+                                world.items.is_some(),
+                            ));
                         }
                         println!(
                             "snapshot={end} race={} cursor={} cars={:?} world={}",
@@ -794,6 +825,17 @@ fn follow(
             if end != 0 && s.end > end {
                 end = s.end;
                 println!("snapshot={end} cars={:?}", s.cars);
+            }
+        }
+        // Send once per step between the three-step baselines. Stop
+        // extrapolating if the next baseline stalls.
+        if let Some((at, lead, held, steering, items)) = route {
+            let elapsed = (at.elapsed().as_millis() / TICK.as_millis()).min(2) as u32;
+            let target = end
+                .checked_add(lead + elapsed)
+                .ok_or("invalid baseline step")?;
+            if driver.update(end, held, target, steering, items)? {
+                l.datagram(driver.commands.packet(race, seat.into())?);
             }
         }
         sleep(Duration::from_millis(2))

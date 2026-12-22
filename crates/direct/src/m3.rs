@@ -31,6 +31,7 @@ pub(super) fn authority(p: &mut PreparedRace, n: u8) -> Result<Authority, String
         POLICY,
         Limits {
             loading_steps: 100,
+            first_finish_steps: None,
             grace_steps: 40,
             finish_steps: 400,
         },

@@ -4,6 +4,7 @@ use crate::session::Action;
 
 const LIMITS: Limits = Limits {
     loading_steps: 10,
+    first_finish_steps: None,
     grace_steps: 4,
     finish_steps: 12,
 };
@@ -253,6 +254,24 @@ fn deadline_freezes_order_and_preserves_unverified_finish_diagnostic() -> Result
     assert_eq!(winner.step + 1 + LIMITS.finish_steps, result.steps);
     assert_eq!(result.dnf.len(), 1);
     assert!(!a.world.all_finished());
+    // Replay the same race with its first accepted finish exactly on the
+    // inclusive deadline. The trailing car still gets every remaining step.
+    let limits = Limits {
+        first_finish_steps: Some(winner.step + 1),
+        ..LIMITS
+    };
+    let mut late = prepared.authority(roster(2), POLICY, limits)?;
+    start(&mut late)?;
+    let mut prior = [Action::default(); 2];
+    for tick in 0..u64::from(result.steps) {
+        assert!(late.pending().is_none());
+        let batch = pilot(&mut late.world, &mut prior, tick)?;
+        late.advance(RACE, tick + 3, &batch)?;
+    }
+    let replayed = late.pending().ok_or("Missing late winner settlement")?;
+    assert_eq!(replayed.finishers, result.finishers);
+    assert_eq!(replayed.dnf, result.dnf);
+    assert_eq!(replayed.steps, result.steps);
     let mut invalid = prepared.authority(roster(2), POLICY, LIMITS)?;
     let go = start(&mut invalid)?;
     for now in 3..=go {

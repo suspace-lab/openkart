@@ -55,6 +55,8 @@ pub struct Agreement {
     rules: [u8; 32],
     policy: [u64; 2],
     limits: [u32; 3],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    first_finish_steps: Option<u32>,
 }
 impl From<&Manifest> for Agreement {
     fn from(m: &Manifest) -> Self {
@@ -79,6 +81,7 @@ impl From<&Manifest> for Agreement {
             vehicle: m.vehicle,
             rules: m.rules,
             policy: [m.policy.ahead, m.policy.hold_steps],
+            first_finish_steps: m.limits.first_finish_steps,
             limits: [
                 m.limits.loading_steps,
                 m.limits.grace_steps,
@@ -122,6 +125,7 @@ impl Agreement {
             peer.limits.grace_steps,
             peer.limits.finish_steps,
         ] = self.limits;
+        peer.limits.first_finish_steps = self.first_finish_steps;
         m.validate(&peer)
     }
 }

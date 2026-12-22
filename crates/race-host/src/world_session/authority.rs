@@ -8,6 +8,9 @@ use std::{collections::HashMap, sync::Arc};
 pub struct Limits {
     pub loading_steps: u32,
     pub grace_steps: u32,
+    /// Inclusive committed step count including countdown. Once a car finishes,
+    /// the normal finish window replaces this deadline.
+    pub first_finish_steps: Option<u32>,
     pub finish_steps: u32,
 }
 
@@ -140,6 +143,9 @@ impl PreparedRace {
         use sha2::{Digest, Sha256};
         if limits.loading_steps == 0 {
             return Err("Invalid loading_steps".into());
+        }
+        if limits.first_finish_steps == Some(0) {
+            return Err("Invalid first_finish_steps".into());
         }
         self.0
             .preparation
@@ -414,7 +420,14 @@ impl Authority {
                 .deadline
                 .get_or_insert(steps.saturating_add(self.manifest.limits.finish_steps));
         }
-        if self.cursor.deadline.is_some_and(|end| steps >= end) {
+        // Check after accepting this step's gates. A winner on the last
+        // permitted step still opens the full finish window.
+        if self
+            .cursor
+            .deadline
+            .or(self.manifest.limits.first_finish_steps)
+            .is_some_and(|end| steps >= end)
+        {
             for (out, frame) in self.cursor.dnf.iter_mut().zip(self.world.grid.frames()) {
                 *out = frame.finish_ms.is_none();
             }

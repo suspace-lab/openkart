@@ -75,6 +75,32 @@ cargo test --locked --release -p openkart-direct --lib m5_ -- --include-ignored 
 
 在 macOS 用 ps 取样。SOAK 使用同一份预加载资源轮换 2–8 车，模拟输入后断流至 DNF，按固定步推进，编码快照并排空内存发送队列，结算后释放世界。CAP 使用真实回环 QUIC，8 车一房，逐档运行至 16 房（release 额外测试 32 房）。每档统计所有房间的整步微秒数 P50/P95/P99/max，over 为工作耗时超过 16 ms，late 为从计划步起点算起超期的次数。RSS 和 CPU 包含同进程压测客户端，CPU 按单核 100% 计。结果只适用于该负载，部署前需在目标硬件上复测。
 
+## R0 回归检查
+
+使用开头的环境变量和同版本程序。直连清单中的 `first_finish_steps` 为 12,000，
+包含倒计时。该步过门处理后若没有首车，整局按 DNF 结算。已有首车时使用
+首车冲线后 600 步的完赛窗口。重开旧 WAL 时允许清单缺少该字段。
+
+```sh
+cargo test --locked -p openkart-direct --lib r0_follow
+cargo test --locked -p openkart-direct --lib m6:: -- --include-ignored --test-threads=1 --nocapture
+cargo test --locked -p openkart-race-host --lib deadline_freezes_order -- --ignored
+cargo test --locked -p openkart-direct --lib m5_wal_restart -- --ignored
+python3 crates/direct/tests/process.py 2 --m6
+python3 crates/direct/tests/process.py 2
+```
+
+首项不需要外部资源，检查扩展客户端跨基准恢复短按、乱序、重复与过期输入。
+M6 夹具使用同一个四步发送队列，在六组 RTT 与随机丢包条件下另行丢弃首次
+携带第 300 步短按的数据报，核对一次按下、一次施放和一致赛果。
+另测双车持续输入但无人冲线时的唯一收据、最后一步冲线的完整窗口和日志恢复。
+独立进程脚本走本机 QUIC，未注入网络故障。
+
+本轮复测基于 `b8b77f7` 加 R0 改动，Linux x86_64，rustc 1.99.1，debug，P3563。
+六组夹具均记录一次短按、一次施放、两车完赛。双车独立进程 QUIC 静态赛和扩展赛均通过。扩展赛在
+第 2,944 步结算，无 DNF，观战、重连及 WAL 恢复检查通过。此次仅验证功能，
+容量与实际跨机链路留待 R3、R4 验收。
+
 ## M7 Release 复测
 
 沿用开头的 P3563 `OPENKART_TEST_P3563_DATA` 和独立 `OPENKART_GHOST_DIR`。在仓库根目录运行。

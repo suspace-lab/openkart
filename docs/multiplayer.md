@@ -193,6 +193,20 @@ the zero-based step and the within-step index in two 32-bit halves. A per-race
 cursor suppresses duplicates and skips history covered by a reconnect baseline.
 Final ranks, scores and step count must match the result and receipt.
 
+### R0 input redundancy and first finish deadline
+
+Direct rooms publish `first_finish_steps` in the agreement. The authority
+processes gates before checking the deadline of 12,000 committed steps including
+countdown. With no winner it settles all drivers as DNF through the usual WAL
+path. A first finish on step 12,000 still opens the full 600-step window.
+Use matching client and host builds. Old WALs without this field remain readable.
+
+Extended drivers send inputs every 16 ms between baselines, extrapolating at
+most two ticks. Each datagram carries up to four recent steps. A redundant
+copy must arrive before input freeze to recover a tap. The
+[R0 checks](../crates/direct/README.md#r0-回归检查) deliberately drop the
+first packet containing the tap. M7 measurements below predate this change.
+
 ### M7 loopback measurements
 
 Apple M5, 24 GiB, macOS, rustc 1.98.1, `--release --locked -p openkart-direct`,

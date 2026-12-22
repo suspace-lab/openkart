@@ -164,7 +164,7 @@ fn faults(rtt: u32, loss: u32) -> Outcome<()> {
             Some(pair(id)?),
             Delay::default(),
             Action::default(),
-            VecDeque::new(),
+            InputSender::default(),
             EventCursor::default(),
         ));
     }
@@ -180,7 +180,7 @@ fn faults(rtt: u32, loss: u32) -> Outcome<()> {
         for (i, (link, delay, prior, history, played)) in peers.iter_mut().enumerate() {
             if i == 0 && t == 380 {
                 *link = None;
-                history.clear();
+                history.rows.clear();
                 routes[i].clear();
                 *delay = Delay::default();
             }
@@ -228,20 +228,15 @@ fn faults(rtt: u32, loss: u32) -> Outcome<()> {
                 let mut buf = [InputEdge::default(); 8];
                 let controls = Controls::from_edges(held, held.edges(*prior, &mut buf))?;
                 *prior = held;
-                history.push_back((step, u64::from(step) + 1, controls));
-                if history.len() > REDUNDANCY {
-                    history.pop_front();
-                }
-                let packet = encode(
-                    RACE,
-                    &Inputs {
-                        participant: seat.id.0,
-                        rows: history.iter().cloned().collect(),
-                    },
-                )?;
-                c.datagram(&packet)?;
-                if step % 31 == 0 || step == 300 {
+                history.push(step, controls);
+                let packet = history.packet(RACE, seat.id.0)?;
+                // Lose the original tap deliberately. Only a later datagram
+                // can recover it, even in the zero random loss case.
+                if i != 0 || step != 300 {
                     c.datagram(&packet)?;
+                    if step % 31 == 0 {
+                        c.datagram(&packet)?;
+                    }
                 }
                 for bytes in delay.poll(s, t, rtt, loss, i as u32 + 77)? {
                     s.accept(seat, &bytes);
@@ -340,5 +335,95 @@ fn faults(rtt: u32, loss: u32) -> Outcome<()> {
         s.send(&Reliable::Receipt(Finish::from(receipt.results())))?;
         assert_eq!(c.read()?, Reliable::Receipt(expected.clone()));
     }
+    Ok(())
+}
+
+#[test]
+fn r0_follow_recovers_lost_swap_across_baselines() -> Outcome<()> {
+    let race = RaceId(42);
+    let id = ParticipantId(1);
+    let roster = Roster::new(
+        race,
+        vec![Entry {
+            participant: id,
+            vehicle: VehicleId(1),
+            slot: 0,
+        }],
+    )?;
+    let mut seat = Seat::new(&roster, id, POLICY)?;
+    let mut driver = FollowDriver::default();
+    // Lead four, two ticks since baseline 3. Lose the datagram with
+    // step 8 pressed. Baseline 6 generates the release at step 9.
+    assert!(driver.update(3, 0, 9, 0., true)?);
+    let lost = driver.commands.packet(race, id.0)?;
+    assert!(driver.update(6, 0, 10, 0., true)?);
+    let retry = driver.commands.packet(race, id.0)?;
+    assert!(driver.update(6, 0, 11, 0., true)?);
+    let newer = driver.commands.packet(race, id.0)?;
+    for _ in 0..6 {
+        seat.commit();
+    }
+    assert!(seat.receive(&newer));
+    assert!(seat.receive(&retry));
+    assert!(!seat.receive(&retry));
+    let mut edges = vec![];
+    for step in 6..11 {
+        let input = seat.due()?.unwrap();
+        for e in input.frame().edges.iter() {
+            if e.action as u32 == action::SWAP_SLOT {
+                edges.push((step, e.down != 0.));
+            }
+        }
+        seat.commit();
+    }
+    assert_eq!(edges, [(8, true), (9, false)]);
+    assert!(!seat.receive(&lost));
+    assert!(driver.update(20, 0, 24, 0., true)?);
+    assert!(driver.commands.rows.iter().all(|row| row.0 >= 20));
+    Ok(())
+}
+
+#[test]
+#[ignore = "P3563 and isolated ghost storage"]
+fn r0_no_winner_settles_once_at_room_limit() -> Outcome<()> {
+    let race = RaceId(45);
+    let mut a = configured(&mut crate::m3::load()?, 2, race, &Rules::default())?;
+    let m = a.manifest().clone();
+    assert_eq!(m.limits.first_finish_steps, Some(12_000));
+    let mut legacy = Agreement::from(&m);
+    legacy.first_finish_steps = None;
+    assert!(legacy.check(&m).is_err());
+    a.begin_loading(0)?;
+    for e in m.roster.entries() {
+        a.loaded(0, race, e.participant, &m)?;
+    }
+    for step in 0..12_000u64 {
+        assert!(a.pending().is_none());
+        let inputs = m
+            .roster
+            .entries()
+            .iter()
+            .map(|e| {
+                StepInput::from_edges(race, e.participant, step, step + 1, Action::default(), &[])
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        a.advance(race, step + 1, &inputs)?;
+    }
+    let result = a.pending().ok_or("missing timeout result")?;
+    assert_eq!(result.steps, 12_000);
+    assert_eq!(result.dnf, [ParticipantId(1), ParticipantId(2)]);
+    assert!(result.finishers.is_empty());
+    let path = std::env::temp_dir().join(transport::fingerprint(&transport::random()?));
+    let mut store = wal::Wal::open(&path)?;
+    let receipt = store.commit(result.clone())?;
+    assert_eq!(receipt, store.commit(a.pending().unwrap())?);
+    a.acknowledge(receipt.clone())?;
+    assert_eq!(a.phase(), Phase::Settled);
+    drop(store);
+    let mut recovered = wal::Wal::open(&path)?;
+    assert_eq!(receipt, recovered.commit(result)?);
+    assert_eq!(recovered.receipts().count(), 1);
+    drop(recovered);
+    std::fs::remove_file(path)?;
     Ok(())
 }

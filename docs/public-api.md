@@ -33,8 +33,9 @@ external driving is required, return an error if a required channel is missing.
 
 ## Stability
 
-[Shared race world architecture](multiplayer.md) describes proposed types and
-network settings. They are outside the current API.
+[Shared race world architecture](multiplayer.md) documents the implemented
+shared world and direct protocol alongside design targets. Their Rust types
+and network settings remain internal. Use matching builds for direct rooms.
 
 - **Stable**. Preserve documented command behavior, flags and exit codes.
   Machine schemas, `openkart.session/1`, `openkart.drive/1`, `openkart.hud/1`,

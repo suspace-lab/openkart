@@ -77,6 +77,7 @@ fn m4c_shield_hit_reset_dnf() -> Result<(), String> {
         POLICY,
         Limits {
             loading_steps: 20,
+            first_finish_steps: None,
             grace_steps: 4,
             finish_steps: 50,
         },
@@ -181,6 +182,7 @@ fn m4c_eight_combined_branches() -> Result<(), String> {
         POLICY,
         Limits {
             loading_steps: 20,
+            first_finish_steps: None,
             grace_steps: 10,
             finish_steps: 6000,
         },
