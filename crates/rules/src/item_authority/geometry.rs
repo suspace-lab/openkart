@@ -1,5 +1,5 @@
 //! Request geometry sampled from the same resident Driver/road/route owners.
-use crate::race_items::{MineLaunch, MineSite};
+use crate::race_items::{MineLaunch, TrapSite};
 use core::Kernel;
 use openkart_simulation::{app_runtime as core, race_driver::DriverKernel};
 use serde::Serialize;
@@ -118,14 +118,15 @@ pub fn room_mine_placements(
     up: V,
     water: bool,
     mut road_ray: impl FnMut(V, V) -> Result<Option<(V, V)>>,
-) -> Result<Vec<MineSite>> {
+) -> Result<Vec<TrapSite>> {
     let mut sites = Vec::with_capacity(if water { 2 } else { 3 });
     let down = [0., -100., 0.];
     let above = |p| add(p, [0., 1., 0.]);
     if water {
         for offset in [3., -3.] {
             if let Some((point, normal)) = road_ray(above(add(p, scale(right, offset))), down)? {
-                sites.push(MineSite {
+                sites.push(TrapSite {
+                    fixed: None,
                     point: native(point),
                     normal: native(normal),
                     launch: None,
@@ -137,7 +138,8 @@ pub fn room_mine_placements(
     let Some((base, _)) = road_ray(above(p), down)? else {
         return Ok(sites);
     };
-    sites.push(MineSite {
+    sites.push(TrapSite {
+        fixed: None,
         point: native(base),
         normal: native(up),
         launch: Some(MineLaunch::Center(native(up))),
@@ -147,7 +149,8 @@ pub fn room_mine_placements(
         if let Some((point, normal)) = road_ray(origin, [0., -50., 0.])? {
             let control =
                 |factor| native(side_origin(base, right, up, f(offset * f(factor)), f(3.8)));
-            sites.push(MineSite {
+            sites.push(TrapSite {
+                fixed: None,
                 point: native(point),
                 normal: native(normal),
                 launch: Some(MineLaunch::Side([native(base), control(0.3), control(0.7)])),

@@ -151,6 +151,8 @@ pub struct Cast {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mine_launch: Option<Box<MineMotion>>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub banana_pose: Option<Box<[f64; 16]>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub cloud: Option<Box<Cloud>>,
     pub target: usize,
     pub impact: u32,
@@ -613,22 +615,24 @@ pub enum MineLaunch {
 }
 
 #[derive(Clone, Copy)]
-pub struct MineSite {
+pub struct TrapSite {
     pub point: Point,
     pub normal: Point,
     pub launch: Option<MineLaunch>,
+    pub fixed: Option<[f64; 16]>,
 }
 
 /// Queries run against the same course snapshot as the current driver poses.
-/// Route destinations and mine sites use native item coordinates.
+/// Route destinations and trap sites use native item coordinates.
+/// None keeps the scenario fallback. An empty list means all road rays missed.
 pub trait ItemCourse {
     fn ahead(&mut self, owner: usize, distance: f64) -> Result<Point, &'static str>;
-    fn mines(
+    fn traps(
         &mut self,
         owner: usize,
         car: &Racer,
-        water: bool,
-    ) -> Result<Vec<MineSite>, &'static str>;
+        item: Item,
+    ) -> Result<Option<Vec<TrapSite>>, &'static str>;
 }
 
 // Scenario callers supply route lookahead only and retain their single trap.
@@ -637,12 +641,21 @@ impl<F: FnMut(usize, f64) -> Result<Point, &'static str>> ItemCourse for Routes<
     fn ahead(&mut self, owner: usize, distance: f64) -> Result<Point, &'static str> {
         (self.0)(owner, distance)
     }
-    fn mines(&mut self, _: usize, car: &Racer, _: bool) -> Result<Vec<MineSite>, &'static str> {
-        Ok(vec![MineSite {
+    fn traps(
+        &mut self,
+        _: usize,
+        car: &Racer,
+        item: Item,
+    ) -> Result<Option<Vec<TrapSite>>, &'static str> {
+        if matches!(item, Item::Banana | Item::BigBanana) {
+            return Ok(None);
+        }
+        Ok(Some(vec![TrapSite {
             point: rear(car),
             normal: std::array::from_fn(|a| car.anchor[8 + a]),
             launch: None,
-        }])
+            fixed: None,
+        }]))
     }
 }
 
@@ -985,8 +998,10 @@ impl ItemState {
             }
             // Each valid trap has an independent lifetime. A failed road
             // projection removes only that site, not the entire spread.
-            let sites = if item.placed_mine() || item == Item::WaterMine {
-                Some(course.mines(i, car, item == Item::WaterMine)?)
+            let sites = if item.placed_mine()
+                || matches!(item, Item::WaterMine | Item::Banana | Item::BigBanana)
+            {
+                course.traps(i, car, item)?
             } else {
                 None
             };
@@ -1048,7 +1063,10 @@ impl ItemState {
                     target: k,
                     from,
                     cloud: item.cloud().then(|| Box::new(Cloud::new(car))),
-                    mine_up: site.filter(|_| item.placed_mine()).map(|s| s.normal),
+                    banana_pose: site.and_then(|s| s.fixed).map(Box::new),
+                    mine_up: site
+                        .filter(|s| item.placed_mine() || s.fixed.is_some())
+                        .map(|s| s.normal),
                     mine_launch: site
                         .and_then(|s| s.launch)
                         .map(|launch| Box::new(MineMotion::new(launch, &car.anchor, id))),
@@ -1334,9 +1352,16 @@ impl ItemState {
         } else {
             d.radius
         };
+        // Only the large room banana gives its owner a grace period.
+        // Measure from the authored Set boundary even on a sparse update.
+        let protect_owner = item.ground()
+            && c.phase == "set"
+            && (!matches!(item, Item::Banana | Item::BigBanana)
+                || c.mine_up.is_none()
+                || (item == Item::BigBanana && self.now.saturating_sub(c.start + d.use_ms) < 1000));
         for (k, p) in field.iter().enumerate() {
             if !p.active
-                || (item.ground() && k == c.owner && c.phase == "set")
+                || (protect_owner && k == c.owner)
                 || c.contacts & (1 << k) != 0
                 || (item.siren() && !owner.opponent(p))
                 || diff(p.pos, center) > radius * radius
