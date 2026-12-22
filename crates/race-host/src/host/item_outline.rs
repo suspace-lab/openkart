@@ -121,7 +121,7 @@ impl Outlines {
                 Surface::Infection,
                 infected_post_color(now.into(), at.into(), false),
             ),
-            "waterBomb-escape" | "waterFly-escape" => (
+            "waterBomb-escape" | "waterFly-escape" | "waterMine-escape" => (
                 Surface::WaterShield,
                 devil_color(now.into(), at.into()) & 0xff00_0000 | 0x0246e1,
             ),
@@ -406,13 +406,16 @@ mod tests {
         outlines.placement(14, "waterFly-escape", 513, Some(513));
         outlines.placement(15, "waterFly-escape:1", 513, Some(0));
         outlines.placement(16, "waterBomb-escape", 513, None);
+        outlines.placement(17, "waterMine-escape", 513, Some(0));
+        outlines.placement(18, "waterMine-escape:1", 513, Some(0));
         assert_eq!(
             outlines.keys,
             [
                 ((11, Surface::Infection), 0xff0add0a),
                 ((12, Surface::Infection), 0x540add0a),
                 ((13, Surface::WaterShield), 0xff0246e1),
-                ((14, Surface::WaterShield), 0x540246e1)
+                ((14, Surface::WaterShield), 0x540246e1),
+                ((17, Surface::WaterShield), 0xff0246e1)
             ]
         );
         outlines.begin_placements();

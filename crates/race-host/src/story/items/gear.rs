@@ -83,6 +83,7 @@ impl Rider {
                 self.gear.pet_devil = Some(defense("devil")?.unwrap_or(0));
                 self.gear.pet_rocket = defense("rocket")?;
                 self.gear.pet_water_bomb = defense("waterBomb")?;
+                self.gear.pet_snow_bomb = defense("snowBomb")?;
                 self.gear.pet_water_fly = defense("waterfly")?;
             }
             "goggle" if item.id != 0 => {

@@ -833,6 +833,7 @@ fn pack_balloon_and_mode_rewards() -> Result<(), String> {
     let mut bank = bank(&mut c)?;
     let shield = &bank.media.models["waterBomb-escape"];
     assert_eq!(shield, &bank.media.models["waterFly-escape"]);
+    assert_eq!(shield, &bank.media.models["waterMine-escape"]);
     let graph = openkart_resources::parse_track(&c.find_exact(shield)?.unwrap().bytes)?;
     let shell = graph
         .object_ids()
@@ -1731,6 +1732,7 @@ fn pack_pet_contact_defenses() -> Result<(), String> {
         (3, 69, Item::CokeRocket, 20),
         (3, 77, Item::CokeRocketWorldCup, 20),
         (35, 1, Item::WaterBomb, 40),
+        (178, 113, Item::SnowBomb, 30),
         (5, 1, Item::WaterFly, 20),
     ] {
         let selection = crate::RaceEquipmentSelection {
@@ -1802,6 +1804,7 @@ fn pet_blocks_are_per_target_and_do_not_spend_a_balloon() -> Result<(), String> 
         Item::CokeRocket,
         Item::CokeRocketWorldCup,
         Item::WaterBomb,
+        Item::SnowBomb,
         Item::WaterFly,
         Item::GuideRocket,
         Item::RandomRocket,
@@ -1812,8 +1815,12 @@ fn pet_blocks_are_per_target_and_do_not_spend_a_balloon() -> Result<(), String> 
         rules.defs.get_mut(item.name()).unwrap().blast = 5.;
         let gear = &mut rules.gear[0];
         gear.pet_rocket = Some(100);
-        gear.pet_water_bomb = Some(100);
         gear.pet_water_fly = Some(100);
+        // Give the other target only the opposite bomb defense.
+        gear.pet_snow_bomb = (item == Item::SnowBomb).then_some(100);
+        gear.pet_water_bomb = (item != Item::SnowBomb).then_some(100);
+        rules.gear[2].pet_snow_bomb = (item == Item::WaterBomb).then_some(100);
+        rules.gear[2].pet_water_bomb = (item == Item::SnowBomb).then_some(100);
         let mut cars = field();
         let protected = matches!(
             item,
@@ -1821,12 +1828,13 @@ fn pet_blocks_are_per_target_and_do_not_spend_a_balloon() -> Result<(), String> 
                 | Item::CokeRocket
                 | Item::CokeRocketWorldCup
                 | Item::WaterBomb
+                | Item::SnowBomb
                 | Item::WaterFly
         );
         if protected {
             cars[0].balloon = Some((100, 1));
         }
-        cars[2].active = item == Item::WaterBomb;
+        cars[2].active = matches!(item, Item::WaterBomb | Item::SnowBomb);
         let mut game = ItemState::new(3, 0, 42);
         game.cars[1].slot = Some(item);
         cars[1].pressed = true;
@@ -1856,7 +1864,7 @@ fn pet_blocks_are_per_target_and_do_not_spend_a_balloon() -> Result<(), String> 
         if protected {
             assert_eq!(shield.cars[0].shield_until, 0);
         }
-        if item == Item::WaterBomb {
+        if matches!(item, Item::WaterBomb | Item::SnowBomb) {
             assert!(game
                 .events
                 .iter()
@@ -1928,6 +1936,47 @@ fn active_shield_is_spent_even_on_a_kart_with_contact_resistance() -> Result<(),
             game.rng == before,
             matches!(item, Item::WaterBomb | Item::WaterFly)
         );
+    }
+    Ok(())
+}
+
+#[test]
+fn water_mine_checks_escape_only_after_shield_and_resistance() -> Result<(), String> {
+    let mut rules = test_rules(Item::WaterMine);
+    let d = rules.defs.get_mut("waterMine").unwrap();
+    d.blast = 1.;
+    d.duration.insert("explode", 1000);
+    rules.karts[0] = 1;
+    let mut cars = field();
+    let mut game = ItemState::new(3, 0, 42);
+    cars[1].pressed = true;
+    game.cars[1].slot = Some(Item::WaterMine);
+    game.tick(&rules, &cars, 0, 0, 0, fixed_destination)?;
+    cars[1].pressed = false;
+    cars[0] = racer(0, -2.);
+    for (shield, resistance, angel, phase) in [
+        (true, 100, 100, "guard"),
+        (false, 100, 100, "guard"),
+        (false, 0, 100, "escape"),
+        (false, 0, 0, "hit"),
+    ] {
+        let bonus = rules.bonuses.entry(1).or_default();
+        bonus.chance.insert("waterMine".into(), resistance);
+        bonus.chance.insert("waterAngel".into(), angel);
+        let mut state = game.clone();
+        if shield {
+            state.cars[0].shield_until = 200;
+        }
+        let actions = state.tick(&rules, &cars, 1504, 94, 0, fixed_destination)?;
+        assert_eq!(state.cars[0].shield_until, 0);
+        assert_eq!(actions.is_empty(), phase == "guard");
+        let hit = state.casts.iter().find(|c| c.target == 0).unwrap();
+        assert_eq!(hit.phase, phase);
+        if phase != "guard" {
+            let life = if phase == "escape" { 600 } else { 1500 };
+            assert_eq!(hit.end, 1504 + life);
+            assert_eq!(state.cars[0].hit_until, 94 + game::steps(life));
+        }
     }
     Ok(())
 }

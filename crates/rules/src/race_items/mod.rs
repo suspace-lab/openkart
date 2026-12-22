@@ -175,6 +175,8 @@ pub struct Accessories {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pet_water_bomb: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub pet_snow_bomb: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub pet_water_fly: Option<u32>,
     pub lucci_ufo: u32,
     pub lucci_mine: u32,
@@ -373,6 +375,9 @@ impl Item {
                 | Self::Cloud
                 | Self::RainbowCloud
         )
+    }
+    fn allows_water_angel(self) -> bool {
+        matches!(self, Self::WaterBomb | Self::WaterFly | Self::WaterMine)
     }
     fn placed_mine(self) -> bool {
         matches!(
@@ -1443,17 +1448,18 @@ impl ItemState {
             }
             // The area stays live. The recipient gets a separate shield contact.
             Item::WaterBomb => Some((gear.pet_water_bomb, Item::Shield)),
+            Item::SnowBomb => Some((gear.pet_snow_bomb, Item::Shield)),
             Item::WaterFly => Some((gear.pet_water_fly, item)),
             _ => None,
         };
         let kart_resists =
             |rng: &mut u32| bonus.is_some_and(|b| b.resists(&c.name, roll(rng, 100)));
-        let resist = if let Some((chance, guard)) = defense {
-            // Water attacks skip both draws behind a shield. Rockets still
-            // roll, but neither defense can undo a shield contact.
-            if protected && matches!(item, Item::WaterBomb | Item::WaterFly) {
-                false
-            } else if target.active && chance.is_some_and(|p| roll(&mut self.rng, 100) < p) {
+        // Ordinary water attacks skip the draws behind a shield. Rockets
+        // and snow bombs still roll, but cannot undo a shield contact.
+        let resist = if protected && item.allows_water_angel() {
+            false
+        } else if let Some((chance, guard)) = defense {
+            if target.active && chance.is_some_and(|p| roll(&mut self.rng, 100) < p) {
                 if !protected {
                     self.emit(&field[c.owner], target, item, Outcome::Blocked, Some(c.id));
                     let life = bank.defs.get(guard.name()).map_or(0, |d| d.life("guard"));
@@ -1596,9 +1602,7 @@ impl ItemState {
                 self.awards += 1;
             }
         }
-        if matches!(item, Item::WaterFly | Item::WaterBomb)
-            && b.is_some_and(|b| b.applies("waterAngel", gear))
-        {
+        if item.allows_water_angel() && b.is_some_and(|b| b.applies("waterAngel", gear)) {
             phase = "escape";
         }
         self.apply_hit(bank, field, c, actions, phase);
