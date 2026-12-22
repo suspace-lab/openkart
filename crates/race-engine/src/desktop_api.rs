@@ -348,7 +348,7 @@ impl HeadlessRaceHost {
         self,
         session: u32,
         race: u32,
-    ) -> Result<openkart_simulation::race_driver::GridVehicle, RuntimeError> {
+    ) -> Result<crate::GridVehicle, RuntimeError> {
         crate::race_lifecycle::closed::grid::vehicle(self.world, session, race)
     }
     pub fn into_vehicle_grid(
@@ -358,7 +358,7 @@ impl HeadlessRaceHost {
         positions: &[[f64; 3]],
         grid_slots: &[u8],
         scene: Option<(u32, [f64; 36])>,
-        vehicles: Vec<openkart_simulation::race_driver::GridVehicle>,
+        vehicles: Vec<crate::GridVehicle>,
     ) -> Result<StaticGrid, RuntimeError> {
         StaticGrid::new(
             self.world, session, race, positions, grid_slots, scene, vehicles,

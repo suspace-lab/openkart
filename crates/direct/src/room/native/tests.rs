@@ -379,6 +379,29 @@ fn mixed_opening_slots_survive_native_rejoin_and_recording() -> Outcome<()> {
 
 #[test]
 #[ignore = "P3563 and QUIC loopback"]
+fn reversed_mixed_opening_slots_survive_native_rejoin_and_recording() -> Outcome<()> {
+    check_room(
+        "desert_I01",
+        Some(serde_json::from_str(
+            r#"{"teams":[1,2],"riders":[{"kart":"waveX","character":"brodi","petId":178},{"kart":"DolphintubeXUN","petId":87,"flyingPetId":1}],"items":{"seed":42,"boxes":[[100000,100000,100000]]}}"#,
+        )?),
+        false,
+    )
+}
+
+#[test]
+#[ignore = "P3563 and QUIC loopback"]
+fn distinct_opening_slots_survive_native_rejoin_and_recording() -> Outcome<()> {
+    let mut rules: Rules = serde_json::from_str(
+        r#"{"teams":[1,2],"riders":[{"kart":"DolphintubeXUN"},{"kart":"protoXUN_item"}],"items":{"seed":44,"boxes":[[100000,100000,100000]]}}"#,
+    )?;
+    check_room("desert_I01", Some(rules.clone()), false)?;
+    rules.riders.as_mut().unwrap().reverse();
+    check_room("desert_I01", Some(rules), false)
+}
+
+#[test]
+#[ignore = "P3563 and QUIC loopback"]
 fn native_client_and_automatic_driver_agree_through_team_settlement() -> Outcome<()> {
     check_room(
         "desert_I01",
@@ -431,14 +454,7 @@ fn check_room(track: &'static str, rules: Option<Rules>, automatic: bool) -> Out
         let inv: Invite = serde_json::from_slice(&std::fs::read(&file)?)?;
         if let Some(config) = rules.as_ref().filter(|r| r.riders.is_some()) {
             let focus = config.display_rider(&file)?;
-            assert_eq!(
-                focus.kart(),
-                if name == "2" {
-                    "waveX"
-                } else {
-                    "DolphintubeXUN"
-                }
-            );
+            assert_eq!(focus.kart(), config.at(usize::from(name == "2")).kart());
         }
         let pin = transport::fingerprint(&inv.cert);
         let mut client = NativeClient::new(
@@ -584,15 +600,25 @@ fn check_room(track: &'static str, rules: Option<Rules>, automatic: bool) -> Out
     }
     let mut two = join("2")?;
     two.drive(1)?;
-    let second_slot = if rules.as_ref().is_some_and(|r| r.riders.is_some()) {
-        -1.
-    } else {
-        6.
+    // Spend the dolphin's banana, leaving the other seat untouched.
+    let reversed = rules
+        .as_ref()
+        .is_some_and(|r| r.at(1).kart() == "DolphintubeXUN" && r.riders.is_some());
+    let grant = usize::from(reversed);
+    let other_slot = match rules
+        .as_ref()
+        .map(|r| r.at(1 - grant))
+        .as_ref()
+        .map(Rules::kart)
+    {
+        Some("waveX") => -1.,
+        Some("protoXUN_item") => 7.,
+        _ => 6.,
     };
     let check_slots = |frame: &NativeFrame| {
         if rules.is_some() {
             let slots = &frame.status.item_view.as_ref().unwrap().slots;
-            assert_eq!((slots[0].0[0], slots[1].0[0]), (8., second_slot));
+            assert_eq!((slots[grant].0[0], slots[1 - grant].0[0]), (8., other_slot));
         } else {
             assert!(frame.status.item_view.is_none());
         }
@@ -623,6 +649,10 @@ fn check_room(track: &'static str, rules: Option<Rules>, automatic: bool) -> Out
     let mut spectator = join("watch")?;
     check_slots(&wait(&mut spectator, watched.step + 1)?);
     assert_eq!(spectator.manifest(), Some(&agreed));
+
+    if reversed {
+        std::mem::swap(&mut one, &mut two);
+    }
     two.reset()?;
     // Wait through the input horizon before disconnecting either driver.
     let prior = wait(&mut one, racing.step + 40)?;
@@ -645,25 +675,31 @@ fn check_room(track: &'static str, rules: Option<Rules>, automatic: bool) -> Out
     };
     drop(one);
     sleep(Duration::from_millis(120));
-    let mut retry = join("1")?;
+    let mut retry = join(if reversed { "2" } else { "1" })?;
     let resumed = wait(&mut retry, prior.step + 1)?;
     if rules.is_some() {
         // Rejoining must neither refill a spent slot nor grant the other
         // driver an opening item their own vehicle never received.
         let slots = &resumed.status.item_view.as_ref().unwrap().slots;
-        assert_eq!((slots[0].0[0], slots[1].0[0]), (-1., second_slot));
+        assert_eq!(
+            (slots[grant].0[0], slots[1 - grant].0[0]),
+            (-1., other_slot)
+        );
     } else {
         check_slots(&resumed);
     }
     assert_eq!(resumed.status.item, prior.status.item);
-    assert!(resumed.frames[0].elapsed_ms > prior.frames[0].elapsed_ms);
+    assert!(resumed.frames[grant].elapsed_ms > prior.frames[grant].elapsed_ms);
     drop((retry, two));
     let final_frame = wait(&mut spectator, u32::MAX)?;
     assert_eq!(final_frame.receipt.unwrap().dnf, vec![1, 2]);
     assert!(spectator.poll()?.is_none());
     server.join().unwrap()?;
     let replay = root.join("race.okr");
-    assert_eq!(record::reset_edges(&replay)?, [(1, true), (1, false)]);
+    assert_eq!(
+        record::reset_edges(&replay)?,
+        [(1 - grant, true), (1 - grant, false)]
+    );
     record::verify(replay.to_str().unwrap(), &data)?;
     Ok(())
 }
@@ -953,5 +989,64 @@ fn mixed_speed_grid_fits_admission_stream() -> Outcome<()> {
     let bytes = encode(race, &hello)?;
     assert!(bytes.len() <= 8192, "{} byte admission", bytes.len());
     decode::<Hello>(race, &bytes)?.loaded.check(a.manifest())?;
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn ordered_room_capacities_and_distinct_starting_pools() -> Outcome<()> {
+    let data = std::env::var("OPENKART_TEST_P3563_DATA")?;
+    let race = RaceId(82);
+    for (a, b) in [
+        ("dragonSaberX", "protoBikeV1"),
+        ("DolphintubeXUN", "protoXUN_item"),
+        ("dragonSaberX", "waveX"),
+    ] {
+        for reverse in [false, true] {
+            let mut rules: Rules = serde_json::from_value(
+                serde_json::json!({"riders":[{"kart":a},{"kart":b}],"items":{"seed":42,"boxes":[[100000,100000,100000]]}}),
+            )?;
+            if reverse {
+                rules.riders.as_mut().unwrap().reverse();
+            }
+            let (_, mut grid) = prepare(&rules, &data, "village_R01", 2, race)?;
+            let m = grid.manifest().clone();
+            grid.begin_loading(0)?;
+            for car in m.roster.entries() {
+                grid.loaded(0, race, car.participant, &m)?;
+            }
+            for t in 1..=220 {
+                grid.advance(race, t, &[])?;
+            }
+            let view = grid.items().unwrap().presentation();
+            let slots = grid
+                .frames()
+                .iter()
+                .map(|frame| frame.slot_count)
+                .collect::<Vec<_>>();
+            let order = |mut pair: [u32; 2]| {
+                if reverse {
+                    pair.reverse();
+                }
+                pair
+            };
+            assert_eq!(slots, order([2, if b == "protoBikeV1" { 3 } else { 2 }]));
+            let capacity = order(match b {
+                "protoBikeV1" => [2, 2],
+                "waveX" => [2, 3],
+                _ => [3, 3],
+            });
+            assert_eq!(view.capacity[..2], capacity.map(|n| n as u8));
+            if b == "protoXUN_item" {
+                assert_eq!(
+                    [view.slots[0].0[0], view.slots[1].0[0]],
+                    if reverse { [7., 6.] } else { [8., 7.] }
+                );
+                assert_eq!(grid.items().unwrap().rng, 378494188);
+            } else {
+                assert_eq!(grid.items().unwrap().rng, 42);
+            }
+        }
+    }
     Ok(())
 }

@@ -103,7 +103,7 @@ pub(crate) struct RaceField {
     pub(crate) actors: Vec<[f64; 64]>,
     grid_slots: Vec<u8>,
     peers: Vec<(core::VehicleBinding, Lifecycle)>,
-    slots: usize,
+    slots: Vec<usize>,
     staging: Vec<RolloutFrame>,
     course: Option<GridCourse>,
 }
@@ -174,18 +174,27 @@ fn m1_course_frozen_pairs_are_unique_and_in_slot_order() {
     }
 }
 
+/// Prepared physics and its matching observation layout, transferred together.
+pub struct GridVehicle {
+    vehicle: openkart_simulation::race_driver::GridVehicle,
+    slots: usize,
+}
+
 pub(crate) fn vehicle(
     mut world: World,
     session: u32,
     race: u32,
-) -> Result<openkart_simulation::race_driver::GridVehicle, RuntimeError> {
+) -> Result<GridVehicle, RuntimeError> {
     let owner = validate_frame_owner(&world, session, race)?;
     let life = world.get::<Lifecycle>(owner).ok_or("Missing race owner")?;
     if life.clock.origin.is_some() || !life.is_ordinary_solo() {
         return Err(error("Expected fresh vehicle"));
     }
     let driver = life.driver.clone().ok_or("Missing grid driver")?;
-    Ok(driver.grid_vehicle(&mut world)?)
+    Ok(GridVehicle {
+        slots: crate::race_frame::training_slots(&world, session, race, 0)?,
+        vehicle: driver.grid_vehicle(&mut world)?,
+    })
 }
 
 impl StaticGrid {
@@ -196,7 +205,7 @@ impl StaticGrid {
         positions: &[[f64; 3]],
         grid_slots: &[u8],
         scene: Option<(u32, [f64; 36])>,
-        vehicles: Vec<openkart_simulation::race_driver::GridVehicle>,
+        vehicles: Vec<GridVehicle>,
     ) -> Result<Self, RuntimeError> {
         let owner = validate_frame_owner(&world, session, race)?;
         let life = world
@@ -631,7 +640,7 @@ impl RaceField {
         grid_slots: &[u8],
         slots: usize,
         has_scene: bool,
-        vehicles: Vec<openkart_simulation::race_driver::GridVehicle>,
+        vehicles: Vec<GridVehicle>,
     ) -> Result<Self, RuntimeError> {
         let life = world.get::<Lifecycle>(owner).ok_or("Missing race owner")?;
         let clock = life.clock.clone();
@@ -639,6 +648,11 @@ impl RaceField {
         if template.needs_course_scene() && !has_scene {
             return Err(error("Missing grid course scene"));
         }
+        let mut capacities = vec![slots; grid_slots.len()];
+        for (capacity, v) in capacities[1..].iter_mut().zip(&vehicles) {
+            *capacity = v.slots;
+        }
+        let vehicles = vehicles.into_iter().map(|v| v.vehicle).collect();
         let peers = template
             .fork_grid_with(world, positions, vehicles)?
             .into_iter()
@@ -664,13 +678,13 @@ impl RaceField {
             course.bind(world)?;
         }
 
-        Ok(Self::with_drivers(grid_slots, peers, slots, course))
+        Ok(Self::with_drivers(grid_slots, peers, capacities, course))
     }
 
     fn with_drivers(
         grid_slots: &[u8],
         peers: Vec<(core::VehicleBinding, Lifecycle)>,
-        slots: usize,
+        slots: Vec<usize>,
         course: Option<GridCourse>,
     ) -> Self {
         Self {
@@ -792,7 +806,7 @@ impl RaceField {
                     &result,
                     k.observation()?,
                     (driver.camera_mode, rider),
-                    self.slots,
+                    self.slots[i],
                     prior.wrong_way,
                 );
                 if i == 0 {
@@ -952,13 +966,13 @@ impl RaceField {
 
 impl Default for RaceField {
     fn default() -> Self {
-        Self::with_drivers(&[0], Vec::new(), 0, None)
+        Self::with_drivers(&[0], Vec::new(), vec![0], None)
     }
 }
 
 impl RaceField {
     pub(crate) fn set_slot_count(&mut self, count: usize) {
-        self.slots = count;
+        self.slots[0] = count;
     }
 
     pub(super) fn primary_frame(&mut self) -> &mut RolloutFrame {
@@ -1066,7 +1080,7 @@ impl RaceField {
         positions: &[[f64; 3]],
         slots: &[u8],
         has_scene: bool,
-        vehicles: Vec<openkart_simulation::race_driver::GridVehicle>,
+        vehicles: Vec<GridVehicle>,
     ) -> Result<(), RuntimeError> {
         let owner = validate_frame_owner(world, session, race)?;
         let life = world.get::<Lifecycle>(owner).ok_or("Missing race owner")?;

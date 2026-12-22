@@ -479,7 +479,7 @@ impl RaceItems {
         // Only the item room stages own the countdown grant. A scripted
         // mission can have its own ammo or a restricted draw list.
         if pool_source.is_none() && purpose != Purpose::Story {
-            if let Some(&id) = karts.first() {
+            for id in karts.iter().copied().collect::<BTreeSet<_>>() {
                 let opening = opening::load(c, id)?;
                 if !opening.is_empty() {
                     bonuses.entry(id).or_default().opening = opening;

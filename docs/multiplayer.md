@@ -179,6 +179,16 @@ the flying pet field. Advance the relevant
 component revision when changing algorithm behavior without changing data.
 Package versions, UI, sound and rendering options are outside the rules.
 
+For per-seat rooms, serialize `peers` first in `rules`. The primary seat
+still uses the top-level kart, source, era and vehicle digest. Each entry
+after the primary is an object in grid order with fields `kart`, `source`,
+`era`, `vehicle` in that order. The source uses the same tagged encoding as
+the primary and the vehicle is the resolved 32-byte driving digest for
+that seat. A shared selection omits `peers` entirely. A per-seat list
+always includes every secondary seat, even for identical loadouts.
+Recompute each entry locally before admission and use full-grid baselines
+for these rooms, including individual speed races.
+
 Physics revision 2 corrects static collision coverage on negative grid
 coordinates and at corners. Drivers and spectators must match the host's
 physics revision. Use a revision 1 build for old recordings and settlement
@@ -208,6 +218,18 @@ prefix includes one trailing zero. Nested SHA-256 values are 32 raw bytes.
   draw, gear and motion data. Preserve the encoded float bytes.
   The [local P3563 test](../crates/race-host/src/story/items/motion.rs)
   recomputes both hashes in Python from the loaded data.
+
+For per-seat item rooms, call the above digest `base`. Use seat 1 for
+the launch values, parameters and scalar balloon in `base`. The tables
+include every seat's kart bonuses (including its opening pool) and gear
+in grid order. The transmitted item digest is
+`SHA256("openkart.items.grid/1\0" || base || row_1 || ... || row_n)`.
+Include the primary seat again. Each row is the two little-endian
+binary64 launch values followed by compact UTF-8 JSON
+`[params,balloon]` without separators between rows. Use the parameter
+object in the order above. The balloon is either null or the integer
+pair `[probability,effect]`. Use grid order throughout, even on a client
+that projects its own seat first for display.
 
 Reconstruct typed fields before hashing. Compare the full agreement against
 local preparation, including roster, track, dynamic features, collision,
