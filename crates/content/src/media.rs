@@ -10,7 +10,7 @@ fn require(ok: bool) -> Result<()> {
         Err(bad())
     }
 }
-pub fn png(bytes: &[u8], max: u32, square: bool, budget: u64) -> Result<u64> {
+pub fn png(bytes: &[u8], max: u32, square: bool, budget: u64) -> Result<Image> {
     check(bytes.len() as u64 <= 32 * MIB, LIMIT, "PNG exceeds 32 MiB")?;
     let mut rest = bytes.get(8..).ok_or_else(bad)?;
     loop {
@@ -47,9 +47,24 @@ pub fn png(bytes: &[u8], max: u32, square: bool, budget: u64) -> Result<u64> {
             && matches!(info.color_type, png::ColorType::Rgb | png::ColorType::Rgba),
     )?;
     let mut reader = d.read_info().map_err(|_| bad())?;
-    while reader.next_row().map_err(|_| bad())?.is_some() {}
+    let mut rgba = Vec::with_capacity(size as usize);
+    while let Some(row) = reader.next_row().map_err(|_| bad())? {
+        if row.data().len() == w as usize * 4 {
+            rgba.extend_from_slice(row.data());
+        } else {
+            for rgb in row.data().as_chunks::<3>().0 {
+                rgba.extend_from_slice(rgb);
+                rgba.push(255);
+            }
+        }
+    }
+    require(rgba.len() == size as usize)?;
     reader.finish().map_err(|_| bad())?;
-    Ok(size)
+    Ok(Image {
+        width: w,
+        height: h,
+        rgba,
+    })
 }
 fn word(b: &[u8]) -> u32 {
     u32::from_le_bytes(b[..4].try_into().unwrap())
@@ -57,7 +72,7 @@ fn word(b: &[u8]) -> u32 {
 fn short(b: &[u8]) -> u32 {
     u16::from_le_bytes(b[..2].try_into().unwrap()).into()
 }
-pub fn wav(b: &[u8], engine: bool) -> Result<()> {
+pub fn wav(b: &[u8], engine: bool) -> Result<Pcm> {
     require(
         b.len() >= 12
             && &b[..4] == b"RIFF"
@@ -89,18 +104,30 @@ pub fn wav(b: &[u8], engine: bool) -> Result<()> {
             }
             b"data" => {
                 require(data.is_none() && n > 0)?;
-                data = Some(n as u32)
+                data = Some(chunk)
             }
             _ => {}
         }
         rest = rest.get(8 + n + n % 2..).ok_or_else(bad)?;
     }
     let (rate, align) = format.ok_or_else(bad)?;
-    let n = data.ok_or_else(bad)?;
-    require(n % align == 0)?;
+    let data = data.ok_or_else(bad)?;
+    let n = data.len() as u32;
+    require(n.is_multiple_of(align))?;
     check(
         !engine || n / align <= rate * 10,
         LIMIT,
         "Engine sound exceeds ten seconds",
-    )
+    )?;
+    Ok(Pcm {
+        rate,
+        channels: (align / 2) as u8,
+        samples: data
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .copied()
+            .map(i16::from_le_bytes)
+            .collect(),
+    })
 }

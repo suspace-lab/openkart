@@ -50,6 +50,7 @@ struct Model<'a> {
     bin: &'a [u8],
     seen: BTreeMap<&'static str, BTreeSet<usize>>,
     pixels: u64,
+    images: Option<BTreeMap<usize, Image>>,
 }
 impl<'a> Model<'a> {
     fn get(&mut self, key: &'static str, i: usize) -> Result<&'a Value> {
@@ -102,7 +103,7 @@ impl<'a> Model<'a> {
             .ok_or_else(bad)?;
         Ok((bytes, size))
     }
-    fn material(&mut self, id: usize, uv: bool) -> Result<()> {
+    fn material(&mut self, id: usize, uv: bool) -> Result<Material> {
         let m = self.get("materials", id)?;
         keys(
             m,
@@ -115,8 +116,12 @@ impl<'a> Model<'a> {
         if let Some(e) = m.get("emissiveFactor") {
             require(array(e)?.len() == 3 && array(e)?.iter().all(|x| x.as_f64() == Some(0.)))?
         }
+        let mut material = Material {
+            double_sided: m["doubleSided"].as_bool().unwrap_or(false),
+            ..Material::default()
+        };
         let Some(p) = m.get("pbrMetallicRoughness") else {
-            return Ok(());
+            return Ok(material);
         };
         keys(
             p,
@@ -131,7 +136,8 @@ impl<'a> Model<'a> {
                 array(color)?.len() == 4
                     && array(color)?.iter().all(unit)
                     && color[3].as_f64() == Some(1.),
-            )?
+            )?;
+            material.base_color = std::array::from_fn(|i| color[i].as_f64().unwrap() as f32);
         }
         if let Some(info) = p.get("baseColorTexture") {
             keys(info, "index texCoord")?;
@@ -139,16 +145,21 @@ impl<'a> Model<'a> {
             let tex = self.get("textures", num(&info["index"])?)?;
             keys(tex, "name source")?;
             let idx = num(&tex["source"])?;
+            material.image = Some(idx);
             if self.seen.get("images").is_some_and(|s| s.contains(&idx)) {
-                return Ok(());
+                return Ok(material);
             }
             let image = self.get("images", idx)?;
             keys(image, "name mimeType bufferView")?;
             require(image["mimeType"] == "image/png")?;
             let (_, bytes) = self.view(num(&image["bufferView"])?, 0)?;
-            self.pixels += media::png(bytes, 4096, false, 256 * MIB - self.pixels)?;
+            let image = media::png(bytes, 4096, false, 256 * MIB - self.pixels)?;
+            self.pixels += image.rgba.len() as u64;
+            if let Some(images) = &mut self.images {
+                images.insert(idx, image);
+            }
         }
-        Ok(())
+        Ok(material)
     }
 }
 fn float(b: &[u8]) -> f32 {
@@ -157,7 +168,29 @@ fn float(b: &[u8]) -> f32 {
 fn position(bytes: &[u8], i: usize) -> [f32; 3] {
     std::array::from_fn(|j| float(&bytes[12 * i + j * 4..]))
 }
+#[derive(Default)]
+pub(crate) struct Budget {
+    nodes: usize,
+    images: usize,
+    primitives: usize,
+    vertices: usize,
+    indices: usize,
+    pixels: u64,
+}
 pub fn validate(bytes: &[u8], collision: bool) -> Result<Vec<Triangle>> {
+    parse(bytes, collision, &mut Budget::default(), None)
+}
+pub(crate) fn visual(bytes: &[u8], budget: &mut Budget) -> Result<ModelData> {
+    let mut model = ModelData::default();
+    parse(bytes, false, budget, Some(&mut model))?;
+    Ok(model)
+}
+fn parse(
+    bytes: &[u8],
+    collision: bool,
+    budget: &mut Budget,
+    mut output: Option<&mut ModelData>,
+) -> Result<Vec<Triangle>> {
     require(
         bytes.len() >= 12
             && &bytes[..4] == b"glTF"
@@ -196,11 +229,10 @@ pub fn validate(bytes: &[u8], collision: bool) -> Result<Vec<Triangle>> {
     let scene = &root["scenes"][0];
     keys(scene, "name nodes")?;
     let nodes = array(&scene["nodes"])?;
+    budget.nodes += nodes.len();
+    budget.images += root["images"].as_array().map_or(0, Vec::len);
     check(
-        nodes.len() <= 4096
-            && root
-                .get("images")
-                .is_none_or(|x| x.as_array().is_none_or(|a| a.len() <= 1024)),
+        budget.nodes <= 4096 && budget.images <= 1024,
         LIMIT,
         "Node or image count exceeded",
     )?;
@@ -208,12 +240,14 @@ pub fn validate(bytes: &[u8], collision: bool) -> Result<Vec<Triangle>> {
         root: &root,
         bin: &bin[..n],
         seen: BTreeMap::new(),
-        pixels: 0,
+        pixels: budget.pixels,
+        images: output.is_some().then(BTreeMap::new),
     };
     let mut names = BTreeSet::new();
     let mut roads = Vec::new();
     let mut walls = Vec::new();
-    let (mut vertices, mut indices, mut primitives) = (0, 0, 0);
+    let (mut vertices, mut indices, mut primitives) =
+        (budget.vertices, budget.indices, budget.primitives);
     let (vmax, imax) = if collision {
         (300000, 300000)
     } else {
@@ -234,6 +268,7 @@ pub fn validate(bytes: &[u8], collision: bool) -> Result<Vec<Triangle>> {
         require(!collision || parts.len() == 1)?;
         primitives += parts.len();
         check(primitives <= 8192, LIMIT, "Too many primitives")?;
+        let mut primitives_out = Vec::new();
         for p in parts {
             keys(p, "attributes mode indices material")?;
             require(opt(p, "mode", 4)? == 4)?;
@@ -276,6 +311,7 @@ pub fn validate(bytes: &[u8], collision: bool) -> Result<Vec<Triangle>> {
                     )?;
                 }
             }
+            let (mut normals, mut texcoords) = (None, None);
             for (k, ty) in [("NORMAL", "VEC3"), ("TEXCOORD_0", "VEC2")] {
                 if let Some(a) = attrs.get(k) {
                     let (data, size) = m.accessor(num(a)?, ty, vmax)?;
@@ -287,13 +323,43 @@ pub fn validate(bytes: &[u8], collision: bool) -> Result<Vec<Triangle>> {
                         require((0..count).all(|i| {
                             let n = length(position(data, i));
                             n.is_finite() && n > 0.
-                        }))?
+                        }))?;
+                        normals = Some(data);
+                    } else {
+                        texcoords = Some(data);
                     }
                 }
             }
-            if let Some(mat) = p.get("material") {
+            let material = if let Some(mat) = p.get("material") {
                 require(!collision)?;
                 m.material(num(mat)?, attrs.get("TEXCOORD_0").is_some())?
+            } else {
+                Material::default()
+            };
+            let mut primitive = Primitive {
+                material,
+                uv: texcoords.map(|_| Vec::new()),
+                ..Primitive::default()
+            };
+            let uv = |i: usize| {
+                let b = texcoords.unwrap();
+                [float(&b[i * 8..]), float(&b[i * 8 + 4..])]
+            };
+            if output.is_some() {
+                primitive.indices.reserve_exact(ni);
+                if let Some(data) = normals {
+                    primitive.positions = (0..count).map(|i| position(pos, i)).collect();
+                    primitive.normals = (0..count)
+                        .map(|i| {
+                            let n = position(data, i);
+                            let l = length(n);
+                            n.map(|v| v / l)
+                        })
+                        .collect();
+                    if let Some(out) = &mut primitive.uv {
+                        out.extend((0..count).map(uv));
+                    }
+                }
             }
             for tri in idx.chunks_exact(3 * width) {
                 let mut t = [[0.; 3]; 3];
@@ -305,10 +371,24 @@ pub fn validate(bytes: &[u8], collision: bool) -> Result<Vec<Triangle>> {
                     };
                     require(i < count)?;
                     *dst = position(pos, i);
+                    if output.is_some() {
+                        if normals.is_some() {
+                            primitive.indices.push(i as u32);
+                        } else {
+                            primitive.indices.push(primitive.positions.len() as u32);
+                            primitive.positions.push(*dst);
+                            if let Some(out) = &mut primitive.uv {
+                                out.push(uv(i));
+                            }
+                        }
+                    }
                 }
                 let cross = normal(t);
                 let l = length(cross);
                 require(l > 0. && l.is_finite())?;
+                if output.is_some() && normals.is_none() {
+                    primitive.normals.extend([cross.map(|v| v / l); 3]);
+                }
                 if collision {
                     let y = cross[1] / l;
                     require(
@@ -326,6 +406,15 @@ pub fn validate(bytes: &[u8], collision: bool) -> Result<Vec<Triangle>> {
                     }
                 }
             }
+            if output.is_some() {
+                primitives_out.push(primitive);
+            }
+        }
+        if let Some(out) = output.as_deref_mut() {
+            out.nodes.push(MeshNode {
+                name: name.to_owned(),
+                primitives: primitives_out,
+            });
         }
     }
     require(!collision || !roads.is_empty())?;
@@ -341,6 +430,13 @@ pub fn validate(bytes: &[u8], collision: bool) -> Result<Vec<Triangle>> {
         if let Some(v) = root.get(key) {
             require(array(v)?.len() == m.seen.get(key).map_or(0, BTreeSet::len))?
         }
+    }
+    if let Some(out) = output {
+        out.images = m.images.unwrap_or_default();
+        budget.pixels = m.pixels;
+        budget.primitives = primitives;
+        budget.vertices = vertices;
+        budget.indices = indices;
     }
     roads.extend(walls);
     Ok(roads)
