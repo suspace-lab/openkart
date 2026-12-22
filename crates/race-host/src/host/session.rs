@@ -342,6 +342,10 @@ pub struct NativeSession<E: RaceEngine> {
     pub(crate) local_drivers: Vec<crate::session::live::DrivingInput>,
     // Only allocate on failure. A committed step must never be driven again.
     pending_delivery: Option<Box<Delivery>>,
+    #[cfg(feature = "desktop")]
+    pub(crate) retry_output_once: bool,
+    #[cfg(all(feature = "desktop", test))]
+    pub(crate) fail_finish_delivery: bool,
     invalid_reply: bool,
     pending_cancel: bool,
     packet: Vec<f64>,
@@ -391,6 +395,10 @@ impl<E: RaceEngine> NativeSession<E> {
             #[cfg(feature = "desktop")]
             local_drivers: Vec::new(),
             pending_delivery: None,
+            #[cfg(feature = "desktop")]
+            retry_output_once: false,
+            #[cfg(all(feature = "desktop", test))]
+            fail_finish_delivery: false,
             invalid_reply: false,
             pending_cancel: false,
             packet: Vec::new(),
@@ -438,8 +446,13 @@ impl<E: RaceEngine> NativeSession<E> {
     }
 
     fn deliver(&mut self, delivery: Delivery) -> Result<(), String> {
-        self.try_deliver(delivery)
-            .map_err(|e| format!("{e}. Use retry_delivery or reopen the session"))
+        let result = self.try_deliver(delivery);
+        #[cfg(feature = "desktop")]
+        if self.retry_output_once && result.is_err() && self.pending_delivery.is_some() {
+            // Resume at the failed output stage. Never repeat an accepted input.
+            return self.retry_delivery().map(|_| ());
+        }
+        result.map_err(|e| format!("{e}. Use retry_delivery or reopen the session"))
     }
 
     fn try_deliver(&mut self, mut delivery: Delivery) -> Result<(), String> {
@@ -483,6 +496,10 @@ impl<E: RaceEngine> NativeSession<E> {
                 }
                 delivery.stage = DeliveryStage::Present;
             }
+            #[cfg(all(feature = "desktop", test))]
+            if delivery.observation.finished && std::mem::take(&mut self.fail_finish_delivery) {
+                return Err("injected finish output failure".into());
+            }
             self.engine
                 .race_engine_present(
                     self.session,
@@ -522,7 +539,8 @@ impl<E: RaceEngine> NativeSession<E> {
             .pending_delivery
             .take()
             .ok_or("No pending frame delivery")?;
-        self.deliver(*pending)?;
+        self.try_deliver(*pending)
+            .map_err(|e| format!("{e}. Use retry_delivery or reopen the session"))?;
         Ok(&self.last)
     }
 

@@ -711,13 +711,22 @@ pub(crate) fn project(
 ) -> Result<(), RuntimeError> {
     let model = super::get_model(world, view).ok_or_else(|| error("Stale projected view"))?;
     crate::simulation::validate(world, model.session)?;
-    let count = model.instance.participants.as_ref().map_or(0, |roster| {
-        roster
-            .bindings
-            .iter()
-            .filter(|b| matches!(b.pose, Pose::Driver(_)))
-            .count()
-    });
+    let rigid = world
+        .resource::<crate::views::Handles>()
+        .models
+        .get(&view)
+        .and_then(|&e| world.get::<super::view_prepare::RigidDriver>(e))
+        .cloned();
+    let count = model.instance.participants.as_ref().map_or_else(
+        || rigid.as_ref().map_or(0, |r| r.roots.len() - 1),
+        |roster| {
+            roster
+                .bindings
+                .iter()
+                .filter(|b| matches!(b.pose, Pose::Driver(_)))
+                .count()
+        },
+    );
     if model
         .instance
         .projection
@@ -739,6 +748,9 @@ pub(crate) fn project(
         .iter()
         .map(|f| super::view_prepare::sample_actor(v, flags, f))
         .collect::<Result<Vec<_>, _>>()?;
+    if let Some(mount) = rigid {
+        mount.peers(&mut super::model_mut(world, view)?, frames)?;
+    }
     let model = super::get_model_mut(world, view).ok_or_else(|| error("Stale projected view"))?;
     let finish_at_ms = primary.finish_ms.map(|finish| {
         model

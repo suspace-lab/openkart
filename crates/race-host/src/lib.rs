@@ -1572,6 +1572,16 @@ impl Race {
         options: DesktopOptions,
         screenshot: Option<PathBuf>,
     ) -> Result<Summary, String> {
+        self.run_desktop_with_vsync(options, screenshot, true)
+    }
+
+    #[cfg(feature = "desktop")]
+    pub fn run_desktop_with_vsync(
+        self,
+        options: DesktopOptions,
+        screenshot: Option<PathBuf>,
+        vsync: bool,
+    ) -> Result<Summary, String> {
         ensure_supported_runtime_antialiasing(options.antialiasing)?;
         if options.width == 0 || options.height == 0 {
             return Err("window width and height must be greater than zero".into());
@@ -1579,7 +1589,7 @@ impl Race {
         if options.width > 4096 || options.height > 4096 {
             return Err("window width and height must not exceed 4096 pixels".into());
         }
-        desktop::run(self, options, screenshot)
+        desktop::run(self, options, screenshot, vsync)
     }
 
     /// Start the desktop loading display before invoking the race loader.

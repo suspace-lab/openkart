@@ -339,7 +339,7 @@ impl WorldSession {
 }
 
 #[cfg(all(test, unix))]
-mod content;
+pub(crate) mod content;
 #[cfg(test)]
 mod m1_world;
 #[cfg(test)]

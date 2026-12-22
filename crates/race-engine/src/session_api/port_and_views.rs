@@ -78,7 +78,10 @@ impl BevyRenderer {
         self.port_image_alias_with_address(id, filter, 1001)
     }
     pub fn port_image_alias_with_address(
-        &mut self, id: u32, filter: u32, address: u32,
+        &mut self,
+        id: u32,
+        filter: u32,
+        address: u32,
     ) -> Result<u32, RuntimeError> {
         self.with_port(|p, d, _| p.alias_image(d.wgpu_device(), id, filter, address))
     }
@@ -194,10 +197,14 @@ impl BevyRenderer {
         if self.config.width == width && self.config.height == height {
             return Ok(());
         }
-        let surface = self
-            .surface
-            .as_ref()
-            .ok_or_else(|| world_scene::error("Graphics device is retired"))?;
+        // A live offscreen device has no swapchain. Resize its target
+        // extent too, but keep rejecting a retired device.
+        let device = app
+            .sub_app(RenderApp)
+            .world()
+            .get_resource::<RenderDevice>()
+            .ok_or_else(|| world_scene::error("Graphics device is retired"))?
+            .clone();
         app.sub_app_mut(RenderApp)
             .world_mut()
             .resource_mut::<DrawState>()
@@ -205,14 +212,9 @@ impl BevyRenderer {
         self.surface_configurations += 1;
         self.config.width = width;
         self.config.height = height;
-        surface.configure(
-            app.sub_app(RenderApp)
-                .world()
-                .get_resource::<RenderDevice>()
-                .ok_or_else(|| world_scene::error("Graphics device is retired"))?
-                .wgpu_device(),
-            &self.config,
-        );
+        if let Some(surface) = &self.surface {
+            surface.configure(device.wgpu_device(), &self.config);
+        }
         Ok(())
     }
 }

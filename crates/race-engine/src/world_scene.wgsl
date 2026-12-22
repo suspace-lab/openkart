@@ -105,6 +105,13 @@ fn shadeDriftLightmap(v:Fragment,front:bool)->vec4<f32> {
  return vec4<f32>(color,select(texel.a*m.alpha.w,1.0,m.factors.w!=0.0));
 }
 @fragment fn fragment(v:Fragment,@builtin(front_facing) front:bool)->@location(0) vec4<f32> {
+ // Static content uses a linear factor and hardware sRGB sampling. The
+ // world target holds display values, and opaque PNGs ignore image alpha.
+ if materialKind()==10.0 {
+  let rgb=textureSample(image,imageSampler,v.uv).rgb*v.color.rgb;
+  let high=1.055*pow(rgb,vec3<f32>(1.0/2.4))-0.055;
+  return vec4<f32>(select(high,rgb*12.92,rgb<=vec3<f32>(0.0031308)),1.0);
+ }
  if materialKind()==8.0 {return shadeDriftLightmap(v,front);}
  if materialKind()==2.0 {return v.color;}
  if materialKind()==3.0||materialKind()==6.0 {return textureSample(image,imageSampler,v.uv)*v.color;}

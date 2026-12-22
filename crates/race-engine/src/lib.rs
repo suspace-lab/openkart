@@ -10,6 +10,8 @@ mod asset;
 #[cfg(feature = "desktop")]
 mod camera_owner;
 #[cfg(feature = "desktop")]
+pub mod content;
+#[cfg(feature = "desktop")]
 pub use camera_owner::inset::{InsetCamera, InsetPose, InsetShot};
 mod canonical_zlib;
 #[cfg(feature = "desktop")]

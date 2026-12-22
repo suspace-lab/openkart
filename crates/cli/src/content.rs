@@ -51,11 +51,23 @@ pub(super) fn launch(
         Some(_) => return Err("unsupported_feature: content supports plain check only".into()),
         None => false,
     };
+    let desktop = !check && !args.headless;
+    let mut options = DesktopOptions::new(1280, 720);
+    let mut screenshot = None;
+    let vsync = !desktop || args.vsync.take() != Some(Vsync::Off);
+    if desktop {
+        validate_capture(&args)?;
+        if args.ticks.is_some() {
+            return Err("--ticks requires --headless".into());
+        }
+        screenshot = args.screenshot.take();
+        options.width = args.width.take().unwrap_or(options.width);
+        options.height = args.height.take().unwrap_or(options.height);
+        options.fullscreen = std::mem::take(&mut args.fullscreen);
+        args.windowed = false;
+    }
     let mut ticks = 300;
     if !check {
-        if !args.headless {
-            return Err("unsupported_feature: --content requires --headless".into());
-        }
         args.headless = false;
         ticks = args.ticks.take().unwrap_or(300);
         if ticks == 0 {
@@ -90,7 +102,12 @@ pub(super) fn launch(
         println!("track={track} kart={kart} character={character} laps={laps} records=off");
         return Ok(None);
     }
-    let summary = race.run_headless(ticks)?;
+    let summary = if desktop {
+        race.with_content_scene(&source)?
+            .run_desktop_with_vsync(options, screenshot, vsync)?
+    } else {
+        race.run_headless(ticks)?
+    };
     Ok(Some(session::Receipt {
         outcome: summary.outcome,
         written: write_summary(std::io::stdout().lock(), &summary),

@@ -1,5 +1,57 @@
 use super::*;
 
+/// A rigid actor has two view-owned source roots and no skeleton or motion
+/// bank. Both consume the ordinary committed kart pose and visibility.
+#[derive(Component, Clone)]
+pub(crate) struct RigidDriver {
+    pub roots: std::sync::Arc<[[usize; 2]]>,
+    pub race: u32,
+    pub seat: [f64; 16],
+}
+
+impl RigidDriver {
+    pub(super) fn peers(
+        &self,
+        model: &mut ModelMut<'_>,
+        frames: &[crate::RolloutFrame],
+    ) -> Result<(), RuntimeError> {
+        if frames.len() != self.roots.len() {
+            return Err(error("Mismatched rigid roster"));
+        }
+        for (slot, f) in frames.iter().enumerate().skip(1) {
+            let mut body = [0.; 18];
+            project_body(&mut body, f);
+            self.place(
+                model,
+                slot,
+                body_pose(&body),
+                f.rider.is_none_or(|r| r.visible),
+            );
+        }
+        Ok(())
+    }
+    fn place(&self, model: &mut ModelMut<'_>, slot: usize, pose: [f64; 16], visible: bool) {
+        for (root, parent) in self.roots[slot]
+            .into_iter()
+            .zip([pose, core::matrix_multiply(pose, self.seat)])
+        {
+            let source = &mut model.instance.sources[root];
+            source.parent = parent;
+            source.visible = visible;
+        }
+    }
+}
+
+fn body_pose(v: &[f64]) -> [f64; 16] {
+    let r = &v[9..12];
+    let fw = &v[12..15];
+    let up = &v[15..18];
+    [
+        r[0], r[1], r[2], 0., up[0], up[1], up[2], 0., fw[0], fw[1], fw[2], 0., v[0], v[1], v[2],
+        1.,
+    ]
+}
+
 /// The rendering consumer reads the numerical owner in this same Main World.
 pub(crate) fn kart_prepare(
     world: &mut World,
@@ -89,6 +141,19 @@ fn prepare_kart(
             apply_scene_placements(world, view, &placements)?;
         }
     }
+    let rigid = world
+        .get::<RigidDriver>(
+            *world
+                .resource::<Handles>()
+                .models
+                .get(&view)
+                .ok_or_else(|| error("Missing driver view"))?,
+        )
+        .cloned();
+    if let (Some(_), Some(p)) = (&rigid, &mut native) {
+        // Rigid mounts contain no authored cutscene cameras.
+        p.mode = 1;
+    }
     let mut owned_packet = [0.; 31];
     owned_packet.copy_from_slice(packet);
     if let Some(p) = &native {
@@ -101,7 +166,7 @@ fn prepare_kart(
         return Err(error("Native follow accepts no host camera"));
     }
     let model = get_model(world, view).ok_or_else(|| error("Stale kart map"))?;
-    if model.instance.actors.len() != 1 && !local_roster(&model) {
+    if rigid.is_none() && model.instance.actors.len() != 1 && !local_roster(&model) {
         return Err(error("Resident kart requires one admitted actor"));
     }
     simulation::validate(world, model.session)?;
@@ -115,12 +180,23 @@ fn prepare_kart(
     let r = &v[9..12];
     let fw = &v[12..15];
     let up = &v[15..18];
-    if packet[4] != 0. {
-        actor[..12].copy_from_slice(&super::actor(world, view, 0)?.input[..12]);
+    let pose = body_pose(&v);
+    if let Some(mount) = &rigid {
+        if mount.roots.len() > 1 && sample.is_none() {
+            let frames = crate::race_lifecycle::closed::grid::RaceField::snapshot(
+                world, session, mount.race,
+            )?;
+            mount.peers(&mut model_mut(world, view)?, &frames)?;
+        }
+        mount.place(&mut model_mut(world, view)?, 0, pose, packet[5] != 0.);
+    } else {
+        if packet[4] != 0. {
+            actor[..12].copy_from_slice(&super::actor(world, view, 0)?.input[..12]);
+        }
+        actor_mut(world, view, 0)?
+            .prepare_kart_animations(time, &actor)
+            .map_err(error)?;
     }
-    actor_mut(world, view, 0)?
-        .prepare_kart_animations(time, &actor)
-        .map_err(error)?;
     let projection = match (|| -> Result<[f64; 53], RuntimeError> {
         if native.as_ref().is_some_and(|p| p.follow_reset) {
             let instance = &mut get_model_mut(world, view).unwrap().instance;
@@ -168,6 +244,7 @@ fn prepare_kart(
             camera[24] = v[32 + 35];
             camera[25] = flags[6];
             camera[26] = if (v[265] != 0. || v[266] != 0.)
+                && rigid.is_none()
                 && super::actor(world, view, 0)?.entering_transform()
             {
                 1.
@@ -285,7 +362,7 @@ fn prepare_kart(
             return Err(error);
         }
     };
-    if let Some(p) = &native {
+    if let Some(p) = native.as_ref().filter(|_| rigid.is_none()) {
         if get_model(world, view).unwrap().instance.race_pose_revision != p.rider.pose_revision {
             actor_mut(world, view, 0)?.reset_flying_follower();
         }
@@ -297,13 +374,14 @@ fn prepare_kart(
         model.instance.race_pose_revision = p.rider.pose_revision;
         model.instance.race_head_effect = packet[14] != 0.;
     }
-    if let Err(error) = actor_prepare(world, view, time as f64, &projection, &actor, &packet[..2]) {
+    let inputs = if rigid.is_some() { &[][..] } else { &actor[..] };
+    if let Err(error) = actor_prepare(world, view, time as f64, &projection, inputs, &packet[..2]) {
         if let Ok(actor_ref) = actor_mut(world, view, 0) {
             actor_ref.clear_prepared_kart_animations();
         }
         return Err(error);
     }
-    if native.is_some() && sample.is_none() && packet[4] == 0. {
+    if rigid.is_none() && native.is_some() && sample.is_none() && packet[4] == 0. {
         if let Some(slot) = super::actor(world, view, 0)?.kart_animation_slot() {
             core::buffer_in_world(world, 1, 0, 0, 82, 1, Some(&[slot as f64])).map_err(error)?;
         }
@@ -319,10 +397,7 @@ fn prepare_kart(
     Ok(PreparedKart {
         projection,
         fov,
-        pose: [
-            r[0], r[1], r[2], 0., up[0], up[1], up[2], 0., fw[0], fw[1], fw[2], 0., v[0], v[1],
-            v[2], 1.,
-        ],
+        pose,
         drift_random: model
             .instance
             .race_fx

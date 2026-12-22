@@ -38,6 +38,10 @@ use winit::{
 };
 
 mod channels;
+mod content;
+use content::Scene;
+mod sound;
+use sound::Sound;
 pub(crate) mod notice;
 mod pacing;
 #[cfg(test)]
@@ -104,8 +108,10 @@ pub(super) fn run(
     race: Race,
     options: DesktopOptions,
     screenshot: Option<PathBuf>,
+    vsync: bool,
 ) -> Result<Summary, String> {
-    let app = Desktop::new(Some(race), options, screenshot, None)?;
+    let mut app = Desktop::new(Some(race), options, screenshot, None)?;
+    app.vsync = vsync;
     run_app(app)
 }
 
@@ -180,7 +186,7 @@ struct Desktop {
     assets: Option<super::VisualAssets>,
     session: Option<NativeSession<BevyRenderer>>,
     entry_renderer: Option<BevyRenderer>,
-    world: Option<WorldScene>,
+    world: Option<Scene>,
     client: Option<Client<'static>>,
     window: Option<Arc<Window>>,
     input: DesktopInput,
@@ -191,7 +197,7 @@ struct Desktop {
     vsync: bool,
     video: VideoSettings,
     audio_config: AudioConfig,
-    audio: Option<AudioEngine>,
+    audio: Option<Sound>,
     audio_reset_pending: bool,
     screenshot: Option<PathBuf>,
     pacing: FramePacing,
@@ -328,6 +334,7 @@ impl Desktop {
         loading_events: Option<mpsc::Receiver<LoadingMessage>>,
     ) -> Result<Self, String> {
         let assets = match race.as_mut() {
+            Some(race) if race.content().is_some() => None,
             Some(race) => Some(
                 race.legacy_mut()?
                     .visuals
@@ -481,6 +488,10 @@ impl Desktop {
                         }
                     }
                     self.loading_events = None;
+                    if race.content().is_some_and(|c| c.scene.is_some()) {
+                        self.race = Some(race);
+                        continue;
+                    }
                     match race.legacy_mut().ok().and_then(|l| l.visuals.take()) {
                         Some(assets) => {
                             self.assets = Some(assets);
@@ -709,7 +720,13 @@ impl Desktop {
 
     fn open_candidate(&mut self, attempt: u32) {
         let window = self.window.clone();
-        if self.entry_renderer.is_none() {
+        let content = self.race.as_ref().is_some_and(|r| r.content().is_some());
+        if content && self.session.is_some() {
+            let result = self.refresh_content_scene();
+            self.candidate_result(attempt, result);
+            return;
+        }
+        if !content && self.entry_renderer.is_none() {
             self.set_loading_status(crate::loading_text::get("preparing_graphics"));
         }
         let result = if let Some(renderer) = self.entry_renderer.take() {
@@ -739,6 +756,11 @@ impl Desktop {
                 return;
             }
         };
+        if content {
+            let result = self.load_content_candidate(renderer);
+            self.candidate_result(attempt, result);
+            return;
+        }
         self.entry_renderer = Some(renderer);
         self.paint_display_notice();
 
@@ -763,11 +785,16 @@ impl Desktop {
                 return;
             }
         };
-        match self.load_candidate(renderer, client) {
+        let result = self.load_candidate(renderer, client);
+        self.candidate_result(attempt, result);
+    }
+
+    fn candidate_result(&mut self, attempt: u32, result: Result<(), String>) {
+        match result {
             Ok(()) => {
                 self.failure = None;
                 self.send_display(RaceDisplayEvent::ResourcesReady { attempt });
-                if let Some(window) = window {
+                if let Some(window) = &self.window {
                     window.request_redraw();
                 }
             }
@@ -1023,13 +1050,13 @@ impl Desktop {
             },
             &mut session.engine,
         );
-        self.audio = Some(audio);
+        self.audio = Some(Sound::Bank(Box::new(audio)));
 
         self.pacing = FramePacing::new(Instant::now());
         self.clock = SimulationClock::with_max_frame_advance(boot.max_frame_advance_ms);
         self.ticks = 0;
         self.session = Some(session);
-        self.world = Some(world);
+        self.world = Some(Scene::Legacy(Box::new(world)));
         client.release_archives();
         self.client = Some(client);
         self.ghost_recorder = ghost_recorder;
@@ -1161,9 +1188,7 @@ impl Desktop {
             self.session
                 .as_ref()
                 .is_some_and(|session| session.last.results_complete),
-            self.audio
-                .as_ref()
-                .is_none_or(AudioEngine::result_music_complete),
+            self.audio.as_ref().is_none_or(Sound::result_music_complete),
             self.settlement_complete,
         )
     }
@@ -1350,11 +1375,8 @@ impl Desktop {
         self.client = None;
         let mut audio = self.audio.take();
         if let Some(mut session) = self.session.take() {
-            if let Some(audio) = audio.as_mut() {
-                if let Err(err) = audio.release_course(&mut session.engine) {
-                    eprintln!("course audio release: {err}");
-                }
-                audio.stop();
+            if let Some(audio) = audio.take() {
+                audio.close(&mut session.engine);
             }
             if let Some(recorder) = self.ghost_recorder.as_mut() {
                 recorder.cancel(&mut session);
@@ -1400,7 +1422,7 @@ impl Desktop {
         if !available {
             self.painted_notice = None;
             if let Some(audio) = &mut self.audio {
-                audio.set_paused(true);
+                audio.pause();
             }
         }
     }
@@ -1495,7 +1517,7 @@ impl Desktop {
         {
             self.send_display(RaceDisplayEvent::DeviceLost);
             if let Some(audio) = &mut self.audio {
-                audio.set_paused(true);
+                audio.pause();
             }
         }
         if self.display.plan().action == RaceDisplayAction::RestoreDevice {
@@ -1560,7 +1582,7 @@ impl Desktop {
                 self.ticks = fixture::advance(
                     session,
                     &mut self.clock,
-                    world,
+                    world.legacy()?,
                     self.client.as_mut().unwrap(),
                     self.race.as_mut().unwrap(),
                     metrics,
@@ -1637,7 +1659,7 @@ impl Desktop {
                 (Some(finish), Some(at)) => finish.saturating_add(at.elapsed().as_millis() as u32),
                 _ => session.last.elapsed_ms as u32,
             };
-            world.update_story(
+            world.legacy()?.update_story(
                 &mut session.engine,
                 session.story_fleet,
                 m,
@@ -1648,7 +1670,12 @@ impl Desktop {
         if let Some(race) = &mut self.race {
             let mut field = race.feed.as_mut().and_then(|f| f.items.as_mut());
             if let Some(items) = field.as_deref_mut() {
-                world.update_items(&mut session.engine, items, items.view.now, &session.last)?;
+                world.legacy()?.update_items(
+                    &mut session.engine,
+                    items,
+                    items.view.now,
+                    &session.last,
+                )?;
             }
             if let Some(items) = field.or_else(|| {
                 race.story
@@ -1708,11 +1735,11 @@ impl Desktop {
         } else {
             draw_clock.render_remainder_ms(self.clock.render_remainder_ms())
         };
-        let client = self.client.as_mut().expect("race client is loaded");
+        let mut client = self.client.as_mut();
         let mut draw = |engine: &mut BevyRenderer| {
             world.draw(
                 engine,
-                client,
+                client.as_deref_mut(),
                 &obs,
                 render_remainder_ms,
                 self.race.as_ref().expect("race is loaded").laps,
@@ -1752,7 +1779,7 @@ impl Desktop {
                 self.pacing = FramePacing::new(Instant::now());
                 display_event(&mut self.display, event, diagnostics);
                 if let Some(audio) = &mut self.audio {
-                    audio.set_paused(true);
+                    audio.pause();
                 }
                 return Ok(None);
             }
@@ -1775,7 +1802,7 @@ impl Desktop {
         }
 
         let reset = obs.phase != 5 && std::mem::take(&mut self.audio_reset_pending);
-        if self.audio.as_ref().is_some_and(AudioEngine::has_output) {
+        if self.audio.as_ref().is_some_and(Sound::has_output) {
             let race = self.race.as_ref().expect("race is loaded");
             let mut frame = if let Some(feed) = &race.feed {
                 let mut frame = crate::AudioFrame::from_observation(&obs, race.laps);
@@ -1795,13 +1822,7 @@ impl Desktop {
                 {
                     frame.read_magnets(&items.view, items.focus);
                 }
-                audio.update_course(&mut session.engine, &obs, reset)?;
-                audio.update(&frame);
-                if obs.phase != 5 {
-                    audio.play_pet_cues(&world.take_pet_cues().map_err(|err| err.to_string())?);
-                    let map_cues = std::mem::take(&mut session.last.map_audio_cues);
-                    audio.play_map_item_cues(obs.phase, &map_cues);
-                }
+                audio.update(session, world, &obs, &frame)?;
             }
         } else {
             session.last.map_audio_cues.clear();
@@ -1821,10 +1842,7 @@ impl Desktop {
                 results_visible: finish.stage == FinishStage::Results
                     && (finish.results.is_some() || following && self.settlement_complete),
                 lifecycle_complete: finish.lifecycle_complete,
-                cue_complete: self
-                    .audio
-                    .as_ref()
-                    .is_none_or(AudioEngine::result_music_complete),
+                cue_complete: self.audio.as_ref().is_none_or(Sound::result_music_complete),
                 settlement_complete: self.settlement_complete,
             }
         } else {

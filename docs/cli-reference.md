@@ -90,6 +90,7 @@ and ghost playback. Combining `--client` with `--content` is an argument error.
 openkart content validate DIR
 openkart list tracks|karts|characters --content DIR [--region REGION] [--search QUERY] [--json]
 openkart check --content DIR [SELECTION]
+openkart run --content DIR [SELECTION] [--width W --height H] [--windowed|--fullscreen] [--vsync on|off] [--screenshot FILE]
 openkart run --content DIR --headless [--ticks N] [SELECTION]
 SELECTION = [--track ID] [--kart ID] [--character ID] [--laps 1..99]
 ```
@@ -106,7 +107,10 @@ validates the gameplay inputs and slot 0. It skips media decoding and verifies a
 The headless script applies fixed throttle for up to 300 ticks by default.
 The only supported run settings are `--speed standard --mode time-attack
 --era auto --records off --ghost off`. The summary reports the effective
-modern era and qualified IDs. Desktop runs are unavailable.
+modern era and qualified IDs. The desktop race loads the selected scenery,
+vehicle, rider and optional media from the same collection snapshot. It
+supports solo play with a procedural HUD. Use `--screenshot` to save the
+first frame to a new PNG file and exit.
 
 ## Agent skill
 
