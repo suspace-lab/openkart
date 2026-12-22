@@ -849,6 +849,20 @@ impl BevyRenderer {
         Ok(())
     }
 
+    /// Record impacts and releases even when there is no presentation frame.
+    pub fn observe_flying_pet_hits(
+        &mut self,
+        view: u32,
+        generation: u32,
+        effective_ms: f64,
+        hits: &[u64],
+    ) -> Result<(), RuntimeError> {
+        let time = (effective_ms - crate::race_lifecycle::INITIAL_EFFECTIVE_TIME_MS) as u32;
+        world_scene::actor_mut(&mut *self.main_world()?, view, 0)?
+            .observe_flying_hits(generation, time, hits);
+        Ok(())
+    }
+
     pub fn update_opening_particles(
         &mut self,
         view: u32,

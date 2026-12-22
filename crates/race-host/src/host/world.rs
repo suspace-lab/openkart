@@ -773,6 +773,14 @@ impl WorldScene {
                 .extend(items.view.active.iter().filter_map(|row| {
                     super::race_pet::flying_hit(row, items.focus).then_some(row.cast)
                 }));
+            renderer
+                .observe_flying_pet_hits(
+                    self.view,
+                    obs.revision.generation,
+                    obs.time_ms,
+                    &self.flying_hits,
+                )
+                .map_err(msg)?;
         }
         // Use the participant's visibility input so the body, linked props,
         // shadow and booster mounts disappear together. The local driver and

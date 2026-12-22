@@ -1588,6 +1588,16 @@ impl Desktop {
                     self.client.as_mut().unwrap(),
                     self.race.as_mut().unwrap(),
                     metrics,
+                    || {
+                        let window = self.window.clone().ok_or("Missing fixture window")?;
+                        pollster::block_on(BevyGpuReplacement::create_desktop_with_options(
+                            window,
+                            metrics.physical,
+                            false,
+                            self.vsync,
+                        ))
+                        .map_err(|e| e.to_string())
+                    },
                 )?;
             }
         } else if !advance_clock || (self.story_result_at.is_some() && !session.last.finished) {

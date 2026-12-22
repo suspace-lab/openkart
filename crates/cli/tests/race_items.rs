@@ -9,6 +9,7 @@ use support::TempDir;
 enum Scenario {
     Solo,
     FlyingPet,
+    FlyingPetRestore,
     UfoBonus,
     MirrorOff,
     Team,
@@ -35,7 +36,10 @@ fn capture(
     }
     let mut command = Command::new(env!("CARGO_BIN_EXE_openkart"));
     let mission = match scenario {
-        Scenario::FlyingPet => {
+        Scenario::FlyingPet | Scenario::FlyingPetRestore => {
+            if matches!(scenario, Scenario::FlyingPetRestore) {
+                command.env("OPENKART_CAPTURE_RESTORE", "620,828");
+            }
             let path = temp.path().join("pet.json");
             std::fs::write(&path, r#"{"kartItemId":19,"flyingPetId":1}"#).unwrap();
             command
@@ -375,7 +379,74 @@ fn flying_pet_switches_on_impact_and_returns_after_recovery() {
     assert!(log.contains("tick=603 owner=1 target=0 item=Rocket outcome=Hit"));
     assert_flying_pet(
         &log,
-        &[(600, 1.), (603, 0.), (670, 0.), (746, 0.), (837, 1.)],
+        &[(600, 1.), (603, 0.), (670, 0.), (746, 1.), (837, 1.)],
+    );
+}
+
+#[test]
+#[ignore = "requires a desktop GPU and OPENKART_TEST_P3563_DATA"]
+fn flying_pet_repeated_impacts_survive_device_replacement() {
+    let log = capture(
+        "509:1:Rocket,612:1:Rocket",
+        911,
+        "",
+        "437",
+        "600:601,603:604,620:621,706:707,828:829,846:847,910:911",
+        ["860:950", ""],
+        Scenario::FlyingPetRestore,
+    );
+    for tick in [603, 706] {
+        assert!(log.contains(&format!(
+            "tick={tick} owner=1 target=0 item=Rocket outcome=Hit"
+        )));
+    }
+    for tick in [620, 828] {
+        assert!(log.contains(&format!("capture gpu restored tick={tick}")));
+    }
+    assert_flying_pet(
+        &log,
+        &[
+            (600, 1.),
+            (603, 0.),
+            (620, 0.),
+            (706, 0.),
+            (828, 0.),
+            (840, 0.),
+            (846, 1.),
+            (910, 1.),
+        ],
+    );
+}
+
+#[test]
+#[ignore = "requires a desktop GPU and OPENKART_TEST_P3563_DATA"]
+fn flying_pet_mixed_impacts_ignore_protected_misses() {
+    let log = capture(
+        "447:0:Siren,490:0:Booster,610:1:WaterBomb,665:1:Rocket,755:1:Rocket,830:1:Rocket",
+        1021,
+        "448:450,491:493",
+        "437",
+        "705:706,718:720,735:736,759:760,849:850,924:925,990:991,1020:1021",
+        ["909:950", ""],
+        Scenario::FlyingPet,
+    );
+    assert!(log.contains("tick=719 owner=1 target=0 item=WaterBomb outcome=Hit"));
+    for (tick, outcome) in [(759, "Miss"), (849, "Hit"), (924, "Miss")] {
+        assert!(log.contains(&format!(
+            "tick={tick} owner=1 target=0 item=Rocket outcome={outcome}"
+        )));
+    }
+    assert_flying_pet(
+        &log,
+        &[
+            (718, 1.),
+            (719, 0.),
+            (759, 0.),
+            (849, 0.),
+            (924, 0.),
+            (990, 1.),
+            (1020, 1.),
+        ],
     );
 }
 

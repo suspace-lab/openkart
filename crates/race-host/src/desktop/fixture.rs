@@ -26,6 +26,7 @@ pub(super) fn advance(
     client: &mut Client<'_>,
     race: &mut Race,
     metrics: ViewportMetrics,
+    replacement: impl Fn() -> Result<BevyGpuReplacement, String>,
 ) -> Result<u32, String> {
     let ranges = |name| {
         std::env::var(name)
@@ -44,6 +45,7 @@ pub(super) fn advance(
     ]
     .map(|name| ranges(format!("OPENKART_CAPTURE_{name}")));
     let draw = ranges("OPENKART_CAPTURE_DRAW".to_string());
+    let restore = ranges("OPENKART_CAPTURE_RESTORE".to_string());
     let reset_tick = ranges("OPENKART_CAPTURE_RESET".to_string())
         .first()
         .map(|r| r.0);
@@ -172,6 +174,19 @@ pub(super) fn advance(
             if ended {
                 return Ok(tick);
             }
+        }
+        if restore.iter().any(|r| r.0 == tick) {
+            session
+                .engine
+                .force_device_loss()
+                .map_err(|e| e.to_string())?;
+            session
+                .engine
+                .gpu_retire_lost()
+                .map_err(|e| e.to_string())?;
+            let gpu = replacement()?;
+            session.engine.restore_gpu(gpu).map_err(|e| e.to_string())?;
+            eprintln!("capture gpu restored tick={tick}");
         }
         let impact = session.audio_frame(race.laps, false, false);
         let reset = reset_tick == Some(tick);

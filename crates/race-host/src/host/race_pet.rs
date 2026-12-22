@@ -368,6 +368,10 @@ fn flying_hit_only_switches_the_affected_rider() {
         (Rocket, "hit", true),
         (Rocket, "small", true),
         (Rocket, "shield", false),
+        (GuideRocket, "hit", true),
+        (RandomRocket, "hit", true),
+        (BlockRocket, "small", true),
+        (PrisonBomb, "hit", true),
         (WaterBomb, "set", false),
         (WaterBomb, "hit", true),
         (WaterBomb, "escape", false),
@@ -377,5 +381,13 @@ fn flying_hit_only_switches_the_affected_rider() {
         row.phase = phase.into();
         assert_eq!(flying_hit(&row, 0), want);
         assert!(!flying_hit(&row, 1));
+        // Spectators follow slot zero. A hit on another seat must not
+        // switch the follower even when the camera rider fired it.
+        row.owner = 0;
+        row.target = 1;
+        assert!(!flying_hit(&row, 0));
+        assert_eq!(flying_hit(&row, 1), want);
+        row.owner = 1;
+        row.target = 0;
     }
 }

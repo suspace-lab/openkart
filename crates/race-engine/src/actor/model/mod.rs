@@ -360,6 +360,8 @@ struct FlyingRace {
     enabled: Option<u32>,
     alive: Option<u32>,
     position: Option<[f32; 3]>,
+    recovering: bool,
+    ready: Option<u32>,
 }
 
 impl FlyingRace {
@@ -383,11 +385,22 @@ impl FlyingRace {
     fn switch_hits(&mut self, time: u32, hits: &[u64]) -> bool {
         let fire = hits.iter().any(|id| !self.hits.contains(id));
         if fire {
+            self.recovering = false;
+            self.ready = None;
             self.fired = Some(time);
             self.alive = None;
         }
         if !self.hits.is_empty() && hits.is_empty() {
             self.enabled = Some(time);
+            self.recovering = true;
+        }
+        // Retain the first eligible simulation sample across skipped draws.
+        if self.recovering
+            && self
+                .enabled
+                .is_some_and(|start| time.saturating_sub(start) > 500)
+        {
+            self.ready.get_or_insert(time);
         }
         self.hits.clear();
         self.hits.extend_from_slice(hits);
@@ -400,14 +413,20 @@ impl FlyingRace {
             .position
             .replace(position)
             .is_some_and(|p| p != position);
-        if moved
-            && self.hits.is_empty()
+        if !moved {
+            if self.ready.take().is_some() {
+                self.recovering = false;
+            }
+            return;
+        }
+        if self.hits.is_empty()
             && self.alive.is_none()
             && self
                 .enabled
                 .is_some_and(|start| time.saturating_sub(start) > 500)
         {
-            self.alive = Some(time);
+            self.alive = Some(self.ready.take().unwrap_or(time));
+            self.recovering = false;
         }
     }
 }
@@ -1150,12 +1169,19 @@ impl Actor {
         time: u32,
         hits: &[u64],
     ) {
+        self.observe_flying_hits(clock.generation, time, hits);
         if let Some(pet) = &mut self.flying_follower {
-            if pet.race.generation != Some(clock.generation)
+            pet.race.update(clock, time);
+        }
+    }
+
+    pub(crate) fn observe_flying_hits(&mut self, generation: u32, time: u32, hits: &[u64]) {
+        if let Some(pet) = &mut self.flying_follower {
+            if pet.race.generation != Some(generation)
                 || pet.race.previous.is_some_and(|t| t > time)
             {
                 pet.race = FlyingRace {
-                    generation: Some(clock.generation),
+                    generation: Some(generation),
                     ..Default::default()
                 };
                 pet.motion.reset();
@@ -1163,7 +1189,9 @@ impl Actor {
                     self.nodes[fx.fired].local[12..15].copy_from_slice(&FLYING_PET_START);
                 }
             }
-            pet.race.update(clock, time);
+            if !hits.is_empty() || !pet.race.hits.is_empty() || pet.race.recovering {
+                pet.race.previous = Some(time);
+            }
             if let (Some(fx), Some(node)) = (&pet.effects, pet.second) {
                 if pet.race.switch_hits(time, hits) {
                     let local = self.nodes[node].local;
@@ -2189,6 +2217,29 @@ pub(crate) mod actor_component_tests {
         assert_eq!(sample(2, 3, 1100, 0.), (false, Some(0), None, false));
         assert_eq!(sample(2, 4, 1700, 1.), (false, None, Some(1700), false));
         assert_eq!(sample(3, 0, 0, 0.), opening);
+    }
+
+    #[test]
+    fn flying_pet_skipped_draws_preserve_release_but_stationary_frames_hold_it() {
+        for stationary in [false, true] {
+            let mut race = FlyingRace::default();
+            race.follow(100, [1.; 3]);
+            assert!(race.switch_hits(200, &[42]));
+            assert!(!race.switch_hits(300, &[42]));
+            assert!(!race.switch_hits(400, &[]));
+            race.switch_hits(900, &[]);
+            assert_eq!(race.ready, None);
+            race.switch_hits(912, &[]);
+            if stationary {
+                race.follow(912, [1.; 3]);
+                assert_eq!(race.alive, None);
+            }
+            race.switch_hits(928, &[]);
+            race.switch_hits(1200, &[]);
+            race.follow(1200, [2.; 3]);
+            assert_eq!(race.alive, Some(if stationary { 1200 } else { 912 }));
+            assert_eq!(race.fired, Some(200));
+        }
     }
 
     #[test]
