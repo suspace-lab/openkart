@@ -20,12 +20,11 @@ pub struct Geometry {
 #[derive(Clone, Debug)]
 pub struct AssetColumns<T>(std::sync::Arc<Vec<T>>, Option<u64>);
 static NEXT_COLUMN_REVISION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-#[allow(deprecated)] // fetch_update also supports the declared Rust 1.91 baseline.
 pub(crate) fn next_column_revision(counter: &std::sync::atomic::AtomicU64) -> Option<u64> {
     // The exhausted value is permanent: never wrap into a stamp that another
     // live or retired column could have published. None keeps byte validation.
     counter
-        .fetch_update(
+        .try_update(
             std::sync::atomic::Ordering::Relaxed,
             std::sync::atomic::Ordering::Relaxed,
             |current| current.checked_add(1),

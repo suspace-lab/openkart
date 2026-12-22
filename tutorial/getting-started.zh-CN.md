@@ -12,7 +12,7 @@
   - macOS（Apple Silicon 或 Intel），使用 Metal。
   - Windows，使用 Direct3D 12 或 Vulkan，并安装较新的显卡驱动。
   - Linux，具备 X11 或 XWayland 会话，以及支持 Vulkan 的显卡驱动。
-- **Rust 1.89 或更高版本**（只有从源码构建时才需要）。
+- **Rust 1.95 或更高版本**（只有从源码构建时才需要）。
 - **本地 `Data` 目录**：即直接包含 `aaa.pk` 和资源包归档文件的文件夹。OpenKart 只在该目录内就地只读读取，绝不会写入或修改你的资源包。
 
 如果你已经下载了发布归档，可以直接跳到[第 3 步：发现本地资源包](#3-发现本地资源包)。
@@ -42,7 +42,7 @@ openkart --version
 
 ### 从源码构建
 
-安装 Rust 1.89 或更高版本（带 Cargo），然后准备各平台的构建依赖：
+安装 Rust 1.95 或更高版本（带 Cargo），然后准备各平台的构建依赖：
 
 - **macOS**：Xcode 命令行工具。
 - **Windows**：Rust MSVC 工具链和 Visual Studio C++ Build Tools。

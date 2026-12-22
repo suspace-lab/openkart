@@ -90,7 +90,7 @@ openkart run --headless --ticks 300
 
 如需让 Agent 使用 OpenKart，可在项目根目录运行 `openkart skills install .agents/skills`，也可指定[其他技能目录](docs/cli-reference.md#agent-skill)。直接运行 `openkart skills get` 即可阅读当前版本的指南，无需安装技能。
 
-从源码构建需要 Rust 1.89 或更高版本：
+从源码构建需要 Rust 1.95 或更高版本：
 
 ```sh
 cargo build --release -p openkart-cli

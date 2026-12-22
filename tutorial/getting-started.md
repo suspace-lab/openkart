@@ -16,7 +16,7 @@ Save your loadout in a [player profile](player-profiles.md) and use it with `ope
   - macOS with Metal (Apple Silicon or Intel).
   - Windows with Direct3D 12 or Vulkan and an up-to-date GPU driver.
   - Linux with an X11 or XWayland session and a Vulkan capable GPU driver.
-- **Rust 1.89 or newer** if you build from source.
+- **Rust 1.95 or newer** if you build from source.
 - **Your local `Data` directory**: the folder that contains `aaa.pk` and the
   pack's archive files. OpenKart reads it in place and read-only; it never
   writes into or modifies your pack.
@@ -51,7 +51,7 @@ openkart --version
 
 ### Build from source
 
-Install Rust 1.89 or newer with Cargo, then install the platform prerequisites:
+Install Rust 1.95 or newer with Cargo, then install the platform prerequisites:
 
 - **macOS**: Xcode command-line tools.
 - **Windows**: Rust MSVC toolchain and Visual Studio C++ Build Tools.

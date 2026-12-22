@@ -125,7 +125,7 @@ For an optional agent skill, run `openkart skills install .agents/skills`
 from the project root or choose [another skills directory](docs/cli-reference.md#agent-skill).
 Use `openkart skills get` to read the guide without installing anything.
 
-Building from source requires Rust 1.89 or newer:
+Building from source requires Rust 1.95 or newer:
 
 ```sh
 cargo build --release -p openkart-cli

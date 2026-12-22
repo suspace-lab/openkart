@@ -317,7 +317,7 @@ pub unsafe extern "C" fn okrl_v1_create(config: *const c_char) -> u64 {
         let trainer =
             Trainer::new(serde_json::from_slice(config.to_bytes()).map_err(|e| e.to_string())?)?;
         let id = NEXT
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
             .map_err(|_| "handle exhaustion")?;
         HANDLES.with(|handles| handles.borrow_mut().insert(id, trainer));
         Ok(id)

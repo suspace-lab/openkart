@@ -7,7 +7,7 @@ wgpu 26.0.1 as its rendering stack.
 
 ## Prerequisites
 
-Install Rust 1.89 or newer with Cargo (the workspace pins `rust-version = "1.89"`
+Install Rust 1.95 or newer with Cargo (the workspace pins `rust-version = "1.95"`
 and dependencies in `Cargo.toml` and `Cargo.lock`). Platform build requirements:
 
 - **macOS**: Xcode command-line tools. Metal is used at runtime.
