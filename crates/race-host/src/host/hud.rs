@@ -152,6 +152,8 @@ pub struct HudRenderer {
     classic_finish: Option<scene::ClassicAction>,
     lap_scenes: BTreeMap<&'static str, scene::ClassicAction>,
     wrong_way: Option<scene::ClassicAction>,
+    zone_countdown: Option<scene::ClassicAction>,
+    zone_held_ms: u32,
     classic_rider: Option<ClassicRider>,
 }
 
@@ -169,6 +171,7 @@ impl HudRenderer {
     pub(crate) fn update_story(&mut self, mission: &crate::story::Mission, now: u32) {
         if let Some(ui) = &mut self.ui {
             ui.story.update(mission, now);
+            self.zone_held_ms = mission.report.zone.as_ref().map_or(0, |z| z.held_ms);
         }
     }
 
@@ -329,6 +332,7 @@ impl HudRenderer {
         diagnostics: bool,
         ghost_names: &[String],
     ) -> Result<Self, String> {
+        let stay = dashboard.story.is_some_and(|m| m.report.kind == "StayZone");
         let ui = load_ui_hud(
             renderer,
             client,
@@ -383,6 +387,10 @@ impl HudRenderer {
             } else {
                 Some(scene::load_classic_finish(renderer, client, session)?)
             };
+            if stay {
+                hud.zone_countdown =
+                    scene::load_feedback_action(renderer, client, session, "3count");
+            }
             hud.wrong_way = scene::load_feedback_action(renderer, client, session, "wrongway");
             hud.lap_scenes = if modern_layout {
                 BTreeMap::new()
@@ -452,6 +460,14 @@ impl HudRenderer {
                 lap_action
                     .filter(|(active, _)| active == name)
                     .map(|(_, start)| start),
+            )?;
+        }
+        if let Some(countdown) = &mut self.zone_countdown {
+            let active = self.zone_held_ms > 0 && actions != ActionWindows::Hidden;
+            countdown.update_feedback(
+                renderer,
+                now,
+                active.then_some(now - f64::from(self.zone_held_ms)),
             )?;
         }
         if let Some(wrong_way) = &mut self.wrong_way {
@@ -582,7 +598,12 @@ impl HudRenderer {
                 }
             }
         }
-        for action in self.lap_scenes.values().chain(self.wrong_way.iter()) {
+        for action in self
+            .lap_scenes
+            .values()
+            .chain(self.wrong_way.iter())
+            .chain(self.zone_countdown.iter())
+        {
             action.emit(target, &ui.layout, commands);
         }
         Ok(())
@@ -635,6 +656,7 @@ impl HudRenderer {
         for action in std::mem::take(&mut self.lap_scenes)
             .into_values()
             .chain(self.wrong_way.take())
+            .chain(self.zone_countdown.take())
         {
             action.dispose(renderer);
         }

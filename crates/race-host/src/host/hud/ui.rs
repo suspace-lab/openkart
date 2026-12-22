@@ -244,10 +244,20 @@ fn vehicle_document(
                     if let Some(screen) =
                         openkart_native_ui::host_tree::find_xml_mut(root, "ScreenUI")
                     {
+                        // Scenario vision boards sit behind the whole HUD.
+                        let (boards, controls) = windows.iter().partition::<Vec<_>, _>(|n| {
+                            n["name"] == "ImageBoard"
+                                && openkart_native_ui::host_tree::xml_attr(n, "name")
+                                    .is_some_and(|v| v.starts_with("screenImg_"))
+                        });
                         screen["children"]
                             .as_array_mut()
                             .ok_or("Invalid ScreenUI")?
-                            .extend_from_slice(windows);
+                            .extend(controls.into_iter().cloned());
+                        root["children"]
+                            .as_array_mut()
+                            .ok_or("Invalid HUD root")?
+                            .splice(0..0, boards.into_iter().cloned());
                     }
                 }
             }
@@ -926,7 +936,7 @@ impl UiHud {
         let pending = &mut self.node_values.pending_attrs;
         pending.clear();
         self.opening.update(obs, &self.layout, pending)?;
-        self.story.patch(pending);
+
         for patch in plan.patches {
             pending.insert((patch.node, patch.attribute_name()), patch.value);
         }
@@ -945,7 +955,10 @@ impl UiHud {
                 f64::from(dashboard_clock.tick),
             )?;
         }
-        let horizontal_by_node: BTreeMap<u32, f64> = plan.horizontal_offsets.into_iter().collect();
+        let mut horizontal_by_node: BTreeMap<u32, f64> =
+            plan.horizontal_offsets.into_iter().collect();
+        self.story
+            .patch(&self.layout, pending, &mut horizontal_by_node);
         self.classic_rank_offset = self
             .classic_rank_group
             .and_then(|node| horizontal_by_node.get(&node).copied())

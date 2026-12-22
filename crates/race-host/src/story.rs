@@ -140,6 +140,11 @@ pub struct Mission {
     pub test_drive: bool,
     pub test_idle: bool,
     pub(crate) pilot_cap: f64,
+    #[cfg(feature = "desktop")]
+    pub(crate) hide_minimap: bool,
+    #[cfg(feature = "desktop")]
+    pub(crate) screen_image: bool,
+    check_wrong_way: bool,
     bound: bool,
     devil: Option<(u32, u32)>,
     was_behind: bool,
@@ -232,6 +237,10 @@ impl Mission {
         &mut self,
         session: &mut NativeSession<E>,
     ) -> Result<bool, String> {
+        // The desktop prompt and the wrong-way sound share this observation.
+        if !self.check_wrong_way {
+            session.last.wrong_way_since = None;
+        }
         let tick = (
             session.last.revision.generation,
             session.last.revision.simulation,
@@ -766,7 +775,16 @@ impl RacePack {
         } else {
             None
         };
+        let check_wrong_way = rows(&drive, "BaseParam")
+            .next()
+            .and_then(|n| attr(n, "checkWrongway"))
+            != Some("false");
         Ok(Mission {
+            #[cfg(feature = "desktop")]
+            hide_minimap: get("isMinimapHide") == Some("true"),
+            #[cfg(feature = "desktop")]
+            screen_image: get("isShowScreenImg") == Some("true"),
+            check_wrong_way,
             devil,
             was_behind: false,
             test_drive: false,

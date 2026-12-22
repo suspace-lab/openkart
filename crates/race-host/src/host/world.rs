@@ -1541,7 +1541,8 @@ impl WorldScene {
                     .as_str()
                     .unwrap_or_default(),
             },
-            boot.minimap,
+            boot.minimap
+                .filter(|_| !story.is_some_and(|m| m.hide_minimap)),
             player_minimap_tint(visuals.kart_paint),
             diagnostics,
             &world_ghost

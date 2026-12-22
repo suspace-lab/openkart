@@ -8,7 +8,7 @@ use openkart_native_ui::{
 use openkart_race_hud::document::row_attr;
 use openkart_rules::lifecycle_rules::checkpoint::CheckpointPopup;
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 // Classic story timing. The modern templates supply states but no thresholds.
 const WARNING_MS: u32 = 10_000;
@@ -21,6 +21,12 @@ fn named<'a>(root: &'a mut Value, name: &str) -> Result<&'a mut Value, String> {
 pub(crate) fn windows(client: &mut Client<'_>, mission: &Mission) -> Result<Vec<Value>, String> {
     let report = &mission.report;
     let mut windows = Vec::new();
+    if mission.screen_image {
+        let mut stage = document(client, "stage_/snDriveGame/mq_window@zz.bml")?;
+        for name in ["screenImg_1920", "screenImg_1600"] {
+            windows.push(named(&mut stage, name)?.take());
+        }
+    }
     if report.limit_ms.is_some() {
         let mut clock = document(client, "stage_/speedIndiGame/missionTimer.bml")?;
         // Avoid solo's hidden lefttimeinfo and its elapsed-time digit bindings.
@@ -109,7 +115,8 @@ impl Panels {
                 }
                 row["meta"]["font"] = metrics;
                 row["meta"]["displayText"] = text.into();
-            } else if name.starts_with("story")
+            } else if name.starts_with("screenImg_")
+                || name.starts_with("story")
                 || matches!(
                     name,
                     "tracingPanel"
@@ -198,7 +205,24 @@ impl Panels {
         }
     }
 
-    pub(crate) fn patch(&self, pending: &mut HashMap<(u32, &'static str), String>) {
+    pub(crate) fn patch(
+        &self,
+        layout: &openkart_race_hud::display::DisplayLayout,
+        pending: &mut HashMap<(u32, &'static str), String>,
+        horizontal: &mut BTreeMap<u32, f64>,
+    ) {
+        let canvas_width = layout.canvas_width;
+        // Both authored boards share the same central aperture. Use the
+        // smaller one when it can cover the entire logical canvas.
+        for (name, visible) in [
+            ("screenImg_1920", canvas_width > 1600.),
+            ("screenImg_1600", canvas_width <= 1600.),
+        ] {
+            if let Some(&id) = self.nodes.get(name) {
+                pending.insert((id, "visible"), visible.to_string());
+                horizontal.insert(id, (canvas_width - layout.ui_logical[0]) / 2.);
+            }
+        }
         pending.extend(self.values.iter().map(|(&k, v)| (k, v.clone())));
     }
 }
@@ -211,6 +235,8 @@ fn story_p3563_pack_hud() -> Result<(), String> {
     let dir = std::env::var("OPENKART_P3563_DATA").map_err(|e| e.to_string())?;
     let (mut pack, _) = RacePack::discover(std::path::Path::new(&dir), Region::Cn, &mut |_| {})?;
     for (id, panel) in [
+        ("chapter_NewChina2:18", "screenImg_1600"),
+        ("chapter_maple:8", "storyClock"),
         ("chapter_NewChina2:5", "tracingPanel"),
         ("chapter1:8", "tracingPanel"),
         ("chapter1:12", "timeCheckPanel"),
@@ -225,6 +251,39 @@ fn story_p3563_pack_hud() -> Result<(), String> {
         let mut source = serde_json::json!({"nodes":builder.nodes});
         let mut hud = Panels::bind(&mut source, &FontBank::default())?;
         assert!(hud.nodes.contains_key(panel), "{id}");
+        assert_eq!(
+            mission.hide_minimap,
+            matches!(
+                id,
+                "chapter_NewChina2:18" | "chapter_maple:8" | "chapter_fengshen:3"
+            )
+        );
+        assert_eq!(
+            !mission.check_wrong_way,
+            matches!(id, "chapter_maple:8" | "chapter_fengshen:3")
+        );
+        assert_eq!(
+            hud.nodes.contains_key("screenImg_1920"),
+            id == "chapter_NewChina2:18"
+        );
+        if mission.screen_image {
+            for (width, small) in [(1024, true), (1800, false)] {
+                let layout = openkart_race_hud::display::DisplayLayout::from_metrics(
+                    [width, 768],
+                    1.,
+                    [1024., 768.],
+                    true,
+                );
+                let mut pending = HashMap::new();
+                let mut horizontal = BTreeMap::new();
+                hud.patch(&layout, &mut pending, &mut horizontal);
+                for (name, visible) in [("screenImg_1600", small), ("screenImg_1920", !small)] {
+                    let node = hud.nodes[name];
+                    assert_eq!(pending[&(node, "visible")], visible.to_string());
+                    assert_eq!(horizontal[&node], (f64::from(width) - 1024.) / 2.);
+                }
+            }
+        }
         if panel == "tracingPanel" {
             mission.report.distance_m = Some(9.25);
             mission.report.lead_m = Some(-0.16);
