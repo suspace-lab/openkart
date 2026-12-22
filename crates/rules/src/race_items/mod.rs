@@ -443,8 +443,10 @@ pub struct Inventory {
     pub slot: Option<Item>,
     reserve: [Option<Item>; 2],
     pub shield_until: u64,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    siren_shield: bool,
+    // A siren shield can overlap an ordinary one. Only the ordinary
+    // shield protects against an incoming siren.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    siren_shield_until: Option<u64>,
     /// Active GoItemSpecialShield (state 1) supplied by the independent skill.
     /// Ordinary Shield, Angel and equipment responses never grant this state.
     pub special_shield_until: u64,
@@ -462,9 +464,18 @@ pub struct Inventory {
     pub pop_until: u64,
 }
 impl Inventory {
-    fn clear_shield(&mut self) {
-        self.shield_until = 0;
-        self.siren_shield = false;
+    /// Direct snapshots expose the combined protection window.
+    pub fn shield_expiry(&self) -> u64 {
+        self.shield_until
+            .max(self.siren_shield_until.unwrap_or_default())
+    }
+
+    fn consume_shield(&mut self) {
+        if self.shield_until != 0 {
+            self.shield_until = 0;
+        } else {
+            self.siren_shield_until = None;
+        }
     }
 
     fn count(&self) -> usize {
@@ -766,7 +777,10 @@ impl ItemState {
                 c.hit_until = 0;
             }
             if c.shield_until <= step {
-                c.clear_shield();
+                c.shield_until = 0;
+            }
+            if c.siren_shield_until.is_some_and(|until| until <= step) {
+                c.siren_shield_until = None;
             }
         }
         for (j, b) in bank.cubes.iter().enumerate() {
@@ -910,12 +924,10 @@ impl ItemState {
                 }
                 if item.defense() || item == Item::SirenShield || item == Item::SuperMagnet {
                     let until = step + steps(d.use_ms + d.affect_ms.max(d.life("siren")));
-                    if matches!(
-                        item,
-                        Item::Shield | Item::SuperShield | Item::SuperMagnet | Item::SirenShield
-                    ) {
+                    if item == Item::SirenShield {
+                        self.cars[i].siren_shield_until = Some(until);
+                    } else if matches!(item, Item::Shield | Item::SuperShield | Item::SuperMagnet) {
                         self.cars[i].shield_until = until;
-                        self.cars[i].siren_shield = item == Item::SirenShield;
                     } else {
                         self.cars[k].immune_until = self.cars[k].immune_until.max(until);
                     }
@@ -1241,9 +1253,12 @@ impl ItemState {
         let inv = self.cars[c.target];
         let kart = bank.karts[c.target];
         let bonus = bank.bonuses.get(&kart);
-        let shield = shield_blocks(inv.shield_until, self.step)
-            && item != Item::Ufo
-            && !(item.siren() && inv.siren_shield);
+        let shield_until = if item.siren() {
+            inv.shield_until
+        } else {
+            inv.shield_expiry()
+        };
+        let shield = shield_blocks(shield_until, self.step) && item != Item::Ufo;
         let immune = inv.immune_until > self.step
             || (item == Item::Ufo && inv.emp_until > self.step)
             || ((item.siren() || item.placed_mine()) && inv.special_shield_until > self.step);
@@ -1256,7 +1271,7 @@ impl ItemState {
             }
         } else if item.placed_mine() {
             if shield && !immune {
-                self.cars[c.target].clear_shield();
+                self.cars[c.target].consume_shield();
             }
             if let Some(phase) =
                 bonus.and_then(|b| b.eat_mine(item, bank.gear[c.target], &mut self.rng))
@@ -1299,7 +1314,7 @@ impl ItemState {
         self.emit(&field[c.owner], target, item, outcome, Some(c.id));
         if outcome == Outcome::Blocked {
             if shield && !immune && !resist && !item.siren() && !item.placed_mine() {
-                self.cars[c.target].clear_shield();
+                self.cars[c.target].consume_shield();
             }
             let d = &bank.defs[&c.name];
             let phase = if item == Item::LockdownRocket && c.phase == "set" {

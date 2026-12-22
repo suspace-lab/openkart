@@ -1248,3 +1248,64 @@ fn special_shield_bypasses_siren_but_mines_still_check_the_kart() -> Result<(), 
     }
     Ok(())
 }
+
+#[test]
+fn siren_contact_keeps_overlapping_shields_independent() -> Result<(), String> {
+    for defenses in [
+        [Item::Shield, Item::SirenShield],
+        [Item::SirenShield, Item::Shield],
+    ] {
+        let mut rules = test_rules(Item::Siren);
+        rules.defs.extend(test_rules(Item::Shield).defs);
+        rules.defs.extend(test_rules(Item::SirenShield).defs);
+        let shield = rules.defs.get_mut("shield").unwrap();
+        shield.use_ms = 200;
+        shield.affect_ms = 0;
+        let mut game = ItemState::new(3, 0, 42);
+        let mut cars = field();
+        cars[0].pressed = true;
+        for (step, item) in defenses.into_iter().enumerate() {
+            game.cars[0].slot = Some(item);
+            game.tick(
+                &rules,
+                &cars,
+                step as u32 * 16,
+                step as u64,
+                0,
+                fixed_destination,
+            )?;
+        }
+        cars[0] = racer(0, 1.);
+        cars[1].pressed = true;
+        game.cars[1].slot = Some(Item::Siren);
+        game.tick(&rules, &cars, 32, 2, 0, fixed_destination)?;
+        assert_eq!(game.events.last().unwrap().outcome, Outcome::Blocked);
+        // The ordinary shield has now expired. The longer siren shield alone
+        // must not block another siren, even though it still protects from mines.
+        cars[1].pressed = false;
+        cars[2] = racer(2, 3.);
+        cars[2].pressed = true;
+        game.cars[2].slot = Some(Item::Siren);
+        game.tick(&rules, &cars, 240, 15, 0, fixed_destination)?;
+        assert!(game
+            .events
+            .iter()
+            .any(|e| e.owner == 2 && e.target == 0 && e.outcome == Outcome::Hit));
+        assert_eq!(game.cars[0].shield_until, 0);
+        assert!(game.cars[0].shield_expiry() > game.step);
+        rules.defs.extend(test_rules(Item::EggMine).defs);
+        cars[1].pressed = true;
+        cars[2].pressed = false;
+        game.cars[1].slot = Some(Item::EggMine);
+        game.tick(&rules, &cars, 256, 16, 0, fixed_destination)?;
+        cars[1].pressed = false;
+        cars[0] = racer(0, -2.);
+        game.tick(&rules, &cars, 1760, 110, 0, fixed_destination)?;
+        assert!(game
+            .events
+            .iter()
+            .any(|e| e.item == Item::EggMine && e.target == 0 && e.outcome == Outcome::Blocked));
+        assert_eq!(game.cars[0].shield_expiry(), 0);
+    }
+    Ok(())
+}

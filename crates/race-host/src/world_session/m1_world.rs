@@ -731,6 +731,7 @@ fn shared_grid_equipment_uses_the_selected_rider_for_every_slot() -> Result<(), 
         RaceOptions::new(1),
         Region::Cn,
         Some(crate::RaceEquipmentSelection {
+            goggle_id: Some(crate::EquipmentItem::Id(251)),
             head_band_id: Some(crate::EquipmentItem::Id(55)),
             balloon_id: Some(crate::EquipmentItem::Id(1)),
             ..Default::default()
@@ -742,6 +743,8 @@ fn shared_grid_equipment_uses_the_selected_rider_for_every_slot() -> Result<(), 
     let gear = serde_json::to_value(&bank.gear).unwrap();
     for i in 0..3 {
         assert_eq!(gear[i]["headband"], 100);
+        let lens = bank.gear[i].goggles.unwrap();
+        assert_eq!((lens.trans, lens.cloud_time), (0.7, 0.35));
         assert_eq!(gear[i]["lucci_mine"], 100);
         assert_eq!(gear[i]["lucci_force_zone"], 100);
     }
