@@ -207,6 +207,8 @@ pub(crate) struct StoryItems {
 
 #[derive(Default)]
 pub(crate) struct ItemMedia {
+    #[cfg(feature = "desktop")]
+    pub animal_icon: Option<u16>,
     pub teams: bool,
     balloon_state: [Option<u32>; 8],
     released: [usize; 8],
@@ -617,6 +619,15 @@ impl RaceItems {
         needed
     }
     fn load_gear(&mut self, c: &mut Client<'_>) -> Result<(), String> {
+        #[cfg(feature = "desktop")]
+        if let Some(&kart) = self
+            .rules
+            .karts
+            .first()
+            .filter(|_| self.purpose != Purpose::Grid)
+        {
+            self.media.animal_icon = gear::animal_icon(c, kart)?;
+        }
         let needed = Self::reachable(
             &self.pool,
             self.rules

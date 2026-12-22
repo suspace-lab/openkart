@@ -107,6 +107,28 @@ pub struct ImageAsset {
     pub requirement: Requirement,
 }
 
+/// Keep the logical slot ID (31) for inventory, blink and scanner bindings.
+/// Each face can fall back independently if the pack omits the kart artwork.
+pub fn prefer_animal_booster(images: &mut [ImageAsset], icon: u16) {
+    for image in images {
+        let prefix = match image.token.as_str() {
+            "openkart_item31" => "animal",
+            "openkart_itemd31" => "animald",
+            _ => continue,
+        };
+        image
+            .candidates
+            .splice(0..0, slot_candidates(&format!("{prefix}{icon}")));
+    }
+}
+
+fn slot_candidates(asset: &str) -> Vec<String> {
+    ["item/slot", "item_/slot"]
+        .into_iter()
+        .flat_map(|root| ["png", "dds", "tga"].map(|ext| format!("{root}/{asset}.{ext}")))
+        .collect()
+}
+
 pub fn overlay_images(slot_frame: &str, modern: bool) -> Vec<ImageAsset> {
     overlay_images_with_items(slot_frame, modern, &[6, 14])
 }
@@ -132,10 +154,7 @@ pub fn overlay_images_with_items(
             let required = id == 6 || id == 14;
             assets.push(ImageAsset {
                 token: format!("openkart_{asset}"),
-                candidates: ["item/slot", "item_/slot"]
-                    .into_iter()
-                    .flat_map(|root| ["png", "dds", "tga"].map(|ext| format!("{root}/{asset}.{ext}")))
-                    .collect(),
+                candidates: slot_candidates(&asset),
                 requirement: if required && (!modern || !disabled) {
                     Requirement::Required
                 } else {
@@ -221,11 +240,22 @@ mod tests {
 
     #[test]
     fn arbitrary_item_ids_resolve_normal_and_disabled_slot_textures() {
-        let assets = overlay_images_with_items("item/slot/slot.png", false, &[31]);
-        let normal = assets.iter().find(|asset| asset.token == "openkart_item31").unwrap();
-        let disabled = assets.iter().find(|asset| asset.token == "openkart_itemd31").unwrap();
+        let mut assets = overlay_images_with_items("item/slot/slot.png", false, &[31]);
+        prefer_animal_booster(&mut assets, 241);
+        let normal = assets
+            .iter()
+            .find(|asset| asset.token == "openkart_item31")
+            .unwrap();
+        let disabled = assets
+            .iter()
+            .find(|asset| asset.token == "openkart_itemd31")
+            .unwrap();
+        assert_eq!(normal.candidates[0], "item/slot/animal241.png");
+        assert_eq!(disabled.candidates[0], "item/slot/animald241.png");
         assert!(normal.candidates.contains(&"item/slot/item31.png".into()));
-        assert!(disabled.candidates.contains(&"item_/slot/itemd31.png".into()));
+        assert!(disabled
+            .candidates
+            .contains(&"item_/slot/itemd31.png".into()));
         assert_eq!(normal.requirement, Requirement::Optional);
         assert_eq!(disabled.requirement, Requirement::Optional);
     }

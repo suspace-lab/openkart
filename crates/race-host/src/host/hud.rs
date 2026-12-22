@@ -127,6 +127,7 @@ struct UiHud {
 }
 
 pub(crate) struct VehicleDashboard<'a> {
+    pub animal_icon: Option<u16>,
     pub story: Option<&'a crate::story::Mission>,
     pub opening_tunes: &'a [u16],
     pub path: Option<&'a str>,
@@ -803,6 +804,8 @@ pub(crate) use item_screens::ItemScreens;
 pub(crate) use scene::InsetPanel;
 mod ui;
 use scene::{load_boost_hud, load_minimap_hud};
+#[cfg(test)]
+pub(crate) use ui::load_pack_fonts;
 use ui::load_ui_hud;
 
 #[cfg(test)]

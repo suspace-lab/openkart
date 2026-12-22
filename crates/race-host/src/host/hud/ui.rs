@@ -101,7 +101,10 @@ fn upload_dashboard_aliases(
     Ok(())
 }
 
-fn load_pack_fonts(client: &mut Client<'_>, modern_layout: bool) -> Result<FontBank, String> {
+pub(crate) fn load_pack_fonts(
+    client: &mut Client<'_>,
+    modern_layout: bool,
+) -> Result<FontBank, String> {
     let mut font_candidates: Vec<String> = if modern_layout {
         vec![
             "font_/font@cn.bml".into(),
@@ -350,7 +353,10 @@ fn build_ui_hud(
     } else {
         VehicleHudArt::default()
     };
-    let slot_item_ids = available_slot_items(client)?;
+    let mut slot_item_ids = available_slot_items(client)?;
+    if vehicle.animal_icon.is_some() && !slot_item_ids.contains(&31) {
+        slot_item_ids.push(31);
+    }
     let (mut windows, mut opening) = OpeningWindows::load(client, vehicle.opening_tunes)?;
     if let Some(mission) = vehicle.story {
         windows.extend(crate::story::hud::windows(client, mission)?);
@@ -366,6 +372,15 @@ fn build_ui_hud(
         art,
         &slot_item_ids,
     )?;
+    if let Some(icon) = vehicle.animal_icon {
+        openkart_race_hud::assets::prefer_animal_booster(&mut doc.images, icon);
+    }
+    if vehicle
+        .story
+        .is_some_and(|m| m.report.kind.starts_with("ItemAttack"))
+    {
+        doc.roots.push("stage_/snItemAttackGame".into());
+    }
     if diagnostics && client.is_p3563() {
         eprintln!(
             "capture P3563 HUD tachometer={} slot={} boost={}",

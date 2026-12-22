@@ -387,6 +387,29 @@ fn teams_equipment_and_late_baseline() -> Result<(), String> {
         game.tick(&bank.rules, &cars, 1504, 94, 0, fixed_destination)?;
         assert_eq!(game.casts[0].phase, expected);
         assert_eq!(game.awards, awards);
+        #[cfg(feature = "desktop")]
+        {
+            let media = &mut bank.media;
+            let key = media
+                .models
+                .keys()
+                .find(|key| media.lucci_amount(key) == Some(10))
+                .unwrap()
+                .clone();
+            let view = game.presentation();
+            media.focus = 2;
+            for now in [1504, 1810, 2503, 2504] {
+                media.accept_view(view.clone(), now);
+                let start = media.placement(&key, 0, now).and_then(|(_, t)| t);
+                assert_eq!(start, (awards == 1 && now < 2504).then_some(1504));
+                assert!(media.placement(&key, 1, now).is_none());
+            }
+            media.spectator = true;
+            assert!(media.placement(&key, 0, 1600).is_none());
+            media.spectator = false;
+            media.focus = 1;
+            assert!(media.placement(&key, 0, 1600).is_none());
+        }
     }
     Ok(())
 }

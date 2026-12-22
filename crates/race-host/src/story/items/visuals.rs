@@ -13,6 +13,7 @@ enum Attach {
     Screen,
     Beam,
     Alert,
+    Lucci,
 }
 pub(super) struct Visual {
     pub(super) name: String,
@@ -71,6 +72,12 @@ fn overlay_path(c: &mut Client<'_>, root: &str) -> Option<String> {
     })
 }
 impl ItemMedia {
+    // The common coin scene also serves other items with different amounts.
+    // This is a display value, independent of the character's chance roll.
+    #[cfg(feature = "desktop")]
+    pub(crate) fn lucci_amount(&self, key: &str) -> Option<u16> {
+        (self.visuals.get(key)?.attach == Attach::Lucci).then_some(10)
+    }
     #[cfg(test)]
     pub(super) fn has_screen(&self, name: &str) -> bool {
         self.visuals
@@ -180,6 +187,7 @@ impl RaceItems {
                             continue;
                         };
                         let a = match (col, ph) {
+                            ("item", "bonus") if name == "ufo" => Attach::Lucci,
                             ("firing", "use" | "siren") => Attach::Owner,
                             ("fired", "use") => Attach::Target,
                             ("item", "use") if name == "magnet" => Attach::Beam,
@@ -311,6 +319,10 @@ impl ItemMedia {
                     && row.phase == v.phase
                     && row.at <= now
                     && row.until > now
+                    // The one-second coin animation belongs to this cast's
+                    // original impact, even on repeated or late snapshots.
+                    && (v.attach != Attach::Lucci
+                        || (!self.spectator && row.target == self.focus && now - row.at < 1000))
                     && (!matches!(v.attach, Attach::Screen | Attach::Alert)
                         || row.target == self.focus)
                     && (v.attach != Attach::Alert || row.until - now <= 1000)
@@ -318,7 +330,7 @@ impl ItemMedia {
             .nth(index)?;
         let target = || row.ground.unwrap_or(self.poses[row.target]);
         let parent = match v.attach {
-            Attach::Target | Attach::Screen | Attach::Alert => target(),
+            Attach::Target | Attach::Screen | Attach::Alert | Attach::Lucci => target(),
             Attach::Owner => self.poses[row.owner],
             Attach::Projectile => row.flight.unwrap_or(self.poses[row.owner]),
             Attach::Ground if row.item.cloud() => row.ground.unwrap_or_else(|| matrix(row.from)),

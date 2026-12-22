@@ -5,6 +5,27 @@ use super::*;
 use game::Accessories;
 use openkart_resources::equipment::catalog::EquipmentRow;
 
+// Both the story driver and the shared direct roster use the selected kart.
+// A negative conversion probability does not remove the item's artwork.
+#[cfg(feature = "desktop")]
+pub(super) fn animal_icon(c: &mut Client<'_>, kart: u16) -> Result<Option<u16>, String> {
+    let region = c.region().to_ascii_lowercase();
+    for suffix in [format!("@{region}"), String::new()] {
+        let path = format!("item/slot/animalBooster{suffix}.bml");
+        let Some(file) = c.find_exact(&path)? else {
+            continue;
+        };
+        let table = read_pack_document(&file.bytes)?;
+        let icon = rows(&table, "animalBooster")
+            .filter(|r| number(r, "kartId") == Some(kart.into()))
+            .find_map(|r| number(r, "iconId").and_then(|n| u16::try_from(n).ok()));
+        if icon.is_some() {
+            return Ok(icon);
+        }
+    }
+    Ok(None)
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Rider {
     pub character: Option<u16>,
@@ -141,6 +162,21 @@ impl RaceItems {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "desktop")]
+    #[test]
+    #[ignore = "requires OPENKART_TEST_P3563_DATA"]
+    fn animal_art_follows_kart_selection() -> Result<(), String> {
+        let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+        let mut c = Client::open_with_region(data.as_ref(), Region::Cn)?;
+        assert_eq!(animal_icon(&mut c, 243)?, Some(241));
+        assert_eq!(animal_icon(&mut c, 112)?, Some(266));
+        assert_eq!(animal_icon(&mut c, 0)?, None);
+        for path in ["item/slot/animal241.png", "item/slot/animald241.png"] {
+            assert!(c.find_exact(path)?.is_some());
+        }
+        Ok(())
+    }
 
     #[test]
     fn rider_model_absence_preserves_defenses_hits_and_digest() -> Result<(), String> {

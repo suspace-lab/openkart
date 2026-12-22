@@ -1038,17 +1038,20 @@ impl WorldScene {
         let mut story_models = Vec::new();
         let mut reticle = reticle::Reticle::default();
         let mut item_screens = super::hud::ItemScreens::default();
-        if let Some(items) = story
+        let item_media = story
             .and_then(|m| m.items.as_ref().map(|i| &i.bank.media))
-            .or(field_items)
-        {
+            .or(field_items);
+        if let Some(items) = item_media {
             reticle.load(uploader.renderer, uploader.client);
             item_screens.load(uploader.renderer, uploader.client, boot.session, items);
             let mut paths = std::collections::BTreeMap::new();
             for (key, path) in &items.models {
-                paths.entry(path).or_insert_with(Vec::new).push(key.clone());
+                paths
+                    .entry((path, items.lucci_amount(key)))
+                    .or_insert_with(Vec::new)
+                    .push(key.clone());
             }
-            for (path, keys) in paths {
+            for ((path, lucci), keys) in paths {
                 let result = (|| -> Result<(), String> {
                     let file = uploader
                         .client
@@ -1062,7 +1065,8 @@ impl WorldScene {
                     if path.starts_with("item/bossPrison/") {
                         roots.push("item/waterFly".to_owned());
                     }
-                    let bindings = uploader.scene_bindings(&asset, &roots, &mut missing)?;
+                    let bindings =
+                        uploader.scene_bindings_with_lucci(&asset, &roots, &mut missing, lucci)?;
                     // All course markers can be present at once. Item
                     // animations need one warm instance per distinct asset.
                     let count = keys
@@ -1746,6 +1750,7 @@ impl WorldScene {
             track_root,
             boot.modern_layout,
             super::hud::VehicleDashboard {
+                animal_icon: item_media.and_then(|media| media.animal_icon),
                 story,
                 opening_tunes: &boot.opening_tunes,
                 path: boot.tachometer.as_deref(),
@@ -2488,13 +2493,52 @@ impl TextureUploader<'_, '_> {
         directories: &[String],
         missing: &mut BTreeSet<String>,
     ) -> Result<Vec<f64>, String> {
-        let requirements: SceneManifest =
-            serde_json::from_str(&asset.scene_requirements().map_err(msg)?)
-                .map_err(|err| err.to_string())?;
+        self.scene_bindings_with_lucci(asset, directories, missing, None)
+    }
+
+    fn scene_bindings_with_lucci(
+        &mut self,
+        asset: &ResourceAsset,
+        directories: &[String],
+        missing: &mut BTreeSet<String>,
+        lucci: Option<u16>,
+    ) -> Result<Vec<f64>, String> {
+        let raw = asset.scene_requirements().map_err(msg)?;
+        let requirements: SceneManifest = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+        // Only the mesh under LUCCI+ carries the amount. The shared coin
+        // scene has a different default value and unrelated coin textures.
+        let reward = if let Some(amount) = lucci {
+            let scene: Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+            let nodes = scene["nodes"]
+                .as_array()
+                .ok_or("missing coin scene nodes")?;
+            let label = nodes
+                .iter()
+                .find(|n| n["name"] == "LUCCI+")
+                .ok_or("missing LUCCI+ node")?;
+            let mesh = nodes
+                .iter()
+                .find(|n| n["parent"] == label["node"])
+                .and_then(|n| n["node"].as_u64())
+                .ok_or("missing LUCCI+ mesh")?;
+            let candidates = [self.client.region(), "zz"]
+                .map(|region| format!("item/lucci/plus{amount}@{region}.png"));
+            Some((mesh, candidates))
+        } else {
+            None
+        };
         let mut bindings = Vec::new();
         let mut resolved: HashMap<(String, TextureSampler), Option<u32>> = HashMap::new();
         for binding in requirements.textures {
             let sampler = binding.sampler();
+            if let Some((_, paths)) = reward
+                .as_ref()
+                .filter(|(node, _)| *node == u64::from(binding.node))
+            {
+                let (slot, _) = self.required(paths, sampler)?;
+                bindings.extend([f64::from(binding.node), f64::from(slot)]);
+                continue;
+            }
             let Some(name) = binding.name.filter(|name| !name.is_empty()) else {
                 continue;
             };
