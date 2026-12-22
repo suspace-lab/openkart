@@ -8,6 +8,7 @@ use support::TempDir;
 
 enum Scenario {
     Solo,
+    UfoBonus,
     MirrorOff,
     Team,
     Lock,
@@ -33,6 +34,10 @@ fn capture(
     }
     let mut command = Command::new(env!("CARGO_BIN_EXE_openkart"));
     let mission = match scenario {
+        Scenario::UfoBonus => {
+            command.args(["--character", "taki"]);
+            "Castle_Episode1:5:0"
+        }
         Scenario::Team => {
             command.env("OPENKART_CAPTURE_TEAM_MASK", "4");
             "chapter_olympos:5:0"
@@ -78,6 +83,26 @@ fn capture(
 fn submission(log: &str, tick: u32) -> &str {
     let prefix = format!("capture race vehicle tick={tick} ");
     log.lines().find(|line| line.starts_with(&prefix)).unwrap()
+}
+
+#[test]
+#[ignore = "requires a desktop GPU and OPENKART_TEST_P3563_DATA"]
+fn ufo_coin_expires_before_drag() {
+    let log = capture(
+        "480:1:Ufo",
+        650,
+        "",
+        "437",
+        "597:598",
+        ["", ""],
+        Scenario::UfoBonus,
+    );
+    assert!(log.contains("owner=1 target=0 item=Ufo outcome=Hit"));
+    let coin = rendered(submission(&log, 597), "ufo-bonus");
+    assert_eq!(coin.len(), 1);
+    let later = submission(&log, 650);
+    assert!(!later.contains("\"item\":\"ufo-bonus\""));
+    rendered(later, "ufo-bonus:1");
 }
 
 fn rendered(log: &str, name: &str) -> Vec<Value> {

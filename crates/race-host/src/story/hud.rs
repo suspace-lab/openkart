@@ -23,6 +23,41 @@ fn named<'a>(root: &'a mut Value, name: &str) -> Result<&'a mut Value, String> {
     find_xml_mut(root, name).ok_or_else(|| format!("Missing scenario HUD node {name}"))
 }
 
+const ATTACK_HINTS: [(&str, &str); 2] = [("rocket", "storyRocket"), ("booster", "storyBooster")];
+
+// The scenario label mirrors the slot's itemDesc. Prepare each face with
+// its own glyph advances, so a pickup only needs to change visibility.
+fn attack_hints(
+    client: &mut Client<'_>,
+    root: &mut Value,
+    windows: &mut Vec<Value>,
+) -> Result<(), String> {
+    let screen = named(root, "ScreenUI")?;
+    let template = rows(screen, "Window")
+        .find(|w| rows(w, "Label").any(|l| xml_attr(l, "name") == Some("itemDescScenarioDesc")))
+        .ok_or("missing attack description window")?;
+    let bag = document(client, "etc_/itemDescList.xml")?;
+    let locale = client.region().to_ascii_lowercase();
+    for (item, panel) in ATTACK_HINTS {
+        let key = format!("{item}_desc");
+        let Some(text) = rows(&bag, "k")
+            .find(|r| xml_attr(r, "n") == Some(&key))
+            .and_then(|k| rows(k, "m").find(|m| xml_attr(m, "c") == Some(&locale)))
+            .and_then(|m| xml_attr(m, "v"))
+            .filter(|s| !s.trim().is_empty())
+        else {
+            continue;
+        };
+        let mut window = template.clone();
+        set_xml_attr(&mut window, "name", panel);
+        let label = named(&mut window, "itemDescScenarioDesc")?;
+        set_xml_attr(label, "name", &format!("{panel}Text"));
+        set_xml_attr(label, "text", &text.replace('|', "\n"));
+        windows.push(window);
+    }
+    Ok(())
+}
+
 pub(crate) fn windows(client: &mut Client<'_>, mission: &Mission) -> Result<Vec<Value>, String> {
     let report = &mission.report;
     let mut windows = Vec::new();
@@ -49,11 +84,15 @@ pub(crate) fn windows(client: &mut Client<'_>, mission: &Mission) -> Result<Vec<
         "Tracing" | "Escape" => ("snDriveGame", &["tracingPanel"]),
         "CheckpointTimeAttack" => ("snCheckPoint", &["timeCheckPanel"]),
         "CheckpointMaxSpeed" => ("snCheckPoint", &["chSpeedPanel", "okSpeedPanel"]),
+        "ItemAttack" => ("snItemAttackGame", &[]),
         "ItemAttackCheckPoint" => ("snItemAttackGame", &["timeCheckPanel"]),
         _ => ("", &[]),
     };
-    if !panels.is_empty() {
+    if !stage.is_empty() {
         let mut root = document(client, &format!("stage_/{stage}/mq_window@zz.bml"))?;
+        if stage == "snItemAttackGame" {
+            attack_hints(client, &mut root, &mut windows)?;
+        }
         for name in panels {
             let mut panel = named(&mut root, name)?.take();
             // Localized scenario boards live in the locale archive, outside
@@ -105,7 +144,7 @@ impl Panels {
             let Some(name) = row_attr(row, "name") else {
                 continue;
             };
-            if name == "storyGoal" {
+            if matches!(name, "storyGoal" | "storyRocketText" | "storyBoosterText") {
                 let text = row_attr(row, "text").unwrap_or_default().to_owned();
                 let face = row_attr(row, "textRender").unwrap_or("outline");
                 let (font, metrics) = [face, "outline"]
@@ -152,6 +191,12 @@ impl Panels {
                 self.values.insert((id, attr), value);
             }
         };
+        if let Some(items) = &r.items {
+            for (item, panel) in ATTACK_HINTS {
+                let held = items.inventory.first().is_some_and(|name| name == item);
+                set(panel, "visible", (held && r.passed.is_none()).to_string());
+            }
+        }
         if let Some(limit) = r.limit_ms {
             let left = limit.saturating_sub(r.finish_ms.unwrap_or(now));
             let generation = mission.last_tick.map(|t| t.0);
@@ -244,6 +289,7 @@ fn story_p3563_pack_hud() -> Result<(), String> {
     use openkart_native_ui::host_tree::FlatTreeBuilder;
     let dir = std::env::var("OPENKART_P3563_DATA").map_err(|e| e.to_string())?;
     let (mut pack, _) = RacePack::discover(std::path::Path::new(&dir), Region::Cn, &mut |_| {})?;
+    let fonts = crate::host::hud::load_pack_fonts(pack.prepared.as_mut().unwrap(), true)?;
     for id in ["chapter2:3", "chapter_NewChina2:8"] {
         let mut mission = pack.story_mission(id)?;
         assert_eq!(mission.report.limit_ms, None);
@@ -254,7 +300,7 @@ fn story_p3563_pack_hud() -> Result<(), String> {
             builder.emit(&window, None);
         }
         let mut source = serde_json::json!({"nodes":builder.nodes});
-        let mut hud = Panels::bind(&mut source, &FontBank::default())?;
+        let mut hud = Panels::bind(&mut source, &fonts)?;
         for (now, red) in [(999, "false"), (1000, "true")] {
             hud.update(&mission, now);
             assert_eq!(hud.values[&(hud.nodes["storylefttimered"], "visible")], red);
@@ -268,6 +314,7 @@ fn story_p3563_pack_hud() -> Result<(), String> {
         ("chapter1:12", "timeCheckPanel"),
         ("chapter2:2", "chSpeedPanel"),
         ("chapter_fengshen:3", "timeCheckPanel"),
+        ("chapter_black1:20", "storyRocket"),
     ] {
         let mut mission = pack.story_mission(id)?;
         let mut builder = FlatTreeBuilder::new();
@@ -275,8 +322,55 @@ fn story_p3563_pack_hud() -> Result<(), String> {
             builder.emit(&window, None);
         }
         let mut source = serde_json::json!({"nodes":builder.nodes});
-        let mut hud = Panels::bind(&mut source, &FontBank::default())?;
+        let mut hud = Panels::bind(&mut source, &fonts)?;
         assert!(hud.nodes.contains_key(panel), "{id}");
+        if mission.report.kind.starts_with("ItemAttack") {
+            for (name, rocket, booster) in [
+                ("rocket", true, false),
+                ("", false, false),
+                ("booster", false, true),
+            ] {
+                let items = mission.report.items.get_or_insert_default();
+                items.inventory = (!name.is_empty())
+                    .then(|| name.into())
+                    .into_iter()
+                    .collect();
+                hud.update(&mission, 100);
+                for (panel, visible) in [("storyRocket", rocket), ("storyBooster", booster)] {
+                    assert_eq!(
+                        hud.values[&(hud.nodes[panel], "visible")],
+                        visible.to_string()
+                    );
+                }
+            }
+            let row = source["nodes"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|row| row_attr(row, "name") == Some("storyRocketText"))
+                .unwrap();
+            assert_eq!(row_attr(row, "autoWrap"), Some("true"));
+            assert_eq!(row_attr(row, "multiLine"), Some("true"));
+            assert_eq!(row_attr(row, "windowSize"), Some("230 56"));
+            let long = "按住道具键瞄准前方目标，松开按键发射，命中后继续前进。";
+            for attr in row["attrs"].as_array_mut().unwrap() {
+                if attr[0] == "text" {
+                    attr[1] = long.into();
+                }
+            }
+            let mut single = serde_json::json!({"nodes":[row]});
+            Panels::bind(&mut single, &fonts)?;
+            let label = &single["nodes"][0]["meta"];
+            let lines = openkart_native_ui::tree_paint::wrapped_text(
+                label["displayText"].as_str().unwrap(),
+                230.,
+                false,
+                |s| label["font"]["advances"][s].as_f64().unwrap(),
+            );
+            assert!(lines.len() > 1);
+            assert_eq!(lines.concat(), long);
+            assert!(lines.len() as u64 * label["font"]["height"].as_u64().unwrap() <= 56);
+        }
         assert_eq!(
             mission.hide_minimap,
             matches!(
