@@ -15,7 +15,7 @@ pub use crate::story::items::{
 use openkart_simulation::race_driver::ItemReaction;
 
 /// Simulation version for item agreement and recording admission.
-pub const VERSION_TAG: &str = "+items-v3-";
+pub const VERSION_TAG: &str = "+items-v4-";
 
 pub(super) struct Source {
     pub rider: crate::story::items::Rider,
