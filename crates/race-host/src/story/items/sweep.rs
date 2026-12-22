@@ -2093,3 +2093,91 @@ fn flies_arm_the_receivers_timer_after_defenses() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn magnet_recipient_gets_one_reward_per_attack() -> Result<(), String> {
+    use Item::*;
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    let mut client = Client::open_with_region(data.as_ref(), Region::Cn)?;
+    for team in [false, true] {
+        for (sender, item) in [(799, SuperMagnet), (1, Magnet)] {
+            let mut cars = [racer(0, 10.), racer(1, 0.), racer(2, 15.)];
+            if team {
+                cars[0].team = Some(1);
+                cars[1].team = Some(2);
+                cars[2] = racer(2, 5.);
+                cars[2].team = Some(2);
+            }
+            let bank = RaceItems::field_for_grid(
+                &mut client,
+                "village_R01",
+                vec![1432, sender, 1432],
+                &[cars[1].pos],
+                team,
+                Purpose::Grid,
+            )?;
+            let rules = &bank.rules;
+            let seed = (1..10000)
+                .find(|&seed| {
+                    let mut rng = seed;
+                    rules.draws.choose(&mut rng, &cars, &cars[1]).0 == "magnet"
+                })
+                .ok_or("missing magnet draw")?;
+            let mut state = ItemState::new(3, 1, seed);
+            state.tick(rules, &cars, 0, 0, 0, fixed_destination)?;
+            assert_eq!(state.cars[1].slot, Some(item));
+            cars[1].pressed = true;
+            state.tick(rules, &cars, 16, 1, 0, fixed_destination)?;
+            cars[1].pressed = false;
+            assert_eq!(state.cars[1].slot, None);
+            assert_eq!(state.cars[0].slot, Some(Siren));
+            assert_eq!(state.cars[2].slot, None);
+            let def = &rules.defs[item.name()];
+            let set = 1 + def.use_ms.div_ceil(16);
+            state.tick(rules, &cars, set * 16, set.into(), 0, fixed_destination)?;
+            assert_eq!(state.awards, 1);
+            if item == Magnet {
+                continue;
+            }
+            let step = set + def.life("set").div_ceil(16);
+            // Spending the siren before impact cannot qualify the same attack again.
+            let mut spent = state.clone();
+            cars[0].pressed = true;
+            spent.tick(
+                rules,
+                &cars,
+                (set + 1) * 16,
+                (set + 1).into(),
+                0,
+                fixed_destination,
+            )?;
+            cars[0].pressed = false;
+            assert_eq!(spent.cars[0].slot, None);
+            spent.tick(rules, &cars, step * 16, step.into(), 0, fixed_destination)?;
+            assert_eq!(spent.cars[0].slot, None);
+            assert_eq!(spent.awards, 1);
+
+            for shield in [false, true] {
+                let mut hit = state.clone();
+                if shield {
+                    hit.cars[0].shield_until = u64::from(step) + 1;
+                }
+                hit.tick(rules, &cars, step * 16, step.into(), 0, fixed_destination)?;
+                assert_eq!(
+                    hit.events[0].outcome,
+                    if shield {
+                        Outcome::Blocked
+                    } else {
+                        Outcome::Hit
+                    }
+                );
+                assert_eq!(hit.cars[0].shield_until, 0);
+                assert_eq!(hit.awards, 1);
+                assert_eq!(hit.cars[0].names().collect::<Vec<_>>(), ["siren"]);
+                assert_eq!(hit.cars[2].slot, None);
+            }
+        }
+    }
+    Ok(())
+}
