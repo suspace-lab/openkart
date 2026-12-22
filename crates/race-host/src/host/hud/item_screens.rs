@@ -58,7 +58,7 @@ impl ItemScreens {
             }
         }
     }
-    pub(crate) fn observe(&mut self, items: &mut ItemMedia, obs: &FrameObservation) {
+    pub(crate) fn observe(&mut self, items: &ItemMedia, obs: &FrameObservation) {
         let view = &items.view;
         if items.spectator || obs.finished || obs.reset_kart_action {
             self.reset();
@@ -68,9 +68,7 @@ impl ItemScreens {
             self.reset();
         }
         self.now = view.now;
-        if items.opening_slot && self.opening.observe(obs) {
-            items.cues.push("opening-slot".into());
-        }
+        self.opening.elapsed = items.opening_elapsed(obs);
         self.active = view.cloud_screen(items.focus);
         self.talisman = view.talismans.get(items.focus).copied().flatten();
     }

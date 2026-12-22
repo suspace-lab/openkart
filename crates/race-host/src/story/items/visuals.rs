@@ -532,6 +532,33 @@ fn water_repaint_follows_caster_across_overlapping_throws() -> Result<(), String
         }
         assert_eq!(m.water_textures.len(), 10);
         assert!(m.water_textures.contains("w-boom"));
+        // The normal trapped bubble and escape shield share no textures
+        // with the repaint list. Verify against the actual scene bindings.
+        for key in [
+            "waterBomb",
+            "waterBomb-set",
+            "waterBomb-hit",
+            "waterBomb-escape",
+            "waterBomb-escape:1",
+        ] {
+            let file = c.find_exact(&m.models[key])?.ok_or("missing water model")?;
+            let raw = openkart_race_engine::resources::ResourceAsset::new("track", &file.bytes)
+                .and_then(|asset| asset.scene_requirements())
+                .map_err(|e| e.to_string())?;
+            let scene: serde_json::Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+            let names: Vec<_> = scene["textures"]
+                .as_array()
+                .ok_or("missing textures")?
+                .iter()
+                .filter_map(|t| t["name"].as_str())
+                .collect();
+            assert!(!names.is_empty(), "{key}");
+            assert_eq!(
+                names.iter().any(|n| m.water_textures.contains(*n)),
+                matches!(key, "waterBomb" | "waterBomb-set"),
+                "{key}"
+            );
+        }
         for (key, phase) in [("waterBomb", "use"), ("waterBomb-set", "set")] {
             m.view.active = (0..2)
                 .map(|owner| game::Visible {

@@ -1670,7 +1670,11 @@ impl Desktop {
             )?;
         }
         if let Some(race) = &mut self.race {
-            let mut field = race.feed.as_mut().and_then(|f| f.items.as_mut());
+            let mut field = race.feed.as_mut().and_then(|feed| {
+                let items = feed.items.as_mut()?;
+                feed.opening_cue.observe(items, &session.last);
+                Some(items)
+            });
             if let Some(items) = field.as_deref_mut() {
                 world.legacy()?.update_items(
                     &mut session.engine,

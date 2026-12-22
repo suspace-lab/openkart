@@ -25,7 +25,30 @@ pub trait RaceFeed: Send + Sync {
     fn poll(&mut self) -> Result<Option<FieldUpdate>, String>;
 }
 
+// One subscription follows one admitted race. Reconnecting the transport
+// or replacing the display bank must not re-arm its opening sound.
+#[derive(Default)]
+pub(crate) struct OpeningCue {
+    consumed: bool,
+}
+
+impl OpeningCue {
+    pub(crate) fn observe(
+        &mut self,
+        items: &mut crate::story::items::ItemMedia,
+        obs: &FrameObservation,
+    ) {
+        if !self.consumed && items.opening_elapsed(obs).is_some() {
+            self.consumed = true;
+            if obs.countdown_step == 2 {
+                items.cues.push("opening-slot".into());
+            }
+        }
+    }
+}
+
 pub(crate) struct Subscription {
+    pub opening_cue: OpeningCue,
     source: Box<dyn RaceFeed>,
     track: String,
     selection: crate::match_rules::MatchRules,
@@ -71,6 +94,7 @@ impl Race {
             "spectator"
         };
         self.feed = Some(Subscription {
+            opening_cue: OpeningCue::default(),
             track: self.ids[0].clone(),
             selection: crate::match_rules::MatchRules::solo(self),
             admitted: None,

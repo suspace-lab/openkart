@@ -10,7 +10,6 @@ const SIDE: f64 = 128.;
 #[derive(Default)]
 pub(super) struct Opening {
     panel: Option<(u32, f64)>,
-    started: Option<(u32, u32)>,
     pub(super) elapsed: Option<f64>,
 }
 
@@ -49,21 +48,21 @@ impl Opening {
             let _ = r.remove_view(view);
         }
     }
+}
 
-    // Sample the scheduled race clock so repeated and late baselines cannot
-    // restart the animation. Only the first number can trigger the sound.
-    pub(super) fn observe(&mut self, obs: &FrameObservation) -> bool {
-        self.elapsed = None;
-        let Some(at) = obs.countdown_start_ms else {
-            return false;
-        };
-        if obs.phase != 1 || obs.countdown_step < 2 || obs.slots[0] < 0. || obs.time_ms < at {
-            return false;
-        }
-        let elapsed = obs.time_ms - at;
-        self.elapsed = Some(elapsed);
-        let key = (obs.revision.generation, at as u32);
-        self.started.replace(key) != Some(key) && obs.countdown_step == 2
+impl ItemMedia {
+    // A rebuilt panel resumes at the scheduled race time.
+    pub(crate) fn opening_elapsed(&self, obs: &FrameObservation) -> Option<f64> {
+        let at = obs.countdown_start_ms?;
+        (self.opening_slot
+            && !self.spectator
+            && !obs.finished
+            && !obs.reset_kart_action
+            && obs.phase == 1
+            && obs.countdown_step >= 2
+            && obs.slots[0] >= 0.
+            && obs.time_ms >= at)
+            .then_some(obs.time_ms - at)
     }
 }
 
@@ -121,6 +120,7 @@ impl ItemScreens {
 
 #[test]
 fn opening_slot_requires_visible_grant_and_uses_the_countdown_clock() {
+    let mut cue = crate::session::feed::OpeningCue::default();
     let mut media = ItemMedia::default();
     let mut screens = ItemScreens::default();
     let mut obs = FrameObservation {
@@ -131,28 +131,64 @@ fn opening_slot_requires_visible_grant_and_uses_the_countdown_clock() {
         ..Default::default()
     };
     media.opening_slot = true;
-    screens.observe(&mut media, &obs);
+    cue.observe(&mut media, &obs);
+    screens.observe(&media, &obs);
     assert!(screens.opening.elapsed.is_none());
     obs.slots[0] = 8.;
     media.spectator = true;
-    screens.observe(&mut media, &obs);
+    cue.observe(&mut media, &obs);
+    screens.observe(&media, &obs);
     assert!(screens.opening.elapsed.is_none());
     media.spectator = false;
     media.opening_slot = false;
-    screens.observe(&mut media, &obs);
+    cue.observe(&mut media, &obs);
+    screens.observe(&media, &obs);
     assert!(media.cues.is_empty());
     media.opening_slot = true;
-    screens.observe(&mut media, &obs);
-    screens.observe(&mut media, &obs);
+    cue.observe(&mut media, &obs);
+    screens.observe(&media, &obs);
+    cue.observe(&mut media, &obs);
+    screens.observe(&media, &obs);
     assert_eq!(screens.opening.elapsed, Some(320.));
     assert_eq!(media.cues, ["opening-slot"]);
     obs.countdown_step = 3;
     obs.time_ms = 3150.;
     let mut late = ItemScreens::default();
-    late.observe(&mut media, &obs);
+    let mut rejoined = crate::session::feed::OpeningCue::default();
+    rejoined.observe(&mut media, &obs);
+    late.observe(&media, &obs);
     assert_eq!(late.opening.elapsed, Some(1150.));
     assert_eq!(media.cues.len(), 1);
     obs.phase = 2;
-    screens.observe(&mut media, &obs);
+    cue.observe(&mut media, &obs);
+    screens.observe(&media, &obs);
     assert!(screens.opening.elapsed.is_none());
+}
+
+#[test]
+fn opening_sound_survives_screen_and_media_rebuild() {
+    let mut obs = FrameObservation {
+        phase: 1,
+        countdown_step: 2,
+        countdown_start_ms: Some(2000.),
+        ..Default::default()
+    };
+    obs.slots[0] = 8.;
+    // Each new subscription can hear the same grant on an identical clock.
+    for _race in 0..2 {
+        let mut cue = crate::session::feed::OpeningCue::default();
+        // Repeated baseline, then a later baseline within the first number.
+        for (step, count) in [(18, 1), (18, 0), (23, 0)] {
+            obs.revision.simulation = step;
+            obs.time_ms = 2000. + f64::from(step) * 16.;
+            let mut media = ItemMedia::default();
+            media.opening_slot = true;
+            let mut screens = ItemScreens::default();
+            cue.observe(&mut media, &obs);
+            screens.observe(&media, &obs);
+            assert_eq!(screens.opening.elapsed, Some(obs.time_ms - 2000.));
+            assert_eq!(media.cues.len(), count);
+            obs.revision.generation += 1;
+        }
+    }
 }
