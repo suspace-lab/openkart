@@ -44,6 +44,8 @@ pub enum ItemReaction {
         ufo: bool,
     },
     ClearUfo,
+    /// None removes only the secondary EMP slowdown.
+    LockdownDrag(Option<u32>),
     Reverse {
         until: u32,
         longitudinal: bool,
@@ -69,6 +71,7 @@ pub enum ItemReaction {
         spin: bool,
         escape: Option<WaterEscape>,
         after_boost_ms: Option<u32>,
+        more_only: bool,
     },
     /// End an existing talisman hit on the EscapeAffect clock.
     EscapeTalisman {
@@ -91,10 +94,17 @@ struct Hit {
     after_boost_ms: Option<u32>,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum DragSource {
+    Generic,
+    Ufo,
+    Lockdown,
+}
+
 #[derive(Clone, Default)]
 pub(super) struct Reactions {
     hit: Option<Hit>,
-    drag: Vec<(u32, bool)>,
+    drag: Vec<(u32, DragSource)>,
     reverse_until: [u32; 2],
     shrink_until: Option<u32>,
     recovery: Recovery,
@@ -165,7 +175,7 @@ impl<K: Kernel> DriverKernel<'_, K> {
             ItemReaction::Shrink { until } => {
                 // Snowman owns its own drag factor, independent of UFO removal
                 // and of the visual scale deadline shared by repeated hits.
-                self.add_drag(until, false)?;
+                self.add_drag(until, DragSource::Generic)?;
                 self.local_item_body_scale(0.5, false)?;
                 let deadline = &mut self.local_item_effects.reactions.shrink_until;
                 *deadline = Some(until.max(deadline.unwrap_or_default()));
@@ -188,11 +198,26 @@ impl<K: Kernel> DriverKernel<'_, K> {
                 Ok(None)
             }
             ItemReaction::ClearUfo => {
-                self.retain_drag(|_, ufo| !ufo)?;
+                self.retain_drag(|_, source| source != DragSource::Ufo)?;
                 Ok(None)
             }
             ItemReaction::Drag { until, ufo } => {
-                self.add_drag(until, ufo)?;
+                self.add_drag(
+                    until,
+                    if ufo {
+                        DragSource::Ufo
+                    } else {
+                        DragSource::Generic
+                    },
+                )?;
+                Ok(None)
+            }
+            ItemReaction::LockdownDrag(until) => {
+                if let Some(end) = until {
+                    self.add_drag(end, DragSource::Lockdown)?;
+                } else {
+                    self.retain_drag(|_, source| source != DragSource::Lockdown)?;
+                }
                 Ok(None)
             }
             ItemReaction::Hit {
@@ -202,10 +227,20 @@ impl<K: Kernel> DriverKernel<'_, K> {
                 spin,
                 escape,
                 after_boost_ms,
+                more_only,
             } => {
                 if life_ms == 0 || self.item_contact_state()? != (true, false) {
                     return Ok(None);
                 }
+                let after_boost_ms = if more_only
+                    && !self
+                        .kernel
+                        .physics(|p| Ok(p.values()[super::EXTENDED_RECOVERY] == 2.))?
+                {
+                    None
+                } else {
+                    after_boost_ms
+                };
                 let anchor = self.kart_anchor(!spin)?;
                 let hit = Hit {
                     at,
@@ -262,22 +297,22 @@ impl<K: Kernel> DriverKernel<'_, K> {
         self.put(kart_word::EXTRA, &[0.; 3])
     }
 
-    fn add_drag(&mut self, until: u32, ufo: bool) -> Result<()> {
+    fn add_drag(&mut self, until: u32, source: DragSource) -> Result<()> {
         let word = RuntimeField::LiveDragFactor.word();
         let value = crate::f(self.values(word, 1)?[0] * 4.);
         if !value.is_finite() {
             return Err("Invalid item drag factor");
         }
         self.put(word, &[value])?;
-        self.local_item_effects.reactions.drag.push((until, ufo));
+        self.local_item_effects.reactions.drag.push((until, source));
         Ok(())
     }
 
-    fn retain_drag(&mut self, keep: impl Fn(u32, bool) -> bool) -> Result<()> {
+    fn retain_drag(&mut self, keep: impl Fn(u32, DragSource) -> bool) -> Result<()> {
         let state = &mut self.driver.local_item_effects.reactions;
         if !state.drag.is_empty() {
             let previous = state.drag.len();
-            state.drag.retain(|&(until, ufo)| keep(until, ufo));
+            state.drag.retain(|&(until, source)| keep(until, source));
             let expired = previous - state.drag.len();
             if expired > 0 {
                 // Remove only our factors. Other gameplay may change drag while active.

@@ -228,6 +228,10 @@ impl ScenarioFleet {
                 let mut actors = access.phase(&self.actors)?;
                 let a = actors.get_mut(actor?).ok_or("Foreign scenario actor")?;
                 let item = item?;
+                if item == 104 {
+                    a.item_factors
+                        .retain(|(key, _)| !key.starts_with("drag104:"));
+                }
                 if [3, 26].contains(&item) {
                     a.slow_until = 0;
                     let prefix = format!("ufo{item}:");

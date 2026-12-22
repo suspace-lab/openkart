@@ -36,7 +36,7 @@ pub(super) fn standings(
         }
         scored[i] = true;
         let team = scores.iter_mut().find(|s| s.team_id == ids[i]).unwrap();
-        team.points += [10, 8, 6, 5, 4, 3, 2, 1][rank];
+        team.points += crate::match_rules::TEAM_POINTS[rank];
         team.best_rank = team.best_rank.or(f.rank);
     }
     scores.sort_by_key(|s| {

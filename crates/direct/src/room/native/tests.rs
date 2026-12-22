@@ -1,6 +1,17 @@
 use super::*;
 
 #[test]
+fn finish_count_follows_accepted_steps_until_the_room_deadline() {
+    assert_eq!(finish_count_second(20, 20), None);
+    assert_eq!(finish_count_second(21, 20), Some(0));
+    assert_eq!(finish_count_second(83, 20), Some(0));
+    assert_eq!(finish_count_second(84, 20), Some(1));
+    assert_eq!(finish_count_second(620, 20), Some(9));
+    assert_eq!(finish_count_second(621, 20), None);
+    assert_eq!(finish_count_second(0, u32::MAX), None);
+}
+
+#[test]
 fn shared_rider_defaults_and_recording_round_trip() -> Outcome<()> {
     for spec in ["{}", r#"{"rider":{}}"#, r#"{"rider":{"balloonId":1}}"#] {
         let rules: Rules = serde_json::from_str(spec)?;
@@ -18,6 +29,19 @@ fn shared_rider_defaults_and_recording_round_trip() -> Outcome<()> {
         restored.equipment().unwrap().goggle_id,
         Some(EquipmentItem::Id(251))
     );
+    let pet: Rules = serde_json::from_str(r#"{"rider":{"petId":87}}"#)?;
+    let restored: Rules = serde_json::from_slice(&serde_json::to_vec(&pet)?)?;
+    assert_eq!(
+        restored.equipment().unwrap().pet_id,
+        Some(EquipmentItem::Id(87))
+    );
+    for spec in [
+        r#"{"rider":{"petId":65536}}"#,
+        r#"{"rider":{"petId":"file"}}"#,
+        r#"{"rider":{"kartItemId":19}}"#,
+    ] {
+        assert!(serde_json::from_str::<Rules>(spec).is_err());
+    }
     assert_eq!(equipment.head_band_id, Some(EquipmentItem::Id(55)));
     assert_eq!(equipment.balloon_id, Some(EquipmentItem::Id(1)));
     assert!(serde_json::from_str::<Rules>(r#"{"rider":{"profile":"player.json"}}"#).is_err());
@@ -60,6 +84,34 @@ fn shared_rider_changes_authoritative_pickup_and_admission() -> Outcome<()> {
         }
         assert_eq!(g.items().unwrap().cars[1].slot, Some(expected));
     }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn room_pet_agrees_across_peers_and_rejects_other_loadouts() -> Outcome<()> {
+    let data = std::env::var("OPENKART_TEST_P3563_DATA")?;
+    let start =
+        |rules: &Rules| prepare(rules, &data, "desert_I01", 2, RaceId(42)).map(|(_, grid)| grid);
+    let rules: Rules = serde_json::from_str(r#"{"items":{"seed":938},"rider":{"petId":87}}"#)?;
+    let host = start(&rules)?;
+    let peer = start(&serde_json::from_slice(&serde_json::to_vec(&rules)?)?)?;
+    let agreement = Agreement::from(host.manifest());
+    agreement.check(peer.manifest())?;
+    for id in [None, Some(110)] {
+        let mut different = rules.clone();
+        different.rider.as_mut().unwrap().pet_id = id;
+        assert!(agreement.check(start(&different)?.manifest()).is_err());
+    }
+    // The rider selection must also agree before any item digest exists.
+    let mut plain = rules.clone();
+    plain.items = None;
+    let selected = Agreement::from(start(&plain)?.manifest());
+    plain.rider.as_mut().unwrap().pet_id = Some(110);
+    assert!(selected.check(start(&plain)?.manifest()).is_err());
+    let mut invalid = rules;
+    invalid.rider.as_mut().unwrap().pet_id = Some(u16::MAX);
+    assert!(start(&invalid).is_err());
     Ok(())
 }
 
@@ -199,6 +251,26 @@ fn presentation_keeps_only_the_latest_frame_but_never_a_predicted_result() -> Ou
     assert!(sink.baseline(&snap, 2).is_err());
     snap.frames[0] = frame;
     sink.baseline(&snap, 2)?;
+    assert_eq!(
+        sink.accepted.as_ref().unwrap().status.finish_count_second,
+        None
+    );
+    snap.world = Some(World {
+        ranked: vec![Event {
+            id: 1,
+            step: 4,
+            slot: 0,
+            gate: 0,
+            lap: 1,
+            time_ms: 80.,
+            rank: 1,
+        }],
+        teams: None,
+        scores: vec![],
+        items: None,
+        contacts: vec![],
+    });
+    sink.baseline(&snap, 2)?;
     sink.flush()?;
     let mut predicted = frame;
     predicted.position = [1., 2., 3.];
@@ -211,6 +283,7 @@ fn presentation_keeps_only_the_latest_frame_but_never_a_predicted_result() -> Ou
     sink.forecast(2, 13, &[predicted]);
     sink.flush()?;
     let shown = client.poll()?.unwrap();
+    assert_eq!(shown.status.finish_count_second, Some(0));
     assert_eq!(shown.frames[0], frame);
     assert_eq!(shown.frames[1].position, predicted.position);
     assert_eq!(shown.frames[1].time_ms, frame.time_ms);
@@ -247,13 +320,13 @@ fn native_client_and_automatic_driver_agree_through_team_settlement() -> Outcome
     check_room(
         "desert_I01",
         Some(Rules {
+            rider: Some(serde_json::from_str(r#"{"petId":87}"#)?),
             contact: true,
             teams: Some(vec![1, 2]),
             items: Some(ItemRules {
                 seed: 1459, // A water fly when chasing the leader.
                 boxes: vec![[535.3, 30.2, -638.59]],
             }),
-            ..Rules::default()
         }),
     )
 }
@@ -430,8 +503,7 @@ fn check_room(track: &'static str, rules: Option<Rules>) -> Outcome<()> {
         bot.join().unwrap()?;
         server.join().unwrap()?;
         assert_eq!(one.manifest(), spectator.manifest());
-        record::verify(root.join("race.okr").to_str().unwrap(), &data)?;
-        return Ok(());
+        return record::verify(root.join("race.okr").to_str().unwrap(), &data);
     }
     let mut two = join("2")?;
     two.drive(1)?;

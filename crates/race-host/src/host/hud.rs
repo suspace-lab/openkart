@@ -127,6 +127,7 @@ struct UiHud {
 }
 
 pub(crate) struct VehicleDashboard<'a> {
+    pub animal_icon: Option<u16>,
     pub story: Option<&'a crate::story::Mission>,
     pub opening_tunes: &'a [u16],
     pub path: Option<&'a str>,
@@ -165,7 +166,7 @@ pub(crate) struct ParticipantProgress {
     primary_slot: usize,
     pub(crate) scanned: Vec<Vec<f64>>,
     rows: Vec<ProgressRow>,
-    markers: Vec<MarkerPose>,
+    markers: Vec<Option<MarkerPose>>,
 }
 
 #[derive(Clone, Copy)]
@@ -192,18 +193,18 @@ impl ParticipantProgress {
             out: false,
         });
     }
-    pub(crate) fn driver(&mut self, f: &crate::RolloutFrame) {
+    pub(crate) fn driver(&mut self, f: &crate::RolloutFrame, hidden: bool) {
         self.rows.push(ProgressRow {
             distance: f.continuous_distance,
             finish: f.finish_ms,
             out: f.phase == 4 && f.finish_ms.is_none(),
         });
-        self.markers.push(MarkerPose {
+        self.markers.push((!hidden).then_some(MarkerPose {
             position: f.position,
             right: f.right,
             forward: f.forward,
             up: f.up,
-        });
+        }));
     }
 
     fn standings(&self, local: ProgressRow) -> Vec<(ProgressRow, u32)> {
@@ -803,6 +804,8 @@ pub(crate) use item_screens::ItemScreens;
 pub(crate) use scene::InsetPanel;
 mod ui;
 use scene::{load_boost_hud, load_minimap_hud};
+#[cfg(test)]
+pub(crate) use ui::load_pack_fonts;
 use ui::load_ui_hud;
 
 #[cfg(test)]
@@ -863,7 +866,8 @@ fn projected_standings_preserve_grid_ties_replay_priority_and_verified_results()
     };
     let mut mixed = ParticipantProgress::new(0, 2);
     mixed.replay(0., None);
-    mixed.driver(&crate::RolloutFrame::default());
+    mixed.driver(&crate::RolloutFrame::default(), true);
+    assert!(mixed.markers[0].is_none());
     assert_eq!(
         mixed
             .standings(local)
@@ -883,8 +887,8 @@ fn projected_standings_preserve_grid_ties_replay_priority_and_verified_results()
     );
     assert_eq!(mixed.receipt.unwrap()[..2], [Some(2), Some(1)]);
     let mut finish = ParticipantProgress::new(1, 2);
-    finish.driver(&crate::RolloutFrame::default());
-    finish.driver(&crate::RolloutFrame::default());
+    finish.driver(&crate::RolloutFrame::default(), false);
+    finish.driver(&crate::RolloutFrame::default(), false);
     assert_eq!(finish.standings(local)[0].1, 2);
     let mut receipt = [None; 8];
     receipt[..3].copy_from_slice(&[Some(2), None, Some(1)]);

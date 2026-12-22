@@ -54,7 +54,13 @@ const POLICY: Policy = Policy {
     ahead: 20,
     hold_steps: 3,
 };
-const TICK: Duration = Duration::from_millis(16);
+const TICK: Duration = Duration::from_millis(openkart_race_host::TICK_MS as u64);
+const LIMITS: Limits = Limits {
+    loading_steps: 7500,
+    first_finish_steps: Some(12_000),
+    grace_steps: 250,
+    finish_steps: 600,
+};
 #[derive(Serialize, Deserialize)]
 struct Invite {
     race: u64,
@@ -104,6 +110,8 @@ struct Rider {
     goggle_id: Option<u16>,
     head_band_id: Option<u16>,
     balloon_id: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pet_id: Option<u16>,
 }
 
 impl Rules {
@@ -130,13 +138,17 @@ impl Rules {
 
     pub fn equipment(&self) -> Option<RaceEquipmentSelection> {
         let rider = self.rider.as_ref()?;
-        (rider.goggle_id.is_some() || rider.head_band_id.is_some() || rider.balloon_id.is_some())
-            .then(|| RaceEquipmentSelection {
-                goggle_id: rider.goggle_id.map(EquipmentItem::Id),
-                head_band_id: rider.head_band_id.map(EquipmentItem::Id),
-                balloon_id: rider.balloon_id.map(EquipmentItem::Id),
-                ..Default::default()
-            })
+        (rider.goggle_id.is_some()
+            || rider.head_band_id.is_some()
+            || rider.balloon_id.is_some()
+            || rider.pet_id.is_some())
+        .then(|| RaceEquipmentSelection {
+            goggle_id: rider.goggle_id.map(EquipmentItem::Id),
+            head_band_id: rider.head_band_id.map(EquipmentItem::Id),
+            balloon_id: rider.balloon_id.map(EquipmentItem::Id),
+            pet_id: rider.pet_id.map(EquipmentItem::Id),
+            ..Default::default()
+        })
     }
 }
 
@@ -200,16 +212,7 @@ fn configured(p: &mut PreparedRace, count: u8, race: RaceId, rules: &Rules) -> O
     if let Some(ids) = &rules.teams {
         roster = roster.with_teams(ids.clone())?;
     }
-    let mut a = p.authority(
-        roster,
-        POLICY,
-        Limits {
-            loading_steps: 7500,
-            first_finish_steps: Some(12_000),
-            grace_steps: 250,
-            finish_steps: 600,
-        },
-    )?;
+    let mut a = p.authority(roster, POLICY, LIMITS)?;
     if rules.contact {
         a.enable_car_contact()?;
     }
@@ -218,6 +221,10 @@ fn configured(p: &mut PreparedRace, count: u8, race: RaceId, rules: &Rules) -> O
     }
     Ok(a)
 }
+fn recording_capacity() -> usize {
+    (LIMITS.first_finish_steps.expect("bounded direct race") + LIMITS.finish_steps) as usize
+}
+
 fn runtime() -> Outcome<tokio::runtime::Runtime> {
     Ok(tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -427,9 +434,7 @@ fn serve(
     .save(&Path::new(dir).join("watch.json"))?;
     // A first finish on the last permitted step still opens the full
     // finish window. Avoid moving every seat's history on the same tick.
-    let capacity = m.limits.first_finish_steps.map_or(0, |limit| {
-        limit as usize + m.limits.finish_steps as usize + 1
-    });
+    let capacity = recording_capacity();
     let mut watch: Option<Link> = None;
     for e in m.roster.entries() {
         let seat = e.slot + 1;
@@ -530,7 +535,7 @@ fn serve(
                     ticket.saved()
                 }
             }
-            let now = lobby.elapsed().as_millis() as u64 / 16;
+            let now = (lobby.elapsed().as_millis() / TICK.as_millis()) as u64;
             if a.loading_timeout(now)? {
                 return Err("loading timeout".into());
             }
@@ -908,7 +913,8 @@ fn run_client(connection: native::Connection, mode: ClientMode) -> Outcome<()> {
             clock = Some(Instant::now());
         }
         if let Some(at) = clock {
-            let target = latest + l.ahead() + (at.elapsed().as_millis() / 16).min(32) as u32;
+            let target =
+                latest + l.ahead() + (at.elapsed().as_millis() / TICK.as_millis()).min(32) as u32;
             while !waiting && !retired && pred.steps() < target {
                 let t = pred.steps();
                 let x = if t == 0 {

@@ -6,10 +6,10 @@ use transport::Outcome;
 pub(super) fn manifest() -> Manifest {
     // Intentionally use different JSON key order than the canonical encoding.
     let rules = serde_json::from_value(json!({
-        "items": {"revision":3,"seed":0,"digest":vec![7;32]},
-        "contact":2,"teams":{"ids":[1,2],"revision":1},
+        "items": {"revision":3,"seed":0,"layout":vec![8;32],"digest":vec![7;32]},
+        "contact":2,"teams":{"ids":[1,2],"revision":1,"points":[10,8,6,5,4,3,2,1]},
         "policy":{"hold_steps":3,"ahead":20},"laps":1,"countdown_ms":3000,"tick_ms":16,
-        "source":{"legacy":{"balloon":"blue","head_band":null,"goggle":5,
+        "source":{"legacy":{"pet_id":87,"balloon":"blue","head_band":null,"goggle":5,
             "character_id":4,"kart_id":3,"character":"driver"}},
         "kart":"kart","era":"modern","speed":"standard","mode":"time-attack","physics":1
     }))
@@ -49,8 +49,8 @@ fn direct_rule_vector_and_admission_errors() -> Outcome<()> {
     assert_eq!(
         wire.rules_digest,
         [
-            178, 12, 130, 208, 198, 171, 1, 99, 88, 156, 155, 186, 96, 251, 220, 61, 28, 103, 86,
-            163, 67, 36, 214, 119, 40, 161, 113, 40, 254, 161, 240, 25
+            12, 118, 169, 46, 72, 159, 60, 188, 24, 228, 15, 50, 155, 188, 78, 15, 155, 131, 235,
+            106, 187, 247, 30, 101, 51, 207, 242, 67, 107, 47, 152, 166
         ]
     );
     let packet = encode(race, &wire)?;
@@ -74,9 +74,12 @@ fn direct_rule_vector_and_admission_errors() -> Outcome<()> {
         ("/tick_ms", json!(17)),
         ("/kart", json!("other")),
         ("/source/legacy/goggle", json!(6)),
+        ("/source/legacy/pet_id", json!(110)),
         ("/policy/hold_steps", json!(4)),
         ("/teams/ids", json!([2, 1])),
         ("/teams/revision", json!(2)),
+        ("/teams/points", json!([9, 8, 6, 5, 4, 3, 2, 1])),
+        ("/items/layout", json!(vec![9; 32])),
         ("/contact", json!(1)),
         ("/items/revision", json!(2)),
         ("/items/seed", json!(1)),

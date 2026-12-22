@@ -24,7 +24,7 @@ fn header() -> Header {
 }
 
 fn probe() -> NativeSession<DeliveryProbe> {
-    NativeSession::new(
+    let mut session = NativeSession::new(
         DeliveryProbe::default(),
         1,
         1,
@@ -34,7 +34,12 @@ fn probe() -> NativeSession<DeliveryProbe> {
         0,
         false,
         vec![],
-    )
+    );
+    session.input_binding = Some(Box::new(InputBinding {
+        resources: header().resources,
+        rules: header().rules,
+    }));
+    session
 }
 
 #[test]

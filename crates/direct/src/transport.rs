@@ -321,7 +321,10 @@ impl Link {
     }
 }
 fn lead(rtt: Duration) -> u32 {
-    (rtt.as_millis().div_ceil(16) + 2).clamp(4, 20) as u32
+    (rtt.as_millis()
+        .div_ceil(u128::from(openkart_race_host::TICK_MS))
+        + 2)
+    .clamp(4, 20) as u32
 }
 #[test]
 fn rotation_and_limits() {

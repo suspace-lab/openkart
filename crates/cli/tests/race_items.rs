@@ -8,6 +8,7 @@ use support::TempDir;
 
 enum Scenario {
     Solo,
+    UfoBonus,
     MirrorOff,
     Team,
     Lock,
@@ -33,6 +34,10 @@ fn capture(
     }
     let mut command = Command::new(env!("CARGO_BIN_EXE_openkart"));
     let mission = match scenario {
+        Scenario::UfoBonus => {
+            command.args(["--character", "taki"]);
+            "Castle_Episode1:5:0"
+        }
         Scenario::Team => {
             command.env("OPENKART_CAPTURE_TEAM_MASK", "4");
             "chapter_olympos:5:0"
@@ -78,6 +83,26 @@ fn capture(
 fn submission(log: &str, tick: u32) -> &str {
     let prefix = format!("capture race vehicle tick={tick} ");
     log.lines().find(|line| line.starts_with(&prefix)).unwrap()
+}
+
+#[test]
+#[ignore = "requires a desktop GPU and OPENKART_TEST_P3563_DATA"]
+fn ufo_coin_expires_before_drag() {
+    let log = capture(
+        "480:1:Ufo",
+        650,
+        "",
+        "437",
+        "597:598",
+        ["", ""],
+        Scenario::UfoBonus,
+    );
+    assert!(log.contains("owner=1 target=0 item=Ufo outcome=Hit"));
+    let coin = rendered(submission(&log, 597), "ufo-bonus");
+    assert_eq!(coin.len(), 1);
+    let later = submission(&log, 650);
+    assert!(!later.contains("\"item\":\"ufo-bonus\""));
+    rendered(later, "ufo-bonus:1");
 }
 
 fn rendered(log: &str, name: &str) -> Vec<Value> {
@@ -258,9 +283,12 @@ fn banana_replaces_gaze_and_coexists_with_rear_view() {
 #[test]
 #[ignore = "requires a desktop GPU and OPENKART_TEST_P3563_DATA"]
 fn all_three_panels_sample_one_main_world() {
+    // Let the local kart overtake the teammate slowed by the UFO so
+    // the rear view has a subject while both cut-ins are still active.
+    let overtaken = 650;
     let run = capture(
         "450:2:Ufo,460:0:WaterBomb",
-        565,
+        overtaken,
         "461:463",
         "437",
         "511:513,523:529",
@@ -268,7 +296,8 @@ fn all_three_panels_sample_one_main_world() {
         Scenario::Team,
     );
     assert!(run.contains("owner=2 target=4 item=Ufo outcome=Cast"));
-    let frame = presentation(&run, 565);
+    assert!(run.contains("owner=2 target=4 item=Ufo outcome=Hit"));
+    let frame = presentation(&run, overtaken);
     assert_eq!(frame["insetWorldPasses"], 3);
     let insets = &frame["insets"];
     assert_eq!(insets["subjects"][1], 4);

@@ -133,7 +133,7 @@ fn decode_record(bytes: &[u8]) -> Outcome<Recording> {
     }
     let record: Recording = serde_json::from_slice(body)?;
     if record.steps.len() != record.result.steps as usize
-        || !(1..=12_600).contains(&record.steps.len())
+        || !(1..=recording_capacity()).contains(&record.steps.len())
     {
         return Err("unsupported or incomplete recording".into());
     }

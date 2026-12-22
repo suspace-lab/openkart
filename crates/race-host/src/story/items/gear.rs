@@ -20,6 +20,27 @@ fn lens(previous: Goggles, trans: Option<&str>, time: Option<&str>) -> Goggles {
     }
 }
 
+// Both the story driver and the shared direct roster use the selected kart.
+// A negative conversion probability does not remove the item's artwork.
+#[cfg(feature = "desktop")]
+pub(super) fn animal_icon(c: &mut Client<'_>, kart: u16) -> Result<Option<u16>, String> {
+    let region = c.region().to_ascii_lowercase();
+    for suffix in [format!("@{region}"), String::new()] {
+        let path = format!("item/slot/animalBooster{suffix}.bml");
+        let Some(file) = c.find_exact(&path)? else {
+            continue;
+        };
+        let table = read_pack_document(&file.bytes)?;
+        let icon = rows(&table, "animalBooster")
+            .filter(|r| number(r, "kartId") == Some(kart.into()))
+            .find_map(|r| number(r, "iconId").and_then(|n| u16::try_from(n).ok()));
+        if icon.is_some() {
+            return Ok(icon);
+        }
+    }
+    Ok(None)
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Rider {
     pub character: Option<u16>,
@@ -40,6 +61,7 @@ impl Rider {
             character: id,
             gear: Accessories {
                 headband: 0,
+                pet_devil: None,
                 goggles: None,
                 lucci_ufo: chance("lucciUfo")?,
                 lucci_mine: chance("lucciMine")?,
@@ -50,6 +72,13 @@ impl Rider {
     }
     pub(crate) fn equip(&mut self, item: &EquipmentRow<'_>) -> Result<(), String> {
         match item.tag {
+            "pet" => {
+                self.gear.pet_devil = Some(match item.row.attr("devil") {
+                    None => 0,
+                    Some(raw) => probability(raw)
+                        .ok_or_else(|| format!("invalid pet defense for {}", item.id))?,
+                });
+            }
             "goggle" if item.id != 0 => {
                 self.gear.goggles = Some(lens(
                     Default::default(),
@@ -183,6 +212,21 @@ impl RaceItems {
 mod tests {
     use super::*;
 
+    #[cfg(feature = "desktop")]
+    #[test]
+    #[ignore = "requires OPENKART_TEST_P3563_DATA"]
+    fn animal_art_follows_kart_selection() -> Result<(), String> {
+        let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+        let mut c = Client::open_with_region(data.as_ref(), Region::Cn)?;
+        assert_eq!(animal_icon(&mut c, 243)?, Some(241));
+        assert_eq!(animal_icon(&mut c, 112)?, Some(266));
+        assert_eq!(animal_icon(&mut c, 0)?, None);
+        for path in ["item/slot/animal241.png", "item/slot/animald241.png"] {
+            assert!(c.find_exact(path)?.is_some());
+        }
+        Ok(())
+    }
+
     #[test]
     fn rider_model_absence_preserves_defenses_hits_and_digest() -> Result<(), String> {
         use crate::{
@@ -195,9 +239,11 @@ mod tests {
             row("character",&[("id","4"),("name","pilot"),("lucciUfo","25")]),
             row("headBand",&[("id","5"),("name","band"),("probability","50")]),
             row("balloon",&[("id","6"),("name","orb"),("prob","100"),("effect","1")]),
+            row("pet",&[("id","7"),("name","buddy")]),
         ]});
-        let local = json!({"children":[row("headBand",&[("id","5"),("probability","100")])]});
+        let local = json!({"children":[row("pet",&[("id","7"),("devil","85,100")]),row("headBand",&[("id","5"),("probability","100")])]});
         let selection = RaceEquipmentSelection {
+            pet_id: Some(EquipmentItem::Id(7)),
             head_band_id: Some(EquipmentItem::Id(5)),
             balloon_id: Some(EquipmentItem::Id(6)),
             ..Default::default()
@@ -208,6 +254,7 @@ mod tests {
                 Ok(models && path.starts_with("stuff/"))
             })?;
             assert_eq!(mounts.len(), if models { 2 } else { 0 });
+            assert_eq!(rider.gear.pet_devil, Some(85));
             assert_eq!(rider.gear.headband, 100);
             assert_eq!(rider.gear.lucci_ufo, 25);
             assert_eq!(rider.balloon, Some((100, 1)));
@@ -274,7 +321,11 @@ mod tests {
                 assert_eq!(hash, game.checksum(95)?);
                 outcomes.push((snapshot, hash));
             }
-            Ok((bank.item_digest(parameters)?, bank.rules.gear, outcomes))
+            Ok((
+                bank.item_digest(parameters, Default::default())?,
+                bank.rules.gear,
+                outcomes,
+            ))
         };
         assert_eq!(play(true)?, play(false)?);
         for (index, column) in [(1, 2), (2, 3)] {
@@ -306,6 +357,8 @@ mod tests {
             Some(crate::RaceEquipmentSelection {
                 goggle_id: Some(crate::EquipmentItem::Id(252)),
                 head_band_id: Some(crate::EquipmentItem::Id(55)),
+                kart_item_id: Some(19),
+                pet_id: Some(crate::EquipmentItem::Id(87)),
                 ..Default::default()
             }),
             None,
@@ -322,6 +375,7 @@ mod tests {
                 }),
                 headband: 100,
                 lucci_ufo: 100,
+                pet_devil: Some(100),
                 ..Default::default()
             }
         );

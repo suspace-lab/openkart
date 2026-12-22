@@ -121,6 +121,13 @@ impl Reactions {
             return ItemReaction::Observe;
         }
         let until = at.saturating_add(life_ms);
+        if name == "lockdownRocket" {
+            match phase {
+                "sub" => return ItemReaction::LockdownDrag(Some(until)),
+                "empSpecial" => return ItemReaction::LockdownDrag(None),
+                _ => {}
+            }
+        }
         if name == "talisman" && phase == "escape" {
             return ItemReaction::EscapeTalisman { until };
         }
@@ -152,14 +159,25 @@ impl Reactions {
             .and_then(|track| Some((track.scene?, track.node)));
         let id = slot_icon(name) as u32;
         let escape = WaterEscape::for_item(id).filter(|_| phase != "escape");
-        let recovery = phase == "hit" && openkart_rules::item_authority::allows_landing_boost(id);
+        let more_only =
+            phase == "hit" && openkart_rules::item_authority::requires_more_recovery(id);
+        let after_boost_ms = if more_only {
+            // Some variants have no separate recovery row. Zero keeps the
+            // landing window active without a separate animation deadline.
+            Some(self.after_boost_ms.unwrap_or(0))
+        } else if phase == "hit" && openkart_rules::item_authority::allows_landing_boost(id) {
+            self.after_boost_ms
+        } else {
+            None
+        };
         ItemReaction::Hit {
             at,
             life_ms,
             motion,
             spin,
             escape,
-            after_boost_ms: if recovery { self.after_boost_ms } else { None },
+            after_boost_ms,
+            more_only,
         }
     }
 
@@ -205,11 +223,15 @@ impl Reactions {
             let index = c.target - 1;
             let actor = others.get(index).ok_or("Unknown story item recipient")?;
             let op = match command {
+                ItemReaction::LockdownDrag(None) => {
+                    json!({"op":"clear-item","index":index,"item":slot_icon(&c.name) as u32})
+                }
                 ItemReaction::ClearUfo => json!({"op":"clear-item","index":index,"item":3}),
                 ItemReaction::ForceZone { life_ms, .. } => {
                     json!({"op":"force-zone","index":index,"life":life_ms,"at":now})
                 }
-                ItemReaction::Drag { .. }
+                ItemReaction::LockdownDrag(Some(_))
+                | ItemReaction::Drag { .. }
                 | ItemReaction::Shrink { .. }
                 | ItemReaction::Reverse { .. } => {
                     json!({"op":"item","index":index, "item":slot_icon(&c.name) as u32,"at":now,"until":c.end,
@@ -335,7 +357,8 @@ mod tests {
             RaceOptions::new(1),
             Region::Cn,
         )?;
-        let parameters = prepared.session()?.item_parameters.unwrap();
+        let session = prepared.session()?;
+        let parameters = session.item_parameters.unwrap();
         let roster = Roster::new(
             RaceId(7),
             vec![Entry {
@@ -369,7 +392,8 @@ mod tests {
         authority.enable_items(7, vec![[1e5; 3]])?;
         let check = |bank: &RaceItems| -> Result<(), String> {
             let mut candidate = authority.manifest().clone();
-            candidate.rules.items.as_mut().unwrap().digest = bank.item_digest(parameters)?.into();
+            candidate.rules.items.as_mut().unwrap().digest =
+                bank.item_digest(parameters, session.item_start)?;
             authority.manifest().validate(&candidate)
         };
         let original = bank.motion.0["rocket"].clone();
@@ -397,6 +421,23 @@ mod tests {
     fn special_impact_profiles_do_not_inherit_their_base_models_abilities() {
         let bank = Reactions::default();
         let hit = |name, phase| bank.command(name, phase, 100, 400);
+        for name in ["timeBomb", "infectedBomb", "snowBomb"] {
+            assert!(matches!(
+                hit(name, "hit"),
+                ItemReaction::Hit {
+                    more_only: true,
+                    after_boost_ms: Some(0),
+                    ..
+                }
+            ));
+            assert!(matches!(
+                hit(name, "escape"),
+                ItemReaction::Hit {
+                    after_boost_ms: None,
+                    ..
+                }
+            ));
+        }
         assert!(matches!(hit("ufo", "headband"), ItemReaction::Observe));
         assert!(matches!(
             hit("ufo", "bonus"),
@@ -424,7 +465,7 @@ mod tests {
         assert!(matches!(hit("emp", "hit"), ItemReaction::ClearUfo));
         assert!(matches!(
             hit("lockdownRocket", "sub"),
-            ItemReaction::Drag { ufo: false, .. }
+            ItemReaction::LockdownDrag(Some(500))
         ));
         assert!(matches!(
             hit("lionMaskRocket", "hit"),

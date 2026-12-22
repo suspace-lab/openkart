@@ -178,7 +178,7 @@ Package versions, UI, sound and rendering options are outside the rules.
 
 Compute `rules_digest = SHA256("openkart.match/1\0" || JSON(rules))` with
 one trailing zero byte in the prefix. The [test vector](../crates/direct/src/agreement_tests.rs)
-has digest `b20c82d0c6ab0163589c9bba60fbdc3d1c6756a34324d67728a17128fea1f019`.
+has digest `0c76a92e489f3cbc18e40f329bbc4e0f9b83eb6abbf71e6533cff2436b2f98a6`.
 Reconstruct typed fields before hashing. Compare the full agreement against
 local preparation, including roster, track, dynamic features, collision,
 checkpoints, vehicle and room deadlines. A matching digest alone cannot

@@ -317,6 +317,9 @@ fn content_agreement_and_lazy_media() -> Result<(), String> {
         .manifest()
         .clone();
     let journal = original.input_header(roster(1), POLICY, "test".into())?;
+    let mut empty = original.session()?;
+    empty.bind_inputs(journal.clone(), true)?;
+    let empty = empty.take_input_log().unwrap();
     let mut recorded = original.session()?;
     recorded.bind_inputs(journal.clone(), true)?;
     recorded.advance(0., &[])?;
@@ -419,6 +422,11 @@ def chunk(key,b):
             let mut race = load(root);
             let mut authority = race.authority(roster(1), POLICY, LIMITS)?;
             let changed = race.input_header(roster(1), POLICY, "test".into())?;
+            // Supply the original header twice. The actual destination must still match.
+            let mut other = race.session()?;
+            assert!(empty.replay(&mut other, &journal).is_err());
+            assert!(log.replay(&mut other, &journal).is_err());
+            other.bind_inputs(changed.clone(), true)?;
             if from == b"standard/1" {
                 let reason = journal.validate(&changed).unwrap_err();
                 assert!(reason.contains("driving_profile"), "{reason}");

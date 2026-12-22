@@ -11,6 +11,7 @@ use sha2::{Digest, Sha256};
 pub const PHYSICS_REVISION: u16 = 1;
 pub const CONTACT_REVISION: u16 = 2;
 pub const ITEM_REVISION: u16 = 3;
+pub const TEAM_POINTS: [u8; 8] = [10, 8, 6, 5, 4, 3, 2, 1];
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
@@ -27,6 +28,8 @@ pub enum RuleSource {
         head_band: Option<EquipmentItem>,
         #[serde(deserialize_with = "Deserialize::deserialize")]
         balloon: Option<EquipmentItem>,
+        #[serde(deserialize_with = "Deserialize::deserialize")]
+        pet_id: Option<u16>,
     },
     ContentV1 {
         driving_profile: u16,
@@ -39,6 +42,7 @@ pub enum RuleSource {
 pub struct TeamRules {
     pub revision: u16,
     pub ids: Vec<u8>,
+    pub points: [u8; 8],
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -46,7 +50,9 @@ pub struct TeamRules {
 pub struct ItemRules {
     pub revision: u16,
     pub seed: u32,
-    /// Resolved pickup coordinates, parameters, tables and motion rules.
+    /// The display can independently check the exact ordered pickup layout.
+    pub layout: [u8; 32],
+    /// Layout, launch parameters, boost durations, tables and motion rules.
     pub digest: [u8; 32],
 }
 
@@ -74,7 +80,8 @@ pub struct MatchRules {
 }
 
 impl MatchRules {
-    pub(crate) fn new(race: &Race, roster: &Roster, policy: Policy) -> Self {
+    /// A freshly loaded race has no network queue, teams or interactions.
+    pub(crate) fn solo(race: &Race) -> Self {
         let source = if let Some(c) = race.content() {
             RuleSource::ContentV1 {
                 driving_profile: c.inputs.vehicle.profile.revision(),
@@ -88,6 +95,11 @@ impl MatchRules {
                 goggle: race.loadout.goggle.clone(),
                 head_band: race.loadout.head_band.clone(),
                 balloon: race.loadout.balloon.clone(),
+                pet_id: race
+                    .equipment
+                    .as_ref()
+                    .and_then(|gear| gear.pet.as_ref())
+                    .map(|pet| pet.id),
             }
         };
         Self {
@@ -100,14 +112,24 @@ impl MatchRules {
             tick_ms: crate::TICK_MS,
             countdown_ms: openkart_race_engine::GRID_COUNTDOWN_MS,
             laps: race.laps,
-            policy,
-            teams: roster.teams().map(|ids| TeamRules {
-                revision: 1,
-                ids: ids.to_vec(),
-            }),
+            policy: Policy {
+                ahead: 0,
+                hold_steps: 0,
+            },
+            teams: None,
             contact: None,
             items: None,
         }
+    }
+
+    pub(crate) fn with_grid(mut self, roster: &Roster, policy: Policy) -> Self {
+        self.policy = policy;
+        self.teams = roster.teams().map(|ids| TeamRules {
+            revision: 1,
+            ids: ids.to_vec(),
+            points: TEAM_POINTS,
+        });
+        self
     }
 
     /// Compact UTF-8 JSON in declaration order. No maps, floats or skipped

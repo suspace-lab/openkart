@@ -337,6 +337,7 @@ pub struct NativeSession<E: RaceEngine> {
     pub track_scene_nodes: usize,
     pub(crate) step_track_scene: bool,
     request_id: u32,
+    pub(crate) input_binding: Option<Box<inputs::InputBinding>>,
     journal: Option<Box<inputs::Journal>>,
     entrants: Option<inputs::InputQueue>,
     #[cfg(feature = "desktop")]
@@ -392,6 +393,7 @@ impl<E: RaceEngine> NativeSession<E> {
             track_scene_nodes,
             step_track_scene,
             request_id: 0,
+            input_binding: None,
             journal: None,
             entrants: None,
             #[cfg(feature = "desktop")]

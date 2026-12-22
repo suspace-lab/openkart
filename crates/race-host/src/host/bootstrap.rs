@@ -158,7 +158,7 @@ struct KartRuntimeParameters {
     super_booster_time: f64,
     team_booster_time: f64,
     trans_accel_factor: f64,
-    use_extended_after_booster: bool,
+    recovery_grade: u8,
     use_transform_booster: f64,
     wall_coll_gauge_cooldown_time: f64,
     wall_coll_gauge_max_vel_loss: f64,
@@ -283,8 +283,11 @@ impl KartRuntimeParameters {
             super_booster_time: json_f64(&spec["superBoosterTime"], 3500.0),
             team_booster_time: json_f64(&spec["teamBoosterTime"], 0.0),
             trans_accel_factor: json_f64(&spec["transAccelFactor"], 0.0),
-            use_extended_after_booster: json_switch(&spec["useExtendedAfterBooster"], 0.) != 0.
-                || json_switch(&spec["useExtendedAfterBoosterMore"], 0.) != 0.,
+            recovery_grade: if json_switch(&spec["useExtendedAfterBoosterMore"], 0.) != 0. {
+                2
+            } else {
+                u8::from(json_switch(&spec["useExtendedAfterBooster"], 0.) != 0.)
+            },
             use_transform_booster: json_f64(&spec["useTransformBooster"], 0.0),
             wall_coll_gauge_cooldown_time: json_f64(&spec["wallCollGaugeCooldownTime"], 0.0),
             wall_coll_gauge_max_vel_loss: json_f64(&spec["wallCollGaugeMaxVelLoss"], 200.0),
@@ -362,7 +365,7 @@ fn write_kart_driving_parameters(
         super_booster_time: _item_only_super_duration,
         team_booster_time,
         trans_accel_factor,
-        use_extended_after_booster,
+        recovery_grade,
         use_transform_booster,
         wall_coll_gauge_cooldown_time,
         wall_coll_gauge_max_vel_loss,
@@ -439,8 +442,7 @@ fn write_kart_driving_parameters(
         .encode(),
     );
 
-    values[openkart_simulation::race_driver::EXTENDED_RECOVERY] =
-        use_extended_after_booster as u8 as f64;
+    values[openkart_simulation::race_driver::EXTENDED_RECOVERY] = f64::from(recovery_grade);
 }
 
 fn write_kart_mapped_driving_parameters(
@@ -1523,6 +1525,7 @@ fn race_kart_identity(
 pub(crate) struct TrainingPreparation {
     // Opt in only for authority admission. Reuse immutable resolved tables
     // across rematches, independent of renderer, sound and texture choices.
+    pub(crate) input_resources: std::sync::OnceLock<[u8; 32]>,
     pub(crate) authority: Option<std::sync::OnceLock<([[u8; 32]; 3], bool)>>,
     summary: std::sync::OnceLock<Value>,
     features: std::sync::OnceLock<Value>,
@@ -4425,7 +4428,11 @@ mod tests {
                 0.,
             ),
             (json!({"useExtendedAfterBooster":1}), 1.),
-            (json!({"useExtendedAfterBoosterMore":true}), 1.),
+            (json!({"useExtendedAfterBoosterMore":true}), 2.),
+            (
+                json!({"useExtendedAfterBooster":1,"useExtendedAfterBoosterMore":1}),
+                2.,
+            ),
         ] {
             let mut values = [0.; 512];
             write_kart_driving_parameters(

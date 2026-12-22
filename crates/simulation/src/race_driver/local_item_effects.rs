@@ -249,6 +249,41 @@ mod tests {
         })
         .unwrap();
     }
+    fn check_bomb_recovery(grade: f64) {
+        driver_test(|d| {
+            d.put(crate::race_driver::EXTENDED_RECOVERY, &[grade])
+                .unwrap();
+            let hit = ItemReaction::Hit {
+                at: 1000,
+                life_ms: 2000,
+                motion: None,
+                escape: None,
+                spin: false,
+                after_boost_ms: Some(0),
+                more_only: true,
+            };
+            assert!(d.item_reaction(hit).unwrap().is_some());
+            d.map_handlers(3000., false).unwrap();
+            d.map_press(2, 3001.);
+            d.put(kart_word::THROTTLE, &[1.]).unwrap();
+            d.put(kart_word::GROUNDED, &[1.]).unwrap();
+            d.map_handlers(3002., false).unwrap();
+            assert_eq!(d.flag(Flag::ItemRecoveryBoost).unwrap(), grade == 2.);
+        });
+    }
+    #[test]
+    fn bomb_recovery_base() {
+        check_bomb_recovery(0.);
+    }
+    #[test]
+    fn bomb_recovery_extended() {
+        check_bomb_recovery(1.);
+    }
+    #[test]
+    fn bomb_recovery_more() {
+        check_bomb_recovery(2.);
+    }
+
     #[test]
     fn water_escape_needs_both_the_press_count_and_the_delay() {
         driver_test(|d| {
@@ -264,6 +299,7 @@ mod tests {
                     escape: Some(escape),
                     spin: false,
                     after_boost_ms: Some(0),
+                    more_only: false,
                 };
                 assert!(d.item_reaction(command).unwrap().is_some());
                 assert!(d.item_reaction(command).unwrap().is_none());
@@ -292,7 +328,8 @@ mod tests {
                         motion: None,
                         spin: false,
                         escape: Some(escape),
-                        after_boost_ms: None
+                        after_boost_ms: None,
+                        more_only: false,
                     })
                     .unwrap()
                     .is_some());
@@ -416,6 +453,10 @@ mod tests {
             .unwrap();
             d.item_reaction(ItemReaction::Shrink { until: 2500 })
                 .unwrap();
+            d.item_reaction(ItemReaction::LockdownDrag(Some(4000)))
+                .unwrap();
+            assert_eq!(d.values(drag, 1).unwrap()[0], 768.);
+            d.item_reaction(ItemReaction::LockdownDrag(None)).unwrap();
             assert_eq!(d.values(drag, 1).unwrap()[0], 192.);
             assert_eq!(d.collision_scale(), [0.5; 3]);
             assert!(!d.item_stunned());

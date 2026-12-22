@@ -1,7 +1,7 @@
 //! Optional in-memory log at the engine commit boundary. Delivery may still fail.
 use super::*;
 use crate::host::{NativeSession, RaceEngine};
-use crate::match_rules::{MatchRules, PHYSICS_REVISION};
+use crate::match_rules::MatchRules;
 use openkart_race_core::protocol::ControlKind;
 
 pub const INPUT_FORMAT: u32 = 2;
@@ -32,6 +32,12 @@ impl Header {
     }
 }
 
+/// Frozen by the loader, independent of the caller-supplied log and header.
+pub(crate) struct InputBinding {
+    pub resources: [u8; 32],
+    pub rules: MatchRules,
+}
+
 impl crate::PreparedRace {
     /// Construct after session bootstrap, when the resolved driving parameters
     /// are available. Ordinary solo driving has no external random streams.
@@ -41,17 +47,31 @@ impl crate::PreparedRace {
         policy: Policy,
         build: String,
     ) -> Result<Header, String> {
-        use sha2::{Digest, Sha256};
+        let binding = self.input_binding()?;
+        Ok(Header {
+            format: INPUT_FORMAT,
+            build,
+            resources: binding.resources,
+            rules: binding.rules.with_grid(&roster, policy),
+            roster,
+        })
+    }
+
+    pub(crate) fn input_binding(&self) -> Result<InputBinding, String> {
         let race = &self.0;
+        let rules = MatchRules::solo(race);
         let resources = if let Some(c) = race.content() {
             c.identity.resources
         } else {
             let legacy = race.legacy()?;
+            let cache = legacy.preparation.as_ref().ok_or("Missing preparation")?;
+            if let Some(&resources) = cache.input_resources.get() {
+                return Ok(InputBinding { resources, rules });
+            }
+            use sha2::{Digest, Sha256};
             let assets = legacy.visuals.as_ref().ok_or("Missing race assets")?;
-            let parameters = legacy
-                .preparation
-                .as_ref()
-                .and_then(|cache| cache.driving_parameters())
+            let parameters = cache
+                .driving_parameters()
                 .ok_or("Bootstrap a session first")?;
             let mut resources = Sha256::new();
             for asset in [&assets.track, &assets.kart, &assets.character] {
@@ -62,15 +82,11 @@ impl crate::PreparedRace {
                 serde_json::to_vec(&(&legacy.competition, &race.ids, parameters))
                     .map_err(|error| error.to_string())?,
             );
-            resources.finalize().into()
+            *cache
+                .input_resources
+                .get_or_init(|| resources.finalize().into())
         };
-        Ok(Header {
-            format: INPUT_FORMAT,
-            build,
-            resources,
-            rules: MatchRules::new(race, &roster, policy),
-            roster,
-        })
+        Ok(InputBinding { resources, rules })
     }
 }
 
@@ -172,16 +188,22 @@ impl<E: RaceEngine> NativeSession<E> {
             || self.journal.is_some()
             || header.build.is_empty()
             || header.format != INPUT_FORMAT
-            || header.rules.physics != PHYSICS_REVISION
-            || header.rules.tick_ms != crate::TICK_MS
-            || header.rules.countdown_ms != openkart_race_engine::GRID_COUNTDOWN_MS
-            || header.rules.teams.is_some()
-            || header.rules.items.is_some()
-            || header.rules.contact.is_some()
             || header.roster.entries().len() != 1
+            || header.roster.entries()[0].slot != 0
         {
             return Err("Expected a fresh single-car session and compatible input header".into());
         }
+        let actual = self
+            .input_binding
+            .as_ref()
+            .ok_or("Bind inputs to a prepared solo session")?;
+        if actual.resources != header.resources {
+            return Err("Input manifest mismatch: session resources".into());
+        }
+        let mut expected = actual.rules.clone();
+        // Only the queue policy and logical participant IDs are set by the caller.
+        expected.policy = header.rules.policy;
+        expected.validate(&header.rules)?;
         self.journal = Some(Box::new(Journal {
             capture,
             log: InputLog {
