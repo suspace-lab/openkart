@@ -596,7 +596,7 @@ fn grid_item_motion_escape_and_rewind() -> Result<(), String> {
     let mut world = prepared.world_session(roster(4), POLICY, None)?;
     let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
     let mut client = crate::assets::Client::open_with_region(data.as_ref(), Region::Cn)?;
-    let field = RaceItems::field(&mut client, track, "dragonSaberX", 4, &[[1e5; 3]])?;
+    let field = RaceItems::field(&mut client, track, "dragonSaberX", 4, &[[1e5; 3]], false)?;
     let mut bank = MotionBank::from_items(&field);
     bank.install(&mut world.grid)?;
 
@@ -766,4 +766,159 @@ fn shared_grid_equipment_uses_the_selected_rider_for_every_slot() -> Result<(), 
     assert_ne!(dressed.manifest().rules, stock.manifest().rules);
     assert!(stock.manifest().validate(dressed.manifest()).is_err());
     Ok(())
+}
+
+#[test]
+#[ignore = "requires P3563 and isolated ghost storage"]
+fn item_parameters_drive_story_and_grid_boosts() -> Result<(), String> {
+    use crate::{
+        host::session::ItemParameters,
+        story::items::{RaceItems, Stats},
+    };
+    use items::Item;
+    let mut prepared = load("village_R01")?;
+    let parameters = ItemParameters::new(3., 640., 960.)?;
+    for (item, duration) in [(Item::Booster, 640), (Item::AnimalBooster, 960)] {
+        let mut native = prepared.session()?;
+        let mut grid = prepared.world_session(roster(1), POLICY, None)?;
+        let source = &mut grid.item_source;
+        assert_eq!(native.item_parameters?, source.parameters?);
+        let mut client = crate::assets::Client::open_with_region(&source.path, source.region)?;
+        let mut story = RaceItems::field(
+            &mut client,
+            &source.track,
+            &source.kart,
+            1,
+            &[[1e5; 3]],
+            false,
+        )?;
+        source.parameters = Ok(parameters);
+        native.item_parameters = Ok(parameters);
+        native.story_items_active = true;
+        grid.enable_items(23, vec![[1e5; 3]])?;
+        assert_eq!(grid.item_field.as_ref().unwrap().parameters, parameters);
+        let mut stats = Stats::default();
+        let mut active_ms = 0u32;
+        for tick in 0..=285 {
+            let mut edges = Vec::new();
+            if tick == 200 {
+                edges.push(InputEdge {
+                    action: action::FORWARD,
+                    down: true,
+                });
+            }
+            if tick == 205 {
+                grid.items.as_mut().unwrap().cars[0].slot = Some(item);
+                story.game.cars[0].slot = Some(item);
+                edges.extend([true, false].map(|down| InputEdge {
+                    action: action::BOOST,
+                    down,
+                }));
+            }
+            let input = StepInput::from_edges(
+                RACE,
+                ParticipantId(1),
+                tick,
+                tick,
+                Action {
+                    forward: tick >= 200,
+                    ..Default::default()
+                },
+                &edges,
+            )?;
+            let f = grid.advance(&[input])?[0];
+            native.advance(tick as f64 * TICK_MS as f64, &edges)?;
+            if tick >= 205 {
+                story.step(&mut native, 0, &[], &mut stats)?;
+                assert_eq!(story.view.capacity[0], 3);
+                assert_eq!(grid.items().unwrap().presentation().capacity[0], 3);
+                assert_eq!(native.last.velocity, f.velocity, "{item:?} tick {tick}");
+                if tick > 205 {
+                    assert_eq!(native.last.booster_state, f.booster_state, "tick {tick}");
+                    if f.booster_state == 3 {
+                        active_ms += TICK_MS;
+                    }
+                }
+                if tick == 215 {
+                    assert!(
+                        f.velocity.iter().any(|v| v.abs() > 1.),
+                        "{item:?} state={} v={:?} used={}",
+                        f.booster_state,
+                        f.velocity,
+                        stats.used
+                    );
+                }
+            }
+        }
+        assert_eq!(stats.used, 1);
+        assert!(
+            active_ms.abs_diff(duration) <= TICK_MS,
+            "{item:?}: {active_ms} ms"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires P3563 and isolated ghost storage"]
+fn grid_overtake_samples_both_destinations_after_motion() -> Result<(), String> {
+    use items::Item;
+    let mut prepared = load("village_R01")?;
+    let mut reference = prepared.world_session(roster(2), POLICY, None)?;
+    let mut world = prepared.world_session(roster(2), POLICY, None)?;
+    world.enable_items(19, vec![[1e5; 3]])?;
+    for _ in 0..200 {
+        reference.advance(&[])?;
+        world.advance(&[])?;
+    }
+    let leader = |frames: &[RolloutFrame]| {
+        usize::from(frames[1].continuous_distance > frames[0].continuous_distance)
+    };
+    let first = leader(reference.grid.frames());
+    let passing = 1 - first;
+    for tick in 200..360 {
+        let input = |i: usize, cast: bool| {
+            let mut edges = vec![];
+            if i == passing && tick == 200 {
+                edges.push(InputEdge {
+                    action: action::FORWARD,
+                    down: true,
+                });
+            }
+            if cast {
+                edges.extend([true, false].map(|down| InputEdge {
+                    action: action::BOOST,
+                    down,
+                }));
+            }
+            StepInput::from_edges(
+                RACE,
+                ParticipantId(i as u64 + 1),
+                tick,
+                tick,
+                Action {
+                    forward: i == passing,
+                    ..Default::default()
+                },
+                &edges,
+            )
+        };
+        let overtaking =
+            leader(reference.advance(&[input(0, false)?, input(1, false)?])?) == passing;
+        if overtaking {
+            let state = world.items.as_mut().unwrap();
+            state.cars[first].slot = Some(Item::Barricade);
+            state.cars[passing].slot = Some(Item::WaterBomb);
+        }
+        world.advance(&[input(0, overtaking)?, input(1, overtaking)?])?;
+        if overtaking {
+            let expected = reference.grid.sample_ahead(passing, [70., 200.])?;
+            let casts = &world.items().unwrap().casts;
+            assert_eq!(casts.len(), 2);
+            assert_eq!(Some(casts[first].from), expected[0]);
+            assert_eq!(Some(casts[passing].from), expected[1]);
+            return Ok(());
+        }
+    }
+    Err("fixture did not produce a pass".into())
 }

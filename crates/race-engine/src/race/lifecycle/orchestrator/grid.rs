@@ -341,6 +341,24 @@ impl StaticGrid {
         active: [bool; 8],
         resolve: impl FnOnce(&[RolloutFrame], [bool; 8], usize, [bool; 8]) -> Vec<(usize, ItemReaction)>,
     ) -> core::Result<()> {
+        self.advance_with_item_routes(inputs, active, |frames, eligible, offset, stunned, _| {
+            Ok(resolve(frames, eligible, offset, stunned))
+        })
+    }
+
+    /// Lookahead is valid only after all drivers and contacts have advanced.
+    pub fn advance_with_item_routes<'a>(
+        &mut self,
+        inputs: impl ExactSizeIterator<Item = &'a InputFrame> + Clone,
+        active: [bool; 8],
+        resolve: impl FnOnce(
+            &[RolloutFrame],
+            [bool; 8],
+            usize,
+            [bool; 8],
+            &mut dyn FnMut(usize, f64) -> core::Result<[f64; 3]>,
+        ) -> core::Result<Vec<(usize, ItemReaction)>>,
+    ) -> core::Result<()> {
         if self.failed {
             return Err("Rebuild failed grid");
         }
@@ -589,7 +607,13 @@ impl RaceField {
         primary: core::VehicleBinding,
         inputs: impl Iterator<Item = &'a InputFrame> + Clone,
         active: [bool; 8],
-        resolve: impl FnOnce(&[RolloutFrame], [bool; 8], usize, [bool; 8]) -> Vec<(usize, ItemReaction)>,
+        resolve: impl FnOnce(
+            &[RolloutFrame],
+            [bool; 8],
+            usize,
+            [bool; 8],
+            &mut dyn FnMut(usize, f64) -> core::Result<[f64; 3]>,
+        ) -> core::Result<Vec<(usize, ItemReaction)>>,
         mut rules: R,
         #[cfg(feature = "test-fixtures")] samples: &mut [u32; 3],
         #[cfg(feature = "test-fixtures")] observed_samples: &mut [[u32; 3]; 8],
@@ -737,7 +761,10 @@ impl RaceField {
             receivers,
             events.len() + self.progress.contacts.as_ref().map_or(0, Vec::len),
             stunned,
-        );
+            &mut |index, ahead| {
+                openkart_rules::item_authority::geometry::route_ahead(kernel, index as u32, ahead)
+            },
+        )?;
         for (i, command) in commands {
             let frame = self.staging.get_mut(i).ok_or("Unknown item recipient")?;
             if !receivers[i] {
@@ -864,7 +891,7 @@ impl RaceField {
             primary,
             std::iter::once(input).chain(pending.iter()),
             [true; 8],
-            |_, _, _, _| Vec::new(),
+            |_, _, _, _, _| Ok(Vec::new()),
             rules,
             #[cfg(feature = "test-fixtures")]
             &mut [0; 3],

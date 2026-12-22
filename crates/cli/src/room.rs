@@ -47,6 +47,9 @@ pub(super) fn attach(
 }
 
 impl RaceFeed for Connection {
+    fn item_teams(&self) -> bool {
+        self.0.item_teams()
+    }
     fn item_boxes(&self) -> Option<&[[f64; 3]]> {
         self.0.item_boxes()
     }

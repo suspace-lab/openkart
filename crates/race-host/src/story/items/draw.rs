@@ -5,6 +5,13 @@ pub(super) struct Draws {
     tiers: [Vec<String>; 4],
 }
 impl Draws {
+    pub(super) fn for_field(
+        teams: bool,
+        read: impl FnOnce(&str) -> Result<Self, String>,
+    ) -> Result<Self, String> {
+        read(if teams { "team2" } else { "indi2" })
+    }
+
     pub(super) fn list(names: &[String]) -> Self {
         Self {
             tiers: std::array::from_fn(|_| names.to_vec()),
@@ -41,11 +48,7 @@ impl Draws {
         self.tiers.iter().flatten()
     }
     pub(super) fn choose(&self, rng: &mut u32, field: &[Racer], car: &Racer) -> (&str, u32) {
-        let leader = field
-            .iter()
-            .filter(|p| p.active)
-            .max_by(|a, b| a.distance.total_cmp(&b.distance).then(b.slot.cmp(&a.slot)))
-            .unwrap_or(car);
+        let leader = Racer::leader(field).map_or(car, |(_, leader)| leader);
         let tier = rank_tier(car.slot == leader.slot, leader.distance - car.distance);
         let pool = &self.tiers[tier];
         let (i, chance) = draw(rng, pool.len() as u32);

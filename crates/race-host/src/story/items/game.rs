@@ -73,10 +73,10 @@ impl Item {
     fn magnet(self) -> bool {
         matches!(self, Self::Magnet | Self::SuperMagnet)
     }
-    fn booster(self) -> bool {
+    pub(super) fn booster(self) -> bool {
         matches!(self, Self::Booster | Self::AnimalBooster)
     }
-    fn timer(self) -> bool {
+    pub(super) fn timer(self) -> bool {
         self.name().starts_with("time")
     }
     pub(crate) fn bomb(self) -> bool {
@@ -85,7 +85,7 @@ impl Item {
     pub(crate) fn barrier(self) -> bool {
         matches!(self, Self::Barricade | Self::AbyssBarricade)
     }
-    fn cloud(self) -> bool {
+    pub(super) fn cloud(self) -> bool {
         matches!(self, Self::Cloud2 | Self::DarkCloud2 | Self::DarkCloud)
     }
     fn mine(self) -> bool {
@@ -115,16 +115,21 @@ impl Item {
             || (self.flight() == Some(FlightKind::Rocket)
                 && !matches!(self, Self::GuideRocket | Self::RandomRocket))
     }
-    pub(crate) fn destination(self, owner: usize, leader: usize) -> Option<(usize, f64)> {
+    fn destination(
+        self,
+        owner: usize,
+        field: &[Racer],
+    ) -> Result<Option<(usize, f64)>, &'static str> {
         if self.bomb() {
-            Some((owner, 200.))
+            Ok(Some((owner, 200.)))
         } else if self.barrier() {
-            Some((leader, 70.))
+            let (index, _) = Racer::leader(field).ok_or("Missing active race leader")?;
+            Ok(Some((index, 70.)))
         } else {
-            None
+            Ok(None)
         }
     }
-    fn flight(self) -> Option<FlightKind> {
+    pub(super) fn flight(self) -> Option<FlightKind> {
         if self.bomb() {
             Some(FlightKind::WaterBomb)
         } else if self.fly() {
@@ -229,6 +234,7 @@ pub struct ItemState {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(super) struct Cue {
     pub serial: u64,
+    pub cast: Option<u64>,
     pub time: u32,
     pub owner: usize,
     pub target: usize,
@@ -253,11 +259,18 @@ pub(crate) struct Racer {
     pub pressed: bool,
     pub held: bool,
     pub cancel: bool,
-    pub capacity: usize,
-    pub destination: Option<Point>,
+    pub parameters: crate::host::session::ItemParameters,
     pub balloon: Option<(u32, u32)>,
 }
 impl Racer {
+    pub(super) fn leader(field: &[Self]) -> Option<(usize, &Self)> {
+        field
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.active)
+            .max_by(|(_, a), (_, b)| a.distance.total_cmp(&b.distance).then(b.slot.cmp(&a.slot)))
+    }
+
     pub(crate) fn opponent(&self, other: &Self) -> bool {
         self.slot != other.slot && other.active && (self.team.is_none() || self.team != other.team)
     }
@@ -290,11 +303,7 @@ fn target(item: Item, i: usize, field: &[Racer], state: &mut ItemState) -> Optio
     }
     let visible = |j: usize| state.cars[j].invisible_until <= state.step;
     if matches!(item, Item::Ufo | Item::GuideRocket | Item::Talisman) {
-        return field
-            .iter()
-            .enumerate()
-            .filter(|(_, p)| p.active)
-            .max_by(|(_, a), (_, b)| a.distance.total_cmp(&b.distance).then(b.slot.cmp(&a.slot)))
+        return Racer::leader(field)
             .filter(|(j, p)| car.opponent(p) && visible(*j))
             .map(|(j, _)| j);
     }
@@ -351,14 +360,14 @@ impl ItemState {
             )
         })
     }
-    pub(crate) fn checksum(&self, step: u32) -> u64 {
+    pub(crate) fn checksum(&self, step: u32) -> Result<u64, String> {
         use std::hash::{Hash, Hasher};
         let mut hash = std::collections::hash_map::DefaultHasher::new();
         step.hash(&mut hash);
         serde_json::to_vec(self)
-            .expect("serializable item checkpoint")
+            .map_err(|e| e.to_string())?
             .hash(&mut hash);
-        hash.finish()
+        Ok(hash.finish())
     }
     fn emit(
         &mut self,
@@ -380,10 +389,22 @@ impl ItemState {
         id
     }
     fn sound(&mut self, item: Item, phase: &str, owner: usize, target: usize) {
+        self.cue(item, phase, owner, target, self.now, None);
+    }
+    fn cue(
+        &mut self,
+        item: Item,
+        phase: &str,
+        owner: usize,
+        target: usize,
+        time: u32,
+        cast: Option<u64>,
+    ) {
         self.serial += 1;
         self.cues.push(Cue {
             serial: self.serial,
-            time: self.now,
+            time,
+            cast,
             owner,
             target,
             item,
@@ -393,7 +414,7 @@ impl ItemState {
     fn reward(&mut self, who: usize, car: &Racer, entry: Option<&(String, u32)>) {
         if let Some((name, chance)) = entry {
             if roll(&mut self.rng, 100) < *chance
-                && self.cars[who].add(Item::parse(name).unwrap(), car.capacity)
+                && self.cars[who].add(Item::parse(name).unwrap(), car.parameters.capacity)
             {
                 self.awards += 1;
             }
@@ -407,16 +428,26 @@ impl ItemState {
         now: u32,
         step: u64,
         offset: usize,
-    ) -> Vec<Action> {
+        mut sample: impl FnMut(usize, f64) -> Result<Point, &'static str>,
+    ) -> Result<Vec<Action>, &'static str> {
+        if step < self.step {
+            return Err("Item clock moved backwards");
+        }
+        // Several desktop revisions can fall in one 16 ms interval. Continue its
+        // sequence, reserving the grid's existing gate and contact prefix.
+        self.offset = if self.step == step {
+            offset.max(self.offset + self.events.len())
+        } else {
+            offset
+        };
         self.now = now;
         self.step = step;
-        self.offset = offset;
         self.events.clear();
         self.cues.retain(|cue| now.saturating_sub(cue.time) <= 500);
         let mut actions = Vec::new();
         let mut picked = [false; 8];
         for (i, c) in self.cars.iter_mut().enumerate() {
-            self.capacity[i] = field[i].capacity.clamp(1, 3) as u8;
+            self.capacity[i] = field[i].parameters.capacity.clamp(1, 3) as u8;
             self.allies[i] = field.iter().enumerate().fold(0, |mask, (j, p)| {
                 let allied = i == j || (p.team.is_some() && p.team == field[i].team);
                 mask | (u8::from(allied) << j)
@@ -435,23 +466,21 @@ impl ItemState {
             let winner = field
                 .iter()
                 .enumerate()
-                .filter(|(i, p)| !picked[*i] && p.active && self.cars[*i].count() < p.capacity)
+                .filter(|(i, p)| {
+                    !picked[*i] && p.active && self.cars[*i].count() < p.parameters.capacity
+                })
                 .map(|(i, p)| (i, diff(p.pos, b.pos)))
                 .filter(|(_, d)| *d <= bank.radius.powi(2))
                 .min_by(|(i, a), (k, b)| a.total_cmp(b).then(field[*i].slot.cmp(&field[*k].slot)));
             if let Some((i, _)) = winner {
-                let (name, chance) = bank.draws[usize::from(field[i].team.is_some())].choose(
-                    &mut self.rng,
-                    field,
-                    &field[i],
-                );
+                let (name, chance) = bank.draws.choose(&mut self.rng, field, &field[i]);
                 let selected = bank
                     .bonuses
                     .get(&bank.karts[i])
                     .map_or_else(|| name.to_owned(), |b| b.convert(name, chance));
-                let item = Item::parse(&selected).expect("validated item pool");
+                let item = Item::parse(&selected).ok_or("Unknown drawn item")?;
                 picked[i] = true;
-                self.cars[i].add(item, field[i].capacity);
+                self.cars[i].add(item, field[i].parameters.capacity);
                 self.ready[j] = step + steps(bank.cube_ms);
                 self.emit(&field[i], &field[i], item, Outcome::Pickup(j as u32), None);
                 self.sound(item, "eaten", i, i);
@@ -485,9 +514,7 @@ impl ItemState {
                 continue;
             }
             let Some(j) = target(item, i, field, self) else {
-                if bank
-                    .sounds
-                    .contains_key(&format!("{}-misfire", item.name()))
+                if item.aimed()
                     && !self
                         .cues
                         .iter()
@@ -498,17 +525,15 @@ impl ItemState {
                 // Leave the aimed item available and bring the next slot forward.
                 if self.cars[i].count() > 1 {
                     self.cars[i].pop();
-                    self.cars[i].add(item, car.capacity);
+                    self.cars[i].add(item, car.parameters.capacity);
                 }
                 continue;
             };
-            if item.destination(i, i).is_some() && car.destination.is_none() {
-                continue;
-            }
-            if bank
-                .sounds
-                .contains_key(&format!("{}-ontarget", item.name()))
-            {
+            let destination = item
+                .destination(i, field)?
+                .map(|(owner, ahead)| sample(owner, ahead))
+                .transpose()?;
+            if item.aimed() {
                 self.sound(item, "ontarget", i, i);
             }
             self.cars[i].pop();
@@ -522,19 +547,22 @@ impl ItemState {
             self.doubles += u32::from(double);
             self.reward(i, car, bonus.and_then(|b| b.firing.get(item.name())));
             if item.booster() {
-                self.sound(item, "use", i, i);
-                self.emit(car, car, item, Outcome::Cast, None);
+                let id = self.emit(car, car, item, Outcome::Cast, None);
+                self.cue(item, "use", i, i, now, Some(id));
                 actions.push(Action::Boost(
                     i,
                     if item == Item::AnimalBooster {
-                        bank.animal_ms
+                        car.parameters.animal_ms
                     } else {
-                        bank.boost_ms
+                        car.parameters.boost_ms
                     },
                 ));
                 continue;
             }
-            let d = &bank.defs[item.name()];
+            let d = bank
+                .defs
+                .get(item.name())
+                .ok_or("Missing active item definition")?;
             if item == Item::SuperShield || item.siren() {
                 actions.push(Action::Boost(i, d.use_ms + d.life("siren")));
             }
@@ -563,7 +591,7 @@ impl ItemState {
                 let id = self.emit(car, &field[k], item, Outcome::Cast, None);
                 let start = now + if double && shot == 1 { 150 } else { 0 };
                 let impact = start + d.use_ms;
-                let mut dest = car.destination;
+                let mut dest = destination;
                 if item.ground() && !item.barrier() {
                     dest = Some(std::array::from_fn(|a| {
                         car.anchor[12 + a] + car.anchor[4 + a] * 2.
@@ -580,10 +608,12 @@ impl ItemState {
                         self.cars[k].immune_until = self.cars[k].immune_until.max(until);
                     }
                 }
-                let flight = item.flight().map(|kind| {
-                    ItemFlightState::new(kind, start.into(), d.use_ms.into(), car.anchor, dest)
-                        .expect("validated item flight")
-                });
+                let flight = item
+                    .flight()
+                    .map(|kind| {
+                        ItemFlightState::new(kind, start.into(), d.use_ms.into(), car.anchor, dest)
+                    })
+                    .transpose()?;
                 let from = dest
                     .filter(|_| item.bomb() || item.ground())
                     .map_or(car.pos, |[x, y, z]| [x, z, -y]);
@@ -600,10 +630,11 @@ impl ItemState {
                     hit: false,
                     flight,
                     warned: false,
+                    // An area effect has one launch shared by all targets.
+                    launched: shot != 0 && !double,
                     contacts: 0,
                     impact_anchor: None,
                 });
-                self.sound(item, "use", i, k);
                 if item.magnet() {
                     self.reward(
                         k,
@@ -625,8 +656,7 @@ impl ItemState {
         for c in &mut self.casts {
             // Impact indices refer to this frame's append order. Expire the
             // graphic in place even if the shield followed its attacker.
-            if !c.hit
-                && matches!(c.name.as_str(), "shield" | "superShield")
+            if matches!(c.name.as_str(), "shield" | "superShield")
                 && self.cars[c.owner].shield_until == 0
             {
                 c.impact = now;
@@ -634,7 +664,7 @@ impl ItemState {
                 c.hit = true;
             }
         }
-        actions
+        Ok(actions)
     }
 }
 
@@ -654,7 +684,11 @@ impl ItemState {
             return;
         }
         if !c.hit {
-            if audio::should_warn(&bank.sounds, c, now) {
+            if !c.launched {
+                self.cue(item, "use", i, j, c.start, Some(c.id));
+                c.launched = true;
+            }
+            if audio::should_warn(c, now) {
                 c.warned = true;
                 self.sound(item, "warn", i, j);
             }
@@ -967,9 +1001,6 @@ impl ItemState {
             _ => d.affect_ms,
         };
         self.phase(c, phase, life);
-        if life == 0 {
-            return;
-        }
         if matches!(
             item,
             Item::Talisman

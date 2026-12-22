@@ -1248,6 +1248,7 @@ impl Race {
             boot.has_dynamic_track,
             boot.road_sounds,
         );
+        session.item_parameters = boot.item_parameters;
         session.scenario_config = boot.scenario_config;
         session.begin()?;
         Ok(session)

@@ -770,7 +770,7 @@ impl WorldScene {
             if let Some(state) = items.take_balloon(slot) {
                 self.pending_balloons.push((actor, state));
             }
-            if items.take_released(slot) {
+            for _ in 0..items.take_released(slot) {
                 renderer
                     .map_actor_control(self.view, actor, 0, 7, 15)
                     .map_err(msg)?;

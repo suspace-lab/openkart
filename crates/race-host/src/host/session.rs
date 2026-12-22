@@ -5,6 +5,32 @@ pub mod inputs;
 use crate::host::engine::RaceEngine;
 use crate::host::AudioFrame;
 
+/// Resolved once from the prepared kart, before any mission or room is attached.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct ItemParameters {
+    pub capacity: usize,
+    pub boost_ms: u32,
+    pub animal_ms: u32,
+}
+impl ItemParameters {
+    pub(crate) fn new(slots: f64, boost: f64, animal: f64) -> Result<Self, &'static str> {
+        // A zero animal duration means the kart uses its ordinary item boost.
+        let animal = if animal == 0. { boost } else { animal };
+        if ![1., 2., 3.].contains(&slots)
+            || [boost, animal]
+                .iter()
+                .any(|v| !(1.0..=f64::from(u32::MAX)).contains(v))
+        {
+            return Err("Invalid kart item capacity or booster duration");
+        }
+        Ok(Self {
+            capacity: slots as usize,
+            boost_ms: boost as u32,
+            animal_ms: animal as u32,
+        })
+    }
+}
+
 /// Input action codes matching `crates/race-engine/src/race/input.rs`.
 pub mod action {
     pub const LEFT: u32 = 0;
@@ -315,6 +341,8 @@ struct Delivery {
 
 pub struct NativeSession<E: RaceEngine> {
     pub engine: E,
+    // A legacy speed-only spec may omit item data. Require it when binding items.
+    pub(crate) item_parameters: Result<ItemParameters, &'static str>,
     pub(crate) scenario_config: serde_json::Value,
     pub(crate) story_routes: Vec<(u32, u32)>,
     pub(crate) story_fleet: Option<u32>,
@@ -363,6 +391,7 @@ impl<E: RaceEngine> NativeSession<E> {
         last.position = spawn_position;
         Self {
             engine,
+            item_parameters: Err("Missing kart item parameters"),
             scenario_config: serde_json::Value::Null,
             story_routes: vec![],
             story_fleet: None,

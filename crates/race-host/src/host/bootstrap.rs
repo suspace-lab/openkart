@@ -36,6 +36,7 @@ pub struct MinimapProjection {
 }
 
 pub struct BootstrappedRace {
+    pub(crate) item_parameters: Result<super::session::ItemParameters, &'static str>,
     pub(crate) scenario_config: Value,
     pub session: u32,
     pub race: u32,
@@ -248,8 +249,8 @@ impl KartRuntimeParameters {
             forward_accel: json_f64(&spec["forwardAccel"], 2150.0),
             front_grip_factor: json_f64(&spec["frontGripFactor"], 5.0),
             grip_brake: json_f64(&spec["gripBrake"], 2070.0),
-            item_booster_time: json_f64(&spec["itemBoosterTime"], 3000.0),
-            item_slot_capacity: json_f64(&spec["itemSlotCapacity"], 2.0),
+            item_booster_time: json_f64(&spec["itemBoosterTime"], 0.0),
+            item_slot_capacity: json_f64(&spec["itemSlotCapacity"], 0.0),
             inst_accel_factor: json_f64(&spec["instAccelFactor"], 1.25),
             inst_accel_gauge_cooldown_time: json_f64(&spec["instAccelGaugeCooldownTime"], 0.0),
             inst_accel_gauge_length: json_f64(&spec["instAccelGaugeLength"], 0.0),
@@ -418,7 +419,7 @@ fn write_kart_driving_parameters(values: &mut [f64; 512], parameters: KartRuntim
     values[327] = dual_booster_tick_min;
     values[328] = dual_booster_tick_max;
     values[331] = dual_booster_set_auto;
-    values[334] = animal_booster_time; // Item-race animal booster is out of scope.
+    values[334] = animal_booster_time;
     values[peer_driving::DRAFT_TICK] = draft_tick;
     values[peer_driving::DRAFT_SCALE] = 1.;
     let offset = peer_driving::CONFIG_OFFSET;
@@ -3433,13 +3434,17 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
         _ => None,
     };
     Ok(BootstrappedRace {
+        item_parameters: {
+            let p = KartRuntimeParameters::from_spec(&spec);
+            super::session::ItemParameters::new(
+                p.item_slot_capacity,
+                p.item_booster_time,
+                p.animal_booster_time,
+            )
+        },
         scenario_config: if story_track.is_some() {
-            let parameters = KartRuntimeParameters::from_spec(&spec);
             json!({
                 "sections": story_sections,
-                "itemSlots": parameters.item_slot_capacity as u32,
-                "itemBoostMs": parameters.item_booster_time,
-                "animalBoostMs": parameters.animal_booster_time,
                 "surfaces": surfaces,
                 "roadSurfaces": road_keys.iter().map(|key| key.surface).collect::<Vec<_>>(),
                 "movingRoads": moving_road_id.into_iter().collect::<Vec<_>>(),

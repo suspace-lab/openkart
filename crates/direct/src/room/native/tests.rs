@@ -81,11 +81,15 @@ fn item_room_transfers_authoritative_view_with_track_markers() -> Outcome<()> {
     )?;
     let m = grid.manifest().clone();
     assert!(requires_baselines(&m));
-    assert!(m.simulation.contains("+items-v2-"));
+    assert!(m
+        .simulation
+        .contains(openkart_race_host::items::VERSION_TAG));
     let count = grid.items().unwrap().ready.len();
     assert!(count > 0);
     let mut old = Agreement::from(&m);
-    old.simulation = old.simulation.replace("+items-v2-", "+items-v1-");
+    old.simulation = old
+        .simulation
+        .replace(openkart_race_host::items::VERSION_TAG, "+items-v1-");
     assert!(old.check(&m).is_err());
     grid.begin_loading(0)?;
     let mut seats = vec![];

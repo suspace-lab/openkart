@@ -126,11 +126,7 @@ impl PreparedRace {
                 region: self.0.pack.region,
                 track: self.0.ids[0].clone(),
                 kart: self.0.ids[1].clone(),
-                config: serde_json::json!({
-                    "itemBoostMs":session.scenario_config["itemBoostMs"],
-                    "animalBoostMs":session.scenario_config["animalBoostMs"],
-                    "itemSlots":session.scenario_config["itemSlots"]
-                }),
+                parameters: session.item_parameters,
             },
             grid,
             inputs: InputQueue::new(roster, policy),
@@ -152,7 +148,7 @@ impl WorldSession {
             let index = self
                 .header
                 .simulation
-                .find("+items-v2-")
+                .find(items::VERSION_TAG)
                 .unwrap_or(self.header.simulation.len());
             self.header.simulation.insert_str(index, "+car-contact-v2");
         }
@@ -256,30 +252,6 @@ impl WorldSession {
         let batch = self.inputs.freeze_batch(inputs)?;
         let active = select(&self.inputs);
         self.failed = true;
-        let mut destinations = [None; 8];
-        if let Some(state) = &self.items {
-            for (i, c) in state.cars.iter().enumerate() {
-                if !items::pressed(&batch[i]) {
-                    continue;
-                }
-                let leader = self
-                    .grid
-                    .frames()
-                    .iter()
-                    .enumerate()
-                    .filter(|(j, f)| active[*j] && f.finish_ms.is_none())
-                    .max_by(|(j, a), (k, b)| {
-                        a.continuous_distance
-                            .total_cmp(&b.continuous_distance)
-                            .then(k.cmp(j))
-                    })
-                    .map_or(i, |(j, _)| j);
-                if let Some((owner, ahead)) = c.slot.and_then(|item| item.destination(i, leader)) {
-                    destinations[i] =
-                        self.grid.sample_ahead(owner, [ahead])?[0].map(|[x, y, z]| [x, -z, y]);
-                }
-            }
-        }
         // Keep the original inputs for replay. Once bound to items the
         // press must not also consume a speed-race boost in the driver.
         let driving = self.items.as_ref().map(|_| {
@@ -293,15 +265,15 @@ impl WorldSession {
                 })
                 .collect::<Vec<_>>()
         });
-        self.grid.advance_item_interactions(
+        self.grid.advance_with_item_routes(
             batch
                 .iter()
                 .enumerate()
                 .map(|(i, input)| driving.as_ref().map_or(input.frame(), |frames| &frames[i])),
             active,
-            |frames, eligible, offset, stunned| {
+            |frames, eligible, offset, stunned, sample| {
                 let Some(items) = &mut self.items else {
-                    return Vec::new();
+                    return Ok(Vec::new());
                 };
                 let end = deadline || (zero_window && frames.iter().any(|f| f.finish_ms.is_some()));
                 items.advance(
@@ -312,7 +284,7 @@ impl WorldSession {
                     if end { [false; 8] } else { eligible },
                     offset,
                     stunned,
-                    destinations,
+                    sample,
                 )
             },
         )?;
@@ -367,7 +339,11 @@ impl WorldSession {
         Ok(RaceCheckpoint {
             authority: None,
             items: self.items.clone(),
-            item_checksum: self.items.as_ref().map(|s| s.checksum(self.steps())),
+            item_checksum: self
+                .items
+                .as_ref()
+                .map(|s| s.checksum(self.steps()))
+                .transpose()?,
             teams: self.team_scores()?,
             grid: self.grid.checkpoint()?,
             header: self.header.clone(),

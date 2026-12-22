@@ -194,15 +194,14 @@ pub(super) fn emit(
         {
             continue;
         }
-        // A double shot or several overlapping roles may request the same
-        // sample on the same tick. Stacking those voices would cause clipping.
+        // Multiple roles in one launch may reference the same sample.
         if !cues.iter().any(|queued| sounds.get(queued) == Some(path)) {
             cues.push(id);
         }
     }
 }
 
-pub(super) fn should_warn(sounds: &Sounds, cast: &Cast, now: u32) -> bool {
+pub(super) fn should_warn(cast: &Cast, now: u32) -> bool {
     // The standard fly and rocket clips are about one second long. Compare
     // an interval so a skipped display frame cannot lose or duplicate the cue.
     // Lightning has a separately timed Warning state after Use.
@@ -212,13 +211,16 @@ pub(super) fn should_warn(sounds: &Sounds, cast: &Cast, now: u32) -> bool {
         && now >= cast.start
         && now < cast.impact
         && cast.impact - now <= 1_000
-        && has_phase(sounds, &cast.name, "warn")
+        && cast.name != "lionMaskRocket"
+        && (cast.flight.is_some() || cast.name == "snowman")
 }
 
 #[cfg(all(test, feature = "desktop"))]
 impl super::RaceItems {
     pub(crate) fn all_item_cues(client: &mut Client<'_>) -> Result<Self, String> {
-        let mut bank = Self::from_pack(client, None, "desert_I01", false, vec![0])?;
+        let mut bank = Self::from_pack(client, None, "desert_I01", false, vec![0], false)?;
+        bank.pool
+            .extend(super::Draws::read(client, "team2")?.names().cloned());
         bank.karts = bank.bonuses.keys().copied().collect();
         bank.load_gear(client)?;
         // Boosters play via the kart's propulsion audio. All other pickups,
@@ -266,19 +268,29 @@ mod tests {
             target: 0,
             hit: false,
             warned: false,
+            launched: true,
             contacts: 0,
             impact_anchor: None,
             phase: "hit",
-            flight: None,
+            flight: Some(
+                super::super::ItemFlightState::new(
+                    super::super::FlightKind::WaterFly,
+                    350.,
+                    2000.,
+                    super::super::identity_mat4(),
+                    None,
+                )
+                .unwrap(),
+            ),
             name: "waterFly".into(),
             from: [0.; 3],
         };
-        assert!(!should_warn(&sounds, &cast, 1349));
-        assert!(!should_warn(&sounds, &cast, 2350));
-        assert!(should_warn(&sounds, &cast, 1412));
+        assert!(!should_warn(&cast, 1349));
+        assert!(!should_warn(&cast, 2350));
+        assert!(should_warn(&cast, 1412));
         emit(&sounds, &mut cues, &cast.name, "warn", 1, 0);
         cast.warned = true;
-        assert!(!should_warn(&sounds, &cast, 1800));
+        assert!(!should_warn(&cast, 1800));
         assert_eq!(cues, ["waterFly-warn"]);
         cues.clear();
         emit(&sounds, &mut cues, &cast.name, "hit", 1, 0);

@@ -134,6 +134,22 @@ pub struct Authority {
 }
 
 impl PreparedRace {
+    /// Only for verifying pre-rider recordings. Live admission must still
+    /// compare the full vehicle and equipment selection.
+    pub fn legacy_recording_rules(&self) -> Result<[u8; 32], String> {
+        use sha2::{Digest, Sha256};
+        Ok(Sha256::digest(
+            serde_json::to_vec(&(
+                self.0.mode,
+                self.0.speed,
+                self.0.era,
+                openkart_race_engine::GRID_COUNTDOWN_MS,
+            ))
+            .map_err(|e| e.to_string())?,
+        )
+        .into())
+    }
+
     pub fn authority(
         &mut self,
         roster: Roster,

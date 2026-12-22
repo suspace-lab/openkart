@@ -128,6 +128,35 @@ fn decode_record(bytes: &[u8]) -> Outcome<Recording> {
     Ok(record)
 }
 
+fn check_version(rules: &Rules, agreement: &Agreement) -> Outcome<()> {
+    if rules.items.is_some()
+        && !agreement
+            .simulation
+            .contains(openkart_race_host::items::VERSION_TAG)
+    {
+        return Err("incompatible item simulation version in recording".into());
+    }
+    Ok(())
+}
+
+fn check_agreement(
+    rules: &Rules,
+    agreement: &Agreement,
+    prepared: &PreparedRace,
+    manifest: &Manifest,
+) -> Outcome<()> {
+    // Before shared riders, plain rooms hashed exactly four rule fields.
+    // Require that exact digest and every other current manifest field.
+    if rules.items.is_none() && rules.rider.is_none() && agreement.rules != manifest.rules {
+        let mut legacy = manifest.clone();
+        legacy.rules = prepared.legacy_recording_rules()?;
+        agreement.check(&legacy)?;
+    } else {
+        agreement.check(manifest)?;
+    }
+    Ok(())
+}
+
 pub(super) fn verify(path: &str, data: &str) -> Outcome<()> {
     let file = std::fs::File::open(path)?;
     use std::io::Read;
@@ -139,9 +168,10 @@ pub(super) fn verify(path: &str, data: &str) -> Outcome<()> {
     let r = decode_record(&bytes)?;
     let race = RaceId(r.race);
     let count = u8::try_from(r.agreement.roster.len())?;
-    let (_, mut a) = prepare(&r.rules, data, &r.agreement.track, count, race)?;
+    check_version(&r.rules, &r.agreement)?;
+    let (prepared, mut a) = prepare(&r.rules, data, &r.agreement.track, count, race)?;
     let m = a.manifest().clone();
-    r.agreement.check(&m)?;
+    check_agreement(&r.rules, &r.agreement, &prepared, &m)?;
     a.begin_loading(0)?;
     for e in m.roster.entries() {
         a.loaded(0, race, e.participant, &m)?;
@@ -262,4 +292,37 @@ pub(super) fn reset_edges(path: &Path) -> Outcome<Vec<(usize, bool)>> {
         }
     }
     Ok(taps)
+}
+
+#[test]
+#[ignore = "requires P3563 and isolated ghost storage"]
+fn legacy_recording_admission_is_limited_to_plain_rooms() -> Outcome<()> {
+    let data = std::env::var("OPENKART_TEST_P3563_DATA")?;
+    let mut rules = Rules::default();
+    let (prepared, a) = prepare(&rules, &data, "village_R01", 2, RaceId(1))?;
+    let m = a.manifest();
+    let mut old = Agreement::from(m);
+    check_agreement(&rules, &old, &prepared, m)?;
+    // Historical SHA-256 of ["time-attack","standard","modern",3000].
+    old.rules = [
+        236, 236, 155, 110, 19, 226, 118, 5, 230, 176, 135, 160, 252, 128, 4, 239, 142, 58, 44, 25,
+        19, 106, 56, 89, 112, 245, 210, 198, 142, 244, 71, 76,
+    ];
+    assert!(old.check(m).is_err());
+    check_agreement(&rules, &old, &prepared, m)?;
+    old.vehicle[0] ^= 1;
+    assert!(check_agreement(&rules, &old, &prepared, m).is_err());
+    old.vehicle[0] ^= 1;
+    old.rules[0] ^= 1;
+    assert!(check_agreement(&rules, &old, &prepared, m).is_err());
+    rules.items = Some(ItemRules {
+        seed: 42,
+        boxes: vec![],
+    });
+    old.simulation.push_str("+items-v2-old");
+    assert!(check_version(&rules, &old)
+        .unwrap_err()
+        .to_string()
+        .contains("version"));
+    Ok(())
 }
