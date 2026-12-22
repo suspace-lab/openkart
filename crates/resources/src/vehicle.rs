@@ -193,13 +193,22 @@ pub fn presentation(parameters: &Value) -> Result<Value> {
     Ok(out)
 }
 
+// In customVehiclePresentation the body names slots in the second kart's
+// boosterTypes. The dual booster also needs slot 7 even without an alias.
+const DUAL_SLOT: usize = 7;
+const CUSTOM_BOOSTER_ALIASES: [(&str, usize); 2] = [("default", 0), ("cotton6", DUAL_SLOT)];
+
 pub fn custom(input: &Value) -> Result<Value> {
     let mut out = input["body"].clone();
     let first = &input["first"];
     let second = &input["second"];
+    let boosters = second["boosterTypes"]
+        .as_array()
+        .filter(|types| types.len() > DUAL_SLOT)
+        .ok_or("Invalid second custom booster types")?;
     out["customTransformOnDual"] = true.into();
     out["customDualBooster"] =
-        json!({"type":second["boosterTypes"][7],"attachments":["mod1a1","mod1a2","mod2a","mod2b"]});
+        json!({"type":boosters[DUAL_SLOT],"attachments":["mod1a1","mod1a2","mod2a","mod2b"]});
     out["transformTime"] = 100.into();
     let a = first["autoChargeLowSpeed"]
         .as_f64()
@@ -227,13 +236,11 @@ pub fn custom(input: &Value) -> Result<Value> {
             .ok_or("Invalid custom booster types")?
             .iter()
             .map(|value| {
-                if value == "cotton6" {
-                    second["boosterTypes"][7].clone()
-                } else if value == "default" {
-                    second["boosterTypes"][0].clone()
-                } else {
-                    value.clone()
-                }
+                CUSTOM_BOOSTER_ALIASES
+                    .iter()
+                    .find(|(alias, _)| value == *alias)
+                    .map_or(value, |&(_, index)| &boosters[index])
+                    .clone()
             })
             .collect(),
     );
@@ -272,5 +279,30 @@ mod hud_field_tests {
             presentation(&json!({"body":{"attributes":[]}})).unwrap()["boostGaugeName"],
             ""
         );
+    }
+}
+
+#[test]
+fn custom_boosters_require_the_dual_slot_and_exact_aliases() {
+    let mut input = json!({
+        "body":{"boosterTypes":["cotton6","default","cotton6R","Cotton6"]},
+        "first":{"autoChargeLowSpeed":1},
+        "second":{"autoChargeLowSpeed":3,"boosterTypes":["a",1,2,3,4,5,6,"h"]}
+    });
+    let out = custom(&input).unwrap();
+    assert_eq!(out["customDualBooster"]["type"], "h");
+    assert_eq!(
+        out["boosterTypes"],
+        json!(["h", "a", "cotton6R", "Cotton6"])
+    );
+    input["body"]["boosterTypes"] = json!([]);
+    for invalid in [
+        json!([0, 1, 2, 3, 4, 5, 6]),
+        json!([]),
+        json!(null),
+        json!("cotton6"),
+    ] {
+        input["second"]["boosterTypes"] = invalid;
+        assert!(custom(&input).is_err());
     }
 }

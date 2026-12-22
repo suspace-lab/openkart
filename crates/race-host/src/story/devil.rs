@@ -5,12 +5,11 @@ use crate::action;
 type Edge = (u32, bool, Option<f64>);
 
 pub(crate) fn handles(track: &str, record: &Value) -> bool {
-    track == "village_C114"
-        && record["reason"] == "route-event-listener-unclosed"
+    record["reason"] == "route-event-listener-unclosed"
         && record["occurrence"]["detail"]
             .as_str()
             .and_then(|s| s.split_once(':'))
-            .is_some_and(|(_, s)| matches!(s, "event:devil0" | "event:devil1" | "event:devil2"))
+            .is_some_and(|(_, s)| errata::owns_devil_event(track, s))
 }
 #[derive(Default)]
 pub(crate) struct Steering {
@@ -24,7 +23,7 @@ impl Steering {
             .strip_prefix("event:devil")
             .and_then(|s| s.parse::<usize>().ok())
             == Some(self.times.len())
-            && self.times.len() < 3
+            && self.times.len() < errata::DEVIL_EVENTS.len()
         {
             self.times.push((now + delay, now + delay + duration))
         }
@@ -77,4 +76,26 @@ fn ordered_hazards_restore_held_turn() {
         keys.edges(4010, false, std::iter::empty()),
         [(1, false, None), left]
     );
+}
+
+#[test]
+fn only_exact_story_listeners_are_claimed() {
+    let mut record = json!({"reason":"route-event-listener-unclosed","occurrence":{}});
+    for tag in ["event:devil0", "event:devil1", "event:devil2"] {
+        record["occurrence"]["detail"] = format!("section:{tag}").into();
+        assert!(handles("village_C114", &record));
+        assert!(!handles("village_C115", &record));
+    }
+    record["reason"] = "other".into();
+    assert!(!handles("village_C114", &record));
+    record["reason"] = "route-event-listener-unclosed".into();
+    for detail in [
+        "event:devil0",
+        "section:event:devil3",
+        "section:event:devil00",
+        "section:event:devil1:extra",
+    ] {
+        record["occurrence"]["detail"] = detail.into();
+        assert!(!handles("village_C114", &record));
+    }
 }

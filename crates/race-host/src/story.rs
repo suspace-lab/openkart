@@ -7,6 +7,7 @@ use crate::{
 };
 mod audit;
 pub(crate) mod devil;
+pub(crate) mod errata;
 #[cfg(feature = "desktop")]
 pub(crate) mod hud;
 pub(crate) mod items;
@@ -173,6 +174,14 @@ pub struct Mission {
     pub(crate) items: Option<items::RaceItems>,
 }
 impl Mission {
+    /// Set the StayZone target sequence before attaching the mission.
+    /// Each restart draws the next target. Other missions ignore this seed.
+    pub fn set_zone_seed(&mut self, seed: u64) {
+        if let Some(zone) = &mut self.zone {
+            zone.set_seed(seed);
+        }
+    }
+
     /// Resolve the authored track without accepting a different course when
     /// the pack only contains AI paths or minimap images for this mission.
     pub fn resolve_track(&self, catalog: &crate::Catalog) -> Result<String, String> {
@@ -607,17 +616,8 @@ impl RacePack {
                     .find_exact(&format!("{folder}/{name}.ksv"))?
                     .ok_or("missing story KSV")?;
                 let mut ghost = GhostPlayback::from_ksv_bytes(&file.bytes)?;
-                // These two authored missions reuse the earlier village recording on the revised route.
-                // Only accept the references bundled inside their own scenario folders.
-                // Filenames must match the bundled Hangul recordings exactly.
-                let legacy_village = chapter == "mecha_1"
-                    && track == "village_I08"
-                    && ghost.track() == "village_I01"
-                    && matches!(
-                        (step, name),
-                        ("6", "6\u{b2e8}\u{acc4}_result_20101216_1722")
-                            | ("8", "8\u{b2e8}\u{acc4}_village_I01_1")
-                    );
+                let legacy_village =
+                    errata::legacy_village(chapter, step, name, &track, ghost.track());
                 if (!legacy_village && ghost.track() != track)
                     || (kind != "KnockOut" && ghost.best_time_ms() <= 0)
                 {
@@ -787,7 +787,7 @@ impl RacePack {
                 }})
             })
             .collect();
-        let devil = if track == "village_C114" {
+        let devil = if track == errata::DEVIL_TRACK {
             let def = document(c, "item/devil/item.bml")?;
             let life = |key: &str| {
                 rows(&def, "state")

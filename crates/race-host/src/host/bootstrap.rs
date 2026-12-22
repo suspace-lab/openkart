@@ -2260,11 +2260,9 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
         }
         // These three steering events are consumed by the story session above
         // the physics driver. Keep their section tags available to that owner.
-        let surface_id = if story_track == Some("village_C114")
-            && matches!(
-                surface_tag,
-                "event:devil0" | "event:devil1" | "event:devil2"
-            ) {
+        let surface_id = if story_track
+            .is_some_and(|track| crate::story::errata::owns_devil_event(track, surface_tag))
+        {
             0
         } else {
             intern_surface(surface_tag)
