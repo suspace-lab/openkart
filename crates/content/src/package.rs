@@ -1,7 +1,10 @@
+mod scene;
 use super::*;
+pub use scene::*;
 use serde::de::DeserializeOwned;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileRow {
@@ -46,6 +49,7 @@ pub struct Catalog {
     pub characters: BTreeMap<String, Character>,
 }
 pub struct Collection {
+    generation: Arc<()>,
     source: Source,
     package: Package,
     catalog: Catalog,
@@ -185,7 +189,7 @@ impl Reader<'_> {
                     256 * MIB,
                 )
                 .map(|_| ()),
-                _ => media::wav(&bytes, role == "engineSound"),
+                _ => media::wav(&bytes, role == "engineSound").map(|_| ()),
             }
             .map_err(|e| e.at(&path))?
         }
@@ -324,6 +328,7 @@ impl Source {
         }
         let descriptors = r.files;
         Ok(Collection {
+            generation: Arc::new(()),
             source: self,
             package: p,
             catalog,
@@ -366,28 +371,7 @@ impl Collection {
         for (key, k) in &self.catalog.karts {
             let dir = format!("{}karts/{}", self.catalog.prefix(key), k.id);
             r.vehicle(&dir, k)?;
-            let attachments = format!("{dir}/{}", k.attachments);
-            let a: Attachments = r.doc(&attachments, "attachments")?;
-            check(
-                a.wheels
-                    .iter()
-                    .chain(&a.exhausts)
-                    .chain([&a.seat])
-                    .flatten()
-                    .all(|n| n.abs() <= 8.),
-                "invalid_vehicle",
-                "Attachment outside ±8 m",
-            )
-            .map_err(|e| e.at(&attachments))?;
-            for (i, w) in a.wheels.iter().enumerate() {
-                check(
-                    w[0] * if i % 2 == 0 { -1. } else { 1. } > 0.
-                        && w[2] * if i < 2 { 1. } else { -1. } > 0.,
-                    "invalid_vehicle",
-                    "Wrong wheel quadrant",
-                )
-                .map_err(|e| e.at(&format!("{attachments}#/wheels/{i}")))?;
-            }
+            r.anchors(&dir, k)?;
             r.model(&format!("{dir}/{}", k.model), false)?;
             r.optional(&dir, &k.engine_sound, "engineSound")?;
         }
@@ -453,6 +437,9 @@ fn package_digest(files: &Inventory, prefix: &str) -> String {
 }
 
 pub struct RaceInputs {
+    generation: Arc<()>,
+    selected: [String; 3],
+    files: Inventory,
     pub package_pins: Vec<Dependency>,
     pub ids: [String; 3],
     pub laps: u32,
@@ -461,6 +448,31 @@ pub struct RaceInputs {
 }
 
 impl Reader<'_> {
+    fn anchors(&mut self, dir: &str, k: &Kart) -> Result<Attachments> {
+        let attachments = format!("{dir}/{}", k.attachments);
+        let a: Attachments = self.doc(&attachments, "attachments")?;
+        check(
+            a.wheels
+                .iter()
+                .chain(&a.exhausts)
+                .chain([&a.seat])
+                .flatten()
+                .all(|n| n.abs() <= 8.),
+            "invalid_vehicle",
+            "Attachment outside ±8 m",
+        )
+        .map_err(|e| e.at(&attachments))?;
+        for (i, w) in a.wheels.iter().enumerate() {
+            check(
+                w[0] * if i % 2 == 0 { -1. } else { 1. } > 0.
+                    && w[2] * if i < 2 { 1. } else { -1. } > 0.,
+                "invalid_vehicle",
+                "Wrong wheel quadrant",
+            )
+            .map_err(|e| e.at(&format!("{attachments}#/wheels/{i}")))?;
+        }
+        Ok(a)
+    }
     fn vehicle(&mut self, dir: &str, k: &Kart) -> Result<VehicleData> {
         let path = format!("{dir}/{}", k.physics);
         VehicleData::standard(self.doc(&path, "physics")?).map_err(|e| e.at(&path))
@@ -543,6 +555,9 @@ impl Collection {
         )?;
         self.unchanged()?;
         Ok(RaceInputs {
+            generation: self.generation.clone(),
+            selected: s.ids.map(str::to_owned),
+            files: r.files,
             ids: s.ids.map(str::to_owned),
             package_pins: self.package.dependencies.clone(),
             laps,

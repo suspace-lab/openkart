@@ -344,18 +344,21 @@ fn dependencies_require_exact_leaf_mounts() {
     }
 }
 
-fn mutate_model(t: &Tree, f: impl FnOnce(&mut Value, &mut [u8])) {
+fn mutate_model(t: &Tree, f: impl FnOnce(&mut Value, &mut Vec<u8>)) {
     let raw = t.read(MODEL);
     let n = u32::from_le_bytes(raw[12..16].try_into().unwrap()) as usize;
     let mut doc: Value = serde_json::from_slice(&raw[20..20 + n]).unwrap();
-    let mut tail = raw[20 + n..].to_vec();
-    f(&mut doc, &mut tail[8..]);
+    let mut bin = raw[28 + n..].to_vec();
+    f(&mut doc, &mut bin);
+    bin.resize(bin.len().next_multiple_of(4), 0);
     let mut text = serde_json::to_vec(&doc).unwrap();
     text.resize(text.len().next_multiple_of(4), b' ');
     let mut b = raw[..20].to_vec();
     b[12..16].copy_from_slice(&(text.len() as u32).to_le_bytes());
     b.extend(text);
-    b.extend(tail);
+    b.extend((bin.len() as u32).to_le_bytes());
+    b.extend(b"BIN\0");
+    b.extend(bin);
     let len = b.len() as u32;
     b[8..12].copy_from_slice(&len.to_le_bytes());
     t.put(MODEL, b)
@@ -420,13 +423,31 @@ fn media() {
     let mut wav=b"RIFF\x26\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x44\xac\0\0\x88\x58\x01\0\x02\0\x10\0data\x02\0\0\0\0\0".to_vec();
     t.put("karts/box/clip.wav", &wav);
     assert_eq!(t.validate().unwrap().files.len(), 13);
+    let data = scene(&t.discover().unwrap()).unwrap();
+    assert_eq!(data.preview.unwrap().rgba, [0, 0, 0, 255]);
+    assert_eq!(data.engine_sound.unwrap().samples, [0]);
     wav[20] = 3;
     t.put("karts/box/clip.wav", wav);
-    t.fails("invalid_media")
+    t.fails("invalid_media");
+    assert_eq!(
+        scene(&t.discover().unwrap()).unwrap_err().code,
+        "invalid_media"
+    );
+    fs::remove_file(t.file(path)).unwrap();
+    assert_eq!(
+        scene(&t.discover().unwrap()).unwrap_err().code,
+        "missing_asset"
+    );
 }
 
 #[test]
 fn marker_and_resource_limits() {
+    let t = Tree::new();
+    fs::File::create(t.file(MODEL))
+        .unwrap()
+        .set_len((256 << 20) + 1)
+        .unwrap();
+    assert_eq!(t.discover().err().unwrap().code, "limit");
     let empty = tempfile::tempdir().unwrap();
     assert_eq!(
         LooseSource::open(empty.path().join("absent"))
@@ -610,6 +631,205 @@ fn sixteen_leaves_do_not_override_root_or_each_other() {
             .ids[2],
         "example.ring/pilot"
     );
+    fs::remove_file(t.file(MODEL)).unwrap();
+    let c = t.discover().unwrap();
+    let root = c
+        .prepare(None, None, Some("example.ring/pilot"), None)
+        .unwrap();
+    let leaf = scene(&c).unwrap();
+    assert!(leaf
+        .files
+        .contains_key("deps/example.leaf00/characters/pilot/model.glb"));
+    assert_eq!(
+        leaf.check_generation(&root).unwrap_err().code,
+        "stale_revision"
+    );
+    assert_eq!(c.presentation(&root).unwrap_err().field, MODEL);
     fs::remove_file(t.file("deps/example.leaf00/characters/pilot/character.json")).unwrap();
     t.fails("missing_asset");
+}
+
+fn scene(c: &Collection) -> Result<SceneData> {
+    c.presentation(&c.prepare(None, None, None, None)?)
+}
+
+#[test]
+fn scene_roundtrip_and_generation() {
+    let t = Tree::new();
+    let tmp = tempfile::tempdir().unwrap();
+    for split in [false, true] {
+        if split {
+            assert!(Command::new("python3")
+                .arg(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../../tools/content-test-leaves.py"
+                ))
+                .arg(t.0.path())
+                .status()
+                .unwrap()
+                .success());
+        }
+        let out = tmp.path().join(if split { "three" } else { "one" });
+        // Exercise the real offline writer without a reverse crate dependency.
+        assert!(Command::new(env!("CARGO"))
+            .args([
+                "run",
+                "--offline",
+                "--locked",
+                "-q",
+                "-p",
+                "openkart-content-tools",
+                "--",
+                "pack"
+            ])
+            .arg(t.0.path())
+            .arg("--output")
+            .arg(&out)
+            .output()
+            .unwrap()
+            .status
+            .success());
+        let loose = t.discover().unwrap();
+        let race = loose.prepare(None, None, None, None).unwrap();
+        let a = loose.presentation(&race).unwrap();
+        a.check_generation(&race).unwrap();
+        assert_eq!(a.files, loose.validate().unwrap().files);
+        assert_eq!(a.files.len(), if split { 13 } else { 11 });
+        assert_eq!(a.package_pins, race.package_pins);
+        assert_eq!(a.track.nodes.len(), 2);
+        assert_eq!(a.rider_local()[3][..3], a.anchors.seat);
+        assert!(
+            a.preview.is_none()
+                && a.minimap.is_none()
+                && a.music.is_none()
+                && a.engine_sound.is_none()
+        );
+        for model in [&a.track, &a.kart, &a.character] {
+            let p = &model.nodes[0].primitives[0];
+            assert!(!p.indices.is_empty());
+            assert_eq!(p.positions.len(), p.indices.len());
+            assert_eq!(p.positions.len(), p.normals.len());
+            assert!(p
+                .normals
+                .iter()
+                .all(|v| (v.iter().map(|x| x * x).sum::<f32>() - 1.).abs() < 1e-5));
+        }
+        let packed = PackedSource::open(&out).unwrap().discover().unwrap();
+        let b = scene(&packed).unwrap();
+        assert_eq!(a, b);
+        assert_eq!(
+            b.check_generation(&race).unwrap_err().code,
+            "stale_revision"
+        );
+        assert_eq!(
+            t.discover().unwrap().presentation(&race).unwrap_err().code,
+            "stale_revision"
+        );
+    }
+}
+
+#[test]
+fn presentation_failures_are_isolated() {
+    let t = Tree::new();
+    let c = t.discover().unwrap();
+    let race = c.prepare(None, None, None, None).unwrap();
+    let old = c.presentation(&race).unwrap();
+    mutate_model(&t, |v, _| {
+        v["materials"][0]["pbrMetallicRoughness"]["baseColorFactor"] = json!([0.25, 0.5, 0.75, 1])
+    });
+    assert_eq!(c.presentation(&race).unwrap_err().code, "stale_revision");
+    let next = t.discover().unwrap();
+    let new = scene(&next).unwrap();
+    assert_ne!(old.files[MODEL], new.files[MODEL]);
+    assert_eq!(
+        new.character.nodes[0].primitives[0].material.base_color,
+        [0.25, 0.5, 0.75, 1.]
+    );
+    assert_eq!(
+        race.identity(&[0.; 12], 3000).unwrap(),
+        next.prepare(None, None, None, None)
+            .unwrap()
+            .identity(&[0.; 12], 3000)
+            .unwrap()
+    );
+    for (key, value, code) in [
+        ("byteOffset", u64::MAX, "invalid_glb"),
+        ("count", 2_000_001, "limit"),
+    ] {
+        mutate_model(&t, |v, _| v["accessors"][0][key] = json!(value));
+        assert_eq!(scene(&t.discover().unwrap()).unwrap_err().code, code);
+    }
+    fs::remove_file(t.file(MODEL)).unwrap();
+    let c = t.discover().unwrap();
+    let race = c.prepare(None, None, None, None).unwrap();
+    let e = c.presentation(&race).unwrap_err();
+    assert_eq!((e.code, e.field.as_str()), ("missing_asset", MODEL));
+}
+
+#[test]
+fn combined_scene_budget_counts_instances() {
+    let t = Tree::new();
+    mutate_model(&t, |v, _| {
+        v["nodes"] = Value::Array(
+            (0..4096)
+                .map(|i| json!({"name":i.to_string(),"mesh":0}))
+                .collect(),
+        );
+        v["scenes"][0]["nodes"] = json!((0..4096).collect::<Vec<_>>());
+    });
+    t.validate().unwrap();
+    assert_eq!(scene(&t.discover().unwrap()).unwrap_err().code, "limit");
+}
+
+#[test]
+fn embedded_texture_and_indexed_attributes() {
+    let t = Tree::new();
+    mutate_model(&t, |v, bin| {
+        let n = v["accessors"][0]["count"].as_u64().unwrap() as usize;
+        let views = v["bufferViews"].as_array_mut().unwrap();
+        views.push(json!({"buffer":0,"byteOffset":bin.len(),"byteLength":8*n}));
+        bin.extend(
+            [0.25f32, 0.75]
+                .repeat(n)
+                .into_iter()
+                .flat_map(f32::to_le_bytes),
+        );
+        views.push(json!({"buffer":0,"byteOffset":bin.len(),"byteLength":12*n}));
+        bin.extend(
+            [0f32, 2., 0.]
+                .repeat(n)
+                .into_iter()
+                .flat_map(f32::to_le_bytes),
+        );
+        let png = image(1);
+        views.push(json!({"buffer":0,"byteOffset":bin.len(),"byteLength":png.len()}));
+        bin.extend(png);
+        v["buffers"][0]["byteLength"] = json!(bin.len());
+        for (i, attr, ty) in [(2, "TEXCOORD_0", "VEC2"), (3, "NORMAL", "VEC3")] {
+            v["accessors"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"bufferView":i,"componentType":5126,"count":n,"type":ty}));
+            v["meshes"][0]["primitives"][0]["attributes"][attr] = json!(i);
+        }
+        v["materials"][0]["doubleSided"] = json!(true);
+        v["materials"][0]["pbrMetallicRoughness"]["baseColorTexture"] = json!({"index":0});
+        v["textures"] = json!([{"source":0}]);
+        v["images"] = json!([{"mimeType":"image/png","bufferView":4}]);
+    });
+    let rider = scene(&t.discover().unwrap()).unwrap().character;
+    let p = &rider.nodes[0].primitives[0];
+    assert_eq!(p.indices[..6], [0, 1, 2, 0, 2, 3]);
+    assert_eq!(p.normals[0], [0., 1., 0.]);
+    assert_eq!(p.uv.as_ref().unwrap()[0], [0.25, 0.75]);
+    assert!(p.material.double_sided);
+    assert_eq!(
+        rider.images[&p.material.image.unwrap()].rgba,
+        [0, 0, 0, 255]
+    );
+    mutate_model(&t, |v, _| v["textures"][0]["source"] = json!(1));
+    assert_eq!(
+        scene(&t.discover().unwrap()).unwrap_err().code,
+        "invalid_glb"
+    );
 }

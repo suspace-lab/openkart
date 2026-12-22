@@ -371,7 +371,7 @@ pub struct Physics {
     pub boost_ms: Option<u32>,
 }
 
-#[derive(Deserialize, Debug, Clone)]
+#[derive(Deserialize, Debug, Clone, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Attachments {
     pub schema: String,

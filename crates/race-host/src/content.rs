@@ -36,6 +36,18 @@ impl PreparedRace {
 }
 
 impl Race {
+    /// Load CPU presentation from the same collection passed to prepare_content.
+    /// Headless sessions never call this method.
+    pub fn content_scene(
+        &self,
+        collection: &Collection,
+    ) -> Result<openkart_content::SceneData, String> {
+        let race = self.content().ok_or("Expected a content race")?;
+        collection
+            .presentation(&race.inputs)
+            .map_err(|e| e.to_string())
+    }
+
     /// Verified leaf pins and compiled identity frozen at selection time.
     pub fn content_identity(&self) -> Option<(&[openkart_content::Dependency], RaceIdentity)> {
         let race = self.content()?;
