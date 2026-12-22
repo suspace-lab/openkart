@@ -65,7 +65,7 @@ impl Definition {
         ) {
             require("post")?;
         }
-        if matches!(item, Rocket | GuideRocket) || self.small_ms.is_some() {
+        if item.balloon_rocket() || self.small_ms.is_some() {
             require("small")?;
         }
         Ok(())

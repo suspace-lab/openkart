@@ -204,6 +204,29 @@ impl StaticGrid {
     pub fn car_contact_enabled(&self) -> bool {
         self.field().progress.contacts.is_some()
     }
+    /// Direct rooms opt into items after the shared time-attack grid is built.
+    pub fn configure_item_start(
+        &mut self,
+        start: openkart_simulation::race_driver::StartBoost,
+    ) -> core::Result<()> {
+        use openkart_simulation::app_runtime::Kernel;
+        if self.failed || self.field().progress.request != 0 {
+            return Err("Item start requires a fresh grid");
+        }
+        let (mut kernel, mut owners) = self.access.get_mut(&mut self.world);
+        let (_, _, field) = owners
+            .get_mut(self.owner)
+            .map_err(|_| "Missing grid owner")?;
+        for binding in std::iter::once(self.primary).chain(field.peers.iter().map(|p| p.0)) {
+            kernel.with_vehicle(binding, |k| {
+                k.physics(|p| {
+                    start.write(p.values_mut());
+                    Ok(())
+                })
+            })?;
+        }
+        Ok(())
+    }
     pub fn enable_car_contact(&mut self) -> core::Result<()> {
         if self.failed || self.field().progress.request != 0 {
             return Err("Contact policy requires a fresh grid");

@@ -122,6 +122,7 @@ impl Actor {
         base: u32,
         stop: bool,
     ) -> Result<()> {
+        let pull = self.pull.take();
         self.shared.state.force_stop |=
             stop || self.shared.route_with(w)?[1] > config.total_laps as f64;
         self.previous = self.shared.state.position.course();
@@ -147,7 +148,7 @@ impl Actor {
             }
             return Ok(());
         }
-        self.drive(config, w, index, dt, now)?;
+        self.drive(config, w, index, dt, now, pull)?;
         if !self.shared.state.force_stop {
             let at = *self.stuck.get_or_insert(now);
             if w.ray(self.shared.state.position, 1., -12., false)?
@@ -173,12 +174,13 @@ impl Actor {
         index: usize,
         dt: f64,
         now: u32,
+        pull: Option<V>,
     ) -> Result<()> {
         if self.contact.is_some_and(|at| now as f64 - at as f64 > 500.) {
             self.contact = None
         }
         let boosted = self.boosted(now);
-        let mut maximum = f(self.source.speed
+        let maximum = f(self.source.speed
             * if boosted {
                 if self.source.ex {
                     2.
@@ -188,20 +190,19 @@ impl Actor {
             } else {
                 1.
             });
-        // A magnet supplies a velocity for this tick only. Path followers stay
-        // on their spline, while route followers take the vector toward the peer.
-        let pull = self.pull.take().filter(|_| !self.shared.state.force_stop);
-        if let Some(v) = pull {
-            maximum = if self.source.ex {
-                v.dot(axis(&self.shared.state.matrix, 1).scale(-1.)).max(0.)
-            } else {
-                v.length()
-            };
-            self.shared.state.speed = maximum;
-        }
+        // Route and spline drivers integrate the longitudinal force only,
+        // just like their force-zone reactions. Never replace cruising speed.
+        let pull = pull
+            .filter(|_| !self.shared.state.force_stop)
+            .map_or(0., |force| {
+                f(
+                    force.dot(axis(&self.shared.state.matrix, 1).scale(-1.)) / self.source.mass
+                        * dt,
+                )
+            });
         let item_factor = self.item_speed_factor(self.source.accel, dt, now);
         let accel = f(self.source.accel * dt);
-        let brake = self.force_zone_speed_delta(dt, now);
+        let speed_delta = self.force_zone_speed_delta(dt, now) + pull;
         if self.source.ex {
             let hit = w.ray(self.shared.state.position, 1., -12., false)?;
             self.shared.state.grounded = hit.is_some();
@@ -220,8 +221,8 @@ impl Actor {
             } else {
                 maximum
             };
-            if brake != 0. {
-                self.shared.state.speed = f(self.shared.state.speed + brake).max(0.);
+            if speed_delta != 0. {
+                self.shared.state.speed = f(self.shared.state.speed + speed_delta).max(0.);
             }
             if let Some(observed) = &mut self.ex_observed {
                 observed.grounded = self.shared.state.grounded;
@@ -261,15 +262,14 @@ impl Actor {
             } else {
                 f(self.shared.state.speed + accel).min(maximum)
             };
-            if brake != 0. {
-                self.shared.state.speed = f(self.shared.state.speed + brake).max(0.);
+            if speed_delta != 0. {
+                self.shared.state.speed = f(self.shared.state.speed + speed_delta).max(0.);
             }
             if self.shared.state.speed > 0. && dt > 0. {
                 self.move_route(
                     w,
                     index,
                     f(self.shared.state.speed * dt * item_factor),
-                    pull,
                     dt,
                     now,
                 )?;
@@ -287,7 +287,6 @@ impl Actor {
         w: &ScenarioWorld<'_, K>,
         index: usize,
         distance: f64,
-        pull: Option<V>,
         dt: f64,
         now: u32,
     ) -> Result<()> {
@@ -300,12 +299,9 @@ impl Actor {
         let up = right.cross(backward);
         self.shared.state.matrix = basis(right, backward, up);
         let target = V::read(&sample).ai().add(right.scale(slot(index)));
-        let delta = match pull {
-            Some(v) => v.unit().scale(distance),
-            None => target
-                .sub(self.shared.state.position)
-                .scale(f(distance / 20.)),
-        };
+        let delta = target
+            .sub(self.shared.state.position)
+            .scale(f(distance / 20.));
         let mut proposed = self
             .shared
             .state
@@ -326,10 +322,7 @@ impl Actor {
         } else {
             self.fall_speed = 0.
         }
-        self.shared.state.velocity = pull.unwrap_or(direction).unit().scale(f(self
-            .shared
-            .state
-            .speed
+        self.shared.state.velocity = direction.unit().scale(f(self.shared.state.speed
             * self.oil_factor
             * if self.contact.is_none() { 1. } else { 0.5 }));
         self.shared.state.grounded = hit.is_some();

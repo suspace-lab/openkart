@@ -942,3 +942,87 @@ fn grid_overtake_samples_both_destinations_after_motion() -> Result<(), String> 
     }
     Err("fixture did not produce a pass".into())
 }
+
+#[test]
+#[ignore = "requires P3563 and isolated ghost storage"]
+fn item_start_boost_in_story_and_direct() -> Result<(), String> {
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    let (mut pack, _) = crate::RacePack::discover(data.as_ref(), Region::Cn, &mut |_| {})?;
+    let kart = "888Item9";
+    let mut mission = pack.story_mission("Castle_Episode1:5")?;
+    pack.prepare_story_kart(&mut mission, kart)?;
+    let mut prepared = PreparedRace::load(
+        data.as_ref(),
+        &mission.track,
+        kart,
+        "bazzi",
+        RaceOptions::new(mission.laps),
+        Region::Cn,
+    )?;
+    let mut speed_grid = prepared.world_session(roster(1), POLICY, None)?;
+    let mut item_grid = prepared.world_session(roster(1), POLICY, None)?;
+    item_grid.enable_items(1, vec![[1e5; 3]])?;
+    prepared.0.attach_story(mission)?;
+    let mut story_item = prepared.session()?;
+    prepared.0.story.as_mut().unwrap().items = None;
+    let mut story_speed = prepared.session()?;
+    eprintln!("item start {:?}", story_item.item_start);
+    assert_eq!(story_item.item_start.duration_ms, 1450.);
+    let mut exits = [0; 4];
+    let mut early = [0.; 4];
+    let mut start = None;
+    for tick in 0..400u64 {
+        if story_speed.last.elapsed_ms > 0. && start.is_none() {
+            start = Some(tick);
+        }
+        let edges = if start == Some(tick) {
+            vec![InputEdge {
+                action: action::FORWARD,
+                down: true,
+            }]
+        } else {
+            vec![]
+        };
+        let input = StepInput::from_edges(
+            RACE,
+            ParticipantId(1),
+            tick,
+            tick,
+            Action {
+                forward: start.is_some(),
+                ..Default::default()
+            },
+            &edges,
+        )?;
+        let speed = speed_grid.advance(std::slice::from_ref(&input))?[0];
+        let item = item_grid.advance(&[input])?[0];
+        for s in [&mut story_speed, &mut story_item] {
+            s.advance(tick as f64 * TICK_MS as f64, &edges)?;
+        }
+        if let Some(at) = start {
+            for (i, (state, v)) in [
+                (speed.booster_state, speed.velocity),
+                (item.booster_state, item.velocity),
+                (story_speed.last.booster_state, story_speed.last.velocity),
+                (story_item.last.booster_state, story_item.last.velocity),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                if state == 1 {
+                    exits[i] = tick + 1;
+                }
+                if tick == at + 10 {
+                    early[i] = v.into_iter().map(|x| x * x).sum::<f64>().sqrt();
+                }
+            }
+        }
+    }
+    eprintln!("press {start:?}, first non-boost frames {exits:?}, speed after 10 frames {early:?}");
+    assert_eq!(&exits[..2], &exits[2..]);
+    assert_eq!(&early[..2], &early[2..]);
+    let press = start.unwrap();
+    assert_eq!(exits, [press + 62, press + 90, press + 62, press + 90]);
+    assert!(early[1] > early[0]);
+    Ok(())
+}

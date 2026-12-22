@@ -272,7 +272,7 @@ enum ScenarioCommand<'a> {
     },
     Pull {
         actor: Result<usize>,
-        velocity: Result<V>,
+        force: Result<V>,
     },
     Slow {
         actor: Result<usize>,
@@ -453,7 +453,7 @@ impl<'a> ScenarioCommand<'a> {
             },
             "pull" => Self::Pull {
                 actor: actor(),
-                velocity: vector(&command["velocity"]),
+                force: vector(&command["force"]),
             },
             "slow" => Self::Slow {
                 actor: actor(),

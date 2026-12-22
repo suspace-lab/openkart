@@ -12,6 +12,18 @@ mod reactions;
 pub use reactions::{ItemReaction, WaterEscape};
 mod recovery;
 pub use recovery::Recovery;
+/// Resolved from the kart's BodyParam row for the selected race mode.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct StartBoost {
+    pub duration_ms: f64,
+    pub forward_accel: f64,
+}
+impl StartBoost {
+    pub fn write(self, values: &mut [f64; 512]) {
+        values[kart_word::START_BOOSTER_TIME_SPEED] = self.duration_ms;
+        values[kart_word::START_FORWARD_ACCEL_SPEED] = self.forward_accel;
+    }
+}
 /// Optional vehicle configuration word. Older packets leave it zero.
 pub const EXTENDED_RECOVERY: usize = 355;
 #[cfg(test)]

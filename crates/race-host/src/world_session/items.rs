@@ -23,6 +23,7 @@ pub(super) struct Source {
     pub region: crate::Region,
     pub track: String,
     pub kart: Option<u16>,
+    pub start: openkart_simulation::race_driver::StartBoost,
     pub parameters: Result<ItemParameters, &'static str>,
 }
 pub(super) struct Field {
@@ -95,7 +96,7 @@ pub(super) fn advance(
         .filter_map(|action| {
             Some(match action {
                 Action::Boost(i, life_ms) => (i, ItemReaction::Boost { life_ms }),
-                Action::Pull(i, velocity) => (i, ItemReaction::Pull { velocity }),
+                Action::Pull(i, force) => (i, ItemReaction::Pull { force }),
                 Action::Impact(index) => {
                     let c = &state.casts[index];
                     (
@@ -171,6 +172,7 @@ impl WorldSession {
         let digest = bank.item_digest(parameters)?;
         let mut motion = bank.motion;
         motion.install(&mut self.grid)?;
+        self.grid.configure_item_start(source.start)?;
         self.items = Some(ItemState::new(n, bank.rules.cubes.len(), seed));
         self.rules.items = Some(Box::new(Field {
             seed,

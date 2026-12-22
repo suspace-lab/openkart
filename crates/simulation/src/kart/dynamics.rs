@@ -198,21 +198,13 @@ impl Kart {
         }
         if self.mode[mode_word::ATTRACTOR_ENABLED] != 0. {
             let position = v(&self.values, kart_word::POSITION);
-            let x = f(self.mode[mode_word::ATTRACTOR_X] - position[0]);
-            let z = f(f(-self.mode[mode_word::ATTRACTOR_Z]) - f(-position[2]));
-            let y = f(self.mode[mode_word::ATTRACTOR_Y] - position[1]);
-            let distance = f(f(f(f(x * x) + f(z * z)) + f(y * y)).sqrt());
-            if distance > 0. && distance.is_finite() {
-                plus(
-                    &mut self.values,
-                    FORCE,
-                    [
-                        f(f(x / distance) * 4000.),
-                        f(f(y / distance) * 4000.),
-                        f(-f(f(z / distance) * 4000.)),
-                    ],
-                );
-            }
+            let target = [
+                mode_word::ATTRACTOR_X,
+                mode_word::ATTRACTOR_Y,
+                mode_word::ATTRACTOR_Z,
+            ]
+            .map(|i| self.mode[i]);
+            plus(&mut self.values, FORCE, magnet_force(position, target));
         }
     }
     pub(super) fn velocity(&mut self, dt: f64) {

@@ -1278,7 +1278,12 @@ impl Race {
             &self.cosmetics,
             track_textures,
             !self.recording_allowed,
-            self.story.as_ref().map(|m| m.track.as_str()),
+            self.story.as_ref().map(|m| {
+                (
+                    m.track.as_str(),
+                    m.items.as_ref().is_some_and(|items| !items.attack),
+                )
+            }),
             self.legacy()?.preparation.as_deref(),
             extra_grid,
         )
@@ -1333,6 +1338,7 @@ impl Race {
             boot.road_sounds,
         );
         session.item_parameters = boot.item_parameters;
+        session.item_start = boot.item_start;
         session.scenario_config = boot.scenario_config;
         session.begin()?;
         Ok(session)

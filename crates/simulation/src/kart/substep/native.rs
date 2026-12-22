@@ -146,6 +146,9 @@ impl PhysicsPhase<'_> {
     pub fn velocity(&self) -> [f64; 3] {
         v(&self.kart.values, kart_word::VELOCITY)
     }
+    pub fn magnet_force(&mut self, force: [f64; 3]) {
+        put(&mut self.kart.values, EXTRA, force);
+    }
     pub fn set_velocity(&mut self, value: [f64; 3]) {
         self.kart.values[VELOCITY..ANGULAR].copy_from_slice(&value);
     }

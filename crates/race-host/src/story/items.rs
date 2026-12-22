@@ -351,10 +351,13 @@ impl RaceItems {
         let level = level.unwrap_or(&Value::Null);
         let mut bonuses = BTreeMap::new();
         let region = c.region().to_ascii_lowercase();
+        let game_type =
+            attr(level, "gameType").unwrap_or(if teams { "ItemTeam" } else { "ItemIndi" });
+        let mut rewards = vec![];
         for suffix in [String::new(), format!("@{region}")] {
             for kind in ["firing", "fired"] {
                 if let Some(f) = c.find_exact(&format!("item/slot/{kind}2Gain{suffix}.bml"))? {
-                    gains(&read_pack_document(&f.bytes)?, kind, &mut bonuses)?;
+                    rewards.push((kind, read_pack_document(&f.bytes)?));
                 }
             }
             let path = format!("item/slot/transformByKart{suffix}.bml");
@@ -362,6 +365,7 @@ impl RaceItems {
                 conversions(&read_pack_document(&f.bytes)?, &mut bonuses)?;
             }
         }
+        gains(&rewards, game_type, &mut bonuses)?;
         let mut accessories = gear::Tables::default();
         for local in [false, true] {
             if let Some(t) = crate::host::race_equipment::item_table(c, local)? {
@@ -609,25 +613,35 @@ impl StoryItems {
     }
 }
 
-fn gains(doc: &Value, kind: &str, bonuses: &mut BTreeMap<u16, Bonus>) -> Result<(), String> {
-    for row in rows(doc, "item") {
-        let id = required(row, "kartId")?
-            .parse()
-            .map_err(|_| "invalid reward kart id")?;
-        let b = bonuses.entry(id).or_default();
-        let m = if kind == "firing" {
-            &mut b.firing
-        } else {
-            &mut b.fired
-        };
-        let src = required(row, &format!("{kind}ItemIdx"))?;
-        let dst = token(required(row, "gainItemIdx")?)?;
-        match probability(required(row, "probability")?) {
-            Some(p @ 1..=100) => {
-                m.insert(src.into(), (dst.into(), p));
-            }
-            _ => {
-                m.remove(src);
+fn gains(
+    docs: &[(&str, Value)],
+    game_type: &str,
+    bonuses: &mut BTreeMap<u16, Bonus>,
+) -> Result<(), String> {
+    // Overlay regional rows within each scope. An explicit mode override
+    // wins even when a regional default or a later row names the same kart.
+    for scope in [None, Some(game_type)] {
+        for &(kind, ref doc) in docs {
+            for row in rows(doc, "item").filter(|r| attr(r, "gameType") == scope) {
+                let id = required(row, "kartId")?
+                    .parse()
+                    .map_err(|_| "invalid reward kart id")?;
+                let b = bonuses.entry(id).or_default();
+                let m = if kind == "firing" {
+                    &mut b.firing
+                } else {
+                    &mut b.fired
+                };
+                let src = required(row, &format!("{kind}ItemIdx"))?;
+                let dst = token(required(row, "gainItemIdx")?)?;
+                match probability(required(row, "probability")?) {
+                    Some(p @ 1..=100) => {
+                        m.insert(src.into(), (dst.into(), p));
+                    }
+                    _ => {
+                        m.remove(src);
+                    }
+                }
             }
         }
     }
@@ -843,6 +857,7 @@ impl StoryItems {
                     warned: false,
                     launched: true,
                     impact_anchor: None,
+                    mine_up: None,
                     contacts: 0,
                     phase: "hit",
                     flight: Some(flight),
@@ -1025,12 +1040,12 @@ impl StoryItems {
                         )
                         .map_err(|e| e.to_string())?;
                 }
-                Action::Pull(0, velocity) => {
+                Action::Pull(0, force) => {
                     s.engine
                         .story_item_reaction(
                             s.session,
                             s.race,
-                            openkart_simulation::race_driver::ItemReaction::Pull { velocity },
+                            openkart_simulation::race_driver::ItemReaction::Pull { force },
                         )
                         .map_err(|e| e.to_string())?;
                 }
@@ -1038,7 +1053,7 @@ impl StoryItems {
                     s.engine
                         .story_fleet_command(
                             id,
-                            &json!({"op":"pull","index":i-1,"velocity":{"x":x,"y":y,"z":z}})
+                            &json!({"op":"pull","index":i-1,"force":{"x":x,"y":y,"z":z}})
                                 .to_string(),
                         )
                         .map_err(|e| e.to_string())?;

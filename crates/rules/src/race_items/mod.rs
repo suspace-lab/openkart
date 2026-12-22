@@ -113,6 +113,8 @@ pub struct Cast {
     pub name: String,
     pub start: u32,
     pub from: Point,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mine_up: Option<Point>,
     pub target: usize,
     pub impact: u32,
     pub end: u32,
@@ -197,6 +199,16 @@ pub fn impact(name: &str) -> Impact {
     }
 }
 
+pub fn phase_impact(name: &str, phase: &str) -> Impact {
+    // Block rocket's full hit deploys a slowdown. Its balloon reaction
+    // uses the same firedkart motion as the other reduced rockets.
+    if name == "blockRocket" && phase == "small" {
+        Impact::Stun
+    } else {
+        impact(name)
+    }
+}
+
 pub fn stuns(name: &str) -> bool {
     matches!(impact(name), Impact::Stun | Impact::Spin)
 }
@@ -260,6 +272,18 @@ items! {
 }
 
 impl Item {
+    fn balloon_rocket(self) -> bool {
+        matches!(
+            self,
+            Self::Rocket
+                | Self::GuideRocket
+                | Self::CokeRocket
+                | Self::CokeRocketWorldCup
+                | Self::LockdownRocket
+                | Self::BlockRocket
+                | Self::RandomRocket
+        )
+    }
     fn defense(self) -> bool {
         matches!(
             self,
@@ -482,6 +506,7 @@ impl Racer {
 #[derive(Debug)]
 pub enum Action {
     Boost(usize, u32),
+    /// World-space force for one frame, integrated by the receiving kart.
     Pull(usize, Point),
     Impact(usize),
     Balloon(usize, bool),
@@ -833,6 +858,8 @@ impl ItemState {
                     owner: i,
                     target: k,
                     from,
+                    mine_up: (item == Item::Mine)
+                        .then(|| std::array::from_fn(|a| car.anchor[8 + a])),
                     start,
                     impact,
                     end: impact + d.affect_ms,
@@ -912,16 +939,16 @@ impl ItemState {
             if let Some(f) = &mut c.flight {
                 f.update(now.into(), &field[i].anchor, Some(&field[j].anchor));
             }
-            if item.magnet() && now < c.impact && field[i].active && field[j].active {
-                let p = field[i].pos;
-                let q = field[j].pos;
-                let len = diff(p, q).sqrt();
-                if len > 1. {
-                    actions.push(Action::Pull(
-                        i,
-                        std::array::from_fn(|a| (q[a] - p[a]) / len * len.min(65.)),
-                    ));
+            if item.magnet() && now < c.impact {
+                if !field[i].active || !field[j].active {
+                    c.hit = true;
+                    c.end = now;
+                    return;
                 }
+                actions.push(Action::Pull(
+                    i,
+                    openkart_simulation::app_runtime::magnet_force(field[i].pos, field[j].pos),
+                ));
             }
             if item == Item::Siren {
                 self.contact(bank, field, c, actions);
@@ -964,7 +991,12 @@ impl ItemState {
                 self.phase(c, "siren", d.life("siren"));
             } else if item == Item::Thunderbolt {
                 self.phase(c, "warn", d.life("warn"));
-            } else if item == Item::WaterbombFly || item == Item::LockdownRocket {
+            } else if item.balloon_rocket() {
+                if !self.blocked(field, c, item, bank) {
+                    self.rocket_impact(bank, field, c, actions);
+                }
+                return;
+            } else if item == Item::WaterbombFly {
                 if self.blocked(field, c, item, bank) {
                     return;
                 }
@@ -1073,6 +1105,11 @@ impl ItemState {
                 || c.contacts & (1 << k) != 0
                 || (item.siren() && !owner.opponent(p))
                 || diff(p.pos, center) > radius * radius
+                // AE5996 comiss / jbe rejects equality and unordered results.
+                || c.mine_up.is_some_and(|up| {
+                    let dot = (0..3).map(|a| up[a] as f32 * p.anchor[8 + a] as f32).sum::<f32>();
+                    !(dot > 0.5)
+                })
             {
                 continue;
             }
@@ -1165,6 +1202,41 @@ impl ItemState {
         }
         true
     }
+    // Only the incoming projectile can pop a balloon. EMP contacts never
+    // reroll equipment, and a reduced hit never arms the countdown.
+    fn rocket_impact(
+        &mut self,
+        bank: &ItemRules,
+        field: &[Racer],
+        c: &mut Cast,
+        actions: &mut Vec<Action>,
+    ) {
+        let j = c.target;
+        let lockdown = c.name == Item::LockdownRocket.name();
+        let balloon = field[j]
+            .balloon
+            .filter(|(p, _)| *p > 0 && self.cars[j].balloon_ready <= self.step);
+        if balloon.is_some() || !lockdown {
+            let (_, gear) = impact_rolls(&mut self.rng);
+            if let Some((prob, effect)) = balloon {
+                let reduced = gear < prob;
+                if reduced || effect == 1 {
+                    self.cars[j].pop_until = self.step + steps(bank.balloon_lives[0]);
+                    self.cars[j].balloon_ready = self.step + steps(bank.balloon_lives.iter().sum());
+                    actions.push(Action::Balloon(j, reduced));
+                }
+                if reduced {
+                    self.apply_hit(bank, field, c, actions, "small");
+                    return;
+                }
+            }
+        }
+        if lockdown {
+            self.phase(c, "countdown", bank.defs[&c.name].life("countdown"));
+        } else {
+            self.apply_hit(bank, field, c, actions, "hit");
+        }
+    }
     fn hit(
         &mut self,
         bank: &ItemRules,
@@ -1174,9 +1246,7 @@ impl ItemState {
         mut phase: &'static str,
     ) {
         let item = Item::parse(&c.name).unwrap();
-        let d = &bank.defs[&c.name];
         let j = c.target;
-        let target = &field[j];
         let b = bank.bonuses.get(&bank.karts[j]);
         let (bonus_roll, gear) = impact_rolls(&mut self.rng);
         if item == Item::Ufo {
@@ -1193,20 +1263,21 @@ impl ItemState {
         {
             phase = "escape";
         }
-        if matches!(item, Item::Rocket | Item::GuideRocket)
-            && self.cars[j].balloon_ready <= self.step
-        {
-            if let Some((prob, effect)) = target.balloon.filter(|(p, _)| *p > 0) {
-                if gear < prob || effect == 1 {
-                    self.cars[j].pop_until = self.step + steps(bank.balloon_lives[0]);
-                    self.cars[j].balloon_ready = self.step + steps(bank.balloon_lives.iter().sum());
-                    actions.push(Action::Balloon(j, gear < prob));
-                }
-                if gear < prob {
-                    phase = "small";
-                }
-            }
-        }
+        self.apply_hit(bank, field, c, actions, phase);
+    }
+    fn apply_hit(
+        &mut self,
+        bank: &ItemRules,
+        field: &[Racer],
+        c: &mut Cast,
+        actions: &mut Vec<Action>,
+        phase: &'static str,
+    ) {
+        let item = Item::parse(&c.name).unwrap();
+        let d = &bank.defs[&c.name];
+        let j = c.target;
+        let target = &field[j];
+        let b = bank.bonuses.get(&bank.karts[j]);
         let life = match phase {
             "small" => d.small_ms.unwrap_or(d.affect_ms),
             "escape" => d.affect_ms.min(600),
@@ -1225,7 +1296,7 @@ impl ItemState {
         ) {
             self.cars[j].locked_until = self.step + steps(life + d.life("post"));
         }
-        if stuns(item.name()) && phase != "sub" {
+        if matches!(phase_impact(&c.name, phase), Impact::Stun | Impact::Spin) && phase != "sub" {
             self.cars[j].hit_until = self.step + steps(life);
             c.impact_anchor = Some(target.anchor);
         }

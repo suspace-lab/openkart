@@ -318,6 +318,7 @@ struct Delivery {
 pub struct NativeSession<E: RaceEngine> {
     pub engine: E,
     // A legacy speed-only spec may omit item data. Require it when binding items.
+    pub(crate) item_start: openkart_simulation::race_driver::StartBoost,
     pub(crate) item_parameters: Result<ItemParameters, &'static str>,
     pub(crate) scenario_config: serde_json::Value,
     pub(crate) story_routes: Vec<(u32, u32)>,
@@ -367,6 +368,7 @@ impl<E: RaceEngine> NativeSession<E> {
         last.position = spawn_position;
         Self {
             engine,
+            item_start: Default::default(),
             item_parameters: Err("Missing kart item parameters"),
             scenario_config: serde_json::Value::Null,
             story_routes: vec![],

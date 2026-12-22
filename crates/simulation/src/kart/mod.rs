@@ -340,8 +340,21 @@ pub(super) fn uint(value: f64) -> u32 {
     }
 }
 
+/// P3563 AE3B1A. World coordinates are Y-up, native products are X, Z, Y.
+pub fn magnet_force(origin: [f64; 3], target: [f64; 3]) -> [f64; 3] {
+    let [x, y, z] = std::array::from_fn(|i| target[i] as f32 - origin[i] as f32);
+    let length = f64::from((x * x + z * z) + y * y).sqrt() as f32;
+    if length > 0. && length.is_finite() {
+        [x, y, z].map(|d| f64::from(d / length * 4000.))
+    } else {
+        [0.; 3]
+    }
+}
+
 impl Kart {
     fn finish_frame(&mut self, time: f64) -> u32 {
+        // Each item tick supplies a fresh force for all substeps of one frame.
+        put(&mut self.values, EXTRA, [0.; 3]);
         self.charger_expiry(time);
         let speed = f(length(v(&self.values, VELOCITY)) * f(3.5999999046325684));
         self.set(RuntimeField::CachedDisplaySpeedKmh, speed);
