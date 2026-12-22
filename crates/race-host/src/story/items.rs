@@ -663,13 +663,6 @@ impl RaceItems {
     ) -> BTreeSet<String> {
         let pool = pool.into_iter().cloned().collect::<BTreeSet<_>>();
         let mut needed: BTreeSet<_> = pool.iter().cloned().collect();
-        if needed.contains("waterFly")
-            && bonuses
-                .clone()
-                .any(|b| b.applies("waterflyToWaterBomb", 0) || b.applies("allflyToAllBomb", 0))
-        {
-            needed.insert("waterBomb".into());
-        }
         for b in bonuses.clone() {
             needed.extend(b.opening.iter().map(|item| item.name().to_owned()));
             for src in &pool {
@@ -681,6 +674,19 @@ impl RaceItems {
         loop {
             let before = needed.len();
             for b in bonuses.clone() {
+                // A transformed or awarded fly can arm another rider's timer.
+                for fly in [
+                    Item::WaterFly,
+                    Item::WaterbombFly,
+                    Item::InfectedWaterFly,
+                    Item::SnowWaterFly,
+                ] {
+                    if needed.contains(fly.name()) {
+                        if let Some((timer, _)) = b.fly_timer(fly) {
+                            needed.insert(timer.name().into());
+                        }
+                    }
+                }
                 for (src, (dst, _)) in b.fired.iter().chain(b.firing.iter()) {
                     if needed.contains(src) {
                         needed.insert(dst.clone());
@@ -719,6 +725,13 @@ impl RaceItems {
                     if let Some(name) = row.split(':').nth(2) {
                         if let Ok(item) = serde_json::from_value::<Item>(serde_json::json!(name)) {
                             needed.insert(item.name().into());
+                            for kart in &self.rules.karts {
+                                if let Some((timer, _)) =
+                                    self.rules.bonuses.get(kart).and_then(|b| b.fly_timer(item))
+                                {
+                                    needed.insert(timer.name().into());
+                                }
+                            }
                         }
                     }
                 }
@@ -850,7 +863,8 @@ fn special_kart_water_conversion_and_resistance() {
     bonus
         .chance
         .insert("waterfly".into(), probability("20,80").unwrap());
-    assert_eq!(bonus.convert("waterFly", 99), "waterBomb");
+    assert_eq!(bonus.convert("waterFly", 99), "waterFly");
+    assert_eq!(bonus.fly_timer(Item::WaterFly), Some((Item::TimeBomb, 100)));
     assert!(bonus.resists("waterFly", 19));
     assert!(!bonus.resists("waterFly", 20));
     assert!(!bonus.resists("waterBomb", 0));

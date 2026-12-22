@@ -122,12 +122,24 @@ impl Bonus {
     pub fn applies(&self, key: &str, roll: u32) -> bool {
         self.chance.get(key).is_some_and(|p| roll < *p)
     }
+    /// A fly that gets past the receiver's defenses can arm a timer on
+    /// that kart. The broader column takes precedence, even at zero.
+    pub fn fly_timer(&self, item: Item) -> Option<(Item, u32)> {
+        let all = self.chance.get("allflyToAllBomb");
+        let (bomb, chance) = match item {
+            Item::WaterFly => (
+                Item::TimeBomb,
+                all.or_else(|| self.chance.get("waterflyToWaterBomb"))?,
+            ),
+            Item::WaterbombFly => (Item::TimeBomb, all?),
+            Item::InfectedWaterFly => (Item::TimeInfectedBomb, all?),
+            Item::SnowWaterFly => (Item::TimeSnowBomb, all?),
+            _ => return None,
+        };
+        Some((bomb, *chance))
+    }
+
     pub fn convert(&self, item: &str, roll: u32) -> String {
-        if item == "waterFly"
-            && (self.applies("waterflyToWaterBomb", roll) || self.applies("allflyToAllBomb", roll))
-        {
-            return "waterBomb".into();
-        }
         self.transforms
             .get(item)
             .filter(|(_, p)| roll < *p)
@@ -1223,8 +1235,33 @@ impl ItemState {
                     self.rocket_impact(bank, field, c, actions);
                 }
                 return;
-            } else if item == Item::WaterbombFly {
+            } else if item.fly() {
                 if self.blocked(field, c, item, bank) {
+                    return;
+                }
+                let timer = bank
+                    .bonuses
+                    .get(&bank.karts[j])
+                    .and_then(|b| b.fly_timer(item))
+                    .filter(|(_, chance)| roll(&mut self.rng, 100) < *chance);
+                if let Some((bomb, _)) = timer {
+                    // Replace the incoming fly with a fresh self-cast. No
+                    // slot use, launch bonus or immediate fly hit.
+                    let timer = &bank.defs[bomb.name()];
+                    c.id = self.emit(&field[j], &field[j], bomb, Outcome::Cast, None);
+                    c.owner = j;
+                    c.name = bomb.name().into();
+                    c.from = field[j].pos;
+                    c.start = now;
+                    c.impact = now + timer.use_ms;
+                    c.end = c.impact + timer.affect_ms;
+                    c.hit = false;
+                    c.warned = false;
+                    self.signal_at(bomb, "use", j, j, now, Some(c.id));
+                    return;
+                }
+                if item != Item::WaterbombFly {
+                    self.hit(bank, field, c, actions, "hit");
                     return;
                 }
                 self.phase(c, "countdown", d.life("countdown"));

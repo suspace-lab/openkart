@@ -158,7 +158,10 @@ fn all_item_stages() -> Result<(), String> {
     let mut report = vec![];
     let mut columns = 0;
     let story_names = RaceItems::reachable(&pool, bank.rules.bonuses.values());
-    assert_eq!(story_names.len(), 43);
+    assert_eq!(story_names.len(), 46);
+    for timer in ["timeBomb", "timeSnowBomb", "timeInfectedBomb"] {
+        assert!(story_names.contains(timer));
+    }
     assert!(story_names.is_subset(&names));
     for name in &names {
         let item = Item::parse(name).unwrap();
@@ -1979,6 +1982,106 @@ fn water_mine_checks_escape_only_after_shield_and_resistance() -> Result<(), Str
             let life = if phase == "escape" { 600 } else { 1500 };
             assert_eq!(hit.end, 1504 + life);
             assert_eq!(state.cars[0].hit_until, 94 + game::steps(life));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn flies_arm_the_receivers_timer_after_defenses() -> Result<(), String> {
+    use Item::*;
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    let mut client = Client::open_with_region(data.as_ref(), Region::Cn)?;
+    for team in [false, true] {
+        for (sender, receiver, fly, timer) in [
+            (1, 1174, WaterFly, Some(TimeBomb)),
+            (1, 1422, WaterFly, Some(TimeBomb)),
+            (1174, 1, WaterFly, None),
+            (1, 1189, WaterFly, Some(TimeBomb)),
+            (1173, 1423, WaterbombFly, Some(TimeBomb)),
+            (1149, 1424, InfectedWaterFly, Some(TimeInfectedBomb)),
+            (1089, 1627, SnowWaterFly, Some(TimeSnowBomb)),
+            (1089, 1174, SnowWaterFly, None),
+        ] {
+            let mut cars = [racer(0, 10.), racer(1, 0.)];
+            if team {
+                cars[0].team = Some(1);
+                cars[1].team = Some(2);
+            }
+            let mut bank = RaceItems::field_for_grid(
+                &mut client,
+                "village_R01",
+                vec![receiver, sender],
+                &[cars[1].pos],
+                team,
+                Purpose::Grid,
+            )?;
+            let rules = &mut bank.rules;
+            let seed = (1..10000)
+                .find(|&seed| {
+                    let mut rng = seed;
+                    rules.draws.choose(&mut rng, &cars, &cars[1]).0 == "waterFly"
+                })
+                .ok_or("missing water fly draw")?;
+            let mut state = ItemState::new(2, 1, seed);
+            state.cars[0].slot = Some(Shield);
+            state.tick(rules, &cars, 0, 0, 0, fixed_destination)?;
+            assert_eq!(state.cars[1].slot, Some(fly));
+            cars[1] = racer(1, -10.);
+            cars[1].team = team.then_some(2);
+            cars[1].pressed = true;
+            state.tick(rules, &cars, 16, 1, 0, fixed_destination)?;
+            cars[1].pressed = false;
+            let step = 1 + rules.defs[fly.name()].use_ms.div_ceil(16);
+            let before = state.clone();
+            let contact = |state: &mut ItemState, rules: &ItemRules| {
+                state.tick(rules, &cars, step * 16, step.into(), 0, fixed_destination)
+            };
+            contact(&mut state, rules)?;
+            assert_eq!(state.cars[0].slot, Some(Shield));
+            let Some(timer) = timer else {
+                assert!(state
+                    .events
+                    .iter()
+                    .any(|e| e.item == fly && e.outcome == Outcome::Hit));
+                continue;
+            };
+            assert_eq!(state.events.len(), 1, "{:?}", state.events);
+            let event = state.events[0];
+            assert_eq!(
+                (event.item, event.owner, event.target, event.outcome),
+                (timer, 0, 0, Outcome::Cast)
+            );
+            let mut replay = before.clone();
+            contact(&mut replay, rules)?;
+            assert_eq!(state, replay);
+            let end = step + rules.defs[timer.name()].use_ms.div_ceil(16);
+            // The timer travels with the receiver until the fuse expires.
+            let mut moved = [racer(0, 80.), racer(1, -10.)];
+            moved[1].team = cars[1].team;
+            moved[0].team = cars[0].team;
+            state.tick(rules, &moved, end * 16, end.into(), 0, fixed_destination)?;
+            assert_eq!(
+                state.casts.iter().find(|c| c.phase == "set").unwrap().from,
+                moved[0].pos
+            );
+            assert!(state
+                .events
+                .iter()
+                .any(|e| e.item == timer && e.target == 0 && e.outcome == Outcome::Hit));
+            let mut shield = before.clone();
+            shield.cars[0].shield_until = u64::from(step) + 1;
+            contact(&mut shield, rules)?;
+            assert_eq!(shield.cars[0].shield_until, 0);
+            assert_eq!(shield.events[0].outcome, Outcome::Blocked);
+            if fly == WaterFly {
+                rules.gear[0].pet_water_fly = Some(100);
+                let mut pet = before;
+                contact(&mut pet, rules)?;
+                assert_eq!(pet.events[0].outcome, Outcome::Blocked);
+                assert!(!pet.casts.iter().any(|c| c.name == timer.name()));
+            }
         }
     }
     Ok(())
