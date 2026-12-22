@@ -1,0 +1,10 @@
+{
+  "schema": "openkart.physics/1",
+  "profile": "standard/1",
+  "massKg": 100,
+  "halfWidthM": 0.7,
+  "halfLengthM": 1.4,
+  "forwardForceN": 6000,
+  "dragFactor": 0.5,
+  "maxSteerDeg": 18
+}

@@ -1,0 +1,8 @@
+{
+  "schema": "openkart.kart/1",
+  "id": "box",
+  "name": { "en": "Box" },
+  "model": "model.glb",
+  "physics": "physics.json",
+  "attachments": "attachments.json"
+}

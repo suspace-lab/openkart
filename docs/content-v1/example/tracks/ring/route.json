@@ -1,0 +1,65 @@
+{
+  "schema": "openkart.route/1",
+  "sections": [
+    {
+      "gateWidth": 24,
+      "frames": [
+        { "position": [0, 0, -60], "forward": [1, 0, 0] },
+        { "position": [40, 0, -60], "forward": [1, 0, 0] }
+      ]
+    },
+    {
+      "gateWidth": 28,
+      "frames": [
+        { "position": [50, 0, -50], "forward": [0.70710678, 0, 0.70710678] },
+        { "position": [60, 0, -40], "forward": [0, 0, 1] }
+      ]
+    },
+    {
+      "gateWidth": 24,
+      "frames": [
+        { "position": [60, 0, 0], "forward": [0, 0, 1] },
+        { "position": [60, 0, 40], "forward": [0, 0, 1] }
+      ]
+    },
+    {
+      "gateWidth": 28,
+      "frames": [
+        { "position": [50, 0, 50], "forward": [-0.70710678, 0, 0.70710678] },
+        { "position": [40, 0, 60], "forward": [-1, 0, 0] }
+      ]
+    },
+    {
+      "gateWidth": 24,
+      "frames": [
+        { "position": [0, 0, 60], "forward": [-1, 0, 0] },
+        { "position": [-40, 0, 60], "forward": [-1, 0, 0] }
+      ]
+    },
+    {
+      "gateWidth": 28,
+      "frames": [
+        { "position": [-50, 0, 50], "forward": [-0.70710678, 0, -0.70710678] },
+        { "position": [-60, 0, 40], "forward": [0, 0, -1] }
+      ]
+    },
+    {
+      "gateWidth": 24,
+      "frames": [
+        { "position": [-60, 0, 0], "forward": [0, 0, -1] },
+        { "position": [-60, 0, -40], "forward": [0, 0, -1] }
+      ]
+    },
+    {
+      "gateWidth": 28,
+      "frames": [
+        { "position": [-50, 0, -50], "forward": [0.70710678, 0, -0.70710678] },
+        { "position": [-40, 0, -60], "forward": [1, 0, 0] }
+      ]
+    }
+  ],
+  "spawns": [
+    [-4, 0, -57], [-4, 0, -63], [-10, 0, -57], [-10, 0, -63],
+    [-16, 0, -57], [-16, 0, -63], [-22, 0, -57], [-22, 0, -63]
+  ]
+}

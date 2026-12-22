@@ -1,0 +1,9 @@
+{
+  "schema": "openkart.track/1",
+  "id": "ring",
+  "name": { "en": "Ring", "zh-CN": "环道" },
+  "laps": 1,
+  "scene": "scene.glb",
+  "collision": "collision.glb",
+  "route": "route.json"
+}

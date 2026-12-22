@@ -53,8 +53,6 @@ M0–M7 记录已有实现和实验。下表按顺序列出尚需验证的交付
 - **R3** 本地双车（`--local-player`）、联机驾驶和观战（[`--connect`](../crates/direct/README.zh-CN.md)）共用原生窗口。窗口验收覆盖驾驶和最终名次。独立的 SDL 客户端用于诊断。**跨机真人比赛仍未验证**。回环测量无法证明声音一致或八个原生窗口的承载能力。
 - **R4** 默认 CI 运行合成测试。连续 100 局回收通过，八车物理步 P99 为 0.178 ms。当前 release 两组容量测试共 12 轮，静态最低 2 房，动态最低 2 房，**本机回环按 2 间八车房估算**。动态双车完整局曾超预算，独立复验双车和八车均通过。见[发布前回归](multiplayer.zh-CN.md#发布前回归)。
 
-开放内容格式与独立制作赛道加载另立后续专项，不纳入本轮验收。
-
 ## R5 过载保护与稳定性验收
 
 **下一阶段，尚未验收。** 目前每个房间独立运行，按 16 ms 固定步长推进。偶尔落后时，
@@ -84,6 +82,18 @@ R4 测量正常负载下的容量，R5 要验证一个房间卡住时，比赛�
 - **隔离与复测。** 健康房全程沿用 R4 预算，工作超过 16 ms 的比例 ≤ 0.1%，
   调度超期 ≤ 1%，进程峰值 RSS ≤ 1 GiB。逐房报告最大积压、恢复时间、队列峰值和超期次数，
   单列故障注入期间的样本。移除故障后重跑完整 R4 容量和赛果验收。
+
+## 开放内容格式 v1
+
+**已定义技术规范，尚待实现与验收。** 按[技术文档](content-v1/README.zh-CN.md)中 C0–C4 的顺序实施，与 R5 独立推进。每个阶段回归验证 `--client`、既有回放格式和训练接口。
+
+| 阶段 | 实现范围 | 验收条件 |
+| --- | --- | --- |
+| [C0 资源校验](content-v1/tests.md#c0-source-tree-and-validation) | 新增纯 CPU 内容库和工具库，接入 [Schema](content-v1/schema.json)、散装目录和校验命令。 | 重建 [11 个示例文件](content-v1/example.md)，核对摘要，拒绝不安全路径和错误引用。 |
+| [C1 静态赛道](content-v1/tests.md#c1-static-race) | 将[碰撞、检查门、发车位](content-v1/track.md)和车辆参数接入[共用比赛初始化](content-v1/runtime.md)。 | 无 Data 目录跑完一圈，逐步核对无头和训练结果，覆盖复位、过门和冲线。 |
+| [C2 桌面运行](content-v1/tests.md#c2-desktop-projection) | 使用同一份比赛数据加载[刚体模型、HUD 和音频](content-v1/assets.md)。 | 与无头比赛逐步对照，验证窗口缩放、资源恢复与释放。 |
+| [C3 打包与校验](content-v1/tests.md#c3-packing-and-verification) | 实现 [WKRM v2 和 WKPK v1](content-v1/storage.md) 的打包、读取和验证。 | 两次构建逐字节一致，散装与打包比赛结果相同，能拒绝损坏数据。 |
+| [C4 制作工具与联机](content-v1/tests.md#c4-dependencies-editor-and-rooms) | 支持锁定依赖、[编辑器导出](content-v1/authoring.md)、本地多车与[直连重演](content-v1/interfaces.md#direct-rooms-and-recording)。 | 验证双车、八车和独立进程重演，在第一步前拒绝比赛数据不一致的参与端。 |
 
 ## 兼容性
 
