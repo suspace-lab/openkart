@@ -322,21 +322,7 @@ impl ItemMedia {
             Attach::Owner => self.poses[row.owner],
             Attach::Projectile => row.flight.unwrap_or(self.poses[row.owner]),
             Attach::Ground => matrix(row.from),
-            Attach::Beam => {
-                let mut m = self.poses[row.owner];
-                let end = target();
-                let delta: [f64; 3] = std::array::from_fn(|a| m[12 + a] - end[12 + a]);
-                let len = delta[0].hypot(delta[1]);
-                if len > 1e-6 {
-                    m[0] = delta[1] / len;
-                    m[1] = -delta[0] / len;
-                    m[2] = 0.;
-                    for a in 0..3 {
-                        m[4 + a] = delta[a];
-                    }
-                }
-                m
-            }
+            Attach::Beam => magnet_pose(self.poses[row.owner], target()),
         };
         Some((
             place_world_matrix(parent),
@@ -399,5 +385,38 @@ impl ItemMedia {
             }
         }
         self.view = view;
+    }
+}
+
+/// P3563 AE39DE normalizes owner minus target before AE3A36 writes column 1.
+/// The mesh has its own authored length. Near vertical, retain the kart basis.
+#[cfg(any(feature = "desktop", test))]
+fn magnet_pose(mut owner: Mat4, target: Mat4) -> Mat4 {
+    let delta: [f64; 3] = std::array::from_fn(|a| owner[12 + a] - target[12 + a]);
+    let horizontal = delta[0].hypot(delta[1]);
+    let distance = horizontal.hypot(delta[2]);
+    if distance > 1e-6 && delta[2].abs() <= 0.9 * distance {
+        owner[..3].copy_from_slice(&[delta[1] / horizontal, -delta[0] / horizontal, 0.]);
+        owner[4..7].copy_from_slice(&delta.map(|v| v / distance));
+        owner[8..11].copy_from_slice(&[0., 0., 1.]);
+    }
+    owner
+}
+
+#[test]
+fn magnet_beam_keeps_authored_length_when_target_moves_away() {
+    let mut owner = identity_mat4();
+    owner[12..15].copy_from_slice(&[1., 2., 3.]);
+    let mut target = owner;
+    assert_eq!(magnet_pose(owner, owner), owner);
+    target[14] += 20.;
+    assert_eq!(magnet_pose(owner, target), owner);
+    for distance in [1., 15.65, 200.] {
+        target[12..15].copy_from_slice(&[1. + 3. * distance, 2., 3. + 4. * distance]);
+        let beam = magnet_pose(owner, target);
+        assert_eq!(&beam[12..], &owner[12..]);
+        assert_eq!(&beam[8..11], &[0., 0., 1.]);
+        assert_eq!(&beam[..3], &[0., 1., 0.]);
+        assert!((beam[4] + 0.6).abs() < 1e-6 && (beam[6] + 0.8).abs() < 1e-6);
     }
 }
