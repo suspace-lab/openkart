@@ -1,0 +1,191 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:openkart:content:1",
+  "title": "OpenKart content v1 documents",
+  "oneOf": [
+    { "$ref": "#/$defs/package" },
+    { "$ref": "#/$defs/track" },
+    { "$ref": "#/$defs/route" },
+    { "$ref": "#/$defs/kart" },
+    { "$ref": "#/$defs/physics" },
+    { "$ref": "#/$defs/attachments" },
+    { "$ref": "#/$defs/character" },
+    { "$ref": "#/$defs/files" }
+  ],
+  "$defs": {
+    "id": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,47}$" },
+    "packageId": {
+      "type": "string", "maxLength": 96,
+      "pattern": "^[a-z][a-z0-9-]{0,30}(\\.[a-z][a-z0-9-]{0,30}){1,5}$"
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]{0,4})\\.(0|[1-9][0-9]{0,4})\\.(0|[1-9][0-9]{0,4})$"
+    },
+    "digest": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "text": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[^\\u0000-\\u001f\\u007f]+$" },
+    "name": {
+      "type": "object", "required": ["en"], "maxProperties": 16,
+      "propertyNames": { "pattern": "^[a-z]{2}(-[A-Z]{2})?$" },
+      "additionalProperties": { "$ref": "#/$defs/text" }
+    },
+    "ids": { "type": "array", "maxItems": 1024, "uniqueItems": true, "items": { "$ref": "#/$defs/id" } },
+    "path": { "type": "string", "maxLength": 240, "pattern": "^[a-z0-9][a-z0-9._-]{0,95}(/[a-z0-9][a-z0-9._-]{0,95}){0,11}$" },
+    "glb": { "$ref": "#/$defs/path", "pattern": "\\.glb$" },
+    "json": { "$ref": "#/$defs/path", "pattern": "\\.json$" },
+    "png": { "$ref": "#/$defs/path", "pattern": "\\.png$" },
+    "wav": { "$ref": "#/$defs/path", "pattern": "\\.wav$" },
+    "point": {
+      "type": "array", "minItems": 3, "maxItems": 3,
+      "items": { "type": "number", "minimum": -8192, "maximum": 8192 }
+    },
+    "forward": {
+      "type": "array", "minItems": 3, "maxItems": 3,
+      "prefixItems": [
+        { "type": "number", "minimum": -1, "maximum": 1 },
+        { "const": 0 },
+        { "type": "number", "minimum": -1, "maximum": 1 }
+      ]
+    },
+    "dependency": {
+      "type": "object", "additionalProperties": false,
+      "required": ["id", "version", "sha256"],
+      "properties": {
+        "id": { "$ref": "#/$defs/packageId" },
+        "version": { "$ref": "#/$defs/version" },
+        "sha256": { "$ref": "#/$defs/digest" }
+      }
+    },
+    "package": {
+      "type": "object", "additionalProperties": false,
+      "required": ["schema", "id", "version", "name", "author", "license", "dependencies", "tracks", "karts", "characters"],
+      "properties": {
+        "schema": { "const": "openkart.package/1" },
+        "id": { "$ref": "#/$defs/packageId" },
+        "version": { "$ref": "#/$defs/version" },
+        "name": { "$ref": "#/$defs/name" },
+        "author": { "$ref": "#/$defs/text" },
+        "license": { "$ref": "#/$defs/text" },
+        "dependencies": { "type": "array", "maxItems": 16, "uniqueItems": true, "items": { "$ref": "#/$defs/dependency" } },
+        "tracks": { "$ref": "#/$defs/ids" },
+        "karts": { "$ref": "#/$defs/ids" },
+        "characters": { "$ref": "#/$defs/ids" }
+      },
+      "anyOf": [
+        { "properties": { "tracks": { "minItems": 1 } } },
+        { "properties": { "karts": { "minItems": 1 } } },
+        { "properties": { "characters": { "minItems": 1 } } }
+      ]
+    },
+    "track": {
+      "type": "object", "additionalProperties": false,
+      "required": ["schema", "id", "name", "laps", "scene", "collision", "route"],
+      "properties": {
+        "schema": { "const": "openkart.track/1" },
+        "id": { "$ref": "#/$defs/id" },
+        "name": { "$ref": "#/$defs/name" },
+        "laps": { "type": "integer", "minimum": 1, "maximum": 99 },
+        "scene": { "$ref": "#/$defs/glb" },
+        "collision": { "$ref": "#/$defs/glb" },
+        "route": { "$ref": "#/$defs/json" },
+        "preview": { "$ref": "#/$defs/png" },
+        "minimap": { "$ref": "#/$defs/png" },
+        "music": { "$ref": "#/$defs/wav" }
+      }
+    },
+    "frame": {
+      "type": "object", "additionalProperties": false,
+      "required": ["position", "forward"],
+      "properties": {
+        "position": { "$ref": "#/$defs/point" },
+        "forward": { "$ref": "#/$defs/forward" }
+      }
+    },
+    "section": {
+      "type": "object", "additionalProperties": false,
+      "required": ["gateWidth", "frames"],
+      "properties": {
+        "gateWidth": { "type": "number", "minimum": 2, "maximum": 256 },
+        "frames": { "type": "array", "minItems": 1, "maxItems": 256, "items": { "$ref": "#/$defs/frame" } }
+      }
+    },
+    "route": {
+      "type": "object", "additionalProperties": false,
+      "required": ["schema", "sections", "spawns"],
+      "properties": {
+        "schema": { "const": "openkart.route/1" },
+        "sections": { "type": "array", "minItems": 3, "maxItems": 4096, "items": { "$ref": "#/$defs/section" } },
+        "spawns": { "type": "array", "minItems": 1, "maxItems": 8, "uniqueItems": true, "items": { "$ref": "#/$defs/point" } }
+      }
+    },
+    "kart": {
+      "type": "object", "additionalProperties": false,
+      "required": ["schema", "id", "name", "model", "physics", "attachments"],
+      "properties": {
+        "schema": { "const": "openkart.kart/1" },
+        "id": { "$ref": "#/$defs/id" },
+        "name": { "$ref": "#/$defs/name" },
+        "model": { "$ref": "#/$defs/glb" },
+        "physics": { "$ref": "#/$defs/json" },
+        "attachments": { "$ref": "#/$defs/json" },
+        "engineSound": { "$ref": "#/$defs/wav" }
+      }
+    },
+    "physics": {
+      "type": "object", "additionalProperties": false,
+      "required": ["schema", "profile", "massKg", "halfWidthM", "halfLengthM", "forwardForceN", "dragFactor", "maxSteerDeg"],
+      "properties": {
+        "schema": { "const": "openkart.physics/1" },
+        "profile": { "const": "standard/1" },
+        "massKg": { "type": "number", "minimum": 50, "maximum": 400 },
+        "halfWidthM": { "type": "number", "minimum": 0.25, "maximum": 2 },
+        "halfLengthM": { "type": "number", "minimum": 0.5, "maximum": 3 },
+        "forwardForceN": { "type": "number", "minimum": 500, "maximum": 16000 },
+        "dragFactor": { "type": "number", "minimum": 0.05, "maximum": 4 },
+        "maxSteerDeg": { "type": "number", "minimum": 1, "maximum": 45 },
+        "brakeForceN": { "type": "number", "minimum": 100, "maximum": 16000, "default": 2070 },
+        "reverseForceN": { "type": "number", "minimum": 100, "maximum": 8000, "default": 1725 },
+        "boostSlots": { "type": "integer", "minimum": 1, "maximum": 3, "default": 2 },
+        "boostMs": { "type": "integer", "minimum": 100, "maximum": 10000, "default": 3000 }
+      }
+    },
+    "attachments": {
+      "type": "object", "additionalProperties": false,
+      "required": ["schema", "seat", "wheels", "exhausts"],
+      "properties": {
+        "schema": { "const": "openkart.attachments/1" },
+        "seat": { "$ref": "#/$defs/point" },
+        "wheels": { "type": "array", "minItems": 4, "maxItems": 4, "uniqueItems": true, "items": { "$ref": "#/$defs/point" } },
+        "exhausts": { "type": "array", "maxItems": 4, "uniqueItems": true, "items": { "$ref": "#/$defs/point" } }
+      }
+    },
+    "character": {
+      "type": "object", "additionalProperties": false,
+      "required": ["schema", "id", "name", "model"],
+      "properties": {
+        "schema": { "const": "openkart.character/1" },
+        "id": { "$ref": "#/$defs/id" },
+        "name": { "$ref": "#/$defs/name" },
+        "model": { "$ref": "#/$defs/glb" }
+      }
+    },
+    "file": {
+      "type": "object", "additionalProperties": false,
+      "required": ["path", "length", "sha256", "parts"],
+      "properties": {
+        "path": { "$ref": "#/$defs/path" },
+        "length": { "type": "integer", "minimum": 1, "maximum": 268435456 },
+        "sha256": { "$ref": "#/$defs/digest" },
+        "parts": { "type": "array", "minItems": 1, "maxItems": 32, "items": { "$ref": "#/$defs/digest" } }
+      }
+    },
+    "files": {
+      "type": "object", "additionalProperties": false,
+      "required": ["schema", "files"],
+      "properties": {
+        "schema": { "const": "openkart.files/1" },
+        "files": { "type": "array", "minItems": 1, "maxItems": 16384, "items": { "$ref": "#/$defs/file" } }
+      }
+    }
+  }
+}

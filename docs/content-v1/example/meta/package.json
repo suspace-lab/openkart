@@ -1,0 +1,12 @@
+{
+  "schema": "openkart.package/1",
+  "id": "example.ring",
+  "version": "1.0.0",
+  "name": { "en": "Test ring", "zh-CN": "测试环道" },
+  "author": "OpenKart contributors",
+  "license": "MIT OR Apache-2.0",
+  "dependencies": [],
+  "tracks": ["ring"],
+  "karts": ["box"],
+  "characters": ["pilot"]
+}

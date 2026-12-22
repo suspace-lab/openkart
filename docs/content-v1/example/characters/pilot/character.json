@@ -1,0 +1,6 @@
+{
+  "schema": "openkart.character/1",
+  "id": "pilot",
+  "name": { "en": "Pilot" },
+  "model": "model.glb"
+}

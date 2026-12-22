@@ -56,8 +56,6 @@ Extend the native solo lifecycle across all modes. Specify control or trajectory
 - **R3** uses the native window for local drivers (`--local-player`), QUIC drivers and spectators ([`--connect`](../crates/direct/README.md)). Test local driving and final ranks in the window. Use the separate SDL client for diagnostics. **Human racing on two machines remains unverified.** Loopback measurements do not establish audio fidelity or capacity with eight native windows.
 - **R4** runs synthetic checks in default CI. The 100-race cleanup test passed with an eight-car physics P99 of 0.178 ms. Across 12 release trials on Linux, the minima were 2 static and 2 dynamic rooms. **Plan for 2 eight-driver rooms on this loopback host.** A full two-driver race missed its work budget. A separate check passed both full races. See [pre-release regression checks](multiplayer.md#pre-release-regression-checks).
 
-Open content formats and independently authored tracks are deferred to a separate project.
-
 ## R5 Overload protection and stability tests
 
 **Planned for the next stage. Acceptance is pending.** Each room runs independently
@@ -97,6 +95,21 @@ inject faults in one room while the other continues racing.
   Peak process RSS must stay within 1 GiB. Report maximum backlog, recovery time,
   peak queue depth and deadline misses per room. Report injected samples separately.
   Repeat the full R4 capacity and result checks after removing faults.
+
+## Open content v1
+
+**Specification available. Implementation and acceptance pending.** Follow
+[the technical contracts](content-v1/README.md) in C0–C4 order. This sequence
+is independent of R5. Keep `--client` and the current replay and training
+interfaces covered by regression tests at each stage.
+
+| Stage | Implementation | Acceptance |
+| --- | --- | --- |
+| [C0 Validation](content-v1/tests.md#c0-source-tree-and-validation) | Add the CPU-only content and tool crates, [schema](content-v1/schema.json), loose catalog and validator. | Rebuild the [11-file fixture](content-v1/example.md), match its digest and reject unsafe or inconsistent references. |
+| [C1 Static race](content-v1/tests.md#c1-static-race) | Compile [collision, gates and grid](content-v1/track.md) and vehicle data into the [shared host](content-v1/runtime.md). | Complete one lap without a Data directory. Match CPU and training traces, including reset, gates and finish. |
+| [C2 Desktop](content-v1/tests.md#c2-desktop-projection) | Load [rigid models, HUD and audio](content-v1/assets.md) using the same prepared inputs. | Match the headless race step by step. Test resizing, resource recovery and teardown. |
+| [C3 Packaging](content-v1/tests.md#c3-packing-and-verification) | Add [WKRM v2 and WKPK v1](content-v1/storage.md) packing, reading and verification. | Rebuild identical bytes twice, compare loose and packed races and reject damaged data. |
+| [C4 Tooling and rooms](content-v1/tests.md#c4-dependencies-editor-and-rooms) | Enable pinned dependencies, [editor export](content-v1/authoring.md), local grids and [direct verification](content-v1/interfaces.md#direct-rooms-and-recording). | Test two and eight slots, fresh-process replay and rejection of gameplay mismatches before step zero. |
 
 ## Compatibility
 
