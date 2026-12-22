@@ -139,7 +139,7 @@ pub struct PackedSource {
     pub(crate) disk: LooseSource,
     manifest: Manifest,
     digest: String,
-    index: Index,
+    pub(crate) index: Index,
     parts: BTreeMap<String, usize>,
     cache: Mutex<Cache>,
 }

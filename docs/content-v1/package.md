@@ -89,8 +89,6 @@ and retains the source unchanged.
    The root lists every direct dependency once. Each dependency must have
    an empty dependency array. Reject self-reference, duplicate IDs, nested
    dependencies, undeclared mounts or any mismatch. No version negotiation.
-   Before C4 accept only an empty dependency list and report
-   `unsupported_feature` for a nonempty one.
 4. Build keys `(packageId, kind, assetId)`. A selector is `packageId/assetId`
    within a specified kind, or a short ID unique across the mounted collection
    for that kind. Conflicts report sorted qualified choices. Preserve the

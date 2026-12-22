@@ -96,3 +96,15 @@ pub(super) fn launch(
         written: write_summary(std::io::stdout().lock(), &summary),
     }))
 }
+
+#[cfg(test)]
+#[test]
+fn content_validate_is_offline_and_requires_a_directory() {
+    use clap::Parser;
+    assert!(Cli::try_parse_from(["openkart", "content", "validate"]).is_err());
+    let cli = Cli::try_parse_from([
+        "openkart", "--config", "ignored", "content", "validate", "tree",
+    ])
+    .unwrap();
+    assert!(cli.validate().is_err());
+}

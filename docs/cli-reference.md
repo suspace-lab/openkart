@@ -87,19 +87,26 @@ explicitly. These commands skip YAML, profiles, client discovery, records
 and ghost playback. Combining `--client` with `--content` is an argument error.
 
 ```text
+openkart content validate DIR
 openkart list tracks|karts|characters --content DIR [--region REGION] [--search QUERY] [--json]
 openkart check --content DIR [SELECTION]
 openkart run --content DIR --headless [--ticks N] [SELECTION]
 SELECTION = [--track ID] [--kart ID] [--character ID] [--laps 1..99]
 ```
 
-Use exact local or qualified IDs. Each omitted selector chooses the first
+`content validate` checks the complete loose tree and emits a JSON report or
+a [machine error](content-v1/interfaces.md#diagnostics). Use
+`openkart-content-tools pack DIR --output NEW_DIR` and
+`openkart-content-tools verify DIR` for packed releases.
+
+Mount up to 16 exact leaf packages under `deps/<packageId>/`.
+Use qualified IDs or short IDs unique within the kind. Each omitted selector chooses the first
 qualified ID in byte order. Laps default to the selected track. `check`
-validates the gameplay inputs and slot 0. It skips visual and audio assets.
+validates the gameplay inputs and slot 0. It skips media decoding and verifies all leaf pins.
 The headless script applies fixed throttle for up to 300 ticks by default.
 The only supported run settings are `--speed standard --mode time-attack
 --era auto --records off --ghost off`. The summary reports the effective
-modern era and qualified IDs. Desktop runs and dependencies are unavailable.
+modern era and qualified IDs. Desktop runs are unavailable.
 
 ## Agent skill
 

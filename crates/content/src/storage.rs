@@ -33,6 +33,25 @@ pub struct Row {
     pub path: String,
     pub sha256: String,
 }
+impl Row {
+    pub(crate) fn file_row(&self) -> Result<FileRow> {
+        // The files schema guarantees exactly 64 lowercase hexadecimal bytes.
+        let mut sha256 = [0; 32];
+        for (dst, pair) in sha256
+            .iter_mut()
+            .zip(self.sha256.as_bytes().as_chunks::<2>().0)
+        {
+            *dst = std::str::from_utf8(pair)
+                .ok()
+                .and_then(|s| u8::from_str_radix(s, 16).ok())
+                .ok_or_else(|| err("invalid_archive", "Invalid index digest").at(INDEX))?;
+        }
+        Ok(FileRow {
+            length: self.length,
+            sha256,
+        })
+    }
+}
 impl Index {
     pub fn encode(&self) -> Result<Vec<u8>> {
         let bytes = serde_json::to_vec(self).map_err(|_| err(DOC, "Cannot encode file index"))?;
@@ -65,7 +84,7 @@ pub struct Batch {
 fn roles(c: &Catalog) -> BTreeMap<String, (u8, &str)> {
     let mut roles = BTreeMap::from([("meta/package.json".to_string(), (1, ""))]);
     for (id, t) in &c.tracks {
-        let dir = format!("tracks/{}", t.id);
+        let dir = format!("{}tracks/{}", c.prefix(id), t.id);
         roles.insert(format!("{dir}/track.json"), (1, ""));
         for name in [&t.scene, &t.route, &t.collision]
             .into_iter()
@@ -79,12 +98,26 @@ fn roles(c: &Catalog) -> BTreeMap<String, (u8, &str)> {
             roles.insert(format!("{dir}/{name}"), (stage, id.as_str()));
         }
     }
-    for k in c.karts.values() {
-        roles.insert(format!("karts/{}/kart.json", k.id), (1, ""));
-        roles.insert(format!("karts/{}/{}", k.id, k.physics), (2, ""));
+    for (id, k) in &c.karts {
+        roles.insert(format!("{}karts/{}/kart.json", c.prefix(id), k.id), (1, ""));
+        roles.insert(
+            format!("{}karts/{}/{}", c.prefix(id), k.id, k.physics),
+            (2, ""),
+        );
     }
-    for a in c.characters.values() {
-        roles.insert(format!("characters/{}/character.json", a.id), (1, ""));
+    for (id, a) in &c.characters {
+        roles.insert(
+            format!("{}characters/{}/character.json", c.prefix(id), a.id),
+            (1, ""),
+        );
+    }
+    for id in c
+        .tracks
+        .keys()
+        .chain(c.karts.keys())
+        .chain(c.characters.keys())
+    {
+        roles.insert(format!("{}meta/package.json", c.prefix(id)), (1, ""));
     }
     roles
 }
@@ -175,6 +208,7 @@ mod tests {
         assert_eq!(codec("x.json", 8192), pack::ZSTD);
         assert_eq!(codec("x.png", 8192), pack::STORE);
         let catalog = Catalog {
+            root: String::new(),
             tracks: BTreeMap::new(),
             karts: BTreeMap::new(),
             characters: BTreeMap::new(),

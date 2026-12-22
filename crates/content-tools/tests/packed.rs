@@ -199,7 +199,7 @@ fn validation_precedes_publication() {
         serde_json::json!([{"id":"other.demo","version":"1.0.0","sha256":"0".repeat(64)}]);
     fs::write(p, doc.to_string()).unwrap();
     let dest = tmp.path().join("bad");
-    assert_eq!(pack(&src, &dest).unwrap_err().code, "unsupported_feature");
+    assert_eq!(pack(&src, &dest).unwrap_err().code, "missing_asset");
     assert!(!dest.exists());
     assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 2);
     inspect(out).unwrap().validate().unwrap();
@@ -280,4 +280,105 @@ fn lazy_media_and_manifest_table_disagreement() {
     bytes[offset] -= 1;
     fs::write(path, bytes).unwrap();
     assert_eq!(verify(out).unwrap_err().code, "invalid_archive");
+}
+
+#[test]
+fn exact_leaves_roundtrip_and_pin_checks() {
+    use openkart_content::Collection;
+    use serde_json::{json, Value};
+    let (tmp, src, _) = fixture();
+    assert!(Command::new("python3")
+        .arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tools/content-test-leaves.py"
+        ))
+        .arg(&src)
+        .status()
+        .unwrap()
+        .success());
+    let out = tmp.path().join("release");
+    let packed = pack(&src, &out).unwrap();
+    assert_eq!(packed.files.len(), 13);
+    let loose = Collection::open(&src).unwrap();
+    let expected = loose.prepare(None, None, None, None).unwrap();
+    assert_eq!(
+        expected.ids,
+        [
+            "example.ring/ring",
+            "example.vehicle/box",
+            "example.rider/pilot"
+        ]
+    );
+    let release = inspect(&out).unwrap();
+    let loaded = release
+        .prepare(
+            Some("ring"),
+            Some("example.vehicle/box"),
+            Some("pilot"),
+            None,
+        )
+        .unwrap();
+    assert_eq!(loaded.ids, expected.ids);
+    assert_eq!(loaded.package_pins, expected.package_pins);
+    assert_eq!(
+        loaded.identity(&[0.; 12], 3000).unwrap(),
+        expected.identity(&[0.; 12], 3000).unwrap()
+    );
+    let path = src.join("meta/package.json");
+    let mut doc: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    doc["dependencies"][0]["version"] = json!("2.0.0");
+    fs::write(&path, doc.to_string()).unwrap();
+    assert_eq!(
+        Collection::open(&src).err().unwrap().code,
+        "dependency_mismatch"
+    );
+    doc["dependencies"][0]["version"] = json!("1.0.0");
+    doc["dependencies"][0]["sha256"] = json!("0".repeat(64));
+    fs::write(&path, doc.to_string()).unwrap();
+    let c = Collection::open(&src).unwrap();
+    assert_eq!(
+        c.prepare(None, None, None, None).err().unwrap().code,
+        "dependency_mismatch"
+    );
+    assert_eq!(c.validate().unwrap_err().code, "dependency_mismatch");
+    forge(&out, |index| {
+        let row = index
+            .files
+            .iter_mut()
+            .find(|r| r.path.ends_with("/model.glb") && r.path.starts_with("deps/"))
+            .unwrap();
+        row.sha256 = "0".repeat(64);
+    });
+    assert_eq!(
+        inspect(&out)
+            .unwrap()
+            .prepare(None, None, None, None)
+            .err()
+            .unwrap()
+            .code,
+        "dependency_mismatch"
+    );
+}
+
+#[test]
+fn command_errors_are_machine_readable() {
+    let tmp = tempfile::tempdir().unwrap();
+    for (args, status, code) in [
+        (vec!["pack"], 2, "usage"),
+        (vec!["verify", "missing"], 3, "not_found"),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_openkart-content-tools"))
+            .args(&args)
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(status));
+        assert!(output.stdout.is_empty());
+        let error: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert_eq!(error["schema"], "openkart.error/1");
+        assert_eq!(error["command"], serde_json::json!(["content", args[0]]));
+        assert_eq!(error["code"], code);
+        assert_eq!(error["exitCode"], status);
+        assert_eq!(error["committed"], false);
+    }
 }

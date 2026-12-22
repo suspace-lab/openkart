@@ -272,7 +272,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn packed_dependencies_remain_gated() {
+    fn missing_packed_dependency() {
         let root = tempfile::tempdir().unwrap();
         fs::create_dir(root.path().join("packlets")).unwrap();
         let mut builder = Builder {
@@ -314,7 +314,7 @@ mod tests {
                 .unwrap();
         }
         builder.finish().unwrap();
-        assert_eq!(verify(root.path()).unwrap_err().code, "unsupported_feature");
+        assert_eq!(verify(root.path()).unwrap_err().code, "missing_asset");
     }
 
     #[cfg(any(target_vendor = "apple", target_os = "linux", target_os = "android"))]

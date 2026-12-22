@@ -26,6 +26,13 @@ example paths, IDs and the example region `cn` with local values.
   Entries marked `legacy` have individual stream contracts, even when
   they can print JSON.
 
+## Static content on Unix
+
+Use `openkart content validate DIR` for a loose tree and its pinned dependencies.
+For loose or packed content, use `openkart list tracks --content DIR --json`,
+`openkart check --content DIR` and `openkart run --content DIR --headless`.
+Select qualified IDs when a short ID has multiple matches.
+
 ## Check or run a race
 
 Use `openkart check --explain` with the intended player selectors before

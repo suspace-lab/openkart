@@ -1001,6 +1001,39 @@ fn content_player_uses_only_the_explicit_source() {
         assert!(empty.is_empty());
         String::from_utf8(data).unwrap()
     };
+    let report: Value =
+        serde_json::from_str(&player(&["content", "validate", "example"], 0)).unwrap();
+    let schema: Value =
+        serde_json::from_str(&player(&["schema", "--command", "content.validate"], 0)).unwrap();
+    assert_eq!(
+        schema["outputSchemas"],
+        json!(["openkart.content-report/1"])
+    );
+    assert_eq!(
+        report,
+        serde_json::from_str::<Value>(&player(
+            &[
+                "--json",
+                "content",
+                "validate",
+                "example",
+                "--non-interactive"
+            ],
+            0
+        ))
+        .unwrap()
+    );
+    let usage: Value = serde_json::from_str(&player(&["content", "validate", "-"], 2)).unwrap();
+    assert_eq!(usage["code"], "usage");
+    assert_eq!(report["files"], 11);
+    assert_eq!(
+        report["packageSha256"],
+        "427bdb102d258e2d33b41a4516ae9ace2618cbac97e06bef10140052a96383c2"
+    );
+    let error: Value =
+        serde_json::from_str(&player(&["content", "validate", "missing"], 3)).unwrap();
+    assert_eq!(error["code"], "not_found");
+    assert_eq!(error["command"], json!(["content", "validate"]));
     assert_eq!(
         player(&["list", "tracks", "--content", "example", "--json"], 0),
         "[{\"id\":\"example.ring/ring\",\"name\":\"Ring\"}]\n"
@@ -1067,11 +1100,42 @@ fn content_player_uses_only_the_explicit_source() {
         args.extend(flags);
         assert!(player(&args, 1).contains("unsupported_feature"));
     }
+    assert!(Command::new("python3")
+        .arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tools/content-test-leaves.py"
+        ))
+        .arg(&src)
+        .status()
+        .unwrap()
+        .success());
+    assert_eq!(
+        invoke(root, &["content", "validate", "example"], 0)["files"],
+        13
+    );
+    assert_eq!(
+        invoke(
+            root,
+            &["list", "karts", "--content", "example", "--json"],
+            0
+        )[0]["id"],
+        "example.vehicle/box"
+    );
+    assert_eq!(player(&["check","--content","example","--kart","example.vehicle/box"],0),"track=example.ring/ring kart=example.vehicle/box character=example.rider/pilot laps=1 records=off\n");
+    let multi = invoke(
+        root,
+        &["run", "--content", "example", "--headless", "--ticks", "1"],
+        0,
+    );
+    assert_eq!(multi["kart"], "example.vehicle/box");
+    assert_eq!(multi["character"], "example.rider/pilot");
     let path = src.join("meta/package.json");
     let mut doc: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     doc["dependencies"] = json!([{"id":"example.other","version":"1.0.0","sha256":"0".repeat(64)}]);
     fs::write(path, serde_json::to_vec(&doc).unwrap()).unwrap();
-    assert!(player(&["run", "--content", "example", "--headless"], 1)
-        .contains("Dependencies require C4"));
+    assert!(player(&["run", "--content", "example", "--headless"], 1).contains("missing_asset"));
+    let error: Value =
+        serde_json::from_str(&player(&["content", "validate", "example"], 3)).unwrap();
+    assert_eq!(error["field"], "deps/example.other/meta/package.json");
     assert!(!root.join("records").exists());
 }

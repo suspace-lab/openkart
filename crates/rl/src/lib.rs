@@ -173,33 +173,60 @@ fn content_training_snapshot_and_two_laps() -> Result<(), String> {
         .unwrap()
         .status
         .success());
+    let baseline = PreparedRace::load_content(&src, "ring", "box", "pilot", Some(2))?;
+    assert!(Command::new("python3")
+        .arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tools/content-test-leaves.py"
+        ))
+        .arg(&src)
+        .status()
+        .unwrap()
+        .success());
     let prepared = PreparedRace::load_content(&src, "ring", "box", "pilot", Some(2))?;
-    let mut env = Env::new(prepared, 12000)?;
-    let snapshot = env.snapshot()?;
-    let forward = Action {
-        forward: true,
-        ..Default::default()
-    };
-    let first = env.step_repeat(forward, 400)?;
-    assert!(first.status.collisions > 0);
-    env.restore(&snapshot)?;
-    assert_eq!(env.step_repeat(forward, 400)?, first);
-    let mut step = env.reset()?;
-    let mut second = false;
-    while !step.status.done() {
-        let obs = step.observation;
-        second |= obs.lap == 2;
-        let x = obs.ahead[1]
-            .or(obs.ahead[0])
-            .or(obs.ahead[2])
-            .unwrap_or_default()[0];
-        step = env.step(Action {
+    let exact = openkart_race_host::Race::load_content(
+        &src,
+        "example.ring/ring",
+        "example.vehicle/box",
+        "example.rider/pilot",
+        Some(2),
+    )?;
+    assert_eq!(prepared.content_identity(), exact.content_identity());
+    let (pins, id) = prepared.content_identity().unwrap();
+    assert_eq!(pins.len(), 2);
+    let (_, base) = baseline.content_identity().unwrap();
+    assert_eq!(base.rules, id.rules);
+    assert_eq!(base.vehicle, id.vehicle);
+    assert_ne!(base.resources, id.resources);
+    assert_ne!(base.room_rules, id.room_rules);
+    for prepared in [baseline, prepared] {
+        let mut env = Env::new(prepared, 12000)?;
+        let snapshot = env.snapshot()?;
+        let forward = Action {
             forward: true,
-            left: x > 2.,
-            right: x < -2.,
             ..Default::default()
-        })?;
+        };
+        let first = env.step_repeat(forward, 400)?;
+        assert!(first.status.collisions > 0);
+        env.restore(&snapshot)?;
+        assert_eq!(env.step_repeat(forward, 400)?, first);
+        let mut step = env.reset()?;
+        let mut second = false;
+        while !step.status.done() {
+            let obs = step.observation;
+            second |= obs.lap == 2;
+            let x = obs.ahead[1]
+                .or(obs.ahead[0])
+                .or(obs.ahead[2])
+                .unwrap_or_default()[0];
+            step = env.step(Action {
+                forward: true,
+                left: x > 2.,
+                right: x < -2.,
+                ..Default::default()
+            })?;
+        }
+        assert!(second && step.status.terminated && step.status.finish_ms.is_some());
     }
-    assert!(second && step.status.terminated && step.status.finish_ms.is_some());
     Ok(())
 }

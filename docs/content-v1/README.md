@@ -4,8 +4,8 @@
 
 **Unix preview.** Loose trees and OKRM/OKPK releases support catalog
 listing, gameplay checks and headless time attack. Use the standalone
-`openkart-content-tools` for packing and verification. Desktop presentation,
-dependencies and network rooms remain planned. See the [CLI reference](../cli-reference.md#static-content-v1)
+`openkart-content-tools` for packing and verification. Use `openkart content validate DIR`
+for a loose tree with up to 16 pinned leaves. Desktop presentation and network rooms remain planned. See the [CLI reference](../cli-reference.md#static-content-v1)
 for current options.
 
 ## Implementation map

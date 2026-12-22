@@ -119,6 +119,31 @@ pub(super) fn config() -> Value {
 }
 
 pub(super) fn describe(path: &str, result: &mut Value) {
+    if path == "content.validate" {
+        result["effects"] = json!({"reads":["dir"],"writes":[],"records":"off"});
+        result["outputSchemas"] = json!(["openkart.content-report/1"]);
+        result["output"] = shape(
+            "content-report",
+            &[
+                "operation",
+                "id",
+                "version",
+                "packageSha256",
+                "manifestSha256",
+                "files",
+                "packlets",
+                "tracks",
+                "karts",
+                "characters",
+            ],
+            json!({
+                "operation":{"const":"validate"},"id":{"type":"string"},"version":{"type":"string"},
+                "packageSha256":{"type":"string","pattern":"^[0-9a-f]{64}$"},"manifestSha256":{"type":"null"},
+                "files":integer(16384),"packlets":{"const":0},"tracks":integer(16384),"karts":integer(16384),"characters":integer(16384)
+            }),
+        );
+        return;
+    }
     if path == "api.render.preview" {
         result["needsPack"] = json!(true);
         result["effects"] =
