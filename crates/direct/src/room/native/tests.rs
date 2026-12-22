@@ -312,8 +312,20 @@ fn presentation_keeps_only_the_latest_frame_but_never_a_predicted_result() -> Ou
 #[test]
 #[ignore = "P3563 and QUIC loopback"]
 fn native_drivers_rejoin_and_spectator_receives_the_final_roster() -> Outcome<()> {
-    check_room("village_R01", None)
+    check_room("village_R01", None, false)
 }
+#[test]
+#[ignore = "P3563 and QUIC loopback"]
+fn opening_slots_survive_native_rejoin_and_recording() -> Outcome<()> {
+    check_room(
+        "desert_I01",
+        Some(serde_json::from_str(
+            r#"{"teams":[1,2],"rider":{"kart":"DolphintubeXUN"},"items":{"seed":42,"boxes":[[100000,100000,100000]]}}"#,
+        )?),
+        false,
+    )
+}
+
 #[test]
 #[ignore = "P3563 and QUIC loopback"]
 fn native_client_and_automatic_driver_agree_through_team_settlement() -> Outcome<()> {
@@ -328,6 +340,7 @@ fn native_client_and_automatic_driver_agree_through_team_settlement() -> Outcome
                 boxes: vec![[535.3, 30.2, -638.59]],
             }),
         }),
+        true,
     )
 }
 
@@ -337,7 +350,7 @@ impl Drop for Scratch {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
-fn check_room(track: &'static str, rules: Option<Rules>) -> Outcome<()> {
+fn check_room(track: &'static str, rules: Option<Rules>, automatic: bool) -> Outcome<()> {
     let data = std::env::var("OPENKART_TEST_P3563_DATA")?;
     let root = std::env::temp_dir().join(transport::fingerprint(&transport::random()?));
     let _scratch = Scratch(root.clone());
@@ -419,7 +432,8 @@ fn check_room(track: &'static str, rules: Option<Rules>) -> Outcome<()> {
         }
         Err("no native room frame".into())
     };
-    if let Some(rules) = rules {
+    if automatic {
+        let rules = rules.unwrap();
         let file = root.join("2.json");
         let inv: Invite = serde_json::from_slice(&std::fs::read(&file)?)?;
         let connection = Connection::load(
@@ -507,6 +521,14 @@ fn check_room(track: &'static str, rules: Option<Rules>) -> Outcome<()> {
     }
     let mut two = join("2")?;
     two.drive(1)?;
+    let check_slots = |frame: &NativeFrame| {
+        if rules.is_some() {
+            let slots = &frame.status.item_view.as_ref().unwrap().slots;
+            assert_eq!((slots[0].0[0], slots[1].0[0]), (8., 6.));
+        } else {
+            assert!(frame.status.item_view.is_none());
+        }
+    };
     let mut last_pose = 0;
     let mut samples = 0;
     let racing = loop {
@@ -522,6 +544,7 @@ fn check_room(track: &'static str, rules: Option<Rules>) -> Outcome<()> {
             break frame;
         }
     };
+    check_slots(&racing);
     assert!(samples > 10);
     eprintln!("straight-line native samples={samples} last_pose={last_pose}");
     assert!(racing.frames[1].speed_kmh > racing.frames[0].speed_kmh + 1.);
@@ -530,15 +553,41 @@ fn check_room(track: &'static str, rules: Option<Rules>) -> Outcome<()> {
     let agreed = spectator.manifest().unwrap().clone();
     drop(spectator);
     let mut spectator = join("watch")?;
-    wait(&mut spectator, watched.step + 1)?;
+    check_slots(&wait(&mut spectator, watched.step + 1)?);
     assert_eq!(spectator.manifest(), Some(&agreed));
     two.reset()?;
     // Wait through the input horizon before disconnecting either driver.
     let prior = wait(&mut one, racing.step + 40)?;
+    check_slots(&prior);
+    let prior = if rules.is_some() {
+        assert_eq!(prior.status.item, Some(Prize::Banana));
+        one.drive(
+            Action {
+                swap: true,
+                ..Default::default()
+            }
+            .mask(),
+        )?;
+        one.drive(0)?;
+        let spent = wait(&mut one, prior.step + 40)?;
+        assert_eq!(spent.status.item, None);
+        spent
+    } else {
+        prior
+    };
     drop(one);
     sleep(Duration::from_millis(120));
     let mut retry = join("1")?;
     let resumed = wait(&mut retry, prior.step + 1)?;
+    if rules.is_some() {
+        // A fresh baseline must preserve both the spent slot and the other
+        // driver's unused item, even though both began with an opening grant.
+        let slots = &resumed.status.item_view.as_ref().unwrap().slots;
+        assert_eq!((slots[0].0[0], slots[1].0[0]), (-1., 6.));
+    } else {
+        check_slots(&resumed);
+    }
+    assert_eq!(resumed.status.item, prior.status.item);
     assert!(resumed.frames[0].elapsed_ms > prior.frames[0].elapsed_ms);
     drop((retry, two));
     let final_frame = wait(&mut spectator, u32::MAX)?;
@@ -626,4 +675,59 @@ fn smooths_revisions_but_snaps_resets_and_teleports() {
     peer.reset_kart_action = true;
     interpolate(&car(2.), &mut peer, 0.5);
     assert_eq!(peer.position[0], 3.);
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn opening_team_slots_travel_in_the_authoritative_baseline() -> Outcome<()> {
+    let race = RaceId(39);
+    let rules: Rules = serde_json::from_str(
+        r#"{"teams":[1,2],"rider":{"kart":"DolphintubeXUN"},"items":{"seed":42}}"#,
+    )?;
+    let (_p, mut grid) = prepare(
+        &rules,
+        &std::env::var("OPENKART_TEST_P3563_DATA")?,
+        "desert_I01",
+        2,
+        race,
+    )?;
+    let m = grid.manifest().clone();
+    grid.begin_loading(0)?;
+    let mut seats = vec![];
+    for car in m.roster.entries() {
+        grid.loaded(0, race, car.participant, &m)?;
+        seats.push(Seat::new(&m.roster, car.participant, POLICY)?);
+    }
+    for tick in 1..=200 {
+        grid.advance(race, tick, &[])?;
+    }
+    let mut baseline = NetworkSnapshot::capture(&grid, &seats, 1, 0, true);
+    baseline.frames = grid.frames().to_vec();
+    let bytes = encode(race, &Reliable::Baseline(Box::new(baseline)))?;
+    let Reliable::Baseline(snap) = decode::<Reliable>(race, &bytes)? else {
+        panic!("missing snapshot")
+    };
+    let (tx, rx) = watch::channel(None);
+    let mut sink = FrameSink::new(
+        tx,
+        2,
+        Some(grid.items().unwrap().ready.len()),
+        rules.teams.clone(),
+    );
+    sink.baseline(&snap, 2)?;
+    sink.flush()?;
+    let published = rx.borrow();
+    let view = published
+        .as_ref()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .status
+        .item_view
+        .as_ref()
+        .unwrap();
+    assert_eq!(view, &grid.items().unwrap().presentation());
+    assert_eq!(view.slots[0].0[0], 8.);
+    assert_eq!(view.slots[1].0[0], 6.);
+    Ok(())
 }
