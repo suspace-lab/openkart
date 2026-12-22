@@ -13,6 +13,8 @@ mod equipment_sweep;
 pub mod ghost;
 #[cfg(feature = "desktop")]
 pub(crate) mod hud;
+#[cfg(feature = "desktop")]
+mod item_outline;
 pub(crate) mod map_items;
 pub(crate) mod race_equipment;
 #[cfg(feature = "desktop")]

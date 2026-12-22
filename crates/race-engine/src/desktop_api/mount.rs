@@ -747,6 +747,22 @@ impl BevyRenderer {
             root,
         } = driver.assembly;
         let actor = self.map_raw_actor(view, &handles, &skeleton, &config.to_string())?;
+        let mut scopes = Vec::new();
+        for model in config["models"].as_array().expect("Driver models") {
+            if let Some(root) = model["outlineRoot"].as_u64() {
+                scopes.push((root as usize, model["kind"] != "pet"));
+            }
+        }
+        scopes.extend(
+            config["kartAttachments"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|n| n.as_u64().map(|n| (n as usize, true))),
+        );
+        world_scene::actor_mut(&mut *self.main_world()?, view, actor as usize)?
+            .presentation
+            .bind_driver(&scopes);
         if let Some((fired, alive, duration)) = driver.effects {
             world_scene::actor_mut(&mut *self.main_world()?, view, actor as usize)?
                 .bind_flying_pet_launch(fired, alive, duration);
