@@ -834,7 +834,18 @@ impl BevyRenderer {
         clock: openkart_resources::parameters::RacePetClock,
         time: u32,
     ) -> Result<(), RuntimeError> {
-        world_scene::actor_mut(&mut *self.main_world()?, view, 0)?.update_flying_pet(clock, time);
+        self.update_flying_pet_with_hits(view, clock, time, &[])
+    }
+
+    pub fn update_flying_pet_with_hits(
+        &mut self,
+        view: u32,
+        clock: openkart_resources::parameters::RacePetClock,
+        time: u32,
+        hits: &[u64],
+    ) -> Result<(), RuntimeError> {
+        world_scene::actor_mut(&mut *self.main_world()?, view, 0)?
+            .update_flying_pet(clock, time, hits);
         Ok(())
     }
 

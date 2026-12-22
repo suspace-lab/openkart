@@ -441,6 +441,7 @@ pub struct WorldScene {
     ghost: Vec<WorldGhost>,
     has_opening_particle: bool,
     has_flying_pet: bool,
+    flying_hits: Vec<u64>,
     pet: Option<super::race_pet::OrdinaryPet>,
     hud: HudRenderer,
 }
@@ -742,6 +743,13 @@ impl WorldScene {
         self.reticle.update(items, now);
         self.item_screens.observe(items, obs);
         self.insets.observe(items, clock);
+        if self.has_flying_pet {
+            self.flying_hits.clear();
+            self.flying_hits
+                .extend(items.view.active.iter().filter_map(|row| {
+                    super::race_pet::flying_hit(row, items.focus).then_some(row.cast)
+                }));
+        }
         // Use the participant's visibility input so the body, linked props,
         // shadow and booster mounts disappear together. The local driver and
         // replay ghosts are never members of the item opponent list.
@@ -1838,6 +1846,7 @@ impl WorldScene {
             ghost: world_ghost,
             has_opening_particle: opening.is_some(),
             has_flying_pet: launch.is_some(),
+            flying_hits: Vec::new(),
             pet: pet.map(|pet| pet.presentation),
             hud,
         })
@@ -1970,10 +1979,11 @@ impl WorldScene {
             pet.prepare(frame.pet_clock(obs.revision.generation, obs.countdown_step))?;
         }
         if self.has_flying_pet {
-            renderer.update_flying_pet(
+            renderer.update_flying_pet_with_hits(
                 self.view,
                 frame.pet_clock(obs.revision.generation, obs.countdown_step),
                 frame.world_time_ms(0.) as u32,
+                &self.flying_hits,
             )?;
         }
         if self.has_opening_particle {

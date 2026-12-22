@@ -353,6 +353,7 @@ struct FlyingEffects {
 
 #[derive(Default)]
 struct FlyingRace {
+    hits: Vec<u64>,
     generation: Option<u32>,
     previous: Option<u32>,
     fired: Option<u32>,
@@ -377,6 +378,22 @@ impl FlyingRace {
         self.previous = Some(time);
     }
 
+    // Compare cast identities, not repeated presentation frames. A second
+    // hit can replace the first without changing the number of active hits.
+    fn switch_hits(&mut self, time: u32, hits: &[u64]) -> bool {
+        let fire = hits.iter().any(|id| !self.hits.contains(id));
+        if fire {
+            self.fired = Some(time);
+            self.alive = None;
+        }
+        if !self.hits.is_empty() && hits.is_empty() {
+            self.enabled = Some(time);
+        }
+        self.hits.clear();
+        self.hits.extend_from_slice(hits);
+        fire
+    }
+
     fn follow(&mut self, time: u32, position: [f32; 3]) {
         // A stationary target holds the transition, even after a long countdown.
         let moved = self
@@ -384,6 +401,7 @@ impl FlyingRace {
             .replace(position)
             .is_some_and(|p| p != position);
         if moved
+            && self.hits.is_empty()
             && self.alive.is_none()
             && self
                 .enabled
@@ -1130,6 +1148,7 @@ impl Actor {
         &mut self,
         clock: openkart_resources::parameters::RacePetClock,
         time: u32,
+        hits: &[u64],
     ) {
         if let Some(pet) = &mut self.flying_follower {
             if pet.race.generation != Some(clock.generation)
@@ -1140,8 +1159,17 @@ impl Actor {
                     ..Default::default()
                 };
                 pet.motion.reset();
+                if let Some(fx) = &pet.effects {
+                    self.nodes[fx.fired].local[12..15].copy_from_slice(&FLYING_PET_START);
+                }
             }
             pet.race.update(clock, time);
+            if let (Some(fx), Some(node)) = (&pet.effects, pet.second) {
+                if pet.race.switch_hits(time, hits) {
+                    let local = self.nodes[node].local;
+                    self.nodes[fx.fired].local[12..15].copy_from_slice(&local[12..15]);
+                }
+            }
         }
     }
 
@@ -2127,6 +2155,7 @@ pub(crate) mod actor_component_tests {
                     countdown_start_ms: Some(100),
                 },
                 time,
+                &[],
             );
             actor.prepare_flying_follower(time).unwrap();
             assert_eq!(actor.nodes[1].local[12..15], FLYING_PET_START);
@@ -2160,6 +2189,32 @@ pub(crate) mod actor_component_tests {
         assert_eq!(sample(2, 3, 1100, 0.), (false, Some(0), None, false));
         assert_eq!(sample(2, 4, 1700, 1.), (false, None, Some(1700), false));
         assert_eq!(sample(3, 0, 0, 0.), opening);
+    }
+
+    #[test]
+    fn flying_pet_overlapping_hits_restart_only_for_new_casts() {
+        let mut race = FlyingRace {
+            enabled: Some(1),
+            alive: Some(800),
+            ..Default::default()
+        };
+        assert!(race.switch_hits(1000, &[1]));
+        assert_eq!(race.alive, None);
+        assert!(!race.switch_hits(1010, &[1]));
+        assert!(race.switch_hits(1100, &[1, 2]));
+        assert!(!race.switch_hits(1200, &[2]));
+        assert_eq!(race.fired, Some(1100));
+        race.follow(2000, [1.; 3]);
+        race.follow(2100, [2.; 3]);
+        assert_eq!(race.alive, None);
+        assert!(race.switch_hits(2200, &[3]));
+        assert!(!race.switch_hits(2300, &[]));
+        assert!(!race.switch_hits(2400, &[]));
+        race.follow(2800, [3.; 3]);
+        race.follow(2801, [3.; 3]);
+        assert_eq!(race.alive, None);
+        race.follow(2802, [4.; 3]);
+        assert_eq!(race.alive, Some(2802));
     }
 
     #[test]

@@ -8,6 +8,7 @@ use support::TempDir;
 
 enum Scenario {
     Solo,
+    FlyingPet,
     UfoBonus,
     MirrorOff,
     Team,
@@ -34,6 +35,15 @@ fn capture(
     }
     let mut command = Command::new(env!("CARGO_BIN_EXE_openkart"));
     let mission = match scenario {
+        Scenario::FlyingPet => {
+            let path = temp.path().join("pet.json");
+            std::fs::write(&path, r#"{"kartItemId":19,"flyingPetId":1}"#).unwrap();
+            command
+                .arg("--race-equipment")
+                .arg(path)
+                .env("OPENKART_SHOW_FLYING_PET", "1");
+            "Castle_Episode1:5:0"
+        }
         Scenario::UfoBonus => {
             command.args(["--character", "taki"]);
             "Castle_Episode1:5:0"
@@ -234,6 +244,31 @@ fn presentation(log: &str, tick: u32) -> Value {
 
 #[test]
 #[ignore = "requires a desktop GPU and OPENKART_TEST_P3563_DATA"]
+fn rear_siren_enters_loops_and_leaves_without_a_second_world_pass() {
+    let run = |scenario| {
+        capture("535:1:Siren", 694, "", "437",
+        "495:496,535:536,550:551,565:566,575:577,587:588,608:609,637:638,646:647,665:666,684:685",
+        ["",""], scenario)
+    };
+    let enabled = run(Scenario::Solo);
+    assert!(enabled.contains("owner=1 target=1 item=Siren outcome=Cast"));
+    let disabled = run(Scenario::MirrorOff);
+    for (tick, phase) in [
+        (535, None),
+        (565, Some(0)),
+        (587, Some(1)),
+        (665, Some(2)),
+        (694, None),
+    ] {
+        let frame = presentation(&enabled, tick);
+        assert_eq!(frame["insets"]["siren"].as_u64(), phase, "tick {tick}");
+        assert!(frame["insetWorldPasses"].as_u64().unwrap() <= 1);
+        assert!(presentation(&disabled, tick)["insets"]["siren"].is_null());
+    }
+}
+
+#[test]
+#[ignore = "requires a desktop GPU and OPENKART_TEST_P3563_DATA"]
 fn stress_mirror_refreshes_only_its_projection_and_respects_config() {
     let run = |scenario| {
         capture(
@@ -323,4 +358,71 @@ fn victim_alert_ends_on_release_before_impact() {
     assert!(run.contains("owner=1 target=0 item=Rocket outcome=Cast"));
     assert_eq!(presentation(&run, 538)["incomingRocket"], true);
     assert_eq!(presentation(&run, 540)["incomingRocket"], false);
+}
+
+#[test]
+#[ignore = "requires a desktop GPU and OPENKART_TEST_P3563_DATA"]
+fn flying_pet_switches_on_impact_and_returns_after_recovery() {
+    let log = capture(
+        "509:1:Rocket",
+        838,
+        "",
+        "437",
+        "505:506,540:541,580:581,600:601,603:604,618:619,670:671,696:697,730:731,746:747,790:791,837:838",
+        ["", ""],
+        Scenario::FlyingPet,
+    );
+    assert!(log.contains("tick=603 owner=1 target=0 item=Rocket outcome=Hit"));
+    assert_flying_pet(
+        &log,
+        &[(600, 1.), (603, 0.), (670, 0.), (746, 0.), (837, 1.)],
+    );
+}
+
+#[test]
+#[ignore = "requires a desktop GPU and OPENKART_TEST_P3563_DATA"]
+fn flying_pet_survives_water_bomb_flight_then_switches_inside_the_bubble() {
+    // Delay the other kart so its bomb lands on the uphill straight just
+    // ahead of us. Turn after release to separate the follower from the rider.
+    let log = capture(
+        "447:0:Siren,490:0:Booster,610:1:WaterBomb",
+        951,
+        "448:450,491:493",
+        "437",
+        "705:706,718:720,735:736,780:781,850:851,900:901,950:951",
+        ["869:950", ""],
+        Scenario::FlyingPet,
+    );
+    assert!(log.contains("tick=719 owner=1 target=0 item=WaterBomb outcome=Hit"));
+    rendered(submission(&log, 705), "waterBomb-set");
+    rendered(submission(&log, 735), "waterBomb-hit");
+    assert!(lift(&log, 0, 719, 780) > 2.);
+    assert_flying_pet(
+        &log,
+        &[
+            (705, 1.),
+            (718, 1.),
+            (719, 0.),
+            (735, 0.),
+            (850, 0.),
+            (950, 1.),
+        ],
+    );
+}
+
+fn assert_flying_pet(log: &str, samples: &[(u32, f64)]) {
+    // The final screenshot has no rider diagnostics. Require a pose from
+    // this exact draw, so an earlier frame cannot satisfy the assertion.
+    for &(tick, enabled) in samples {
+        let before = log.split_once(submission(log, tick)).unwrap().0;
+        let poses = before
+            .lines()
+            .rev()
+            .take_while(|s| !s.starts_with("capture race vehicle tick="))
+            .find_map(|s| s.strip_prefix("pet poses "))
+            .unwrap_or_else(|| panic!("missing pet poses at tick {tick}"));
+        let rigs: Vec<f64> = serde_json::from_str(poses).unwrap();
+        assert_eq!(rigs[9], enabled, "tick {tick}");
+    }
+    assert!(log.contains("resident pet release before=2 after=Some(0)"));
 }

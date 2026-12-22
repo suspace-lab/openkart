@@ -130,6 +130,41 @@ impl InsetCamera {
 }
 
 impl crate::BevyRenderer {
+    /// The alert is a separate model with its own camera, independent of
+    /// the rear projection's refresh interval and clipping planes.
+    pub fn prepare_siren_alert(
+        &mut self,
+        view: u32,
+        age: u32,
+        aspect: f64,
+    ) -> Result<(), RuntimeError> {
+        let eye = [0.3, -6.5, 3.2];
+        let target = [0.3, 0., 2.5];
+        let (mut camera, _) = crate::race_camera::matrix_camera(
+            eye,
+            sub(eye, target),
+            [0., 0., 1.],
+            75. / 2.25,
+            aspect,
+            0.5,
+            100.,
+        );
+        camera[52] = 0.;
+        let mut world = self.main_world()?;
+        {
+            let model = crate::world_scene::model_mut(&mut world, view)?;
+            if model.instance.sources.len() != 1
+                || model.instance.race_enabled
+                || !model.instance.actors.is_empty()
+                || model.instance.role.projection_parent().is_some()
+            {
+                return Err(err("Expected a single HUD warning model"));
+            }
+            model.instance.role = crate::world_scene::ViewRole::HudScene;
+        }
+        crate::world_scene::frame(&mut world, view, age.into(), &camera)
+    }
+
     /// Sample an existing scenario fleet without issuing a second story tick.
     pub fn inset_fleet_pose(
         &self,

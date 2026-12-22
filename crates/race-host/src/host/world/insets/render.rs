@@ -34,6 +34,49 @@ struct Frame<'a, 'b> {
     clear: [f32; 4],
 }
 
+#[derive(Default)]
+pub(super) struct Siren {
+    views: [Option<u32>; 3],
+    draw: Option<[u32; 40]>,
+}
+
+impl Siren {
+    pub(super) fn dispose(&mut self, renderer: &mut BevyRenderer) {
+        for view in self.views.iter_mut().filter_map(Option::take) {
+            let _ = renderer.remove_view(view);
+        }
+        self.draw = None;
+    }
+
+    fn prepare(
+        &mut self,
+        f: &mut Frame<'_, '_>,
+        index: usize,
+        age: u32,
+    ) -> Result<(), RuntimeError> {
+        let view = if let Some(view) = self.views[index] {
+            view
+        } else {
+            let path = format!("item/siren/sirenAlert{index:02}.1s");
+            let view =
+                crate::host::hud::panel_view(f.renderer, f.client, f.session, &path, "item/siren")?;
+            self.views[index] = Some(view);
+            view
+        };
+        let [width, height] = f.size;
+        let w = ((width as f32 / 5.12) as u32).max(1);
+        let top = (height as f32 / 2. - 30.).max(0.);
+        let bottom = (top + height as f32 / 6.5) as u32;
+        let h = (bottom - top as u32).max(1);
+        f.renderer
+            .prepare_siren_alert(view, age, f64::from(w) / f64::from(h))?;
+        let mut row = [0; 40];
+        row[..7].copy_from_slice(&[11, f.target, view, 0, height.saturating_sub(bottom), w, h]);
+        self.draw = Some(row);
+        Ok(())
+    }
+}
+
 impl Window {
     pub(super) fn dispose(&mut self, renderer: &mut BevyRenderer) {
         for (_, panel) in self.panels.drain(..) {
@@ -175,6 +218,7 @@ impl WorldScene {
         let focus = self.primary_slot;
         let pip = &mut self.insets;
         pip.passes = 0;
+        pip.siren.draw = None;
         for window in &mut pip.windows {
             window.draw = None
         }
@@ -257,6 +301,11 @@ impl WorldScene {
         } else if !self.video.stress_mirror && pip.windows[MIRROR].view.is_some() {
             pip.windows[MIRROR].dispose(f.renderer);
         }
+        if !self.video.stress_mirror || obs.phase != 2 {
+            pip.alert = Alert::Off;
+        } else if let Some((index, age)) = pip.alert.tick(now, stress.stage == 2 && stress.tagged) {
+            pip.siren.prepare(&mut f, index, age)?;
+        }
         Ok(())
     }
 }
@@ -265,6 +314,7 @@ impl Insets {
     pub(in crate::host::world) fn evidence(&self) -> serde_json::Value {
         serde_json::json!({
             "stage":self.stress.stage,
+            "siren":self.siren.draw.and_then(|r| self.siren.views.iter().position(|v| *v == Some(r[2]))),
             "subjects":self.cuts.windows.map(|e|e.map(|(shot,_)|shot.slot)),
             "lenses":self.cuts.windows.map(|e|e.map(|(shot,_)|format!("{:?}",shot.lens))),
             "viewports":self.windows.each_ref().map(|w|w.draw.map(|r|[r[3],r[4],r[5],r[6]])),
@@ -272,7 +322,12 @@ impl Insets {
         })
     }
     pub(in crate::host::world) fn emit(&self, commands: &mut Vec<u32>, size: [u32; 2]) {
-        let mut draws = self.windows.iter().filter_map(|w| w.draw).peekable();
+        let mut draws = self
+            .windows
+            .iter()
+            .filter_map(|w| w.draw)
+            .chain(self.siren.draw)
+            .peekable();
         if let Some(draw) = draws.peek() {
             commands.extend(
                 FramePass::ClearHudDepth

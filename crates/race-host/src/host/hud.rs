@@ -801,7 +801,7 @@ mod item_screens;
 mod panels;
 mod scene;
 pub(crate) use item_screens::ItemScreens;
-pub(crate) use scene::InsetPanel;
+pub(crate) use scene::{panel_view, InsetPanel};
 mod ui;
 use scene::{load_boost_hud, load_minimap_hud};
 #[cfg(test)]

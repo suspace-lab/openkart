@@ -15,6 +15,20 @@ use openkart_resources::{
 };
 use std::collections::BTreeSet;
 
+// Only the victim's Affect (and rocket AffectSmall) states switch the
+// follower. Flight, a blocked attack and escape use different states.
+pub(super) fn flying_hit(row: &openkart_rules::race_items::Visible, focus: usize) -> bool {
+    use openkart_rules::race_items::Item::*;
+    row.target == focus
+        && matches!(
+            (row.item, row.phase.as_str()),
+            (
+                Rocket | GuideRocket | RandomRocket | BlockRocket,
+                "hit" | "small"
+            ) | (WaterBomb | PrisonBomb, "hit")
+        )
+}
+
 fn flying_pet_switch(root: &serde_json::Value) -> Option<bool> {
     root["children"].as_array()?.iter().rev().find_map(|row| {
         (row["name"] == "content" && table_attr(row, "name") == Some("inGameFlyingPetVisible"))
@@ -339,4 +353,29 @@ fn flying_pet_switch_uses_last_enable_and_preserves_absence() {
         switch("<content name='inGameFlyingPetVisible' enable='true'/><content name='inGameFlyingPetVisible' enable='false'/>"),
         Some(false)
     );
+}
+
+#[test]
+fn flying_hit_only_switches_the_affected_rider() {
+    use openkart_rules::race_items::{Item::*, Visible};
+    let mut row: Visible = serde_json::from_value(serde_json::json!({
+        "cast":7,"item":"Rocket","phase":"hit","owner":1,"target":0,
+        "at":100,"until":1600,"from":[0,0,0]
+    }))
+    .unwrap();
+    for (item, phase, want) in [
+        (Rocket, "use", false),
+        (Rocket, "hit", true),
+        (Rocket, "small", true),
+        (Rocket, "shield", false),
+        (WaterBomb, "set", false),
+        (WaterBomb, "hit", true),
+        (WaterBomb, "escape", false),
+        (Shield, "hit", false),
+    ] {
+        row.item = item;
+        row.phase = phase.into();
+        assert_eq!(flying_hit(&row, 0), want);
+        assert!(!flying_hit(&row, 1));
+    }
 }
