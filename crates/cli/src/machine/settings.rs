@@ -25,21 +25,26 @@ struct Patch {
     #[serde(default)]
     unset: Vec<String>,
 }
-fn invalid() -> Failure {
-    documents::invalid("--input")
+fn invalid(field: &'static str) -> Failure {
+    Failure::new(
+        4,
+        "invalid_document",
+        "Invalid or unsupported configuration setting; inspect `openkart schema --command api.config.patch` for supported keys",
+        Some(field),
+    )
 }
 pub(crate) fn player(path: Option<PathBuf>, args: Set) -> Result<(), Failure> {
     let mut set = BTreeMap::new();
     for pair in args.set {
-        let (k, v) = pair.split_once('=').ok_or_else(invalid)?;
+        let (k, v) = pair.split_once('=').ok_or_else(|| invalid("--set"))?;
         if set
             .insert(
                 k.to_string(),
-                serde_json::from_str::<Value>(v).map_err(|_| invalid())?,
+                serde_json::from_str::<Value>(v).map_err(|_| invalid("--set"))?,
             )
             .is_some()
         {
-            return Err(invalid());
+            return Err(invalid("--set"));
         }
     }
     let path = crate::config::active_config_path(path.as_deref()).map_err(Failure::legacy)?;
@@ -181,16 +186,17 @@ pub(super) fn apply(
     before: &[u8],
     bytes: &[u8],
     file: &std::path::Path,
+    field: &'static str,
 ) -> Result<(Vec<u8>, Vec<Value>), Failure> {
     if bytes.len() > files::LIMIT {
-        return Err(invalid());
+        return Err(invalid(field));
     }
-    let patch: Patch = documents::strict_json(bytes, "--input")?;
+    let patch: Patch = documents::strict_json(bytes, field)?;
     if patch.schema != "openkart.config-patch/1"
         || patch.set.len() + patch.unset.len() == 0
         || patch.set.len() + patch.unset.len() > 256
     {
-        return Err(invalid());
+        return Err(invalid(field));
     }
     let mut text = String::from_utf8(before.to_vec()).map_err(|_| layout(1))?;
     let nl = if text.contains("\r\n") { "\r\n" } else { "\n" };
@@ -233,11 +239,17 @@ pub(super) fn apply(
             }
             _ => false,
         };
-        if !valid
-            || !seen.insert(path.clone())
-            || new.as_ref().is_some_and(|v| v.is_null() || v.is_object())
+        if !valid {
+            return Err(Failure::new(
+                4,
+                "invalid_document",
+                "Unsupported configuration path; inspect `openkart schema --command api.config.patch` for supported keys",
+                Some(field),
+            ));
+        }
+        if !seen.insert(path.clone()) || new.as_ref().is_some_and(|v| v.is_null() || v.is_object())
         {
-            return Err(invalid());
+            return Err(invalid(field));
         }
         let pointer = format!("/{}", parts.join("/"));
         let old = tree.pointer(&pointer).cloned();
@@ -350,13 +362,14 @@ pub(super) fn apply(
         text.push_str(nl)
     }
     let cfg: crate::config::ConfigFile =
-        serde_json::from_value(tree.clone()).map_err(|_| invalid())?;
+        serde_json::from_value(tree.clone()).map_err(|_| invalid(field))?;
     if tree != json!({})
-        && serde_yaml::from_str::<crate::config::ConfigFile>(&text).map_err(|_| invalid())? != cfg
+        && serde_yaml::from_str::<crate::config::ConfigFile>(&text).map_err(|_| invalid(field))?
+            != cfg
     {
-        return Err(invalid());
+        return Err(invalid(field));
     }
-    crate::config::ResolvedConfig::from_file(file, Some(&cfg)).map_err(|_| invalid())?;
+    crate::config::ResolvedConfig::from_file(file, Some(&cfg)).map_err(|_| invalid(field))?;
     Ok((
         if changes.is_empty() {
             before.to_vec()

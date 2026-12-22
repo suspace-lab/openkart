@@ -94,6 +94,23 @@ fn guide_routes_public_families_and_examples_parse() {
     let guide = invoke(root, &["skills", "get"], 0);
     assert!(guide.starts_with(concat!("# OpenKart ", env!("CARGO_PKG_VERSION"), "\n")));
     assert!(stub.contains("`openkart skills get`"));
+    for hint in [
+        "--kart-item-id",
+        "OPENKART_GHOST_DIR",
+        "api.config.patch",
+        "`client`",
+        "`region`",
+    ] {
+        assert!(stub.contains(hint), "stub is missing {hint:?}");
+    }
+    for hint in [
+        "--story list",
+        "--connect HOST:PORT",
+        "--record FILE",
+        "api replay inspect --file FILE",
+    ] {
+        assert!(guide.contains(hint), "guide is missing {hint:?}");
+    }
 
     // Each player command and each api group needs a route, not a list of every leaf.
     let index: Value = serde_json::from_str(&invoke(root, &["schema"], 0)).unwrap();
