@@ -721,6 +721,46 @@ fn grid_item_motion_escape_and_rewind() -> Result<(), String> {
 
 #[test]
 #[ignore = "requires P3563 and isolated ghost storage"]
+fn shared_grid_pet_blocks_devil_for_each_recipient() -> Result<(), String> {
+    assert!(std::env::var_os("OPENKART_GHOST_DIR").is_some());
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    for (pet, expected) in [(None, "hit"), (Some(87), "escape"), (Some(110), "hit")] {
+        let mut prepared = PreparedRace::load_with_equipment(
+            data.as_ref(),
+            "village_R01",
+            "dragonSaberX",
+            "bazzi",
+            RaceOptions::new(1),
+            Region::Cn,
+            pet.map(|id| crate::RaceEquipmentSelection {
+                pet_id: Some(crate::EquipmentItem::Id(id)),
+                ..Default::default()
+            }),
+        )?;
+        let mut world = prepared.world_session(roster(3), POLICY, None)?;
+        world.enable_items(42, vec![[1e5; 3]])?;
+        for tick in 0..=270 {
+            if tick == 205 {
+                world.items.as_mut().unwrap().cars[0].slot = Some(items::Item::Devil);
+            }
+            world.advance(&script(tick, 3))?;
+        }
+        let view = world.items().unwrap().presentation();
+        for target in [1, 2] {
+            assert!(
+                view.active.iter().any(|row| row.item == items::Item::Devil
+                    && row.target == target
+                    && row.phase == expected),
+                "pet {pet:?}, target {target}, expected {expected}, got {:?}",
+                view.active
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires P3563 and isolated ghost storage"]
 fn shared_grid_equipment_uses_the_selected_rider_for_every_slot() -> Result<(), String> {
     let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
     let mut prepared = PreparedRace::load_with_equipment(

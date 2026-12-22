@@ -219,9 +219,12 @@ impl PreparedRace {
                 ))
                 .map_err(|e| e.to_string())?,
             );
-            // Preserve the original agreement bytes for rooms without goggles.
+            // Preserve the original agreement bytes for rooms without these selectors.
             if let Some(goggle) = &self.0.loadout.goggle {
                 rules.update(serde_json::to_vec(&("goggle", goggle)).map_err(|e| e.to_string())?);
+            }
+            if let Some(pet) = self.0.equipment.as_ref().and_then(|gear| gear.pet.as_ref()) {
+                rules.update(serde_json::to_vec(&("pet", pet.id)).map_err(|e| e.to_string())?);
             }
             (
                 collision,

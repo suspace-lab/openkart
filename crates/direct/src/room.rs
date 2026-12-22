@@ -105,6 +105,8 @@ struct Rider {
     goggle_id: Option<u16>,
     head_band_id: Option<u16>,
     balloon_id: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pet_id: Option<u16>,
 }
 
 impl Rules {
@@ -131,13 +133,17 @@ impl Rules {
 
     pub fn equipment(&self) -> Option<RaceEquipmentSelection> {
         let rider = self.rider.as_ref()?;
-        (rider.goggle_id.is_some() || rider.head_band_id.is_some() || rider.balloon_id.is_some())
-            .then(|| RaceEquipmentSelection {
-                goggle_id: rider.goggle_id.map(EquipmentItem::Id),
-                head_band_id: rider.head_band_id.map(EquipmentItem::Id),
-                balloon_id: rider.balloon_id.map(EquipmentItem::Id),
-                ..Default::default()
-            })
+        (rider.goggle_id.is_some()
+            || rider.head_band_id.is_some()
+            || rider.balloon_id.is_some()
+            || rider.pet_id.is_some())
+        .then(|| RaceEquipmentSelection {
+            goggle_id: rider.goggle_id.map(EquipmentItem::Id),
+            head_band_id: rider.head_band_id.map(EquipmentItem::Id),
+            balloon_id: rider.balloon_id.map(EquipmentItem::Id),
+            pet_id: rider.pet_id.map(EquipmentItem::Id),
+            ..Default::default()
+        })
     }
 }
 
