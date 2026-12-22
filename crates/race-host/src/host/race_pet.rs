@@ -288,6 +288,7 @@ impl OrdinaryPetAssets {
         Ok(Self {
             presentation: OrdinaryPet {
                 ground_animation,
+                peers: Vec::new(),
                 id: pet.id,
                 countdown: RacePetCountdown::default(),
             },
@@ -315,24 +316,35 @@ impl OrdinaryPetAssets {
 
 pub(super) struct OrdinaryPet {
     pub(super) ground_animation: ResourcePetAnimation,
+    peers: Vec<ResourcePetAnimation>,
     id: u16,
     countdown: RacePetCountdown,
 }
 
 impl OrdinaryPet {
+    pub fn add_peer(&mut self, animation: ResourcePetAnimation) -> Result<(), RuntimeError> {
+        animation.race_begin(1, u32::from(self.id))?;
+        self.peers.push(animation);
+        Ok(())
+    }
+
     pub fn prepare(&mut self, clock: RacePetClock) -> Result<(), RuntimeError> {
         for command in self.countdown.step(self.id, clock)? {
-            match command {
-                RacePetCommand::Begin { generation, seed } => {
-                    self.ground_animation.race_begin(generation, seed)?
-                }
-                RacePetCommand::Jump { generation, at } => {
-                    self.ground_animation.race_event(generation, 1, 1, at)?
-                }
-                RacePetCommand::Land { generation } => {
-                    self.ground_animation.race_event(generation, 2, 2, 0)?
-                }
-            };
+            // One countdown for the grid, independent rider motion and sockets.
+            // Only the focus animation supplies cues to the local sound mix.
+            for animation in std::iter::once(&self.ground_animation).chain(&self.peers) {
+                match command {
+                    RacePetCommand::Begin { generation, seed } => {
+                        animation.race_begin(generation, seed)?
+                    }
+                    RacePetCommand::Jump { generation, at } => {
+                        animation.race_event(generation, 1, 1, at)?
+                    }
+                    RacePetCommand::Land { generation } => {
+                        animation.race_event(generation, 2, 2, 0)?
+                    }
+                };
+            }
         }
         Ok(())
     }
@@ -408,4 +420,20 @@ fn flying_hit_only_switches_the_affected_rider() {
         row.owner = 1;
         row.target = 0;
     }
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn missing_ordinary_pet_model_stops_before_upload() -> Result<(), String> {
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    let mut client = Client::open_race(data.into(), crate::Region::Cn)?;
+    let pet = RacePetModel {
+        id: 87,
+        folders: vec!["pet_/missingRoomPet".into()],
+        sound_folder: None,
+    };
+    let result =
+        OrdinaryPetAssets::prepare(&mut client, &pet, &mut |_, _| panic!("unexpected upload"));
+    assert_eq!(result.err().as_deref(), Some("pet 87 is missing model.1s"));
+    Ok(())
 }

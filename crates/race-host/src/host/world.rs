@@ -864,17 +864,17 @@ impl WorldScene {
             .map_err(msg)
     }
     #[cfg(test)]
-    pub(crate) fn flying_nodes(
+    pub(crate) fn pet_nodes(
         &self,
         renderer: &mut BevyRenderer,
     ) -> Result<Vec<(usize, Vec<f64>)>, String> {
-        self.flying_riders
-            .iter()
-            .map(|r| {
+        std::iter::once((self.primary_slot, self.driver_actor))
+            .chain(self.item_rivals.iter().map(|r| (r.slot, r.actor)))
+            .map(|(slot, actor)| {
                 let pose = renderer
-                    .map_actor_state(self.view, r.actor, 13)
+                    .map_actor_state(self.view, actor, 13)
                     .map_err(msg)?;
-                Ok((r.slot, pose))
+                Ok((slot, pose))
             })
             .collect()
     }
@@ -1440,8 +1440,9 @@ impl WorldScene {
         let peer_decorations = &decorations[..decorations.len() - usize::from(opening.is_some())];
         let peer_equipment = (live_count > 0
             && shared
-            && !peer_decorations.is_empty()
-            && (field_items.is_some() || flying.is_some()))
+            && (pet.is_some()
+                || flying.is_some()
+                || (field_items.is_some() && !peer_decorations.is_empty())))
         .then_some((live_count, &options, peer_decorations));
         let (driver_actor, nodes, driving_root, equipped_peers) = uploader
             .renderer
@@ -1591,7 +1592,7 @@ impl WorldScene {
             // order of all other grid slots. Item targets keep their grid IDs.
             for slot in (0..=live_count).filter(|&slot| slot != primary_slot) {
                 let actor = match equipped_peers.get(drivers.len()) {
-                    Some(&actor) => actor,
+                    Some(peer) => peer.actor,
                     None => mount_driver(&mut uploader, &Value::Null, None, true).0?,
                 };
                 drivers.push(actor);
@@ -1895,6 +1896,13 @@ impl WorldScene {
                 }
             }));
         }
+        let mut pet = pet.map(|pet| pet.presentation);
+        if let Some(pet) = &mut pet {
+            for peer in equipped_peers {
+                pet.add_peer(peer.ground.ok_or("Missing room pet animation")?)
+                    .map_err(msg)?;
+            }
+        }
         Ok(Self {
             #[cfg(test)]
             offscreen: false,
@@ -1927,7 +1935,7 @@ impl WorldScene {
             ghost: world_ghost,
             has_opening_particle: opening.is_some(),
             flying_riders,
-            pet: pet.map(|pet| pet.presentation),
+            pet,
             hud,
         })
     }

@@ -359,7 +359,7 @@ fn opening_slots_survive_native_rejoin_and_recording() -> Outcome<()> {
     check_room(
         "desert_I01",
         Some(serde_json::from_str(
-            r#"{"teams":[1,2],"rider":{"kart":"DolphintubeXUN","flyingPetId":1},"items":{"seed":42,"boxes":[[100000,100000,100000]]}}"#,
+            r#"{"teams":[1,2],"rider":{"kart":"DolphintubeXUN","petId":87,"flyingPetId":1},"items":{"seed":42,"boxes":[[100000,100000,100000]]}}"#,
         )?),
         false,
     )

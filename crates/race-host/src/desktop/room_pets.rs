@@ -46,11 +46,28 @@ impl RaceFeed for Feed {
 #[test]
 #[ignore = "requires desktop GPU, OPENKART_TEST_P3563_DATA with default pet visibility"]
 fn room_flying_pets_follow_grid_targets_across_device_restore() -> Result<(), String> {
+    // A disposed renderer cannot be reopened in the same process.
+    let mut gpu =
+        pollster::block_on(BevyRenderer::offscreen(SIZE, true)).map_err(|e| e.to_string())?;
+    for (ordinary, flying) in [(Some(87), Some(1)), (Some(87), None), (None, Some(1))] {
+        gpu = check_pets(gpu, ordinary, flying)?;
+    }
+    Ok(())
+}
+
+const SIZE: [u32; 2] = [960, 540];
+
+fn check_pets(
+    mut gpu: BevyRenderer,
+    ordinary: Option<u16>,
+    flying: Option<u16>,
+) -> Result<BevyRenderer, String> {
     let data = PathBuf::from(std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap());
     let (track, kart, character) = ("village_R01", "dragonSaberX", "bazzi");
     let options = RaceOptions::new(1);
     let equipment = RaceEquipmentSelection {
-        flying_pet_id: Some(EquipmentItem::Id(1)),
+        pet_id: ordinary.map(EquipmentItem::Id),
+        flying_pet_id: flying.map(EquipmentItem::Id),
         ..Default::default()
     };
     let mut prepared = PreparedRace::load_with_equipment(
@@ -144,9 +161,7 @@ fn room_flying_pets_follow_grid_targets_across_device_restore() -> Result<(), St
             },
         });
     }
-    let size = [960, 540];
-    let mut gpu =
-        pollster::block_on(BevyRenderer::offscreen(size, true)).map_err(|e| e.to_string())?;
+    let size = SIZE;
     for seat in [Some(1), Some(0), None] {
         let (mut pack, _) = RacePack::discover_for_race(
             &data,
@@ -215,17 +230,41 @@ fn room_flying_pets_follow_grid_targets_across_device_restore() -> Result<(), St
                     (false, None),
                 )
                 .map_err(|e| e.to_string())?;
-            if [276, 300, 375, 381, 402, 480, 555].contains(&step) {
-                let nodes = scene.legacy()?.flying_nodes(g)?;
+            if [45, 99, 165, 276, 300, 375, 381, 402, 480, 555].contains(&step) {
+                let nodes = scene.legacy()?.pet_nodes(g)?;
                 eprintln!("{} seat={seat:?} step={step} {nodes:?}", g.backend());
                 assert_eq!(nodes.len(), 2);
                 assert_eq!(nodes[0].0, seat.unwrap_or(0));
                 assert_ne!(nodes[1].0, nodes[0].0);
                 for (slot, pose) in nodes {
-                    assert_eq!(pose.len(), 14);
-                    // Both rigs follow their own driver's lateral position even after
-                    // the camera actor rotates to the front of the actor list.
                     let driver = &update.frames[usize::from(slot != seat.unwrap_or(0))];
+                    let mut pose = pose.as_slice();
+                    if ordinary.is_some() {
+                        let (pet, rest) = pose.split_at(14);
+                        pose = rest;
+                        assert_eq!([pet[0], pet[7]], [21., 21.]);
+                        assert_eq!(
+                            [pet[2], pet[9]],
+                            if step < 165 { [1., 0.] } else { [0., 1.] }
+                        );
+                        // Before takeoff, partway to the head socket, then seated.
+                        let gap = pet[11] - pet[4];
+                        match step {
+                            45 => assert!(gap > 1.),
+                            99 => assert!((0.1..1.).contains(&gap)),
+                            _ => assert!(gap.abs() < 0.01),
+                        }
+                        assert!((pet[10] - driver.position[0]).abs() < 1.5);
+                    }
+                    if flying.is_none() {
+                        assert!(pose.is_empty());
+                        continue;
+                    }
+                    assert_eq!(pose.len(), 14);
+                    assert_eq!([pose[0], pose[7]], [52., 52.]);
+                    if step < 276 {
+                        continue;
+                    }
                     assert!((pose[10] - driver.position[0]).abs() < 1.5);
                     assert_eq!(
                         pose[9],
@@ -242,8 +281,16 @@ fn room_flying_pets_follow_grid_targets_across_device_restore() -> Result<(), St
                         Some(_) => "attacker",
                         None => "watch",
                     };
+                    let prefix = match (ordinary, flying) {
+                        (Some(_), Some(_)) => "mixed-",
+                        (Some(_), None) => "ordinary-",
+                        _ => "",
+                    };
                     scene
-                        .save_png(g, &PathBuf::from(dir).join(format!("{name}-{step}.png")))
+                        .save_png(
+                            g,
+                            &PathBuf::from(dir).join(format!("{prefix}{name}-{step}.png")),
+                        )
                         .map_err(|e| e.to_string())?;
                 }
             }
@@ -251,5 +298,5 @@ fn room_flying_pets_follow_grid_targets_across_device_restore() -> Result<(), St
         app.release_candidate();
         gpu = app.entry_renderer.take().unwrap();
     }
-    Ok(())
+    Ok(gpu)
 }

@@ -118,6 +118,11 @@ the room selection, including after reconnects and during recording verification
 The native window ignores saved loadouts and rejects individual overrides.
 A different selection fails the room agreement check.
 
+With `petId`, drivers and spectators see an ordinary pet on every rider.
+Each pet jumps onto its own rider's head during the countdown. Rejoining
+after the start places it directly on the head. Only the camera rider
+supplies ordinary pet sounds.
+
 `flyingPetId` selects the same flying pet for every seat. Each peer loads its
 performance adjustments from the pack. All participants, including spectators,
 must agree on the pet ID and the resulting vehicle parameters. Update all

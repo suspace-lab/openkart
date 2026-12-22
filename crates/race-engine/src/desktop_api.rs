@@ -14,6 +14,7 @@ pub struct DriverPetModel<'a> {
     pub faces: &'a [[u32; 2]],
 }
 
+#[derive(Clone, Copy)]
 pub struct DriverPets<'a> {
     pub ground: DriverPetModel<'a>,
     pub head: DriverPetModel<'a>,

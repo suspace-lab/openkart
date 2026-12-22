@@ -1,3 +1,9 @@
+pub struct EquippedPeer {
+    pub actor: u32,
+    /// Retained by the host to broadcast countdown commands to this rider.
+    pub ground: Option<resources::ResourcePetAnimation>,
+}
+
 struct MountedDriver {
     assembly: DriverAssembly,
     effects: Option<(usize, usize, u32)>,
@@ -603,7 +609,15 @@ impl BevyRenderer {
         linked: Option<&DriverLinkedCharacter<'_>>,
         decorations: &[DriverDecoration],
         rivals: Option<(usize, &DriverActorOptions, &[DriverDecoration])>,
-    ) -> Result<(u32, std::collections::BTreeMap<u16, u32>, u32, Vec<u32>), RuntimeError> {
+    ) -> Result<
+        (
+            u32,
+            std::collections::BTreeMap<u16, u32>,
+            u32,
+            Vec<EquippedPeer>,
+        ),
+        RuntimeError,
+    > {
         if rivals.is_some_and(|(count, _, _)| count > 7) {
             return Err(RuntimeError::message("Too many equipped race opponents"));
         }
@@ -627,16 +641,25 @@ impl BevyRenderer {
         let mut peer_animations = Vec::new();
         if let Some((count, peer_options, equipment)) = rivals {
             for _ in 0..count {
+                let instantiate = |part: &mut DriverPetModel<'_>| {
+                    let owner = resources::ResourcePetAnimation::fresh_instance(part.animation)?;
+                    part.animation = owner.handle();
+                    Ok::<_, RuntimeError>(owner)
+                };
+                let mut peer_pets = pets.copied();
+                let ground = if let Some(pair) = &mut peer_pets {
+                    peer_animations.push(instantiate(&mut pair.head)?);
+                    Some(instantiate(&mut pair.ground)?)
+                } else {
+                    None
+                };
                 let mut peer_flying = flying.copied();
                 if let Some(parts) = &mut peer_flying {
                     for part in parts {
-                        let owner =
-                            resources::ResourcePetAnimation::fresh_follower(part.animation)?;
-                        part.animation = owner.handle();
-                        peer_animations.push(owner);
+                        peer_animations.push(instantiate(part)?);
                     }
                 }
-                opponents.push(self.prepare_driver(
+                let peer = self.prepare_driver(
                     view,
                     kart,
                     character,
@@ -645,18 +668,22 @@ impl BevyRenderer {
                     textures,
                     peer_options,
                     None,
-                    None,
+                    peer_pets.as_ref(),
                     peer_flying.as_ref(),
                     None,
                     equipment,
-                )?);
+                )?;
+                opponents.push((peer, ground));
             }
         }
         let mut rows = vec![u32::MAX];
         let (actor, nodes, root) = self.install_driver(view, driver, &mut rows)?;
         let mut actors = Vec::with_capacity(opponents.len());
-        for peer in opponents {
-            actors.push(self.install_driver(view, peer, &mut rows)?.0);
+        for (peer, ground) in opponents {
+            actors.push(EquippedPeer {
+                actor: self.install_driver(view, peer, &mut rows)?.0,
+                ground,
+            });
         }
         self.bind_driver_sockets(view, &rows)?;
         Ok((actor, nodes, root, actors))
