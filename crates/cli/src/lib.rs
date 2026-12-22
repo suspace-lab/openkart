@@ -1745,10 +1745,12 @@ mod tests {
     fn filtering_matches_ids_and_display_names_case_insensitively() {
         let entries = vec![
             AssetEntry {
+                aliases: Vec::new(),
                 id: "alpha_R01".into(),
                 name: Some("Alpha Speedway".into()),
             },
             AssetEntry {
+                aliases: Vec::new(),
                 id: "beta_I01".into(),
                 name: None,
             },
@@ -1771,10 +1773,12 @@ mod tests {
     fn list_rendering_is_aligned_and_falls_back_to_ids() {
         let entries = vec![
             AssetEntry {
+                aliases: Vec::new(),
                 id: "alpha_R01".into(),
                 name: Some("Alpha Speedway".into()),
             },
             AssetEntry {
+                aliases: Vec::new(),
                 id: "b".into(),
                 name: None,
             },

@@ -214,6 +214,7 @@ impl Rows {
                     .entry(item.tag)
                     .or_default()
                     .push(AssetEntry {
+                        aliases: Vec::new(),
                         id: item.key(slot),
                         name: item.title.or(item.internal),
                     });
@@ -526,6 +527,7 @@ mod tests {
     }
     fn fake(i: usize) -> AssetEntry {
         AssetEntry {
+            aliases: Vec::new(),
             id: format!("sample-{i:05}"),
             name: Some(format!("虚构星纸 {i}")),
         }

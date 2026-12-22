@@ -3626,17 +3626,14 @@ mod tests {
             std::sync::Arc::new(json!({"children": [node("26")]})),
             std::sync::Arc::new(json!({"children": [node("80")]})),
         ];
-        let mut discovered = HashMap::new();
-        for root in &roots {
-            crate::discovery::collect_item_table(root, &mut discovered);
-        }
+        let discovered = crate::discovery::merged_item_ids(&roots);
         let discovered_id = discovered
             .get(&(crate::AssetKind::Kart, "turtle1".to_owned()))
             .unwrap();
         let assembled = item_identity_from_tables(&roots, "kart", "turtle1")
             .unwrap()
             .unwrap();
-        assert_eq!(discovered_id, "80");
+        assert_eq!(discovered_id.first().unwrap(), "80");
         assert_eq!(assembled, (80, "turtle1".to_owned()));
     }
 

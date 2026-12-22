@@ -177,6 +177,7 @@ fn choose_abilities(
                 std::iter::once(&a.key)
                     .chain(a.title.iter())
                     .map(move |name| AssetEntry {
+                        aliases: Vec::new(),
                         id: a.id.to_string(),
                         name: Some(name.clone()),
                     })
@@ -399,6 +400,7 @@ impl EditArgs {
                     .is_some_and(|m| m.eq_ignore_ascii_case(&id))
             })
             .map(|r| AssetEntry {
+                aliases: Vec::new(),
                 id: r.id.to_string(),
                 name: r.title.clone(),
             })
@@ -445,6 +447,7 @@ impl EditArgs {
                 .filter(|r| params::compatible(r.grade, Some(t.grade.unwrap_or_default())))
                 .filter(|r| numeric.is_none_or(|n| r.id == n))
                 .map(|r| AssetEntry {
+                    aliases: Vec::new(),
                     id: r.key(slot),
                     name: if r
                         .internal
@@ -697,6 +700,7 @@ mod tests {
         let mut rows = (0..8)
             .rev()
             .map(|n| AssetEntry {
+                aliases: Vec::new(),
                 id: format!("demo-{n}"),
                 name: Some(format!("纸星 Ａb {n}")),
             })
@@ -714,6 +718,7 @@ mod tests {
         );
         assert!(pick(&rows, "纸星ＡＢ３", true, "--plate-id").is_err());
         rows.push(AssetEntry {
+            aliases: Vec::new(),
             id: "different".into(),
             name: Some("纸星aＢ".into()),
         });

@@ -56,21 +56,20 @@ pub(super) fn ranked<'a>(entries: &'a [AssetEntry], query: &str) -> Vec<(Rank, &
     let needle = compact(query);
     let mut hits = Vec::new();
     for entry in entries {
-        let name = entry.name.as_deref().unwrap_or_default();
         let rank = if entry.id.eq_ignore_ascii_case(query) {
             Rank(Tier::ExactId, 0, 0)
-        } else if name.eq_ignore_ascii_case(query) {
+        } else if entry.names().any(|name| name.eq_ignore_ascii_case(query)) {
             Rank(Tier::ExactName, 0, 0)
         } else if needle.is_empty() {
             // Punctuation alone is a literal search, never an empty wildcard.
-            if !entry.id.contains(query) && !name.contains(query) {
+            if !entry.id.contains(query) && !entry.names().any(|name| name.contains(query)) {
                 continue;
             }
             Rank(Tier::Contains, 0, 0)
         } else {
-            let Some(best) = [score(&entry.id, &needle), score(name, &needle)]
-                .into_iter()
-                .flatten()
+            let Some(best) = std::iter::once(entry.id.as_str())
+                .chain(entry.names())
+                .filter_map(|value| score(value, &needle))
                 .min()
             else {
                 continue;
@@ -102,9 +101,7 @@ pub(super) fn keyword_matches<'a>(entries: &'a [AssetEntry], query: &str) -> Vec
         .iter()
         .filter_map(|&(_, e)| {
             (e.id.to_lowercase().contains(&literal)
-                || e.name
-                    .as_ref()
-                    .is_some_and(|n| n.to_lowercase().contains(&literal)))
+                || e.names().any(|n| n.to_lowercase().contains(&literal)))
             .then_some(e)
         })
         .collect();
@@ -126,8 +123,24 @@ mod tests {
 
     fn entry(id: &str, name: &str) -> AssetEntry {
         AssetEntry {
+            aliases: Vec::new(),
             id: id.into(),
             name: Some(name.into()),
+        }
+    }
+
+    #[test]
+    fn aliases_rank_once_per_model_and_work_for_run() {
+        let mut kart = entry("shared", "测试车（网吧）");
+        kart.aliases = vec!["测试车".into(), "经典·版".into()];
+        let rows = [entry("other", "测试车二代"), kart];
+        let hits = ranked(&rows, "测试车");
+        assert_eq!(hits.len(), 2);
+        let (rank, best) = hits[0];
+        assert_eq!(rank.0, Tier::ExactName);
+        assert_eq!(best.id, "shared");
+        for query in ["经典", "经版", "·"] {
+            assert_eq!(keyword_matches(&rows, query), [&rows[1]]);
         }
     }
 

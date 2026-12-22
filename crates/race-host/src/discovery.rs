@@ -8,7 +8,7 @@ use crate::assets::Client;
 use crate::options::{Region, SpeedGrade};
 use serde::Serialize;
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -50,9 +50,16 @@ impl AssetKind {
 pub struct AssetEntry {
     pub id: String,
     pub name: Option<String>,
+    /// Other localized names for the same asset. Keep the list JSON shape stable.
+    #[serde(skip)]
+    pub aliases: Vec<String>,
 }
 
 impl AssetEntry {
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.name.iter().chain(&self.aliases).map(String::as_str)
+    }
+
     pub fn display_name(&self) -> &str {
         self.name.as_deref().unwrap_or(&self.id)
     }
@@ -105,34 +112,37 @@ impl Catalog {
         progress(crate::loading_text::get("reading_names"));
         let track_names = load_track_names(client, &locales);
         let track_laps = load_track_laps(client);
+        let roots = item_table_roots(client);
+        let item_ids = merged_item_ids(&roots);
         let item_names = load_item_names(client, &locales);
-        let mut item_ids = HashMap::new();
         let mut paints = PaintTable::default();
-        for root in item_table_roots(client) {
-            collect_item_table(&root, &mut item_ids);
-            paints.collect(&root);
+        for root in &roots {
+            paints.collect(root);
         }
         paints.finish();
         let modern = client.modern_layout()?;
         let p2626 = client.is_p2626();
 
-        let name_for = |kind: AssetKind, id: &str| -> Option<String> {
-            let id = id.rsplit('/').next()?;
-            match kind {
-                AssetKind::Track => track_names.get(&id.to_ascii_lowercase()).cloned(),
-                AssetKind::Kart | AssetKind::Character => {
-                    let category = kind.item_category()?;
-                    let item_id = item_ids.get(&(kind, id.to_ascii_lowercase()))?;
-                    let key = (category.to_owned(), item_id.clone());
-                    item_names.get(&key).cloned()
-                }
-            }
+        let item_entries = |kind, ids| {
+            build_entries(ids, |id| {
+                let key = (kind, id.to_ascii_lowercase());
+                item_display_names(
+                    kind,
+                    item_ids.get(&key).map(Vec::as_slice).unwrap_or_default(),
+                    &item_names,
+                )
+            })
         };
-
         Ok(Self {
-            tracks: build_entries(track_ids, |id| name_for(AssetKind::Track, id)),
-            karts: build_entries(kart_ids, |id| name_for(AssetKind::Kart, id)),
-            characters: build_entries(character_ids, |id| name_for(AssetKind::Character, id)),
+            tracks: build_entries(track_ids, |id| {
+                track_names
+                    .get(&id.to_ascii_lowercase())
+                    .cloned()
+                    .into_iter()
+                    .collect()
+            }),
+            karts: item_entries(AssetKind::Kart, kart_ids),
+            characters: item_entries(AssetKind::Character, character_ids),
             track_laps,
             modern,
             p2626,
@@ -263,10 +273,7 @@ impl Catalog {
             }
         }
         let exact_names = matching_entries(entries, |entry| {
-            entry
-                .name
-                .as_deref()
-                .is_some_and(|name| name.eq_ignore_ascii_case(query))
+            entry.names().any(|name| name.eq_ignore_ascii_case(query))
         });
         if !exact_names.is_empty() {
             return resolve_matches(kind, query, exact_names);
@@ -274,9 +281,8 @@ impl Catalog {
         let compact_query = compact_whitespace(query);
         let whitespace_names = matching_entries(entries, |entry| {
             entry
-                .name
-                .as_deref()
-                .is_some_and(|name| compact_whitespace(name).eq_ignore_ascii_case(&compact_query))
+                .names()
+                .any(|name| compact_whitespace(name).eq_ignore_ascii_case(&compact_query))
         });
         if !whitespace_names.is_empty() {
             return resolve_matches(kind, query, whitespace_names);
@@ -338,15 +344,45 @@ fn compact_whitespace(value: &str) -> String {
         .collect()
 }
 
+// Later pack overlays have priority. A missing translation must not erase
+// an earlier kart name. This index never selects gameplay or paint rows.
+fn item_display_names(
+    kind: AssetKind,
+    ids: &[String],
+    names: &HashMap<(String, String), String>,
+) -> Vec<String> {
+    let mut result = Vec::new();
+    let Some(category) = kind.item_category() else {
+        return result;
+    };
+    for id in ids {
+        if let Some(name) = names.get(&(category.to_owned(), id.clone())) {
+            if !result.contains(name) {
+                result.push(name.clone());
+            }
+        }
+        if kind != AssetKind::Kart {
+            break;
+        }
+    }
+    result
+}
+
 fn build_entries(
     ids: Vec<String>,
-    mut name_for: impl FnMut(&str) -> Option<String>,
+    mut names_for: impl FnMut(&str) -> Vec<String>,
 ) -> Vec<AssetEntry> {
     let mut entries: Vec<AssetEntry> = ids
         .into_iter()
         .map(|id| {
-            let name = name_for(&id).filter(|name| !name.trim().is_empty());
-            AssetEntry { id, name }
+            let mut names = names_for(id.rsplit('/').next().unwrap_or(&id))
+                .into_iter()
+                .filter(|name| !name.trim().is_empty());
+            AssetEntry {
+                id,
+                name: names.next(),
+                aliases: names.collect(),
+            }
         })
         .collect();
     entries.sort_by_cached_key(|entry| (entry.id.to_ascii_lowercase(), entry.id.clone()));
@@ -473,7 +509,10 @@ pub(crate) fn attr<'a>(node: &'a Value, key: &str) -> Option<&'a str> {
     })
 }
 
-fn child_nodes<'a>(root: &'a Value, name: &'a str) -> impl Iterator<Item = &'a Value> + 'a {
+fn child_nodes<'a>(
+    root: &'a Value,
+    name: &'a str,
+) -> impl DoubleEndedIterator<Item = &'a Value> + 'a {
     root["children"]
         .as_array()
         .into_iter()
@@ -493,21 +532,37 @@ pub(crate) fn collect_track_locale(root: &Value, out: &mut HashMap<String, Strin
     }
 }
 
-pub(crate) fn collect_item_table(root: &Value, out: &mut HashMap<(AssetKind, String), String>) {
+/// Index effective model assignments in descending display priority.
+/// Locale rows can override a kart ID's model or just patch unrelated fields.
+/// Only an explicit model claims the ID, so a partial patch inherits the base.
+pub(crate) fn merged_item_ids(roots: &[Arc<Value>]) -> HashMap<(AssetKind, String), Vec<String>> {
+    let mut out = HashMap::new();
+    let mut assigned_karts = HashSet::new();
     for (node_name, kind) in [
         ("character", AssetKind::Character),
         ("kart", AssetKind::Kart),
     ] {
-        for node in child_nodes(root, node_name) {
+        for node in roots
+            .iter()
+            .rev()
+            .flat_map(|root| child_nodes(root, node_name).rev())
+        {
             let (Some(id), Some(name)) = (attr(node, "id"), attr(node, "name")) else {
                 continue;
             };
-            let name = name.trim();
-            if !id.is_empty() && !name.is_empty() {
-                out.insert((kind, name.to_ascii_lowercase()), id.to_owned());
+            let (id, name) = (id.trim(), name.trim());
+            if id.is_empty() || name.is_empty() {
+                continue;
             }
+            if kind == AssetKind::Kart && !assigned_karts.insert(id) {
+                continue;
+            }
+            out.entry((kind, name.to_ascii_lowercase()))
+                .or_insert_with(Vec::new)
+                .push(id.to_owned());
         }
     }
+    out
 }
 
 pub(crate) fn collect_item_names(root: &Value, out: &mut HashMap<(String, String), String>) {
@@ -786,18 +841,97 @@ mod tests {
                 node("kart", &[("id", "42"), ("name", "PracticeKart")], vec![]),
             ],
         );
-        let mut ids = HashMap::new();
-        collect_item_table(&root, &mut ids);
+        let ids = merged_item_ids(&[Arc::new(root)]);
         assert_eq!(
             ids.get(&(AssetKind::Character, "hero".into()))
+                .and_then(|ids| ids.first())
                 .map(String::as_str),
             Some("7")
         );
         assert_eq!(
             ids.get(&(AssetKind::Kart, "practicekart".into()))
+                .and_then(|ids| ids.first())
                 .map(String::as_str),
             Some("42")
         );
+    }
+
+    #[test]
+    fn kart_overlay_moves_only_the_reassigned_id_before_name_lookup() {
+        let base = node(
+            "itemtable",
+            &[],
+            vec![
+                node("kart", &[("id", "1"), ("name", "Old")], vec![]),
+                node("kart", &[("id", "2"), ("name", "Old")], vec![]),
+                node("kart", &[("id", "3"), ("name", "Untranslated")], vec![]),
+                node("character", &[("id", "2"), ("name", "Driver")], vec![]),
+            ],
+        );
+        let overlay = node(
+            "itemtable",
+            &[],
+            vec![
+                node("kart", &[("id", "1"), ("grade", "7")], vec![]),
+                node("kart", &[("id", "2"), ("name", "New")], vec![]),
+            ],
+        );
+        let ids = merged_item_ids(&[Arc::new(base), Arc::new(overlay)]);
+        assert_eq!(ids[&(AssetKind::Character, "driver".into())], ["2"]);
+        let names = HashMap::from([
+            (("3".into(), "1".into()), "原车".into()),
+            (("3".into(), "2".into()), "新车".into()),
+        ]);
+        let entries = build_entries(
+            vec!["Old".into(), "New".into(), "Untranslated".into()],
+            |model| {
+                item_display_names(
+                    AssetKind::Kart,
+                    &ids[&(AssetKind::Kart, model.to_ascii_lowercase())],
+                    &names,
+                )
+            },
+        );
+        let catalog = test_catalog(vec![], entries, vec![]);
+        assert_eq!(catalog.resolve(AssetKind::Kart, "原车").unwrap(), "Old");
+        assert_eq!(catalog.resolve(AssetKind::Kart, "新车").unwrap(), "New");
+        assert_eq!(
+            catalog.entries(AssetKind::Kart)[2].display_name(),
+            "Untranslated"
+        );
+    }
+
+    #[test]
+    fn shared_kart_keeps_distinct_names_despite_an_untranslated_overlay() {
+        let roots = ["1", "2", "2", "3"].map(|id| {
+            let row = node("kart", &[("id", id), ("name", "Shared")], vec![]);
+            Arc::new(node("itemtable", &[], vec![row]))
+        });
+        let ids = merged_item_ids(&roots);
+        let names = HashMap::from([
+            (("3".into(), "1".into()), "First Edition".into()),
+            (("3".into(), "2".into()), "Second".into()),
+        ]);
+        let entries = build_entries(vec!["folder/Shared".into()], |id| {
+            item_display_names(
+                AssetKind::Kart,
+                &ids[&(AssetKind::Kart, id.to_ascii_lowercase())],
+                &names,
+            )
+        });
+        assert_eq!(entries[0].display_name(), "Second");
+        assert_eq!(entries[0].aliases, ["First Edition"]);
+        assert_eq!(
+            serde_json::to_value(&entries[0]).unwrap(),
+            serde_json::json!({"id":"folder/Shared","name":"Second"})
+        );
+        let catalog = test_catalog(vec![], entries, vec![]);
+        for query in ["First Edition", "firstedition", "Second"] {
+            assert_eq!(
+                catalog.resolve(AssetKind::Kart, query).unwrap(),
+                "folder/Shared"
+            );
+        }
     }
 
     #[test]
@@ -833,7 +967,10 @@ mod tests {
     #[test]
     fn entries_sort_case_insensitively_and_fall_back_to_ids() {
         let entries = build_entries(vec!["Zeta".into(), "alpha".into(), "Beta".into()], |id| {
-            (id == "alpha").then(|| "Alpha Name".into())
+            (id == "alpha")
+                .then(|| "Alpha Name".into())
+                .into_iter()
+                .collect()
         });
         assert_eq!(
             entries
@@ -850,14 +987,17 @@ mod tests {
     fn resolve_accepts_ids_and_localized_names_case_insensitively() {
         let catalog = test_catalog(
             vec![AssetEntry {
+                aliases: Vec::new(),
                 id: "sample_R01".into(),
                 name: Some("Sample Speedway".into()),
             }],
             vec![AssetEntry {
+                aliases: Vec::new(),
                 id: "sampleKart".into(),
                 name: None,
             }],
             vec![AssetEntry {
+                aliases: Vec::new(),
                 id: "sampleDriver".into(),
                 name: Some("Sample Driver".into()),
             }],
@@ -893,6 +1033,7 @@ mod tests {
     #[test]
     fn entries_keep_a_stable_json_shape_with_null_names() {
         let entries = vec![AssetEntry {
+            aliases: Vec::new(),
             id: "alpha".into(),
             name: None,
         }];
@@ -935,6 +1076,7 @@ mod tests {
     #[test]
     fn p2626_namespaces_and_speed_offers_are_distinct() {
         let kart = |id: &str| AssetEntry {
+            aliases: Vec::new(),
             id: id.into(),
             name: None,
         };
@@ -970,6 +1112,7 @@ mod tests {
     #[test]
     fn duplicate_kart_display_names_list_all_asset_id_candidates() {
         let entry = |id: &str, name: &str| AssetEntry {
+            aliases: Vec::new(),
             id: id.into(),
             name: Some(name.into()),
         };
@@ -997,6 +1140,7 @@ mod tests {
     #[test]
     fn kart_display_name_match_prefers_exact_spacing_then_ignores_whitespace() {
         let entry = |id: &str, name: &str| AssetEntry {
+            aliases: Vec::new(),
             id: id.into(),
             name: Some(name.into()),
         };
@@ -1022,6 +1166,7 @@ mod tests {
     #[test]
     fn whitespace_fallback_reports_ambiguity_for_all_candidates() {
         let entry = |id: &str, name: &str| AssetEntry {
+            aliases: Vec::new(),
             id: id.into(),
             name: Some(name.into()),
         };

@@ -21,6 +21,7 @@ pub fn list_equipment(
         .items(slot)?
         .into_iter()
         .map(|item| AssetEntry {
+            aliases: Vec::new(),
             id: item.key(slot),
             name: item.title.or(item.internal),
         })

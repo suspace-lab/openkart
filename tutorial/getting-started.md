@@ -137,6 +137,10 @@ of that kind in your pack.
 For example, `城镇高速公路` and `城高路` both match `城镇 高速公路`.
 Search ignores case, spaces, punctuation and full-width ASCII differences.
 `run` keeps existing substring matches before trying compact and skipped-character matches.
+
+If the pack gives one kart ID several names, you can search for any of them.
+Each ID appears once, so the displayed name may differ from your search term.
+
 For example, try these with a pack that includes Chinese names.
 
 ```sh

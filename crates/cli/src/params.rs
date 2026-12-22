@@ -234,7 +234,11 @@ impl<R: BufRead> Session<R> {
                     } else {
                         item.title.or(item.internal)
                     };
-                    AssetEntry { id, name }
+                    AssetEntry {
+                        id,
+                        name,
+                        aliases: Vec::new(),
+                    }
                 })
                 .collect();
             // A qualified key is an exact category request, never fuzzy-match
@@ -317,11 +321,7 @@ impl<R: BufRead> Session<R> {
         }
         let mut hits: Vec<_> = entries
             .iter()
-            .filter(|e| {
-                e.name
-                    .as_deref()
-                    .is_some_and(|n| n.eq_ignore_ascii_case(query))
-            })
+            .filter(|e| e.names().any(|n| n.eq_ignore_ascii_case(query)))
             .collect();
         if hits.is_empty() {
             if let Some(id) = alias {
@@ -522,6 +522,7 @@ mod tests {
         [("sky", "森林"), ("sky2", "森林小径")]
             .into_iter()
             .map(|(id, name)| AssetEntry {
+                aliases: Vec::new(),
                 id: id.into(),
                 name: Some(name.into()),
             })
@@ -532,6 +533,7 @@ mod tests {
     fn appearance_keywords_use_the_same_confirmation_and_grade_filter() {
         let mut s = session("y\n", "appearance");
         let choices = [AssetEntry {
+            aliases: Vec::new(),
             id: "test:42".into(),
             name: Some("测试占位甲".into()),
         }];
@@ -742,6 +744,21 @@ mod tests {
         args.headless = false;
         args.screenshot = Some("frame.png".into());
         assert!(!can_prompt(&args, false, true));
+    }
+
+    #[test]
+    fn exact_kart_alias_beats_partial_name() {
+        let mut entries = rows();
+        entries[0].name = Some("标准版".into());
+        entries[0].aliases.push("森林".into());
+        let mut s = session("", "kart-alias");
+        s.interactive = false;
+        assert_eq!(
+            s.resolve("kart", "森林", &entries, None)
+                .unwrap()
+                .as_deref(),
+            Some("sky")
+        );
     }
 
     #[test]
