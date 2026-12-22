@@ -45,10 +45,15 @@ fn load_bml_xml(
 fn slot_item_id(path: &str) -> Option<u32> {
     let file = path.rsplit('/').next()?;
     let (stem, extension) = file.rsplit_once('.')?;
-    if !matches!(extension.to_ascii_lowercase().as_str(), "png" | "dds" | "tga") {
+    if !matches!(
+        extension.to_ascii_lowercase().as_str(),
+        "png" | "dds" | "tga"
+    ) {
         return None;
     }
-    let digits = stem.strip_prefix("itemd").or_else(|| stem.strip_prefix("item"))?;
+    let digits = stem
+        .strip_prefix("itemd")
+        .or_else(|| stem.strip_prefix("item"))?;
     let id = digits.parse::<u32>().ok()?;
     (id > 0 && id <= i32::MAX as u32).then_some(id)
 }
@@ -84,9 +89,13 @@ fn upload_dashboard_aliases(
         let &(image, [w, h]) = images
             .get(&alias.source_key)
             .ok_or_else(|| format!("{path}: missing dashboard texture {}", alias.token))?;
-        let sampler = renderer.port_image_alias_with_address(image, alias.filter, alias.address_mode)
+        let sampler = renderer
+            .port_image_alias_with_address(image, alias.filter, alias.address_mode)
             .map_err(msg)?;
-        assets.insert(alias.id.clone(), json!({"id": alias.id, "width": w, "height": h}));
+        assets.insert(
+            alias.id.clone(),
+            json!({"id": alias.id, "width": w, "height": h}),
+        );
         images.insert(alias.id, (sampler, [w, h]));
     }
     Ok(())
@@ -186,8 +195,14 @@ fn resolve_hud_groups(
     for meta in metas {
         let bounds = resolve_node_bounds(
             &geometry,
-            meta.bounds_node.as_ref().map_or(meta.node, |(node, _)| *node),
-            meta.bounds_node.as_ref().map_or(meta.ancestors.as_slice(), |(_, ancestors)| ancestors.as_slice()),
+            meta.bounds_node
+                .as_ref()
+                .map_or(meta.node, |(node, _)| *node),
+            meta.bounds_node
+                .as_ref()
+                .map_or(meta.ancestors.as_slice(), |(_, ancestors)| {
+                    ancestors.as_slice()
+                }),
             logical_size,
             |id, parent| renderer.ui_tree_rectangle(tree_id, id, parent, "").ok(),
         )
@@ -243,8 +258,8 @@ fn vehicle_document(
                         .ok_or("Missing Nine face backing")?;
                     set_xml_attr(background_node, "texture", background);
                     set_xml_attr(background_node, "hudThemedNineFace", "true");
-                    let face_node = find_xml_mut(root, "transformerFace")
-                        .ok_or("Missing Nine face")?;
+                    let face_node =
+                        find_xml_mut(root, "transformerFace").ok_or("Missing Nine face")?;
                     set_xml_attr(face_node, "texture", face);
                 }
             }
@@ -340,16 +355,24 @@ fn build_ui_hud(
         eprintln!(
             "capture P3563 HUD tachometer={} slot={} boost={}",
             tachometer.unwrap_or("stage_/speedIndiGame/tachometer.bml"),
-            doc.images.iter().find(|image| image.token == "openkart_slot_frame")
-                .and_then(|image| image.candidates.first()).map(String::as_str).unwrap_or_default(),
-            doc.solo_boost_template.unwrap_or(if vehicle.boost_gauge == "ht" { "ht" } else { "integrated" }),
+            doc.images
+                .iter()
+                .find(|image| image.token == "openkart_slot_frame")
+                .and_then(|image| image.candidates.first())
+                .map(String::as_str)
+                .unwrap_or_default(),
+            doc.solo_boost_template
+                .unwrap_or(if vehicle.boost_gauge == "ht" {
+                    "ht"
+                } else {
+                    "integrated"
+                }),
         );
     }
     let region = client.region().to_owned();
     let pack_region = client.pack_region().to_owned();
-    let pause_text_sources = doc.bind_pause_text(&region, &pack_region, |paths| {
-        load_bml_xml(client, paths)
-    })?;
+    let pause_text_sources =
+        doc.bind_pause_text(&region, &pack_region, |paths| load_bml_xml(client, paths))?;
     if diagnostics {
         eprintln!("capture pause text region={region} sources={pause_text_sources:?}");
     }
@@ -389,7 +412,12 @@ fn build_ui_hud(
         }
     }
     for token in &doc.asset_tokens {
-        if doc.images.iter().any(|image| image.token.as_str() == token.as_str()) || assets_map.contains_key(token) {
+        if doc
+            .images
+            .iter()
+            .any(|image| image.token.as_str() == token.as_str())
+            || assets_map.contains_key(token)
+        {
             continue;
         }
         let result = resolve_pack_image_into(renderer, client, &doc.roots, uploaded_images, token);
@@ -412,7 +440,9 @@ fn build_ui_hud(
             assets_map.insert(token.clone(), json!({"id": token, "width": w, "height": h}));
         }
     }
-    if let Some(path) = tachometer.filter(|path| modern_layout && path.starts_with("gui_/tachometer/")) {
+    if let Some(path) =
+        tachometer.filter(|path| modern_layout && path.starts_with("gui_/tachometer/"))
+    {
         upload_dashboard_aliases(
             renderer,
             &mut doc.source,
@@ -458,7 +488,10 @@ fn build_ui_hud(
         .map_err(msg)?;
     build.tree = Some(tree_id);
     if diagnostics {
-        eprintln!("capture HUD display nodes {:?} pauseButtons={:?} finish={finish:?}", doc.presentation_nodes, doc.pause_buttons);
+        eprintln!(
+            "capture HUD display nodes {:?} pauseButtons={:?} finish={finish:?}",
+            doc.presentation_nodes, doc.pause_buttons
+        );
     }
 
     let white_image = renderer
@@ -487,15 +520,25 @@ fn build_ui_hud(
         _ => None,
     };
     let classic_rank_digit = if classic_rank_list.is_some() {
-        resolve_hud_node_bounds(renderer, tree_id, doc.pack_nodes.classic_rank,
-            &doc.classic_rank_digit_ancestors, doc.logical_size)?
-    } else { None };
-    let classic_rank_group = doc.classic_rank_list.as_ref().and_then(|(node, ancestors)| {
-        doc.screen_groups
-            .iter()
-            .find(|meta| meta.node == *node || ancestors.contains(&meta.node))
-            .map(|meta| meta.node)
-    });
+        resolve_hud_node_bounds(
+            renderer,
+            tree_id,
+            doc.pack_nodes.classic_rank,
+            &doc.classic_rank_digit_ancestors,
+            doc.logical_size,
+        )?
+    } else {
+        None
+    };
+    let classic_rank_group = doc
+        .classic_rank_list
+        .as_ref()
+        .and_then(|(node, ancestors)| {
+            doc.screen_groups
+                .iter()
+                .find(|meta| meta.node == *node || ancestors.contains(&meta.node))
+                .map(|meta| meta.node)
+        });
     let groups = resolve_hud_groups(
         renderer,
         tree_id,
@@ -555,8 +598,11 @@ fn build_ui_hud(
     }
     if let Some(template) = doc.solo_boost_template {
         let boost = openkart_race_hud::retained_boost::RetainedNineBoost::bind_template(
-            &doc.source, template, &renderer.ui_tree_geometry(tree_id).map_err(msg)?,
-        )?.ok_or_else(|| format!("{template}: authored solo boost nodes are missing"))?;
+            &doc.source,
+            template,
+            &renderer.ui_tree_geometry(tree_id).map_err(msg)?,
+        )?
+        .ok_or_else(|| format!("{template}: authored solo boost nodes are missing"))?;
         if diagnostics {
             eprintln!("capture retained boost template={template}");
         }
@@ -580,7 +626,9 @@ fn build_ui_hud(
             .as_array()
             .into_iter()
             .flatten()
-            .filter(|row| openkart_race_hud::document::row_attr(row, "hudSourceTemplate") == Some(path))
+            .filter(|row| {
+                openkart_race_hud::document::row_attr(row, "hudSourceTemplate") == Some(path)
+            })
             .collect();
         json!({"nodes": nodes}).to_string()
     });
@@ -664,7 +712,6 @@ impl PackUiAssetHost<'_, '_> {
         )
         .map_err(|err| err.to_string())
     }
-
 }
 
 enum RequestRound {
@@ -921,7 +968,13 @@ impl UiHud {
 
         let (version, barriers) = run_request_convergence(MAX_REQUEST_ROUNDS, |can_resolve| {
             let status = renderer
-                .ui_tree_frame(tree_id, presentation.timing.time_ms, &frame, &interaction, &[])
+                .ui_tree_frame(
+                    tree_id,
+                    presentation.timing.time_ms,
+                    &frame,
+                    &interaction,
+                    &[],
+                )
                 .map_err(msg)?;
             let version = status.get(1).copied().unwrap_or(0.0) as u32;
             let pending = status.get(2).copied().unwrap_or(0.0) as usize;
@@ -1129,7 +1182,10 @@ mod tests {
             values.pending_attrs.insert((4, "text"), "new".into());
             let result = values.submit(BTreeMap::from([(4, 3.)]), |patch| {
                 let patch: Value = serde_json::from_str(patch).unwrap();
-                assert_eq!(patch["nodes"], json!([{"id": 4, "attrsPatch": {"text": "new"}}]));
+                assert_eq!(
+                    patch["nodes"],
+                    json!([{"id": 4, "attrsPatch": {"text": "new"}}])
+                );
                 Err("commit failed".into())
             });
             assert!(result.is_err());
@@ -1154,9 +1210,9 @@ mod tests {
     fn shadow_rank_badge_refreshes_suffix_uv_across_live_rank_changes() {
         use openkart_native_ui::{tree, tree_paint};
         use openkart_race_hud::{
-            AttributeKind, DisplayLayout, HudInput, HudStyle, RaceHud,
             orchestrator::{OverlayNodes, PackNodes},
             rank::ghost_race_rows,
+            AttributeKind, DisplayLayout, HudInput, HudStyle, RaceHud,
         };
 
         let character = |panel_width: f64,
@@ -1833,8 +1889,15 @@ mod tests {
                 std::fs::read(&capture_path).unwrap_or_else(|e| panic!("read {capture_path}: {e}"));
             let (w, h, rgba) = openkart_resources::image_codecs::decode_png(&bytes)
                 .unwrap_or_else(|e| panic!("decode {capture_path}: {e}"));
-            verify_minimap_route_and_sky_pixels(&rgba, w, h, doc.logical_size, minimap_rect, [r, g, b])
-                .unwrap_or_else(|e| panic!("{capture_env} ({capture_path}): {e}"));
+            verify_minimap_route_and_sky_pixels(
+                &rgba,
+                w,
+                h,
+                doc.logical_size,
+                minimap_rect,
+                [r, g, b],
+            )
+            .unwrap_or_else(|e| panic!("{capture_env} ({capture_path}): {e}"));
         }
     }
 }
@@ -1887,9 +1950,10 @@ fn vehicle_dashboard_templates_bind_and_advance() {
                 assert_eq!(bounds[2..], [256., 256.], "{name}");
             }
         }
-        let mut dashboard = openkart_race_hud::dashboard::Dashboard::bind(&doc.source, Some(&path), &[])
-            .unwrap()
-            .unwrap();
+        let mut dashboard =
+            openkart_race_hud::dashboard::Dashboard::bind(&doc.source, Some(&path), &[])
+                .unwrap()
+                .unwrap();
         let mut obs = FrameObservation::default();
         obs.dashboard.display_speed = 120.;
         obs.dashboard.auto_charge_low_speed = 110.;
@@ -1998,12 +2062,18 @@ fn p2626_retains_minimap_decorations_and_localizes_tab_from_the_pack() {
         .unwrap();
     let rows = doc.source["nodes"].as_array().unwrap();
     let row_attr = openkart_race_hud::document::row_attr;
-    let selected = |name| rows.iter().find(|row| row_attr(row, "name") == Some(name)).unwrap();
+    let selected = |name| {
+        rows.iter()
+            .find(|row| row_attr(row, "name") == Some(name))
+            .unwrap()
+    };
     let minimap = selected("minimap");
     assert_ne!(row_attr(minimap, "visible"), Some("false"));
     assert_eq!(row_attr(minimap, "windowSize"), Some("180 180"));
     assert_eq!(row_attr(minimap, "adjust"), Some("17 0"));
     assert_eq!(row_attr(minimap, "align"), Some("right;vcenter"));
     assert_eq!(selected("minimapTab")["meta"]["displayText"], "Tab");
-    assert!(rows.iter().any(|row| row_attr(row, "frame") == Some("ShineLine")));
+    assert!(rows
+        .iter()
+        .any(|row| row_attr(row, "frame") == Some("ShineLine")));
 }

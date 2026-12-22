@@ -17,14 +17,16 @@ use openkart_native_ui::{
     quads::{encode_solid_response, encode_source_response},
     raster::FontBank,
 };
+use openkart_race_engine::{
+    race_frame_presentation::{ActionWindows, NormalRaceFrame},
+    resources::ResourceAsset,
+    BevyRenderer, RuntimeError,
+};
 use openkart_race_hud::{
     document::ScreenGroupMeta,
     presentation::{HudPresentation, HudPresentationNodes, PauseButtons, PauseIntent},
     scene::{minimap_rect, scene_updates, MarkerPose, MinimapFrame, SceneUpdate},
     DisplayLayout, HudGroup, HudInput, HudStyle, RaceHud, Rect,
-};
-use openkart_race_engine::{
-    race_frame_presentation::{ActionWindows, NormalRaceFrame}, resources::ResourceAsset, BevyRenderer, RuntimeError,
 };
 use openkart_resources::{binary_xml, text_xml_root, Reader};
 use serde::Deserialize;
@@ -163,29 +165,52 @@ struct ClassicRider {
 
 impl HudRenderer {
     pub(crate) fn has_classic_rider(&self) -> bool {
-        self.ui.as_ref().is_some_and(|ui| ui.classic_rank_list.is_some())
+        self.ui
+            .as_ref()
+            .is_some_and(|ui| ui.classic_rank_list.is_some())
     }
 
     pub(crate) fn bind_classic_rider(&mut self, view: u32) {
-        self.classic_rider = Some(ClassicRider { view, frame: None, rect: None });
+        self.classic_rider = Some(ClassicRider {
+            view,
+            frame: None,
+            rect: None,
+        });
     }
 
     pub(crate) fn prepare_classic_rider(
-        &mut self, renderer: &mut BevyRenderer, driver: (u32, u32), generation: u32,
-        time: f64, presentation: HudPresentation, aa: bool,
+        &mut self,
+        renderer: &mut BevyRenderer,
+        driver: (u32, u32),
+        generation: u32,
+        time: f64,
+        presentation: HudPresentation,
+        aa: bool,
     ) -> Result<(), String> {
         use openkart_race_hud::rider_portrait;
-        let (Some(rider), Some(ui)) = (&mut self.classic_rider, &self.ui) else { return Ok(()) };
+        let (Some(rider), Some(ui)) = (&mut self.classic_rider, &self.ui) else {
+            return Ok(());
+        };
         rider.rect = None;
-        if !rider_portrait::visible(presentation.screen_visible, true) { return Ok(()); }
-        let stamp = rider_portrait::FrameStamp { generation, time_ms: time.max(0.), antialiasing: aa }
-            .sampled(rider.frame);
+        if !rider_portrait::visible(presentation.screen_visible, true) {
+            return Ok(());
+        }
+        let stamp = rider_portrait::FrameStamp {
+            generation,
+            time_ms: time.max(0.),
+            antialiasing: aa,
+        }
+        .sampled(rider.frame);
         let (reset, prepare) = stamp.update_from(rider.frame);
         if reset {
-            renderer.map_command(rider.view, 0, stamp.time_ms, 0.).map_err(msg)?;
+            renderer
+                .map_command(rider.view, 0, stamp.time_ms, 0.)
+                .map_err(msg)?;
         }
         if prepare {
-            renderer.prepare_classic_rider_portrait(rider.view, driver.0, driver.1, stamp.time_ms, aa).map_err(msg)?;
+            renderer
+                .prepare_classic_rider_portrait(rider.view, driver.0, driver.1, stamp.time_ms, aa)
+                .map_err(msg)?;
             rider.frame = Some(stamp);
         }
         rider.rect = ui.classic_rank_list.map(|bounds| {
@@ -194,11 +219,20 @@ impl HudRenderer {
         Ok(())
     }
 
-    pub(crate) fn classic_rider_evidence(&self, renderer: &mut BevyRenderer) -> Result<Value, String> {
-        let (Some(rider), Some(ui)) = (&self.classic_rider, &self.ui) else { return Ok(Value::Null) };
-        let digit = ui.classic_rank_digit.map(|[x,y,w,h]| ui.layout.project_rect(Rect::new(x,y,w,h), 0.));
-        Ok(json!({"rankList": ui.classic_rank_list, "myRank": digit, "portrait": rider.rect,
-            "frame": rider.frame, "motion": renderer.map_actor_state(rider.view, 0, 5).map_err(msg)?}))
+    pub(crate) fn classic_rider_evidence(
+        &self,
+        renderer: &mut BevyRenderer,
+    ) -> Result<Value, String> {
+        let (Some(rider), Some(ui)) = (&self.classic_rider, &self.ui) else {
+            return Ok(Value::Null);
+        };
+        let digit = ui
+            .classic_rank_digit
+            .map(|[x, y, w, h]| ui.layout.project_rect(Rect::new(x, y, w, h), 0.));
+        Ok(
+            json!({"rankList": ui.classic_rank_list, "myRank": digit, "portrait": rider.rect,
+            "frame": rider.frame, "motion": renderer.map_actor_state(rider.view, 0, 5).map_err(msg)?}),
+        )
     }
 
     pub(crate) fn classic_rider_view(&self) -> Option<u32> {
@@ -209,7 +243,9 @@ impl HudRenderer {
     }
 
     pub(crate) fn has_pause_menu(&self) -> bool {
-        self.ui.as_ref().is_some_and(|ui| ui.presentation_nodes.pause.is_some())
+        self.ui
+            .as_ref()
+            .is_some_and(|ui| ui.presentation_nodes.pause.is_some())
     }
 
     pub(crate) fn set_pause_interaction(
@@ -232,23 +268,41 @@ impl HudRenderer {
         current: Option<PauseIntent>,
         direction: i8,
     ) -> Option<PauseIntent> {
-        self.ui.as_ref()?.pause_buttons.next_focus(current, direction)
+        self.ui
+            .as_ref()?
+            .pause_buttons
+            .next_focus(current, direction)
     }
 
-    pub(crate) fn pause_hit(&self, renderer: &mut BevyRenderer, [x, y]: [f64; 2]) -> Result<Option<PauseIntent>, String> {
+    pub(crate) fn pause_hit(
+        &self,
+        renderer: &mut BevyRenderer,
+        [x, y]: [f64; 2],
+    ) -> Result<Option<PauseIntent>, String> {
         let Some(ui) = &self.ui else { return Ok(None) };
-        let hit = renderer.ui_tree_hit(ui.tree_id, x / ui.layout.ratio, y / ui.layout.ratio, 1).map_err(msg)?;
+        let hit = renderer
+            .ui_tree_hit(ui.tree_id, x / ui.layout.ratio, y / ui.layout.ratio, 1)
+            .map_err(msg)?;
         Ok(ui.pause_buttons.intent(hit))
     }
 
-    pub(crate) fn pause_geometry(&self, renderer: &mut BevyRenderer) -> Result<serde_json::Value, String> {
-        let Some(ui) = &self.ui else { return Ok(Value::Null) };
+    pub(crate) fn pause_geometry(
+        &self,
+        renderer: &mut BevyRenderer,
+    ) -> Result<serde_json::Value, String> {
+        let Some(ui) = &self.ui else {
+            return Ok(Value::Null);
+        };
         let geometry = renderer.ui_tree_geometry(ui.tree_id).map_err(msg)?;
-        let bounds = |node: Option<u32>| node.and_then(|node| {
-            openkart_native_ui::tree::decode_geometry_bounds(&geometry, node)
-                .map(|rect| rect.map(|v| v * ui.layout.ratio))
-        });
-        Ok(json!({"retry":bounds(ui.pause_buttons.retry),"leave":bounds(ui.pause_buttons.leave),"resume":bounds(ui.pause_buttons.resume)}))
+        let bounds = |node: Option<u32>| {
+            node.and_then(|node| {
+                openkart_native_ui::tree::decode_geometry_bounds(&geometry, node)
+                    .map(|rect| rect.map(|v| v * ui.layout.ratio))
+            })
+        };
+        Ok(
+            json!({"retry":bounds(ui.pause_buttons.retry),"leave":bounds(ui.pause_buttons.leave),"resume":bounds(ui.pause_buttons.resume)}),
+        )
     }
 
     pub(crate) fn frame_white_image(&self) -> Option<u32> {
@@ -449,7 +503,11 @@ impl HudRenderer {
                     operation,
                     time_ms,
                 } => {
-                    let time_ms = if Some(group) == boost { boost_time_ms } else { time_ms };
+                    let time_ms = if Some(group) == boost {
+                        boost_time_ms
+                    } else {
+                        time_ms
+                    };
                     renderer
                         .hud_scene_command(group, operation, time_ms, 0.0)
                         .map_err(msg)?;
@@ -496,12 +554,21 @@ impl HudRenderer {
                 }
                 HudLayer::Boost => {
                     if let Some(boost) = &self.boost {
-                        emit_scene(target, boost.group_id, physical, boost_rect(&ui.layout), commands);
+                        emit_scene(
+                            target,
+                            boost.group_id,
+                            physical,
+                            boost_rect(&ui.layout),
+                            commands,
+                        );
                     }
                 }
                 HudLayer::Portrait => {
-                    if let Some((view, rect)) = self.classic_rider.as_ref()
-                        .and_then(|rider| rider.rect.map(|rect| (rider.view, rect))) {
+                    if let Some((view, rect)) = self
+                        .classic_rider
+                        .as_ref()
+                        .and_then(|rider| rider.rect.map(|rect| (rider.view, rect)))
+                    {
                         emit_rider_portrait(target, view, physical, rect, commands);
                     }
                 }
@@ -520,7 +587,11 @@ impl HudRenderer {
     }
 
     pub(crate) fn emit_tree(
-        &self, target: u32, commands: &mut Vec<u32>, floats: &mut Vec<f32>, semantics: &mut Vec<u8>,
+        &self,
+        target: u32,
+        commands: &mut Vec<u32>,
+        floats: &mut Vec<f32>,
+        semantics: &mut Vec<u8>,
     ) {
         use openkart_race_hud::commands::{retained_layers, RetainedLayer};
         let Some(ui) = self.ui.as_ref().filter(|ui| ui.version > 0) else {
@@ -536,7 +607,8 @@ impl HudRenderer {
                     commands.extend(row);
                 }
                 RetainedLayer::Panel { segment } => {
-                    ui.panels.emit(segment, target, &ui.layout, commands, floats, semantics);
+                    ui.panels
+                        .emit(segment, target, &ui.layout, commands, floats, semantics);
                 }
             }
         }
@@ -615,7 +687,9 @@ mod tests {
                         last_played = settlement;
                     }
                     SceneUpdate::Command {
-                        operation: 4, time_ms, ..
+                        operation: 4,
+                        time_ms,
+                        ..
                     } => {
                         state = command(&mut world, 15, &[widget, time_ms]).unwrap();
                     }
@@ -633,7 +707,10 @@ mod tests {
         assert_eq!(draw(&obs, 100.), [1., 0., 100., 1., 0.]);
         assert_eq!(draw(&obs, 100.), [1., 0., 100., 0., 0.]);
         assert_eq!(draw(&obs, 101.), [1., 0., 100., 0., 0.]);
-        assert_eq!(draw(&FrameObservation::default(), 600.), [0., 0., -1., 0., 1.]);
+        assert_eq!(
+            draw(&FrameObservation::default(), 600.),
+            [0., 0., -1., 0., 1.]
+        );
         obs.gauge_full_revision = Some(8);
         assert_eq!(draw(&obs, 700.), [1., 0., 700., 1., 0.]);
     }
