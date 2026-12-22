@@ -42,6 +42,14 @@ def compact(data):
     return json.dumps(data, separators=(",", ":"), allow_nan=False).encode()
 
 
+def unit(vector):
+    # Keep the operation order fixed. Different versions of math.hypot
+    # can round UVs differently and change which vertices share an index.
+    x, y, z = vector
+    length = math.sqrt(x * x + y * y + z * z)
+    return x / length, y / length, z / length
+
+
 class Mesh:
     """One indexed primitive per image. Visual UVs address a baked light ramp
     per paint colour, or a custom image for illustrated surfaces.
@@ -120,18 +128,18 @@ class Mesh:
             def rotate(x, y, z):
                 return x * cos(tilt) - y * sin(tilt), y * cos(tilt) + x * sin(tilt), z
 
-            unit = [spow(v, power) for v in (x, y, z)]
+            local = [spow(v, power) for v in (x, y, z)]
             if axis == "x":
                 # Keep the tread circular while rounding the tyre shoulders.
                 radius = abs(cos(b)) ** power if 0 < j < m else 0
-                unit[1:] = [-sin(a) * radius, cos(a) * radius]
-            delta = rotate(*(v * r for v, r in zip(unit, radii)))
+                local[1:] = [-sin(a) * radius, cos(a) * radius]
+            delta = rotate(*(v * r for v, r in zip(local, radii)))
             p = tuple(c + d for c, d in zip(center, delta))
             normal = rotate(*(spow(v, 2 - power) for v in (x, y, z)))
-            nx, ny, nz = (v / math.hypot(*normal) for v in normal)
+            nx, ny, nz = unit(normal)
             light = 0.51 + 0.485 * (0.42 * nx + 0.84 * ny - 0.34 * nz)
             if texture:
-                return self.vertex(p, texture[1](*unit, light))
+                return self.vertex(p, texture[1](*local, light))
             return self.vertex(p, color, light)
 
         rows = [[point(i, j) for i in range(n)] for j in range(m + 1)]
@@ -151,9 +159,6 @@ class Mesh:
             x, y, z = u
             i, j, k = v
             return y * k - z * j, z * i - x * k, x * j - y * i
-
-        def unit(v):
-            return tuple(t / math.hypot(*v) for t in v)
 
         d = unit(tuple(y - x for x, y in zip(a, b)))
         u = unit(cross(d, (0, 1, 0) if abs(d[1]) < 0.9 else (1, 0, 0)))

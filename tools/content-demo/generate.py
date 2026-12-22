@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate the Suncoast loose collection in a new directory. Python 3 stdlib only."""
+"""Generate the Suncoast loose collection in a new directory. Python 3.9+ stdlib only."""
 
 import argparse
 import hashlib
@@ -121,4 +121,8 @@ def generate(root):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
-    generate(parser.parse_args().output)
+    args = parser.parse_args()
+    try:
+        generate(args.output)
+    except FileExistsError:
+        parser.error(f"Choose a new output directory. Already exists: {args.output}")

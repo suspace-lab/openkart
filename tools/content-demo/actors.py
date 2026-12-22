@@ -1,6 +1,5 @@
 """Pebble and Mochi, modelled in metres with their noses toward +Z."""
 
-import itertools
 from math import cos, sin, tau
 
 from mesh import Mesh, blend, png, rgb
@@ -95,8 +94,8 @@ def mochi():
             (-0.42, 0.5 + h, -0.5),
             (-reach, 0.56 + h * 2, -0.72),
         ]
-        for a, b in itertools.pairwise(points):
-            m.stem(GOLD, a, b, 0.089, 0.081, 8)
+        for i, end in enumerate(points[1:]):
+            m.stem(GOLD, points[i], end, 0.089, 0.081, 8)
         m.oval(GOLD, points[-1], (0.092, 0.095, 0.081))
 
     def enamel(x, y):

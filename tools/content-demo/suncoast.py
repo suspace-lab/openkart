@@ -1,6 +1,5 @@
 """One shared survey for every metre of road, visual edge and physical barrier."""
 
-import itertools
 from math import atan, cos, hypot, pi, sin, tau
 
 from mesh import Mesh, blend, png, rgb
@@ -101,7 +100,8 @@ def road(scene):
                 (0.78, 0.87),
                 (0.78, -2.4),
             ]
-            for j, ((u, h), (v, k)) in enumerate(itertools.pairwise(profile)):
+            for j, (v, k) in enumerate(profile[1:]):
+                u, h = profile[j]
 
                 def at(f, d, y, edge=edge, s=s):
                     return offset(f, edge + s * d, y)
