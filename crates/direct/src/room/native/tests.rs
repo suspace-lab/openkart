@@ -627,3 +627,58 @@ fn smooths_revisions_but_snaps_resets_and_teleports() {
     interpolate(&car(2.), &mut peer, 0.5);
     assert_eq!(peer.position[0], 3.);
 }
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn opening_team_slots_travel_in_the_authoritative_baseline() -> Outcome<()> {
+    let race = RaceId(39);
+    let rules: Rules = serde_json::from_str(
+        r#"{"teams":[1,2],"rider":{"kart":"DolphintubeXUN"},"items":{"seed":42}}"#,
+    )?;
+    let (_p, mut grid) = prepare(
+        &rules,
+        &std::env::var("OPENKART_TEST_P3563_DATA")?,
+        "desert_I01",
+        2,
+        race,
+    )?;
+    let m = grid.manifest().clone();
+    grid.begin_loading(0)?;
+    let mut seats = vec![];
+    for car in m.roster.entries() {
+        grid.loaded(0, race, car.participant, &m)?;
+        seats.push(Seat::new(&m.roster, car.participant, POLICY)?);
+    }
+    for tick in 1..=200 {
+        grid.advance(race, tick, &[])?;
+    }
+    let mut baseline = NetworkSnapshot::capture(&grid, &seats, 1, 0, true);
+    baseline.frames = grid.frames().to_vec();
+    let bytes = encode(race, &Reliable::Baseline(Box::new(baseline)))?;
+    let Reliable::Baseline(snap) = decode::<Reliable>(race, &bytes)? else {
+        panic!("missing snapshot")
+    };
+    let (tx, rx) = watch::channel(None);
+    let mut sink = FrameSink::new(
+        tx,
+        2,
+        Some(grid.items().unwrap().ready.len()),
+        rules.teams.clone(),
+    );
+    sink.baseline(&snap, 2)?;
+    sink.flush()?;
+    let published = rx.borrow();
+    let view = published
+        .as_ref()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .status
+        .item_view
+        .as_ref()
+        .unwrap();
+    assert_eq!(view, &grid.items().unwrap().presentation());
+    assert_eq!(view.slots[0].0[0], 8.);
+    assert_eq!(view.slots[1].0[0], 6.);
+    Ok(())
+}

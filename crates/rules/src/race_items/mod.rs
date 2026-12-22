@@ -82,6 +82,8 @@ impl Definition {
 }
 #[derive(Default, Serialize)]
 pub struct Bonus {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub opening: Vec<Item>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cloud_alpha: Option<f32>,
     pub firing: BTreeMap<String, (String, u32)>,
@@ -537,6 +539,8 @@ pub struct ItemState {
     pub capacity: [u8; 8],
     pub awards: u32,
     pub doubles: u32,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    opening_given: bool,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PhaseEvent {
@@ -664,6 +668,24 @@ impl ItemState {
             ..Default::default()
         }
     }
+    /// The first countdown number grants one item per eligible driver.
+    /// Keep the latch in checkpoint state, including after a slot is used.
+    pub fn grant_opening_items(&mut self, rules: &ItemRules) {
+        if self.opening_given {
+            return;
+        }
+        for (car, kart) in self.cars.iter_mut().zip(&rules.karts) {
+            let Some(bonus) = rules.bonuses.get(kart) else {
+                continue;
+            };
+            if !bonus.opening.is_empty() && car.count() == 0 {
+                let index = roll(&mut self.rng, bonus.opening.len() as u32);
+                car.slot = Some(bonus.opening[index as usize]);
+                self.opening_given = true;
+            }
+        }
+    }
+
     pub fn flights(&self) -> impl Iterator<Item = (u64, usize, usize, u64)> + '_ {
         self.casts.iter().filter(|c| !c.hit).map(|c| {
             (

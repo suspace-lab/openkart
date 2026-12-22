@@ -1069,3 +1069,65 @@ fn item_start_boost_in_story_and_direct() -> Result<(), String> {
     assert!(early[1] > early[0]);
     Ok(())
 }
+
+#[test]
+#[ignore = "requires P3563 and isolated ghost storage"]
+fn opening_items_on_first_countdown_number_survive_rewind() -> Result<(), String> {
+    assert!(std::env::var_os("OPENKART_GHOST_DIR").is_some());
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    let mut prepared = PreparedRace::load(
+        data.as_ref(),
+        "village_R01",
+        "DolphintubeXUN",
+        "bazzi",
+        RaceOptions::new(1),
+        Region::Cn,
+    )?;
+    let mut world = prepared.world_session(roster(3), POLICY, None)?;
+    world.enable_items(42, vec![[1e5; 3]])?;
+    world.advance(&script(0, 3))?;
+    let before = world.checkpoint()?;
+    for tick in 1..200 {
+        let frame = world.advance(&script(tick, 3))?[0];
+        let state = world.items().unwrap();
+        if frame.countdown_step < 2 && frame.phase < 2 {
+            assert!(state.cars.iter().all(|car| car.slot.is_none()));
+            continue;
+        }
+        assert_eq!((frame.phase, frame.countdown_step), (1, 2));
+        use items::Item::*;
+        assert_eq!(
+            state.cars.iter().map(|car| car.slot).collect::<Vec<_>>(),
+            [Some(Banana), Some(Booster), Some(Cloud2)]
+        );
+        let given = state.clone();
+        let during = world.checkpoint()?;
+        world.items.as_mut().unwrap().cars[0].slot = None;
+        world.advance(&script(tick + 1, 3))?;
+        assert!(world.items().unwrap().cars[0].slot.is_none());
+        world.restore(&during)?;
+        world.advance(&script(tick + 1, 3))?;
+        assert_eq!(world.items().unwrap().rng, given.rng);
+        world.restore(&before)?;
+        for n in 1..=tick {
+            world.advance(&script(n, 3))?;
+        }
+        assert_eq!(world.items().unwrap(), &given);
+        // The standard input script presses the use button on step 205.
+        for n in tick + 1..=205 {
+            world.advance(&script(n, 3))?;
+        }
+        let state = world.items().unwrap();
+        for (owner, item) in [Banana, Booster, Cloud2].into_iter().enumerate() {
+            assert!(state
+                .events
+                .iter()
+                .any(|event| usize::from(event.owner) == owner
+                    && event.item == item
+                    && event.outcome == items::Outcome::Cast));
+            assert!(state.cars[owner].slot.is_none());
+        }
+        return Ok(());
+    }
+    Err("missing countdown".into())
+}

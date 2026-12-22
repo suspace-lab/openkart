@@ -58,6 +58,13 @@ pub(super) fn advance(
     sample: &mut dyn FnMut(usize, f64) -> Result<[f64; 3], &'static str>,
 ) -> Result<Vec<(usize, ItemReaction)>, &'static str> {
     let step = batch[0].step;
+    // Step one prepares the countdown. The transition to two displays 3.
+    if frames
+        .first()
+        .is_some_and(|f| f.phase == 1 && f.countdown_step == 2)
+    {
+        state.grant_opening_items(&field.bank);
+    }
     let now = (step * crate::TICK_MS as u64) as u32;
     for c in &mut state.casts {
         if c.hit && c.impact_anchor.is_some() && !stunned[c.target] {

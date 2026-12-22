@@ -46,6 +46,7 @@ mod draw;
 mod gear;
 #[cfg(test)]
 mod icons;
+mod opening;
 pub use game::ItemView;
 use game::{diff, slot_icon, validation, Bonus, Cast, Definition, Draws, ItemRules};
 pub(crate) use gear::Rider;
@@ -458,6 +459,16 @@ impl RaceItems {
                 }
             }
         }
+        // Only the item room stages own the countdown grant. A scripted
+        // mission can have its own ammo or a restricted draw list.
+        if pool_source.is_none() && purpose != Purpose::Story {
+            if let Some(&id) = karts.first() {
+                let opening = opening::load(c, id)?;
+                if !opening.is_empty() {
+                    bonuses.entry(id).or_default().opening = opening;
+                }
+            }
+        }
         let ammo = number(level, "RocketCount").unwrap_or_default();
         let attack_slot = AttackSlot::new(ammo, number(level, "useItemId"));
         let (pool, draws) = if let Some(config) = pool_source {
@@ -611,6 +622,7 @@ impl RaceItems {
             needed.insert("waterBomb".into());
         }
         for b in bonuses.clone() {
+            needed.extend(b.opening.iter().map(|item| item.name().to_owned()));
             for src in &pool {
                 if let Some((dst, _)) = b.transforms.get(src) {
                     needed.insert(dst.clone());
