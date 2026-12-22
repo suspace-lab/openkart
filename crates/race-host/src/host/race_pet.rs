@@ -315,7 +315,7 @@ impl OrdinaryPetAssets {
 }
 
 pub(super) struct OrdinaryPet {
-    pub(super) ground_animation: ResourcePetAnimation,
+    ground_animation: ResourcePetAnimation,
     peers: Vec<ResourcePetAnimation>,
     id: u16,
     countdown: RacePetCountdown,
@@ -328,10 +328,17 @@ impl OrdinaryPet {
         Ok(())
     }
 
+    pub fn take_cues(&self) -> Result<Vec<u32>, RuntimeError> {
+        let mut cues = self.ground_animation.race_cues()?;
+        for peer in &self.peers {
+            cues.extend(peer.race_cues()?);
+        }
+        Ok(cues)
+    }
+
     pub fn prepare(&mut self, clock: RacePetClock) -> Result<(), RuntimeError> {
         for command in self.countdown.step(self.id, clock)? {
             // One countdown for the grid, independent rider motion and sockets.
-            // Only the focus animation supplies cues to the local sound mix.
             for animation in std::iter::once(&self.ground_animation).chain(&self.peers) {
                 match command {
                     RacePetCommand::Begin { generation, seed } => {

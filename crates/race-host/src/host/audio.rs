@@ -1443,7 +1443,8 @@ impl AudioOutput {
     }
 
     fn play_pet_cues(&mut self, cues: &[u32], gain: f32) {
-        // The animation owner drains [generation, serial, cue] only once.
+        // Each rider drains [generation, serial, cue] once. Shared pets use
+        // the same clip, so mix simultaneous jumps as one voice.
         // Idle voices have a separate enable flag outside solo racing.
         if cues.chunks_exact(3).any(|cue| cue[2] == 1) {
             stop_player(&mut self.pet);

@@ -120,8 +120,8 @@ A different selection fails the room agreement check.
 
 With `petId`, drivers and spectators see an ordinary pet on every rider.
 Each pet jumps onto its own rider's head during the countdown. Rejoining
-after the start places it directly on the head. Only the camera rider
-supplies ordinary pet sounds.
+after the start places it directly on the head. Simultaneous jumps use
+one shared sound so adding riders does not increase the volume.
 
 `flyingPetId` selects the same flying pet for every seat. Each peer loads its
 performance adjustments from the pack. All participants, including spectators,

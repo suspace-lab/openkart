@@ -882,7 +882,7 @@ impl WorldScene {
     pub(crate) fn take_pet_cues(&self) -> Result<Vec<u32>, RuntimeError> {
         self.pet
             .as_ref()
-            .map_or_else(|| Ok(Vec::new()), |pet| pet.ground_animation.race_cues())
+            .map_or_else(|| Ok(Vec::new()), super::race_pet::OrdinaryPet::take_cues)
     }
 
     /// Display one accepted sample without advancing physics in this view.

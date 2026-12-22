@@ -81,7 +81,7 @@ target/debug/direct-client --rules /tmp/kart-rules.json 127.0.0.1:4555 YOUR_TRAC
 
 七项均可省略。默认赛车是 `dragonSaberX`，角色是 `bazzi`，不带护目镜、头饰、气球、普通宠物和飞宠。`kart` 和 `character` 填准确的资源 ID，可用 `openkart list karts` 和 `openkart list characters` 查询。护目镜、头饰、气球、普通宠物和飞宠填 ItemTable 数字 ID，可用 `openkart list equipment --category goggle`、`--category headBand`、`--category balloon`、`--category pet` 和 `--category flyingPet` 查询。查询时使用同一资源目录和国服区域。原生窗口不读取个人配装，不能通过个人命令行选项覆盖。选择不一致会被房间拒绝，重连和录像核验也使用房间配置。
 
-设置 `petId` 后，车手和观战者都能看到每辆车的普通宠物。倒数时宠物跳到各自车手头顶，起跑后重连则直接就位。只播放镜头跟随车手的普通宠物音效。
+设置 `petId` 后，车手和观战者都能看到每辆车的普通宠物。倒数时宠物跳到各自车手头顶，起跑后重连则直接就位。多只宠物同时起跳时只播放一次相同的音效，音量不随人数增加。
 
 `flyingPetId` 给全房车手装备同一只飞宠，普通宠物可同时装备。各端从原包加载飞宠属性，进房时核对飞宠 ID 和生效的车辆参数。房主、车手和观战端需一起更新。画面遵循原包的 `inGameFlyingPetVisible` 开关。缺少该项时，房间默认显示已装备的飞宠，可设置 `OPENKART_SHOW_FLYING_PET=0` 在本机隐藏。隐藏模型不改变车辆性能。
 

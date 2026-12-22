@@ -202,6 +202,7 @@ fn check_pets(
         let session = app.session.as_mut().unwrap();
         let feed = app.race.as_mut().unwrap().feed.as_mut().unwrap();
         feed.start()?;
+        let mut jumps = Vec::new();
         while let Some(update) = feed.poll(&mut app.input)? {
             let step = update.step;
             let g = &mut session.engine;
@@ -230,6 +231,11 @@ fn check_pets(
                     (false, None),
                 )
                 .map_err(|e| e.to_string())?;
+            let cues = scene.legacy()?.take_pet_cues().map_err(|e| e.to_string())?;
+            let count = cues.chunks_exact(3).filter(|cue| cue[2] == 1).count();
+            if count > 0 {
+                jumps.push((step, count));
+            }
             if [45, 99, 165, 276, 300, 375, 381, 402, 480, 555].contains(&step) {
                 let nodes = scene.legacy()?.pet_nodes(g)?;
                 eprintln!("{} seat={seat:?} step={step} {nodes:?}", g.backend());
@@ -294,6 +300,13 @@ fn check_pets(
                         .map_err(|e| e.to_string())?;
                 }
             }
+        }
+        if ordinary.is_some() {
+            assert_eq!(jumps.len(), 1);
+            assert!((46..=99).contains(&jumps[0].0));
+            assert_eq!(jumps[0].1, 2);
+        } else {
+            assert!(jumps.is_empty());
         }
         app.release_candidate();
         gpu = app.entry_renderer.take().unwrap();
