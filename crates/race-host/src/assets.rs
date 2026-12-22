@@ -161,6 +161,45 @@ impl PackIndex {
     }
 }
 
+// Paths here are the actual winning virtual members, never a logical
+// base/overlay selector. A Client pins the mount order, pack and region.
+// Keep errors from parsing distinct from I/O errors: discovery ignores the
+// former while equipment reports them with the selected path.
+struct ItemTable {
+    raw: Result<Arc<Value>, String>,
+    equipment: Result<Arc<Value>, String>,
+}
+
+impl ItemTable {
+    fn parse(bytes: &[u8], training_kart: Option<&str>) -> Self {
+        let parse = |bytes: &[u8]| {
+            match training_kart {
+                Some(kart) if bytes.starts_with(&[0xff, 0xfe]) => {
+                    // Keep linked characters, colors and every matching row in order.
+                    openkart_resources::xml_parser::text_xml_filtered(bytes, false, &|node| {
+                        match node["name"].as_str() {
+                            Some("character" | "color") => true,
+                            Some("kart") => table_attr(node, "name")
+                                .is_some_and(|name| name.trim().eq_ignore_ascii_case(kart)),
+                            _ => false,
+                        }
+                    })
+                }
+                _ => read_pack_document(bytes),
+            }
+            .map(Arc::new)
+        };
+        let raw = parse(bytes);
+        let body = crate::host::bootstrap::table_bytes(bytes);
+        let equipment = if body.len() == bytes.len() {
+            raw.clone()
+        } else {
+            parse(body)
+        };
+        Self { raw, equipment }
+    }
+}
+
 pub(crate) struct Client<'a> {
     directory: Cow<'a, Path>,
     declared_mounts: Result<Arc<[MountInfo]>, String>,
@@ -170,7 +209,9 @@ pub(crate) struct Client<'a> {
     index: PackIndex,
     region_override: Region,
     archives: HashMap<(String, u32), RhoArchive>,
-    item_tables: HashMap<Vec<u8>, Arc<Value>>,
+    item_tables: HashMap<String, ItemTable>,
+    pub(crate) paints: Option<Arc<crate::discovery::PaintTable>>,
+    pub(crate) item_names: Option<(Vec<String>, Arc<crate::discovery::ItemNames>)>,
     pub(crate) story_sweep: bool,
     training_kart: Option<String>,
     rho5: Option<Vec<Rho5Container>>,
@@ -222,6 +263,8 @@ impl<'a> Client<'a> {
             region_override,
             archives: HashMap::new(),
             item_tables: HashMap::new(),
+            paints: None,
+            item_names: None,
             story_sweep: false,
             training_kart: None,
             rho5: None,
@@ -249,14 +292,21 @@ impl<'a> Client<'a> {
     }
 
     pub(crate) fn select_training_kart(&mut self, kart: &str) {
-        self.item_tables.clear();
+        self.clear_tables();
         self.training_kart = Some(kart.to_owned());
+    }
+
+    fn clear_tables(&mut self) {
+        self.item_tables.clear();
+        self.paints = None;
+        self.item_names = None;
+        self.equipment_catalog = None;
     }
 
     pub(crate) fn release_item_tables(&mut self) {
         // A batch constructs multiple worlds from the same selected rows.
         if self.training_kart.is_none() && !self.story_sweep {
-            self.item_tables.clear();
+            self.clear_tables();
         }
     }
 
@@ -350,30 +400,30 @@ impl<'a> Client<'a> {
         })
     }
 
-    // Resolve each path normally, including ownership and read errors. Only
-    // reuse parsed trees when the returned bytes are identical in this batch.
-    pub(crate) fn parsed_item_table(&mut self, bytes: Vec<u8>) -> Result<Arc<Value>, String> {
-        if let Some(root) = self.item_tables.get(&bytes) {
-            return Ok(Arc::clone(root));
+    fn item_table(&mut self, path: &str) -> Result<Option<&ItemTable>, String> {
+        if !self.item_tables.contains_key(path) {
+            let Some(bytes) = self.find(path)? else {
+                return Ok(None);
+            };
+            self.item_tables.insert(
+                path.to_owned(),
+                ItemTable::parse(&bytes, self.training_kart.as_deref()),
+            );
         }
-        let root =
-            Arc::new(match self.training_kart.as_deref() {
-                Some(kart) if bytes.starts_with(&[0xff, 0xfe]) => {
-                    // Keep linked characters, paint metadata and every matching
-                    // kart row in authored order, including localized overrides.
-                    openkart_resources::xml_parser::text_xml_filtered(&bytes, false, &|node| {
-                        match node["name"].as_str() {
-                            Some("character" | "color") => true,
-                            Some("kart") => table_attr(node, "name")
-                                .is_some_and(|name| name.trim().eq_ignore_ascii_case(kart)),
-                            _ => false,
-                        }
-                    })?
-                }
-                _ => read_pack_document(&bytes)?,
-            });
-        self.item_tables.insert(bytes, Arc::clone(&root));
-        Ok(root)
+        Ok(self.item_tables.get(path))
+    }
+
+    pub(crate) fn catalog_table(&mut self, path: &str) -> Result<Option<Arc<Value>>, String> {
+        Ok(self
+            .item_table(path)?
+            .and_then(|table| table.raw.clone().ok()))
+    }
+
+    pub(crate) fn equipment_table(&mut self, path: &str) -> Result<Option<Arc<Value>>, String> {
+        self.item_table(path)?
+            .map(|table| table.equipment.clone())
+            .transpose()
+            .map_err(|err| format!("{path}: {err}"))
     }
 
     /// Reads the pack's item table and returns the authored engine grade for a
@@ -388,10 +438,9 @@ impl<'a> Client<'a> {
         candidates.extend(item_table_overlay_candidates(&locales[..1]));
         kart_presentation_from_tables(
             kart,
-            candidates.into_iter().map(|candidate| {
-                self.find(&candidate)
-                    .map(|bytes| bytes.and_then(|bytes| self.parsed_item_table(bytes).ok()))
-            }),
+            candidates
+                .into_iter()
+                .map(|candidate| self.catalog_table(&candidate)),
         )
     }
 
@@ -914,10 +963,24 @@ impl<'a> Client<'a> {
     }
 
     pub(crate) fn available_ids(&mut self, kind: AssetKind) -> Result<Vec<String>, String> {
+        self.matching_ids(kind, None)
+    }
+
+    // Share the catalog's admission and canonical spelling rules. Only an
+    // ID-specific mount can be ruled out by its prefix alone.
+    pub(crate) fn matching_ids(
+        &mut self,
+        kind: AssetKind,
+        exact: Option<&str>,
+    ) -> Result<Vec<String>, String> {
         let mut ids = Vec::new();
         let mut seen = HashSet::new();
         let qualified = self.is_p2626() && kind == AssetKind::Kart;
+        let matches = |id: &str| exact.is_none_or(|q| q.eq_ignore_ascii_case(id));
         let mut add = |root: &str, id: &str| {
+            if !matches(id) {
+                return;
+            }
             let id = if qualified {
                 format!("{root}/{id}")
             } else {
@@ -933,9 +996,18 @@ impl<'a> Client<'a> {
             let Some(root) = parts.next().filter(|root| kind.matches_root(root)) else {
                 continue;
             };
-            let archive = self.archive_for(mount)?;
             if let Some(id) = parts.next() {
-                if archive.entries().any(|entry| {
+                if !matches(id) {
+                    // Missing or truncated siblings must still surface in
+                    // catalog order, even when the requested ID is present.
+                    let meta = fs::metadata(self.directory.join(&mount.file_name))
+                        .map_err(|e| e.to_string())?;
+                    if !meta.is_file() || mount.media_size != Some(meta.len() as f64) {
+                        return Err("unverified sibling archive".into());
+                    }
+                    continue;
+                }
+                if self.archive_for(mount)?.entries().any(|entry| {
                     path_parts(entry)
                         .next_back()
                         .is_some_and(|name| asset_file_name_matches(kind, name))
@@ -943,7 +1015,7 @@ impl<'a> Client<'a> {
                     add(root, id);
                 }
             } else {
-                for entry in archive.entries() {
+                for entry in self.archive_for(mount)?.entries() {
                     let mut parts = path_parts(entry);
                     if let (Some(id), Some(name)) = (parts.next(), parts.next_back()) {
                         if asset_file_name_matches(kind, name) {
@@ -961,14 +1033,16 @@ impl<'a> Client<'a> {
                     continue;
                 };
                 if let Some(id) = parts.next() {
-                    if asset_file_name_matches(kind, parts.next_back().unwrap_or(id)) {
+                    if matches(id) && asset_file_name_matches(kind, parts.next_back().unwrap_or(id))
+                    {
                         add(root, id);
                     }
                 }
             }
         }
         drop(add);
-        if kind == AssetKind::Kart && !qualified {
+        if kind == AssetKind::Kart && !qualified && (exact.is_none() || ids.is_empty()) {
+            let mut validated = HashMap::new();
             for table in crate::discovery::item_table_roots(self) {
                 for kart in table["children"].as_array().into_iter().flatten() {
                     if kart["name"].as_str() != Some("kart") {
@@ -980,14 +1054,26 @@ impl<'a> Client<'a> {
                     else {
                         continue;
                     };
-                    if seen.contains(&id.to_ascii_lowercase()) {
+                    if !matches(id) || seen.contains(&id.to_ascii_lowercase()) {
                         continue;
                     }
-                    let Ok(Some((_, model))) = self.read_shared_kart(id) else {
-                        continue;
-                    };
-                    if openkart_resources::parse_model(&model, "model").is_ok()
-                        && seen.insert(id.to_ascii_lowercase())
+                    let valid = self.with_shared_kart(id, |client, candidates| {
+                        // For one fixed pack/locale every shared folder has
+                        // the same ordered candidates. Cache only the actual
+                        // winning member, never the logical kart or its params.
+                        for path in candidates {
+                            if let Some(&valid) = validated.get(&path.to_ascii_lowercase()) {
+                                return Ok(Some((path.clone(), valid)));
+                            }
+                        }
+                        let Some((path, model)) = client.find_first(candidates)? else {
+                            return Ok(None);
+                        };
+                        let valid = openkart_resources::parse_model(&model, "model").is_ok();
+                        validated.insert(path.to_ascii_lowercase(), valid);
+                        Ok(Some((path, valid)))
+                    });
+                    if matches!(valid, Ok(Some((_, true)))) && seen.insert(id.to_ascii_lowercase())
                     {
                         ids.push(id.to_owned());
                     }
@@ -998,6 +1084,14 @@ impl<'a> Client<'a> {
     }
 
     fn read_shared_kart(&mut self, id: &str) -> Result<Option<(String, Vec<u8>)>, String> {
+        self.with_shared_kart(id, |client, candidates| client.find_first(candidates))
+    }
+
+    fn with_shared_kart<T>(
+        &mut self,
+        id: &str,
+        mut resolve: impl FnMut(&mut Self, &[String]) -> Result<Option<(String, T)>, String>,
+    ) -> Result<Option<(String, T)>, String> {
         for root in AssetKind::Kart.roots() {
             let logical = format!("{root}/{id}");
             let Some((path, bytes)) = self.find_parameter(&logical)? else {
@@ -1024,7 +1118,7 @@ impl<'a> Client<'a> {
                 .iter()
                 .map(|file| format!("{shared}/{file}"))
                 .collect::<Vec<_>>();
-            if let Some((source, model)) = self.find_first(&candidates)? {
+            if let Some((source, model)) = resolve(self, &candidates)? {
                 let (_, file) = source
                     .rsplit_once('/')
                     .ok_or("invalid shared kart model path")?;
@@ -1465,6 +1559,95 @@ mod tests {
     use super::*;
 
     #[test]
+    fn item_table_preserves_legacy_bom_and_training_filters() {
+        let xml = r#"<?xml version="1.0" encoding="UTF-16"?><items><kart name="one"/><kart name="two"/><color/><character/></items>"#;
+        let bytes: Vec<_> = [0xff, 0xfe]
+            .into_iter()
+            .chain(xml.encode_utf16().flat_map(u16::to_le_bytes))
+            .collect();
+        let full = ItemTable::parse(&bytes, None);
+        assert!(Arc::ptr_eq(
+            full.raw.as_ref().unwrap(),
+            full.equipment.as_ref().unwrap()
+        ));
+        assert_eq!(full.raw.unwrap()["children"].as_array().unwrap().len(), 4);
+        let legacy = ItemTable::parse(&[&[0xef, 0xbb, 0xbf][..], &bytes].concat(), Some("two"));
+        assert!(legacy.raw.is_err());
+        let filtered = legacy.equipment.unwrap();
+        let rows = filtered["children"].as_array().unwrap();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(table_attr(&rows[0], "name"), Some("two"));
+    }
+
+    #[test]
+    #[ignore = "requires OPENKART_TEST_P3563_DATA"]
+    fn p3563_incomplete_pack_reports_the_original_first_error() {
+        let source = PathBuf::from(std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap());
+        let pack = tempfile::tempdir().unwrap();
+        fs::copy(source.join("aaa.pk"), pack.path().join("aaa.pk")).unwrap();
+        fs::write(pack.path().join("track_.rho"), b"broken").unwrap();
+        let discover = |selectors| {
+            crate::RacePack::discover_for_race(pack.path(), Region::Cn, selectors, &mut |_| {})
+                .err()
+                .unwrap()
+        };
+        let first = discover(None);
+        assert!(first.contains(".rho"));
+        assert_eq!(
+            discover(Some(["village_R01", "dragonSaberX", "bazzi"])),
+            first
+        );
+    }
+
+    #[test]
+    #[ignore = "requires OPENKART_TEST_P3563_DATA"]
+    fn p3563_tables_are_scoped_to_client_and_training_selection() -> Result<(), String> {
+        use crate::discovery::{load_item_names, region_order, PaintTable};
+        let directory = PathBuf::from(std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap());
+        let mut client = Client::open_with_region(&directory, Region::Cn)?;
+        let locales = region_order(client.region(), true);
+        let paints = PaintTable::load(&mut client);
+        let names = load_item_names(&mut client, &locales);
+        let base = client.catalog_table("etc_/itemTable.kml")?.unwrap();
+        client.finish_discovery();
+        client.begin_equipment_reads();
+        assert!(Arc::ptr_eq(
+            &base,
+            &client.equipment_table("etc_/itemTable.kml")?.unwrap()
+        ));
+        assert!(Arc::ptr_eq(&names, &load_item_names(&mut client, &locales)));
+        crate::host::cosmetics::equipment_catalog(&mut client)?;
+        client.kart_animation_and_grade("dragonSaberX")?;
+        assert!(Arc::ptr_eq(&paints, &PaintTable::load(&mut client)));
+        assert!(client.end_equipment_reads().is_empty());
+        client.release_item_tables();
+        assert!(
+            client.paints.is_none()
+                && client.item_names.is_none()
+                && client.equipment_catalog.is_none()
+        );
+        assert!(!Arc::ptr_eq(
+            &base,
+            &client.catalog_table("etc_/itemTable.kml")?.unwrap()
+        ));
+        for region in [Region::Cn, Region::Auto] {
+            let mut next = Client::open_with_region(&directory, region)?;
+            assert!(!Arc::ptr_eq(
+                &base,
+                &next.catalog_table("etc_/itemTable.kml")?.unwrap()
+            ));
+        }
+        client.select_training_kart("dragonSaberX");
+        let training = client.catalog_table("etc_/itemTable.kml")?.unwrap();
+        client.select_training_kart("cotton6R");
+        assert!(!Arc::ptr_eq(
+            &training,
+            &client.catalog_table("etc_/itemTable.kml")?.unwrap()
+        ));
+        Ok(())
+    }
+
+    #[test]
     fn race_client_pins_index_across_replays_and_reloads_for_new_candidates() {
         struct TestPack(PathBuf);
         impl Drop for TestPack {
@@ -1502,13 +1685,29 @@ mod tests {
         assert!(selection.take_client().is_err());
         let a = b"<?xml version='1.0' encoding='UTF-16'?><a/>";
         let b = b"<?xml version='1.0' encoding='UTF-16'?><b/>";
-        let first = client.parsed_item_table(a.to_vec()).unwrap();
+        client
+            .item_tables
+            .insert("base".into(), ItemTable::parse(a, None));
+        client
+            .item_tables
+            .insert("overlay".into(), ItemTable::parse(b, None));
+        client
+            .item_tables
+            .insert("invalid".into(), ItemTable::parse(&[0xff, 0xfe, 0], None));
+        let first = client.catalog_table("base").unwrap().unwrap();
         assert!(Arc::ptr_eq(
             &first,
-            &client.parsed_item_table(a.to_vec()).unwrap()
+            &client.equipment_table("base").unwrap().unwrap()
         ));
-        assert_eq!(client.parsed_item_table(b.to_vec()).unwrap()["name"], "b");
-        assert!(client.parsed_item_table(vec![0xff, 0xfe, 0]).is_err());
+        assert_eq!(
+            client.catalog_table("overlay").unwrap().unwrap()["name"],
+            "b"
+        );
+        assert!(client.catalog_table("invalid").unwrap().is_none());
+        assert!(client
+            .equipment_table("invalid")
+            .unwrap_err()
+            .starts_with("invalid: "));
         client.release_archives();
         assert!(client.item_tables.is_empty());
         assert!(Arc::ptr_eq(&mounts, &client.mounts().unwrap()));
@@ -1519,6 +1718,7 @@ mod tests {
         fs::write(index_path, wire).unwrap();
         let retry = selection.take_client().unwrap();
         assert_eq!(retry.region(), "cn");
+        assert!(retry.item_tables.is_empty());
         assert!(!Arc::ptr_eq(&mounts, &retry.mounts().unwrap()));
         let next = Client::open_race(pack.0.clone(), Region::Kr).unwrap();
         assert_eq!(next.region(), "kr");

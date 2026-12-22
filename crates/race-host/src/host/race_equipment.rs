@@ -1,5 +1,5 @@
 use crate::assets::Client;
-use crate::host::bootstrap::{parse_pack_table_root, read_item_table, table_attr};
+use crate::host::bootstrap::{parse_pack_table_root, table_attr};
 use openkart_resources::parameters::{
     flying_pet_stats, RaceEquipment, RaceStockSource, XunParts, XunProgression,
     XunProgressionSelection, Xv1PartSelection, Xv1Parts, P3563_EXCEED_RULES_SHA256,
@@ -113,7 +113,7 @@ pub(crate) fn item_table(
     for root in ["etc_", "etc"] {
         for extension in ["kml", "xml", "bml"] {
             let path = format!("{root}/{name}.{extension}");
-            if let Some(table) = read_item_table(client, &path)? {
+            if let Some(table) = client.equipment_table(&path)? {
                 return Ok(Some(table));
             }
         }

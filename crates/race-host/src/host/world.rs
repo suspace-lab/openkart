@@ -1475,6 +1475,8 @@ impl WorldScene {
                 .map_err(msg)?;
         }
 
+        uploader.client.release_item_tables();
+
         effects
             .bind(uploader.renderer, view, &surfaces, &boosters, 0, |object| {
                 nodes.get(&object).copied()

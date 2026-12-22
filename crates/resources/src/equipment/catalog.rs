@@ -161,7 +161,7 @@ impl std::str::FromStr for EquipmentSlot {
 pub struct EquipmentCatalog {
     base: Arc<Value>,
     local: Arc<Value>,
-    titles: std::collections::HashMap<(String, String), String>,
+    titles: Arc<HashMap<(String, String), String>>,
 }
 
 #[derive(Serialize)]
@@ -213,6 +213,14 @@ impl EquipmentCatalog {
         base: Arc<Value>,
         local: Arc<Value>,
         titles: HashMap<(String, String), String>,
+    ) -> Self {
+        Self::from_shared_titles(base, local, Arc::new(titles))
+    }
+
+    pub fn from_shared_titles(
+        base: Arc<Value>,
+        local: Arc<Value>,
+        titles: Arc<HashMap<(String, String), String>>,
     ) -> Self {
         Self {
             base,

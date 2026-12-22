@@ -33,7 +33,7 @@ pub(crate) fn equipment_catalog(client: &mut Client<'_>) -> Result<Arc<Equipment
         return Ok(Arc::clone(catalog));
     }
     let locales = discovery::region_order(client.region(), client.region_override().is_some());
-    let catalog = Arc::new(EquipmentCatalog::from_shared(
+    let catalog = Arc::new(EquipmentCatalog::from_shared_titles(
         item_table(client, false)?.ok_or("pack has no ItemTable for equipment")?,
         item_table(client, true)?.unwrap_or_default(),
         discovery::load_item_names(client, &locales),

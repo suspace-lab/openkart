@@ -924,7 +924,7 @@ pub(crate) fn parse_pack_table_root(path: &str, bytes: &[u8]) -> Result<Value, S
     crate::assets::read_pack_document(table_bytes(bytes)).map_err(|err| format!("{path}: {err}"))
 }
 
-fn table_bytes(bytes: &[u8]) -> &[u8] {
+pub(crate) fn table_bytes(bytes: &[u8]) -> &[u8] {
     // This loader historically accepts a UTF-8 BOM before a UTF-16 BOM.
     let body = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
     if body.starts_with(&[0xFF, 0xFE]) {
@@ -932,23 +932,6 @@ fn table_bytes(bytes: &[u8]) -> &[u8] {
     } else {
         bytes
     }
-}
-
-pub(super) fn read_item_table(
-    client: &mut Client<'_>,
-    path: &str,
-) -> Result<Option<std::sync::Arc<Value>>, String> {
-    let Some(mut bytes) = client.find(path)? else {
-        return Ok(None);
-    };
-    let skip = bytes.len() - table_bytes(&bytes).len();
-    if skip > 0 {
-        bytes.drain(..skip);
-    }
-    client
-        .parsed_item_table(bytes)
-        .map(Some)
-        .map_err(|err| format!("{path}: {err}"))
 }
 
 pub(crate) use crate::assets::table_attr;
@@ -2442,7 +2425,6 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
     } else {
         configure()?
     };
-    client.release_item_tables();
     let grade = engine_grade;
     let tachometer_type = presentation["tachometerType"].as_str().unwrap_or_default();
     let tachometer_name = presentation["tachometerName"].as_str().unwrap_or_default();
