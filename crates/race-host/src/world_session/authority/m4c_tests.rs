@@ -508,6 +508,7 @@ fn room_ground_trap_release() -> Result<(), String> {
     let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
     for (kart, item, offsets) in [
         ("dragonSaberX", Item::Banana, &[0.][..]),
+        ("spinteacupV1", Item::Banana, &[0.][..]),
         ("gorillaX", Item::BigBanana, &[0.][..]),
         ("drmad5", Item::Mine, &[0., 6., -6.][..]),
         ("panda13", Item::WaterMine, &[3., -3.][..]),
@@ -599,6 +600,10 @@ fn room_ground_trap_release() -> Result<(), String> {
                     s.events
                 );
                 if t == first {
+                    if kart == "spinteacupV1" {
+                        assert_eq!(s.events[0].outcome, Outcome::Blocked);
+                        assert_eq!(s.cars[owner].slot, Some(Item::GuideRocket));
+                    }
                     assert_eq!(
                         s.presentation()
                             .active
@@ -689,6 +694,10 @@ fn room_ground_trap_release() -> Result<(), String> {
                             .count();
                         assert_eq!(remaining, offsets.len() - usize::from(t == 345));
                         if t == 345 {
+                            if kart == "spinteacupV1" {
+                                assert_eq!(s.cars[1 - owner].slot, Some(Item::GuideRocket));
+                                assert!(s.cars[owner].slot.is_none());
+                            }
                             assert!(s.events.iter().any(|e| e.target as usize != owner
                                 && matches!(e.outcome, Outcome::Hit | Outcome::Blocked)));
                         }

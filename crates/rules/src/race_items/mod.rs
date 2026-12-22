@@ -1476,6 +1476,11 @@ impl ItemState {
         };
         self.emit(&field[c.owner], target, item, outcome, Some(c.id));
         if outcome == Outcome::Blocked {
+            // A kart that eats a banana still gets its contact reward. A
+            // shield alone does not qualify, and clean hits use apply_hit.
+            if item == Item::Banana && resist {
+                self.reward(c.target, target, bonus.and_then(|b| b.fired.get(&c.name)));
+            }
             if shield && !immune && !resist && !item.siren() && !item.placed_mine() {
                 self.cars[c.target].consume_shield();
             }

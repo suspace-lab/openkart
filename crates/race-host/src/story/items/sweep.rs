@@ -1330,6 +1330,9 @@ fn pack_goggles_and_kart_contact_columns() -> Result<(), String> {
     for id in [1457, 1482] {
         assert!(bonuses[&id].applies("siren", 99));
     }
+    let cup = &bonuses[&1457];
+    assert!(cup.applies("banana", 99));
+    assert_eq!(cup.fired["banana"], ("guideRocket".into(), 100));
     assert_eq!(bonuses[&62].chance["mine"], 70);
     assert!(bonuses[&610].applies("mineWithEggMine", 99));
     assert!(!bonuses[&610].applies("mine", 0));
@@ -1657,6 +1660,61 @@ fn room_banana_owner_and_slope_contacts() -> Result<(), String> {
                 assert_eq!(copy.events.last().unwrap().target as usize, target);
             }
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn banana_contact_reward_is_not_a_generic_shield_bonus() -> Result<(), String> {
+    for (resist, shield, full, awards) in [
+        (true, false, false, 1),
+        (true, true, false, 1),
+        (true, false, true, 0),
+        (false, true, false, 0),
+        (false, false, false, 1),
+    ] {
+        let mut rules = test_rules(Item::Banana);
+        rules.karts[0] = 1;
+        let bonus = rules.bonuses.entry(1).or_default();
+        bonus.fired.insert("banana".into(), ("booster".into(), 100));
+        if resist {
+            bonus.chance.insert("banana".into(), 100);
+        }
+        let mut game = ItemState::new(3, 0, 42);
+        let mut cars = field();
+        cars[1].pressed = true;
+        game.cars[1].slot = Some(Item::Banana);
+        game.tick(&rules, &cars, 0, 0, 0, fixed_destination)?;
+        cars[1].pressed = false;
+        cars[0] = racer(0, -2.);
+        if shield {
+            game.cars[0].shield_until = 200;
+        }
+        if full {
+            cars[0].parameters.capacity = 1;
+            game.cars[0].slot = Some(Item::Rocket);
+        }
+        game.tick(&rules, &cars, 1504, 94, 0, fixed_destination)?;
+        let outcome = if shield || resist {
+            Outcome::Blocked
+        } else {
+            Outcome::Hit
+        };
+        assert_eq!(game.events[0].outcome, outcome);
+        game.tick(&rules, &cars, 1520, 95, 0, fixed_destination)?;
+        assert_eq!(game.awards, awards);
+        assert_eq!(
+            game.cars[0].slot,
+            if full {
+                Some(Item::Rocket)
+            } else {
+                (awards == 1).then_some(Item::Booster)
+            }
+        );
+        assert_eq!(
+            game.cars[0].names().count(),
+            usize::from(full || awards == 1)
+        );
     }
     Ok(())
 }
