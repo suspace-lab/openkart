@@ -74,7 +74,7 @@ pub struct Catalog {
     track_laps: HashMap<String, u32>,
     modern: bool,
     p2626: bool,
-    paints: PaintTable,
+    paints: Arc<PaintTable>,
 }
 
 impl Catalog {
@@ -98,6 +98,34 @@ impl Catalog {
         Self::from_client(&mut client, progress)
     }
 
+    pub(crate) fn exact(client: &mut Client<'_>, ids: [&str; 3]) -> Option<Self> {
+        // Other layouts can have qualified IDs, aliases or multiple owners.
+        // Keep ambiguous or malformed selectors on the normal diagnostic path.
+        if !client.is_p3563()
+            || ids.iter().any(|id| {
+                id.is_empty()
+                    || !id
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+            })
+        {
+            return None;
+        }
+        let mut entry = |kind, id: &str| {
+            let ids = client.matching_ids(kind, Some(id)).ok()?;
+            (ids.len() == 1).then(|| build_entries(ids, |_| Vec::new()))
+        };
+        Some(Self {
+            tracks: entry(AssetKind::Track, ids[0])?,
+            karts: entry(AssetKind::Kart, ids[1])?,
+            characters: entry(AssetKind::Character, ids[2])?,
+            track_laps: load_track_laps(client),
+            modern: client.modern_layout().ok()?,
+            p2626: client.is_p2626(),
+            paints: PaintTable::load(client),
+        })
+    }
+
     pub(crate) fn from_client(
         client: &mut Client<'_>,
         progress: &mut dyn FnMut(&str),
@@ -115,11 +143,7 @@ impl Catalog {
         let roots = item_table_roots(client);
         let item_ids = merged_item_ids(&roots);
         let item_names = load_item_names(client, &locales);
-        let mut paints = PaintTable::default();
-        for root in &roots {
-            paints.collect(root);
-        }
-        paints.finish();
+        let paints = PaintTable::load(client);
         let modern = client.modern_layout()?;
         let p2626 = client.is_p2626();
 
@@ -476,13 +500,7 @@ pub(crate) fn item_table_roots(client: &mut Client<'_>) -> Vec<Arc<Value>> {
     let mut roots = Vec::new();
     let explicit = client.region_override().is_some();
     let mut locales = region_order(client.region(), explicit);
-    let mut load = |path: &str| {
-        client
-            .find(path)
-            .ok()
-            .flatten()
-            .and_then(|bytes| client.parsed_item_table(bytes).ok())
-    };
+    let mut load = |path: &str| client.catalog_table(path).ok().flatten();
     if let Some(root) = item_table_base_candidates()
         .iter()
         .find_map(|path| load(path))
@@ -591,15 +609,21 @@ fn load_track_names(client: &mut Client<'_>, locales: &[String]) -> HashMap<Stri
     names
 }
 
-pub(crate) fn load_item_names(
-    client: &mut Client<'_>,
-    locales: &[String],
-) -> HashMap<(String, String), String> {
+pub(crate) type ItemNames = HashMap<(String, String), String>;
+
+pub(crate) fn load_item_names(client: &mut Client<'_>, locales: &[String]) -> Arc<ItemNames> {
+    if let Some((order, names)) = &client.item_names {
+        if order == locales {
+            return Arc::clone(names);
+        }
+    }
     let Some(root) = read_first_document(client, &item_list_candidates(locales)) else {
-        return HashMap::new();
+        return Arc::default();
     };
     let mut names = HashMap::new();
     collect_item_names(&root, &mut names);
+    let names = Arc::new(names);
+    client.item_names = Some((locales.to_vec(), Arc::clone(&names)));
     names
 }
 
@@ -619,12 +643,17 @@ pub(crate) struct PaintTable {
 }
 
 impl PaintTable {
-    pub(crate) fn load(client: &mut Client<'_>) -> Self {
+    pub(crate) fn load(client: &mut Client<'_>) -> Arc<Self> {
+        if let Some(paints) = &client.paints {
+            return Arc::clone(paints);
+        }
         let mut table = Self::default();
         for root in item_table_roots(client) {
             table.collect(&root);
         }
         table.finish();
+        let table = Arc::new(table);
+        client.paints = Some(Arc::clone(&table));
         table
     }
 
@@ -1069,7 +1098,7 @@ mod tests {
             track_laps: HashMap::new(),
             modern: true,
             p2626: false,
-            paints: PaintTable::default(),
+            paints: Arc::default(),
         }
     }
 

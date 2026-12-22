@@ -29,8 +29,19 @@ pub(super) fn prepare(
     {
         return Ok(None);
     }
-    let (mut pack, catalog) = RacePack::discover(client, request.region, &mut |_| {})
-        .map_err(|err| format!("cannot read local pack {}: {err}", client.display()))?;
+    let selectors = match (
+        args.track.as_deref(),
+        args.kart.as_deref(),
+        args.character.as_deref(),
+    ) {
+        (Some(track), Some(kart), Some(character)) if !args.appearance.needs_search() => {
+            Some([track, kart, character])
+        }
+        _ => None,
+    };
+    let (mut pack, catalog) =
+        RacePack::discover_for_race(client, request.region, selectors, &mut |_| {})
+            .map_err(|err| format!("cannot read local pack {}: {err}", client.display()))?;
     let interactive = can_prompt(
         args,
         std::env::var_os("CI").is_some(),

@@ -126,9 +126,24 @@ impl RacePack {
         region: Region,
         progress: &mut dyn FnMut(&str),
     ) -> Result<(Self, Catalog), String> {
+        Self::discover_for_race(directory, region, None, progress)
+    }
+
+    /// A confirmed triple needs only a selection catalog (canonical IDs,
+    /// laps, grades and colors). Pass None for listings or additional lookups.
+    /// Unconfirmed selectors always get the complete searchable catalog.
+    pub fn discover_for_race(
+        directory: &Path,
+        region: Region,
+        selectors: Option<[&str; 3]>,
+        progress: &mut dyn FnMut(&str),
+    ) -> Result<(Self, Catalog), String> {
         progress(loading_text::get("reading_pack"));
         let mut client = assets::Client::open_race(directory.to_owned(), region)?;
-        let catalog = Catalog::from_client(&mut client, progress)?;
+        let catalog = match selectors.and_then(|ids| Catalog::exact(&mut client, ids)) {
+            Some(catalog) => catalog,
+            None => Catalog::from_client(&mut client, progress)?,
+        };
         client.finish_discovery();
         Ok((
             Self {
@@ -875,8 +890,8 @@ impl Race {
             host::cosmetics::RaceCosmetics::default()
         };
         let paints = discovery::PaintTable::load(&mut client);
-        // A prepared pack reuses these tables in bootstrap, which releases them
-        // after configuring the kart. Standalone loads can drop them now.
+        // Desktop keeps the prepared tables through additional driver mounting.
+        // Standalone loads use a fresh client for bootstrap.
         if !reuse {
             client.release_item_tables();
         }
@@ -1237,6 +1252,7 @@ impl Race {
     ) -> Result<HeadlessSession, String> {
         let mut host = HeadlessRaceHost::new();
         let boot = self.bootstrap(&mut host, client, visuals, start_slot, true, None, extra)?;
+        client.release_item_tables();
         let mut session = NativeSession::new(
             host,
             boot.session,
@@ -1599,6 +1615,99 @@ fn ensure_supported_runtime_antialiasing(_mode: AntialiasingMode) -> Result<(), 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires OPENKART_TEST_P3563_DATA"]
+    fn p3563_exact_selection_matches_the_full_catalog() -> Result<(), String> {
+        let data = PathBuf::from(std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap());
+        let (mut full_pack, full) = RacePack::discover(&data, Region::Cn, &mut |_| {})?;
+        for (track, kart) in [("village_R01", "dragonSaberX"), ("desert_I01", "cotton6R")] {
+            let (mut pack, exact) = RacePack::discover_for_race(
+                &data,
+                Region::Cn,
+                Some([track, kart, "BAZZI"]),
+                &mut |_| {},
+            )?;
+            for (kind, id) in [
+                (AssetKind::Track, track),
+                (AssetKind::Kart, kart),
+                (AssetKind::Character, "bazzi"),
+            ] {
+                assert_eq!(exact.entries(kind).len(), 1);
+                assert_eq!(exact.resolve(kind, id)?, full.resolve(kind, id)?);
+                assert_eq!(exact.actor_paint(kind, id), full.actor_paint(kind, id));
+            }
+            assert_eq!(exact.track_laps(track), full.track_laps(track));
+            assert_eq!(exact.speed_grades(), full.speed_grades());
+            assert_eq!(exact.default_speed(), full.default_speed());
+            assert_eq!(
+                pack.registered_kart(kart)?,
+                full_pack.registered_kart(kart)?
+            );
+            assert_eq!(
+                pack.prepared.as_mut().unwrap().read_kart(kart)?,
+                full_pack.prepared.as_mut().unwrap().read_kart(kart)?
+            );
+            if kart == "dragonSaberX" {
+                let load = |pack, catalog: &Catalog| {
+                    Race::load_from_pack(
+                        pack,
+                        track,
+                        kart,
+                        "bazzi",
+                        RaceOptions::new(catalog.default_laps(track)),
+                        None,
+                        None,
+                        &mut |_| {},
+                    )
+                };
+                let mut selected = load(pack, &exact)?;
+                let (reference, _) = RacePack::discover(&data, Region::Cn, &mut |_| {})?;
+                let reference = load(reference, &full)?;
+                assert!(selected.recording_allowed);
+                assert_eq!(selected.recording_allowed, reference.recording_allowed);
+                assert_eq!(
+                    selected.competition.record_metadata(),
+                    reference.competition.record_metadata()
+                );
+
+                let mut client = selected.pack.take_client()?;
+                let paints = discovery::PaintTable::load(&mut client);
+                client.begin_equipment_reads();
+                selected.bootstrap(
+                    &mut HeadlessRaceHost::new(),
+                    &mut client,
+                    selected.visuals.as_ref().unwrap(),
+                    0,
+                    true,
+                    None,
+                    &mut [(1, [0.; 3])],
+                )?;
+                // WorldScene requests paints here when mounting player two.
+                assert!(std::sync::Arc::ptr_eq(
+                    &paints,
+                    &discovery::PaintTable::load(&mut client)
+                ));
+                assert!(!client
+                    .end_equipment_reads()
+                    .iter()
+                    .any(|p| p.contains("itemtable")));
+            }
+        }
+        let mut client = full_pack.take_client()?;
+        let name = full
+            .entries(AssetKind::Kart)
+            .iter()
+            .find(|k| k.id == "dragonSaberX")
+            .unwrap()
+            .name
+            .as_deref()
+            .unwrap();
+        for query in [name, "dragonSab", "missing"] {
+            assert!(Catalog::exact(&mut client, ["village_R01", query, "bazzi"]).is_none());
+        }
+        Ok(())
+    }
 
     #[test]
     #[ignore = "requires a local pack and isolated record storage"]
