@@ -307,6 +307,42 @@ fn all_item_stages() -> Result<(), String> {
 }
 
 #[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn unrestricted_conversions_reach_grid_pickups() -> Result<(), String> {
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    let mut client = Client::open_with_region(data.as_ref(), Region::Cn)?;
+    let cars = field();
+    for (kart, source, chance, expected) in [
+        (773, "waterBomb", 19, Item::InfectedBomb),
+        (773, "waterBomb", 20, Item::WaterBomb),
+        (773, "banana", 99, Item::WaterMine),
+        (1030, "banana", 99, Item::Mine),
+    ] {
+        let slot = if source == "banana" { 2 } else { 1 };
+        let bank = RaceItems::field_for_kart(
+            &mut client,
+            "village_R01",
+            kart,
+            3,
+            &[cars[slot].pos],
+            false,
+            Purpose::Grid,
+        )?;
+        let seed = (0..100_000)
+            .find(|&seed| {
+                let mut rng = seed;
+                bank.rules.draws.choose(&mut rng, &cars, &cars[slot]) == (source, chance)
+            })
+            .ok_or_else(|| format!("missing {source} roll {chance}"))?;
+        let mut game = ItemState::new(3, 1, seed);
+        game.tick(&bank.rules, &cars, 0, 0, 0, fixed_destination)?;
+        assert_eq!(game.cars[slot].slot, Some(expected));
+        assert!(bank.rules.defs.contains_key(expected.name()));
+    }
+    Ok(())
+}
+
+#[test]
 #[ignore = "requires OPENKART_P3563_DATA"]
 fn teams_equipment_and_late_baseline() -> Result<(), String> {
     let path = std::env::var("OPENKART_P3563_DATA").map_err(|e| e.to_string())?;
