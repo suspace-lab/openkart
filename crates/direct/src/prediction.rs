@@ -48,10 +48,11 @@ impl Prediction {
         }
         let race = m.roster.race();
         let entry = m.roster.entries()[m.roster.index(race, id)?];
-        let world = prepared.world_session(Roster::new(race, vec![entry])?, m.policy, None)?;
+        let world =
+            prepared.world_session(Roster::new(race, vec![entry])?, m.rules.policy, None)?;
         Ok(Self {
             world,
-            policy: m.policy,
+            policy: m.rules.policy,
             points: VecDeque::new(),
             unconfirmed: VecDeque::new(),
             confirmed: 0,

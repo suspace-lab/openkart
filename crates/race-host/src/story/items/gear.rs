@@ -321,7 +321,11 @@ mod tests {
                 assert_eq!(hash, game.checksum(95)?);
                 outcomes.push((snapshot, hash));
             }
-            Ok((bank.item_digest(parameters)?, bank.rules.gear, outcomes))
+            Ok((
+                bank.item_digest(parameters, Default::default())?,
+                bank.rules.gear,
+                outcomes,
+            ))
         };
         assert_eq!(play(true)?, play(false)?);
         for (index, column) in [(1, 2), (2, 3)] {

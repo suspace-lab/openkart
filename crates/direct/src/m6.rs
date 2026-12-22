@@ -89,7 +89,7 @@ fn m6_agreement_and_team_journal() -> Outcome<()> {
     other.dynamic = true;
     assert!(other.check(&m).is_err());
     other.dynamic = false;
-    other.teams = Some(vec![2, 1]);
+    other.rules.teams.as_mut().unwrap().ids = vec![2, 1];
     assert!(other.check(&m).is_err());
     for i in 0..3 {
         match i {
@@ -328,7 +328,7 @@ fn faults(rtt: u32, loss: u32) -> Outcome<()> {
             let update = Broadcast::new(&a, &seats, cursor, World::capture(&a));
             for (i, (link, ..)) in peers.iter_mut().enumerate() {
                 if let Some((c, s)) = link {
-                    let mut snap = update.snapshot(&a, i, true, true);
+                    let mut snap = update.snapshot(&a, Some(i), true, true);
                     assert_eq!(snap, NetworkSnapshot::capture(&a, &seats, i, cursor, true));
                     let obs = a.observe(seats[i].id)?;
                     snap.ahead = Some(std::array::from_fn(|j| obs.ahead[j].map(|p| p[0])));
@@ -428,7 +428,7 @@ fn r0_no_winner_settles_once_at_room_limit() -> Outcome<()> {
     let m = a.manifest().clone();
     assert_eq!(m.limits.first_finish_steps, Some(12_000));
     let mut legacy = Agreement::from(&m);
-    legacy.first_finish_steps = None;
+    legacy.limits.first_finish_steps = None;
     assert!(legacy.check(&m).is_err());
     a.begin_loading(0)?;
     for e in m.roster.entries() {

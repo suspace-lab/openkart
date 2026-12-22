@@ -13,6 +13,7 @@ use tokio::sync::{mpsc, watch, Semaphore};
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
 pub type Outcome<T> = Result<T, Error>;
 pub type Token = [u8; 32];
+const AGREEMENT_REJECTED: u32 = 3;
 pub fn random() -> Outcome<Token> {
     let mut t = [0; 32];
     SystemRandom::new()
@@ -98,7 +99,14 @@ pub fn listen(ep: Endpoint, race: RaceId) -> mpsc::Receiver<(Hello, Pending)> {
                 let _ = tokio::time::timeout(Duration::from_secs(5), async {
                     let conn = incoming.await?;
                     let (send, mut recv) = conn.accept_bi().await?;
-                    let h = decode::<Hello>(race, &read(&mut recv, 8192).await?)?;
+                    let h = match decode::<Hello>(race, &read(&mut recv, 8192).await?) {
+                        Ok(h) => h,
+                        Err(_) => {
+                            // Advertise only the public envelope version before authentication.
+                            conn.close(AGREEMENT_REJECTED.into(), invalid_invitation().as_bytes());
+                            return Ok(());
+                        }
+                    };
                     let _ = tx.try_send((h, Pending(conn, send, recv)));
                     Ok::<_, Error>(())
                 })
@@ -134,9 +142,26 @@ pub async fn connect(
     let c = ep.connect(addr, "openkart.local")?.await?;
     let (mut s, mut r) = c.open_bi().await?;
     write(&mut s, &encode(race, &hello)?).await?;
-    let token = decode(race, &read(&mut r, 256).await?)?;
+    let reply = read(&mut r, 256)
+        .await
+        .map_err(|error| match c.close_reason() {
+            Some(quinn::ConnectionError::ApplicationClosed(close))
+                if close.error_code == AGREEMENT_REJECTED.into() =>
+            {
+                Error::from(format!(
+                    "Room rejected: {}",
+                    String::from_utf8_lossy(&close.reason)
+                ))
+            }
+            _ => error,
+        })?;
+    let token = decode(race, &reply)?;
     Ok((ep, Pending(c, s, r).start(race, None), token))
 }
+pub(crate) fn invalid_invitation() -> String {
+    format!("Invalid invitation or agreement (expected direct protocol {VERSION})")
+}
+
 pub struct Ticket {
     seat: u8,
     secret: Token,
@@ -163,13 +188,40 @@ impl Ticket {
         expired: bool,
         disconnected: bool,
     ) -> Outcome<Token> {
-        if !expired
-            && disconnected
-            && seat == self.seat
+        self.reclaim_checked(seat, token, expired, disconnected, || Ok(()))
+    }
+
+    pub(crate) fn admit(
+        &mut self,
+        hello: &Hello,
+        expired: bool,
+        disconnected: bool,
+        manifest: &Manifest,
+    ) -> Outcome<Token> {
+        self.reclaim_checked(hello.seat, &hello.token, expired, disconnected, || {
+            hello.loaded.check(manifest)
+        })
+    }
+
+    // Authenticate before revealing field differences. A rejected agreement
+    // must never rotate the invitation or consume the lost-ack retry.
+    fn reclaim_checked(
+        &mut self,
+        seat: u8,
+        token: &Token,
+        expired: bool,
+        disconnected: bool,
+        check: impl FnOnce() -> Result<(), String>,
+    ) -> Outcome<Token> {
+        let retry = disconnected
             && self.retry.as_ref().is_some_and(|(old, at)| {
                 at.elapsed() < Duration::from_secs(4) && bool::from(old.ct_eq(token))
-            })
-        {
+            });
+        if expired || seat != self.seat || (!retry && !bool::from(self.secret.ct_eq(token))) {
+            return Err(invalid_invitation().into());
+        }
+        check()?;
+        if retry {
             self.saved();
             return Ok(self.secret);
         }
@@ -198,6 +250,10 @@ impl Drop for Link {
     }
 }
 impl Pending {
+    pub(crate) fn reject(self, reason: &str) {
+        self.0.close(AGREEMENT_REJECTED.into(), reason.as_bytes());
+    }
+
     pub fn start(self, race: RaceId, token: Option<Token>) -> Link {
         let Pending(conn, mut s, mut r) = self;
         let (outgoing, mut send) = mpsc::channel(64);
@@ -291,7 +347,10 @@ impl Link {
     }
 }
 fn lead(rtt: Duration) -> u32 {
-    (rtt.as_millis().div_ceil(16) + 2).clamp(4, 20) as u32
+    (rtt.as_millis()
+        .div_ceil(u128::from(openkart_race_host::TICK_MS))
+        + 2)
+    .clamp(4, 20) as u32
 }
 #[test]
 fn rotation_and_limits() {

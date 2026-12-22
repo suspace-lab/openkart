@@ -26,6 +26,7 @@ mod desktop;
 mod discovery;
 pub mod host;
 mod loading_text;
+pub mod match_rules;
 pub mod options;
 pub mod session;
 pub mod story;
@@ -260,7 +261,11 @@ impl PreparedRace {
     }
 
     pub fn session(&mut self) -> Result<HeadlessSession, String> {
-        self.session_for_grid(0, &mut [])
+        let mut session = self.session_for_grid(0, &mut [])?;
+        if self.0.story.is_none() {
+            session.input_binding = Some(Box::new(self.input_binding()?));
+        }
+        Ok(session)
     }
 
     fn session_for_grid(
@@ -284,8 +289,8 @@ impl PreparedRace {
         session
     }
 
-    pub fn into_headless_session(self) -> Result<HeadlessSession, String> {
-        self.0.into_headless_session()
+    pub fn into_headless_session(mut self) -> Result<HeadlessSession, String> {
+        self.session()
     }
 }
 
@@ -342,7 +347,7 @@ pub struct Race {
 struct ItemLoadout {
     rider: story::items::Rider,
     kart_item_id: Option<u16>,
-    // Preserve the original selectors for the v1 agreement digest.
+    // Preserve the original selectors for the rule digest.
     goggle: Option<EquipmentItem>,
     head_band: Option<EquipmentItem>,
     balloon: Option<EquipmentItem>,

@@ -180,22 +180,20 @@ in upload order. Slice ranges below exclude the upper bound.
 
 Define `resources = H("openkart.resources/1\0" || str(qualifiedTrack) ||
 str(qualifiedKart) || collision || checkpoints || vehicle)`. All child
-digests are raw. Compute `simulation` as the existing build's simulation
-string with `+content-v1` appended before any team suffix. Keep the existing
-tick, policy, limits, seeds and roster checks. Keep `Manifest.track` equal
-to the qualified track key. Use `vehicle` in the agreement as defined above.
-For rooms additionally bind the qualified kart in the agreement's rules
-hash via `H("openkart.room/1\0" || rules || str(qualifiedKart))`.
-Keep the existing protocol version and require the content simulation
-suffix. Direct rooms keep `contact=false`. For a CPU comparison of the
-local pair call `WorldSession::enable_car_contact` before the first advance.
-Its simulation string ends in `+content-v1+car-contact-v2`. Reject replay
-under a different contact policy even when the four table hashes agree.
+digests are raw. Bind the qualified kart in
+`room_rules = H("openkart.room/1\0" || rules || str(qualifiedKart))`.
+These content hashes remain stable across direct transport changes.
 
-In [input_header](../../crates/race-host/src/host/session/inputs/journal.rs)
-branch before hashing the three visual assets. Populate content `resources`
-and `rules` directly. In [authority](../../crates/race-host/src/world_session/authority.rs)
-supply the content hashes instead of reading legacy preparation cells.
+The [input header](../../crates/race-host/src/host/session/inputs/journal.rs)
+uses content `resources` and shares [match rules](../multiplayer.md#match-agreement)
+with the [authority](../../crates/race-host/src/world_session/authority.rs).
+Set `rules.source.content_v1` to the driving profile number and `room_rules`
+digest, and keep the qualified kart and track keys. Compare collision,
+checkpoints and vehicle independently. Changing the contact revision changes
+the match digest even when all four content table hashes agree. A local CPU
+comparison can enable contact before advancing. Content teams and item play
+remain unsupported.
+
 The static scene, rider ID, anchors, names, license, preview, audio and
 compression settings never enter these digests. Do not reuse the legacy
 record path for content. Preserve legacy dynamic scene hashing unchanged.

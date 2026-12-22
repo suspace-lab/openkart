@@ -135,7 +135,13 @@ fn content_full_race() -> Result<(), String> {
     let mut ga = loose.world_session(roster(1), POLICY, Some("test".into()))?;
     let mut gb = packed.world_session(roster(1), POLICY, Some("test".into()))?;
     assert_eq!(ga.log().unwrap().0, gb.log().unwrap().0);
-    assert!(ga.log().unwrap().0.simulation.ends_with("+content-v1"));
+    assert!(matches!(
+        ga.log().unwrap().0.rules.source,
+        crate::match_rules::RuleSource::ContentV1 {
+            driving_profile: 1,
+            ..
+        }
+    ));
     let mut held = Action::default();
     let mut edges = [InputEdge::default(); 8];
     let mut gates = vec![];
@@ -303,6 +309,44 @@ fn replace(path: &Path, from: &[u8], to: &[u8]) {
 }
 
 #[test]
+fn content_peers_require_matching_laps_and_contact() -> Result<(), String> {
+    let (tmp, loose) = fixture();
+    let packed = tmp.path().join("packed");
+    pack(&loose, &packed).unwrap();
+    for (a, b) in [(&loose, &packed), (&packed, &loose)] {
+        let mut server = load(a).authority(roster(2), POLICY, LIMITS)?;
+        server.enable_car_contact()?;
+        server.begin_loading(0)?;
+        for (laps, contact, field) in [(1, false, "rules.contact"), (2, true, "rules.laps")] {
+            let mut peer = PreparedRace::load_content(b, "ring", "box", "pilot", Some(laps))?
+                .authority(roster(2), POLICY, LIMITS)?;
+            if contact {
+                peer.enable_car_contact()?;
+            }
+            peer.begin_loading(0)?;
+            let local = server.manifest().clone();
+            let other = peer.manifest().clone();
+            for (receiver, remote) in [(&mut server, &other), (&mut peer, &local)] {
+                let error = receiver
+                    .loaded(1, RACE, ParticipantId(1), remote)
+                    .unwrap_err();
+                assert!(error.contains(field), "{error}");
+                assert_eq!(receiver.steps(), 0);
+            }
+        }
+        let mut peer = load(b).authority(roster(2), POLICY, LIMITS)?;
+        peer.enable_car_contact()?;
+        assert!(server
+            .loaded(2, RACE, ParticipantId(1), peer.manifest())?
+            .is_none());
+        assert!(server
+            .loaded(2, RACE, ParticipantId(2), peer.manifest())?
+            .is_some());
+    }
+    Ok(())
+}
+
+#[test]
 fn content_agreement_and_lazy_media() -> Result<(), String> {
     let (tmp, src) = fixture();
     let mut original = load(&src);
@@ -311,6 +355,9 @@ fn content_agreement_and_lazy_media() -> Result<(), String> {
         .manifest()
         .clone();
     let journal = original.input_header(roster(1), POLICY, "test".into())?;
+    let mut empty = original.session()?;
+    empty.bind_inputs(journal.clone(), true)?;
+    let empty = empty.take_input_log().unwrap();
     let mut recorded = original.session()?;
     recorded.bind_inputs(journal.clone(), true)?;
     recorded.advance(0., &[])?;
@@ -318,11 +365,14 @@ fn content_agreement_and_lazy_media() -> Result<(), String> {
     let mut pair = original.authority(roster(2), POLICY, LIMITS)?;
     let no_contact = pair.manifest().clone();
     pair.enable_car_contact()?;
+    assert_eq!(pair.manifest().rules.contact, Some(2));
+    assert_ne!(pair.manifest().rules.digest(), no_contact.rules.digest());
     assert!(pair
         .manifest()
-        .simulation
-        .ends_with("+content-v1+car-contact-v2"));
-    assert!(pair.manifest().validate(&no_contact).is_err());
+        .validate(&no_contact)
+        .unwrap_err()
+        .contains("rules.contact"));
+    assert_eq!(base.rules, journal.rules);
     assert!(pair.enable_items(42, vec![]).is_err());
     let first = pack(&src, tmp.path().join("initial")).unwrap().report;
     let track = src.join("tracks/ring");
@@ -396,7 +446,7 @@ def chunk(key,b):
             src.join("karts/box/physics.json"),
             b"standard/1".to_vec(),
             b"standard/2".to_vec(),
-            "vehicle",
+            "rules.source.content_v1.driving_profile",
         ),
     ]
     .into_iter()
@@ -410,6 +460,16 @@ def chunk(key,b):
             let mut race = load(root);
             let mut authority = race.authority(roster(1), POLICY, LIMITS)?;
             let changed = race.input_header(roster(1), POLICY, "test".into())?;
+            // Supply the original header twice. The actual destination must still match.
+            let mut other = race.session()?;
+            assert!(empty.replay(&mut other, &journal).is_err());
+            assert!(log.replay(&mut other, &journal).is_err());
+            other.bind_inputs(changed.clone(), true)?;
+            if from == b"standard/1" {
+                let reason = journal.validate(&changed).unwrap_err();
+                assert!(reason.contains("driving_profile"), "{reason}");
+                assert_ne!(changed.rules.digest(), journal.rules.digest());
+            }
             assert!(log
                 .replay(&mut race.session()?, &changed)
                 .unwrap_err()

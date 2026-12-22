@@ -392,7 +392,7 @@ fn m5_100_races() -> Outcome<()> {
             if t % 3 == 0 {
                 let update = Broadcast::new(a, seats, cursor, World::capture(a));
                 for i in 0..seats.len() {
-                    let snapshot = update.snapshot(a, i, false, false);
+                    let snapshot = update.snapshot(a, Some(i), false, false);
                     if t == 0 || t == 21 {
                         assert_eq!(
                             snapshot,

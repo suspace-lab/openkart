@@ -32,37 +32,9 @@ pub enum WorldRecord {
     },
 }
 
-struct RaceRules {
-    base_simulation: String,
-    contact: bool,
-    items: Option<Box<items::Field>>,
-}
-
-impl RaceRules {
-    /// Canonical v1 wire order. Never recover capabilities from this encoding.
-    fn encode(&self, header: &mut Header) {
-        let mut simulation = self.base_simulation.clone();
-        if let Some(ids) = header.roster.teams() {
-            simulation.push_str("+teams-v1-");
-            for &id in ids {
-                simulation.push(char::from(b'0' + id));
-            }
-        }
-        if self.contact {
-            simulation.push_str("+car-contact-v2");
-        }
-        header.seeds.clear();
-        if let Some(items) = &self.items {
-            simulation.push_str(&format!("{}{:x}", items::VERSION_TAG, items.digest));
-            header.seeds.push(("items-v1".into(), items.seed.into()));
-        }
-        header.simulation = simulation;
-    }
-}
-
 pub struct WorldSession {
     items: Option<items::ItemState>,
-    rules: RaceRules,
+    item_field: Option<Box<items::Field>>,
     item_source: Option<items::Source>,
     grid: StaticGrid,
     inputs: InputQueue,
@@ -130,13 +102,7 @@ impl PreparedRace {
         if build.is_empty() {
             return Err("Missing recording build".into());
         }
-        let mut header = self.input_header(roster.clone(), policy, build)?;
-        let rules = RaceRules {
-            base_simulation: std::mem::take(&mut header.simulation),
-            contact: false,
-            items: None,
-        };
-        rules.encode(&mut header);
+        let header = self.input_header(roster.clone(), policy, build)?;
         let positions: Vec<_> = extra.into_iter().map(|(_, p)| p).collect();
         let slots: Vec<_> = entries.iter().map(|e| e.slot).collect();
         let grid = session
@@ -145,7 +111,7 @@ impl PreparedRace {
             .map_err(|e| e.to_string())?;
         Ok(WorldSession {
             items: None,
-            rules,
+            item_field: None,
             item_source: self.0.legacy().ok().and_then(|l| {
                 Some(items::Source {
                     rider: self.0.loadout.rider,
@@ -172,8 +138,7 @@ impl WorldSession {
     pub fn enable_car_contact(&mut self) -> Result<(), String> {
         self.ready()?;
         self.grid.enable_car_contact()?;
-        self.rules.contact = true;
-        self.rules.encode(&mut self.header);
+        self.header.rules.contact = Some(crate::match_rules::CONTACT_REVISION);
         Ok(())
     }
     pub fn contact_events(&self) -> &[crate::ContactEvent] {
@@ -300,7 +265,7 @@ impl WorldSession {
                 let end = deadline || (zero_window && frames.iter().any(|f| f.finish_ms.is_some()));
                 items::advance(
                     items,
-                    self.rules.items.as_ref().unwrap(),
+                    self.item_field.as_ref().unwrap(),
                     self.inputs.roster(),
                     &batch,
                     frames,
@@ -379,14 +344,14 @@ impl WorldSession {
 
     pub fn restore(&mut self, saved: &RaceCheckpoint) -> Result<(), String> {
         self.ready()?;
-        if self.header != saved.header || saved.inputs.roster() != self.roster() {
+        self.header.validate(&saved.header)?;
+        if saved.inputs.roster() != self.roster() {
             return Err("Checkpoint roster or configuration mismatch".into());
         }
         if saved.teams != teams::standings(self.roster(), saved.grid.finishers())?
             || saved.items.is_some() != self.items.is_some()
             || saved.items.as_ref().is_some_and(|i| {
-                self.rules
-                    .items
+                self.item_field
                     .as_ref()
                     .is_none_or(|f| i.ready.len() != f.bank.cubes.len())
                     || !items::validate(i, saved)

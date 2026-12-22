@@ -1,11 +1,13 @@
 //! Accepted driving input. Keep logical buttons separate from native action codes.
 mod journal;
 mod queue;
+pub(crate) use journal::InputBinding;
 pub(super) use journal::Journal;
-pub use journal::{Header, InputLog, Record};
+pub use journal::{Header, InputLog, Record, INPUT_FORMAT};
 pub use queue::InputQueue;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Policy {
     pub ahead: u64,
     pub hold_steps: u64,

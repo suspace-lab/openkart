@@ -90,6 +90,7 @@ impl Race {
         ) {
             *dst = word.as_f64().ok_or("Invalid ordinary road word")?;
         }
+        const { assert!(openkart_content::RaceInputs::TICK_MS == crate::TICK_MS) };
         let identity = inputs
             .identity(&road, openkart_race_engine::GRID_COUNTDOWN_MS)
             .map_err(|e| e.to_string())?;

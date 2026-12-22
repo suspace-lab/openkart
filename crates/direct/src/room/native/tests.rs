@@ -142,23 +142,18 @@ fn item_room_transfers_authoritative_view_with_track_markers() -> Outcome<()> {
     )?;
     let m = grid.manifest().clone();
     assert!(requires_baselines(&m));
-    assert!(m
-        .simulation
-        .contains(openkart_race_host::items::VERSION_TAG));
+    assert_eq!(
+        m.rules.items.as_ref().unwrap().revision,
+        openkart_race_host::match_rules::ITEM_REVISION
+    );
     let count = grid.items().unwrap().ready.len();
     assert!(count > 0);
     let mut wire = serde_json::to_value(Agreement::from(&m))?;
-    assert_eq!(wire["items"], true);
-    wire.as_object_mut().unwrap().remove("items");
-    let mut old: Agreement = serde_json::from_value(wire)?;
-    old.check(&m)?;
-    old.items = Some(false);
-    assert!(old.check(&m).is_err());
-    old.items = None;
-    old.simulation = old
-        .simulation
-        .replace(openkart_race_host::items::VERSION_TAG, "+items-v1-");
-    assert!(old.check(&m).is_err());
+    wire["rules"].as_object_mut().unwrap().remove("items");
+    assert!(serde_json::from_value::<Agreement>(wire).is_err());
+    let mut old = Agreement::from(&m);
+    old.rules.items.as_mut().unwrap().revision = 1;
+    assert!(old.check(&m).unwrap_err().contains("items.revision"));
     grid.begin_loading(0)?;
     let mut seats = vec![];
     for car in m.roster.entries() {
@@ -173,7 +168,7 @@ fn item_room_transfers_authoritative_view_with_track_markers() -> Outcome<()> {
         panic!("expected item world");
     };
     let (tx, rx) = watch::channel(None);
-    let mut sink = FrameSink::new(tx, 2, Some(count));
+    let mut sink = FrameSink::new(tx, 2, Some(count), None);
     sink.baseline(&snap, 2)?;
     sink.flush()?;
     let published = rx.borrow();
@@ -214,7 +209,7 @@ fn reject_invalid_camera_inputs() {
 #[test]
 fn presentation_keeps_only_the_latest_frame_but_never_a_predicted_result() -> Outcome<()> {
     let (tx, rx) = watch::channel(None);
-    let mut sink = FrameSink::new(tx, 2, None);
+    let mut sink = FrameSink::new(tx, 2, None, None);
     let frame = RolloutFrame {
         phase: 2,
         time_ms: 80.,
@@ -233,6 +228,8 @@ fn presentation_keeps_only_the_latest_frame_but_never_a_predicted_result() -> Ou
         history: vec![],
     };
     let mut client = NativeClient {
+        rules: Default::default(),
+        manifest: Default::default(),
         seat: 2,
         count: 2,
         connection: None,
@@ -243,6 +240,13 @@ fn presentation_keeps_only_the_latest_frame_but_never_a_predicted_result() -> Ou
         worker: None,
     };
     assert!(sink.baseline(&snap, 1).is_err());
+    sink.teams = Some(vec![1, 2]);
+    assert!(sink
+        .baseline(&snap, 2)
+        .unwrap_err()
+        .to_string()
+        .contains("teams"));
+    sink.teams = None;
     snap.frames[0].elapsed_ms = f64::NAN;
     assert!(sink.baseline(&snap, 2).is_err());
     snap.frames[0] = frame;
@@ -377,7 +381,16 @@ fn check_room(track: &'static str, rules: Option<Rules>) -> Outcome<()> {
                 .and_then(|r| r.items.as_ref())
                 .map(|i| i.boxes.as_slice())
         );
+        assert!(client.manifest().is_none());
         client.start()?;
+        assert_eq!(
+            client.item_teams(),
+            rules.as_ref().is_some_and(|r| r.teams.is_some())
+        );
+        assert_eq!(
+            client.item_boxes().is_some(),
+            rules.as_ref().is_some_and(|r| r.items.is_some())
+        );
         assert!(client.start().is_err());
         Ok(client)
     };
@@ -433,6 +446,10 @@ fn check_room(track: &'static str, rules: Option<Rules>) -> Outcome<()> {
             Ok(())
         };
         let mut start = wait(&mut one, 270)?;
+        let agreed = &one.manifest().unwrap().rules;
+        assert_eq!(agreed.items.as_ref().unwrap().seed, 1459);
+        assert_eq!(agreed.teams.as_ref().unwrap().ids, [1, 2]);
+        assert_eq!(agreed.contact, Some(2));
         // At the grid tie the stalled driver may have taken the leading
         // place's EMP. Use it, then take the respawning box in last place.
         if start.status.item == Some(Prize::Emp) {
@@ -485,6 +502,7 @@ fn check_room(track: &'static str, rules: Option<Rules>) -> Outcome<()> {
         assert!(final_frame.frames[0].finish_ms.is_none());
         bot.join().unwrap()?;
         server.join().unwrap()?;
+        assert_eq!(one.manifest(), spectator.manifest());
         return record::verify(root.join("race.okr").to_str().unwrap(), &data);
     }
     let mut two = join("2")?;
@@ -509,6 +527,11 @@ fn check_room(track: &'static str, rules: Option<Rules>) -> Outcome<()> {
     assert!(racing.frames[1].speed_kmh > racing.frames[0].speed_kmh + 1.);
     let watched = wait(&mut spectator, 300)?;
     assert!(watched.frames[1].speed_kmh > watched.frames[0].speed_kmh + 1.);
+    let agreed = spectator.manifest().unwrap().clone();
+    drop(spectator);
+    let mut spectator = join("watch")?;
+    wait(&mut spectator, watched.step + 1)?;
+    assert_eq!(spectator.manifest(), Some(&agreed));
     two.reset()?;
     // Wait through the input horizon before disconnecting either driver.
     let prior = wait(&mut one, racing.step + 40)?;
@@ -532,7 +555,7 @@ fn check_room(track: &'static str, rules: Option<Rules>) -> Outcome<()> {
 fn straight_line_never_rewinds_at_any_baseline_phase() -> Outcome<()> {
     for delay in 0..16 {
         let (tx, rx) = watch::channel(None);
-        let mut sink = FrameSink::new(tx, 2, None);
+        let mut sink = FrameSink::new(tx, 2, None, None);
         let mut driver = FollowDriver::default();
         let car = |step: u32| RolloutFrame {
             phase: 2,

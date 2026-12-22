@@ -2,7 +2,11 @@
 //! prediction, and input pacing stay on the same room worker as the CLI.
 use super::{display::Transition, *};
 use openkart_race_host::{session::FieldStatus, TeamScore};
-use std::{net::SocketAddr, path::PathBuf, sync::mpsc};
+use std::{
+    net::SocketAddr,
+    path::PathBuf,
+    sync::{mpsc, Arc, OnceLock},
+};
 use tokio::sync::watch;
 
 /// Frames are in immutable grid order. Only the local pose may be forecast.
@@ -18,6 +22,7 @@ pub struct NativeFrame {
 type Update = Option<Result<NativeFrame, String>>;
 
 pub(super) struct Output {
+    pub manifest: Arc<OnceLock<Manifest>>,
     pub keys: mpsc::Receiver<Transition>,
     pub frames: watch::Sender<Update>,
 }
@@ -28,7 +33,7 @@ pub(super) struct Connection {
     pub data: String,
     pub file: PathBuf,
     pub pin: String,
-    pub rules: Rules,
+    pub rules: Arc<Rules>,
     pub invite: Invite,
 }
 
@@ -54,13 +59,15 @@ impl Connection {
             data: data.to_owned(),
             file: file.to_owned(),
             pin: pin.to_owned(),
-            rules,
+            rules: Arc::new(rules),
             invite,
         })
     }
 }
 
 pub struct NativeClient {
+    rules: Arc<Rules>,
+    manifest: Arc<OnceLock<Manifest>>,
     seat: u8,
     count: u8,
     connection: Option<Connection>,
@@ -117,6 +124,8 @@ impl NativeClient {
         )
         .map_err(|e| e.to_string())?;
         Ok(Self {
+            rules: connection.rules.clone(),
+            manifest: Default::default(),
             seat: connection.invite.seat,
             count: connection.invite.count,
             connection: Some(connection),
@@ -134,21 +143,19 @@ impl NativeClient {
         self.count
     }
 
-    pub fn item_teams(&self) -> bool {
-        self.connection
-            .as_ref()
-            .is_some_and(|c| c.rules.teams.is_some())
+    /// Available after admission and retained across all display updates.
+    pub fn manifest(&self) -> Option<&Manifest> {
+        self.manifest.get()
     }
 
-    /// Before start, provide the same pickup layout that the client submits
-    /// for agreement. An empty slice requests the local course markers.
+    pub fn item_teams(&self) -> bool {
+        self.rules.teams.is_some()
+    }
+
+    /// The requested layout remains available after start. An empty slice
+    /// selects local course markers, while None disables items.
     pub fn item_boxes(&self) -> Option<&[[f64; 3]]> {
-        self.connection
-            .as_ref()?
-            .rules
-            .items
-            .as_ref()
-            .map(|i| i.boxes.as_slice())
+        self.rules.items.as_ref().map(|i| i.boxes.as_slice())
     }
 
     pub fn start(&mut self) -> Result<(), String> {
@@ -157,11 +164,13 @@ impl NativeClient {
         let (frames, rx) = watch::channel(None);
         // Only the newest display matters. A slow renderer must never block
         // the transport or drop an input transition or the final receipt.
+        let manifest = self.manifest.clone();
         let worker = std::thread::Builder::new()
             .name("direct-client".into())
             .stack_size(8 * 1024 * 1024)
             .spawn(move || {
                 let output = Output {
+                    manifest,
                     keys,
                     frames: frames.clone(),
                 };
@@ -303,6 +312,7 @@ pub(super) struct FrameSink {
     tx: watch::Sender<Update>,
     count: usize,
     boxes: Option<usize>,
+    teams: Option<Vec<u8>>,
     accepted: Option<NativeFrame>,
     forecast: Option<(usize, RolloutFrame)>,
     changed: bool,
@@ -316,15 +326,21 @@ pub(super) struct FrameSink {
 // finish window after accepting that step, before publishing the baseline.
 fn finish_count_second(end: u32, winner: u32) -> Option<u32> {
     let elapsed = end.checked_sub(winner.checked_add(1)?)?;
-    (elapsed < FINISH_WINDOW_STEPS).then(|| elapsed * TICK.as_millis() as u32 / 1000)
+    (elapsed < LIMITS.finish_steps).then(|| elapsed * TICK.as_millis() as u32 / 1000)
 }
 
 impl FrameSink {
-    pub fn new(tx: watch::Sender<Update>, count: usize, boxes: Option<usize>) -> Self {
+    pub fn new(
+        tx: watch::Sender<Update>,
+        count: usize,
+        boxes: Option<usize>,
+        teams: Option<Vec<u8>>,
+    ) -> Self {
         Self {
             tx,
             count,
             boxes,
+            teams,
             accepted: None,
             forecast: None,
             changed: false,
@@ -341,7 +357,7 @@ impl FrameSink {
         if usize::from(seat.max(1)) > self.count
             || s.frames.len() != self.count
             || s.cars.len() != self.count
-            || s.owner != u64::from(seat.max(1))
+            || s.owner != u64::from(seat)
             || s.frames.iter().any(|f| !finite(f))
         {
             return Err("invalid native presentation baseline".into());
@@ -349,6 +365,9 @@ impl FrameSink {
         let items = s.world.as_ref().and_then(|w| w.items.as_ref());
         if items.map(|state| state.ready.len()) != self.boxes {
             return Err("item layout disagrees with the race agreement".into());
+        }
+        if s.world.as_ref().and_then(|w| w.teams.as_deref()) != self.teams.as_deref() {
+            return Err("teams disagree with the race agreement".into());
         }
         let mut status = FieldStatus::default();
         if let Some(world) = &s.world {

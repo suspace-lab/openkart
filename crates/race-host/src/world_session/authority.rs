@@ -1,52 +1,68 @@
 //! In-process authority for one race. The host owns scheduling and
 //! storage. Nothing here polls a clock, waits for I/O or opens a connection.
 use super::*;
+use crate::match_rules::MatchRules;
 use crate::{host::inputs::RaceId, GateEvent};
 use std::{collections::HashMap, sync::Arc};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Limits {
     pub loading_steps: u32,
     pub grace_steps: u32,
     /// Inclusive committed step count including countdown. Once a car finishes,
     /// the normal finish window replaces this deadline.
+    #[serde(deserialize_with = "serde::Deserialize::deserialize")]
     pub first_finish_steps: Option<u32>,
     pub finish_steps: u32,
 }
 
 /// Required gameplay agreement. Textures, UI, music and build labels are
-/// deliberately absent. An empty seed list denotes no random streams.
+/// deliberately absent. Item rules carry their own random seed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Manifest {
     pub roster: Roster,
-    pub protocol: u32,
-    pub simulation: String,
-    pub tick_ms: u32,
-    pub seeds: Vec<(String, u64)>,
-    pub laps: u32,
+    pub rules: MatchRules,
     pub track: String,
     pub dynamic: bool,
-    pub contact: bool,
-    pub items: bool,
     pub collision: [u8; 32],
     pub checkpoints: [u8; 32],
     pub vehicle: [u8; 32],
-    pub rules: [u8; 32],
-    pub policy: Policy,
     pub limits: Limits,
 }
 
 impl Manifest {
     pub fn requires_baselines(&self) -> bool {
-        self.dynamic || self.contact || self.items || self.roster.teams().is_some()
+        self.dynamic
+            || self.rules.contact.is_some()
+            || self.rules.items.is_some()
+            || self.rules.teams.is_some()
     }
-    fn update_rules(&mut self, world: &WorldSession) {
-        self.contact = world.rules.contact;
-        self.items = world.rules.items.is_some();
-        self.simulation.clone_from(&world.header.simulation);
-        self.seeds.clone_from(&world.header.seeds);
+    /// A renderer independently loads the track, vehicle and pickup positions.
+    /// The feed owns the input policy and interaction simulation.
+    #[cfg(any(feature = "desktop", test))]
+    pub(crate) fn validate_presentation(
+        &self,
+        track: &str,
+        selection: &MatchRules,
+        layout: Option<[u8; 32]>,
+    ) -> Result<(), String> {
+        if self.track != track {
+            return Err("Presentation track differs from admitted track".into());
+        }
+        if self.rules.items.as_ref().map(|items| items.layout) != layout {
+            return Err("Presentation item layout differs from admitted layout".into());
+        }
+        let mut expected = selection.clone().with_grid(&self.roster, self.rules.policy);
+        expected.contact = self.rules.contact;
+        expected.items.clone_from(&self.rules.items);
+        self.rules.validate(&expected)
     }
+
     pub fn validate(&self, other: &Self) -> Result<(), String> {
+        if self == other {
+            return Ok(());
+        }
         macro_rules! compare {
             ($($field:ident),+) => {$(
                 if self.$field!=other.$field {
@@ -54,25 +70,12 @@ impl Manifest {
                 }
             )+}
         }
-        compare!(
-            roster,
-            protocol,
-            simulation,
-            tick_ms,
-            seeds,
-            laps,
-            track,
-            dynamic,
-            contact,
-            items,
-            collision,
-            checkpoints,
-            vehicle,
-            rules,
-            policy,
-            limits
-        );
-        Ok(())
+        compare!(track, dynamic);
+        // A lap override also affects route data. Report the actionable
+        // setting before the derived checkpoint or vehicle digest.
+        self.rules.validate(&other.rules)?;
+        compare!(collision, checkpoints, vehicle, roster, limits);
+        Err("Incompatible race manifest".into())
     }
 }
 
@@ -145,30 +148,12 @@ pub struct Authority {
 }
 
 impl PreparedRace {
-    /// Only for verifying pre-rider recordings. Live admission must still
-    /// compare the full vehicle and equipment selection.
-    pub fn legacy_recording_rules(&self) -> Result<[u8; 32], String> {
-        use sha2::{Digest, Sha256};
-        self.0.legacy()?;
-        Ok(Sha256::digest(
-            serde_json::to_vec(&(
-                self.0.mode,
-                self.0.speed,
-                self.0.era,
-                openkart_race_engine::GRID_COUNTDOWN_MS,
-            ))
-            .map_err(|e| e.to_string())?,
-        )
-        .into())
-    }
-
     pub fn authority(
         &mut self,
         roster: Roster,
         policy: Policy,
         limits: Limits,
     ) -> Result<Authority, String> {
-        use sha2::{Digest, Sha256};
         if limits.loading_steps == 0 {
             return Err("Invalid loading_steps".into());
         }
@@ -183,74 +168,26 @@ impl PreparedRace {
                 .get_or_insert_default();
         }
         let world = self.world_session(roster.clone(), policy, None)?;
-        let (collision, checkpoints, vehicle, dynamic, rules) = if let Some(c) = self.0.content() {
+        let ([collision, checkpoints, vehicle], dynamic) = if let Some(c) = self.0.content() {
             let id = c.identity;
-            (
-                id.collision,
-                id.checkpoints,
-                id.vehicle,
-                false,
-                id.room_rules,
-            )
+            ([id.collision, id.checkpoints, id.vehicle], false)
         } else {
-            let ([collision, checkpoints, vehicle], dynamic) = self
-                .0
+            self.0
                 .legacy()?
                 .preparation
                 .as_ref()
                 .and_then(|p| p.authority.as_ref()?.get())
                 .copied()
-                .ok_or("Missing course digests")?;
-            // Different karts and characters can share physics but change the
-            // draw, defense and reward tables. Compare the agreed selection as
-            // well as the physics digest, without including local profile data.
-            let mut rules = Sha256::new();
-            rules.update(
-                serde_json::to_vec(&(
-                    self.0.mode,
-                    self.0.speed,
-                    self.0.era,
-                    openkart_race_engine::GRID_COUNTDOWN_MS,
-                    &self.0.ids[1..],
-                    self.0.loadout.kart_item_id,
-                    self.0.loadout.rider.character,
-                    &self.0.loadout.head_band,
-                    &self.0.loadout.balloon,
-                ))
-                .map_err(|e| e.to_string())?,
-            );
-            // Preserve the original agreement bytes for rooms without these selectors.
-            if let Some(goggle) = &self.0.loadout.goggle {
-                rules.update(serde_json::to_vec(&("goggle", goggle)).map_err(|e| e.to_string())?);
-            }
-            if let Some(pet) = self.0.equipment.as_ref().and_then(|gear| gear.pet.as_ref()) {
-                rules.update(serde_json::to_vec(&("pet", pet.id)).map_err(|e| e.to_string())?);
-            }
-            (
-                collision,
-                checkpoints,
-                vehicle,
-                dynamic,
-                rules.finalize().into(),
-            )
+                .ok_or("Missing course digests")?
         };
-        let header = &world.header;
         let manifest = Manifest {
             roster,
-            protocol: header.format,
-            simulation: header.simulation.clone(),
-            tick_ms: header.tick_ms,
-            seeds: header.seeds.clone(),
-            laps: self.0.laps,
+            rules: world.header.rules.clone(),
             dynamic,
-            contact: world.rules.contact,
-            items: world.rules.items.is_some(),
             track: self.0.ids[0].clone(),
             collision,
             checkpoints,
             vehicle,
-            rules,
-            policy,
             limits,
         };
         Ok(Authority {
@@ -312,7 +249,7 @@ impl Authority {
             return Err("Contact policy already published".into());
         }
         self.world.enable_car_contact()?;
-        self.manifest.update_rules(&self.world);
+        self.manifest.rules.clone_from(&self.world.header.rules);
         Ok(())
     }
     pub fn enable_items(&mut self, seed: u32, boxes: Vec<[f64; 3]>) -> Result<(), String> {
@@ -320,7 +257,7 @@ impl Authority {
             return Err("Item policy already published".into());
         }
         self.world.enable_items(seed, boxes)?;
-        self.manifest.update_rules(&self.world);
+        self.manifest.rules.clone_from(&self.world.header.rules);
         Ok(())
     }
     pub fn observe(&mut self, id: ParticipantId) -> Result<crate::session::Observation, String> {
@@ -448,7 +385,11 @@ impl Authority {
             return Ok(None);
         }
         let first = now.checked_add(1).ok_or("Start step overflow")?;
-        let delay = openkart_race_engine::GRID_COUNTDOWN_MS.div_ceil(self.manifest.tick_ms);
+        let delay = self
+            .manifest
+            .rules
+            .countdown_ms
+            .div_ceil(self.manifest.rules.tick_ms);
         let go = first.checked_add(delay.into()).ok_or("GO step overflow")?;
         self.cursor.next = first;
         self.cursor.phase = Phase::Countdown { go };
@@ -488,7 +429,10 @@ impl Authority {
         let mut dnf = self.cursor.dnf;
         let grace = u64::from(self.manifest.limits.grace_steps);
         let race_ticks = self.steps().saturating_add(1).saturating_sub(
-            openkart_race_engine::GRID_COUNTDOWN_MS.div_ceil(self.manifest.tick_ms),
+            self.manifest
+                .rules
+                .countdown_ms
+                .div_ceil(self.manifest.rules.tick_ms),
         );
         let finished: [bool; 8] =
             std::array::from_fn(|i| self.frames().get(i).is_some_and(|f| f.finish_ms.is_some()));
@@ -585,11 +529,12 @@ impl Authority {
         if let Some(ids) = self.manifest.roster.teams() {
             roster = roster.with_teams(ids.to_vec())?;
         }
-        let mut next = prepared.authority(roster, self.manifest.policy, self.manifest.limits)?;
-        if self.world.rules.contact {
+        let mut next =
+            prepared.authority(roster, self.manifest.rules.policy, self.manifest.limits)?;
+        if self.manifest.rules.contact.is_some() {
             next.enable_car_contact()?;
         }
-        if let Some(items) = &self.world.rules.items {
+        if let Some(items) = &self.world.item_field {
             next.enable_items(items.seed, items.bank.cubes.clone())?;
         }
         *self = next;

@@ -66,6 +66,10 @@ address, permit the selected UDP port on the trusted network and use that
 address on each client. Send only the assigned invitation file privately.
 Invitations grant access to a seat. Never publish the directory or commit
 its contents. A predicting driver can receive other drivers' accepted inputs.
+Spectators see the race, inventories and effects. They receive no driver input
+history, held mask, input acknowledgments or prediction commands.
+A valid invitation allows [field-specific mismatch reports](../../docs/multiplayer.md#match-agreement).
+A failed rules check leaves the invitation unchanged.
 
 Each successful connection rotates the secret in the invitation. Keep the
 file in a writable directory. Reconnect with the same command and updated
@@ -140,6 +144,8 @@ decisions, agreed settings, step digests and final results in `race.okr`.
 Share that file only if permitted. It contains driver inputs. The SHA-256
 checksum detects corruption and does not establish authorship.
 Use matching resources and binaries to verify the recording independently.
+The current recording format is 2. Use the corresponding older build for
+version 1 recordings and journals lacking structured rules.
 
 ```sh
 target/debug/direct-server --verify /tmp/kart-room/race.okr "$OPENKART_TEST_P3563_DATA"
@@ -191,7 +197,9 @@ over QUIC on loopback and stop before step 400. The test checks input
 acknowledgements and all eight settlement receipts. These short races end
 by timeout. Run `bash tools/verify-direct.sh` for the full suite, including
 separate processes through the finish and recording verification. It requires
-Python 3.11+, `pygame-ce==2.5.6` and NumPy. The two- and eight-driver
+Python 3.11+, `pygame-ce==2.5.6`, NumPy and the
+[Linux desktop build dependencies](../../docs/development.md#prerequisites)
+for the item layout test. The two- and eight-driver
 `process.py` runs use `--release --m6 --check-deadlines` to enforce the same
 timing budgets on full dynamic races. Without `--check-deadlines`, the
 process script reports timing without enforcing the budgets.

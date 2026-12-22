@@ -14,9 +14,6 @@ pub use crate::story::items::{
 };
 use openkart_simulation::race_driver::ItemReaction;
 
-/// Simulation version for item agreement and recording admission.
-pub const VERSION_TAG: &str = "+items-v3-";
-
 pub(super) struct Source {
     pub rider: crate::story::items::Rider,
     pub path: std::path::PathBuf,
@@ -28,7 +25,6 @@ pub(super) struct Source {
 }
 pub(super) struct Field {
     pub seed: u32,
-    pub digest: sha2::digest::Output<sha2::Sha256>,
     pub bank: openkart_rules::race_items::ItemRules,
     pub parameters: ItemParameters,
     pub motion: MotionBank,
@@ -131,19 +127,36 @@ pub(super) fn pressed(input: &StepInput) -> bool {
         .any(|e| crate::host::session::action::uses_item(e.action as u32) && e.down != 0.)
 }
 
+/// World-space positions in pickup resolution order, shared by physics and display.
+pub(crate) fn layout_digest(points: impl IntoIterator<Item = [f64; 3]>) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    hash.update(b"openkart.layout/1\0");
+    for point in points {
+        for x in point {
+            hash.update(x.to_le_bytes());
+        }
+    }
+    hash.finalize().into()
+}
+
 impl RaceItems {
     pub(crate) fn item_digest(
         &self,
         parameters: ItemParameters,
-    ) -> Result<sha2::digest::Output<sha2::Sha256>, String> {
+        start: openkart_simulation::race_driver::StartBoost,
+    ) -> Result<[u8; 32], String> {
         use sha2::{Digest, Sha256};
+        // The grid installs these item-specific words after the common speed
+        // vehicle digest was frozen. Hash exactly the values sent to the grid.
         let mut hash = Sha256::new();
-        for x in self.rules.cubes.iter().flatten() {
-            hash.update(x.to_le_bytes());
-        }
+        hash.update(b"openkart.items/1\0");
+        hash.update(layout_digest(self.rules.cubes.iter().copied()));
+        hash.update(start.duration_ms.to_le_bytes());
+        hash.update(start.forward_accel.to_le_bytes());
         hash.update(serde_json::to_vec(&parameters).map_err(|e| e.to_string())?);
-        hash.update(self.rules_fingerprint()?);
-        Ok(hash.finalize())
+        hash.update(Sha256::digest(self.rules_fingerprint()?));
+        Ok(hash.finalize().into())
     }
 }
 
@@ -178,19 +191,23 @@ impl WorldSession {
             return Err("Expected 1..4096 item boxes".into());
         }
         bank.equip(source.rider, n)?;
-        let digest = bank.item_digest(parameters)?;
+        let digest = bank.item_digest(parameters, source.start)?;
         let mut motion = bank.motion;
         motion.install(&mut self.grid)?;
         self.grid.configure_item_start(source.start)?;
         self.items = Some(ItemState::new(n, bank.rules.cubes.len(), seed));
-        self.rules.items = Some(Box::new(Field {
+        self.header.rules.items = Some(crate::match_rules::ItemRules {
+            revision: crate::match_rules::ITEM_REVISION,
             seed,
+            layout: layout_digest(bank.rules.cubes.iter().copied()),
             digest,
+        });
+        self.item_field = Some(Box::new(Field {
+            seed,
             bank: bank.rules,
             parameters,
             motion,
         }));
-        self.rules.encode(&mut self.header);
         Ok(())
     }
     pub fn items(&self) -> Option<&ItemState> {

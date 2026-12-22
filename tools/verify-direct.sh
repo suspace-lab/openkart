@@ -60,7 +60,12 @@ cargo test --locked --release -p openkart-direct -p openkart-race-host --lib --n
 cargo test --locked --release -p openkart-direct -p openkart-race-host --lib -- --list --ignored
 cargo test --locked --release -p openkart-direct -p openkart-race-host --lib -- \
   world_session:: host::session::inputs:: room::m6:: room::display:: room::record:: room::native:: room::soak::room_deadlines m5_wal_restart \
+  room::tests::spectator_never_inherits_a_driver_input_stream room::tests::m5_spectator_cannot_drive \
   performance_build_completes m5_room_isolation m5_100_races --include-ignored --test-threads=1 --nocapture
+# Only the desktop build resolves display media. Keep the room tests headless.
+cargo test --locked --release -p openkart-race-host --features desktop --lib -- \
+  --exact world_session::authority::m2_authority::display_resolves_course_markers_before_comparing_layout \
+  --ignored --test-threads=1 --nocapture
 for rtt in 50 100 200; do
     for loss in 0 5; do
         python3 crates/direct/tests/desktop.py "$rtt" "$loss"

@@ -40,7 +40,8 @@ target/debug/direct-client 127.0.0.1:4555 YOUR_TRACK "$OPENKART_TEST_P3563_DATA"
 
 房间支持 2–8 个驾驶席，可混用自动驾驶和键盘客户端，等待加载 120 秒。每次认证后客户端会原子替换本地邀请文件，请保证目录可写。重连时直接重跑同一命令，旧副本失效。竞速阶段连续缺输入超过 250 步（约 4 秒）判 DNF，含重启和重新加载耗时。客户端同步写入并原子替换邀请后发送 Saved。仅在尚未收到 Saved、旧连接已关闭、轮换后 4 秒内且未 DNF 时，上一代可重领同一新凭证一次。该窗口仍需保密旧凭证，网络断开检测过慢或连续崩溃可能错过窗口。主机退出后所有邀请失效。
 
-同一客户端命令换用 watch.json 即可只读观战（一个独立凭证，席位号 0）。Start 和全量基准按序到达，末步 first + end − 1 与 go 决定阶段。随后输出各车快照、可靠事件和相同赛果。观战连接不进入输入或加载列表。
+同一客户端命令换用 watch.json 即可只读观战（一个独立凭证，席位号 0）。Start 和全量基准按序到达，末步 first + end − 1 与 go 决定阶段。随后输出各车快照、可靠事件和相同赛果。观战连接不进入输入或加载列表。观战者可见道具栏和效果，收不到驾驶输入历史、持键掩码、输入确认或预测指令。
+有效邀请可获取[具体规则差异](../../docs/multiplayer.zh-CN.md#比赛一致性校验)，校验不通过时凭证保持不变。
 
 每个邀请目录内 results.wal 独占追加完整赛果及 SHA-256，再追加提交标记，两次均同步落盘。重启后运行 `target/debug/direct-server --recover /tmp/kart-room/results.wal`，补齐内容完整的待提交记录并列出可重发的赛果。截断行或校验失败会报错，保留原文件供修复。恢复范围仅为结算，不恢复比赛进程或网络连接。
 
@@ -104,7 +105,7 @@ bash tools/verify-direct.sh --capacity
 
 使用开头的环境变量和同版本程序。直连清单中的 `first_finish_steps` 为 12,000，
 包含倒计时。该步过门处理后若没有首车，整局按 DNF 结算。已有首车时使用
-首车冲线后 600 步的完赛窗口。重开旧 WAL 时允许清单缺少该字段。
+首车冲线后 600 步的完赛窗口。缺少结构化清单的旧 WAL 请用写入时的版本恢复。
 
 ```sh
 cargo test --release --locked -p openkart-direct --lib -- room::native:: --include-ignored --test-threads=1
@@ -225,7 +226,7 @@ SDL 工具在有音频设备时播放过门、事件和结算提示音。要使�
 target/release/direct-server --verify /tmp/kart-room/race.okr "$OPENKART_TEST_P3563_DATA"
 ```
 
-第一行是余下 JSON 字节的 SHA-256。版本 1 保存局号、清单、规则、种子、箱位、
+第一行是余下 JSON 字节的 SHA-256。当前版本 2 保存局号、清单、规则、种子、箱位、
 按发车位排列的每步输入及缺包决定。验证器重新加载赛道并核对清单，逐步比较
 输入决定、车况、过门插值、接触、道具、名次、积分及 DNF 的摘要，最后核对赛果。
 读取上限 64 MiB。校验和检测损坏，无法证明文件来源。
@@ -234,7 +235,8 @@ target/release/direct-server --verify /tmp/kart-room/race.okr "$OPENKART_TEST_P3
 ## 隔离验收
 
 在具有本地 P3563 和 Python 3.11+ 依赖 `pygame-ce==2.5.6`、`numpy` 的 Linux 环境执行
-`bash tools/verify-direct.sh`。任务创建隔离的纪录目录，列出默认跳过项，再运行指定的真实资源测试。
+`bash tools/verify-direct.sh`。画面箱位测试还需要安装 [Linux 桌面构建依赖](../../docs/development.md#prerequisites)。
+任务创建隔离的纪录目录，列出默认跳过项，再运行指定的真实资源测试。
 默认 CI 只使用合成数据。独立进程测试覆盖新进程重演、截断和重算校验和后的篡改。
 `tests/desktop.py` 用 SDL 虚拟设备注入键盘操作。`tests/impaired.py` 在回环地址上双向转发
 实际 QUIC 流量，单向延迟为 RTT 一半加均匀 ±24 ms 抖动，每方向独立丢包。

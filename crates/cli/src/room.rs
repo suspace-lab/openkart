@@ -47,6 +47,9 @@ pub(super) fn attach(
 }
 
 impl RaceFeed for Connection {
+    fn manifest(&self) -> Option<&openkart_runtime::authority::Manifest> {
+        self.0.manifest()
+    }
     fn item_teams(&self) -> bool {
         self.0.item_teams()
     }

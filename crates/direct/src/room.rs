@@ -54,8 +54,13 @@ const POLICY: Policy = Policy {
     ahead: 20,
     hold_steps: 3,
 };
-const TICK: Duration = Duration::from_millis(16);
-const FINISH_WINDOW_STEPS: u32 = 600;
+const TICK: Duration = Duration::from_millis(openkart_race_host::TICK_MS as u64);
+const LIMITS: Limits = Limits {
+    loading_steps: 7500,
+    first_finish_steps: Some(12_000),
+    grace_steps: 250,
+    finish_steps: 600,
+};
 #[derive(Serialize, Deserialize)]
 struct Invite {
     race: u64,
@@ -207,16 +212,7 @@ fn configured(p: &mut PreparedRace, count: u8, race: RaceId, rules: &Rules) -> O
     if let Some(ids) = &rules.teams {
         roster = roster.with_teams(ids.clone())?;
     }
-    let mut a = p.authority(
-        roster,
-        POLICY,
-        Limits {
-            loading_steps: 7500,
-            first_finish_steps: Some(12_000),
-            grace_steps: 250,
-            finish_steps: FINISH_WINDOW_STEPS,
-        },
-    )?;
+    let mut a = p.authority(roster, POLICY, LIMITS)?;
     if rules.contact {
         a.enable_car_contact()?;
     }
@@ -225,6 +221,10 @@ fn configured(p: &mut PreparedRace, count: u8, race: RaceId, rules: &Rules) -> O
     }
     Ok(a)
 }
+fn recording_capacity() -> usize {
+    (LIMITS.first_finish_steps.expect("bounded direct race") + LIMITS.finish_steps) as usize
+}
+
 fn runtime() -> Outcome<tokio::runtime::Runtime> {
     Ok(tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -270,14 +270,14 @@ impl<'a> Broadcast<'a> {
     fn snapshot(
         &self,
         a: &Authority,
-        i: usize,
+        driver: Option<usize>,
         full: bool,
         include_world: bool,
     ) -> NetworkSnapshot {
         NetworkSnapshot::for_owner(
             a,
-            &self.seats[i],
-            i,
+            driver.map(|i| &self.seats[i]),
+            driver.unwrap_or(0),
             self.cursor,
             full,
             self.cars.clone(),
@@ -293,7 +293,7 @@ impl<'a> Broadcast<'a> {
         render: bool,
     ) -> Outcome<()> {
         let i = driver.unwrap_or(0);
-        let mut s = self.snapshot(a, i, true, render || requires_baselines(a.manifest()));
+        let mut s = self.snapshot(a, driver, true, render || requires_baselines(a.manifest()));
         if render {
             s.frames.extend_from_slice(a.frames());
             if !s.frames.iter().all(native::finite) {
@@ -308,9 +308,9 @@ impl<'a> Broadcast<'a> {
         Ok(())
     }
 
-    fn datagram(&self, l: &Link, a: &Authority, i: usize, race: RaceId) {
+    fn datagram(&self, l: &Link, a: &Authority, driver: Option<usize>, race: RaceId) {
         let budget = l.conn.max_datagram_size().unwrap_or(0).min(MTU);
-        if let Ok(bytes) = self.snapshot(a, i, false, false).fit(race, budget) {
+        if let Ok(bytes) = self.snapshot(a, driver, false, false).fit(race, budget) {
             l.datagram(bytes)
         }
     }
@@ -434,9 +434,7 @@ fn serve(
     .save(&Path::new(dir).join("watch.json"))?;
     // A first finish on the last permitted step still opens the full
     // finish window. Avoid moving every seat's history on the same tick.
-    let capacity = m.limits.first_finish_steps.map_or(0, |limit| {
-        limit as usize + m.limits.finish_steps as usize + 1
-    });
+    let capacity = recording_capacity();
     let mut watch: Option<Link> = None;
     for e in m.roster.entries() {
         let seat = e.slot + 1;
@@ -480,13 +478,24 @@ fn serve(
             let Ok((h, p)) = pending.try_recv() else {
                 break;
             };
-            if h.seat == 0 {
-                if h.loaded.check(&m).is_err() {
-                    continue;
-                }
-                let Ok(token) = viewer.reclaim(0, &h.token, false, closed(&watch)) else {
+            let admission = if h.seat == 0 {
+                viewer.admit(&h, false, closed(&watch), &m)
+            } else {
+                let i = usize::from(h.seat - 1);
+                let Some(ticket) = tickets.get_mut(i) else {
+                    p.reject(&transport::invalid_invitation());
                     continue;
                 };
+                ticket.admit(&h, a.is_dnf(seats[i].id)?, closed(&links[i]), &m)
+            };
+            let token = match admission {
+                Ok(token) => token,
+                Err(reason) => {
+                    p.reject(&reason.to_string());
+                    continue;
+                }
+            };
+            if h.seat == 0 {
                 render_watch = h.render_grid;
                 let l = p.start(race, Some(token));
                 if let Some((first, go)) = start {
@@ -501,19 +510,6 @@ fn serve(
                 continue;
             }
             let i = usize::from(h.seat - 1);
-            let Some(ticket) = tickets.get_mut(i) else {
-                continue;
-            };
-            if h.loaded.check(&m).is_err() {
-                eprintln!("manifest rejected");
-                continue;
-            }
-            let Ok(token) =
-                ticket.reclaim(h.seat, &h.token, a.is_dnf(seats[i].id)?, closed(&links[i]))
-            else {
-                eprintln!("ticket rejected");
-                continue;
-            };
             render[i] = h.render_grid;
             let link = p.start(race, Some(token));
             if let Some(old) = links[i].take() {
@@ -539,7 +535,7 @@ fn serve(
                     ticket.saved()
                 }
             }
-            let now = lobby.elapsed().as_millis() as u64 / 16;
+            let now = (lobby.elapsed().as_millis() / TICK.as_millis()) as u64;
             if a.loading_timeout(now)? {
                 return Err("loading timeout".into());
             }
@@ -649,7 +645,7 @@ fn serve(
                 if t == 0 || extended || render_watch {
                     update.baseline(l, &mut a, None, render_watch)?;
                 } else if periodic {
-                    update.datagram(l, &a, 0, race);
+                    update.datagram(l, &a, None, race);
                 }
             }
             for (i, l) in links.iter().enumerate() {
@@ -657,7 +653,7 @@ fn serve(
                 if extended || render[i] {
                     update.baseline(l, &mut a, Some(i), render[i])?;
                 } else if periodic && !a.is_dnf(seats[i].id)? {
-                    update.datagram(l, &a, i, race);
+                    update.datagram(l, &a, Some(i), race);
                 }
             }
         }
@@ -788,7 +784,11 @@ fn run_client(connection: native::Connection, mode: ClientMode) -> Outcome<()> {
     let (mut p, a) = prepare(&rules, &data, &track, invite.count, race)?;
     let manifest = a.manifest().clone();
     let m = &manifest;
-    let render_grid = matches!(mode, ClientMode::Native(_));
+    let published = match &mode {
+        ClientMode::Native(output) => Some(output.manifest.clone()),
+        _ => None,
+    };
+    let render_grid = published.is_some();
     let mut display = match mode {
         ClientMode::Automatic => None,
         ClientMode::Console { keyboard } => Some(Display::new(&p, a, keyboard)?),
@@ -816,6 +816,9 @@ fn run_client(connection: native::Connection, mode: ClientMode) -> Outcome<()> {
             connect.await
         }
     })?;
+    if let Some(published) = published {
+        let _ = published.set(m.clone());
+    }
     invite.token = token;
     invite.save(&file)?;
     l.send(Reliable::Saved);
@@ -910,7 +913,8 @@ fn run_client(connection: native::Connection, mode: ClientMode) -> Outcome<()> {
             clock = Some(Instant::now());
         }
         if let Some(at) = clock {
-            let target = latest + l.ahead() + (at.elapsed().as_millis() / 16).min(32) as u32;
+            let target =
+                latest + l.ahead() + (at.elapsed().as_millis() / TICK.as_millis()).min(32) as u32;
             while !waiting && !retired && pred.steps() < target {
                 let t = pred.steps();
                 let x = if t == 0 {
@@ -1187,6 +1191,32 @@ mod tests {
         spectator_room().map(drop)
     }
 
+    #[test]
+    #[ignore = "P3563"]
+    fn spectator_never_inherits_a_driver_input_stream() -> Outcome<()> {
+        let race = RaceId(42);
+        let a = build(&mut crate::m3::load()?, 2, race)?;
+        let mut seats = (1..=2)
+            .map(|i| Seat::new(&a.manifest().roster, ParticipantId(i), POLICY))
+            .collect::<Result<Vec<_>, _>>()?;
+        seats[0].held = 1;
+        seats[0].ack = 42;
+        seats[0].tape.push(Some(Controls(1, vec![1])));
+        let update = Broadcast::new(&a, &seats, 0, World::capture(&a));
+        for full in [false, true] {
+            let own = update.snapshot(&a, Some(0), full, false);
+            assert_eq!((own.owner, own.held, own.cars[0].2), (1, 1, 42));
+            assert_eq!(own.history, seats[0].tape);
+            for render in [false, true] {
+                let snapshot = update.snapshot(&a, None, full, render);
+                let public: NetworkSnapshot = decode(race, &encode(race, &snapshot)?)?;
+                assert_eq!((public.owner, public.held, public.cars[0].2), (0, 0, 0));
+                assert!(public.history.is_empty() && public.ahead.is_none());
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn spectator_room() -> Outcome<(u64, usize)> {
         let data = std::env::var("OPENKART_TEST_P3563_DATA")?;
         let dir = std::env::temp_dir().join(transport::fingerprint(&transport::random()?));
@@ -1240,7 +1270,8 @@ mod tests {
                     match m {
                         Reliable::Baseline(s) if i == 2 => {
                             assert_eq!(s.cars.len(), 2);
-                            assert_eq!(s.history.len(), s.end as usize);
+                            assert_eq!((s.owner, s.held), (0, 0));
+                            assert!(s.history.is_empty() && s.ahead.is_none());
                             baseline = true;
                         }
                         Reliable::Result(r) => results[i] = Some(r),
@@ -1251,6 +1282,8 @@ mod tests {
                     let s: NetworkSnapshot = decode(race, &b)?;
                     assert!(s.cars.iter().all(|c| c.2 == 0));
                     if i == 2 && baseline {
+                        assert_eq!((s.owner, s.held), (0, 0));
+                        assert!(s.history.is_empty() && s.ahead.is_none());
                         let t = s.end + 5;
                         link.datagram(encode(
                             race,
