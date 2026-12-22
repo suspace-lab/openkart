@@ -403,7 +403,7 @@ impl ItemMedia {
             })
             .nth(index)?;
         let target = || row.ground.unwrap_or(self.poses[row.target]);
-        let parent = match v.attach {
+        let mut parent = match v.attach {
             Attach::Target | Attach::Screen | Attach::Alert | Attach::Lucci => target(),
             Attach::Owner => self.poses[row.owner],
             Attach::Projectile => row.flight.unwrap_or(self.poses[row.owner]),
@@ -414,6 +414,17 @@ impl ItemMedia {
             Attach::Ground => matrix(row.from),
             Attach::Beam => magnet_pose(self.poses[row.owner], target()),
         };
+        // Only the local driver's super magnet impact uses a smaller model.
+        // Scale the basis in place, leaving the attachment position unchanged.
+        if row.item == Item::SuperMagnet
+            && row.phase == "hit"
+            && !self.spectator
+            && row.target == self.focus
+        {
+            for axis in &mut parent[..12] {
+                *axis *= f64::from(0.65_f32);
+            }
+        }
         Some((
             place_world_matrix(parent),
             Some(if v.attach == Attach::Alert {
@@ -594,6 +605,54 @@ fn water_repaint_follows_caster_across_overlapping_throws() -> Result<(), String
                 assert!(m.placement(&red, 0, 200).is_none());
                 assert!(m.placement(key, 1, 200).is_some());
             }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn super_magnet_scales_only_the_local_impact() -> Result<(), String> {
+    let dir = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    let mut c = Client::open_with_region(dir.as_ref(), Region::Cn)?;
+    let mut m = RaceItems::field_for_grid(
+        &mut c,
+        "village_R01",
+        vec![799, 1432],
+        &[[0.; 3]],
+        false,
+        Purpose::Display,
+    )?
+    .media;
+    let pose = matrix([11., 3., 7.]);
+    m.poses = vec![identity_mat4(), pose];
+    for phase in ["set", "hit", "disappear"] {
+        let key = format!("superMagnet-{phase}");
+        assert!(c.find_exact(&m.models[&key])?.is_some());
+        m.view.active = vec![game::Visible {
+            cast: 1,
+            owner: 0,
+            target: 1,
+            item: Item::SuperMagnet,
+            phase: phase.into(),
+            at: 100,
+            until: 1100,
+            flight: None,
+            ground: None,
+            from: [0.; 3],
+        }];
+        for (focus, spectator) in [(0, false), (1, false), (1, true), (1, false)] {
+            m.focus = focus;
+            m.spectator = spectator;
+            let scale = if phase == "hit" && focus == 1 && !spectator {
+                0.65_f32 as f64
+            } else {
+                1.
+            };
+            let (placed, start) = m.placement(&key, 0, 500).unwrap();
+            assert_eq!(start, Some(100));
+            assert_eq!(&placed[12..15], &[11., 3., 7.]);
+            assert_eq!([placed[0], -placed[6], placed[9]], [scale; 3]);
         }
     }
     Ok(())
