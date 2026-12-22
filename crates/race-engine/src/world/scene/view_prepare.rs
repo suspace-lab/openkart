@@ -36,7 +36,7 @@ impl PreparedKart {
 }
 
 /// Prepare kart presentation with a world/animation clock and the accepted
-/// effective simulation clock used only for reset visibility.
+/// effective simulation clock used by reset visibility and item placements.
 fn prepare_kart(
     world: &mut World,
     view: u32,
@@ -292,6 +292,7 @@ fn prepare_kart(
         let model = get_model_mut(world, view).unwrap();
         model.instance.race_enabled = true;
         model.instance.race_paused = p.paused;
+        model.instance.simulation_time = Some(simulation_time);
         model.instance.race_sampled = false;
         model.instance.race_pose_revision = p.rider.pose_revision;
         model.instance.race_head_effect = packet[14] != 0.;
@@ -776,6 +777,10 @@ mod tests {
     }
 
     fn driver_view() -> (World, u32, u32, u32) {
+        driver_view_with_sources(|_, _| {})
+    }
+
+    fn driver_view_with_sources(load: impl FnOnce(&mut World, u32)) -> (World, u32, u32, u32) {
         let session = 1;
         let mut world = World::new();
         world.insert_resource(crate::simulation::Owner {
@@ -803,6 +808,7 @@ mod tests {
         .unwrap();
         let view = views::create_view(&mut world).unwrap();
         crate::world_scene::create(&mut world, view, session, false).unwrap();
+        load(&mut world, view);
         crate::world_scene::append_actor(
             &mut world,
             view,
@@ -810,6 +816,51 @@ mod tests {
         )
         .unwrap();
         (world, session, race, view)
+    }
+
+    #[test]
+    fn desktop_item_playback_uses_the_simulation_epoch_and_leaves_world_sources_alone() {
+        use openkart_simulation::race_driver::ScenePlacement;
+        let mut scenes = vec![];
+        let (mut world, _, _, view) = driver_view_with_sources(|world, view| {
+            let data = crate::world_scene::classic_camera_tests::bytes(false, true);
+            let asset = crate::asset_resources::ResourceAsset::new("track", &data).unwrap();
+            let mut parent = ident().to_vec();
+            parent.push(0.);
+            for _ in 0..2 {
+                scenes.push(raw_source(world, view, &asset, &parent, &[]).unwrap());
+            }
+        });
+        let start = 12_000;
+        command(&mut world, view, 0, 2000, 0.).unwrap();
+        for (age, expected) in [(0, 10.), (75, 42.), (100, 42.)] {
+            apply_scene_placements(
+                &mut world,
+                view,
+                &[ScenePlacement {
+                    scene: scenes[0],
+                    parent: ident(),
+                    restart_at: Some(start),
+                    visible: true,
+                }],
+            )
+            .unwrap();
+            native_prepare_with_simulation_time(
+                &mut world,
+                view,
+                2000 + age,
+                start + age,
+                &[800., 600., 250., 1., 0., 0.],
+            )
+            .unwrap();
+            for &scene in &scenes {
+                assert_eq!(
+                    core::scenes::matrix(&world, scene, 0).unwrap()[12],
+                    expected
+                );
+            }
+        }
+        core::in_world(&mut world, core::reset);
     }
 
     #[test]

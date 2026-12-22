@@ -858,7 +858,7 @@ impl RaceHud {
             }
             let item = input.slots.get(index).copied().unwrap_or(-1.0);
             let disabled = input.slot_disabled.get(index).copied().unwrap_or(false);
-            let icon = if self.style == HudStyle::Modern && disabled && item > 0. {
+            let icon = if self.style == HudStyle::Modern && disabled && matches!(item, 6. | 14.) {
                 SlotIcon::Item(if blink { 14 } else { 6 })
             } else {
                 slot_icon_asset(item, disabled, blink)
@@ -1073,6 +1073,31 @@ mod tests {
         assert_eq!(nodes.for_icon(SlotIcon::Item(-31)), Some(302));
         assert!(nodes.all().contains(&Some(301)));
         assert!(nodes.all().contains(&Some(302)));
+    }
+
+    #[test]
+    fn locked_modern_slots_keep_the_item_face_instead_of_showing_nitro() {
+        let (pack, mut overlay) = nodes();
+        overlay.slot_icons[0].extra_items =
+            BTreeMap::from([(0, 301), (i32::MIN, 302), (24, 303), (-24, 304)]);
+        let mut hud = RaceHud::new(HudStyle::Modern, pack, overlay, Vec::new());
+        let layout = DisplayLayout::from_metrics([800, 600], 1., [800., 600.], true);
+        for (id, face, disabled_face) in [(0., 301, 302), (24., 303, 304)] {
+            let mut input = HudInput {
+                slots: [id, -1., -1.],
+                slot_count: 1,
+                time_ms: 10_000.,
+                ..Default::default()
+            };
+            let plan = hud.plan(&input, &layout).unwrap();
+            assert_eq!(find(&plan, face, AttributeKind::Visible), Some("true"));
+            input.slot_disabled[0] = true;
+            let plan = hud.plan(&input, &layout).unwrap();
+            assert_eq!(
+                find(&plan, disabled_face, AttributeKind::Visible),
+                Some("true")
+            );
+        }
     }
 
     #[test]

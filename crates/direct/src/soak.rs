@@ -86,6 +86,7 @@ fn m5_dynamic_capacity() -> Outcome<()> {
             seed: 683,
             boxes: vec![[539.3, 30.2, -638.59]],
         }),
+        ..Rules::default()
     };
     capacity("desert_I01", true, rules)
 }

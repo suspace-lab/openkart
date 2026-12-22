@@ -57,6 +57,7 @@ impl crate::PreparedRace {
 pub struct Record {
     pub operation: Operation,
     pub story_use: bool,
+    pub story_held: u8,
     // Binary replies include lifecycle, input state, actions, route, pose and effects.
     pub(super) reply: Vec<f64>,
     velocity: Option<[f64; 3]>,
@@ -103,6 +104,7 @@ impl Journal {
         operation: Operation,
         reply: Vec<f64>,
         story_use: bool,
+        story_held: u8,
     ) {
         match &operation {
             Operation::Drive(input) => {
@@ -126,6 +128,7 @@ impl Journal {
         self.log.records.push(Record {
             operation,
             story_use,
+            story_held,
             reply,
             velocity: None,
         });
@@ -215,6 +218,7 @@ impl<E: RaceEngine> NativeSession<E> {
                 Operation::Control(ControlFrame::decode(packet)?),
                 reply,
                 self.story_use,
+                self.story_held,
             );
         }
         Ok(())
@@ -244,6 +248,7 @@ impl InputLog {
             let step = session.journal.as_ref().unwrap().step;
             let at = |field: &str| format!("step {step} vehicle {} field {field}", vehicle.0);
             session.story_use = expected.story_use;
+            session.story_held = expected.story_held;
             match &expected.operation {
                 Operation::Drive(input) => session.advance_frozen(input).map(|_| ()),
                 Operation::Control(control) => match control.kind {

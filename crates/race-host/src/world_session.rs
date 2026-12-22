@@ -35,6 +35,8 @@ pub enum WorldRecord {
 pub struct WorldSession {
     items: Option<items::ItemState>,
     boxes: Vec<[f64; 3]>,
+    item_source: items::Source,
+    item_field: Option<Box<items::Field>>,
     grid: StaticGrid,
     inputs: InputQueue,
     header: Header,
@@ -114,6 +116,22 @@ impl PreparedRace {
         Ok(WorldSession {
             items: None,
             boxes: vec![],
+            item_field: None,
+            item_source: items::Source {
+                rider: crate::story::items::Rider::selected(
+                    self.0.competition.record_metadata(),
+                    self.0.visuals.as_ref().ok_or("Missing race assets")?,
+                ),
+                path: self.0.pack.directory.clone(),
+                region: self.0.pack.region,
+                track: self.0.ids[0].clone(),
+                kart: self.0.ids[1].clone(),
+                config: serde_json::json!({
+                    "itemBoostMs":session.scenario_config["itemBoostMs"],
+                    "animalBoostMs":session.scenario_config["animalBoostMs"],
+                    "itemSlots":session.scenario_config["itemSlots"]
+                }),
+            },
             grid,
             inputs: InputQueue::new(roster, policy),
             header,
@@ -134,7 +152,7 @@ impl WorldSession {
             let index = self
                 .header
                 .simulation
-                .find("+items-v1-")
+                .find("+items-v2-")
                 .unwrap_or(self.header.simulation.len());
             self.header.simulation.insert_str(index, "+car-contact-v2");
         }
@@ -238,21 +256,63 @@ impl WorldSession {
         let batch = self.inputs.freeze_batch(inputs)?;
         let active = select(&self.inputs);
         self.failed = true;
-        self.grid.advance_interactions(
-            batch.iter().map(StepInput::frame),
+        let mut destinations = [None; 8];
+        if let Some(state) = &self.items {
+            for (i, c) in state.cars.iter().enumerate() {
+                if !items::pressed(&batch[i]) {
+                    continue;
+                }
+                let leader = self
+                    .grid
+                    .frames()
+                    .iter()
+                    .enumerate()
+                    .filter(|(j, f)| active[*j] && f.finish_ms.is_none())
+                    .max_by(|(j, a), (k, b)| {
+                        a.continuous_distance
+                            .total_cmp(&b.continuous_distance)
+                            .then(k.cmp(j))
+                    })
+                    .map_or(i, |(j, _)| j);
+                if let Some((owner, ahead)) = c.slot.and_then(|item| item.destination(i, leader)) {
+                    destinations[i] =
+                        self.grid.sample_ahead(owner, [ahead])?[0].map(|[x, y, z]| [x, -z, y]);
+                }
+            }
+        }
+        // Keep the original inputs for replay. Once bound to items the
+        // press must not also consume a speed-race boost in the driver.
+        let driving = self.items.as_ref().map(|_| {
+            batch
+                .iter()
+                .map(|input| {
+                    let mut f = input.frame().clone();
+                    f.edges
+                        .retain(|e| !crate::action::uses_item(e.action as u32));
+                    f
+                })
+                .collect::<Vec<_>>()
+        });
+        self.grid.advance_item_interactions(
+            batch
+                .iter()
+                .enumerate()
+                .map(|(i, input)| driving.as_ref().map_or(input.frame(), |frames| &frames[i])),
             active,
-            |frames, eligible, offset| {
+            |frames, eligible, offset, stunned| {
                 let Some(items) = &mut self.items else {
-                    return [false; 8];
+                    return Vec::new();
                 };
                 let end = deadline || (zero_window && frames.iter().any(|f| f.finish_ms.is_some()));
                 items.advance(
-                    &self.boxes,
+                    self.item_field.as_ref().unwrap(),
                     self.inputs.roster(),
                     &batch,
                     frames,
                     if end { [false; 8] } else { eligible },
                     offset,
+                    stunned,
+                    destinations,
                 )
             },
         )?;

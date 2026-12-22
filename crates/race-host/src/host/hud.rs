@@ -99,6 +99,7 @@ struct UiHud {
     classic_rank_digit: Option<[f64; 4]>,
     classic_rank_group: Option<u32>,
     classic_rank_offset: f64,
+    scan_rows: Vec<ui::ScanRow>,
     rank_board: Option<openkart_race_hud::rank::Board>,
     rank_layout: openkart_race_hud::rank::BoardLayout,
     logical_size: [f64; 2],
@@ -162,6 +163,7 @@ pub struct HudRenderer {
 pub(crate) struct ParticipantProgress {
     pub(crate) receipt: Option<[Option<u8>; 8]>,
     primary_slot: usize,
+    pub(crate) scanned: Vec<Vec<f64>>,
     rows: Vec<ProgressRow>,
     markers: Vec<MarkerPose>,
 }
@@ -178,6 +180,7 @@ impl ParticipantProgress {
         Self {
             receipt: None,
             primary_slot,
+            scanned: vec![],
             rows: Vec::with_capacity(count),
             markers: Vec::new(),
         }

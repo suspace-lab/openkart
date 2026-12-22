@@ -245,7 +245,9 @@ pub(super) fn after_actors(
             {
                 model.instance.sources[row.source].visible &= start.is_some();
                 let previous = model.instance.sources[row.source].placement_started_at;
-                if let Some(time) = start.filter(|time| Some(*time) != previous) {
+                if let Some(time) =
+                    start.filter(|time| Some(PlacementStart::Animation(*time)) != previous)
+                {
                     restart_source_columns(
                         &model.instance.sources,
                         &mut model.instance.geometries,
@@ -258,7 +260,8 @@ pub(super) fn after_actors(
                         time,
                     )?;
                 }
-                model.instance.sources[row.source].placement_started_at = start;
+                model.instance.sources[row.source].placement_started_at =
+                    start.map(PlacementStart::Animation);
             }
         }
     }
@@ -410,6 +413,7 @@ mod typed_tests {
             sample_hidden: false,
             sample_hidden_callbacks: false,
             placement_started_at: None,
+            item_camera: None,
             frozen_publication: false,
             graphics_auto: true,
             parent: ident(),

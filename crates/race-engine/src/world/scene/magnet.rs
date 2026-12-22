@@ -229,6 +229,7 @@ mod typed_tests {
             sample_hidden: false,
             sample_hidden_callbacks: false,
             placement_started_at: None,
+            item_camera: None,
             frozen_publication: false,
             graphics_auto: true,
             parent: ident(),

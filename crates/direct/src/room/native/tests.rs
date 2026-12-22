@@ -1,6 +1,131 @@
 use super::*;
 
 #[test]
+fn shared_rider_defaults_and_recording_round_trip() -> Outcome<()> {
+    for spec in ["{}", r#"{"rider":{}}"#, r#"{"rider":{"balloonId":1}}"#] {
+        let rules: Rules = serde_json::from_str(spec)?;
+        assert_eq!((rules.kart(), rules.character()), (KART, CHARACTER));
+    }
+    let rules: Rules = serde_json::from_str(
+        r#"{"rider":{"kart":"waveX","character":"brodi","headBandId":55,"balloonId":1}}"#,
+    )?;
+    let restored: Rules = serde_json::from_slice(&serde_json::to_vec(&rules)?)?;
+    assert_eq!((restored.kart(), restored.character()), ("waveX", "brodi"));
+    let equipment = restored.equipment().unwrap();
+    assert_eq!(equipment.head_band_id, Some(EquipmentItem::Id(55)));
+    assert_eq!(equipment.balloon_id, Some(EquipmentItem::Id(1)));
+    assert!(serde_json::from_str::<Rules>(r#"{"rider":{"profile":"player.json"}}"#).is_err());
+    assert!(serde_json::from_str::<Rules>(r#"{"rider":{"headBandId":65536}}"#).is_err());
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn shared_rider_changes_authoritative_pickup_and_admission() -> Outcome<()> {
+    let data = std::env::var("OPENKART_TEST_P3563_DATA")?;
+    let race = RaceId(39);
+    let start = |rules: &Rules| prepare(rules, &data, "desert_I01", 2, race).map(|(_, grid)| grid);
+    let mut custom: Rules = serde_json::from_str(
+        r#"{"rider":{"kart":"waveX","character":"brodi","headBandId":55,"balloonId":1}}"#,
+    )?;
+    let mut grid = start(&custom)?;
+    let mut stock = start(&Rules::default())?;
+    let agreement = Agreement::from(grid.manifest());
+    assert!(agreement.check(stock.manifest()).is_err());
+    custom.rider.as_mut().unwrap().balloon_id = None;
+    assert!(agreement.check(start(&custom)?.manifest()).is_err());
+    // The same first draw under the second grid slot exercises CN kart 1184's
+    // guaranteed waterBomb -> snowBomb conversion, without client cosmetics.
+    for (g, expected) in [(&mut stock, Prize::WaterBomb), (&mut grid, Prize::SnowBomb)] {
+        // Frames are empty until the first step. Place this box at the
+        // second desert_I01 grid marker before publishing the agreement.
+        let pos = [537.298, 30.199, -638.592];
+        g.enable_items(938, vec![pos])?;
+        let m = g.manifest().clone();
+        g.begin_loading(0)?;
+        for car in m.roster.entries() {
+            g.loaded(0, race, car.participant, &m)?;
+        }
+        for t in 1..=220 {
+            g.advance(race, t, &[])?;
+        }
+        assert_eq!(g.items().unwrap().cars[1].slot, Some(expected));
+    }
+    Ok(())
+}
+
+#[test]
+fn omitted_box_list_uses_course_markers_and_keeps_item_play_enabled() -> Outcome<()> {
+    for spec in [
+        r#"{"items":{"seed":8}}"#,
+        r#"{"items":{"seed":8,"boxes":[]}}"#,
+    ] {
+        let rules: Rules = serde_json::from_str(spec)?;
+        assert!(rules.items.unwrap().boxes.is_empty());
+    }
+    assert!(serde_json::from_str::<Rules>("{}")?.items.is_none());
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn item_room_transfers_authoritative_view_with_track_markers() -> Outcome<()> {
+    let race = RaceId(38);
+    let rules: Rules = serde_json::from_str(r#"{"items":{"seed":1}}"#)?;
+    let (_p, mut grid) = prepare(
+        &rules,
+        &std::env::var("OPENKART_TEST_P3563_DATA")?,
+        "desert_I01",
+        2,
+        race,
+    )?;
+    let m = grid.manifest().clone();
+    assert!(requires_baselines(&m));
+    assert!(m.simulation.contains("+items-v2-"));
+    let count = grid.items().unwrap().ready.len();
+    assert!(count > 0);
+    let mut old = Agreement::from(&m);
+    old.simulation = old.simulation.replace("+items-v2-", "+items-v1-");
+    assert!(old.check(&m).is_err());
+    grid.begin_loading(0)?;
+    let mut seats = vec![];
+    for car in m.roster.entries() {
+        grid.loaded(0, race, car.participant, &m)?;
+        seats.push(Seat::new(&m.roster, car.participant, POLICY)?);
+    }
+    grid.advance(race, 1, &[])?;
+    let mut baseline = NetworkSnapshot::capture(&grid, &seats, 1, 0, true);
+    baseline.frames = grid.frames().to_vec();
+    let bytes = encode(race, &Reliable::Baseline(Box::new(baseline)))?;
+    let Reliable::Baseline(mut snap) = decode::<Reliable>(race, &bytes)? else {
+        panic!("expected item world");
+    };
+    let (tx, rx) = watch::channel(None);
+    let mut sink = FrameSink::new(tx, 2, Some(count));
+    sink.baseline(&snap, 2)?;
+    sink.flush()?;
+    let published = rx.borrow();
+    let frame = published.as_ref().unwrap().as_ref().unwrap();
+    assert_eq!(
+        frame.status.item_view,
+        Some(grid.items().unwrap().presentation())
+    );
+    drop(published);
+    snap.world
+        .as_mut()
+        .unwrap()
+        .items
+        .as_mut()
+        .unwrap()
+        .ready
+        .clear();
+    assert!(sink.baseline(&snap, 2).is_err());
+    snap.world.as_mut().unwrap().items = None;
+    assert!(sink.baseline(&snap, 2).is_err());
+    Ok(())
+}
+
+#[test]
 fn reject_invalid_camera_inputs() {
     let mut frame = RolloutFrame {
         camera_mode: 2,
@@ -17,7 +142,7 @@ fn reject_invalid_camera_inputs() {
 #[test]
 fn presentation_keeps_only_the_latest_frame_but_never_a_predicted_result() -> Outcome<()> {
     let (tx, rx) = watch::channel(None);
-    let mut sink = FrameSink::new(tx, 2);
+    let mut sink = FrameSink::new(tx, 2, None);
     let frame = RolloutFrame {
         phase: 2,
         time_ms: 80.,
@@ -101,9 +226,10 @@ fn native_client_and_automatic_driver_agree_through_team_settlement() -> Outcome
             contact: true,
             teams: Some(vec![1, 2]),
             items: Some(ItemRules {
-                seed: 683,
+                seed: 1459, // A water fly when chasing the leader.
                 boxes: vec![[535.3, 30.2, -638.59]],
             }),
+            ..Rules::default()
         }),
     )
 }
@@ -151,6 +277,13 @@ fn check_room(track: &'static str, rules: Option<Rules>) -> Outcome<()> {
             rules.as_ref().map(|_| path.as_path()),
         )?;
         assert_eq!(client.count(), 2);
+        assert_eq!(
+            client.item_boxes(),
+            rules
+                .as_ref()
+                .and_then(|r| r.items.as_ref())
+                .map(|i| i.boxes.as_slice())
+        );
         client.start()?;
         assert!(client.start().is_err());
         Ok(client)
@@ -192,11 +325,53 @@ fn check_room(track: &'static str, rules: Option<Rules>) -> Outcome<()> {
             rules,
         )?;
         let bot = std::thread::spawn(move || run_client(connection, ClientMode::Automatic));
+        // The automatic driver has pulled ahead. Send a short tap through
+        // the real input channel and inspect the presentation delivered to
+        // the desktop, including snapshots that skipped the launch itself.
+        let tap = |one: &mut NativeClient| -> Outcome<()> {
+            one.drive(
+                Action {
+                    swap: true,
+                    ..Default::default()
+                }
+                .mask(),
+            )?;
+            one.drive(0)?;
+            Ok(())
+        };
+        let mut start = wait(&mut one, 270)?;
+        // At the grid tie the stalled driver may have taken the leading
+        // place's EMP. Use it, then take the respawning box in last place.
+        if start.status.item == Some(Prize::Emp) {
+            tap(&mut one)?;
+            start = wait(&mut one, 350)?;
+        }
+        assert_eq!(start.status.item, Some(Prize::WaterFly));
+        tap(&mut one)?;
+        let mut observed = (false, false, false);
+        let mut step = start.step;
+        while step < start.step + 250 && !observed.2 {
+            let frame = wait(&mut one, step + 1)?;
+            step = frame.step;
+            let view = serde_json::to_value(frame.status.item_view.as_ref().unwrap())?;
+            for row in view["active"].as_array().unwrap() {
+                if row["item"] == "WaterFly" && row["target"] == 1 {
+                    observed.0 |= row["phase"] == "use" && row["flight"].is_array();
+                    observed.2 |= row["phase"] == "hit" && row["ground"].is_array();
+                }
+            }
+            observed.1 |= view["cues"].as_array().unwrap().iter().any(|cue| {
+                cue["item"] == "WaterFly" && cue["phase"] == "warn" && cue["target"] == 1
+            });
+        }
+        assert_eq!(observed, (true, true, true), "flight, warning, impact");
         let final_frame = wait(&mut one, u32::MAX)?;
         let watched = wait(&mut spectator, u32::MAX)?;
         assert_eq!(final_frame.frames, watched.frames);
         assert_eq!(final_frame.receipt, watched.receipt);
         assert_eq!(final_frame.status.team, Some(1));
+        assert!(final_frame.status.item_view.is_some());
+        assert_eq!(final_frame.status.item_view, watched.status.item_view);
         assert_eq!(watched.status.scores, final_frame.status.scores);
         let result = final_frame.receipt.unwrap();
         assert_eq!(
@@ -264,7 +439,7 @@ fn check_room(track: &'static str, rules: Option<Rules>) -> Outcome<()> {
 fn straight_line_never_rewinds_at_any_baseline_phase() -> Outcome<()> {
     for delay in 0..16 {
         let (tx, rx) = watch::channel(None);
-        let mut sink = FrameSink::new(tx, 2);
+        let mut sink = FrameSink::new(tx, 2, None);
         let mut driver = FollowDriver::default();
         let car = |step: u32| RolloutFrame {
             phase: 2,

@@ -195,6 +195,19 @@ impl PreparedRace {
         options: RaceOptions,
         region: Region,
     ) -> Result<Self, String> {
+        Self::load_with_equipment(directory, track, kart, character, options, region, None)
+    }
+
+    /// All members of a prepared grid share the selected vehicle and rider.
+    pub fn load_with_equipment(
+        directory: &Path,
+        track: &str,
+        kart: &str,
+        character: &str,
+        options: RaceOptions,
+        region: Region,
+        equipment: Option<RaceEquipmentSelection>,
+    ) -> Result<Self, String> {
         if options.ghost != GhostMode::Off {
             return Err("training requires ghost mode off".into());
         }
@@ -210,7 +223,7 @@ impl PreparedRace {
             kart,
             character,
             options,
-            None,
+            equipment,
             None,
             &mut |_| {},
             true,
@@ -466,10 +479,13 @@ impl Race {
             self.ghost_playback = Some(ghost);
         }
         if let Some(items) = &mut mission.items {
-            items.balloon = self
-                .visuals
-                .as_ref()
-                .and_then(|v| v.decorations.iter().find_map(|d| d.balloon_gear));
+            items.equip(
+                story::items::Rider::selected(
+                    self.competition.record_metadata(),
+                    self.visuals.as_ref().ok_or("no track")?,
+                ),
+                1,
+            );
             if Some(items.karts[0]) != self.effective_kart_item_id() {
                 return Err("story kart mismatch".into());
             }
@@ -705,7 +721,7 @@ impl Race {
         progress(crate::loading_text::get("opening_race_pack"));
         let reuse = training || pack.prepared.is_some();
         let mut client = pack.take_client()?;
-        if training {
+        if training && equipment.is_none() {
             client.select_training_kart(kart_id);
         }
         if kart_id != kart && !client.is_p2626() {

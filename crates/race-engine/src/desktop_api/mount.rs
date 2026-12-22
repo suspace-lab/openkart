@@ -564,6 +564,49 @@ impl BevyRenderer {
         linked: Option<&DriverLinkedCharacter<'_>>,
         decorations: &[DriverDecoration],
     ) -> Result<(u32, std::collections::BTreeMap<u16, u32>, u32), RuntimeError> {
+        self.map_equipped_race_grid(
+            view,
+            kart,
+            character,
+            clips,
+            motions,
+            textures,
+            options,
+            animation,
+            pets,
+            flying,
+            linked,
+            decorations,
+            None,
+        )
+        .map(|(actor, nodes, root, _)| (actor, nodes, root))
+    }
+
+    /// A field can share an outfit, but each rider needs its own balloon
+    /// motion and socket state. Prepare every attachment before the first
+    /// actor seals the view, then bind all sockets in one operation.
+    pub fn map_equipped_race_grid(
+        &mut self,
+        view: u32,
+        kart: &resources::ResourceAsset,
+        character: &resources::ResourceAsset,
+        clips: &[&resources::ResourceAsset],
+        motions: &[[i32; 5]],
+        textures: [u32; 4],
+        options: &DriverActorOptions,
+        animation: Option<(
+            &crate::race_vehicle::KartAnimationPlan,
+            &[resources::ResourceAsset],
+        )>,
+        pets: Option<&DriverPets<'_>>,
+        flying: Option<&[DriverPetModel<'_>; 2]>,
+        linked: Option<&DriverLinkedCharacter<'_>>,
+        decorations: &[DriverDecoration],
+        rivals: Option<(usize, &DriverActorOptions, &[DriverDecoration])>,
+    ) -> Result<(u32, std::collections::BTreeMap<u16, u32>, u32, Vec<u32>), RuntimeError> {
+        if rivals.is_some_and(|(count, _, _)| count > 7) {
+            return Err(RuntimeError::message("Too many equipped race opponents"));
+        }
         let driver = self.prepare_driver(
             view,
             kart,
@@ -578,10 +621,33 @@ impl BevyRenderer {
             linked,
             decorations,
         )?;
+        let mut opponents = Vec::new();
+        if let Some((count, peer_options, equipment)) = rivals {
+            for _ in 0..count {
+                opponents.push(self.prepare_driver(
+                    view,
+                    kart,
+                    character,
+                    clips,
+                    motions,
+                    textures,
+                    peer_options,
+                    None,
+                    None,
+                    None,
+                    None,
+                    equipment,
+                )?);
+            }
+        }
         let mut rows = vec![u32::MAX];
-        let result = self.install_driver(view, driver, &mut rows)?;
+        let (actor, nodes, root) = self.install_driver(view, driver, &mut rows)?;
+        let mut actors = Vec::with_capacity(opponents.len());
+        for peer in opponents {
+            actors.push(self.install_driver(view, peer, &mut rows)?.0);
+        }
         self.bind_driver_sockets(view, &rows)?;
-        Ok(result)
+        Ok((actor, nodes, root, actors))
     }
 
     fn prepare_driver(

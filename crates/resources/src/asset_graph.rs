@@ -1040,6 +1040,22 @@ pub(crate) fn scene_node_pose(node: &Value) -> crate::Result<Option<[CameraNumbe
 }
 
 impl CameraOptics {
+    /// Static orthographic lens as [horizontal field of view, near, far].
+    /// Reject unsupported or animated optics before attaching a panel camera.
+    pub fn orthographic_lens(&self) -> Option<[f64; 3]> {
+        let Self {
+            projection_mode: Some(1),
+            field_of_view_degrees: Some(CameraNumber::Number(fov)),
+            near_clip: Some(CameraNumber::Number(near)),
+            far_clip: Some(CameraNumber::Number(far)),
+            animated_optics: false,
+        } = self
+        else {
+            return None;
+        };
+        (*fov > 0. && *fov < 180. && *near > 0. && *far > *near).then_some([*fov, *near, *far])
+    }
+
     pub(crate) fn from_track_node(node: &TrackNode) -> Self {
         let Some(camera) = node.camera() else {
             return Self::default();

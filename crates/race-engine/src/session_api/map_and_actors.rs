@@ -233,6 +233,18 @@ impl BevyRenderer {
     ) -> Result<u32, RuntimeError> {
         world_scene::raw_source(&mut *self.main_world()?, view, asset, parent, bindings)
     }
+    /// Admit a race item, including its optional authored screen-space camera.
+    /// Visibility and restart timestamps are supplied by the item placements.
+    pub fn map_item_source(
+        &mut self,
+        view: u32,
+        asset: &asset_resources::ResourceAsset,
+        parent: &[f64],
+        bindings: &[f64],
+    ) -> Result<u32, RuntimeError> {
+        world_scene::asset::item_source(&mut *self.main_world()?, view, asset, parent, bindings)
+    }
+
     /// Late scene admission keeps authored callbacks in the resident bank and
     /// actor draw identities in the same globally sorted race view.
     pub fn map_live_source(
@@ -454,7 +466,7 @@ impl BevyRenderer {
         )
     }
     /// Prepare a view whose world/animation clock differs from the accepted
-    /// effective simulation clock used for reset visibility.
+    /// effective simulation clock used for reset visibility and item placements.
     pub fn map_native_view_prepare_with_simulation_time(
         &mut self,
         view: u32,
@@ -469,6 +481,26 @@ impl BevyRenderer {
             simulation_time,
             viewport,
         )
+    }
+    /// Same single view preparation as the simulation-time path, exposing
+    /// its actual camera for the item reticle only while the driver is aiming.
+    pub fn map_native_item_prepare(
+        &mut self,
+        view: u32,
+        time: u32,
+        simulation_time: u32,
+        viewport: &[f64],
+    ) -> Result<([f64; 16], [f64; 16]), RuntimeError> {
+        let packet = world_scene::view_prepare::native_prepare_with_simulation_time(
+            &mut *self.main_world()?,
+            view,
+            time,
+            simulation_time,
+            viewport,
+        )?;
+        let camera =
+            crate::view_frame::ViewCamera::decode(&packet[..53]).map_err(RuntimeError::from)?;
+        Ok((camera.view, camera.projection))
     }
     pub fn map_race_camera_restore(
         &mut self,

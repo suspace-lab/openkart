@@ -862,6 +862,27 @@ impl Desktop {
         #[cfg(feature = "perf-timing")]
         let _timing = crate::perf_timing::Span::start("actors");
         let (world, bank) = EncodedBank::decode_during(encoded, || {
+            let race = self.race.as_mut().unwrap();
+            if let Some(feed) = &mut race.feed {
+                if let Some(boxes) = &feed.boxes {
+                    let mut items = crate::story::items::RaceItems::field(
+                        client,
+                        &race.ids[0],
+                        &race.ids[1],
+                        feed.count,
+                        boxes,
+                    )?;
+                    items.equip(
+                        crate::story::items::Rider::selected(
+                            race.competition.record_metadata(),
+                            &visuals,
+                        ),
+                        feed.count,
+                    );
+                    items.focus = primary_slot;
+                    feed.items = Some(items);
+                }
+            }
             WorldScene::load(
                 renderer,
                 client,
@@ -871,7 +892,8 @@ impl Desktop {
                 self.screenshot.is_some(),
                 ghost_playback,
                 (extra.len(), primary_slot),
-                self.race.as_ref().and_then(|r| r.story.as_ref()),
+                race.story.as_ref(),
+                race.feed.as_ref().and_then(|f| f.items.as_ref()),
                 &track_textures,
             )
         })?;
@@ -947,6 +969,13 @@ impl Desktop {
             }
             if let Some(mission) = self.race.as_ref().and_then(|r| r.story.as_ref()) {
                 audio.load_story_cues(&mut client, mission);
+            }
+            if let Some(items) = self
+                .race
+                .as_ref()
+                .and_then(|r| r.feed.as_ref()?.items.as_ref())
+            {
+                audio.load_item_cues(&mut client, items);
             }
             audio.load_map_item_cues(&mut client, &boot.map_items);
             let result = world
@@ -1073,10 +1102,7 @@ impl Desktop {
                     title.push_str(&format!(" · Team {team}"));
                 }
                 if let Some(item) = feed.status.item {
-                    title.push_str(match item {
-                        crate::items::Item::Shield => " · [Shield]",
-                        crate::items::Item::Rocket => " · [Rocket]",
-                    });
+                    title.push_str(&format!(" · [{item:?}]"));
                 }
                 if let Some(ranks) = &race.ranks {
                     for score in &feed.status.scores {
@@ -1610,7 +1636,18 @@ impl Desktop {
                 presentation_ms,
                 session.last.time_ms as u32,
             )?;
-            if let Some(items) = &mut m.items {
+        }
+        if let Some(race) = &mut self.race {
+            let mut field = race.feed.as_mut().and_then(|f| f.items.as_mut());
+            if let Some(items) = field.as_deref_mut() {
+                world.update_items(
+                    &mut session.engine,
+                    items,
+                    items.view.now,
+                    session.last.time_ms as u32,
+                )?;
+            }
+            if let Some(items) = field.or_else(|| race.story.as_mut()?.items.as_mut()) {
                 for cue in items.cues.drain(..) {
                     if let Some(i) = items.sounds.keys().position(|s| s == &cue) {
                         session.last.map_audio_cues.push((u32::MAX, i as u32));

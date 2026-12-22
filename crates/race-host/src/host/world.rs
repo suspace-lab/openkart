@@ -3,6 +3,7 @@
 //! `map_gpu_skin`, `map_world_depth16`, `map_raw_source`, `map_driver_actor`,
 //! `map_native_view_prepare`, `map_blur`, FXAA, `WORLD_WITH_DEPTH_RESOLVE`)
 //! and `HudRenderer` (`hud_scene` + `ui_tree`).
+mod reticle;
 pub(crate) mod studio;
 
 use crate::{
@@ -377,8 +378,35 @@ struct LinkedCharacterActorAssets {
     always: bool,
 }
 
+// A scene has its own pose and material clocks. Share the decoded geometry
+// and texture bindings, and grow this pool only for overlapping effects.
+struct ItemScenes {
+    asset: ResourceAsset,
+    bindings: Vec<f64>,
+    keys: Vec<String>,
+    scenes: Vec<(u32, usize)>,
+}
+
+impl ItemScenes {
+    fn add(&mut self, renderer: &mut BevyRenderer, view: u32) -> Result<(), String> {
+        let scene = renderer
+            .map_item_source(view, &self.asset, &CLIENT_TO_WORLD_TRACK, &self.bindings)
+            .map_err(msg)?;
+        self.scenes.push((scene, 0));
+        Ok(())
+    }
+}
+
+struct ItemRival {
+    slot: usize,
+    actor: u32,
+    hidden: bool,
+}
+
 pub struct WorldScene {
-    story_models: Vec<(String, usize, u32)>,
+    item_rivals: Vec<ItemRival>,
+    pending_balloons: Vec<(u32, u32)>,
+    story_models: Vec<ItemScenes>,
     session: u32,
     race: u32,
     view: u32,
@@ -395,6 +423,8 @@ pub struct WorldScene {
     frame_evidence: Option<serde_json::Value>,
     live_count: usize,
     primary_slot: usize,
+    scanned: Vec<Vec<f64>>,
+    reticle: reticle::Reticle,
     projection: Option<Vec<crate::RolloutFrame>>,
     receipt: Option<[Option<u8>; 8]>,
     ghost: Vec<WorldGhost>,
@@ -672,72 +702,79 @@ impl WorldScene {
         let Some(items) = mission.items.as_mut() else {
             return Ok(());
         };
-        let mut placements = Vec::with_capacity(self.story_models.len());
-        for (key, index, scene) in &self.story_models {
-            let mut parent: [f64; 16] = CLIENT_TO_WORLD_TRACK[..16].try_into().unwrap();
-            let value = if key == "target" {
-                items.targets[*index].then_some((items.positions[index + 1], None))
-            } else if key == "cube" {
-                let c = &items.cubes[*index];
-                parent = crate::story::items::anchor(c.pos, now);
-                (now >= c.ready).then_some((c.pos, None))
-            } else if key == "eaten" {
-                items
-                    .cubes
-                    .iter()
-                    .filter(|c| c.ready > now)
-                    .nth(*index)
-                    .map(|c| (c.pos, Some(c.ready - items.cube_ms)))
-            } else {
-                let (name, phase) = key.rsplit_once('-').unwrap_or((key.as_str(), ""));
-                items
-                    .casts
-                    .iter()
-                    .filter(|c| c.name == name && (if c.hit { c.phase } else { "" }) == phase)
-                    .nth(*index)
-                    .map(|c| {
-                        let p = items.positions[c.target];
-                        if c.hit {
-                            (p, Some(c.impact))
-                        } else if let Some(flight) = &c.flight {
-                            parent = openkart_rules::item_presentation::place_world_matrix(
-                                flight.matrix,
-                            );
-                            ([parent[12], parent[13], parent[14]], Some(c.start))
-                        } else if c.target == c.owner {
-                            (p, Some(c.start))
-                        } else {
-                            let t = (now.saturating_sub(c.start) as f64
-                                / (c.impact - c.start).max(1) as f64)
-                                .min(1.);
-                            (
-                                std::array::from_fn(|i| c.from[i] + (p[i] - c.from[i]) * t),
-                                Some(c.start),
-                            )
-                        }
-                    })
-            };
-            let mut restart_at = None;
-            if let Some((pos, stamp)) = value {
-                parent[12..15].copy_from_slice(&pos);
-                restart_at = stamp.map(|t| clock.saturating_sub(now.saturating_sub(t)));
+        self.update_items(renderer, items, now, clock)
+    }
+
+    pub(crate) fn update_items(
+        &mut self,
+        renderer: &mut BevyRenderer,
+        items: &mut crate::story::items::RaceItems,
+        now: u32,
+        clock: u32,
+    ) -> Result<(), String> {
+        self.scanned = items.view.scanned(items.focus).unwrap_or_default();
+        self.reticle.update(items, now);
+        // Use the participant's visibility input so the body, linked props,
+        // shadow and booster mounts disappear together. The local driver and
+        // replay ghosts are never members of the item opponent list.
+        for rival in &mut self.item_rivals {
+            let hidden = items.view.hidden(items.focus, rival.slot);
+            if rival.hidden != hidden {
+                let arg = rival.actor * 2 + u32::from(!hidden);
+                renderer
+                    .map_command(self.view, 4, 0., f64::from(arg))
+                    .map_err(msg)?;
+                rival.hidden = hidden;
             }
-            placements.push(openkart_simulation::race_driver::ScenePlacement {
-                scene: *scene,
-                parent,
-                visible: value.is_some(),
-                restart_at,
-            });
         }
-        if let Some(state) = items.balloon_state.take() {
-            renderer
-                .map_balloon_item(self.view, self.driver_actor, state, clock.into())
-                .map_err(msg)?;
+        let mut placements = Vec::with_capacity(self.story_models.len());
+        for pool in &mut self.story_models {
+            let mut used = 0;
+            for key_index in 0..pool.keys.len() {
+                for i in 0..items.instances(&pool.keys[key_index]) {
+                    let key = &pool.keys[key_index];
+                    let Some((parent, start)) = items.placement(key, i, now) else {
+                        // Stationary objects have sparse indices. Per-cast
+                        // placements are dense and end on the first miss.
+                        if matches!(key.as_str(), "cube" | "target") {
+                            continue;
+                        }
+                        break;
+                    };
+                    if used == pool.scenes.len() {
+                        pool.add(renderer, self.view)?;
+                    }
+                    let (scene, slot) = &mut pool.scenes[used];
+                    *slot = key_index;
+                    placements.push(openkart_simulation::race_driver::ScenePlacement {
+                        scene: *scene,
+                        parent,
+                        visible: true,
+                        restart_at: start.map(|t| clock.saturating_sub(now.saturating_sub(t))),
+                    });
+                    used += 1;
+                }
+            }
+            for &(scene, _) in &pool.scenes[used..] {
+                placements.push(openkart_simulation::race_driver::ScenePlacement {
+                    scene,
+                    parent: openkart_rules::item_presentation::identity_mat4(),
+                    visible: false,
+                    restart_at: None,
+                });
+            }
         }
-        if std::mem::take(&mut items.released) {
-            renderer
-                .map_actor_control(self.view, self.driver_actor, 0, 7, 15)
-                .map_err(msg)?;
+        for (slot, actor) in std::iter::once((items.focus, self.driver_actor))
+            .chain(self.item_rivals.iter().map(|r| (r.slot, r.actor)))
+        {
+            if let Some(state) = items.take_balloon(slot) {
+                self.pending_balloons.push((actor, state));
+            }
+            if items.take_released(slot) {
+                renderer
+                    .map_actor_control(self.view, actor, 0, 7, 15)
+                    .map_err(msg)?;
+            }
         }
         renderer
             .map_story_placements(self.view, &placements)
@@ -790,6 +827,14 @@ impl WorldScene {
         renderer.map_command(self.view, 0, 0., 0.).map_err(msg)?;
         self.projection = None;
         self.receipt = None;
+        self.pending_balloons.clear();
+        if !self.story_models.is_empty() {
+            self.pending_balloons.push((self.driver_actor, 0));
+        }
+        for rival in &mut self.item_rivals {
+            rival.hidden = false;
+            self.pending_balloons.push((rival.actor, 0));
+        }
         renderer
             .start_race_decorations(self.view, true)
             .map_err(msg)?;
@@ -842,6 +887,7 @@ impl WorldScene {
         ghost: Option<GhostPlayback>,
         (live_count, primary_slot): (usize, usize),
         story: Option<&crate::story::Mission>,
+        field_items: Option<&crate::story::items::RaceItems>,
         directories: &[String],
     ) -> Result<Self, String> {
         if primary_slot > live_count {
@@ -955,34 +1001,50 @@ impl WorldScene {
         }
 
         let mut story_models = Vec::new();
-        if let Some(items) = story.and_then(|m| m.items.as_ref()) {
+        let mut reticle = reticle::Reticle::default();
+        if let Some(items) = story.and_then(|m| m.items.as_ref()).or(field_items) {
+            reticle.load(uploader.renderer, uploader.client);
+            let mut paths = std::collections::BTreeMap::new();
             for (key, path) in &items.models {
-                let count = match key.as_str() {
-                    "target" => items.targets.len(),
-                    "cube" => items.cubes.len(),
-                    "eaten" => items.positions.len(),
-
-                    _ => items.positions.len(),
-                };
+                paths.entry(path).or_insert_with(Vec::new).push(key.clone());
+            }
+            for (path, keys) in paths {
                 let result = (|| -> Result<(), String> {
                     let file = uploader
                         .client
                         .find_exact(path)?
                         .ok_or("story visual missing")?;
                     let asset = ResourceAsset::new("track", &file.bytes).map_err(msg)?;
-                    let roots = [parent(path)?.to_owned(), "item/common".to_owned()];
-                    let bindings = uploader.scene_bindings(&asset, &roots, &mut missing)?;
-                    for index in 0..count {
-                        let scene = uploader
-                            .renderer
-                            .map_raw_source(view, &asset, &CLIENT_TO_WORLD_TRACK, &bindings)
-                            .map_err(msg)?;
-                        story_models.push((key.clone(), index, scene));
+                    let mut roots = vec![parent(path)?.to_owned(), "item/common".to_owned()];
+                    if path.contains("Rocket/") {
+                        roots.push("item/rocket".to_owned());
                     }
+                    if path.starts_with("item/bossPrison/") {
+                        roots.push("item/waterFly".to_owned());
+                    }
+                    let bindings = uploader.scene_bindings(&asset, &roots, &mut missing)?;
+                    // All course markers can be present at once. Item
+                    // animations need one warm instance per distinct asset.
+                    let count = keys
+                        .iter()
+                        .filter(|key| matches!(key.as_str(), "cube" | "target"))
+                        .map(|key| items.instances(key))
+                        .sum::<usize>()
+                        .max(1);
+                    let mut pool = ItemScenes {
+                        asset,
+                        bindings,
+                        keys,
+                        scenes: Vec::with_capacity(count),
+                    };
+                    for _ in 0..count {
+                        pool.add(uploader.renderer, view)?;
+                    }
+                    story_models.push(pool);
                     Ok(())
                 })();
                 if let Err(e) = result {
-                    eprintln!("story visual {path}: {e}");
+                    return Err(format!("item visual {path}: {e}"));
                 }
             }
         }
@@ -1226,18 +1288,21 @@ impl WorldScene {
                 .map(|path| super::cosmetics::RiderDecoration {
                     balloon_motion: None,
                     balloon_gear: None,
+                    headband_gear: None,
                     slot: openkart_race_engine::DriverDecorationSlot::OpeningParticle,
                     paths: vec![path.to_owned()],
                 });
         let launch = flying.as_ref().map(|_| super::cosmetics::RiderDecoration {
             balloon_motion: None,
             balloon_gear: None,
+            headband_gear: None,
             slot: openkart_race_engine::DriverDecorationSlot::FlyingPetLaunch,
             paths: vec!["flyingPet_/common/firedFx.1s".into()],
         });
         let alive = flying.as_ref().map(|_| super::cosmetics::RiderDecoration {
             balloon_motion: None,
             balloon_gear: None,
+            headband_gear: None,
             slot: openkart_race_engine::DriverDecorationSlot::FlyingPetAlive,
             paths: vec!["flyingPet_/common/aliveFx.1s".into()],
         });
@@ -1251,9 +1316,19 @@ impl WorldScene {
             visuals.kart_paint,
             &mut missing,
         )?;
-        let (driver_actor, nodes, driving_root) = uploader
+        // A live item field shares the selected equipment. Exclude local
+        // opening and pet effects appended after the rider's decorations.
+        let peer_equipment = (field_items.is_some()
+            && live_count > 0
+            && !visuals.decorations.is_empty())
+        .then_some((
+            live_count,
+            &options,
+            &decorations[..visuals.decorations.len()],
+        ));
+        let (driver_actor, nodes, driving_root, equipped_peers) = uploader
             .renderer
-            .map_equipped_race_driver(
+            .map_equipped_race_grid(
                 view,
                 &kart,
                 &character,
@@ -1271,6 +1346,7 @@ impl WorldScene {
                     .as_ref(),
                 linked_actor.as_ref(),
                 &decorations,
+                peer_equipment,
             )
             .map_err(msg)?;
 
@@ -1284,6 +1360,7 @@ impl WorldScene {
             .map_err(msg)?;
 
         let mut world_ghost = Vec::new();
+        let mut item_rivals = Vec::new();
         if live_count > 0 || story.is_some_and(|m| !m.actors.is_empty()) || ghost.is_some() {
             use crate::discovery::{AssetKind, PaintTable};
             let paints = PaintTable::load(uploader.client);
@@ -1393,13 +1470,29 @@ impl WorldScene {
             };
             let mut bindings = Vec::new();
             let mut drivers = Vec::with_capacity(live_count);
-            for _ in 0..live_count {
-                drivers.push(mount_driver(&mut uploader, &Value::Null, None, true).0?);
+            // FieldFeed moves the focus to the front, retaining the relative
+            // order of all other grid slots. Item targets keep their grid IDs.
+            for slot in (0..=live_count).filter(|&slot| slot != primary_slot) {
+                let actor = match equipped_peers.get(drivers.len()) {
+                    Some(&actor) => actor,
+                    None => mount_driver(&mut uploader, &Value::Null, None, true).0?,
+                };
+                drivers.push(actor);
+                item_rivals.push(ItemRival {
+                    slot,
+                    actor,
+                    hidden: false,
+                });
             }
             if let Some(items) = story.filter(|m| !m.actors.is_empty()) {
                 for (i, player) in items.actors.iter().enumerate() {
                     let actor = mount_driver(&mut uploader, player, None, true).0?;
                     bindings.extend([actor, 0x80000000 | (i as u32 + 1), 0]);
+                    item_rivals.push(ItemRival {
+                        slot: i + 1,
+                        actor,
+                        hidden: false,
+                    });
                 }
             }
             if let Some(playback) = ghost {
@@ -1672,6 +1765,8 @@ impl WorldScene {
             race: boot.race,
             view,
             story_models,
+            item_rivals,
+            pending_balloons: Vec::new(),
             driver_actor,
             target,
             size,
@@ -1685,6 +1780,8 @@ impl WorldScene {
             frame_evidence: None,
             live_count,
             primary_slot,
+            scanned: vec![],
+            reticle,
             projection: None,
             receipt: None,
             ghost: world_ghost,
@@ -1852,6 +1949,10 @@ impl WorldScene {
             } else {
                 frame.world_time_ms(render_remainder_ms)
             };
+        // Balloon rebirth uses the actor's displayed animation clock too.
+        for (actor, state) in self.pending_balloons.drain(..) {
+            renderer.map_balloon_item(self.view, actor, state, time_ms)?;
+        }
         let outline_aa = frame
             .passes
             .iter()
@@ -1868,6 +1969,7 @@ impl WorldScene {
             self.primary_slot,
             self.ghost.len() + self.live_count,
         );
+        progress.scanned.clone_from(&self.scanned);
         let local;
         let drivers: &[crate::RolloutFrame] = if self.live_count == 0 {
             &[]
@@ -1901,14 +2003,30 @@ impl WorldScene {
             progress.driver(frame);
         }
         progress.receipt = self.receipt;
-        // `time_ms` drives world animation; reset visibility needs the accepted
-        // effective simulation clock that the driver's reset_start uses.
-        renderer.map_native_view_prepare_with_simulation_time(
-            self.view,
-            time_ms.max(0.0) as u32,
-            obs.time_ms as u32,
-            &viewport,
-        )?;
+        // Course animation has its own clock. Item placements and reset
+        // visibility share the effective time of the accepted observation.
+        let clock = time_ms.max(0.0) as u32;
+        let aim = if self.reticle.active()
+            && frame.hud.screen_visible
+            && !frame.hud.pause_menu_visible
+            && !obs.finished
+        {
+            let camera = renderer.map_native_item_prepare(
+                self.view,
+                clock,
+                obs.time_ms as u32,
+                &viewport,
+            )?;
+            self.reticle.project(obs, camera, self.size)
+        } else {
+            renderer.map_native_view_prepare_with_simulation_time(
+                self.view,
+                clock,
+                obs.time_ms as u32,
+                &viewport,
+            )?;
+            None
+        };
 
         let mut commands: Vec<u32> = Vec::with_capacity(40 * 8);
         let mut floats: Vec<f32> = self.clear_color.to_vec();
@@ -1936,6 +2054,9 @@ impl WorldScene {
                     )?;
                     self.hud
                         .emit_overlays(self.target, &frame.hud_layers, &mut commands)?;
+                    if let Some(sprite) = &aim {
+                        sprite.append(self.target, &mut commands, &mut bytes);
+                    }
                     hud_prepared = true;
                 }
                 FramePass::NativeUi { .. } => {
@@ -2044,6 +2165,18 @@ impl WorldScene {
         let mut evidence: serde_json::Value =
             serde_json::from_str(&raw).map_err(|err| err.to_string())?;
         evidence["framePresentation"] = frame.clone();
+        if let Some(rows) = evidence["items"].as_array_mut() {
+            for row in rows {
+                if let Some(key) = self.story_models.iter().find_map(|pool| {
+                    pool.scenes
+                        .iter()
+                        .find(|(scene, _)| row["scene"] == *scene)
+                        .map(|(_, idx)| &pool.keys[*idx])
+                }) {
+                    row["item"] = serde_json::json!(key);
+                }
+            }
+        }
         Ok(evidence.to_string())
     }
 
@@ -2071,6 +2204,7 @@ impl WorldScene {
         self.pet.take();
         let portrait = self.hud.classic_rider_view();
         self.hud.dispose(renderer);
+        self.reticle.dispose(renderer);
         let owners = self
             .diagnostics
             .then(|| renderer.view_owned_race_resources(self.view));

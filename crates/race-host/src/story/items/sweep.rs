@@ -1,0 +1,457 @@
+//! Discover the union of scenario pools and the closure under both gear
+//! tables from the installed pack. Never copy game data into the fixture.
+use super::*;
+use game::Outcome;
+use openkart_race_engine::resources::ResourceAsset;
+
+fn scenario_pool(c: &mut Client<'_>) -> Result<(BTreeSet<String>, BTreeSet<String>), String> {
+    let mut pool = BTreeSet::new();
+    let mut missions = BTreeSet::new();
+    let base = root(c);
+    let chapters = document(c, &format!("{base}/scenario.bml"))?;
+    for chapter in rows(&chapters, "Chapter") {
+        let ch = token(required(chapter, "name")?)?;
+        let steps = document(c, &format!("{base}/{ch}/scenarioSteps.bml"))?;
+        for step in rows(&steps, "Step").filter(|s| matches!(attr(s, "type"), Some("34" | "35"))) {
+            let stage = token(required(step, "readyStage")?)?;
+            let doc = document(c, &format!("{base}/{ch}/{stage}/aiKart.bml"))?;
+            for mode in rows(&doc, "AiKart") {
+                for level in rows(mode, "LevelContent") {
+                    if attr(level, "gameType").or_else(|| attr(mode, "gameType")) != Some("item") {
+                        continue;
+                    }
+                    let id = required(step, "id")?;
+                    let difficulty = required(level, "level")?;
+                    assert!(missions.insert(format!("{ch}:{id}:{difficulty}")));
+                    pool.extend(
+                        required(level, "item")?
+                            .split(';')
+                            .filter(|s| !s.is_empty())
+                            .map(canonical),
+                    );
+                }
+            }
+        }
+    }
+    Ok((missions, pool))
+}
+fn racer(slot: u8, distance: f64) -> Racer {
+    let pos = [0., 0., distance];
+    let anchor = kart_pose(pos, [1., 0., 0.], [0., 0., 1.], [0., 1., 0.]);
+    Racer {
+        slot,
+        team: None,
+        pos,
+        anchor,
+        distance,
+        active: true,
+        pressed: false,
+        held: false,
+        cancel: false,
+        capacity: 2,
+        destination: Some([0., -20., 0.]),
+        balloon: None,
+    }
+}
+fn field() -> [Racer; 3] {
+    [racer(0, 20.), racer(1, 0.), racer(2, 22.)]
+}
+// Validate all three authored references, including optional equipment and
+// defense stages that a clean hit cannot reach. A successful launch alone
+// cannot prove that its impact or the opponent's attachment is wired.
+fn model_columns(c: &mut Client<'_>, bank: &RaceItems, name: &str) -> Result<usize, String> {
+    let (root, index) = variant(name);
+    let mut count = 0;
+    let mut sources: Vec<(&str, usize, &[&str])> = vec![(root, index, &[])];
+    // A waterbomb fly deploys a separate timed bomb. A block rocket
+    // borrows only the contact from the independent ground obstacle.
+    match name {
+        "waterbombFly" => sources.push(("timeFlyBomb", 0, &["Set", "Affect"])),
+        "blockRocket" => sources.push(("block", 0, &["Affect"])),
+        _ => (),
+    }
+    for (root, index, states) in sources {
+        let doc = table(c, root)?;
+        let mut seen = BTreeMap::new();
+        for row in rows(&doc, "state") {
+            let state = required(row, "name")?;
+            let n = seen.entry(state).or_insert(0usize);
+            *n += 1;
+            if *n != index + 1 {
+                continue;
+            }
+            if !states.is_empty() && !states.contains(&state) {
+                continue;
+            }
+            for col in ["item", "firing", "fired"] {
+                if attr(row, col).is_none_or(str::is_empty) {
+                    continue;
+                }
+                let path = model_path(c, root, row, &[col])
+                    .ok_or_else(|| format!("{name} {state} {col} unresolved"))?;
+                let phase = visuals::phase(name, state)
+                    .ok_or_else(|| format!("{name} {state} unhandled"))?;
+                if !bank
+                    .visuals
+                    .iter()
+                    .any(|(key, v)| v.name == name && v.phase == phase && bank.models[key] == path)
+                {
+                    return Err(format!("{name} {state} {col} missing from scene bank"));
+                }
+                count += 1;
+            }
+        }
+        for state in states {
+            assert!(seen.contains_key(state), "missing {root} {state}");
+        }
+    }
+    Ok(count)
+}
+
+fn bank(c: &mut Client<'_>) -> Result<RaceItems, String> {
+    let mut bank = RaceItems::field(c, "village_R01", "cotton_9th", 3, &[[1000.; 3]])?;
+    bank.karts = bank.bonuses.keys().copied().collect();
+    bank.load_gear(c)?;
+    bank.karts = vec![u16::MAX; 3];
+    bank.focus = 0;
+    Ok(bank)
+}
+#[test]
+#[ignore = "requires OPENKART_P3563_DATA"]
+fn all_item_stages() -> Result<(), String> {
+    let path = std::env::var("OPENKART_P3563_DATA").map_err(|e| e.to_string())?;
+    let mut client = Client::open_with_region(Path::new(&path), Region::Cn)?;
+    let (missions, pool) = scenario_pool(&mut client)?;
+    let levels = missions.len();
+    let mut bank = bank(&mut client)?;
+    assert!(pool.iter().all(|s| bank.pool.contains(s)));
+    assert_eq!(pool.len(), 8);
+    let direct = bank
+        .draws
+        .each_ref()
+        .map(|d| d.names().cloned().collect::<BTreeSet<_>>());
+    assert_eq!([direct[0].len(), direct[1].len()], [14, 19]);
+    assert_eq!(levels, 91);
+    let names = RaceItems::reachable(&bank.pool, bank.bonuses.values());
+    let supported = direct
+        .each_ref()
+        .map(|p| RaceItems::reachable(p, bank.bonuses.values()));
+    assert_eq!(names.len(), 68, "{names:?}");
+    let mut models = BTreeSet::new();
+    for path in bank.models.values() {
+        if models.insert(path.clone()) {
+            let bytes = client
+                .find_exact(path)?
+                .ok_or_else(|| format!("missing {path}"))?
+                .bytes;
+            ResourceAsset::new("track", &bytes)
+                .and_then(|model| model.scene_requirements())
+                .map_err(|e| format!("{path}: {e}"))?;
+        }
+    }
+    let sounds = bank.sounds.values().collect::<BTreeSet<_>>().len();
+    println!(
+        "{levels} levels, {} base items, {} reachable, {} models, {sounds} clips",
+        pool.len(),
+        names.len(),
+        models.len()
+    );
+    let mut report = vec![];
+    let mut columns = 0;
+    let story_names = RaceItems::reachable(&pool, bank.bonuses.values());
+    assert_eq!(story_names.len(), 43);
+    assert!(story_names.is_subset(&names));
+    for name in &names {
+        let item = Item::parse(name).unwrap();
+        assert!(slot_icon(name) >= 0., "no slot icon for {name}");
+        if matches!(
+            item,
+            Item::HoneyBee
+                | Item::TigerRocket
+                | Item::LionMaskRocket
+                | Item::DinoClawRocket
+                | Item::DeliveryRocket
+                | Item::PantherRocket
+                | Item::Oil
+        ) {
+            assert!(bank.has_screen(name), "missing screen effect {name}");
+        }
+        let bindings = if bank.defs.contains_key(name) {
+            model_columns(&mut client, &bank, name)?
+        } else {
+            0
+        };
+        columns += bindings;
+        let mut game = ItemState::new(3, 1, 42);
+        game.cars[1].slot = Some(item);
+        let mut cars = field();
+        if matches!(item, Item::Siren | Item::SirenShield) {
+            cars[0] = racer(0, -2.);
+        }
+        for (i, r) in cars.iter().enumerate() {
+            bank.poses[i] = r.anchor;
+        }
+        bank.last_sound = None;
+        let mut stages = BTreeSet::new();
+        let mut event_count = 0;
+        let mut sounds = vec![];
+        let mut outcomes = vec![];
+        let mut path = vec![];
+        for tick in 0..=800 {
+            if item.ground() && !item.barrier() && tick == 64 {
+                cars[0] = racer(0, -2.);
+                bank.poses[0] = cars[0].anchor;
+            }
+            let now = tick * 16;
+            cars[1].pressed = tick == 0;
+            let actions = game.tick(&bank, &cars, now, tick.into(), 0);
+            outcomes.extend(game.events.iter().map(|e| e.outcome));
+            for a in actions {
+                if let Action::Impact(index) = a {
+                    assert!(index < game.casts.len(), "{name}");
+                }
+                event_count += 1;
+            }
+            for c in &game.casts {
+                if let Some(f) = &c.flight {
+                    assert!(
+                        f.matrix.iter().all(|v| v.is_finite()),
+                        "nonfinite flight {name} at {now}"
+                    );
+                    path.push([f.matrix[12], f.matrix[13], f.matrix[14]]);
+                }
+            }
+            if tick % 3 != 0 {
+                continue;
+            }
+            let view = game.presentation();
+            let wire = serde_json::to_vec(&view).unwrap();
+            let incoming: ItemView = serde_json::from_slice(&wire).unwrap();
+            assert!(incoming.validate(3, tick + 1, 1));
+            assert_eq!(incoming, view);
+            bank.accept_view(incoming.clone(), now);
+            sounds.append(&mut bank.cues);
+            bank.accept_view(incoming, now);
+            assert!(
+                bank.cues.is_empty(),
+                "repeated snapshot replayed {name} cue"
+            );
+            for key in bank.models.keys().filter(|k| k.starts_with(name)) {
+                if let Some((m, _)) = bank.placement(key, 0, now) {
+                    assert!(m.iter().all(|v| v.is_finite()), "nonfinite transform {key}");
+                    stages.insert(key.clone());
+                }
+            }
+            if game.casts.is_empty() {
+                break;
+            }
+        }
+        println!("{name} {outcomes:?} actions={event_count} {stages:?} {sounds:?}");
+        assert!(outcomes.contains(&Outcome::Cast), "{name} was not cast");
+        if !matches!(item, Item::Booster | Item::AnimalBooster) {
+            assert!(!stages.is_empty(), "no visible stage for {name}");
+        }
+        match item {
+            Item::Booster | Item::AnimalBooster | Item::Magnet => assert!(event_count > 0),
+            Item::Shield
+            | Item::Angel
+            | Item::SuperShield
+            | Item::GoldShield
+            | Item::ProtectShield
+            | Item::DarkCloud
+            | Item::Cloud2
+            | Item::DarkCloud2 => (),
+            _ => assert!(outcomes.contains(&Outcome::Hit), "no impact for {name}"),
+        }
+        if matches!(item, Item::WaterFly | Item::Rocket | Item::WaterBomb) {
+            assert!(path.windows(2).any(|p| p[0] != p[1]));
+            assert!(stages.contains(name) && stages.contains(&format!("{name}-hit")));
+            if item == Item::WaterBomb {
+                assert!(stages.contains("waterBomb-set"));
+                assert_eq!(outcomes.iter().filter(|&&x| x == Outcome::Hit).count(), 2);
+            } else {
+                assert_eq!(sounds.iter().filter(|s| s.ends_with("-warn")).count(), 1);
+                assert!(sounds.iter().any(|s| s.contains("-hit")));
+            }
+        }
+        if item.ground() {
+            assert!(
+                stages.contains(&format!("{name}-set")),
+                "{name} missing stationary stage"
+            );
+        }
+        report.push(json!({
+            "item":name,
+            "inStoryClosure":story_names.contains(name),
+            "inIndividualClosure":supported[0].contains(name),
+            "inTeamClosure":supported[1].contains(name),
+            "authoredModelColumns":bindings,
+            "visible":stages,
+            "soundsAtSlot0":sounds,
+            "actions":event_count,
+            "outcomes":outcomes
+        }));
+    }
+    assert_eq!(columns, 297, "unexpected number of authored model bindings");
+    if let Some(path) = std::env::var_os("OPENKART_ITEM_REPORT") {
+        let summary = json!({
+            "levels":levels,"missions":missions,"storyPool":pool,"individualPool":direct[0],"teamPool":direct[1],
+            "storyReachable":story_names.len(),"individualReachable":supported[0].len(),"teamReachable":supported[1].len(),
+            "authoredModelColumns":columns,"models":models.len(),"soundClips":sounds,"items":report
+        });
+        std::fs::write(path, serde_json::to_vec_pretty(&summary).unwrap())
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires OPENKART_P3563_DATA"]
+fn teams_equipment_and_late_baseline() -> Result<(), String> {
+    let path = std::env::var("OPENKART_P3563_DATA").map_err(|e| e.to_string())?;
+    let mut client = Client::open_with_region(Path::new(&path), Region::Cn)?;
+    let mut bank = bank(&mut client)?;
+    let mut cars = field();
+    for (p, t) in cars.iter_mut().zip([1, 2, 1]) {
+        p.team = Some(t);
+    }
+    let mut game = ItemState::new(3, 1, 90);
+    game.cars[0].slot = Some(Item::Scanning);
+    game.cars[1].slot = Some(Item::WaterFly);
+    game.cars[2].slot = Some(Item::TigerGhost);
+    cars[0].pressed = true;
+    cars[2].pressed = true;
+    game.tick(&bank, &cars, 0, 0, 0);
+    cars[0].pressed = false;
+    cars[2].pressed = false;
+    game.tick(&bank, &cars, 512, 32, 0);
+    let view = game.presentation();
+    assert_eq!(view.scanned(0), Some(vec![vec![], vec![4.], vec![]]));
+    assert_eq!(view.scanned(2), view.scanned(0));
+    assert!(view.scanned(1).is_none());
+    assert!(!view.hidden(0, 2) && view.hidden(1, 2));
+    assert!(view.validate(3, 33, 1));
+    assert!(!view.validate(3, 32, 1));
+    let mut wire = serde_json::to_value(&view).unwrap();
+    wire["active"][0]["target"] = json!(3);
+    let corrupt: ItemView = serde_json::from_value(wire).unwrap();
+    assert!(!corrupt.validate(3, 33, 1));
+    game.tick(&bank, &cars, 9008, 563, 0);
+    assert!(game.presentation().scanned(0).is_none());
+    assert!(!game.presentation().hidden(1, 2));
+
+    // A shield used while a rocket is in flight consumes only one hit
+    // regardless of the order of the driver and the attacker.
+    for (attacker, victim) in [(0, 1), (1, 0)] {
+        let mut cars = field();
+        cars[attacker] = racer(attacker as u8, 0.);
+        cars[victim] = racer(victim as u8, 20.);
+        cars[attacker].pressed = true;
+        let mut game = ItemState::new(3, 1, 1);
+        game.cars[attacker].slot = Some(Item::Rocket);
+        game.cars[victim].slot = Some(Item::Shield);
+        game.tick(&bank, &cars, 0, 0, 0);
+        cars[attacker].pressed = false;
+        cars[victim].pressed = true;
+        game.tick(&bank, &cars, 800, 50, 0);
+        cars[victim].pressed = false;
+        game.tick(&bank, &cars, 1504, 94, 0);
+        assert_eq!(game.events[0].outcome, Outcome::Blocked);
+        assert_eq!(game.cars[victim].shield_until, 0);
+        assert_eq!(game.cars[victim].hit_until, 0);
+        assert!(game.casts.iter().any(|c| c.phase == "guard"));
+    }
+
+    // Headgear takes precedence over the character's UFO bonus.
+    cars = field();
+    cars[1].pressed = true;
+    bank.gear[2].lucci_ufo = 100;
+    for (chance, expected, awards) in [(0, "bonus", 1), (100, "headband", 0)] {
+        bank.gear[2].headband = chance;
+        let mut game = ItemState::new(3, 1, 17);
+        game.cars[1].slot = Some(Item::Ufo);
+        game.tick(&bank, &cars, 0, 0, 0);
+        game.tick(&bank, &cars, 1504, 94, 0);
+        assert_eq!(game.casts[0].phase, expected);
+        assert_eq!(game.awards, awards);
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires OPENKART_P3563_DATA"]
+fn aim_release_defense_and_repeated_traps() -> Result<(), String> {
+    let path = std::env::var("OPENKART_P3563_DATA").map_err(|e| e.to_string())?;
+    let mut client = Client::open_with_region(Path::new(&path), Region::Cn)?;
+    let mut bank = bank(&mut client)?;
+    let mut cars = field();
+    let mut game = ItemState::new(3, 1, 90);
+    game.cars[1].slot = Some(Item::Rocket);
+    cars[1].pressed = true;
+    cars[1].held = true;
+    cars[0].active = false;
+    cars[2].active = false;
+    game.tick(&bank, &cars, 0, 0, 0);
+    assert_eq!(game.presentation().aim(1), Some(None));
+    cars[0].active = true;
+    cars[1].pressed = false;
+    game.tick(&bank, &cars, 16, 1, 0);
+    assert_eq!(game.presentation().aim(1), Some(Some(0)));
+    assert_eq!(game.cars[1].slot, Some(Item::Rocket));
+    assert!(game.casts.is_empty());
+    cars[1].held = false;
+    game.tick(&bank, &cars, 32, 2, 0);
+    assert_eq!(game.presentation().aim(1), None);
+    assert_eq!(game.events[0].outcome, Outcome::Cast);
+    assert_eq!(
+        game.cues
+            .iter()
+            .map(|c| c.phase.as_str())
+            .filter(|s| matches!(*s, "aiming" | "inrange"))
+            .collect::<Vec<_>>(),
+        ["aiming", "inrange"]
+    );
+    // A reset or a finish on the impact step must not spend a balloon.
+    cars[0].active = false;
+    cars[0].balloon = Some((100, 1));
+    assert!(game.tick(&bank, &cars, 1536, 96, 0).is_empty());
+    assert_eq!(game.events[0].outcome, Outcome::Miss);
+    assert_eq!(game.cars[0].balloon_ready, 0);
+
+    let mut game = ItemState::new(3, 1, 90);
+    cars = field();
+    for (i, r) in cars.iter().enumerate() {
+        bank.poses[i] = r.anchor;
+    }
+    game.cars[1].slot = Some(Item::WaterBomb);
+    game.cars[0].slot = Some(Item::Shield);
+    cars[0].pressed = true;
+    cars[1].pressed = true;
+    game.tick(&bank, &cars, 0, 0, 0);
+    game.tick(&bank, &cars, 1008, 63, 0);
+    assert_eq!(game.cars[0].shield_until, 0);
+    assert_eq!(game.cars[0].hit_until, 0);
+    assert!(game.cars[2].hit_until > 63);
+    bank.accept_view(game.presentation(), 1008);
+    assert!(bank.placement("waterBomb-special", 0, 1008).is_some());
+    assert!(bank
+        .cues
+        .iter()
+        .any(|k| k.contains("guard") || k.contains("special")));
+
+    let mut game = ItemState::new(3, 1, 90);
+    for n in 0..4 {
+        game.cars[1].slot = Some(Item::Banana);
+        cars[1] = racer(1, -5. * n as f64);
+        cars[1].pressed = true;
+        game.tick(&bank, &cars, n * 640, u64::from(n) * 40, 0);
+    }
+    game.tick(&bank, &cars, 2560, 160, 0);
+    bank.accept_view(game.presentation(), 2560);
+    #[cfg(feature = "desktop")]
+    assert!(bank.instances("banana-set") >= 4);
+    assert!(bank.placement("banana-set", 3, 2560).is_some());
+    assert_eq!(Item::Barricade.destination(1, 0), Some((0, 70.)));
+    assert_eq!(Item::WaterBomb.destination(1, 0), Some((1, 200.)));
+    Ok(())
+}

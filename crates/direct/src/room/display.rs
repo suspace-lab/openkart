@@ -42,10 +42,11 @@ impl Display {
     }
     pub fn native(grid: Authority, output: native::Output) -> Outcome<Self> {
         let count = grid.manifest().roster.entries().len();
+        let boxes = grid.items().map(|items| items.ready.len());
         Self::open(
             grid,
             Some(output.keys),
-            Some(native::FrameSink::new(output.frames, count)),
+            Some(native::FrameSink::new(output.frames, count, boxes)),
         )
     }
     fn open(

@@ -450,6 +450,23 @@ fn raw_material(
     let _ = g;
     Ok(id)
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SourceKind {
+    Raw,
+    Item,
+    Live,
+}
+
+pub(crate) fn item_source(
+    world: &mut World,
+    view: u32,
+    asset: &ResourceAsset,
+    parent: &[f64],
+    bindings: &[f64],
+) -> Result<u32, RuntimeError> {
+    raw_source_impl(world, view, asset, parent, bindings, SourceKind::Item)
+}
+
 pub fn raw_source(
     world: &mut World,
     view: u32,
@@ -457,7 +474,7 @@ pub fn raw_source(
     parent: &[f64],
     bindings: &[f64],
 ) -> Result<u32, RuntimeError> {
-    raw_source_impl(world, view, asset, parent, bindings, false)
+    raw_source_impl(world, view, asset, parent, bindings, SourceKind::Raw)
 }
 pub fn live_source(
     world: &mut World,
@@ -466,7 +483,7 @@ pub fn live_source(
     parent: &[f64],
     bindings: &[f64],
 ) -> Result<u32, RuntimeError> {
-    raw_source_impl(world, view, asset, parent, bindings, true)
+    raw_source_impl(world, view, asset, parent, bindings, SourceKind::Live)
 }
 // Raw-source binding rows: non-negative first columns are [node, texture]
 // rows. Negative columns are control rows appended after them in canonical
@@ -601,8 +618,9 @@ fn raw_source_impl(
     asset: &ResourceAsset,
     parent: &[f64],
     bindings: &[f64],
-    live: bool,
+    kind: SourceKind,
 ) -> Result<u32, RuntimeError> {
+    let live = kind == SourceKind::Live;
     let parsed = parse_source_bindings(bindings).map_err(error)?;
     if parent.len() < 17
         || parent.len() > 145
@@ -627,7 +645,11 @@ fn raw_source_impl(
         .ok_or_else(|| error("Stale raw view"))?
         .session;
     simulation::validate(world, session)?;
-    if live
+    // Item pools may grow after actors have been bound. Like other late
+    // sources, append draw identities and invalidate the GPU resource cache.
+    // Unlike borrowed live sources, the view owns each new item scene.
+    let late_item = kind == SourceKind::Item && super::model(world, view)?.view.sealed;
+    if (live || late_item)
         && super::model(world, view)?
             .instance
             .role
@@ -645,6 +667,7 @@ fn raw_source_impl(
         return Err(error("Live source requires a resident callback bank"));
     }
     if !live
+        && !late_item
         && (super::model(world, view)?.view.sealed
             || !super::model(world, view)?.instance.actors.is_empty())
     {
@@ -661,8 +684,14 @@ fn raw_source_impl(
         })
         .collect::<R<Vec<_>>>()
         .map_err(|m| error(&format!("raw scene compile: {m}")))?;
-    let compiled =
+    let mut compiled =
         compile(&asset.graph, &roots).map_err(|m| error(&format!("raw scene compile: {m}")))?;
+    let item_camera = if kind == SourceKind::Item {
+        item::repair_item_scales(&mut compiled);
+        item::ItemCamera::read(&compiled.nodes).map_err(error)?
+    } else {
+        None
+    };
     let state = super::model(world, view)?;
     let projection = track_draw_projection(
         &state.instance.sources,
@@ -862,7 +891,8 @@ fn raw_source_impl(
         })()?;
         super::preparation::run(world, view, |model, scenes| {
             let source_id =
-                super::source_internal(model, scene, &parent[..17], &metadata, live)? as usize;
+                super::source_internal(model, scene, &parent[..17], &metadata, live || late_item)?
+                    as usize;
             bank.publish_all(
                 &mut scenes.banks,
                 &mut model.instance.geometries,
@@ -870,11 +900,22 @@ fn raw_source_impl(
             )?;
             model.instance.sources[source_id].bank = Some(bank);
             model.instance.sources[source_id].track_projection = projection;
+            if kind == SourceKind::Item {
+                model.instance.sources[source_id].visible = false;
+            }
+            if let Some(camera) = item_camera {
+                model.instance.sources[source_id].item_camera = Some(camera);
+                for draw in &mut model.instance.draws[start[5]..] {
+                    item::overlay(draw, &mut model.instance.materials[draw.material]);
+                }
+            }
             if created.is_some() {
                 model.instance.owned_scenes.push(scene);
             }
             if live {
                 model.instance.live_sources.insert(source_id);
+            }
+            if live || late_item {
                 model.view.resource_generation = model.view.resource_generation.wrapping_add(1);
             }
             Ok::<_, &'static str>(if live { source_id as u32 } else { scene })

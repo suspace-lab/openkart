@@ -155,6 +155,8 @@ pub struct Actor {
     shared: PathDriver,
     last: Option<u32>,
     boost: Option<u32>,
+    boost_ms: u32,
+    pull: Option<V>,
     school_roads: VecDeque<SchoolRoadEntry>,
     recovery: Option<u32>,
     stuck: Option<u32>,
@@ -166,6 +168,8 @@ pub struct Actor {
     contact_strength: f64,
     contact_peer: Option<usize>,
     slow_until: u32,
+    shrink_until: u32,
+    stun_until: u32,
     /// Active item target-slowdown factors (UFO, area UFO, oil contact), keyed
     /// by effect label.
     item_factors: Vec<(String, u32)>,
@@ -188,6 +192,8 @@ struct Effect {
     scene: u32,
     node: u32,
     banana: bool,
+    #[serde(default)]
+    fall: bool,
     anchor: [f64; 16],
 }
 struct ConfigurationPatch {
@@ -262,6 +268,11 @@ enum ScenarioCommand<'a> {
     Boost {
         actor: Result<usize>,
         time: Result<u32>,
+        life: u32,
+    },
+    Pull {
+        actor: Result<usize>,
+        velocity: Result<V>,
     },
     Slow {
         actor: Result<usize>,
@@ -373,6 +384,7 @@ impl<'a> ScenarioCommand<'a> {
                 | Self::ObservePose(_)
                 | Self::Sample { .. }
                 | Self::Boost { .. }
+                | Self::Pull { .. }
                 | Self::Slow { .. }
                 | Self::Item { .. }
                 | Self::ClearItem { .. }
@@ -432,8 +444,16 @@ impl<'a> ScenarioCommand<'a> {
                 time: time(),
             },
             "boost" => Self::Boost {
+                life: command["life"]
+                    .as_u64()
+                    .and_then(|n| n.try_into().ok())
+                    .unwrap_or(3000),
                 actor: actor(),
                 time: time(),
+            },
+            "pull" => Self::Pull {
+                actor: actor(),
+                velocity: vector(&command["velocity"]),
             },
             "slow" => Self::Slow {
                 actor: actor(),
@@ -531,17 +551,12 @@ impl ScenarioParams<'_, '_> {
     ) -> Option<[f64; 64]> {
         let mut rows = self.actors.phase(&fleet.actors).ok()?;
         let row = &mut **rows.get_mut(actor.checked_sub(1)? as usize)?;
-        let status = if row.boost.is_some_and(|at| time as f64 - at as f64 <= 3000.) {
-            1
-        } else {
-            0
-        };
-        Some(row.view.input_with_affect(
-            &row.shared.state,
-            time,
-            status,
-            affect.or(row.affect_basis),
-        ))
+        let status = if row.boosted(time) { 1 } else { 0 };
+        let affect = row.item_basis(time, affect);
+        Some(
+            row.view
+                .input_with_affect(&row.shared.state, time, status, affect),
+        )
     }
     pub fn pose(&self, fleet: &ScenarioFleet, actor: u32) -> Option<([f64; 3], [[f64; 3]; 3])> {
         let state = &self
@@ -931,6 +946,8 @@ impl ScenarioFleet {
                 shared,
                 last: None,
                 boost: None,
+                boost_ms: 3000,
+                pull: None,
                 school_roads: VecDeque::new(),
                 recovery: None,
                 stuck: None,
@@ -942,6 +959,8 @@ impl ScenarioFleet {
                 contact_strength: 0.,
                 contact_peer: None,
                 slow_until: 0,
+                shrink_until: 0,
+                stun_until: 0,
                 item_factors: Vec::new(),
                 oil_until: 0,
                 oil_factor: 1.,
@@ -1090,14 +1109,11 @@ impl ScenarioFleet {
     pub fn actor_input(&mut self, actor: u32, time: u32) -> Option<[f64; 64]> {
         let mut actors = self.actors.phase().ok()?;
         let a = &mut **actors.get_mut(actor.checked_sub(1)? as usize)?;
-        let status = if a.boost.is_some_and(|at| time as f64 - at as f64 <= 3000.) {
-            1
-        } else {
-            0
-        };
+        let status = if a.boosted(time) { 1 } else { 0 };
+        let affect = a.item_basis(time, None);
         Some(
             a.view
-                .input_with_affect(&a.shared.state, time, status, a.affect_basis),
+                .input_with_affect(&a.shared.state, time, status, affect),
         )
     }
     pub fn pose(
@@ -1226,7 +1242,7 @@ impl ScenarioFleet {
                 force_stop: s.force_stop,
                 item_right: [item_basis[0][0], item_basis[1][0], item_basis[2][0]],
                 item_up: [item_basis[0][2], item_basis[1][2], item_basis[2][2]],
-                item_active: a.effect.is_none(),
+                item_active: a.effect.is_none() && a.last.unwrap_or_default() >= a.stun_until,
                 route_actor: a.shared.actor,
                 body: ActorBody {
                     position: s.position.values(),

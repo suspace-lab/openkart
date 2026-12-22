@@ -354,17 +354,16 @@ impl Owner {
             else {
                 return Err(err("ITEM_NOT_AVAILABLE"));
             };
-            let minimum = if item == 4 { 7 } else { 11 };
+            let Some(rule) = openkart_simulation::race_driver::WaterEscape::for_item(item as u32)
+            else {
+                return Err(err("ITEM_NOT_AVAILABLE"));
+            };
             if request.item != Some(item)
                 || request.event_id != event
-                || request.strokes.is_none_or(|strokes| strokes < minimum)
-                || self.now
-                    < at + (life as u32 >> 1) as f64
-                        + if [20, 21, 22].contains(&item) {
-                            250.
-                        } else {
-                            0.
-                        }
+                || request
+                    .strokes
+                    .is_none_or(|strokes| strokes < rule.presses())
+                || self.now < at + f64::from(rule.delay_ms(life as u32))
                 || self.now >= at + life
             {
                 return Err(err("ITEM_NOT_AVAILABLE"));

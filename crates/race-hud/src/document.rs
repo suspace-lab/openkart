@@ -298,6 +298,7 @@ fn append_overlay_hud_nodes(
     root: &mut Value,
     slot_style: SlotStyle,
     slot_item_ids: &[u32],
+    participants: usize,
 ) {
     let Some(screen) = find_xml_mut(root, "ScreenUI") else {
         return;
@@ -339,7 +340,7 @@ fn append_overlay_hud_nodes(
             ));
         }
         let mut item_ids = BTreeSet::from([6, 14]);
-        item_ids.extend(slot_item_ids.iter().copied().filter(|id| *id > 0));
+        item_ids.extend(slot_item_ids.iter().copied());
         for id in item_ids.into_iter().filter(|id| !matches!(id, 6 | 14)) {
             for (disabled, prefix) in [(false, "Item"), (true, "Itemd")] {
                 let texture = format!("openkart_item{}{id}", if disabled { "d" } else { "" });
@@ -367,6 +368,57 @@ fn append_overlay_hud_nodes(
         ],
         slot_nodes,
     ));
+    // The scanner shows current places. Reuse the actual slot textures
+    // rather than building a separate copy per racer and possible prize.
+    if participants > 1 && slot_item_ids.contains(&109) {
+        let rows = (1..=participants.min(8))
+            .map(|place| {
+                let mut cells = vec![hud_xml_node(
+                    "Label",
+                    &[
+                        ("windowRect", "0 4 22 28"),
+                        ("text", &place.to_string()),
+                        ("textColor", "white"),
+                        ("textRender", "outline"),
+                    ],
+                    vec![],
+                )];
+                for index in 0..3 {
+                    let x = 24 + index * 32;
+                    cells.push(hud_xml_node(
+                        "Panel",
+                        &[
+                            ("name", &format!("openkartScan{place}Item{index}")),
+                            ("windowRect", &format!("{x} 0 {} 30", x + 30)),
+                            ("texture", "openkart_item109"),
+                            ("visible", "false"),
+                            ("hudSlotIcon", "true"),
+                            ("alphaBlend", "true"),
+                        ],
+                        vec![],
+                    ));
+                }
+                let y = (place - 1) * 34;
+                hud_xml_node(
+                    "Container",
+                    &[
+                        ("name", &format!("openkartScan{place}")),
+                        ("windowRect", &format!("0 {y} 124 {}", y + 32)),
+                        ("visible", "false"),
+                    ],
+                    cells,
+                )
+            })
+            .collect();
+        children.push(hud_xml_node(
+            "Container",
+            &[
+                ("name", "openkartScanGroup"),
+                ("windowRect", "22 204 146 476"),
+            ],
+            rows,
+        ));
+    }
 }
 
 // Classic boards that include a denominator draw the slash in the same panel.
@@ -967,7 +1019,7 @@ pub fn build_solo_hud_document_with_ghost_count(
     } else {
         HudStyle::from_modern_layout(modern_layout).slot_style()
     };
-    append_overlay_hud_nodes(&mut root, slot_style, slot_item_ids);
+    append_overlay_hud_nodes(&mut root, slot_style, slot_item_ids, ghost_count + 1);
     if !modern_layout {
         bind_classic_count(&mut root, ghost_count);
         classic_finish_overlays(&mut root, logical_size[0])
@@ -1127,7 +1179,7 @@ pub fn build_solo_hud_document_with_ghost_count(
                     let anchor = match name.as_str() {
                         "minimap" => Some("minimap"),
                         "lefttimeinfo" | "mqBoost" => Some("center"),
-                        "openkartSlotsGroup" => Some("left"),
+                        "openkartSlotsGroup" | "openkartScanGroup" => Some("left"),
                         "rankboard" if modern_layout && !early_monocoque => Some("left"),
                         _ => None,
                     };
@@ -1246,8 +1298,14 @@ pub fn build_solo_hud_document_with_ghost_count(
                 .filter(|id| *id <= i32::MAX as u32 && !matches!(*id, 6 | 14))
                 .flat_map(|id| {
                     [
-                        (id as i32, builder.first_named(&format!("openkartSlot{i}Item{id}"))),
-                        (-(id as i32), builder.first_named(&format!("openkartSlot{i}Itemd{id}"))),
+                        (
+                            id as i32,
+                            builder.first_named(&format!("openkartSlot{i}Item{id}")),
+                        ),
+                        (
+                            crate::slots::disabled_key(id as i32),
+                            builder.first_named(&format!("openkartSlot{i}Itemd{id}")),
+                        ),
                     ]
                 })
                 .filter_map(|(item, node)| node.map(|node| (item, node)))

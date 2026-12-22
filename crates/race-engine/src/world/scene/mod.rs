@@ -60,6 +60,7 @@ mod classic_camera;
 mod commands_and_actors;
 mod frame_stamps;
 mod frame_update;
+pub(crate) mod item;
 #[cfg(test)]
 mod tests;
 pub(crate) mod view_prepare;
@@ -118,6 +119,14 @@ pub struct Material {
     pub values: [f64; 32],
     pub coating: Option<[f64; 16]>,
 }
+/// Item placements share their start time with physics. Actor sockets
+/// (for example a flying pet) start on the independent animation clock.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PlacementStart {
+    Simulation(u32),
+    Animation(u32),
+}
+
 #[derive(Clone)]
 pub struct Source {
     pub(crate) bank: Option<crate::asset_core_scene::bank::Binding>,
@@ -127,7 +136,8 @@ pub struct Source {
     pub visible: bool,
     pub sample_hidden: bool,
     pub sample_hidden_callbacks: bool,
-    placement_started_at: Option<u32>,
+    placement_started_at: Option<PlacementStart>,
+    item_camera: Option<Box<item::ItemCamera>>,
     pub frozen_publication: bool,
     pub graphics_auto: bool,
     pub parent: [f64; 16],
@@ -388,6 +398,7 @@ pub fn create(world: &mut World, view: u32, session: u32, rgba: bool) -> Result<
                 race_pose_revision: 0,
                 race_paused: false,
                 race_rider_time: None,
+                simulation_time: None,
                 race_sampled: false,
                 race_camera_frame: Default::default(),
                 race_head_effect: true,

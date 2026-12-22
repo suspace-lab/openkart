@@ -23,6 +23,11 @@ use wire::{AcceptedEvent, ItemAction, ItemCommand, MapSource};
 
 const GROUNDED_SLOT: usize = 222;
 
+/// Live races use the normal landing recovery window of the current item profile.
+pub fn allows_landing_boost(item: u32) -> bool {
+    RecoveryProfile::RecoveryV3.accepts_hit(item, false)
+}
+
 fn fround(v: f64) -> f64 {
     v as f32 as f64
 }

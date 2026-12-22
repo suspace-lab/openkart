@@ -32,8 +32,9 @@ pub const DISTANCES: [f64; 4] = [10., 25., 50., 100.];
 pub const WIDTH: usize = 32 + 4 * DISTANCES.len();
 
 /// Public room data for the camera driver, in the authority's scoring order.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct FieldStatus {
+    pub item_view: Option<crate::items::ItemView>,
     pub item: Option<crate::items::Item>,
     pub team: Option<u8>,
     pub scores: Vec<crate::TeamScore>,

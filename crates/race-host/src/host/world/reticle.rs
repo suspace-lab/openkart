@@ -1,0 +1,176 @@
+//! Item aiming overlay. Lock authority belongs to the race, including remote
+//! races where the camera driver's slot need not be zero.
+use super::*;
+use openkart_rules::item_presentation::project_reticle;
+
+#[derive(Default)]
+pub(super) struct Reticle {
+    images: [Option<u32>; 3],
+    aiming: bool,
+    target: Option<(usize, [f64; 3])>,
+    changed: u32,
+    now: u32,
+}
+
+pub(super) struct Sprite {
+    image: u32,
+    center: [f64; 2],
+    size: f64,
+    angle: f64,
+    screen: [f64; 2],
+}
+
+impl Reticle {
+    pub(super) fn load(&mut self, renderer: &mut BevyRenderer, client: &mut Client<'_>) {
+        for (image, suffix) in self.images.iter_mut().zip(['a', 'b', 'c']) {
+            let path = format!("item/common/crosshair{suffix}.png");
+            let mut load = || {
+                let file = client
+                    .find_exact(&path)?
+                    .ok_or_else(|| format!("missing {path}"))?;
+                let ([width, height], pixels) = decode_image(&path, &file.bytes)?;
+                renderer
+                    .port_image(width, height, &[1001, 1001, 1006, 1006], &pixels, false)
+                    .map_err(msg)
+            };
+            match load() {
+                Ok(id) => *image = Some(id),
+                Err(e) => eprintln!("item reticle {path}: {e}"),
+            }
+        }
+    }
+    pub(super) fn dispose(&mut self, renderer: &mut BevyRenderer) {
+        for image in self.images.iter_mut().filter_map(Option::take) {
+            let _ = renderer.port_remove(2, image);
+        }
+    }
+    pub(super) fn update(&mut self, items: &crate::story::items::RaceItems, now: u32) {
+        let aim = items.view.aim(items.focus);
+        let target = aim
+            .flatten()
+            .filter(|&i| !items.view.hidden(items.focus, i))
+            .and_then(|i| items.positions.get(i).map(|&p| (i, p)));
+        if target.map(|(i, _)| i) != self.target.map(|(i, _)| i) || now < self.now {
+            self.changed = now;
+        }
+        self.target = target;
+        self.aiming = aim.is_some();
+        self.now = now;
+    }
+    pub(super) fn active(&self) -> bool {
+        self.aiming && self.images.iter().any(Option::is_some)
+    }
+
+    pub(super) fn project(
+        &self,
+        obs: &FrameObservation,
+        camera: ([f64; 16], [f64; 16]),
+        size: [u32; 2],
+    ) -> Option<Sprite> {
+        let offset: [f64; 3] = std::array::from_fn(|i| obs.up[i] * 1.5 - obs.forward[i] * 2.);
+        let anchor = |p: [f64; 3]| std::array::from_fn(|i| p[i] + offset[i]);
+        self.sprite(
+            anchor(obs.position),
+            self.target.map(|(_, p)| anchor(p)),
+            camera,
+            size,
+        )
+    }
+    fn sprite(
+        &self,
+        origin: [f64; 3],
+        target: Option<[f64; 3]>,
+        (inverse, projection): ([f64; 16], [f64; 16]),
+        size: [u32; 2],
+    ) -> Option<Sprite> {
+        let screen = size.map(f64::from);
+        let [width, height] = screen;
+        let point = |p, index| {
+            let q = project_reticle(p, index, &inverse, &projection, width, height);
+            (q.visible && q.position.iter().all(|v| v.is_finite()))
+                .then_some([width * 0.5 + q.position[0], height * 0.5 - q.position[1]])
+        };
+        let start = point(origin, 0)?;
+        // Seeking and locked are the two authoritative states. Ease the
+        // intermediate ring onto a new lock without delaying the actual shot.
+        let elapsed = self.now.saturating_sub(self.changed);
+        let (index, center, size) = match target {
+            None => (0, start, 256.),
+            Some(p) if elapsed < 100 => {
+                let end = point(p, 1)?;
+                let blend = 1. - f64::from(elapsed) / 100.;
+                (
+                    1,
+                    std::array::from_fn(|i| end[i] + (start[i] - end[i]) * blend),
+                    128. + 128. * blend.sqrt(),
+                )
+            }
+            Some(p) => (
+                2,
+                point(p, 2)?,
+                64. + f64::from(self.now % 200) * 64. / 200.,
+            ),
+        };
+        Some(Sprite {
+            image: self.images[index].or_else(|| self.images.iter().copied().flatten().next())?,
+            center,
+            size,
+            screen,
+            angle: f64::from((self.now / 20) % 360).to_radians(),
+        })
+    }
+}
+
+impl Sprite {
+    pub(super) fn append(&self, target: u32, commands: &mut Vec<u32>, bytes: &mut Vec<u8>) {
+        let [x, y] = self.center;
+        let (sin, cos) = self.angle.sin_cos();
+        let r = self.size / 2.;
+        let Some(quad) = openkart_native_ui::quads::encode(
+            [-r, -r, self.size, self.size],
+            [cos, sin, -sin, cos, x, y],
+            [0., 0., 1., 1.],
+            [1.; 4],
+            [0., 0., self.screen[0], self.screen[1]],
+        ) else {
+            return;
+        };
+        let mut row = [0; 40];
+        row[..5].copy_from_slice(&[12, target, self.image, 1, bytes.len() as u32]);
+        commands.extend_from_slice(&row);
+        bytes.extend_from_slice(&quad);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn aiming_tracks_projected_target_and_rejects_clipped_depth() {
+        let mut reticle = Reticle {
+            images: [Some(7), Some(8), Some(9)],
+            ..Default::default()
+        };
+        let identity = std::array::from_fn(|i| if i % 5 == 0 { 1. } else { 0. });
+        let project = |r: &Reticle, p| r.sprite([0.; 3], p, (identity, identity), [800, 600]);
+        let aim = project(&reticle, None).unwrap();
+        assert_eq!((aim.image, aim.center, aim.size), (7, [400., 300.], 256.));
+        let target = Some([0.5, 0.25, 0.]);
+        reticle.now = 50;
+        let moving = project(&reticle, target).unwrap();
+        assert_eq!((moving.image, moving.center), (8, [500., 262.5]));
+        reticle.now = 100;
+        let locked = project(&reticle, target).unwrap();
+        assert_eq!(
+            (locked.image, locked.center, locked.size),
+            (9, [600., 225.], 96.)
+        );
+        assert!(project(&reticle, Some([0., 0., 2.])).is_none());
+        let mut commands = vec![];
+        let mut bytes = vec![0; 256];
+        locked.append(42, &mut commands, &mut bytes);
+        assert_eq!(&commands[..5], &[12, 42, 9, 1, 256]);
+        assert!(bytes.len() > 256);
+    }
+}

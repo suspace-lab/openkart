@@ -90,6 +90,16 @@ fn school_road_crossings_follow_only_the_teammate_during_countdown() {
         let actors = fleet.actors.phase().unwrap();
         assert_eq!(actors[0].boost, Some(608));
         assert_eq!(actors[1].boost, None);
+        assert!(actors[0].boosted(3608));
+        assert!(!actors[0].boosted(3609));
+        assert!(!actors[1].boosted(500));
+        drop(actors);
+        fleet
+            .command(&json!({"op":"boost","index":1,"time":1000,"life":4500}))
+            .unwrap();
+        let actors = fleet.actors.phase().unwrap();
+        assert!(actors[1].boosted(5500));
+        assert!(!actors[1].boosted(5501));
     });
 }
 
@@ -470,6 +480,75 @@ fn late_hits_sample_shared_motion_at_each_actor_age_and_return_to_ground() {
             assert_eq!(actor.shared.state.position.values(), [4., 5., 2.]);
             assert!(actor.affect_basis.is_none());
         }
+    });
+}
+
+#[test]
+fn magnet_pulls_for_one_tick_and_never_starts_a_booster() {
+    let mut app = World::new();
+    let mut fleet = setup(&mut app);
+    core::in_world(&mut app, || {
+        fleet
+            .command(&json!({"op":"story-tick","time":100}))
+            .unwrap();
+        let before = fleet.actors.phase().unwrap()[0].shared.state.position;
+        fleet
+            .command(&json!({"op":"pull","index":0,"velocity":{"x":12.,"y":0.,"z":-16.}}))
+            .unwrap();
+        fleet
+            .command(&json!({"op":"story-tick","time":116}))
+            .unwrap();
+        let actors = fleet.actors.phase().unwrap();
+        let actor = &actors[0];
+        assert!(actor.pull.is_none() && actor.boost.is_none());
+        assert_eq!(actor.shared.state.speed, 20.);
+        assert!((actor.shared.state.position.x - before.x - 0.192).abs() < 0.001);
+        assert!((actor.shared.state.position.y - before.y - 0.256).abs() < 0.001);
+    });
+}
+
+#[test]
+fn item_hits_use_route_gravity_and_independent_shrink_and_stun_timers() {
+    let mut app = World::new();
+    let mut fleet = setup(&mut app);
+    core::in_world(&mut app, || {
+        let anchor = [
+            1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 4., 5., 2., 1.,
+        ];
+        fleet.command(&json!({"op":"affect","index":0,
+            "effect":{"at":100,"until":1100,"scene":9,"node":4,"banana":false,"anchor":anchor,"fall":true}
+        })).unwrap();
+        {
+            let mut actors = fleet.actors.phase().unwrap();
+            let actor = &mut actors[0];
+            actor
+                .update_affect(1096, |_, _, _| {
+                    let mut sample = anchor;
+                    sample[12..15].copy_from_slice(&[0., 0., 3.]);
+                    Ok(sample)
+                })
+                .unwrap();
+            actor
+                .update_affect(1112, |_, _, _| panic!("expired motion sampled"))
+                .unwrap();
+            assert_eq!(actor.shared.state.position.values(), [4., 5., 5.]);
+            assert!(actor.affect_basis.is_none());
+        }
+        for (id, until) in [(3, 4200), (112, 2500), (137, 2000)] {
+            fleet
+                .command(&json!({"op":"item","index":0,"item":id,"at":1200,"until":until}))
+                .unwrap();
+        }
+        let observation = fleet
+            .command(&json!({"op":"story-tick","time":1300}))
+            .unwrap();
+        assert_eq!(observation[0]["itemActive"], false);
+        let actors = fleet.actors.phase().unwrap();
+        let actor = &actors[0];
+        assert_eq!(actor.shared.state.speed, 0.);
+        assert_eq!(actor.item_basis(2499, None).unwrap()[0], 0.5);
+        assert!(actor.item_basis(2500, None).is_none());
+        assert_eq!(actor.slow_until, 4200);
     });
 }
 

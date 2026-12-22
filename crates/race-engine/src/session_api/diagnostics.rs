@@ -44,6 +44,7 @@ impl BevyRenderer {
             "vehicleFX": world_scene::local_vehicle_evidence(model.instance, |draw| gpu.submitted_indices(draw)),
             "kartAnimationSlot": actor.kart_animation_slot(),
             "camera": model.instance.race_camera_frame.evidence(),
+            "items": world_scene::item::evidence(&model, |draw| gpu.submitted_indices(draw)),
             "trackEvents": world_scene::event_evidence(model.instance, |draw| gpu.submitted_indices(draw)),
             "environmentIndices": world_scene::effects_owner::environment_evidence(model.instance, |draw| gpu.submitted_indices(draw)),
             "environmentFactors": world_scene::effects_owner::environment_factors(world, model.instance),

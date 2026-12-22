@@ -1,5 +1,6 @@
 //! Scripted motion and effect tests. Only built for the dedicated fixture entry.
 use super::*;
+use crate::story::items::game::Item;
 use crate::{host::TimedInputEdge, session::live::ACTION_SLOTS, TICK_MS};
 fn parse_capture_range(value: &str) -> Option<(u32, u32)> {
     let value = value.trim();
@@ -49,6 +50,25 @@ pub(super) fn advance(
     let finish_tick = ranges("OPENKART_CAPTURE_FINISH".to_string())
         .first()
         .map(|r| r.0);
+    // Script inventory only. The normal use key, AI decisions, aiming,
+    // impacts and hit reactions still run through the race.
+    let mut grants = Vec::new();
+    if let Ok(script) = std::env::var("OPENKART_CAPTURE_ITEMS") {
+        for row in script.split(',') {
+            let fields: Vec<_> = row.split(':').collect();
+            let [at, owner, name] = fields[..] else {
+                return Err("Expected tick:slot:item in OPENKART_CAPTURE_ITEMS".into());
+            };
+            let at = at.parse::<u32>().map_err(|e| e.to_string())?;
+            let owner = owner.parse::<usize>().map_err(|e| e.to_string())?;
+            let item = serde_json::from_value::<Item>(serde_json::json!(name))
+                .map_err(|e| e.to_string())?;
+            grants.push((at, owner, item));
+        }
+        if race.story.as_ref().and_then(|m| m.items.as_ref()).is_none() {
+            return Err("Capture items need an item race".into());
+        }
+    }
     let mut state = [false; 8];
     for tick in 1..=ticks {
         let sim_ms = clock.step_fixed(f64::from(TICK_MS));
@@ -82,7 +102,38 @@ pub(super) fn advance(
         }
         session.advance_timed(sim_ms, &edges)?;
         if let Some(m) = &mut race.story {
+            for &(at, owner, item) in &grants {
+                if tick == at {
+                    let items = m.items.as_mut().ok_or("Missing capture item bank")?;
+                    if !items.models.contains_key(item.name()) {
+                        return Err(format!("Item {item:?} unavailable in this race"));
+                    }
+                    items
+                        .game
+                        .cars
+                        .get_mut(owner)
+                        .ok_or("Unknown capture racer")?
+                        .slot = Some(item);
+                }
+            }
             let ended = m.update(session)?;
+            if let Some(items) = m.items.as_ref().filter(|_| !grants.is_empty()) {
+                for e in &items.game.events {
+                    eprintln!(
+                        "capture item tick={tick} owner={} target={} item={:?} outcome={:?}",
+                        e.owner, e.target, e.item, e.outcome
+                    );
+                }
+                if tick % 10 == 0 || active(&draw) {
+                    eprintln!(
+                        "capture item heights tick={tick} y={:?}",
+                        items.positions.iter().map(|p| p[1]).collect::<Vec<_>>()
+                    );
+                }
+                if !items.cues.is_empty() {
+                    eprintln!("capture item cues tick={tick} {:?}", items.cues);
+                }
+            }
             world.update_story(
                 &mut session.engine,
                 session.story_fleet,

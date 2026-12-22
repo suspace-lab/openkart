@@ -70,6 +70,7 @@ mod touch_assist_tests {
 #[derive(Clone)]
 pub struct Input {
     state: [f64; 15],
+    item_reversal: [bool; 2],
     /// p1141 and p1141-later restore the opposite held direction on key-up.
     /// Unset stays on the release this owner already published.
     restore_opposite: bool,
@@ -80,6 +81,7 @@ impl Default for Input {
     fn default() -> Self {
         Self {
             state: [0.; 15],
+            item_reversal: [false; 2],
             restore_opposite: false,
             touch_auto_boost: false,
             touch_boost_consumed: false,
@@ -135,7 +137,8 @@ impl Input {
         down != 0.
             && match action as u32 {
                 0 | 1 => !self.yes(action as usize),
-                2 => !self.yes(5),
+                2 => !self.forward_reverse_swapped() && !self.yes(5),
+                3 => self.forward_reverse_swapped() && !self.yes(6),
                 _ => false,
             }
     }
@@ -146,7 +149,12 @@ impl Input {
         out
     }
 
+    pub(crate) fn set_item_reversal(&mut self, reversed: [bool; 2]) {
+        self.item_reversal = reversed;
+    }
+
     pub(crate) fn controls(&self) -> [f64; 8] {
+        let reversed = self.yes(9) || self.item_reversal[0];
         [
             if self.forward_reverse_swapped() {
                 self.state[6]
@@ -158,9 +166,9 @@ impl Input {
             } else {
                 self.state[6]
             },
-            self.state[7] * if self.yes(9) { -1. } else { 1. },
+            self.state[7] * if reversed { -1. } else { 1. },
             self.state[7],
-            self.state[9],
+            f64::from(reversed),
             self.state[2],
             self.state[3],
             self.state[10],
@@ -171,7 +179,7 @@ impl Input {
         self.state[i] != 0.
     }
     pub(crate) fn forward_reverse_swapped(&self) -> bool {
-        self.yes(8)
+        self.yes(8) || self.item_reversal[1]
     }
     fn mask(&mut self, on: u32, off: u32, down: bool) {
         let word = openkart_simulation::app_runtime::number_word(self.state[10]);
@@ -399,6 +407,31 @@ mod steering_release {
             assert_eq!(input.snapshot().as_slice(), wire);
             assert_eq!(input.controls(), wire[16..]);
         }
+    }
+
+    #[test]
+    fn item_reversal_changes_held_controls_without_injecting_key_edges() {
+        let mut input = Input::default();
+        for key in [0., 2.] {
+            input.command(12, &[key, 1.]).unwrap();
+        }
+        let raw = input.snapshot();
+        assert_eq!(&input.controls()[..5], &[1., 0., 1., 1., 0.]);
+        input.set_item_reversal([true, true]);
+        assert_eq!(&input.controls()[..5], &[0., 1., -1., 1., 1.]);
+        assert_eq!(raw[1..16], input.snapshot()[1..16]);
+        assert!(!input.map_press(0., 1.));
+        assert!(!input.map_press(2., 1.));
+        assert!(input.map_press(3., 1.));
+        let mut replay = input.clone();
+        input.set_item_reversal([false, true]);
+        assert_eq!(&input.controls()[..5], &[0., 1., 1., 1., 0.]);
+        input.set_item_reversal([false; 2]);
+        assert_eq!(raw, input.snapshot());
+        replay.command(12, &[0., 0.]).unwrap();
+        replay.command(12, &[2., 0.]).unwrap();
+        replay.set_item_reversal([false; 2]);
+        assert_eq!(&replay.controls()[..5], &[0.; 5]);
     }
 
     #[test]

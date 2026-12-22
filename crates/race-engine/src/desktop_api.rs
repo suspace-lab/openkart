@@ -219,6 +219,16 @@ impl HeadlessRaceHost {
         }
     }
 
+    pub fn story_item_reaction(
+        &mut self,
+        session: u32,
+        race: u32,
+        command: openkart_simulation::race_driver::ItemReaction,
+    ) -> Result<Option<[f64; 16]>, RuntimeError> {
+        crate::race_lifecycle::closed::with_driver(&mut self.world, session, race, |driver| {
+            driver.item_reaction(command)
+        })
+    }
     pub fn story_local_item(
         &mut self,
         session: u32,
@@ -257,6 +267,24 @@ impl HeadlessRaceHost {
         self.ghost_route_owner_remove(route);
         self.ghost_owner_remove(pose);
         Ok(())
+    }
+
+    pub fn story_item_eligible(&mut self, session: u32, race: u32) -> Result<bool, RuntimeError> {
+        crate::race_lifecycle::closed::with_driver(&mut self.world, session, race, |driver| {
+            Ok(driver.interaction && driver.reset_phase == 0.)
+        })
+    }
+
+    pub fn story_item_destination(
+        &mut self,
+        session: u32,
+        race: u32,
+        actor: u32,
+        ahead: f64,
+    ) -> Result<[f64; 3], RuntimeError> {
+        crate::race_lifecycle::closed::with_driver(&mut self.world, session, race, |driver| {
+            openkart_rules::item_authority::geometry::route_ahead(driver.kernel(), actor, ahead)
+        })
     }
 
     pub fn story_fleet_drop(&mut self, id: u32) -> Result<(), RuntimeError> {

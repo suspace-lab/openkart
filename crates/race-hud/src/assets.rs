@@ -125,7 +125,7 @@ pub fn overlay_images_with_items(
         requirement: Requirement::Required,
     }];
     let mut ids = std::collections::BTreeSet::from([6, 14]);
-    ids.extend(item_ids.iter().copied().filter(|id| *id > 0));
+    ids.extend(item_ids.iter().copied());
     for id in ids {
         for disabled in [false, true] {
             let asset = format!("item{}{}", if disabled { "d" } else { "" }, id);

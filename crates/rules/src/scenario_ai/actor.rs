@@ -2,6 +2,30 @@
 use super::*;
 
 impl Actor {
+    pub(super) fn boosted(&self, time: u32) -> bool {
+        self.boost
+            .is_some_and(|at| time.saturating_sub(at) <= self.boost_ms)
+    }
+    pub(super) fn start_boost(&mut self, time: u32, duration: u32) {
+        self.boost = Some(time);
+        self.boost_ms = duration;
+    }
+    pub(super) fn item_basis(&self, time: u32, current: Option<[f64; 16]>) -> Option<[f64; 16]> {
+        let basis = current.or(self.affect_basis);
+        if time >= self.shrink_until {
+            return basis;
+        }
+        let mut scaled = basis.unwrap_or_else(|| {
+            openkart_resources::affine_math::wide(openkart_resources::affine_math::ID)
+        });
+        for column in scaled[..12].chunks_exact_mut(4) {
+            for axis in &mut column[..3] {
+                *axis *= 0.5;
+            }
+        }
+        Some(scaled)
+    }
+
     pub(super) fn force_zone_speed_delta(&mut self, dt: f64, now: u32) -> f64 {
         let Some((at, until, force)) = self.force_zone else {
             return 0.;
@@ -79,7 +103,10 @@ impl Actor {
         }
         if let Some(effect) = self.effect.take() {
             self.affect_basis = None;
-            if !effect.banana {
+            if effect.fall {
+                // Continue with route gravity from the last authored height.
+                self.fall_speed = 0.;
+            } else if !effect.banana {
                 self.shared.state.position = V::read(&effect.anchor[12..15]);
                 self.previous = self.shared.state.position.course();
             }
@@ -150,8 +177,8 @@ impl Actor {
         if self.contact.is_some_and(|at| now as f64 - at as f64 > 500.) {
             self.contact = None
         }
-        let boosted = self.boost.is_some_and(|at| now as f64 - at as f64 <= 3000.);
-        let maximum = f(self.source.speed
+        let boosted = self.boosted(now);
+        let mut maximum = f(self.source.speed
             * if boosted {
                 if self.source.ex {
                     2.
@@ -161,6 +188,17 @@ impl Actor {
             } else {
                 1.
             });
+        // A magnet supplies a velocity for this tick only. Path followers stay
+        // on their spline, while route followers take the vector toward the peer.
+        let pull = self.pull.take().filter(|_| !self.shared.state.force_stop);
+        if let Some(v) = pull {
+            maximum = if self.source.ex {
+                v.dot(axis(&self.shared.state.matrix, 1).scale(-1.)).max(0.)
+            } else {
+                v.length()
+            };
+            self.shared.state.speed = maximum;
+        }
         let item_factor = self.item_speed_factor(self.source.accel, dt, now);
         let accel = f(self.source.accel * dt);
         let brake = self.force_zone_speed_delta(dt, now);
@@ -231,6 +269,7 @@ impl Actor {
                     w,
                     index,
                     f(self.shared.state.speed * dt * item_factor),
+                    pull,
                     dt,
                     now,
                 )?;
@@ -238,7 +277,7 @@ impl Actor {
             if !config.school_team()
                 && route_tag(config, &self.shared, w)? == format!("boostAI{index}")
             {
-                self.boost = Some(now)
+                self.start_boost(now, 3000)
             }
         }
         Ok(())
@@ -248,6 +287,7 @@ impl Actor {
         w: &ScenarioWorld<'_, K>,
         index: usize,
         distance: f64,
+        pull: Option<V>,
         dt: f64,
         now: u32,
     ) -> Result<()> {
@@ -260,15 +300,17 @@ impl Actor {
         let up = right.cross(backward);
         self.shared.state.matrix = basis(right, backward, up);
         let target = V::read(&sample).ai().add(right.scale(slot(index)));
+        let delta = match pull {
+            Some(v) => v.unit().scale(distance),
+            None => target
+                .sub(self.shared.state.position)
+                .scale(f(distance / 20.)),
+        };
         let mut proposed = self
             .shared
             .state
             .position
-            .add(
-                target
-                    .sub(self.shared.state.position)
-                    .scale(f(distance / 20.)),
-            )
+            .add(delta)
             .add(self.offset(dt, now));
         let origin = proposed.add(V::new(0., 0., 4.)).course();
         let ground_direction = V::new(0., -100., 0.);
@@ -284,7 +326,10 @@ impl Actor {
         } else {
             self.fall_speed = 0.
         }
-        self.shared.state.velocity = direction.unit().scale(f(self.shared.state.speed
+        self.shared.state.velocity = pull.unwrap_or(direction).unit().scale(f(self
+            .shared
+            .state
+            .speed
             * self.oil_factor
             * if self.contact.is_none() { 1. } else { 0.5 }));
         self.shared.state.grounded = hit.is_some();
@@ -333,7 +378,7 @@ impl Actor {
                 let item = match SchoolRoadAction::from_surface(tag) {
                     Some(SchoolRoadAction::Cast(item)) => item,
                     Some(SchoolRoadAction::Boost) => {
-                        self.boost = Some(now);
+                        self.start_boost(now, 3000);
                         continue;
                     }
                     None => continue,
