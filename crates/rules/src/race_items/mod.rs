@@ -111,6 +111,7 @@ impl Bonus {
     pub fn resists(&self, name: &str, roll: u32) -> bool {
         self.applies(
             match name {
+                "cokeRocket" | "cokeRocketWorldCup" => "rocket",
                 "waterFly" => "waterfly",
                 "waterBomb" => "onlyWaterBomb",
                 _ => name,
@@ -169,6 +170,12 @@ pub struct Accessories {
     /// An equipped ordinary pet gets a separate draw after the kart fails.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pet_devil: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pet_rocket: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pet_water_bomb: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pet_water_fly: Option<u32>,
     pub lucci_ufo: u32,
     pub lucci_mine: u32,
     pub lucci_force_zone: u32,
@@ -1426,6 +1433,31 @@ impl ItemState {
             || (item == Item::Ufo && inv.emp_until > self.step)
             || ((item.siren() || item.placed_mine()) && inv.special_shield_until > self.step);
         let protected = shield || immune;
+        // Only these attacks consult the receiver's pet before the kart.
+        // Existing protection handles the contact first. Do not spend a
+        // balloon, grant a hit reward or touch other targets on a pet block.
+        let gear = bank.gear[c.target];
+        let pet = match item {
+            Item::Rocket | Item::CokeRocket | Item::CokeRocketWorldCup => gear.pet_rocket,
+            Item::WaterBomb => gear.pet_water_bomb,
+            Item::WaterFly => gear.pet_water_fly,
+            _ => None,
+        };
+        if target.active
+            && !protected
+            && pet.is_some_and(|chance| roll(&mut self.rng, 100) < chance)
+        {
+            self.emit(&field[c.owner], target, item, Outcome::Blocked, Some(c.id));
+            let guard = if item == Item::WaterBomb {
+                // The area stays live. The recipient gets a separate shield contact.
+                Item::Shield
+            } else {
+                item
+            };
+            let life = bank.defs.get(guard.name()).map_or(0, |d| d.life("guard"));
+            self.phase(c, "guard", life.max(500));
+            return true;
+        }
         let resist = if item.siren() {
             // Existing protection bypasses the kart roll and isn't consumed.
             !protected && bank.mode != ItemMode::DeathMatchTeam && kart != 0 && {

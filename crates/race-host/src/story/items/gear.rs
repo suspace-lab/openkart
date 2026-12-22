@@ -60,12 +60,10 @@ impl Rider {
         Ok(Self {
             character: id,
             gear: Accessories {
-                headband: 0,
-                pet_devil: None,
-                goggles: None,
                 lucci_ufo: chance("lucciUfo")?,
                 lucci_mine: chance("lucciMine")?,
                 lucci_force_zone: chance("lucciForceZone")?,
+                ..Default::default()
             },
             balloon: None,
         })
@@ -73,11 +71,19 @@ impl Rider {
     pub(crate) fn equip(&mut self, item: &EquipmentRow<'_>) -> Result<(), String> {
         match item.tag {
             "pet" => {
-                self.gear.pet_devil = Some(match item.row.attr("devil") {
-                    None => 0,
-                    Some(raw) => probability(raw)
-                        .ok_or_else(|| format!("invalid pet defense for {}", item.id))?,
-                });
+                let defense = |key| {
+                    item.row
+                        .attr(key)
+                        .map(|raw| {
+                            probability(raw)
+                                .ok_or_else(|| format!("invalid pet {key} for {}", item.id))
+                        })
+                        .transpose()
+                };
+                self.gear.pet_devil = Some(defense("devil")?.unwrap_or(0));
+                self.gear.pet_rocket = defense("rocket")?;
+                self.gear.pet_water_bomb = defense("waterBomb")?;
+                self.gear.pet_water_fly = defense("waterfly")?;
             }
             "goggle" if item.id != 0 => {
                 self.gear.goggles = Some(lens(
@@ -241,7 +247,7 @@ mod tests {
             row("balloon",&[("id","6"),("name","orb"),("prob","100"),("effect","1")]),
             row("pet",&[("id","7"),("name","buddy")]),
         ]});
-        let local = json!({"children":[row("pet",&[("id","7"),("devil","85,100")]),row("headBand",&[("id","5"),("probability","100")])]});
+        let local = json!({"children":[row("pet",&[("id","7"),("devil","85,100"),("rocket","20,80"),("waterBomb","40"),("waterfly","0,80")]),row("headBand",&[("id","5"),("probability","100")])]});
         let selection = RaceEquipmentSelection {
             pet_id: Some(EquipmentItem::Id(7)),
             head_band_id: Some(EquipmentItem::Id(5)),
@@ -255,6 +261,9 @@ mod tests {
             })?;
             assert_eq!(mounts.len(), if models { 2 } else { 0 });
             assert_eq!(rider.gear.pet_devil, Some(85));
+            assert_eq!(rider.gear.pet_rocket, Some(20));
+            assert_eq!(rider.gear.pet_water_bomb, Some(40));
+            assert_eq!(rider.gear.pet_water_fly, Some(0));
             assert_eq!(rider.gear.headband, 100);
             assert_eq!(rider.gear.lucci_ufo, 25);
             assert_eq!(rider.balloon, Some((100, 1)));

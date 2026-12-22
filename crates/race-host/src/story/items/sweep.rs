@@ -1718,3 +1718,179 @@ fn banana_contact_reward_is_not_a_generic_shield_bonus() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn pack_pet_contact_defenses() -> Result<(), String> {
+    use crate::host::cosmetics::{equipment_catalog, resolve_rows};
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    let mut client = Client::open_with_region(data.as_ref(), Region::Cn)?;
+    let catalog = equipment_catalog(&mut client)?;
+    for (pet, kart, item, chance) in [
+        (3, 1, Item::Rocket, 20),
+        (3, 69, Item::CokeRocket, 20),
+        (3, 77, Item::CokeRocketWorldCup, 20),
+        (35, 1, Item::WaterBomb, 40),
+        (5, 1, Item::WaterFly, 20),
+    ] {
+        let selection = crate::RaceEquipmentSelection {
+            pet_id: Some(crate::EquipmentItem::Id(pet)),
+            ..Default::default()
+        };
+        for team in [false, true] {
+            let mut bank = RaceItems::field_for_kart(
+                &mut client,
+                "village_R01",
+                kart,
+                3,
+                &[[1000.; 3]],
+                team,
+                Purpose::Grid,
+            )?;
+            let (rider, _) = resolve_rows(&catalog, "bazzi", &selection, Some(1), |_| Ok(false))?;
+            bank.equip(rider, 3)?;
+            let mut cars = field();
+            cars[2].active = false;
+            if team {
+                cars[0].team = Some(1);
+                cars[1].team = Some(2);
+            }
+            let mut game = ItemState::new(3, 1, 42);
+            game.cars[1].slot = Some(item);
+            cars[1].pressed = true;
+            game.tick(&bank.rules, &cars, 0, 0, 0, fixed_destination)?;
+            cars[1].pressed = false;
+            let step = bank.rules.defs[item.name()].use_ms.div_ceil(16);
+            for t in 1..step {
+                game.tick(&bank.rules, &cars, t * 16, t.into(), 0, fixed_destination)?;
+            }
+            // Rewind to the instant before contact and bracket the exact threshold.
+            for (roll, expected) in [(chance - 1, Outcome::Blocked), (chance, Outcome::Hit)] {
+                let mut copy = game.clone();
+                copy.rng = (0..3000u32)
+                    .find(|s| {
+                        (u64::from(s.wrapping_mul(1664525).wrapping_add(1013904223)) * 100 >> 32)
+                            == roll
+                    })
+                    .unwrap();
+                let actions = copy.tick(
+                    &bank.rules,
+                    &cars,
+                    step * 16,
+                    step.into(),
+                    0,
+                    fixed_destination,
+                )?;
+                assert!(
+                    copy.events
+                        .iter()
+                        .any(|e| e.target == 0 && e.outcome == expected),
+                    "{pet} {item:?} {team} {roll} {:?}",
+                    copy.events
+                );
+                assert_eq!(actions.is_empty(), expected == Outcome::Blocked);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn pet_blocks_are_per_target_and_do_not_spend_a_balloon() -> Result<(), String> {
+    for item in [
+        Item::Rocket,
+        Item::CokeRocket,
+        Item::CokeRocketWorldCup,
+        Item::WaterBomb,
+        Item::WaterFly,
+        Item::GuideRocket,
+        Item::RandomRocket,
+        Item::PrisonBomb,
+        Item::InfectedWaterFly,
+    ] {
+        let mut rules = test_rules(item);
+        rules.defs.get_mut(item.name()).unwrap().blast = 5.;
+        let gear = &mut rules.gear[0];
+        gear.pet_rocket = Some(100);
+        gear.pet_water_bomb = Some(100);
+        gear.pet_water_fly = Some(100);
+        let mut cars = field();
+        let protected = matches!(
+            item,
+            Item::Rocket
+                | Item::CokeRocket
+                | Item::CokeRocketWorldCup
+                | Item::WaterBomb
+                | Item::WaterFly
+        );
+        if protected {
+            cars[0].balloon = Some((100, 1));
+        }
+        cars[2].active = item == Item::WaterBomb;
+        let mut game = ItemState::new(3, 0, 42);
+        game.cars[1].slot = Some(item);
+        cars[1].pressed = true;
+        game.tick(&rules, &cars, 0, 0, 0, fixed_destination)?;
+        cars[1].pressed = false;
+        let mut replay = game.clone();
+        let mut shield = game.clone();
+        shield.cars[0].shield_until = 200;
+        for state in [&mut game, &mut replay, &mut shield] {
+            state.tick(&rules, &cars, 1504, 94, 0, fixed_destination)?;
+        }
+        assert_eq!(game, replay);
+        assert_eq!(game.cars[0].balloon_ready, 0);
+        assert_eq!(game.awards, 0);
+        let expected = if protected {
+            Outcome::Blocked
+        } else {
+            Outcome::Hit
+        };
+        assert!(
+            game.events
+                .iter()
+                .any(|e| e.target == 0 && e.outcome == expected),
+            "{item:?} {:?}",
+            game.events
+        );
+        if protected {
+            assert_eq!(shield.cars[0].shield_until, 0);
+        }
+        if item == Item::WaterBomb {
+            assert!(game
+                .events
+                .iter()
+                .any(|e| e.target == 2 && e.outcome == Outcome::Hit));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn rocket_kart_resistance_gets_its_own_roll_after_the_pet_misses() -> Result<(), String> {
+    for item in [Item::Rocket, Item::CokeRocket, Item::CokeRocketWorldCup] {
+        let mut rules = test_rules(item);
+        rules.karts[0] = 1;
+        rules.gear[0].pet_rocket = Some(20);
+        rules
+            .bonuses
+            .entry(1)
+            .or_default()
+            .chance
+            .insert("rocket".into(), 55);
+        let mut cars = field();
+        let mut game = ItemState::new(3, 0, 42);
+        game.cars[1].slot = Some(item);
+        cars[1].pressed = true;
+        game.tick(&rules, &cars, 0, 0, 0, fixed_destination)?;
+        cars[1].pressed = false;
+        game.rng = 1800; // 93 for the pet, 54 for the kart.
+        let mut plain = game.clone();
+        game.tick(&rules, &cars, 1504, 94, 0, fixed_destination)?;
+        assert_eq!(game.events[0].outcome, Outcome::Blocked);
+        rules.gear[0].pet_rocket = None;
+        plain.tick(&rules, &cars, 1504, 94, 0, fixed_destination)?;
+        assert_eq!(plain.events[0].outcome, Outcome::Hit);
+    }
+    Ok(())
+}
