@@ -50,6 +50,7 @@ impl OpeningCue {
 
 pub(crate) struct PeerVisual {
     pub assets: crate::VisualAssets,
+    pub display: crate::host::bootstrap::PeerKart,
     pub pet: Option<crate::host::race_equipment::RacePetModel>,
     pub flying: Option<crate::host::race_equipment::RacePetModel>,
     pub kart: Option<u16>,
@@ -124,11 +125,13 @@ impl Race {
             if let Some(focus) = self.legacy()?.visuals.as_ref() {
                 assets.track.graph = focus.track.graph.clone();
             }
+            let display = crate::host::bootstrap::peer_kart(&mut race, assets.kart.root())?;
             let (pet, flying) = race
                 .equipment
                 .map(|e| (e.pet, e.flying_pet))
                 .unwrap_or_default();
             visuals.push(PeerVisual {
+                display,
                 assets,
                 pet,
                 flying,

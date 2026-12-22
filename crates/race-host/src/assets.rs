@@ -175,10 +175,10 @@ impl ItemTable {
         let parse = |bytes: &[u8]| {
             match training_kart {
                 Some(kart) if bytes.starts_with(&[0xff, 0xfe]) => {
-                    // Keep linked characters, colors and every matching row in order.
+                    // Keep linked characters, colors, plates and matching karts in order.
                     openkart_resources::xml_parser::text_xml_filtered(bytes, false, &|node| {
                         match node["name"].as_str() {
-                            Some("character" | "color") => true,
+                            Some("character" | "color" | "plate") => true,
                             Some("kart") => table_attr(node, "name")
                                 .is_some_and(|name| name.trim().eq_ignore_ascii_case(kart)),
                             _ => false,
@@ -1563,7 +1563,7 @@ mod tests {
 
     #[test]
     fn item_table_preserves_legacy_bom_and_training_filters() {
-        let xml = r#"<?xml version="1.0" encoding="UTF-16"?><items><kart name="one"/><kart name="two"/><color/><character/></items>"#;
+        let xml = r#"<?xml version="1.0" encoding="UTF-16"?><items><kart name="one"/><kart name="two"/><color/><character/><plate id="7"/></items>"#;
         let bytes: Vec<_> = [0xff, 0xfe]
             .into_iter()
             .chain(xml.encode_utf16().flat_map(u16::to_le_bytes))
@@ -1573,12 +1573,13 @@ mod tests {
             full.raw.as_ref().unwrap(),
             full.equipment.as_ref().unwrap()
         ));
-        assert_eq!(full.raw.unwrap()["children"].as_array().unwrap().len(), 4);
+        assert_eq!(full.raw.unwrap()["children"].as_array().unwrap().len(), 5);
         let legacy = ItemTable::parse(&[&[0xef, 0xbb, 0xbf][..], &bytes].concat(), Some("two"));
         assert!(legacy.raw.is_err());
         let filtered = legacy.equipment.unwrap();
         let rows = filtered["children"].as_array().unwrap();
-        assert_eq!(rows.len(), 3);
+        assert_eq!(rows.len(), 4);
+        assert_eq!(table_attr(&rows[3], "id"), Some("7"));
         assert_eq!(table_attr(&rows[0], "name"), Some("two"));
     }
 

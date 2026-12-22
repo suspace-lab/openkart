@@ -317,6 +317,15 @@ fn default_factory_abilities(row: &ItemRow<'_>) -> Result<Vec<u16>, String> {
     Ok(default_abilities)
 }
 
+// Fixed plates use localized names and region suffixes. Accept only a
+// single texture stem, independently of the stricter vehicle model grammar.
+fn plate_stem(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '@'))
+}
+
 pub(super) fn fixed_plate_model(
     client: &mut Client<'_>,
     id: u16,
@@ -329,7 +338,7 @@ pub(super) fn fixed_plate_model(
     };
     Ok(row
         .attr("name")
-        .filter(|name| model_token(name))
+        .filter(|name| plate_stem(name))
         .map(str::to_owned))
 }
 
@@ -711,6 +720,15 @@ mod tests {
     use crate::RaceMode;
     use openkart_resources::parameters::ClassicProgression;
     use serde_json::json;
+
+    #[test]
+    fn localized_plate_stems_are_not_paths_or_model_ids() {
+        assert!(plate_stem("번호_1@zz"));
+        assert!(!model_token("번호_1@zz"));
+        for invalid in ["", "../plate", "a/b", "a\\b", "a.png", "a:b", "a\0"] {
+            assert!(!plate_stem(invalid));
+        }
+    }
 
     #[test]
     fn performance_flag_distinguishes_physics_from_cosmetics() {

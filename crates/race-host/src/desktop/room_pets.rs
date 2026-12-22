@@ -49,12 +49,18 @@ fn room_flying_pets_follow_grid_targets_across_device_restore() -> Result<(), St
     // A disposed renderer cannot be reopened in the same process.
     let mut gpu =
         pollster::block_on(BevyRenderer::offscreen(SIZE, true)).map_err(|e| e.to_string())?;
-    // A linked rider replaces the standard body on the first kart.
-    gpu = check_pets(gpu, None, Some(1), true)?;
-    for (ordinary, flying) in [(Some(87), Some(1)), (Some(87), None), (None, Some(1))] {
-        gpu = check_pets(gpu, ordinary, flying, false)?;
+    // Each side is mounted both as focus and as a remote driver.
+    for pair in [
+        ["protoBikeV1", "cotton29"],
+        ["mantis2", "patrolBoat"],
+        ["tyranno", "dragonSaberX"],
+    ] {
+        gpu = check_pets(gpu, None, Some(1), true, Some(pair))?;
     }
-    check_pets(gpu, Some(87), Some(1), true)?;
+    for (ordinary, flying) in [(Some(87), Some(1)), (Some(87), None), (None, Some(1))] {
+        gpu = check_pets(gpu, ordinary, flying, false, None)?;
+    }
+    check_pets(gpu, Some(87), Some(1), true, None)?;
     Ok(())
 }
 
@@ -65,6 +71,7 @@ fn check_pets(
     ordinary: Option<u16>,
     flying: Option<u16>,
     mixed: bool,
+    pair: Option<[&str; 2]>,
 ) -> Result<BevyRenderer, String> {
     let data = PathBuf::from(std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap());
     let (track, kart, character) = ("village_R01", "dragonSaberX", "bazzi");
@@ -74,14 +81,18 @@ fn check_pets(
         flying_pet_id: flying.map(EquipmentItem::Id),
         ..Default::default()
     };
-    let linked = mixed && ordinary.is_none();
+
     let first = RaceEquipmentSelection {
         pet_id: ordinary.map(|_| EquipmentItem::Id(178)),
         ..Default::default()
     };
     let rider = |slot| {
-        if linked && slot == 0 {
-            ("tyranno", "bazzi", &first)
+        if let Some(models) = pair {
+            (
+                models[slot],
+                "bazzi",
+                if slot == 0 { &first } else { &equipment },
+            )
         } else if mixed && slot == 0 {
             ("waveX", "brodi", &first)
         } else {
@@ -135,7 +146,7 @@ fn check_pets(
     }
     let mut updates = Vec::new();
     let mut previous = [Action::default(); 2];
-    for tick in 1..=if linked { 276 } else { 555 } {
+    for tick in 1..=if pair.is_some() { 276 } else { 555 } {
         let inputs = manifest
             .roster
             .entries()
@@ -143,6 +154,7 @@ fn check_pets(
             .map(|car| {
                 let mut edges = [InputEdge::default(); 8];
                 let held = Action {
+                    right: pair.is_some() && car.slot == 0 && (243..=260).contains(&tick),
                     swap: car.slot == 0 && tick == 284,
                     forward: tick > 204 - u64::from(car.slot) * 9,
                     ..Action::default()
@@ -215,7 +227,28 @@ fn check_pets(
             },
             mixed.then(|| prepared_for(1 - focus)).into_iter(),
         )?;
-        let client = race.legacy_mut()?.pack.take_client()?;
+        let mut client = race.legacy_mut()?.pack.take_client()?;
+        if let Some(models) = pair {
+            let display = &race.feed.as_ref().unwrap().peers[0].display;
+            let model = models[1 - focus];
+            eprintln!(
+                "peer {model} grade={} motorcycle={} plate={}",
+                display.driving_grade,
+                display.options.motorcycle,
+                display.presentation["fixedPlateModel"]
+            );
+            match model {
+                "tyranno" => assert!(display.linked.as_ref().unwrap().always),
+                "protoBikeV1" => assert!(display.options.motorcycle),
+                "mantis2" | "patrolBoat" => assert_eq!(display.driving_grade, 5),
+                "cotton29" => {
+                    let plate = display.presentation["fixedPlateModel"].as_str().unwrap();
+                    assert!(crate::host::textures::load_fixed_plate(&mut client, plate)?.is_some());
+                }
+                _ => {}
+            }
+        }
+
         let mut app = Desktop::new(
             Some(race),
             DesktopOptions::new(size[0], size[1]),
@@ -231,7 +264,7 @@ fn check_pets(
         let mut jumps = Vec::new();
         while let Some(update) = feed.poll(&mut app.input)? {
             let step = update.step;
-            if mixed && !linked && step == 300 {
+            if mixed && pair.is_none() && step == 300 {
                 let counts = update
                     .frames
                     .iter()
@@ -246,7 +279,7 @@ fn check_pets(
             scene
                 .legacy()?
                 .update_items(g, items, items.view.now, &session.last)?;
-            if step == 402 || (linked && step == 99) {
+            if step == 402 || (pair.is_some() && step == 99) {
                 g.force_device_loss().unwrap();
                 g.gpu_retire_lost().unwrap();
                 g.restore_gpu(
@@ -270,7 +303,9 @@ fn check_pets(
             if count > 0 {
                 jumps.push((step, count));
             }
-            if [45, 99, 165, 276, 300, 375, 381, 402, 480, 555].contains(&step) {
+            if (pair.is_some() && step == 255)
+                || [45, 99, 165, 276, 300, 375, 381, 402, 480, 555].contains(&step)
+            {
                 let nodes = scene.legacy()?.pet_nodes(g)?;
                 eprintln!("{} seat={seat:?} step={step} {nodes:?}", g.backend());
                 assert_eq!(nodes.len(), 2);
@@ -321,8 +356,8 @@ fn check_pets(
                         Some(_) => "attacker",
                         None => "watch",
                     };
-                    let prefix = if linked {
-                        "linked-"
+                    let prefix = if let Some(models) = pair {
+                        models[0]
                     } else if mixed {
                         "seats-"
                     } else {

@@ -1497,15 +1497,16 @@ impl WorldScene {
                 ResourceAsset::from_shared_graph(v.character.graph.clone(), v.character.len)
                     .map_err(msg)?;
             let root = parent(&v.kart.path)?;
-            let (options, presentation, metadata) =
-                super::bootstrap::opponent_driver(uploader.client, root, boot.modern_layout)?;
-            let linked = uploader.linked_assets(metadata.linked_character.as_ref())?;
+            let display = &peer.display;
+            let options = display.options.clone();
+            let presentation = &display.presentation;
+            let linked = uploader.linked_assets(display.linked.as_ref())?;
             let animation = vehicle_effects(
                 &kart,
                 root,
-                &presentation,
-                metadata.grade.unwrap_or_default() as u16,
-                options.motorcycle,
+                presentation,
+                display.driving_grade,
+                display.single_rear_wheel,
                 None,
             )?
             .animation;
@@ -1524,7 +1525,7 @@ impl WorldScene {
                 v.decal_path.as_deref(),
                 v.rider_costume.as_ref(),
                 options,
-                &presentation,
+                presentation,
             )?;
             let pet = peer
                 .pet

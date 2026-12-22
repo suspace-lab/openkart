@@ -905,6 +905,56 @@ pub(super) fn ghost_driver(
     let (options, presentation, kart) = opponent_driver(client, kart_root, modern_layout)?;
     Ok((options, presentation, kart.grade.unwrap_or_default() as u16))
 }
+#[cfg(feature = "desktop")]
+pub(crate) struct PeerKart {
+    pub options: DriverActorOptions,
+    pub presentation: Value,
+    pub driving_grade: u16,
+    pub single_rear_wheel: bool,
+    pub linked: Option<crate::assets::KartLinkedCharacter>,
+}
+
+// Resolve against the peer's own pack and equipment before discarding the
+// prepared session. Device restoration reuses these immutable display values.
+#[cfg(feature = "desktop")]
+pub(crate) fn peer_kart(race: &mut crate::Race, root: &str) -> Result<PeerKart, String> {
+    let mut client = race.legacy_mut()?.pack.take_client()?;
+    let version = client.resource_version()?;
+    let modern = client.modern_layout()?;
+    let equipment = race.equipment.as_ref();
+    let id = root.rsplit('/').next().unwrap_or(root);
+    let (meta, identity, grade, driving) = race_kart_identity(&mut client, id, version, equipment)?;
+    let config = configure_race_kart(
+        &mut client,
+        root,
+        race.speed,
+        race.era,
+        race.mode,
+        version,
+        modern,
+        grade,
+        &driving,
+        identity.as_ref(),
+        race.p872_stock.as_ref(),
+        equipment,
+        &race.cosmetics,
+        meta.animation_type,
+        meta.hide_character,
+        meta.fixed_plate_id,
+    )?;
+    Ok(PeerKart {
+        single_rear_wheel: single_rear_wheel(&config.driver_options, &config.mapped),
+        options: config.driver_options,
+        presentation: config.presentation,
+        driving_grade: driving.driving_grade as u16,
+        linked: meta.linked_character,
+    })
+}
+
+fn single_rear_wheel(options: &DriverActorOptions, mapped: &Value) -> bool {
+    options.motorcycle && json_f64(&mapped["effectSetupSelectorByte"], 1.) == 1.
+}
+
 pub(super) fn opponent_driver(
     client: &mut Client<'_>,
     kart_root: &str,
@@ -3590,8 +3640,7 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
         max_frame_advance_ms: a[341],
         road_dust,
         section_surfaces,
-        single_rear_wheel: driver_options.motorcycle
-            && json_f64(&mapped["effectSetupSelectorByte"], 1.) == 1.,
+        single_rear_wheel: single_rear_wheel(&driver_options, &mapped),
         driver_options,
         modern_layout,
         tachometer,
@@ -3719,8 +3768,7 @@ pub(super) fn equipment_configuration(
         flags,
         config.presentation,
         driving.driving_grade as u16,
-        config.driver_options.motorcycle
-            && json_f64(&config.mapped["effectSetupSelectorByte"], 1.) == 1.,
+        single_rear_wheel(&config.driver_options, &config.mapped),
         config.driver_options,
         [
             "defaultEngineType",
