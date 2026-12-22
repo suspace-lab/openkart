@@ -81,7 +81,7 @@ target/debug/direct-client --rules /tmp/kart-rules.json 127.0.0.1:4555 YOUR_TRAC
 
 七项均可省略。默认赛车是 `dragonSaberX`，角色是 `bazzi`，不带护目镜、头饰、气球、普通宠物和飞宠。`kart` 和 `character` 填准确的资源 ID，可用 `openkart list karts` 和 `openkart list characters` 查询。护目镜、头饰、气球、普通宠物和飞宠填 ItemTable 数字 ID，可用 `openkart list equipment --category goggle`、`--category headBand`、`--category balloon`、`--category pet` 和 `--category flyingPet` 查询。查询时使用同一资源目录和国服区域。原生窗口不读取个人配装，不能通过个人命令行选项覆盖。选择不一致会被房间拒绝，重连和录像核验也使用房间配置。
 
-`flyingPetId` 给全房车手装备同一只飞宠，普通宠物可同时装备。各端从原包加载飞宠属性，进房时核对飞宠 ID 和生效的车辆参数。房主、车手和观战端需一起更新。画面遵循原包的 `inGameFlyingPetVisible` 开关。缺少该项时，需要显示飞宠的桌面端可设置 `OPENKART_SHOW_FLYING_PET=1`。隐藏模型不改变车辆性能。
+`flyingPetId` 给全房车手装备同一只飞宠，普通宠物可同时装备。各端从原包加载飞宠属性，进房时核对飞宠 ID 和生效的车辆参数。房主、车手和观战端需一起更新。画面遵循原包的 `inGameFlyingPetVisible` 开关。缺少该项时，房间默认显示已装备的飞宠，可设置 `OPENKART_SHOW_FLYING_PET=0` 在本机隐藏。隐藏模型不改变车辆性能。
 
 以下描述适用于自动驾驶客户端。静态无接触、无道具个人赛沿用本车预测和输入回放。其他比赛只按可靠流中的完整权威快照更新，每三步一次，并在首步、重连、观战接入和结算时发送基准。车手按主机路线采样自动转向，道具模式每八步尝试按一次换槽键。观战端没有驾驶权限。事件按局和 ID 去重。这种默认自动驾驶方式增加带宽与输入响应延迟，未启用客户端物理回滚。演示驾驶策略无法保证每条赛道完赛。
 

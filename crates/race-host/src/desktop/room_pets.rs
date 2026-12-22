@@ -44,7 +44,7 @@ impl RaceFeed for Feed {
 }
 
 #[test]
-#[ignore = "requires desktop GPU, OPENKART_TEST_P3563_DATA and OPENKART_SHOW_FLYING_PET=1"]
+#[ignore = "requires desktop GPU, OPENKART_TEST_P3563_DATA with default pet visibility"]
 fn room_flying_pets_follow_grid_targets_across_device_restore() -> Result<(), String> {
     let data = PathBuf::from(std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap());
     let (track, kart, character) = ("village_R01", "dragonSaberX", "bazzi");

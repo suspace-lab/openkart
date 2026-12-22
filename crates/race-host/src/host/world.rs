@@ -1379,7 +1379,7 @@ impl WorldScene {
         let flying = match &boot.flying_pet {
             Some(pet)
                 if !boot.driver_options.hide_character
-                    && super::race_pet::flying_pet_visible(uploader.client)? =>
+                    && super::race_pet::flying_pet_visible(uploader.client, shared)? =>
             {
                 Some(super::race_pet::FlyingPetAssets::load(
                     uploader.renderer,

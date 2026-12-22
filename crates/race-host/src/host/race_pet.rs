@@ -36,8 +36,13 @@ fn flying_pet_switch(root: &serde_json::Value) -> Option<bool> {
     })
 }
 
-pub(super) fn flying_pet_visible(client: &mut Client<'_>) -> Result<bool, String> {
-    // Later content entries replace earlier ones. Local opt-in only fills a missing key.
+fn missing_switch(shared: bool, preference: Option<&str>) -> bool {
+    // Selecting a shared pet is the room's opt-in. Keep solo defaults intact.
+    preference.map_or(shared, |value| value == "1")
+}
+
+pub(super) fn flying_pet_visible(client: &mut Client<'_>, shared: bool) -> Result<bool, String> {
+    // Later content entries replace earlier ones. Local preferences only fill a missing key.
     let directory = format!("zeta_/{}/content", client.pack_region());
     for stem in ["content", "config"] {
         let paths = ["bml", "xml"].map(|ext| format!("{directory}/{stem}.{ext}"));
@@ -48,7 +53,10 @@ pub(super) fn flying_pet_visible(client: &mut Client<'_>) -> Result<bool, String
             }
         }
     }
-    Ok(std::env::var("OPENKART_SHOW_FLYING_PET").as_deref() == Ok("1"))
+    Ok(missing_switch(
+        shared,
+        std::env::var("OPENKART_SHOW_FLYING_PET").ok().as_deref(),
+    ))
 }
 
 fn find(
@@ -327,6 +335,16 @@ impl OrdinaryPet {
             };
         }
         Ok(())
+    }
+}
+
+#[test]
+fn absent_flying_pet_switch_defaults_to_room_selection() {
+    assert!(missing_switch(true, None));
+    assert!(!missing_switch(false, None));
+    for shared in [true, false] {
+        assert!(!missing_switch(shared, Some("0")));
+        assert!(missing_switch(shared, Some("1")));
     }
 }
 
