@@ -49,6 +49,8 @@ fn room_flying_pets_follow_grid_targets_across_device_restore() -> Result<(), St
     // A disposed renderer cannot be reopened in the same process.
     let mut gpu =
         pollster::block_on(BevyRenderer::offscreen(SIZE, true)).map_err(|e| e.to_string())?;
+    // A linked rider replaces the standard body on the first kart.
+    gpu = check_pets(gpu, None, Some(1), true)?;
     for (ordinary, flying) in [(Some(87), Some(1)), (Some(87), None), (None, Some(1))] {
         gpu = check_pets(gpu, ordinary, flying, false)?;
     }
@@ -72,12 +74,15 @@ fn check_pets(
         flying_pet_id: flying.map(EquipmentItem::Id),
         ..Default::default()
     };
+    let linked = mixed && ordinary.is_none();
     let first = RaceEquipmentSelection {
-        pet_id: Some(EquipmentItem::Id(178)),
+        pet_id: ordinary.map(|_| EquipmentItem::Id(178)),
         ..Default::default()
     };
     let rider = |slot| {
-        if mixed && slot == 0 {
+        if linked && slot == 0 {
+            ("tyranno", "bazzi", &first)
+        } else if mixed && slot == 0 {
             ("waveX", "brodi", &first)
         } else {
             (kart, character, &equipment)
@@ -130,7 +135,7 @@ fn check_pets(
     }
     let mut updates = Vec::new();
     let mut previous = [Action::default(); 2];
-    for tick in 1..=555 {
+    for tick in 1..=if linked { 276 } else { 555 } {
         let inputs = manifest
             .roster
             .entries()
@@ -226,6 +231,14 @@ fn check_pets(
         let mut jumps = Vec::new();
         while let Some(update) = feed.poll(&mut app.input)? {
             let step = update.step;
+            if mixed && !linked && step == 300 {
+                let counts = update
+                    .frames
+                    .iter()
+                    .map(|f| f.slot_count)
+                    .collect::<Vec<_>>();
+                assert_eq!(counts, if focus == 0 { [3, 2] } else { [2, 3] });
+            }
             let g = &mut session.engine;
             scene.project_drivers(g, &update.frames, step, None)?;
             session.last.project(&update.frames[0], step, false);
@@ -233,7 +246,7 @@ fn check_pets(
             scene
                 .legacy()?
                 .update_items(g, items, items.view.now, &session.last)?;
-            if step == 402 {
+            if step == 402 || (linked && step == 99) {
                 g.force_device_loss().unwrap();
                 g.gpu_retire_lost().unwrap();
                 g.restore_gpu(
@@ -308,7 +321,9 @@ fn check_pets(
                         Some(_) => "attacker",
                         None => "watch",
                     };
-                    let prefix = if mixed {
+                    let prefix = if linked {
+                        "linked-"
+                    } else if mixed {
                         "seats-"
                     } else {
                         match (ordinary, flying) {

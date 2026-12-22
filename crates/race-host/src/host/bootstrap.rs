@@ -902,6 +902,21 @@ pub(super) fn ghost_driver(
     kart_root: &str,
     modern_layout: bool,
 ) -> Result<(DriverActorOptions, Value, u16), String> {
+    let (options, presentation, kart) = opponent_driver(client, kart_root, modern_layout)?;
+    Ok((options, presentation, kart.grade.unwrap_or_default() as u16))
+}
+pub(super) fn opponent_driver(
+    client: &mut Client<'_>,
+    kart_root: &str,
+    modern_layout: bool,
+) -> Result<
+    (
+        DriverActorOptions,
+        Value,
+        crate::assets::KartPresentationMetadata,
+    ),
+    String,
+> {
     let kart_id = kart_root.rsplit('/').next().unwrap_or(kart_root);
     let kart = client.kart_animation_and_grade(kart_id)?;
     let params = load_kart_parameter_tree(client, kart_root)?;
@@ -913,7 +928,7 @@ pub(super) fn ghost_driver(
         kart.hide_character,
         presentation["motorcycleType"].as_bool().unwrap_or(false),
     );
-    Ok((options, presentation, kart.grade.unwrap_or_default() as u16))
+    Ok((options, presentation, kart))
 }
 
 pub(super) fn load_kart_parameter_tree(

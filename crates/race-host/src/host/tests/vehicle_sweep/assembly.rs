@@ -387,10 +387,8 @@ pub(super) fn scan(
             let (path, bytes) = client.read_character(&linked.name)?;
             let model = ResourceAsset::new("model", &bytes).map_err(|error| error.to_string())?;
             report.opened.insert(path.clone());
-            let (clips, motions, _, paths) = openkart_race_hud::character_motion::bind_character(
-                parent(&path),
-                linked.animation_type,
-                |path| {
+            let (clips, motions, paths) =
+                openkart_race_hud::character_motion::bind_linked(parent(&path), |path| {
                     client
                         .find(path)?
                         .map(|bytes| {
@@ -398,8 +396,7 @@ pub(super) fn scan(
                                 .map_err(|error| error.to_string())
                         })
                         .transpose()
-                },
-            )?;
+                })?;
             report.opened.extend(paths);
             Ok::<_, String>((model, clips, motions))
         })();

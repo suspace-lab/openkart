@@ -156,9 +156,6 @@ pub fn bind_character<T>(
     animation_type: u8,
     mut load: impl FnMut(&str) -> Result<Option<T>, String>,
 ) -> Result<(Vec<T>, Vec<[i32; 5]>, Vec<[i32; 5]>, Vec<String>), String> {
-    let mut clips = Vec::new();
-    let mut paths = Vec::new();
-    let mut slots = std::collections::BTreeMap::new();
     let names: &[&str] = match animation_type {
         0 => &DRIVING_MOTION_NAMES,
         1 => &[
@@ -170,34 +167,10 @@ pub fn bind_character<T>(
             ))
         }
     };
-    for &name in names {
-        for path in clip_candidates(root, name) {
-            if let Some(asset) = load(&path)? {
-                slots.insert(name, clips.len() as i32);
-                clips.push(asset);
-                paths.push(path);
-                break;
-            }
-        }
-        if !slots.contains_key(name) && !matches!(name, "f52" | "f53" | "f54") {
-            return Err(format!(
-                "Missing required character motion clip {name} in {root}"
-            ));
-        }
-    }
+    let (clips, paths, slots) = load_clips(root, names, &mut load)?;
     let mut driving = Vec::new();
     if animation_type == 0 {
-        for binding in DRIVING_MOTIONS.into_iter().chain(EXTRA_MOTIONS) {
-            if let Some(index) = slots.get(binding.clip) {
-                driving.push([
-                    binding.state as i32,
-                    *index,
-                    binding.enter_ms as i32,
-                    binding.return_ms.map_or(-1, |n| n as i32),
-                    binding.span_ms.map_or(-1, |n| n as i32),
-                ]);
-            }
-        }
+        driving = driving_rows(&slots, false);
     } else {
         for state in [25, 26, 27, 30, 31, 32, 33, 36] {
             driving.push([state, slots["f10"], 250, -1, -1]);
@@ -225,6 +198,91 @@ pub fn bind_character<T>(
     }
     Ok((clips, driving, award, paths))
 }
+fn load_clips<T>(
+    root: &str,
+    names: &[&'static str],
+    mut load: impl FnMut(&str) -> Result<Option<T>, String>,
+) -> Result<
+    (
+        Vec<T>,
+        Vec<String>,
+        std::collections::BTreeMap<&'static str, i32>,
+    ),
+    String,
+> {
+    let mut clips = Vec::new();
+    let mut paths = Vec::new();
+    let mut slots = std::collections::BTreeMap::new();
+    for &name in names {
+        for path in clip_candidates(root, name) {
+            if let Some(asset) = load(&path)? {
+                slots.insert(name, clips.len() as i32);
+                clips.push(asset);
+                paths.push(path);
+                break;
+            }
+        }
+        if !slots.contains_key(name) && !matches!(name, "f52" | "f53" | "f54") {
+            return Err(format!(
+                "Missing required character motion clip {name} in {root}"
+            ));
+        }
+    }
+    Ok((clips, paths, slots))
+}
+
+fn driving_rows(slots: &std::collections::BTreeMap<&str, i32>, linked: bool) -> Vec<[i32; 5]> {
+    let mut driving = Vec::new();
+    if linked {
+        driving.push([0, slots["f08"], 250, -1, -1]);
+    }
+    for binding in DRIVING_MOTIONS.into_iter().chain(EXTRA_MOTIONS) {
+        if linked && binding.state < 8 {
+            continue;
+        }
+        if let Some(index) = slots.get(binding.clip) {
+            driving.push([
+                binding.state as i32,
+                *index,
+                binding.enter_ms as i32,
+                binding.return_ms.map_or(-1, |n| n as i32),
+                binding.span_ms.map_or(-1, |n| n as i32),
+            ]);
+        }
+    }
+    if linked {
+        driving.push([18, slots["f11"], 250, -1, -1]);
+    }
+    driving
+}
+
+/// Linked controllers start in state zero. Their idle and moving clips
+/// replace the steering states of a seated rider.
+pub fn bind_linked<T>(
+    root: &str,
+    load: impl FnMut(&str) -> Result<Option<T>, String>,
+) -> Result<(Vec<T>, Vec<[i32; 5]>, Vec<String>), String> {
+    let (clips, paths, slots) = load_clips(
+        root,
+        &[
+            "f00", "f08", "f45", "f46", "f47", "f48", "f49", "f50", "f51", "f52", "f53", "f11",
+            "f54",
+        ],
+        load,
+    )?;
+    Ok((clips, driving_rows(&slots, true), paths))
+}
+
+#[test]
+fn linked_controller_has_its_own_idle_and_moving_states() {
+    let (clips, rows, _) = bind_linked("rider", |path| Ok(Some(path.to_owned()))).unwrap();
+    assert_eq!(rows[0][0], 0);
+    for (state, clip) in [(0, "f08"), (18, "f11"), (14, "f51"), (17, "f50")] {
+        let index = rows.iter().find(|r| r[0] == state).unwrap()[1];
+        assert_eq!(clips[index as usize], format!("rider/{clip}.1s"));
+    }
+}
+
 /// Builds candidate resource paths for an authored clip name. Character-local
 /// path wins, then the shared `character_/common` fallback. Both modern and
 /// classic mount roots are searched by the host when the logical path matches.

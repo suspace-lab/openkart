@@ -1,4 +1,9 @@
 pub struct GridOpponent<'a> {
+    pub animation: (
+        &'a crate::race_vehicle::KartAnimationPlan,
+        &'a [resources::ResourceAsset],
+    ),
+    pub linked: Option<DriverLinkedCharacter<'a>>,
     pub kart: &'a resources::ResourceAsset,
     pub character: &'a resources::ResourceAsset,
     pub clips: &'a [resources::ResourceAsset],
@@ -681,10 +686,10 @@ impl BevyRenderer {
                     motions,
                     textures,
                     peer_options,
-                    None,
+                    animation,
                     peer_pets.as_ref(),
                     peer_flying.as_ref(),
-                    None,
+                    linked,
                     equipment,
                 )?;
                 opponents.push((peer, ground));
@@ -700,10 +705,10 @@ impl BevyRenderer {
                 row.motions,
                 row.textures,
                 row.options,
-                None,
+                Some(row.animation),
                 row.pets.as_ref(),
                 row.flying.as_ref(),
-                None,
+                row.linked.as_ref(),
                 row.decorations,
             )?;
             opponents.push((peer, None));

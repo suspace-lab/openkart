@@ -157,7 +157,23 @@ struct SceneManifest {
     textures: Vec<TextureBinding>,
 }
 
+impl LinkedCharacterActorAssets {
+    fn binding<'a>(&'a self, clips: &'a [&'a ResourceAsset]) -> DriverLinkedCharacter<'a> {
+        DriverLinkedCharacter {
+            model: &self.model,
+            clips,
+            motions: &self.motions,
+            body_texture: self.body_texture,
+            face_texture: self.face_texture,
+            face_textures: &self.face_textures,
+            always: self.always,
+        }
+    }
+}
 struct RoomActor {
+    linked: Option<LinkedCharacterActorAssets>,
+    animation: openkart_race_engine::race_vehicle::KartAnimationPlan,
+    kart_clips: Vec<ResourceAsset>,
     kart: ResourceAsset,
     character: ResourceAsset,
     appearance: DriverAppearance,
@@ -167,9 +183,15 @@ struct RoomActor {
 }
 
 impl RoomActor {
-    fn binding(&self, toon: u32) -> openkart_race_engine::GridOpponent<'_> {
+    fn binding<'a>(
+        &'a self,
+        toon: u32,
+        clips: &'a [&'a ResourceAsset],
+    ) -> openkart_race_engine::GridOpponent<'a> {
         let [body, suit, face] = self.appearance.textures;
         openkart_race_engine::GridOpponent {
+            animation: (&self.animation, &self.kart_clips),
+            linked: self.linked.as_ref().map(|a| a.binding(clips)),
             kart: &self.kart,
             character: &self.character,
             clips: &self.appearance.clips,
@@ -240,6 +262,90 @@ impl TextureUploader<'_, '_> {
         Ok((mask, details, overlay))
     }
 
+    fn linked_assets(
+        &mut self,
+        linked: Option<&crate::assets::KartLinkedCharacter>,
+    ) -> Result<Option<LinkedCharacterActorAssets>, String> {
+        let uploader = self;
+        let Some(linked) = linked else {
+            return Ok(None);
+        };
+        let (path, bytes) = uploader.client.read_character(&linked.name)?;
+        let model =
+            ResourceAsset::new("model", &bytes).map_err(|error| format!("{path}: {error}"))?;
+        let linked_root = parent(&path)?;
+        let (body_texture, _) = uploader.layered_actor(
+            &format!("{linked_root}/0.png"),
+            &[
+                format!("{linked_root}/1.png"),
+                format!("{linked_root}/body.dds"),
+                format!("{linked_root}/body.tga"),
+            ],
+            None,
+            None,
+        )?;
+        let split_face = [
+            format!("{linked_root}/f00_1.png"),
+            format!("{linked_root}/f00_1.tga"),
+        ];
+        let face_texture = if uploader.client.find_first(&split_face)?.is_some() {
+            uploader
+                .layered_actor(&format!("{linked_root}/f00_0.png"), &split_face, None, None)?
+                .0
+        } else {
+            uploader
+                .required(
+                    &[
+                        format!("{linked_root}/f00_0.tga"),
+                        format!("{linked_root}/f00_0.png"),
+                        format!("{linked_root}/f00.tga"),
+                        format!("{linked_root}/f00.png"),
+                    ],
+                    TextureSampler::repeat_linear(),
+                )?
+                .0
+        };
+        let (clips, motions, _) =
+            openkart_race_hud::character_motion::bind_linked(linked_root, |asset_path| {
+                uploader
+                    .client
+                    .find(asset_path)?
+                    .map(|bytes| ResourceAsset::new("characterAnimation", &bytes).map_err(msg))
+                    .transpose()
+            })?;
+        let mut face_textures = Vec::new();
+        let mut face_ids = BTreeSet::new();
+        for clip in &clips {
+            face_ids.extend(clip.character_faces().map_err(msg)?.iter().copied());
+        }
+        for id in face_ids.into_iter().filter(|id| *id != 0) {
+            let stem = format!("{linked_root}/f{id:02}");
+            let detail = [format!("{stem}_1.png"), format!("{stem}_1.tga")];
+            let texture = if uploader.client.find_first(&detail)?.is_some() {
+                uploader
+                    .layered_actor(&format!("{stem}_0.png"), &detail, None, None)?
+                    .0
+            } else {
+                uploader
+                    .first(
+                        &[format!("{stem}.png"), format!("{stem}.tga")],
+                        TextureSampler::repeat_linear(),
+                    )?
+                    .map(|(texture, _)| texture)
+                    .unwrap_or(face_texture)
+            };
+            face_textures.push([id, texture]);
+        }
+        Ok(Some(LinkedCharacterActorAssets {
+            model,
+            clips,
+            motions,
+            body_texture,
+            face_texture,
+            face_textures,
+            always: linked.always,
+        }))
+    }
     fn driver_appearance(
         &mut self,
         kart_root: &str,
@@ -1276,88 +1382,7 @@ impl WorldScene {
             &boot.vehicle_presentation,
         )?;
         let (kart_path, suit_path, face_path, clip_paths) = paths;
-        let linked_actor_assets = if let Some(linked) = &boot.linked_character {
-            let (path, bytes) = uploader.client.read_character(&linked.name)?;
-            let model =
-                ResourceAsset::new("model", &bytes).map_err(|error| format!("{path}: {error}"))?;
-            let linked_root = parent(&path)?;
-            let (body_texture, _) = uploader.layered_actor(
-                &format!("{linked_root}/0.png"),
-                &[
-                    format!("{linked_root}/1.png"),
-                    format!("{linked_root}/body.dds"),
-                    format!("{linked_root}/body.tga"),
-                ],
-                None,
-                None,
-            )?;
-            let split_face = [
-                format!("{linked_root}/f00_1.png"),
-                format!("{linked_root}/f00_1.tga"),
-            ];
-            let face_texture = if uploader.client.find_first(&split_face)?.is_some() {
-                uploader
-                    .layered_actor(&format!("{linked_root}/f00_0.png"), &split_face, None, None)?
-                    .0
-            } else {
-                uploader
-                    .required(
-                        &[
-                            format!("{linked_root}/f00_0.tga"),
-                            format!("{linked_root}/f00_0.png"),
-                            format!("{linked_root}/f00.tga"),
-                            format!("{linked_root}/f00.png"),
-                        ],
-                        TextureSampler::repeat_linear(),
-                    )?
-                    .0
-            };
-            let (clips, motions, _, _) = openkart_race_hud::character_motion::bind_character(
-                linked_root,
-                linked.animation_type,
-                |asset_path| {
-                    uploader
-                        .client
-                        .find(asset_path)?
-                        .map(|bytes| ResourceAsset::new("characterAnimation", &bytes).map_err(msg))
-                        .transpose()
-                },
-            )?;
-            let mut face_textures = Vec::new();
-            let mut face_ids = BTreeSet::new();
-            for clip in &clips {
-                face_ids.extend(clip.character_faces().map_err(msg)?.iter().copied());
-            }
-            for id in face_ids.into_iter().filter(|id| *id != 0) {
-                let stem = format!("{linked_root}/f{id:02}");
-                let detail = [format!("{stem}_1.png"), format!("{stem}_1.tga")];
-                let texture = if uploader.client.find_first(&detail)?.is_some() {
-                    uploader
-                        .layered_actor(&format!("{stem}_0.png"), &detail, None, None)?
-                        .0
-                } else {
-                    uploader
-                        .first(
-                            &[format!("{stem}.png"), format!("{stem}.tga")],
-                            TextureSampler::repeat_linear(),
-                        )?
-                        .map(|(texture, _)| texture)
-                        .unwrap_or(face_texture)
-                };
-                face_textures.push([id, texture]);
-            }
-            Some(LinkedCharacterActorAssets {
-                model,
-                clips,
-                motions,
-                body_texture,
-                face_texture,
-                face_textures,
-                always: linked.always,
-            })
-        } else {
-            None
-        };
+        let linked_actor_assets = uploader.linked_assets(boot.linked_character.as_ref())?;
         let clip_refs: Vec<&ResourceAsset> = clips.iter().collect();
         let linked_clip_refs: Vec<&ResourceAsset> = linked_actor_assets
             .as_ref()
@@ -1365,15 +1390,7 @@ impl WorldScene {
             .unwrap_or_default();
         let linked_actor = linked_actor_assets
             .as_ref()
-            .map(|assets| DriverLinkedCharacter {
-                model: &assets.model,
-                clips: &linked_clip_refs,
-                motions: &assets.motions,
-                body_texture: assets.body_texture,
-                face_texture: assets.face_texture,
-                face_textures: &assets.face_textures,
-                always: assets.always,
-            });
+            .map(|a| a.binding(&linked_clip_refs));
         let effects = vehicle_effects(
             &kart,
             kart_root,
@@ -1480,8 +1497,23 @@ impl WorldScene {
                 ResourceAsset::from_shared_graph(v.character.graph.clone(), v.character.len)
                     .map_err(msg)?;
             let root = parent(&v.kart.path)?;
-            let (options, presentation, _) =
-                super::bootstrap::ghost_driver(uploader.client, root, boot.modern_layout)?;
+            let (options, presentation, metadata) =
+                super::bootstrap::opponent_driver(uploader.client, root, boot.modern_layout)?;
+            let linked = uploader.linked_assets(metadata.linked_character.as_ref())?;
+            let animation = vehicle_effects(
+                &kart,
+                root,
+                &presentation,
+                metadata.grade.unwrap_or_default() as u16,
+                options.motorcycle,
+                None,
+            )?
+            .animation;
+            let shared = shared_kart_folder(root, presentation["addModelFolder"].as_str())?;
+            let kart_clips = read_kart_clips(uploader.client, &animation.paths, shared.as_deref())?
+                .into_iter()
+                .map(|(_, c)| c)
+                .collect();
             let show = !options.hide_character;
             let appearance = uploader.driver_appearance(
                 root,
@@ -1526,6 +1558,9 @@ impl WorldScene {
                 &mut missing,
             )?;
             custom.push(RoomActor {
+                linked,
+                animation,
+                kart_clips,
                 kart,
                 character,
                 appearance,
@@ -1546,13 +1581,15 @@ impl WorldScene {
         // In a shared outfit every rider still needs independent
         // follower motion and effect sockets. Opening particles stay local.
         let peer_decorations = &decorations[..decorations.len() - usize::from(opening.is_some())];
-        let peer_equipment = (custom.is_empty()
-            && live_count > 0
-            && shared
-            && (pet.is_some()
-                || flying.is_some()
-                || (field_items.is_some() && !peer_decorations.is_empty())))
-        .then_some((live_count, &options, peer_decorations));
+        let peer_equipment = (custom.is_empty() && live_count > 0 && shared).then_some((
+            live_count,
+            &options,
+            peer_decorations,
+        ));
+        let peer_clips: Vec<Vec<_>> = custom
+            .iter()
+            .map(|p| p.linked.iter().flat_map(|a| a.clips.iter()).collect())
+            .collect();
         let (driver_actor, nodes, driving_root, equipped_peers) = uploader
             .renderer
             .map_equipped_race_grid(
@@ -1574,7 +1611,11 @@ impl WorldScene {
                 linked_actor.as_ref(),
                 &decorations,
                 peer_equipment,
-                &custom.iter().map(|p| p.binding(toon)).collect::<Vec<_>>(),
+                &custom
+                    .iter()
+                    .zip(&peer_clips)
+                    .map(|(p, c)| p.binding(toon, c))
+                    .collect::<Vec<_>>(),
             )
             .map_err(msg)?;
 
