@@ -452,6 +452,7 @@ impl RaceItems {
                             "mineWithKindOfEgg",
                             "rocket",
                             "banana",
+                            "iceBanana",
                             "waterMine",
                             "mine",
                             "devil",
@@ -474,6 +475,18 @@ impl RaceItems {
                         }
                     }
                 }
+            }
+        }
+        // Both banana checks compare the same roll. Resolve the effective
+        // threshold after regional overrides so the room digest and every
+        // seat use one ordinary banana check, with no extra random draw.
+        let ice = track
+            .split_once('_')
+            .is_some_and(|(theme, _)| theme.eq_ignore_ascii_case("ice"));
+        for bonus in bonuses.values_mut() {
+            if let Some(chance) = bonus.chance.remove("iceBanana").filter(|_| ice) {
+                let normal = bonus.chance.entry("banana".into()).or_default();
+                *normal = (*normal).max(chance);
             }
         }
         // Only the item room stages own the countdown grant. A scripted

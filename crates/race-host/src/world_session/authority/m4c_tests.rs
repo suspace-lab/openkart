@@ -708,3 +708,98 @@ fn room_ground_trap_release() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "P3563"]
+fn ice_banana_in_mixed_rooms() -> Result<(), String> {
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    for (track, kart, expected) in [
+        ("ice_I01", "rudolf1", Outcome::Blocked),
+        ("ice_I01", "waveX", Outcome::Hit),
+        ("village_R01", "rudolf1", Outcome::Hit),
+    ] {
+        let load = |id: &str| {
+            PreparedRace::load(
+                data.as_ref(),
+                track,
+                id,
+                "bazzi",
+                crate::RaceOptions::new(1),
+                crate::Region::Cn,
+            )
+        };
+        let mut owner = load("DolphintubeXUN")?;
+        for teams in [false, true] {
+            let mut r = roster(2);
+            if teams {
+                r = r.with_teams(vec![1, 2])?;
+            }
+            let mut a = owner.authority_with_peers(
+                r,
+                POLICY,
+                Limits {
+                    loading_steps: 20,
+                    first_finish_steps: None,
+                    grace_steps: 4,
+                    finish_steps: 50,
+                },
+                std::iter::once(load(kart)),
+            )?;
+            // Use the opening slot and drive across the placed banana.
+            // Keep pickups off the racing line so only the kart can defend.
+            a.enable_items(42, vec![[1e5; 3]])?;
+            super::m2_authority::start(&mut a)?;
+            let advance = |a: &mut Authority, t: u64| {
+                let inputs = [1, 2].map(|id| {
+                    let held = |n| Action {
+                        forward: n >= if id == 1 { 210 } else { 313 },
+                        right: id == 1 && (258..263).contains(&n),
+                        swap: id == 1 && n == 304,
+                        ..Default::default()
+                    };
+                    let mut edges = [InputEdge::default(); 8];
+                    StepInput::from_edges(
+                        RACE,
+                        ParticipantId(id),
+                        t,
+                        t,
+                        held(t),
+                        held(t).edges(held(t.saturating_sub(1)), &mut edges),
+                    )
+                    .unwrap()
+                });
+                a.advance(RACE, t + 3, &inputs)
+            };
+            for t in 0..304 {
+                advance(&mut a, t)?;
+            }
+            assert_eq!(a.items().unwrap().cars[0].slot, Some(Item::Banana));
+            let saved = a.checkpoint()?;
+            let mut history = vec![];
+            for replay in [false, true] {
+                if replay {
+                    a.restore(&saved)?;
+                }
+                let mut outcomes = vec![];
+                for t in 304..470 {
+                    advance(&mut a, t)?;
+                    let state = a.items().unwrap();
+                    outcomes.extend(
+                        state
+                            .events
+                            .iter()
+                            .filter(|e| e.item == Item::Banana && e.target == 1 && e.owner == 0)
+                            .map(|e| e.outcome),
+                    );
+                    if replay {
+                        assert_eq!(state, &history[(t - 304) as usize]);
+                    } else {
+                        history.push(state.clone());
+                    }
+                }
+                assert_eq!(outcomes, [expected], "{track} {kart} teams={teams}");
+            }
+        }
+    }
+    Ok(())
+}
