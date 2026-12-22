@@ -824,9 +824,13 @@ impl Race {
         let mut selection = equipment.unwrap_or_default();
         // A shared grid selects its vehicle by model. Attach a pet to that
         // registered stock row without admitting garage overrides from a room.
-        if training && selection.pet_id.is_some() && selection.kart_item_id.is_none() {
+        if training
+            && (selection.pet_id.is_some() || selection.flying_pet_id.is_some())
+            && selection.kart_item_id.is_none()
+        {
             let mut stock = selection.clone();
             stock.pet_id = None;
+            stock.flying_pet_id = None;
             if !stock.uses_explicit_build() {
                 selection.kart_item_id =
                     host::bootstrap::kart_item_identity(&mut client, kart_id)?.map(|(id, _)| id);

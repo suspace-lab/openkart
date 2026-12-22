@@ -35,7 +35,18 @@ fn shared_rider_defaults_and_recording_round_trip() -> Outcome<()> {
         restored.equipment().unwrap().pet_id,
         Some(EquipmentItem::Id(87))
     );
+    let flight: Rules = serde_json::from_str(r#"{"rider":{"flyingPetId":1}}"#)?;
+    let restored: Rules = serde_json::from_slice(&serde_json::to_vec(&flight)?)?;
+    assert_eq!(
+        restored.equipment().unwrap().flying_pet_id,
+        Some(EquipmentItem::Id(1))
+    );
+    assert!(restored.equipment().unwrap().pet_id.is_none());
     for spec in [
+        r#"{"rider":{"flyingPetId":65536}}"#,
+        r#"{"rider":{"flyingPetId":-1}}"#,
+        r#"{"rider":{"flyingPetId":"file"}}"#,
+        r#"{"rider":{"flyingPetStats":{"mass":42}}}"#,
         r#"{"rider":{"petId":65536}}"#,
         r#"{"rider":{"petId":"file"}}"#,
         r#"{"rider":{"kartItemId":19}}"#,
@@ -112,6 +123,34 @@ fn room_pet_agrees_across_peers_and_rejects_other_loadouts() -> Outcome<()> {
     let mut invalid = rules;
     invalid.rider.as_mut().unwrap().pet_id = Some(u16::MAX);
     assert!(start(&invalid).is_err());
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn flying_pet_identity_and_applied_stats_reach_room_admission() -> Outcome<()> {
+    let data = std::env::var("OPENKART_TEST_P3563_DATA")?;
+    let start =
+        |rules: &Rules| prepare(rules, &data, "desert_I01", 2, RaceId(42)).map(|(_, grid)| grid);
+    let mut rules: Rules =
+        serde_json::from_str(r#"{"items":{"seed":938},"rider":{"petId":87,"flyingPetId":1}}"#)?;
+    let host = start(&rules)?;
+    let agreement = Agreement::from(host.manifest());
+    agreement.check(start(&serde_json::from_slice(&serde_json::to_vec(&rules)?)?)?.manifest())?;
+    let mut wrong_vehicle = host.manifest().clone();
+    wrong_vehicle.vehicle[0] ^= 1;
+    assert!(agreement.check(&wrong_vehicle).is_err());
+    let legacy = &serde_json::to_value(&host.manifest().rules)?["source"]["legacy"];
+    assert_eq!(legacy["pet_id"], 87);
+    assert_eq!(legacy["flying_pet_id"], 1);
+    rules.rider.as_mut().unwrap().flying_pet_id = None;
+    let plain = start(&rules)?;
+    assert_ne!(host.manifest().vehicle, plain.manifest().vehicle);
+    assert!(agreement.check(plain.manifest()).is_err());
+    rules.rider.as_mut().unwrap().flying_pet_id = Some(2);
+    assert!(agreement.check(start(&rules)?.manifest()).is_err());
+    rules.rider.as_mut().unwrap().flying_pet_id = Some(u16::MAX);
+    assert!(start(&rules).is_err());
     Ok(())
 }
 
@@ -320,7 +359,7 @@ fn opening_slots_survive_native_rejoin_and_recording() -> Outcome<()> {
     check_room(
         "desert_I01",
         Some(serde_json::from_str(
-            r#"{"teams":[1,2],"rider":{"kart":"DolphintubeXUN"},"items":{"seed":42,"boxes":[[100000,100000,100000]]}}"#,
+            r#"{"teams":[1,2],"rider":{"kart":"DolphintubeXUN","flyingPetId":1},"items":{"seed":42,"boxes":[[100000,100000,100000]]}}"#,
         )?),
         false,
     )

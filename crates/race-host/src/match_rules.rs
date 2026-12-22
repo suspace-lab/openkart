@@ -30,6 +30,8 @@ pub enum RuleSource {
         balloon: Option<EquipmentItem>,
         #[serde(deserialize_with = "Deserialize::deserialize")]
         pet_id: Option<u16>,
+        #[serde(deserialize_with = "Deserialize::deserialize")]
+        flying_pet_id: Option<u16>,
     },
     ContentV1 {
         driving_profile: u16,
@@ -99,6 +101,13 @@ impl MatchRules {
                     .equipment
                     .as_ref()
                     .and_then(|gear| gear.pet.as_ref())
+                    .map(|pet| pet.id),
+                // The vehicle digest already binds the applied driving packet.
+                // Distinct pets may nevertheless have identical driving stats.
+                flying_pet_id: race
+                    .equipment
+                    .as_ref()
+                    .and_then(|gear| gear.flying_pet.as_ref())
                     .map(|pet| pet.id),
             }
         };

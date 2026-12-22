@@ -9,7 +9,7 @@ pub(super) fn manifest() -> Manifest {
         "items": {"revision":3,"seed":0,"layout":vec![8;32],"digest":vec![7;32]},
         "contact":2,"teams":{"ids":[1,2],"revision":1,"points":[10,8,6,5,4,3,2,1]},
         "policy":{"hold_steps":3,"ahead":20},"laps":1,"countdown_ms":3000,"tick_ms":16,
-        "source":{"legacy":{"pet_id":87,"balloon":"blue","head_band":null,"goggle":5,
+        "source":{"legacy":{"flying_pet_id":1,"pet_id":87,"balloon":"blue","head_band":null,"goggle":5,
             "character_id":4,"kart_id":3,"character":"driver"}},
         "kart":"kart","era":"modern","speed":"standard","mode":"time-attack","physics":1
     }))
@@ -49,8 +49,8 @@ fn direct_rule_vector_and_admission_errors() -> Outcome<()> {
     assert_eq!(
         wire.rules_digest,
         [
-            12, 118, 169, 46, 72, 159, 60, 188, 24, 228, 15, 50, 155, 188, 78, 15, 155, 131, 235,
-            106, 187, 247, 30, 101, 51, 207, 242, 67, 107, 47, 152, 166
+            102, 233, 3, 44, 224, 213, 94, 108, 38, 11, 157, 170, 253, 178, 254, 42, 6, 88, 74, 19,
+            188, 180, 180, 72, 68, 3, 85, 54, 218, 14, 76, 176
         ]
     );
     let packet = encode(race, &wire)?;
@@ -75,6 +75,7 @@ fn direct_rule_vector_and_admission_errors() -> Outcome<()> {
         ("/kart", json!("other")),
         ("/source/legacy/goggle", json!(6)),
         ("/source/legacy/pet_id", json!(110)),
+        ("/source/legacy/flying_pet_id", json!(2)),
         ("/policy/hold_steps", json!(4)),
         ("/teams/ids", json!([2, 1])),
         ("/teams/revision", json!(2)),
@@ -101,6 +102,12 @@ fn direct_rule_vector_and_admission_errors() -> Outcome<()> {
             "{field}"
         );
     }
+    let mut missing = serde_json::to_value(&wire)?;
+    missing["rules"]["source"]["legacy"]
+        .as_object_mut()
+        .unwrap()
+        .remove("flying_pet_id");
+    assert!(serde_json::from_value::<Agreement>(missing).is_err());
     let mut peer = serde_json::to_value(&wire)?;
     peer["rules"]["items"]["unknown"] = json!(1);
     assert!(serde_json::from_value::<Agreement>(peer).is_err());

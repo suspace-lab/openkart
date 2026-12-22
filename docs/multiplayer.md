@@ -172,13 +172,16 @@ For another client, serialize the entire typed `rules` object in declaration
 order as compact UTF-8 JSON. Use decimal integers, explicit nulls for
 disabled features, and arrays of 32 unsigned bytes for digests. Team IDs
 follow sorted grid slots. Each team uses the same rank-to-points array.
-Legacy equipment includes the resolved pet ID. Advance the relevant
+Legacy equipment includes the resolved `pet_id` and `flying_pet_id` in that
+order. Both keys are required, even when null. The vehicle digest covers the
+resulting driving packet. Use a matching older build for recordings without
+the flying pet field. Advance the relevant
 component revision when changing algorithm behavior without changing data.
 Package versions, UI, sound and rendering options are outside the rules.
 
 Compute `rules_digest = SHA256("openkart.match/1\0" || JSON(rules))` with
 one trailing zero byte in the prefix. The [test vector](../crates/direct/src/agreement_tests.rs)
-has digest `0c76a92e489f3cbc18e40f329bbc4e0f9b83eb6abbf71e6533cff2436b2f98a6`.
+has digest `66e9032ce0d55e6c260b9daafdb2fe2a06584a13bcb4b44844035536da0e4cb0`.
 Keep IDs as unsigned 64-bit integers throughout parsing and encoding.
 The Python round trip uses race ID 9007199254740993 and participant ID
 18446744073709551615. A JSON parser that converts numbers to binary64
