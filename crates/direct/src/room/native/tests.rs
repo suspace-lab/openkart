@@ -191,7 +191,7 @@ fn item_room_transfers_authoritative_view_with_track_markers() -> Outcome<()> {
     wire["rules"].as_object_mut().unwrap().remove("items");
     assert!(serde_json::from_value::<Agreement>(wire).is_err());
     let mut old = Agreement::from(&m);
-    old.rules.items.as_mut().unwrap().revision = 10;
+    old.rules.items.as_mut().unwrap().revision -= 1;
     assert!(old.check(&m).unwrap_err().contains("items.revision"));
     grid.begin_loading(0)?;
     let mut seats = vec![];

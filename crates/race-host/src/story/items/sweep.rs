@@ -2077,6 +2077,13 @@ fn flies_arm_the_receivers_timer_after_defenses() -> Result<(), String> {
             assert_eq!(shield.events[0].outcome, Outcome::Blocked);
             if fly == WaterFly {
                 rules.gear[0].pet_water_fly = Some(100);
+                let mut both = before.clone();
+                both.cars[0].shield_until = u64::from(step) + 1;
+                contact(&mut both, rules)?;
+                assert_eq!(both.cars[0].shield_until, 0);
+                assert_eq!(both.events[0].outcome, Outcome::Blocked);
+                assert!(!both.casts.iter().any(|c| c.name == timer.name()));
+
                 let mut pet = before;
                 contact(&mut pet, rules)?;
                 assert_eq!(pet.events[0].outcome, Outcome::Blocked);
