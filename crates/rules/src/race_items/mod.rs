@@ -433,6 +433,9 @@ pub struct ItemState {
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PhaseEvent {
+    /// World position at Set survives expiry of the moving cast.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor: Option<Point>,
     pub serial: u64,
     pub cast: Option<u64>,
     pub time: u32,
@@ -601,7 +604,11 @@ impl ItemState {
         cast: Option<u64>,
     ) {
         self.history.serial += 1;
+        if self.history.events.len() >= 1024 {
+            self.history.events.remove(0);
+        }
         self.history.events.push(PhaseEvent {
+            anchor: None,
             serial: self.history.serial,
             time,
             cast,
@@ -643,9 +650,7 @@ impl ItemState {
         self.now = now;
         self.step = step;
         self.events.clear();
-        self.history
-            .events
-            .retain(|cue| now.saturating_sub(cue.time) <= 500);
+        self.history.events.retain(|cue| cue.recent(now));
         let mut actions = Vec::new();
         let mut picked = [false; 8];
         for (i, c) in self.cars.iter_mut().enumerate() {
@@ -1034,7 +1039,13 @@ impl ItemState {
         c.impact = self.now;
         c.end = self.now + life;
         if life > 0 {
-            self.signal(Item::parse(&c.name).unwrap(), phase, c.owner, c.target);
+            // Two bombs can reach Set on the same tick at different locations.
+            let item = Item::parse(&c.name).unwrap();
+            let cast = (phase == "set" && item.bomb()).then_some(c.id);
+            self.signal_at(item, phase, c.owner, c.target, self.now, cast);
+            if cast.is_some() {
+                self.history.events.last_mut().unwrap().anchor = Some(c.from);
+            }
         }
     }
     fn contact(

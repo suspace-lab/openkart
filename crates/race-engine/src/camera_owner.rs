@@ -9,6 +9,7 @@ use bevy::prelude::*;
 use core::Kernel;
 use openkart_simulation::app_runtime as core;
 use std::collections::BTreeMap;
+pub(crate) mod inset;
 type V = [f64; 3];
 type B = [V; 3];
 type Q = [f64; 4];
@@ -724,7 +725,7 @@ impl Camera {
                     look_up: [0., 1., 0.],
                 }
             }
-            6 => {
+            6 | 7 => {
                 let initial = self.phase == 0;
                 if initial || self.anchor == 0 {
                     self.anchor = tick;
@@ -748,6 +749,17 @@ impl Camera {
                 } else {
                     mix(f(0.25), f(0.5), f(f((pt - 2500) as f64) / f(2500.)))
                 };
+                // Kind 7 uses the magnet Use track with the same orbit transform.
+                let (yaw, pitch, radius) = if self.kind == 7 {
+                    let radius = match elapsed {
+                        0..=500 => mix(21., 13., fraction(elapsed, 500.)),
+                        501..=2000 => mix(13., 9., fraction(elapsed - 500, 1500.)),
+                        _ => 9.,
+                    };
+                    (f(3.141592025756836), f(0.1), radius)
+                } else {
+                    (yaw, pitch, 8.)
+                };
                 let (c, s) = trig(f(yaw));
                 let (pc, ps) = trig(f(pitch));
                 let columns = body.columns.map(world_point);
@@ -760,14 +772,14 @@ impl Camera {
                 if distance >= 1. {
                     distance = f(f(f(f(distance) - f(1.)) / f(10.)) + f(1.));
                 }
-                let offset = scale(scale(scale(forward, 2.), 8.), distance);
+                let offset = scale(scale(scale(forward, 2.), radius), distance);
                 let base = add(world_point(position), [0., 1., 0.]);
                 let mut position = std::array::from_fn(|i| f(f(base[i]) - f(offset[i])));
                 if initial {
                     self.fov = self.race_fov;
                     self.phase = 1;
                 } else {
-                    position = add(position, scale(forward, 8.));
+                    position = add(position, scale(forward, radius));
                 }
                 Frame {
                     position,

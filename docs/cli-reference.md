@@ -410,7 +410,9 @@ sessions or strict race plans and is never stored in config or share tokens.
 
 Video settings are configured under `video` in YAML. `z7_head_effect` defaults
 to `true`; set it to `false` to hide the Z7 vehicle head effect. The setting is
-read by desktop rendering and does not affect headless runs. `display_filter`
+read by desktop rendering and does not affect headless runs. Set
+`stress_mirror` to `false` to disable the rear-view mirror and its extra world
+pass. It defaults to `true`. Item cut-ins stay enabled. `display_filter`
 accepts `off`, `crt`, or `crt-heavy` and defaults to `off`. The desktop draws a
 final vignette mask with four-pixel scanlines and three-pixel RGB stripes;
 `crt-heavy` uses a stronger mask. A color remap, channel offset, glow, and the

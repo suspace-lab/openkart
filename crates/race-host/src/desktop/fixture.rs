@@ -69,6 +69,12 @@ pub(super) fn advance(
             return Err("Capture items need an item race".into());
         }
     }
+    let teams = std::env::var("OPENKART_CAPTURE_TEAM_MASK")
+        .ok()
+        .map(|v| v.parse::<u8>())
+        .transpose()
+        .map_err(|e| e.to_string())?;
+    let held: [_; 8] = std::array::from_fn(|slot| ranges(format!("OPENKART_CAPTURE_HOLD_{slot}")));
     let mut state = [false; 8];
     for tick in 1..=ticks {
         let sim_ms = clock.step_fixed(f64::from(TICK_MS));
@@ -116,6 +122,14 @@ pub(super) fn advance(
                         .slot = Some(item);
                 }
             }
+            if let Some(items) = &mut m.items {
+                items.fixture_teams = teams;
+                items.bank.media.teams = teams.is_some();
+                items.fixture_hold = held
+                    .iter()
+                    .enumerate()
+                    .fold(0, |mask, (i, r)| mask | (u8::from(active(r)) << i));
+            }
             let ended = m.update(session)?;
             if let Some(items) = m.items.as_ref().filter(|_| !grants.is_empty()) {
                 for e in &items.game.events {
@@ -125,6 +139,14 @@ pub(super) fn advance(
                     );
                 }
                 if tick % 10 == 0 || active(&draw) {
+                    eprintln!(
+                        "capture item aims tick={tick} aims={:?}",
+                        items.bank.media.view.aims
+                    );
+                    eprintln!(
+                        "capture item positions tick={tick} p={:?}",
+                        items.bank.media.positions
+                    );
                     eprintln!(
                         "capture item heights tick={tick} y={:?}",
                         items
@@ -145,7 +167,7 @@ pub(super) fn advance(
                 session.story_fleet,
                 m,
                 session.last.elapsed_ms as u32,
-                session.last.time_ms as u32,
+                &session.last,
             )?;
             if ended {
                 return Ok(tick);

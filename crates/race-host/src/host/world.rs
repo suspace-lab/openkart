@@ -3,6 +3,7 @@
 //! `map_gpu_skin`, `map_world_depth16`, `map_raw_source`, `map_driver_actor`,
 //! `map_native_view_prepare`, `map_blur`, FXAA, `WORLD_WITH_DEPTH_RESOLVE`)
 //! and `HudRenderer` (`hud_scene` + `ui_tree`).
+mod insets;
 mod reticle;
 pub(crate) mod studio;
 
@@ -109,6 +110,7 @@ pub struct VideoSettings {
     pub boost_blur: bool,
     pub adaptive_fov: bool,
     pub z7_head_effect: bool,
+    pub stress_mirror: bool,
     pub display_filter: openkart_race_hud::display_filter::DisplayFilter,
 }
 
@@ -119,6 +121,7 @@ impl Default for VideoSettings {
             boost_blur: false,
             adaptive_fov: false,
             z7_head_effect: true,
+            stress_mirror: true,
             display_filter: openkart_race_hud::display_filter::DisplayFilter::Off,
         }
     }
@@ -424,6 +427,7 @@ pub struct WorldScene {
     live_count: usize,
     primary_slot: usize,
     scanned: Vec<Vec<f64>>,
+    insets: insets::Insets,
     reticle: reticle::Reticle,
     projection: Option<Vec<crate::RolloutFrame>>,
     receipt: Option<[Option<u8>; 8]>,
@@ -693,16 +697,22 @@ impl WorldScene {
         fleet: Option<u32>,
         mission: &mut crate::story::Mission,
         now: u32,
-        clock: u32,
+        obs: &FrameObservation,
     ) -> Result<(), String> {
+        self.insets.begin(renderer, obs, self.primary_slot);
         if let Some(id) = fleet {
             renderer.map_story_fleet(self.view, id, now).map_err(msg)?;
+            if self.video.stress_mirror && mission.items.is_none() {
+                self.insets
+                    .observe_fleet(renderer, id, mission.actors.len())
+                    .map_err(msg)?;
+            }
         }
         self.hud.update_story(mission, now);
         let Some(items) = mission.items.as_mut() else {
             return Ok(());
         };
-        self.update_items(renderer, &mut items.bank.media, now, clock)
+        self.update_items(renderer, &mut items.bank.media, now, obs)
     }
 
     pub(crate) fn update_items(
@@ -710,10 +720,13 @@ impl WorldScene {
         renderer: &mut BevyRenderer,
         items: &mut crate::story::items::ItemMedia,
         now: u32,
-        clock: u32,
+        obs: &FrameObservation,
     ) -> Result<(), String> {
+        self.insets.begin(renderer, obs, items.focus);
+        let clock = obs.time_ms as u32;
         self.scanned = items.view.scanned(items.focus).unwrap_or_default();
         self.reticle.update(items, now);
+        self.insets.observe(items, clock);
         // Use the participant's visibility input so the body, linked props,
         // shadow and booster mounts disappear together. The local driver and
         // replay ghosts are never members of the item opponent list.
@@ -825,6 +838,8 @@ impl WorldScene {
         renderer: &mut BevyRenderer,
     ) -> Result<(), String> {
         renderer.map_command(self.view, 0, 0., 0.).map_err(msg)?;
+        self.insets.dispose(renderer);
+        self.reticle.reset();
         self.projection = None;
         self.receipt = None;
         self.pending_balloons.clear();
@@ -1780,6 +1795,7 @@ impl WorldScene {
             live_count,
             primary_slot,
             scanned: vec![],
+            insets: Default::default(),
             reticle,
             projection: None,
             receipt: None,
@@ -1805,6 +1821,7 @@ impl WorldScene {
         if let Some(overlay) = self.crt_overlay.take() {
             let _ = renderer.port_remove(2, overlay);
         }
+        self.insets.resize(renderer);
         self.target = next;
         self.size = size;
         Ok(())
@@ -2024,9 +2041,18 @@ impl WorldScene {
                 obs.time_ms as u32,
                 &viewport,
             )?;
-            None
+            [None, None]
         };
 
+        let drivers = self.inset_drivers(obs, peers);
+        self.prepare_insets(
+            renderer,
+            client,
+            obs,
+            drivers,
+            frame.hud.screen_visible && !frame.hud.pause_menu_visible && !frame.hud.timing.paused,
+            time_ms,
+        )?;
         let mut commands: Vec<u32> = Vec::with_capacity(40 * 8);
         let mut floats: Vec<f32> = self.clear_color.to_vec();
         let mut bytes = vec![0; 256];
@@ -2053,9 +2079,6 @@ impl WorldScene {
                     )?;
                     self.hud
                         .emit_overlays(self.target, &frame.hud_layers, &mut commands)?;
-                    if let Some(sprite) = &aim {
-                        sprite.append(self.target, &mut commands, &mut bytes);
-                    }
                     hud_prepared = true;
                 }
                 FramePass::NativeUi { .. } => {
@@ -2074,6 +2097,10 @@ impl WorldScene {
                     }
                     self.hud
                         .emit_tree(self.target, &mut commands, &mut floats, &mut semantics);
+                    self.insets.emit(&mut commands, self.size);
+                    for sprite in aim.iter().flatten() {
+                        sprite.append(self.target, &mut commands, &mut bytes);
+                    }
                 }
                 FramePass::WarpBars { height } | FramePass::FinishBars { height } => {
                     let white_image = white_image.ok_or("Missing desktop letterbox image")?;
@@ -2105,6 +2132,9 @@ impl WorldScene {
             self.frame_evidence = Some(serde_json::json!({
                 "plan": frame,
                 "worldTimeMs": time_ms,
+                "insetWorldPasses":self.insets.passes,
+                "insets":self.insets.evidence(),
+                "incomingRocket":aim[0].is_some(),
                 "pauseControls": if frame.hud.pause_menu_visible { self.hud.pause_geometry(renderer)? } else { serde_json::Value::Null },
                 "view": self.view,
                 "target": self.target,
@@ -2203,6 +2233,7 @@ impl WorldScene {
         self.pet.take();
         let portrait = self.hud.classic_rider_view();
         self.hud.dispose(renderer);
+        self.insets.dispose(renderer);
         self.reticle.dispose(renderer);
         let owners = self
             .diagnostics

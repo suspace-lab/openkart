@@ -798,6 +798,7 @@ fn msg(err: RuntimeError) -> String {
 
 mod panels;
 mod scene;
+pub(crate) use scene::InsetPanel;
 mod ui;
 use scene::{load_boost_hud, load_minimap_hud};
 use ui::load_ui_hud;

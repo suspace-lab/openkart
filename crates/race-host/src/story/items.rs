@@ -91,6 +91,7 @@ pub(crate) struct Cube {
 }
 // C2BEF9 always loads rockets. Only subsequent cube pickups use +B18.
 struct AttackSlot {
+    aim: game::Aim,
     id: u32,
     count: u32,
     pickup_id: u32,
@@ -98,9 +99,28 @@ struct AttackSlot {
 impl AttackSlot {
     fn new(count: u32, configured: Option<u32>) -> Self {
         Self {
+            aim: game::Aim::Idle,
             id: 7,
             count,
             pickup_id: configured.filter(|id| (1..139).contains(id)).unwrap_or(7),
+        }
+    }
+    fn trigger(&mut self, pressed: bool, held: bool, cancel: bool, target: Option<usize>) -> bool {
+        let was_aiming = std::mem::take(&mut self.aim) != game::Aim::Idle;
+        if cancel || self.count == 0 {
+            return false;
+        }
+        if self.id != 7 {
+            return pressed;
+        }
+        if !pressed && !was_aiming {
+            return false;
+        }
+        if held {
+            self.aim = target.map_or(game::Aim::Seeking, game::Aim::Locked);
+            false
+        } else {
+            target.is_some()
         }
     }
     fn pickup(&mut self) {
@@ -114,6 +134,22 @@ impl AttackSlot {
             f64::from(self.id)
         }
     }
+}
+#[test]
+fn attack_rocket_holds_retargets_and_releases_once() {
+    let mut slot = AttackSlot::new(1, Some(6));
+    assert!(!slot.trigger(true, true, false, None));
+    assert_eq!(slot.aim, game::Aim::Seeking);
+    assert!(!slot.trigger(false, true, false, Some(4)));
+    assert_eq!(slot.aim, game::Aim::Locked(4));
+    assert!(slot.trigger(false, false, false, Some(3)));
+    assert!(!slot.trigger(false, false, false, Some(3)));
+    assert!(!slot.trigger(true, true, false, Some(2)));
+    assert!(!slot.trigger(false, false, true, Some(2)));
+    assert!(slot.trigger(true, false, false, Some(1)));
+    slot.pickup();
+    assert!(slot.trigger(true, true, false, None));
+    assert_eq!(slot.aim, game::Aim::Idle);
 }
 #[test]
 fn story_attack_slot() {
@@ -157,6 +193,10 @@ pub(crate) struct StoryItems {
     pub bank: RaceItems,
     pub game: ItemState,
     pub attack: bool,
+    #[cfg(feature = "capture-fixtures")]
+    pub fixture_teams: Option<u8>,
+    #[cfg(feature = "capture-fixtures")]
+    pub fixture_hold: u8,
     initial_ammo: u32,
     attack_slot: AttackSlot,
     target_points: Vec<Point>,
@@ -166,6 +206,7 @@ pub(crate) struct StoryItems {
 
 #[derive(Default)]
 pub(crate) struct ItemMedia {
+    pub teams: bool,
     balloon_state: [Option<u32>; 8],
     released: [usize; 8],
     pub cubes: Vec<Cube>,
@@ -268,6 +309,10 @@ impl StoryItems {
             game: ItemState::new(bank.rules.karts.len(), bank.rules.cubes.len(), 1),
             bank,
             attack: false,
+            #[cfg(feature = "capture-fixtures")]
+            fixture_teams: None,
+            #[cfg(feature = "capture-fixtures")]
+            fixture_hold: 0,
             initial_ammo: 0,
             attack_slot: AttackSlot::new(0, None),
             target_points: vec![],
@@ -514,6 +559,7 @@ impl RaceItems {
                 cubes: vec![],
             },
             media: ItemMedia {
+                teams,
                 models,
                 sounds,
                 cube_ms,
@@ -572,6 +618,21 @@ impl RaceItems {
                 .iter()
                 .filter_map(|id| self.rules.bonuses.get(id)),
         );
+        #[cfg(feature = "capture-fixtures")]
+        let needed = {
+            // Inventory grants can name an item outside this mission's draw pool.
+            let mut needed = needed;
+            if let Ok(script) = std::env::var("OPENKART_CAPTURE_ITEMS") {
+                for row in script.split(',') {
+                    if let Some(name) = row.split(':').nth(2) {
+                        if let Ok(item) = serde_json::from_value::<Item>(serde_json::json!(name)) {
+                            needed.insert(item.name().into());
+                        }
+                    }
+                }
+            }
+            needed
+        };
         self.load_items(c, needed.into_iter().collect())
     }
     pub fn select_kart(&mut self, c: &mut Client<'_>, id: u16) -> Result<(), String> {
@@ -808,22 +869,32 @@ impl StoryItems {
         }
         self.game.casts.retain(|c| c.end > now);
         let pressed = std::mem::take(&mut s.story_use);
-        if self.attack_slot.count > 0 && pressed {
-            let target = self
-                .target_points
-                .iter()
-                .enumerate()
-                .map(|(i, q)| (i + 1, q))
-                .filter(|(i, q)| {
-                    self.live_targets[*i - 1]
-                        && !self.game.casts.iter().any(|c| c.target == *i)
-                        && diff(p, **q) < 150. * 150.
-                        && (0..3)
-                            .map(|a| (q[a] - p[a]) * s.last.forward[a])
-                            .sum::<f64>()
-                            > 0.
-                })
-                .min_by(|a, b| diff(p, *a.1).total_cmp(&diff(p, *b.1)));
+        let mut body = [0.; 15];
+        body[..3].copy_from_slice(&p);
+        body[9..12].copy_from_slice(&s.last.right);
+        body[12..].copy_from_slice(&s.last.forward);
+        let aim = openkart_rules::magnet::MagnetBody::from_words(&body);
+        let target = self
+            .target_points
+            .iter()
+            .enumerate()
+            .map(|(i, q)| (i + 1, q))
+            .filter(|(i, q)| {
+                self.live_targets[*i - 1]
+                    && !self.game.casts.iter().any(|c| c.target == *i)
+                    && aim.aim(**q) < 1.
+            })
+            .min_by(|a, b| {
+                aim.aim(*a.1)
+                    .total_cmp(&aim.aim(*b.1))
+                    .then_with(|| diff(p, *a.1).total_cmp(&diff(p, *b.1)))
+            });
+        if self.attack_slot.trigger(
+            pressed,
+            s.story_held != 0,
+            s.story_cancel || s.last.reset_kart_action || s.last.finished,
+            target.map(|(i, _)| i),
+        ) {
             if let Some((i, &q)) = target.filter(|_| self.attack_slot.id == 7) {
                 let d = self
                     .bank
@@ -892,6 +963,7 @@ impl StoryItems {
         stats.cubes = self.bank.rules.cubes.len();
         self.game.now = now;
         self.bank.media.view = self.game.presentation();
+        self.bank.media.view.aims[self.bank.media.focus] = self.attack_slot.aim;
         self.bank.media.poses = self
             .bank
             .media
@@ -1000,6 +1072,16 @@ impl StoryItems {
                     None
                 },
             });
+        }
+        // Fixtures can supply the other players' button state and teams.
+        // Target selection, launches and effects still belong to the solver.
+        #[cfg(feature = "capture-fixtures")]
+        for (i, car) in field.iter_mut().enumerate() {
+            car.team = self.fixture_teams.map(|mask| (mask >> i) & 1);
+            if i > 0 && self.fixture_hold & (1 << i) != 0 {
+                car.held = true;
+                car.pressed = true;
+            }
         }
         self.game.release_finished(now);
         let actions = self.game.tick(

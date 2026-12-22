@@ -362,6 +362,7 @@ impl Desktop {
                 boost_blur: options.boost_blur,
                 adaptive_fov: options.adaptive_fov,
                 z7_head_effect: options.z7_head_effect,
+                stress_mirror: options.stress_mirror,
                 display_filter: options.display_filter,
             },
             audio_config: options.audio,
@@ -1633,18 +1634,13 @@ impl Desktop {
                 session.story_fleet,
                 m,
                 presentation_ms,
-                session.last.time_ms as u32,
+                &session.last,
             )?;
         }
         if let Some(race) = &mut self.race {
             let mut field = race.feed.as_mut().and_then(|f| f.items.as_mut());
             if let Some(items) = field.as_deref_mut() {
-                world.update_items(
-                    &mut session.engine,
-                    items,
-                    items.view.now,
-                    session.last.time_ms as u32,
-                )?;
+                world.update_items(&mut session.engine, items, items.view.now, &session.last)?;
             }
             if let Some(items) = field.or_else(|| {
                 race.story

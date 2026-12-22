@@ -15,7 +15,20 @@ pub struct Visible {
     pub ground: Option<Mat4>,
     pub from: Point,
 }
-/// Self-contained live stages and a short sound history survive skipped network
+impl PhaseEvent {
+    pub(super) fn recent(&self, now: u32) -> bool {
+        // Keep longer-lived transitions across skipped snapshots. Transient
+        // sound cues still have the original half-second horizon.
+        let retained = match self.phase.as_str() {
+            "set" => self.anchor.is_some(),
+            "hit" | "small" => true,
+            "use" => matches!(self.item, Item::Ufo | Item::Magnet),
+            _ => false,
+        };
+        now.saturating_sub(self.time) <= if retained { 6000 } else { 500 }
+    }
+}
+/// Self-contained live stages and a short phase history survive skipped network
 /// frames. The pack, geometry and physics controllers stay local.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ItemView {
@@ -90,7 +103,11 @@ impl ItemView {
             && self.cues.len() <= 1024
             && self.active.len() <= 1024
             && self.cues.iter().all(|c| {
-                c.owner < count && c.target < count && c.time <= self.now && c.phase.len() <= 32
+                c.owner < count
+                    && c.target < count
+                    && c.time <= self.now
+                    && c.phase.len() <= 32
+                    && c.anchor.is_none_or(|p| p.into_iter().all(f64::is_finite))
             })
             && self.active.iter().all(|c| {
                 c.owner < count
@@ -169,4 +186,24 @@ impl ItemState {
             slots: self.cars.iter().map(|c| c.hud(self.step)).collect(),
         }
     }
+}
+
+#[test]
+fn phase_history_is_bounded_and_older_events_decode_without_anchor() {
+    let mut state = ItemState::new(2, 0, 1);
+    for _ in 0..1025 {
+        state.signal(Item::Banana, "hit", 1, 0);
+    }
+    let mut v = state.presentation();
+    assert_eq!(v.cues.len(), 1024);
+    assert_eq!(v.cues[0].serial, 2);
+    assert!(v.validate(2, 1, 0));
+    let old = serde_json::to_value(&v.cues[0]).unwrap();
+    assert!(old.get("anchor").is_none());
+    let mut event: PhaseEvent = serde_json::from_value(old).unwrap();
+    assert!(event.anchor.is_none() && event.recent(501) && !event.recent(6001));
+    event.phase = "warn".into();
+    assert!(!event.recent(501));
+    v.cues[0].anchor = Some([f64::NAN; 3]);
+    assert!(!v.validate(2, 1, 0));
 }

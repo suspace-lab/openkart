@@ -1,8 +1,7 @@
 //! Raw Object47 asset -> resident M2 resources. No host scene/geometry projection.
 use super::*;
 use crate::asset_core_scene::{
-    arr, compile, field, material_key, num, numbers, resource_vec3, Node, Properties,
-    SceneNode,
+    arr, compile, field, material_key, num, numbers, resource_vec3, Node, Properties, SceneNode,
 };
 use crate::{
     actor_math::f,
@@ -415,6 +414,16 @@ fn raw_material(
         },
         0.,
     ]);
+    // Render targets, unlike uploaded scene textures, are stored bottom-up.
+    // Enable the existing identity PRS texture transform (u, 1-v) without
+    // touching the shared authored vertices or flipping the horizontal axis.
+    if texture >= 0.
+        && model
+            .texture(texture as usize)
+            .is_some_and(|t| t.borrowed_target.is_some())
+    {
+        v[14] = 1.;
+    }
     v[7] = f(t.texture_scalar()?);
     v[8] = if v[7] == 1. {
         1.
@@ -622,10 +631,7 @@ fn raw_source_impl(
 ) -> Result<u32, RuntimeError> {
     let live = kind == SourceKind::Live;
     let parsed = parse_source_bindings(bindings).map_err(error)?;
-    if parent.len() < 17
-        || parent.len() > 145
-        || parent.iter().any(|v| !v.is_finite())
-    {
+    if parent.len() < 17 || parent.len() > 145 || parent.iter().any(|v| !v.is_finite()) {
         return Err(error("Raw source bindings"));
     }
     let borrowed_handle = match parsed.borrowed {
@@ -974,22 +980,40 @@ mod source_binding_protocol_tests {
             (vec![0., 1., -2., 0.], "Unknown source binding control tag"),
             (vec![0., 1., -3.5, 0.], "Unknown source binding control tag"),
             (vec![-4., 0., -6.5, 0.], "Track projection mirror tag"),
-            (vec![0., 1., -5., 0.], "Track projection control before header"),
+            (
+                vec![0., 1., -5., 0.],
+                "Track projection control before header",
+            ),
             (vec![-4., 0., -4., 0.], "Duplicate track projection header"),
-            (vec![-4., 0., 0., 1.], "Source binding row after control rows"),
-            (vec![-3., 7., 0., 1.], "Source binding row after control rows"),
-            (vec![-3., 7., -4., 0., -3., 8.], "Borrowed scene binding ordering"),
+            (
+                vec![-4., 0., 0., 1.],
+                "Source binding row after control rows",
+            ),
+            (
+                vec![-3., 7., 0., 1.],
+                "Source binding row after control rows",
+            ),
+            (
+                vec![-3., 7., -4., 0., -3., 8.],
+                "Borrowed scene binding ordering",
+            ),
             (vec![-3., 7., -3., 8.], "Duplicate borrowed scene binding"),
             (vec![0., f64::NAN], "Raw source binding values"),
             (vec![0., 1., 2.], "Raw source bindings"),
         ] {
-            assert_eq!(parse_source_bindings(&rows).unwrap_err(), message, "{rows:?}");
+            assert_eq!(
+                parse_source_bindings(&rows).unwrap_err(),
+                message,
+                "{rows:?}"
+            );
         }
     }
 
     #[test]
     fn track_projection_rejects_non_visual_header_and_empty_rows() {
-        assert!(track_draw_projection(&[], &[], 1, &[], true).unwrap().is_none());
+        assert!(track_draw_projection(&[], &[], 1, &[], true)
+            .unwrap()
+            .is_none());
         assert_eq!(
             track_draw_projection(&[], &[], 1, &[-4., 0.], false).err(),
             Some("Track projection draw source")

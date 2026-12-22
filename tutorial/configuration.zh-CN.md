@@ -81,6 +81,7 @@ video:
   boost_blur: false
   adaptive_fov: false
   z7_head_effect: true
+  stress_mirror: true
   display_filter: off           # off | crt | crt-heavy
 
 audio:
@@ -145,6 +146,7 @@ controls:
 | `video.boost_blur` | 布尔值 | `false` | 设为 `true` 可在桌面模式下为支持此特效的卡丁车启用加速模糊。此开关仅控制模糊效果。 |
 | `video.adaptive_fov` | 布尔值 | `false` | 是否启用自适应视野（FOV）调整。 |
 | `video.z7_head_effect` | 布尔值 | `true` | 是否在桌面渲染中显示资源包定义的 Z7 卡丁车头部特效。 |
+| `video.stress_mirror` | 布尔值 | `true` | 后车靠近时显示后视镜。关闭后也会跳过镜面的离屏渲染。 |
 | `video.display_filter` | 枚举 | `off` | `off`、`crt` 或 `crt-heavy`。CRT 会在合成后的桌面画面上叠加暗角、四像素扫描线和三像素 RGB 条纹。配置解析器不接受 `pixel`。 |
 
 较旧的配置文件可能使用 `window.width` 和 `window.height`。没有 `video` 段时会读取这两个尺寸；若有 `video` 段则优先使用它。未设置的尺寸仍采用 `1280` × `720` 默认值。

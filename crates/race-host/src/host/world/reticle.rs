@@ -7,6 +7,7 @@ use openkart_rules::item_presentation::project_reticle;
 pub(super) struct Reticle {
     images: [Option<u32>; 3],
     aiming: bool,
+    threatened: bool,
     target: Option<(usize, [f64; 3])>,
     changed: u32,
     now: u32,
@@ -18,6 +19,12 @@ pub(super) struct Sprite {
     size: f64,
     angle: f64,
     screen: [f64; 2],
+}
+
+fn rocket_lock(view: &crate::story::items::ItemView, focus: usize) -> bool {
+    view.slots.iter().enumerate().any(|(owner, (slots, _))| {
+        owner != focus && slots[0] == 7. && view.aim(owner) == Some(Some(focus))
+    })
 }
 
 impl Reticle {
@@ -44,7 +51,14 @@ impl Reticle {
             let _ = renderer.port_remove(2, image);
         }
     }
+    pub(super) fn reset(&mut self) {
+        *self = Self {
+            images: self.images,
+            ..Default::default()
+        };
+    }
     pub(super) fn update(&mut self, items: &crate::story::items::ItemMedia, now: u32) {
+        self.threatened = rocket_lock(&items.view, items.focus);
         let aim = items.view.aim(items.focus);
         let target = aim
             .flatten()
@@ -58,7 +72,7 @@ impl Reticle {
         self.now = now;
     }
     pub(super) fn active(&self) -> bool {
-        self.aiming && self.images.iter().any(Option::is_some)
+        (self.aiming || self.threatened) && self.images.iter().any(Option::is_some)
     }
 
     pub(super) fn project(
@@ -66,15 +80,39 @@ impl Reticle {
         obs: &FrameObservation,
         camera: ([f64; 16], [f64; 16]),
         size: [u32; 2],
-    ) -> Option<Sprite> {
+    ) -> [Option<Sprite>; 2] {
         let offset: [f64; 3] = std::array::from_fn(|i| obs.up[i] * 1.5 - obs.forward[i] * 2.);
         let anchor = |p: [f64; 3]| std::array::from_fn(|i| p[i] + offset[i]);
-        self.sprite(
-            anchor(obs.position),
-            self.target.map(|(_, p)| anchor(p)),
-            camera,
-            size,
-        )
+        let origin = anchor(obs.position);
+        let incoming = self
+            .threatened
+            .then(|| self.alert(origin, camera, size))
+            .flatten();
+        let own = self
+            .aiming
+            .then(|| self.sprite(origin, self.target.map(|(_, p)| anchor(p)), camera, size))
+            .flatten();
+        [incoming, own]
+    }
+    fn alert(
+        &self,
+        origin: [f64; 3],
+        (inverse, projection): ([f64; 16], [f64; 16]),
+        size: [u32; 2],
+    ) -> Option<Sprite> {
+        let screen = size.map(f64::from);
+        let [w, h] = screen;
+        let q = project_reticle(origin, 2, &inverse, &projection, w, h);
+        if !q.visible || !q.position.iter().all(|v| v.is_finite()) {
+            return None;
+        }
+        Some(Sprite {
+            image: self.images[2]?,
+            center: [w * 0.5 + q.position[0], h * 0.5 - q.position[1]],
+            size: 192. + f64::from(self.now % 200) * 64. / 200.,
+            screen,
+            angle: f64::from((self.now / 20) % 360).to_radians(),
+        })
     }
     fn sprite(
         &self,
@@ -146,6 +184,34 @@ impl Sprite {
 mod tests {
     use super::*;
 
+    #[test]
+    fn only_held_ordinary_rockets_alert_the_local_victim() {
+        use openkart_rules::race_items::{Aim, ItemView};
+        let mut view = ItemView::default();
+        view.slots = vec![([7., -1., -1.], [false; 3]); 3];
+        view.aims[0] = Aim::Locked(2);
+        assert!(rocket_lock(&view, 2));
+        assert!(!rocket_lock(&view, 1));
+        for item in [5., 32.] {
+            view.slots[0].0[0] = item;
+            assert!(!rocket_lock(&view, 2));
+        }
+        view.slots[0].0[0] = 7.;
+        view.aims[0] = Aim::Idle;
+        assert!(!rocket_lock(&view, 2));
+        let r = Reticle {
+            images: [None, None, Some(13)],
+            now: 100,
+            ..Default::default()
+        };
+        let m = std::array::from_fn(|i| if i % 5 == 0 { 1. } else { 0. });
+        let alert = r.alert([0.; 3], (m, m), [800, 600]).unwrap();
+        assert_eq!(
+            (alert.image, alert.size, alert.center),
+            (13, 224., [400., 300.])
+        );
+        assert_eq!(alert.angle, 5f64.to_radians());
+    }
     #[test]
     fn aiming_tracks_projected_target_and_rejects_clipped_depth() {
         let mut reticle = Reticle {

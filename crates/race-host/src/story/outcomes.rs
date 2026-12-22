@@ -139,8 +139,16 @@ fn attack(m: &mut Mission, s: &mut HeadlessSession) -> Result<(), String> {
         let [x, y, z] = m.items.as_ref().unwrap().bank.media.positions[i + 1];
         s.last.position = [x, y, z - 10.];
         s.last.forward = [0., 0., 1.];
+        let ammo = m.report.items.as_ref().unwrap().ammo;
         s.story_use = true;
+        s.story_held = 1;
         frame(m, s, 16)?;
+        let items = m.items.as_ref().unwrap();
+        assert_eq!(items.bank.media.view.aim(0), Some(Some(i + 1)));
+        assert_eq!(m.report.items.as_ref().unwrap().ammo, ammo);
+        s.story_held = 0;
+        frame(m, s, 16)?;
+        assert_eq!(m.items.as_ref().unwrap().bank.media.view.aim(0), None);
         let hit = m
             .items
             .as_ref()

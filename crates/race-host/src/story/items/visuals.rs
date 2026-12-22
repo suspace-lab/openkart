@@ -378,7 +378,7 @@ impl ItemMedia {
             let mut launch = Vec::new();
             audio::emit(
                 &self.sounds,
-                if c.cast.is_some() {
+                if c.phase == "use" && c.cast.is_some() {
                     &mut launch
                 } else {
                     &mut self.cues

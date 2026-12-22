@@ -104,6 +104,7 @@ pub struct VideoConfig {
     pub boost_blur: bool,
     pub adaptive_fov: bool,
     pub z7_head_effect: bool,
+    pub stress_mirror: bool,
     pub display_filter: DisplayFilter,
 }
 
@@ -117,6 +118,7 @@ impl Default for VideoConfig {
             boost_blur: false,
             adaptive_fov: false,
             z7_head_effect: true,
+            stress_mirror: true,
             display_filter: DisplayFilter::Off,
         }
     }
@@ -1232,6 +1234,7 @@ mod tests {
                 boost_blur: true,
                 adaptive_fov: false,
                 z7_head_effect: false,
+                stress_mirror: false,
                 display_filter: DisplayFilter::Crt,
             },
             audio: AudioConfig {

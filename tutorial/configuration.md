@@ -99,6 +99,7 @@ video:
   boost_blur: false
   adaptive_fov: false
   z7_head_effect: true
+  stress_mirror: true
   display_filter: off           # off | crt | crt-heavy
 
 audio:
@@ -167,6 +168,7 @@ loadout `kartItemId` can choose the model when `--kart` is omitted; when
 | `video.boost_blur` | boolean | `false` | Set to `true` to enable boost blur on supported karts in desktop play. This setting only controls the blur effect. |
 | `video.adaptive_fov` | boolean | `false` | Enable adaptive field-of-view adjustment. |
 | `video.z7_head_effect` | boolean | `true` | Show the authored Z7 kart head effect in desktop rendering. |
+| `video.stress_mirror` | boolean | `true` | Show the rear-view mirror when another kart is behind you. Turning this off also skips its world rendering pass. |
 | `video.display_filter` | enum | `off` | `off`, `crt`, or `crt-heavy`. CRT draws a vignette, four-pixel scanlines, and three-pixel RGB stripes over the composed desktop frame. The config parser does not accept `pixel`. |
 
 Older files may use `window.width` and `window.height`. If `video` is absent,

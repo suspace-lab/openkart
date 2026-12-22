@@ -6,6 +6,13 @@ use std::process::Command;
 mod support;
 use support::TempDir;
 
+enum Scenario {
+    Solo,
+    MirrorOff,
+    Team,
+    Lock,
+}
+
 fn capture(
     grants: &str,
     ticks: u32,
@@ -13,10 +20,30 @@ fn capture(
     forward: &str,
     extra: &str,
     [left, right]: [&str; 2],
+    scenario: Scenario,
 ) -> String {
     let temp = TempDir::new("race-items");
     let frame = temp.path().join("frame.png");
-    let output = Command::new(env!("CARGO_BIN_EXE_openkart"))
+    if matches!(scenario, Scenario::MirrorOff) {
+        std::fs::write(
+            temp.path().join("config.yaml"),
+            "video:\n  stress_mirror: false\n",
+        )
+        .unwrap();
+    }
+    let mut command = Command::new(env!("CARGO_BIN_EXE_openkart"));
+    let mission = match scenario {
+        Scenario::Team => {
+            command.env("OPENKART_CAPTURE_TEAM_MASK", "4");
+            "chapter_olympos:5:0"
+        }
+        Scenario::Lock => {
+            command.env("OPENKART_CAPTURE_HOLD_1", "509:540");
+            "Castle_Episode1:5:0"
+        }
+        _ => "Castle_Episode1:5:0",
+    };
+    let output = command
         .arg("--config")
         .arg(temp.path().join("config.yaml"))
         .env("OPENKART_GHOST_DIR", temp.path().join("ghosts"))
@@ -24,7 +51,7 @@ fn capture(
         .arg(std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap())
         .args([
             "--story",
-            "Castle_Episode1:5:0",
+            mission,
             "--windowed",
             "--width",
             "800",
@@ -94,8 +121,20 @@ fn lift(log: &str, racer: usize, from: u32, to: u32) -> f64 {
 fn race_items_reach_gpu_and_move_both_drivers() {
     // Four seconds of presentation, then three of countdown. Hold the local
     // kart at the start so the opponent enters the original targeting cone.
-    let shot = capture("480:0:Rocket", 610, "481:483", "", "581:583", ["", ""]);
+    let shot = capture(
+        "480:0:Rocket",
+        610,
+        "481:483",
+        "",
+        "581:583",
+        ["", ""],
+        Scenario::Solo,
+    );
     assert!(shot.contains("owner=0 target=1 item=Rocket outcome=Hit"));
+    assert!(presentation(&shot, 610)["insets"]["lenses"][0]
+        .as_str()
+        .unwrap()
+        .starts_with("Gaze"));
     let missile = rendered(&shot, "rocket");
     assert!(missile
         .windows(2)
@@ -112,6 +151,7 @@ fn race_items_reach_gpu_and_move_both_drivers() {
         "437",
         "580:584,636:638",
         ["607:609,613:615,619:621,625:627", "610:612,616:618,622:624"],
+        Scenario::Solo,
     );
     assert!(
         incoming.find("waterFly-warn").unwrap()
@@ -137,6 +177,7 @@ fn race_items_reach_gpu_and_move_both_drivers() {
         "",
         "746:748",
         ["", ""],
+        Scenario::Solo,
     );
     // Three simultaneous projectiles on a two-seat grid require two new
     // animated instances after the race world has been sealed.
@@ -150,4 +191,107 @@ fn race_items_reach_gpu_and_move_both_drivers() {
         rendered(&bomb, name);
     }
     assert!(lift(&bomb, 1, 746, 780) > 2.);
+}
+
+fn presentation(log: &str, tick: u32) -> Value {
+    let line = submission(log, tick);
+    let mut frame: Value = serde_json::from_str(&line[line.find('{').unwrap()..]).unwrap();
+    let result = frame["framePresentation"].take();
+    let rows = result["portRows"].as_array().unwrap();
+    assert_eq!(
+        rows.iter()
+            .filter(|r| matches!(r[0].as_u64(), Some(6 | 21)))
+            .count(),
+        1
+    );
+    result
+}
+
+#[test]
+#[ignore = "requires a desktop GPU and OPENKART_TEST_P3563_DATA"]
+fn stress_mirror_refreshes_only_its_projection_and_respects_config() {
+    let run = |scenario| {
+        capture(
+            "480:0:Banana",
+            531,
+            "481:483",
+            "437",
+            "484:490,500:510",
+            ["", ""],
+            scenario,
+        )
+    };
+    let enabled = run(Scenario::Solo);
+    assert_eq!(presentation(&enabled, 500)["insetWorldPasses"], 1);
+    let cached = presentation(&enabled, 501);
+    assert_eq!(cached["insetWorldPasses"], 0);
+    assert!(cached["insets"]["viewports"][2].is_array());
+    assert_eq!(presentation(&enabled, 507)["insetWorldPasses"], 1);
+    let disabled = run(Scenario::MirrorOff);
+    for tick in [484, 500, 501, 507, 531] {
+        let frame = presentation(&disabled, tick);
+        assert_eq!(frame["insetWorldPasses"], 0);
+        assert!(frame["insets"]["viewports"][2].is_null());
+    }
+}
+
+#[test]
+#[ignore = "requires a desktop GPU and OPENKART_TEST_P3563_DATA"]
+fn banana_replaces_gaze_and_coexists_with_rear_view() {
+    let run = capture(
+        "480:0:Rocket,664:0:Banana",
+        765,
+        "481:483,665:667",
+        "497",
+        "698:700,723:727,745:747",
+        ["", ""],
+        Scenario::Solo,
+    );
+    assert!(run.contains("owner=0 target=1 item=Banana outcome=Hit"));
+    let frame = presentation(&run, 698);
+    assert_eq!(frame["insets"]["lenses"][0], "Surround");
+    assert_eq!(frame["insets"]["subjects"][0], 1);
+    assert_eq!(frame["insetWorldPasses"], 2);
+    assert_eq!(presentation(&run, 699)["insetWorldPasses"], 0);
+}
+
+#[test]
+#[ignore = "requires a desktop GPU and OPENKART_TEST_P3563_DATA"]
+fn all_three_panels_sample_one_main_world() {
+    let run = capture(
+        "450:2:Ufo,460:0:WaterBomb",
+        565,
+        "461:463",
+        "437",
+        "511:513,523:529",
+        ["", ""],
+        Scenario::Team,
+    );
+    assert!(run.contains("owner=2 target=4 item=Ufo outcome=Cast"));
+    let frame = presentation(&run, 565);
+    assert_eq!(frame["insetWorldPasses"], 3);
+    let insets = &frame["insets"];
+    assert_eq!(insets["subjects"][1], 4);
+    assert!(insets["lenses"][0].as_str().unwrap().starts_with("Spot"));
+    let views = &insets["viewports"];
+    assert_eq!(views[0][0], 0);
+    assert_eq!(views[1][0], views[0][2]);
+    assert_eq!(views[2][2].as_u64(), views[0][2].as_u64().map(|w| 2 * w));
+}
+
+#[test]
+#[ignore = "requires a desktop GPU and OPENKART_TEST_P3563_DATA"]
+fn victim_alert_ends_on_release_before_impact() {
+    let run = capture(
+        "509:1:Rocket",
+        548,
+        "",
+        "437",
+        "510:515,538:545",
+        ["", ""],
+        Scenario::Lock,
+    );
+    assert!(run.contains("owner=1 target=0 item=Rocket outcome=Cast"));
+    assert_eq!(presentation(&run, 538)["incomingRocket"], true);
+    assert_eq!(presentation(&run, 540)["incomingRocket"], false);
 }

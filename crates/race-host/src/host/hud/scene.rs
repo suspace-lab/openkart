@@ -200,7 +200,13 @@ pub(super) fn load_classic_start(
     client: &mut Client<'_>,
     session: u32,
 ) -> Result<ClassicAction, String> {
-    load_classic_action(renderer, client, session, "countdown", &["stage_/common/action/start@zz.1s"])
+    load_classic_action(
+        renderer,
+        client,
+        session,
+        "countdown",
+        &["stage_/common/action/start@zz.1s"],
+    )
 }
 
 pub(super) fn load_classic_finish(
@@ -208,7 +214,13 @@ pub(super) fn load_classic_finish(
     client: &mut Client<'_>,
     session: u32,
 ) -> Result<ClassicAction, String> {
-    load_classic_action(renderer, client, session, "finish", openkart_race_hud::assets::CLASSIC_FINISH_SCENES)
+    load_classic_action(
+        renderer,
+        client,
+        session,
+        "finish",
+        openkart_race_hud::assets::CLASSIC_FINISH_SCENES,
+    )
 }
 
 pub(super) fn load_feedback_action(
@@ -243,15 +255,18 @@ fn load_classic_action(
 ) -> Result<ClassicAction, String> {
     let pack = client.resource_version()?.to_owned();
     let dir = "stage_/common/action";
-    let (path, asset) = load_scene(
-        client,
-        &pack,
-        component,
-        paths,
-    )?;
+    let (path, asset) = load_scene(client, &pack, component, paths)?;
     let manifest = scene_manifest(&asset)?;
     let camera = scene_camera(&manifest)?;
-    let view = load_scene_view(renderer, client, session, &asset, &path, &manifest, &[dir.into()])?;
+    let view = load_scene_view(
+        renderer,
+        client,
+        session,
+        &asset,
+        &path,
+        &manifest,
+        &[dir.into()],
+    )?;
     let config = SceneConfig::Action {
         view,
         camera: &camera,
@@ -287,7 +302,10 @@ impl ClassicAction {
     ) -> Result<(), String> {
         let timing = presentation.timing;
         let now = timing.time_ms;
-        let start = timing.countdown.scene_start(now, self.duration).filter(|_| presentation.screen_visible);
+        let start = timing
+            .countdown
+            .scene_start(now, self.duration)
+            .filter(|_| presentation.screen_visible);
         self.update(renderer, now, start)
     }
 
@@ -297,7 +315,9 @@ impl ClassicAction {
         presentation: HudPresentation,
     ) -> Result<(), String> {
         let now = presentation.timing.time_ms;
-        let start = presentation.finish.and_then(|finish| finish.classic_action_start(now, self.duration));
+        let start = presentation
+            .finish
+            .and_then(|finish| finish.classic_action_start(now, self.duration));
         self.update(renderer, now, start)
     }
 
@@ -314,7 +334,12 @@ impl ClassicAction {
         )
     }
 
-    fn update(&mut self, renderer: &mut BevyRenderer, now: f64, start: Option<f64>) -> Result<(), String> {
+    fn update(
+        &mut self,
+        renderer: &mut BevyRenderer,
+        now: f64,
+        start: Option<f64>,
+    ) -> Result<(), String> {
         let Some(start) = start else {
             self.started_at = None;
             return Ok(());
@@ -756,4 +781,101 @@ pub(super) fn panel_view(
         &manifest,
         &[dir.to_owned()],
     )
+}
+
+/// Authored HUD geometry with a borrowed world target in its texture-less
+/// renderpanel material. The camera and the animated frame share one scene.
+pub(crate) struct InsetPanel {
+    pub view: u32,
+    scene: u32,
+    camera: SceneCamera,
+}
+impl InsetPanel {
+    pub fn load(
+        renderer: &mut BevyRenderer,
+        client: &mut Client<'_>,
+        session: u32,
+        path: &str,
+        image: u32,
+    ) -> Result<Self, String> {
+        let pack = client.resource_version()?.to_owned();
+        let (path, asset) = load_scene(client, &pack, "race inset", &[path])?;
+        let manifest = scene_manifest(&asset)?;
+        // Line is the off-camera 1920x1080 layout guide (unshipped bg texture).
+        let hidden = manifest
+            .nodes
+            .iter()
+            .filter(|n| n.name == "Line" || n.name.ends_with("_hq"))
+            .map(|n| n.name.as_str())
+            .collect::<Vec<_>>();
+        let hidden = hidden_subtree_objects(&manifest, &hidden);
+        let asset = if hidden.is_empty() {
+            asset
+        } else {
+            hud_variant(
+                &asset,
+                &[manifest.root_object.ok_or("Inset scene root missing")?],
+                &hidden,
+            )?
+        };
+        let mut manifest = scene_manifest(&asset)?;
+        let camera = scene_camera(&manifest)?;
+        let node = manifest
+            .nodes
+            .iter()
+            .find(|n| n.name == "renderpanel_Geom")
+            .ok_or("Missing inset renderpanel")?
+            .node;
+        manifest.textures.retain(|b| {
+            b.node as usize != node && !hidden.contains(&manifest.nodes[b.node as usize].object)
+        });
+        let view = renderer.create_view().map_err(msg)?;
+        let result = (|| {
+            renderer.map_create(view, session, false).map_err(msg)?;
+            let mut bindings = upload_hud_textures(
+                renderer,
+                client,
+                view,
+                &manifest,
+                &path,
+                &["stage_/common/cut".into(), "stage_/common".into()],
+            )?;
+            let slot = renderer.map_target_texture(view, image).map_err(msg)?;
+            bindings.extend([node as f64, slot.into()]);
+            let scene = renderer
+                .map_raw_source(view, &asset, &IDENTITY_PARENT, &bindings)
+                .map_err(msg)?;
+            Ok(Self {
+                view,
+                scene,
+                camera,
+            })
+        })();
+        result.inspect_err(|_| {
+            let _ = renderer.remove_view(view);
+        })
+    }
+    pub fn prepare(
+        &self,
+        renderer: &mut BevyRenderer,
+        elapsed: u32,
+        [w, h]: [u32; 2],
+    ) -> Result<(), RuntimeError> {
+        let c = &self.camera;
+        renderer.map_classic_prepare(
+            self.view,
+            elapsed.into(),
+            self.scene,
+            c.node as u32,
+            &[
+                c.projection_mode as f64,
+                c.fov,
+                c.near,
+                c.far,
+                w.into(),
+                h.into(),
+                1.,
+            ],
+        )
+    }
 }

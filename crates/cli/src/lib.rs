@@ -1035,6 +1035,7 @@ fn launch_race(
             boost_blur: request.video.boost_blur,
             adaptive_fov: request.video.adaptive_fov,
             z7_head_effect: request.video.z7_head_effect,
+            stress_mirror: request.video.stress_mirror,
             display_filter: request.video.display_filter,
             controls,
             audio: request.audio.clone(),
