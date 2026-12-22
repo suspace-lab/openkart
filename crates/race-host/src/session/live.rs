@@ -4,8 +4,8 @@ use crate::{
     host::{action, ghost::BestRecorder, session::SimulationClock, TimedInputEdge},
     KeyCode, NativeSession, Race,
 };
-use openkart_race_hud::presentation::{PauseCommand, PauseIntent};
 use openkart_race_engine::BevyRenderer;
+use openkart_race_hud::presentation::{PauseCommand, PauseIntent};
 use std::collections::HashSet;
 pub(crate) const ACTION_SLOTS: [u32; 8] = [
     action::LEFT,
@@ -200,7 +200,13 @@ pub(crate) fn drive(
         let edges = input.take_edges_through(sim_ms);
         *ticks += 1;
         advance_observed(session, observer, sim_ms, &edges)?;
-    } else if input.has_pending_edges() || session.has_pending_cancel() {
+    } else if input.has_pending_edges()
+        || session.has_pending_cancel()
+        || session
+            .local_drivers
+            .iter()
+            .any(DrivingInput::has_pending_edges)
+    {
         let edges = input.take_edges_through(clock.sim_ms());
         let sim_ms = clock.sim_ms();
         advance_observed(session, observer, sim_ms, &edges)?;

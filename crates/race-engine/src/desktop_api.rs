@@ -438,6 +438,51 @@ impl HeadlessRaceHost {
         race_lifecycle::closed::configure_capabilities(&mut self.world, session, id, source)
     }
 
+    pub fn race_attach_drivers(
+        &mut self,
+        session: u32,
+        race: u32,
+        positions: &[[f64; 3]],
+        slots: &[u8],
+        has_scene: bool,
+    ) -> Result<(), RuntimeError> {
+        crate::race_lifecycle::closed::grid::RaceField::attach(
+            &mut self.world,
+            session,
+            race,
+            positions,
+            slots,
+            has_scene,
+        )
+    }
+    pub fn race_peer_inputs(
+        &mut self,
+        session: u32,
+        race: u32,
+        inputs: &[openkart_race_core::protocol::InputFrame],
+    ) -> Result<(), RuntimeError> {
+        crate::race_lifecycle::closed::grid::RaceField::queue(
+            &mut self.world,
+            session,
+            race,
+            inputs,
+        )
+    }
+    pub fn race_driver_ranks(
+        &mut self,
+        session: u32,
+        race: u32,
+    ) -> Result<Vec<Option<u8>>, RuntimeError> {
+        crate::race_lifecycle::closed::grid::RaceField::ranks(&self.world, session, race)
+    }
+
+    pub fn race_driver_frames(
+        &mut self,
+        session: u32,
+        race: u32,
+    ) -> Result<Vec<crate::RolloutFrame>, RuntimeError> {
+        crate::race_lifecycle::closed::grid::RaceField::snapshot(&self.world, session, race)
+    }
     pub fn race_frame_configure(
         &mut self,
         session: u32,
@@ -612,6 +657,6 @@ mod tests {
 }
 
 mod rollout;
-pub use rollout::{RolloutCheckpoint, RolloutFrame};
+pub use rollout::{KartMotion, RiderPose, RolloutCheckpoint, RolloutFrame};
 
 pub use openkart_simulation::app_runtime::SharedCourse;

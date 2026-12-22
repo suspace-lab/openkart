@@ -4,9 +4,86 @@ use super::{error, frame, resolve_camera, ModelRead};
 use crate::RuntimeError;
 use bevy::prelude::*;
 use openkart_simulation::app_runtime as core;
+/// Resolve the wire tag once, when actors are admitted. A replay stays a
+/// replay even in a view that also has a scripted fleet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Pose {
+    Driver(usize),
+    Fleet(u32),
+    Replay(u32),
+}
+#[derive(Clone, Copy)]
+struct Binding {
+    actor: u32,
+    pose: Pose,
+    flags: u32,
+}
+impl Binding {
+    fn from_wire(row: &[u32]) -> Self {
+        let pose = if row[1] & 0x80000000 != 0 {
+            Pose::Fleet(row[1] & 0x7fffffff)
+        } else {
+            Pose::Replay(row[1])
+        };
+        Self {
+            actor: row[0],
+            pose,
+            flags: row[2],
+        }
+    }
+}
+
+/// A published observation overrides pose sampling only. It never writes to
+/// the local simulation, replays input or obtains a second race clock.
+pub(crate) struct Projection {
+    pub(crate) primary: crate::RolloutFrame,
+    pub(crate) finish_at_ms: Option<f64>,
+    peers: Vec<[f64; 64]>,
+    step: u32,
+    crash: bool,
+    landing: bool,
+    finish_played: [bool; 8],
+}
+
+impl Projection {
+    // The authority retains the last finish event for late or corrected
+    // samples. A view submits it just once, like the resident animation owner.
+    pub(super) fn sample(&mut self) -> crate::RolloutFrame {
+        let mut primary = self.primary;
+        if primary.phase != 5 {
+            if let Some(pose) = &mut primary.rider {
+                if pose.finish_motion != 0 && std::mem::replace(&mut self.finish_played[0], true) {
+                    pose.finish_motion = 0;
+                }
+            }
+            for (actor, played) in self.peers.iter_mut().zip(&mut self.finish_played[1..]) {
+                if actor[9] != 0. && std::mem::replace(played, true) {
+                    actor[9] = 0.;
+                }
+            }
+        }
+        primary
+    }
+
+    pub(super) fn driving_fx(&mut self) -> core::physics::DrivingFxInput {
+        let mut body = [0.; 18];
+        super::view_prepare::project_body(&mut body, &self.primary);
+        core::physics::DrivingFxInput {
+            body,
+            grounded: self.primary.wheel_contact,
+            // A remote sample doesn't carry the wheel triangle. Never select
+            // dust effects using the starting grid's road material.
+            triangle: -1,
+            crash: std::mem::take(&mut self.crash),
+            landing: std::mem::take(&mut self.landing),
+        }
+    }
+}
+
 pub struct Participants {
+    field: Option<Entity>,
     pub(crate) story: Option<(u32, u32)>,
-    bindings: Vec<[u32; 3]>,
+    bindings: Vec<Binding>,
     effects: Vec<(usize, crate::race_fx::BoosterTimeline)>,
     hidden: std::collections::BTreeSet<u32>,
     pub(super) shadows: Vec<(usize, usize, usize, usize, [f64; 4], bool)>,
@@ -14,13 +91,12 @@ pub struct Participants {
 }
 impl Participants {
     pub(super) fn contains(&self, actor: usize) -> bool {
-        self.bindings.iter().any(|row| row[0] as usize == actor)
+        self.bindings.iter().any(|row| row.actor as usize == actor)
     }
     pub(super) fn local_roster(&self, count: usize) -> bool {
         count > 1
             && self.bindings.len() == count - 1
-            && self.bindings.iter().all(|row| row[0] > 0)
-            && (1..count as u32).all(|actor| self.bindings.iter().any(|row| row[0] == actor))
+            && (1..count).all(|actor| self.contains(actor))
     }
     pub fn reset(&mut self) {
         self.hidden.clear();
@@ -29,7 +105,7 @@ impl Participants {
         }
     }
     pub(super) fn visible(&mut self, actor: u32, visible: bool) -> Result<(), &'static str> {
-        if !self.bindings.iter().any(|row| row[0] == actor) {
+        if !self.contains(actor as usize) {
             return Err("Unbound participant visibility");
         };
         if visible {
@@ -152,6 +228,17 @@ pub fn participants(
     effects: &[f64],
     source: &str,
 ) -> Result<(), RuntimeError> {
+    bind(world, view, None, bindings, effects, source)
+}
+
+fn bind(
+    world: &mut World,
+    view: u32,
+    live: Option<(Entity, Vec<u32>)>,
+    bindings: &[u32],
+    effects: &[f64],
+    source: &str,
+) -> Result<(), RuntimeError> {
     let model = crate::world_scene::get_model(world, view)
         .ok_or_else(|| error("Stale participant view"))?;
     crate::simulation::validate(world, model.session)?;
@@ -161,14 +248,25 @@ pub fn participants(
     if model.instance.participants.is_some() {
         return Err(error("Participants already bound"));
     }
-    validate_binding_wire(bindings, effects).map_err(|message| {
-        error(&format!(
-            "{message} (actors={}, effectRows={})",
-            bindings.len() / 3,
-            effects.len() / 22
-        ))
-    })?;
     let mut owned = std::collections::BTreeSet::new();
+    if let Some((_, actors)) = &live {
+        if actors.len() + bindings.len() / 3 > 8
+            || actors.iter().any(|&actor| {
+                actor == 0 || actor as usize >= model.instance.actors.len() || !owned.insert(actor)
+            })
+        {
+            return Err(error("Invalid native participant"));
+        }
+    }
+    if owned.is_empty() || !bindings.is_empty() || !effects.is_empty() {
+        validate_binding_wire(bindings, effects).map_err(|message| {
+            error(&format!(
+                "{message} (actors={}, effectRows={})",
+                bindings.len() / 3,
+                effects.len() / 22
+            ))
+        })?;
+    }
     let mut poses = std::collections::BTreeSet::new();
     for row in bindings.chunks_exact(3) {
         if row[0] as usize >= model.instance.actors.len()
@@ -274,12 +372,20 @@ pub fn participants(
     for &(_, geometry, _, _, _, _) in &shadows {
         model.instance.geometries[geometry].dynamic = true;
     }
+    let mut roster = Vec::with_capacity(owned.len());
+    let field = live.map(|(owner, actors)| {
+        roster.extend(actors.into_iter().enumerate().map(|(slot, actor)| Binding {
+            actor,
+            pose: Pose::Driver(slot),
+            flags: 0,
+        }));
+        owner
+    });
+    roster.extend(bindings.chunks_exact(3).map(Binding::from_wire));
     model.instance.participants = Some(Participants {
+        field,
         story: None,
-        bindings: bindings
-            .chunks_exact(3)
-            .map(|row| row.try_into().unwrap())
-            .collect(),
+        bindings: roster,
         effects: timelines,
         hidden: Default::default(),
         shadows,
@@ -338,6 +444,7 @@ pub(crate) struct ParticipantPreparation<'w, 's> {
         ),
     >,
     actors: Query<'w, 's, &'static mut crate::actor_model::Actor>,
+    fields: Query<'w, 's, &'static crate::race_lifecycle::closed::grid::RaceField>,
     drivers: crate::race_lifecycle::DriverParams<'w, 's>,
     replay: crate::replay_runtime::MutableReplayPresentationParams<'w>,
     modes: crate::race_modes::ModeParams<'w, 's>,
@@ -363,30 +470,40 @@ impl ParticipantPreparation<'_, '_> {
             return Ok(());
         };
         let session = identity.session;
-        let bindings = participants.bindings.clone();
-        let players = participants.players.clone();
-        for [_, pose, _] in &bindings {
-            let available = if let Some((id, _)) = participants.story {
-                self.modes.scenario_pose(id, pose & 0x7fffffff).is_some()
-            } else if pose & 0x80000000 != 0 {
-                self.drivers
-                    .ai_pose(session, pose & 0x7fffffff, &self.modes)
-                    .is_some()
-            } else {
-                self.replay
-                    .actor_pose(*pose, &self.modes, &self.drivers)
-                    .is_some()
+        let mut inputs = Vec::with_capacity(instance.actors.len());
+        let drivers = if let Some(projected) = &instance.projection {
+            projected.peers.as_slice()
+        } else if let Some(owner) = participants.field {
+            self.fields
+                .get(owner)
+                .map_err(|_| error("Stale race field"))?
+                .actors
+                .as_slice()
+        } else {
+            &[]
+        };
+        for binding in &participants.bindings {
+            let available = match binding.pose {
+                Pose::Driver(i) => i < drivers.len(),
+                Pose::Fleet(pose) => match participants.story {
+                    Some((id, _)) => self.modes.scenario_pose(id, pose).is_some(),
+                    None => self.drivers.ai_pose(session, pose, &self.modes).is_some(),
+                },
+                Pose::Replay(pose) => self
+                    .replay
+                    .actor_pose(pose, &self.modes, &self.drivers)
+                    .is_some(),
             };
             if !available {
                 return Err(error("Stale or unsampled participant pose"));
             }
         }
-        let mut inputs = Vec::with_capacity(bindings.len());
-        for [actor, pose, flags] in bindings {
+        for &Binding { actor, pose, flags } in &participants.bindings {
             // Resolve the resident effect before consuming presentation history.
             // AI/scenario and replay own different pose families; each composes
             // the same sampled effect through its own admitted presentation path.
-            let affect = players
+            let affect = participants
+                .players
                 .get(&actor)
                 .and_then(|player| {
                     self.drivers
@@ -401,31 +518,39 @@ impl ParticipantPreparation<'_, '_> {
                         .sample_authored_motion(node, elapsed)
                         .ok()
                 });
-            let mut input = if let Some((id, elapsed)) = participants.story {
-                self.modes
-                    .scenario_actor_input(id, pose & 0x7fffffff, elapsed, affect)
-            } else if pose & 0x80000000 != 0 {
-                self.drivers.ai_actor_input(
-                    session,
-                    pose & 0x7fffffff,
-                    time,
-                    affect,
-                    &mut self.modes,
-                )
-            } else {
-                let mut input = self
-                    .replay
-                    .actor_input_mode(pose, time, flags & 2 == 0, &self.modes, &self.drivers)
-                    .ok_or_else(|| error("Unadmitted participant presentation"))?;
-                if let Some(affect) = affect {
-                    self.replay
-                        .apply_actor_affect(pose, &mut input, affect, &self.modes, &self.drivers)
-                        .ok_or_else(|| error("Participant item-affect pose unavailable"))?;
+            let mut input = match pose {
+                Pose::Driver(i) => Some(drivers[i]),
+                Pose::Fleet(id) => match participants.story {
+                    Some((fleet, elapsed)) => {
+                        self.modes.scenario_actor_input(fleet, id, elapsed, affect)
+                    }
+                    None => self
+                        .drivers
+                        .ai_actor_input(session, id, time, affect, &mut self.modes),
+                },
+                Pose::Replay(pose) => {
+                    let mut input = self
+                        .replay
+                        .actor_input_mode(pose, time, flags & 2 == 0, &self.modes, &self.drivers)
+                        .ok_or_else(|| error("Unadmitted participant presentation"))?;
+                    if let Some(affect) = affect {
+                        self.replay
+                            .apply_actor_affect(
+                                pose,
+                                &mut input,
+                                affect,
+                                &self.modes,
+                                &self.drivers,
+                            )
+                            .ok_or_else(|| error("Participant item-affect pose unavailable"))?;
+                    }
+                    Some(input)
                 }
-                Some(input)
             }
             .ok_or_else(|| error("Unadmitted participant presentation"))?;
-            input[6] = (flags & 1) as f64;
+            if !matches!(pose, Pose::Driver(_)) {
+                input[6] = (flags & 1) as f64;
+            }
             if flags & 8 != 0 {
                 input[47] = if flags & 4 != 0 { 1. } else { 0. };
             }
@@ -463,6 +588,15 @@ impl ParticipantPreparation<'_, '_> {
 #[cfg(test)]
 mod binding_budget_tests {
     use super::validate_binding_wire;
+
+    #[test]
+    fn projected_roster_keeps_fleet_and_replay_owners_distinct() {
+        use super::{Binding, Pose};
+        let fleet = Binding::from_wire(&[1, 0x80000003, 0]);
+        let replay = Binding::from_wire(&[2, 3, 2]);
+        assert_eq!(fleet.pose, Pose::Fleet(3));
+        assert_eq!(replay.pose, Pose::Replay(3));
+    }
 
     fn bindings(actors: u32) -> Vec<u32> {
         (1..=actors).flat_map(|actor| [actor, actor, 0]).collect()
@@ -541,4 +675,98 @@ mod binding_budget_tests {
         );
         assert_eq!(validate_binding_wire(&bindings(1), &[]), Ok(()));
     }
+}
+
+/// Bind native drivers together with existing replay and scripted actors.
+/// Native bindings are resolved by ECS owner and slot, never by replay ID.
+pub(crate) fn race_participants(
+    world: &mut World,
+    view: u32,
+    race: u32,
+    live: &[u32],
+    others: &[u32],
+) -> Result<(), RuntimeError> {
+    let session = crate::world_scene::get_model(world, view)
+        .ok_or_else(|| error("Stale view"))?
+        .session;
+    let owner = crate::race_lifecycle::race_entity(world, session, race)
+        .ok_or_else(|| error("Stale race"))?;
+    bind(
+        world,
+        view,
+        (!live.is_empty()).then(|| (owner, live.to_vec())),
+        others,
+        &[],
+        "[]",
+    )
+}
+
+/// Publish a complete set of display poses atomically. A corrected sample
+/// may replace a previous prediction for the same step.
+pub(crate) fn project(
+    world: &mut World,
+    view: u32,
+    frames: &[crate::RolloutFrame],
+    step: u32,
+) -> Result<(), RuntimeError> {
+    let model = super::get_model(world, view).ok_or_else(|| error("Stale projected view"))?;
+    crate::simulation::validate(world, model.session)?;
+    let count = model.instance.participants.as_ref().map_or(0, |roster| {
+        roster
+            .bindings
+            .iter()
+            .filter(|b| matches!(b.pose, Pose::Driver(_)))
+            .count()
+    });
+    if model
+        .instance
+        .projection
+        .as_ref()
+        .is_some_and(|sample| sample.step > step)
+    {
+        return Err(error("Stale projected race step"));
+    }
+    if frames.len() != count + 1 || frames.len() > 8 {
+        return Err(error("Mismatched projected roster"));
+    }
+    for f in frames {
+        super::view_prepare::validate_driver(f)?;
+    }
+    let primary = frames[0];
+    // Derive every extra chassis from the same admitted reference kart.
+    let (v, flags) = crate::physics_observation::snapshot(world).map_err(error)?;
+    let peers = frames[1..]
+        .iter()
+        .map(|f| super::view_prepare::sample_actor(v, flags, f))
+        .collect::<Result<Vec<_>, _>>()?;
+    let model = super::get_model_mut(world, view).ok_or_else(|| error("Stale projected view"))?;
+    let finish_at_ms = primary.finish_ms.map(|finish| {
+        model
+            .instance
+            .projection
+            .as_ref()
+            .and_then(|p| p.finish_at_ms)
+            .unwrap_or(primary.time_ms - primary.elapsed_ms + finish)
+    });
+    let prior = model.instance.projection.as_ref().filter(|p| p.step < step);
+    let crash = prior.is_some_and(|p| primary.crashes > p.primary.crashes);
+    let landing = prior.is_some_and(|p| primary.wheel_contact && !p.primary.wheel_contact);
+    let finish_played = model
+        .instance
+        .projection
+        .as_ref()
+        .map_or([false; 8], |p| p.finish_played);
+    let previous = model.instance.projection.replace(Projection {
+        primary,
+        peers,
+        step,
+        finish_at_ms,
+        crash,
+        landing,
+        finish_played,
+    });
+    if previous.is_none_or(|p| p.step != step || p.primary != primary) {
+        model.instance.race_camera_frame.clear();
+    }
+    Ok(())
 }

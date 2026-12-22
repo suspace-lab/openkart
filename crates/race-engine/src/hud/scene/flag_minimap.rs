@@ -155,7 +155,7 @@ pub(super) fn prepare(
     let mut markers = Vec::with_capacity(g.config.participants + 1);
     for index in 0..g.config.participants {
         let pose = if index == 0 {
-            match g.marker_local_pose {
+            match g.marker_poses[0] {
                 Some(p) => Some(p),
                 None => marker_body(world, g.session, g.marker_handles[0])?,
             }

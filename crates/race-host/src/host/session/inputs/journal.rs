@@ -144,6 +144,7 @@ impl<E: RaceEngine> NativeSession<E> {
     pub fn bind_inputs(&mut self, header: Header, capture: bool) -> Result<(), String> {
         self.ready()?;
         if self.request_id != 0
+            || self.entrants.is_some()
             || self.journal.is_some()
             || header.build.is_empty()
             || header.simulation.is_empty()

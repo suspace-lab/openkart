@@ -33,16 +33,7 @@ struct BindingRequest {
     config: Value,
 }
 
-#[derive(Clone)]
-struct PreparedFrame {
-    raw: f64,
-    time: f64,
-    before_lap: Option<f64>,
-    deferred: bool,
-    cancel: bool,
-    timed: bool,
-    dispatched_driving_command: bool,
-}
+use super::resident::PreparedFrame;
 pub struct RuleBinding {
     config: BindingConfig,
     bindings: DriverRuleBindings,
@@ -53,6 +44,15 @@ pub struct RuleBinding {
     admitted: bool,
     pending_frame: Option<PreparedFrame>,
     item_authority: Option<crate::race_multiplayer::item_authority::ItemAuthority>,
+}
+impl RuleBinding {
+    pub(super) fn note_reset(&mut self) {
+        self.actions.push(StoryAction::ResetKart);
+    }
+    pub(super) fn discard_pending(&mut self) {
+        self.actions.clear();
+        self.pending_frame = None;
+    }
 }
 pub(super) fn detached<T>(
     world: &mut World,

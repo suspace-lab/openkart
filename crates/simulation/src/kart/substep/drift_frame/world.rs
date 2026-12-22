@@ -2,7 +2,7 @@
 use super::*;
 use crate::{
     dynamic::ecs::{Geometry, GeometryIndex},
-    kart::KartColumns,
+    kart::{storage::Owner, KartColumns},
     road_columns::RoadColumns,
 };
 use bevy_ecs::{
@@ -22,6 +22,9 @@ pub struct Timeline {
 /// retain the original Step selector and authoritative road query scratch.
 #[derive(SystemParam)]
 pub struct DriftParams<'w, 's> {
+    // The camera follows the primary vehicle even when peers share the scene.
+    kart_owner: Option<Res<'w, Owner<KartColumns>>>,
+    step_owner: Option<Res<'w, Owner<StepColumns>>>,
     karts: Query<'w, 's, &'static KartColumns>,
     steps: Query<'w, 's, &'static StepColumns>,
     roads: Query<'w, 's, &'static mut RoadColumns>,
@@ -68,7 +71,12 @@ impl DriftParams<'_, '_> {
     pub fn timeline(&self) -> crate::app_runtime::Result<Timeline> {
         let columns = self
             .karts
-            .single()
+            .get(
+                self.kart_owner
+                    .as_ref()
+                    .ok_or("Missing drift kart owner")?
+                    .entity(),
+            )
             .map_err(|_| "Native drift kart owner rejected")?;
         let kart = columns
             .state
@@ -93,7 +101,12 @@ impl DriftParams<'_, '_> {
     ) -> crate::app_runtime::Result<Option<[f32; 12]>> {
         let columns = self
             .steps
-            .single()
+            .get(
+                self.step_owner
+                    .as_ref()
+                    .ok_or("Missing drift step owner")?
+                    .entity(),
+            )
             .map_err(|_| "Native drift step owner rejected")?;
         let step = columns
             .state
@@ -132,7 +145,12 @@ impl DriftParams<'_, '_> {
     ) -> crate::app_runtime::Result<()> {
         let step = self
             .steps
-            .single()
+            .get(
+                self.step_owner
+                    .as_ref()
+                    .ok_or("Missing drift step owner")?
+                    .entity(),
+            )
             .map_err(|_| "Native drift step owner rejected")?;
         let step = step
             .state
@@ -140,7 +158,12 @@ impl DriftParams<'_, '_> {
             .ok_or("Native drift step phase active")?;
         let kart = self
             .karts
-            .single()
+            .get(
+                self.kart_owner
+                    .as_ref()
+                    .ok_or("Missing drift kart owner")?
+                    .entity(),
+            )
             .map_err(|_| "Native drift kart owner rejected")?;
         let kart = kart
             .state
@@ -325,7 +348,6 @@ mod parameter_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::kart::storage::Columns;
 
     #[test]
     fn booster_timeline_uses_the_current_activation_before_the_second_stage() {
@@ -335,7 +357,10 @@ mod tests {
             kart.values[RuntimeField::PhysicsState.word()] = state as f64;
             kart.values[RuntimeField::DualBoosterMode.word()] = 1.;
             kart.flags[Flag::DualBoosterTeam as usize] = flag;
-            let entity = world.spawn(KartColumns::new(Box::new(kart))).id();
+            let owner = Owner::<KartColumns>::spawn(&mut world, kart);
+            let entity = owner.entity();
+            world.insert_resource(owner);
+            let _peer = Owner::<KartColumns>::spawn(&mut world, crate::kart::fresh_kart());
             let view = Context::new(&mut world).timeline(&mut world).unwrap();
             assert_eq!((view.state, view.mode, view.team), (state, 1, team));
             world.despawn(entity);

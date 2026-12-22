@@ -1,4 +1,4 @@
-//! A dedicated CPU world. The original race entity owns the only driving claim,
+//! The original race entity owns the only driving claim,
 //! clock sample and frame transaction. Additional cars only own personal state.
 use super::*;
 use crate::{engine_frame::Frame, RolloutFrame};
@@ -8,7 +8,15 @@ use std::time::{Duration, Instant};
 
 type Access = SystemState<(
     core::KernelParams<'static, 'static>,
-    Query<'static, 'static, (&'static mut Lifecycle, &'static mut Frame)>,
+    Query<
+        'static,
+        'static,
+        (
+            &'static mut Lifecycle,
+            &'static mut Frame,
+            &'static mut RaceField,
+        ),
+    >,
 )>;
 
 use crate::race_multiplayer::pairs::grid as contact;
@@ -18,25 +26,60 @@ pub use checkpoint::GridCheckpoint;
 mod finish;
 pub use finish::GateEvent;
 
-pub struct StaticGrid {
-    contacts: Option<Vec<ContactEvent>>,
+/// The race itself borrows the primary native driver. Only additional
+/// competitors need new vehicle columns and personal driver state.
+#[derive(Component)]
+pub(crate) struct RaceField {
+    progress: FieldProgress,
+    pending: Vec<InputFrame>,
+    #[cfg(feature = "desktop")]
+    pub(crate) actors: Vec<[f64; 64]>,
     grid_slots: Vec<u8>,
+    peers: Vec<(core::VehicleBinding, Lifecycle)>,
+    slots: usize,
+    staging: Vec<RolloutFrame>,
+    course: Option<GridCourse>,
+}
+
+/// All committed race outputs move together across practice, training and
+/// authority checkpoints. The scratch buffers are overwritten at the next step.
+#[derive(Clone)]
+pub(crate) struct FieldProgress {
+    contacts: Option<Vec<ContactEvent>>,
     events: Vec<GateEvent>,
     finishers: Vec<GateEvent>,
+    frames: Vec<RolloutFrame>,
+    request: u32,
+    pose_origins: [u32; 8],
+    before: [[f64; 3]; 8],
+}
+
+impl FieldProgress {
+    pub(crate) fn capture(world: &World, entity: Entity) -> core::Result<Self> {
+        let field = world.get::<RaceField>(entity).ok_or("Missing race field")?;
+        if !field.peers.is_empty() {
+            return Err("Use a whole-race checkpoint for multiple drivers");
+        }
+        Ok(field.progress.clone())
+    }
+    pub(crate) fn restore(&self, world: &mut World, entity: Entity) {
+        world
+            .get_mut::<RaceField>(entity)
+            .unwrap()
+            .progress
+            .clone_from(self);
+    }
+}
+
+pub struct StaticGrid {
     world: World,
     owner: Entity,
     access: Access,
     primary: core::VehicleBinding,
-    peers: Vec<(core::VehicleBinding, Lifecycle)>,
-    slots: usize,
-    frames: Vec<RolloutFrame>,
-    staging: Vec<RolloutFrame>,
     failed: bool,
-    request: u32,
     physics: Duration,
     scene: Option<(u32, u32, [f64; 36])>,
-    course: Option<GridCourse>,
-    before: [[f64; 3]; 8],
+    scene_scratch: crate::asset_core_scene::SceneScratch,
     #[cfg(feature = "test-fixtures")]
     pub samples: [u32; 3],
     #[cfg(feature = "test-fixtures")]
@@ -73,11 +116,7 @@ impl StaticGrid {
         grid_slots: &[u8],
         scene: Option<(u32, [f64; 36])>,
     ) -> Result<Self, RuntimeError> {
-        if grid_slots.len() != positions.len() + 1 || grid_slots.windows(2).any(|p| p[0] >= p[1]) {
-            return Err(error("Invalid published grid order"));
-        }
         let owner = validate_frame_owner(&world, session, race)?;
-        let slots = crate::race_frame::training_slots(&world, session, race, 0)?;
         let life = world
             .get::<Lifecycle>(owner)
             .ok_or("Missing grid lifecycle")?;
@@ -91,61 +130,36 @@ impl StaticGrid {
         {
             return Err(error("Expected a fresh ordinary driving owner"));
         }
-        let clock = life.clock.clone();
-        let template = life.driver.as_ref().ok_or("Missing grid driver")?.clone();
-        if template.needs_course_scene() && scene.is_none() {
-            return Err(error("Missing grid course scene"));
-        }
         let primary = core::with_kernel(&mut world, |k| k.primary_vehicle())?;
-        let peers = template
-            .fork_grid(&mut world, positions)?
-            .into_iter()
-            .map(|(binding, driver)| {
-                let mut life = Lifecycle::new(None, true);
-                life.clock = clock.clone();
-                life.driver = Some(driver);
-                (binding, life)
-            })
-            .collect();
-        let mut course = if !positions.is_empty() && scene.is_some() {
-            let mut first = world
-                .get_mut::<Lifecycle>(owner)
-                .ok_or("Missing grid owner")?;
-            Some(GridCourse::take(
-                first.driver.as_mut().ok_or("Missing grid driver")?,
-                positions.len() + 1,
-            ))
-        } else {
-            None
-        };
-        if let Some(course) = &mut course {
-            course.bind(&mut world)?;
-        }
+        RaceField::attach(
+            &mut world,
+            session,
+            race,
+            positions,
+            grid_slots,
+            scene.is_some(),
+        )?;
         let access = SystemState::new(&mut world);
         Ok(Self {
-            contacts: None,
-            grid_slots: grid_slots.to_vec(),
-            events: Vec::new(),
-            finishers: Vec::with_capacity(grid_slots.len()),
             world,
             owner,
             access,
             primary,
-            peers,
-            slots,
-            frames: vec![RolloutFrame::default(); positions.len() + 1],
-            staging: vec![RolloutFrame::default(); positions.len() + 1],
-            request: 0,
             failed: false,
             physics: Duration::ZERO,
-            course,
             scene: scene.map(|(id, data)| (session, id, data)),
-            before: [[0.; 3]; 8],
+            scene_scratch: Default::default(),
             #[cfg(feature = "test-fixtures")]
             samples: [0; 3],
             #[cfg(feature = "test-fixtures")]
             observed_samples: [[0; 3]; 8],
         })
+    }
+
+    fn field(&self) -> &RaceField {
+        self.world
+            .get::<RaceField>(self.owner)
+            .expect("live driving claim")
     }
 
     pub fn sample_ahead<const N: usize>(
@@ -154,7 +168,7 @@ impl StaticGrid {
         distances: [f64; N],
     ) -> core::Result<[Option<[f64; 3]>; N]> {
         use openkart_simulation::app_runtime::Kernel;
-        if self.failed || index >= self.frames.len() {
+        if self.failed || index >= self.field().progress.frames.len() {
             return Err("Unavailable grid car");
         }
         let (mut kernel, _) = self.access.get_mut(&mut self.world);
@@ -175,40 +189,51 @@ impl StaticGrid {
     /// Stable non-destructive broad phase over the last step's frozen poses.
     /// No collision response is applied in ghost racing.
     pub fn pairs(&self) -> impl Iterator<Item = (usize, usize, [f64; 3])> + '_ {
-        let n = if self.request == 0 {
+        let n = if self.field().progress.request == 0 {
             0
         } else {
-            self.frames.len()
+            self.field().progress.frames.len()
         };
-        grid_pairs(&self.before[..n])
+        grid_pairs(&self.field().progress.before[..n])
     }
 
     /// Events of the last committed frame, in authoritative order.
     pub fn gate_events(&self) -> &[GateEvent] {
-        &self.events
+        &self.field().progress.events
     }
     pub fn car_contact_enabled(&self) -> bool {
-        self.contacts.is_some()
+        self.field().progress.contacts.is_some()
     }
     pub fn enable_car_contact(&mut self) -> core::Result<()> {
-        if self.failed || self.request != 0 {
+        if self.failed || self.field().progress.request != 0 {
             return Err("Contact policy requires a fresh grid");
         }
-        self.contacts = Some(Vec::new());
+        self.world
+            .get_mut::<RaceField>(self.owner)
+            .ok_or("Missing race field")?
+            .progress
+            .contacts = Some(Vec::new());
         Ok(())
     }
     pub fn contact_events(&self) -> &[ContactEvent] {
-        self.contacts.as_deref().unwrap_or_default()
+        self.field()
+            .progress
+            .contacts
+            .as_deref()
+            .unwrap_or_default()
     }
     pub fn finishers(&self) -> &[GateEvent] {
-        &self.finishers
+        &self.field().progress.finishers
     }
     pub fn all_finished(&self) -> bool {
-        self.finishers.len() == self.grid_slots.len()
+        self.field().progress.finishers.len() == self.field().grid_slots.len()
     }
 
     pub fn expired_events(&self) -> &[u32] {
-        self.course.as_ref().map_or(&[], GridCourse::expired)
+        self.field()
+            .course
+            .as_ref()
+            .map_or(&[], GridCourse::expired)
     }
 
     pub fn physics_time(&self) -> Duration {
@@ -216,7 +241,7 @@ impl StaticGrid {
     }
 
     pub fn frames(&self) -> &[RolloutFrame] {
-        &self.frames
+        &self.field().progress.frames
     }
 
     pub fn revision(&self) -> crate::engine_frame::Revision {
@@ -228,28 +253,24 @@ impl StaticGrid {
         if self.failed {
             return Err("Rebuild failed grid");
         }
-        if index >= self.frames.len() {
+        if index >= self.field().progress.frames.len() {
             return Err("Unknown grid car");
         }
         self.failed = true;
         let (mut kernel, mut owners) = self.access.get_mut(&mut self.world);
-        let (mut first, _) = owners
+        let (mut first, _, mut field) = owners
             .get_mut(self.owner)
             .map_err(|_| "Missing grid owner")?;
         let (binding, life) = if index == 0 {
             (self.primary, &mut *first)
         } else {
-            let (binding, life) = &mut self.peers[index - 1];
+            let (binding, life) = &mut field.peers[index - 1];
             (*binding, life)
         };
         let reset = kernel.with_vehicle(binding, |k| {
             let mut actions = vec![];
-            let mut driver = life
-                .driver
-                .as_mut()
-                .ok_or("Missing grid car")?
-                .with_kernel(k);
-            resident::reset(&life.clock, &mut driver, true, &mut actions)?;
+            let (mut state, driver) = resident::split(life)?;
+            resident::reset(&mut state, &mut driver.with_kernel(k), true, &mut actions)?;
             Ok(!actions.is_empty())
         })?;
         self.failed = false;
@@ -283,20 +304,22 @@ impl StaticGrid {
         active: [bool; 8],
         resolve: impl FnOnce(&[RolloutFrame], [bool; 8], usize) -> [bool; 8],
     ) -> core::Result<()> {
-        if self.course.is_some() && active[..self.frames.len()].contains(&false) {
-            return Err("Inactive actors require static course");
-        }
         if self.failed {
             return Err("Rebuild failed grid");
         }
         let now = inputs.clone().next().ok_or("Empty grid input")?.now;
-        if inputs.len() != self.frames.len()
+        if inputs.len() != self.field().progress.frames.len()
             || !now.is_finite()
             || inputs.clone().any(|input| input.now != now)
         {
             return Err("Incomplete or inconsistent grid input");
         }
-        let request = self.request.checked_add(1).ok_or("Grid step exhausted")?;
+        let request = self
+            .field()
+            .progress
+            .request
+            .checked_add(1)
+            .ok_or("Grid step exhausted")?;
         self.world
             .get_mut::<Frame>(self.owner)
             .ok_or("Missing grid owner")?
@@ -307,189 +330,45 @@ impl StaticGrid {
             .world
             .get::<Lifecycle>(self.owner)
             .ok_or("Missing grid owner")?;
-        let mut before = [[0.; 3]; 8];
-        for (dst, life) in before
-            .iter_mut()
-            .zip(std::iter::once(primary).chain(self.peers.iter().map(|p| &p.1)))
-        {
-            *dst = life.driver.as_ref().ok_or("Missing grid car")?.previous;
-        }
+        let position = primary.driver.as_ref().ok_or("Missing grid car")?.previous;
         if let Some((session, id, packet)) = &mut self.scene {
             packet[2] = now.max(0.);
-            packet[32..35].copy_from_slice(&before[0]);
-            crate::asset_core_scene::access(&mut self.world, *session, *id, 8, packet)
-                .map_err(|_| "Grid scene sample failed")?;
+            packet[32..35].copy_from_slice(&position);
+            crate::asset_core_scene::access_with_scratch(
+                &mut self.world,
+                *session,
+                *id,
+                8,
+                packet,
+                &mut self.scene_scratch,
+            )
+            .map_err(|_| "Grid scene sample failed")?;
             #[cfg(feature = "test-fixtures")]
             {
                 self.samples[0] += 1;
             }
         }
         let (mut kernel, mut owners) = self.access.get_mut(&mut self.world);
-        let (mut first, mut transaction) = owners
+        let (mut first, mut transaction, mut field) = owners
             .get_mut(self.owner)
             .map_err(|_| "Missing grid owner")?;
-        let sample = resident::StepTime::sample(&mut first.clock, now)?;
-        if let Some(course) = &mut self.course {
-            course.sample(&mut kernel, sample.effective)?;
+        let revision = transaction.revision();
+        field.advance(
+            &mut first,
+            &mut kernel,
+            self.primary,
+            inputs,
+            active,
+            resolve,
+            resident::trial(|_, _, _, _, _, _| Err("Unexpected grid AI")),
             #[cfg(feature = "test-fixtures")]
-            {
-                self.samples[1] += 1;
-            }
-        }
-        let cars = std::iter::once((self.primary, &mut *first)).chain(
-            self.peers
-                .iter_mut()
-                .map(|(binding, life)| (*binding, life)),
-        );
-        let mut events = Vec::new();
-        let mut receivers = [false; 8];
-        let mut bodies: [Option<contact::Snapshot>; 8] = std::array::from_fn(|_| None);
-        for (i, ((((binding, life), input), prior), output)) in cars
-            .zip(inputs)
-            .zip(&self.frames)
-            .zip(&mut self.staging)
-            .enumerate()
-        {
-            if !active[i] {
-                *output = *prior;
-                continue;
-            }
-            *output = kernel.with_vehicle(binding, |k| {
-                if let Some(course) = &self.course {
-                    let driver = life.driver.as_mut().ok_or("Missing grid car")?;
-                    course.prepare(k, driver)?;
-                    #[cfg(feature = "test-fixtures")]
-                    {
-                        self.observed_samples[driver.actor as usize] = self.samples;
-                    }
-                }
-                let driver = life.driver.as_ref().ok_or("Missing grid car")?;
-                let eligible =
-                    prior.finish_ms.is_none() && driver.interaction && driver.reset_phase == 0.;
-                let revision = driver.pose_revision;
-                let result =
-                    resident::advance(life, k, input, Some(&sample), |_, _, _, _, _, _| {
-                        Err("Unexpected grid AI")
-                    })?;
-                let frame =
-                    RolloutFrame::project(result, k.observation()?, self.slots, prior.wrong_way);
-                let driver = life.driver.as_mut().ok_or("Missing grid car")?;
-                if eligible
-                    && frame.phase >= 2
-                    && !frame.reset_kart_action
-                    && driver.interaction
-                    && driver.reset_phase == 0.
-                    && driver.pose_revision == revision
-                {
-                    receivers[i] = frame.finish_ms.is_none();
-                    if self.contacts.is_some() {
-                        bodies[i] = Some(contact::Snapshot::read(
-                            &mut driver.with_kernel(k),
-                            before[i],
-                        )?);
-                    }
-                }
-                Ok(frame)
-            })?;
-            if prior.finish_ms.is_none() {
-                let driver = life.driver.as_ref().ok_or("Missing grid car")?;
-                finish::collect(
-                    &mut events,
-                    request - 1,
-                    self.grid_slots[i],
-                    driver.gate_passes(),
-                    output.finish_ms.is_some(),
-                )?;
-            }
-        }
-        if let Some(contacts) = &mut self.contacts {
-            let (changes, hits) = contact::solve(
-                &bodies[..self.staging.len()],
-                &self.grid_slots,
-                request - 1,
-                events.len(),
-            );
-            for (i, (binding, life)) in std::iter::once((self.primary, &mut *first))
-                .chain(self.peers.iter_mut().map(|(b, l)| (*b, l)))
-                .enumerate()
-            {
-                if bodies[i].is_some() {
-                    kernel.with_vehicle(binding, |k| {
-                        changes[i].apply(
-                            &mut life
-                                .driver
-                                .as_mut()
-                                .ok_or("Missing grid car")?
-                                .with_kernel(k),
-                            &mut self.staging[i],
-                        )
-                    })?;
-                }
-            }
-            *contacts = hits;
-        }
-        let hits = resolve(
-            &self.staging,
-            receivers,
-            events.len() + self.contacts.as_ref().map_or(0, Vec::len),
-        );
-        for (i, frame) in self.staging.iter_mut().enumerate() {
-            if hits[i] && receivers[i] {
-                use openkart_simulation::app_runtime::Kernel;
-                let binding = if i == 0 {
-                    self.primary
-                } else {
-                    self.peers[i - 1].0
-                };
-                frame.velocity = frame.velocity.map(|v| v * 0.5);
-                kernel.with_vehicle(binding, |k| {
-                    k.buffer(1, 0, 0, 3, 3, Some(&frame.velocity))?;
-                    Ok(())
-                })?;
-            }
-        }
-        if let Some(course) = &mut self.course {
-            let mut after = [[0.; 3]; 8];
-            let count = self.staging.len();
-            for (position, frame) in after.iter_mut().zip(&self.staging) {
-                *position = frame.position;
-            }
-            course.publish(
-                &mut kernel,
-                core::number_word(sample.effective),
-                &before[..count],
-                &after[..count],
-            )?;
-            if course.has_zones() {
-                for probe in [false, true] {
-                    for (binding, life) in std::iter::once((self.primary, &mut *first))
-                        .chain(self.peers.iter_mut().map(|(b, l)| (*b, l)))
-                    {
-                        kernel.with_vehicle(binding, |k| {
-                            course.zones(
-                                k,
-                                life.driver.as_mut().ok_or("Missing grid car")?,
-                                sample.effective,
-                                probe,
-                            )
-                        })?;
-                    }
-                }
-            }
+            &mut self.samples,
             #[cfg(feature = "test-fixtures")]
-            {
-                self.samples[2] += 1;
-            }
-        }
+            &mut self.observed_samples,
+        )?;
         self.physics = start.elapsed();
-        transaction.mark_simulated()?;
-        transaction.commit(false)?;
+        transaction.seal_step(revision)?;
         transaction.finish_host()?;
-        self.events = events;
-        finish::rank(&mut self.events, &mut self.finishers);
-        std::mem::swap(&mut self.frames, &mut self.staging);
-        self.before = before;
-        self.request = request;
         self.failed = false;
         Ok(())
     }
@@ -508,19 +387,19 @@ impl StaticGrid {
             }
         }
         (
-            self.course.as_ref().and_then(GridCourse::road_time),
+            self.field().course.as_ref().and_then(GridCourse::road_time),
             hash.finish(),
         )
     }
     pub fn course_fixture(&self) -> [usize; 4] {
-        self.course.as_ref().unwrap().capabilities()
+        self.field().course.as_ref().unwrap().capabilities()
     }
     pub fn zone_fixture(&self) -> Option<(u32, usize)> {
-        self.course.as_ref()?.zone_contact(0)
+        self.field().course.as_ref()?.zone_contact(0)
     }
     /// Simulate a stale binding during the final car's turn.
     pub fn retire_last_fixture_car(&mut self) {
-        let binding = self.peers.last().unwrap().0;
+        let binding = self.field().peers.last().unwrap().0;
         assert!(core::release_vehicle(&mut self.world, binding));
     }
 }
@@ -561,13 +440,13 @@ impl StaticGrid {
     ) -> core::Result<()> {
         use openkart_simulation::app_runtime::Kernel;
         let (mut kernel, mut owners) = self.access.get_mut(&mut self.world);
-        let (mut first, _) = owners
+        let (mut first, _, mut field) = owners
             .get_mut(self.owner)
             .map_err(|_| "Missing grid owner")?;
         let (binding, life) = if index == 0 {
             (self.primary, &mut *first)
         } else {
-            let (binding, life) = &mut self.peers[index - 1];
+            let (binding, life) = &mut field.peers[index - 1];
             (*binding, life)
         };
         kernel.with_vehicle(binding, |k| {
@@ -576,6 +455,474 @@ impl StaticGrid {
             Ok(())
         })?;
         life.driver.as_mut().unwrap().previous = position;
+        Ok(())
+    }
+}
+
+impl RaceField {
+    pub(crate) fn create(
+        world: &mut World,
+        owner: Entity,
+        positions: &[[f64; 3]],
+        grid_slots: &[u8],
+        slots: usize,
+        has_scene: bool,
+    ) -> Result<Self, RuntimeError> {
+        let life = world.get::<Lifecycle>(owner).ok_or("Missing race owner")?;
+        let clock = life.clock.clone();
+        let template = life.driver.as_ref().ok_or("Missing grid driver")?.clone();
+        if template.needs_course_scene() && !has_scene {
+            return Err(error("Missing grid course scene"));
+        }
+        let peers = template
+            .fork_grid(world, positions)?
+            .into_iter()
+            .map(|(binding, driver)| {
+                let mut life = Lifecycle::new(None, true);
+                life.clock = clock.clone();
+                life.driver = Some(driver);
+                (binding, life)
+            })
+            .collect();
+        let mut course = if !positions.is_empty() && has_scene {
+            let mut first = world
+                .get_mut::<Lifecycle>(owner)
+                .ok_or("Missing grid owner")?;
+            Some(GridCourse::take(
+                first.driver.as_mut().ok_or("Missing grid driver")?,
+                positions.len() + 1,
+            ))
+        } else {
+            None
+        };
+        if let Some(course) = &mut course {
+            course.bind(world)?;
+        }
+
+        Ok(Self::with_drivers(grid_slots, peers, slots, course))
+    }
+
+    fn with_drivers(
+        grid_slots: &[u8],
+        peers: Vec<(core::VehicleBinding, Lifecycle)>,
+        slots: usize,
+        course: Option<GridCourse>,
+    ) -> Self {
+        Self {
+            progress: FieldProgress {
+                contacts: None,
+                events: Vec::new(),
+                finishers: Vec::with_capacity(grid_slots.len()),
+                frames: vec![RolloutFrame::default(); grid_slots.len()],
+                request: 0,
+                pose_origins: [0; 8],
+                before: [[0.; 3]; 8],
+            },
+            pending: Vec::new(),
+            #[cfg(feature = "desktop")]
+            actors: Vec::new(),
+            grid_slots: grid_slots.to_vec(),
+            peers,
+            slots,
+            course,
+            staging: vec![RolloutFrame::default(); grid_slots.len()],
+        }
+    }
+
+    fn advance<'a, 'w, 's, R: resident::RaceRules<core::KernelParams<'w, 's>>>(
+        &mut self,
+        first: &mut Lifecycle,
+        kernel: &mut core::KernelParams<'w, 's>,
+        primary: core::VehicleBinding,
+        inputs: impl Iterator<Item = &'a InputFrame> + Clone,
+        active: [bool; 8],
+        resolve: impl FnOnce(&[RolloutFrame], [bool; 8], usize) -> [bool; 8],
+        mut rules: R,
+        #[cfg(feature = "test-fixtures")] samples: &mut [u32; 3],
+        #[cfg(feature = "test-fixtures")] observed_samples: &mut [[u32; 3]; 8],
+    ) -> Result<Option<FrameResult>, R::Error> {
+        let request = self
+            .progress
+            .request
+            .checked_add(1)
+            .ok_or("Race step exhausted")?;
+        let primary_input = inputs.clone().next().ok_or("Empty race input")?;
+        let mut native = None;
+        let mut before = [[0.; 3]; 8];
+        for (dst, life) in before
+            .iter_mut()
+            .zip(std::iter::once(&*first).chain(self.peers.iter().map(|p| &p.1)))
+        {
+            *dst = life.driver.as_ref().ok_or("Missing grid car")?.previous;
+        }
+        let sample = rules.sample(first, kernel, primary_input)?;
+        if let Some(course) = &mut self.course {
+            course.sample(kernel, sample.effective)?;
+            #[cfg(feature = "test-fixtures")]
+            {
+                samples[1] += 1;
+            }
+        }
+        let cars = std::iter::once((primary, &mut *first)).chain(
+            self.peers
+                .iter_mut()
+                .map(|(binding, life)| (*binding, life)),
+        );
+        let mut events = Vec::new();
+        let mut receivers = [false; 8];
+        let mut bodies: [Option<contact::Snapshot>; 8] = std::array::from_fn(|_| None);
+        for (i, ((((binding, life), input), prior), output)) in cars
+            .zip(inputs)
+            .zip(&self.progress.frames)
+            .zip(&mut self.staging)
+            .enumerate()
+        {
+            if !active[i] {
+                *output = *prior;
+                continue;
+            }
+            *output = kernel.with_vehicle(binding, |k| {
+                if let Some(course) = &self.course {
+                    let driver = life.driver.as_mut().ok_or("Missing grid car")?;
+                    course.prepare(k, driver)?;
+                    #[cfg(feature = "test-fixtures")]
+                    {
+                        observed_samples[driver.actor as usize] = *samples;
+                    }
+                }
+                let driver = life.driver.as_ref().ok_or("Missing grid car")?;
+                let eligible =
+                    prior.finish_ms.is_none() && driver.interaction && driver.reset_phase == 0.;
+                let revision = driver.pose_revision;
+                let result = match resident::advance(life, k, input, &sample, &mut rules) {
+                    Ok(result) => result,
+                    Err(error) => return Ok(Err(error)),
+                };
+                let driver = life.driver.as_mut().ok_or("Missing grid car")?;
+                let mut rider = RiderPose::capture(driver, result.time as u32);
+                // A reused driver keeps a lifetime counter to invalidate the local
+                // model cache. Expose only pose changes within this race on the wire.
+                if prior.rider.is_none() {
+                    self.progress.pose_origins[i] = revision;
+                }
+                rider.pose_revision = rider
+                    .pose_revision
+                    .checked_sub(self.progress.pose_origins[i])
+                    .ok_or("Driver pose revision moved backwards")?;
+                // The local renderer consumes the driver's one-shot motion.
+                // Retain the event in the committed frame for a late observer.
+                if rider.finish_motion == 0 && prior.finish_ms.is_some() {
+                    if let Some(previous) = prior.rider {
+                        rider.finish_motion = previous.finish_motion;
+                    }
+                }
+                let frame = RolloutFrame::project(
+                    &result,
+                    k.observation()?,
+                    (driver.camera_mode, rider),
+                    self.slots,
+                    prior.wrong_way,
+                );
+                if i == 0 {
+                    native = Some(result);
+                }
+                if eligible
+                    && frame.phase >= 2
+                    && !frame.reset_kart_action
+                    && driver.interaction
+                    && driver.reset_phase == 0.
+                    && driver.pose_revision == revision
+                {
+                    receivers[i] = frame.finish_ms.is_none();
+                    if self.progress.contacts.is_some() {
+                        bodies[i] = Some(contact::Snapshot::read(
+                            &mut driver.with_kernel(k),
+                            before[i],
+                        )?);
+                    }
+                }
+                Ok(Ok(frame))
+            })??;
+            if prior.finish_ms.is_none() {
+                let driver = life.driver.as_ref().ok_or("Missing grid car")?;
+                finish::collect(
+                    &mut events,
+                    request - 1,
+                    self.grid_slots[i],
+                    driver.gate_passes(),
+                    R::GATE_FINISH && output.finish_ms.is_some(),
+                )?;
+            }
+        }
+        if let Some(contacts) = &mut self.progress.contacts {
+            let (changes, hits) = contact::solve(
+                &bodies[..self.staging.len()],
+                &self.grid_slots,
+                request - 1,
+                events.len(),
+            );
+            for (i, (binding, life)) in std::iter::once((primary, &mut *first))
+                .chain(self.peers.iter_mut().map(|(b, l)| (*b, l)))
+                .enumerate()
+            {
+                if bodies[i].is_some() {
+                    kernel.with_vehicle(binding, |k| {
+                        changes[i].apply(
+                            &mut life
+                                .driver
+                                .as_mut()
+                                .ok_or("Missing grid car")?
+                                .with_kernel(k),
+                            &mut self.staging[i],
+                        )
+                    })?;
+                }
+            }
+            *contacts = hits;
+        }
+        let hits = resolve(
+            &self.staging,
+            receivers,
+            events.len() + self.progress.contacts.as_ref().map_or(0, Vec::len),
+        );
+        for (i, frame) in self.staging.iter_mut().enumerate() {
+            if hits[i] && receivers[i] {
+                use openkart_simulation::app_runtime::Kernel;
+                let binding = if i == 0 { primary } else { self.peers[i - 1].0 };
+                frame.velocity = frame.velocity.map(|v| v * 0.5);
+                kernel.with_vehicle(binding, |k| {
+                    k.buffer(1, 0, 0, 3, 3, Some(&frame.velocity))?;
+                    Ok(())
+                })?;
+            }
+        }
+        if let Some(course) = &mut self.course {
+            let mut after = [[0.; 3]; 8];
+            let count = self.staging.len();
+            for (position, frame) in after.iter_mut().zip(&self.staging) {
+                *position = frame.position;
+            }
+            // Keep stable obstacle snapshot slots without letting a DNF's
+            // frozen location drive proximity decisions for active racers.
+            if let Some(i) = active[..count].iter().position(|&live| live) {
+                for j in 0..count {
+                    if !active[j] {
+                        before[j] = before[i];
+                        after[j] = after[i];
+                    }
+                }
+            }
+            course.publish(
+                kernel,
+                core::number_word(sample.effective),
+                &before[..count],
+                &after[..count],
+            )?;
+            if course.has_zones() {
+                for probe in [false, true] {
+                    for (index, (binding, life)) in std::iter::once((primary, &mut *first))
+                        .chain(self.peers.iter_mut().map(|(b, l)| (*b, l)))
+                        .enumerate()
+                    {
+                        // Keep timers for previous recipients, skip new contacts.
+                        if probe && !active[index] {
+                            continue;
+                        }
+                        kernel.with_vehicle(binding, |k| {
+                            course.zones(
+                                k,
+                                life.driver.as_mut().ok_or("Missing grid car")?,
+                                sample.effective,
+                                probe,
+                            )
+                        })?;
+                    }
+                }
+            }
+            #[cfg(feature = "test-fixtures")]
+            {
+                samples[2] += 1;
+            }
+        }
+        self.progress.events = events;
+        finish::rank(&mut self.progress.events, &mut self.progress.finishers);
+        std::mem::swap(&mut self.progress.frames, &mut self.staging);
+        self.progress.before = before;
+        self.progress.request = request;
+        Ok(native)
+    }
+}
+
+impl Default for RaceField {
+    fn default() -> Self {
+        Self::with_drivers(&[0], Vec::new(), 0, None)
+    }
+}
+
+impl RaceField {
+    pub(crate) fn set_slot_count(&mut self, count: usize) {
+        self.slots = count;
+    }
+
+    pub(super) fn primary_frame(&mut self) -> &mut RolloutFrame {
+        &mut self.progress.frames[0]
+    }
+
+    // Native hosts supply one local frame plus the frozen inputs of the
+    // other participants. The primary retains its original presentation
+    // result, including recording, camera, HUD, audio and scripted effects.
+    pub(super) fn drive<'w, 's, R: resident::RaceRules<core::KernelParams<'w, 's>>>(
+        &mut self,
+        first: &mut Lifecycle,
+        kernel: &mut core::KernelParams<'w, 's>,
+        input: &InputFrame,
+        rules: R,
+    ) -> Result<FrameResult, R::Error> {
+        if self.pending.len() != self.peers.len() || self.pending.iter().any(|v| v.now != input.now)
+        {
+            return Err("Missing or stale peer input".into());
+        }
+        let primary = kernel.primary_vehicle()?;
+        let mut pending = std::mem::take(&mut self.pending);
+        let result = self.advance(
+            first,
+            kernel,
+            primary,
+            std::iter::once(input).chain(pending.iter()),
+            [true; 8],
+            |_, _, _| [false; 8],
+            rules,
+            #[cfg(feature = "test-fixtures")]
+            &mut [0; 3],
+            #[cfg(feature = "test-fixtures")]
+            &mut [[0; 3]; 8],
+        );
+        pending.clear();
+        self.pending = pending;
+        let result = result?.ok_or("Missing primary driver")?;
+        #[cfg(feature = "desktop")]
+        {
+            self.actors.clear();
+            for (binding, life) in &mut self.peers {
+                let pose = super::driver_presentation(life, result.time as u32)
+                    .ok_or("Missing driver pose")?;
+                self.actors.push(kernel.with_vehicle(*binding, |k| {
+                    crate::world_scene::view_prepare::driver_actor(k.observation()?, &pose)
+                        .map_err(|_| "Invalid driver pose")
+                })?);
+            }
+        }
+        Ok(result)
+    }
+
+    pub(crate) fn attach(
+        world: &mut World,
+        session: u32,
+        race: u32,
+        positions: &[[f64; 3]],
+        slots: &[u8],
+        has_scene: bool,
+    ) -> Result<(), RuntimeError> {
+        let owner = validate_frame_owner(world, session, race)?;
+        let life = world.get::<Lifecycle>(owner).ok_or("Missing race owner")?;
+        let field = world.get::<Self>(owner).ok_or("Missing race field")?;
+        if positions.len() > 7
+            || slots.len() != positions.len() + 1
+            || slots.windows(2).any(|p| p[0] >= p[1])
+            || !field.peers.is_empty()
+            || field.progress.request != 0
+            || world.get::<DrivingClaim>(owner).is_none()
+            || life.clock.origin.is_some()
+            || !life.is_ordinary_solo()
+            || life.ai.is_some()
+        {
+            return Err(error("Expected fresh race and ordered starting slots"));
+        }
+        let count = crate::race_frame::training_slots(world, session, race, 0)?;
+        let field = Self::create(world, owner, positions, slots, count, has_scene)?;
+        world.entity_mut(owner).insert(field);
+        Ok(())
+    }
+
+    pub(crate) fn queue(
+        world: &mut World,
+        session: u32,
+        race: u32,
+        inputs: &[InputFrame],
+    ) -> Result<(), RuntimeError> {
+        let owner = validate_frame_owner(world, session, race)?;
+        let mut field = world.get_mut::<Self>(owner).ok_or("Missing race field")?;
+        if inputs.len() != field.peers.len()
+            || !field.pending.is_empty()
+            || inputs
+                .iter()
+                .any(|v| !v.now.is_finite() || v.now != inputs[0].now)
+        {
+            return Err(error("Expected one input per peer"));
+        }
+        field.pending.extend_from_slice(inputs);
+        Ok(())
+    }
+
+    /// Read accepted gate ranks in roster order, including non-contiguous slots.
+    pub(crate) fn ranks(
+        world: &World,
+        session: u32,
+        race: u32,
+    ) -> Result<Vec<Option<u8>>, RuntimeError> {
+        let owner = validate_frame_owner(world, session, race)?;
+        let field = world.get::<Self>(owner).ok_or("Missing race field")?;
+        Ok(field
+            .grid_slots
+            .iter()
+            .map(|slot| {
+                field
+                    .progress
+                    .finishers
+                    .iter()
+                    .find(|e| e.slot == *slot)
+                    .and_then(|e| e.rank)
+            })
+            .collect())
+    }
+
+    pub(crate) fn snapshot(
+        world: &World,
+        session: u32,
+        race: u32,
+    ) -> Result<Vec<RolloutFrame>, RuntimeError> {
+        let owner = validate_frame_owner(world, session, race)?;
+        let field = world.get::<Self>(owner).ok_or("Missing race field")?;
+        Ok(field.progress.frames.clone())
+    }
+}
+
+impl RaceField {
+    pub(super) fn control_peers(
+        &mut self,
+        kernel: &mut core::KernelParams<'_, '_>,
+        control: &ControlFrame,
+    ) -> Result<(), RuntimeError> {
+        // Checkpoint resets are personal. Pause, focus loss and restarting a
+        // local race affect every driver's own input and lifecycle state.
+        if matches!(
+            control.kind,
+            ControlKind::Pause | ControlKind::Cancel | ControlKind::Restart
+        ) {
+            for (binding, life) in &mut self.peers {
+                kernel
+                    .with_vehicle(*binding, |k| Ok(resident::control(life, k, control, None)))??;
+            }
+            self.pending.clear();
+        }
+        if control.kind == ControlKind::Restart {
+            self.progress.request = 0;
+            self.progress.events.clear();
+            self.progress.finishers.clear();
+            self.progress.frames.fill(RolloutFrame::default());
+            self.progress.pose_origins = [0; 8];
+            self.progress.before = [[0.; 3]; 8];
+        }
         Ok(())
     }
 }

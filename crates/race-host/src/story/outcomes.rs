@@ -301,9 +301,35 @@ fn story_p3563_outcomes() -> Result<(), String> {
     for (id, kind, reason) in cases {
         eprintln!("START {id} {kind}");
         let mut race = load(pack, &catalog, id, None)?;
+        assert!(
+            !race.recording_allowed,
+            "story must not create a time-trial PB"
+        );
         let mut session = race.start_headless(race.start_slot())?;
         let m = race.story.as_mut().unwrap();
         challenge(m, &mut session, kind, reason)?;
+        #[cfg(feature = "desktop")]
+        {
+            // Retry the same loaded race and compare the *whole* report.
+            // The mission owns objectives. The session owns physics, poses,
+            // routes and input state. Restart both just like the desktop.
+            let first = serde_json::to_value(&m.report).unwrap();
+            let generation = session.last.revision.generation;
+            m.restart()?;
+            session.restart(0.)?;
+            assert_eq!(session.last.revision.generation, generation + 1);
+            assert!(session.story_fleet.is_none() && session.story_routes.is_empty());
+            assert!(m.report.passed.is_none() && m.report.finish_ms.is_none());
+            assert!(m.report.retired.is_empty());
+            assert_eq!(m.report.checkpoints, 0);
+            assert_eq!(m.report.limit_ms, m.initial_limit);
+            challenge(m, &mut session, kind, reason)?;
+            assert_eq!(
+                serde_json::to_value(&m.report).unwrap(),
+                first,
+                "retry {id}"
+            );
+        }
         eprintln!("PASS {id} {kind} {reason}");
         session.try_end()?;
         pack = race.pack;

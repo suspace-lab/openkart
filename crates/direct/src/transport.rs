@@ -29,6 +29,10 @@ pub fn fingerprint(cert: &[u8]) -> String {
 }
 fn config() -> Arc<quinn::TransportConfig> {
     let mut c = quinn::TransportConfig::default();
+    // Variable packet delay can reorder several ticks. Use delivery-rate
+    // congestion control so random loss does not starve the input datagrams.
+    c.packet_threshold(8)
+        .congestion_controller_factory(Arc::new(quinn::congestion::BbrConfig::default()));
     c.max_concurrent_bidi_streams(1u32.into())
         .max_concurrent_uni_streams(0u32.into())
         .receive_window((256 * 1024u32).into())
@@ -51,6 +55,10 @@ pub fn server(bind: SocketAddr) -> Outcome<(Endpoint, Vec<u8>)> {
 }
 #[derive(Serialize, Deserialize)]
 pub struct Hello {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub predict_grid: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub render_grid: bool,
     pub seat: u8,
     pub token: Token,
     pub loaded: Agreement,
@@ -200,8 +208,8 @@ impl Pending {
         let c = conn.clone();
         tokio::spawn(async move {
             let writer = async {
-                if let Some(t) = token {
-                    write(&mut s, &encode(race, &t)?).await?
+                if let Some(ref t) = token {
+                    write(&mut s, &encode(race, t)?).await?
                 }
                 while let Some(m) = send.recv().await {
                     write(&mut s, &encode(race, &m)?).await?
@@ -212,7 +220,12 @@ impl Pending {
                 let max = if token.is_some() { 4096 } else { MAX_STREAM };
                 loop {
                     let msg = decode(race, &read(&mut r, max).await?)?;
-                    if receive.try_send(msg).is_err() {
+                    // A lost segment can release many ordered frames at once.
+                    // Apply stream backpressure on the client. Keep the server's
+                    // strict bound for untrusted commands.
+                    if token.is_none() {
+                        receive.send(msg).await.map_err(|_| "receiver closed")?;
+                    } else if receive.try_send(msg).is_err() {
                         return Err::<(), Error>("stream overflow".into());
                     }
                 }

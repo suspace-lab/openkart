@@ -186,6 +186,13 @@ fn scene_span(world: &World, scene: u32, count: usize) -> bool {
     };
     columns.matrix((count - 1) as u32).is_some() && columns.matrix(count as u32).is_none()
 }
+/// Both buffers are overwritten before use and stay out of race checkpoints.
+#[derive(Default)]
+pub(crate) struct SceneScratch {
+    enabled: Vec<f64>,
+    events: Vec<u32>,
+}
+
 /// Existing scene arena query/control boundary used before GPU source adoption.
 /// values prefix [nodeCount,node,time,arg], followed by optional scale/parent.
 pub fn access(
@@ -194,6 +201,24 @@ pub fn access(
     scene: u32,
     op: u32,
     values: &[f64],
+) -> Result<Vec<f64>, RuntimeError> {
+    access_with_scratch(
+        world,
+        session,
+        scene,
+        op,
+        values,
+        &mut SceneScratch::default(),
+    )
+}
+
+pub(crate) fn access_with_scratch(
+    world: &mut World,
+    session: u32,
+    scene: u32,
+    op: u32,
+    values: &[f64],
+    scratch: &mut SceneScratch,
 ) -> Result<Vec<f64>, RuntimeError> {
     crate::simulation::validate(world, session)?;
     if op == 15 {
@@ -214,7 +239,7 @@ pub fn access(
         ]);
     }
 
-    let run = |world: &mut World, mut bank_state: Option<&mut bank::BankState>| -> R<Vec<f64>> {
+    let mut run = |world: &mut World, mut bank_state: Option<&mut bank::BankState>| {
         if values.len() < 4 || values.iter().any(|v| !v.is_finite()) {
             return Err("Raw scene access values");
         }
@@ -434,15 +459,13 @@ pub fn access(
                         input.frustum.copy_from_slice(&values[36..40]);
                     }
                 }
-                let enabled = if let Some(bank) = bank_state.as_deref_mut() {
-                    Some(bank.enabled(core::number_word(time), true)?)
-                } else {
-                    None
-                };
-                let mut events = Vec::new();
+                let SceneScratch { enabled, events } = &mut *scratch;
                 let collect = bank_state.is_some();
+                if let Some(bank) = bank_state.as_deref_mut() {
+                    bank.enabled_into(core::number_word(time), true, enabled)?;
+                }
                 with_scene_owner(world, scene, |instance| {
-                    instance.prepare_frame(count, enabled.as_deref(), &input)?;
+                    instance.prepare_frame(count, collect.then_some(enabled.as_slice()), &input)?;
                     let mut step = instance.hierarchy();
                     // PARITY-LOCK(raw-scene-billboard-number-port): V8 trig stays.
                     // The owner stays borrowed; Math.acos/sin/cos does not reenter.
@@ -466,14 +489,13 @@ pub fn access(
                     if step.status != 0 {
                         return Err("Map hierarchy failed");
                     }
-                    if instance.cull_collect(None, collect.then_some(&mut events))? != 0 {
+                    if instance.cull_collect(None, collect.then_some(&mut *events))? != 0 {
                         return Err("Raw scene callback collection");
                     }
                     Ok(())
                 })?;
                 if let Some(bank) = bank_state.as_deref_mut() {
-                    for event in events {
-                        let event = event as u32;
+                    for &event in events.iter() {
                         bank.sample(
                             (event >> 1) as usize,
                             event & 1 != 0,
@@ -556,6 +578,41 @@ mod track_projection_tests {
         bytes.extend(core);
         bytes.extend(0_u32.to_le_bytes()); // No track objects.
         ResourceAsset::new("track", &bytes).unwrap()
+    }
+
+    #[test]
+    fn scene_steps_overwrite_and_reuse_frame_buffers() {
+        let mut world = World::new();
+        let session = 1;
+        world.insert_resource(crate::simulation::Owner {
+            generation: session,
+            active: true,
+            ..Default::default()
+        });
+        let manifest: Value =
+            serde_json::from_str(&create(&mut world, session, &course(), &[]).unwrap()).unwrap();
+        let scene = manifest["scene"].as_u64().unwrap() as u32;
+        let count = manifest["counts"]["nodes"].as_u64().unwrap() as usize;
+        let mut packet = [0.; 20];
+        packet[0] = count as f64;
+        for i in 0..4 {
+            packet[4 + i * 5] = 1.;
+        }
+        let mut scratch = SceneScratch {
+            enabled: vec![f64::NAN; count],
+            events: vec![u32::MAX; count * 2],
+        };
+        let buffers = (scratch.enabled.as_ptr(), scratch.events.as_ptr());
+        for time in [0., 16.] {
+            packet[2] = time;
+            access_with_scratch(&mut world, session, scene, 8, &packet, &mut scratch).unwrap();
+            assert_eq!(scratch.enabled.len(), count);
+            assert!(scratch.enabled.iter().all(|flag| flag.is_finite()));
+            assert!(!scratch.events.contains(&u32::MAX));
+            assert_eq!((scratch.enabled.as_ptr(), scratch.events.as_ptr()), buffers);
+        }
+        access(&mut world, session, scene, 15, &[]).unwrap();
+        core::scenes::dispose(&mut world, scene);
     }
 
     #[test]

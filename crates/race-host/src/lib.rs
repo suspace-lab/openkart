@@ -182,6 +182,11 @@ impl RacePack {
 pub struct PreparedRace(Race, openkart_race_engine::SharedCourse);
 
 impl PreparedRace {
+    /// Local route center lines for a top-down display after bootstrap.
+    pub fn course_lines(&self) -> Option<Vec<Vec<[f64; 3]>>> {
+        self.0.preparation.as_ref()?.course_lines()
+    }
+
     pub fn load(
         directory: &Path,
         track: &str,
@@ -240,6 +245,11 @@ impl PreparedRace {
 }
 
 pub struct Race {
+    #[cfg(feature = "desktop")]
+    local_drivers: Vec<ControlBindings>,
+    #[cfg(feature = "desktop")]
+    feed: Option<session::feed::Subscription>,
+    ranks: Option<Vec<Option<u8>>>,
     story: Option<story::Mission>,
     export_path: Option<PathBuf>,
     export_status: Option<&'static str>,
@@ -375,6 +385,12 @@ pub enum Outcome {
 
 #[derive(Debug, Serialize)]
 pub struct Summary {
+    /// Official ranks in grid order. A missing rank is a DNF.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ranks: Option<Vec<Option<u8>>>,
+    /// Confirmed team standings, only for a settled team race.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub team_scores: Vec<TeamScore>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub story: Option<story::Report>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -411,7 +427,29 @@ pub struct Summary {
 }
 
 impl Race {
+    /// Add a local controller to the existing native race, in starting order.
+    #[cfg(feature = "desktop")]
+    pub fn add_local_driver(&mut self, controls: ControlBindings) -> Result<(), String> {
+        let ghost_count = self
+            .ghost_playback
+            .as_ref()
+            .map_or(0, |p| p.drivers().len());
+        if self.feed.is_some()
+            || self.story.is_some()
+            || self.mode != RaceMode::TimeAttack
+            || self.local_drivers.len() + ghost_count >= 7
+        {
+            return Err("Expected an available ordinary time-trial slot".into());
+        }
+        self.local_drivers.push(controls);
+        Ok(())
+    }
+
     pub fn attach_story(&mut self, mut mission: story::Mission) -> Result<(), String> {
+        #[cfg(feature = "desktop")]
+        if self.feed.is_some() || !self.local_drivers.is_empty() {
+            return Err("Story mission requires its own roster".into());
+        }
         if self.ids[0] != mission.track
             || self.laps != mission.laps
             || self.mode != RaceMode::TimeAttack
@@ -1038,6 +1076,11 @@ impl Race {
             p872_stock,
             p872_baseline,
             story: None,
+            #[cfg(feature = "desktop")]
+            local_drivers: Vec::new(),
+            #[cfg(feature = "desktop")]
+            feed: None,
+            ranks: None,
             ghost_playback,
             equipment,
             cosmetics,
@@ -1469,6 +1512,16 @@ impl Race {
             obs.lap.saturating_sub(1).min(self.laps)
         };
         Summary {
+            ranks: self.ranks.clone(),
+            #[cfg(not(feature = "desktop"))]
+            team_scores: Vec::new(),
+            #[cfg(feature = "desktop")]
+            team_scores: self
+                .feed
+                .as_ref()
+                .filter(|_| self.ranks.is_some())
+                .map(|feed| feed.status.scores.clone())
+                .unwrap_or_default(),
             story: self.story.as_ref().map(|m| m.report.clone()),
             recording: self.export_status,
             origin: self.origin,
@@ -1636,6 +1689,8 @@ mod tests {
     #[test]
     fn cli_summary_serializes_best_time_new_record_and_loadout_metadata() {
         let summary = Summary {
+            ranks: None,
+            team_scores: Vec::new(),
             story: None,
             recording: None,
             origin: Default::default(),

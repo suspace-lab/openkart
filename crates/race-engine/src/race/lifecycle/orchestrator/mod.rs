@@ -202,17 +202,46 @@ pub fn configure_capabilities(
     })
 }
 
+/// The rider's immutable display state at the accepted simulation time.
+/// Reading this for another view never consumes the local animation event.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct RiderPose {
+    pub resetting: bool,
+    pub visible: bool,
+    pub visual_mode: u8,
+    pub scale: [f64; 3],
+    pub secondary: [f64; 3],
+    pub finish_motion: u32,
+    pub affect: Option<[f64; 16]>,
+    pub pose_revision: u32,
+}
+
+impl RiderPose {
+    pub(crate) fn capture(driver: &Driver, simulation_time: u32) -> Self {
+        let collision = driver.collision_scale();
+        let [x, y, z] = driver.visual_scale();
+        Self {
+            resetting: driver.reset_phase != 0.,
+            visible: reset_visible(driver.reset_phase, driver.reset_start, simulation_time),
+            visual_mode: driver.visual_scale_mode(),
+            scale: [
+                (x * collision[0]) as f32 as f64,
+                (z * collision[2]) as f32 as f64,
+                (y * collision[1]) as f32 as f64,
+            ],
+            secondary: driver.secondary_visual_scale(),
+            finish_motion: driver.finish_motion,
+            affect: driver.affect_basis,
+            pose_revision: driver.pose_revision,
+        }
+    }
+}
+
 pub struct Presentation {
     pub mode: u32,
     pub ordinary_solo: bool,
     pub paused: bool,
-    pub visible: bool,
-    pub visual_mode: f64,
-    pub scale: [f64; 3],
-    pub secondary: [f64; 3],
-    pub finish: u32,
-    pub affect: [f64; 16],
-    pub pose_revision: u32,
+    pub rider: RiderPose,
     pub fairy_fov: Option<f64>,
     pub follow_reset: bool,
 }
@@ -270,7 +299,10 @@ pub(crate) fn reset_visible(reset_phase: f64, reset_start: f64, simulation_time:
 pub fn presentation(world: &mut World, session: u32, simulation_time: u32) -> Option<Presentation> {
     let id = find_race(world, session, Lifecycle::has_driver)?;
     let mut life = read_mut(world, session, id)?;
-    let life = &mut *life;
+    driver_presentation(&mut life, simulation_time)
+}
+
+fn driver_presentation(life: &mut Lifecycle, simulation_time: u32) -> Option<Presentation> {
     let ordinary_solo = life.is_ordinary_solo();
     let paused = life.state[0] == 5.;
     let (warp_frozen, fairy_fov, follow_reset) = {
@@ -293,27 +325,11 @@ pub fn presentation(world: &mut World, session: u32, simulation_time: u32) -> Op
     } else {
         life.driver.as_mut()?
     };
-    let collision_scale = driver.collision_scale();
-    let [visual_x, visual_y, visual_z] = driver.visual_scale();
-    let visible = reset_visible(driver.reset_phase, driver.reset_start, simulation_time);
-    let visual_mode = f64::from(driver.visual_scale_mode());
     let result = Presentation {
         mode: if warp_frozen { 3 } else { driver.camera_mode },
         ordinary_solo,
         paused,
-        visible,
-        visual_mode,
-        scale: [
-            (visual_x * collision_scale[0]) as f32 as f64,
-            (visual_z * collision_scale[2]) as f32 as f64,
-            (visual_y * collision_scale[1]) as f32 as f64,
-        ],
-        secondary: driver.secondary_visual_scale(),
-        finish: driver.finish_motion,
-        affect: driver.affect_basis.unwrap_or([
-            1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.,
-        ]),
-        pose_revision: driver.pose_revision,
+        rider: RiderPose::capture(driver, simulation_time),
         fairy_fov,
         follow_reset,
     };

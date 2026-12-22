@@ -20,6 +20,7 @@ pub const SET_RACE_RECORD_TARGET: u32 = 22;
 /// The lifecycle remains resident on the race Entity. Clock/input and native
 /// driver owners are borrowed separately during simulation; none is detached.
 #[derive(Component)]
+#[cfg_attr(not(target_arch = "wasm32"), require(closed::grid::RaceField))]
 pub struct Lifecycle {
     pub(crate) clock: Clock,
     driver: Option<openkart_simulation::race_driver::Driver>,

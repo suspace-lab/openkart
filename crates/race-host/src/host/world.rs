@@ -360,6 +360,13 @@ struct WorldGhost {
     tint: Option<u32>,
 }
 
+// Everyone starts on the same race clock. Each driver's elapsed time stops
+// at their own finish, so the latest accepted value follows the field until
+// the last finisher and stays fixed during results, pause and redraw.
+fn replay_elapsed_ms(local_ms: f64, peers: &[crate::RolloutFrame]) -> f64 {
+    peers.iter().fold(local_ms, |ms, f| ms.max(f.elapsed_ms))
+}
+
 struct LinkedCharacterActorAssets {
     model: ResourceAsset,
     clips: Vec<ResourceAsset>,
@@ -386,6 +393,10 @@ pub struct WorldScene {
     event_effects: Vec<bool>,
     diagnostics: bool,
     frame_evidence: Option<serde_json::Value>,
+    live_count: usize,
+    primary_slot: usize,
+    projection: Option<Vec<crate::RolloutFrame>>,
+    receipt: Option<[Option<u8>; 8]>,
     ghost: Vec<WorldGhost>,
     has_opening_particle: bool,
     has_flying_pet: bool,
@@ -418,6 +429,43 @@ fn apply_settlement(
 mod tests {
     use super::*;
     use openkart_race_hud::{finish::FinishFrame, orchestrator::RaceResults};
+
+    #[test]
+    fn projected_replay_keeps_running_after_the_camera_driver_finishes() -> Result<(), String> {
+        let playback = crate::host::ghost::synthetic_ksv(
+            "village_R01",
+            2_000,
+            &[(0, 0, 0, 0), (10, 100, 20, 0), (20, 200, 40, 0)],
+        )?;
+        let mut replay = playback.sampler()?;
+        let first = crate::RolloutFrame {
+            finish_ms: Some(1_000.),
+            elapsed_ms: 1_000.,
+            ..Default::default()
+        };
+        let mut second = crate::RolloutFrame {
+            elapsed_ms: 1_000.,
+            ..Default::default()
+        };
+        let before = replay.sample(replay_elapsed_ms(first.elapsed_ms, &[second]))?;
+        second.elapsed_ms = 1_500.;
+        let after = replay.sample(replay_elapsed_ms(first.elapsed_ms, &[second]))?;
+        assert!(after.position[0] > before.position[0]);
+        assert_eq!(after.time_ms, 1_500.);
+        assert_eq!(
+            replay_elapsed_ms(second.elapsed_ms, &[first]),
+            after.time_ms
+        );
+        second.finish_ms = Some(second.elapsed_ms);
+        second.time_ms = 20_000.;
+        assert_eq!(
+            replay_elapsed_ms(first.elapsed_ms, &[second]),
+            after.time_ms
+        );
+        assert_eq!(replay_elapsed_ms(first.elapsed_ms, &[]), first.elapsed_ms);
+        assert_eq!(replay_elapsed_ms(0., &[Default::default()]), 0.);
+        Ok(())
+    }
 
     #[test]
     #[ignore = "requires OPENKART_TEST_P3563_DATA"]
@@ -701,11 +749,47 @@ impl WorldScene {
             .map_or_else(|| Ok(Vec::new()), |pet| pet.ground_animation.race_cues())
     }
 
+    /// Display one accepted sample without advancing physics in this view.
+    pub(crate) fn project_drivers(
+        &mut self,
+        renderer: &mut BevyRenderer,
+        frames: &[crate::RolloutFrame],
+        step: u32,
+        receipt: Option<&[Option<u8>]>,
+    ) -> Result<(), String> {
+        if receipt.is_some_and(|r| r.len() != frames.len()) || frames.len() != self.live_count + 1 {
+            return Err("Invalid projected driver count".into());
+        }
+        renderer
+            .map_race_projection(self.view, frames, step)
+            .map_err(msg)?;
+        if let Some(ranks) = receipt {
+            self.set_receipt(ranks)?;
+        }
+        let projection = self.projection.get_or_insert_with(Vec::new);
+        projection.clear();
+        projection.extend_from_slice(frames);
+        Ok(())
+    }
+
+    /// Accept the race owner's grid order. Recordings are outside that order.
+    pub(crate) fn set_receipt(&mut self, ranks: &[Option<u8>]) -> Result<(), String> {
+        if ranks.len() != self.live_count + 1 || ranks.len() > 8 {
+            return Err("Mismatched receipt and starting grid".into());
+        }
+        let mut slots = [None; 8];
+        slots[..ranks.len()].copy_from_slice(ranks);
+        self.receipt = Some(slots);
+        Ok(())
+    }
+
     pub(crate) fn reset_race_presentation(
         &mut self,
         renderer: &mut BevyRenderer,
     ) -> Result<(), String> {
         renderer.map_command(self.view, 0, 0., 0.).map_err(msg)?;
+        self.projection = None;
+        self.receipt = None;
         renderer
             .start_race_decorations(self.view, true)
             .map_err(msg)?;
@@ -756,9 +840,13 @@ impl WorldScene {
         video: VideoSettings,
         diagnostics: bool,
         ghost: Option<GhostPlayback>,
+        (live_count, primary_slot): (usize, usize),
         story: Option<&crate::story::Mission>,
         directories: &[String],
     ) -> Result<Self, String> {
+        if primary_slot > live_count {
+            return Err("Invalid primary driver slot".into());
+        }
         if diagnostics {
             for asset in [&visuals.track, &visuals.kart, &visuals.character] {
                 eprintln!("asset {} SHA-256 {}", asset.path, asset.hash);
@@ -1196,13 +1284,13 @@ impl WorldScene {
             .map_err(msg)?;
 
         let mut world_ghost = Vec::new();
-        if story.is_some_and(|m| !m.actors.is_empty()) || ghost.is_some() {
+        if live_count > 0 || story.is_some_and(|m| !m.actors.is_empty()) || ghost.is_some() {
             use crate::discovery::{AssetKind, PaintTable};
             let paints = PaintTable::load(uploader.client);
             let mount_driver = |uploader: &mut TextureUploader<'_, '_>,
                                 player: &Value,
                                 recorded: Option<&super::ghost::RecordMetadata>,
-                                story_actor: bool| {
+                                opaque: bool| {
                 let equipment = &player["equipment"];
                 let item = |field: &str| {
                     equipment[field]
@@ -1284,7 +1372,7 @@ impl WorldScene {
                     let refs: Vec<_> = actor.clips.iter().collect();
                     let [body, suit, face] = actor.textures;
                     let renderer = &mut *uploader.renderer;
-                    let mount = if story_actor {
+                    let mount = if opaque {
                         BevyRenderer::map_driver_actor
                     } else {
                         BevyRenderer::map_ghost_driver_actor
@@ -1303,19 +1391,19 @@ impl WorldScene {
                 })();
                 (appearance, kart_paint.map(|paint| paint.rank))
             };
+            let mut bindings = Vec::new();
+            let mut drivers = Vec::with_capacity(live_count);
+            for _ in 0..live_count {
+                drivers.push(mount_driver(&mut uploader, &Value::Null, None, true).0?);
+            }
             if let Some(items) = story.filter(|m| !m.actors.is_empty()) {
-                let mut bindings = Vec::new();
                 for (i, player) in items.actors.iter().enumerate() {
                     let actor = mount_driver(&mut uploader, player, None, true).0?;
                     bindings.extend([actor, 0x80000000 | (i as u32 + 1), 0]);
                 }
-                uploader
-                    .renderer
-                    .map_participants(view, &bindings, &[], "[]")
-                    .map_err(msg)?;
-            } else if let Some(playback) = ghost {
+            }
+            if let Some(playback) = ghost {
                 let metadata = playback.recorded_metadata();
-                let mut bindings = Vec::new();
                 for (index, (words, player)) in playback.drivers().enumerate() {
                     let recorded = metadata.as_ref().filter(|_| index == 0);
                     let (appearance, tint) = mount_driver(&mut uploader, player, recorded, false);
@@ -1380,11 +1468,11 @@ impl WorldScene {
                         tint,
                     });
                 }
-                uploader
-                    .renderer
-                    .map_participants(view, &bindings, &[], "[]")
-                    .map_err(msg)?;
             }
+            uploader
+                .renderer
+                .map_race_participants(view, boot.race, &drivers, &bindings)
+                .map_err(msg)?;
         }
 
         effects
@@ -1548,6 +1636,11 @@ impl WorldScene {
             &world_ghost
                 .iter()
                 .map(|ghost| ghost.name.clone())
+                .chain(
+                    (0..=live_count)
+                        .filter(|&slot| slot != primary_slot)
+                        .map(|i| format!("P{}", i + 1)),
+                )
                 .collect::<Vec<_>>(),
         )?;
         hud.set_ghost_markers(
@@ -1590,6 +1683,10 @@ impl WorldScene {
             event_effects,
             diagnostics,
             frame_evidence: None,
+            live_count,
+            primary_slot,
+            projection: None,
+            receipt: None,
             ghost: world_ghost,
             has_opening_particle: opening.is_some(),
             has_flying_pet: launch.is_some(),
@@ -1761,10 +1858,24 @@ impl WorldScene {
             f64::from(outline_aa),
             f64::from(self.video.adaptive_fov),
         ];
-        let mut ghosts = Vec::with_capacity(self.ghost.len());
+        let mut progress = super::hud::ParticipantProgress::new(
+            self.primary_slot,
+            self.ghost.len() + self.live_count,
+        );
+        let local;
+        let drivers: &[crate::RolloutFrame] = if self.live_count == 0 {
+            &[]
+        } else if let Some(projected) = &self.projection {
+            projected
+        } else {
+            local = renderer.race_driver_frames(self.session, self.race)?;
+            &local
+        };
+        let peers = drivers.get(1..).unwrap_or_default();
+        let elapsed_ms = replay_elapsed_ms(obs.elapsed_ms, peers);
         for ghost in &mut self.ghost {
-            ghost.sampler.sample(obs.elapsed_ms)?;
-            let ghost_time = ghost.sampler.effective_time_ms(obs.elapsed_ms);
+            ghost.sampler.sample(elapsed_ms)?;
+            let ghost_time = ghost.sampler.effective_time_ms(elapsed_ms);
             renderer
                 .ghost_owner_sample(ghost.owner, ghost_time)
                 .map_err(msg)?;
@@ -1772,15 +1883,18 @@ impl WorldScene {
                 .ghost_route_owner_sample(ghost.route_owner, ghost_time)
                 .map_err(msg)?;
             if ghost.recorded_finish_ms.is_none() && route[1] > f64::from(total_laps) {
-                ghost.observed_finish_ms.get_or_insert(obs.elapsed_ms);
+                ghost.observed_finish_ms.get_or_insert(elapsed_ms);
             }
             let finish = ghost
                 .recorded_finish_ms
-                .filter(|&time| obs.elapsed_ms >= time)
+                .filter(|&time| elapsed_ms >= time)
                 .or(ghost.observed_finish_ms);
-            ghosts.push((route[4], finish));
+            progress.replay(route[4], finish);
         }
-        let ghost_progress = super::hud::GhostHudProgress { distances: ghosts };
+        for frame in peers {
+            progress.driver(frame);
+        }
+        progress.receipt = self.receipt;
         // `time_ms` drives world animation; reset visibility needs the accepted
         // effective simulation clock that the driver's reset_start uses.
         renderer.map_native_view_prepare_with_simulation_time(
@@ -1803,15 +1917,8 @@ impl WorldScene {
             match pass {
                 FramePass::Hud { actions, .. } => {
                     self.hud.prepare(
-                        renderer,
-                        client,
-                        obs,
-                        &frame,
-                        actions,
-                        time_ms,
-                        metrics,
-                        total_laps,
-                        &ghost_progress,
+                        renderer, client, obs, &frame, actions, time_ms, metrics, total_laps,
+                        &progress,
                     )?;
                     self.hud.prepare_classic_rider(
                         renderer,
@@ -1836,7 +1943,7 @@ impl WorldScene {
                             time_ms,
                             metrics,
                             total_laps,
-                            &ghost_progress,
+                            &progress,
                         )?;
                     }
                     self.hud

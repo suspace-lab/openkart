@@ -298,7 +298,7 @@ pub(super) fn load_ui_hud(
     session: u32,
     modern_layout: bool,
     vehicle: VehicleDashboard<'_>,
-    ghost_names: &[String],
+    participant_names: &[String],
     diagnostics: bool,
 ) -> Result<UiHud, String> {
     let mut build = UiBuild::default();
@@ -308,7 +308,7 @@ pub(super) fn load_ui_hud(
         session,
         modern_layout,
         vehicle,
-        ghost_names,
+        participant_names,
         diagnostics,
         &mut build,
     );
@@ -335,7 +335,7 @@ fn build_ui_hud(
     session: u32,
     modern_layout: bool,
     vehicle: VehicleDashboard<'_>,
-    ghost_names: &[String],
+    participant_names: &[String],
     diagnostics: bool,
     build: &mut UiBuild,
 ) -> Result<UiHud, String> {
@@ -359,7 +359,7 @@ fn build_ui_hud(
         &pack,
         modern_layout,
         tachometer,
-        ghost_names.len(),
+        participant_names.len(),
         vehicle.nine_faces,
         art,
         &slot_item_ids,
@@ -570,7 +570,7 @@ fn build_ui_hud(
     } else {
         None
     };
-    let rank_board = if pack == "p2626" && modern_layout && !ghost_names.is_empty() {
+    let rank_board = if pack == "p2626" && modern_layout && !participant_names.is_empty() {
         let nodes = doc.source["nodes"]
             .as_array()
             .ok_or("Missing rank board nodes")?;
@@ -584,7 +584,7 @@ fn build_ui_hud(
         };
         use openkart_race_hud::rank::{Binding, Board};
         let rows = std::iter::once("Player")
-            .chain(ghost_names.iter().map(String::as_str))
+            .chain(participant_names.iter().map(String::as_str))
             .enumerate()
             .map(|(slot, name)| {
                 Ok::<_, String>(Binding {
@@ -838,7 +838,7 @@ impl UiHud {
         metrics: ViewportMetrics,
         total_laps: u32,
         gauge_full: bool,
-        ghost_progress: &GhostHudProgress,
+        participant_progress: &ParticipantProgress,
     ) -> Result<bool, String> {
         let dashboard_clock = DashboardClock {
             generation: obs.revision.generation,
@@ -863,17 +863,16 @@ impl UiHud {
             self.logical_size,
             true,
         );
-        let progress: Vec<_> = std::iter::once((
-            obs.continuous_distance,
-            obs.finished.then_some(obs.elapsed_ms),
-        ))
-        .chain(ghost_progress.distances.iter().copied())
-        .collect();
-        let ranks = openkart_race_hud::rank::ghost_race_rows(&progress);
-        let mut rank_by_slot = vec![0; progress.len()];
-        for (slot, _, rank) in ranks {
-            rank_by_slot[slot as usize] = rank;
-        }
+        let out = obs.finished
+            && presentation.finish.is_some_and(|f| {
+                f.stage == openkart_race_hud::finish::FinishStage::Results && f.results.is_none()
+            });
+        let progress = participant_progress.standings(ProgressRow {
+            distance: obs.continuous_distance,
+            finish: (obs.finished && !out)
+                .then_some(obs.results.map_or(obs.elapsed_ms, |r| r.finish_ms)),
+            out,
+        });
         let time = presentation.timing.time_ms;
         let board = self
             .rank_board
@@ -883,11 +882,11 @@ impl UiHud {
                 let participants = progress
                     .iter()
                     .enumerate()
-                    .map(|(slot, (_, finish))| Participant {
+                    .map(|(slot, (row, rank))| Participant {
                         id: slot.to_string(),
-                        distance: -f64::from(rank_by_slot[slot]),
-                        finished: finish.is_some(),
-                        out: false,
+                        distance: -f64::from(*rank),
+                        finished: row.finish.is_some(),
+                        out: row.out,
                     })
                     .collect();
                 let sample = Observation {
@@ -913,7 +912,7 @@ impl UiHud {
             slot_disabled: obs.slot_disabled,
             slot_count: obs.slot_count as usize,
             finished: obs.finished,
-            rank: rank_by_slot[0],
+            rank: progress[0].1,
             ..HudInput::default()
         };
         let dashboard = sample_dashboard.then(|| {

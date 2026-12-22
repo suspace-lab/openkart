@@ -14,7 +14,7 @@ Names omit the common `openkart-` prefix. See the [compatibility checks](p00-che
 for build isolation and the [roadmap](roadmap.md) for proposed changes.
 
 ```text
-cli          -> runtime
+cli          -> runtime, direct
 direct       -> race-host
 rl-ffi       -> rl
 rl           -> race-host
@@ -48,8 +48,8 @@ archive      -> (none)
 | `crates/race-host` | `openkart-race-host` | Pack loading, race sessions, observations and rollout. Desktop adds windows, audio devices and preview. | Race engine, optional winit and rodio |
 | `crates/renderer` | `openkart-renderer` | Existing renderer API and preview example. | Race engine with desktop enabled |
 | `crates/runtime` | `openkart-runtime` | Existing desktop and headless API. | Race host with desktop enabled |
-| `crates/direct` | `openkart-direct` | Headless QUIC rooms, automated drivers, spectators and durable result receipts. | `openkart-race-host`, Quinn, Tokio |
-| `crates/cli` | `openkart-cli` | The `openkart` binary: argument parsing, YAML config lifecycle, local-pack listing, selector resolution, and starting desktop or headless runs. | `openkart-runtime`, `clap`, `serde_yaml`, `serde_json` |
+| `crates/direct` | `openkart-direct` | QUIC rooms, native client feeds, automated drivers, spectators and durable result receipts. | `openkart-race-host`, Quinn, Tokio |
+| `crates/cli` | `openkart-cli` | The `openkart` binary: argument parsing, YAML config lifecycle, local-pack listing, selector resolution, and starting desktop or headless runs. | `openkart-runtime`, `openkart-direct`, `clap`, `serde_yaml`, `serde_json` |
 | `crates/rl` | `openkart-rl` | Training environments, snapshots and batch stepping. | `openkart-race-host` |
 | `crates/rl-ffi` | `openkart-rl-ffi` | C ABI and Python bindings for training. | `openkart-rl` |
 
@@ -72,9 +72,37 @@ The crates form four layers:
 [Direct rooms](../crates/direct/README.md) load a `PreparedRace` and drive an
 `Authority` over a `WorldSession` backed by the engine's `StaticGrid`. The
 authority accepts finishes, applies deadlines and freezes results. The room
-persists them before sending receipts. Solo `NativeSession` and grid sessions
-still commit steps separately. [R1](roadmap.md#architecture-convergence)
-tracks their convergence.
+persists them before sending receipts. After settlement it exports an input
+recording for independent verification with `direct-server --verify`.
+
+The existing ECS race owner holds a `RaceField`. Ordinary solo driving
+uses the primary driver alone. Additional drivers own their input state and
+vehicle bindings in the same field. The desktop adapter supplies timed edges,
+while the authority adapter freezes a batch in roster order. Both call
+`RaceField::advance`. A training checkpoint captures the field progress and
+frame revision and rejects multiple active drivers. Grid checkpoints cover
+the whole roster. Replay trajectories do not enter the driving batch.
+Native sessions, training and multi-car grids sample `WorldStep` once per
+step, collect gates in the resident driver and seal one simulation revision
+through `Frame::seal_step`. Native projection may reserve that revision before
+encoding the reply. CPU sessions commit at sealing. Presentation and delivery
+remain adapter responsibilities. Story objectives consume the same
+driving steps. The legacy multiplayer protocol still exposes a separate
+`advance_multiplayer` entry point for older peer updates. It shares the
+input timeline. Current CLI races and direct rooms do not call it.
+
+The native window draws [one race](roadmap.md#r1-acceptance-scenarios-for-a-single-race-lifecycle).
+A local keyboard adds a driver to the field. A replay reserves its recorded
+start slot and samples the race clock without participating in contacts,
+item use or official ranks. Personal timing ends independently of the field.
+
+For direct play, the CLI attaches a `RaceFeed` to the loaded race. The room
+advances the field. The desktop projects frames into its existing scene,
+camera and HUD. Slot order stays stable in the result even when the camera
+follows a different driver. A spectator cannot submit input. Prediction
+may change the displayed pose. Only an authoritative receipt settles the
+race. The optional [SDL client](../examples/direct_desktop.py) displays
+protocol diagnostics. See the [acceptance criteria](roadmap.md#architecture-convergence).
 
 ### Feature flags
 

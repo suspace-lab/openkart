@@ -5,6 +5,8 @@ use crate::race_ai::AiAccess;
 use bevy::ecs::system::{SystemParam, SystemState};
 #[derive(SystemParam)]
 pub(crate) struct SimulationParams<'w, 's> {
+    #[cfg(not(target_arch = "wasm32"))]
+    fields: Query<'w, 's, &'static mut grid::RaceField>,
     owners: super::super::DriverParams<'w, 's>,
     kernel: core::KernelParams<'w, 's>,
     modes: crate::race_modes::ModeParams<'w, 's>,
@@ -36,26 +38,29 @@ impl SimulationParams<'_, '_> {
             .get_mut(entity)
             .map_err(|_| error("Stale native race"))?;
         let mut modes = self.modes.frame();
+        #[cfg(not(target_arch = "wasm32"))]
+        let mut field = self
+            .fields
+            .get_mut(entity)
+            .map_err(|_| error("Missing race field"))?;
         if life.rule.is_some() {
-            let (mut state, driver) = resident::split(&mut life).map_err(error)?;
-            let mut driver = driver.with_kernel(&mut self.kernel);
-            rule_driver::native::Rules {
+            let rules = rule_driver::native::Rules {
                 modes: &mut modes,
                 replay: &mut self.replay,
-            }
-            .advance(&mut state, &mut driver, input)
-        } else {
-            resident::advance(
-                &mut life,
-                &mut self.kernel,
-                input,
-                None,
-                |fleet, stage, time, active, half, driver| {
-                    modes.hook(fleet, stage, time, active, half, driver)
-                },
-            )
-            .map_err(error)
+            };
+            #[cfg(not(target_arch = "wasm32"))]
+            return field.drive(&mut life, &mut self.kernel, input, rules);
+            #[cfg(target_arch = "wasm32")]
+            return resident::solo(&mut life, &mut self.kernel, input, rules);
         }
+        let rules = resident::trial(|fleet, stage, time, active, half, driver| {
+            modes.hook(fleet, stage, time, active, half, driver)
+        });
+        #[cfg(not(target_arch = "wasm32"))]
+        let result = field.drive(&mut life, &mut self.kernel, input, rules);
+        #[cfg(target_arch = "wasm32")]
+        let result = resident::solo(&mut life, &mut self.kernel, input, rules);
+        result.map_err(error)
     }
     pub(crate) fn control(
         &mut self,
@@ -69,18 +74,17 @@ impl SimulationParams<'_, '_> {
             .rows
             .get_mut(entity)
             .map_err(|_| error("Stale native race"))?;
-        if life.rule.is_some() {
-            let (mut state, driver) = resident::split(&mut life).map_err(error)?;
-            let mut driver = driver.with_kernel(&mut self.kernel);
-            let mut modes = self.modes.frame();
-            rule_driver::native::Rules {
-                modes: &mut modes,
-                replay: &mut self.replay,
-            }
-            .control(&mut state, &mut driver, control)
-        } else {
-            resident::control(&mut life, &mut self.kernel, control).map_err(error)
-        }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.fields
+            .get_mut(entity)
+            .map_err(|_| error("Missing race field"))?
+            .control_peers(&mut self.kernel, control)?;
+        let mut modes = self.modes.frame();
+        let rules = life.rule.is_some().then_some(rule_driver::native::Rules {
+            modes: &mut modes,
+            replay: &mut self.replay,
+        });
+        resident::control(&mut life, &mut self.kernel, control, rules)
     }
     pub(crate) fn multiplayer(
         &mut self,
@@ -342,8 +346,7 @@ fn advance_multiplayer<K: core::Kernel, A: crate::race_ai::AiAccess>(
     multi.driver.events.clear();
     multi.driver.acknowledge(input_frame.acknowledged)?;
     if input_frame.cancel {
-        clock.input.command(3, &[])?;
-        multi.driver.cancel(false)?;
+        resident::cancel(clock, &mut multi.driver, false)?;
     }
     let flag_restarting = multi.flag_restarting(input_frame.now);
     if !flag_restarting {
@@ -354,23 +357,22 @@ fn advance_multiplayer<K: core::Kernel, A: crate::race_ai::AiAccess>(
     let mut timeline =
         super::input_timeline::InputTimeline::new(input_frame, &mut multi.driver, end, subdivide)?;
     let timed = timeline.has_interval();
-    let mut end_edges = &input_frame.edges[input_frame.edges.len()..];
-    for (index, &edge) in input_frame.edges.iter().enumerate() {
-        let at = timeline.edge_time(edge, |now| core::number_word(now.min(input_frame.now)));
-        if timed && at == end {
-            end_edges = &input_frame.edges[index..];
-            break;
-        }
-        if timeline.before(at) {
-            let input = clock.input.command(0, &[])?;
-            multi.advance_local_segment(at, &input[16..24])?;
+    while let Some(scheduled) =
+        timeline.next(timed, |now| core::number_word(now.min(input_frame.now)))
+    {
+        if scheduled.advance {
+            multi.advance_local_segment(scheduled.at, &clock.input.controls())?;
             timeline.record(&multi.driver);
         }
         if !dispatch_multiplayer_edge(
             &mut multi,
             clock,
-            edge,
-            if timed { at as f64 } else { input_frame.now },
+            scheduled.edge,
+            if timed {
+                scheduled.at as f64
+            } else {
+                input_frame.now
+            },
             flag_restarting,
         )? {
             break;
@@ -384,8 +386,8 @@ fn advance_multiplayer<K: core::Kernel, A: crate::race_ai::AiAccess>(
         timeline.record(&multi.driver);
         timeline.publish(&mut multi.driver);
     }
-    if !end_edges.is_empty() {
-        for &edge in end_edges {
+    if !timeline.deferred().is_empty() {
+        for &edge in timeline.deferred() {
             if !dispatch_multiplayer_edge(&mut multi, clock, edge, input_frame.now, false)? {
                 break;
             }
@@ -414,20 +416,15 @@ fn dispatch_multiplayer_edge<K: core::Kernel, A: crate::race_ai::AiAccess>(
     time: f64,
     flag_restarting: bool,
 ) -> Result<bool, &'static str> {
-    let response = clock.input.command_inline(12, &edge.words())?;
-    if response[0] != 0. {
+    let Some(edge) = super::input_timeline::AcceptedEdge::apply(clock, edge)? else {
         return Ok(false);
-    }
+    };
     if !flag_restarting {
-        for command in response[24..].chunks_exact(3) {
-            let code = command[0] as u32;
-            if multi.handles_item_commands_in_host() && matches!(code, 6 | 7) {
-                continue;
-            }
+        for (code, direction, buttons) in edge.commands(multi.handles_item_commands_in_host()) {
             multi.apply_driving_command(
                 code,
-                command[1],
-                &response[16..24],
+                direction,
+                buttons,
                 time,
                 clock.input.forward_reverse_swapped(),
             )?;
@@ -778,8 +775,12 @@ mod resident_tests {
                 acknowledged: 0,
                 allow_countdown: false,
             },
+            None,
         );
-        assert_eq!(result.err(), Some("Invalid native Driver event rows"));
+        assert_eq!(
+            result.err().unwrap().to_string(),
+            "Invalid native Driver event rows"
+        );
         assert_eq!(&*life as *const Lifecycle as usize, address);
         assert_eq!(life.driver.as_ref().unwrap().events.len(), 25);
         assert_eq!(life.clock.state[0], 5.);
@@ -1029,13 +1030,16 @@ mod resident_tests {
 }
 
 /// A dedicated solo owner never queries replay fleets, AI or mode entities.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) struct SoloAccess(
     SystemState<(
         super::super::DriverParams<'static, 'static>,
         core::KernelParams<'static, 'static>,
+        Query<'static, 'static, &'static mut grid::RaceField>,
     )>,
 );
 
+#[cfg(not(target_arch = "wasm32"))]
 impl SoloAccess {
     pub(crate) fn new(world: &mut World) -> Self {
         Self(SystemState::new(world))
@@ -1046,8 +1050,9 @@ impl SoloAccess {
         session: u32,
         race: u32,
         input: &InputFrame,
-    ) -> Result<FrameResult, RuntimeError> {
-        let (mut owners, mut kernel) = self.0.get_mut(world);
+        wrong_way: bool,
+    ) -> Result<crate::RolloutFrame, RuntimeError> {
+        let (mut owners, mut kernel, mut fields) = self.0.get_mut(world);
         let entity = owners.entity(session, race)?;
         let (_, mut life) = owners
             .rows
@@ -1056,9 +1061,18 @@ impl SoloAccess {
         if !life.is_ordinary_solo() || life.ai.is_some() || life.recording.is_some() {
             return Err(error("Training requires a solo race without recording"));
         }
-        resident::advance(&mut life, &mut kernel, input, None, |_, _, _, _, _, _| {
-            Err("Unexpected training fleet")
-        })
-        .map_err(error)
+        let mut field = fields
+            .get_mut(entity)
+            .map_err(|_| error("Missing race field"))?;
+        field.primary_frame().wrong_way = wrong_way;
+        field
+            .drive(
+                &mut life,
+                &mut kernel,
+                input,
+                resident::trial(|_, _, _, _, _, _| Err("Unexpected training fleet")),
+            )
+            .map_err(error)?;
+        Ok(*field.primary_frame())
     }
 }

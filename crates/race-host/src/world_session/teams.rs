@@ -1,5 +1,5 @@
 use super::*;
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct TeamScore {
     pub team_id: u8,
     pub points: u8,

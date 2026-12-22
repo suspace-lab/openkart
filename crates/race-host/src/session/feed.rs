@@ -1,0 +1,226 @@
+//! A producer supplies committed race frames to the normal desktop presentation.
+//! The renderer never advances the field a second time or invents a result.
+use super::{Action, FieldStatus};
+use crate::{FrameObservation, Race, RolloutFrame};
+use openkart_race_hud::{finish::FinishOutcome, orchestrator::RaceResults};
+
+/// Frames stay in starting order. A receipt lists the final rank at each
+/// slot, with None for a driver who did not finish.
+pub struct FieldUpdate {
+    pub step: u32,
+    pub frames: Vec<RolloutFrame>,
+    pub receipt: Option<Vec<Option<u8>>>,
+    pub status: FieldStatus,
+}
+
+pub trait RaceFeed: Send + Sync {
+    fn start(&mut self) -> Result<(), String>;
+    fn drive(&mut self, action: Action) -> Result<(), String>;
+    fn reset(&mut self) -> Result<(), String>;
+    fn poll(&mut self) -> Result<Option<FieldUpdate>, String>;
+}
+
+pub(crate) struct Subscription {
+    source: Box<dyn RaceFeed>,
+    pub count: usize,
+    pub slot: Option<usize>,
+    held: Action,
+    started: bool,
+    last: Option<u32>,
+    pub drifting: bool,
+    pub status: FieldStatus,
+}
+
+impl Race {
+    /// A spectator follows the first car and never submits input.
+    pub fn follow_field(
+        &mut self,
+        count: usize,
+        slot: Option<usize>,
+        source: impl RaceFeed + 'static,
+    ) -> Result<(), String> {
+        if !(1..=8).contains(&count)
+            || slot.is_some_and(|i| i >= count)
+            || self.feed.is_some()
+            || self.story.is_some()
+            || self.ghost_playback.is_some()
+            || !self.local_drivers.is_empty()
+            || self.recording_allowed
+            || self.export_path.is_some()
+        {
+            return Err(
+                "Expected a fresh field with valid seats and local records disabled".into(),
+            );
+        }
+        self.refresh_best = false;
+        self.origin.input_source = if slot.is_some() {
+            "network"
+        } else {
+            "spectator"
+        };
+        self.feed = Some(Subscription {
+            source: Box::new(source),
+            count,
+            slot,
+            held: Action::default(),
+            started: false,
+            last: None,
+            drifting: false,
+            status: FieldStatus::default(),
+        });
+        Ok(())
+    }
+
+    pub(crate) fn other_drivers(&self) -> usize {
+        self.feed
+            .as_ref()
+            .map_or(self.local_drivers.len(), |s| s.count - 1)
+    }
+}
+
+impl Subscription {
+    pub fn start(&mut self) -> Result<(), String> {
+        if !self.started {
+            self.source.start()?;
+            self.started = true;
+        }
+        Ok(())
+    }
+
+    pub fn release(&mut self) -> Result<(), String> {
+        if self.held != Action::default() {
+            self.held = Action::default();
+            self.source.drive(self.held)?;
+        }
+        Ok(())
+    }
+
+    fn submit_controls(&mut self, input: &mut super::live::DrivingInput) -> Result<(), String> {
+        for edge in input.take_edges_through(f64::INFINITY) {
+            if self.slot.is_some() {
+                self.held.apply_edge(edge.action, edge.down);
+                self.source.drive(self.held)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn request_reset(&mut self, input: &mut super::live::DrivingInput) -> Result<bool, String> {
+        if self.slot.is_none() || !self.started {
+            return Ok(false);
+        }
+        // Keep earlier key transitions ahead of this request, even when
+        // the next display frame has not been drawn yet.
+        self.submit_controls(input)?;
+        self.source.reset()?;
+        Ok(true)
+    }
+
+    pub fn poll(
+        &mut self,
+        input: &mut super::live::DrivingInput,
+    ) -> Result<Option<FieldUpdate>, String> {
+        self.submit_controls(input)?;
+        let Some(mut update) = self.source.poll()? else {
+            return Ok(None);
+        };
+        let focus = self.slot.unwrap_or(0);
+        if update.frames.len() != self.count || self.last.is_some_and(|last| update.step < last) {
+            return Err("Invalid roster or stale race update".into());
+        }
+        if let Some(ranks) = &update.receipt {
+            validate_receipt(ranks, &update.frames)?;
+            update.frames[focus].phase = 4;
+        }
+        self.last = Some(update.step);
+        self.status = std::mem::take(&mut update.status);
+        // Keep the camera actor first only at the presentation boundary.
+        update.frames[..=focus].rotate_right(1);
+        self.drifting = update.frames[0].drifting;
+        Ok(Some(update))
+    }
+}
+
+fn validate_receipt(ranks: &[Option<u8>], frames: &[RolloutFrame]) -> Result<(), String> {
+    let mut ordered: Vec<_> = ranks.iter().flatten().copied().collect();
+    ordered.sort_unstable();
+    if ranks.len() != frames.len()
+        || !ordered.iter().copied().eq(1..=ordered.len() as u8)
+        || ranks
+            .iter()
+            .zip(frames)
+            .any(|(rank, f)| rank.is_some() != f.finish_ms.is_some())
+    {
+        return Err("Invalid field receipt".into());
+    }
+    Ok(())
+}
+
+impl FrameObservation {
+    pub(crate) fn project(&mut self, frame: &RolloutFrame, step: u32, settled: bool) {
+        self.time_ms = frame.time_ms;
+        self.elapsed_ms = frame.elapsed_ms;
+        self.phase = frame.phase;
+        self.countdown_step = frame.countdown_step;
+        self.countdown_start_ms = frame.countdown_start_ms;
+        self.countdown_seconds =
+            crate::host::session::countdown_seconds(frame.phase, frame.countdown_step);
+        self.position = frame.position;
+        self.velocity = frame.velocity;
+        self.forward = frame.forward;
+        self.right = frame.right;
+        self.up = frame.up;
+        self.section = frame.section;
+        self.local_distance = frame.local_distance;
+        self.completed_distance = frame.completed_distance;
+        self.best_lap_ms = frame.best_lap_ms;
+        self.slot_count = frame.slot_count.clamp(1, 3);
+        self.slot_disabled = frame.slot_disabled;
+        self.slot_window_start_ms = frame.slot_window_start_ms;
+        self.lap = frame.lap;
+        self.continuous_distance = frame.continuous_distance;
+        self.speed_kmh = frame.speed_kmh;
+        self.gauge_ratio = frame.gauge_ratio;
+        self.slots = frame.slots;
+        self.booster_state = frame.booster_state;
+        self.wheel_contact = frame.wheel_contact;
+        self.reset_kart_action = frame.reset_kart_action;
+        self.dashboard.frame_tick_ms = frame.time_ms as u32;
+        self.dashboard.display_speed = frame.speed_kmh;
+        self.dashboard.state_code = frame.booster_state;
+        self.dashboard.main_ratio = frame.gauge_ratio;
+        self.wrong_way_since = frame
+            .wrong_way
+            .then(|| self.wrong_way_since.unwrap_or(frame.time_ms));
+        self.finished = frame.finish_ms.is_some();
+        self.results_complete = settled;
+        self.results = frame.finish_ms.map(|finish_ms| RaceResults {
+            finish_ms,
+            whole_race_best_ms: finish_ms,
+        });
+        self.finish_outcome = frame
+            .finish_ms
+            .map(|ms| FinishOutcome::against_best(ms, None));
+        self.revision.simulation = step;
+        self.revision.presentation = step;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_receipt_covers_each_slot_once_and_preserves_dnf() {
+        let winner = RolloutFrame {
+            finish_ms: Some(120.),
+            ..Default::default()
+        };
+        let frames = [RolloutFrame::default(), winner];
+        assert!(validate_receipt(&[None, Some(1)], &frames).is_ok());
+        assert!(validate_receipt(&[None, Some(2)], &frames).is_err());
+        assert!(validate_receipt(&[Some(1), Some(1)], &[winner, winner]).is_err());
+        assert!(validate_receipt(&[None, None], &frames).is_err());
+        assert!(validate_receipt(&[None], &frames[..1]).is_ok());
+    }
+}

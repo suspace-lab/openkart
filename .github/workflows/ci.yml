@@ -47,6 +47,9 @@ jobs:
           cargo test --locked -p openkart-rl --test public_api
           cargo test --locked -p openkart-race-core -p openkart-race-engine -p openkart-race-host -p openkart-rl -p openkart-rl-ffi --lib
 
+      - name: Check shared commits, input recovery and recording validation without game assets
+        run: cargo test --locked -p openkart-direct --lib -- room::record:: room::m6::r0_follow room::display:: room::native:: room::soak::room_deadlines
+
       - name: Check independent Rust and C v1 callers
         if: runner.os == 'Linux'
         run: bash tools/compat/check.sh
@@ -87,6 +90,12 @@ jobs:
           OPENKART_GHOST_DIR: ${{ runner.temp }}/openkart-ci-ghosts
         run: cargo test --workspace
 
+      - name: Check race documentation against the CLI
+        if: runner.os == 'Linux'
+        run: |
+          cargo build --locked -p openkart-cli --bin openkart
+          python3 tools/check-docs.py target/debug/openkart
+
   cleanliness:
     name: Source cleanliness gate
     runs-on: ubuntu-latest
@@ -94,7 +103,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Check Python examples and RL bindings
-        run: python3 -m py_compile examples/*.py crates/rl-ffi/python/*.py
+        run: python3 -m py_compile examples/*.py crates/rl-ffi/python/*.py crates/direct/tests/*.py tools/check-docs.py
 
       - name: Test cleanliness rules
         run: python3 tools/test_audit_cleanliness.py

@@ -107,6 +107,9 @@ impl FrameObservation {
             lap: self.lap,
             section: self.section,
             continuous_distance: self.continuous_distance,
+            time_ms: self.time_ms,
+            countdown_step: self.countdown_step,
+            countdown_start_ms: self.countdown_start_ms,
             phase: self.phase,
             elapsed_ms: self.elapsed_ms,
             finish_ms: self
@@ -114,6 +117,15 @@ impl FrameObservation {
                 .then(|| self.results.map_or(self.elapsed_ms, |r| r.finish_ms)),
             wrong_way: self.wrong_way_since.is_some(),
             reset_kart_action: self.reset_kart_action,
+            best_lap_ms: self.best_lap_ms,
+            local_distance: self.local_distance,
+            completed_distance: self.completed_distance,
+            slot_count: self.slot_count,
+            slot_disabled: self.slot_disabled,
+            slot_window_start_ms: self.slot_window_start_ms,
+            // This telemetry adapter supplies driving observations only. The
+            // scene takes camera inputs directly from the authoritative field.
+            ..Default::default()
         }
     }
 }
@@ -313,6 +325,9 @@ pub struct NativeSession<E: RaceEngine> {
     pub(crate) step_track_scene: bool,
     request_id: u32,
     journal: Option<Box<inputs::Journal>>,
+    entrants: Option<inputs::InputQueue>,
+    #[cfg(feature = "desktop")]
+    pub(crate) local_drivers: Vec<crate::session::live::DrivingInput>,
     // Only allocate on failure. A committed step must never be driven again.
     pending_delivery: Option<Box<Delivery>>,
     invalid_reply: bool,
@@ -355,6 +370,9 @@ impl<E: RaceEngine> NativeSession<E> {
             step_track_scene,
             request_id: 0,
             journal: None,
+            entrants: None,
+            #[cfg(feature = "desktop")]
+            local_drivers: Vec::new(),
             pending_delivery: None,
             invalid_reply: false,
             pending_cancel: false,
@@ -528,6 +546,65 @@ impl<E: RaceEngine> NativeSession<E> {
         Ok(())
     }
 
+    /// Attach the remaining starting positions to this native driver. Slot
+    /// order is the same immutable order used by the authority and recorder.
+    pub fn bind_roster(
+        &mut self,
+        roster: inputs::Roster,
+        policy: inputs::Policy,
+        positions: &[[f64; 3]],
+    ) -> Result<(), String> {
+        self.ready()?;
+        if self.request_id != 0
+            || self.entrants.is_some()
+            || self.journal.is_some()
+            || positions.len() + 1 != roster.entries().len()
+        {
+            return Err("Expected a fresh native race and matching starting grid".into());
+        }
+        let slots: Vec<_> = roster.entries().iter().map(|e| e.slot).collect();
+        self.engine
+            .race_attach_drivers(
+                self.session,
+                self.race,
+                positions,
+                &slots,
+                self.step_track_scene && self.track_scene_nodes > 0,
+            )
+            .map_err(|e| e.to_string())?;
+        self.entrants = Some(inputs::InputQueue::new(roster, policy));
+        Ok(())
+    }
+
+    /// One transaction for every car. Only the local driver's observation
+    /// uses the normal desktop delivery pipeline, including retry semantics.
+    pub fn advance_batch(
+        &mut self,
+        inputs: &[inputs::StepInput],
+    ) -> Result<&FrameObservation, String> {
+        self.ready()?;
+        if self.pending_cancel {
+            return Err("Include cancellation in the input batch".into());
+        }
+        let queue = self.entrants.as_mut().ok_or("Bind a roster first")?;
+        let batch = queue.freeze_batch(inputs)?;
+        let primary = &batch[0];
+        let peers: Vec<_> = batch[1..].iter().map(|v| v.frame().clone()).collect();
+        self.invalid_reply = true;
+        self.prepare_packet(primary.frame().now)?;
+        self.engine
+            .race_peer_inputs(self.session, self.race, &peers)
+            .map_err(|e| e.to_string())?;
+        primary.encode(&mut self.packet);
+        self.advance_packet(None)
+    }
+
+    pub fn driver_frames(&mut self) -> Result<Vec<crate::RolloutFrame>, String> {
+        self.engine
+            .race_driver_frames(self.session, self.race)
+            .map_err(|e| e.to_string())
+    }
+
     /// Advance one race frame through the shared orchestrator binary hot path,
     /// acknowledging delivery and recording presentation revision.
     pub fn advance(
@@ -571,8 +648,31 @@ impl<E: RaceEngine> NativeSession<E> {
         edges: impl Iterator<Item = (u32, bool, Option<f64>)>,
     ) -> Result<&FrameObservation, String> {
         self.ready()?;
+        if self.entrants.is_some() {
+            return Err("Submit the complete race input batch".into());
+        }
         self.prepare_packet(now_ms)?;
         let cancel = std::mem::take(&mut self.pending_cancel);
+        #[cfg(feature = "desktop")]
+        if !self.local_drivers.is_empty() {
+            let mut packet = Vec::new();
+            let mut peers = Vec::with_capacity(self.local_drivers.len());
+            for driver in &mut self.local_drivers {
+                let edges = driver.take_edges_through(now_ms);
+                input_packet(
+                    &mut packet,
+                    now_ms,
+                    cancel,
+                    edges
+                        .iter()
+                        .map(|edge| (edge.action, edge.down, Some(edge.event_at_ms))),
+                );
+                peers.push(inputs::InputFrame::decode(&packet, false)?);
+            }
+            self.engine
+                .race_peer_inputs(self.session, self.race, &peers)
+                .map_err(|e| e.to_string())?;
+        }
         let mut transformed;
         let mut edges = edges;
         let edges: &mut dyn Iterator<Item = _> = if let Some(effect) = &mut self.story_steering {
@@ -623,6 +723,7 @@ impl<E: RaceEngine> NativeSession<E> {
             .engine
             .race_engine_advance_binary(self.session, self.race, self.request_id, &self.packet)
             .map_err(|err| err.to_string())?;
+        self.invalid_reply = false;
         let mut obs = self.decoded(decode_race_reply_with_feedback(&reply, &self.last))?;
         if let (Some(journal), Some(input)) = (&mut self.journal, input) {
             journal.commit(inputs::Operation::Drive(input), reply, self.story_use);
@@ -673,6 +774,9 @@ impl<E: RaceEngine> NativeSession<E> {
             .race_frame_control_binary(self.session, self.race, &control)
             .map_err(|err| err.to_string())?;
         let obs = self.decoded(decode_race_reply(&reply))?;
+        if let Some(queue) = &mut self.entrants {
+            queue.restart();
+        }
         self.log_control(&control, reply)?;
         Ok(Delivery {
             stage: DeliveryStage::Velocity,
@@ -832,6 +936,14 @@ fn input_packet(
     }
 }
 
+pub(crate) fn countdown_seconds(phase: u32, step: u32) -> u32 {
+    if phase <= 1 {
+        4u32.saturating_sub(step).min(3)
+    } else {
+        0
+    }
+}
+
 fn decode_race_reply(reply: &[f64]) -> Result<FrameObservation, String> {
     decode_race_reply_with_feedback(reply, &FrameObservation::default())
 }
@@ -918,11 +1030,7 @@ fn decode_race_reply_with_feedback(
     if reset_kart_action {
         wrong_way_since = None;
     }
-    let countdown_seconds = if phase <= 1 {
-        4u32.saturating_sub(countdown_step).clamp(0, 3)
-    } else {
-        0
-    };
+    let countdown_seconds = countdown_seconds(phase, countdown_step);
     let mask = p[6] as u32;
     let booster_sequence = if mask & (1 << 27) != 0 {
         Some(

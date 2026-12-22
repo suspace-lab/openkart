@@ -101,11 +101,12 @@ impl ValidatedRace {
         advance: impl FnOnce(&mut World) -> Result<T, RuntimeError>,
     ) -> Result<T, RuntimeError> {
         self.frame_mut(world)?.require_begun().map_err(error)?;
+        let before = self.frame_mut(world)?.revision();
         let result = advance(world);
         let mut frame = self.frame_mut(world)?;
         match result {
             Ok(value) => {
-                frame.mark_simulated().map_err(error)?;
+                frame.seal_step(before).map_err(error)?;
                 Ok(value)
             }
             Err(err) => {
@@ -264,4 +265,19 @@ pub fn release(world: &mut World, session: u32, race: u32) {
     if let Some(entity) = crate::race_lifecycle::race_entity(world, session, race) {
         world.entity_mut(entity).remove::<Frame>();
     }
+}
+
+/// CPU adapters borrow a single race owner for the full step. Presentation
+/// adapters finish the same transaction after optional view preparation.
+pub(crate) fn rollout<T>(
+    world: &mut World,
+    session: u32,
+    race: u32,
+    advance: impl FnOnce(&mut World) -> Result<T, RuntimeError>,
+) -> Result<T, RuntimeError> {
+    let owner = ValidatedRace::new(world, session, race)?;
+    owner.frame_mut(world)?.admit_next().map_err(error)?;
+    let value = owner.simulate(world, advance)?;
+    owner.frame_mut(world)?.finish_host().map_err(error)?;
+    Ok(value)
 }

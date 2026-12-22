@@ -214,6 +214,70 @@ mod m0_input {
     }
 
     #[test]
+    fn queued_steps_preserve_gaps_and_reject_duplicates_atomically() -> Result<(), &'static str> {
+        let roster = Roster::new(
+            RACE,
+            vec![Entry {
+                participant: DRIVER,
+                vehicle: VehicleId(3),
+                slot: 0,
+            }],
+        )?;
+        let mut queue = InputQueue::new(
+            roster,
+            Policy {
+                ahead: 5,
+                hold_steps: 1,
+            },
+        );
+        let press = [InputEdge {
+            action: action::FORWARD,
+            down: true,
+        }];
+        let drive = |step, seq, edges: &[InputEdge]| {
+            StepInput::from_edges(RACE, DRIVER, step, seq, Action::from_mask(1), edges)
+        };
+
+        queue.submit(drive(0, 1, &press)?)?;
+        queue.submit(drive(2, 2, &[])?)?;
+        for step in [1, 2] {
+            assert_eq!(
+                queue.submit(drive(step, 3, &[])?),
+                Err("Duplicate or stale input step")
+            );
+        }
+        // The first gap holds the button. The longer gap requires a new press.
+        assert!(queue.submit(drive(5, 3, &[])?).is_err());
+        let next = drive(5, 3, &press)?;
+        assert_eq!(
+            queue.submit_batch(&[next.clone(), next.clone()]),
+            Err("Duplicate participant in batch")
+        );
+        queue.submit(next)?;
+        for (step, decision) in [
+            Decision::Received(1),
+            Decision::Hold,
+            Decision::Received(2),
+            Decision::Hold,
+            Decision::Release,
+            Decision::Received(3),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let batch = queue.freeze()?;
+            assert_eq!(batch[0].step, step as u64);
+            assert_eq!(batch[0].decision, decision);
+            assert_eq!(batch[0].held, u8::from(decision != Decision::Release));
+        }
+        assert_eq!(
+            queue.submit(drive(5, 4, &press)?),
+            Err("Input outside step window")
+        );
+        Ok(())
+    }
+
+    #[test]
     fn reject_wrong_identity_sequence_window_and_words() {
         let first = Entry {
             participant: DRIVER,

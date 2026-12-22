@@ -29,17 +29,74 @@ and interfaces for external programs.
 
 M0–M7 document existing implementations and experiments. The following stages are ordered by dependency. Record the commands, revision, environment and results for each stage and run the [compatibility checks](p00-checks.md).
 
-| Stage | Gap | Acceptance criteria |
+| Stage | Starting gap | Acceptance criteria |
 | --- | --- | --- |
 | R0 Input and settlement | Extended clients and fault tests resend differently. A host timeout can bypass settlement. | Share four steps of input history between the sender and fault tests. Drop the first tap packet. A redundant copy arriving before its step triggers exactly one cast despite duplicates, reordering and stale packets. Cover 50/100/200 ms RTT × 0/5% loss. The authority marks all DNF if nobody finishes in time and preserves the full finish window for a late winner. Retries and WAL reopen yield one receipt. |
-| R1 Shared progression | Solo and grid commits use separate paths. | Run ordinary solo races as one-entry worlds. Compare countdown, taps, resets, gates, finishes and delivery retries step by step across desktop, headless and training through one commit path. Preserve existing calls and record formats. |
+| R1 Shared progression | Solo and grid sessions started with separate lifecycles. | Extend the existing solo lifecycle to support 1–8 drivers in one world with shared course, physics, rules and settlement. Offline solo has one local player and requires no network. Compare countdown, taps, resets, gates, finishes and delivery retries step by step across desktop, headless and training through one commit path. Preserve existing calls and record formats. |
 | R2 Authority replay | In-memory logs and settlement WAL cannot independently reconstruct a race. | Export a versioned manifest, seeds, effective inputs and missing-input decisions. Replay eight cars with contacts, items, teams and disconnects in a fresh process. Compare events, ranks and results step by step and reject mismatched resources or altered records. |
-| R3 Desktop multiplayer | Snapshot following and loopback bots leave human response unverified. | Finish a two-machine QUIC race with keyboard or gamepad. Verify cars, camera, HUD, audio and receipts. Cover eight cars, reconnect, spectators and prediction correction with interactions. Repeat the R0 matrix on impaired QUIC links and report input-to-display latency, correction distance, bandwidth and queue depth. |
+| R3 Desktop multiplayer | Snapshot following and loopback bots leave human response unverified. | Enter multiplayer through the native game and reuse its solo 3D scene, camera, HUD, audio and post-race flow. Finish a two-machine QUIC race with keyboard or gamepad. Verify cars, camera, HUD, audio and receipts. Cover eight cars, reconnect, spectators and prediction correction with interactions. Repeat the R0 matrix on impaired QUIC links and report input-to-display latency, correction distance, bandwidth and queue depth. |
 | R4 Continuous validation | Default tests skip key regressions and target capacity is unknown. | Run synthetic fixtures in default CI and real assets in an isolated job covering recording, eight cars, faults and recovery. Report skips. Run 100 races and scale concurrent rooms per the [capacity plan](multiplayer.md). Verify eight-car physics P99 < 8 ms and set a node limit from missed deadlines and memory budgets. |
 
-**R0 passed local regression checks.** See [commands and coverage](../crates/direct/README.md#r0-回归检查). R1–R4 remain planned.
+### R1 acceptance scenarios for a single race lifecycle
+
+Extend the native solo lifecycle across all modes. Specify control or trajectory source, collision, item use, timing and ranking eligibility per actor. Networking supplies remote inputs and synchronization independently of the number of actors.
+
+| Scenario | Acceptance |
+| --- | --- |
+| Offline time trial | One local player starts and finishes without a network service. |
+| Time trial with ghost | Add a recorded trajectory to the same scene and race clock. Synchronize resets and restarts. Show its reference time without collisions, items or official ranking. Toggling the ghost preserves the player's per-step physics and result for identical inputs and starting positions. Check reserved replay slots separately. |
+| Story | Scripts configure players, AI or scripted actors, triggers and objectives. Reuse progression and settlement entry points. Match existing success, failure, retry and save behavior. |
+| Local and network competition | Add local, AI or remote drivers through the same entry point. Compare interactions, ranks and results step by step for identical rules and accepted inputs. |
+
+### Current progress
+
+- **R0** shares four-step input history and routes first-finish timeouts through authority settlement and receipt retries.
+- **R1** uses the native `RaceField` for ordinary driving, scripted missions, training and room authority. A replay follows the race clock. The starting grid still reserves recorded slots. Test a [complete solo race](development.md#before-pushing), [mixed rosters, independent resets and story restarts](development.md#race-regressions), and delivery retries whenever this path changes.
+- **R2** exports `race.okr` in direct rooms. Fresh processes verified two- and eight-car recordings and rejected mismatched resources, truncation and changed digests. See [recording details](../crates/direct/README.md#recording-and-replay).
+- **R3** uses the native window for local drivers (`--local-player`), QUIC drivers and spectators ([`--connect`](../crates/direct/README.md)). Test local driving and final ranks in the window. Use the separate SDL client for diagnostics. **Human racing on two machines remains unverified.** Loopback measurements do not establish audio fidelity or capacity with eight native windows.
+- **R4** runs synthetic checks in default CI. The 100-race cleanup test passed with an eight-car physics P99 of 0.178 ms. Across 12 release trials on Linux, the minima were 2 static and 2 dynamic rooms. **Plan for 2 eight-driver rooms on this loopback host.** A full two-driver race missed its work budget. A separate check passed both full races. See [pre-release regression checks](multiplayer.md#pre-release-regression-checks).
 
 Open content formats and independently authored tracks are deferred to a separate project.
+
+## R5 Overload protection and stability tests
+
+**Planned for the next stage. Acceptance is pending.** Each room runs independently
+on a fixed 16 ms clock. Rooms shorten the wait after a slow step. Send queues
+are bounded. Some clients support prediction and correction. R4 measures normal
+capacity. R5 will test whether a stalled room can recover while other races continue.
+
+Keep overload handling in room scheduling and message delivery. Preserve every
+input decision, physics step, collision, timing rule, item effect and settlement
+in the shared race lifecycle. Never skip steps, increase the step duration or
+switch to simplified race rules.
+
+| Planned protection | Acceptance |
+| --- | --- |
+| Bounded catch-up and display recovery | Cap consecutive catch-up steps, yield at the cap and retain pending steps. Use prediction or interpolation for display and reconcile with authority on recovery. Predictions cannot commit events or results. |
+| Load shedding and admission control | Reduce optional telemetry and coalesce replaceable display updates when behind. Preserve reliable events, recordings and receipts. Reject new rooms above the node load limit. Reopen only after sustained recovery below the lower threshold. Existing rooms and reconnects remain available. |
+| Isolation and circuit breaking | If progress stops beyond the recovery deadline, isolate only the stalled room, notify clients and release resources. A host stall cannot count as a driver disconnect or retirement. An aborted race cannot create a result. Retrying a committed settlement returns its single receipt. |
+
+### R5 acceptance scenarios
+
+The following targets are proposed. Use R4 defaults with two eight-driver rooms
+on each course type, static and dynamic. Run a fault-free control first, then
+inject faults in one room while the other continues racing.
+
+- **Brief stalls.** Pause for 50, 100 and 500 ms in three independent trials per
+  duration. Within 1 second of resuming, reduce lag to at most one step and
+  stay within that bound for 60 consecutive steps. Reject unexpected disconnects
+  or duplicate events. Replay the same accepted inputs and missing input decisions
+  in a fresh process and compare states, events, ranks and results step by step.
+- **Sustained overload.** Force each step to take at least 20 ms for 30 seconds.
+  Verify the catch-up cap, load shedding, rejection of new rooms and reopening.
+  Separately stop all progress in one room to trigger the circuit breaker.
+  Fix and record thresholds, queue limits and recovery deadlines before testing.
+  Exceeding limits, repeated toggling or leaked resources fails the test.
+- **Isolation and regression.** Keep the healthy room within R4 budgets throughout.
+  At most 0.1% of steps may exceed 16 ms of work and at most 1% may finish late.
+  Peak process RSS must stay within 1 GiB. Report maximum backlog, recovery time,
+  peak queue depth and deadline misses per room. Report injected samples separately.
+  Repeat the full R4 capacity and result checks after removing faults.
 
 ## Compatibility
 

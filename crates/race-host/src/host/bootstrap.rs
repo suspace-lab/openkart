@@ -1539,6 +1539,23 @@ pub(crate) struct TrainingPreparation {
 }
 
 impl TrainingPreparation {
+    pub(crate) fn course_lines(&self) -> Option<Vec<Vec<[f64; 3]>>> {
+        Some(
+            self.summary.get()?["route"]["sections"]
+                .as_array()?
+                .iter()
+                .map(|s| {
+                    s["frames"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(|f| vec3(&f["position"]))
+                        .collect()
+                })
+                .collect(),
+        )
+    }
+
     #[cfg(test)]
     pub(crate) fn map_fixture(&mut self) -> &mut Vec<Value> {
         self.features.get_mut().unwrap()["mapItemDescriptors"]

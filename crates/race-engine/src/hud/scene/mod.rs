@@ -58,6 +58,7 @@ pub struct Config {
 fn one() -> usize {
     1
 }
+type MarkerBody = ([f64; 3], [[f64; 3]; 3]);
 struct Group {
     config: Config,
     projections: Vec<[f64; 16]>,
@@ -70,7 +71,7 @@ struct Group {
     snapshot: Vec<f64>,
     marker_handles: Vec<u32>,
     marker_tints: Vec<f64>,
-    marker_local_pose: Option<([f64; 3], [[f64; 3]; 3])>,
+    marker_poses: Vec<Option<MarkerBody>>,
     ht: Option<ht_boost::Binding>,
     flag_input: Option<flag_minimap::Input>,
     last_team_full: Option<u32>,
@@ -258,7 +259,7 @@ pub fn create(world: &mut World, session: u32, json: &str) -> Result<u32, Runtim
         Group {
             marker_handles,
             marker_tints: vec![-1.; c.participants],
-            marker_local_pose: None,
+            marker_poses: vec![None; c.participants],
             config: c,
             projections,
             session,
@@ -441,13 +442,31 @@ pub fn markers(
     handles: &[u32],
     tints: &[f64],
 ) -> Result<(), RuntimeError> {
+    driver_markers(world, id, handles, tints, &[])
+}
+
+/// Keep the original replay handles and local marker ABI. Display-only
+/// drivers supply typed poses after those handles in the same admitted HUD.
+pub(crate) fn driver_markers(
+    world: &mut World,
+    id: u32,
+    handles: &[u32],
+    tints: &[f64],
+    drivers: &[openkart_race_hud::scene::MarkerPose],
+) -> Result<(), RuntimeError> {
     validate(world, id)?;
     let mut groups = world.resource_mut::<Groups>();
     let group = groups.0.get_mut(&id).unwrap();
     let tint_count = handles.len() * 2;
     if group.config.kind != "minimap"
         || handles.is_empty()
-        || handles.len() > group.config.participants
+        || handles.len() + drivers.len() > group.config.participants
+        || drivers.iter().any(|d| {
+            [d.position, d.right, d.forward, d.up]
+                .iter()
+                .flatten()
+                .any(|v| !v.is_finite())
+        })
         || (tints.len() != tint_count && tints.len() != tint_count + 12)
         || tints[..tint_count]
             .chunks_exact(2)
@@ -459,10 +478,16 @@ pub fn markers(
     }
     // The optional local pose is a selected display sample, never a Driver
     // write. Keep the established world-to-client basis and f32 order here.
+    let body = |pos, right, forward, up| {
+        (
+            a::client(pos),
+            [a::client(right), a::client(forward).map(neg), a::client(up)],
+        )
+    };
     let selected = if tints.len() > tint_count {
         let v = &tints[tint_count..];
-        let client = |at| a::client(v[at..at + 3].try_into().unwrap());
-        Some((client(0), [client(3), client(6).map(neg), client(9)]))
+        let xyz = |at| v[at..at + 3].try_into().unwrap();
+        Some(body(xyz(0), xyz(3), xyz(6), xyz(9)))
     } else {
         None
     };
@@ -472,7 +497,12 @@ pub fn markers(
     group.marker_handles.fill(u32::MAX);
     group.marker_tints.fill(-1.);
     group.marker_handles[..handles.len()].copy_from_slice(handles);
-    group.marker_local_pose = selected;
+    group.marker_poses.fill(None);
+    group.marker_poses[0] = selected;
+    for (i, d) in drivers.iter().enumerate() {
+        let slot = i + handles.len();
+        group.marker_poses[slot] = Some(body(d.position, d.right, d.forward, d.up));
+    }
     for (target, row) in group
         .marker_tints
         .iter_mut()
@@ -491,7 +521,7 @@ fn minimap(world: &mut World, g: &mut Group, time: u32) -> Result<[f64; 53], Run
     if g.config.flag.is_some() {
         return flag_minimap::prepare(world, g, time);
     }
-    let (position, columns) = match g.marker_local_pose {
+    let (position, columns) = match g.marker_poses[0] {
         Some(pose) => pose,
         None => marker_body(world, g.session, g.marker_handles[0])?
             .ok_or_else(|| error("HUD local marker pose unavailable"))?,
@@ -521,6 +551,8 @@ fn minimap(world: &mut World, g: &mut Group, time: u32) -> Result<[f64; 53], Run
         for i in 0..g.config.participants {
             let pose = if i == 0 {
                 Some((position, columns))
+            } else if let Some(pose) = g.marker_poses[i] {
+                Some(pose)
             } else {
                 marker_body(world, g.session, g.marker_handles[i])?
             };
@@ -535,9 +567,7 @@ fn minimap(world: &mut World, g: &mut Group, time: u32) -> Result<[f64; 53], Run
         for (i, (matrix, tint)) in markers.into_iter().enumerate() {
             let marker = &mut model.instance.hud_markers[i];
             marker.visible = matrix.is_some();
-            if let Some(matrix) = matrix {
-                marker.matrix = matrix;
-            }
+            marker.matrix = matrix.unwrap_or_default();
             marker.tint = if tint < 0. {
                 None
             } else {
@@ -1109,7 +1139,7 @@ mod rewind_tests {
             .collect();
         let config: Config = serde_json::from_value(serde_json::json!({
             "kind":"minimap","views":views,"cameras":[],
-            "projection":[512.,256.,6.,7.,2.],"marker":0,"other":1
+            "projection":[512.,256.,6.,7.,2.],"marker":0,"other":1,"participants":2
         }))
         .unwrap();
         let id = views[0];
@@ -1126,9 +1156,9 @@ mod rewind_tests {
                 has_frame: false,
                 smoothing: None,
                 snapshot: vec![],
-                marker_handles: vec![0],
-                marker_tints: vec![-1.],
-                marker_local_pose: None,
+                marker_handles: vec![0, u32::MAX],
+                marker_tints: vec![-1.; 2],
+                marker_poses: vec![None; 2],
                 ht: None,
                 flag_input: None,
                 last_team_full: None,
@@ -1160,10 +1190,17 @@ mod rewind_tests {
         ];
         command(&mut world, id, 3, 0., 0.).unwrap();
         assert!(draws(&world, id, 0, Some(session)).unwrap().is_empty());
-        markers(&mut world, id, &[0], &selected).unwrap();
+        let peer = openkart_race_hud::scene::MarkerPose {
+            position: [30., 4., 30.],
+            right: [1., 0., 0.],
+            forward: [0., 0., 1.],
+            up: [0., 1., 0.],
+        };
+        assert!(driver_markers(&mut world, id, &[0], &selected, &[peer, peer]).is_err());
+        driver_markers(&mut world, id, &[0], &selected, &[peer]).unwrap();
         command(&mut world, id, 0, 1000., 0.).unwrap();
         let historical = state(&world, id).unwrap();
-        assert_eq!(historical.len(), 69);
+        assert_eq!(historical.len(), 69 + 18);
         assert_eq!(&historical[12..15], &[270., 91., f(0.2)]);
         assert_ne!(
             &historical[12..15],
@@ -1182,6 +1219,12 @@ mod rewind_tests {
         assert_eq!(marker.matrix.as_slice(), &historical[..16]);
         assert_eq!(marker.tint, Some(0x123456));
         assert!(marker.visible);
+        let other = &world_scene::get_model(&world, views[1])
+            .unwrap()
+            .instance
+            .hud_markers[1];
+        assert!(other.visible);
+        assert_ne!(other.matrix[12], marker.matrix[12]);
         command(&mut world, id, 0, 1000., 0.).unwrap();
         assert_eq!(
             state(&world, id).unwrap(),

@@ -70,6 +70,7 @@ pub fn command(
     }
     preparation::run(world, view, |m, scenes| {
         if op == 0 {
+            m.instance.projection = None;
             m.instance.race_camera_frame.clear();
             m.instance.follow.reset();
             m.instance.race_camera.reset();

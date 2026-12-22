@@ -98,6 +98,13 @@ pub struct Channels {
     input_v1: Option<usize>,
 }
 impl Channels {
+    pub(super) fn accepts_local_driver(&self) -> bool {
+        self.host == Host::Desktop
+            && self.input_v1.is_none()
+            && !self.showroom
+            && self.replay.is_none()
+    }
+
     pub(super) fn topics(&self) -> Result<session::Topics, &'static str> {
         let mut t = session::Topics::default();
         for (i, extra) in self.events_extra.iter().enumerate() {

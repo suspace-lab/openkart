@@ -6,6 +6,7 @@ pub use machine::run_cli;
 mod params;
 mod profile;
 mod profile_use;
+mod room;
 mod search;
 mod session;
 mod skills;
@@ -68,7 +69,7 @@ pub enum Command {
     Run(RunArgs),
     /// Validate a race without writing records.
     #[command(after_help=include_str!("../help/machine.zh-CN.md"))]
-    #[command(mut_arg("vsync",|a|a.hide(true)),mut_arg("screenshot",|a|a.hide(true)),mut_arg("ticks",|a|a.hide(true)),mut_arg("headless",|a|a.hide(true)),mut_arg("plan",|a|a.hide(true)))]
+    #[command(mut_args(RunArgs::preflight_help))]
     Check {
         #[arg(long)]
         explain: bool,
@@ -82,7 +83,7 @@ pub enum Command {
         command: machine::race::PlayerShare,
     },
     /// Run a race with events, GPU preview or explicit desktop control.
-    #[command(after_help=include_str!("../help/session.zh-CN.md"), mut_arg("screenshot", |a| a.hide(true)),mut_arg("plan",|a|a.hide(true)))]
+    #[command(after_help = include_str!("../help/session.zh-CN.md"), mut_args(RunArgs::session_help))]
     Session {
         /// Decimal inherited write descriptor (Unix) or pipe handle (Windows).
         #[arg(long, value_name = "PIPE", required_unless_present_any = ["preview_v1", "replay"])]
@@ -178,6 +179,28 @@ pub enum Vsync {
 
 #[derive(Debug, Default, PartialEq, Args)]
 pub struct RunArgs {
+    /// Join a direct room in the native window. The invitation fixes the starting slot.
+    #[arg(
+        long, value_name = "HOST:PORT", requires_all = ["invite", "pin", "track"],
+        conflicts_with_all = [
+            "local_player", "story", "plan", "share", "headless", "screenshot",
+            "kart", "character", "profile", "race_equipment", "speed", "era", "laps",
+            "mode", "ghost", "record", "records", "records_dir", "region", "p872_stock"
+        ]
+    )]
+    pub connect: Option<String>,
+    /// Writable driver or spectator invitation. Keep this file private.
+    #[arg(long, value_name = "FILE", requires = "connect")]
+    pub invite: Option<PathBuf>,
+    /// Server certificate fingerprint verified out of band.
+    #[arg(long, value_name = "HEX", requires = "connect")]
+    pub pin: Option<String>,
+    /// Use the same rules file as the room.
+    #[arg(long, value_name = "FILE", requires = "connect")]
+    pub rules: Option<PathBuf>,
+    /// Add a second local driver on the numeric keypad (8/5/4/6, 7 drift, 9 boost, 0 reset).
+    #[arg(long,conflicts_with_all=["story","headless","plan","share"])]
+    pub local_player: bool,
     /// Local story chapter list, chapter steps or a specific mission.
     #[arg(long,value_name="play|audit|list|CHAPTER|CHAPTER:STEP[:LEVEL]", conflicts_with_all=["plan","share","track","laps","mode","ghost","record"])]
     pub story: Option<String>,
@@ -435,6 +458,31 @@ pub struct ConfigInitArgs {
     pub antialiasing: Option<String>,
 }
 
+impl RunArgs {
+    fn session_help(arg: clap::Arg) -> clap::Arg {
+        match arg.get_id().as_str() {
+            "plan" | "screenshot" | "connect" | "invite" | "pin" | "rules" => arg.hide(true),
+            _ => arg,
+        }
+    }
+
+    fn preflight_help(arg: clap::Arg) -> clap::Arg {
+        match arg.get_id().as_str() {
+            "vsync" | "ticks" | "headless" | "local_player" => arg.hide(true),
+            _ => Self::session_help(arg),
+        }
+    }
+
+    fn has_execution_options(&self) -> bool {
+        self.headless
+            || self.ticks.is_some()
+            || self.vsync.is_some()
+            || self.screenshot.is_some()
+            || self.local_player
+            || self.connect.is_some()
+    }
+}
+
 impl Cli {
     // Root shorthand has no defaults other than absence and false. Check before
     // dispatch, including when the library is called without the CLI binary.
@@ -448,10 +496,16 @@ impl Cli {
             Some(Command::Check { args, .. }) if args.vsync.is_some() => {
                 return Err("--vsync requires a desktop window")
             }
-            Some(Command::Check { args, .. })
-                if args.headless || args.ticks.is_some() || args.screenshot.is_some() =>
-            {
+            Some(Command::Check { args, .. }) if args.has_execution_options() => {
                 return Err("check cannot use execution options")
+            }
+            Some(Command::Session { args, .. }) if args.connect.is_some() => {
+                return Err("--connect requires run")
+            }
+            Some(Command::Session { args, channels, .. })
+                if args.local_player && !channels.accepts_local_driver() =>
+            {
+                return Err("--local-player requires a live desktop race with keyboard input")
             }
             Some(Command::Session { args, .. }) if args.screenshot.is_some() => {
                 return Err("session cannot use --screenshot")
@@ -758,6 +812,20 @@ fn launch_race(
     preflight: Option<Preflight>,
 ) -> Result<Option<session::Receipt>, String> {
     let check = preflight.is_some();
+    if args.connect.is_some() {
+        #[cfg(feature = "capture-fixtures")]
+        if args.fixture_capture.is_some() {
+            return Err("Invitations cannot use capture fixtures".into());
+        }
+        if check
+            || outputs.remote.is_some()
+            || outputs.hosted.is_some()
+            || outputs.observer.is_some()
+        {
+            return Err("Direct invitations require a native run window".into());
+        }
+        room::configure(&mut args);
+    }
     if args.record.is_some() && check {
         return Err("--record requires a live race".into());
     }
@@ -969,7 +1037,23 @@ fn launch_race(
                 race.enable_capture_fixture();
             }
             race.record_to(args.record.clone());
-            if args.story.is_none() {
+            if args.local_player {
+                use openkart_runtime::KeyCode::*;
+                race.add_local_driver(openkart_runtime::ControlBindings {
+                    accelerate: [Numpad8].into(),
+                    brake: [Numpad5].into(),
+                    left: [Numpad4].into(),
+                    right: [Numpad6].into(),
+                    drift: [Numpad7].into(),
+                    boost: [Numpad9].into(),
+                    instant: [Numpad1].into(),
+                    reorder: [Numpad3].into(),
+                    reset: [Numpad0].into(),
+                })?;
+            }
+            if args.connect.is_some() {
+                room::attach(&mut race, &args, &client, &share.track)?;
+            } else if args.story.is_none() {
                 race.set_share_command(share.command()?);
             }
             Ok(race)
@@ -1475,6 +1559,70 @@ mod tests {
         assert!(execute(parse(&["openkart", "check", "--vsync", "off"]))
             .unwrap_err()
             .contains("--vsync"));
+    }
+
+    #[test]
+    fn race_roster_options_require_a_compatible_desktop_run() {
+        let room = [
+            "openkart",
+            "run",
+            "--track",
+            "track",
+            "--connect",
+            "127.0.0.1:4555",
+            "--invite",
+            "seat.json",
+            "--pin",
+            "abcd",
+        ];
+        assert!(parse(&room).validate().is_ok());
+        assert!(Cli::try_parse_from(&room[..8]).is_err());
+        for incompatible in ["--headless", "--local-player"] {
+            assert!(Cli::try_parse_from(room.into_iter().chain([incompatible])).is_err());
+        }
+        assert!(Cli::try_parse_from(room.into_iter().chain(["--record", "race.ksv"])).is_err());
+        assert!(parse(&["openkart", "run", "--local-player"])
+            .validate()
+            .is_ok());
+        assert!(parse(&["openkart", "check", "--local-player"])
+            .validate()
+            .is_err());
+    }
+
+    #[test]
+    fn room_options_are_rejected_before_preflight_or_opening_session_channels() {
+        let invitation = [
+            "--track",
+            "track",
+            "--connect",
+            "127.0.0.1:4555",
+            "--invite",
+            "seat.json",
+            "--pin",
+            "abcd",
+        ];
+        let preview = ["openkart", "session", "--preview-v1", "endpoint"];
+        let share = ["openkart", "share", "make"];
+        for options in [&invitation[..], &["--local-player"]] {
+            let cli = Cli::try_parse_from(share.iter().chain(options)).unwrap();
+            assert_eq!(
+                execute(cli).unwrap_err(),
+                "share make accepts only race options"
+            );
+        }
+        let session = Cli::try_parse_from(preview.into_iter().chain(invitation)).unwrap();
+        assert_eq!(session.validate(), Err("--connect requires run"));
+
+        let keyboard = ["openkart", "session", "--events-v1", "3", "--local-player"];
+        assert!(parse(&keyboard).validate().is_ok());
+        for options in [
+            &["--control-v1", "4", "--input-v1", "5"][..],
+            &["--host", "hosted"],
+            &["--client", "Data", "--replay", "race.ksv"],
+        ] {
+            let cli = Cli::try_parse_from(keyboard.iter().chain(options)).unwrap();
+            assert!(cli.validate().is_err());
+        }
     }
 
     #[test]

@@ -3,6 +3,8 @@ use super::*;
 use std::sync::Arc;
 #[derive(Clone)]
 struct Checkpoint {
+    #[cfg(not(target_arch = "wasm32"))]
+    progress: closed::grid::FieldProgress,
     core: Arc<core::PracticeCheckpoint>,
     state: [f64; STATE],
     origin: Option<f64>,
@@ -226,6 +228,8 @@ pub fn command(
             }
             driver.actor
         };
+        #[cfg(not(target_arch = "wasm32"))]
+        let progress = closed::grid::FieldProgress::capture(world, entity)?;
         let checkpoint = core::capture_practice(world, actor).map_err(error)?;
         let value = {
             let life = world
@@ -242,6 +246,8 @@ pub fn command(
                 .transpose()
                 .map_err(error)?;
             Checkpoint {
+                #[cfg(not(target_arch = "wasm32"))]
+                progress,
                 core: Arc::new(checkpoint),
                 state: life.clock.state,
                 origin: life.clock.origin,
@@ -275,6 +281,8 @@ pub fn command(
         let mut clock = Clock::new(None, false);
         clock.command(8, &restored).map_err(error)?;
         core::restore_practice(world, &snapshot.core).map_err(error)?;
+        #[cfg(not(target_arch = "wasm32"))]
+        snapshot.progress.restore(world, entity);
         let mut life = world
             .get_mut::<Lifecycle>(entity)
             .ok_or_else(|| error("Stale practice race"))?;
@@ -308,6 +316,9 @@ pub fn command(
 /// Unlike a user-controlled practice rewind, a training branch restores
 /// device state and the exact clock, including a partial countdown.
 pub struct RolloutCheckpoint {
+    #[cfg(not(target_arch = "wasm32"))]
+    progress: closed::grid::FieldProgress,
+    frame: crate::engine_frame::Frame,
     owner: Entity,
     core: core::PracticeCheckpoint,
     driving: DrivingState,
@@ -351,6 +362,12 @@ impl RolloutCheckpoint {
         let driving = DrivingState::capture(life)?;
         Ok(Self {
             owner,
+            #[cfg(not(target_arch = "wasm32"))]
+            progress: closed::grid::FieldProgress::capture(world, owner)?,
+            frame: world
+                .get::<crate::engine_frame::Frame>(owner)
+                .ok_or("Missing frame")?
+                .clone(),
             core: core::capture_practice(world, driving.driver.actor)?,
             driving,
         })
@@ -373,6 +390,12 @@ impl RolloutCheckpoint {
         }
         // Also validates world identity and all configuration generations.
         core::restore_practice(world, &self.core)?;
+        #[cfg(not(target_arch = "wasm32"))]
+        self.progress.restore(world, self.owner);
+        world
+            .get_mut::<crate::engine_frame::Frame>(self.owner)
+            .unwrap()
+            .clone_from(&self.frame);
         let mut life = world.get_mut::<Lifecycle>(self.owner).unwrap();
         self.driving.restore(&mut life);
         Ok(())

@@ -3,6 +3,8 @@ use crate::{action, InputEdge, RolloutFrame, RolloutSession};
 use serde::Serialize;
 
 #[cfg(feature = "desktop")]
+pub mod feed;
+#[cfg(feature = "desktop")]
 pub(crate) mod live;
 mod observe;
 #[cfg(feature = "desktop")]
@@ -28,6 +30,14 @@ pub const SCHEMA: &str = "openkart.drive/1";
 
 pub const DISTANCES: [f64; 4] = [10., 25., 50., 100.];
 pub const WIDTH: usize = 32 + 4 * DISTANCES.len();
+
+/// Public room data for the camera driver, in the authority's scoring order.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FieldStatus {
+    pub item: Option<crate::items::Item>,
+    pub team: Option<u8>,
+    pub scores: Vec<crate::TeamScore>,
+}
 
 /// Held buttons. Changes become edges on the first tick of a repeat.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

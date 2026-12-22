@@ -239,11 +239,18 @@ impl VehiclePreparation<'_, '_> {
             .preparation_domains(),
         );
         let physics = if vehicles.iter().any(|v| v.pose == 0) {
-            Some(self.physics.sample(false).map_err(error)?)
+            Some(match instance.projection.as_mut() {
+                Some(sample) => sample.driving_fx(),
+                None => self.physics.sample(false).map_err(error)?,
+            })
         } else {
             None
         };
-        let driving_active = !instance.race_enabled || self.drivers.driving_effects_active(session);
+        let driving_active = !instance.race_enabled
+            || instance.projection.as_ref().map_or_else(
+                || self.drivers.driving_effects_active(session),
+                |sample| sample.primary.phase == 2,
+            );
         let mut driving_outputs = vec![];
         let mut lamp_outputs = vec![];
         let mut tail_outputs = vec![];

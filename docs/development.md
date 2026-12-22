@@ -2,8 +2,8 @@
 
 This guide covers building OpenKart from source, running the workspace test
 suite, passing the source cleanliness gate, and understanding the three-platform
-CI and release workflows. OpenKart is a pure-Rust workspace with Bevy 0.17.3 and
-wgpu 26.0.1 as its rendering stack.
+CI and release workflows. OpenKart uses a Rust workspace with Bevy 0.17.3 and wgpu 26.0.1.
+The bundled compression code and Linux server allocator require a C compiler.
 
 ## Prerequisites
 
@@ -19,7 +19,7 @@ and dependencies in `Cargo.toml` and `Cargo.lock`). Platform build requirements:
 
 ```sh
 sudo apt-get update
-sudo apt-get install -y pkg-config libasound2-dev libx11-dev libxkbcommon-dev libxkbcommon-x11-dev
+sudo apt-get install -y build-essential pkg-config libasound2-dev libx11-dev libxkbcommon-dev libxkbcommon-x11-dev
 ```
 
 ## Build from source
@@ -108,6 +108,78 @@ cargo test -p openkart-race-host --features desktop --lib equipment_trigger_hand
 Set only the pack variables for the scans you want to run. Sweep reports are
 written to the system temporary directory by default and can be redirected
 with the report environment variables documented in the scan guides.
+
+## Before pushing
+
+1. Give each race rule one owner. Add a participant, control source or
+   objective to the existing race lifecycle. Keep rendering and transport
+   free of independent scoring, timers and physics. Test solo behavior
+   before and after changes to shared code.
+2. Use English for identifiers, production comments and developer references.
+   Explain invariants and exceptional behavior. Keep translated player text
+   in the existing localization resources. Update paired English and
+   Simplified Chinese pages together. Document defaults, incompatible flags,
+   output changes, migration steps and a runnable example.
+3. Verify behavior against a reference for the same version and scenario.
+   Record missing coverage explicitly. Keep private evidence, capture files,
+   credentials, local paths and debugging output outside this repository.
+   A regression comparison establishes compatibility with a revision only.
+4. Review the entire diff, including untracked files. Check formatting, run
+   the affected suites and [compatibility checks](p00-checks.md), then check
+   links, examples and the help text of the binary being shipped. Report
+   skipped or unverified scenarios separately. Before a push, check the
+   staged files, commit identities, remote and destination branch.
+
+The solo comparison runs one headless lap in the CN region. Choose a course
+the test driver can finish using throttle and steering. Supply exact selectors
+for a local pack and a trusted baseline revision. The script builds both
+revisions in separate `base` and `current` directories under `target/solo-build`
+(or `CARGO_TARGET_DIR`), compares native inputs and observations through
+results, and checks training positions, velocities and phases at each step.
+To compare several courses in one build, append their IDs after the baseline
+revision. The documentation check requires Python 3.11 or later.
+
+```sh
+PACK=/path/to/Data TRACK=YOUR_TRACK KART=YOUR_KART RIDER=YOUR_CHARACTER \
+  bash tools/compat/compare-solo.sh BASELINE_REVISION
+git diff --check
+python3 tools/check-docs.py target/debug/openkart
+python3 tools/audit-cleanliness.py --strict
+```
+
+Run `rustfmt --edition 2021 --config skip_children=true --check` with the
+changed Rust paths. Review pre-existing differences separately and keep
+formatting unrelated to the change out of the patch. For new Python tools
+use Ruff with Python 3.11, sorted imports and a line length of 100.
+
+### Race regressions
+
+Use an isolated records directory. The story tests and field tests use
+different environment variables for the same local data directory.
+
+```sh
+export OPENKART_GHOST_DIR="$(mktemp -d)"
+export OPENKART_TEST_P3563_DATA=/path/to/Data
+export OPENKART_P3563_DATA="$OPENKART_TEST_P3563_DATA"
+cargo test --locked -p openkart-race-engine --features desktop --lib -- projected_ selected_minimap_pose roster
+cargo test --locked -p openkart-race-host --features desktop --lib -- projected_ session::feed::
+cargo test --locked -p openkart-race-host --features desktop --lib -- \
+  local_keyboard_and_pause_share_the_field story_p3563_ --ignored --test-threads=1
+```
+
+The story probes supply scripted observations. Check actual steering and
+audio separately. For room changes, run the [isolated room suite](../tools/verify-direct.sh)
+on Linux with Python 3.11+, `pygame-ce==2.5.6` and NumPy for the SDL pixel checks.
+Use an idle host when measuring deadlines and capacity. Run
+`bash tools/verify-direct.sh --capacity` to isolate the [room capacity tests](../crates/direct/README.md#room-capacity-on-linux).
+Run both courses three times with the default host settings. Report the
+lowest qualifying tier for each course, peak RSS and worst room counts.
+Keep tuned results separate. For full races use `--check-deadlines` with
+the release process tests to enforce the same deadline budget.
+In the [native window](../crates/direct/README.md#quick-start), check seat order,
+camera, map markers, focus loss and resets. Compare the final ranks, DNF
+entries and team scores with the server and replay. Record two-machine
+human tests separately from local automation.
 
 ## Source cleanliness gate
 
@@ -199,6 +271,8 @@ The `build` job:
 3. Packages the CLI, native preview receiver, guides, examples, licenses
    and notices. Each archive includes the C header, Python bindings and the
    platform's RL library under `target/release` for Python discovery.
+   The [direct race guides](../crates/direct/README.md) ship in the archive.
+   Build `direct-server` and `direct-client` separately from the tagged source.
 
 The `publish` job waits for all build artifacts, downloads them, generates
 `SHA256SUMS.txt` for all archives, and creates the GitHub Release for the tag
@@ -217,7 +291,7 @@ python3 -m unittest tools/test_audit_cleanliness.py
 python3 tools/audit-cleanliness.py --strict
 
 # Linux dependency install (Debian/Ubuntu)
-sudo apt-get install -y pkg-config libasound2-dev libx11-dev libxkbcommon-dev libxkbcommon-x11-dev mesa-vulkan-drivers libvulkan-dev libsdl2-dev xvfb xauth
+sudo apt-get install -y build-essential pkg-config libasound2-dev libx11-dev libxkbcommon-dev libxkbcommon-x11-dev mesa-vulkan-drivers libvulkan-dev libsdl2-dev xvfb xauth
 
 # Cross-target release build example (add the target first)
 rustup target add x86_64-unknown-linux-gnu
@@ -252,8 +326,14 @@ cargo build --release --locked -p openkart-rl-ffi --target x86_64-unknown-linux-
 │   ├── simulation/          fixed-tick kart simulation
 │   ├── rules/               race modes, items, abilities, ghosts
 │   ├── replay/              KSV replay and ghost sampling
-│   ├── renderer/            Bevy/wgpu render graph and asset residency
-│   ├── runtime/             race session, window/input, headless runner
+│   ├── race-core/           frame validation and CPU scene compilation
+│   ├── race-engine/         race world, simulation and rendering
+│   ├── race-host/           sessions, windows, input and audio
+│   ├── renderer/            renderer API and preview example
+│   ├── runtime/             desktop and headless compatibility API
+│   ├── direct/              QUIC rooms, clients, recording and verification
+│   ├── rl/                  headless training environments
+│   ├── rl-ffi/              C and Python training interfaces
 │   └── cli/                 `openkart` binary and config management
 ├── tutorial/                user-facing guides (English + 简体中文)
 ├── docs/                    architecture, CLI reference, development

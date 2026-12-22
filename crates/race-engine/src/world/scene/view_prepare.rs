@@ -58,12 +58,27 @@ fn prepare_kart(
     {
         return Err(error("Invalid resident kart packet"));
     }
-    let native = {
-        let session = get_model(world, view)
-            .ok_or_else(|| error("Stale kart map"))?
-            .session;
-        crate::race_lifecycle::closed::presentation(world, session, simulation_time)
+    let model = get_model(world, view).ok_or_else(|| error("Stale kart map"))?;
+    let session = model.session;
+    let sample = if model.instance.projection.is_some() {
+        get_model_mut(world, view)
+            .unwrap()
+            .instance
+            .projection
+            .as_mut()
+            .map(|p| p.sample())
+    } else {
+        None
     };
+    let mut native = crate::race_lifecycle::closed::presentation(world, session, simulation_time);
+    if let (Some(f), Some(actor)) = (&sample, &mut native) {
+        // A settlement may close the race without a finish-camera action.
+        actor.mode = f.camera_mode;
+        actor.paused = f.phase == 5;
+        if let Some(rider) = f.rider {
+            actor.rider = rider;
+        }
+    }
     if native.is_some() {
         let session = get_model(world, view).unwrap().session;
         let mut placements = crate::race_lifecycle::closed::placements(world, session)?;
@@ -77,14 +92,7 @@ fn prepare_kart(
     let mut owned_packet = [0.; 31];
     owned_packet.copy_from_slice(packet);
     if let Some(p) = &native {
-        owned_packet[3] = (p.mode == 1) as u8 as f64;
-        owned_packet[4] = p.paused as u8 as f64;
-        owned_packet[5] = p.visible as u8 as f64;
-        owned_packet[6] = p.visual_mode;
-        owned_packet[7..10].copy_from_slice(&p.scale);
-        owned_packet[10..13].copy_from_slice(&p.secondary);
-        owned_packet[13] = p.finish as f64;
-        owned_packet[15..31].copy_from_slice(&p.affect);
+        fill_actor_packet(&mut owned_packet, p);
     }
     let packet = &owned_packet;
     if native.is_none() && packet[3] == 0. {
@@ -98,59 +106,15 @@ fn prepare_kart(
     }
     simulation::validate(world, model.session)?;
     // Capture both arrays before the camera and actor updates mutate the world.
-    let (v, flags) = crate::physics_observation::snapshot(world).map_err(error)?;
-    let flags = flags.map(f64::from);
-    if v[..18].iter().any(|v| !v.is_finite()) {
-        return Err(error("Invalid numerical kart pose"));
+    let (mut v, mut flags) = crate::physics_observation::snapshot(world).map_err(error)?;
+    if let Some(f) = &sample {
+        project_observation(&mut v, &mut flags, f);
     }
-    let f = |x: f64| (x as f32) as f64;
+    let flags = flags.map(f64::from);
+    let mut actor = live_actor(&v, &flags, packet)?;
     let r = &v[9..12];
     let fw = &v[12..15];
     let up = &v[15..18];
-    let matrix = [
-        r[0], -r[2], r[1], 0., -fw[0], fw[2], -fw[1], 0., up[0], -up[2], up[1], 0., 0., 0., 0., 1.,
-    ];
-    let mut affect = [0.; 16];
-    affect.copy_from_slice(&packet[15..31]);
-    let m = core::matrix_multiply(matrix, affect);
-    let scale = &packet[7..10];
-    let root = [
-        f(m[0] * scale[0]),
-        f(m[2] * scale[0]),
-        -f(m[1] * scale[0]),
-        0.,
-        f(m[8] * scale[1]),
-        f(m[10] * scale[1]),
-        -f(m[9] * scale[1]),
-        0.,
-        -f(m[4] * scale[2]),
-        -f(m[6] * scale[2]),
-        f(m[5] * scale[2]),
-        0.,
-        v[0],
-        v[1],
-        v[2],
-        1.,
-    ];
-    let mut actor = [0.; 64];
-    actor[..11].copy_from_slice(&crate::race_sample::live_actor_motion(&v, &flags, packet));
-    actor[12..28].copy_from_slice(&root);
-    actor[28..31].copy_from_slice(&v[3..6]);
-    actor[31..35].copy_from_slice(&v[210..214]);
-    actor[35] = v[32 + 24];
-    actor[36] = v[224];
-    actor[37] = 0.;
-    actor[38] = 1.;
-    actor[39] = 1.;
-    actor[40] = 1.;
-    actor[41] = packet[5];
-    actor[42] = v[426];
-    actor[43] = v[424];
-    actor[44] = v[425];
-    actor[46] = 1.;
-    if actor.iter().any(|v| !v.is_finite()) {
-        return Err(error("Invalid numerical actor inputs"));
-    }
     if packet[4] != 0. {
         actor[..12].copy_from_slice(&super::actor(world, view, 0)?.input[..12]);
     }
@@ -166,7 +130,7 @@ fn prepare_kart(
         let camera_key = native.as_ref().map(|p| {
             [
                 time as f64,
-                p.pose_revision as f64,
+                p.rider.pose_revision as f64,
                 p.mode as f64,
                 p.paused as u8 as f64,
                 packet[2],
@@ -322,14 +286,14 @@ fn prepare_kart(
         }
     };
     if let Some(p) = &native {
-        if get_model(world, view).unwrap().instance.race_pose_revision != p.pose_revision {
+        if get_model(world, view).unwrap().instance.race_pose_revision != p.rider.pose_revision {
             actor_mut(world, view, 0)?.reset_flying_follower();
         }
         let model = get_model_mut(world, view).unwrap();
         model.instance.race_enabled = true;
         model.instance.race_paused = p.paused;
         model.instance.race_sampled = false;
-        model.instance.race_pose_revision = p.pose_revision;
+        model.instance.race_pose_revision = p.rider.pose_revision;
         model.instance.race_head_effect = packet[14] != 0.;
     }
     if let Err(error) = actor_prepare(world, view, time as f64, &projection, &actor, &packet[..2]) {
@@ -338,7 +302,7 @@ fn prepare_kart(
         }
         return Err(error);
     }
-    if native.is_some() && packet[4] == 0. {
+    if native.is_some() && sample.is_none() && packet[4] == 0. {
         if let Some(slot) = super::actor(world, view, 0)?.kart_animation_slot() {
             core::buffer_in_world(world, 1, 0, 0, 82, 1, Some(&[slot as f64])).map_err(error)?;
         }
@@ -811,8 +775,7 @@ mod tests {
         }
     }
 
-    #[test]
-    fn paused_and_unpaused_follow_camera_prepare_keep_projection_and_aspect() {
+    fn driver_view() -> (World, u32, u32, u32) {
         let session = 1;
         let mut world = World::new();
         world.insert_resource(crate::simulation::Owner {
@@ -846,6 +809,157 @@ mod tests {
             crate::actor_model::actor_component_tests::actor(),
         )
         .unwrap();
+        (world, session, race, view)
+    }
+
+    #[test]
+    fn projected_field_uses_native_camera_and_actors_without_simulating() {
+        let (mut world, session, race, view) = driver_view();
+        crate::world_scene::append_actor(
+            &mut world,
+            view,
+            crate::actor_model::actor_component_tests::actor(),
+        )
+        .unwrap();
+        crate::world_scene::participants::race_participants(&mut world, view, race, &[1], &[])
+            .unwrap();
+        let frame = crate::RolloutFrame {
+            phase: 2,
+            camera_mode: 1,
+            average_wheel_hit_normal: [0., 1., 0.],
+            time_ms: 13_000.,
+            position: [4., 5., 6.],
+            forward: [0., 0., -1.],
+            right: [1., 0., 0.],
+            up: [0., 1., 0.],
+            ..Default::default()
+        };
+        let peer = crate::RolloutFrame {
+            position: [11., 12., 13.],
+            ..frame
+        };
+        let physics = |world: &mut World| {
+            let (n, f) = crate::physics_observation::snapshot(world).unwrap();
+            (n.map(f64::to_bits), f)
+        };
+        let before = physics(&mut world);
+        let project = crate::world_scene::participants::project;
+        project(&mut world, view, &[frame, peer], 200).unwrap();
+        assert!(project(&mut world, view, &[frame], 201).is_err());
+        assert!(project(
+            &mut world,
+            view,
+            &[frame, crate::RolloutFrame::default()],
+            201
+        )
+        .is_err());
+        let viewport = [800., 600., 250., 1., 0., 0.];
+        let a = native_prepare(&mut world, view, 3000, &viewport).unwrap();
+        assert_eq!(
+            &actor(&world, view, 0).unwrap().input[24..27],
+            &frame.position
+        );
+        assert_eq!(
+            &actor(&world, view, 1).unwrap().input[24..27],
+            &peer.position
+        );
+        project(&mut world, view, &[peer, frame], 201).unwrap();
+        let b = native_prepare(&mut world, view, 3016, &viewport).unwrap();
+        assert_ne!(&a[..53], &b[..53]);
+        assert_eq!(
+            &actor(&world, view, 1).unwrap().input[24..27],
+            &frame.position
+        );
+        assert_eq!(physics(&mut world), before);
+        assert_eq!(
+            race_lifecycle::read(&world, session, race).unwrap().state[0],
+            0.
+        );
+        core::in_world(&mut world, core::reset);
+    }
+
+    #[test]
+    fn projected_rider_reuses_native_blink_suspension_and_finish_motion() {
+        let (mut world, session, race, view) = driver_view();
+        crate::world_scene::append_actor(
+            &mut world,
+            view,
+            crate::actor_model::actor_component_tests::actor(),
+        )
+        .unwrap();
+        crate::world_scene::participants::race_participants(&mut world, view, race, &[1], &[])
+            .unwrap();
+        let (hidden, visible, finish) =
+            race_lifecycle::edit_driver_local(&mut world, session, race, |driver| {
+                driver.reset_phase = 1.;
+                driver.reset_start = 10_250.;
+                let hidden = crate::RiderPose::capture(driver, 10_350);
+                let visible = crate::RiderPose::capture(driver, 10_450);
+                driver.reset_phase = 0.;
+                driver.finish_motion =
+                    openkart_race_hud::finish::FinishOutcome::BeatTarget.rider_motion();
+                let finish = crate::RiderPose::capture(driver, 15_000);
+                assert_eq!(driver.finish_motion, finish.finish_motion);
+                driver.finish_motion = 0;
+                Ok((hidden, visible, finish))
+            })
+            .unwrap();
+        assert!(hidden.resetting && !hidden.visible);
+        assert!(visible.resetting && visible.visible);
+
+        let mut values = [0.; 512];
+        values[387] = -0.5;
+        values[210..214].copy_from_slice(&[0.25, 0.5, 0.75, 1.]);
+        values[224] = 0.625;
+        let frame = crate::RolloutFrame {
+            phase: 2,
+            camera_mode: 1,
+            time_ms: 10_350.,
+            position: [4., 5., 6.],
+            forward: [0., 0., -1.],
+            right: [1., 0., 0.],
+            up: [0., 1., 0.],
+            average_wheel_hit_normal: [0., 1., 0.],
+            rider: Some(hidden),
+            motion: Some(crate::KartMotion::capture(&values, &[0; 36])),
+            ..Default::default()
+        };
+        let peer = crate::RolloutFrame {
+            rider: Some(visible),
+            ..frame
+        };
+        let project = crate::world_scene::participants::project;
+        let viewport = [800., 600., 250., 1., 0., 0.];
+        project(&mut world, view, &[frame, peer], 20).unwrap();
+        native_prepare(&mut world, view, 350, &viewport).unwrap();
+        for (i, rider) in [hidden, visible].into_iter().enumerate() {
+            let input = &actor(&world, view, i).unwrap().input;
+            assert_eq!(input[41], f64::from(rider.visible));
+            assert_eq!(&input[31..35], &values[210..214]);
+            assert_eq!(input[1], values[387]);
+            assert_eq!(input[36], values[224]);
+        }
+        let arrived = crate::RolloutFrame {
+            phase: 3,
+            time_ms: 15_000.,
+            finish_ms: Some(2_000.),
+            elapsed_ms: 2_000.,
+            rider: Some(finish),
+            ..frame
+        };
+        for (time, event) in [(5_000, f64::from(finish.finish_motion)), (5_016, 0.)] {
+            project(&mut world, view, &[arrived, arrived], 21).unwrap();
+            native_prepare(&mut world, view, time, &viewport).unwrap();
+            for i in 0..2 {
+                assert_eq!(actor(&world, view, i).unwrap().input[9], event);
+            }
+        }
+        core::in_world(&mut world, core::reset);
+    }
+
+    #[test]
+    fn paused_and_unpaused_follow_camera_prepare_keep_projection_and_aspect() {
+        let (mut world, session, race, view) = driver_view();
         let source = [40., 50., 60., 0., 0., 0., 1., 63., 0.5, 250.];
         let archived = crate::race_sample::camera_projection(&source, &[4., 3.]).unwrap();
         // op 8 installs a valid paused lifecycle snapshot (resume phase 2).
@@ -901,4 +1015,163 @@ mod tests {
         assert!((source[9] - 1800.).abs() < 1.);
         core::in_world(&mut world, core::reset);
     }
+}
+
+// Primary, local peers and remote input-driven competitors share the same
+// actor projection, including reset visibility, suspension and rider motion.
+fn fill_actor_packet(packet: &mut [f64; 31], p: &crate::race_lifecycle::closed::Presentation) {
+    packet[3] = (p.mode == 1) as u8 as f64;
+    packet[4] = p.paused as u8 as f64;
+    fill_rider_packet(packet, &p.rider);
+}
+
+fn fill_rider_packet(packet: &mut [f64; 31], rider: &crate::RiderPose) {
+    packet[5] = f64::from(rider.visible);
+    packet[6] = f64::from(rider.visual_mode);
+    packet[7..10].copy_from_slice(&rider.scale);
+    packet[10..13].copy_from_slice(&rider.secondary);
+    packet[13] = f64::from(rider.finish_motion);
+    packet[15..31].copy_from_slice(&rider.affect.unwrap_or([
+        1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.,
+    ]));
+}
+
+pub(crate) fn driver_actor(
+    physics: core::physics::PhysicsRead<'_>,
+    p: &crate::race_lifecycle::closed::Presentation,
+) -> Result<[f64; 64], RuntimeError> {
+    let mut packet = [0.; 31];
+    fill_actor_packet(&mut packet, p);
+    live_actor(physics.numbers(), &physics.flags().map(f64::from), &packet)
+}
+
+fn live_actor(v: &[f64], flags: &[f64], packet: &[f64]) -> Result<[f64; 64], RuntimeError> {
+    if v[..18].iter().any(|v| !v.is_finite()) {
+        return Err(error("Invalid numerical kart pose"));
+    }
+    let f = |x: f64| (x as f32) as f64;
+    let r = &v[9..12];
+    let fw = &v[12..15];
+    let up = &v[15..18];
+    let matrix = [
+        r[0], -r[2], r[1], 0., -fw[0], fw[2], -fw[1], 0., up[0], -up[2], up[1], 0., 0., 0., 0., 1.,
+    ];
+    let mut affect = [0.; 16];
+    affect.copy_from_slice(&packet[15..31]);
+    let m = core::matrix_multiply(matrix, affect);
+    let scale = &packet[7..10];
+    let root = [
+        f(m[0] * scale[0]),
+        f(m[2] * scale[0]),
+        -f(m[1] * scale[0]),
+        0.,
+        f(m[8] * scale[1]),
+        f(m[10] * scale[1]),
+        -f(m[9] * scale[1]),
+        0.,
+        -f(m[4] * scale[2]),
+        -f(m[6] * scale[2]),
+        f(m[5] * scale[2]),
+        0.,
+        v[0],
+        v[1],
+        v[2],
+        1.,
+    ];
+    let mut actor = [0.; 64];
+    actor[..11].copy_from_slice(&crate::race_sample::live_actor_motion(v, flags, packet));
+    actor[12..28].copy_from_slice(&root);
+    actor[28..31].copy_from_slice(&v[3..6]);
+    actor[31..35].copy_from_slice(&v[210..214]);
+    actor[35] = v[32 + 24];
+    actor[36] = v[224];
+    actor[37] = 0.;
+    actor[38] = 1.;
+    actor[39] = 1.;
+    actor[40] = 1.;
+    actor[41] = packet[5];
+    actor[42] = v[426];
+    actor[43] = v[424];
+    actor[44] = v[425];
+    actor[46] = 1.;
+    if actor.iter().any(|v| !v.is_finite()) {
+        return Err(error("Invalid numerical actor inputs"));
+    }
+
+    Ok(actor)
+}
+
+pub(super) fn validate_driver(f: &crate::RolloutFrame) -> Result<(), RuntimeError> {
+    let valid_axis = |axis: [f64; 3]| {
+        let length_squared = axis.iter().map(|x| x * x).sum::<f64>();
+        length_squared.is_finite() && length_squared > 0.
+    };
+    if f.phase > 5
+        || !f.valid_presentation()
+        || f.camera_mode > 2
+        || [f.position, f.velocity, f.slots, f.average_wheel_hit_normal]
+            .iter()
+            .flatten()
+            .any(|x| !x.is_finite())
+        || ![f.right, f.forward, f.up].into_iter().all(valid_axis)
+        || ![
+            f.speed_kmh,
+            f.gauge_ratio,
+            f.continuous_distance,
+            f.time_ms,
+            f.elapsed_ms,
+        ]
+        .iter()
+        .all(|x| x.is_finite())
+        || [f.finish_ms, f.countdown_start_ms]
+            .into_iter()
+            .flatten()
+            .any(|x| !x.is_finite() || x < 0.)
+    {
+        return Err(error("Invalid projected driver frame"));
+    }
+    Ok(())
+}
+
+/// Overlay the sampled values on the admitted kart's display copy. Keep
+/// authored chassis dimensions, ride height and camera tuning from that kart.
+pub(super) fn project_body(v: &mut [f64], frame: &crate::RolloutFrame) {
+    v[..3].copy_from_slice(&frame.position);
+    v[3..6].copy_from_slice(&frame.velocity);
+    v[9..12].copy_from_slice(&frame.right);
+    v[12..15].copy_from_slice(&frame.forward);
+    v[15..18].copy_from_slice(&frame.up);
+}
+
+fn project_observation(v: &mut [f64; 512], flags: &mut [u8; 36], frame: &crate::RolloutFrame) {
+    project_body(v, frame);
+    if let Some(motion) = &frame.motion {
+        motion.apply(v, flags);
+    }
+    v[32 + 57] = frame.speed_kmh;
+    v[32 + 35] = f64::from(frame.booster_state);
+    v[195..198].copy_from_slice(&frame.average_wheel_hit_normal);
+    v[222] = f64::from(frame.wheel_contact);
+    v[223] = frame.gauge_ratio;
+    v[226] = f64::from(frame.drifting);
+    v[240..243].copy_from_slice(&frame.slots);
+}
+
+pub(super) fn sample_actor(
+    mut v: [f64; 512],
+    mut flags: [u8; 36],
+    f: &crate::RolloutFrame,
+) -> Result<[f64; 64], RuntimeError> {
+    project_observation(&mut v, &mut flags, f);
+    let mut packet = [0.; 31];
+    if let Some(rider) = &f.rider {
+        fill_rider_packet(&mut packet, rider);
+    } else {
+        packet[5] = 1.;
+        packet[7..10].fill(1.);
+        for i in 0..4 {
+            packet[15 + i * 5] = 1.;
+        }
+    }
+    live_actor(&v, &flags.map(f64::from), &packet)
 }

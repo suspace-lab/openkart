@@ -63,9 +63,20 @@ macro_rules! probe_result {
 // Declare each operation once so the desktop and headless adapters
 // cannot diverge in argument order, even for adjacent u32 handles.
 macro_rules! race_engine {
-    ($(fn $name:ident(&mut self $(, $arg:ident: $ty:ty)* $(,)?) -> $result:ty;)*) => {
+    (@declare [$($signature:tt)*] [$($arg:ident),*]) => {
+        $($signature)*;
+    };
+    // Older adapters can still run solo races. Only the roster operations
+    // require the new capability, and they must fail before changing state.
+    (@declare [$($signature:tt)*] [$($arg:ident),*] unsupported) => {
+        $($signature)* {
+            let _ = ($($arg,)*);
+            Err("This race engine does not support multiple drivers".into())
+        }
+    };
+    ($(fn $name:ident(&mut self $(, $arg:ident: $ty:ty)* $(,)?) -> $result:ty $(=> $fallback:ident)?;)*) => {
         pub trait RaceEngine {
-            $(fn $name(&mut self $(, $arg: $ty)*) -> $result;)*
+            $(race_engine!(@declare [fn $name(&mut self $(, $arg: $ty)*) -> $result] [$($arg),*] $($fallback)?);)*
         }
 
         #[cfg(feature = "desktop")]
@@ -186,6 +197,25 @@ race_engine! {
         id: u32,
         source: &str,
     ) -> Result<(), RuntimeError>;
+    fn race_attach_drivers(
+        &mut self,
+        session: u32,
+        race: u32,
+        positions: &[[f64; 3]],
+        slots: &[u8],
+        has_scene: bool,
+    ) -> Result<(), RuntimeError> => unsupported;
+    fn race_peer_inputs(
+        &mut self,
+        session: u32,
+        race: u32,
+        inputs: &[openkart_race_core::protocol::InputFrame],
+    ) -> Result<(), RuntimeError> => unsupported;
+    fn race_driver_frames(
+        &mut self,
+        session: u32,
+        race: u32,
+    ) -> Result<Vec<openkart_race_engine::RolloutFrame>, RuntimeError> => unsupported;
     fn race_frame_configure(
         &mut self,
         session: u32,

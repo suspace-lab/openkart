@@ -77,6 +77,31 @@ impl BevyRenderer {
     pub fn map_flag_snapshot(&mut self, view: u32, snapshot: &str) -> Result<bool, RuntimeError> {
         world_scene::flag_snapshot(&mut *self.main_world()?, view, snapshot)
     }
+    /// Stage the complete display sample for a race, primary driver first.
+    pub fn map_race_projection(
+        &mut self,
+        view: u32,
+        frames: &[crate::RolloutFrame],
+        step: u32,
+    ) -> Result<(), RuntimeError> {
+        world_scene::participants_owner::project(&mut *self.main_world()?, view, frames, step)
+    }
+
+    pub fn map_race_participants(
+        &mut self,
+        view: u32,
+        race: u32,
+        drivers: &[u32],
+        others: &[u32],
+    ) -> Result<(), RuntimeError> {
+        world_scene::participants_owner::race_participants(
+            &mut *self.main_world()?,
+            view,
+            race,
+            drivers,
+            others,
+        )
+    }
     pub fn map_participants(
         &mut self,
         view: u32,

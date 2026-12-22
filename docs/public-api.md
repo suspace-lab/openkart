@@ -31,6 +31,37 @@ protocol for structured data; help text, translations and logs are display
 output. An application can fall back to `run` when events are optional. When
 external driving is required, return an error if a required channel is missing.
 
+## Native race clients
+
+`Race::add_local_driver` registers additional keyboard controls.
+`Race::follow_field` takes a desktop `session::feed::RaceFeed` that starts
+the source, forwards controls and resets, and polls for `FieldUpdate`.
+The source must implement `Send + Sync + 'static` so the race can still cross
+thread boundaries. Each update contains the full starting grid. A spectator
+has no input slot.
+A receipt contains official ranks in starting order. See [direct races](../crates/direct/README.md).
+
+`RolloutFrame` now carries display data including clock, countdown, camera
+and road normal. Use `..Default::default()` in partial Rust literals.
+Code constructing `Summary` directly must also supply `ranks` and `team_scores`.
+The JSON summary omits absent standings. The training observation width is unchanged.
+
+When updating Rust callers, review the following changes to internal types.
+
+- Existing `openkart_runtime::host::RaceEngine` adapters can keep their solo
+  implementations. To support additional drivers, implement `race_attach_drivers`,
+  `race_peer_inputs` and `race_driver_frames`. These operations return an error
+  by default.
+- `openkart_cli::RunArgs` adds `local_player`, `connect`, `invite`, `pin` and
+  `rules`. Use `..Default::default()` to leave these options off.
+- `openkart_direct::transport::Hello` adds `predict_grid` for accepted inputs
+  and `render_grid` for full driver frames. Set both to `false` for the usual
+  automated client. Initialize `NetworkSnapshot::frames` to an empty vector
+  when no driver frames are requested.
+- Exhaustive matches on `Reliable` must handle `Applied`, which carries
+  the commands used for one step in starting order. Use matching builds
+  on both ends. Direct protocol compatibility across revisions is unverified.
+
 ## Stability
 
 [Shared race world architecture](multiplayer.md) documents the implemented

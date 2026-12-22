@@ -88,6 +88,7 @@ pub struct SceneInstance {
     pub specialize_fog: bool,
     pub actors: Vec<Entity>,
     pub participants: Option<participants_owner::Participants>,
+    pub(crate) projection: Option<participants_owner::Projection>,
     pub effects: Option<effects_owner::Effects>,
     pub owned_scenes: Vec<u32>,
     pub owned_effects: Vec<u32>,

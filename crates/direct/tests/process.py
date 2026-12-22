@@ -1,13 +1,14 @@
 """Run after cargo build --locked -p openkart-direct --bins (POSIX). Pass --release to both for optimized binaries."""
+
 import json
 import os
 import re
-from pathlib import Path
 import signal
 import subprocess
 import sys
 import tempfile
 import time
+from pathlib import Path
 
 n = int(sys.argv[1])
 root = Path(tempfile.mkdtemp(prefix=f"direct-{n}-"))
@@ -23,8 +24,15 @@ if extended:
     # Put the box on the fourth grid slot for the larger contact pack.
     box_x = 539.3 if n == 8 else 535.3
     rules = root / "rules.json"
-    rules.write_text(json.dumps(dict(contact=True, teams=[1, 2] * (n // 2),
-                                     items=dict(seed=683, boxes=[[box_x, 30.2, -638.59]]))))
+    rules.write_text(
+        json.dumps(
+            dict(
+                contact=True,
+                teams=[1, 2] * (n // 2),
+                items=dict(seed=683, boxes=[[box_x, 30.2, -638.59]]),
+            )
+        )
+    )
     flags = ["--rules", rules]
 room = root / "room"
 children = []
@@ -32,8 +40,9 @@ children = []
 
 def spawn(name, role, *args):
     with (root / name).open("w") as log:
-        child = subprocess.Popen([bins / f"direct-{role}", *flags, *args],
-                                 stdout=log, stderr=subprocess.STDOUT)
+        child = subprocess.Popen(
+            [bins / f"direct-{role}", *flags, *args], stdout=log, stderr=subprocess.STDOUT
+        )
     children.append(child)
     return child
 
@@ -43,7 +52,7 @@ def wait_line(name, prefix):
         for line in (root / name).read_text().splitlines():
             if line.startswith(prefix):
                 return line
-        time.sleep(.05)
+        time.sleep(0.05)
     raise RuntimeError((root / name).read_text())
 
 
@@ -53,23 +62,23 @@ try:
     addr, pin = [x.split("=")[1] for x in line.split()]
 
     def client(i, name=None, file=None, cert=pin, course=track):
-        return spawn(name or str(i), "client", addr, course, data,
-                     file or room / f"{i}.json", cert)
+        return spawn(name or str(i), "client", addr, course, data, file or room / f"{i}.json", cert)
 
     initial = json.loads((room / "1.json").read_text())
+
     def reject(name, **changes):
         file = root / f"{name}.json"
         file.write_text(json.dumps(dict(initial, **changes)))
         assert client(1, name, file).wait(15) != 0
 
     if n == 2:
-        reject("wrong", token=[0]*32)
+        reject("wrong", token=[0] * 32)
         reject("cross", seat=2)
         reject("old", race=initial["race"] ^ 1)
-        assert client(1, "pin", cert="0"*64).wait(15) != 0
+        assert client(1, "pin", cert="0" * 64).wait(15) != 0
         assert client(1, "track", course="village_R02").wait(15) != 0
         assert "manifest rejected" in (root / "server").read_text()
-    clients = {i: client(i) for i in range(1, n+1)}
+    clients = {i: client(i) for i in range(1, n + 1)}
     wait_line("server", "start")
     reject("reuse")
     if n == 2 or extended:
@@ -116,12 +125,38 @@ try:
         assert any(line.startswith("snapshot=") for line in watched)
         assert any(line.startswith("gate=") for line in watched)
 
+    replay = room / "race.okr"
+    verify = [bins / "direct-server", "--verify"]
+    assert (
+        subprocess.check_output([*verify, replay, data], text=True).strip()
+        == f"race={initial['race']} {result}"
+    )
+    if n == 2:
+        import hashlib
+
+        damaged = root / "damaged.okr"
+        raw = replay.read_bytes()
+        damaged.write_bytes(raw[:-1])
+        assert subprocess.run([*verify, damaged, data], capture_output=True).returncode != 0
+        for field in ("agreement", "steps"):
+            record = json.loads(raw.split(b"\n", 1)[1])
+            if field == "agreement":
+                record["agreement"]["vehicle"][0] ^= 1
+            else:
+                record["steps"][0]["digest"] = "wrong"
+            body = json.dumps(record, separators=(",", ":")).encode()
+            damaged.write_bytes(hashlib.sha256(body).hexdigest().encode() + b"\n" + body)
+            rejected = subprocess.run([*verify, damaged, data], capture_output=True)
+            assert (
+                rejected.returncode
+                and (b"incompatible vehicle" if field == "agreement" else b"divergence at step 0")
+                in rejected.stderr
+            )
     journal = room / "results.wal"
     pending = root / "pending.wal"
     pending.write_bytes(journal.read_bytes().splitlines(keepends=True)[0])
     for path in (journal, pending):
-        recovered = subprocess.check_output(
-            [bins / "direct-server", "--recover", path], text=True)
+        recovered = subprocess.check_output([bins / "direct-server", "--recover", path], text=True)
         assert recovered.strip() == f"race={initial['race']} {result}"
     assert pending.read_bytes() == journal.read_bytes()
     if extended:
@@ -146,7 +181,7 @@ try:
             cars = live[finish["steps"]].split(" world=")[0]
             ack = re.findall(r"\], (\d+), (?:true|false)\)", cars)
             assert len(ack) == n
-            assert all(int(ack[i-1]) >= finish["steps"] - 4 for i in finish["dnf"])
+            assert all(int(ack[i - 1]) >= finish["steps"] - 4 for i in finish["dnf"])
         for name in map(str, clients):
             frames = snapshots(name)
             # Connection-specific first step may fall between periodic frames.
@@ -154,8 +189,11 @@ try:
             assert len(common) > 20 and finish["steps"] in common
             assert all(live[i] == frames[i] for i in common)
         assert any('"flights":[[' in frame for frame in live.values())
-        events = [json.loads(line[6:]) for line in (root / "2").read_text().splitlines()
-                  if line.startswith("event=")]
+        events = [
+            json.loads(line[6:])
+            for line in (root / "2").read_text().splitlines()
+            if line.startswith("event=")
+        ]
         ids = [next(iter(e.values()))["id"] for e in events]
         assert ids == sorted(set(ids))
         assert any("Contact" in e for e in events)
@@ -166,19 +204,35 @@ try:
         bad = re.sub(rb'"points":\d+', b'"points":99', journal.read_bytes(), count=1)
         assert bad != journal.read_bytes()
         corrupt.write_bytes(bad)
-        assert subprocess.run([bins / "direct-server", "--recover", corrupt],
-                              capture_output=True).returncode != 0
+        assert (
+            subprocess.run(
+                [bins / "direct-server", "--recover", corrupt], capture_output=True
+            ).returncode
+            != 0
+        )
         assert corrupt.read_bytes() == bad
-        stats = re.findall(r"seat=(\d+) tx_B_pkt=(\d+)/\d+ rx_B_pkt=(\d+)/", (root / "server").read_text())
-        seconds = finish["steps"] * .016
-        print(wait_line("server", "host_us="), wait_line("server", "queue_p50_p95_max="))
+        stats = re.findall(
+            r"seat=(\d+) tx_B_pkt=(\d+)/\d+ rx_B_pkt=(\d+)/", (root / "server").read_text()
+        )
+        seconds = finish["steps"] * 0.016
         for seat in [*range(n + 1), "total"]:
             rows = [row[1:] for row in stats if seat == "total" or int(row[0]) == seat]
             assert len(rows) == (n + 3 if seat == "total" else 1 + (seat in (0, 1)))
             print(seat, "tx/rx B/s", [round(sum(map(int, col)) / seconds) for col in zip(*rows)])
+    timing = wait_line("server", "host_us=")
+    print(timing, wait_line("server", "queue_p50_p95_max=") if extended else "")
+    if "--check-deadlines" in sys.argv and "deadlines_met=true" not in timing.split():
+        raise RuntimeError(f"Room missed its step budget over {finish['steps']} steps")
     print("PASS", root)
 finally:
     for child in children:
         if child.poll() is None:
             child.kill()
         child.wait()
+    # Keep diagnostics and the replay, but no live or copied bearer invites.
+    for path in [
+        *room.glob("*.json"),
+        *room.glob("*.tmp"),
+        *(root / f"{name}.json" for name in ("wrong", "cross", "old", "reuse", "reconnect-reuse")),
+    ]:
+        path.unlink(missing_ok=True)

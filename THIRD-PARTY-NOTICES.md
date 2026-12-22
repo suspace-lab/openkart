@@ -2,6 +2,11 @@
 
 OpenKart uses third-party components under their own licenses.
 
+- The Linux direct server uses [mimalloc](https://github.com/microsoft/mimalloc)
+  and the [Rust bindings](https://github.com/purpleprotocol/mimalloc_rust).
+  Both use the MIT license. The source packages include the
+  [allocator license](https://docs.rs/crate/libmimalloc-sys/0.1.49/source/c_src/mimalloc/v3/LICENSE)
+  and [bindings license](https://docs.rs/crate/mimalloc/0.1.52/source/LICENSE.txt).
 - Bevy FXAA is distributed under MIT or Apache-2.0. The retained notices and
   source information are in [the source vendor directory](crates/race-engine/vendor/bevy-fxaa/).
   Binary archives include `LICENSE-bevy-MIT` and `LICENSE-bevy-APACHE`.

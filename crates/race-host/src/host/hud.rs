@@ -157,8 +157,100 @@ pub struct HudRenderer {
     classic_rider: Option<ClassicRider>,
 }
 
-pub(crate) struct GhostHudProgress {
-    pub distances: Vec<(f64, Option<f64>)>,
+/// The local driver occupies the first HUD row. Recorded comparisons come
+/// next. Live rivals retain their grid order independently of who is driving.
+pub(crate) struct ParticipantProgress {
+    pub(crate) receipt: Option<[Option<u8>; 8]>,
+    primary_slot: usize,
+    rows: Vec<ProgressRow>,
+    markers: Vec<MarkerPose>,
+}
+
+#[derive(Clone, Copy)]
+struct ProgressRow {
+    distance: f64,
+    finish: Option<f64>,
+    out: bool,
+}
+
+impl ParticipantProgress {
+    pub(crate) fn new(primary_slot: usize, count: usize) -> Self {
+        Self {
+            receipt: None,
+            primary_slot,
+            rows: Vec::with_capacity(count),
+            markers: Vec::new(),
+        }
+    }
+    pub(crate) fn replay(&mut self, distance: f64, finish: Option<f64>) {
+        self.rows.push(ProgressRow {
+            distance,
+            finish,
+            out: false,
+        });
+    }
+    pub(crate) fn driver(&mut self, f: &crate::RolloutFrame) {
+        self.rows.push(ProgressRow {
+            distance: f.continuous_distance,
+            finish: f.finish_ms,
+            out: f.phase == 4 && f.finish_ms.is_none(),
+        });
+        self.markers.push(MarkerPose {
+            position: f.position,
+            right: f.right,
+            forward: f.forward,
+            up: f.up,
+        });
+    }
+
+    fn standings(&self, local: ProgressRow) -> Vec<(ProgressRow, u32)> {
+        // Stable ranking gives recordings their historic advantage on a tie.
+        // Real drivers break ties in grid order, including when the selected
+        // camera belongs to the last driver instead of the first.
+        let mut rows: Vec<_> = std::iter::once(local)
+            .chain(self.rows.iter().copied())
+            .map(|r| (r, 0))
+            .collect();
+        let mut order: Vec<_> = (1..rows.len()).collect();
+        let recordings = self.rows.len() - self.markers.len();
+        order.insert(recordings + self.primary_slot, 0);
+        let drivers = &order[recordings..];
+        if let Some(receipt) = self.receipt {
+            for (&index, rank) in drivers.iter().zip(receipt) {
+                rows[index].0.out = rank.is_none();
+            }
+        }
+        let entries: Vec<_> = order
+            .iter()
+            .copied()
+            .map(|index| {
+                let row = rows[index].0;
+                let state = if row.out {
+                    -1.
+                } else {
+                    f64::from(row.finish.is_some())
+                };
+                (
+                    index as u32,
+                    state,
+                    row.finish.map_or(row.distance, |ms| -ms),
+                )
+            })
+            .collect();
+        for (slot, _, rank) in openkart_race_hud::rank::rank_rows(&entries) {
+            rows[slot as usize].1 = rank;
+        }
+        // The time-trial board includes recordings, the official receipt
+        // excludes them. Never mix the two sets of places on one board.
+        if let Some(receipt) = self.receipt.filter(|_| recordings == 0) {
+            for (&index, rank) in drivers.iter().zip(receipt) {
+                if let Some(place) = rank {
+                    rows[index].1 = place.into();
+                }
+            }
+        }
+        rows
+    }
 }
 
 struct ClassicRider {
@@ -334,7 +426,7 @@ impl HudRenderer {
         minimap_proj: Option<MinimapProjection>,
         minimap_tint: Option<u32>,
         diagnostics: bool,
-        ghost_names: &[String],
+        participant_names: &[String],
     ) -> Result<Self, String> {
         let stay = dashboard.story.is_some_and(|m| m.report.kind == "StayZone");
         let ui = load_ui_hud(
@@ -343,7 +435,7 @@ impl HudRenderer {
             session,
             modern_layout,
             dashboard,
-            ghost_names,
+            participant_names,
             diagnostics,
         )
         .map_err(|err| format!("failed to load HUD UI: {err}"))?;
@@ -368,7 +460,7 @@ impl HudRenderer {
                             proj,
                             window_rect,
                             minimap_tint,
-                            ghost_names.len(),
+                            participant_names.len(),
                         )
                         .map_err(|err| format!("failed to load HUD minimap: {err}"))?,
                     )
@@ -440,7 +532,7 @@ impl HudRenderer {
         time_ms: f64,
         metrics: ViewportMetrics,
         total_laps: u32,
-        ghost_progress: &GhostHudProgress,
+        participant_progress: &ParticipantProgress,
     ) -> Result<(), String> {
         #[cfg(feature = "perf-timing")]
         let _timing = crate::perf_timing::Span::start("hud_prepare");
@@ -493,7 +585,7 @@ impl HudRenderer {
                 metrics,
                 total_laps,
                 gauge_full_revision.is_some(),
-                ghost_progress,
+                participant_progress,
             )?;
             if request_gauge_full && self.boost.is_none() {
                 self.last_gauge_full_revision = gauge_full_revision;
@@ -525,7 +617,12 @@ impl HudRenderer {
                     handles,
                     payload,
                 } => renderer
-                    .hud_scene_markers(group, &handles, &payload)
+                    .hud_scene_driver_markers(
+                        group,
+                        &handles,
+                        &payload,
+                        &participant_progress.markers,
+                    )
                     .map_err(msg)?,
                 SceneUpdate::Command {
                     group,
@@ -749,4 +846,44 @@ mod tests {
         obs.gauge_full_revision = Some(8);
         assert_eq!(draw(&obs, 700.), [1., 0., 700., 1., 0.]);
     }
+}
+
+#[test]
+fn projected_standings_preserve_grid_ties_replay_priority_and_verified_results() {
+    let local = ProgressRow {
+        distance: 0.,
+        finish: None,
+        out: false,
+    };
+    let mut mixed = ParticipantProgress::new(0, 2);
+    mixed.replay(0., None);
+    mixed.driver(&crate::RolloutFrame::default());
+    assert_eq!(
+        mixed
+            .standings(local)
+            .iter()
+            .map(|r| r.1)
+            .collect::<Vec<_>>(),
+        [2, 1, 3]
+    );
+    let mut ranks = [None; 8];
+    ranks[..2].copy_from_slice(&[Some(2), Some(1)]);
+    mixed.receipt = Some(ranks);
+    let standings = mixed.standings(local);
+    assert_eq!(
+        standings.iter().map(|r| r.1).collect::<Vec<_>>(),
+        [2, 1, 3],
+        "comparison places remain unique after the real cars settle"
+    );
+    assert_eq!(mixed.receipt.unwrap()[..2], [Some(2), Some(1)]);
+    let mut finish = ParticipantProgress::new(1, 2);
+    finish.driver(&crate::RolloutFrame::default());
+    finish.driver(&crate::RolloutFrame::default());
+    assert_eq!(finish.standings(local)[0].1, 2);
+    let mut receipt = [None; 8];
+    receipt[..3].copy_from_slice(&[Some(2), None, Some(1)]);
+    finish.receipt = Some(receipt);
+    let rows = finish.standings(local);
+    assert!(rows[0].0.out);
+    assert_eq!(rows.iter().map(|r| r.1).collect::<Vec<_>>(), [3, 2, 1]);
 }

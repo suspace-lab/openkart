@@ -1,6 +1,9 @@
-//! Native resident ordinary-session algorithms. Clock, Driver, AI, warp and
+//! A single driver step for ordinary races and scripted objectives. Clock, Driver, AI, warp and
 //! recorder fields stay in their owning ECS component for the complete phase.
-use super::{input_timeline::InputTimeline, *};
+use super::{
+    input_timeline::{AcceptedEdge, InputTimeline},
+    *,
+};
 use openkart_simulation::race_driver::DriverKernel;
 /// Disjoint references to the resident session fields used by rule phases.
 /// The Driver reference is returned separately, so numerical work never removes
@@ -33,7 +36,7 @@ pub(super) fn split(life: &mut Lifecycle) -> Result<(State<'_>, &mut Driver), &'
         warp,
         ..
     } = life;
-    let driver = driver.as_mut().ok_or("Native rule Driver missing")?;
+    let driver = driver.as_mut().ok_or("Native race is unconfigured")?;
     Ok((
         State {
             clock,
@@ -45,16 +48,6 @@ pub(super) fn split(life: &mut Lifecycle) -> Result<(State<'_>, &mut Driver), &'
         driver,
     ))
 }
-pub(super) fn emit<K: core::Kernel>(
-    life: &mut Clock,
-    ai: &mut Option<crate::race_ai::Fleet>,
-    driver: &mut DriverKernel<'_, K>,
-    response: &[f64],
-    actions: &mut Vec<[f64; 5]>,
-) -> Result<(), &'static str> {
-    emit_actions(life, ai, driver, response[16..].as_chunks::<5>().0, actions)
-}
-
 fn emit_actions<K: core::Kernel>(
     life: &mut Clock,
     ai: &mut Option<crate::race_ai::Fleet>,
@@ -85,13 +78,17 @@ fn emit_actions<K: core::Kernel>(
     Ok(())
 }
 pub(super) fn reset<K: core::Kernel>(
-    life: &Clock,
+    life: &mut State<'_>,
     driver: &mut DriverKernel<'_, K>,
     manual: bool,
     actions: &mut Vec<[f64; 5]>,
 ) -> Result<(), &'static str> {
     if life.word(0) == 2 && life.word(3) == 0 && driver.request_reset(manual)? {
-        actions.push([17., 0., 0., 0., 0.]);
+        if let Some(rule) = life.rule.as_mut() {
+            rule.note_reset();
+        } else {
+            actions.push([17., 0., 0., 0., 0.]);
+        }
     }
     Ok(())
 }
@@ -138,14 +135,14 @@ fn view_with_consumption<K: core::Kernel>(
 }
 /// One clock sample for a complete grid. Countdown actions are evaluated once
 /// and applied to each car (including the motion unlock on GO).
-pub(super) struct StepTime {
-    raw: f64,
+pub(super) struct WorldStep {
+    pub(super) raw: f64,
     pub(super) effective: f64,
-    origin: Option<f64>,
-    countdown: Option<(u32, [f64; 3], Vec<[f64; 5]>)>,
+    pub(super) origin: Option<f64>,
+    pub(super) countdown: Option<(u32, [f64; 3], Vec<[f64; 5]>)>,
 }
 
-impl StepTime {
+impl WorldStep {
     pub(super) fn sample(clock: &mut Clock, now: f64) -> core::Result<Self> {
         let raw = clock.execute(10, &[now, 1.])?.0;
         let effective = clock.execute(4, &[raw])?.0;
@@ -169,268 +166,500 @@ impl StepTime {
     }
 }
 
-pub(super) fn advance<K: core::Kernel>(
-    life: &mut Lifecycle,
-    kernel: &mut K,
-    input_frame: &InputFrame,
-    shared: Option<&StepTime>,
-    mut ai_hook: impl FnMut(
+/// The race controls the order of the frame. A rule supplies its own clock
+/// projection, judgement, surface listeners and presentation result.
+pub(super) trait RaceRules<K: core::Kernel> {
+    type Error: From<&'static str>;
+    type Events: Default;
+    const GATE_FINISH: bool;
+    const OBSERVE_BEFORE_RECORDING: bool;
+    fn sample(
+        &mut self,
+        life: &mut Lifecycle,
+        kernel: &mut K,
+        input: &InputFrame,
+    ) -> Result<WorldStep, Self::Error>;
+    fn prepare(
+        &mut self,
+        life: &mut State<'_>,
+        driver: &mut DriverKernel<'_, K>,
+        input: &InputFrame,
+        step: &WorldStep,
+        actions: &mut Vec<[f64; 5]>,
+    ) -> Result<PreparedFrame, Self::Error>;
+    fn prepare_input(
+        &mut self,
+        _life: &mut State<'_>,
+        _input: &InputFrame,
+        _frame: &PreparedFrame,
+    ) -> Result<bool, Self::Error> {
+        Ok(false)
+    }
+    fn booster_window(
+        &mut self,
+        life: &mut State<'_>,
+        driver: &mut DriverKernel<'_, K>,
+        time: f64,
+    ) -> Result<bool, Self::Error>;
+    fn segment(
+        &mut self,
+        life: &mut State<'_>,
+        driver: &mut DriverKernel<'_, K>,
+        time: f64,
+        input: &[f64],
+        events: &mut Self::Events,
+    ) -> core::Result<()>;
+    fn judge(
+        &mut self,
+        life: &mut State<'_>,
+        driver: &mut DriverKernel<'_, K>,
+        frame: &PreparedFrame,
+        input: &[f64],
+        events: Self::Events,
+        actions: &mut Vec<[f64; 5]>,
+    ) -> Result<(), Self::Error>;
+    fn result(
+        &mut self,
+        life: &mut State<'_>,
+        driver: &mut DriverKernel<'_, K>,
+        time: f64,
+        actions: &[[f64; 5]],
+    ) -> Result<FrameResult, Self::Error>;
+}
+
+#[derive(Clone)]
+pub(super) struct PreparedFrame {
+    pub(super) raw: f64,
+    pub(super) time: f64,
+    pub(super) before_lap: Option<f64>,
+    pub(super) deferred: bool,
+    pub(super) cancel: bool,
+    pub(super) timed: bool,
+    pub(super) dispatched_driving_command: bool,
+}
+
+impl PreparedFrame {
+    pub(super) fn start<K: core::Kernel>(
+        driver: &mut DriverKernel<'_, K>,
+        input: &InputFrame,
+        time: f64,
+        timed: bool,
+    ) -> core::Result<()> {
+        driver.events.clear();
+        driver.gauge_full = false;
+        driver.acknowledge(input.acknowledged)?;
+        if !timed {
+            driver.update_moving_roads(time)?;
+        }
+        Ok(())
+    }
+    pub(super) fn ready<K: core::Kernel>(
+        &self,
+        clock: &mut Clock,
+        driver: &mut DriverKernel<'_, K>,
+        previous: u32,
+    ) -> core::Result<()> {
+        if self.cancel {
+            cancel(clock, driver, clock.word(0) == 5)?;
+        }
+        if self.timed && previous == 1 && clock.word(0) == 2 {
+            let start = clock.word(2).min(self.time as u32);
+            if driver.input_interval_start(self.time as u32)? < start {
+                driver.synchronize_clock(start as f64, true)?;
+            }
+        }
+        if !self.timed && !matches!(clock.word(0), 4 | 5) {
+            driver.reset_tick(self.time)?;
+        }
+        Ok(())
+    }
+}
+
+pub(super) struct TimeTrial<F>(F);
+pub(super) fn trial<K: core::Kernel, F>(hook: F) -> TimeTrial<F>
+where
+    F: FnMut(
         &mut crate::race_ai::Fleet,
         u32,
         u32,
         bool,
         [f64; 2],
         &mut DriverKernel<'_, K>,
-    ) -> Result<(), &'static str>,
-) -> Result<FrameResult, &'static str> {
-    let Lifecycle {
-        clock,
-        driver,
-        recording,
-        ai,
-        warp,
-        ..
-    } = life;
-    let raw_driver = driver.as_mut().ok_or("Native race is unconfigured")?;
-    if shared.is_some() {
-        // Clear once per world step. Timed edges can run several route jobs.
-        raw_driver.begin_gate_step();
+    ) -> core::Result<()>,
+{
+    TimeTrial(hook)
+}
+impl<K: core::Kernel, F> RaceRules<K> for TimeTrial<F>
+where
+    F: FnMut(
+        &mut crate::race_ai::Fleet,
+        u32,
+        u32,
+        bool,
+        [f64; 2],
+        &mut DriverKernel<'_, K>,
+    ) -> core::Result<()>,
+{
+    type Error = &'static str;
+    type Events = ();
+    const GATE_FINISH: bool = true;
+    const OBSERVE_BEFORE_RECORDING: bool = true;
+    fn sample(
+        &mut self,
+        life: &mut Lifecycle,
+        _: &mut K,
+        input: &InputFrame,
+    ) -> core::Result<WorldStep> {
+        WorldStep::sample(&mut life.clock, input.now)
     }
-    let mut driver = raw_driver.with_kernel(kernel);
-    let result = (|| {
-        driver.events.clear();
-        driver.gauge_full = false;
-        driver.acknowledge(input_frame.acknowledged)?;
-        let (raw, time) = if let Some(sample) = shared {
-            clock.origin = sample.origin;
-            (sample.raw, sample.effective)
-        } else {
-            let raw = clock.execute(10, &[input_frame.now, 1.])?.0;
-            (raw, clock.execute(4, &[raw])?.0)
-        };
-        let timed = input_frame.has_timed_edges();
-        if !timed {
-            driver.update_moving_roads(time)?;
-        }
-        let previous_phase;
+    fn prepare(
+        &mut self,
+        life: &mut State<'_>,
+        driver: &mut DriverKernel<'_, K>,
+        input: &InputFrame,
+        shared: &WorldStep,
+        actions: &mut Vec<[f64; 5]>,
+    ) -> core::Result<PreparedFrame> {
+        let clock = &mut life.clock;
+        clock.origin = shared.origin;
+        let time = shared.effective;
+        let timed = input.has_timed_edges();
+        PreparedFrame::start(driver, input, time, timed)?;
         let (lap, total) = driver.lap_progress()?;
-        // Ordinary TimeAttackLifecycle judges before physics. Other lifecycle
-        // classes have a separate capability and cannot enter this handler.
-        let mut actions = Vec::new();
-        if let Some((prior, state, frame)) = shared.and_then(|s| s.countdown.as_ref()) {
+        let previous_phase;
+        if let Some((prior, state, frame)) = shared.countdown.as_ref() {
             previous_phase = *prior;
             clock.state[..3].copy_from_slice(state);
-            emit_actions(clock, ai, &mut driver, frame, &mut actions)?;
+            emit_actions(clock, life.ai, driver, frame, actions)?;
         } else {
             previous_phase = clock.word(0);
-            let (_, frame) = clock.execute(2, &[raw, lap, lap, total, total])?;
-            emit_actions(clock, ai, &mut driver, &frame, &mut actions)?;
+            let (_, frame) = clock.execute(2, &[shared.raw, lap, lap, total, total])?;
+            emit_actions(clock, life.ai, driver, &frame, actions)?;
         }
-        if input_frame.cancel {
-            clock.input.command(3, &[])?;
-            driver.cancel(clock.word(0) == 5)?;
-        }
-        if clock.word(0) == 5 || clock.word(0) == 4 {
-            if timed {
-                driver.update_moving_roads(time)?;
-            }
-            driver.synchronize_clock(time, driver.check_framerate)?;
-            return view(clock, &mut driver, time, &actions);
-        }
-        if timed && previous_phase == 1 && clock.word(0) == 2 {
-            let start = clock.word(2).min(time as u32);
-            let previous = driver.input_interval_start(time as u32)?;
-            if previous < start {
-                driver.synchronize_clock(start as f64, true)?;
-            }
-        }
-        if !timed {
-            driver.reset_tick(time)?;
-        }
-        let local_finish = (clock.state[3] != 0.).then_some(core::number_word(clock.state[4]));
-        let finished = local_finish.is_some();
-        let mut advance = |driver: &mut DriverKernel<'_, K>,
-                           ai: &mut Option<crate::race_ai::Fleet>,
-                           warp: &mut Option<SessionWarp>,
-                           time: f64,
-                           input: &[f64]| {
-            if timed {
-                driver.update_moving_roads(time)?;
-                driver.reset_tick(time)?;
-            }
-            driver.coordinator_with_surfaces(
-                time,
-                input,
-                |phase, driver| {
-                    if let Some(ai) = ai.as_mut() {
-                        ai.set_local_finish(local_finish);
-                        let half = driver.kernel().buffer(1, 0, 0, 257, 2, None)?;
-                        let local_half = [
-                            (half[0] * driver.collision_scale()[0]) as f32 as f64,
-                            (half[1] * driver.collision_scale()[1]) as f32 as f64,
-                        ];
-                        ai_hook(
-                            ai,
-                            phase,
-                            time as u32,
-                            driver.interaction
-                                && driver.reset_phase != 1.
-                                && driver.reset_phase != 2.,
-                            local_half,
-                            driver,
-                        )?;
-                    }
-                    Ok(())
-                },
-                |event, driver| {
-                    if let Some(warp) = warp.as_mut() {
-                        warp.surface_native(event, driver, time, finished)?;
-                    }
-                    Ok(())
-                },
-            )
+        let frame = PreparedFrame {
+            raw: shared.raw,
+            time,
+            before_lap: Some(lap),
+            deferred: false,
+            cancel: input.cancel,
+            timed,
+            dispatched_driving_command: false,
         };
-        let mut timeline = InputTimeline::new(input_frame, &mut driver, time as u32, true)?;
-        for &edge in &input_frame.edges {
-            let at = timeline.edge_time(edge, |now| {
-                clock.edge_time(now, input_frame.now, time as u32)
-            });
-            if timeline.before(at) {
-                let input = clock.input.controls();
-                advance(&mut driver, ai, warp, at as f64, &input)?;
-                timeline.record(&driver);
-            }
-            let press = clock.input.map_press(edge.action, edge.down);
-            let response = clock.input.command_inline(12, &edge.words())?;
-            if response[0] != 0. {
-                break;
-            }
-            if press {
-                driver.map_press(edge.action as u32, at as f64);
-            }
-            for command in response[24..].chunks_exact(3) {
-                let window = clock.execute(6, &[at as f64])?.0 != 0.;
-                if driver.driving_command(
-                    command[0] as u32,
-                    command[1],
-                    &response[16..24],
-                    window,
-                    clock.input.forward_reverse_swapped(),
-                )? {
-                    reset(clock, &mut driver, true, &mut actions)?;
+        frame.ready(clock, driver, previous_phase)?;
+        Ok(frame)
+    }
+    fn booster_window(
+        &mut self,
+        life: &mut State<'_>,
+        _: &mut DriverKernel<'_, K>,
+        time: f64,
+    ) -> core::Result<bool> {
+        Ok(life.execute(6, &[time])?.0 != 0.)
+    }
+    fn segment(
+        &mut self,
+        life: &mut State<'_>,
+        driver: &mut DriverKernel<'_, K>,
+        time: f64,
+        input: &[f64],
+        _: &mut (),
+    ) -> core::Result<()> {
+        let finished = life.state[3] != 0.;
+        let local_finish = finished.then_some(core::number_word(life.state[4]));
+        let ai = &mut life.ai;
+        let warp = &mut life.warp;
+        driver.coordinator_with_surfaces(
+            time,
+            input,
+            |stage, driver| {
+                if let Some(ai) = ai.as_mut() {
+                    ai.set_local_finish(local_finish);
+                    fleet_hook(ai, stage, time, driver, &mut self.0)?;
                 }
-            }
-        }
-        let racing = clock.word(0) == 2 && !input_frame.cancel;
-        clock.input.auto_boost(&mut driver, racing)?;
-        let input = clock.input.controls();
-        if timeline.needs_tail() {
-            advance(&mut driver, ai, warp, time, &input)?;
-            timeline.record(&driver);
-        } else {
-            driver.input(&input)?;
-        }
-        timeline.publish(&mut driver);
-        let (after, _) = driver.lap_progress()?;
-        if after != lap {
-            let (_, frame) = clock.execute(2, &[raw, after, after, total, total])?;
-            emit_actions(clock, ai, &mut driver, &frame, &mut actions)?;
-        }
-        driver.mode_inventory()?;
-        if clock.word(0) == 2 {
-            if driver.automatic_reset()? {
-                reset(clock, &mut driver, false, &mut actions)?;
-            }
-            let active = driver.low_speed(&input)?;
-            let low = clock.execute(13, &[time, active as u8 as f64])?.0;
-            if low >= 4294967296. {
-                reset(clock, &mut driver, false, &mut actions)?;
-            }
-        }
-        view(clock, &mut driver, time, &actions)
-    })();
-    let result = result.and_then(|snapshot| {
-        if (2..=3).contains(&clock.word(0)) {
-            if let Some(recording) = &recording {
-                let time = core::number_word(snapshot.time)
-                    .wrapping_sub(clock.word(2))
-                    .wrapping_add(7000);
-                if clock.state[3] != 0. {
-                    let finish = clock.state[4];
-                    crate::recording::finish(
-                        recording,
-                        driver.recording_sample(finish + 7000.)?,
-                        finish,
-                    )?;
-                } else {
-                    crate::recording::advance_from_start(
-                        recording,
-                        driver.recording_sample(time as f64)?,
-                        7000.,
-                    )?;
+                Ok(())
+            },
+            |event, driver| {
+                if let Some(warp) = warp.as_mut() {
+                    warp.surface_native(event, driver, time, finished)?;
                 }
-            }
+                Ok(())
+            },
+        )
+    }
+    fn judge(
+        &mut self,
+        life: &mut State<'_>,
+        driver: &mut DriverKernel<'_, K>,
+        prepared: &PreparedFrame,
+        _: &[f64],
+        _: (),
+        actions: &mut Vec<[f64; 5]>,
+    ) -> core::Result<()> {
+        let (after, total) = driver.lap_progress()?;
+        if Some(after) != prepared.before_lap {
+            let (_, frame) = life.execute(2, &[prepared.raw, after, after, total, total])?;
+            emit_actions(life.clock, life.ai, driver, &frame, actions)?;
         }
-        if let Some(warp) = warp.as_mut() {
-            warp.tick_native(&mut driver, snapshot.time, clock.state[3] != 0.)?;
-            return view(clock, &mut driver, snapshot.time, &snapshot.actions);
-        }
-        Ok(snapshot)
-    });
-    result
+        Ok(())
+    }
+    fn result(
+        &mut self,
+        life: &mut State<'_>,
+        driver: &mut DriverKernel<'_, K>,
+        time: f64,
+        actions: &[[f64; 5]],
+    ) -> core::Result<FrameResult> {
+        view(life.clock, driver, time, actions)
+    }
 }
 
+pub(super) fn fleet_hook<K: core::Kernel>(
+    ai: &mut crate::race_ai::Fleet,
+    stage: u32,
+    time: f64,
+    driver: &mut DriverKernel<'_, K>,
+    hook: impl FnOnce(
+        &mut crate::race_ai::Fleet,
+        u32,
+        u32,
+        bool,
+        [f64; 2],
+        &mut DriverKernel<'_, K>,
+    ) -> core::Result<()>,
+) -> core::Result<()> {
+    let half = driver.kernel().buffer(1, 0, 0, 257, 2, None)?;
+    let scale = driver.collision_scale();
+    hook(
+        ai,
+        stage,
+        time as u32,
+        driver.interaction && driver.reset_phase != 1. && driver.reset_phase != 2.,
+        [
+            (half[0] * scale[0]) as f32 as f64,
+            (half[1] * scale[1]) as f32 as f64,
+        ],
+        driver,
+    )
+}
+
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(super) fn solo<K: core::Kernel, R: RaceRules<K>>(
+    life: &mut Lifecycle,
+    kernel: &mut K,
+    input: &InputFrame,
+    mut rules: R,
+) -> Result<FrameResult, R::Error> {
+    let step = rules.sample(life, kernel, input)?;
+    advance(life, kernel, input, &step, &mut rules)
+}
+
+pub(super) fn cancel<K: core::Kernel>(
+    clock: &mut Clock,
+    driver: &mut DriverKernel<'_, K>,
+    flag: bool,
+) -> core::Result<()> {
+    clock.input.command(3, &[])?;
+    driver.cancel(flag)
+}
+
+pub(super) fn advance<K: core::Kernel, R: RaceRules<K>>(
+    life: &mut Lifecycle,
+    kernel: &mut K,
+    input: &InputFrame,
+    shared: &WorldStep,
+    rules: &mut R,
+) -> Result<FrameResult, R::Error> {
+    let (mut life, driver) = split(life)?;
+    driver.begin_gate_step();
+    let mut driver = driver.with_kernel(kernel);
+    let mut actions = Vec::new();
+    let frame = rules.prepare(&mut life, &mut driver, input, shared, &mut actions)?;
+    let time = frame.time;
+    if matches!(life.word(0), 4 | 5) {
+        if frame.timed {
+            driver.update_moving_roads(time)?;
+        }
+        driver.synchronize_clock(time, driver.check_framerate)?;
+    } else {
+        let item_commands = rules.prepare_input(&mut life, input, &frame)?;
+        let cancelled = frame.cancel || input.cancel;
+        let mut timeline =
+            InputTimeline::new(input, &mut driver, time as u32, frame.timed && !cancelled)?;
+        let mut events = R::Events::default();
+        let segment = |rules: &mut R,
+                       life: &mut State<'_>,
+                       driver: &mut DriverKernel<'_, K>,
+                       at: f64,
+                       events: &mut R::Events| {
+            if frame.timed {
+                driver.update_moving_roads(at)?;
+                driver.reset_tick(at)?;
+            }
+            let controls = life.input.controls();
+            rules.segment(life, driver, at, &controls, events)
+        };
+        while let Some(scheduled) =
+            timeline.next(false, |now| life.edge_time(now, input.now, time as u32))
+        {
+            let at = scheduled.at;
+            if scheduled.advance {
+                segment(rules, &mut life, &mut driver, at as f64, &mut events)?;
+                timeline.record(&driver);
+            }
+            let Some(applied) = AcceptedEdge::apply(life.clock, scheduled.edge)? else {
+                break;
+            };
+            if applied.map_press {
+                driver.map_press(scheduled.edge.action as u32, at as f64);
+            }
+            for (code, direction, buttons) in applied.commands(item_commands) {
+                let window = rules.booster_window(&mut life, &mut driver, at as f64)?;
+                if driver.driving_command(
+                    code,
+                    direction,
+                    buttons,
+                    window,
+                    life.input.forward_reverse_swapped(),
+                )? {
+                    reset(&mut life, &mut driver, true, &mut actions)?;
+                }
+            }
+        }
+        let racing = life.word(0) == 2 && !cancelled;
+        life.input.auto_boost(&mut driver, racing)?;
+        let controls = life.input.controls();
+        if timeline.needs_tail() {
+            segment(rules, &mut life, &mut driver, time, &mut events)?;
+            timeline.record(&driver);
+        } else {
+            driver.input(&controls)?;
+        }
+        timeline.publish(&mut driver);
+        rules.judge(
+            &mut life,
+            &mut driver,
+            &frame,
+            &controls,
+            events,
+            &mut actions,
+        )?;
+        driver.mode_inventory()?;
+        if life.word(0) == 2 {
+            if driver.automatic_reset()? {
+                reset(&mut life, &mut driver, false, &mut actions)?;
+            }
+            let active = driver.low_speed(&controls)?;
+            if life.execute(13, &[time, active as u8 as f64])?.0 >= 4294967296. {
+                reset(&mut life, &mut driver, false, &mut actions)?;
+            }
+        }
+    }
+    let finished = life.state[3] != 0.;
+    // Time trial feedback consumes the driver's one-shot effects before the
+    // recorder and warp tick. Script verdicts are read after those effects.
+    let snapshot = if R::OBSERVE_BEFORE_RECORDING {
+        Some(rules.result(&mut life, &mut driver, time, &actions)?)
+    } else {
+        None
+    };
+    if (2..=3).contains(&life.word(0)) {
+        if let Some(recorder) = life.recording.as_ref() {
+            if finished {
+                let finish = life.state[4];
+                crate::recording::finish(
+                    recorder,
+                    driver.recording_sample(finish + 7000.)?,
+                    finish,
+                )?;
+            } else {
+                let elapsed = core::number_word(time)
+                    .wrapping_sub(life.word(2))
+                    .wrapping_add(7000);
+                crate::recording::advance_from_start(
+                    recorder,
+                    driver.recording_sample(elapsed as f64)?,
+                    7000.,
+                )?;
+            }
+        }
+    }
+    if let Some(warp) = life.warp.as_mut() {
+        warp.tick_native(&mut driver, time, finished)?;
+    } else if let Some(snapshot) = snapshot {
+        return Ok(snapshot);
+    }
+    rules.result(&mut life, &mut driver, time, &actions)
+}
+
+/// Control commands share acknowledgement, input cancellation and vehicle
+/// state. Only the pause verdict, restart objective and result are rule-owned.
 pub(super) fn control<K: core::Kernel>(
     life: &mut Lifecycle,
     kernel: &mut K,
     control: &ControlFrame,
-) -> Result<FrameResult, &'static str> {
-    let Lifecycle {
-        clock,
-        driver,
-        ai,
-        warp,
-        ..
-    } = life;
-    let raw_driver = driver.as_mut().ok_or("Native race is unconfigured")?;
-    let mut driver = raw_driver.with_kernel(kernel);
-    let result = (|| {
-        if control.kind == ControlKind::RestoreObservation {
-            return view(clock, &mut driver, control.observation_time, &[]);
+    mut rules: Option<rule_driver::native::Rules<'_, '_, '_, '_, '_, '_>>,
+) -> Result<FrameResult, RuntimeError> {
+    let (mut life, driver) = split(life)?;
+    let mut driver = driver.with_kernel(kernel);
+    if let Some(binding) = life.rule.as_mut() {
+        if rules.is_none() {
+            return Err(error("Missing control rules"));
         }
-        driver.events.clear();
-        driver.acknowledge(control.acknowledged)?;
-        let mut actions = Vec::new();
-        match control.kind {
-            ControlKind::Pause => {
-                let raw = clock.command(10, &[control.now, 0.])?[0];
-                let frame =
-                    clock.command(3, &[raw, if control.allow_countdown { 1. } else { 0. }])?;
-                if frame.len() > 16 {
-                    clock.input.command(3, &[])?;
-                    driver.cancel(control.flag)?;
-                    emit(clock, ai, &mut driver, &frame, &mut actions)?;
+        binding.discard_pending();
+    }
+    if control.kind == ControlKind::RestoreObservation {
+        if rules.is_some() {
+            return Err(error("Invalid native rule control"));
+        }
+        return Ok(view(
+            life.clock,
+            &mut driver,
+            control.observation_time,
+            &[],
+        )?);
+    }
+    driver.events.clear();
+    driver.acknowledge(control.acknowledged)?;
+    let mut actions = Vec::new();
+    match control.kind {
+        ControlKind::Pause => {
+            let raw = life.execute(10, &[control.now, 0.])?.0;
+            if let Some(rules) = rules.as_mut() {
+                rules.pause(&mut life, &mut driver, raw, control)?;
+            } else {
+                let (_, frame) = life.execute(3, &[raw, control.allow_countdown as u8 as f64])?;
+                if !frame.is_empty() {
+                    cancel(life.clock, &mut driver, control.flag)?;
+                    emit_actions(life.clock, life.ai, &mut driver, &frame, &mut actions)?;
                 }
             }
-            ControlKind::Cancel => {
-                clock.input.command(3, &[])?;
-                driver.cancel(control.flag)?;
-            }
-            ControlKind::Reset => reset(clock, &mut driver, control.flag, &mut actions)?,
-            ControlKind::Restart => {
-                clock.input.command(3, &[])?;
-                if let Some(warp) = warp {
-                    warp.reset_native(&mut driver)?;
-                }
-                driver.restart()?;
-                let frame = clock.command(1, &[])?;
-                emit(clock, ai, &mut driver, &frame, &mut actions)?;
-            }
-            ControlKind::RestoreObservation => unreachable!(),
         }
-        view(clock, &mut driver, control.observation_time, &actions)
-    })();
-    result
+        ControlKind::Cancel => cancel(life.clock, &mut driver, control.flag)?,
+        ControlKind::Reset => reset(&mut life, &mut driver, control.flag, &mut actions)?,
+        ControlKind::Restart => {
+            life.input.command(3, &[])?;
+            if let Some(warp) = life.warp.as_mut() {
+                warp.reset_native(&mut driver)?;
+            }
+            driver.restart()?;
+            if let Some(rules) = rules.as_mut() {
+                rules.restart(&mut life, &mut driver)?;
+            } else {
+                let (_, frame) = life.execute(1, &[])?;
+                emit_actions(life.clock, life.ai, &mut driver, &frame, &mut actions)?;
+            }
+        }
+        ControlKind::RestoreObservation => unreachable!(),
+    }
+    if let Some(mut rules) = rules {
+        return rules.result(&mut life, &mut driver, control.observation_time, &actions);
+    }
+    Ok(view(
+        life.clock,
+        &mut driver,
+        control.observation_time,
+        &actions,
+    )?)
 }
 
 #[cfg(test)]
@@ -503,12 +732,11 @@ mod timed_input_tests {
             for words in frames {
                 let frame = InputFrame::decode(words, false).unwrap();
                 last = Some(
-                    advance(
+                    solo(
                         &mut life,
                         &mut core::LegacyKernel,
                         &frame,
-                        None,
-                        |_, _, _, _, _, _| Ok(()),
+                        trial(|_, _, _, _, _, _| Ok(())),
                     )
                     .unwrap(),
                 );

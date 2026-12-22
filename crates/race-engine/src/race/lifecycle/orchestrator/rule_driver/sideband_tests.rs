@@ -785,3 +785,21 @@ fn failed_view_preserves_committed_frame_and_single_delivery_ack() {
     assert_eq!(stats["simulationRequests"], 1);
     assert_eq!(stats["completedSimulation"], 1);
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn scripted_verdict_and_restart_are_published_on_the_race_field() {
+    use super::super::grid::RaceField;
+    let _guard = crate::race_frame::test_probe::exclusive();
+    let (mut world, race, _, _) =
+        rule_fixture("license-lifecycle", r#"{"examId":"00","timeLimit":1}"#);
+    // The clock is already beyond the lesson deadline. No finish gate exists
+    // in this fixture. A rule can end without inventing a crossing or rank.
+    rule_frame(&mut world, race, 1, 1_000.);
+    let frames = RaceField::snapshot(&world, 7, race).unwrap();
+    assert_eq!(frames.len(), 1);
+    assert!(frames[0].finish_ms.is_some(), "{:?}", frames[0]);
+    rule_control(&mut world, race, 3., 1_001.);
+    let frames = RaceField::snapshot(&world, 7, race).unwrap();
+    assert_eq!(frames, [crate::RolloutFrame::default()]);
+}

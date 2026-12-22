@@ -58,3 +58,8 @@ debug = 0
 
 [profile.release]
 opt-level = 2
+
+# Keep room and protocol code compact without changing physics or rendering.
+[profile.release.package.openkart-direct]
+codegen-units = 1
+opt-level = "s"

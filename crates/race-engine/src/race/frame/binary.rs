@@ -234,7 +234,7 @@ fn encode_projected(
         if input.slot_count > 0 { a[240] } else { 0. },
         if input.slot_count > 1 { a[241] } else { 0. },
         if input.slot_count > 2 { a[242] } else { 0. },
-        if n(51) == 0. { -1. } else { n(51) - 1000. },
+        super::slot_window_start_ms(a),
     ]);
     // [51..66] tachometer
     let (nb_at, nb_dur) = tacho

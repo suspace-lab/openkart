@@ -26,6 +26,31 @@ openkart schema --protocol openkart.hud/1 --json
 
 查看索引的 `protocol`。标为 `openkart.cli/1` 的命令使用机器协议，成功读 stdout，失败结合退出码和 stderr 的结构化错误。标为 `legacy` 的命令保留各自的输出约定。机器调用应读取结构化协议；帮助文本、翻译和日志属于显示内容，格式可能变化。事件为可选时可回退到普通 `run`。需要外部控制的应用在所需通道不可用时应返回错误，不启动比赛。
 
+## 原生比赛窗口
+
+`Race::add_local_driver` 注册另一套本地按键。`Race::follow_field` 接收桌面端的
+`session::feed::RaceFeed`，负责启动数据源、提交按键与复位、轮询 `FieldUpdate`。
+数据源须满足 `Send + Sync + 'static`，以保留比赛对象的跨线程能力。
+每次更新都带完整车手名单，观战端没有输入席位。收据按出发位列出正式名次。
+接入步骤见[直连比赛](../crates/direct/README.zh-CN.md)。
+
+`RolloutFrame` 新增时钟、倒计时、相机和路面法线等显示数据。Rust 部分字段初始化可用
+`..Default::default()`。直接构造 `Summary` 时需补充 `ranks` 和 `team_scores`。
+没有对应赛果时，JSON 摘要省略这些字段。训练观测宽度保持不变。
+
+升级直接使用内部类型的 Rust 调用方时，请检查以下变化。
+
+- 现有 `openkart_runtime::host::RaceEngine` 适配器可保留单人实现。支持多车手时，
+  需实现 `race_attach_drivers`、`race_peer_inputs` 和 `race_driver_frames`。
+  这三个操作默认返回不支持的错误。
+- `openkart_cli::RunArgs` 新增 `local_player`、`connect`、`invite`、`pin` 和
+  `rules`。使用 `..Default::default()` 可保持这些选项关闭。
+- `openkart_direct::transport::Hello` 新增 `predict_grid` 和 `render_grid`，
+  分别请求已采用的输入和全员画面。普通自动驾驶客户端将两项均设为 `false`。
+  未请求全员画面时，将 `NetworkSnapshot::frames` 初始化为空向量。
+- 穷举匹配 `Reliable` 时须处理新增的 `Applied`，其中按发车位排列该步已采用的输入。
+  直连两端使用同版本程序，跨版本协议兼容性尚未验证。
+
 ## 稳定性范围
 
 [共享竞速世界架构](multiplayer.zh-CN.md)列出了已实现的共享世界、直连协议及后续目标。相关 Rust 类型和网络参数仍属内部实现，直连房间请使用匹配版本。

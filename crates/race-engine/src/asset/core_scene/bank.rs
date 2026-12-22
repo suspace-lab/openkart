@@ -87,6 +87,7 @@ impl BankState {
         self.invocation = self.invocation.wrapping_add(1);
         self.phase = phase;
     }
+    #[cfg(test)]
     pub(crate) fn enabled(&mut self, time: u32, visible: bool) -> R<Vec<f64>> {
         self.step(1);
         self.bank.enabled(time, visible)
@@ -435,6 +436,7 @@ impl Bank {
         };
         Ok(bank)
     }
+    #[cfg(test)]
     pub(crate) fn enabled(&mut self, time: u32, visible: bool) -> R<Vec<f64>> {
         let mut out = Vec::new();
         self.enabled_into(time, visible, &mut out)?;

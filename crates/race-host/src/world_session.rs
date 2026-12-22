@@ -7,6 +7,21 @@ pub mod items;
 mod teams;
 pub use teams::TeamScore;
 
+/// A personal finish does not end the field. Apply the deadline only after
+/// accepting the current frame's gates, including a finish on the deadline.
+pub(crate) fn classify(frames: &[RolloutFrame], dnf: &mut [bool; 8], expired: bool) -> bool {
+    for (out, frame) in dnf.iter_mut().zip(frames) {
+        if expired {
+            *out = frame.finish_ms.is_none();
+        }
+    }
+    !frames.is_empty()
+        && frames
+            .iter()
+            .zip(dnf.iter())
+            .all(|(frame, out)| *out || frame.finish_ms.is_some())
+}
+
 #[derive(Clone)]
 pub enum WorldRecord {
     Step(Vec<StepInput>),
@@ -29,6 +44,32 @@ pub struct WorldSession {
 }
 
 impl PreparedRace {
+    fn start_roster(
+        &mut self,
+        roster: &Roster,
+    ) -> Result<(crate::HeadlessSession, Vec<(u8, [f64; 3])>), String> {
+        let entries = roster.entries();
+        let mut extra: Vec<_> = entries[1..]
+            .iter()
+            .map(|entry| (entry.slot, [0.; 3]))
+            .collect();
+        let session = self.session_for_grid(entries[0].slot, &mut extra)?;
+        Ok((session, extra))
+    }
+
+    /// Preserve the original native frame and presentation APIs when a
+    /// race gains more drivers. No socket or second simulation is needed.
+    pub fn native_race(
+        &mut self,
+        roster: Roster,
+        policy: Policy,
+    ) -> Result<crate::HeadlessSession, String> {
+        let (mut session, extra) = self.start_roster(&roster)?;
+        let positions: Vec<_> = extra.into_iter().map(|(_, p)| p).collect();
+        session.bind_roster(roster, policy, &positions)?;
+        Ok(session)
+    }
+
     /// All cars inherit this prepared kart. Supply a build identifier to capture
     /// effective batches in memory, or None to run without a recording.
     pub fn world_session(
@@ -41,11 +82,7 @@ impl PreparedRace {
             return Err("Shared grid requires ordinary time attack".into());
         }
         let entries = roster.entries();
-        let mut extra: Vec<_> = entries[1..]
-            .iter()
-            .map(|entry| (entry.slot, [0.; 3]))
-            .collect();
-        let session = self.session_for_grid(entries[0].slot, &mut extra)?;
+        let (session, extra) = self.start_roster(&roster)?;
         let scene = (session.step_track_scene && session.track_scene_nodes > 0).then(|| {
             (
                 session.track_scene,
@@ -183,7 +220,11 @@ impl WorldSession {
 
     /// Submit zero or one packet per racer. Missing inputs follow the frozen policy.
     pub fn advance(&mut self, inputs: &[StepInput]) -> Result<&[RolloutFrame], String> {
-        self.advance_selected(inputs, false, false, |_| [true; 8])
+        let batch = self.advance_selected(inputs, false, false, |_| [true; 8])?;
+        if let Some(records) = &mut self.log {
+            records.push(WorldRecord::Step(batch));
+        }
+        Ok(self.grid.frames())
     }
 
     fn advance_selected(
@@ -192,10 +233,9 @@ impl WorldSession {
         deadline: bool,
         zero_window: bool,
         select: impl FnOnce(&InputQueue) -> [bool; 8],
-    ) -> Result<&[RolloutFrame], String> {
+    ) -> Result<Vec<StepInput>, String> {
         self.ready()?;
-        self.inputs.submit_batch(inputs)?;
-        let batch = self.inputs.freeze()?;
+        let batch = self.inputs.freeze_batch(inputs)?;
         let active = select(&self.inputs);
         self.failed = true;
         self.grid.advance_interactions(
@@ -217,10 +257,7 @@ impl WorldSession {
             },
         )?;
         self.failed = false;
-        if let Some(records) = &mut self.log {
-            records.push(WorldRecord::Step(batch));
-        }
-        Ok(self.grid.frames())
+        Ok(batch)
     }
 
     pub fn advance_with(

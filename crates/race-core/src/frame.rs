@@ -57,6 +57,31 @@ impl Frame {
         self.phase = Phase::Begun;
         Ok(())
     }
+    /// All ordinary worlds seal exactly one revision per successful request.
+    /// Native projection may have reserved it already for the binary reply.
+    pub fn seal_step(&mut self, before: Revision) -> Result<Revision, &'static str> {
+        self.require_begun()?;
+        let next = before
+            .simulation
+            .checked_add(1)
+            .ok_or("EngineFrame version exhausted")?;
+        if self.revision.simulation == before.simulation {
+            self.commit(false)?;
+        } else if self.revision.simulation != next {
+            return Err("More than one revision in a world step");
+        }
+        self.mark_simulated()?;
+        Ok(self.revision)
+    }
+
+    pub fn admit_next(&mut self) -> Result<(), &'static str> {
+        self.admit(
+            self.request
+                .checked_add(1)
+                .ok_or("Frame request exhausted")?,
+        )
+    }
+
     pub fn mark_simulated(&mut self) -> Result<(), &'static str> {
         self.require_begun()?;
         self.phase = Phase::Simulated;
@@ -216,4 +241,21 @@ fn m2_checkpoint_requires_host_completion() {
     assert!(f.committed());
     f.admit(2).unwrap();
     assert!(!f.committed());
+}
+
+#[test]
+fn seal_step_once_with_or_without_native_projection() {
+    for projected in [false, true] {
+        let mut frame = Frame::default();
+        for request in 1..=3 {
+            frame.admit_next().unwrap();
+            let before = frame.revision();
+            if projected {
+                frame.commit(false).unwrap();
+            }
+            assert_eq!(frame.seal_step(before).unwrap().simulation, request);
+            assert!(frame.seal_step(before).is_err());
+            frame.finish_host().unwrap();
+        }
+    }
 }

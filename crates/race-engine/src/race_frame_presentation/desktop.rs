@@ -244,6 +244,48 @@ pub struct NormalRaceFrame {
     pub world: Option<WorldDraw>,
 }
 
+/// Use the published driver's clock with the ordinary frame planner. A
+/// projected result cannot claim a local best or write a time for a DNF.
+fn projected_display(
+    frame: &crate::RolloutFrame,
+    finish_at_ms: Option<f64>,
+) -> Result<(FrameStage, HudTiming, Option<FinishFrame>), RuntimeError> {
+    use openkart_race_hud::{
+        orchestrator::RaceResults,
+        presentation::{CountdownDisplay, COUNTDOWN_MS},
+    };
+    let stage = FrameStage::from_phase(frame.phase)?;
+    let timing = HudTiming {
+        phase: frame.phase,
+        time_ms: frame.time_ms,
+        elapsed_ms: frame.elapsed_ms,
+        paused: stage == FrameStage::Paused,
+        resetting: frame
+            .rider
+            .map_or(frame.reset_kart_action, |pose| pose.resetting),
+        countdown: CountdownDisplay::from_lifecycle(
+            frame.phase,
+            frame.countdown_step,
+            frame.countdown_start_ms.map_or(0., |t| t + COUNTDOWN_MS),
+            frame.time_ms,
+        ),
+    };
+    let finish = matches!(stage, FrameStage::Finish | FrameStage::Results).then(|| FinishFrame {
+        stage: FinishStage::from_race(true, frame.phase),
+        finish_at_ms,
+        results: frame
+            .finish_ms
+            .filter(|_| stage == FrameStage::Results)
+            .map(|finish_ms| RaceResults {
+                finish_ms,
+                whole_race_best_ms: finish_ms,
+            }),
+        record_at_ms: None,
+        lifecycle_complete: stage == FrameStage::Results,
+    });
+    Ok((stage, timing, finish))
+}
+
 impl NormalRaceFrame {
     fn from_resident(
         world: &bevy::prelude::World,
@@ -273,8 +315,13 @@ impl NormalRaceFrame {
         } else {
             None
         };
-        let mut frame =
-            Self::from_lifecycle(life, race_time, height, capabilities, settings, historical)?;
+        let sample = model.instance.projection.as_ref();
+        let mut frame = if let Some(p) = sample.filter(|_| historical.is_none()) {
+            let (stage, timing, finish) = projected_display(&p.primary, p.finish_at_ms)?;
+            Self::plan(stage, None, height, capabilities, settings, timing, finish)
+        } else {
+            Self::from_lifecycle(life, race_time, height, capabilities, settings, historical)?
+        };
         frame.world = classic;
         Ok(frame)
     }
@@ -899,6 +946,31 @@ mod tests {
     };
     use openkart_rules::warp::Warp;
     use FramePass::*;
+
+    #[test]
+    fn projected_timing_respects_countdown_and_dnf() {
+        let mut frame = crate::RolloutFrame {
+            phase: 1,
+            countdown_step: 2,
+            countdown_start_ms: Some(10_000.),
+            time_ms: 10_350.,
+            ..Default::default()
+        };
+        let (stage, timing, finish) = super::projected_display(&frame, None).unwrap();
+        assert_eq!(stage, FrameStage::Ready);
+        assert!(timing.countdown.visible);
+        assert_eq!(timing.countdown.seconds_remaining, 3);
+        assert!(finish.is_none());
+        frame.phase = 4;
+        let (_, _, finish) = super::projected_display(&frame, None).unwrap();
+        let dnf = finish.unwrap();
+        assert!(dnf.lifecycle_complete && dnf.results.is_none() && dnf.record_at_ms.is_none());
+        frame.finish_ms = Some(100.);
+        let (_, _, finish) = super::projected_display(&frame, Some(13_100.)).unwrap();
+        let result = finish.unwrap();
+        assert_eq!(result.results.unwrap().finish_ms, 100.);
+        assert!(result.record_at_ms.is_none());
+    }
 
     #[test]
     fn world_clock_only_interpolates_running_live_samples() {

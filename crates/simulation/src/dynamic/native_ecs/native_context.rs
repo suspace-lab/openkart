@@ -561,6 +561,41 @@ mod tests {
         (world, entities)
     }
     #[test]
+    fn road_reads_each_node_run_once_and_resamples_next_step() {
+        let triangle = actor(0.);
+        let mut road = Dynamic {
+            source: triangle.source[..9].repeat(4),
+            geometry: vec![0.; 4 * 18],
+            previous: vec![0.; 4 * 9],
+            ready: vec![false; 4],
+            changes: vec![0; 4],
+            matrix_ids: vec![2, 2, 5, 2],
+            scene: Some((7, 2, true)),
+            ..Default::default()
+        };
+        let mut unpacked = road.clone();
+        unpacked.scene = None;
+        unpacked.source = triangle.source.repeat(4);
+        for shift in [0., 3.] {
+            for (i, &node) in road.matrix_ids.iter().enumerate() {
+                unpacked.source[i * 25 + 9 + 12] = f64::from(node) + shift;
+            }
+            update_geometry_with_reader(&mut unpacked, 0, 16, 0, false, |_, _| unreachable!());
+            let mut reads = Vec::new();
+            update_geometry_with_reader(&mut road, 0, 16, 0, true, |scene, node| {
+                reads.push((scene, node));
+                let mut matrix: [f64; 16] = triangle.source[9..].try_into().unwrap();
+                matrix[12] = f64::from(node) + shift;
+                Some(matrix)
+            });
+            assert_eq!(reads, [(7, 2), (7, 5), (7, 2)]);
+            assert_eq!(road.geometry, unpacked.geometry);
+            assert_eq!(road.previous, unpacked.previous);
+            assert_eq!(road.query, unpacked.query);
+            assert_eq!(road.changes, unpacked.changes);
+        }
+    }
+    #[test]
     fn m4a_one_update_independent_local_snapshots() {
         let (mut world, entities) = setup();
         let handles = grid_snapshots(&mut world, 0, 8).unwrap();

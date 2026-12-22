@@ -587,20 +587,20 @@ impl<K: crate::app_runtime::Kernel> DriverKernel<'_, K> {
         // Reuse the admitted initial numerical/configuration image. No model
         // snapshot is re-uploaded when the user chooses Retry.
         self.kernel.physics(|p| {
-            *p.values_mut() = self.driver.initial_values;
-            *p.flags_mut() = self.driver.initial_flags;
-            *p.io_mut() = self.driver.initial_io;
+            *p.values_mut() = self.driver.initial.values;
+            *p.flags_mut() = self.driver.initial.flags;
+            *p.io_mut() = self.driver.initial.io;
             p.clear_booster_hud_event();
             Ok(())
         })?;
-        self.driver.packet.clone_from(&self.driver.initial_packet);
+        self.driver.packet.clone_from(&self.driver.initial.packet);
         self.driver.local_item_effects = Default::default();
         self.driver.wrong_way.reset();
         self.kernel.drift_initialize()?;
         self.capability_io()?;
         self.driver
             .team_queue
-            .clone_from(&self.driver.initial_team_queue);
+            .clone_from(&self.driver.initial.team_queue);
         self.driver.pose_revision = self
             .pose_revision
             .checked_add(2)

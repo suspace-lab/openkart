@@ -179,14 +179,16 @@ finish order, zero for DNF. Best rank then lower team ID break ties.
 
 M6 carries these rules through [direct rooms](../crates/direct/README.md),
 spectating and settlement recovery. Peers compare dynamic and contact flags,
-grid and team assignments, seed and ordered box digest. The default static
-individual race retains v1 datagrams, local prediction and replay. With any
-extension enabled, use matching builds. Drivers and spectators receive full
+grid and team assignments, seed and ordered box digest. The standalone client uses v1
+datagrams, prediction and replay for a default static individual race. Native
+windows request full ordered frames even in a default room. Use matching
+builds for native windows and for optional rules. In these cases drivers
+and spectators receive full
 ordered display baselines on the first step, every third step, on admission and
 at settlement. They include input acknowledgments, DNF flags, ranks, scores,
 contacts, inventories, cooldowns, protection and projectiles. Drivers also get
 held controls and route samples. Physical checkpoints stay on the host.
-Extended clients replace display state without local physics rollback.
+Default extended bots replace display state from baselines.
 
 Gate, contact and item events precede each baseline in that order. IDs combine
 the zero-based step and the within-step index in two 32-bit halves. A per-race
@@ -201,11 +203,113 @@ countdown. With no winner it settles all drivers as DNF through the usual WAL
 path. A first finish on step 12,000 still opens the full 600-step window.
 Use matching client and host builds. Old WALs without this field remain readable.
 
-Extended drivers send inputs every 16 ms between baselines, extrapolating at
-most two ticks. Each datagram carries up to four recent steps. A redundant
+By default, extended drivers send inputs every 16 ms between baselines,
+extrapolating at most two extra ticks. With interaction prediction enabled,
+local pacing allows up to 64 steps beyond the latest baseline. The host still
+rejects inputs more than 20 steps ahead of its own clock. Each datagram carries up to four recent steps. A redundant
 copy must arrive before input freeze to recover a tap. The
-[R0 checks](../crates/direct/README.md#r0-回归检查) deliberately drop the
+[R0 checks](../crates/direct/README.md#r0-regression-checks) deliberately drop the
 first packet containing the tap. M7 measurements below predate this change.
+
+### R1–R4 implementation boundaries
+
+Ordinary solo, training and grid sessions share clock sampling, countdown,
+gate collection and a single simulation revision per step. Direct rooms export
+committed inputs and state digests for fresh-process verification separately
+from settlement recovery.
+
+The [native client](../crates/direct/README.md) forwards controls and manual
+resets to the room. The window draws all cars from one field update. Personal
+bests and local ghost recording stay offline. A local keyboard race waits for
+both drivers or an explicit exit. Only direct rooms enforce the finish deadline.
+
+Extended drivers present at the start can subscribe to all applied inputs.
+A local replica confirms those steps in order, forecasts interactions using
+pending local commands and held remote controls, then restores a checkpoint.
+Speculative events stay local. Late joins and divergent replicas use
+authoritative snapshots. Cross-platform determinism remains unverified.
+See the [desktop and verification commands](../crates/direct/README.md#keyboard-and-prediction).
+See the [current Linux measurements](multiplayer.zh-CN.md#本轮收敛实测) for
+the impaired QUIC matrix, virtual keyboard response and capacity limits.
+
+### Eight-driver room capacity
+
+The [Linux capacity check](../crates/direct/README.md#room-capacity-on-linux)
+starts a fresh process for each of three static and three dynamic trials.
+It checks every room and the entire tier, including peak process RSS.
+The first failing tier ends qualification. The lowest result across all
+six trials sets the limit for this workload. Full dynamic races also
+check the same time budgets, receipts and replay in separate processes.
+
+An earlier static test with CPU affinity and a preloaded allocator
+qualified one room. A two-driver dynamic race missed the work budget
+on 4 of 2,876 steps. Neither result establishes capacity with defaults.
+Before the memory layout changes, the default release qualified 16, 0
+and 4 rooms on the static course and 0, 0 and 8 on the dynamic course.
+Both minima were zero. See the [timings](multiplayer.zh-CN.md#八车房间容量).
+
+The Linux server and capacity tests now use mimalloc. This increases
+peak memory per room. The server also reserves input history, recording
+and timing buffers for the configured race duration. With no overrides,
+the initial static trials qualified 8, 8 and 8 rooms. Dynamic trials qualified
+8, 8 and 2. That run qualified two eight-driver rooms on both courses. Counting
+only tiers up to each course's three-trial minimum, there were no steps
+over 16 ms of work and three late completions. In the last dynamic trial two of four rooms exceeded 16 ms
+once each. A pooled count would have missed both failures.
+
+Both full dynamic races finished with matching results and replays. The
+two-driver race met both deadlines on all 2,920 steps. In 3,110 steps the
+eight-driver race had one step over 16 ms (17.611 ms, 0.032%) and two late
+completions (0.064%). Both rates meet the original 0.1% and 1% budgets.
+Solo traces matched `c2c4a63` across 5,816 static and 3,304 dynamic frames.
+
+The results apply to this host and loopback workload. Performance with
+eight native windows and human play across machines remains unverified.
+The M7 measurements below are historical.
+
+### Pre-release regression checks
+
+Against `d1c2879`, all 5,816 static and 3,304 dynamic solo frames matched.
+For each course we alternated build order over 30 pairs. Median process CPU
+time per loop rose from 19.42 to 20.71 µs on the static course and from
+57.30 to 57.61 µs on the dynamic course. Each loop advances both a native
+and a training session and reads observations. Timing excludes loading,
+output and the first 256 steps. Median peak RSS rose by 58 and 36 KiB,
+respectively. This test does not measure rendering.
+
+The earlier two-room result varied on the same shared host. Two dynamic
+two-driver runs exceeded 16 ms on 16 of 2,890 and 27 of 2,881 steps.
+Delaying memory purges did not eliminate the misses. An independent
+process once took 29.135 ms to read 128 scattered pages without running
+the game. These observations cannot isolate the cause on the underlying host.
+
+Release builds of `openkart-direct` use one code generation unit and
+`opt-level = "s"`. This reduced the server's text size reported by `size`
+from 11,056,603 to 10,839,507 bytes here. Physics and rendering retain
+their previous compiler settings. Course columns give the qualifying room
+counts in trial order. Full dynamic races show work misses, late completions
+and total steps.
+
+| Direct build | Static | Dynamic | Two drivers | Eight drivers |
+| --- | --- | --- | --- | --- |
+| Previous settings | 0, 1, 2 | 8, 4, 8 | 3 / 12 / 2,861 | 17 / 25 / 2,993 |
+| Compact build | 4, 2, 8 | 4, 4, 8 | 3 / 4 / 2,856 | 2 / 4 / 3,207 |
+| Same build, separate run | 4, 8, 8 | 2, 2, 4 | 0 / 0 / 2,862 | 0 / 0 / 2,965 |
+
+The first compact two-driver race missed the work budget by one step.
+Before the separate run we advised Linux that it could reclaim unused
+debug and comparison build file caches. Both runs used all available CPUs
+and default allocator settings. All drivers finished the separate races.
+Replays matched and peak steps took 6.621 and 11.752 ms. We cannot attribute
+the improvement to the build or cache state alone.
+
+Across the 12 capacity trials of the compact build, the minima were
+2 static and 2 dynamic rooms. **Plan for 2 eight-driver rooms on this
+loopback host.** Tiers up to that common limit recorded 23,436 steps,
+0 work misses and 5 late completions, at most 2 late in any one room.
+Peak RSS reached 256,176 KiB. The 100-race test returned 100 receipts
+and cleared all rooms, cars and queues. Eight-car physics P99 was 0.178 ms.
+Retest on the deployment host because shared-machine latency varies.
 
 ### M7 loopback measurements
 
@@ -260,7 +364,8 @@ datagrams are dropped. All six runs verified reordering, duplicates, a 28-step
 disconnect and rejoin, drift exit, key release, one swap and cast, contact and
 item deduplication and identical race, rank and team receipts within each run.
 This does not measure impaired QUIC congestion, two-machine latency or display
-response. Extended races have no client replay correction distance.
+response. The M7 fixture did not enable client prediction for extended
+races, so it recorded no correction distances.
 
 The macOS lifecycle test ran 50 consecutive real-time rooms in one process
 (about six minutes). Each rebuilt Quinn endpoints, credentials, a two-kart

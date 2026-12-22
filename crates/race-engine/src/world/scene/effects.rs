@@ -481,6 +481,7 @@ impl EffectInputPreparation<'_, '_> {
         self.publications.mark(entity, domains);
         let super::SceneInstance {
             effects,
+            projection,
             race_paused,
             race_fx,
             geometries,
@@ -551,7 +552,16 @@ impl EffectInputPreparation<'_, '_> {
         // commit only after weather -> lens -> CRT sampling all succeed.
         let mut output = vec![];
         if (config.ids[4] != 0 && advance) || (config.ids[5] != 0 && (advance || repeated)) {
-            let body = if config.subject == 0 {
+            let body = if let Some(sample) = projection.as_ref().filter(|_| config.subject == 0) {
+                let f = &sample.primary;
+                Body {
+                    position: f.position,
+                    right: f.right,
+                    forward: f.forward,
+                    up: f.up,
+                    state: f.booster_state,
+                }
+            } else if config.subject == 0 {
                 let physics = self.physics.read().map_err(error)?;
                 let values = physics.numbers();
                 Body {

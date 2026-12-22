@@ -191,6 +191,7 @@ fn m4a_obstacle_grid() -> Result<(), String> {
 fn first_finish_does_not_stop_another_driver() -> Result<(), String> {
     let mut prepared = load("village_R01")?;
     let mut pilot = prepared.session()?;
+    let mut native = prepared.native_race(roster(2), POLICY)?;
     let mut pair = prepared.world_session(roster(2), POLICY, None)?;
     let mut previous = Action::default();
     let mut storage = [InputEdge::default(); 8];
@@ -214,7 +215,10 @@ fn first_finish_does_not_stop_another_driver() -> Result<(), String> {
         let edges = next.edges(previous, &mut storage);
         let input = StepInput::from_edges(RACE, ParticipantId(1), tick, tick, next, edges)?;
         let reference = pilot.advance(tick as f64 * TICK_MS as f64, edges)?;
+        native.advance_batch(std::slice::from_ref(&input))?;
         let frames = pair.advance(&[input])?;
+        assert_eq!(native.driver_frames()?, frames);
+        assert!(!classify(frames, &mut [false; 8], false));
         assert_eq!(
             frames[0].position.map(f64::to_bits),
             reference.position.map(f64::to_bits)
@@ -338,6 +342,7 @@ fn m1_finish_timed_segments_and_reversed_delivery_agree_through_settlement() -> 
     entries[1].slot = 3;
     let roster = Roster::new(RACE, entries)?;
     let mut normal = prepared.world_session(roster.clone(), POLICY, None)?;
+    let mut native = prepared.native_race(roster.clone(), POLICY)?;
     let mut replay = prepared.world_session(roster, POLICY, None)?;
     let mut previous = [Action::default(); 2];
     let mut storage = [InputEdge::default(); 8];
@@ -387,6 +392,25 @@ fn m1_finish_timed_segments_and_reversed_delivery_agree_through_settlement() -> 
         normal.advance(&batch)?;
         batch.reverse();
         replay.advance(&batch)?;
+        native.advance_batch(&batch)?;
+        let frames = native.driver_frames()?;
+        assert_eq!(frames, normal.grid.frames(), "step {tick}");
+        assert_eq!(
+            classify(&frames, &mut [false; 8], false),
+            normal.all_finished()
+        );
+        let ranks = native
+            .engine
+            .race_driver_ranks(native.session, native.race)
+            .map_err(|e| e.to_string())?;
+        let expected = [0, 3].map(|slot| {
+            normal
+                .finishers()
+                .iter()
+                .find(|e| e.slot == slot)
+                .and_then(|e| e.rank)
+        });
+        assert_eq!(ranks, expected);
         assert_eq!(normal.gate_events(), replay.gate_events());
         assert_eq!(normal.finishers(), replay.finishers());
         for event in normal.gate_events() {
@@ -407,4 +431,86 @@ fn m1_finish_timed_segments_and_reversed_delivery_agree_through_settlement() -> 
         "Missing finish after {hits} gates: {:?}",
         normal.finishers()
     ))
+}
+
+#[test]
+#[ignore = "P3563 and isolated ghost storage"]
+fn native_frame_advances_the_whole_field() -> Result<(), String> {
+    for (track, count) in [("village_R01", 1), ("village_R01", 2), ("desert_I01", 8)] {
+        let mut p = load(track)?;
+        let mut native = p.native_race(roster(count), POLICY)?;
+        let mut authority = p.world_session(roster(count), POLICY, None)?;
+        let mut bad = script(0, count);
+        bad[0].race = RaceId(100);
+        assert!(native.advance_batch(&bad).is_err());
+        for tick in 0..320 {
+            let mut batch = script(tick, count);
+            let expected = authority.advance(&batch)?;
+            batch.reverse();
+            let obs = native.advance_batch(&batch)?;
+            assert_eq!(obs.revision.simulation, tick as u32 + 1);
+            assert_eq!(obs.position, expected[0].position);
+            assert_eq!(native.driver_frames()?, expected, "{track}, tick {tick}");
+        }
+        native.restart(0.)?;
+        let mut fresh = p.world_session(roster(count), POLICY, None)?;
+        for tick in 0..20 {
+            let batch = script(tick, count);
+            native.advance_batch(&batch)?;
+            assert_eq!(
+                native.driver_frames()?,
+                fresh.advance(&batch)?,
+                "restart {track} tick {tick}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[cfg(feature = "desktop")]
+#[test]
+#[ignore = "requires a local pack and isolated record storage"]
+fn local_keyboard_and_pause_share_the_field() -> Result<(), String> {
+    use crate::{session::live::DrivingInput, ControlBindings, KeyCode};
+    let mut prepared = load("village_R01")?;
+    let (mut session, extra) = prepared.start_roster(&roster(2))?;
+    session
+        .engine
+        .race_attach_drivers(
+            session.session,
+            session.race,
+            &[extra[0].1],
+            &[0, 1],
+            session.step_track_scene && session.track_scene_nodes > 0,
+        )
+        .map_err(|e| e.to_string())?;
+    let mut controls = ControlBindings::default();
+    controls.accelerate = [KeyCode::Numpad8].into();
+    session.local_drivers.push(DrivingInput::new(controls));
+    session.advance(0., &[])?;
+    let start = session.driver_frames()?;
+    session.local_drivers[0].press(KeyCode::Numpad8, false, 16.);
+    for tick in 1..=350 {
+        session.advance(tick as f64 * 16., &[])?;
+    }
+    let racing = session.driver_frames()?;
+    assert_eq!(racing[0].phase, 2);
+    let distance = |i: usize| {
+        (0..3)
+            .map(|j| (racing[i].position[j] - start[i].position[j]).abs())
+            .sum::<f64>()
+    };
+    assert!(distance(1) > distance(0) + 1.);
+    session.toggle_menu_pause(5600.)?;
+    session.local_drivers[0].clear();
+    session.advance(5650., &[])?;
+    let paused = session.driver_frames()?;
+    for i in 0..2 {
+        assert_eq!(paused[i].phase, 5);
+        assert_eq!(paused[i].position, racing[i].position);
+    }
+    session.toggle_menu_pause(5650.)?;
+    session.advance(5666., &[])?;
+    assert!(session.driver_frames()?.iter().all(|f| f.phase == 2));
+    Ok(())
 }

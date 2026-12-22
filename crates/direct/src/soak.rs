@@ -21,13 +21,109 @@ fn usage() -> (u64, f64) {
     (rss, cpu)
 }
 
+// Linux reports the process high-water mark across tiers, including room
+// preparation and settlement. Run this test in its own process.
+#[cfg(target_os = "linux")]
+fn memory_kib(path: &str, key: &str) -> Option<u64> {
+    let text = std::fs::read_to_string(path).ok()?;
+    text.lines()
+        .find_map(|line| line.strip_prefix(key))?
+        .split_whitespace()
+        .next()?
+        .parse()
+        .ok()
+}
+
+impl Deadlines {
+    fn check_rooms(rooms: &[Vec<(u128, u128)>]) -> (Self, bool) {
+        let mut worst = Self::default();
+        let mut passed = !rooms.is_empty();
+        for room in rooms {
+            let deadlines = Self::measure(room);
+            passed &= deadlines.meets_budget(room.len());
+            worst.work = worst.work.max(deadlines.work);
+            worst.late = worst.late.max(deadlines.late);
+        }
+        (worst, passed)
+    }
+}
+
+#[test]
+fn room_deadlines_do_not_average_away_a_slow_room() {
+    let limit = TICK.as_micros();
+    let mut samples = vec![(limit, limit); 651];
+    samples[..6].fill((limit, limit + 1));
+    assert!(Deadlines::measure(&samples).meets_budget(samples.len()));
+    samples[6].1 += 1;
+    assert!(!Deadlines::measure(&samples).meets_budget(samples.len()));
+    samples[6] = (limit, limit);
+    samples[0].0 += 1;
+    assert!(!Deadlines::measure(&samples).meets_budget(samples.len()));
+    // A second healthy room would hide the first room's slow step.
+    let rooms = [samples, vec![(limit, limit); 651]];
+    let (worst, passed) = Deadlines::check_rooms(&rooms);
+    assert_eq!((worst.work, worst.late), (1, 6));
+    assert!(!passed);
+    let all = rooms.concat();
+    assert!(Deadlines::measure(&all).meets_budget(all.len()));
+    assert!(!Deadlines::check_rooms(&[vec![]]).1);
+}
+
 #[test]
 #[ignore = "release P3563 loopback load, ps"]
 fn m5_capacity() -> Outcome<()> {
+    capacity("village_R01", false, Rules::default())
+}
+
+#[test]
+#[ignore = "release P3563 dynamic loopback load, ps"]
+fn m5_dynamic_capacity() -> Outcome<()> {
+    // Match the eight-driver process test, including the fourth grid slot.
+    let rules = Rules {
+        contact: true,
+        teams: Some([1, 2].repeat(4)),
+        items: Some(ItemRules {
+            seed: 683,
+            boxes: vec![[539.3, 30.2, -638.59]],
+        }),
+    };
+    capacity("desert_I01", true, rules)
+}
+
+#[derive(Default)]
+struct LoadDriver {
+    clock: Option<(u32, u32)>,
+    baselines: u32,
+    ack: u64,
+    world: Option<World>,
+    result: Option<Finish>,
+    done: bool,
+}
+
+impl LoadDriver {
+    fn snapshot(&mut self, t: u32, seat: u8, snapshot: NetworkSnapshot) {
+        assert_eq!(snapshot.owner, u64::from(seat));
+        assert_eq!(snapshot.cars.len(), 8);
+        self.ack = self.ack.max(snapshot.cars[usize::from(seat - 1)].2);
+        self.clock = Some((t, snapshot.end));
+        self.world = snapshot.world;
+    }
+}
+
+fn capacity(track: &str, dynamic: bool, rules: Rules) -> Outcome<()> {
+    assert!(std::env::var_os("OPENKART_GHOST_DIR").is_some());
     let data = std::env::var("OPENKART_TEST_P3563_DATA")?;
+    let mut p = PreparedRace::load(
+        data.as_ref(),
+        track,
+        KART,
+        CHARACTER,
+        RaceOptions::new(LAPS),
+        REGION,
+    )?;
+    println!("capacity track={track} dynamic={dynamic}");
     let root = std::env::temp_dir().join(transport::fingerprint(&transport::random()?));
     std::fs::create_dir(&root)?;
-    let mut p = crate::m3::load()?;
     let rt = runtime()?;
     // Include one tier beyond the 1 GiB planning budget in release.
     let tiers = if cfg!(debug_assertions) {
@@ -35,25 +131,27 @@ fn m5_capacity() -> Outcome<()> {
     } else {
         &[1, 2, 4, 8, 16, 32][..]
     };
+    let mut safe_rooms = 0;
+    let mut within_budget = true;
     for &n in tiers {
         let (tx, rx) = mpsc::channel();
         let samples = Mutex::new(vec![]);
         let mut clients = vec![];
         let mut rooms = vec![];
-        let (rss, cpu) = thread::scope(|scope| -> Outcome<_> {
+        let (sample_kib, cpu) = thread::scope(|scope| -> Outcome<_> {
             let job = scope.spawn(|| {
                 run_rooms(0..n, |i| {
                     let path = root.join(format!("{n}-{i}"));
                     let times = serve(
-                        &Rules::default(),
+                        &rules,
                         "127.0.0.1:0",
                         8,
-                        "village_R01",
+                        track,
                         &data,
                         path.to_str().unwrap(),
-                        |addr| tx.send((addr, path.clone())).unwrap(),
+                        &|addr| tx.send((addr, path.clone())).unwrap(),
                     )?;
-                    samples.lock().unwrap().extend(times);
+                    samples.lock().unwrap().push(times);
                     Ok(())
                 })
             });
@@ -61,7 +159,9 @@ fn m5_capacity() -> Outcome<()> {
                 let (addr, path) = rx.recv_timeout(Duration::from_secs(60))?;
                 let inv: Invite = serde_json::from_slice(&std::fs::read(path.join("1.json"))?)?;
                 let race = RaceId(inv.race);
-                let m = build(&mut p, 8, race)?.manifest().clone();
+                let m = configured(&mut p, 8, race, &rules)?.manifest().clone();
+                assert_eq!(m.dynamic, dynamic);
+                assert_eq!(requires_baselines(&m), dynamic);
                 rooms.push((addr, path, race, m));
             }
             // Admit the last seat across all rooms in one round.
@@ -70,6 +170,8 @@ fn m5_capacity() -> Outcome<()> {
                     let inv: Invite =
                         serde_json::from_slice(&std::fs::read(path.join(format!("{i}.json")))?)?;
                     let hello = Hello {
+                        predict_grid: false,
+                        render_grid: false,
                         seat: i,
                         token: inv.token,
                         loaded: Agreement::from(m),
@@ -82,7 +184,7 @@ fn m5_capacity() -> Outcome<()> {
                         hello,
                     ))?;
                     l.send(Reliable::Saved);
-                    clients.push((ep, l, *race, i, None, 0, false));
+                    clients.push((ep, l, *race, i, LoadDriver::default()));
                 }
             }
             let mut next = Instant::now();
@@ -97,26 +199,60 @@ fn m5_capacity() -> Outcome<()> {
                     let (at, c) = start.unwrap();
                     let (rss, cpu) = usage();
                     usage_sample = Some((rss, (cpu - c) * 100. / at.elapsed().as_secs_f64()));
+                    #[cfg(target_os = "linux")]
+                    if let Some(kib) = memory_kib("/proc/self/smaps_rollup", "AnonHugePages:") {
+                        println!("MEM rooms={n} anon_huge_kib={kib}");
+                    }
                 }
-                for (_, l, race, i, clock, ack, done) in &mut clients {
+                for (_, l, race, i, driver) in &mut clients {
                     while let Some(msg) = l.poll() {
                         match msg {
-                            Reliable::Start { .. } => *clock = Some((t, 0)),
+                            Reliable::Start { .. } => driver.clock = Some((t, 0)),
+                            Reliable::Baseline(s) => {
+                                assert!(dynamic && s.world.is_some() && s.ahead.is_some());
+                                // No reconnects or resyncs. Expect step 1, every third
+                                // step and the settlement frame, in reliable order.
+                                let previous = driver.clock.unwrap().1;
+                                assert_eq!(
+                                    previous,
+                                    match driver.baselines {
+                                        0 => 0,
+                                        1 => 1,
+                                        n => (n - 1) * 3,
+                                    }
+                                );
+                                assert!(s.end > previous);
+                                driver.baselines += 1;
+                                driver.snapshot(t, *i, *s);
+                            }
+                            Reliable::Result(r) => {
+                                if dynamic {
+                                    let world =
+                                        driver.world.as_ref().ok_or("missing final world")?;
+                                    assert_eq!(driver.clock.map(|(_, end)| end), Some(r.steps));
+                                    assert_eq!(driver.baselines, 1 + r.steps.div_ceil(3));
+                                    assert_eq!(world.ranked, r.ranked);
+                                    assert_eq!(world.scores, r.teams);
+                                    assert_eq!(world.teams, rules.teams);
+                                    assert!(world.items.is_some());
+                                }
+                                driver.result = Some(r);
+                            }
                             Reliable::Receipt(r) => {
+                                assert_eq!(driver.result.as_ref(), Some(&r));
                                 assert_eq!(r.dnf.len(), 8);
                                 l.send(Reliable::Receipt(r));
-                                *done = true;
+                                driver.done = true;
                                 acked += 1;
                             }
                             _ => (),
                         }
                     }
                     while let Some(b) = l.packet() {
-                        let s: NetworkSnapshot = decode(*race, &b)?;
-                        *ack = (*ack).max(s.cars[*i as usize - 1].2);
-                        *clock = Some((t, s.end));
+                        assert!(!dynamic, "unexpected dynamic datagram");
+                        driver.snapshot(t, *i, decode(*race, &b)?);
                     }
-                    if let Some((first, base)) = *clock {
+                    if let Some((first, base)) = driver.clock {
                         let step = base + t - first + 6u32;
                         if step < 400 {
                             let c = Controls(
@@ -145,18 +281,54 @@ fn m5_capacity() -> Outcome<()> {
                 next += TICK;
                 sleep(next.saturating_duration_since(Instant::now()));
             }
-            assert!(clients.iter().all(|c| c.5 > 300 && c.6));
+            assert!(clients
+                .iter()
+                .all(|(_, _, _, _, driver)| driver.ack > 300 && driver.done));
             job.join().unwrap()?;
             Ok(usage_sample.unwrap())
         })?;
-        let mut times = samples.into_inner().unwrap();
+        let rooms = samples.into_inner().unwrap();
+        assert_eq!(rooms.len(), n);
+        let (worst, all_passed) = Deadlines::check_rooms(&rooms);
+        #[cfg(target_os = "linux")]
+        let rss = memory_kib("/proc/self/status", "VmHWM:")
+            .ok_or("missing peak RSS")?
+            .max(sample_kib);
+        #[cfg(not(target_os = "linux"))]
+        let rss = sample_kib;
+        let mut times: Vec<_> = rooms.into_iter().flatten().collect();
         times.sort_unstable();
         let pct = [50, 95, 99, 100].map(|p| times[(times.len() * p).div_ceil(100) - 1].0);
-        let over = times.iter().filter(|v| v.0 > 16000).count();
-        let late = times.iter().filter(|v| v.1 > 16000).count();
-        println!("CAP rooms={n} samples={} us={pct:?} over={over} late={late} rss_kib={rss} cpu={cpu:.1}",times.len());
+        let total = Deadlines::measure(&times);
+        println!(
+            "CAP rooms={n} samples={} us={pct:?} over={} late={} rss_kib={rss} cpu={cpu:.1} \
+             max_room_over={} max_room_late={} sample_kib={sample_kib}",
+            times.len(),
+            total.work,
+            total.late,
+            worst.work,
+            worst.late
+        );
+        // Measure at least two tiers. A faster later sample cannot erase
+        // a failed lower tier. Stop before doubling past the memory budget.
+        within_budget &= all_passed && rss <= 1024 * 1024 && total.meets_budget(times.len());
+        if within_budget {
+            safe_rooms = n;
+        }
+        if rss > 512 * 1024 || (!within_budget && n >= 2) {
+            break;
+        }
     }
+    println!("CAP accepted_rooms={safe_rooms} rss_budget_mib=1024 late_pct=1 over_pct=0.1");
     std::fs::remove_dir_all(root)?;
+    // The measurement is valid even on an undersized host. Deployment jobs
+    // can supply their required capacity explicitly.
+    if let Ok(minimum) = std::env::var("OPENKART_MIN_ROOMS") {
+        assert!(
+            safe_rooms >= minimum.parse::<usize>()?,
+            "room budget not met"
+        );
+    }
     Ok(())
 }
 
@@ -169,6 +341,7 @@ fn m5_100_races() -> Outcome<()> {
     let mut rooms = BTreeMap::new();
     let (tx, mut rx) = tokio::sync::mpsc::channel(8);
     let mut rss = vec![];
+    let mut physics = Vec::new();
     for id in 1..=100 {
         let race = RaceId(id);
         let count = 2 + (id % 7) as u8;
@@ -206,6 +379,9 @@ fn m5_100_races() -> Outcome<()> {
                 inputs.extend(s.due()?);
             }
             a.advance(race, u64::from(t) + 1, &inputs)?;
+            if count == 8 {
+                physics.push(a.physics_time().as_micros());
+            }
             for s in seats.iter_mut() {
                 s.commit()
             }
@@ -213,10 +389,16 @@ fn m5_100_races() -> Outcome<()> {
                 cursor = e.id;
             }
             if t % 3 == 0 {
+                let update = Broadcast::new(a, seats, cursor, World::capture(a));
                 for i in 0..seats.len() {
-                    tx.try_send(
-                        NetworkSnapshot::capture(a, seats, i, cursor, false).datagram(race)?,
-                    )?;
+                    let snapshot = update.snapshot(a, i, false, false);
+                    if t == 0 || t == 21 {
+                        assert_eq!(
+                            snapshot,
+                            NetworkSnapshot::capture(a, seats, i, cursor, false)
+                        );
+                    }
+                    tx.try_send(snapshot.datagram(race)?)?;
                 }
                 for _ in 0..count {
                     std::hint::black_box(rx.try_recv()?);
@@ -243,6 +425,12 @@ fn m5_100_races() -> Outcome<()> {
             assert_eq!(receipts, id as usize);
             rss.push(mem);
         }
+    }
+    physics.sort_unstable();
+    let p99 = physics[(physics.len() * 99).div_ceil(100) - 1];
+    println!("PHYSICS cars=8 samples={} p99_us={p99}", physics.len());
+    if !cfg!(debug_assertions) {
+        assert!(p99 < 8000);
     }
     assert!(rss[9] < rss[1] + 32 * 1024, "idle RSS grew by 32 MiB");
     drop(wal);

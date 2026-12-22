@@ -1,9 +1,6 @@
 //! Resident Story/License phases. All owners are borrowed from explicit
 //! mode/replay/physics parameters; Driver and lifecycle never leave their Entity.
-use super::super::{
-    input_timeline::InputTimeline,
-    resident::{self, State},
-};
+use super::super::resident::{self, RaceRules, State, WorldStep};
 use super::*;
 use crate::lifecycle_rules::{
     CheckpointSurface, DriverStoryFrame, KnockoutRow, LessonDisplay, PursuitFrame, Story,
@@ -259,36 +256,55 @@ impl Rules<'_, '_, '_, '_, '_, '_> {
         };
         Ok(out)
     }
+    fn step_clock<K: core::Kernel>(
+        &mut self,
+        life: &mut State<'_>,
+        driver: &mut DriverKernel<'_, K>,
+        input: &InputFrame,
+    ) -> Result<WorldStep, RuntimeError> {
+        if let Some(pending) = life.rule.as_ref().unwrap().pending_frame.as_ref() {
+            return Ok(WorldStep {
+                raw: pending.raw,
+                effective: pending.time,
+                origin: life.origin,
+                countdown: None,
+            });
+        }
+        if !life.rule.as_ref().unwrap().admitted {
+            return Err(error("Native Rule dispatchers are not admitted"));
+        }
+        let bindings = self.refresh_story(life, driver, |story| Ok(story.driver_bindings()))?;
+        let rule = life.rule.as_mut().unwrap();
+        rule.bindings = bindings;
+        rule.actions.clear();
+        let raw = life.execute(10, &[input.now, 1.])?.0;
+        let effective =
+            self.refresh_story(life, driver, |story| story.effective_time(wire_number(raw)))?;
+        if !effective.is_finite() {
+            return Err(error("Native rule effective clock missing"));
+        }
+        Ok(WorldStep {
+            raw,
+            effective,
+            origin: life.origin,
+            countdown: None,
+        })
+    }
+
     fn begin_frame<K: core::Kernel>(
         &mut self,
         life: &mut State<'_>,
         driver: &mut DriverKernel<'_, K>,
         input_frame: &InputFrame,
+        step: &WorldStep,
         timed: bool,
     ) -> Result<PreparedFrame, RuntimeError> {
-        if !life.rule.as_ref().unwrap().admitted {
-            return Err(error("Native Rule dispatchers are not admitted"));
-        }
-        let bindings = self.refresh_story(life, driver, |story| Ok(story.driver_bindings()))?;
-        life.rule.as_mut().unwrap().bindings = bindings;
-        life.rule.as_mut().unwrap().actions.clear();
-        numerical(|| {
-            driver.events.clear();
-            driver.gauge_full = false;
-            driver.acknowledge(input_frame.acknowledged)
-        })?;
-        let raw = life.command(10, &[input_frame.now, 1.]).map_err(error)?[0];
-        let time =
-            self.refresh_story(life, driver, |story| story.effective_time(wire_number(raw)))?;
-        if !time.is_finite() {
-            return Err(error("Native rule effective clock missing"));
-        }
-        if !timed {
-            numerical(|| driver.update_moving_roads(time))?;
-        }
+        let raw = step.raw;
+        let time = step.effective;
+        PreparedFrame::start(driver, input_frame, time, timed)?;
         let previous_phase = life.word(0);
-        let input = life.input.command(0, &[]).map_err(error)?;
-        let before = self.frame(life, driver, raw, &input[16..24], false)?;
+        let input = life.input.controls();
+        let before = self.frame(life, driver, raw, &input, false)?;
         let deferred = life.word(0) == 2;
         let before_lap = before.observed_lap;
         if !deferred {
@@ -297,23 +313,7 @@ impl Rules<'_, '_, '_, '_, '_, '_> {
             })?;
             self.actions(life, driver, emitted)?;
         }
-        if input_frame.cancel {
-            life.input.command(3, &[]).map_err(error)?;
-            numerical(|| driver.cancel(life.word(0) == 5))?;
-        }
-        if timed && previous_phase == 1 && life.word(0) == 2 {
-            let start = life.word(2).min(time as u32);
-            numerical(|| {
-                if driver.input_interval_start(time as u32)? < start {
-                    driver.synchronize_clock(start as f64, true)?;
-                }
-                Ok(())
-            })?;
-        }
-        if !timed && ![4, 5].contains(&life.word(0)) {
-            numerical(|| driver.reset_tick(time))?;
-        }
-        Ok(PreparedFrame {
+        let frame = PreparedFrame {
             raw,
             time,
             before_lap,
@@ -321,400 +321,39 @@ impl Rules<'_, '_, '_, '_, '_, '_> {
             cancel: input_frame.cancel,
             timed,
             dispatched_driving_command: false,
-        })
+        };
+        frame.ready(life.clock, driver, previous_phase)?;
+        Ok(frame)
     }
-    pub(crate) fn advance<K: core::Kernel>(
+
+    pub(crate) fn pause<K: core::Kernel>(
         &mut self,
         life: &mut State<'_>,
         driver: &mut DriverKernel<'_, K>,
-        input_frame: &InputFrame,
-    ) -> Result<FrameResult, RuntimeError> {
-        let pending = life.rule.as_mut().unwrap().pending_frame.take();
-        if pending
-            .as_ref()
-            .is_some_and(|frame| frame.dispatched_driving_command)
-            && !input_frame.edges.is_empty()
-        {
-            return Err(error("Prepared native frame cannot repeat input edges"));
-        }
-        let prepared = if let Some(frame) = pending {
-            frame
-        } else {
-            self.begin_frame(life, driver, input_frame, input_frame.has_timed_edges())?
-        };
-        let raw = prepared.raw;
-        let time = prepared.time;
-        let deferred = prepared.deferred;
-        let cancelled = prepared.cancel || input_frame.cancel;
-        if [4, 5].contains(&life.word(0)) {
-            if prepared.timed {
-                numerical(|| driver.update_moving_roads(time))?;
-            }
-            numerical(|| driver.synchronize_clock(time, driver.check_framerate))?;
-            let finished = life.state[3] != 0.;
-            if let Some(warp) = life.warp.as_mut() {
-                numerical(|| warp.tick_native(driver, time, finished))?;
-            }
-            return self.result_view(life, driver, time);
-        }
-        if !prepared.dispatched_driving_command {
-            if let Some(auth) = life.rule.as_mut().unwrap().item_authority.as_mut() {
-                auth.advance_input_edges(&input_frame.edges, time);
-            }
-        }
-        let host_item_commands = life
-            .rule
-            .as_ref()
-            .unwrap()
-            .item_authority
-            .as_ref()
-            .is_some_and(|auth| !auth.effects_only());
-        let mut events = vec![];
-        let scenario_id = life.rule.as_ref().unwrap().bindings.ai as u32;
-        if scenario_id != 0 {
-            self.modes.validate_scenario(scenario_id)?;
-        }
-        let coins_id = life.rule.as_ref().unwrap().bindings.coins as u32;
-        if coins_id != 0 {
-            self.modes.validate_coins(coins_id)?;
-        }
-        let mut timeline = numerical(|| {
-            InputTimeline::new(
-                input_frame,
-                driver,
-                time as u32,
-                prepared.timed && !cancelled,
-            )
+        raw: f64,
+        control: &ControlFrame,
+    ) -> Result<(), RuntimeError> {
+        let emitted = self.refresh_story(life, driver, |story| {
+            story.pause_story(wire_number(raw), control.allow_countdown)
         })?;
-        for &edge in &input_frame.edges {
-            let at = timeline.edge_time(edge, |now| {
-                life.edge_time(now, input_frame.now, time as u32)
-            });
-            if timeline.before(at) {
-                let input = life.input.command(0, &[]).map_err(error)?;
-                numerical(|| {
-                    driver.update_moving_roads(at as f64)?;
-                    driver.reset_tick(at as f64)
-                })?;
-                self.drive_segment(life, driver, at as f64, &input[16..24], &mut events)?;
-                timeline.record(driver);
-            }
-            let press = life.input.map_press(edge.action, edge.down);
-            let response = life
-                .input
-                .command_inline(12, &edge.words())
-                .map_err(error)?;
-            if response[0] != 0. {
-                break;
-            }
-            if press {
-                driver.map_press(edge.action as u32, at as f64);
-            }
-            for command in response[24..].chunks_exact(3) {
-                let code = command[0] as u32;
-                if host_item_commands && matches!(code, 6 | 7) {
-                    continue;
-                }
-                let window =
-                    self.refresh_story(life, driver, |story| story.booster_window(f64::from(at)))?;
-                if numerical(|| {
-                    driver.driving_command(
-                        code,
-                        command[1],
-                        &response[16..24],
-                        window,
-                        life.input.forward_reverse_swapped(),
-                    )
-                })? {
-                    let mut a = vec![];
-                    numerical(|| resident::reset(life.clock, driver, true, &mut a))?;
-                    if !a.is_empty() {
-                        life.rule
-                            .as_mut()
-                            .unwrap()
-                            .actions
-                            .push(StoryAction::ResetKart);
-                    }
-                }
-            }
-        }
-        let racing = life.word(0) == 2 && !cancelled;
-        numerical(|| life.input.auto_boost(driver, racing))?;
-        let input = life.input.command(0, &[]).map_err(error)?;
-        if timeline.needs_tail() {
-            if prepared.timed {
-                numerical(|| {
-                    driver.update_moving_roads(time)?;
-                    driver.reset_tick(time)
-                })?;
-            }
-            self.drive_segment(life, driver, time, &input[16..24], &mut events)?;
-            timeline.record(driver);
-        } else {
-            numerical(|| driver.input(&input[16..24]))?;
-        }
-        timeline.publish(driver);
-        if scenario_id != 0 {
-            let observed = self
-                .modes
-                .scenario_observation(scenario_id, driver.kernel());
-            life.rule.as_mut().unwrap().scenario = Some(observed?);
-        }
-        let checkpoint = life.rule.as_ref().unwrap().bindings.checkpoint as u32;
-        let phase = life.word(0);
-        for (event_time, event, lap, speed, point) in events {
-            let authority = life.rule.as_ref().unwrap().bindings.item_authority as u32;
-            if authority != 0 {
-                let input = LicenseSurfaceInput {
-                    tag: &event.tag,
-                    phase,
-                    position: [point[0], -point[2], point[1]],
-                    stage: StageSurfaceSample {
-                        at: event_time,
-                        start_position: driver.initial_position(),
-                    },
-                    driver: ItemDriver {
-                        interaction: driver.interaction,
-                        scales: driver.collision_scale(),
-                    },
-                };
-                let events = self
-                    .modes
-                    .license_item_surface(driver.kernel(), authority, input)?;
-                life.rule.as_mut().unwrap().service_events.extend(events);
-            }
-            if checkpoint != 0 && event.tag.starts_with("checkPoint") {
-                let elapsed = if life.state[3] != 0. {
-                    life.state[4]
-                } else {
-                    (event_time - life.state[2]).max(0.)
-                };
-                self.modes.checkpoint_surface(
-                    checkpoint,
-                    CheckpointSurface {
-                        tag: &event.tag,
-                        lap: if life.word(0) == 2 {
-                            wire_number(lap)
-                        } else {
-                            -1.
-                        },
-                        speed: speed.is_finite().then_some(speed),
-                        elapsed: elapsed.is_finite().then_some(elapsed),
-                    },
-                )?;
-            }
-            if event.tag.starts_with("event:") {
-                self.refresh_story(life, driver, |story| story.surface(&event.tag))?;
-            }
-        }
-        let after = self.frame(life, driver, raw, &input[16..24], deferred)?;
-        if life.word(0) == 2 || after.observed_lap != prepared.before_lap {
-            let emitted = self.update_story(life, driver, |story, context| {
-                story.step_resident(context, after, false)
-            })?;
+        if !emitted.is_empty() {
+            resident::cancel(life.clock, driver, control.flag)?;
             self.actions(life, driver, emitted)?;
         }
-        numerical(|| {
-            driver.mode_inventory()?;
-            if life.word(0) == 2 {
-                let mut a = vec![];
-                if driver.automatic_reset()? {
-                    resident::reset(life.clock, driver, false, &mut a)?;
-                }
-                let active = driver.low_speed(&input[16..24])?;
-                if life.command(13, &[time, active as u8 as f64])?[0] >= 4294967296. {
-                    resident::reset(life.clock, driver, false, &mut a)?;
-                }
-                if !a.is_empty() {
-                    life.rule
-                        .as_mut()
-                        .unwrap()
-                        .actions
-                        .push(StoryAction::ResetKart);
-                }
-            }
-            if (2..=3).contains(&life.word(0)) {
-                if let Some(recording) = &life.recording {
-                    if life.state[3] != 0. {
-                        let finish = life.state[4];
-                        crate::recording::finish(
-                            recording,
-                            driver.recording_sample(finish + 7000.)?,
-                            finish,
-                        )?;
-                    } else {
-                        let time = core::number_word(time)
-                            .wrapping_sub(life.word(2))
-                            .wrapping_add(7000);
-                        crate::recording::advance_from_start(
-                            recording,
-                            driver.recording_sample(time as f64)?,
-                            7000.,
-                        )?;
-                    }
-                }
-            }
-            Ok(())
-        })?;
-        let finished = life.state[3] != 0.;
-        if let Some(warp) = life.warp.as_mut() {
-            numerical(|| warp.tick_native(driver, time, finished))?;
-        }
-        self.result_view(life, driver, time)
+        Ok(())
     }
-    fn drive_segment<K: core::Kernel>(
+    pub(crate) fn restart<K: core::Kernel>(
         &mut self,
         life: &mut State<'_>,
         driver: &mut DriverKernel<'_, K>,
-        time: f64,
-        input: &[f64],
-        events: &mut Vec<(
-            f64,
-            openkart_simulation::race_driver::RouteEvent,
-            f64,
-            f64,
-            Vec<f64>,
-        )>,
     ) -> Result<(), RuntimeError> {
-        let scenario_id = life.rule.as_ref().unwrap().bindings.ai as u32;
-        let coins_id = life.rule.as_ref().unwrap().bindings.coins as u32;
-        let phase = life.word(0);
-        let base = life.word(2);
-        let passed = life
-            .rule
-            .as_ref()
-            .unwrap()
-            .state
-            .as_ref()
-            .and_then(|state| state.passed);
-        let finished = life.state[3] != 0.;
-        let ai = &mut life.ai;
-        let warp = &mut life.warp;
-        let mode_access = std::cell::RefCell::new(&mut *self.modes);
-        numerical(|| {
-            driver.coordinator_with_handlers(
-                time,
-                input,
-                |stage, driver| {
-                    if scenario_id != 0 {
-                        mode_access.borrow_mut().scenario_hook_kernel(
-                            scenario_id,
-                            stage,
-                            time as u32,
-                            base,
-                            phase,
-                            passed,
-                            driver,
-                        )?;
-                    }
-                    if let Some(ai) = ai.as_mut() {
-                        let half = driver.kernel().buffer(1, 0, 0, 257, 2, None)?;
-                        mode_access.borrow_mut().hook(
-                            ai,
-                            stage,
-                            time as u32,
-                            driver.interaction
-                                && driver.reset_phase != 1.
-                                && driver.reset_phase != 2.,
-                            [
-                                (half[0] * driver.collision_scale()[0]) as f32 as f64,
-                                (half[1] * driver.collision_scale()[1]) as f32 as f64,
-                            ],
-                            driver,
-                        )?;
-                    }
-                    Ok(())
-                },
-                |event, driver| {
-                    if let Some(warp) = warp.as_mut() {
-                        warp.surface_native(event, driver, time, finished)?;
-                    }
-                    if scenario_id != 0 {
-                        mode_access.borrow_mut().scenario_surface_kernel(
-                            scenario_id,
-                            &event.tag,
-                            time as u32,
-                        )?;
-                    }
-                    events.push((
-                        time,
-                        event.clone(),
-                        driver.route()?[1],
-                        driver.kernel().buffer(1, 0, 0, 89, 1, None)?[0],
-                        driver.kernel().buffer(1, 0, 0, 0, 3, None)?,
-                    ));
-                    Ok(())
-                },
-                |_| Ok(()),
-                |stage, driver| {
-                    if coins_id != 0 {
-                        mode_access.borrow_mut().coins_hook_kernel(
-                            coins_id,
-                            stage,
-                            time as u32,
-                            phase,
-                            driver,
-                        )?;
-                    }
-                    Ok(())
-                },
-            )
-        })
-    }
-    pub(crate) fn control<K: core::Kernel>(
-        &mut self,
-        life: &mut State<'_>,
-        driver: &mut DriverKernel<'_, K>,
-        control: &ControlFrame,
-    ) -> Result<FrameResult, RuntimeError> {
-        life.rule.as_mut().unwrap().actions.clear();
-        life.rule.as_mut().unwrap().pending_frame = None;
-        numerical(|| {
-            driver.events.clear();
-            driver.acknowledge(control.acknowledged)
-        })?;
-        match control.kind {
-            ControlKind::Pause => {
-                let raw = life.command(10, &[control.now, 0.]).map_err(error)?[0];
-                let emitted = self.refresh_story(life, driver, |story| {
-                    story.pause_story(wire_number(raw), control.allow_countdown)
-                })?;
-                if !emitted.is_empty() {
-                    life.input.command(3, &[]).map_err(error)?;
-                    numerical(|| driver.cancel(control.flag))?;
-                    self.actions(life, driver, emitted)?;
-                }
-            }
-            ControlKind::Cancel => {
-                life.input.command(3, &[]).map_err(error)?;
-                numerical(|| driver.cancel(control.flag))?;
-            }
-            ControlKind::Reset => {
-                let mut a = vec![];
-                numerical(|| resident::reset(life.clock, driver, control.flag, &mut a))?;
-                if !a.is_empty() {
-                    life.rule
-                        .as_mut()
-                        .unwrap()
-                        .actions
-                        .push(StoryAction::ResetKart);
-                }
-            }
-            ControlKind::Restart => {
-                life.input.command(3, &[]).map_err(error)?;
-                numerical(|| driver.restart())?;
-                let rule = life.rule.as_mut().unwrap();
-                let scenario_id = rule.bindings.ai as u32;
-                if scenario_id != 0 {
-                    rule.scenario =
-                        Some(self.modes.restart_scenario(scenario_id, driver.kernel())?);
-                }
-                let emitted = self.refresh_story(life, driver, Story::reset_story)?;
-                self.actions(life, driver, emitted)?;
-            }
-            _ => return Err(error("Invalid native rule control")),
+        let rule = life.rule.as_mut().unwrap();
+        let scenario_id = rule.bindings.ai as u32;
+        if scenario_id != 0 {
+            rule.scenario = Some(self.modes.restart_scenario(scenario_id, driver.kernel())?);
         }
-        self.result_view(life, driver, control.observation_time)
+        let emitted = self.refresh_story(life, driver, Story::reset_story)?;
+        self.actions(life, driver, emitted)
     }
     pub(crate) fn command<K: core::Kernel>(
         &mut self,
@@ -743,15 +382,18 @@ impl Rules<'_, '_, '_, '_, '_, '_> {
                     .as_u64()
                     .filter(|v| *v <= 63)
                     .ok_or_else(|| error("Invalid native frame acknowledgement"))?;
+                let input = InputFrame {
+                    now,
+                    cancel: command["cancelled"].as_bool().unwrap_or(false),
+                    acknowledged: ack as u32,
+                    edges: Default::default(),
+                };
+                let sample = self.step_clock(life, driver, &input)?;
                 let prepared = self.begin_frame(
                     life,
                     driver,
-                    &InputFrame {
-                        now,
-                        cancel: command["cancelled"].as_bool().unwrap_or(false),
-                        acknowledged: ack as u32,
-                        edges: Default::default(),
-                    },
+                    &input,
+                    &sample,
                     command["timedInput"].as_bool().unwrap_or(false),
                 )?;
                 value = json!({"time":prepared.time,"active":![4,5].contains(&life.word(0))});
@@ -854,15 +496,7 @@ impl Rules<'_, '_, '_, '_, '_, '_> {
                     )
                 })?;
                 if requested {
-                    let mut a = vec![];
-                    numerical(|| resident::reset(life.clock, driver, true, &mut a))?;
-                    if !a.is_empty() {
-                        life.rule
-                            .as_mut()
-                            .unwrap()
-                            .actions
-                            .push(StoryAction::ResetKart);
-                    }
+                    resident::reset(life, driver, true, &mut Vec::new())?;
                 }
             }
             _ => {
@@ -895,5 +529,271 @@ impl Rules<'_, '_, '_, '_, '_, '_> {
             )?,
             value,
         ))
+    }
+}
+
+type Surface = (
+    f64,
+    openkart_simulation::race_driver::RouteEvent,
+    f64,
+    f64,
+    Vec<f64>,
+);
+
+impl<K: core::Kernel> RaceRules<K> for Rules<'_, '_, '_, '_, '_, '_> {
+    type Error = RuntimeError;
+    type Events = Vec<Surface>;
+    // A time limit, lesson or pursuit can finish without a physical gate.
+    const GATE_FINISH: bool = false;
+    const OBSERVE_BEFORE_RECORDING: bool = false;
+    fn sample(
+        &mut self,
+        life: &mut Lifecycle,
+        kernel: &mut K,
+        input: &InputFrame,
+    ) -> Result<WorldStep, RuntimeError> {
+        let (mut life, driver) = resident::split(life)?;
+        self.step_clock(&mut life, &mut driver.with_kernel(kernel), input)
+    }
+    fn prepare(
+        &mut self,
+        life: &mut State<'_>,
+        driver: &mut DriverKernel<'_, K>,
+        input_frame: &InputFrame,
+        step: &WorldStep,
+        _: &mut Vec<[f64; 5]>,
+    ) -> Result<PreparedFrame, RuntimeError> {
+        let pending = life
+            .rule
+            .as_mut()
+            .ok_or("Missing rule binding for this driver")?
+            .pending_frame
+            .take();
+        if pending
+            .as_ref()
+            .is_some_and(|frame| frame.dispatched_driving_command)
+            && !input_frame.edges.is_empty()
+        {
+            return Err(error("Prepared native frame cannot repeat input edges"));
+        }
+        if let Some(frame) = pending {
+            Ok(frame)
+        } else {
+            self.begin_frame(
+                life,
+                driver,
+                input_frame,
+                step,
+                input_frame.has_timed_edges(),
+            )
+        }
+    }
+    fn prepare_input(
+        &mut self,
+        life: &mut State<'_>,
+        input_frame: &InputFrame,
+        prepared: &PreparedFrame,
+    ) -> Result<bool, RuntimeError> {
+        let time = prepared.time;
+        if !prepared.dispatched_driving_command {
+            if let Some(auth) = life.rule.as_mut().unwrap().item_authority.as_mut() {
+                auth.advance_input_edges(&input_frame.edges, time);
+            }
+        }
+        let host_item_commands = life
+            .rule
+            .as_ref()
+            .unwrap()
+            .item_authority
+            .as_ref()
+            .is_some_and(|auth| !auth.effects_only());
+        let scenario_id = life.rule.as_ref().unwrap().bindings.ai as u32;
+        if scenario_id != 0 {
+            self.modes.validate_scenario(scenario_id)?;
+        }
+        let coins_id = life.rule.as_ref().unwrap().bindings.coins as u32;
+        if coins_id != 0 {
+            self.modes.validate_coins(coins_id)?;
+        }
+        Ok(host_item_commands)
+    }
+    fn booster_window(
+        &mut self,
+        life: &mut State<'_>,
+        driver: &mut DriverKernel<'_, K>,
+        time: f64,
+    ) -> Result<bool, RuntimeError> {
+        self.refresh_story(life, driver, |story| story.booster_window(time))
+    }
+    fn judge(
+        &mut self,
+        life: &mut State<'_>,
+        driver: &mut DriverKernel<'_, K>,
+        prepared: &PreparedFrame,
+        input: &[f64],
+        events: Vec<Surface>,
+        _: &mut Vec<[f64; 5]>,
+    ) -> Result<(), RuntimeError> {
+        let raw = prepared.raw;
+        let deferred = prepared.deferred;
+        let scenario_id = life.rule.as_ref().unwrap().bindings.ai as u32;
+        if scenario_id != 0 {
+            let observed = self
+                .modes
+                .scenario_observation(scenario_id, driver.kernel());
+            life.rule.as_mut().unwrap().scenario = Some(observed?);
+        }
+        let checkpoint = life.rule.as_ref().unwrap().bindings.checkpoint as u32;
+        let phase = life.word(0);
+        for (event_time, event, lap, speed, point) in events {
+            let authority = life.rule.as_ref().unwrap().bindings.item_authority as u32;
+            if authority != 0 {
+                let input = LicenseSurfaceInput {
+                    tag: &event.tag,
+                    phase,
+                    position: [point[0], -point[2], point[1]],
+                    stage: StageSurfaceSample {
+                        at: event_time,
+                        start_position: driver.initial_position(),
+                    },
+                    driver: ItemDriver {
+                        interaction: driver.interaction,
+                        scales: driver.collision_scale(),
+                    },
+                };
+                let events = self
+                    .modes
+                    .license_item_surface(driver.kernel(), authority, input)?;
+                life.rule.as_mut().unwrap().service_events.extend(events);
+            }
+            if checkpoint != 0 && event.tag.starts_with("checkPoint") {
+                let elapsed = if life.state[3] != 0. {
+                    life.state[4]
+                } else {
+                    (event_time - life.state[2]).max(0.)
+                };
+                self.modes.checkpoint_surface(
+                    checkpoint,
+                    CheckpointSurface {
+                        tag: &event.tag,
+                        lap: if life.word(0) == 2 {
+                            wire_number(lap)
+                        } else {
+                            -1.
+                        },
+                        speed: speed.is_finite().then_some(speed),
+                        elapsed: elapsed.is_finite().then_some(elapsed),
+                    },
+                )?;
+            }
+            if event.tag.starts_with("event:") {
+                self.refresh_story(life, driver, |story| story.surface(&event.tag))?;
+            }
+        }
+        let after = self.frame(life, driver, raw, input, deferred)?;
+        if life.word(0) == 2 || after.observed_lap != prepared.before_lap {
+            let emitted = self.update_story(life, driver, |story, context| {
+                story.step_resident(context, after, false)
+            })?;
+            self.actions(life, driver, emitted)?;
+        }
+        Ok(())
+    }
+    fn result(
+        &mut self,
+        life: &mut State<'_>,
+        driver: &mut DriverKernel<'_, K>,
+        time: f64,
+        _: &[[f64; 5]],
+    ) -> Result<FrameResult, RuntimeError> {
+        self.result_view(life, driver, time)
+    }
+    fn segment(
+        &mut self,
+        life: &mut State<'_>,
+        driver: &mut DriverKernel<'_, K>,
+        time: f64,
+        input: &[f64],
+        events: &mut Vec<Surface>,
+    ) -> core::Result<()> {
+        let scenario_id = life.rule.as_ref().unwrap().bindings.ai as u32;
+        let coins_id = life.rule.as_ref().unwrap().bindings.coins as u32;
+        let phase = life.word(0);
+        let base = life.word(2);
+        let passed = life
+            .rule
+            .as_ref()
+            .unwrap()
+            .state
+            .as_ref()
+            .and_then(|state| state.passed);
+        let finished = life.state[3] != 0.;
+        let ai = &mut life.ai;
+        let warp = &mut life.warp;
+        let mode_access = std::cell::RefCell::new(&mut *self.modes);
+        driver.coordinator_with_handlers(
+            time,
+            input,
+            |stage, driver| {
+                if scenario_id != 0 {
+                    mode_access.borrow_mut().scenario_hook_kernel(
+                        scenario_id,
+                        stage,
+                        time as u32,
+                        base,
+                        phase,
+                        passed,
+                        driver,
+                    )?;
+                }
+                if let Some(ai) = ai.as_mut() {
+                    resident::fleet_hook(
+                        ai,
+                        stage,
+                        time,
+                        driver,
+                        |ai, stage, time, active, half, driver| {
+                            mode_access
+                                .borrow_mut()
+                                .hook(ai, stage, time, active, half, driver)
+                        },
+                    )?;
+                }
+                Ok(())
+            },
+            |event, driver| {
+                if let Some(warp) = warp.as_mut() {
+                    warp.surface_native(event, driver, time, finished)?;
+                }
+                if scenario_id != 0 {
+                    mode_access.borrow_mut().scenario_surface_kernel(
+                        scenario_id,
+                        &event.tag,
+                        time as u32,
+                    )?;
+                }
+                events.push((
+                    time,
+                    event.clone(),
+                    driver.route()?[1],
+                    driver.kernel().buffer(1, 0, 0, 89, 1, None)?[0],
+                    driver.kernel().buffer(1, 0, 0, 0, 3, None)?,
+                ));
+                Ok(())
+            },
+            |_| Ok(()),
+            |stage, driver| {
+                if coins_id != 0 {
+                    mode_access.borrow_mut().coins_hook_kernel(
+                        coins_id,
+                        stage,
+                        time as u32,
+                        phase,
+                        driver,
+                    )?;
+                }
+                Ok(())
+            },
+        )
     }
 }

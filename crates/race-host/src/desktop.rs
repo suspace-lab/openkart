@@ -178,6 +178,7 @@ struct Desktop {
         [u32; 2],
         Option<String>,
     )>,
+    personal_settled: bool,
     settlement_complete: bool,
     story_result_at: Option<Instant>,
     released_observation: Option<crate::host::FrameObservation>,
@@ -348,6 +349,7 @@ impl Desktop {
             clipboard: None,
             display_title: None,
             painted_notice: None,
+            personal_settled: false,
             settlement_complete: false,
             story_result_at: None,
             released_observation: None,
@@ -479,12 +481,22 @@ impl Desktop {
         let Some(session) = self.session.as_mut() else {
             return Ok(None);
         };
+        if let Some(feed) = self.race.as_mut().and_then(|r| r.feed.as_mut()) {
+            self.input.clear();
+            feed.release()?;
+            return Ok(matches!(intent, PauseIntent::Escape).then_some(Outcome::Quit));
+        }
         let command = race_pause(&mut self.observer, session, self.clock.sim_ms(), intent)?;
         self.pacing.pause_transition(command, Instant::now());
         if command.is_some() {
             self.focus.release();
             self.pointer = None;
             self.input.clear();
+            if let Some(session) = self.session.as_mut() {
+                for driver in &mut session.local_drivers {
+                    driver.clear();
+                }
+            }
             self.pause_pointer.press(None);
             self.pause_keyboard.cancel();
             self.pause_key = None;
@@ -507,6 +519,9 @@ impl Desktop {
             .is_some_and(|session| manual_reset_allowed(session.last.phase, session.last.finished))
         {
             return Ok(false);
+        }
+        if let Some(feed) = self.race.as_mut().and_then(|r| r.feed.as_mut()) {
+            return feed.request_reset(&mut self.input);
         }
         let accepted = self
             .session
@@ -535,12 +550,21 @@ impl Desktop {
             self.focus.release();
             self.pointer = None;
             self.input.clear();
+            if let Some(session) = self.session.as_mut() {
+                for driver in &mut session.local_drivers {
+                    driver.clear();
+                }
+            }
             self.pause_pointer.press(None);
             self.pause_keyboard.cancel();
             self.pause_key = None;
             self.set_pause_ui_interaction(None, None, None);
         }
-        if update.suspend_input {
+        if let Some(feed) = self.race.as_mut().and_then(|r| r.feed.as_mut()) {
+            if !update.plan.input_active || update.suspend_input {
+                feed.release()?;
+            }
+        } else if update.suspend_input {
             if let Some(session) = self.session.as_mut() {
                 let command = race_pause(
                     &mut self.observer,
@@ -753,6 +777,19 @@ impl Desktop {
         let start_slot = race.start_slot();
         #[cfg(feature = "perf-timing")]
         let _timing = crate::perf_timing::Span::start("bootstrap");
+        let primary_slot = race.feed.as_ref().and_then(|s| s.slot).unwrap_or(0);
+        let slots: Vec<u8> = match &race.ghost_playback {
+            Some(playback) => playback
+                .vacant_start_slots()
+                .skip(1)
+                .take(race.other_drivers())
+                .collect(),
+            None => (1..=race.other_drivers() as u8).collect(),
+        };
+        if slots.len() != race.other_drivers() {
+            return Err("No free grid position".into());
+        }
+        let mut extra: Vec<_> = slots.into_iter().map(|slot| (slot, [0.; 3])).collect();
         let boot = race.bootstrap(
             renderer,
             client,
@@ -760,8 +797,23 @@ impl Desktop {
             start_slot,
             false,
             Some(&track_textures),
-            &mut [],
+            &mut extra,
         )?;
+        if !extra.is_empty() {
+            let positions: Vec<_> = extra.iter().map(|r| r.1).collect();
+            let slots: Vec<_> = std::iter::once(start_slot)
+                .chain(extra.iter().map(|r| r.0))
+                .collect();
+            renderer
+                .race_attach_drivers(
+                    boot.session,
+                    boot.race,
+                    &positions,
+                    &slots,
+                    boot.has_dynamic_track,
+                )
+                .map_err(|e| e.to_string())?;
+        }
         #[cfg(feature = "perf-timing")]
         drop(_timing);
         let ghost_playback = race.ghost_playback.clone();
@@ -781,6 +833,7 @@ impl Desktop {
             self.video,
             self.screenshot.is_some(),
             ghost_playback,
+            (extra.len(), primary_slot),
             self.race.as_ref().and_then(|r| r.story.as_ref()),
             &track_textures,
         )?;
@@ -820,6 +873,15 @@ impl Desktop {
             false,
             boot.road_sounds,
         );
+        session.local_drivers = self
+            .race
+            .as_ref()
+            .unwrap()
+            .local_drivers
+            .iter()
+            .cloned()
+            .map(DesktopInput::new)
+            .collect();
         session.scenario_config = boot.scenario_config;
         session.retain_audio_cues();
         if let Err(error) = session
@@ -972,7 +1034,30 @@ impl Desktop {
         if let Some(hint) = plan.prompt_text {
             title.push_str(&format!(" — {hint}"));
         } else if plan.notice.is_none() {
-            if self.results_ready() {
+            let race = self.race.as_ref().expect("loaded race");
+            if let Some(feed) = &race.feed {
+                match feed.slot {
+                    None => title.push_str(" — Spectating"),
+                    Some(i) => title.push_str(&format!(" — P{} / {}", i + 1, feed.count)),
+                }
+                if let Some(team) = feed.status.team {
+                    title.push_str(&format!(" · Team {team}"));
+                }
+                if let Some(item) = feed.status.item {
+                    title.push_str(match item {
+                        crate::items::Item::Shield => " · [Shield]",
+                        crate::items::Item::Rocket => " · [Rocket]",
+                    });
+                }
+                if let Some(ranks) = &race.ranks {
+                    for score in &feed.status.scores {
+                        title.push_str(&format!(" · T{} {} pts", score.team_id, score.points));
+                    }
+                    let result = ranks[feed.slot.unwrap_or(0)]
+                        .map_or_else(|| "DNF".to_owned(), |rank| format!("Rank {rank}"));
+                    title.push_str(&format!(" — {result} · Esc to exit"));
+                }
+            } else if self.results_ready() {
                 title.push_str(" — Enter: race again · Esc: exit");
                 if self
                     .race
@@ -1048,6 +1133,8 @@ impl Desktop {
             world.reset_race_presentation(&mut session.engine)?;
         }
         self.audio_reset_pending = true;
+        self.personal_settled = false;
+        self.race.as_mut().expect("loaded race").ranks = None;
         self.settlement_complete = false;
         self.story_result_at = None;
         self.episode += 1;
@@ -1057,6 +1144,11 @@ impl Desktop {
             }
         }
         self.input.clear();
+        if let Some(session) = self.session.as_mut() {
+            for driver in &mut session.local_drivers {
+                driver.clear();
+            }
+        }
         self.focus.release();
         self.pointer = None;
         self.pause_pointer.press(None);
@@ -1092,6 +1184,11 @@ impl Desktop {
             )
             .map_err(|err| err.to_string())?;
         self.input.clear();
+        if let Some(session) = self.session.as_mut() {
+            for driver in &mut session.local_drivers {
+                driver.clear();
+            }
+        }
         self.pause_pointer.press(None);
 
         self.send_display(RaceDisplayEvent::RaceRestarted);
@@ -1289,7 +1386,7 @@ impl Desktop {
     }
 
     fn input_deadline(&self, now: Instant) -> Option<Instant> {
-        if self.story_result_at.is_some() {
+        if self.story_result_at.is_some() || self.race.as_ref().is_some_and(|r| r.feed.is_some()) {
             return None;
         }
         let edge = self.input.pending_edges.first()?;
@@ -1363,8 +1460,22 @@ impl Desktop {
         let capture = self.screenshot.is_some();
         let elapsed_ms = self.pacing.advance(Instant::now());
 
+        let race = self.race.as_mut().expect("loaded race");
+        let following = race.feed.is_some();
         if draw_clock == FixedRaceDraw::Prime {
             let sim_ms = self.clock.sim_ms();
+            if let Some(feed) = &mut race.feed {
+                // Admit the starting grid before consuming the one-use invitation.
+                let neutral = crate::host::inputs::InputFrame::decode(&[sim_ms, 0., 0.], false)?;
+                session
+                    .engine
+                    .race_peer_inputs(
+                        session.session,
+                        session.race,
+                        &vec![neutral; feed.count - 1],
+                    )
+                    .map_err(|e| e.to_string())?;
+            }
             session.advance(sim_ms, &[])?;
             if let Some(observer) = &mut self.observer {
                 observer.advance(session, sim_ms, std::iter::empty(), false);
@@ -1395,6 +1506,30 @@ impl Desktop {
         } else if !advance_clock || (self.story_result_at.is_some() && !session.last.finished) {
             // Keep an early story verdict on its final driving observation.
             // Entry and recovery submit the current lifecycle observation.
+        } else if let Some(feed) = &mut race.feed {
+            if !self.settlement_complete {
+                feed.start()?;
+                self.clock.accumulate(elapsed_ms);
+                if let Some(update) = feed.poll(&mut self.input)? {
+                    self.ticks = update.step;
+                    world.project_drivers(
+                        &mut session.engine,
+                        &update.frames,
+                        update.step,
+                        update.receipt.as_deref(),
+                    )?;
+                    session
+                        .last
+                        .project(&update.frames[0], update.step, update.receipt.is_some());
+                    if update.receipt.is_some() {
+                        self.input.clear();
+                    }
+                    race.ranks = update.receipt;
+                    if let Some(observer) = &mut self.observer {
+                        observer.hud(&session.last, self.clock.sim_ms());
+                    }
+                }
+            }
         } else if session.last.finished {
             // A failed submission retries the same lifecycle and rider pose.
             // Finish frames never drain driving backlog or occluded wall time.
@@ -1455,20 +1590,42 @@ impl Desktop {
             }
         }
         let finished_obs = session.last.clone();
-        if finished_obs.finished || self.story_result_at.is_some() {
-            if !self.settlement_complete {
-                live::settle(
-                    session,
-                    self.race.as_mut().expect("loaded"),
-                    self.ghost_recorder.as_mut(),
-                    &mut self.observer,
-                );
-                self.settlement_complete = true;
+        // Record the driver's own result at the original finish event.
+        // Only the producer of the field can close the whole race.
+        let race = self.race.as_mut().expect("loaded race");
+        let personal_result = if following {
+            race.ranks.is_some()
+        } else {
+            finished_obs.finished || self.story_result_at.is_some()
+        };
+        if personal_result && !self.personal_settled {
+            live::settle(
+                session,
+                race,
+                self.ghost_recorder.as_mut(),
+                &mut self.observer,
+            );
+            self.personal_settled = true;
+        } else if !personal_result {
+            if let Some(recorder) = self.ghost_recorder.as_mut() {
+                if let Err(error) = recorder.arm_before_start(session, &finished_obs) {
+                    eprintln!("{error}");
+                }
             }
-        } else if let Some(recorder) = self.ghost_recorder.as_mut() {
-            if let Err(error) = recorder.arm_before_start(session, &finished_obs) {
-                eprintln!("{error}");
+        }
+        if self.personal_settled && !self.settlement_complete {
+            if !session.local_drivers.is_empty() {
+                let frames = session.driver_frames()?;
+                if crate::world_session::classify(&frames, &mut [false; 8], false) {
+                    let ranks = session
+                        .engine
+                        .race_driver_ranks(session.session, session.race)
+                        .map_err(|e| e.to_string())?;
+                    world.set_receipt(&ranks)?;
+                    race.ranks = Some(ranks);
+                }
             }
+            self.settlement_complete = race.other_drivers() == 0 || race.ranks.is_some();
         }
         let obs = finished_obs;
         let render_remainder_ms = if capture {
@@ -1544,11 +1701,16 @@ impl Desktop {
 
         let reset = obs.phase != 5 && std::mem::take(&mut self.audio_reset_pending);
         if self.audio.as_ref().is_some_and(AudioEngine::has_output) {
-            let frame = session.audio_frame(
-                self.race.as_ref().expect("race is loaded").laps,
-                obs.phase == 5,
-                reset,
-            );
+            let race = self.race.as_ref().expect("race is loaded");
+            let frame = if let Some(feed) = &race.feed {
+                let mut frame = crate::AudioFrame::from_observation(&obs, race.laps);
+                frame.drifting = feed.drifting;
+                frame.boost_state = obs.booster_state;
+                frame.reset = reset;
+                frame
+            } else {
+                session.audio_frame(race.laps, obs.phase == 5, reset)
+            };
             if let Some(audio) = self.audio.as_mut() {
                 audio.update_course(&mut session.engine, &obs, reset)?;
                 audio.update(&frame);
@@ -1573,7 +1735,8 @@ impl Desktop {
         let event = if let Some(finish) = finish {
             RaceDisplayEvent::FinishPresented {
                 stage: finish.stage,
-                results_visible: finish.stage == FinishStage::Results && finish.results.is_some(),
+                results_visible: finish.stage == FinishStage::Results
+                    && (finish.results.is_some() || following && self.settlement_complete),
                 lifecycle_complete: finish.lifecycle_complete,
                 cue_complete: self
                     .audio
@@ -1650,6 +1813,17 @@ fn story_result_over(elapsed: Duration) -> bool {
     elapsed.as_millis() > 5000
 }
 
+// A DNF has a receipt but no personal finish time. After settlement the
+// feed stops polling, so neither presses nor releases may queue driving input.
+fn field_result_key(state: ElementState, key: KeyCode) -> Option<Outcome> {
+    (state == ElementState::Pressed
+        && matches!(
+            key,
+            KeyCode::Escape | KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space
+        ))
+    .then_some(Outcome::Finished)
+}
+
 fn audio_hotkey(config: &mut AudioConfig, key: KeyCode) -> bool {
     let step = |value: f64, delta: f64| (value + delta / 10.).clamp(0., 1.);
     match key {
@@ -1691,6 +1865,18 @@ impl ApplicationHandler for Desktop {
             return;
         }
         let result = match event {
+            WindowEvent::CloseRequested
+                if self
+                    .race
+                    .as_ref()
+                    .is_some_and(|r| r.feed.is_some() || !r.local_drivers.is_empty()) =>
+            {
+                Ok(Some(if self.settlement_complete {
+                    Outcome::Finished
+                } else {
+                    Outcome::Quit
+                }))
+            }
             WindowEvent::CloseRequested
                 if self
                     .session
@@ -1845,10 +2031,48 @@ impl ApplicationHandler for Desktop {
                     return;
                 }
                 match event.state {
+                    _ if self.settlement_complete
+                        && self.race.as_ref().is_some_and(|r| r.feed.is_some()) =>
+                    {
+                        Ok(field_result_key(event.state, key))
+                    }
+                    ElementState::Pressed
+                        if key == KeyCode::Escape
+                            && self.race.as_ref().is_some_and(|r| {
+                                r.feed.is_some()
+                                    || !r.local_drivers.is_empty()
+                                        && self.personal_settled
+                                        && !self.settlement_complete
+                            }) =>
+                    {
+                        Ok(Some(Outcome::Quit))
+                    }
                     ElementState::Pressed if self.pause_menu_open() && plan.prompt.is_none() => {
                         self.pause_menu_key(key, event.state, event.repeat)
                     }
                     ElementState::Pressed => {
+                        if !self.settlement_complete
+                            && matches!(
+                                self.display.plan().action,
+                                RaceDisplayAction::Draw {
+                                    advance_clock: true
+                                }
+                            )
+                        {
+                            if let Some(session) = self.session.as_mut() {
+                                for driver in &mut session.local_drivers {
+                                    if driver.press(key, event.repeat, event_at_ms) {
+                                        driver.pending_edges.extend([true, false].map(|down| {
+                                            crate::host::session::TimedInputEdge {
+                                                action: crate::action::RESET,
+                                                down,
+                                                event_at_ms,
+                                            }
+                                        }));
+                                    }
+                                }
+                            }
+                        }
                         if self
                             .session
                             .as_ref()
@@ -1879,9 +2103,12 @@ impl ApplicationHandler for Desktop {
                             RaceDisplayAction::Draw {
                                 advance_clock: true
                             }
-                        ) && self.input.press(key, event.repeat, event_at_ms)
-                        {
-                            self.manual_reset().map(|_| None)
+                        ) {
+                            if self.input.press(key, event.repeat, event_at_ms) {
+                                self.manual_reset().map(|_| None)
+                            } else {
+                                Ok(None)
+                            }
                         } else {
                             Ok(None)
                         }
@@ -1890,6 +2117,11 @@ impl ApplicationHandler for Desktop {
                         self.pause_menu_key(key, event.state, event.repeat)
                     }
                     ElementState::Released => {
+                        if let Some(session) = self.session.as_mut() {
+                            for driver in &mut session.local_drivers {
+                                driver.release(key, event_at_ms);
+                            }
+                        }
                         self.input.release(key, event_at_ms);
                         Ok(None)
                     }
@@ -1930,7 +2162,10 @@ impl ApplicationHandler for Desktop {
         match result {
             Ok(None) => self.sync_display_notice(),
             Ok(Some(outcome)) => self.close_race(event_loop, outcome),
-            Err(err) if self.display.plan().action == RaceDisplayAction::Exit => {
+            Err(err)
+                if self.race.as_ref().is_some_and(|r| r.feed.is_some())
+                    || self.display.plan().action == RaceDisplayAction::Exit =>
+            {
                 self.stop(event_loop, Err(err));
             }
             Err(err) => self.display_failure(RaceDisplayEvent::FrameFailed, err),
@@ -2020,6 +2255,26 @@ impl ApplicationHandler for Desktop {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn field_result_accepts_only_exit_keys_even_after_a_dnf() {
+        for key in [KeyCode::ArrowUp, KeyCode::ArrowLeft, KeyCode::KeyR] {
+            assert!(field_result_key(ElementState::Pressed, key).is_none());
+            assert!(field_result_key(ElementState::Released, key).is_none());
+        }
+        for key in [
+            KeyCode::Escape,
+            KeyCode::Enter,
+            KeyCode::NumpadEnter,
+            KeyCode::Space,
+        ] {
+            assert!(matches!(
+                field_result_key(ElementState::Pressed, key),
+                Some(Outcome::Finished)
+            ));
+            assert!(field_result_key(ElementState::Released, key).is_none());
+        }
+    }
 
     #[test]
     fn race_audio_hotkeys_toggle_adjust_and_restore_all_defaults() {

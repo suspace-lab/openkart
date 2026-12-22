@@ -216,6 +216,10 @@ pub(super) struct Cursor {
 }
 
 impl Authority {
+    /// Bound local speculative work independently of the server admission
+    /// window. The last confirmed step can lag behind real time after loss.
+    pub const MAX_FORECAST_STEPS: u32 = 64;
+
     fn require_active(&self) -> Result<(), String> {
         match self.phase() {
             Phase::Countdown { .. } | Phase::Racing => Ok(()),
@@ -291,6 +295,42 @@ impl Authority {
     pub fn events(&self) -> &[GateEvent] {
         self.world.gate_events()
     }
+    /// Local-only speculative branch. Preserve the committed grid, queues,
+    /// inventory, contact state and clock. No events escape to the host.
+    pub fn forecast(
+        &mut self,
+        commands: &[Vec<StepInput>],
+        id: ParticipantId,
+    ) -> Result<(Vec<RolloutFrame>, Option<f32>), String> {
+        self.require_active()?;
+        let index = self
+            .manifest
+            .roster
+            .index(self.manifest.roster.race(), id)?;
+        if commands.len() > Self::MAX_FORECAST_STEPS as usize {
+            return Err("Forecast exceeds local prediction limit".into());
+        }
+        let base = self.world.checkpoint()?;
+        let active = self.cursor.dnf.map(|d| !d);
+        let result = commands
+            .iter()
+            .map(|inputs| {
+                self.world
+                    .advance_selected(inputs, false, false, |_| active)?;
+                Ok(self.world.grid.frames()[index])
+            })
+            .collect::<Result<Vec<_>, String>>()
+            .and_then(|frames| {
+                let route = self.world.observe(id)?.ahead;
+                let target = route[1].or(route[0]).or(route[2]).map(|p| p[0]);
+                Ok((frames, target))
+            });
+        self.world.restore(&base)?;
+        result
+    }
+    pub fn physics_time(&self) -> std::time::Duration {
+        self.world.physics_time()
+    }
     pub fn frames(&self) -> &[RolloutFrame] {
         self.world.grid.frames()
     }
@@ -358,6 +398,17 @@ impl Authority {
     }
 
     pub fn advance(&mut self, race: RaceId, now: u64, inputs: &[StepInput]) -> Result<(), String> {
+        self.advance_batch(race, now, inputs).map(drop)
+    }
+
+    /// Return the effective inputs in grid order after a successful commit.
+    /// A missing packet has a decision even when its held mask is zero.
+    pub fn advance_batch(
+        &mut self,
+        race: RaceId,
+        now: u64,
+        inputs: &[StepInput],
+    ) -> Result<Vec<StepInput>, String> {
         if race != self.world.roster().race() {
             return Err("Wrong race".into());
         }
@@ -402,13 +453,13 @@ impl Authority {
                 dnf.map(|out| !out)
             },
         );
-        if let Err(reason) = result {
+        let batch = result.map_err(|reason| {
             if self.world.failed {
                 self.cursor.phase = Phase::Failed;
                 self.fault = Some(format!("Race {} step {}: {reason}", race.0, self.steps()));
             }
-            return Err(reason);
-        }
+            reason
+        })?;
         self.cursor.next = next;
         self.cursor.dnf = dnf;
         if racing {
@@ -422,19 +473,12 @@ impl Authority {
         }
         // Check after accepting this step's gates. A winner on the last
         // permitted step still opens the full finish window.
-        if self
+        let expired = self
             .cursor
             .deadline
             .or(self.manifest.limits.first_finish_steps)
-            .is_some_and(|end| steps >= end)
-        {
-            for (out, frame) in self.cursor.dnf.iter_mut().zip(self.world.grid.frames()) {
-                *out = frame.finish_ms.is_none();
-            }
-        }
-        if self.world.finishers().len() + self.cursor.dnf.iter().filter(|out| **out).count()
-            == count
-        {
+            .is_some_and(|end| steps >= end);
+        if super::classify(self.world.grid.frames(), &mut self.cursor.dnf, expired) {
             let dnf = self
                 .manifest
                 .roster
@@ -452,7 +496,7 @@ impl Authority {
             }));
             self.cursor.phase = Phase::Settling;
         }
-        Ok(())
+        Ok(batch)
     }
 
     /// Hand the owning value to storage outside the simulation loop. Failure

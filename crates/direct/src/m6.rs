@@ -296,9 +296,11 @@ fn faults(rtt: u32, loss: u32) -> Outcome<()> {
             }
         }
         if a.steps() % 3 == 0 {
+            let update = Broadcast::new(&a, &seats, cursor, World::capture(&a));
             for (i, (link, ..)) in peers.iter_mut().enumerate() {
                 if let Some((c, s)) = link {
-                    let mut snap = NetworkSnapshot::capture(&a, &seats, i, cursor, true);
+                    let mut snap = update.snapshot(&a, i, true, true);
+                    assert_eq!(snap, NetworkSnapshot::capture(&a, &seats, i, cursor, true));
                     let obs = a.observe(seats[i].id)?;
                     snap.ahead = Some(std::array::from_fn(|j| obs.ahead[j].map(|p| p[0])));
                     s.send(&Reliable::Baseline(Box::new(snap)))?;
@@ -354,11 +356,11 @@ fn r0_follow_recovers_lost_swap_across_baselines() -> Outcome<()> {
     let mut driver = FollowDriver::default();
     // Lead four, two ticks since baseline 3. Lose the datagram with
     // step 8 pressed. Baseline 6 generates the release at step 9.
-    assert!(driver.update(3, 0, 9, 0., true)?);
+    assert!(driver.update(3, 0, 9, 0., true, None)?);
     let lost = driver.commands.packet(race, id.0)?;
-    assert!(driver.update(6, 0, 10, 0., true)?);
+    assert!(driver.update(6, 0, 10, 0., true, None)?);
     let retry = driver.commands.packet(race, id.0)?;
-    assert!(driver.update(6, 0, 11, 0., true)?);
+    assert!(driver.update(6, 0, 11, 0., true, None)?);
     let newer = driver.commands.packet(race, id.0)?;
     for _ in 0..6 {
         seat.commit();
@@ -378,7 +380,7 @@ fn r0_follow_recovers_lost_swap_across_baselines() -> Outcome<()> {
     }
     assert_eq!(edges, [(8, true), (9, false)]);
     assert!(!seat.receive(&lost));
-    assert!(driver.update(20, 0, 24, 0., true)?);
+    assert!(driver.update(20, 0, 24, 0., true, None)?);
     assert!(driver.commands.rows.iter().all(|row| row.0 >= 20));
     Ok(())
 }

@@ -174,6 +174,10 @@ impl From<&Results> for Finish {
 
 #[derive(Serialize, Deserialize, Debug, PartialEq)]
 pub enum Reliable {
+    Applied {
+        step: u32,
+        commands: Vec<Option<Controls>>,
+    },
     Loaded(Box<Agreement>),
     Start {
         first: u64,
@@ -204,6 +208,10 @@ pub enum Reliable {
 #[derive(Serialize, Deserialize, Debug, PartialEq, Eq, Clone, Default)]
 pub struct Controls(pub u8, pub Vec<u8>);
 impl Controls {
+    const MAX_EDGES: usize = 12;
+    // The receiver also repairs transitions for the eight held buttons.
+    const MAX_EFFECTIVE_EDGES: usize = Self::MAX_EDGES + 8;
+
     pub fn from_edges(held: Action, edges: &[InputEdge]) -> Result<Self, String> {
         let mut packed = vec![];
         for edge in edges {
@@ -219,7 +227,7 @@ impl Controls {
         Ok(result)
     }
     fn valid(&self) -> bool {
-        if self.1.len() > 12 {
+        if self.1.len() > Self::MAX_EDGES {
             return false;
         }
         let mut held = Action::from_mask(self.0);
@@ -249,16 +257,25 @@ impl Controls {
         let held = Action::from_mask(self.0);
         let mut buf = [InputEdge::default(); 8];
         let mut current = Action::from_mask(before);
-        let mut edges = Vec::with_capacity(self.1.len() + 8);
-        for &edge in &self.1 {
+        let mut edges = [InputEdge::default(); Self::MAX_EFFECTIVE_EDGES];
+        for (out, &edge) in edges.iter_mut().zip(&self.1) {
             let action = u32::from(edge >> 1);
             let down = edge & 1 != 0;
             current.apply_edge(action, down);
-            edges.push(InputEdge { action, down });
+            *out = InputEdge { action, down };
         }
-        edges.extend_from_slice(held.edges(current, &mut buf));
-        StepInput::from_edges(race, id, step.into(), u64::from(step) + 1, held, &edges)
-            .map_err(String::from)
+        let repairs = held.edges(current, &mut buf);
+        let len = self.1.len() + repairs.len();
+        edges[self.1.len()..len].copy_from_slice(repairs);
+        StepInput::from_edges(
+            race,
+            id,
+            step.into(),
+            u64::from(step) + 1,
+            held,
+            &edges[..len],
+        )
+        .map_err(String::from)
     }
 }
 #[derive(Serialize, Deserialize, Debug)]
@@ -380,6 +397,9 @@ impl From<&RolloutFrame> for State {
 }
 #[derive(Serialize, Deserialize, Debug, PartialEq, Clone)]
 pub struct NetworkSnapshot {
+    /// Only requested on the ordered presentation stream, never in datagrams.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub frames: Vec<RolloutFrame>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub world: Option<World>,
     /// Owner-only lateral offsets at the first three route samples.
@@ -416,9 +436,13 @@ impl NetworkSnapshot {
     }
 
     pub fn capture(a: &Authority, seats: &[Seat], index: usize, cursor: u64, full: bool) -> Self {
-        let row = &seats[index];
-        let cars = a
-            .frames()
+        let world = requires_baselines(a.manifest()).then(|| World::capture(a));
+        let cars = Self::cars(a, seats);
+        Self::for_owner(a, &seats[index], index, cursor, full, cars, world)
+    }
+
+    fn cars(a: &Authority, seats: &[Seat]) -> Vec<Remote> {
+        a.frames()
             .iter()
             .zip(seats)
             .map(|(f, s)| {
@@ -429,8 +453,18 @@ impl NetworkSnapshot {
                     a.is_dnf(s.id).unwrap(),
                 )
             })
-            .collect();
-        let world = requires_baselines(a.manifest()).then(|| World::capture(a));
+            .collect()
+    }
+
+    fn for_owner(
+        a: &Authority,
+        row: &Seat,
+        index: usize,
+        cursor: u64,
+        full: bool,
+        cars: Vec<Remote>,
+        world: Option<World>,
+    ) -> Self {
         let from = if world.is_some() {
             row.tape.len()
         } else if full {
@@ -439,6 +473,7 @@ impl NetworkSnapshot {
             row.tape.len().saturating_sub(18)
         };
         Self {
+            frames: vec![],
             world,
             ahead: None,
             owner: row.id.0,
@@ -524,6 +559,7 @@ mod tests {
         let mut state = State::from(&RolloutFrame::default());
         state.position = [1234.567890123456; 3];
         let mut s = NetworkSnapshot {
+            frames: vec![],
             world: None,
             ahead: None,
             owner: 7,
@@ -570,4 +606,6 @@ impl EventCursor {
     }
 }
 pub mod room;
+#[cfg(all(test, target_os = "linux"))]
+mod server_allocator;
 pub mod wal;

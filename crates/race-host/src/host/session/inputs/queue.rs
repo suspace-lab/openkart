@@ -1,12 +1,14 @@
 use super::*;
-use std::collections::BTreeMap;
+use std::collections::VecDeque;
 
 #[derive(Clone, Default)]
 struct Pending {
     last: Option<u64>,
     held: u8,
     missing: u64,
-    future: BTreeMap<u64, StepInput>,
+    // Each participant submits strictly increasing steps. Gaps stay queued
+    // until the missing steps have been resolved by the hold policy.
+    future: VecDeque<StepInput>,
 }
 
 /// One packet contains all ordered edges for one participant and step.
@@ -32,6 +34,11 @@ impl InputQueue {
             step: 0,
             rows,
         }
+    }
+
+    pub(crate) fn restart(&mut self) {
+        self.step = 0;
+        self.rows.fill(Pending::default());
     }
 
     pub fn roster(&self) -> &Roster {
@@ -69,15 +76,9 @@ impl InputQueue {
         let Decision::Received(seq) = input.decision else {
             unreachable!()
         };
-        if row
-            .future
-            .last_key_value()
-            .is_some_and(|(&step, _)| step >= input.step)
-        {
-            return Err("Duplicate or stale input step");
-        }
-        let previous = match row.future.last_key_value() {
-            Some((&step, last)) if input.step - step - 1 <= self.policy.hold_steps => last.held,
+        let previous = match row.future.back() {
+            Some(last) if last.step >= input.step => return Err("Duplicate or stale input step"),
+            Some(last) if input.step - last.step - 1 <= self.policy.hold_steps => last.held,
             None if row.missing.saturating_add(input.step - self.step)
                 <= self.policy.hold_steps =>
             {
@@ -96,11 +97,19 @@ impl InputQueue {
     fn insert(&mut self, index: usize, seq: u64, input: StepInput) {
         let row = &mut self.rows[index];
         row.last = Some(seq);
-        row.future.insert(input.step, input);
+        row.future.push_back(input);
     }
 
     pub(crate) fn missing_steps(&self, index: usize) -> u64 {
         self.rows[index].missing
+    }
+
+    pub(crate) fn freeze_batch(
+        &mut self,
+        inputs: &[StepInput],
+    ) -> Result<Vec<StepInput>, &'static str> {
+        self.submit_batch(inputs)?;
+        self.freeze()
     }
 
     pub fn freeze(&mut self) -> Result<Vec<StepInput>, &'static str> {
@@ -109,7 +118,8 @@ impl InputQueue {
         let mut batch = Vec::with_capacity(self.rows.len());
         self.step = step.checked_add(1).ok_or("Step counter exhausted")?;
         for (row, entry) in self.rows.iter_mut().zip(self.roster.entries()) {
-            if let Some(input) = row.future.remove(&step) {
+            if row.future.front().is_some_and(|input| input.step == step) {
+                let input = row.future.pop_front().unwrap();
                 row.missing = 0;
                 row.held = input.held;
                 batch.push(input);

@@ -58,9 +58,16 @@ or both. Each output uses its own transport. See [viewers](viewers.md) for
 windowless hosted races, the garage, single PNGs and read-only replay.
 Desktop control requires events and defaults records to `off`. External
 driving requires control. See [session channels](session.md#desktop-control-and-input).
-Session accepts the same race options as `run` except `--screenshot` and `--plan`.
-`check` rejects `--headless`, `--ticks`, `--vsync` and `--screenshot`. It predicts
-PB eligibility by race rules without opening local records.
+
+Only `run` and its shorthand accept the direct room options `--connect`,
+`--invite`, `--pin` and `--rules`. Both `check` and `share make` also reject
+`--local-player`, `--headless`, `--ticks`, `--vsync`, `--screenshot` and `--plan`.
+The `check` command predicts PB eligibility without opening local records.
+
+`session` rejects `--screenshot`, `--plan` and the direct room options.
+Use `session --local-player` only for a live desktop time trial. Replay,
+showroom and hosted sessions cannot use the second keyboard driver.
+External input (`--input-v1`) takes over driving and also excludes `--local-player`.
 
 For player commands, `--config <PATH>` is a global option and may appear before or after a
 subcommand. `openkart` with no arguments prints help and exits with the clap
@@ -347,9 +354,14 @@ openkart run --headless --ticks 300 --track YOUR_TRACK
 | `--character <ID_OR_NAME>` | Asset ID, localized display name or keyword | Config `defaults.character`, else first local character | Character selector. |
 | `--speed <GRADE>` | `auto`, `standard`, `s0`, `s1`, `s2`, `s3`, `s4`, `s5`, `infinite`, `s8`, `rookie`, `beginner`, `l3`, `l2`, `l1`, `pro` (case-insensitive) | Config `defaults.speed`, else `standard` for modern packs or `l1` for classic packs | Speed grade. Modern packs expose `standard`, `s0`–`s5`, `infinite`, `s8` (`cn` channel); classic packs expose `rookie`, `beginner`, `l3`, `l2`, `l1`, `pro` (region-aware: `kr-retro` for Korean packs, `cn-retro` otherwise; P872 selectors `beginner`, `l3`, `l2`, `l1` can use a local stock table). |
 | `--mode <MODE>` | `time-attack`, `infinite-boost` (case-insensitive; `speed-solo`, `speed-team`, `item-solo`, `item-team`, RP, and item/bokbulbok modes are currently rejected as unimplemented) | Config `defaults.mode`, else `time-attack` | Race mode. |
+| `--local-player` | flag | off | Add a second local keyboard driver in a desktop time trial with a free grid slot. Use the [numeric keypad controls](../README.md). Both drivers share the primary camera. |
+| `--connect HOST:PORT` | numeric IP and port | off | Drive or spectate in the native window. Requires an exact `--track`, a writable invitation and a server fingerprint. |
+| `--invite FILE` | private invitation | none | Use the seat in this file. Successful connections update the file for reconnects. |
+| `--pin HEX` | certificate fingerprint | none | Verify this value with the host over a trusted channel. |
+| `--rules FILE` | room rules | default room | Supply the same rules as the host, including optional teams, contact and items. |
 | `--ghost <VALUE>` | `off`, `best`, or a KSV path | Config `defaults.ghost`, else `off` | Selects playback. `off` still permits eligible local PB reads and writes. `best` requires local access. An explicit KSV challenge reads only the supplied replay and never saves a PB. |
 | `--record FILE` | New KSV | off | Save the first completed live episode independently of PB eligibility. See [recording](viewers.md#recording). |
-| `--records` | `local` or `off` | Desktop run and observer sessions use `local`. Control, headless and screenshot use `off`. | `off` skips all local PB access and rejects `--ghost best`. Scripts and captures can explicitly opt into read-only `local` access. |
+| `--records` | `local` or `off` | Offline desktop runs and observer sessions use `local`. Control, headless and screenshot use `off`. Direct rooms always disable local records. | `off` skips all local PB access and rejects `--ghost best`. Scripts and captures can explicitly opt into read-only `local` access. |
 | `--records-dir <DIR>` | Directory | `OPENKART_GHOST_DIR`, then the user ghost directory | Explicit storage root. Does not enable records by itself. |
 | `--controls <PROFILE>` | Named profile from `controls.profiles` | Config `controls.active`, else `default` | Select a control profile for this run. |
 | `--rider-color <ID>` | Non-negative integer color ID | profile `riderColor` | Override the rider's palette color for this run. Unlike `colorId`, this does not recolor the kart. |
@@ -376,6 +388,17 @@ openkart run --headless --ticks 300 --track YOUR_TRACK
 
 See [defaults by speed](driving-eras.md#defaults-by-speed) and
 [record and share compatibility](driving-eras.md#records-and-sharing).
+
+`--local-player` requires `time-attack`. Replays reserve their starting slots.
+It cannot be combined with `--headless`, `--story`, `--plan`, `--share` or `--connect`.
+
+Use [direct race setup](../crates/direct/README.md) for the server and invitation commands.
+`--invite`, `--pin` and `--rules` require `--connect`. Use a matching server build.
+The room fixes the region, kart, rider, equipment, speed, laps and rules.
+Omit local overrides, including `--era`, `--mode`, `--profile`, `--ghost`,
+`--record`, `--records` and `--records-dir`. Direct play also rejects
+`--local-player`, `--story`, `--plan`, `--share`, `--headless` and `--screenshot`.
+The race continues while a window is unfocused. Spectators follow the first car.
 
 `--vsync on` keeps FIFO presentation. With `--vsync off`, OpenKart requests
 Immediate, which may tear. If unavailable, it uses Mailbox (newest frame at
@@ -560,6 +583,8 @@ summary shape is printed by the desktop runner when the window exits.
 | Field | Type | Meaning |
 | --- | --- | --- |
 | `outcome` | string enum | `finished` when the route finishes, `tick_limit` when the headless tick budget is reached, or `quit` when a desktop session is closed by the user. Headless runs emit `finished` or `tick_limit`. |
+| `ranks` | optional array | Official places in grid order when settled standings are available. A `null` entry marks a DNF. |
+| `team_scores` | optional array | Settled team standings in winning order. Each entry has `team_id`, `points` and `best_rank`. |
 | `track` | string | Resolved track asset ID. |
 | `kart` | string | Resolved kart asset ID. |
 | `character` | string | Resolved character asset ID. |

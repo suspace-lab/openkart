@@ -410,6 +410,7 @@ pub fn create(world: &mut World, view: u32, session: u32, rgba: bool) -> Result<
                 specialize_fog: !cfg!(target_arch = "wasm32") || cfg!(feature = "webgl"),
                 actors: vec![],
                 participants: None,
+                projection: None,
                 effects: None,
                 owned_scenes: vec![],
                 owned_effects: vec![],

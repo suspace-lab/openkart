@@ -319,3 +319,28 @@ fn m4b_dnf_on_contact_step() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "P3563"]
+fn dynamic_course_continues_after_owner_times_out() -> Result<(), String> {
+    let mut a = load("desert_I01")?.authority(roster(2), POLICY, LIMITS)?;
+    assert!(a.manifest().dynamic);
+    a.enable_car_contact()?;
+    let go = start(&mut a)?;
+    for now in 3..=go + 5 {
+        a.advance(RACE, now, &[neutral(RACE, now - 3, 2)])?;
+    }
+    assert!(a.is_dnf(ParticipantId(1))?);
+    let frozen = a.frames()[0].position;
+    for now in go + 6..=go + 10 {
+        a.advance(RACE, now, &[neutral(RACE, now - 3, 2)])?;
+        assert_eq!(a.frames()[0].position, frozen);
+        assert!(a.contact_events().is_empty());
+        assert!(!a.is_dnf(ParticipantId(2))?);
+    }
+    for now in go + 11..=go + 15 {
+        a.advance(RACE, now, &[])?;
+    }
+    assert_eq!(a.phase(), Phase::Settling);
+    Ok(())
+}

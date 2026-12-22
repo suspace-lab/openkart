@@ -265,6 +265,16 @@ impl BevyRenderer {
     pub fn hud_scene_flag(&mut self, id: u32, source: &str) -> Result<(), RuntimeError> {
         hud_scene::flag(&mut *self.hud_world()?, id, source)
     }
+    pub fn hud_scene_driver_markers(
+        &mut self,
+        id: u32,
+        handles: &[u32],
+        tints: &[f64],
+        drivers: &[openkart_race_hud::scene::MarkerPose],
+    ) -> Result<(), RuntimeError> {
+        hud_scene::driver_markers(&mut *self.hud_world()?, id, handles, tints, drivers)
+    }
+
     pub fn hud_scene_markers(
         &mut self,
         id: u32,

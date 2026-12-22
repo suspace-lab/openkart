@@ -35,6 +35,10 @@ openkart run --track YOUR_TRACK --kart YOUR_KART --character YOUR_CHARACTER
 openkart run --headless --ticks 300
 ```
 
+桌面计时赛可加 `--local-player`，在原场景加入第二名本地车手。两车共用跟随主车的镜头。第二名车手用数字小键盘 8/5/4/6 加速、刹车、左转和右转，7 漂移，9 加速器，1 瞬间加速，3 换位，0 复位。本地比赛无需联网。主车冲线时按原有条件保存个人纪录。两车均到达后结算，也可按 Esc 提前退出。
+
+联机驾驶和观战用同一个游戏窗口，加上 `--connect`、`--invite` 和 `--pin`。发行包不含 `direct-server` 和 `direct-client`。开房或使用自动驾驶客户端时，请按[直连比赛指南](crates/direct/README.zh-CN.md)从源码构建这两个程序。
+
 桌面端默认开启垂直同步。可用 `openkart run --vsync off` 请求关闭，画面可能撕裂。
 终端会显示实际选择的呈现模式和回退情况。省略参数或传入 `--vsync on` 即可恢复默认。
 
@@ -101,7 +105,7 @@ cargo build --release -p openkart-cli
 
 ## 工作区
 
-Rust 工作区包含 12 个 crate。
+各个 crate 的依赖关系见[架构说明](docs/architecture.md)。
 
 | Crate | 职责 |
 | --- | --- |
@@ -112,8 +116,12 @@ Rust 工作区包含 12 个 crate。
 | `openkart-simulation` | 固定步长卡丁车动力学、赛道几何、摄像机、碰撞和模拟状态。 |
 | `openkart-rules` | 比赛模式、道具、能力、幽灵回放、教学关卡和规则权威。 |
 | `openkart-replay` | KSV 回放编解码、幽灵轨迹、时间线和采样。 |
-| `openkart-renderer` | Bevy 与 wgpu 渲染图、赛道与角色烘焙、纹理常驻、蒙皮和原生帧捕获。 |
-| `openkart-runtime` | 固定步长比赛会话、原生窗口与输入、确定性无头运行器和本地资源包发现。 |
+| `openkart-race-core` | 帧校验、交付与 CPU 场景编译。 |
+| `openkart-race-engine` | 比赛生命周期、模拟、动画和可选的 Bevy 渲染。 |
+| `openkart-race-host` | 资源加载、比赛会话、训练、窗口、输入与音频。 |
+| `openkart-direct` | QUIC 房间、邀请、客户端同步、赛果与独立重演。 |
+| `openkart-renderer` | 渲染接口和预览示例。 |
+| `openkart-runtime` | 桌面和无头会话的兼容接口。 |
 | `openkart-cli` | `openkart` 二进制入口：配置管理、资源枚举、选择器解析和比赛执行。 |
 | `openkart-rl` | 用于训练的无头环境、批量推进与快照。 |
 | `openkart-rl-ffi` | 训练环境的 C 接口及 Python 绑定。 |

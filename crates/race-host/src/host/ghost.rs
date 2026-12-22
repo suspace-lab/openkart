@@ -629,6 +629,12 @@ impl GhostPlayback {
     }
 
     pub(crate) fn vacant_start_slot(&self) -> u8 {
+        self.vacant_start_slots()
+            .next()
+            .expect("at most eight playback drivers")
+    }
+
+    pub(crate) fn vacant_start_slots(&self) -> impl Iterator<Item = u8> {
         let mut occupied = [false; 9];
         for (_, player) in self.drivers() {
             if let Some(slot) = player["equipment"]["startSlot"]
@@ -640,7 +646,10 @@ impl GhostPlayback {
         }
         // A replay has at most eight drivers, so the ninth grid slot can
         // accommodate the local driver even in a full replay challenge.
-        occupied.iter().position(|&used| !used).unwrap() as u8
+        occupied
+            .into_iter()
+            .enumerate()
+            .filter_map(|(slot, used)| (!used).then_some(slot as u8))
     }
 
     fn competition_identity(&self) -> Option<CompetitionIdentity> {
@@ -2008,6 +2017,14 @@ mod tests {
             record["stamps"][0]["x"] = json!(slot * 10);
             records.push(record);
         }
+        info["players"] = json!([players[1], players[3]]);
+        info["records"] = json!([records[1], records[3]]);
+        let sparse =
+            GhostPlayback::from_ksv_bytes(&encode_ksv_bytes(&info, 1500.).unwrap()).unwrap();
+        assert_eq!(
+            sparse.vacant_start_slots().take(3).collect::<Vec<_>>(),
+            [0, 2, 4]
+        );
         info["players"] = json!(players);
         info["records"] = json!(records);
         let bytes = encode_ksv_bytes(&info, 1500.).unwrap();

@@ -62,7 +62,7 @@ pub enum ShareApi {
 pub enum PlayerShare {
     /// Preflight and print the portable token.
     #[command(after_help=include_str!("../../help/machine.zh-CN.md"))]
-    #[command(mut_arg("vsync",|a|a.hide(true)),mut_arg("plan",|a|a.hide(true)),mut_arg("screenshot",|a|a.hide(true)),mut_arg("ticks",|a|a.hide(true)),mut_arg("headless",|a|a.hide(true)))]
+    #[command(mut_args(RunArgs::preflight_help))]
     Make(RunArgs),
     /// Decode without a pack.
     #[command(after_help=include_str!("../../help/machine.zh-CN.md"))]
@@ -467,12 +467,7 @@ pub(crate) fn player(config: Option<&Path>, command: PlayerShare) -> Result<(), 
     match command {
         PlayerShare::Decode { token } => emit(decode(&token)?),
         PlayerShare::Make(a) => {
-            if a.headless
-                || a.vsync.is_some()
-                || a.plan.is_some()
-                || a.screenshot.is_some()
-                || a.ticks.is_some()
-            {
+            if a.plan.is_some() || a.has_execution_options() {
                 return Err(Failure::usage("share make accepts only race options"));
             }
             crate::launch_race(config, a, Default::default(), Some(crate::Preflight::Share))

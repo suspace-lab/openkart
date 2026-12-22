@@ -1,6 +1,7 @@
 //! Typed driving coordinator handlers for route events, map items and item
 //! effects.
 use crate::app_runtime::Result;
+use std::sync::Arc;
 mod event_sources;
 pub use event_sources::GridCourse;
 mod local_item_effects;
@@ -175,6 +176,16 @@ impl DriverObservation {
         out
     }
 }
+
+/// Each driver shares its immutable starting state with its checkpoints.
+struct InitialState {
+    values: [f64; 512],
+    flags: [u8; crate::kart::FLAG_LEN],
+    io: [f64; 64],
+    packet: DrivePacket,
+    team_queue: Vec<f64>,
+}
+
 #[derive(Clone)]
 pub struct Driver {
     packet: DrivePacket,
@@ -192,10 +203,7 @@ pub struct Driver {
     committed: bool,
     maps: Vec<maps::Item>,
     pub affect_basis: Option<[f64; 16]>,
-    initial_values: [f64; 512],
-    initial_flags: [u8; crate::kart::FLAG_LEN],
-    initial_io: [f64; 64],
-    initial_packet: DrivePacket,
+    initial: Arc<InitialState>,
     pub check_framerate: bool,
     pub camera_mode: u32,
     pub finish_motion: u32,
@@ -204,7 +212,6 @@ pub struct Driver {
     surfaces_bound: bool,
     listeners_ready: bool,
     team_queue: Vec<f64>,
-    initial_team_queue: Vec<f64>,
     body_scale: f64,
     local_item_effects: local_item_effects::Effects,
     shared_course: bool,
@@ -237,7 +244,7 @@ impl Driver {
     }
 
     pub fn initial_position(&self) -> [f64; 3] {
-        std::array::from_fn(|axis| self.initial_values[kart_word::POSITION + axis])
+        std::array::from_fn(|axis| self.initial.values[kart_word::POSITION + axis])
     }
 
     pub fn with_kernel<'a, K: crate::app_runtime::Kernel>(
@@ -317,10 +324,13 @@ impl Driver {
             committed: false,
             maps: vec![],
             affect_basis: None,
-            initial_values,
-            initial_flags,
-            initial_io,
-            initial_packet: DrivePacket::new(packet),
+            initial: Arc::new(InitialState {
+                values: initial_values,
+                flags: initial_flags,
+                io: initial_io,
+                packet: DrivePacket::new(packet),
+                team_queue: team_queue.clone(),
+            }),
             check_framerate: false,
             camera_mode: 0,
             finish_motion: 0,
@@ -328,7 +338,6 @@ impl Driver {
             registered_surfaces: vec![],
             surfaces_bound: false,
             listeners_ready: true,
-            initial_team_queue: team_queue.clone(),
             team_queue,
             body_scale: 1.,
             local_item_effects: Default::default(),
@@ -377,7 +386,7 @@ impl Driver {
                         })?;
                         kernel.route(|track| track.initialize(actor, position))?;
                         let mut driver =
-                            Self::new_with(kernel, self.initial_packet.as_wire(), actor, None)?;
+                            Self::new_with(kernel, self.initial.packet.as_wire(), actor, None)?;
                         driver.configure_registered_surfaces(
                             self.surfaces.clone(),
                             &self.registered_surfaces,

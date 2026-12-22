@@ -48,6 +48,10 @@ throttle and prints a JSON summary.
 openkart run --headless --ticks 300
 ```
 
+Add `--local-player` to a desktop time trial for a second local driver. Both cars share the primary driver's camera. On the numeric keypad, use 8/5/4/6 for throttle, brake, left and right, 7 to drift, 9 to boost, 1 for instant boost, 3 to swap slots and 0 to reset. Both drivers race offline. The primary driver's time is saved at the finish when eligible. The race ends when both drivers finish. Press Esc to leave early.
+
+To drive or watch online, use the same window with `--connect`, `--invite` and `--pin`. To host a room or run an automatic driver, [build the direct tools from source](crates/direct/README.md). Release archives omit `direct-server` and `direct-client`.
+
 Desktop windows use vertical sync by default. Run `openkart run --vsync off`
 to request immediate presentation. This may cause tearing. The terminal reports
 the selected mode and any fallback. Omit the flag or use `--vsync on` to restore
@@ -138,7 +142,7 @@ and troubleshooting.
 
 ## Workspace
 
-The Rust workspace has 12 crates.
+The [architecture guide](docs/architecture.md) describes how these crates fit together.
 
 | Crate | Responsibility |
 | --- | --- |
@@ -149,8 +153,12 @@ The Rust workspace has 12 crates.
 | `openkart-simulation` | Fixed-tick kart dynamics, course geometry, cameras, collisions, and simulation state. |
 | `openkart-rules` | Race modes, items, abilities, ghosts, lessons, and rule authority. |
 | `openkart-replay` | KSV replay encoding and decoding, ghost trajectories, timelines, and sampling. |
-| `openkart-renderer` | Bevy and wgpu render graph, track and actor bake, texture residency, skinning, and native frame capture. |
-| `openkart-runtime` | Fixed-step race session, native window and input, deterministic headless runner, and local-pack discovery. |
+| `openkart-race-core` | Frame validation, delivery and CPU scene compilation. |
+| `openkart-race-engine` | Race lifecycle, simulation, animation and optional Bevy rendering. |
+| `openkart-race-host` | Pack loading, race sessions, training, windows, input and audio. |
+| `openkart-direct` | QUIC rooms, invitations, client updates, results and independent replay. |
+| `openkart-renderer` | Renderer API and preview example. |
+| `openkart-runtime` | Compatibility API for desktop and headless sessions. |
 | `openkart-cli` | The `openkart` binary: config management, local-pack listing, selector resolution, and race execution. |
 | `openkart-rl` | Headless training environments, batch stepping and snapshots. |
 | `openkart-rl-ffi` | C interface and Python bindings for training environments. |

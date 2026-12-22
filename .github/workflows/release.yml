@@ -58,7 +58,8 @@ jobs:
           dest="dist/openkart-${GITHUB_REF_NAME}-${{ matrix.target }}"
           mkdir -p "$dest/target/release"
           git archive HEAD README.md README.zh-CN.md LICENSE-MIT LICENSE-APACHE THIRD-PARTY-NOTICES.md \
-            docs tutorial examples crates/rl-ffi/openkart_rl.h crates/rl-ffi/python \
+            docs tutorial examples crates/direct/README.md crates/direct/README.zh-CN.md \
+            crates/rl-ffi/openkart_rl.h crates/rl-ffi/python \
             crates/race-engine/vendor crates/race-engine/tests/fixtures/smaa/LICENSE.txt | tar -x -C "$dest"
           case "$RUNNER_OS" in
             macOS) lib=libopenkart_rl_ffi.dylib ;;

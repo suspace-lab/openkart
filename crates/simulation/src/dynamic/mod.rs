@@ -785,23 +785,23 @@ fn update_geometry_with_reader(
     compact: bool,
     mut matrix_at: impl FnMut(u32, u32) -> Option<[f64; 16]>,
 ) {
+    // The scene is read-only for this update. Adjacent triangles of one
+    // mesh share a node, but the next step must see any live scene edits.
+    let binding = d.scene.filter(|_| compact);
+    let mut last_node = None;
+    let mut resident = [0.; 16];
     for i in 0..d.ready.len() {
         if mode == 1 && !compact && d.changes[i] & 64 != 0 {
             d.ready[i] = d.changes[i] & 128 != 0;
             d.changes[i] &= 3;
         }
-        // Deferred optimization (world-matrix-borrow): copy 16 f64 on the Rust stack so no
-        // RefCell borrow crosses geometry mutation. A scoped slice/node-group
-        // cache could avoid repeated native reads (gain not yet measured); require
-        // live node edits, scene disposal, ordering and geometry/latency A/B.
-        let resident = if compact {
-            d.scene
-                .map(|(scene, _, _)| matrix_at(scene, d.matrix_ids[i]).unwrap())
-        } else {
-            None
-        };
-        let (source, matrix) = if let Some(matrix) = resident.as_ref() {
-            (&d.source[i * 9..i * 9 + 9], matrix.as_slice())
+        let (source, matrix) = if let Some((scene, _, _)) = binding {
+            let node = d.matrix_ids[i];
+            if last_node != Some(node) {
+                resident = matrix_at(scene, node).unwrap();
+                last_node = Some(node);
+            }
+            (&d.source[i * 9..i * 9 + 9], resident.as_slice())
         } else if compact {
             (
                 &d.source[i * 9..i * 9 + 9],

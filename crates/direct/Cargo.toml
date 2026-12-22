@@ -16,3 +16,6 @@ rustls = { version = "0.23", default-features = false, features = ["std", "ring"
 rcgen = "0.14"
 ring = "0.17"
 subtle = "2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+mimalloc = "=0.1.52"

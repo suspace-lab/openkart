@@ -84,6 +84,15 @@ struct Config {
     auxiliary_direction: Value,
     surfaces: Vec<String>,
 }
+pub(crate) fn slot_window_start_ms(values: &[f64]) -> f64 {
+    let end = values[32 + 51];
+    if end == 0. {
+        -1.
+    } else {
+        end - 1000.
+    }
+}
+
 fn default_auxiliary() -> Value {
     json!({"x":0.,"y":1.,"z":0.})
 }
@@ -118,6 +127,14 @@ pub fn configure(
     crate::race_lifecycle::edit_driver_local(world, session, race, |driver| {
         driver.configure_body_scale(c.body_scale)
     })?;
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let owner = crate::race_lifecycle::validate_frame_owner(world, session, race)?;
+        world
+            .get_mut::<crate::race_lifecycle::orchestrator::grid::RaceField>(owner)
+            .ok_or("Missing race field")?
+            .set_slot_count(c.slot_count);
+    }
     initialize_observation(world);
     world.resource_mut::<Owners>().0.insert((session, race), c);
     Ok(())
@@ -516,7 +533,7 @@ impl ObservationParams<'_, '_> {
             physics.charger().map_err(error)?,
             booster_hud_event,
         );
-        let hud = json!({"speedKmh":n(57),"gauges":{"mainRatio":a[223],"instantRatio":if gauge_length==0.{0.}else{f(f(n(7))/gauge_length)},"wallCompensationEventId":core::number_word(n(10)),"instantInterpolationMs":if a[296]!=0.{0}else{500},"teamRatio":if unlimited{0.}else{n(4)},"teamBooster":!unlimited&&a[293]!=0.},"tachometer":tachometer,"teamFullAtMs":if flag(5){Some(core::number_word(n(83)))}else{None},"slots":&a[240..240+cfg.slot_count],"disabled":a[245..245+cfg.slot_count].iter().map(|v|*v!=0.).collect::<Vec<_>>(),"slotWindowStartMs":if n(51)==0.{-1.}else{n(51)-1000.}});
+        let hud = json!({"speedKmh":n(57),"gauges":{"mainRatio":a[223],"instantRatio":if gauge_length==0.{0.}else{f(f(n(7))/gauge_length)},"wallCompensationEventId":core::number_word(n(10)),"instantInterpolationMs":if a[296]!=0.{0}else{500},"teamRatio":if unlimited{0.}else{n(4)},"teamBooster":!unlimited&&a[293]!=0.},"tachometer":tachometer,"teamFullAtMs":if flag(5){Some(core::number_word(n(83)))}else{None},"slots":&a[240..240+cfg.slot_count],"disabled":a[245..245+cfg.slot_count].iter().map(|v|*v!=0.).collect::<Vec<_>>(),"slotWindowStartMs":slot_window_start_ms(a)});
         let body = read_only.then(||json!({"position":point(0),"linearVelocity":point(3),"angularVelocity":point(6),"right":point(9),"forward":point(12),"up":point(15)}));
         let rider = json!({"forwardSpeed":n(52),"rawSteer":raw_steer,"tireTransient":n(25),"boosterState":n(35),"instantAccelerationActive":flag(6),"motorcycle":a[281]!=0.,"landingTrigger":flag(22),"collisionHit":flag(25),"collisionStrength":n(59),"visualScaleMode":visual_mode});
         let runtime_fields_changed = read_only;

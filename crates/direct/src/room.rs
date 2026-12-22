@@ -1,5 +1,10 @@
 //! Isolated LAN rooms. Invite files are bearer secrets.
+mod display;
+mod native;
+pub use native::{NativeClient, NativeFrame};
+mod record;
 use super::*;
+use display::Display;
 use openkart_race_host::{
     authority::{Limits, Phase},
     PreparedRace, RaceOptions, Region,
@@ -40,6 +45,11 @@ impl InputSender {
     }
 }
 
+// Direct rooms admit one agreed build and course configuration.
+pub const KART: &str = "dragonSaberX";
+pub const CHARACTER: &str = "bazzi";
+pub const LAPS: u32 = 1;
+pub const REGION: Region = Region::Cn;
 const POLICY: Policy = Policy {
     ahead: 20,
     hold_steps: 3,
@@ -74,24 +84,26 @@ impl Invite {
         Ok(())
     }
 }
-#[derive(Default, Deserialize)]
+#[derive(Default, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct Rules {
     contact: bool,
     teams: Option<Vec<u8>>,
     items: Option<ItemRules>,
 }
-#[derive(Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ItemRules {
     seed: u32,
     boxes: Vec<[f64; 3]>,
 }
+fn read_rules(path: &Path) -> Outcome<Rules> {
+    Ok(serde_json::from_slice(&std::fs::read(path)?)?)
+}
 fn arguments() -> Outcome<(Rules, Vec<String>)> {
     let mut args = std::env::args().skip(1).collect::<Vec<_>>();
     let rules = if args.first().is_some_and(|s| s == "--rules") {
-        let rules =
-            serde_json::from_slice(&std::fs::read(args.get(1).ok_or("missing rules path")?)?)?;
+        let rules = read_rules(Path::new(args.get(1).ok_or("missing rules path")?))?;
         args.drain(..2);
         rules
     } else {
@@ -112,10 +124,10 @@ fn prepare(
     let mut p = PreparedRace::load(
         data.as_ref(),
         track,
-        "dragonSaberX",
-        "bazzi",
-        RaceOptions::new(1),
-        Region::Cn,
+        KART,
+        CHARACTER,
+        RaceOptions::new(LAPS),
+        REGION,
     )?;
     let a = configured(&mut p, count, race, rules)?;
     Ok((p, a))
@@ -177,28 +189,92 @@ fn closed(link: &Option<Link>) -> bool {
     link.as_ref()
         .is_none_or(|l| l.conn.close_reason().is_some())
 }
-fn baseline(l: &Link, a: &Authority, seats: &[Seat], cursor: u64) {
-    l.send(Reliable::Baseline(Box::new(NetworkSnapshot::capture(
-        a, seats, 0, cursor, true,
-    ))));
+// Quantize the roster once per publication. The cursor and acknowledgements
+// belong to the same commit. A reconnect before the commit gets its own view.
+struct Broadcast<'a> {
+    seats: &'a [Seat],
+    cursor: u64,
+    cars: Vec<Remote>,
+    world: World,
 }
-fn driver_baseline(
+
+impl<'a> Broadcast<'a> {
+    fn new(a: &Authority, seats: &'a [Seat], cursor: u64, world: World) -> Self {
+        Self {
+            seats,
+            cursor,
+            cars: NetworkSnapshot::cars(a, seats),
+            world,
+        }
+    }
+
+    fn snapshot(
+        &self,
+        a: &Authority,
+        i: usize,
+        full: bool,
+        include_world: bool,
+    ) -> NetworkSnapshot {
+        NetworkSnapshot::for_owner(
+            a,
+            &self.seats[i],
+            i,
+            self.cursor,
+            full,
+            self.cars.clone(),
+            include_world.then(|| self.world.clone()),
+        )
+    }
+
+    fn baseline(
+        &self,
+        l: &Link,
+        a: &mut Authority,
+        driver: Option<usize>,
+        render: bool,
+    ) -> Outcome<()> {
+        let i = driver.unwrap_or(0);
+        let mut s = self.snapshot(a, i, true, render || requires_baselines(a.manifest()));
+        if render {
+            s.frames.extend_from_slice(a.frames());
+            if !s.frames.iter().all(native::finite) {
+                return Err("invalid authority presentation".into());
+            }
+        }
+        if driver.is_some() && s.world.is_some() {
+            let obs = a.observe(self.seats[i].id)?;
+            s.ahead = Some(std::array::from_fn(|j| obs.ahead[j].map(|point| point[0])));
+        }
+        l.send(Reliable::Baseline(Box::new(s)));
+        Ok(())
+    }
+
+    fn datagram(&self, l: &Link, a: &Authority, i: usize, race: RaceId) {
+        let budget = l.conn.max_datagram_size().unwrap_or(0).min(MTU);
+        if let Ok(bytes) = self.snapshot(a, i, false, false).fit(race, budget) {
+            l.datagram(bytes)
+        }
+    }
+}
+
+fn baseline(
     l: &Link,
     a: &mut Authority,
     seats: &[Seat],
-    i: usize,
+    driver: Option<usize>,
     cursor: u64,
+    render: bool,
 ) -> Outcome<()> {
-    let mut s = NetworkSnapshot::capture(a, seats, i, cursor, true);
-    if s.world.is_some() {
-        let obs = a.observe(seats[i].id)?;
-        s.ahead = Some(std::array::from_fn(|j| obs.ahead[j].map(|point| point[0])));
-    }
-    l.send(Reliable::Baseline(Box::new(s)));
-    Ok(())
+    Broadcast::new(a, seats, cursor, World::capture(a)).baseline(l, a, driver, render)
 }
+
 pub fn server() -> Outcome<()> {
     let (rules, args) = arguments()?;
+    if let [flag, path, data] = args.as_slice() {
+        if flag == "--verify" {
+            return record::verify(path, data);
+        }
+    }
     if let [flag, path] = args.as_slice() {
         if flag == "--recover" && Path::new(path).is_file() {
             for (race, r) in wal::Wal::open(Path::new(path))?.receipts() {
@@ -216,7 +292,7 @@ pub fn server() -> Outcome<()> {
         let [bind, n, track, data, dir] = args else {
             unreachable!()
         };
-        serve(&rules, bind, n.parse()?, track, data, dir, |_| {}).map(drop)
+        serve(&rules, bind, n.parse()?, track, data, dir, &|_| {}).map(drop)
     })
 }
 
@@ -244,6 +320,26 @@ fn run_rooms<T: Send>(
     })
 }
 
+#[derive(Default)]
+struct Deadlines {
+    work: usize,
+    late: usize,
+}
+
+impl Deadlines {
+    fn measure(samples: &[(u128, u128)]) -> Self {
+        let limit = TICK.as_micros();
+        Self {
+            work: samples.iter().filter(|&&(work, _)| work > limit).count(),
+            late: samples.iter().filter(|&&(_, end)| end > limit).count(),
+        }
+    }
+
+    fn meets_budget(&self, count: usize) -> bool {
+        count > 0 && self.work * 1000 <= count && self.late * 100 <= count
+    }
+}
+
 fn serve(
     rules: &Rules,
     bind: &str,
@@ -251,10 +347,10 @@ fn serve(
     track: &str,
     data: &str,
     dir: &str,
-    ready: impl FnOnce(std::net::SocketAddr),
+    ready: &dyn Fn(std::net::SocketAddr),
 ) -> Outcome<Vec<(u128, u128)>> {
     let race = RaceId(u64::from_be_bytes(transport::random()?[..8].try_into()?));
-    let (_p, mut a) = prepare(&rules, data, track, n, race)?;
+    let (_, mut a) = prepare(rules, data, track, n, race)?;
     let rt = runtime()?;
     let _guard = rt.enter();
     let (ep, cert) = transport::server(bind.parse()?)?;
@@ -277,6 +373,11 @@ fn serve(
         token: viewer.initial(),
     }
     .save(&Path::new(dir).join("watch.json"))?;
+    // A first finish on the last permitted step still opens the full
+    // finish window. Avoid moving every seat's history on the same tick.
+    let capacity = m.limits.first_finish_steps.map_or(0, |limit| {
+        limit as usize + m.limits.finish_steps as usize + 1
+    });
     let mut watch: Option<Link> = None;
     for e in m.roster.entries() {
         let seat = e.slot + 1;
@@ -290,7 +391,9 @@ fn serve(
         }
         .save(&Path::new(dir).join(format!("{seat}.json")))?;
         tickets.push(ticket);
-        seats.push(Seat::new(&m.roster, e.participant, POLICY)?);
+        let mut driver = Seat::new(&m.roster, e.participant, POLICY)?;
+        driver.tape.reserve(capacity);
+        seats.push(driver);
         links.push(None);
     }
     println!("listen={addr} pin={}", transport::fingerprint(&cert));
@@ -299,9 +402,16 @@ fn serve(
     a.begin_loading(0)?;
     let mut start = None;
     let mut cursor = 0;
-    let mut times = Vec::with_capacity(12001);
+    let mut log = Vec::with_capacity(capacity);
+    let mut inputs = Vec::with_capacity(usize::from(n));
+    let mut digest_bytes = Vec::new();
+    let mut times = Vec::with_capacity(capacity);
+    let mut peak = (Duration::ZERO, 0, [Duration::ZERO; 4]);
     let extended = requires_baselines(&m);
-    let mut depths = Vec::new();
+    let mut depths = Vec::with_capacity(if extended { capacity } else { 0 });
+    let mut predict = [false; 8];
+    let mut render = [false; 8];
+    let mut render_watch = false;
     let mut resync_after = [0; 8];
     let mut next = Instant::now();
     loop {
@@ -318,11 +428,12 @@ fn serve(
                 let Ok(token) = viewer.reclaim(0, &h.token, false, closed(&watch)) else {
                     continue;
                 };
+                render_watch = h.render_grid;
                 let l = p.start(race, Some(token));
                 if let Some((first, go)) = start {
                     l.send(Reliable::Start { first, go });
                     if t > 0 {
-                        baseline(&l, &a, &seats, cursor);
+                        baseline(&l, &mut a, &seats, None, cursor, render_watch)?;
                     }
                 }
                 if let Some(old) = watch.replace(l) {
@@ -344,6 +455,7 @@ fn serve(
                 eprintln!("ticket rejected");
                 continue;
             };
+            render[i] = h.render_grid;
             let link = p.start(race, Some(token));
             if let Some(old) = links[i].take() {
                 stats(&old, i + 1)
@@ -351,9 +463,10 @@ fn serve(
             if let Some((first, go)) = start {
                 link.send(Reliable::Start { first, go });
                 if t > 0 {
-                    driver_baseline(&link, &mut a, &seats, i, cursor)?;
+                    baseline(&link, &mut a, &seats, Some(i), cursor, render[i])?;
                 }
             }
+            predict[i] = (extended || render[i]) && h.predict_grid && t == 0;
             links[i] = Some(link);
         }
         if let Some(l) = watch.as_mut() {
@@ -390,7 +503,7 @@ fn serve(
                 }
             }
         }
-        let mut inputs = vec![];
+        inputs.clear();
         for (i, l) in links.iter_mut().enumerate() {
             let Some(l) = l else { continue };
             if a.is_dnf(seats[i].id)? {
@@ -403,7 +516,7 @@ fn serve(
             if t >= resync_after[i] && matches!(msg, Some(Reliable::Resync)) {
                 resync_after[i] = t + 16;
                 if t > 0 {
-                    driver_baseline(l, &mut a, &seats, i, cursor)?;
+                    baseline(l, &mut a, &seats, Some(i), cursor, render[i])?;
                 }
             }
             for _ in 0..8 {
@@ -412,7 +525,38 @@ fn serve(
             }
             inputs.extend(seats[i].due()?);
         }
-        a.advance(race, start.unwrap().0 + u64::from(t), &inputs)?;
+        let received = Instant::now();
+        let batch = a.advance_batch(race, start.unwrap().0 + u64::from(t), &inputs)?;
+        let advanced = Instant::now();
+        let world = World::capture(&a);
+        log.push(record::Step::capture(
+            &a,
+            &batch,
+            &world,
+            &mut digest_bytes,
+        )?);
+        let recorded = Instant::now();
+        if predict.contains(&true) {
+            let commands: Vec<_> = batch
+                .iter()
+                .enumerate()
+                .map(|(i, input)| {
+                    if matches!(input.decision, Decision::Received(_)) {
+                        seats[i].future.get(&t).cloned()
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            for (i, link) in links.iter().enumerate() {
+                if let Some(l) = link.as_ref().filter(|_| predict[i]) {
+                    l.send(Reliable::Applied {
+                        step: t,
+                        commands: commands.clone(),
+                    });
+                }
+            }
+        }
         for seat in &mut seats {
             seat.commit()
         }
@@ -439,41 +583,22 @@ fn serve(
                 }
             }
         }
-        if extended {
-            if t == 0 || a.steps() % 3 == 0 || a.phase() == Phase::Settling {
-                if let Some(l) = &watch {
-                    baseline(l, &a, &seats, cursor);
-                }
-                for (i, l) in links.iter().enumerate() {
-                    if let Some(l) = l {
-                        driver_baseline(l, &mut a, &seats, i, cursor)?;
-                    }
-                }
-            }
-        } else {
+        let periodic = a.steps() % 3 == 0;
+        if t == 0 || periodic || a.phase() == Phase::Settling {
+            let update = Broadcast::new(&a, &seats, cursor, world);
             if let Some(l) = &watch {
-                if t == 0 {
-                    baseline(l, &a, &seats, cursor);
-                } else if a.steps() % 3 == 0 {
-                    let s = NetworkSnapshot::capture(&a, &seats, 0, cursor, false);
-                    if let Ok(bytes) = s.fit(race, l.conn.max_datagram_size().unwrap_or(0).min(MTU))
-                    {
-                        l.datagram(bytes)
-                    }
+                if t == 0 || extended || render_watch {
+                    update.baseline(l, &mut a, None, render_watch)?;
+                } else if periodic {
+                    update.datagram(l, &a, 0, race);
                 }
             }
-            if a.steps() % 3 == 0 {
-                for (i, l) in links.iter().enumerate() {
-                    if let Some(l) = l {
-                        if !a.is_dnf(seats[i].id)? {
-                            // Leave room for QUIC headers even before path MTU discovery.
-                            let budget = l.conn.max_datagram_size().unwrap_or(0).min(MTU);
-                            let snap = NetworkSnapshot::capture(&a, &seats, i, cursor, false);
-                            if let Ok(bytes) = snap.fit(race, budget) {
-                                l.datagram(bytes);
-                            }
-                        }
-                    }
+            for (i, l) in links.iter().enumerate() {
+                let Some(l) = l else { continue };
+                if extended || render[i] {
+                    update.baseline(l, &mut a, Some(i), render[i])?;
+                } else if periodic && !a.is_dnf(seats[i].id)? {
+                    update.datagram(l, &a, i, race);
                 }
             }
         }
@@ -488,12 +613,31 @@ fn serve(
                     .unwrap_or(0),
             );
         }
-        times.push((begin.elapsed().as_micros(), next.elapsed().as_micros()));
+        let end = Instant::now();
+        if end - begin > peak.0 {
+            peak = (
+                end - begin,
+                t,
+                [
+                    received - begin,
+                    advanced - received,
+                    recorded - advanced,
+                    end - recorded,
+                ],
+            );
+        }
+        times.push((
+            (end - begin).as_nanos().div_ceil(1000),
+            (end - next).as_nanos().div_ceil(1000),
+        ));
         if a.phase() == Phase::Settling {
             break;
         }
         next += TICK;
         sleep(next.saturating_duration_since(Instant::now()));
+    }
+    if times.len() != a.steps() as usize {
+        return Err("missing room step timing".into());
     }
     if !depths.is_empty() {
         depths.sort_unstable();
@@ -502,12 +646,19 @@ fn serve(
             [50, 95, 100].map(|p| depths[(depths.len() * p).div_ceil(100) - 1])
         );
     }
+    let [receive, advance, record, publish] = peak.2.map(|d| d.as_micros());
+    println!(
+        "peak_step={} receive_us={receive} advance_us={advance} record_us={record} publish_us={publish}",
+        peak.1
+    );
     times.sort_unstable();
     let pct = [50, 95, 99, 100].map(|p| times[(times.len() * p).div_ceil(100) - 1].0);
+    let deadlines = Deadlines::measure(&times);
     println!(
-        "host_us={pct:?} over16={} late16={}",
-        times.iter().filter(|v| v.0 > 16000).count(),
-        times.iter().filter(|v| v.1 > 16000).count()
+        "host_us={pct:?} over16={} late16={} deadlines_met={}",
+        deadlines.work,
+        deadlines.late,
+        deadlines.meets_budget(times.len())
     );
     let results = a.pending().ok_or("missing result")?;
 
@@ -536,37 +687,81 @@ fn serve(
         }
         sleep(Duration::from_millis(5));
     }
+    record::save(dir, &m, rules, log, &result)?;
     Ok(times)
 }
 pub fn client() -> Outcome<()> {
-    let (rules, args) = arguments()?;
+    let (rules, mut args) = arguments()?;
+    let keyboard = args.first().is_some_and(|v| v == "--drive");
+    let visual = keyboard || args.first().is_some_and(|v| v == "--display");
+    if visual {
+        args.remove(0);
+    }
     let [addr, track, data, file, pin] = args.as_slice() else {
         return Err("direct-client [--rules FILE] IP:PORT TRACK DATA INVITE_JSON SHA256".into());
     };
-    let mut invite: Invite = serde_json::from_slice(&std::fs::read(file)?)?;
+    let connection = native::Connection::load(addr, track, data, Path::new(file), pin, rules)?;
+    let mode = if visual {
+        ClientMode::Console { keyboard }
+    } else {
+        ClientMode::Automatic
+    };
+    run_client(connection, mode)
+}
+
+enum ClientMode {
+    Automatic,
+    Console { keyboard: bool },
+    Native(native::Output),
+}
+
+fn run_client(connection: native::Connection, mode: ClientMode) -> Outcome<()> {
+    let native::Connection {
+        addr,
+        track,
+        data,
+        file,
+        pin,
+        rules,
+        mut invite,
+    } = connection;
     let race = RaceId(invite.race);
-    let (mut p, a) = prepare(&rules, data, track, invite.count, race)?;
-    let m = a.manifest();
+    let (mut p, a) = prepare(&rules, &data, &track, invite.count, race)?;
+    let manifest = a.manifest().clone();
+    let m = &manifest;
+    let render_grid = matches!(mode, ClientMode::Native(_));
+    let mut display = match mode {
+        ClientMode::Automatic => None,
+        ClientMode::Console { keyboard } => Some(Display::new(&p, a, keyboard)?),
+        ClientMode::Native(output) => Some(Display::native(a, output)?),
+    };
+    let extended = requires_baselines(m) || render_grid;
     let watching = invite.seat == 0;
     let id = ParticipantId(invite.seat as u64);
     let rt = runtime()?;
     let hello = Hello {
+        predict_grid: display.is_some() && !watching && extended,
+        render_grid,
         seat: invite.seat,
         token: invite.token,
         loaded: Agreement::from(m),
     };
-    let (_ep, mut l, token) = rt.block_on(transport::connect(
-        addr.parse()?,
-        &invite.cert,
-        pin,
-        race,
-        hello,
-    ))?;
+    let (_ep, mut l, token) = rt.block_on(async {
+        let connect = transport::connect(addr, &invite.cert, &pin, race, hello);
+        if let Some(output) = display.as_ref().and_then(|d| d.output.as_ref()) {
+            tokio::select! {
+                result=connect => result,
+                _=output.closed() => Err("window closed".into()),
+            }
+        } else {
+            connect.await
+        }
+    })?;
     invite.token = token;
-    invite.save(Path::new(file))?;
+    invite.save(&file)?;
     l.send(Reliable::Saved);
-    if watching || requires_baselines(m) {
-        return follow(&rt, l, race, invite.seat, requires_baselines(m));
+    if watching || extended {
+        return follow(&rt, l, race, invite.seat, extended, display);
     }
     let mut pred = Prediction::new(&mut p, m, id)?;
     let mut clock = None;
@@ -591,6 +786,7 @@ pub fn client() -> Outcome<()> {
                 }
                 Reliable::Baseline(s) => {
                     pred.baseline(&mut p, m, &s)?;
+                    retired = s.cars.get(id.0 as usize - 1).ok_or("missing car")?.3;
                     prior = Action::from_mask(s.held);
                     cursor.admit(s.cursor);
                     commands.rows.clear();
@@ -628,7 +824,6 @@ pub fn client() -> Outcome<()> {
             }
             let s: NetworkSnapshot = decode(race, &b)?;
             let me = s.cars.get(id.0 as usize - 1).ok_or("missing car")?;
-            retired = me.3;
             // A late wake-up may leave the authority a few steps ahead.
             // Fill the gap before reconciliation so queued packets can
             // catch up without recursively replaying full baselines.
@@ -647,7 +842,11 @@ pub fn client() -> Outcome<()> {
                 Correction::Replayed(d) => corrections.push(d),
                 Correction::Verified => (),
             }
+            retired = me.3;
             commands.rows.retain(|&(_, seq, _)| seq > me.2);
+            if display.is_some() {
+                println!("view={}", serde_json::to_string(&s)?);
+            }
             latest = s.end;
             clock = Some(Instant::now());
         }
@@ -671,9 +870,21 @@ pub fn client() -> Outcome<()> {
                     ..Default::default()
                 };
                 let mut buf = [InputEdge::default(); 8];
-                let c = Controls::from_edges(held, held.edges(prior, &mut buf))?;
+                let (held, c) = if let Some(d) = &mut display {
+                    d.control(held, prior, t + REDUNDANCY as u32 >= target)?
+                } else {
+                    (
+                        held,
+                        Controls::from_edges(held, held.edges(prior, &mut buf))?,
+                    )
+                };
                 prior = held;
                 pred.predict(Some(c.clone()))?;
+                if display.is_some() {
+                    if let (Some(pos), Some(f)) = (pred.display(), pred.frame()) {
+                        println!("pose={}", serde_json::to_string(&(pos, f.forward))?);
+                    }
+                }
                 commands.push(t, c);
                 l.datagram(commands.packet(race, id.0)?);
             }
@@ -684,6 +895,7 @@ pub fn client() -> Outcome<()> {
 
 #[derive(Default)]
 struct FollowDriver {
+    pending: BTreeMap<u32, Controls>,
     commands: InputSender,
     next: u32,
     prior: Action,
@@ -697,12 +909,18 @@ impl FollowDriver {
         target: u32,
         steering: f32,
         items: bool,
-    ) -> Result<bool, String> {
+        mut display: Option<&mut Display>,
+    ) -> Outcome<bool> {
         if self.next < end {
             self.next = end;
             self.prior = Action::from_mask(held);
         }
         self.commands.rows.retain(|&(step, _, _)| step >= end);
+        self.pending.retain(|&step, _| step >= end);
+        let steering = display
+            .as_ref()
+            .and_then(|d| d.steering)
+            .unwrap_or(steering);
         let changed = self.next < target;
         while self.next < target {
             let action = Action {
@@ -713,7 +931,17 @@ impl FollowDriver {
                 ..Default::default()
             };
             let mut buf = [InputEdge::default(); 8];
-            let controls = Controls::from_edges(action, action.edges(self.prior, &mut buf))?;
+            let (action, controls) = if let Some(d) = display.as_deref_mut() {
+                d.control(action, self.prior, self.next + REDUNDANCY as u32 >= target)?
+            } else {
+                (
+                    action,
+                    Controls::from_edges(action, action.edges(self.prior, &mut buf))?,
+                )
+            };
+            if display.is_some() {
+                self.pending.insert(self.next, controls.clone());
+            }
             self.commands.push(self.next, controls);
             self.prior = action;
             self.next += 1;
@@ -730,17 +958,28 @@ fn follow(
     race: RaceId,
     seat: u8,
     extended: bool,
+    mut display: Option<Display>,
 ) -> Outcome<()> {
+    let console = display.as_ref().is_none_or(|d| d.output.is_none());
+    macro_rules! log {
+        ($($arg:tt)*) => {if console {std::println!($($arg)*)}};
+    }
     let mut start = None;
     let mut end = 0;
     let mut driver = FollowDriver::default();
     let mut route = None;
+    let mut pacing = None;
     let mut state = None;
     let mut cursor = EventCursor::default();
     let mut result = None;
     loop {
         while let Some(msg) = l.poll() {
             match msg {
+                Reliable::Applied { step, commands } => {
+                    if let Some(d) = &mut display {
+                        d.applied(seat, step, &commands);
+                    }
+                }
                 Reliable::Start { first, go } => start = Some((first, go)),
                 Reliable::Baseline(s) => {
                     let (first, go) = start.ok_or("missing start")?;
@@ -749,6 +988,9 @@ fn follow(
                     }
                     if s.world.is_some() != extended {
                         return Err("unexpected snapshot mode".into());
+                    }
+                    if let Some(d) = &mut display {
+                        d.baseline(&s, seat)?;
                     }
                     let initial = end == 0;
                     end = s.end;
@@ -766,7 +1008,7 @@ fn follow(
                                 world.items.is_some(),
                             ));
                         }
-                        println!(
+                        log!(
                             "snapshot={end} race={} cursor={} cars={:?} world={}",
                             race.0,
                             s.cursor,
@@ -776,7 +1018,7 @@ fn follow(
                     }
                     cursor.admit(s.cursor);
                     if initial {
-                        println!(
+                        log!(
                             "baseline={end} racing={} cursor={} cars={:?}",
                             first + u64::from(end) > go,
                             s.cursor,
@@ -787,12 +1029,12 @@ fn follow(
                 }
                 Reliable::Gate(e) => {
                     if cursor.admit(e.id) {
-                        println!("gate={e:?}")
+                        log!("gate={e:?}")
                     }
                 }
                 e @ (Reliable::Item { id, .. } | Reliable::Contact { id, .. }) => {
                     if cursor.admit(id) {
-                        println!("event={}", serde_json::to_string(&e)?);
+                        log!("event={}", serde_json::to_string(&e)?);
                     }
                 }
                 Reliable::Result(r) => {
@@ -806,8 +1048,12 @@ fn follow(
                     result = Some(r)
                 }
                 Reliable::Receipt(r) if result.as_ref() == Some(&r) => {
-                    stats(&l, seat.into());
-                    println!("result={}", serde_json::to_string(&r)?);
+                    if let Some(output) = display.as_mut().and_then(|d| d.output.as_mut()) {
+                        output.receipt(r.clone())?;
+                    } else {
+                        stats(&l, seat.into());
+                    }
+                    log!("result={}", serde_json::to_string(&r)?);
                     l.send(Reliable::Receipt(r));
                     rt.block_on(async {
                         let _ = tokio::time::timeout(Duration::from_secs(5), l.conn.closed()).await;
@@ -821,22 +1067,47 @@ fn follow(
             return Err(e.into());
         }
         while let Some(b) = l.packet() {
+            if extended {
+                return Err("server does not support ordered race frames".into());
+            }
             let s: NetworkSnapshot = decode(race, &b)?;
             if end != 0 && s.end > end {
                 end = s.end;
-                println!("snapshot={end} cars={:?}", s.cars);
+                if display.is_some() {
+                    log!("view={}", serde_json::to_string(&s)?);
+                }
+                log!("snapshot={end} cars={:?}", s.cars);
             }
         }
         // Send once per step between the three-step baselines. Stop
         // extrapolating if the next baseline stalls.
         if let Some((at, lead, held, steering, items)) = route {
             let elapsed = (at.elapsed().as_millis() / TICK.as_millis()).min(2) as u32;
-            let target = end
-                .checked_add(lead + elapsed)
-                .ok_or("invalid baseline step")?;
-            if driver.update(end, held, target, steering, items)? {
+            let offset = if display.as_ref().is_some_and(|d| d.steering.is_some()) {
+                // Reliable history can stall behind a lost QUIC packet. Pace
+                // the local predictor independently, bounded by the
+                // local horizon. Never jump back when a delayed sample arrives.
+                let (start, origin) = *pacing.get_or_insert((at, end));
+                let estimate =
+                    origin.saturating_add((start.elapsed().as_millis() / TICK.as_millis()) as u32);
+                if estimate < end {
+                    pacing = Some((at, end));
+                }
+                let lag = estimate.saturating_sub(end);
+                (lead + 4 + lag).min(Authority::MAX_FORECAST_STEPS)
+            } else {
+                lead + elapsed
+            };
+            let target = end.checked_add(offset).ok_or("invalid baseline step")?;
+            if driver.update(end, held, target, steering, items, display.as_mut())? {
                 l.datagram(driver.commands.packet(race, seat.into())?);
+                if let Some(d) = &mut display {
+                    d.forecast(&driver, seat)?;
+                }
             }
+        }
+        if let Some(output) = display.as_mut().and_then(|d| d.output.as_mut()) {
+            output.flush()?;
         }
         sleep(Duration::from_millis(2))
     }
@@ -864,7 +1135,7 @@ mod tests {
                 "village_R01",
                 &data,
                 path.to_str().unwrap(),
-                |addr| tx.send(addr).unwrap(),
+                &|addr| tx.send(addr).unwrap(),
             )
         });
         let addr = rx.recv_timeout(Duration::from_secs(60))?;
@@ -877,6 +1148,8 @@ mod tests {
             let race = RaceId(inv.race);
             let a = build(&mut p, 2, race)?;
             let h = Hello {
+                predict_grid: false,
+                render_grid: false,
                 seat: inv.seat,
                 token: inv.token,
                 loaded: Agreement::from(a.manifest()),
