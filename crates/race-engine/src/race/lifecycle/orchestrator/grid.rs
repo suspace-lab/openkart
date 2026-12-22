@@ -3,7 +3,7 @@
 use super::*;
 use crate::{engine_frame::Frame, RolloutFrame};
 use bevy::ecs::system::SystemState;
-use openkart_simulation::race_driver::GridCourse;
+use openkart_simulation::race_driver::{GridCourse, ItemReaction};
 use std::time::{Duration, Instant};
 
 type Access = SystemState<(
@@ -293,16 +293,53 @@ impl StaticGrid {
         inputs: impl ExactSizeIterator<Item = &'a InputFrame> + Clone,
         active: [bool; 8],
     ) -> core::Result<()> {
-        self.advance_interactions(inputs, active, |_, _, _| [false; 8])
+        self.advance_item_interactions(inputs, active, |_, _, _, _| Vec::new())
     }
 
-    /// Resolve items after pair separation using the same frozen eligibility.
-    /// A successful rocket hit halves velocity once, before scene publication.
+    /// Install an immutable item motion before the first step. Every kart samples
+    /// the same source by age, so a checkpoint never needs external asset IDs.
+    pub fn install_item_motion(
+        &mut self,
+        asset: &crate::resources::ResourceAsset,
+    ) -> core::Result<u32> {
+        if self.failed || self.field().progress.request != 0 {
+            return Err("Item motion requires a fresh grid");
+        }
+        crate::asset_core_scene::compile(&asset.graph, &[])?.install(&mut self.world)
+    }
+
+    /// Compatibility adapter for hosts supplying one velocity impulse per hit.
     pub fn advance_interactions<'a>(
         &mut self,
         inputs: impl ExactSizeIterator<Item = &'a InputFrame> + Clone,
         active: [bool; 8],
         resolve: impl FnOnce(&[RolloutFrame], [bool; 8], usize) -> [bool; 8],
+    ) -> core::Result<()> {
+        self.advance_item_interactions(inputs, active, |frames, eligible, offset, _| {
+            let hits = resolve(frames, eligible, offset);
+            frames
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| hits[*i])
+                .map(|(i, frame)| {
+                    (
+                        i,
+                        ItemReaction::Pull {
+                            velocity: frame.velocity.map(|v| v * 0.5),
+                        },
+                    )
+                })
+                .collect()
+        })
+    }
+
+    /// Ordered item effects are resolved after contacts, once per fixed step.
+    /// The last argument describes the live hit state after accepted input edges.
+    pub fn advance_item_interactions<'a>(
+        &mut self,
+        inputs: impl ExactSizeIterator<Item = &'a InputFrame> + Clone,
+        active: [bool; 8],
+        resolve: impl FnOnce(&[RolloutFrame], [bool; 8], usize, [bool; 8]) -> Vec<(usize, ItemReaction)>,
     ) -> core::Result<()> {
         if self.failed {
             return Err("Rebuild failed grid");
@@ -552,7 +589,7 @@ impl RaceField {
         primary: core::VehicleBinding,
         inputs: impl Iterator<Item = &'a InputFrame> + Clone,
         active: [bool; 8],
-        resolve: impl FnOnce(&[RolloutFrame], [bool; 8], usize) -> [bool; 8],
+        resolve: impl FnOnce(&[RolloutFrame], [bool; 8], usize, [bool; 8]) -> Vec<(usize, ItemReaction)>,
         mut rules: R,
         #[cfg(feature = "test-fixtures")] samples: &mut [u32; 3],
         #[cfg(feature = "test-fixtures")] observed_samples: &mut [[u32; 3]; 8],
@@ -586,6 +623,7 @@ impl RaceField {
         );
         let mut events = Vec::new();
         let mut receivers = [false; 8];
+        let mut stunned = [false; 8];
         let mut bodies: [Option<contact::Snapshot>; 8] = std::array::from_fn(|_| None);
         for (i, ((((binding, life), input), prior), output)) in cars
             .zip(inputs)
@@ -650,7 +688,8 @@ impl RaceField {
                     && driver.pose_revision == revision
                 {
                     receivers[i] = frame.finish_ms.is_none();
-                    if self.progress.contacts.is_some() {
+                    stunned[i] = driver.item_stunned();
+                    if !stunned[i] && self.progress.contacts.is_some() {
                         bodies[i] = Some(contact::Snapshot::read(&mut driver.with_kernel(k))?);
                     }
                 }
@@ -693,21 +732,43 @@ impl RaceField {
             }
             *contacts = hits;
         }
-        let hits = resolve(
+        let commands = resolve(
             &self.staging,
             receivers,
             events.len() + self.progress.contacts.as_ref().map_or(0, Vec::len),
+            stunned,
         );
-        for (i, frame) in self.staging.iter_mut().enumerate() {
-            if hits[i] && receivers[i] {
-                use openkart_simulation::app_runtime::Kernel;
-                let binding = if i == 0 { primary } else { self.peers[i - 1].0 };
-                frame.velocity = frame.velocity.map(|v| v * 0.5);
-                kernel.with_vehicle(binding, |k| {
-                    k.buffer(1, 0, 0, 3, 3, Some(&frame.velocity))?;
-                    Ok(())
-                })?;
+        for (i, command) in commands {
+            let frame = self.staging.get_mut(i).ok_or("Unknown item recipient")?;
+            if !receivers[i] {
+                continue;
             }
+            let (binding, life) = if i == 0 {
+                (primary, &mut *first)
+            } else {
+                let (binding, life) = &mut self.peers[i - 1];
+                (*binding, life)
+            };
+            kernel.with_vehicle(binding, |k| {
+                let driver = life.driver.as_mut().ok_or("Missing grid car")?;
+                driver.with_kernel(k).item_reaction(command)?;
+                let physics = k.observation()?;
+                let values = physics.numbers();
+                frame.position.copy_from_slice(&values[..3]);
+                frame.velocity.copy_from_slice(&values[3..6]);
+                frame.drifting = physics.driving_events().0;
+                frame.wheel_contact = values[222] != 0.;
+                frame.booster_state = values[32 + 35] as u32;
+                frame.motion = Some(crate::KartMotion::capture(values, physics.flags()));
+                if let Some(rider) = &mut frame.rider {
+                    *rider = RiderPose {
+                        pose_revision: rider.pose_revision,
+                        finish_motion: rider.finish_motion,
+                        ..RiderPose::capture(driver, frame.time_ms as u32)
+                    };
+                }
+                Ok(())
+            })?;
         }
         if let Some(course) = &mut self.course {
             let mut after = [[0.; 3]; 8];
@@ -803,7 +864,7 @@ impl RaceField {
             primary,
             std::iter::once(input).chain(pending.iter()),
             [true; 8],
-            |_, _, _| [false; 8],
+            |_, _, _, _| Vec::new(),
             rules,
             #[cfg(feature = "test-fixtures")]
             &mut [0; 3],

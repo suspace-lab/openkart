@@ -22,6 +22,7 @@ struct Lock {
 }
 #[derive(Clone, Default)]
 pub(super) struct Effects {
+    pub(super) reactions: super::reactions::Reactions,
     robot_until: Option<f64>,
     frost: Vec<(u32, Frost)>,
     locks: Vec<(u32, Lock)>,
@@ -73,7 +74,7 @@ impl<K: Kernel> DriverKernel<'_, K> {
             state.flattened as u8 as f64,
         ]
     }
-    fn local_item_body_scale(&mut self, scale: f64, animate: bool) -> Result<()> {
+    pub(super) fn local_item_body_scale(&mut self, scale: f64, animate: bool) -> Result<()> {
         self.driver.packet.set_target_scale(f(scale));
         self.put(RuntimeField::EventScaleAnchorMs.word(), &[0.])?; // eventScaleAnchorMs
         self.put(RuntimeField::EventScaleMode.word(), &[animate as u8 as f64])?; // eventScaleMode
@@ -226,7 +227,10 @@ impl<K: Kernel> DriverKernel<'_, K> {
 #[cfg(all(test, feature = "app-world"))]
 mod tests {
     use super::*;
-    use crate::{app_runtime as core, race_driver::Driver};
+    use crate::{
+        app_runtime as core,
+        race_driver::{Driver, ItemReaction, WaterEscape},
+    };
     #[cfg(any(test, feature = "test-fixtures"))]
     fn driver_test(run: impl FnOnce(&mut DriverKernel<'_, core::LegacyKernel>)) {
         let mut world = bevy_ecs::world::World::new();
@@ -243,6 +247,113 @@ mod tests {
             Ok::<(), &'static str>(())
         })
         .unwrap();
+    }
+    #[test]
+    fn water_escape_needs_both_the_press_count_and_the_delay() {
+        driver_test(|d| {
+            for (escape, presses, duration, delay) in [
+                (WaterEscape::Fly, 7, 1000, 500),
+                (WaterEscape::Bomb, 11, 2000, 1000),
+                (WaterEscape::Coke, 11, 2000, 1250),
+            ] {
+                let command = ItemReaction::Hit {
+                    at: 1000,
+                    life_ms: duration,
+                    motion: None,
+                    escape: Some(escape),
+                    spin: false,
+                    after_boost_ms: Some(0),
+                };
+                assert!(d.item_reaction(command).unwrap().is_some());
+                assert!(d.item_reaction(command).unwrap().is_none());
+                assert!(d.flag(Flag::FullPhysicsBypass).unwrap());
+                d.map_press(0, 999.);
+                for i in 1..presses {
+                    d.map_press(i % 2, 1000. + f64::from(i));
+                }
+                let earliest = 1000. + f64::from(delay);
+                d.map_handlers(earliest, false).unwrap();
+                assert!(d.item_stunned());
+                d.map_press(0, earliest);
+                d.map_handlers(earliest + 1., false).unwrap();
+                assert!(!d.item_stunned());
+                assert!(!d.flag(Flag::FullPhysicsBypass).unwrap());
+                d.map_press(2, earliest + 2.);
+                d.put(kart_word::THROTTLE, &[1.]).unwrap();
+                d.put(kart_word::GROUNDED, &[1.]).unwrap();
+                d.map_handlers(earliest + 3., false).unwrap();
+                assert!(d.flag(Flag::ItemRecoveryBoost).unwrap());
+
+                assert!(d
+                    .item_reaction(ItemReaction::Hit {
+                        at: 4000,
+                        life_ms: duration,
+                        motion: None,
+                        spin: false,
+                        escape: Some(escape),
+                        after_boost_ms: None
+                    })
+                    .unwrap()
+                    .is_some());
+                for i in 0..presses {
+                    d.map_press(i % 2, 4000. + f64::from(i));
+                }
+                d.map_handlers(3999. + f64::from(delay), false).unwrap();
+                assert!(d.item_stunned());
+                d.map_handlers(4000. + f64::from(delay), false).unwrap();
+                assert!(!d.item_stunned());
+            }
+        });
+    }
+    #[test]
+    fn repeated_reversals_preserve_deadlines_in_the_driver_snapshot() {
+        driver_test(|d| {
+            for (until, longitudinal) in [(3000, false), (2000, false), (5000, true)] {
+                d.item_reaction(ItemReaction::Reverse {
+                    until,
+                    longitudinal,
+                })
+                .unwrap();
+            }
+            let saved = d.driver.clone();
+            assert_eq!(saved.item_reversal(2999.), [true, true]);
+            assert_eq!(saved.item_reversal(3000.), [false, true]);
+            assert_eq!(saved.item_reversal(5000.), [false, false]);
+        });
+    }
+
+    #[test]
+    fn drag_and_shrink_have_independent_deadlines() {
+        driver_test(|d| {
+            let drag = RuntimeField::LiveDragFactor.word();
+            d.item_reaction(ItemReaction::Drag {
+                until: 2000,
+                ufo: true,
+            })
+            .unwrap();
+            d.item_reaction(ItemReaction::Drag {
+                until: 3000,
+                ufo: false,
+            })
+            .unwrap();
+            d.item_reaction(ItemReaction::Shrink { until: 2500 })
+                .unwrap();
+            assert_eq!(d.values(drag, 1).unwrap()[0], 48.);
+            assert_eq!(d.collision_scale(), [0.5; 3]);
+            assert!(!d.item_stunned());
+            d.item_reaction(ItemReaction::ClearUfo).unwrap();
+            assert_eq!(d.values(drag, 1).unwrap()[0], 12.);
+            d.map_handlers(2000., false).unwrap();
+            assert_eq!(d.values(drag, 1).unwrap()[0], 12.);
+            assert_eq!(d.collision_scale(), [0.5; 3]);
+            d.map_handlers(2500., false).unwrap();
+            assert_eq!(
+                &d.packet.as_wire()[frame_word::TARGET_SCALE..frame_word::START_SCALE],
+                &[1.; 3]
+            );
+            d.map_handlers(3000., false).unwrap();
+            assert_eq!(d.values(drag, 1).unwrap()[0], 3.);
+        });
     }
     #[test]
     fn stacking_refresh_expiry_and_disposal_mutate_the_current_native_drag() {

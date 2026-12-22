@@ -586,3 +586,184 @@ fn local_contact_impulses_both_drivers_without_repositioning_after_restart() -> 
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "requires P3563 and isolated ghost storage"]
+fn grid_item_motion_escape_and_rewind() -> Result<(), String> {
+    use crate::story::items::{motion::MotionBank, RaceItems};
+    let track = "village_R01";
+    let mut prepared = load(track)?;
+    let mut world = prepared.world_session(roster(4), POLICY, None)?;
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    let mut client = crate::assets::Client::open_with_region(data.as_ref(), Region::Cn)?;
+    let field = RaceItems::field(&mut client, track, "dragonSaberX", 4, &[[1e5; 3]])?;
+    let mut bank = MotionBank::from_items(&field);
+    bank.install(&mut world.grid)?;
+
+    // A release in the same tick still counts as one tap. The last water fly
+    // serves as a control: holding a direction must never count as more taps.
+    let input = |tick: u64, taps: bool| -> Result<Vec<StepInput>, String> {
+        let mut batch = vec![];
+        for id in 1..=4 {
+            let mut edges = vec![];
+            if id == 4 && tick == 221 {
+                edges.push(InputEdge {
+                    action: action::LEFT,
+                    down: true,
+                });
+            }
+            if taps && (id == 1 || id == 2) && tick > 220 && tick <= if id == 1 { 227 } else { 231 }
+            {
+                edges.extend([true, false].map(|down| InputEdge {
+                    action: if tick % 2 == 1 {
+                        action::LEFT
+                    } else {
+                        action::RIGHT
+                    },
+                    down,
+                }));
+            }
+            batch.push(StepInput::from_edges(
+                RACE,
+                ParticipantId(id),
+                tick,
+                tick,
+                Action {
+                    left: id == 4 && tick >= 221,
+                    ..Action::default()
+                },
+                &edges,
+            )?);
+        }
+        Ok(batch)
+    };
+    let step = |grid: &mut StaticGrid, tick: u64, taps: bool| -> Result<[bool; 8], String> {
+        let batch = input(tick, taps)?;
+        let mut held = [false; 8];
+        grid.advance_item_interactions(
+            batch.iter().map(StepInput::frame),
+            [true; 8],
+            |frames, active, _, stunned| {
+                held = stunned;
+                if tick != 220 {
+                    return vec![];
+                }
+                assert_eq!(&active[..4], &[true; 4]);
+                [
+                    ("waterFly", 1000),
+                    ("waterBomb", 2000),
+                    ("rocket", 1500),
+                    ("waterFly", 1000),
+                ]
+                .into_iter()
+                .enumerate()
+                .map(|(i, (name, life))| {
+                    (i, bank.command(name, "hit", frames[i].time_ms as u32, life))
+                })
+                .collect()
+            },
+        )?;
+        Ok(held)
+    };
+    for tick in 0..220 {
+        step(&mut world.grid, tick, true)?;
+    }
+    let ground = world.grid.frames().to_vec();
+    for tick in 220..=224 {
+        step(&mut world.grid, tick, true)?;
+    }
+    let checkpoint = world.grid.checkpoint()?;
+    let mut expected = vec![];
+    for tick in 225..=410 {
+        let held = step(&mut world.grid, tick, true)?;
+        let frames = world.grid.frames();
+        if tick == 250 {
+            assert_eq!(&held[..4], &[true; 4]);
+            for (i, f) in frames.iter().enumerate() {
+                assert!(
+                    f.position[1] - ground[i].position[1] > if i == 2 { 5. } else { 1. },
+                    "kart {i} did not rise: {:?} to {:?}",
+                    ground[i].position,
+                    f.position
+                );
+                assert!(f.rider.unwrap().affect.is_some());
+                assert!(!f.wheel_contact);
+            }
+        }
+        if tick == 255 {
+            assert_eq!(&held[..4], &[false, true, true, true]);
+        }
+        if tick == 285 {
+            assert_eq!(&held[..4], &[false, false, true, false]);
+        }
+        if tick == 410 {
+            assert_eq!(&held[..4], &[false; 4]);
+            for f in frames {
+                assert!(f.wheel_contact && f.rider.unwrap().affect.is_none());
+            }
+        }
+        expected.push(frames.to_vec());
+    }
+    world.grid.restore(&checkpoint)?;
+    for (tick, reference) in (225..=410).zip(expected) {
+        step(&mut world.grid, tick, true)?;
+        assert_eq!(world.grid.frames(), reference, "rewind at {tick}");
+    }
+    world.grid.restore(&checkpoint)?;
+    for tick in 225..=255 {
+        let held = step(&mut world.grid, tick, false)?;
+        if tick == 255 {
+            assert_eq!(&held[..4], &[true; 4]);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires P3563 and isolated ghost storage"]
+fn shared_grid_equipment_uses_the_selected_rider_for_every_slot() -> Result<(), String> {
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    let mut prepared = PreparedRace::load_with_equipment(
+        data.as_ref(),
+        "village_R01",
+        "dragonSaberX",
+        "brodi",
+        RaceOptions::new(1),
+        Region::Cn,
+        Some(crate::RaceEquipmentSelection {
+            head_band_id: Some(crate::EquipmentItem::Id(55)),
+            ..Default::default()
+        }),
+    )?;
+    let mut world = prepared.world_session(roster(3), POLICY, None)?;
+    world.enable_items(42, vec![[1e5; 3]])?;
+    let bank = &world.item_field.as_ref().unwrap().bank;
+    let gear = serde_json::to_value(&bank.gear).unwrap();
+    for i in 0..3 {
+        assert_eq!(gear[i]["headband"], 100);
+        assert_eq!(gear[i]["lucci_mine"], 100);
+        assert_eq!(gear[i]["lucci_force_zone"], 100);
+    }
+    // Catch a disagreement even when both rigs have identical physics and
+    // neither has yet enabled the item field.
+    let limits = authority::Limits {
+        loading_steps: 100,
+        first_finish_steps: None,
+        grace_steps: 50,
+        finish_steps: 250,
+    };
+    let dressed = prepared.authority(roster(3), POLICY, limits)?;
+    let mut without_headband = PreparedRace::load(
+        data.as_ref(),
+        "village_R01",
+        "dragonSaberX",
+        "brodi",
+        RaceOptions::new(1),
+        Region::Cn,
+    )?;
+    let stock = without_headband.authority(roster(3), POLICY, limits)?;
+    assert_eq!(dressed.manifest().vehicle, stock.manifest().vehicle);
+    assert_ne!(dressed.manifest().rules, stock.manifest().rules);
+    assert!(stock.manifest().validate(dressed.manifest()).is_err());
+    Ok(())
+}

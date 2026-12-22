@@ -121,6 +121,12 @@ race_engine! {
     ) -> Result<(), RuntimeError>;
     fn ghost_route_owner_sample(&mut self, route: u32, time: f64)
         -> Result<[f64; 9], RuntimeError>;
+    fn story_item_reaction(
+        &mut self,
+        session: u32,
+        race: u32,
+        command: openkart_simulation::race_driver::ItemReaction,
+    ) -> Result<Option<[f64; 16]>, RuntimeError>;
     fn story_local_item(
         &mut self,
         session: u32,
@@ -132,6 +138,8 @@ race_engine! {
     fn driving_events(&mut self, session: u32) -> Result<(bool, u32), RuntimeError>;
     fn story_fleet_create(&mut self, source: &str, routes: &[f64]) -> Result<u32, RuntimeError>;
     fn story_fleet_command(&mut self, id: u32, cmd: &str) -> Result<String, RuntimeError>;
+    fn story_item_eligible(&mut self,session:u32,race:u32)->Result<bool,RuntimeError>;
+    fn story_item_destination(&mut self, session: u32, race: u32, actor: u32,ahead:f64) -> Result<[f64; 3], RuntimeError>;
     fn story_fleet_drop(&mut self, id: u32) -> Result<(), RuntimeError>;
     fn simulation_begin(&mut self) -> Result<u32, RuntimeError>;
     fn simulation_end(&mut self, session: u32) -> Result<(), RuntimeError>;

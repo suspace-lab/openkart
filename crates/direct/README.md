@@ -11,7 +11,7 @@ a two-car room on one machine.
 
 Use the same build, track and locally installed P3563 data on every machine.
 The native window requires a server that supports full driver frames. Rooms
-use the CN region, standard speed, one lap and a fixed vehicle and rider.
+use the CN region, standard speed, one lap and one shared kart and rider.
 Replace `YOUR_TRACK` with an exact track ID. Leave vehicle, profile, equipment, local record, ghost, story and
 lap options unset. Two-machine testing with human drivers is still pending.
 
@@ -54,8 +54,8 @@ target/debug/direct-client 127.0.0.1:4555 YOUR_TRACK "$OPENKART_TEST_P3563_DATA"
 
 A spectator can join with `watch.json` and the same native command.
 Spectators follow the first car and cannot drive. A room admits 2–8 drivers
-and one spectator. With the default native controls, press S or right Alt
-to use a held item (the slot swap action). Losing focus releases
+and one spectator. With the default native controls, press Ctrl, S or
+right Alt to use a held item. Losing focus releases
 the controls while the race continues. The window title reports the followed
 driver’s team, held item and final team scores when applicable.
 
@@ -80,15 +80,39 @@ when the server exits.
 Use the same `--rules FILE` on the server and **every** client, including
 spectators. For the server and automatic driver this option must come first.
 For the native runner, append it to `openkart run`. An example for two
-drivers follows. Replace the box coordinates with a location on your course.
+drivers follows. It uses the course’s own item boxes.
 
 ```json
-{"contact":true,"teams":[1,2],"items":{"seed":683,"boxes":[[0,0,0]]}}
+{"contact":true,"teams":[1,2],"items":{"seed":683}}
 ```
 
 The fields are optional. A default room runs individual scoring without
-car contact or items. Teams follow grid order. The agreement includes the
-track and rule settings. See [the full rules example](README.zh-CN.md#动态赛道接触道具和组队).
+car contact or items. Teams follow grid order. Setting `items.seed` turns on
+pickups with the individual or team draw table. Omit `items.boxes` or pass
+`[]` to use the course markers. To override them, pass an array of up to
+4096 world coordinates `[x,y,z]`. Courses without markers need an override.
+All participants must agree on the rules and use a build supporting the same
+item simulation. Native players and spectators receive active effects, recent
+cues and slot contents with each authoritative snapshot. See [the full rules example](README.zh-CN.md#动态赛道接触道具和组队).
+
+### Shared kart and equipment
+
+A room can select a different kart, character, headband and balloon by adding
+`rider` to the same rules file. For example, this individual item race gives
+everyone a `waveX`, whose P3563 CN item table converts water bombs into snow bombs.
+
+```json
+{"items":{"seed":938},"rider":{"kart":"waveX","character":"brodi","headBandId":55,"balloonId":1}}
+```
+
+All four fields are optional. The defaults are `dragonSaberX`, `bazzi`, no
+headband and no balloon. Use exact asset IDs for `kart` and `character`, and
+numeric ItemTable IDs for the equipment. To find them, run `openkart list karts`,
+`openkart list characters` and `openkart list equipment --category headBand`
+or `--category balloon` with the same client and CN region. Each seat uses
+the room selection, including after reconnects and during recording verification.
+The native window ignores saved loadouts and rejects individual overrides.
+A different selection fails the room agreement check.
 
 ## Keyboard and prediction
 

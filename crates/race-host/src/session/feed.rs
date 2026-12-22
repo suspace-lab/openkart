@@ -14,6 +14,9 @@ pub struct FieldUpdate {
 }
 
 pub trait RaceFeed: Send + Sync {
+    fn item_boxes(&self) -> Option<&[[f64; 3]]> {
+        None
+    }
     fn start(&mut self) -> Result<(), String>;
     fn drive(&mut self, action: Action) -> Result<(), String>;
     fn reset(&mut self) -> Result<(), String>;
@@ -22,6 +25,8 @@ pub trait RaceFeed: Send + Sync {
 
 pub(crate) struct Subscription {
     source: Box<dyn RaceFeed>,
+    pub boxes: Option<Vec<[f64; 3]>>,
+    pub items: Option<crate::story::items::RaceItems>,
     pub count: usize,
     pub slot: Option<usize>,
     held: Action,
@@ -59,6 +64,8 @@ impl Race {
             "spectator"
         };
         self.feed = Some(Subscription {
+            boxes: source.item_boxes().map(<[_]>::to_vec),
+            items: None,
             source: Box::new(source),
             count,
             slot,
@@ -134,6 +141,20 @@ impl Subscription {
         }
         self.last = Some(update.step);
         self.status = std::mem::take(&mut update.status);
+        if let (Some(bank), Some(view)) = (&mut self.items, self.status.item_view.take()) {
+            if !view.validate(self.count, update.step, bank.cubes.len()) {
+                return Err("Invalid field item presentation".into());
+            }
+            let now = view.now;
+            for (i, f) in update.frames.iter_mut().enumerate() {
+                bank.poses[i] =
+                    crate::story::items::kart_pose(f.position, f.right, f.forward, f.up);
+                bank.positions[i] = f.position;
+                f.slot_count = u32::from(view.capacity[i].max(1));
+                (f.slots, f.slot_disabled) = view.slots[i];
+            }
+            bank.accept_view(view, now);
+        }
         // Keep the camera actor first only at the presentation boundary.
         update.frames[..=focus].rotate_right(1);
         self.drifting = update.frames[0].drifting;

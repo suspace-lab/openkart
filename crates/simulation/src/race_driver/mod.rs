@@ -8,6 +8,8 @@ mod local_item_effects;
 pub use local_item_effects::ai_item_drag_multiplier;
 mod interactions;
 mod maps;
+mod reactions;
+pub use reactions::{ItemReaction, WaterEscape};
 mod recovery;
 pub use recovery::Recovery;
 /// Optional vehicle configuration word. Older packets leave it zero.

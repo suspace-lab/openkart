@@ -1,7 +1,7 @@
 //! Nonblocking desktop handle for the regular direct client. Networking,
 //! prediction, and input pacing stay on the same room worker as the CLI.
 use super::{display::Transition, *};
-use openkart_race_host::{items::Item, session::FieldStatus, TeamScore};
+use openkart_race_host::{session::FieldStatus, TeamScore};
 use std::{net::SocketAddr, path::PathBuf, sync::mpsc};
 use tokio::sync::watch;
 
@@ -94,11 +94,19 @@ impl NativeClient {
         pin: &str,
         rules: Option<&Path>,
     ) -> Result<Self, String> {
-        let rules = rules
-            .map(read_rules)
-            .transpose()
-            .map_err(|e| e.to_string())?
-            .unwrap_or_default();
+        Self::with_rules(addr, track, data, file, pin, Rules::load(rules)?)
+    }
+
+    /// Use the same parsed rules for rendering and admission, even if the
+    /// file changes while the native client is preparing the race.
+    pub fn with_rules(
+        addr: &str,
+        track: &str,
+        data: &Path,
+        file: &Path,
+        pin: &str,
+        rules: Rules,
+    ) -> Result<Self, String> {
         let connection = Connection::load(
             addr,
             track,
@@ -124,6 +132,17 @@ impl NativeClient {
     }
     pub fn count(&self) -> u8 {
         self.count
+    }
+
+    /// Before start, provide the same pickup layout that the client submits
+    /// for agreement. An empty slice requests the local course markers.
+    pub fn item_boxes(&self) -> Option<&[[f64; 3]]> {
+        self.connection
+            .as_ref()?
+            .rules
+            .items
+            .as_ref()
+            .map(|i| i.boxes.as_slice())
     }
 
     pub fn start(&mut self) -> Result<(), String> {
@@ -277,6 +296,7 @@ impl CorrectionOffset {
 pub(super) struct FrameSink {
     tx: watch::Sender<Update>,
     count: usize,
+    boxes: Option<usize>,
     accepted: Option<NativeFrame>,
     forecast: Option<(usize, RolloutFrame)>,
     changed: bool,
@@ -287,10 +307,11 @@ pub(super) struct FrameSink {
 }
 
 impl FrameSink {
-    pub fn new(tx: watch::Sender<Update>, count: usize) -> Self {
+    pub fn new(tx: watch::Sender<Update>, count: usize, boxes: Option<usize>) -> Self {
         Self {
             tx,
             count,
+            boxes,
             accepted: None,
             forecast: None,
             changed: false,
@@ -304,12 +325,17 @@ impl FrameSink {
         self.tx.closed().await;
     }
     pub fn baseline(&mut self, s: &NetworkSnapshot, seat: u8) -> Outcome<()> {
-        if s.frames.len() != self.count
+        if usize::from(seat.max(1)) > self.count
+            || s.frames.len() != self.count
             || s.cars.len() != self.count
             || s.owner != u64::from(seat.max(1))
             || s.frames.iter().any(|f| !finite(f))
         {
             return Err("invalid native presentation baseline".into());
+        }
+        let items = s.world.as_ref().and_then(|w| w.items.as_ref());
+        if items.map(|state| state.ready.len()) != self.boxes {
+            return Err("item layout disagrees with the race agreement".into());
         }
         let mut status = FieldStatus::default();
         if let Some(world) = &s.world {
@@ -327,15 +353,13 @@ impl FrameSink {
                     .collect();
             }
             if let Some(items) = &world.items {
-                status.item = items
-                    .cars
-                    .get(focus)
-                    .ok_or("missing driver inventory")?
-                    .slot
-                    .map(|item| match item {
-                        Prize::Shield => Item::Shield,
-                        Prize::Rocket => Item::Rocket,
-                    });
+                if items.cars.len() != self.count
+                    || !items.view.validate(self.count, s.end, items.ready.len())
+                {
+                    return Err("invalid item presentation baseline".into());
+                }
+                status.item = items.cars[focus].slot;
+                status.item_view = Some(items.view.clone());
             }
         }
         self.previous = self.accepted.take().map(|f| (Instant::now(), f));

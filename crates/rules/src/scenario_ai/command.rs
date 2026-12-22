@@ -80,7 +80,9 @@ impl ScenarioFleet {
                 let mut actors = access.phase(&self.actors)?;
                 let time = time?;
                 for (index, a) in actors.iter_mut().enumerate() {
-                    if time < a.slow_until && a.item_factors.is_empty() {
+                    if time < a.stun_until || time < a.slow_until && a.item_factors.is_empty() {
+                        a.stuck = Some(time);
+                        a.stuck_position = a.shared.state.position;
                         a.last = Some(time);
                         a.shared.state.speed = 0.;
                         a.shared.state.velocity = V::default();
@@ -146,17 +148,30 @@ impl ScenarioFleet {
                 let actors = access.phase(&self.actors)?;
                 let a = actors.get(actor?).ok_or("Foreign scenario actor")?;
                 let quaternion = a.shared.state.presentation_quaternion();
+                let time = time?;
                 Ok(ScenarioReply::Sample(ScenarioSample::read(
                     a.shared.state.position,
                     quaternion,
-                    time?,
-                    a.boost,
+                    time,
+                    a.boosted(time),
                 )))
             }
-            ScenarioCommand::Boost { actor, time } => {
+            ScenarioCommand::Boost { actor, time, life } => {
                 let mut actors = access.phase(&self.actors)?;
                 let a = actors.get_mut(actor?).ok_or("Foreign scenario actor")?;
-                a.boost = Some(time?);
+                a.start_boost(time?, life);
+                Ok(ScenarioReply::Empty)
+            }
+            ScenarioCommand::Pull { actor, velocity } => {
+                let mut actors = access.phase(&self.actors)?;
+                let a = actors.get_mut(actor?).ok_or("Foreign scenario actor")?;
+                let velocity = velocity?.ai();
+                if !velocity.length().is_finite() {
+                    return Err("Invalid magnet velocity");
+                }
+                if a.effect.is_none() && a.last.unwrap_or_default() >= a.stun_until {
+                    a.pull = Some(velocity);
+                }
                 Ok(ScenarioReply::Empty)
             }
             ScenarioCommand::Slow { actor, until } => {
@@ -179,6 +194,19 @@ impl ScenarioFleet {
                 let accel = a.source.accel;
                 let item = item?;
                 let until = until?;
+                // Lightning and talismans are stationary hits with no authored
+                // kart node. They can overlap a speed factor without losing the stun.
+                if matches!(item, 111 | 137) {
+                    a.stun_until = a.stun_until.max(until);
+                    a.boost = None;
+                    a.pull = None;
+                }
+                if item == 112 {
+                    a.shrink_until = a.shrink_until.max(until);
+                }
+                if matches!(item, 99 | 104 | 108 | 117 | 131 | 132 | 136) {
+                    a.set_factor(format!("drag{item}:{event}"), until);
+                }
                 if [24, 46].contains(&item) && at.is_none_or(|at| at == 0 || at >= a.oil_until) {
                     a.oil_until = until;
                     a.set_factor("contact".to_owned(), until);
@@ -216,6 +244,8 @@ impl ScenarioFleet {
                 if effect.until < effect.at {
                     return Err("Invalid scenario affect clock");
                 }
+                a.boost = None;
+                a.pull = None;
                 a.effect = Some(effect);
                 Ok(ScenarioReply::Empty)
             }

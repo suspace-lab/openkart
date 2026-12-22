@@ -55,7 +55,7 @@ fn slot_item_id(path: &str) -> Option<u32> {
         .strip_prefix("itemd")
         .or_else(|| stem.strip_prefix("item"))?;
     let id = digits.parse::<u32>().ok()?;
-    (id > 0 && id <= i32::MAX as u32).then_some(id)
+    (id <= i32::MAX as u32).then_some(id)
 }
 
 fn available_slot_items(client: &mut Client<'_>) -> Result<Vec<u32>, String> {
@@ -221,7 +221,9 @@ fn resolve_hud_groups(
 }
 
 mod opening;
+mod scanner;
 pub(super) use opening::OpeningWindows;
+pub(super) use scanner::ScanRow;
 
 fn vehicle_document(
     windows: &[Value],
@@ -400,6 +402,7 @@ fn build_ui_hud(
         doc.roots.push("gui_/windowTemplate".into());
     }
     let story = crate::story::hud::Panels::bind(&mut doc.source, &fonts)?;
+    let scan_rows = scanner::bind(&doc.source)?;
     let uploaded_images = &mut build.images;
     let mut assets_map = serde_json::Map::new();
     for image in &doc.images {
@@ -664,6 +667,7 @@ fn build_ui_hud(
         classic_rank_group,
         classic_rank_offset: 0.,
         rank_board,
+        scan_rows,
         rank_layout: Default::default(),
         logical_size: doc.logical_size,
         pack,
@@ -935,6 +939,13 @@ impl UiHud {
         let pending = &mut self.node_values.pending_attrs;
         pending.clear();
         self.opening.update(obs, &self.layout, pending)?;
+        scanner::patch(
+            &self.scan_rows,
+            participant_progress,
+            &progress,
+            presentation.screen_visible && !obs.finished,
+            pending,
+        );
 
         for patch in plan.patches {
             pending.insert((patch.node, patch.attribute_name()), patch.value);

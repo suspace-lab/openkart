@@ -7,7 +7,7 @@ use super::*;
 use display::Display;
 use openkart_race_host::{
     authority::{Limits, Phase},
-    PreparedRace, RaceOptions, Region,
+    EquipmentItem, PreparedRace, RaceEquipmentSelection, RaceOptions, Region,
 };
 use prediction::{Correction, Prediction};
 use std::{
@@ -86,15 +86,64 @@ impl Invite {
 }
 #[derive(Default, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-struct Rules {
+pub struct Rules {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rider: Option<Rider>,
     contact: bool,
     teams: Option<Vec<u8>>,
     items: Option<ItemRules>,
 }
+/// Only shared pack selectors are accepted. Never interpret a room rule as
+/// a local profile, performance build, file path or per-seat override.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Rider {
+    kart: Option<String>,
+    character: Option<String>,
+    head_band_id: Option<u16>,
+    balloon_id: Option<u16>,
+}
+
+impl Rules {
+    pub fn load(path: Option<&Path>) -> Result<Self, String> {
+        match path {
+            Some(path) => read_rules(path).map_err(|e| format!("{}: {e}", path.display())),
+            None => Ok(Self::default()),
+        }
+    }
+
+    pub fn kart(&self) -> &str {
+        self.rider
+            .as_ref()
+            .and_then(|r| r.kart.as_deref())
+            .unwrap_or(KART)
+    }
+
+    pub fn character(&self) -> &str {
+        self.rider
+            .as_ref()
+            .and_then(|r| r.character.as_deref())
+            .unwrap_or(CHARACTER)
+    }
+
+    pub fn equipment(&self) -> Option<RaceEquipmentSelection> {
+        let rider = self.rider.as_ref()?;
+        (rider.head_band_id.is_some() || rider.balloon_id.is_some()).then(|| {
+            RaceEquipmentSelection {
+                head_band_id: rider.head_band_id.map(EquipmentItem::Id),
+                balloon_id: rider.balloon_id.map(EquipmentItem::Id),
+                ..Default::default()
+            }
+        })
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ItemRules {
     seed: u32,
+    /// An omitted or empty list selects the course's own pickup markers.
+    #[serde(default)]
     boxes: Vec<[f64; 3]>,
 }
 fn read_rules(path: &Path) -> Outcome<Rules> {
@@ -121,13 +170,14 @@ fn prepare(
     if !(2..=8).contains(&count) {
         return Err("expected 2..8 racers".into());
     }
-    let mut p = PreparedRace::load(
+    let mut p = PreparedRace::load_with_equipment(
         data.as_ref(),
         track,
-        KART,
-        CHARACTER,
+        rules.kart(),
+        rules.character(),
         RaceOptions::new(LAPS),
         REGION,
+        rules.equipment(),
     )?;
     let a = configured(&mut p, count, race, rules)?;
     Ok((p, a))

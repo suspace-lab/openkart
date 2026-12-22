@@ -118,16 +118,12 @@ pub(super) struct ScenarioSample {
 }
 
 impl ScenarioSample {
-    pub(super) fn read(position: V, [w, x, y, z]: [f64; 4], time: u32, boost: Option<u32>) -> Self {
+    pub(super) fn read(position: V, [w, x, y, z]: [f64; 4], time: u32, boosted: bool) -> Self {
         Self {
             position,
             quaternion: ScenarioQuaternion { x, y, z, w },
             time_ms: time,
-            status: if boost.is_some_and(|at| time as f64 - at as f64 <= 3000.) {
-                1
-            } else {
-                0
-            },
+            status: if boosted { 1 } else { 0 },
         }
     }
 }
@@ -155,17 +151,12 @@ mod pose_wire_tests {
             pose["position"]["x"].as_f64().unwrap().to_bits(),
             (-0.0_f64).to_bits()
         );
-        for (at, time, status) in [
-            (None, 4000, 0),
-            (Some(1000), 4000, 1),
-            (Some(1000), 4001, 0),
-            (Some(u32::MAX), 0, 1),
-        ] {
+        for (boosted, time, status) in [(false, 4000, 0), (true, 4000, 1)] {
             let sample = json!(ScenarioSample::read(
                 position,
                 [0.5, -0.0, 0.75, 0.25],
                 time,
-                at
+                boosted
             ));
             assert_eq!(
                 sample,

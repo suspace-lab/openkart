@@ -354,12 +354,27 @@ fn update_with_scratch(
         #[cfg(feature = "diagnostics")]
         let hierarchy_trace = crate::diagnostics::span(22);
         let n = source.parents.len();
-        if source.retired {
+        if source.retired || (source.item_camera.is_some() && !source.visible) {
             visibles[source_index].resize(n, false);
             visibles[source_index].fill(false);
             continue;
         }
-        let mut parent = source.parent;
+        // Map and story items are started in effective simulation milliseconds.
+        // Desktop animation time starts ten seconds earlier. Feed the same
+        // clock to PRS, visibility, materials and morphs without rebasing the
+        // scene shared with the physics sampler.
+        let time = match (source.placement_started_at, model.instance.simulation_time) {
+            (Some(PlacementStart::Simulation(_)), Some(t)) => f64::from(t),
+            _ => time,
+        };
+        let overlay = source.item_camera.is_some();
+        let (mut parent, camera) = if let Some(panel) = &mut source.item_camera {
+            let item_view = panel.sample(scenes, source.scene, time, model.view.viewport)?;
+            (ident(), item_view)
+        } else {
+            (source.parent, camera)
+        };
+        let camera_world = camera.world;
         if source.sky {
             parent[12..15].copy_from_slice(&camera_world[12..15]);
         }
@@ -388,7 +403,7 @@ fn update_with_scratch(
             force_hierarchy: 1.,
             camera_available: true,
             // HUD scenes keep their authored panel projection and no frustum.
-            cull_camera: !model.instance.role.is_hud_scene(),
+            cull_camera: !overlay && !model.instance.role.is_hud_scene(),
             occlusion: camera.occlusion,
             client_parent: ident(),
             graphics_parent: parent,

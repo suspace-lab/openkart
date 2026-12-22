@@ -339,6 +339,7 @@ pub(crate) fn resolve(
 pub(crate) struct RiderDecoration {
     pub balloon_motion: Option<[f64; 6]>,
     pub balloon_gear: Option<(u32, u32)>,
+    pub headband_gear: Option<u16>,
     pub slot: openkart_race_engine::DriverDecorationSlot,
     pub paths: Vec<String>,
 }
@@ -495,6 +496,7 @@ pub(crate) fn resolve_decorations(
                         slot,
                         balloon_motion: None,
                         balloon_gear: None,
+                        headband_gear: None,
                         paths: vec![path],
                     });
                     continue;
@@ -533,6 +535,7 @@ pub(crate) fn resolve_decorations(
                 paths,
                 balloon_motion,
                 balloon_gear,
+                headband_gear: (slot == Mount::HeadBand).then_some(item.id),
             });
         }
     }

@@ -44,6 +44,29 @@ fn m6_event_cursor_across_baseline() -> Outcome<()> {
 }
 
 #[test]
+fn authoritative_item_variants_are_preserved_on_the_reliable_stream() -> Outcome<()> {
+    let race = RaceId(9);
+    for item in [
+        Prize::WaterFly,
+        Prize::WaterBomb,
+        Prize::Siren,
+        Prize::DinoEggRocket,
+        Prize::Magnet,
+    ] {
+        let event = Reliable::Item {
+            id: 7 << 32,
+            owner: 1,
+            target: 0,
+            item,
+            outcome: Effect::Cast,
+            cast: None,
+        };
+        assert_eq!(decode::<Reliable>(race, &encode(race, &event)?)?, event);
+    }
+    Ok(())
+}
+
+#[test]
 #[ignore = "P3563 and isolated ghost storage"]
 fn m6_agreement_and_team_journal() -> Outcome<()> {
     let mut p = crate::m3::load()?;
@@ -55,6 +78,7 @@ fn m6_agreement_and_team_journal() -> Outcome<()> {
             seed: 683,
             boxes: vec![[1., 2., 3.]],
         }),
+        ..Rules::default()
     };
     let mut a = configured(&mut p, 2, race, &rules)?;
     let m = a.manifest().clone();
@@ -141,9 +165,10 @@ fn faults(rtt: u32, loss: u32) -> Outcome<()> {
         contact: true,
         teams: Some(vec![1, 2]),
         items: Some(ItemRules {
-            seed: 683,
+            seed: 1750, // A team scan from the leading kart.
             boxes: vec![[535.3, 30.2, -638.59]],
         }),
+        ..Rules::default()
     };
     let (_p, mut a) = prepare(
         &rules,
@@ -174,6 +199,8 @@ fn faults(rtt: u32, loss: u32) -> Outcome<()> {
     let mut taps = 0;
     let mut contacts = 0;
     let mut casts = 0;
+    let mut hits = 0;
+    let mut scanned = false;
     let mut cursor = 0;
     for t in 0..6000u32 {
         let mut inputs = vec![];
@@ -282,6 +309,7 @@ fn faults(rtt: u32, loss: u32) -> Outcome<()> {
                     id, ref outcome, ..
                 } => {
                     casts += usize::from(*outcome == Effect::Cast);
+                    hits += usize::from(*outcome == Effect::Hit);
                     id
                 }
                 _ => unreachable!(),
@@ -308,6 +336,12 @@ fn faults(rtt: u32, loss: u32) -> Outcome<()> {
                     let Reliable::Baseline(snap) = c.read()? else {
                         panic!()
                     };
+                    let view = &snap.world.as_ref().unwrap().items.as_ref().unwrap().view;
+                    if let Some(slots) = view.scanned(0) {
+                        assert_eq!(slots.len(), 2);
+                        assert!(view.scanned(1).is_none());
+                        scanned = true;
+                    }
                     let [a, b, c] = snap.ahead.unwrap();
                     let delay = (rtt / 2 + (t * 17 % 49) - 24 + 8) / 16;
                     routes[i].push_back((snap.end + delay, b.or(a).or(c).unwrap_or_default()));
@@ -325,7 +359,7 @@ fn faults(rtt: u32, loss: u32) -> Outcome<()> {
         expected.ranked.len(), expected.teams
     );
     assert!(drift && contacts > 0);
-    assert_eq!((taps, casts), (1, 1));
+    assert_eq!((taps, casts, hits, scanned), (1, 1, 1, true));
     assert_eq!((expected.ranked.len(), expected.teams.len()), (2, 2));
     let receipt = MemoryResults::default().commit(results)?;
     a.acknowledge(receipt.clone())?;

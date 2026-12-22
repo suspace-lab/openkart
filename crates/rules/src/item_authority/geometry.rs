@@ -124,8 +124,11 @@ pub fn cloud_position<K: Kernel>(kernel: &mut K, actor: u32, distance: f64) -> R
     ))))
 }
 pub fn route<K: Kernel>(k: &mut K, actor: u32) -> Result<V> {
+    route_ahead(k, actor, 200.)
+}
+pub fn route_ahead<K: Kernel>(k: &mut K, actor: u32, ahead: f64) -> Result<V> {
     let point = k
-        .route(|r| r.sample_ahead(actor, 200., 0))?
+        .route(|r| r.sample_ahead(actor, ahead, 0))?
         .ok_or("Water bomb lacks a route sample")?;
     let p = native([point[0], point[1], point[2]]);
     if !p.iter().all(|v| v.is_finite()) {

@@ -171,23 +171,26 @@ policy tests oriented boxes at the end of each step. Only closing contacts
 produce impulses and events. The grid accumulates linear and angular velocity
 changes in slot order, leaving positions unchanged. A reset takes priority. Each pair emits
 at most one contact per step. Item boxes resolve by box index, distance at the
-end of the step and grid slot, with radius 2 and a 125-step cooldown. A
-`SWAP_SLOT` press can use the single slot starting on the next step. Shields
-last 125 steps and stop one hit. Rockets target the leading opponent, halve
-velocity after 16 steps and give 16 steps of protection on impact. Reset,
-teleport, finish and DNF exclude new hits. Teams score 10/8/6/5/4/3/2/1 in
+end of the step and grid slot. The host reads box size and respawn time from
+the pack, and slot capacity from the kart. An empty box list selects the
+course markers. Press Ctrl or the legacy swap key to use an item.
+Story AI races and direct rooms share targeting, flight, defense and hit
+rules. Direct rooms use the individual or team draw table. Reset, teleport,
+finish and DNF exclude new hits. Teams score 10/8/6/5/4/3/2/1 in
 finish order, zero for DNF. Best rank then lower team ID break ties.
 
 M6 carries these rules through [direct rooms](../crates/direct/README.md),
 spectating and settlement recovery. Peers compare dynamic and contact flags,
-grid and team assignments, seed and ordered box digest. The standalone client uses v1
+grid and team assignments, shared kart, character, headband and balloon,
+seed and ordered box digest. The standalone client uses v1
 datagrams, prediction and replay for a default static individual race. Native
 windows request full ordered frames even in a default room. Use matching
 builds for native windows and for optional rules. In these cases drivers
 and spectators receive full
 ordered display baselines on the first step, every third step, on admission and
 at settlement. They include input acknowledgments, DNF flags, ranks, scores,
-contacts, inventories, cooldowns, protection and projectiles. Drivers also get
+contacts, inventories, cooldowns, protection, live item stages, flight transforms
+and recent sounds. Drivers also get
 held controls and route samples. Physical checkpoints stay on the host.
 Default extended bots replace display state from baselines.
 

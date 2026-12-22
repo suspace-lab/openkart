@@ -21,18 +21,24 @@ track = "desert_I01" if extended else "village_R01"
 flags = []
 if extended:
     assert n in (2, 8)
-    # Put the box on the fourth grid slot for the larger contact pack.
+    # The first driver draws from the lead table, the fourth from the
+    # chasing group. Exercise both a team scan and an incoming projectile.
+    seed = 1459 if n == 8 else 1750
     box_x = 539.3 if n == 8 else 535.3
     rules = root / "rules.json"
-    rules.write_text(
-        json.dumps(
-            dict(
-                contact=True,
-                teams=[1, 2] * (n // 2),
-                items=dict(seed=683, boxes=[[box_x, 30.2, -638.59]]),
-            )
-        )
-    )
+    config = {
+        "contact": True,
+        "teams": [1, 2] * (n // 2),
+        "items": {"seed": seed, "boxes": [[box_x, 30.2, -638.59]]},
+    }
+    if n == 2:
+        config["rider"] = {
+            "kart": "dragonSaberX",
+            "character": "brodi",
+            "headBandId": 55,
+            "balloonId": 1,
+        }
+    rules.write_text(json.dumps(config))
     flags = ["--rules", rules]
 room = root / "room"
 children = []
@@ -78,6 +84,11 @@ try:
         assert client(1, "pin", cert="0" * 64).wait(15) != 0
         assert client(1, "track", course="village_R02").wait(15) != 0
         assert "manifest rejected" in (root / "server").read_text()
+        if extended:
+            # Same track, kart and seed. A rider disagreement still prevents admission.
+            rules.write_text(json.dumps(dict(config, rider={"kart": "dragonSaberX"})))
+            assert client(1, "rider").wait(15) != 0
+            rules.write_text(json.dumps(config))
     clients = {i: client(i) for i in range(1, n + 1)}
     wait_line("server", "start")
     reject("reuse")
@@ -137,7 +148,10 @@ try:
         damaged = root / "damaged.okr"
         raw = replay.read_bytes()
         damaged.write_bytes(raw[:-1])
-        assert subprocess.run([*verify, damaged, data], capture_output=True).returncode != 0
+        assert (
+            subprocess.run([*verify, damaged, data], check=False, capture_output=True).returncode
+            != 0
+        )
         for field in ("agreement", "steps"):
             record = json.loads(raw.split(b"\n", 1)[1])
             if field == "agreement":
@@ -146,7 +160,7 @@ try:
                 record["steps"][0]["digest"] = "wrong"
             body = json.dumps(record, separators=(",", ":")).encode()
             damaged.write_bytes(hashlib.sha256(body).hexdigest().encode() + b"\n" + body)
-            rejected = subprocess.run([*verify, damaged, data], capture_output=True)
+            rejected = subprocess.run([*verify, damaged, data], check=False, capture_output=True)
             assert (
                 rejected.returncode
                 and (b"incompatible vehicle" if field == "agreement" else b"divergence at step 0")
@@ -200,13 +214,29 @@ try:
         items = [e["Item"] for e in events if "Item" in e]
         assert [i["outcome"] for i in items[:3]] == [{"Pickup": 0}, "Cast", "Hit"]
         assert items[2]["cast"] == items[1]["id"]
+        assert items[0]["item"] == ("WaterFly" if n == 8 else "Scanning")
+        views = [json.loads(frame.split(" world=")[1])["items"]["view"] for frame in live.values()]
+        if n == 8:
+            # The half-second history overlaps several snapshots. Check
+            # distinct cues and allow one 16 ms tick at the warning boundary.
+            cues = {
+                cue["serial"]: cue
+                for view in views
+                for cue in view["cues"]
+                if cue["item"] == "WaterFly" and cue["target"] == items[1]["target"]
+            }
+            launch, warning, hit = [cues[key] for key in sorted(cues)]
+            assert [c["phase"] for c in (launch, warning, hit)] == ["use", "warn", "hit"]
+            assert 984 <= hit["time"] - warning["time"] <= 1000
+        else:
+            assert any(view["scanned"] for view in views)
         corrupt = root / "corrupt.wal"
         bad = re.sub(rb'"points":\d+', b'"points":99', journal.read_bytes(), count=1)
         assert bad != journal.read_bytes()
         corrupt.write_bytes(bad)
         assert (
             subprocess.run(
-                [bins / "direct-server", "--recover", corrupt], capture_output=True
+                [bins / "direct-server", "--recover", corrupt], check=False, capture_output=True
             ).returncode
             != 0
         )

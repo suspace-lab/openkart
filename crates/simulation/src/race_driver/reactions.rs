@@ -1,0 +1,309 @@
+//! Dynamic item hits use the driving clock, including within-frame input edges.
+//! Only the motion track is sampled here. The renderer owns its own scene clock.
+use super::{kart_word, DriverKernel, Recovery, RuntimeField};
+use crate::app_runtime::{Kernel, Result};
+use crate::track::MapItemKind;
+
+/// Both the authoritative request validator and the driving simulation use
+/// the same escape windows. Holding a direction does not count as a new press.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WaterEscape {
+    Fly,
+    Bomb,
+    Coke,
+}
+
+impl WaterEscape {
+    pub fn for_item(id: u32) -> Option<Self> {
+        match id {
+            4 | 118..=120 => Some(Self::Fly),
+            20..=22 => Some(Self::Coke),
+            9 | 13 | 19 | 27..=29 | 34 | 35 | 37 | 44 | 47 => Some(Self::Bomb),
+            _ => None,
+        }
+    }
+
+    pub fn presses(self) -> u32 {
+        if self == Self::Fly {
+            7
+        } else {
+            11
+        }
+    }
+
+    pub fn delay_ms(self, life_ms: u32) -> u32 {
+        life_ms / 2 + if self == Self::Coke { 250 } else { 0 }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum ItemReaction {
+    /// No motion owner changes for a slowdown. Independent hits stack.
+    Drag {
+        until: u32,
+        ufo: bool,
+    },
+    ClearUfo,
+    Reverse {
+        until: u32,
+        longitudinal: bool,
+    },
+    ForceZone {
+        at: u32,
+        life_ms: u32,
+    },
+    Shrink {
+        until: u32,
+    },
+    Boost {
+        life_ms: u32,
+    },
+    Pull {
+        velocity: [f64; 3],
+    },
+    Hit {
+        at: u32,
+        life_ms: u32,
+        /// The resident scene and its firedkart node, if the hit has a motion track.
+        motion: Option<(u32, u32)>,
+        spin: bool,
+        escape: Option<WaterEscape>,
+        after_boost_ms: Option<u32>,
+    },
+    /// Read the active anchor so early releases retire the matching visual.
+    Observe,
+}
+
+#[derive(Clone, Copy)]
+struct Hit {
+    at: u32,
+    life_ms: u32,
+    anchor: [f64; 16],
+    motion: Option<(u32, u32)>,
+    spin: bool,
+    escape: Option<WaterEscape>,
+    strokes: u32,
+    forward: Option<f64>,
+    after_boost_ms: Option<u32>,
+}
+
+#[derive(Clone, Default)]
+pub(super) struct Reactions {
+    hit: Option<Hit>,
+    drag: Vec<(u32, bool)>,
+    reverse_until: [u32; 2],
+    shrink_until: Option<u32>,
+    recovery: Recovery,
+}
+
+impl Reactions {
+    pub(super) fn press(&mut self, action: u32, at: f64) {
+        if let Some(hit) = self.hit.as_mut() {
+            if at < f64::from(hit.at) {
+                return;
+            }
+            match action {
+                0 | 1 if hit.escape.is_some() => hit.strokes = hit.strokes.saturating_add(1),
+                2 => hit.forward = Some(at),
+                _ => {}
+            }
+        } else if action == 2 {
+            self.recovery.forward(at);
+        }
+    }
+}
+
+impl super::Driver {
+    /// Effective control directions only. The raw held keys remain untouched.
+    pub fn item_reversal(&self, at: f64) -> [bool; 2] {
+        self.local_item_effects
+            .reactions
+            .reverse_until
+            .map(|until| until > 0 && at < f64::from(until))
+    }
+
+    pub fn item_stunned(&self) -> bool {
+        self.local_item_effects.reactions.hit.is_some()
+    }
+}
+
+impl<K: Kernel> DriverKernel<'_, K> {
+    pub fn item_reaction(&mut self, command: ItemReaction) -> Result<Option<[f64; 16]>> {
+        match command {
+            ItemReaction::Observe => Ok(self.local_item_effects.reactions.hit.map(|h| h.anchor)),
+            ItemReaction::Boost { life_ms } => {
+                if !self.item_stunned() {
+                    self.kernel.physics(|p| {
+                        p.story_booster(life_ms.into());
+                        Ok(())
+                    })?;
+                }
+                Ok(None)
+            }
+            ItemReaction::Pull { velocity } => {
+                if velocity.iter().any(|v| !v.is_finite()) {
+                    return Err("Invalid item velocity");
+                }
+                if !self.item_stunned() {
+                    self.kernel.physics(|p| {
+                        p.set_velocity(velocity);
+                        Ok(())
+                    })?;
+                }
+                Ok(None)
+            }
+            ItemReaction::Shrink { until } => {
+                self.local_item_body_scale(0.5, false)?;
+                let deadline = &mut self.local_item_effects.reactions.shrink_until;
+                *deadline = Some(until.max(deadline.unwrap_or_default()));
+                Ok(None)
+            }
+            ItemReaction::Reverse {
+                until,
+                longitudinal,
+            } => {
+                let expiry =
+                    &mut self.local_item_effects.reactions.reverse_until[usize::from(longitudinal)];
+                *expiry = until.max(*expiry);
+                Ok(None)
+            }
+            ItemReaction::ForceZone { at, life_ms } => {
+                self.kernel.physics(|p| {
+                    p.force_zone(at.into(), life_ms.into(), p.velocity());
+                    Ok(())
+                })?;
+                Ok(None)
+            }
+            ItemReaction::ClearUfo => {
+                self.retain_drag(|_, ufo| !ufo)?;
+                Ok(None)
+            }
+            ItemReaction::Drag { until, ufo } => {
+                let word = RuntimeField::LiveDragFactor.word();
+                let value = crate::f(self.values(word, 1)?[0] * 4.);
+                if !value.is_finite() {
+                    return Err("Invalid item drag factor");
+                }
+                self.put(word, &[value])?;
+                self.local_item_effects.reactions.drag.push((until, ufo));
+                Ok(None)
+            }
+            ItemReaction::Hit {
+                at,
+                life_ms,
+                motion,
+                spin,
+                escape,
+                after_boost_ms,
+            } => {
+                if life_ms == 0 || self.item_contact_state()? != (true, false) {
+                    return Ok(None);
+                }
+                let anchor = self.kart_anchor(!spin)?;
+                let hit = Hit {
+                    at,
+                    life_ms,
+                    anchor,
+                    motion,
+                    spin,
+                    escape,
+                    after_boost_ms,
+                    strokes: 0,
+                    forward: None,
+                };
+                let first = if let Some((scene, node)) = motion {
+                    Some(self.kernel.scene_sample_authored_motion(scene, node, 0.)?)
+                } else {
+                    None
+                };
+                self.cancel(false)?;
+                if !spin {
+                    self.put(kart_word::GROUNDED, &[0.])?;
+                    self.put(kart_word::VELOCITY, &[0.; 6])?;
+                }
+                self.map_item_affect(spin, true)?;
+                if let Some(sample) = first {
+                    self.sample_hit(hit, sample)?;
+                }
+                self.local_item_effects.reactions.hit = Some(hit);
+                self.local_item_effects.reactions.recovery = Recovery::default();
+                Ok(Some(anchor))
+            }
+        }
+    }
+
+    fn sample_hit(&mut self, hit: Hit, sample: [f64; 16]) -> Result<()> {
+        let kind = if hit.spin {
+            MapItemKind::Banana
+        } else {
+            MapItemKind::Generic
+        };
+        self.apply_affect_sample(hit.anchor, sample, kind as u32)
+    }
+
+    fn retain_drag(&mut self, keep: impl Fn(u32, bool) -> bool) -> Result<()> {
+        let state = &mut self.driver.local_item_effects.reactions;
+        if !state.drag.is_empty() {
+            let previous = state.drag.len();
+            state.drag.retain(|&(until, ufo)| keep(until, ufo));
+            let expired = previous - state.drag.len();
+            if expired > 0 {
+                // Remove only our factors. Other gameplay may change drag while active.
+                let word = RuntimeField::LiveDragFactor.word();
+                let value = self.values(word, 1)?[0] / 4f64.powi(expired as i32);
+                self.put(word, &[crate::f(value)])?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn update_reactions(&mut self, time: f64) -> Result<()> {
+        self.retain_drag(|until, _| time < f64::from(until))?;
+        if self
+            .local_item_effects
+            .reactions
+            .shrink_until
+            .is_some_and(|end| time >= f64::from(end))
+        {
+            self.local_item_body_scale(1., true)?;
+            self.local_item_effects.reactions.shrink_until = None;
+        }
+        if let Some(hit) = self.local_item_effects.reactions.hit {
+            let age = (time - f64::from(hit.at)).max(0.);
+            let escaped = hit.escape.is_some_and(|rule| {
+                hit.strokes >= rule.presses() && age >= f64::from(rule.delay_ms(hit.life_ms))
+            });
+            if let Some((scene, node)) = hit.motion {
+                let sample = self.kernel.scene_sample_authored_motion(
+                    scene,
+                    node,
+                    age.min(f64::from(hit.life_ms)),
+                )?;
+                self.sample_hit(hit, sample)?;
+            }
+            if escaped || age >= f64::from(hit.life_ms) {
+                // Keep the final physical height. Gravity takes over from this
+                // position instead of snapping the kart back to its origin.
+                self.map_item_affect(hit.spin, false)?;
+                let state = &mut self.driver.local_item_effects.reactions;
+                state.hit = None;
+                if let Some(life) = hit.after_boost_ms {
+                    state.recovery.start(time, life.into(), hit.at.into());
+                    if let Some(key) = hit.forward {
+                        state.recovery.forward(key);
+                    }
+                }
+            }
+        }
+        let recovery = &mut self.driver.local_item_effects.reactions.recovery;
+        if recovery.active() {
+            self.kernel.physics(|p| {
+                if recovery.update_map(time, p.values()) {
+                    p.item_recovery_boost();
+                }
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
+}

@@ -53,7 +53,7 @@ fn m4c_unique_pickup_respawn() -> Result<(), String> {
             let s = w.items().unwrap();
             assert_eq!(s.events.len(), 1);
             assert_eq!(s.events[0].owner, 0);
-            assert_eq!(s.cars[0].slot, Some(Item::Rocket));
+            assert_eq!(s.cars[0].slot, Some(s.events[0].item));
             assert!(s.cars[1..].iter().all(|c| c.slot.is_none()));
             assert_eq!(s.ready, [335]);
         }
@@ -61,6 +61,10 @@ fn m4c_unique_pickup_respawn() -> Result<(), String> {
             w.advance(&[])?;
             assert!(w.items().unwrap().events.is_empty());
         }
+        // Multi-slot karts may still collect a second item. Move the first
+        // winner out of the respawn before testing participant 2.
+        w.grid
+            .contact_fixture(0, [pos[0] - 10., pos[1], pos[2]], [0.; 3])?;
         w.grid.contact_fixture(1, pos, [0.; 3])?;
         w.advance(&[])?;
         assert_eq!(w.items().unwrap().events[0].owner, 1);
@@ -98,6 +102,16 @@ fn m4c_shield_hit_reset_dnf() -> Result<(), String> {
     }
     a.world.grid.contact_fixture(1, pos, [0.; 3])?;
     a.advance(RACE, 213, &[])?;
+    // Isolate the timing of a targeted attack from the rank lottery.
+    let owner = a.frames()[0];
+    a.world.grid.contact_fixture(
+        1,
+        std::array::from_fn(|k| owner.position[k] + owner.forward[k] * 12.),
+        [0.; 3],
+    )?;
+    let inventory = &mut a.world.items.as_mut().unwrap().cars;
+    inventory[0].slot = Some(Item::Rocket);
+    inventory[1].slot = Some(Item::Shield);
     let before = a.checkpoint()?;
     for outcome in [Outcome::Blocked, Outcome::Hit, Outcome::Miss, Outcome::Miss]
         .into_iter()
@@ -111,12 +125,12 @@ fn m4c_shield_hit_reset_dnf() -> Result<(), String> {
         }
         a.advance(RACE, 214, &batch)?;
         assert_eq!(a.items().unwrap().events[0].item, Item::Rocket);
-        for t in 212..=227 {
+        for t in 212..=305 {
             let mut inputs = vec![super::m2_authority::neutral(RACE, t, 1)];
-            if branch != 3 || t < 223 {
+            if branch != 3 || t < 301 {
                 inputs.push(super::m2_authority::neutral(RACE, t, 2));
             }
-            if t == 227 && branch == 2 {
+            if t == 305 && branch == 2 {
                 assert!(a.world.request_reset(ParticipantId(2))?);
             }
             a.advance(RACE, t + 3, &inputs)?;
@@ -127,7 +141,7 @@ fn m4c_shield_hit_reset_dnf() -> Result<(), String> {
         assert_eq!(s.events[0].outcome, expected);
         assert_eq!(s.cars[1].shield_until, 0);
         assert_eq!(s.cars[1].hit_until > 0, branch == 1);
-        a.advance(RACE, 231, &[])?;
+        a.advance(RACE, 309, &[])?;
         assert!(a.items().unwrap().events.is_empty());
     }
     Ok(())
@@ -197,24 +211,43 @@ fn m4c_eight_combined_branches() -> Result<(), String> {
     let mut prior = [Action::default(); 8];
     let mut history = vec![];
     let mut branches = vec![];
+    let mut shooter = 0;
     for t in 0..15000 {
-        let previous = prior[0];
+        let previous = prior[shooter];
         let mut batch = pilot(&mut a.world, &mut prior, t)?;
         if t == 210 {
             let mut storage = [InputEdge::default(); 8];
-            let mut edges = prior[0].edges(previous, &mut storage).to_vec();
+            let mut edges = prior[shooter].edges(previous, &mut storage).to_vec();
             edges.extend([true, false].map(|down| InputEdge {
                 action: crate::action::SWAP_SLOT,
                 down,
             }));
-            batch[0] = StepInput::from_edges(RACE, ParticipantId(1), t, t, prior[0], &edges)?;
+            batch[shooter] = StepInput::from_edges(
+                RACE,
+                ParticipantId(shooter as u64 + 1),
+                t,
+                t,
+                prior[shooter],
+                &edges,
+            )?;
         }
         a.advance(RACE, t + 2, &batch)?;
+        if t == 209 {
+            let leader = a
+                .frames()
+                .iter()
+                .enumerate()
+                .max_by(|(_, a), (_, b)| a.continuous_distance.total_cmp(&b.continuous_distance))
+                .unwrap()
+                .0;
+            shooter = (leader + 1) % 8;
+            a.world.items.as_mut().unwrap().cars[shooter].slot = Some(Item::GuideRocket);
+        }
         let state = a.items().unwrap();
         if t == 210 {
             assert_eq!(state.events[0].outcome, Outcome::Cast);
         }
-        if t == 226 {
+        if t == 304 {
             assert_eq!(state.events[0].outcome, Outcome::Hit);
         }
         history.push((
@@ -225,7 +258,7 @@ fn m4c_eight_combined_branches() -> Result<(), String> {
             a.contact_events().to_vec(),
             a.world.finishers().to_vec(),
         ));
-        if matches!(t, 150 | 210 | 226) || (branches.len() == 3 && a.world.finishers().len() == 1) {
+        if matches!(t, 209 | 210 | 304) || (branches.len() == 3 && a.world.finishers().len() == 1) {
             branches.push((history.len(), a.checkpoint()?));
         }
         if a.phase() == Phase::Settling {
@@ -319,7 +352,7 @@ fn m4c_impact_after_finish_and_contact_order() -> Result<(), String> {
     for t in 0..12000 {
         if t > 200 {
             recent.push_back(w.checkpoint()?);
-            if recent.len() > 16 {
+            if recent.len() > 94 {
                 recent.pop_front();
             }
         }
@@ -333,7 +366,7 @@ fn m4c_impact_after_finish_and_contact_order() -> Result<(), String> {
     assert_eq!(w.finishers().len(), 1);
     let finish = w.finishers()[0];
     w.restore(&recent[0])?;
-    w.items.as_mut().unwrap().cars[1].slot = Some(Item::Rocket);
+    w.items.as_mut().unwrap().cars[1].slot = Some(Item::GuideRocket);
     let mut batch = history[w.steps() as usize].clone();
     batch.push(tap(w.steps().into(), 2));
     w.advance(&batch)?;

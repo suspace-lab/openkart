@@ -109,7 +109,7 @@ impl Writer<'_> {
     }
 }
 
-fn bytes(animate_camera: bool, animate_parent: bool) -> Vec<u8> {
+pub(super) fn bytes(animate_camera: bool, animate_parent: bool) -> Vec<u8> {
     scene_bytes(
         animate_camera,
         animate_parent,
@@ -204,6 +204,16 @@ fn fixture(animate_camera: bool, animate_parent: bool, parent_x: f64) -> Fixture
 }
 
 fn fixture_from_bytes(data: &[u8], parent_x: f64) -> Fixture {
+    fixture_with_source(data, parent_x, |world, view, asset, parent| {
+        raw_source(world, view, asset, parent, &[]).unwrap()
+    })
+}
+
+fn fixture_with_source(
+    data: &[u8],
+    parent_x: f64,
+    load: impl FnOnce(&mut World, u32, &crate::asset_resources::ResourceAsset, &[f64]) -> u32,
+) -> Fixture {
     let mut world = World::new();
     world.init_resource::<simulation::Owner>();
     let session = simulation::begin(&mut world).unwrap();
@@ -217,8 +227,7 @@ fn fixture_from_bytes(data: &[u8], parent_x: f64) -> Fixture {
     let mut parent = ident().to_vec();
     parent[12] = parent_x;
     parent.push(0.);
-    raw_source(&mut world, view, &asset, &parent, &[]).unwrap();
-    let scene = get_model(&world, view).unwrap().instance.sources[0].scene;
+    let scene = load(&mut world, view, &asset, &parent);
     command(&mut world, view, 1, 1, 0.).unwrap();
     Fixture {
         world,
@@ -472,3 +481,6 @@ fn water_mine_repeated_hits_restart_clamped_materials_once() {
         }
     }
 }
+
+#[path = "item_scene_sweep.rs"]
+mod item_scene_sweep;

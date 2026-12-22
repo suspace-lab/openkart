@@ -420,12 +420,30 @@ impl AudioEngine {
                         .insert(crate::story::CHECKPOINT_CUE, clip);
                 }
             }
-            let Some(items) = &mission.items else {
-                return;
-            };
+        }
+        if let Some(items) = &mission.items {
+            self.load_item_cues(client, items);
+        }
+    }
+
+    pub(crate) fn load_item_cues(
+        &mut self,
+        client: &mut Client<'_>,
+        items: &crate::story::items::RaceItems,
+    ) {
+        if let Some(output) = &mut self.output {
+            // Shared entries (notably flight/warning and full/reduced
+            // impacts) retain separate cue IDs but only decode once.
+            let mut decoded = BTreeMap::new();
             for (i, path) in items.sounds.values().enumerate() {
-                if let Some(clip) = load_clip(client, path, &mut self.missing_optional) {
-                    output.bank.map_clips.insert((u32::MAX, i as u32), clip);
+                let clip = decoded
+                    .entry(path)
+                    .or_insert_with(|| load_clip(client, path, &mut self.missing_optional));
+                if let Some(clip) = clip {
+                    output
+                        .bank
+                        .map_clips
+                        .insert((u32::MAX, i as u32), clip.clone());
                 }
             }
         }
@@ -2734,6 +2752,94 @@ mod tests {
         }
         assert!(!bank.road_configs.is_empty());
         assert!(!bank.road_clips.is_empty());
+    }
+
+    #[test]
+    #[ignore = "set OPENKART_P3563_DATA to the CN client"]
+    fn pack_item_cues_survive_preload_and_produce_audio_without_a_device() -> Result<(), String> {
+        let path = std::env::var("OPENKART_P3563_DATA").map_err(|e| e.to_string())?;
+        let mut client = Client::open(std::path::Path::new(&path))?;
+        let items = crate::story::items::RaceItems::all_item_cues(&mut client)?;
+        let test_output = || rodio::mixer::mixer(2.try_into().unwrap(), 44100.try_into().unwrap());
+        let (mixer, _) = test_output();
+        let mut engine = AudioEngine {
+            config: AudioConfig::default(),
+            director: AudioDirector::default(),
+            output: Some(AudioOutput::new(mixer, None, AudioBank::default())),
+            status: AudioStatus::Active,
+            missing_optional: Vec::new(),
+            course: None,
+        };
+        engine.load_item_cues(&mut client, &items);
+        assert!(
+            engine.missing_optional.is_empty(),
+            "{:?}",
+            engine.missing_optional
+        );
+        assert_eq!(
+            engine.output.as_ref().unwrap().bank.map_clips.len(),
+            items.sounds.len()
+        );
+        for cue in [
+            "eaten",
+            "waterFly-warn",
+            "waterFly-hit:target",
+            "waterFly-escape:target",
+            "waterBomb",
+            "waterBomb-set",
+            "waterBomb-hit:target",
+            "rocket-warn",
+            "rocket-hit",
+            "rocket-small",
+            "rocket-guard:target",
+            "ufo:owner",
+            "ufo:target",
+            "ufo-headband:target",
+            "mine-eat:target",
+            "forceZone-eatBonus:target",
+            "magnet",
+            "angel",
+            "shield-guard:owner",
+            "infectedWaterFly-post:target",
+            "waterbombFly-set",
+            "lockdownRocket-countdown",
+            "lockdownRocket-sub:target",
+            "sirenShield-siren",
+            "scanning-hit:target",
+            "waterMine-explode",
+            "thunderbolt-warn:target",
+        ] {
+            assert!(items.sounds.contains_key(cue), "missing {cue}");
+        }
+        let mut checked = std::collections::BTreeSet::new();
+        for (index, (cue, path)) in items.sounds.iter().enumerate() {
+            if !checked.insert(path) {
+                continue;
+            }
+            // Isolate the mix so a previous voice cannot mask an empty cue.
+            let (mixer, samples) = test_output();
+            engine.output.as_mut().unwrap().mixer = mixer;
+            engine.play_map_item_cues(2, &[(u32::MAX, index as u32)]);
+            engine
+                .output
+                .as_mut()
+                .unwrap()
+                .one_shots
+                .pop()
+                .unwrap()
+                .detach();
+            let peak = samples
+                .take(44_100 * 2 * 10)
+                .map(f32::abs)
+                .fold(0.0_f32, f32::max);
+            assert!(peak > 0.001, "{cue} is silent ({path})");
+        }
+        println!(
+            "Mixed {} distinct clips across {} item cues",
+            checked.len(),
+            items.sounds.len()
+        );
+        Ok(())
     }
 
     #[test]

@@ -145,6 +145,7 @@ fn attack(m: &mut Mission, s: &mut HeadlessSession) -> Result<(), String> {
             .items
             .as_ref()
             .unwrap()
+            .game
             .casts
             .iter()
             .find(|c| c.target == i + 1 && !c.hit)

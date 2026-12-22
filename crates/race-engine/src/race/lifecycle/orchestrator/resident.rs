@@ -495,6 +495,7 @@ pub(super) fn advance<K: core::Kernel, R: RaceRules<K>>(
                 driver.update_moving_roads(at)?;
                 driver.reset_tick(at)?;
             }
+            life.input.set_item_reversal(driver.item_reversal(at));
             let controls = life.input.controls();
             rules.segment(life, driver, at, &controls, events)
         };
@@ -506,11 +507,13 @@ pub(super) fn advance<K: core::Kernel, R: RaceRules<K>>(
                 segment(rules, &mut life, &mut driver, at as f64, &mut events)?;
                 timeline.record(&driver);
             }
+            life.input
+                .set_item_reversal(driver.item_reversal(at.into()));
             let Some(applied) = AcceptedEdge::apply(life.clock, scheduled.edge)? else {
                 break;
             };
             if applied.map_press {
-                driver.map_press(scheduled.edge.action as u32, at as f64);
+                driver.map_press((scheduled.edge.action as u32).min(2), at as f64);
             }
             for (code, direction, buttons) in applied.commands(item_commands) {
                 let window = rules.booster_window(&mut life, &mut driver, at as f64)?;
@@ -525,6 +528,7 @@ pub(super) fn advance<K: core::Kernel, R: RaceRules<K>>(
                 }
             }
         }
+        life.input.set_item_reversal(driver.item_reversal(time));
         let racing = life.word(0) == 2 && !cancelled;
         life.input.auto_boost(&mut driver, racing)?;
         let controls = life.input.controls();

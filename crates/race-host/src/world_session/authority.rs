@@ -161,12 +161,22 @@ impl PreparedRace {
             .and_then(|p| p.authority.as_ref()?.get())
             .copied()
             .ok_or("Missing course digests")?;
+        // Different karts and characters can share physics but change the
+        // draw, defense and reward tables. Compare the agreed selection as
+        // well as the physics digest, without including local profile data.
+        let rider = self.0.competition.record_metadata();
+        let equipment = rider.and_then(|r| r.equipment.as_deref());
         let rules = Sha256::digest(
             serde_json::to_vec(&(
                 self.0.mode,
                 self.0.speed,
                 self.0.era,
                 openkart_race_engine::GRID_COUNTDOWN_MS,
+                &self.0.ids[1..],
+                rider.and_then(|r| r.kart_item_id),
+                rider.and_then(|r| r.character_item_id),
+                equipment.and_then(|e| e.head_band_id.as_ref()),
+                equipment.and_then(|e| e.balloon_id.as_ref()),
             ))
             .map_err(|e| e.to_string())?,
         )

@@ -70,6 +70,7 @@ pub struct SceneInstance {
     pub race_camera_frame: crate::race_camera_frame::Frame,
     pub race_paused: bool,
     pub(super) race_rider_time: Option<u32>,
+    pub(super) simulation_time: Option<u32>,
     /// Archived display sampling seeks participant animation while live physics
     /// and consumable event readers remain paused in this preparation.
     pub race_sampled: bool,

@@ -71,6 +71,7 @@ pub fn command(
     preparation::run(world, view, |m, scenes| {
         if op == 0 {
             m.instance.projection = None;
+            m.instance.simulation_time = None;
             m.instance.race_camera_frame.clear();
             m.instance.follow.reset();
             m.instance.race_camera.reset();
@@ -253,7 +254,10 @@ pub(crate) fn apply_scene_placements(
             source.parent = row.parent;
             source.visible = row.visible;
             let previous = source.placement_started_at;
-            if let Some(time) = row.restart_at.filter(|time| Some(*time) != previous) {
+            if let Some(time) = row
+                .restart_at
+                .filter(|time| Some(PlacementStart::Simulation(*time)) != previous)
+            {
                 // Apply the edge before this frame samples the source columns.
                 restart_source_columns(
                     &instance.sources,
@@ -267,7 +271,8 @@ pub(crate) fn apply_scene_placements(
                     time,
                 )?;
             }
-            instance.sources[index].placement_started_at = row.restart_at;
+            instance.sources[index].placement_started_at =
+                row.restart_at.map(PlacementStart::Simulation);
         }
         Ok(())
     })

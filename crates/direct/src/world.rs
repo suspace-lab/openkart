@@ -24,19 +24,7 @@ impl From<&TeamScore> for Score {
         }
     }
 }
-#[derive(Serialize, Deserialize, Debug, PartialEq, Clone, Copy)]
-pub enum Prize {
-    Shield,
-    Rocket,
-}
-impl From<items::Item> for Prize {
-    fn from(i: items::Item) -> Self {
-        match i {
-            items::Item::Shield => Self::Shield,
-            items::Item::Rocket => Self::Rocket,
-        }
-    }
-}
+pub use items::Item as Prize;
 #[derive(Serialize, Deserialize, Debug, PartialEq)]
 pub enum Effect {
     Pickup(u32),
@@ -52,7 +40,7 @@ impl From<&items::ItemEvent> for Reliable {
             id: e.id,
             owner: e.owner,
             target: e.target,
-            item: e.item.into(),
+            item: e.item,
             cast: e.cast,
             outcome: match e.outcome {
                 Pickup(i) => Effect::Pickup(i),
@@ -72,6 +60,9 @@ pub struct Inventory {
 }
 #[derive(Serialize, Deserialize, Debug, PartialEq, Clone)]
 pub struct Items {
+    /// A complete presentation at this step. The receiver may have skipped
+    /// any number of snapshots, including the one that introduced a cast.
+    pub view: items::ItemView,
     pub ready: Vec<u64>,
     pub cars: Vec<Inventory>,
     /// Cast ID, owner and target grid indices, impact step.
@@ -99,12 +90,13 @@ impl World {
                 .collect(),
             contacts: a.contact_events().iter().map(|e| (e.id, e.slots)).collect(),
             items: a.items().map(|s| Items {
+                view: s.presentation(),
                 ready: s.ready.clone(),
                 cars: s
                     .cars
                     .iter()
                     .map(|c| Inventory {
-                        slot: c.slot.map(Prize::from),
+                        slot: c.slot,
                         shield_until: c.shield_until,
                         hit_until: c.hit_until,
                     })

@@ -16,6 +16,10 @@ pub mod action {
     pub const SWAP_SLOT: u32 = 6;
     pub const INSTANT_BOOST: u32 = 8;
     pub const RESET: u32 = 11;
+    // Preserve existing direct bindings as well as the story use button.
+    pub(crate) fn uses_item(key: u32) -> bool {
+        matches!(key, BOOST | SWAP_SLOT)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -314,8 +318,11 @@ pub struct NativeSession<E: RaceEngine> {
     pub(crate) scenario_config: serde_json::Value,
     pub(crate) story_routes: Vec<(u32, u32)>,
     pub(crate) story_fleet: Option<u32>,
+    pub(crate) story_item_scenes: std::collections::BTreeMap<String, u32>,
     pub(crate) story_items_active: bool,
     pub(crate) story_use: bool,
+    pub(crate) story_held: u8,
+    pub(crate) story_cancel: bool,
     pub(crate) story_steering: Option<crate::story::devil::Steering>,
     pub session: u32,
     pub race: u32,
@@ -359,8 +366,11 @@ impl<E: RaceEngine> NativeSession<E> {
             scenario_config: serde_json::Value::Null,
             story_routes: vec![],
             story_fleet: None,
+            story_item_scenes: Default::default(),
             story_items_active: false,
             story_use: false,
+            story_held: 0,
+            story_cancel: false,
             story_steering: None,
             session,
             race,
@@ -683,6 +693,11 @@ impl<E: RaceEngine> NativeSession<E> {
         } else {
             &mut edges
         };
+        self.story_cancel = cancel;
+        if cancel {
+            self.story_held = 0;
+        }
+        let story_held = &mut self.story_held;
         let story_use = &mut self.story_use;
         let story_active = self.story_items_active;
         input_packet(
@@ -690,8 +705,14 @@ impl<E: RaceEngine> NativeSession<E> {
             now_ms,
             cancel,
             edges.filter(|(action, down, _)| {
-                if story_active && *action == action::BOOST {
+                if story_active && action::uses_item(*action) {
                     *story_use |= *down;
+                    let bit = 1u8 << *action;
+                    if *down {
+                        *story_held |= bit;
+                    } else {
+                        *story_held &= !bit;
+                    }
                     false
                 } else {
                     true
@@ -726,7 +747,12 @@ impl<E: RaceEngine> NativeSession<E> {
         self.invalid_reply = false;
         let mut obs = self.decoded(decode_race_reply_with_feedback(&reply, &self.last))?;
         if let (Some(journal), Some(input)) = (&mut self.journal, input) {
-            journal.commit(inputs::Operation::Drive(input), reply, self.story_use);
+            journal.commit(
+                inputs::Operation::Drive(input),
+                reply,
+                self.story_use,
+                self.story_held,
+            );
         }
         obs.gauge_full_revision = obs.gauge_full.then_some(obs.revision.simulation);
         if obs.finished && obs.revision.generation == self.last.revision.generation {
@@ -873,6 +899,8 @@ impl<E: RaceEngine> NativeSession<E> {
         }
         self.story_items_active = false;
         self.story_use = false;
+        self.story_held = 0;
+        self.story_cancel = false;
         self.story_steering = None;
         Ok(())
     }

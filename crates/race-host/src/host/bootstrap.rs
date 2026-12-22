@@ -3439,6 +3439,7 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
                 "sections": story_sections,
                 "itemSlots": parameters.item_slot_capacity as u32,
                 "itemBoostMs": parameters.item_booster_time,
+                "animalBoostMs": parameters.animal_booster_time,
                 "surfaces": surfaces,
                 "roadSurfaces": road_keys.iter().map(|key| key.surface).collect::<Vec<_>>(),
                 "movingRoads": moving_road_id.into_iter().collect::<Vec<_>>(),

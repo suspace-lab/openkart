@@ -1,4 +1,5 @@
 //! Input edges, escape counters and after-hit landing windows belong to Rust.
+use openkart_simulation::race_driver::WaterEscape;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -115,10 +116,12 @@ impl Recovery {
     }
     pub fn update(&mut self, time: f64, grounded: bool, profile: RecoveryProfile) -> bool {
         let consume = !matches!(profile, RecoveryProfile::Legacy | RecoveryProfile::Classic);
-        self.0.update(time, grounded, profile.extension_ms(), consume)
+        self.0
+            .update(time, grounded, profile.extension_ms(), consume)
     }
 }
 struct Stroke {
+    rule: WaterEscape,
     item: u32,
     event: u32,
     at: f64,
@@ -152,11 +155,12 @@ impl Inputs {
         phase: &str,
     ) {
         self.remove(event);
-        if life > 0.
-            && [4, 9, 13, 19, 20, 21, 22, 27, 28, 29, 34, 35, 37, 44, 47].contains(&item)
-            && !["EscapeAffect", "Affect"].contains(&phase)
-        {
+        let Some(rule) = WaterEscape::for_item(item) else {
+            return;
+        };
+        if life > 0. && !["EscapeAffect", "Affect"].contains(&phase) {
             self.strokes.push(Stroke {
+                rule,
                 item,
                 event,
                 at,
@@ -178,7 +182,7 @@ impl Inputs {
         }
         if action == 0 || action == 1 {
             for row in &mut self.strokes {
-                row.count = (row.count + 1).min(if row.item == 4 { 7 } else { 11 });
+                row.count = (row.count + 1).min(row.rule.presses());
             }
         }
     }
@@ -187,15 +191,8 @@ impl Inputs {
         self.strokes
             .iter()
             .find(|row| {
-                row.count >= (if row.item == 4 { 7 } else { 11 })
-                    && time
-                        >= row.at
-                            + ((row.life as u32) >> 1) as f64
-                            + (if [20, 21, 22].contains(&row.item) {
-                                250.
-                            } else {
-                                0.
-                            })
+                row.count >= row.rule.presses()
+                    && time >= row.at + f64::from(row.rule.delay_ms(row.life as u32))
             })
             .map(|row| EscapeCandidate {
                 item: row.item,

@@ -225,12 +225,22 @@ pub enum SlotIcon {
     Item(i32),
 }
 
+/// Disabled keys are negative. Zero is a valid cloud, so use the only
+/// remaining key outside the signed range of positive item IDs for its pair.
+pub(crate) fn disabled_key(id: i32) -> i32 {
+    if id == 0 {
+        i32::MIN
+    } else {
+        -id
+    }
+}
+
 /// Resolves the texture token id for a slot's item and disabled state.
 pub fn slot_icon_asset(item: f64, disabled: bool, blink_highlight: bool) -> SlotIcon {
-    let id = item.trunc() as i32;
-    if id <= 0 {
+    if !(0.0..=f64::from(i32::MAX)).contains(&item) || item.fract() != 0.0 {
         return SlotIcon::None;
     }
+    let id = item as i32;
     if !disabled {
         return SlotIcon::Item(id);
     }
@@ -243,7 +253,7 @@ pub fn slot_icon_asset(item: f64, disabled: bool, blink_highlight: bool) -> Slot
             other => SlotIcon::Item(other),
         }
     } else {
-        SlotIcon::Item(-id)
+        SlotIcon::Item(disabled_key(id))
     }
 }
 
@@ -297,6 +307,9 @@ mod tests {
     #[test]
     fn disabled_slot_icon_availability_uses_blink_and_disabled_faces() {
         assert_eq!(slot_icon_asset(-1.0, false, false), SlotIcon::None);
+        assert_eq!(slot_icon_asset(f64::NAN, false, false), SlotIcon::None);
+        assert_eq!(slot_icon_asset(0., false, false), SlotIcon::Item(0));
+        assert_eq!(slot_icon_asset(0., true, false), SlotIcon::Item(i32::MIN));
         assert_eq!(slot_icon_asset(6.0, false, false), SlotIcon::Item(6));
         assert_eq!(slot_icon_asset(14.0, false, true), SlotIcon::Item(14));
         assert_eq!(slot_icon_asset(6.0, true, true), SlotIcon::Item(14));

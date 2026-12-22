@@ -170,6 +170,13 @@ pub(super) fn publish_draws(
                 - matrix[4] * (matrix[1] * matrix[10] - matrix[2] * matrix[9])
                 + matrix[8] * (matrix[1] * matrix[6] - matrix[2] * matrix[5])
                 < 0.);
+        let panel = sources
+            .get(material_source)
+            .and_then(|s| s.item_camera.as_ref());
+        let (projection, view) = match panel {
+            Some(p) => (p.camera.projection, p.camera.view),
+            None => (projection, view),
+        };
         let mv = core::matrix_multiply(view, matrix);
         model.view.toon_tints[i] = model
             .instance
@@ -237,7 +244,10 @@ pub(super) fn publish_draws(
             model.view.classic_keys[i] =
                 (clip[2] * x + clip[6] * y + clip[10] * z + clip[14]) * reciprocal;
         }
-        model.view.keys[i] = if [3., 4., 5., 6.].contains(&m[26]) {
+        model.view.keys[i] = if panel.is_some() {
+            // Panel cameras face +Z, unlike the follow camera.
+            depth + draw.bias
+        } else if [3., 4., 5., 6.].contains(&m[26]) {
             draw.bias
         } else {
             draw.bias - depth + draw.key_offset

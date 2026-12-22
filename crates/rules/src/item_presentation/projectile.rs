@@ -78,7 +78,11 @@ fn mat4_column(m: &Mat4, index: usize) -> Vec3 {
 fn flat_col1(m: &Mat4) -> Vec3 {
     let mut v = mat4_column(m, 1);
     v[2] = 0.0;
-    unit(v)
+    if square_length(v) < 1e-12 {
+        [0., 1., 0.]
+    } else {
+        unit(v)
+    }
 }
 
 /// Ordered cubic Bézier path evaluation for item flight control points.
@@ -90,7 +94,7 @@ pub fn cubic_item_path(points: [Vec3; 4], t: f64, inverse: f64) -> Vec3 {
     add(add(add(d, c), b), a)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 pub enum FlightKind {
     Rocket,
     WaterFly,
@@ -109,7 +113,7 @@ impl FlightKind {
 }
 
 /// Stateful projectile trajectory in client coordinates.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub struct ItemFlightState {
     pub kind: FlightKind,
     pub at: f64,
@@ -214,7 +218,14 @@ impl ItemFlightState {
                 let delta = sub(point, previous);
                 if square_length(delta) > 0.01 {
                     let y = scale(unit(delta), -1.0);
-                    let x = unit(cross(y, [0.0, 0.0, 1.0]));
+                    // On final approach horizontal travel can round to zero
+                    // in f32. A vertical tangent needs a different reference axis.
+                    let side = cross(y, [0.0, 0.0, 1.0]);
+                    let x = if square_length(side) < 1e-12 {
+                        unit(cross(y, [0., 1., 0.]))
+                    } else {
+                        unit(side)
+                    };
                     let z = unit(cross(x, y));
                     // Column-major basis matrix from the travel tangent and its perpendicular.
                     self.matrix = [

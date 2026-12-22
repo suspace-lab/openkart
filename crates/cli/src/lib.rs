@@ -185,7 +185,8 @@ pub struct RunArgs {
         conflicts_with_all = [
             "local_player", "story", "plan", "share", "headless", "screenshot",
             "kart", "character", "profile", "race_equipment", "speed", "era", "laps",
-            "mode", "ghost", "record", "records", "records_dir", "region", "p872_stock"
+            "mode", "ghost", "record", "records", "records_dir", "region", "p872_stock",
+            "rider_color", "skid_mark", "exhaust", "tail_light", "wrap", "color", "plate", "decal"
         ]
     )]
     pub connect: Option<String>,
@@ -812,7 +813,7 @@ fn launch_race(
     preflight: Option<Preflight>,
 ) -> Result<Option<session::Receipt>, String> {
     let check = preflight.is_some();
-    if args.connect.is_some() {
+    let room_rules = if args.connect.is_some() {
         #[cfg(feature = "capture-fixtures")]
         if args.fixture_capture.is_some() {
             return Err("Invitations cannot use capture fixtures".into());
@@ -824,8 +825,10 @@ fn launch_race(
         {
             return Err("Direct invitations require a native run window".into());
         }
-        room::configure(&mut args);
-    }
+        Some(room::configure(&mut args)?)
+    } else {
+        None
+    };
     if args.record.is_some() && check {
         return Err("--record requires a live race".into());
     }
@@ -858,7 +861,17 @@ fn launch_race(
     }
     let config_path = active_config_path(config_flag)?;
     let mut resolved = ResolvedConfig::load(&config_path)?;
-    let profile = Profile::prepare(&mut args, &mut resolved)?;
+    let profile = if let Some(rules) = &room_rules {
+        // Only the room supplies equipment. Keep local profiles and stored
+        // loadouts out of both the renderer and the network worker.
+        resolved.loadout = None;
+        rules.equipment().map(|equipment| Profile {
+            equipment,
+            ..Profile::default()
+        })
+    } else {
+        Profile::prepare(&mut args, &mut resolved)?
+    };
     let fullscreen = if args.fullscreen {
         Some(true)
     } else if args.windowed {
@@ -1051,8 +1064,8 @@ fn launch_race(
                     reset: [Numpad0].into(),
                 })?;
             }
-            if args.connect.is_some() {
-                room::attach(&mut race, &args, &client, &share.track)?;
+            if let Some(rules) = room_rules {
+                room::attach(&mut race, &args, &client, &share.track, rules)?;
             } else if args.story.is_none() {
                 race.set_share_command(share.command()?);
             }
@@ -1609,6 +1622,22 @@ mod tests {
             "--pin",
             "abcd",
         ];
+        for option in [
+            "--rider-color",
+            "--color",
+            "--race-equipment",
+            "--kart",
+            "--character",
+            "--profile",
+        ] {
+            assert!(Cli::try_parse_from(
+                ["openkart", "run"]
+                    .into_iter()
+                    .chain(invitation)
+                    .chain([option, "1"])
+            )
+            .is_err());
+        }
         let preview = ["openkart", "session", "--preview-v1", "endpoint"];
         let share = ["openkart", "share", "make"];
         for options in [&invitation[..], &["--local-player"]] {

@@ -519,6 +519,9 @@ impl<K: crate::app_runtime::Kernel> DriverKernel<'_, K> {
         Ok(())
     }
     pub(super) fn map_handlers(&mut self, time: f64, pair: bool) -> Result<()> {
+        if !pair {
+            self.update_reactions(time)?;
+        }
         let Driver {
             maps,
             events,
@@ -542,6 +545,7 @@ impl<K: crate::app_runtime::Kernel> DriverKernel<'_, K> {
         Ok(())
     }
     pub fn map_press(&mut self, action: u32, time: f64) {
+        self.driver.local_item_effects.reactions.press(action, time);
         for item in &mut self.driver.maps {
             item.press(action, time);
         }
