@@ -167,6 +167,7 @@ pub(super) fn configure_resources(
                         None
                     },
                     depth_write: draw.transparent.then_some(false),
+                    ..Default::default()
                 },
             );
             draw.bias = -1000.;

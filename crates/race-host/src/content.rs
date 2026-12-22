@@ -135,6 +135,7 @@ impl Race {
             loadout: ItemLoadout {
                 rider: Default::default(),
                 kart_item_id: None,
+                goggle: None,
                 head_band: None,
                 balloon: None,
             },

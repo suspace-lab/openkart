@@ -899,7 +899,7 @@ impl Desktop {
             let race = self.race.as_mut().unwrap();
             if let Some(feed) = &mut race.feed {
                 if let Some(boxes) = &feed.boxes {
-                    let items = crate::story::items::RaceItems::field_for_kart(
+                    let mut items = crate::story::items::RaceItems::field_for_kart(
                         client,
                         &race.ids[0],
                         race.loadout
@@ -910,7 +910,9 @@ impl Desktop {
                         feed.item_teams,
                         crate::story::items::Purpose::Display,
                     )?;
+                    items.equip(race.loadout.rider, feed.count)?;
                     let mut items = items.media;
+                    items.spectator = feed.slot.is_none();
                     items.focus = primary_slot;
                     feed.items = Some(items);
                 }

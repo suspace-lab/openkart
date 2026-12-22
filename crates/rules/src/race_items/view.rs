@@ -20,7 +20,9 @@ impl PhaseEvent {
         // Keep longer-lived transitions across skipped snapshots. Transient
         // sound cues still have the original half-second horizon.
         let retained = match self.phase.as_str() {
-            "cloudScreen" => return now.saturating_sub(self.time) <= cloud::SCREEN_MS,
+            "cloudScreen" => {
+                return now.saturating_sub(self.time) <= self.cloud_ms.unwrap_or(cloud::SCREEN_MS)
+            }
             "set" => self.anchor.is_some(),
             "hit" | "small" => true,
             "use" => matches!(self.item, Item::Ufo | Item::Magnet),
@@ -117,6 +119,9 @@ impl ItemView {
                 c.owner < count
                     && c.target < count
                     && c.time <= self.now
+                    && c.cloud_ms.is_none_or(|ms| {
+                        c.phase == "cloudScreen" && c.item == Item::Cloud2 && ms <= cloud::SCREEN_MS
+                    })
                     && c.phase.len() <= 32
                     && c.anchor.is_none_or(|p| p.into_iter().all(f64::is_finite))
             })

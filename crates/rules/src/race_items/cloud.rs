@@ -4,7 +4,32 @@ use super::*;
 
 pub(super) const SCREEN_MS: u32 = 2000;
 
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct Goggles {
+    pub trans: f32,
+    pub cloud_time: f32,
+}
+
+impl Default for Goggles {
+    fn default() -> Self {
+        Self {
+            trans: 0.5,
+            cloud_time: 0.7,
+        }
+    }
+}
+
 impl Item {
+    pub(super) fn screen_override(self, mode: ItemMode, gear: Accessories) -> Option<u32> {
+        let goggles = gear.goggles?;
+        let scale = if mode == ItemMode::CrossoverIndi {
+            goggles.cloud_time
+        } else {
+            0.7
+        };
+        (self == Self::Cloud2).then_some((SCREEN_MS as f32 * scale) as u32)
+    }
+
     pub fn cloud_profile(self) -> Option<usize> {
         match self {
             Self::Cloud2 => Some(0),
@@ -21,7 +46,7 @@ impl ItemView {
             e.target == slot
                 && e.phase == "cloudScreen"
                 && e.time <= self.now
-                && self.now - e.time < SCREEN_MS
+                && self.now - e.time < e.cloud_ms.unwrap_or(SCREEN_MS)
         })?;
         Some((cue.item.cloud_profile()?, cue.time))
     }

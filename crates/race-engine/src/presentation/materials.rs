@@ -3,12 +3,13 @@ use crate::world_scene::{Draw, Material};
 use std::collections::BTreeMap;
 /// Persistent, draw-local resource policy, composed after authored animation.
 /// A texture here is a separately owned variant, never a mutation of its source.
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq)]
 pub(crate) struct MaterialOverride {
+    pub alpha: Option<f32>,
     pub texture: Option<usize>,
     pub depth_write: Option<bool>,
 }
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq)]
 struct MaterialBinding {
     draw: usize,
     material: usize,
@@ -30,7 +31,7 @@ impl MaterialOverlays {
         self.toon_tints.get(&material).copied()
     }
     pub(crate) fn set_override(&mut self, draw: usize, policy: MaterialOverride) {
-        if policy.texture.is_none() && policy.depth_write.is_none() {
+        if policy == MaterialOverride::default() {
             self.overrides.remove(&draw);
         } else {
             self.overrides.insert(draw, policy);
@@ -89,8 +90,9 @@ impl MaterialOverlays {
             v[22] = 6.;
             v[29] = 0.6796875;
         }
-        if alpha != 1. {
-            v[7] = crate::actor_math::f(v[7] * alpha);
+        let scalar = policy.and_then(|p| p.alpha);
+        if alpha != 1. || scalar.is_some() {
+            v[7] = crate::actor_math::f(scalar.map_or(v[7], f64::from) * alpha);
             v[8] = if v[7] == 1. {
                 1.
             } else {
@@ -139,6 +141,31 @@ mod tests {
             hud_marker: None,
         }
     }
+    #[test]
+    fn item_alpha_replaces_the_sampled_scalar_only_on_its_own_draw() {
+        let mut materials = vec![Material {
+            values: [0.; 32],
+            coating: None,
+        }];
+        let mut draws = vec![draw(), draw()];
+        let mut overlays = MaterialOverlays::default();
+        overlays.set_override(
+            1,
+            MaterialOverride {
+                alpha: Some(0.7),
+                ..Default::default()
+            },
+        );
+        for initial in [0.2, 0.9] {
+            overlays.restore(&mut draws);
+            materials[0].values[7] = initial;
+            overlays.apply(&mut materials, &mut draws, 1, Default::default());
+            assert_eq!(materials[draws[0].material].values[7], initial);
+            assert_eq!(materials[draws[1].material].values[7], f64::from(0.7f32));
+            assert_eq!(materials.len(), 2);
+        }
+    }
+
     #[test]
     fn sampled_tints_use_independent_leases_and_do_not_modify_authored_materials() {
         let mut base = Material {

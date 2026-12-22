@@ -2,10 +2,25 @@
 //! Keep the effective chances in the race, independent of model and scene handles.
 use super::*;
 
-use game::Accessories;
+use game::{Accessories, Goggles};
 use openkart_resources::equipment::catalog::EquipmentRow;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) fn fraction(value: &str) -> Option<f32> {
+    value
+        .trim()
+        .parse()
+        .ok()
+        .filter(|x| (0.0..=1.0).contains(x))
+}
+
+fn lens(previous: Goggles, trans: Option<&str>, time: Option<&str>) -> Goggles {
+    Goggles {
+        trans: trans.and_then(fraction).unwrap_or(previous.trans),
+        cloud_time: time.and_then(fraction).unwrap_or(previous.cloud_time),
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Rider {
     pub character: Option<u16>,
     pub gear: Accessories,
@@ -25,6 +40,7 @@ impl Rider {
             character: id,
             gear: Accessories {
                 headband: 0,
+                goggles: None,
                 lucci_ufo: chance("lucciUfo")?,
                 lucci_mine: chance("lucciMine")?,
                 lucci_force_zone: chance("lucciForceZone")?,
@@ -34,6 +50,13 @@ impl Rider {
     }
     pub(crate) fn equip(&mut self, item: &EquipmentRow<'_>) -> Result<(), String> {
         match item.tag {
+            "goggle" if item.id != 0 => {
+                self.gear.goggles = Some(lens(
+                    Default::default(),
+                    item.row.attr("trans"),
+                    item.row.attr("cloudTime"),
+                ));
+            }
             "headBand" => {
                 self.gear.headband = item
                     .row
@@ -72,6 +95,7 @@ impl Rider {
 pub(super) struct Tables {
     characters: BTreeMap<u16, Accessories>,
     bands: BTreeMap<u16, u32>,
+    goggles: BTreeMap<u16, Goggles>,
 }
 
 impl Tables {
@@ -95,6 +119,12 @@ impl Tables {
                 self.characters.remove(&id);
             }
         }
+        for r in rows(table, "goggle") {
+            if let Some(id) = id(r).filter(|&i| i != 0) {
+                let entry = self.goggles.entry(id).or_default();
+                *entry = lens(*entry, attr(r, "trans"), attr(r, "cloudTime"));
+            }
+        }
         for r in rows(table, "headBand") {
             if let (Some(id), Some(p)) = (id(r), attr(r, "probability").and_then(probability)) {
                 self.bands.insert(id, p);
@@ -104,7 +134,10 @@ impl Tables {
 
     pub(super) fn opponent(&self, actor: &Value) -> Accessories {
         let id = |key| number(actor, key).and_then(|n| u16::try_from(n).ok());
-        self.resolve(id("characterId"), id("headBandId"))
+        Accessories {
+            goggles: id("goggleId").and_then(|id| self.goggles.get(&id)).copied(),
+            ..self.resolve(id("characterId"), id("headBandId"))
+        }
     }
 
     fn resolve(&self, character: Option<u16>, headband: Option<u16>) -> Accessories {
@@ -133,6 +166,14 @@ impl RaceItems {
             return Err("missing balloon recovery timing".into());
         }
         self.rules.gear[..count].fill(rider.gear);
+        let kart = self
+            .rules
+            .bonuses
+            .get(&self.rules.karts[0])
+            .and_then(|b| b.cloud_alpha)
+            .unwrap_or(1.);
+        let alpha = kart.min(rider.gear.goggles.map_or(1., |g| g.trans));
+        self.media.cloud_alpha = (alpha < 1.).then_some(alpha);
         self.rules.balloon = rider.balloon;
         Ok(())
     }
@@ -172,6 +213,7 @@ mod tests {
             assert_eq!(rider.balloon, Some((100, 1)));
             let mut bank = RaceItems {
                 rules: ItemRules {
+                    mode: Default::default(),
                     draws: Draws::list(&["ufo".into()]),
                     defs: Default::default(),
                     gear: vec![Default::default(); 2],
@@ -262,6 +304,7 @@ mod tests {
             "taki",
             crate::RaceOptions::new(mission.laps),
             Some(crate::RaceEquipmentSelection {
+                goggle_id: Some(crate::EquipmentItem::Id(252)),
                 head_band_id: Some(crate::EquipmentItem::Id(55)),
                 ..Default::default()
             }),
@@ -273,6 +316,10 @@ mod tests {
         assert_eq!(
             bank.rules.gear[0],
             Accessories {
+                goggles: Some(Goggles {
+                    trans: 0.7,
+                    cloud_time: 0.35
+                }),
                 headband: 100,
                 lucci_ufo: 100,
                 ..Default::default()

@@ -204,7 +204,8 @@ impl PreparedRace {
             // Different karts and characters can share physics but change the
             // draw, defense and reward tables. Compare the agreed selection as
             // well as the physics digest, without including local profile data.
-            let rules = Sha256::digest(
+            let mut rules = Sha256::new();
+            rules.update(
                 serde_json::to_vec(&(
                     self.0.mode,
                     self.0.speed,
@@ -217,9 +218,18 @@ impl PreparedRace {
                     &self.0.loadout.balloon,
                 ))
                 .map_err(|e| e.to_string())?,
+            );
+            // Preserve the original agreement bytes for rooms without goggles.
+            if let Some(goggle) = &self.0.loadout.goggle {
+                rules.update(serde_json::to_vec(&("goggle", goggle)).map_err(|e| e.to_string())?);
+            }
+            (
+                collision,
+                checkpoints,
+                vehicle,
+                dynamic,
+                rules.finalize().into(),
             )
-            .into();
-            (collision, checkpoints, vehicle, dynamic, rules)
         };
         let header = &world.header;
         let manifest = Manifest {

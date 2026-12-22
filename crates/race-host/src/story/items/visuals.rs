@@ -77,6 +77,19 @@ impl ItemMedia {
             .values()
             .any(|v| v.name == name && v.attach == Attach::Screen)
     }
+    #[cfg(any(feature = "desktop", test))]
+    pub(crate) fn texture_alpha(&self, key: &str) -> Option<f32> {
+        let visual = self.visuals.get(key)?;
+        if visual.name == "cloud" && matches!(visual.phase, "use" | "set" | "disappear") {
+            if self.spectator {
+                Some(0.5)
+            } else {
+                self.cloud_alpha
+            }
+        } else {
+            None
+        }
+    }
     fn add_model(&mut self, name: &str, phase: &'static str, attach: Attach, path: String) {
         let base = if phase == "use" {
             name.to_owned()
