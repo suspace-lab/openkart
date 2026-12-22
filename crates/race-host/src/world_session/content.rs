@@ -43,6 +43,13 @@ fn load(p: &Path) -> PreparedRace {
     PreparedRace::load_content(p, "ring", "box", "pilot", None).unwrap()
 }
 
+#[cfg(feature = "desktop")]
+pub(crate) fn local_pair(path: &Path) -> Result<WorldSession, String> {
+    let mut pair = load(path).world_session(roster(2), POLICY, None)?;
+    pair.enable_car_contact()?;
+    Ok(pair)
+}
+
 #[test]
 fn content_tiled_start_holds_the_kart() -> Result<(), String> {
     // Subdivide the first straight around the grid without changing its
@@ -778,6 +785,10 @@ pub(crate) fn suncoast() -> (tempfile::TempDir, PathBuf) {
 fn content_suncoast_steering_drift_and_boosts() -> Result<(), String> {
     let (_tmp, src) = suncoast();
     let mut race = PreparedRace::load_content(&src, "suncoast", "pebble", "mochi", None)?;
+    let mut pair = race.world_session(roster(2), POLICY, None)?;
+    let grid = pair.advance(&[])?;
+    assert_eq!(grid[0].position, [50., 0., -257.]);
+    assert_eq!(grid[1].position, [53., 0., -257.]);
     check_suncoast_boosts(&mut race)?;
     for drift in [false, true] {
         let mut session = race.rollout()?;

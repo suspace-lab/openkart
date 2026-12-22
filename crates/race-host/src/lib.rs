@@ -522,7 +522,6 @@ impl Race {
     /// Add a local controller to the existing native race, in starting order.
     #[cfg(feature = "desktop")]
     pub fn add_local_driver(&mut self, controls: ControlBindings) -> Result<(), String> {
-        self.legacy()?;
         let ghost_count = self
             .ghost_playback
             .as_ref()
@@ -533,6 +532,15 @@ impl Race {
             || self.local_drivers.len() + ghost_count >= 7
         {
             return Err("Expected an available ordinary time-trial slot".into());
+        }
+        // Validate the complete prospective grid before changing eligibility or
+        // opening the window. Static races have contiguous seats and no ghosts.
+        if let Some(c) = self.content() {
+            let slots = (0..=(self.local_drivers.len() + 1) as u8).collect::<Vec<_>>();
+            c.inputs
+                .course
+                .grid(&c.inputs.vehicle, &slots)
+                .map_err(|e| e.to_string())?;
         }
         // Local drivers can push each other, so this result cannot qualify for solo records.
         self.recording_allowed = false;

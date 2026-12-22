@@ -561,6 +561,22 @@ impl Default for ControlBindings {
 }
 
 impl ControlBindings {
+    /// Secondary driver in a shared desktop time trial.
+    pub fn numeric_keypad() -> Self {
+        use KeyCode::*;
+        Self {
+            accelerate: [Numpad8].into(),
+            brake: [Numpad5].into(),
+            left: [Numpad4].into(),
+            right: [Numpad6].into(),
+            drift: [Numpad7].into(),
+            boost: [Numpad9].into(),
+            instant: [Numpad1].into(),
+            reorder: [Numpad3].into(),
+            reset: [Numpad0].into(),
+        }
+    }
+
     pub fn from_profile(profile: &ControlProfile) -> Result<Self, String> {
         Self::from_profile_named(profile, "selected")
     }

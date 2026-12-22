@@ -1091,6 +1091,9 @@ fn content_player_uses_only_the_explicit_source() {
     }
     assert!(player(&["run", "--content", "missing"], 1).contains("not_found"));
     for flags in [
+        vec!["--local-player", "--records", "local"],
+        vec!["--local-player", "--ghost", "best"],
+        vec!["--local-player", "--record", "export.ksv"],
         vec!["--headless", "--records", "local"],
         vec!["--headless", "--ghost", "best"],
         vec!["--headless", "--profile", "bad"],
@@ -1129,6 +1132,30 @@ fn content_player_uses_only_the_explicit_source() {
     );
     assert_eq!(multi["kart"], "example.vehicle/box");
     assert_eq!(multi["character"], "example.rider/pilot");
+    // Admit the local option through selection and reject short grids before
+    // window creation, even when the kart and rider come from other packages.
+    let route = src.join("tracks/ring/route.json");
+    let mut data: Value = serde_json::from_slice(&fs::read(&route).unwrap()).unwrap();
+    data["spawns"] = json!([[-4, 0, -57]]);
+    fs::write(&route, serde_json::to_vec(&data).unwrap()).unwrap();
+    let args = ["run", "--content", "example", "--local-player"];
+    let error = player(&args, 1);
+    assert!(
+        error.contains("--local-player") && error.contains("Missing grid slot 1"),
+        "{error}"
+    );
+    assert!(player(&["check", "--content", "example"], 0).contains("records=off"));
+    assert!(player(
+        &[
+            "run",
+            "--content",
+            "example",
+            "--local-player",
+            "--headless"
+        ],
+        2
+    )
+    .contains("--local-player"));
     let path = src.join("meta/package.json");
     let mut doc: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     doc["dependencies"] = json!([{"id":"example.other","version":"1.0.0","sha256":"0".repeat(64)}]);

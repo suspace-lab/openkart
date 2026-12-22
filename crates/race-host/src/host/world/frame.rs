@@ -3,6 +3,7 @@
 use super::*;
 use openkart_race_engine::race_frame_presentation::NormalRaceFrame;
 
+#[derive(Clone, Copy)]
 pub(crate) struct RaceSurface {
     pub session: u32,
     pub race: u32,
@@ -94,6 +95,24 @@ impl RaceSurface {
         frame: &NormalRaceFrame,
         time_ms: f64,
         white_image: Option<u32>,
+        overlay: impl FnMut(
+            &mut BevyRenderer,
+            FramePass,
+            &mut Vec<u32>,
+            &mut Vec<f32>,
+            &mut Vec<u8>,
+            &mut Vec<u8>,
+        ) -> Result<(), RuntimeError>,
+    ) -> Result<Vec<u32>, RuntimeError> {
+        self.submit_to(renderer, frame, time_ms, white_image, self.target, overlay)
+    }
+    fn submit_to(
+        &self,
+        renderer: &mut BevyRenderer,
+        frame: &NormalRaceFrame,
+        time_ms: f64,
+        white_image: Option<u32>,
+        present: u32,
         mut overlay: impl FnMut(
             &mut BevyRenderer,
             FramePass,
@@ -139,7 +158,7 @@ impl RaceSurface {
                             &commands,
                             &floats,
                             &bytes,
-                            self.target,
+                            present,
                             &semantics,
                             self.flags,
                         )?;
@@ -148,5 +167,175 @@ impl RaceSurface {
             }
         }
         Ok(commands)
+    }
+}
+
+/// One live world, one render-only projection, two depth targets. The race
+/// and its assets stay owned by the parent view across redraws and resizes.
+pub(crate) struct SplitScreen {
+    view: u32,
+    camera: openkart_race_engine::DriverCamera,
+    targets: [u32; 2],
+    size: [u32; 2],
+}
+
+impl SplitScreen {
+    pub fn new(
+        g: &mut BevyRenderer,
+        session: u32,
+        size: [u32; 2],
+        allocated: &mut impl FnMut() -> Result<(), RuntimeError>,
+    ) -> Result<Self, RuntimeError> {
+        let view = g.create_view()?;
+        let result = (|| {
+            allocated()?;
+            g.map_create(view, session, false)?;
+            allocated()?;
+            let targets = Self::allocate(g, size, allocated)?;
+            Ok(Self {
+                view,
+                camera: Default::default(),
+                targets,
+                size,
+            })
+        })();
+        if result.is_err() {
+            let _ = g.remove_view(view);
+        }
+        result
+    }
+
+    fn pane([w, h]: [u32; 2], slot: usize) -> [u32; 2] {
+        [(if slot == 0 { w / 2 } else { w - w / 2 }).max(1), h]
+    }
+
+    fn allocate(
+        g: &mut BevyRenderer,
+        size: [u32; 2],
+        allocated: &mut impl FnMut() -> Result<(), RuntimeError>,
+    ) -> Result<[u32; 2], RuntimeError> {
+        let mut images = [None; 2];
+        for slot in 0..2 {
+            let [w, h] = Self::pane(size, slot);
+            let result = g
+                .port_image(w, h, &[1001, 1001, 1006, 1006], &[], true)
+                .and_then(|image| {
+                    images[slot] = Some(image);
+                    allocated()
+                });
+            if let Err(e) = result {
+                for id in images.into_iter().flatten() {
+                    let _ = g.port_remove(2, id);
+                }
+                return Err(e);
+            }
+        }
+        Ok(images.map(Option::unwrap))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn targets(&self) -> [u32; 2] {
+        self.targets
+    }
+
+    pub fn reset(&mut self) {
+        self.camera = Default::default();
+    }
+
+    pub fn dispose(&self, g: &mut BevyRenderer) {
+        let _ = g.remove_view(self.view);
+        for image in self.targets {
+            let _ = g.port_remove(2, image);
+        }
+    }
+
+    pub fn draw(
+        &mut self,
+        g: &mut BevyRenderer,
+        dest: &RaceSurface,
+        frame: &NormalRaceFrame,
+        obs: &FrameObservation,
+        peer: &crate::RolloutFrame,
+        time: f64,
+        far: f64,
+        mut hud: impl FnMut(
+            Option<usize>,
+            &RaceSurface,
+            &mut Vec<u32>,
+            &mut Vec<u8>,
+        ) -> Result<(), RuntimeError>,
+    ) -> Result<(), RuntimeError> {
+        if self.size != dest.size {
+            let next = Self::allocate(g, dest.size, &mut || Ok(()))?;
+            for old in std::mem::replace(&mut self.targets, next) {
+                let _ = g.port_remove(2, old);
+            }
+            self.size = dest.size;
+        }
+        let panes = [0, 1].map(|slot| RaceSurface {
+            view: [dest.view, self.view][slot],
+            target: self.targets[slot],
+            size: Self::pane(self.size, slot),
+            ..*dest
+        });
+        panes[0].prepare(g, frame, obs, time, far, false)?;
+        self.camera.project(
+            g,
+            self.view,
+            dest.view,
+            peer,
+            time.max(0.) as u32,
+            panes[1].size,
+            far,
+            dest.video.adaptive_fov,
+        )?;
+        // The Port admits one base world per submission. As with the
+        // rear-view projection, flag 2 orders the child before the sole
+        // window presentation. Neither submission advances the race.
+        let child = RaceSurface {
+            flags: 2,
+            ..panes[1]
+        };
+        child.submit(g, frame, time, None, |_, pass, commands, _, bytes, _| {
+            if matches!(pass, FramePass::NativeUi { .. }) {
+                hud(Some(1), &child, commands, bytes)?;
+            }
+            Ok(())
+        })?;
+        panes[0].submit_to(
+            g,
+            frame,
+            time,
+            None,
+            dest.target,
+            |_, pass, commands, _, bytes, _| {
+                match pass {
+                    FramePass::NativeUi { .. } => hud(Some(0), &panes[0], commands, bytes)?,
+                    FramePass::Present => {
+                        for (slot, pane) in panes.iter().enumerate() {
+                            let mut copy = [0; 40];
+                            let [w, h] = pane.size;
+                            let x = if slot == 0 { 0 } else { self.size[0] / 2 };
+                            copy[..9].copy_from_slice(&[
+                                2,
+                                pane.target,
+                                dest.target,
+                                0,
+                                0,
+                                w,
+                                h,
+                                x,
+                                0,
+                            ]);
+                            commands.extend(copy);
+                        }
+                        hud(None, dest, commands, bytes)?;
+                    }
+                    _ => {}
+                }
+                Ok(())
+            },
+        )?;
+        Ok(())
     }
 }

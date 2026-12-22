@@ -152,7 +152,7 @@ disposal through it. Perform the same dispatch for HUD and audio. Skip
 legacy loading artwork, font tables, equipment and music lookup on this
 branch. Use the [content projection](assets.md#desktop-composition).
 
-For C4 pass the remaining slot indices and authored positions to
+Pass the remaining slot indices and authored positions to
 `Race::attach_desktop_drivers` with `has_scene=false`. For the local pair,
 use `add_local_driver` so the existing helper enables contact once after
 attachment and before the first advance. Keep `local_drivers` empty on

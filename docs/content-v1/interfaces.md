@@ -46,7 +46,7 @@ OKPK files and is zero for loose validation.
 ```text
 openkart list tracks|karts|characters --content DIR [--region REGION] [--search QUERY] [--json]
 openkart check --content DIR [SELECTION]
-openkart run --content DIR [SELECTION] [--headless --ticks N]
+openkart run --content DIR [SELECTION] [--local-player | --headless --ticks N]
 SELECTION = [--track ID] [--kart ID] [--character ID] [--laps N]
 ```
 
@@ -82,9 +82,9 @@ the current path unchanged. Never infer a new source from `--client`.
   `--headless`. Use the existing [summary](../cli-reference.md#headless-json-output-schema)
   with qualified IDs, no PB and `new_record=false`. Reaching the tick cap
   is a successful run, independent of lap completion.
-- C2 enables desktop `run` with the existing window size, fullscreen,
-  windowed and vsync flags and constraints. C4 adds `--local-player` and
-  the direct connection options below. Reject unlisted content flags,
+- Desktop `run` accepts the existing window size, fullscreen,
+  windowed and vsync options and `--local-player` for a second keyboard
+  driver. Direct connections remain planned. Reject unlisted content flags,
   including `--story`, `--record`, `--records-dir` and `--rules`.
   Refuse content on `session`, `share`, `replay`, `list equipment`,
   `tune` and existing `api` commands even when a struct is shared.
@@ -163,9 +163,12 @@ clients resolve local packages independently. Require a room count of
 2–8, at least that many slots, one shared kart and no contact, teams or
 items. Forbid lap overrides, headless execution and a second local driver
 on connected runs. Standalone `--local-player` uses slots 0 and 1, one
-desktop window and the existing local kart contact policy. It takes no
-invitation. Content mode keeps solo records and ghosts disabled in both
-cases. Keep the existing invitation, authentication, receipt and WAL behavior.
+desktop window with two chase views and the existing local kart contact
+policy. Both views project the same committed race step. Each has its
+own driving instruments and finish time. Show ranks once both finish.
+Local play takes no invitation. Content mode keeps solo records and
+ghosts disabled in both cases. Keep the existing invitation,
+authentication, receipt and WAL behavior.
 No client-supplied file, asset path or model bytes cross the network.
 
 Add an internal source enum to [room preparation](../../crates/direct/src/room.rs)

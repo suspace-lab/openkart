@@ -237,24 +237,40 @@ fn content_gpu_trace_and_teardown() -> Result<(), String> {
     app.release_candidate();
     let mut renderer = app.entry_renderer.take().unwrap();
     clean(&mut renderer, &baseline);
-    // Exercise roster mounting without enabling any C4 player option.
     app.race
         .as_mut()
         .unwrap()
-        .local_drivers
-        .push(crate::ControlBindings::default());
+        .add_local_driver(crate::ControlBindings::numeric_keypad())?;
     app.load_content_candidate(renderer)?;
     let world = app.world.as_mut().unwrap();
     let Scene::Content(scene) = world else {
         unreachable!()
     };
     scene.flags = 4;
-    let target = scene.target;
     let s = app.session.as_mut().unwrap();
     s.advance(0., &[])?;
     let mut frames = s.driver_frames()?;
     assert_ne!(frames[0].position, frames[1].position);
     snapshot(world, s, "pair");
+    let original = s.engine.surface_size();
+    for size in [[1279, 721], original] {
+        let Scene::Content(scene) = world else {
+            unreachable!()
+        };
+        let retired = scene.split.as_ref().unwrap().targets();
+        world.resize(&mut s.engine, size).unwrap();
+        snapshot(
+            world,
+            s,
+            if size == original {
+                "pair-restored"
+            } else {
+                "pair-odd"
+            },
+        );
+        assert!(s.engine.port_images_released(&retired).unwrap());
+        assert_eq!(s.driver_frames()?, frames);
+    }
     world.project_drivers(&mut s.engine, &frames, 1, None)?;
     snapshot(world, s, "projected");
     // The second grid slot is now first on camera. A DNF has no personal
@@ -271,8 +287,8 @@ fn content_gpu_trace_and_teardown() -> Result<(), String> {
         let Scene::Content(scene) = world else {
             unreachable!()
         };
-        assert_eq!(scene.standing.rank, rank);
-        Ok(s.engine.read_presented_rgba(target).unwrap().1)
+        assert_eq!(scene.standing, hud::Standing::Projected(rank));
+        Ok(s.engine.read_presented_rgba(scene.target).unwrap().1)
     };
     let dnf = result(2, 45678., None, None, "dnf")?;
     assert!(dnf == result(3, 56789., None, None, "dnf-later")?);
@@ -299,15 +315,9 @@ fn content_gpu_trace_and_teardown() -> Result<(), String> {
     primitive.uv = Some(vec![[0.5; 2]; primitive.positions.len()]);
     primitive.material.image = Some(0);
 
-    let mut stages = 0;
     for cycle in 0..20 {
         let mut s = c.start_on(renderer, 0, &mut [])?;
-        stages = 0;
-        let mut scene = StaticScene::load(&mut s, c, 1, || {
-            stages += 1;
-            Ok(())
-        })
-        .unwrap();
+        let mut scene = StaticScene::load(&mut s, c, 1, || Ok(())).unwrap();
         scene.flags = 4;
         if cycle == 0 {
             s.advance(0., &[])?;
@@ -343,10 +353,23 @@ fn content_gpu_trace_and_teardown() -> Result<(), String> {
             .view_release_verified(view, &sources, &effects)
             .unwrap());
     }
+    // Discover all mount stages with the extra pair of instances, child
+    // view and both pane targets. Fail each acquisition in turn.
+    let mut stages = 0;
+    let mut s = c.start_on(renderer, 0, &mut [])?;
+    let mut scene = StaticScene::load(&mut s, c, 2, || {
+        stages += 1;
+        Ok(())
+    })
+    .unwrap();
+    scene.dispose(&mut s.engine);
+    s.try_end()?;
+    renderer = s.engine;
+    clean(&mut renderer, &baseline);
     for failure in 1..=stages {
         let mut s = c.start_on(renderer, 0, &mut [])?;
         let mut step = 0;
-        assert!(StaticScene::load(&mut s, c, 1, || {
+        assert!(StaticScene::load(&mut s, c, 2, || {
             step += 1;
             if step == failure {
                 Err("injected allocation".into())
@@ -361,7 +384,7 @@ fn content_gpu_trace_and_teardown() -> Result<(), String> {
         clean(&mut renderer, &baseline);
     }
     eprintln!("20 cycles and {stages} allocation failures released");
-    check_live_feedback(renderer)
+    check_live_feedback(local::race(renderer)?)
 }
 
 // Keep one graphics owner for the whole test process. Feed the same timed
@@ -513,3 +536,5 @@ fn check_live_feedback(gpu: Gpu) -> Result<(), String> {
     app.release_candidate();
     Ok(())
 }
+
+mod local;

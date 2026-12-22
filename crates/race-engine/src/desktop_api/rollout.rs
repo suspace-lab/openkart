@@ -64,6 +64,8 @@ pub struct RolloutFrame {
     #[serde(skip)]
     pub pose_clock: Option<(u32, f64)>,
     #[serde(skip)]
+    pub small_boost_ready: bool,
+    #[serde(skip)]
     pub drift_surface: Option<DriftSurface>,
     pub position: [f64; 3],
     pub velocity: [f64; 3],
@@ -265,6 +267,7 @@ impl RolloutFrame {
         let (drifting, crashes) = physics.driving_events();
         Self {
             pose_clock: None,
+            small_boost_ready: physics.driving_feedback().small_boost_ready,
             drift_surface: physics.drift_surface(),
             position: vector(0),
             velocity: vector(3),
@@ -317,6 +320,7 @@ mod tests {
         let mut legacy = serde_json::to_value(frame).unwrap();
         let local = RolloutFrame {
             pose_clock: Some((7, 112.)),
+            small_boost_ready: true,
             drift_surface: Some(DriftSurface {
                 blocked: [true, false],
                 slip: false,

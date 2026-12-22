@@ -3,6 +3,7 @@
 use super::*;
 use crate::host::{
     textures::{pack_rgba_texture, TextureSampler},
+    world::frame::SplitScreen,
     FrameObservation,
 };
 use openkart_content::ModelData;
@@ -38,6 +39,9 @@ impl Scene {
             Self::Legacy(s) => s.reset_race_presentation(g),
             Self::Content(s) => {
                 s.standing = Default::default();
+                if let Some(split) = &mut s.split {
+                    split.reset();
+                }
                 g.map_command(s.view, 0, 0., 0.).map_err(|e| e.to_string())
             }
         }
@@ -86,7 +90,7 @@ impl Scene {
                 };
                 g.map_race_projection(s.view, frames, step)
                     .map_err(|e| e.to_string())?;
-                s.standing = hud::Standing { rank, field: true };
+                s.standing = hud::Standing::Projected(rank);
                 Ok(())
             }
         }
@@ -98,10 +102,7 @@ impl Scene {
                 if ranks.len() != s.drivers.len() {
                     return Err("Mismatched receipt".into());
                 }
-                s.standing = hud::Standing {
-                    rank: ranks.first().copied().flatten(),
-                    field: false,
-                };
+                s.standing = hud::Standing::Local(ranks.to_vec());
                 Ok(())
             }
         }
@@ -183,8 +184,11 @@ impl Desktop {
         let race = self.race.as_ref().ok_or("Missing race")?;
         let c = race.content().ok_or("Missing static selection")?;
         let session = self.session.as_mut().ok_or("Missing live session")?;
-        let scene = StaticScene::load(session, c, race.other_drivers() + 1, || Ok(()))
+        let mut scene = StaticScene::load(session, c, race.other_drivers() + 1, || Ok(()))
             .map_err(|e| e.to_string())?;
+        if let Some(ranks) = &race.ranks {
+            scene.standing = hud::Standing::Local(ranks.clone());
+        }
         self.install_content_scene(scene);
         Ok(())
     }
@@ -272,6 +276,7 @@ pub(super) struct StaticScene {
     hud: Hud,
     audio: Option<audio::Output>,
     standing: hud::Standing,
+    split: Option<SplitScreen>,
 }
 
 fn target(g: &mut Gpu, [w, h]: [u32; 2]) -> ResultGpu<u32> {
@@ -335,6 +340,7 @@ impl StaticScene {
         let mut hud = Hud::new(c)?;
         let view = g.create_view()?;
         let mut output = None;
+        let mut split = None;
         let result = (|| {
             allocated()?;
             g.map_create(view, session.session, false)?;
@@ -359,6 +365,9 @@ impl StaticScene {
             output = Some(id);
             allocated()?;
             hud.upload(g, data, &mut allocated)?;
+            if count == 2 {
+                split = Some(SplitScreen::new(g, session.session, size, &mut allocated)?);
+            }
             let audio = audio::Output::open(data, &mut allocated)?;
             Ok((id, drivers, audio))
         })();
@@ -375,8 +384,12 @@ impl StaticScene {
                 hud,
                 audio,
                 standing: Default::default(),
+                split,
             }),
             Err(e) => {
+                if let Some(split) = split {
+                    split.dispose(g);
+                }
                 hud.dispose(g);
                 if let Some(id) = output {
                     let _ = g.port_remove(2, id);
@@ -388,6 +401,9 @@ impl StaticScene {
     }
     fn dispose(&mut self, g: &mut Gpu) {
         self.audio.take();
+        if let Some(split) = self.split.take() {
+            split.dispose(g);
+        }
         self.hud.dispose(g);
         let _ = g.port_remove(2, self.target);
         let _ = g.remove_view(self.view);
@@ -418,7 +434,56 @@ impl StaticScene {
             },
             (false, None),
         )?;
+        // Read committed poses only. Projected fields already supply a focused
+        // observation and must never display this renderer's local simulation.
+        let local =
+            if self.drivers.len() > 1 && !matches!(self.standing, hud::Standing::Projected(_)) {
+                g.race_driver_frames(self.session, self.race)?
+            } else {
+                Vec::new()
+            };
         let time = frame.world_time_ms(remainder);
+        if let (Some(split), [_, peer]) = (&mut self.split, local.as_slice()) {
+            let mut second = FrameObservation::default();
+            second.project(peer, obs.revision.simulation, peer.phase == 4);
+            second.small_boost_ready = Some(peer.small_boost_ready);
+            let peer_hud =
+                openkart_race_engine::race_frame_presentation::NormalRaceFrame::driver_hud(peer)?;
+            let shared =
+                frame.hud.pause_menu_visible || matches!(self.standing, hud::Standing::Local(_));
+            split.draw(
+                g,
+                &surface,
+                &frame,
+                obs,
+                peer,
+                time,
+                4096.,
+                |slot, pane, commands, bytes| {
+                    if shared != slot.is_none() {
+                        return Ok(());
+                    }
+                    let (driver, hud) = if slot == Some(1) {
+                        (&second, peer_hud)
+                    } else {
+                        (obs, frame.hud)
+                    };
+                    self.hud.draw(
+                        pane.size,
+                        pane.target,
+                        driver,
+                        hud,
+                        laps,
+                        &self.standing,
+                        &local,
+                        slot,
+                        commands,
+                        bytes,
+                    )
+                },
+            )?;
+            return Ok(frame.hud.finish);
+        }
         surface.prepare(g, &frame, obs, time, 4096., false)?;
         surface.submit(g, &frame, time, None, |_, pass, commands, _, bytes, _| {
             if let FramePass::NativeUi { .. } = pass {
@@ -428,7 +493,9 @@ impl StaticScene {
                     obs,
                     frame.hud,
                     laps,
-                    self.standing,
+                    &self.standing,
+                    &local,
+                    None,
                     commands,
                     bytes,
                 )?;

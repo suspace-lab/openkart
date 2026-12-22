@@ -177,9 +177,6 @@ fn prepare_kart(
     }
     let flags = flags.map(f64::from);
     let mut actor = live_actor(&v, &flags, packet)?;
-    let r = &v[9..12];
-    let fw = &v[12..15];
-    let up = &v[15..18];
     let pose = body_pose(&v);
     if let Some(mount) = &rigid {
         if mount.roots.len() > 1 && sample.is_none() {
@@ -228,21 +225,7 @@ fn prepare_kart(
         let projection = if let Some((projection, _)) = cached {
             projection
         } else {
-            let mut camera = [0.; 36];
-            camera[..3].copy_from_slice(&v[..3]);
-            camera[3..6].copy_from_slice(r);
-            camera[6..9].copy_from_slice(fw);
-            camera[9..12].copy_from_slice(up);
-            camera[12..15].copy_from_slice(&v[3..6]);
-            camera[15] = v[32 + 63];
-            camera[16] = v[222];
-            camera[17] = v[281];
-            camera[18] = flags[18];
-            camera[19] = flags[19];
-            camera[20..23].copy_from_slice(&v[195..198]);
-            camera[23] = v[32 + 20];
-            camera[24] = v[32 + 35];
-            camera[25] = flags[6];
+            let mut camera = camera_input(&v, &flags, packet, native.is_some());
             camera[26] = if (v[265] != 0. || v[266] != 0.)
                 && rigid.is_none()
                 && super::actor(world, view, 0)?.entering_transform()
@@ -251,12 +234,6 @@ fn prepare_kart(
             } else {
                 0.
             };
-            camera[27..30].copy_from_slice(&packet[10..13]);
-            camera[30] = packet[0] / packet[1];
-            camera[31] = packet[2];
-            camera[33] = if native.is_some() { 1. } else { 0. };
-            camera[34] = 1.;
-            camera[35] = v[348];
             let surface = if native.as_ref().is_some_and(|p| p.mode == 1) {
                 let session = get_model(world, view).unwrap().session;
                 crate::race_lifecycle::closed::camera_surface(world, session)?
@@ -1300,4 +1277,96 @@ pub(crate) fn sample_actor(
         }
     }
     live_actor(&v, &flags.map(f64::from), &packet)
+}
+
+fn camera_input(v: &[f64; 512], flags: &[f64; 36], packet: &[f64; 31], native: bool) -> [f64; 36] {
+    let mut camera = [0.; 36];
+    camera[..3].copy_from_slice(&v[..3]);
+    camera[3..6].copy_from_slice(&v[9..12]);
+    camera[6..9].copy_from_slice(&v[12..15]);
+    camera[9..12].copy_from_slice(&v[15..18]);
+    camera[12..15].copy_from_slice(&v[3..6]);
+    camera[15] = v[32 + 63];
+    camera[16] = v[222];
+    camera[17] = v[281];
+    camera[18] = flags[18];
+    camera[19] = flags[19];
+    camera[20..23].copy_from_slice(&v[195..198]);
+    camera[23] = v[32 + 20];
+    camera[24] = v[32 + 35];
+    camera[25] = flags[6];
+    camera[27..30].copy_from_slice(&packet[10..13]);
+    camera[30] = packet[0] / packet[1];
+    camera[31] = packet[2];
+    camera[33] = if native { 1. } else { 0. };
+    camera[34] = 1.;
+    camera[35] = v[348];
+
+    camera
+}
+
+/// A second chase lens on an already prepared world. Its filters and redraw
+/// cache belong to the viewport. It cannot advance the field or consume FX.
+#[derive(Default)]
+pub struct DriverCamera {
+    follow: crate::actor_camera::Follow,
+    cached: crate::race_camera_frame::Frame,
+}
+
+impl DriverCamera {
+    pub fn project(
+        &mut self,
+        renderer: &mut crate::BevyRenderer,
+        view: u32,
+        parent: u32,
+        frame: &crate::RolloutFrame,
+        time: u32,
+        size: [u32; 2],
+        far: f64,
+        adaptive_fov: bool,
+    ) -> Result<(), RuntimeError> {
+        validate_driver(frame)?;
+        let rider = frame.rider.as_ref().ok_or("Missing local driver pose")?;
+        let viewport = size.map(f64::from);
+        let aspect = viewport[0] / viewport[1];
+        let paused = frame.phase == 5;
+        let key = [
+            time as f64,
+            rider.pose_revision as f64,
+            1.,
+            f64::from(paused),
+            far,
+            f64::from(adaptive_fov),
+            -1.,
+        ];
+        let camera = if let Some((camera, _)) = self.cached.sample(key, aspect).map_err(error)? {
+            camera
+        } else if paused && !self.follow.camera.is_empty() {
+            crate::actor_camera::refit_race_projection(&self.follow.camera, aspect)
+                .map_err(error)?
+        } else {
+            let mut values = [0.; 512];
+            let mut flags = [0; 36];
+            project_observation(&mut values, &mut flags, frame);
+            let mut packet = [0.; 31];
+            packet[..2].copy_from_slice(&viewport);
+            packet[2] = far;
+            fill_rider_packet(&mut packet, rider);
+            let input = camera_input(&values, &flags.map(f64::from), &packet, true);
+            self.follow.adaptive_fov = adaptive_fov;
+            if frame.reset_kart_action {
+                self.follow.reset();
+            }
+            let camera = self
+                .follow
+                .frame_with_fairy(time, &input, "", None)
+                .map_err(error)?;
+            self.cached
+                .remember(key, &camera, self.follow.vertical_fov)
+                .map_err(error)?;
+            camera
+        };
+        renderer.map_project(view, parent, &camera, &viewport, true)?;
+        Ok(())
+    }
 }

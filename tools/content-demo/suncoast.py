@@ -51,7 +51,7 @@ def offset(frame, side, height=0, along=0):
 
 def road(scene):
     frames = list(survey())
-    route = {"sections": [], "spawns": [[0, 0, -17]]}
+    route = {"sections": [], "spawns": [[0, 0, -17], [3, 0, -17]]}
     floor, wall = Mesh("road", True, world), Mesh("wall", True, world)
     for i, p in enumerate(frames):
         q = frames[(i + 1) % len(frames)]
@@ -311,6 +311,8 @@ def coast(scene):
     scene.images["sky"] = png(
         4, 256, lambda x, y: blend(rgb("c2fff6"), rgb("249dfa"), (y / 238) ** 0.64)
     )
+    # Tall split-screen views can see above the rim of the sky cylinder.
+    zenith = scene.vertex((60, 360, 0), (0.5, 386 / 400))
     for i in range(40):
 
         def sky(k, y):
@@ -322,6 +324,7 @@ def coast(scene):
         scene.face(
             sky(i, -24), sky(i + 1, -24), sky(i + 1, 360), sky(i, 360), image="sky"
         )
+        scene.face(sky(i, 360), sky(i + 1, 360), zenith, image="sky")
         a = i * tau / 40
         x, z = 60 + 318 * cos(a), 318 * sin(a)
         scene.oval(

@@ -116,6 +116,19 @@ impl DrivingInput {
         false
     }
 
+    // Additional drivers submit resets in their own input packet. Only the
+    // primary driver uses the desktop session's immediate reset command.
+    pub(crate) fn press_peer(&mut self, key: KeyCode, repeat: bool, event_at_ms: f64) {
+        if self.press(key, repeat, event_at_ms) {
+            self.pending_edges
+                .extend([true, false].map(|down| TimedInputEdge {
+                    action: action::RESET,
+                    down,
+                    event_at_ms,
+                }));
+        }
+    }
+
     pub(crate) fn release(&mut self, key: KeyCode, event_at_ms: f64) {
         self.keys.remove(&key);
         self.sync_action_edges(event_at_ms);

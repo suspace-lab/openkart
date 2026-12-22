@@ -56,10 +56,12 @@ impl Projection {
     }
 }
 
-#[derive(Clone, Copy, Default)]
-pub(super) struct Standing {
-    pub rank: Option<u8>,
-    pub field: bool,
+#[derive(Debug, PartialEq, Default)]
+pub(super) enum Standing {
+    #[default]
+    Pending,
+    Local(Vec<Option<u8>>),
+    Projected(Option<u8>),
 }
 
 pub(super) struct Hud {
@@ -134,11 +136,20 @@ impl Hud {
         obs: &FrameObservation,
         hud: openkart_race_hud::presentation::HudPresentation,
         laps: u32,
-        standing: Standing,
+        standing: &Standing,
+        local: &[crate::RolloutFrame],
+        player: Option<usize>,
         commands: &mut Vec<u32>,
         bytes: &mut Vec<u8>,
     ) -> ResultGpu<()> {
-        let [w, h, s] = layout(size);
+        let [w, h, s] = if player.is_some() {
+            // Give each driver readable instruments on a narrow half-window.
+            let [w, h] = size.map(f64::from);
+            let scale = (w / 880.).min(h / 720.);
+            [w / scale, h / scale, scale]
+        } else {
+            layout(size)
+        };
         let atlas = self.atlas.ok_or("Missing content glyphs")?;
         let mut ui = Painter {
             atlas,
@@ -149,9 +160,25 @@ impl Hud {
             bytes,
             batch: None,
         };
+        if let Some(slot) = player {
+            let color = if slot == 0 { GOLD } else { CYAN };
+            ui.rect([if slot == 0 { w - 3. } else { 0. }, 0., 3., h], INK);
+            ui.rect([28., h - 106., 118., 78.], INK);
+            ui.text(52., h - 88., 6., if slot == 0 { "P1" } else { "P2" }, color);
+            if let Some(ms) = local[slot].finish_ms {
+                ui.rect([28., 26., 424., 76.], INK);
+                ui.text(48., 50., 4., &format!("FINISH {}", clock(ms)), color);
+                if slot == 0 {
+                    ui.rect([28., 102., 424., 48.], INK);
+                    ui.text(48., 112., 3., "ESC EXITS BOTH", WHITE);
+                }
+                return Ok(());
+            }
+        }
         let input = obs.hud_input(hud, laps);
         let time = clock(input.results.map_or(input.elapsed_ms, |r| r.finish_ms));
-        if hud.screen_visible {
+        // The shared pause/results layer has no focused driver.
+        if hud.screen_visible && (player.is_some() || local.len() != 2) {
             ui.rect([28., 26., 250., 102.], INK);
             ui.rect([28., 26., 6., 102.], CYAN);
             ui.text(52., 42., 3., "LAP", CYAN);
@@ -175,12 +202,42 @@ impl Hud {
             if let Some(id) = self.line {
                 ui.image(id, map, CYAN)
             }
-            let [x, y] = self.map.project(obs.position);
-            let x = map[0] + x.clamp(0., 1.) * map[2];
-            let y = map[1] + y.clamp(0., 1.) * map[3];
-            ui.rect([x - 9., y - 9., 18., 18.], INK);
-            ui.rect([x - 6., y - 6., 12., 12.], GOLD);
-
+            let mut marker = |position, radius, color| {
+                let [x, y] = self.map.project(position);
+                let x = map[0] + x.clamp(0., 1.) * map[2];
+                let y = map[1] + y.clamp(0., 1.) * map[3];
+                let square = |r| [x - r, y - r, 2. * r, 2. * r];
+                ui.rect(square(radius + 3.), INK);
+                ui.rect(square(radius), color);
+            };
+            // A larger outline keeps both colours visible at the same pixel.
+            for (i, peer) in local.iter().enumerate() {
+                if i != player.unwrap_or(0) {
+                    marker(peer.position, 12., WHITE);
+                }
+            }
+            marker(obs.position, 6., GOLD);
+            // Other field sizes still have only one focused HUD.
+            for (i, peer) in local
+                .iter()
+                .enumerate()
+                .skip(1)
+                .filter(|_| player.is_none())
+            {
+                let y = h - 82. - 52. * (i - 1) as f64;
+                ui.rect([28., y, 354., 46.], INK);
+                ui.text(48., y + 12., 3., &format!("P{}", i + 1), WHITE);
+                let status = match peer.finish_ms {
+                    Some(ms) => clock(ms),
+                    None => format!(
+                        "LAP {}/{}  {} KM/H",
+                        peer.lap.clamp(1, laps),
+                        laps,
+                        openkart_race_hud::format_speed_text(peer.speed_kmh)
+                    ),
+                };
+                ui.text(104., y + 16., 2., &status, CYAN);
+            }
             let empty = [0.27, 0.37, 0.48, 1.];
             ui.rect([w - 270., h - 152., 242., 124.], INK);
             ui.text(
@@ -237,6 +294,32 @@ impl Hud {
                 );
                 ui.center(x, cy - 10., 3., label, if active { INK } else { WHITE });
             }
+        } else if let Some(finish) = hud.finish.filter(|_| !local.is_empty()) {
+            let Standing::Local(ranks) = standing else {
+                return Ok(());
+            };
+            let top = y - 84. - 25. * local.len() as f64;
+            ui.rect([x - 276., top, 552., (y - top) * 2.], INK);
+            ui.rect([x - 276., top, 552., 6.], GOLD);
+            ui.center(x, top + 30., 5., "RESULTS", GOLD);
+            for (i, f) in local.iter().enumerate() {
+                let row = top + 94. + 50. * i as f64;
+                ui.text(
+                    x - 224.,
+                    row,
+                    3.,
+                    &format!("P{}", i + 1),
+                    if i == 0 { GOLD } else { WHITE },
+                );
+                let status = f.finish_ms.map_or_else(|| "RACING".into(), clock);
+                ui.text(x - 136., row, 3., &status, WHITE);
+                if let Some(rank) = ranks[i] {
+                    ui.text(x + 112., row, 3., &format!("RANK {rank}"), CYAN);
+                }
+            }
+            if finish.lifecycle_complete {
+                ui.center(x, 2. * y - top - 46., 2., "ENTER RETRY   ESC EXIT", CYAN);
+            }
         } else if let Some(finish) = hud.finish {
             ui.rect([x - 276., y - 145., 552., 290.], INK);
             ui.rect([x - 276., y - 145., 552., 6.], GOLD);
@@ -247,12 +330,12 @@ impl Hud {
             } else {
                 ui.center(x, y - 109., 5., "FINISH", GOLD);
                 ui.center(x, y - 27., 7., &time, WHITE);
-                if let Some(rank) = standing.rank {
+                if let Standing::Projected(Some(rank)) = standing {
                     ui.center(x, y + 51., 3., &format!("RANK {rank}"), CYAN);
                 }
             }
             if finish.lifecycle_complete {
-                let prompt = if standing.field {
+                let prompt = if matches!(standing, Standing::Projected(_)) {
                     "ESC EXIT"
                 } else {
                     "ENTER RETRY   ESC EXIT"

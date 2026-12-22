@@ -13,6 +13,8 @@ mod camera_owner;
 pub mod content;
 #[cfg(feature = "desktop")]
 pub use camera_owner::inset::{InsetCamera, InsetPose, InsetShot};
+#[cfg(feature = "desktop")]
+pub use world_scene::view_prepare::DriverCamera;
 mod canonical_zlib;
 #[cfg(feature = "desktop")]
 pub mod cold_runtime;

@@ -3,10 +3,19 @@
 **English** | [简体中文](README.zh-CN.md) · [Roadmap](../roadmap.md#open-content-v1)
 
 **Unix preview.** Loose trees and OKRM/OKPK releases support catalog
-listing, gameplay checks and solo desktop or headless time attack. Use the standalone
-`openkart-content-tools` for packing and verification. Use `openkart content validate DIR`
-for a loose tree with up to 16 pinned leaves. Network rooms and local multiplayer remain planned. See the [CLI reference](../cli-reference.md#static-content-v1)
-for current options.
+listing, gameplay checks, desktop time attack for one or two drivers and
+solo headless time attack. Use the standalone `openkart-content-tools` for
+packing and verification. Use `openkart content validate DIR` for a loose
+tree with up to 16 pinned leaves.
+
+Run `openkart run --content DIR --local-player` for two drivers.
+P1 drives on the left and P2 on the right. Each has a separate chase
+camera and instruments until both drivers finish. While P1 is driving,
+Esc pauses the race. If P1 finishes first, Esc ends the race for both
+drivers immediately, before the final ranks are available. Try the
+[Suncoast example](../../tools/content-demo/README.md) or see the
+[CLI reference](../cli-reference.md#static-content-v1) for the controls
+and grid requirements. Network rooms remain planned.
 
 ## Implementation map
 

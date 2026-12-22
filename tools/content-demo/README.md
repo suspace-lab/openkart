@@ -2,7 +2,7 @@
 
 Generate and drive an original [Content v1](../../docs/content-v1/README.md)
 collection. All geometry, lettering and texture pixels come from these scripts.
-This solo time trial runs without a client pack, a `Data` directory or a
+This time trial for one or two drivers runs without a client pack, a `Data` directory or a
 player profile.
 
 ## Build and drive
@@ -34,6 +34,15 @@ Press **Up** to accelerate, **Left / Right** to steer, **Down** to brake and
 **Ctrl** to spend a charged boost. Follow the arrows through the first left bend
 and cross the line again to finish one lap. Use **Enter** to retry or **Esc**
 to leave the results screen. Add `--laps 3` to the run command for a longer race.
+
+For a second driver, add `--local-player` to the desktop run command.
+Regenerate older collections to include the second starting slot. Both
+drivers race Pebble with Mochi. P1's camera follows the kart on the left
+and P2's camera follows the kart on the right. Use the
+numeric keypad for P2. Press **8** to accelerate, **5** to brake, **4 / 6**
+to steer, **7** to drift, **9** to boost and **0** to reset. **Esc** pauses
+while P1 is driving. If P1 finishes first, **Esc** immediately ends the
+race for both drivers. Let P2 finish to see the ranks and retry.
 
 For a first-frame comparison, add `--screenshot` with a different new PNG path
 to each desktop run. This saves one image and exits. The headless CLI holds

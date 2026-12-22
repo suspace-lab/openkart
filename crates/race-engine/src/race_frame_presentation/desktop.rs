@@ -287,6 +287,12 @@ fn projected_display(
 }
 
 impl NormalRaceFrame {
+    /// HUD timing for another driver on the same accepted local step.
+    pub fn driver_hud(frame: &crate::RolloutFrame) -> Result<HudPresentation, RuntimeError> {
+        let (_, timing, finish) = projected_display(frame, None)?;
+        Ok(HudPresentation::new(timing, true, Default::default()).with_finish(finish))
+    }
+
     fn from_resident(
         world: &bevy::prelude::World,
         session: u32,

@@ -52,6 +52,10 @@ pub(super) fn launch(
         None => false,
     };
     let desktop = !check && !args.headless;
+    let local_player = std::mem::take(&mut args.local_player);
+    if local_player && !desktop {
+        return Err("--local-player requires a desktop time trial".into());
+    }
     let mut options = DesktopOptions::new(1280, 720);
     let mut screenshot = None;
     let vsync = !desktop || args.vsync.take() != Some(Vsync::Off);
@@ -90,7 +94,7 @@ pub(super) fn launch(
         return Err("unsupported_feature: incompatible options for --content".into());
     }
     let source = Collection::open(root).map_err(|e| e.to_string())?;
-    let race = Race::prepare_content(
+    let mut race = Race::prepare_content(
         &source,
         track.as_deref(),
         kart.as_deref(),
@@ -101,6 +105,10 @@ pub(super) fn launch(
         let ([track, kart, character], laps) = race.check_content()?;
         println!("track={track} kart={kart} character={character} laps={laps} records=off");
         return Ok(None);
+    }
+    if local_player {
+        race.add_local_driver(openkart_runtime::ControlBindings::numeric_keypad())
+            .map_err(|e| format!("--local-player requires two usable starting slots: {e}"))?;
     }
     let summary = if desktop {
         race.with_content_scene(&source)?

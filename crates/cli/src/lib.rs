@@ -1092,18 +1092,7 @@ fn launch_race(
             }
             race.record_to(args.record.clone());
             if args.local_player {
-                use openkart_runtime::KeyCode::*;
-                race.add_local_driver(openkart_runtime::ControlBindings {
-                    accelerate: [Numpad8].into(),
-                    brake: [Numpad5].into(),
-                    left: [Numpad4].into(),
-                    right: [Numpad6].into(),
-                    drift: [Numpad7].into(),
-                    boost: [Numpad9].into(),
-                    instant: [Numpad1].into(),
-                    reorder: [Numpad3].into(),
-                    reset: [Numpad0].into(),
-                })?;
+                race.add_local_driver(openkart_runtime::ControlBindings::numeric_keypad())?;
             }
             if let Some(rules) = room_rules {
                 room::attach(&mut race, &args, &client, &share.track, rules)?;

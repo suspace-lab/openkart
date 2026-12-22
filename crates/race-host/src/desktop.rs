@@ -1184,6 +1184,15 @@ impl Desktop {
         window.request_redraw();
     }
 
+    // The primary driver's result ends the ordinary pause menu. Until
+    // the field settles, Escape leaves the entire local race.
+    fn escape_quits_field(&self) -> bool {
+        self.race.as_ref().is_some_and(|r| {
+            r.feed.is_some()
+                || !r.local_drivers.is_empty() && self.personal_settled && !self.settlement_complete
+        })
+    }
+
     fn results_ready(&self) -> bool {
         if self.story_result_at.is_some() {
             return false;
@@ -1497,14 +1506,14 @@ impl Desktop {
     }
 
     fn draw(&mut self) -> Result<Option<Outcome>, String> {
-        let result = self.draw_candidate();
+        let result = self.draw_candidate(Instant::now);
         if let Some(client) = self.client.as_mut() {
             client.release_archives();
         }
         result
     }
 
-    fn draw_candidate(&mut self) -> Result<Option<Outcome>, String> {
+    fn draw_candidate(&mut self, now: impl FnOnce() -> Instant) -> Result<Option<Outcome>, String> {
         if self
             .story_result_at
             .is_some_and(|at| story_result_over(at.elapsed()))
@@ -1547,7 +1556,7 @@ impl Desktop {
             .map_err(|err| err.to_string())?;
 
         let capture = self.screenshot.is_some();
-        let elapsed_ms = self.pacing.advance(Instant::now());
+        let elapsed_ms = self.pacing.advance(now());
 
         let race = self.race.as_mut().expect("loaded race");
         let following = race.feed.is_some();
@@ -2160,13 +2169,7 @@ impl ApplicationHandler for Desktop {
                         Ok(field_result_key(event.state, key))
                     }
                     ElementState::Pressed
-                        if key == KeyCode::Escape
-                            && self.race.as_ref().is_some_and(|r| {
-                                r.feed.is_some()
-                                    || !r.local_drivers.is_empty()
-                                        && self.personal_settled
-                                        && !self.settlement_complete
-                            }) =>
+                        if key == KeyCode::Escape && self.escape_quits_field() =>
                     {
                         Ok(Some(Outcome::Quit))
                     }
@@ -2184,15 +2187,7 @@ impl ApplicationHandler for Desktop {
                         {
                             if let Some(session) = self.session.as_mut() {
                                 for driver in &mut session.local_drivers {
-                                    if driver.press(key, event.repeat, event_at_ms) {
-                                        driver.pending_edges.extend([true, false].map(|down| {
-                                            crate::host::session::TimedInputEdge {
-                                                action: crate::action::RESET,
-                                                down,
-                                                event_at_ms,
-                                            }
-                                        }));
-                                    }
+                                    driver.press_peer(key, event.repeat, event_at_ms);
                                 }
                             }
                         }
