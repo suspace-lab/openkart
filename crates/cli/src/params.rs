@@ -422,6 +422,21 @@ impl<R: BufRead> Session<R> {
     }
 }
 
+pub(super) fn story_command(
+    argv: impl IntoIterator<Item = OsString>,
+    client: &Path,
+    mission: &str,
+) -> String {
+    let mut args: Vec<_> = argv.into_iter().collect();
+    if !args
+        .iter()
+        .any(|a| a == "--client" || a.to_string_lossy().starts_with("--client="))
+    {
+        args.extend(["--client".into(), client.as_os_str().to_owned()]);
+    }
+    rerun_command(args, &Mapping::from([("--story".into(), mission.into())]))
+}
+
 // Preserve portable options and remove inherited, process-specific endpoints.
 fn rerun_command(argv: impl IntoIterator<Item = OsString>, resolved: &Mapping) -> String {
     let mut argv = argv.into_iter();
@@ -575,6 +590,21 @@ mod tests {
             let hint = rerun_command(args.into_iter().map(OsString::from), &Mapping::new());
             assert!(!hint.contains("12345") && !hint.contains("private-service"));
             assert!(hint.contains("recreate session endpoints"));
+        }
+    }
+
+    #[test]
+    fn story_command_preserves_options_and_selects_one_mission() {
+        for flags in [vec!["--story", "play"], vec!["--story=play"]] {
+            let args = ["openkart", "run", "--headless"]
+                .into_iter()
+                .chain(flags)
+                .map(OsString::from);
+            let cmd = story_command(args, Path::new("my data"), "chapter1:8");
+            assert!(cmd.ends_with(" --client 'my data'"));
+            assert!(cmd.contains("openkart run --headless --story"));
+            assert!(cmd.contains("chapter1:8"));
+            assert!(!cmd.contains("play"));
         }
     }
 

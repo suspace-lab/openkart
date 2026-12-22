@@ -339,7 +339,10 @@ fn build_ui_hud(
         VehicleHudArt::default()
     };
     let slot_item_ids = available_slot_items(client)?;
-    let (windows, mut opening) = OpeningWindows::load(client, vehicle.opening_tunes)?;
+    let (mut windows, mut opening) = OpeningWindows::load(client, vehicle.opening_tunes)?;
+    if let Some(mission) = vehicle.story {
+        windows.extend(crate::story::hud::windows(client, mission)?);
+    }
     let mut doc = vehicle_document(
         &windows,
         client,
@@ -386,6 +389,7 @@ fn build_ui_hud(
         opening.bind(&mut doc.source, &fonts)?;
         doc.roots.push("gui_/windowTemplate".into());
     }
+    let story = crate::story::hud::Panels::bind(&mut doc.source, &fonts)?;
     let uploaded_images = &mut build.images;
     let mut assets_map = serde_json::Map::new();
     for image in &doc.images {
@@ -633,6 +637,7 @@ fn build_ui_hud(
         json!({"nodes": nodes}).to_string()
     });
     Ok(UiHud {
+        story,
         panels,
         dashboard_source,
         dashboard_clock: None,
@@ -921,6 +926,7 @@ impl UiHud {
         let pending = &mut self.node_values.pending_attrs;
         pending.clear();
         self.opening.update(obs, &self.layout, pending)?;
+        self.story.patch(pending);
         for patch in plan.patches {
             pending.insert((patch.node, patch.attribute_name()), patch.value);
         }

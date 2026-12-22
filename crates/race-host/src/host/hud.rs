@@ -87,6 +87,7 @@ struct MinimapHud {
 }
 
 struct UiHud {
+    story: crate::story::hud::Panels,
     tree_id: u32,
     opening: ui::OpeningWindows,
     lap_action_nodes: BTreeMap<&'static str, u32>,
@@ -125,6 +126,7 @@ struct UiHud {
 }
 
 pub(crate) struct VehicleDashboard<'a> {
+    pub story: Option<&'a crate::story::Mission>,
     pub opening_tunes: &'a [u16],
     pub path: Option<&'a str>,
     pub nine_faces: Option<[&'static str; 2]>,
@@ -164,6 +166,12 @@ struct ClassicRider {
 }
 
 impl HudRenderer {
+    pub(crate) fn update_story(&mut self, mission: &crate::story::Mission, now: u32) {
+        if let Some(ui) = &mut self.ui {
+            ui.story.update(mission, now);
+        }
+    }
+
     pub(crate) fn has_classic_rider(&self) -> bool {
         self.ui
             .as_ref()

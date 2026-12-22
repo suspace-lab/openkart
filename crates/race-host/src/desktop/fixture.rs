@@ -86,7 +86,7 @@ pub(super) fn advance(
             world.update_story(
                 &mut session.engine,
                 session.story_fleet,
-                m.items.as_mut(),
+                m,
                 session.last.elapsed_ms as u32,
                 session.last.time_ms as u32,
             )?;

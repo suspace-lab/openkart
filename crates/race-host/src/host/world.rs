@@ -610,17 +610,20 @@ mod tests {
 
 impl WorldScene {
     pub(crate) fn update_story(
-        &self,
+        &mut self,
         renderer: &mut BevyRenderer,
         fleet: Option<u32>,
-        items: Option<&mut crate::story::items::RaceItems>,
+        mission: &mut crate::story::Mission,
         now: u32,
         clock: u32,
     ) -> Result<(), String> {
         if let Some(id) = fleet {
             renderer.map_story_fleet(self.view, id, now).map_err(msg)?;
         }
-        let Some(items) = items else { return Ok(()) };
+        self.hud.update_story(mission, now);
+        let Some(items) = mission.items.as_mut() else {
+            return Ok(());
+        };
         let mut placements = Vec::with_capacity(self.story_models.len());
         for (key, index, scene) in &self.story_models {
             let mut parent: [f64; 16] = CLIENT_TO_WORLD_TRACK[..16].try_into().unwrap();
@@ -1526,6 +1529,7 @@ impl WorldScene {
             track_root,
             boot.modern_layout,
             super::hud::VehicleDashboard {
+                story,
                 opening_tunes: &boot.opening_tunes,
                 path: boot.tachometer.as_deref(),
                 nine_faces: boot.dashboard_faces,

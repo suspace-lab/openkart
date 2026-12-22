@@ -15,7 +15,7 @@ use crate::{
 use openkart_race_engine::{
     race_display_handoff::{
         FixedRaceDraw, NormalRaceDisplay, RaceBackdrop, RaceDisplayAction, RaceDisplayEvent,
-        RaceDisplayPrompt, RaceDisplayPromptIntent, RaceDisplayUpdate,
+        RaceDisplayPromptIntent, RaceDisplayUpdate,
     },
     BevyGpuReplacement, BevyRenderer,
 };
@@ -1172,10 +1172,9 @@ impl Desktop {
         if let Some(notice) = plan.notice_text {
             eprintln!("{notice}: {error}");
         }
-        self.failure = (self.window.is_none()
-            || self.screenshot.is_some()
-            || plan.prompt != Some(RaceDisplayPrompt::RetryOrLeave))
-        .then_some(error);
+        // Leaving a retry prompt must still return the original error to the CLI.
+        // Successful resource loading or device restoration clears it.
+        self.failure = Some(error);
     }
 
     fn close_race(&mut self, event_loop: &ActiveEventLoop, outcome: Outcome) {
@@ -1285,6 +1284,7 @@ impl Desktop {
         });
         match result {
             Ok(()) => {
+                self.failure = None;
                 self.send_display(RaceDisplayEvent::DeviceRestored);
                 if let Some(window) = window {
                     window.request_redraw();
@@ -1441,7 +1441,7 @@ impl Desktop {
             world.update_story(
                 &mut session.engine,
                 session.story_fleet,
-                m.items.as_mut(),
+                m,
                 session.last.elapsed_ms as u32,
                 session.last.time_ms as u32,
             )?;

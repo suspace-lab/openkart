@@ -114,7 +114,21 @@ def main():
                                            for r in missing))
         return
 
+    # A second choice on stdin must never start a second race.
+    flags = ["--headless", "--story-idle", "--ticks", "37700"]
+    play = [args.exe, "run", "--client", args.data, "--story", "play", *flags]
+    result = subprocess.run(play, input="chapter_NewChina2\n5\nchapter1\n8\n",
+                            text=True, capture_output=True, check=True)
+    assert "--story chapter_NewChina2:5" in result.stderr and "--client" in result.stderr
+    selected = json.loads(result.stdout)["story"]
+    assert selected["mission"] == "chapter_NewChina2:5" and selected["reason"] == "caught"
+    bad = subprocess.run(play, input="chapter1\ninvalid\nchapter1\n8\n",
+                         text=True, capture_output=True)
+    assert bad.returncode and not bad.stdout and "invalid selection" in bad.stderr
+    print("Single mission and invalid selection verified", flush=True)
+
     for idle in (True, False):
+        print("Headless story sweep", "idle" if idle else "pilot", flush=True)
         ids = [case[0] for case in CASES]
         if idle:
             ids[0] = "chapter1:2:0"

@@ -9,11 +9,11 @@ openkart run --client /path/to/Data --story Castle_Episode1:5
 openkart run --client /path/to/Data --story chapter3:15:0
 ```
 
-The mission selects the track, laps and any required kart or character. The window title shows the goal. Drive through a box and press the boost key to use the first item. A loadout such as `{"balloonId":1}` can be supplied with `--race-equipment loadout.json`. Story runs use separate results and leave time-trial records untouched.
+The mission selects the track, laps and any required kart or character. The window title shows the goal. The desktop HUD shows the remaining time, pursuit distance, collision allowance and checkpoint feedback when applicable. Drive through a box and press the boost key to use the first item. A loadout such as `{"balloonId":1}` can be supplied with `--race-equipment loadout.json`. Story runs use separate results and leave time-trial records untouched.
 
 ## Playing and testing
 
-Use `--story play` to choose a chapter and a step in the terminal. Every driving step can be requested directly. Results live only for the current run. The final report is printed to stdout. A story ghost is a read-only opponent supplied by the client pack.
+Use `--story play` to choose a chapter and a step in the terminal. It prints a copyable command to stderr, runs just that step and exits. Edit the mission ID to play another step. Run each command separately. The regression script below starts its own headless races. Results live only for the current run. The final report is printed to stdout. A story ghost is a read-only opponent supplied by the client pack.
 
 ```sh
 cargo build -p openkart-cli

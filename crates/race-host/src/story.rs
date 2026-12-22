@@ -7,6 +7,8 @@ use crate::{
 };
 mod audit;
 pub(crate) mod devil;
+#[cfg(feature = "desktop")]
+pub(crate) mod hud;
 pub(crate) mod items;
 pub(crate) mod pilot;
 pub use audit::audit;
@@ -15,7 +17,7 @@ mod outcomes;
 mod zone;
 use openkart_rules::lifecycle_rules::{
     checkpoint::{Checkpoint, CheckpointConfig, CheckpointRequest, CheckpointSurface},
-    knockout::{Knockout, KnockoutConfig, KnockoutRequest, KnockoutRow, KnockoutUpdate},
+    knockout::{Knockout, KnockoutConfig, KnockoutRow, KnockoutUpdate},
 };
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -209,6 +211,7 @@ impl Mission {
             r.reset()?
         }
         if let Some(k) = &mut self.knockout {
+            use openkart_rules::lifecycle_rules::knockout::KnockoutRequest;
             k.apply(KnockoutRequest::from_wire(&json!({"op":"reset"})))?;
         }
         if let Some(cp) = &mut self.checkpoint {
@@ -418,12 +421,13 @@ impl Mission {
             ];
             // Same scale as lifecycle_rules::challenger::distance.
             let dist = delta.iter().map(|v| v * v).sum::<f64>().sqrt() / 8.;
+            // The grid separation is visible even during the head start.
+            self.report.distance_m = Some(dist);
             // A delayed KSV sits on its start grid until the opponent launches.
             // Comparing ranks before launch can turn a spawn offset into an instant loss.
             if sample.visible && time >= f64::from(self.opponent_delay_ms) {
                 let lead = obs.continuous_distance - progress[4];
                 self.report.lead_m = Some(lead / 8.);
-                self.report.distance_m = Some(dist);
                 let escape = self.report.kind == "Escape";
                 if let Some(verdict) = pursuit(&mut self.was_behind, escape, lead, dist, max) {
                     end = Some(verdict);

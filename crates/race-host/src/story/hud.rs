@@ -1,0 +1,247 @@
+//! Fold scenario controls into the retained race ScreenUI. Keep the source
+//! textures, glyph metrics and localized art in the pack.
+use super::{document, rows, Client, Mission};
+use openkart_native_ui::{
+    host_tree::{find_xml_mut, set_xml_attr, xml_attr},
+    raster::FontBank,
+};
+use openkart_race_hud::document::row_attr;
+use openkart_rules::lifecycle_rules::checkpoint::CheckpointPopup;
+use serde_json::Value;
+use std::collections::HashMap;
+
+// Classic story timing. The modern templates supply states but no thresholds.
+const WARNING_MS: u32 = 10_000;
+const FEEDBACK_MS: f64 = 2_000.;
+
+fn named<'a>(root: &'a mut Value, name: &str) -> Result<&'a mut Value, String> {
+    find_xml_mut(root, name).ok_or_else(|| format!("Missing scenario HUD node {name}"))
+}
+
+pub(crate) fn windows(client: &mut Client<'_>, mission: &Mission) -> Result<Vec<Value>, String> {
+    let report = &mission.report;
+    let mut windows = Vec::new();
+    if report.limit_ms.is_some() {
+        let mut clock = document(client, "stage_/speedIndiGame/missionTimer.bml")?;
+        // Avoid solo's hidden lefttimeinfo and its elapsed-time digit bindings.
+        set_xml_attr(&mut clock, "name", "storyClock");
+        for name in ["lefttime", "lefttimered"] {
+            let face = named(&mut clock, name)?;
+            for part in ["min", "sec", "mil"] {
+                set_xml_attr(named(face, part)?, "name", &format!("story{name}{part}"));
+            }
+            set_xml_attr(face, "name", &format!("story{name}"));
+        }
+        windows.push(clock);
+    }
+    let (stage, panels): (_, &[&str]) = match report.kind.as_str() {
+        "Tracing" | "Escape" => ("snDriveGame", &["tracingPanel"]),
+        "CheckpointTimeAttack" => ("snCheckPoint", &["timeCheckPanel"]),
+        "CheckpointMaxSpeed" => ("snCheckPoint", &["chSpeedPanel", "okSpeedPanel"]),
+        "ItemAttackCheckPoint" => ("snItemAttackGame", &["timeCheckPanel"]),
+        _ => ("", &[]),
+    };
+    if !panels.is_empty() {
+        let mut root = document(client, &format!("stage_/{stage}/mq_window@zz.bml"))?;
+        for name in panels {
+            let mut panel = named(&mut root, name)?.take();
+            // Localized scenario boards live in the locale archive, outside
+            // the ordinary stage roots. The shared digits stay in common.
+            let label = named(&mut panel, &name.replace("Panel", "Text"))?;
+            let texture = xml_attr(label, "texture").ok_or("Missing scenario panel texture")?;
+            if let Some(base) = texture.strip_suffix("@zz") {
+                let locale = client.region().to_ascii_lowercase();
+                let path = format!("zeta_/{locale}/stage/common/{base}@{locale}.png");
+                if client.find_exact(&path)?.is_some() {
+                    set_xml_attr(label, "texture", &path);
+                }
+            }
+            windows.push(panel);
+        }
+    }
+    if let Some(limit) = report.collision_limit.filter(|&n| n > 0) {
+        let mut panel = document(client, "stage_/speedIndiGame/collisionMission.bml")?;
+        let bag = document(client, "stage_/snDriveGame/stage_stringBag.bml")?;
+        let locale = client.region().to_ascii_lowercase();
+        let text = rows(&bag, "k")
+            .find(|r| xml_attr(r, "n") == Some("collide"))
+            .and_then(|k| rows(k, "m").find(|m| xml_attr(m, "c") == Some(&locale)))
+            .and_then(|m| xml_attr(m, "v"))
+            .ok_or("Missing scenario collision text")?;
+        set_xml_attr(&mut panel, "name", "storyCollision");
+        set_xml_attr(&mut panel, "visible", "true");
+        set_xml_attr(named(&mut panel, "count")?, "name", "storyHits");
+        let label = named(&mut panel, "missionText")?;
+        set_xml_attr(label, "name", "storyGoal");
+        set_xml_attr(label, "text", &text.replace("%d", &limit.to_string()));
+        windows.push(panel);
+    }
+    Ok(windows)
+}
+
+#[derive(Default)]
+pub(crate) struct Panels {
+    nodes: HashMap<String, u32>,
+    values: HashMap<(u32, &'static str), String>,
+}
+
+impl Panels {
+    pub(crate) fn bind(source: &mut Value, fonts: &FontBank) -> Result<Self, String> {
+        let mut panels = Self::default();
+        for row in source["nodes"].as_array_mut().ok_or("Missing HUD nodes")? {
+            let Some(name) = row_attr(row, "name") else {
+                continue;
+            };
+            if name == "storyGoal" {
+                let text = row_attr(row, "text").unwrap_or_default().to_owned();
+                let face = row_attr(row, "textRender").unwrap_or("outline");
+                let (font, metrics) = [face, "outline"]
+                    .into_iter()
+                    .find_map(|f| fonts.text_metrics(f, &text).map(|m| (f.to_owned(), m)))
+                    .ok_or("Missing scenario label font")?;
+                for attr in row["attrs"]
+                    .as_array_mut()
+                    .ok_or("Missing label attributes")?
+                {
+                    if attr[0] == "textRender" {
+                        attr[1] = font.clone().into();
+                    }
+                }
+                row["meta"]["font"] = metrics;
+                row["meta"]["displayText"] = text.into();
+            } else if name.starts_with("story")
+                || matches!(
+                    name,
+                    "tracingPanel"
+                        | "tracingLeft"
+                        | "timeCheckPanel"
+                        | "timeCheckLeft"
+                        | "chSpeedPanel"
+                        | "chSpeed"
+                        | "okSpeedPanel"
+                        | "okSpeed"
+                )
+            {
+                panels.nodes.insert(
+                    name.to_owned(),
+                    row["id"].as_u64().ok_or("Invalid story HUD node")? as u32,
+                );
+            }
+        }
+        Ok(panels)
+    }
+
+    pub(crate) fn update(&mut self, mission: &Mission, now: u32) {
+        let r = &mission.report;
+        let mut set = |name: &str, attr, value| {
+            if let Some(&id) = self.nodes.get(name) {
+                self.values.insert((id, attr), value);
+            }
+        };
+        if let Some(limit) = r.limit_ms {
+            let left = limit.saturating_sub(r.finish_ms.unwrap_or(now));
+            let red = left <= WARNING_MS;
+            set("storylefttime", "visible", (!red).to_string());
+            set("storylefttimered", "visible", red.to_string());
+            let face = if red {
+                "storylefttimered"
+            } else {
+                "storylefttime"
+            };
+            for (part, value) in [
+                ("min", left / 60000),
+                ("sec", left / 1000 % 60),
+                ("mil", left / 10 % 100),
+            ] {
+                set(&format!("{face}{part}"), "text", format!("{value:02}"));
+            }
+        }
+        set(
+            "tracingPanel",
+            "visible",
+            r.distance_m.is_some().to_string(),
+        );
+        if let Some(distance) = r.distance_m {
+            set("tracingLeft", "text", (distance as u32).to_string());
+        }
+        if let Some(limit) = r.collision_limit {
+            set(
+                "storyHits",
+                "text",
+                limit.saturating_sub(r.collisions).to_string(),
+            );
+        }
+        if let Some(cp) = &mission.checkpoint {
+            let mut time = false;
+            let mut speed = false;
+            match cp.popup() {
+                Some(CheckpointPopup::Time { at, value }) if now as f64 - at <= FEEDBACK_MS => {
+                    time = true;
+                    set("timeCheckLeft", "text", format!("+{value}"));
+                }
+                Some(CheckpointPopup::Speed { at, value }) if now as f64 - at <= FEEDBACK_MS => {
+                    speed = true;
+                    set("okSpeed", "text", value.to_string());
+                }
+                _ => {}
+            }
+            set("timeCheckPanel", "visible", time.to_string());
+            set("okSpeedPanel", "visible", speed.to_string());
+            set(
+                "chSpeedPanel",
+                "visible",
+                (!speed && cp.next_speed().is_some()).to_string(),
+            );
+            if let Some(goal) = cp.next_speed() {
+                set("chSpeed", "text", goal.to_string());
+            }
+        }
+    }
+
+    pub(crate) fn patch(&self, pending: &mut HashMap<(u32, &'static str), String>) {
+        pending.extend(self.values.iter().map(|(&k, v)| (k, v.clone())));
+    }
+}
+
+#[test]
+#[ignore = "requires OPENKART_P3563_DATA pointing at the CN client"]
+fn story_p3563_pack_hud() -> Result<(), String> {
+    use crate::{RacePack, Region};
+    use openkart_native_ui::host_tree::FlatTreeBuilder;
+    let dir = std::env::var("OPENKART_P3563_DATA").map_err(|e| e.to_string())?;
+    let (mut pack, _) = RacePack::discover(std::path::Path::new(&dir), Region::Cn, &mut |_| {})?;
+    for (id, panel) in [
+        ("chapter_NewChina2:5", "tracingPanel"),
+        ("chapter1:8", "tracingPanel"),
+        ("chapter1:12", "timeCheckPanel"),
+        ("chapter2:2", "chSpeedPanel"),
+        ("chapter_fengshen:3", "timeCheckPanel"),
+    ] {
+        let mut mission = pack.story_mission(id)?;
+        let mut builder = FlatTreeBuilder::new();
+        for window in windows(pack.prepared.as_mut().unwrap(), &mission)? {
+            builder.emit(&window, None);
+        }
+        let mut source = serde_json::json!({"nodes":builder.nodes});
+        let mut hud = Panels::bind(&mut source, &FontBank::default())?;
+        assert!(hud.nodes.contains_key(panel), "{id}");
+        if panel == "tracingPanel" {
+            mission.report.distance_m = Some(9.25);
+            mission.report.lead_m = Some(-0.16);
+            let limit = mission.report.limit_ms.unwrap();
+            hud.update(&mission, limit - 10001);
+            assert_eq!(hud.values[&(hud.nodes["tracingLeft"], "text")], "9");
+            assert_eq!(hud.values[&(hud.nodes["storylefttime"], "visible")], "true");
+            hud.update(&mission, limit - 10000);
+            assert_eq!(
+                hud.values[&(hud.nodes["storylefttimered"], "visible")],
+                "true"
+            );
+            assert_eq!(
+                hud.values[&(hud.nodes["storylefttimeredsec"], "text")],
+                "10"
+            );
+        }
+    }
+    Ok(())
+}

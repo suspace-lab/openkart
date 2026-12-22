@@ -838,6 +838,9 @@ fn launch_race(
             write_summary(std::io::stdout().lock(), &rows)?;
             return Ok(None);
         }
+        if id != "sweep" && !check {
+            eprintln!("{}", params::story_command(std::env::args_os(), data, id));
+        }
         if check {
             return Err("story sessions cannot be shared as time trials".into());
         }
@@ -1065,7 +1068,9 @@ fn load_race(
         .transpose()?
         .unwrap_or_default();
     if let Some(m) = &mission {
-        eprintln!("{} — {}", m.report.title, m.report.goal);
+        if !args.headless {
+            eprintln!("{} — {}", m.report.title, m.report.goal);
+        }
         if let Some(id) = m.kart {
             if args.kart.is_some() {
                 return Err("this story mission has a fixed kart".into());

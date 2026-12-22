@@ -9,7 +9,7 @@ enum CheckpointKind {
 
 #[derive(Clone, Copy, PartialEq, serde::Serialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
-enum CheckpointPopup {
+pub enum CheckpointPopup {
     Time { value: f64, at: f64 },
     Speed { value: f64, at: f64 },
 }
@@ -204,6 +204,10 @@ impl CheckpointConfig {
 }
 
 impl Checkpoint {
+    pub fn popup(&self) -> Option<CheckpointPopup> {
+        self.popup
+    }
+
     pub fn next_speed(&self) -> Option<f64> {
         if self.kind == CheckpointKind::MaxSpeed {
             self.values.get(self.passed).copied()
