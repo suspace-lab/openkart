@@ -3,13 +3,14 @@
 use crate::item_presentation::{identity_mat4, place_world_matrix, FlightKind, ItemFlightState};
 use serde::Serialize;
 use std::collections::BTreeMap;
+mod devil;
 mod draw;
 mod icons;
 pub mod validation;
 mod view;
 pub use draw::Draws;
 pub use icons::slot_icon;
-pub use view::ItemView;
+pub use view::{ItemView, Visible};
 pub type Point = [f64; 3];
 use crate::TICK_MS;
 
@@ -366,6 +367,9 @@ pub struct Inventory {
     pub slot: Option<Item>,
     reserve: [Option<Item>; 2],
     pub shield_until: u64,
+    /// Active GoItemSpecialShield (state 1) supplied by the independent skill.
+    /// Ordinary Shield, Angel and equipment responses never grant this state.
+    pub special_shield_until: u64,
     pub hit_until: u64,
     immune_until: u64,
     locked_until: u64,
@@ -769,8 +773,12 @@ impl ItemState {
             if item == Item::SuperShield || item.siren() {
                 actions.push(Action::Boost(i, d.use_ms + d.life("siren")));
             }
+            if matches!(item, Item::Devil | Item::NewDevil) {
+                self.launch_devil(field, i, item, d);
+                continue;
+            }
             let targets: Vec<_> = match item {
-                _ if item.curse() => field
+                Item::SlotLock => field
                     .iter()
                     .enumerate()
                     .filter(|(_, p)| car.opponent(p))
@@ -886,6 +894,12 @@ impl ItemState {
         if now < c.start {
             return;
         }
+        if matches!(item, Item::Devil | Item::NewDevil) {
+            if c.phase == "pre" && now >= c.end {
+                self.resolve_devil(bank, field, item, c, actions);
+            }
+            return;
+        }
         if !c.hit {
             if !c.launched {
                 self.signal_at(item, "use", i, j, c.start, Some(c.id));
@@ -946,9 +960,7 @@ impl ItemState {
                 c.end = now;
                 return;
             }
-            if matches!(item, Item::Devil | Item::NewDevil) {
-                self.phase(c, "pre", d.life("pre"));
-            } else if item == Item::SirenShield {
+            if item == Item::SirenShield {
                 self.phase(c, "siren", d.life("siren"));
             } else if item == Item::Thunderbolt {
                 self.phase(c, "warn", d.life("warn"));
@@ -1142,8 +1154,6 @@ impl ItemState {
                 } else {
                     "empIgnore"
                 }
-            } else if matches!(item, Item::Devil | Item::NewDevil) && resist {
-                "escape"
             } else if d.life("special") > 0 && (immune || resist || d.life("guard") == 0) {
                 "special"
             } else {

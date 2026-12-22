@@ -1,0 +1,268 @@
+//! World-space item highlights. Rebuild from the accepted snapshot, including
+//! all remote racers. Neither the camera nor the local display clock owns a cast.
+use openkart_race_engine::{BevyRenderer, RuntimeError};
+use openkart_rules::item_presentation::projectile::devil_color;
+use openkart_rules::race_items::{Item, ItemView};
+
+fn devil(name: &str, now: u32, at: u32) -> Option<u32> {
+    let rgb = match name {
+        "devil" => 0xaa00aa,
+        "newDevil" => 0x00a2ff,
+        // Palette only. The independent Drmad item is outside the draw pool.
+        "drmad" => 0xf8017a,
+        _ => return None,
+    };
+    Some((devil_color(now.into(), at.into()) & 0xff00_0000) | rgb)
+}
+
+fn bomb_cycle(mut t: u32) -> (u32, u32) {
+    let mut period = 500;
+    while t > period {
+        if period == 100 {
+            // Keep the right endpoint on exact multiples, even on late join.
+            t = (t - 1) % period + 1;
+            break;
+        }
+        t -= period;
+        period = (period - 80).max(100);
+    }
+    (period, t)
+}
+
+fn bomb(elapsed: u32) -> u32 {
+    if elapsed == 0 {
+        return 0xffaa_aa00;
+    }
+    let (period, t) = bomb_cycle(elapsed);
+    let q = 256 * t.min(period - t) / (period / 2) & 255;
+    (128 + q / 2) << 24 | (74 * q / 256) << 16 | (110 + 100 * q / 256) << 8 | 255
+}
+
+// The live rows are the references. Removing a cast reveals any surviving
+// one without needing to replay Enter/Leave events after a rewind or reconnect.
+fn color(view: &ItemView, slot: usize) -> Option<u32> {
+    view.active
+        .iter()
+        .filter_map(|row| {
+            if !(row.at..row.until).contains(&view.now) {
+                return None;
+            }
+            let center = match (row.item, row.phase.as_str()) {
+                (item, "hit") if row.target == slot => devil(item.name(), view.now, row.at)?,
+                (Item::TimeBomb, "use") if row.owner == slot => bomb(view.now.wrapping_sub(row.at)),
+                _ => return None,
+            };
+            Some(((row.at, row.cast), center))
+        })
+        .max_by_key(|(key, _)| *key)
+        .map(|(_, center)| center)
+}
+
+#[derive(Default)]
+pub(super) struct Outlines {
+    pending: Vec<(u32, u32)>,
+    applied: Vec<u32>,
+}
+
+impl Outlines {
+    pub(super) fn stage(
+        &mut self,
+        view: &ItemView,
+        actors: impl Iterator<Item = (usize, u32)>,
+        projected: Option<&[crate::RolloutFrame]>,
+    ) {
+        self.pending.clear();
+        // Projection and mounted actors are focus-first. A finished camera
+        // driver must not turn off an opponent who is still racing.
+        for (index, (slot, actor)) in actors.enumerate() {
+            if projected
+                .and_then(|frames| frames.get(index))
+                .is_some_and(|f| f.finish_ms.is_some())
+            {
+                continue;
+            }
+            if let Some(center) = color(view, slot) {
+                self.pending.push((actor, center));
+            }
+        }
+    }
+
+    fn publish<E>(
+        &mut self,
+        clear: bool,
+        mut write: impl FnMut(u32, Option<u32>) -> Result<(), E>,
+    ) -> Result<(), E> {
+        if clear {
+            self.pending.clear();
+        }
+        for &actor in &self.applied {
+            if !self.pending.iter().any(|&(next, _)| next == actor) {
+                write(actor, None)?;
+            }
+        }
+        self.applied.clear();
+        for &(actor, center) in &self.pending {
+            write(actor, Some(center))?;
+            self.applied.push(actor);
+        }
+        Ok(())
+    }
+
+    pub(super) fn apply(
+        &mut self,
+        renderer: &mut BevyRenderer,
+        view: u32,
+        clear: bool,
+    ) -> Result<(), RuntimeError> {
+        self.publish(clear, |actor, center| {
+            renderer.map_driver_outline(view, actor, center)
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use openkart_rules::race_items::Visible;
+
+    fn row(item: Item, phase: &str, at: u32, until: u32) -> Visible {
+        Visible {
+            cast: at.into(),
+            item,
+            phase: phase.into(),
+            owner: 2,
+            target: 1,
+            at,
+            until,
+            flight: None,
+            ground: None,
+            from: [0.; 3],
+        }
+    }
+
+    #[test]
+    fn time_bomb_use_strict_cycle_and_midpoint_wrap() {
+        let mut view = ItemView {
+            active: vec![row(Item::TimeBomb, "use", 0, 3000)],
+            ..Default::default()
+        };
+        for (now, period, t, argb) in [
+            (0, 500, 0, 0xffaa_aa00),
+            (249, 500, 249, 0xff49_d1ff),
+            (250, 500, 250, 0x8000_6eff),
+            (251, 500, 251, 0xff49_d1ff),
+            (500, 500, 500, 0x8000_6eff),
+            (501, 420, 1, 0x8000_6eff),
+            (920, 420, 420, 0x8000_6eff),
+            (921, 340, 1, 0x8000_6eff),
+            (1260, 340, 340, 0x8000_6eff),
+            (1520, 260, 260, 0x8000_6eff),
+            (1700, 180, 180, 0x8000_6eff),
+            (1701, 100, 1, 0x8201_6fff),
+            (2999, 100, 99, 0x8201_6fff),
+        ] {
+            view.now = now;
+            assert_eq!(bomb_cycle(now), (period, t));
+            assert_eq!(color(&view, 2), Some(argb));
+            assert_eq!(color(&view, 1), None);
+        }
+        view.now = 3000;
+        assert_eq!(bomb_cycle(view.now), (100, 100));
+        for phase in ["set", "hit"] {
+            view.active.push(row(Item::TimeBomb, phase, 3000, 4000));
+            assert_eq!(color(&view, 2), None);
+        }
+    }
+
+    #[test]
+    fn receiver_only_and_live_references_across_skips() {
+        assert_eq!(devil("drmad", 1000, 1000), Some(0x54f8017a));
+        assert_eq!(Item::parse("drmad"), None);
+        for (item, rgb, end) in [
+            (Item::Devil, 0xaa00aa, 4000),
+            (Item::NewDevil, 0x00a2ff, 6000),
+        ] {
+            let mut view = ItemView {
+                active: vec![
+                    row(item, "use", 0, 500),
+                    row(item, "pre", 0, 1000),
+                    row(item, "hit", 1000, end),
+                ],
+                ..Default::default()
+            };
+            for (now, a) in [
+                (0, None),
+                (500, None),
+                (1000, Some(84u32)),
+                (1500, Some(250)),
+                (1513, Some(255)),
+                (2024, Some(84)),
+                (end, None),
+            ] {
+                view.now = now;
+                assert_eq!(color(&view, 1), a.map(|a| a << 24 | rgb));
+                assert_eq!(color(&view, 2), None);
+            }
+            view.now = 4000;
+            assert_eq!(
+                color(&view, 1),
+                (item == Item::NewDevil).then_some(0x6d00a2ff)
+            );
+            view.active.push(row(item, "hit", 2000, end + 1000));
+            view.now = 2100;
+            let latest = color(&view, 1);
+            view.active.reverse();
+            assert_eq!(latest, Some(117 << 24 | rgb));
+            assert_eq!(color(&view, 1), latest);
+            view.now = end;
+            assert!(color(&view, 1).is_some());
+            view.now = end + 1000;
+            assert_eq!(color(&view, 1), None);
+        }
+    }
+
+    #[test]
+    fn finished_focus_keeps_the_live_peer_on_late_join() {
+        let mut outlines = Outlines::default();
+        let view = ItemView {
+            now: 1000,
+            active: vec![
+                row(Item::Devil, "hit", 1000, 4000),
+                row(Item::TimeBomb, "use", 0, 3000),
+            ],
+            ..Default::default()
+        };
+        let frames = [
+            crate::RolloutFrame {
+                finish_ms: Some(999.),
+                ..Default::default()
+            },
+            Default::default(),
+        ];
+        outlines.stage(&view, [(2, 5), (1, 9)].into_iter(), Some(&frames));
+        assert_eq!(outlines.pending, [(9, 0x54aa00aa)]);
+    }
+
+    #[test]
+    fn rebind_and_reset_clear_the_previous_actor() {
+        let mut outlines = Outlines::default();
+        let view = ItemView {
+            now: 1000,
+            active: vec![row(Item::Devil, "hit", 1000, 4000)],
+            ..Default::default()
+        };
+        let mut writes = vec![];
+        for (actor, clear) in [(9, false), (5, false), (5, true)] {
+            outlines.stage(&view, [(1, actor), (2, 1)].into_iter(), None);
+            outlines
+                .publish(clear, |id, argb| {
+                    writes.push((id, argb));
+                    Ok::<_, ()>(())
+                })
+                .unwrap();
+        }
+        let purple = Some(0x54aa00aa);
+        assert_eq!(writes, [(9, purple), (9, None), (5, purple), (5, None)]);
+        assert!(outlines.pending.is_empty() && outlines.applied.is_empty());
+    }
+}

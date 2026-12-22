@@ -364,7 +364,7 @@ fn typed_rules_are_order_independent_and_survive_rematch() -> Result<(), String>
         assert_eq!(a.manifest().requires_baselines(), teams);
         let mut fake = a.manifest().clone();
         fake.seeds.push(("items-v1".into(), 1));
-        fake.simulation.push_str("+items-v3-decoy");
+        fake.simulation.push_str("+items-v4-decoy");
         assert_eq!(fake.requires_baselines(), teams);
         a.enable_car_contact()?;
         assert!(a.manifest().requires_baselines() && !a.manifest().items);
@@ -376,7 +376,7 @@ fn typed_rules_are_order_independent_and_survive_rematch() -> Result<(), String>
         let mut expected = a.manifest().clone();
         assert_eq!(expected.seeds, [("items-v1".into(), 0)]);
         assert!(expected.simulation.starts_with(&format!(
-            "{}{}+car-contact-v2+items-v3-",
+            "{}{}+car-contact-v2+items-v4-",
             env!("CARGO_PKG_VERSION"),
             if teams { "+teams-v1-12" } else { "" }
         )));

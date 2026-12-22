@@ -190,6 +190,18 @@ impl BevyRenderer {
             .presentation_command(node as usize, profile)
             .map_err(world_scene::error)
     }
+    /// Transient outline layer on the mounted kart and its riders.
+    pub fn map_driver_outline(
+        &mut self,
+        view: u32,
+        actor: u32,
+        center: Option<u32>,
+    ) -> Result<(), RuntimeError> {
+        world_scene::actor_mut(&mut *self.main_world()?, view, actor as usize)?
+            .presentation
+            .driver_outline(center);
+        Ok(())
+    }
     pub fn map_outline_settings(
         &mut self,
         view: u32,

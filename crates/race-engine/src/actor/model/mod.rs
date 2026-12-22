@@ -320,7 +320,7 @@ pub struct Actor {
     race_pets: Vec<RacePetBinding>,
     flying_follower: Option<FlyingFollower>,
     edges: Vec<Edge>,
-    presentation: crate::presentation_state::PresentationTree,
+    pub(crate) presentation: crate::presentation_state::PresentationTree,
     pub matrices: Vec<[f64; 16]>,
     pub visible: Vec<bool>,
     pub draws: Vec<usize>,
@@ -1085,11 +1085,18 @@ impl Actor {
         Ok(())
     }
     pub fn configure_flying_follower(&mut self, rig: usize) -> Result<(), &'static str> {
-        let node = self.characters.get(rig).and_then(|rig| rig.pet_root).ok_or("Flying Pet rig root")?;
+        let node = self
+            .characters
+            .get(rig)
+            .and_then(|rig| rig.pet_root)
+            .ok_or("Flying Pet rig root")?;
         if self.flying_follower.is_some() || self.nodes[node].parent < 0 {
             return Err("Flying Pet requires one attached follower");
         }
-        self.flying_follower = Some(FlyingFollower { node, ..Default::default() });
+        self.flying_follower = Some(FlyingFollower {
+            node,
+            ..Default::default()
+        });
         Ok(())
     }
 
@@ -1162,7 +1169,9 @@ impl Actor {
     }
 
     fn prepare_flying_follower(&mut self, time: u32) -> Result<(), &'static str> {
-        let Some(follower) = &mut self.flying_follower else { return Ok(()) };
+        let Some(follower) = &mut self.flying_follower else {
+            return Ok(());
+        };
         let mut node = follower.node;
         if let (Some(_), Some(second)) = (&follower.effects, follower.second) {
             self.nodes[node].enabled = follower.race.fired.is_none();
@@ -1179,12 +1188,17 @@ impl Actor {
             self.matrices[i] = if n.parent < 0 {
                 n.local
             } else if n.client {
-                math::wide(math::mul(math::affine(self.matrices[n.parent as usize]), math::affine(n.local)))
+                math::wide(math::mul(
+                    math::affine(self.matrices[n.parent as usize]),
+                    math::affine(n.local),
+                ))
             } else {
                 core::matrix_multiply(self.matrices[n.parent as usize], n.local)
             };
         }
-        let pose = follower.motion.step(self.matrices[parent], time, false)
+        let pose = follower
+            .motion
+            .step(self.matrices[parent], time, false)
             .map_err(|_| "Invalid resident flying-pet frame")?;
         self.nodes[node].local[12..15].copy_from_slice(&pose.local);
         if let Some(fx) = &follower.effects {
@@ -1963,7 +1977,11 @@ impl Actor {
                         .is_some_and(|pet| pet.node == node || pet.second == Some(node))
                     {
                         52.
-                    } else if self.race_pets.iter().any(|pet| pet.ground == index || pet.head == index) {
+                    } else if self
+                        .race_pets
+                        .iter()
+                        .any(|pet| pet.ground == index || pet.head == index)
+                    {
                         21.
                     } else {
                         continue;
@@ -2101,9 +2119,15 @@ pub(crate) mod actor_component_tests {
         actor.bind_flying_pet_launch(2, 4, 800);
         let mut sample = |generation, countdown_step, time, x| {
             actor.nodes[0].local[12] = x;
-            actor.update_flying_pet(openkart_resources::parameters::RacePetClock {
-                generation, phase: 1, countdown_step, countdown_start_ms: Some(100),
-            }, time);
+            actor.update_flying_pet(
+                openkart_resources::parameters::RacePetClock {
+                    generation,
+                    phase: 1,
+                    countdown_step,
+                    countdown_start_ms: Some(100),
+                },
+                time,
+            );
             actor.prepare_flying_follower(time).unwrap();
             assert_eq!(actor.nodes[1].local[12..15], FLYING_PET_START);
             if actor.nodes[3].enabled {

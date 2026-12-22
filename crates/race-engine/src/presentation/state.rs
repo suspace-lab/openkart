@@ -83,11 +83,15 @@ pub struct PresentationTree {
     parents: Vec<i32>,
     states: Vec<NodePresentation>,
     local_overrides: usize,
+    driver_nodes: Vec<bool>,
+    driver_outline: Option<OutlineOverride>,
 }
 impl PresentationTree {
     pub fn new(parents: Vec<i32>) -> Self {
         Self {
             local_overrides: 0,
+            driver_nodes: Vec::new(),
+            driver_outline: None,
             states: vec![NodePresentation::default(); parents.len() + 1],
             parents,
         }
@@ -106,7 +110,37 @@ impl PresentationTree {
         *slot = state;
         Ok(())
     }
-    pub fn resolve(&self, mut node: usize) -> NodePresentation {
+    // Resolve membership once at mount. A nested pet has its own scope.
+    pub(crate) fn bind_driver(&mut self, roots: &[(usize, bool)]) {
+        self.driver_nodes.clear();
+        // Actor admission enforces parent-before-child order.
+        for (node, &parent) in self.parents.iter().enumerate() {
+            let enabled = roots.iter().find(|(root, _)| *root == node).map_or_else(
+                || parent >= 0 && self.driver_nodes[parent as usize],
+                |&(_, enabled)| enabled,
+            );
+            self.driver_nodes.push(enabled);
+        }
+    }
+    pub(crate) fn driver_outline(&mut self, center: Option<u32>) {
+        self.driver_outline = center.map(|center| OutlineOverride {
+            selector: 1,
+            center,
+            outer: Some(center & 0x00ff_ffff),
+        });
+    }
+    pub fn resolve(&self, node: usize) -> NodePresentation {
+        let mut state = self.base(node);
+        if self.driver_outline.is_some()
+            && self.driver_nodes.get(node) == Some(&true)
+            && state.outline_visible
+            && !state.ghost
+        {
+            state.outline = self.driver_outline;
+        }
+        state
+    }
+    fn base(&self, mut node: usize) -> NodePresentation {
         // Identity ancestors leave the initial state unchanged. The external
         // root still applies, including its original f32 alpha rounding.
         if self.local_overrides == 0 && node <= self.parents.len() {
@@ -144,6 +178,36 @@ impl Default for OutlineSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn transient_driver_outline_preserves_authored_state_and_masks() {
+        // Kart, rider, pet and a hidden part, plus an independent attachment.
+        let mut tree = PresentationTree::new(vec![-1, 0, 1, 0, -1, 0]);
+        tree.bind_driver(&[(0, true), (1, true), (2, false), (4, true)]);
+        tree.set(
+            0,
+            &[0., 0xff000000u32 as f64, -1., 1., 0., 0.5, 0.25, 1., 0., 1.],
+        )
+        .unwrap();
+        tree.set(3, &[-1., 0., -1., 0., 0., 1.]).unwrap();
+        tree.set(5, &[-1., 0., -1., 1., 1., 1.]).unwrap();
+        let before: Vec<_> = (0..6).map(|i| tree.resolve(i)).collect();
+        tree.driver_outline(Some(0x54aa00aa));
+        for i in [0, 1, 4] {
+            let mut expected = before[i];
+            expected.outline = Some(OutlineOverride {
+                selector: 1,
+                center: 0x54aa00aa,
+                outer: Some(0xaa00aa),
+            });
+            assert_eq!(tree.resolve(i), expected);
+        }
+        for i in [2, 3, 5] {
+            assert_eq!(tree.resolve(i), before[i]);
+        }
+        tree.driver_outline(None);
+        assert_eq!((0..6).map(|i| tree.resolve(i)).collect::<Vec<_>>(), before);
+    }
+
     #[test]
     fn root_only_resolution_survives_local_edits_and_rejections() {
         let mut tree = PresentationTree::new(vec![-1, 0, 1]);
