@@ -1894,3 +1894,40 @@ fn rocket_kart_resistance_gets_its_own_roll_after_the_pet_misses() -> Result<(),
     }
     Ok(())
 }
+
+#[test]
+fn active_shield_is_spent_even_on_a_kart_with_contact_resistance() -> Result<(), String> {
+    for (item, key) in [
+        (Item::Rocket, "rocket"),
+        (Item::CokeRocket, "rocket"),
+        (Item::CokeRocketWorldCup, "rocket"),
+        (Item::WaterFly, "waterfly"),
+        (Item::WaterBomb, "onlyWaterBomb"),
+    ] {
+        let mut rules = test_rules(item);
+        rules.karts[0] = 1;
+        rules
+            .bonuses
+            .entry(1)
+            .or_default()
+            .chance
+            .insert(key.into(), 100);
+        let mut cars = field();
+        cars[2].active = false;
+        cars[1].pressed = true;
+        let mut game = ItemState::new(3, 0, 42);
+        game.cars[1].slot = Some(item);
+        game.tick(&rules, &cars, 0, 0, 0, fixed_destination)?;
+        cars[1].pressed = false;
+        game.cars[0].shield_until = 200;
+        let before = game.rng;
+        game.tick(&rules, &cars, 1504, 94, 0, fixed_destination)?;
+        assert_eq!(game.events[0].outcome, Outcome::Blocked);
+        assert_eq!(game.cars[0].shield_until, 0, "{item:?}");
+        assert_eq!(
+            game.rng == before,
+            matches!(item, Item::WaterBomb | Item::WaterFly)
+        );
+    }
+    Ok(())
+}

@@ -1437,28 +1437,34 @@ impl ItemState {
         // Existing protection handles the contact first. Do not spend a
         // balloon, grant a hit reward or touch other targets on a pet block.
         let gear = bank.gear[c.target];
-        let pet = match item {
-            Item::Rocket | Item::CokeRocket | Item::CokeRocketWorldCup => gear.pet_rocket,
-            Item::WaterBomb => gear.pet_water_bomb,
-            Item::WaterFly => gear.pet_water_fly,
+        let defense = match item {
+            Item::Rocket | Item::CokeRocket | Item::CokeRocketWorldCup => {
+                Some((gear.pet_rocket, item))
+            }
+            // The area stays live. The recipient gets a separate shield contact.
+            Item::WaterBomb => Some((gear.pet_water_bomb, Item::Shield)),
+            Item::WaterFly => Some((gear.pet_water_fly, item)),
             _ => None,
         };
-        if target.active
-            && !protected
-            && pet.is_some_and(|chance| roll(&mut self.rng, 100) < chance)
-        {
-            self.emit(&field[c.owner], target, item, Outcome::Blocked, Some(c.id));
-            let guard = if item == Item::WaterBomb {
-                // The area stays live. The recipient gets a separate shield contact.
-                Item::Shield
+        let kart_resists =
+            |rng: &mut u32| bonus.is_some_and(|b| b.resists(&c.name, roll(rng, 100)));
+        let resist = if let Some((chance, guard)) = defense {
+            // Water attacks skip both draws behind a shield. Rockets still
+            // roll, but neither defense can undo a shield contact.
+            if protected && matches!(item, Item::WaterBomb | Item::WaterFly) {
+                false
+            } else if target.active && chance.is_some_and(|p| roll(&mut self.rng, 100) < p) {
+                if !protected {
+                    self.emit(&field[c.owner], target, item, Outcome::Blocked, Some(c.id));
+                    let life = bank.defs.get(guard.name()).map_or(0, |d| d.life("guard"));
+                    self.phase(c, "guard", life.max(500));
+                    return true;
+                }
+                false
             } else {
-                item
-            };
-            let life = bank.defs.get(guard.name()).map_or(0, |d| d.life("guard"));
-            self.phase(c, "guard", life.max(500));
-            return true;
-        }
-        let resist = if item.siren() {
+                kart_resists(&mut self.rng) && !protected
+            }
+        } else if item.siren() {
             // Existing protection bypasses the kart roll and isn't consumed.
             !protected && bank.mode != ItemMode::DeathMatchTeam && kart != 0 && {
                 let chance = roll(&mut self.rng, 100);
@@ -1482,7 +1488,7 @@ impl ItemState {
             }
             false
         } else {
-            bonus.is_some_and(|b| b.resists(&c.name, roll(&mut self.rng, 100)))
+            kart_resists(&mut self.rng)
         };
         if item == Item::ForceZone
             && bonus.is_some_and(|b| b.applies("eatForceZone", roll(&mut self.rng, 100)))
