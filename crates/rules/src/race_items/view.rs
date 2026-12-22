@@ -25,7 +25,7 @@ impl PhaseEvent {
             }
             "set" => self.anchor.is_some(),
             "hit" | "small" => true,
-            "use" => matches!(self.item, Item::Ufo | Item::Magnet),
+            "use" => matches!(self.item, Some(Item::Ufo | Item::Magnet)),
             _ => false,
         };
         now.saturating_sub(self.time) <= if retained { 6000 } else { 500 }
@@ -119,8 +119,15 @@ impl ItemView {
                 c.owner < count
                     && c.target < count
                     && c.time <= self.now
+                    && (c.item.is_some()
+                        || (c.phase == "eaten"
+                            && c.owner == c.target
+                            && c.cast.is_none()
+                            && c.anchor.is_none()))
                     && c.cloud_ms.is_none_or(|ms| {
-                        c.phase == "cloudScreen" && c.item == Item::Cloud2 && ms <= cloud::SCREEN_MS
+                        c.phase == "cloudScreen"
+                            && c.item == Some(Item::Cloud2)
+                            && ms <= cloud::SCREEN_MS
                     })
                     && c.phase.len() <= 32
                     && c.anchor.is_none_or(|p| p.into_iter().all(f64::is_finite))

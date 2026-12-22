@@ -1532,3 +1532,34 @@ fn pack_reward_sources_reference_existing_coin_placements() -> Result<(), String
     }
     Ok(())
 }
+
+#[test]
+fn full_winner_does_not_pass_box_to_another_car_in_range() -> Result<(), String> {
+    let mut rules = test_rules(Item::Shield);
+    rules.cubes.push([0.; 3]);
+    rules.cube_ms = 2000;
+    rules.draws = Draws::list(&[Item::Shield.name().into()]);
+    let mut cars = field();
+    cars[0] = racer(0, 0.5);
+    cars[1].parameters = crate::host::session::ItemParameters::new(1., 2400., 3600.)?;
+    let mut game = ItemState::new(3, 1, 42);
+    game.cars[1].slot = Some(Item::Mine);
+    let rng = game.rng;
+    game.tick(&rules, &cars, 0, 0, 0, fixed_destination)?;
+    assert_eq!(game.ready, [125]);
+    assert_eq!(game.rng, rng);
+    assert_eq!(game.cars[1].slot, Some(Item::Mine));
+    assert!(game.cars[0].slot.is_none());
+    assert!(game.events.is_empty());
+    let view = game.presentation();
+    assert_eq!(view.cues.len(), 1);
+    let cue = &view.cues[0];
+    assert_eq!(
+        (cue.owner, cue.phase.as_str(), cue.item),
+        (1, "eaten", None)
+    );
+    cars[1].active = false;
+    game.tick(&rules, &cars, 2000, 125, 0, fixed_destination)?;
+    assert_eq!(game.cars[0].slot, Some(Item::Shield));
+    Ok(())
+}

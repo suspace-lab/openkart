@@ -48,7 +48,7 @@ impl ItemView {
                 && e.time <= self.now
                 && self.now - e.time < e.cloud_ms.unwrap_or(SCREEN_MS)
         })?;
-        Some((cue.item.cloud_profile()?, cue.time))
+        Some((cue.item?.cloud_profile()?, cue.time))
     }
 }
 

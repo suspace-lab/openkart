@@ -400,3 +400,104 @@ fn m4c_impact_after_finish_and_contact_order() -> Result<(), String> {
     );
     Ok(())
 }
+
+#[test]
+#[ignore = "P3563"]
+fn full_contact_hides_cube_until_follower_can_collect() -> Result<(), String> {
+    use crate::story::items::RaceItems;
+    let mut p = load("village_R01")?;
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    let mut client = crate::assets::Client::open_with_region(data.as_ref(), crate::Region::Cn)?;
+    let start = point(&mut p, 2)?;
+    let mut stage = start;
+    stage[0] -= 10.;
+    let mut pos = start;
+    pos[0] += 10.;
+    let boxes = [stage, stage, pos];
+    for teams in [false, true] {
+        let mut r = roster(2);
+        if teams {
+            r = r.with_teams(vec![1, 2])?;
+        }
+        let mut w = p.world_session(r, POLICY, None)?;
+        w.enable_items(938, boxes.to_vec())?;
+        for _ in 0..210 {
+            w.advance(&[])?;
+        }
+        for _ in 210..212 {
+            w.grid.contact_fixture(0, stage, [0.; 3])?;
+            w.advance(&[])?;
+        }
+        let before = w.checkpoint()?;
+        let full = w.items().unwrap();
+        assert_eq!(full.cars[0].names().count(), 2);
+        let inventory = full.cars.clone();
+        let rng = full.rng;
+        let mut history = vec![];
+        for focus in 0..2 {
+            w.restore(&before)?;
+            let mut media =
+                RaceItems::field(&mut client, "village_R01", "dragonSaberX", 2, &boxes, teams)?
+                    .media;
+            media.focus = focus;
+            let initial = w.items().unwrap().presentation();
+            media.accept_view(initial.clone(), initial.now);
+            media.cues.clear();
+            for t in 212..=337 {
+                match t {
+                    212 => w.grid.contact_fixture(0, pos, [0.; 3])?,
+                    213 => {
+                        w.grid.contact_fixture(0, start, [0.; 3])?;
+                        w.grid.contact_fixture(1, pos, [0.; 3])?;
+                    }
+                    270 if focus == 1 => {
+                        // Resume after the short sound cue has expired.
+                        let mid = w.checkpoint()?;
+                        w.advance(&[])?;
+                        w.restore(&mid)?;
+                    }
+                    336 | 337 => w.grid.contact_fixture(1, pos, [0.; 3])?,
+                    _ => (),
+                }
+                w.advance(&[])?;
+                let state = w.items().unwrap();
+                let view = state.presentation();
+                if focus == 0 {
+                    history.push(view.clone());
+                } else {
+                    assert_eq!(view, history[t - 212]);
+                }
+                if t < 337 {
+                    assert_eq!(state.cars, inventory);
+                    assert_eq!(state.rng, rng);
+                    assert!(state.events.is_empty());
+                    assert_eq!(state.ready[2], 337);
+                } else {
+                    assert_eq!(state.events.len(), 1);
+                    assert_eq!(state.events[0].owner, 1);
+                    assert_eq!(state.events[0].outcome, Outcome::Pickup(2));
+                    assert_eq!(state.cars[1].slot, Some(state.events[0].item));
+                }
+                if t == 212 {
+                    assert!(view.validate(2, 213, boxes.len()));
+                    let mut bad = view.clone();
+                    let cue = bad.cues.last_mut().unwrap();
+                    assert_eq!(cue.item, None);
+                    cue.phase = "hit".into();
+                    assert!(!bad.validate(2, 213, boxes.len()));
+                    media.accept_view(view.clone(), view.now);
+                    media.accept_view(view.clone(), view.now);
+                    assert!(media.placement("cube", 2, view.now).is_none());
+                    assert!(media.placement("eaten", 2, view.now).is_some());
+                    assert_eq!(media.cues.len(), usize::from(focus == 0));
+                } else if t == 270 {
+                    media.cues.clear();
+                    media.accept_view(view.clone(), view.now);
+                    assert!(media.cues.is_empty());
+                    assert!(media.placement("cube", 2, view.now).is_none());
+                }
+            }
+        }
+    }
+    Ok(())
+}

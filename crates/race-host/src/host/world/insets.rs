@@ -30,7 +30,7 @@ impl Shot {
 fn cut(view: &ItemView, focus: usize, e: &PhaseEvent) -> Option<(usize, Shot)> {
     use Item::*;
     let victim = e.target;
-    if e.item == Ufo && e.phase == "use" {
+    if e.item == Some(Ufo) && e.phase == "use" {
         let slot = if victim == e.owner {
             view.active
                 .iter()
@@ -48,7 +48,7 @@ fn cut(view: &ItemView, focus: usize, e: &PhaseEvent) -> Option<(usize, Shot)> {
     // The visual choice is stable across network re-delivery and independent
     // of the item solver's random stream.
     let seed = e.serial.wrapping_mul(0x9e37_79b9_7f4a_7c15);
-    let shot = match (e.item, e.phase.as_str()) {
+    let shot = match (e.item?, e.phase.as_str()) {
         (Magnet, "use") => Shot {
             slot: focus,
             lens: InsetShot::Magnet,
@@ -511,7 +511,7 @@ mod tests {
             cloud_ms: None,
             anchor: None,
             serial,
-            item,
+            item: Some(item),
             owner,
             target,
             phase: phase.into(),

@@ -555,7 +555,8 @@ pub struct PhaseEvent {
     pub time: u32,
     pub owner: usize,
     pub target: usize,
-    pub item: Item,
+    /// A box consumed at capacity has no prize.
+    pub item: Option<Item>,
     pub phase: String,
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -729,7 +730,7 @@ impl ItemState {
     }
     fn signal_at(
         &mut self,
-        item: Item,
+        item: impl Into<Option<Item>>,
         phase: &str,
         owner: usize,
         target: usize,
@@ -748,7 +749,7 @@ impl ItemState {
             cast,
             owner,
             target,
-            item,
+            item: item.into(),
             phase: phase.into(),
         });
     }
@@ -815,24 +816,30 @@ impl ItemState {
             let winner = field
                 .iter()
                 .enumerate()
-                .filter(|(i, p)| {
-                    !picked[*i] && p.active && self.cars[*i].count() < p.parameters.capacity
-                })
+                .filter(|(i, p)| !picked[*i] && p.active)
                 .map(|(i, p)| (i, diff(p.pos, *b)))
                 .filter(|(_, d)| *d <= bank.radius.powi(2))
                 .min_by(|(i, a), (k, b)| a.total_cmp(b).then(field[*i].slot.cmp(&field[*k].slot)));
             if let Some((i, _)) = winner {
-                let (name, chance) = bank.draws.choose(&mut self.rng, field, &field[i]);
-                let selected = bank
-                    .bonuses
-                    .get(&bank.karts[i])
-                    .map_or_else(|| name.to_owned(), |b| b.convert(name, chance));
-                let item = Item::parse(&selected).ok_or("Unknown drawn item")?;
+                // Contact consumes the box even when the winner cannot store
+                // a prize. Only actual grants draw randomness and emit Pickup.
+                let car = &field[i];
+                let prize = if self.cars[i].count() < car.parameters.capacity {
+                    let (name, chance) = bank.draws.choose(&mut self.rng, field, car);
+                    let selected = bank
+                        .bonuses
+                        .get(&bank.karts[i])
+                        .map_or_else(|| name.to_owned(), |b| b.convert(name, chance));
+                    let item = Item::parse(&selected).ok_or("Unknown drawn item")?;
+                    self.cars[i].add(item, car.parameters.capacity);
+                    self.emit(car, car, item, Outcome::Pickup(j as u32), None);
+                    Some(item)
+                } else {
+                    None
+                };
                 picked[i] = true;
-                self.cars[i].add(item, field[i].parameters.capacity);
                 self.ready[j] = step + steps(bank.cube_ms);
-                self.emit(&field[i], &field[i], item, Outcome::Pickup(j as u32), None);
-                self.signal(item, "eaten", i, i);
+                self.signal_at(prize, "eaten", i, i, now, None);
             }
         }
         for (i, car) in field.iter().enumerate() {
@@ -1182,7 +1189,9 @@ impl ItemState {
                 for (slot, car) in field.iter().enumerate() {
                     if cloud.crosses(slot, car, c.from)
                         && !self.history.events.iter().any(|cue| {
-                            cue.item == item && cue.target == slot && cue.phase == "cloudScreen"
+                            cue.item == Some(item)
+                                && cue.target == slot
+                                && cue.phase == "cloudScreen"
                         })
                     {
                         self.signal_at(item, "cloudScreen", i, slot, now, Some(c.id));

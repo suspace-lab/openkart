@@ -446,6 +446,7 @@ impl ItemMedia {
                 }
                 continue;
             }
+            let Some(item) = c.item else { continue };
             // Deduplicate roles inside one launch, never two different shots
             // received together after a skipped display frame.
             let mut launch = Vec::new();
@@ -456,7 +457,7 @@ impl ItemMedia {
                 } else {
                     &mut self.cues
                 },
-                c.item.name(),
+                item.name(),
                 &c.phase,
                 owner,
                 target,
