@@ -15,6 +15,12 @@ pub(super) struct StaticRace {
 }
 
 impl PreparedRace {
+    /// Verified leaf pins and compiled identity frozen at selection time.
+    pub fn content_identity(&self) -> Option<(&[openkart_content::Dependency], RaceIdentity)> {
+        let race = self.0.content()?;
+        Some((&race.inputs.package_pins, race.identity))
+    }
+
     pub fn load_content(
         root: &Path,
         track: &str,
@@ -30,6 +36,12 @@ impl PreparedRace {
 }
 
 impl Race {
+    /// Verified leaf pins and compiled identity frozen at selection time.
+    pub fn content_identity(&self) -> Option<(&[openkart_content::Dependency], RaceIdentity)> {
+        let race = self.content()?;
+        Some((&race.inputs.package_pins, race.identity))
+    }
+
     pub fn load_content(
         root: &Path,
         track: &str,

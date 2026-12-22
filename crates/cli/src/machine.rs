@@ -37,6 +37,14 @@ pub struct Transport {
 
 #[derive(Debug, Subcommand)]
 pub enum Machine {
+    /// Validate offline content without player configuration.
+    #[command(after_help=include_str!("../help/machine.zh-CN.md"))]
+    Content {
+        #[command(flatten)]
+        transport: Transport,
+        #[command(subcommand)]
+        command: ContentCommand,
+    },
     /// Discover implemented commands offline.
     #[command(after_help=include_str!("../help/machine.zh-CN.md"))]
     Schema {
@@ -58,6 +66,13 @@ pub enum Machine {
         command: Api,
     },
 }
+#[derive(Debug, Subcommand)]
+pub enum ContentCommand {
+    /// Check every loose file and exact leaf dependency.
+    #[command(after_help=include_str!("../help/machine.zh-CN.md"))]
+    Validate { dir: PathBuf },
+}
+
 #[derive(Debug, Subcommand)]
 pub enum Api {
     /// Render individual assets.
@@ -284,7 +299,7 @@ impl Failure {
 
 fn leaves(cmd: &clap::Command, path: &str, output: &mut Vec<Value>) {
     if !cmd.has_subcommands() {
-        let protocol = path == "schema" || path.starts_with("api.");
+        let protocol = matches!(path, "schema" | "content.validate") || path.starts_with("api.");
         let mut entry =
             json!({"path":path,"protocol":if protocol {"openkart.cli/1"}else{"legacy"}});
         if path == "session" {
@@ -551,6 +566,31 @@ fn schema(name: Option<&str>) -> Result<Value, Failure> {
     Ok(result)
 }
 
+fn validate_content(dir: &std::path::Path) -> Result<(), Failure> {
+    if dir == std::path::Path::new("-") {
+        return Err(Failure::new(
+            2,
+            "usage",
+            "Expected a loose directory",
+            Some("dir"),
+        ));
+    }
+    let result = openkart_content::LooseSource::open(dir)
+        .and_then(|s| s.discover())
+        .and_then(|c| c.validate())
+        .map_err(|e| {
+            let mut failure = Failure::new(e.exit_code(), e.code, e.message, None);
+            failure.field = (!e.field.is_empty()).then_some(e.field);
+            failure
+        })?;
+    writeln!(
+        io::stdout().lock(),
+        "{}",
+        serde_json::to_string(&result.report).unwrap()
+    )
+    .map_err(|_| Failure::new(6, "io_error", "Cannot write stdout", None))
+}
+
 fn emit(value: Value) -> Result<(), Failure> {
     writeln!(io::stdout().lock(), "{value}").map_err(|_| {
         let mut error = Failure::new(6, "io_error", "Cannot write stdout", None);
@@ -560,6 +600,10 @@ fn emit(value: Value) -> Result<(), Failure> {
 }
 pub(super) fn execute(command: Machine) -> Result<(), Failure> {
     let result = match command {
+        Machine::Content {
+            command: ContentCommand::Validate { dir },
+            ..
+        } => return validate_content(&dir),
         Machine::Schema {
             command, protocol, ..
         } => {
@@ -602,7 +646,7 @@ fn protocol_path(argv: &[OsString]) -> Option<String> {
     }
     let dotted = path.join(".");
     match dotted.as_str() {
-        "schema" | "api" => Some(dotted),
+        "schema" | "api" | "content" | "content.validate" => Some(dotted),
         "run"
             if argv
                 .iter()
@@ -630,7 +674,7 @@ pub fn run_cli() -> ExitCode {
         .count();
     if matches!(
         argv.get(1 + prefix).and_then(|s| s.to_str()),
-        Some("api" | "schema")
+        Some("api" | "schema" | "content")
     ) {
         argv[1..=1 + prefix].rotate_right(1);
     }

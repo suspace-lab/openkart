@@ -320,17 +320,17 @@ fn paths_markers_and_capture() {
     }
 }
 #[test]
-fn dependencies_are_gated() {
+fn dependencies_require_exact_leaf_mounts() {
     let dep = |id: &str| json!({"id":id,"version":"1.0.0","sha256":DIGEST});
     for (deps, code) in [
-        (vec![dep("example.ring")], "unsupported_feature"),
+        (vec![dep("example.ring")], "dependency_mismatch"),
         (vec![dep("example.leaf"); 2], "duplicate_id"),
         (
             (0..17).map(|i| dep(&format!("example.p{i}"))).collect(),
             "limit",
         ),
-        (vec![dep("example.leaf")], "unsupported_feature"),
-        (vec![], "invalid_document"),
+        (vec![dep("example.leaf")], "dependency_mismatch"),
+        (vec![], "dependency_mismatch"),
     ] {
         let t = Tree::new();
         t.edit(PACKAGE, |v| v["dependencies"] = json!(deps));
@@ -494,7 +494,7 @@ fn nested_names_and_qualified_order() {
         v["id"] = json!("example.extra");
         v["dependencies"] = json!([]);
     });
-    t.fails("unsupported_feature");
+    t.fails("missing_asset");
 }
 
 #[test]
@@ -571,4 +571,45 @@ fn compiled_course_and_vehicle_oracle() {
         .prepare(None, None, None, None)
         .unwrap();
     assert!(margin.course.grid(vehicle, &[0]).is_err());
+}
+
+#[test]
+fn sixteen_leaves_do_not_override_root_or_each_other() {
+    let t = Tree::new();
+    let mut pins = Vec::new();
+    for i in 0..16 {
+        let id = format!("example.leaf{i:02}");
+        let dir = t.file(&format!("deps/{id}"));
+        for path in [PACKAGE, RIDER, MODEL] {
+            fs::create_dir_all(dir.join(path).parent().unwrap()).unwrap();
+            fs::copy(t.file(path), dir.join(path)).unwrap();
+        }
+        t.edit(&format!("deps/{id}/{PACKAGE}"), |v| {
+            v["id"] = json!(id);
+            v["tracks"] = json!([]);
+            v["karts"] = json!([]);
+        });
+        let leaf = Collection::open(&dir).unwrap().validate().unwrap();
+        pins.push(json!({"id":id,"version":"1.0.0","sha256":leaf.report.package_sha256}));
+    }
+    t.edit(PACKAGE, |v| v["dependencies"] = json!(pins));
+    let c = t.discover().unwrap();
+    assert_eq!(c.validate().unwrap().report.characters, 17);
+    let err = c.catalog().select(None, None, Some("pilot")).unwrap_err();
+    assert_eq!(err.code, "duplicate_id");
+    assert!(err
+        .message
+        .contains("example.leaf00/pilot, example.leaf01/pilot"));
+    assert_eq!(
+        c.prepare(None, None, None, None).unwrap().ids[2],
+        "example.leaf00/pilot"
+    );
+    assert_eq!(
+        c.prepare(None, None, Some("example.ring/pilot"), None)
+            .unwrap()
+            .ids[2],
+        "example.ring/pilot"
+    );
+    fs::remove_file(t.file("deps/example.leaf00/characters/pilot/character.json")).unwrap();
+    t.fails("missing_asset");
 }

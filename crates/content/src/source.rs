@@ -234,6 +234,20 @@ impl LooseSource {
         Ok(dir.unwrap())
     }
     pub(crate) fn read(&self, path: &str, max: u64) -> Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        self.copy(path, max, &mut bytes)?;
+        Ok(bytes)
+    }
+    pub(crate) fn hash(&self, path: &str) -> Result<FileRow> {
+        use sha2::{Digest, Sha256};
+        let mut h = Sha256::new();
+        let length = self.copy(path, 256 * MIB, &mut h)?;
+        Ok(FileRow {
+            length,
+            sha256: h.finalize().into(),
+        })
+    }
+    fn copy(&self, path: &str, max: u64, out: &mut impl std::io::Write) -> Result<u64> {
         document::path(path)?;
         let expected = self
             .files
@@ -250,18 +264,15 @@ impl LooseSource {
             .map_err(|e| e.at(path))
         };
         verify(&file)?;
-        let mut bytes = Vec::new();
-        (&file)
-            .take(expected.len + 1)
-            .read_to_end(&mut bytes)
+        let length = std::io::copy(&mut (&file).take(expected.len + 1), out)
             .map_err(|_| err("io_error", "Cannot read asset").at(path))?;
         verify(&file)?;
         verify(&self.file(path)?)?;
         check(
-            bytes.len() as u64 == expected.len,
+            length == expected.len,
             "stale_revision",
             "File length changed",
         )?;
-        Ok(bytes)
+        Ok(length)
     }
 }

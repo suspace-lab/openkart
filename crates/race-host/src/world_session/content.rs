@@ -520,3 +520,32 @@ fn content_physics_reaches_driver() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[test]
+fn content_leaf_pins_and_identity() {
+    let (tmp, src) = fixture();
+    assert!(Command::new("python3")
+        .arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tools/content-test-leaves.py"
+        ))
+        .arg(&src)
+        .status()
+        .unwrap()
+        .success());
+    let packed = tmp.path().join("packed");
+    pack(&src, &packed).unwrap();
+    let loose = load(&src);
+    let release = load(&packed);
+    let direct = crate::Race::load_content(
+        &packed,
+        "example.ring/ring",
+        "example.vehicle/box",
+        "example.rider/pilot",
+        None,
+    )
+    .unwrap();
+    assert_eq!(loose.content_identity().unwrap().0.len(), 2);
+    assert_eq!(loose.content_identity(), release.content_identity());
+    assert_eq!(direct.content_identity(), release.content_identity());
+}

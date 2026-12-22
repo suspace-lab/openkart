@@ -40,6 +40,7 @@ impl Validation {
 }
 #[derive(Debug, PartialEq, Eq)]
 pub struct Catalog {
+    pub(crate) root: String,
     pub tracks: BTreeMap<String, Track>,
     pub karts: BTreeMap<String, Kart>,
     pub characters: BTreeMap<String, Character>,
@@ -52,6 +53,7 @@ pub struct Collection {
 }
 #[derive(Debug, PartialEq, Eq)]
 pub struct Selection<'a> {
+    pub ids: [&'a str; 3],
     pub track: &'a Track,
     pub kart: &'a Kart,
     pub character: &'a Character,
@@ -106,27 +108,46 @@ impl Catalog {
             items: &'a BTreeMap<String, T>,
             id: Option<&str>,
             kind: &str,
-        ) -> Result<&'a T> {
-            items
-                .iter()
-                .find(|(k, _)| {
-                    id.is_none_or(|x| {
-                        x == k.as_str() || k.split_once('/').is_some_and(|(_, short)| short == x)
-                    })
+        ) -> Result<(&'a str, &'a T)> {
+            let mut matches = items.iter().filter(|(k, _)| {
+                id.is_none_or(|x| {
+                    x == k.as_str() || k.split_once('/').is_some_and(|(_, short)| short == x)
                 })
-                .map(|(_, v)| v)
-                .ok_or_else(|| {
-                    err(
-                        "missing_asset",
-                        format!("Unknown or absent {kind} {}", id.unwrap_or("")),
+            });
+            let (key, value) = matches.next().ok_or_else(|| {
+                err("missing_asset", format!("Unknown or absent {kind}")).at(&format!("--{kind}"))
+            })?;
+            if id.is_some() {
+                let choices = std::iter::once(key.as_str())
+                    .chain(matches.map(|(k, _)| k.as_str()))
+                    .collect::<Vec<_>>();
+                if choices.len() > 1 {
+                    return Err(err(
+                        "duplicate_id",
+                        format!("Ambiguous {kind}, choose {}", choices.join(", ")),
                     )
-                })
+                    .at(&format!("--{kind}")));
+                }
+            }
+            Ok((key, value))
         }
+        let (t, track) = pick(&self.tracks, track, "track")?;
+        let (k, kart) = pick(&self.karts, kart, "kart")?;
+        let (c, character) = pick(&self.characters, character, "character")?;
         Ok(Selection {
-            track: pick(&self.tracks, track, "track")?,
-            kart: pick(&self.karts, kart, "kart")?,
-            character: pick(&self.characters, character, "character")?,
+            ids: [t, k, c],
+            track,
+            kart,
+            character,
         })
+    }
+    pub(crate) fn prefix(&self, key: &str) -> String {
+        let owner = key.split_once('/').unwrap().0;
+        if owner == self.root {
+            String::new()
+        } else {
+            format!("deps/{owner}/")
+        }
     }
 }
 struct Reader<'a> {
@@ -186,6 +207,13 @@ enum Source {
     Packed(Box<PackedSource>),
 }
 impl Source {
+    fn paths(&self) -> Box<dyn Iterator<Item = &String> + '_> {
+        match self {
+            Self::Loose(s) => Box::new(s.paths()),
+            Self::Packed(s) => Box::new(s.index.files.iter().map(|r| &r.path)),
+        }
+    }
+
     fn read(&self, path: &str, max: u64) -> Result<Vec<u8>> {
         match self {
             Self::Loose(s) => s.read(path, max),
@@ -198,72 +226,102 @@ impl Source {
             files: Inventory::new(),
         };
         let p: Package = r.doc("meta/package.json", "package")?;
-        check(
-            !(p.tracks.is_empty() && p.karts.is_empty() && p.characters.is_empty()),
-            DOC,
-            "Empty package",
-        )
-        .map_err(|e| e.at("meta/package.json"))?;
-        check(
-            p.dependencies.is_empty(),
-            "unsupported_feature",
-            "Dependencies require C4",
-        )
-        .map_err(|e| e.at("meta/package.json#/dependencies"))?;
+        let mut packages = BTreeMap::new();
+        for (i, dep) in p.dependencies.iter().enumerate() {
+            let prefix = format!("deps/{}/", dep.id);
+            let path = format!("{prefix}meta/package.json");
+            check(dep.id != p.id, "dependency_mismatch", "Self dependency")
+                .map_err(|e| e.at(&format!("meta/package.json#/dependencies/{i}/id")))?;
+            let leaf: Package = r.doc(&path, "package")?;
+            for (ok, field) in [
+                (leaf.id == dep.id, "id"),
+                (leaf.version == dep.version, "version"),
+                (leaf.dependencies.is_empty(), "dependencies"),
+            ] {
+                check(
+                    ok,
+                    "dependency_mismatch",
+                    "Expected exact leaf ID, version and no nested dependencies",
+                )
+                .map_err(|e| e.at(&format!("{path}#/{field}")))?;
+            }
+            packages.insert(prefix, leaf);
+        }
+        for path in self.paths().filter(|s| s.starts_with("deps/")) {
+            let owner = path.split('/').nth(1).unwrap();
+            check(
+                packages.contains_key(&format!("deps/{owner}/"))
+                    && !path.starts_with(&format!("deps/{owner}/deps/")),
+                "dependency_mismatch",
+                "Undeclared or nested mount",
+            )
+            .map_err(|e| e.at(path))?;
+        }
         let mut catalog = Catalog {
+            root: p.id.clone(),
             tracks: BTreeMap::new(),
             karts: BTreeMap::new(),
             characters: BTreeMap::new(),
         };
-        macro_rules! load {
-            ($ids:ident,$role:literal,$ty:ty,$refs:expr) => {
-                let mut ids = p.$ids.iter().collect::<Vec<_>>();
-                ids.sort();
-                for id in ids {
-                    let dir = format!("{}/{id}", stringify!($ids));
-                    let path = format!("{dir}/{}.json", $role);
-                    let x: $ty = r.doc(&path, $role)?;
-                    check(&x.id == id, DOC, "Descriptor ID mismatch")
-                        .map_err(|e| e.at(&format!("{path}#/id")))?;
-                    let refs = ($refs)(&x).map_err(|e| e.at(&path))?;
-                    for name in refs.into_iter().flatten() {
-                        document::path(&format!("{dir}/{name}")).map_err(|e| e.at(&path))?
+        for (prefix, p) in
+            std::iter::once(("", &p)).chain(packages.iter().map(|(k, v)| (k.as_str(), v)))
+        {
+            check(
+                !(p.tracks.is_empty() && p.karts.is_empty() && p.characters.is_empty()),
+                DOC,
+                "Empty package",
+            )
+            .map_err(|e| e.at(&format!("{prefix}meta/package.json")))?;
+            macro_rules! load {
+                ($ids:ident,$role:literal,$ty:ty,$refs:expr) => {
+                    let mut ids = p.$ids.iter().collect::<Vec<_>>();
+                    ids.sort();
+                    for id in ids {
+                        let dir = format!("{prefix}{}/{id}", stringify!($ids));
+                        let path = format!("{dir}/{}.json", $role);
+                        let x: $ty = r.doc(&path, $role)?;
+                        check(&x.id == id, DOC, "Descriptor ID mismatch")
+                            .map_err(|e| e.at(&format!("{path}#/id")))?;
+                        let refs = ($refs)(&x).map_err(|e| e.at(&path))?;
+                        for name in refs.into_iter().flatten() {
+                            document::path(&format!("{dir}/{name}")).map_err(|e| e.at(&path))?
+                        }
+                        catalog.$ids.insert(format!("{}/{id}", p.id), x);
                     }
-                    catalog.$ids.insert(format!("{}/{id}", p.id), x);
-                }
-            };
+                };
+            }
+            load!(characters, "character", Character, |x: &Character| {
+                Ok::<_, Error>([Some(x.model.clone())])
+            });
+            load!(karts, "kart", Kart, |x: &Kart| {
+                check(
+                    x.physics != x.attachments,
+                    DOC,
+                    "Shared physics and attachments path",
+                )?;
+                Ok::<_, Error>([
+                    Some(x.model.clone()),
+                    Some(x.physics.clone()),
+                    Some(x.attachments.clone()),
+                    x.engine_sound.clone(),
+                ])
+            });
+            load!(tracks, "track", Track, |x: &Track| {
+                check(
+                    x.scene != x.collision,
+                    DOC,
+                    "Shared collision and scene path",
+                )?;
+                Ok::<_, Error>([
+                    Some(x.scene.clone()),
+                    Some(x.collision.clone()),
+                    Some(x.route.clone()),
+                    x.preview.clone(),
+                    x.minimap.clone(),
+                    x.music.clone(),
+                ])
+            });
         }
-        load!(characters, "character", Character, |x: &Character| {
-            Ok::<_, Error>([Some(x.model.clone())])
-        });
-        load!(karts, "kart", Kart, |x: &Kart| {
-            check(
-                x.physics != x.attachments,
-                DOC,
-                "Shared physics and attachments path",
-            )?;
-            Ok::<_, Error>([
-                Some(x.model.clone()),
-                Some(x.physics.clone()),
-                Some(x.attachments.clone()),
-                x.engine_sound.clone(),
-            ])
-        });
-        load!(tracks, "track", Track, |x: &Track| {
-            check(
-                x.scene != x.collision,
-                DOC,
-                "Shared collision and scene path",
-            )?;
-            Ok::<_, Error>([
-                Some(x.scene.clone()),
-                Some(x.collision.clone()),
-                Some(x.route.clone()),
-                x.preview.clone(),
-                x.minimap.clone(),
-                x.music.clone(),
-            ])
-        });
         let descriptors = r.files;
         Ok(Collection {
             source: self,
@@ -294,12 +352,20 @@ impl Collection {
             source: &self.source,
             files: self.descriptors.clone(),
         };
-        for c in self.catalog.characters.values() {
-            r.model(&format!("characters/{}/{}", c.id, c.model), false)?;
+        for (key, c) in &self.catalog.characters {
+            r.model(
+                &format!(
+                    "{}characters/{}/{}",
+                    self.catalog.prefix(key),
+                    c.id,
+                    c.model
+                ),
+                false,
+            )?;
         }
-        for k in self.catalog.karts.values() {
-            let dir = format!("karts/{}", k.id);
-            r.vehicle(k)?;
+        for (key, k) in &self.catalog.karts {
+            let dir = format!("{}karts/{}", self.catalog.prefix(key), k.id);
+            r.vehicle(&dir, k)?;
             let attachments = format!("{dir}/{}", k.attachments);
             let a: Attachments = r.doc(&attachments, "attachments")?;
             check(
@@ -325,9 +391,9 @@ impl Collection {
             r.model(&format!("{dir}/{}", k.model), false)?;
             r.optional(&dir, &k.engine_sound, "engineSound")?;
         }
-        for t in self.catalog.tracks.values() {
-            let dir = format!("tracks/{}", t.id);
-            r.course(t, t.laps.into())?;
+        for (key, t) in &self.catalog.tracks {
+            let dir = format!("{}tracks/{}", self.catalog.prefix(key), t.id);
+            r.course(&dir, t, t.laps.into())?;
             r.model(&format!("{dir}/{}", t.scene), false)?;
             r.optional(&dir, &t.preview, "preview")?;
             r.optional(&dir, &t.minimap, "minimap")?;
@@ -343,15 +409,8 @@ impl Collection {
             Source::Packed(s) => s.verify_plan(&self.catalog, &r.files)?,
         };
         self.unchanged()?;
-        let mut h = Sha256::new();
-        h.update(b"openkart.package/1\0");
-        h.update((r.files.len() as u32).to_le_bytes());
-        for (path, row) in &r.files {
-            h.update((path.len() as u32).to_le_bytes());
-            h.update(path);
-            h.update(row.length.to_le_bytes());
-            h.update(row.sha256);
-        }
+        self.verify_dependencies(Some(&r.files))?;
+        let digest = package_digest(&r.files, "");
         Ok(Validation {
             report: Report {
                 schema: "openkart.content-report/1",
@@ -362,7 +421,7 @@ impl Collection {
                 },
                 id: self.package.id.clone(),
                 version: self.package.version.clone(),
-                package_sha256: format!("{:x}", h.finalize()),
+                package_sha256: digest,
                 manifest_sha256,
                 files: r.files.len(),
                 packlets,
@@ -375,7 +434,26 @@ impl Collection {
     }
 }
 
+fn package_digest(files: &Inventory, prefix: &str) -> String {
+    let rows = files.iter().filter_map(|(name, row)| {
+        name.strip_prefix(prefix)
+            .filter(|p| !p.starts_with("deps/"))
+            .map(|path| (path, row))
+    });
+    let mut h = Sha256::new();
+    h.update(b"openkart.package/1\0");
+    h.update((rows.clone().count() as u32).to_le_bytes());
+    for (path, row) in rows {
+        h.update((path.len() as u32).to_le_bytes());
+        h.update(path);
+        h.update(row.length.to_le_bytes());
+        h.update(row.sha256);
+    }
+    format!("{:x}", h.finalize())
+}
+
 pub struct RaceInputs {
+    pub package_pins: Vec<Dependency>,
     pub ids: [String; 3],
     pub laps: u32,
     pub course: CourseData,
@@ -383,12 +461,11 @@ pub struct RaceInputs {
 }
 
 impl Reader<'_> {
-    fn vehicle(&mut self, k: &Kart) -> Result<VehicleData> {
-        let path = format!("karts/{}/{}", k.id, k.physics);
+    fn vehicle(&mut self, dir: &str, k: &Kart) -> Result<VehicleData> {
+        let path = format!("{dir}/{}", k.physics);
         VehicleData::standard(self.doc(&path, "physics")?).map_err(|e| e.at(&path))
     }
-    fn course(&mut self, t: &Track, laps: u32) -> Result<CourseData> {
-        let dir = format!("tracks/{}", t.id);
+    fn course(&mut self, dir: &str, t: &Track, laps: u32) -> Result<CourseData> {
         let faces = self.model(&format!("{dir}/{}", t.collision), true)?;
         let path = format!("{dir}/{}", t.route);
         course::compile(self.doc(&path, "route")?, faces, laps).map_err(|e| e.at(&path))
@@ -403,6 +480,40 @@ impl Collection {
         } else {
             disk.discover()
         }
+    }
+    // Discovery only reads descriptors. A race also pins all leaf files,
+    // using the authenticated logical index for packed sources.
+    fn verify_dependencies(&self, validated: Option<&Inventory>) -> Result<()> {
+        if self.package.dependencies.is_empty() {
+            return Ok(());
+        }
+        let mut inventory = Inventory::new();
+        let files = if let Some(files) = validated {
+            files
+        } else {
+            match &self.source {
+                Source::Loose(s) => {
+                    for path in s.paths().filter(|p| p.starts_with("deps/")) {
+                        inventory.insert(path.clone(), s.hash(path)?);
+                    }
+                }
+                Source::Packed(s) => {
+                    for row in s.index.files.iter().filter(|r| r.path.starts_with("deps/")) {
+                        inventory.insert(row.path.clone(), row.file_row()?);
+                    }
+                }
+            }
+            &inventory
+        };
+        for (i, dep) in self.package.dependencies.iter().enumerate() {
+            check(
+                package_digest(files, &format!("deps/{}/", dep.id)) == dep.sha256,
+                "dependency_mismatch",
+                "Dependency SHA-256 mismatch",
+            )
+            .map_err(|e| e.at(&format!("meta/package.json#/dependencies/{i}/sha256")))?;
+        }
+        Ok(())
     }
     /// Freeze selected simulation inputs only. Presentation and inventory
     /// validation remain independent consumers of this collection.
@@ -420,12 +531,20 @@ impl Collection {
             source: &self.source,
             files: self.descriptors.clone(),
         };
-        let vehicle = r.vehicle(s.kart)?;
-        let course = r.course(s.track, laps)?;
+        self.verify_dependencies(None)?;
+        let vehicle = r.vehicle(
+            &format!("{}karts/{}", self.catalog.prefix(s.ids[1]), s.kart.id),
+            s.kart,
+        )?;
+        let course = r.course(
+            &format!("{}tracks/{}", self.catalog.prefix(s.ids[0]), s.track.id),
+            s.track,
+            laps,
+        )?;
         self.unchanged()?;
         Ok(RaceInputs {
-            ids: [&s.track.id, &s.kart.id, &s.character.id]
-                .map(|id| format!("{}/{id}", self.package.id)),
+            ids: s.ids.map(str::to_owned),
+            package_pins: self.package.dependencies.clone(),
             laps,
             course,
             vehicle,
