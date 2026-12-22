@@ -54,6 +54,7 @@ impl<'a> PhysicsRead<'a> {
             .ok_or("Native observation kart phase active")?;
         let io = step.io().ok_or("Native observation step phase active")?;
         Ok(PhysicsRead {
+            kart,
             step,
             numbers: &kart.values,
             flags: &kart.flags,
@@ -64,7 +65,14 @@ impl<'a> PhysicsRead<'a> {
     }
 }
 
+impl PhysicsRead<'_> {
+    pub fn drift_surface(&self) -> Option<crate::app_runtime::DriftSurface> {
+        let step = self.step.state.as_deref()?;
+        (!step.roads.is_empty()).then(|| crate::app_runtime::Drift::surface(self.kart, step))
+    }
+}
 pub struct PhysicsRead<'a> {
+    kart: &'a super::Kart,
     step: &'a StepColumns,
     numbers: &'a [f64; LEN],
     flags: &'a [u8; super::FLAG_LEN],

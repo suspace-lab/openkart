@@ -49,7 +49,10 @@ impl Fx {
     }
 
     pub(crate) fn booster_bindings(&self) -> impl Iterator<Item = (usize, usize, u32, bool)> + '_ {
-        self.timeline.boosters.iter().map(|b| (b.source, b.node, b.kind, b.head))
+        self.timeline
+            .boosters
+            .iter()
+            .map(|b| (b.source, b.node, b.kind, b.head))
     }
 
     fn parse_drift(
@@ -179,7 +182,14 @@ impl Fx {
         if instance.race_paused || instance.race_fx.is_none() {
             return Ok(());
         }
-        let sample = physics.timeline()?;
+        let projected = instance
+            .projection
+            .as_ref()
+            .map(|p| p.primary.projected_fx());
+        let sample = match projected {
+            Some((timeline, _)) => timeline,
+            None => physics.timeline()?,
+        };
         let SceneInstance {
             race_fx,
             actors,
@@ -216,7 +226,13 @@ impl Fx {
             sample.team,
             true,
         )?;
-        physics.advance(&mut fx.drift, time, *race_pose_revision, visible)?;
+        physics.advance_view(
+            &mut fx.drift,
+            time,
+            *race_pose_revision,
+            visible,
+            projected.map(|(_, pose)| pose),
+        )?;
         Self::publish_columns(&fx.drift, fx.meshes, columns.geometries, draws)
     }
     pub fn reset(&mut self) {
@@ -768,7 +784,20 @@ mod primary_port_suppression_tests {
 
         // 1. Drift mini-boost (state = 1 and state = 2): animation stays in f00, Port0 fires!
         for (time, state) in [(1000, 1), (1050, 2)] {
-            sync_actor_and_timeline(&mut world, actor_entity, &mut timeline, time, state, false);
+            let projected = crate::RolloutFrame {
+                booster_state: state,
+                ..Default::default()
+            }
+            .projected_fx()
+            .0;
+            sync_actor_and_timeline(
+                &mut world,
+                actor_entity,
+                &mut timeline,
+                time,
+                projected.state,
+                projected.team,
+            );
             let sources = &world.get::<SceneInstance>(model_entity).unwrap().sources;
             assert!(
                 sources[0].visible,

@@ -4,7 +4,9 @@ use super::HeadlessRaceHost;
 use crate::{race_lifecycle as life, race_protocol::InputFrame, RuntimeError};
 pub use life::orchestrator::RiderPose;
 pub use life::practice::RolloutCheckpoint;
-use openkart_simulation::app_runtime::physics::PhysicsRead;
+use openkart_simulation::app_runtime::{
+    physics::PhysicsRead, DriftPose, DriftSurface, DriftTimeline,
+};
 
 // Only the live actor and camera's variable physics columns. Chassis tuning
 // stays on the admitted vehicle. Overlaying this read-only sample lets every
@@ -58,6 +60,11 @@ impl KartMotion {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RolloutFrame {
+    /// Local presentation only. Never changes a replay or network payload.
+    #[serde(skip)]
+    pub pose_clock: Option<(u32, f64)>,
+    #[serde(skip)]
+    pub drift_surface: Option<DriftSurface>,
     pub position: [f64; 3],
     pub velocity: [f64; 3],
     pub right: [f64; 3],
@@ -157,6 +164,52 @@ impl HeadlessRaceHost {
 }
 
 impl RolloutFrame {
+    pub(crate) fn projected_fx(&self) -> (DriftTimeline, (DriftPose, DriftSurface)) {
+        let mut v = [0.; 512];
+        let mut flags = [0; 36];
+        if let Some(m) = self.motion {
+            m.apply(&mut v, &mut flags);
+        }
+        let state = self.booster_state;
+        let pose = DriftPose {
+            position: self.position,
+            right: self.right,
+            forward: self.forward,
+            up: self.up,
+            velocity: self.velocity,
+            drifting: self.drifting,
+        };
+        // Late observers have wheel compression but no obstacle or road material.
+        let surface = self.drift_surface.unwrap_or_else(|| DriftSurface {
+            blocked: std::array::from_fn(|i| {
+                !self.wheel_contact
+                    || (self.motion.is_some() && !(v[212 + i] > 0.3 && v[212 + i] < 1.))
+            }),
+            slip: false,
+            mode: if matches!(v[95] as u32, 2 | 3) { 2 } else { 0 },
+            normal: self.drifting
+                && self.wheel_contact
+                && self.speed_kmh > 50.
+                && self
+                    .velocity
+                    .iter()
+                    .zip(self.forward)
+                    .map(|(x, y)| x * y)
+                    .sum::<f64>()
+                    > 0.,
+            dual_team: false,
+        });
+        (
+            DriftTimeline {
+                state,
+                mode: v[426] as u32,
+                exceed: flags[6] != 0,
+                team: state == 4 || (state == 10 && surface.dual_team),
+            },
+            (pose, surface),
+        )
+    }
+
     pub fn valid_presentation(&self) -> bool {
         self.slot_count <= 3
             && [
@@ -211,6 +264,8 @@ impl RolloutFrame {
         slots[..count].copy_from_slice(&a[240..240 + count]);
         let (drifting, crashes) = physics.driving_events();
         Self {
+            pose_clock: None,
+            drift_surface: physics.drift_surface(),
             position: vector(0),
             velocity: vector(3),
             right: vector(9),
@@ -260,6 +315,36 @@ mod tests {
     fn projected_motion_is_optional_and_validated_before_display() {
         let frame = RolloutFrame::default();
         let mut legacy = serde_json::to_value(frame).unwrap();
+        let local = RolloutFrame {
+            pose_clock: Some((7, 112.)),
+            drift_surface: Some(DriftSurface {
+                blocked: [true, false],
+                slip: false,
+                mode: 0,
+                normal: true,
+                dual_team: true,
+            }),
+            ..frame
+        };
+        assert_eq!(serde_json::to_value(local).unwrap(), legacy);
+        let mut flags = [0; 36];
+        flags[6] = 1;
+        let mut v = [0.; 512];
+        v[426] = 3.;
+        let dual = RolloutFrame {
+            booster_state: 10,
+            motion: Some(KartMotion::capture(&v, &flags)),
+            ..local
+        };
+        assert_eq!(
+            dual.projected_fx().0,
+            DriftTimeline {
+                state: 10,
+                mode: 3,
+                exceed: true,
+                team: true
+            }
+        );
         for field in [
             "rider",
             "motion",

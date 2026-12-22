@@ -1157,7 +1157,7 @@ fn project_observation(v: &mut [f64; 512], flags: &mut [u8; 36], frame: &crate::
     v[240..243].copy_from_slice(&frame.slots);
 }
 
-pub(super) fn sample_actor(
+pub(crate) fn sample_actor(
     mut v: [f64; 512],
     mut flags: [u8; 36],
     f: &crate::RolloutFrame,

@@ -241,7 +241,7 @@ impl Display {
                 }
                 if let Some(f) = frames.last() {
                     if let Some(output) = &mut self.output {
-                        output.forecast(seat, *f);
+                        output.forecast(seat, driver.next, &frames);
                     } else {
                         println!("pose={}", serde_json::to_string(&(f.position, f.forward))?);
                     }

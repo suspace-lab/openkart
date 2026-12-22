@@ -143,6 +143,17 @@ impl DriftParams<'_, '_> {
         pose: u32,
         visible: bool,
     ) -> crate::app_runtime::Result<()> {
+        self.advance_view(drift, tick, pose, visible, None)
+    }
+
+    pub fn advance_view(
+        &mut self,
+        drift: &mut Drift,
+        tick: u32,
+        pose: u32,
+        visible: bool,
+        projected: Option<(DriftPose, DriftSurface)>,
+    ) -> crate::app_runtime::Result<()> {
         let step = self
             .steps
             .get(
@@ -156,6 +167,32 @@ impl DriftParams<'_, '_> {
             .state
             .as_deref()
             .ok_or("Native drift step phase active")?;
+        let mut road = self
+            .roads
+            .single_mut()
+            .map_err(|_| "Native drift road owner rejected")?;
+        let Self {
+            geometry, index, ..
+        } = self;
+        let ray = |origin, direction, walls| {
+            step.ray_with(
+                origin,
+                direction,
+                walls,
+                |origin, direction, walls| road.ray(origin, direction, walls),
+                |handle, origin, direction, walls, latest_tie| {
+                    let entity = index
+                        .as_deref()
+                        .and_then(|index| index.entity(handle))
+                        .ok_or(-21)?;
+                    let actor = geometry.get(entity).map_err(|_| -21)?;
+                    Ok(actor.ray(origin, direction, walls, latest_tie))
+                },
+            )
+        };
+        if let Some((frame, surface)) = projected {
+            return drift.advance_sample(tick, pose, visible, &frame, surface, ray);
+        }
         let kart = self
             .karts
             .get(
@@ -169,36 +206,7 @@ impl DriftParams<'_, '_> {
             .state
             .as_deref()
             .ok_or("Native drift kart phase active")?;
-        let mut road = self
-            .roads
-            .single_mut()
-            .map_err(|_| "Native drift road owner rejected")?;
-        let Self {
-            geometry, index, ..
-        } = self;
-        drift.advance_physics(
-            tick,
-            pose,
-            visible,
-            kart,
-            step,
-            |origin, direction, walls| {
-                step.ray_with(
-                    origin,
-                    direction,
-                    walls,
-                    |origin, direction, walls| road.ray(origin, direction, walls),
-                    |handle, origin, direction, walls, latest_tie| {
-                        let entity = index
-                            .as_deref()
-                            .and_then(|index| index.entity(handle))
-                            .ok_or(-21)?;
-                        let actor = geometry.get(entity).map_err(|_| -21)?;
-                        Ok(actor.ray(origin, direction, walls, latest_tie))
-                    },
-                )
-            },
-        )
+        drift.advance_physics(tick, pose, visible, kart, step, ray)
     }
 }
 // Deferred optimization (drift-query-batching): the direct context keeps static,
