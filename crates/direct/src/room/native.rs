@@ -30,7 +30,7 @@ pub(super) struct Output {
 pub(super) struct Connection {
     pub addr: SocketAddr,
     pub track: String,
-    pub data: String,
+    pub source: Source,
     pub file: PathBuf,
     pub pin: String,
     pub rules: Arc<Rules>,
@@ -41,7 +41,7 @@ impl Connection {
     pub fn load(
         addr: &str,
         track: &str,
-        data: &str,
+        source: Source,
         file: &Path,
         pin: &str,
         rules: Rules,
@@ -57,7 +57,7 @@ impl Connection {
         Ok(Self {
             addr: addr.parse()?,
             track: track.to_owned(),
-            data: data.to_owned(),
+            source,
             file: file.to_owned(),
             pin: pin.to_owned(),
             rules: Arc::new(rules),
@@ -115,16 +115,35 @@ impl NativeClient {
         pin: &str,
         rules: Rules,
     ) -> Result<Self, String> {
-        let connection = Connection::load(
-            addr,
-            track,
-            data.to_str().ok_or("non-UTF8 client path")?,
-            file,
-            pin,
-            rules,
-        )
-        .map_err(|e| e.to_string())?;
-        Ok(Self {
+        let connection = Connection::load(addr, track, Source::legacy(data), file, pin, rules)
+            .map_err(|e| e.to_string())?;
+        Ok(Self::from_connection(connection))
+    }
+
+    /// Use the qualified selectors resolved by the desktop. Only gameplay
+    /// identity must match when the network worker reopens the collection.
+    pub fn with_content(
+        addr: &str,
+        root: &Path,
+        race: &openkart_race_host::Race,
+        file: &Path,
+        pin: &str,
+    ) -> Result<Self, String> {
+        let ([track, kart, character], _) = race.check_content()?;
+        let (_, id) = race.content_identity().ok_or("missing content identity")?;
+        let source = Source::Content {
+            root: root.into(),
+            kart: kart.clone(),
+            character: character.clone(),
+            presentation: Some((id.resources, id.room_rules)),
+        };
+        let connection = Connection::load(addr, track, source, file, pin, Rules::default())
+            .map_err(|e| e.to_string())?;
+        Ok(Self::from_connection(connection))
+    }
+
+    fn from_connection(connection: Connection) -> Self {
+        Self {
             rules: connection.rules.clone(),
             manifest: Default::default(),
             seat: connection.invite.seat,
@@ -135,7 +154,7 @@ impl NativeClient {
             mask: 0,
             finished: false,
             worker: None,
-        })
+        }
     }
     pub fn seat(&self) -> u8 {
         self.seat

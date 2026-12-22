@@ -307,8 +307,16 @@ fn content_two_driver_settlement() -> Result<(), String> {
     let (tmp, src) = fixture();
     let out = tmp.path().join("packed");
     pack(&src, &out).unwrap();
-    let mut a = load(&src).authority(roster(2), POLICY, LIMITS)?;
-    let mut b = load(&out).authority(roster(2), POLICY, LIMITS)?;
+    pair_trace(&src, &out, |_| {})
+}
+
+pub(crate) fn pair_trace(
+    src: &Path,
+    out: &Path,
+    mut sample: impl FnMut(&authority::Authority),
+) -> Result<(), String> {
+    let mut a = load(src).authority(roster(2), POLICY, LIMITS)?;
+    let mut b = load(out).authority(roster(2), POLICY, LIMITS)?;
     let manifest = a.manifest().clone();
     assert_eq!(&manifest, b.manifest());
     for race in [&mut a, &mut b] {
@@ -352,6 +360,8 @@ fn content_two_driver_settlement() -> Result<(), String> {
         b.advance(RACE, tick + 1, &batch)?;
         assert_eq!(a.frames(), b.frames(), "tick {tick}");
         assert_eq!(a.events(), b.events());
+        assert!(a.contact_events().is_empty());
+        sample(&a);
         if tick == 0 {
             assert_eq!(a.frames()[0].position, [-4., 0., -57.]);
             assert_eq!(a.frames()[1].position, [-4., 0., -63.]);

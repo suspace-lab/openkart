@@ -36,6 +36,25 @@ target/debug/direct-client 127.0.0.1:4555 YOUR_TRACK "$OPENKART_TEST_P3563_DATA"
 
 也可用第二个原生窗口替代自动驾驶，换用 `2.json`。观战用 `watch.json`，镜头跟随第一辆车。联网复用原生按键，默认按 Ctrl、S 或右 Alt 施放道具。失焦时释放驾驶输入，房间继续计时。服务端按顺序发送首帧、每三步一次的全员画面、重连快照和终局。原生车手从开局接入时可接收其他车手的已采用输入，预测本车运动，重连后可用权威快照继续。只有服务端确定计时、排名和收据。标题栏显示跟随车手的队伍、所持道具和最终积分。原生画面传输量高于诊断快照，现有带宽、丢包和容量实测未覆盖所有原生窗口。
 
+## 自有内容包直连
+
+Unix 上各端使用同一版本程序，分别准备包含全部锁定依赖的散装目录或发布包。可按 [Suncoast 示例](../../tools/content-demo/README.md)生成以下双席资源。房间支持 2–8 名车手和一名观战者，人数不能超过赛道可用发车位。每次启动一个房间，按赛道原定圈数比赛，各席共用同一车型，关闭碰撞、组队和道具。不传 `--rules`、`--laps`、`--local-player` 或 `--headless`。
+
+按前文构建程序并保护邀请目录。先启动主机，再在其他终端通过可信渠道核对并设置 `PIN`。以下命令在同机运行，分别使用新的邀请目录和本地内容路径。
+
+```sh
+umask 077
+target/debug/direct-server --content target/suncoast --kart pebble --character mochi 127.0.0.1:4555 2 suncoast target/room
+# 车手窗口，换用 watch.json 即可观战
+target/debug/openkart run --content target/suncoast-release --track suncoast --kart pebble --character mochi --connect 127.0.0.1:4555 --invite target/room/1.json --pin "$PIN"
+# 第二个终端可用自动驾驶填位
+target/debug/direct-client --content target/suncoast --kart pebble --character mochi 127.0.0.1:4555 suncoast target/room/2.json "$PIN"
+# 结算后独立重演
+target/debug/direct-server --verify target/room/race.okr --content target/suncoast-release --kart pebble --character mochi
+```
+
+进房前会校验本地依赖和比赛摘要，缺包、发车位不同或车辆参数不符时保留原邀请。重连用最新的邀请文件重跑原命令。观战者跟随一号车。构建 `openkart-content-tools` 后，运行 `python3 crates/direct/tests/content_process.py` 可用合成环道验证双车和八车房间。
+
 ## 邀请、重连与恢复
 
 房间支持 2–8 个驾驶席，可混用自动驾驶和键盘客户端，等待加载 120 秒。每次认证后客户端会原子替换本地邀请文件，请保证目录可写。重连时直接重跑同一命令，旧副本失效。竞速阶段连续缺输入超过 250 步（约 4 秒）判 DNF，含重启和重新加载耗时。客户端同步写入并原子替换邀请后发送 Saved。仅在尚未收到 Saved、旧连接已关闭、轮换后 4 秒内且未 DNF 时，上一代可重领同一新凭证一次。该窗口仍需保密旧凭证，网络断开检测过慢或连续崩溃可能错过窗口。主机退出后所有邀请失效。

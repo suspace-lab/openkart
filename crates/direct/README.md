@@ -7,6 +7,14 @@ Use `openkart run --connect` to drive or watch in the native 3D window.
 `direct-client` command drives automatically by default, which lets you test
 a two-car room on one machine.
 
+## Content v1 rooms
+
+On Unix, host 2–8 drivers and one spectator using local loose or packed
+collections. See the [content room commands](../../docs/content-v1/interfaces.md#direct-rooms-and-recording).
+Use explicit track, kart and character IDs. The track supplies laps and
+starting slots. All seats share one kart with no contact, teams or items.
+The private invitations and server fingerprint below work the same way.
+
 ## Quick start
 
 Use the same build, track and locally installed P3563 data on every machine.

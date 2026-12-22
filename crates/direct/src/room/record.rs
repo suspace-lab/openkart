@@ -141,7 +141,7 @@ fn decode_record(bytes: &[u8]) -> Outcome<Recording> {
     Ok(record)
 }
 
-pub(super) fn verify(path: &str, data: &str) -> Outcome<()> {
+pub(super) fn verify(path: &str, source: Source) -> Outcome<()> {
     let file = std::fs::File::open(path)?;
     use std::io::Read;
     let mut bytes = vec![];
@@ -150,9 +150,19 @@ pub(super) fn verify(path: &str, data: &str) -> Outcome<()> {
         return Err("recording too large".into());
     }
     let r = decode_record(&bytes)?;
+    use openkart_race_host::match_rules::RuleSource;
+    match (&r.agreement.rules.source, &source) {
+        (RuleSource::ContentV1 { .. }, Source::Legacy(_)) => {
+            return Err("content recording requires --content DIR --kart ID --character ID".into());
+        }
+        (RuleSource::Legacy { .. }, Source::Content { .. }) => {
+            return Err("legacy recording requires a client Data directory".into());
+        }
+        _ => {}
+    }
     let race = RaceId(r.race);
     let count = u8::try_from(r.agreement.roster.len())?;
-    let (_, mut a) = prepare(&r.rules, data, &r.agreement.track, count, race)?;
+    let (_, mut a) = prepare(&r.rules, source, &r.agreement.track, count, race)?;
     let m = a.manifest().clone();
     r.agreement.check(&m)?;
     a.begin_loading(0)?;

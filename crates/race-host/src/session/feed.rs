@@ -95,7 +95,11 @@ impl Race {
         source: impl RaceFeed + 'static,
         peers: impl Iterator<Item = Result<crate::PreparedRace, String>>,
     ) -> Result<(), String> {
-        self.legacy()?;
+        if self.content().is_some()
+            && (count < 2 || source.item_teams() || source.item_boxes().is_some())
+        {
+            return Err("Content rooms require 2–8 slots without items or teams".into());
+        }
         if !(1..=8).contains(&count)
             || slot.is_some_and(|i| i >= count)
             || self.feed.is_some()
@@ -111,6 +115,7 @@ impl Race {
         }
         let mut visuals = Vec::new();
         for peer in peers {
+            self.legacy()?;
             let mut race = peer?.0;
             if race.ids[0] != self.ids[0] || visuals.len() >= count - 1 {
                 return Err("Invalid display peer".into());

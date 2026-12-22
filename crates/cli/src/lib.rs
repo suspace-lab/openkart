@@ -188,7 +188,7 @@ pub struct RunArgs {
         long, value_name = "HOST:PORT", requires_all = ["invite", "pin", "track"],
         conflicts_with_all = [
             "local_player", "story", "plan", "share", "headless", "screenshot",
-            "kart", "character", "profile", "race_equipment", "speed", "era", "laps",
+            "profile", "race_equipment", "speed", "era", "laps",
             "mode", "ghost", "record", "records", "records_dir", "region", "p872_stock",
             "rider_color", "skid_mark", "exhaust", "tail_light", "wrap", "color", "plate", "decal"
         ]
@@ -499,6 +499,19 @@ impl Cli {
     // Root shorthand has no defaults other than absence and false. Check before
     // dispatch, including when the library is called without the CLI binary.
     fn validate(&self) -> Result<(), &'static str> {
+        let run = match &self.command {
+            Some(Command::Run(args)) => args,
+            _ => &self.run,
+        };
+        if run.connect.is_some() {
+            if run.content.is_some() {
+                if run.kart.is_none() || run.character.is_none() || run.rules.is_some() {
+                    return Err("Content rooms require --kart and --character and exclude --rules");
+                }
+            } else if run.kart.is_some() || run.character.is_some() {
+                return Err("Use room rules to select a kart or character for --connect");
+            }
+        }
         if self.run.plan.is_some()
             || matches!(&self.command,Some(Command::Session{args,..}|Command::Check{args,..}) if args.plan.is_some())
         {
@@ -1671,14 +1684,7 @@ mod tests {
             "--pin",
             "abcd",
         ];
-        for option in [
-            "--rider-color",
-            "--color",
-            "--race-equipment",
-            "--kart",
-            "--character",
-            "--profile",
-        ] {
+        for option in ["--rider-color", "--color", "--race-equipment", "--profile"] {
             assert!(Cli::try_parse_from(
                 ["openkart", "run"]
                     .into_iter()
@@ -1687,6 +1693,41 @@ mod tests {
             )
             .is_err());
         }
+        for selectors in [
+            &["--kart", "box"][..],
+            &["--character", "pilot"],
+            &["--content", "root", "--kart", "box"],
+            &["--content", "root", "--character", "pilot"],
+            &[
+                "--content",
+                "root",
+                "--kart",
+                "box",
+                "--character",
+                "pilot",
+                "--rules",
+                "file",
+            ],
+        ] {
+            let args = ["openkart", "run"]
+                .into_iter()
+                .chain(invitation)
+                .chain(selectors.iter().copied());
+            assert!(Cli::try_parse_from(args).unwrap().validate().is_err());
+        }
+        let content = ["openkart", "run"].into_iter().chain(invitation).chain([
+            "--content",
+            "root",
+            "--kart",
+            "box",
+            "--character",
+            "pilot",
+        ]);
+        assert!(Cli::try_parse_from(content.clone())
+            .unwrap()
+            .validate()
+            .is_ok());
+        assert!(Cli::try_parse_from(content.chain(["--laps", "2"])).is_err());
         let preview = ["openkart", "session", "--preview-v1", "endpoint"];
         let share = ["openkart", "share", "make"];
         for options in [&invitation[..], &["--local-player"]] {

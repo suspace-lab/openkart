@@ -56,6 +56,29 @@ pub(super) fn launch(
     if local_player && !desktop {
         return Err("--local-player requires a desktop time trial".into());
     }
+    let connection = if let Some(addr) = args.connect.take() {
+        if !desktop
+            || local_player
+            || laps.is_some()
+            || args.rules.is_some()
+            || track.is_none()
+            || kart.is_none()
+            || character.is_none()
+            || args.screenshot.is_some()
+        {
+            return Err(
+                "Content rooms require explicit selectors, authored laps and one desktop window"
+                    .into(),
+            );
+        }
+        Some((
+            addr,
+            args.invite.take().ok_or("missing invitation")?,
+            args.pin.take().ok_or("missing server fingerprint")?,
+        ))
+    } else {
+        None
+    };
     let mut options = DesktopOptions::new(1280, 720);
     let mut screenshot = None;
     let vsync = !desktop || args.vsync.take() != Some(Vsync::Off);
@@ -105,6 +128,9 @@ pub(super) fn launch(
         let ([track, kart, character], laps) = race.check_content()?;
         println!("track={track} kart={kart} character={character} laps={laps} records=off");
         return Ok(None);
+    }
+    if let Some((addr, file, pin)) = connection {
+        room::attach_content(&mut race, root, &addr, &file, &pin)?;
     }
     if local_player {
         race.add_local_driver(openkart_runtime::ControlBindings::numeric_keypad())

@@ -13,7 +13,7 @@ use prediction::{Correction, Prediction};
 use std::{
     collections::VecDeque,
     io::Write,
-    path::Path,
+    path::{Path, PathBuf},
     thread::sleep,
     time::{Duration, Instant},
 };
@@ -126,11 +126,13 @@ impl Rules {
     }
 
     fn validate_grid(&self, count: u8) -> Result<(), String> {
-        if !(2..=8).contains(&count)
-            || self
-                .riders
-                .as_ref()
-                .is_some_and(|r| self.rider.is_some() || r.len() != usize::from(count))
+        if !(2..=8).contains(&count) {
+            return Err("Expected 2–8 driving seats".into());
+        }
+        if self
+            .riders
+            .as_ref()
+            .is_some_and(|r| self.rider.is_some() || r.len() != usize::from(count))
         {
             return Err("Expected one shared rider or one rider per grid slot".into());
         }
@@ -224,9 +226,52 @@ struct ItemRules {
 fn read_rules(path: &Path) -> Outcome<Rules> {
     Ok(serde_json::from_slice(&std::fs::read(path)?)?)
 }
+// The source is local only. Never serialize paths or trust selectors from a peer.
+#[derive(Clone)]
+enum Source {
+    Legacy(PathBuf),
+    Content {
+        root: PathBuf,
+        kart: String,
+        character: String,
+        // Bind the desktop snapshot to the worker before it consumes an invite.
+        presentation: Option<([u8; 32], [u8; 32])>,
+    },
+}
+
+impl Source {
+    fn legacy(path: impl Into<PathBuf>) -> Self {
+        Self::Legacy(path.into())
+    }
+
+    fn content(args: &[String]) -> Outcome<Self> {
+        let [flag, root, k, kart, c, character] = args else {
+            return Err("expected --content DIR --kart ID --character ID".into());
+        };
+        if flag != "--content"
+            || k != "--kart"
+            || c != "--character"
+            || [root, kart, character]
+                .iter()
+                .any(|v| v.is_empty() || v.starts_with("--"))
+        {
+            return Err("expected --content DIR --kart ID --character ID".into());
+        }
+        Ok(Self::Content {
+            root: root.into(),
+            kart: kart.clone(),
+            character: character.clone(),
+            presentation: None,
+        })
+    }
+}
+
 fn arguments() -> Outcome<(Rules, Vec<String>)> {
     let mut args = std::env::args().skip(1).collect::<Vec<_>>();
     let rules = if args.first().is_some_and(|s| s == "--rules") {
+        if args.iter().any(|arg| arg == "--content") {
+            return Err("--rules conflicts with --content".into());
+        }
         let rules = read_rules(Path::new(args.get(1).ok_or("missing rules path")?))?;
         args.drain(..2);
         rules
@@ -237,19 +282,46 @@ fn arguments() -> Outcome<(Rules, Vec<String>)> {
 }
 fn prepare(
     rules: &Rules,
-    data: &str,
+    source: Source,
     track: &str,
     count: u8,
     race: RaceId,
 ) -> Outcome<(PreparedRace, Authority)> {
     rules.validate_grid(count)?;
-    let mut p = rules.at(0).load_driver(data.as_ref(), track)?;
+    let data = match source {
+        Source::Content {
+            root,
+            kart,
+            character,
+            presentation,
+        } => {
+            if rules.contact
+                || rules.items.is_some()
+                || rules.teams.is_some()
+                || rules.rider.is_some()
+                || rules.riders.is_some()
+            {
+                return Err("content rooms require a shared kart and no additional rules".into());
+            }
+            let mut p = PreparedRace::load_content(&root, track, &kart, &character, None)?;
+            if let Some(expected) = presentation {
+                let (_, id) = p.content_identity().ok_or("missing content identity")?;
+                if expected != (id.resources, id.room_rules) {
+                    return Err("content changed since desktop preparation".into());
+                }
+            }
+            let a = configure_grid(&mut p, count, race, rules, std::iter::empty())?;
+            return Ok((p, a));
+        }
+        Source::Legacy(data) => data,
+    };
+    let mut p = rules.at(0).load_driver(&data, track)?;
     let a = configure_grid(
         &mut p,
         count,
         race,
         rules,
-        rules.other_drivers(data.as_ref(), track, 0),
+        rules.other_drivers(&data, track, 0),
     )?;
     Ok((p, a))
 }
@@ -396,10 +468,21 @@ fn baseline(
 
 pub fn server() -> Outcome<()> {
     let (rules, args) = arguments()?;
-    if let [flag, path, data] = args.as_slice() {
+    if let [flag, path, rest @ ..] = args.as_slice() {
         if flag == "--verify" {
-            return record::verify(path, data);
+            let source = match rest {
+                [data] if data != "--content" => Source::legacy(data),
+                _ => Source::content(rest)?,
+            };
+            return record::verify(path, source);
         }
+    }
+    if args.first().is_some_and(|s| s == "--content") {
+        let [selectors @ .., bind, n, track, dir] = args.as_slice() else {
+            return Err("expected content selectors and IP:PORT COUNT TRACK NEW_INVITE_DIR".into());
+        };
+        let source = Source::content(selectors)?;
+        return serve(&rules, bind, n.parse()?, track, source, dir, &|_| {}).map(drop);
     }
     if let [flag, path] = args.as_slice() {
         if flag == "--recover" && Path::new(path).is_file() {
@@ -411,14 +494,24 @@ pub fn server() -> Outcome<()> {
     }
     if args.is_empty() || args.len() % 5 != 0 {
         return Err(
-            "direct-server [--rules FILE] (IP:PORT COUNT TRACK DATA NEW_INVITE_DIR)...".into(),
+            "direct-server [--rules FILE] (IP:PORT COUNT TRACK DATA NEW_INVITE_DIR)... or \
+             direct-server --content DIR --kart ID --character ID IP:PORT COUNT TRACK NEW_INVITE_DIR".into(),
         );
     }
     run_rooms(args.chunks_exact(5), |args| {
         let [bind, n, track, data, dir] = args else {
             unreachable!()
         };
-        serve(&rules, bind, n.parse()?, track, data, dir, &|_| {}).map(drop)
+        serve(
+            &rules,
+            bind,
+            n.parse()?,
+            track,
+            Source::legacy(data),
+            dir,
+            &|_| {},
+        )
+        .map(drop)
     })
 }
 
@@ -471,12 +564,12 @@ fn serve(
     bind: &str,
     n: u8,
     track: &str,
-    data: &str,
+    source: Source,
     dir: &str,
     ready: &dyn Fn(std::net::SocketAddr),
 ) -> Outcome<Vec<(u128, u128)>> {
     let race = RaceId(u64::from_be_bytes(transport::random()?[..8].try_into()?));
-    let (_, mut a) = prepare(rules, data, track, n, race)?;
+    let (_, mut a) = prepare(rules, source, track, n, race)?;
     let rt = runtime()?;
     let _guard = rt.enter();
     let (ep, cert) = transport::server(bind.parse()?)?;
@@ -819,10 +912,15 @@ pub fn client() -> Outcome<()> {
     if visual {
         args.remove(0);
     }
-    let [addr, track, data, file, pin] = args.as_slice() else {
-        return Err("direct-client [--rules FILE] IP:PORT TRACK DATA INVITE_JSON SHA256".into());
+    let (addr, track, source, file, pin) = match args.as_slice() {
+        [selectors @ .., addr, track, file, pin] if args[0] == "--content" => {
+            (addr, track, Source::content(selectors)?, file, pin)
+        }
+        [addr, track, data, file, pin] => (addr, track, Source::legacy(data), file, pin),
+        _ => return Err("direct-client [--rules FILE] IP:PORT TRACK DATA INVITE_JSON SHA256 or \
+            direct-client [--drive|--display] --content DIR --kart ID --character ID IP:PORT TRACK INVITE_JSON SHA256".into()),
     };
-    let connection = native::Connection::load(addr, track, data, Path::new(file), pin, rules)?;
+    let connection = native::Connection::load(addr, track, source, Path::new(file), pin, rules)?;
     let mode = if visual {
         ClientMode::Console { keyboard }
     } else {
@@ -841,14 +939,14 @@ fn run_client(connection: native::Connection, mode: ClientMode) -> Outcome<()> {
     let native::Connection {
         addr,
         track,
-        data,
+        source,
         file,
         pin,
         rules,
         mut invite,
     } = connection;
     let race = RaceId(invite.race);
-    let (mut p, a) = prepare(&rules, &data, &track, invite.count, race)?;
+    let (mut p, a) = prepare(&rules, source, &track, invite.count, race)?;
     let manifest = a.manifest().clone();
     let m = &manifest;
     let published = match &mode {
@@ -1295,7 +1393,7 @@ mod tests {
                 "127.0.0.1:0",
                 2,
                 "village_R01",
-                &data,
+                Source::legacy(&data),
                 path.to_str().unwrap(),
                 &|addr| tx.send(addr).unwrap(),
             )

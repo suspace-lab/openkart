@@ -90,6 +90,10 @@ impl Scene {
                 };
                 g.map_race_projection(s.view, frames, step)
                     .map_err(|e| e.to_string())?;
+                s.hud.room_peers.clear();
+                s.hud
+                    .room_peers
+                    .extend(frames[1..].iter().map(|f| f.position));
                 s.standing = hud::Standing::Projected(rank);
                 Ok(())
             }
@@ -184,10 +188,19 @@ impl Desktop {
         let race = self.race.as_ref().ok_or("Missing race")?;
         let c = race.content().ok_or("Missing static selection")?;
         let session = self.session.as_mut().ok_or("Missing live session")?;
-        let mut scene = StaticScene::load(session, c, race.other_drivers() + 1, || Ok(()))
-            .map_err(|e| e.to_string())?;
+        let mut scene = StaticScene::load(
+            session,
+            c,
+            race.other_drivers() + 1,
+            race.feed.is_some(),
+            || Ok(()),
+        )
+        .map_err(|e| e.to_string())?;
         if let Some(ranks) = &race.ranks {
-            scene.standing = hud::Standing::Local(ranks.clone());
+            scene.standing = match &race.feed {
+                Some(feed) => hud::Standing::Projected(ranks[feed.slot.unwrap_or(0)]),
+                None => hud::Standing::Local(ranks.clone()),
+            };
         }
         self.install_content_scene(scene);
         Ok(())
@@ -216,6 +229,8 @@ impl Desktop {
             .ok_or("Missing content presentation snapshot")?;
         data.check_generation(&c.inputs)
             .map_err(|e| e.to_string())?;
+        // Keep the numerical grid ordered. Subscription::poll moves the
+        // focus car to the front only when it projects an admitted frame.
         let mut extra: Vec<_> = (1..=race.other_drivers() as u8)
             .map(|slot| (slot, [0.; 3]))
             .collect();
@@ -237,7 +252,13 @@ impl Desktop {
             .map(DesktopInput::new)
             .collect();
         session.retry_output_once = true;
-        let scene = match StaticScene::load(&mut session, c, extra.len() + 1, || Ok(())) {
+        let scene = match StaticScene::load(
+            &mut session,
+            c,
+            extra.len() + 1,
+            race.feed.is_some(),
+            || Ok(()),
+        ) {
             Ok(s) => s,
             Err(e) => {
                 session.end();
@@ -327,6 +348,7 @@ impl StaticScene {
         session: &mut NativeSession<Gpu>,
         c: &crate::content::StaticRace,
         count: usize,
+        projected: bool,
         mut allocated: impl FnMut() -> ResultGpu<()>,
     ) -> ResultGpu<Self> {
         if !(1..=8).contains(&count) {
@@ -365,7 +387,7 @@ impl StaticScene {
             output = Some(id);
             allocated()?;
             hud.upload(g, data, &mut allocated)?;
-            if count == 2 {
+            if count == 2 && !projected {
                 split = Some(SplitScreen::new(g, session.session, size, &mut allocated)?);
             }
             let audio = audio::Output::open(data, &mut allocated)?;
@@ -383,7 +405,11 @@ impl StaticScene {
                 video: VideoSettings::default(),
                 hud,
                 audio,
-                standing: Default::default(),
+                standing: if projected {
+                    hud::Standing::Projected(None)
+                } else {
+                    Default::default()
+                },
                 split,
             }),
             Err(e) => {

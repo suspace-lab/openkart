@@ -72,6 +72,7 @@ pub(super) struct Hud {
     minimap: Option<u32>,
     preview: Option<u32>,
     pub(super) focus: Option<PauseIntent>,
+    pub(super) room_peers: Vec<[f64; 3]>,
 }
 impl Hud {
     pub(super) fn new(c: &crate::content::StaticRace) -> ResultGpu<Self> {
@@ -85,6 +86,7 @@ impl Hud {
             minimap: None,
             preview: None,
             focus: None,
+            room_peers: Vec::new(),
         })
     }
     pub(super) fn upload(
@@ -213,6 +215,9 @@ impl Hud {
                 if i != player.unwrap_or(0) {
                     marker(peer.position, 12., WHITE);
                 }
+            }
+            for &position in &self.room_peers {
+                marker(position, 12., WHITE);
             }
             marker(obs.position, 6., GOLD);
             // Other field sizes still have only one focused HUD.

@@ -41,7 +41,10 @@ pub(super) fn authority(p: &mut PreparedRace, n: u8) -> Result<Authority, String
 #[test]
 #[ignore = "P3563 and isolated ghost directory"]
 fn m3_prediction_delayed_authority_and_cold_recovery() -> Result<(), String> {
-    let mut p = load()?;
+    prediction_recovery(load()?)
+}
+
+pub(crate) fn prediction_recovery(mut p: PreparedRace) -> Result<(), String> {
     let mut a = authority(&mut p, 2)?;
     let m = a.manifest().clone();
     a.begin_loading(0)?;

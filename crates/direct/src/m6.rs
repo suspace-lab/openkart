@@ -172,7 +172,7 @@ fn faults(rtt: u32, loss: u32) -> Outcome<()> {
     };
     let (_p, mut a) = prepare(
         &rules,
-        &std::env::var("OPENKART_TEST_P3563_DATA")?,
+        Source::legacy(std::env::var("OPENKART_TEST_P3563_DATA")?),
         "desert_I01",
         2,
         RACE,

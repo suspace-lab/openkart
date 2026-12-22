@@ -28,6 +28,18 @@ pub(super) fn configure(args: &mut RunArgs) -> Result<(room::Rules, room::Rules)
 
 struct Connection(NativeClient);
 
+pub(super) fn attach_content(
+    race: &mut Race,
+    root: &Path,
+    addr: &str,
+    file: &Path,
+    pin: &str,
+) -> Result<(), String> {
+    let client = NativeClient::with_content(addr, root, race, file, pin)?;
+    let slot = client.seat().checked_sub(1).map(usize::from);
+    race.follow_field(client.count().into(), slot, Connection(client))
+}
+
 pub(super) fn attach(
     race: &mut Race,
     args: &RunArgs,

@@ -84,7 +84,7 @@ the current path unchanged. Never infer a new source from `--client`.
   is a successful run, independent of lap completion.
 - Desktop `run` accepts the existing window size, fullscreen,
   windowed and vsync options and `--local-player` for a second keyboard
-  driver. Direct connections remain planned. Reject unlisted content flags,
+  driver. See [direct rooms](#direct-rooms-and-recording) for online play. Reject unlisted content flags,
   including `--story`, `--record`, `--records-dir` and `--rules`.
   Refuse content on `session`, `share`, `replay`, `list equipment`,
   `tune` and existing `api` commands even when a struct is shared.
@@ -149,11 +149,14 @@ Typed errors convert to strings only at the public boundary.
 
 ## Direct rooms and recording
 
-C4 accepts a single explicit content room per invocation. Add separate
-grammar alternatives alongside the positional legacy forms.
+Use one content room per invocation. Build the matching binaries with
+`cargo build --locked -p openkart-cli -p openkart-direct -p openkart-content-tools --bins`.
+The [direct guide](../../crates/direct/README.md) covers private invitations,
+fingerprint verification, reconnects and settlement recovery.
 
 ```text
 direct-server --content DIR --kart ID --character ID IP:PORT COUNT TRACK NEW_INVITE_DIR
+direct-client [--drive|--display] --content DIR --kart ID --character ID IP:PORT TRACK INVITE_JSON SHA256
 direct-server --verify FILE --content DIR --kart ID --character ID
 openkart run --content DIR --track ID --kart ID --character ID --connect IP:PORT --invite FILE --pin HEX
 ```
@@ -171,18 +174,24 @@ ghosts disabled in both cases. Keep the existing invitation,
 authentication, receipt and WAL behavior.
 No client-supplied file, asset path or model bytes cross the network.
 
-Add an internal source enum to [room preparation](../../crates/direct/src/room.rs)
-and [record verification](../../crates/direct/src/room/record.rs).
-Preserve the existing `NativeClient::new` and add a content constructor
-in [room/native.rs](../../crates/direct/src/room/native.rs). Bypass the
-fixed [legacy kart and rider assignment](../../crates/cli/src/room.rs).
-Use `PreparedRace::load_content` and the [same agreement](runtime.md#race-identity)
-for hosting, driving, reconnecting, watching and independent verification.
-The `race.okr` envelope stays version 1. Its agreement supplies the
-qualified track, the caller supplies the kart and rider. Reject simulation
-or gameplay mismatches before accepting input, acknowledging readiness or
-applying the first replay step. Keep existing size, step and receipt checks.
-Retain the positional legacy verifier and test both grammars.
+Use `watch.json` to follow the first car. On each machine, use a loose
+tree or a packed release with all pinned leaves. A changed appearance or
+music can pass. A missing dependency, invalid pin or different gameplay
+digest prevents admission and leaves the invitation usable.
+
+[Room preparation](../../crates/direct/src/room.rs) and
+[record verification](../../crates/direct/src/room/record.rs) use
+`PreparedRace::load_content` and the [same agreement](runtime.md#race-identity).
+[NativeClient::with_content](../../crates/direct/src/room/native.rs)
+checks the desktop selection against the worker before authentication.
+The existing `race.okr` version 2 envelope carries the qualified track.
+Supply the kart and rider locally. Verification checks agreement before
+step zero and compares every accepted input batch, state and event digest
+and final result. For client data keep using `direct-server --verify FILE DATA`.
+
+Run `python3 crates/direct/tests/content_process.py` for two and eight
+drivers over QUIC loopback, mixed formats, stdin input, spectator,
+reconnect, rejection cases, independent verification and WAL recovery.
 
 ## Diagnostics
 

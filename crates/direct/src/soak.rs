@@ -148,7 +148,7 @@ fn capacity(track: &str, dynamic: bool, rules: Rules) -> Outcome<()> {
                         "127.0.0.1:0",
                         8,
                         track,
-                        &data,
+                        Source::legacy(&data),
                         path.to_str().unwrap(),
                         &|addr| tx.send((addr, path.clone())).unwrap(),
                     )?;

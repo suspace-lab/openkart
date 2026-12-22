@@ -14,9 +14,9 @@ use crate::{
 
 const BOXES: [[f64; 3]; 1] = [[142.5, 27., -539.]];
 
-struct Feed {
-    manifest: Manifest,
-    updates: std::vec::IntoIter<FieldUpdate>,
+pub(super) struct Feed {
+    pub(super) manifest: Manifest,
+    pub(super) updates: std::vec::IntoIter<FieldUpdate>,
 }
 
 impl RaceFeed for Feed {
@@ -24,7 +24,7 @@ impl RaceFeed for Feed {
         false
     }
     fn item_boxes(&self) -> Option<&[[f64; 3]]> {
-        Some(&BOXES)
+        self.manifest.rules.items.as_ref().map(|_| BOXES.as_slice())
     }
     fn manifest(&self) -> Option<&Manifest> {
         Some(&self.manifest)

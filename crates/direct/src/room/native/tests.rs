@@ -65,7 +65,9 @@ fn shared_rider_defaults_and_recording_round_trip() -> Outcome<()> {
 fn shared_rider_changes_authoritative_pickup_and_admission() -> Outcome<()> {
     let data = std::env::var("OPENKART_TEST_P3563_DATA")?;
     let race = RaceId(39);
-    let start = |rules: &Rules| prepare(rules, &data, "desert_I01", 2, race).map(|(_, grid)| grid);
+    let start = |rules: &Rules| {
+        prepare(rules, Source::legacy(&data), "desert_I01", 2, race).map(|(_, grid)| grid)
+    };
     let mut custom: Rules = serde_json::from_str(
         r#"{"rider":{"kart":"waveX","character":"brodi","headBandId":55,"balloonId":1}}"#,
     )?;
@@ -102,8 +104,9 @@ fn shared_rider_changes_authoritative_pickup_and_admission() -> Outcome<()> {
 #[ignore = "requires OPENKART_TEST_P3563_DATA"]
 fn room_pet_agrees_across_peers_and_rejects_other_loadouts() -> Outcome<()> {
     let data = std::env::var("OPENKART_TEST_P3563_DATA")?;
-    let start =
-        |rules: &Rules| prepare(rules, &data, "desert_I01", 2, RaceId(42)).map(|(_, grid)| grid);
+    let start = |rules: &Rules| {
+        prepare(rules, Source::legacy(&data), "desert_I01", 2, RaceId(42)).map(|(_, grid)| grid)
+    };
     let rules: Rules = serde_json::from_str(r#"{"items":{"seed":938},"rider":{"petId":87}}"#)?;
     let host = start(&rules)?;
     let peer = start(&serde_json::from_slice(&serde_json::to_vec(&rules)?)?)?;
@@ -130,8 +133,9 @@ fn room_pet_agrees_across_peers_and_rejects_other_loadouts() -> Outcome<()> {
 #[ignore = "requires OPENKART_TEST_P3563_DATA"]
 fn flying_pet_identity_and_applied_stats_reach_room_admission() -> Outcome<()> {
     let data = std::env::var("OPENKART_TEST_P3563_DATA")?;
-    let start =
-        |rules: &Rules| prepare(rules, &data, "desert_I01", 2, RaceId(42)).map(|(_, grid)| grid);
+    let start = |rules: &Rules| {
+        prepare(rules, Source::legacy(&data), "desert_I01", 2, RaceId(42)).map(|(_, grid)| grid)
+    };
     let mut rules: Rules =
         serde_json::from_str(r#"{"items":{"seed":938},"rider":{"petId":87,"flyingPetId":1}}"#)?;
     let host = start(&rules)?;
@@ -174,7 +178,7 @@ fn item_room_transfers_authoritative_view_with_track_markers() -> Outcome<()> {
     let rules: Rules = serde_json::from_str(r#"{"items":{"seed":1}}"#)?;
     let (_p, mut grid) = prepare(
         &rules,
-        &std::env::var("OPENKART_TEST_P3563_DATA")?,
+        Source::legacy(std::env::var("OPENKART_TEST_P3563_DATA")?),
         "desert_I01",
         2,
         race,
@@ -438,13 +442,72 @@ fn eight_drivers_accept_input_after_last_seat_rejoins() -> Outcome<()> {
 }
 
 fn check_room(track: &'static str, rules: Option<Rules>, automatic: bool) -> Outcome<()> {
-    let data = std::env::var("OPENKART_TEST_P3563_DATA")?;
+    let source = Source::legacy(std::env::var("OPENKART_TEST_P3563_DATA")?);
+    check_room_on(track, rules, automatic, source)
+}
+
+#[cfg(unix)]
+#[test]
+fn content_prediction_and_native_rejoin() -> Outcome<()> {
+    let root = std::env::temp_dir().join(transport::fingerprint(&transport::random()?));
+    let _scratch = Scratch(root.clone());
+    let script = include_str!("../../../../../docs/content-v1/example.md")
+        .split("<<'PY'\n")
+        .nth(1)
+        .unwrap()
+        .split("\nPY\n")
+        .next()
+        .unwrap();
+    assert!(std::process::Command::new("python3")
+        .args(["-c", script])
+        .arg(&root)
+        .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
+        .output()?
+        .status
+        .success());
+    let source = Source::Content {
+        root,
+        kart: "box".into(),
+        character: "pilot".into(),
+        presentation: None,
+    };
+    let mut changed = source.clone();
+    if let Source::Content { presentation, .. } = &mut changed {
+        *presentation = Some(([0; 32], [0; 32]));
+    }
+    let error = prepare(&Rules::default(), changed, "ring", 2, RaceId(42))
+        .err()
+        .unwrap();
+    assert!(error
+        .to_string()
+        .contains("changed since desktop preparation"));
+    for json in [
+        r#"{"contact":true}"#,
+        r#"{"riders":[{},{}]}"#,
+        r#"{"teams":[1,2]}"#,
+        r#"{"items":{"seed":1}}"#,
+    ] {
+        let rules = serde_json::from_str(json)?;
+        assert!(prepare(&rules, source.clone(), "ring", 2, RaceId(42)).is_err());
+    }
+    let (p, a) = prepare(&Rules::default(), source.clone(), "ring", 2, RaceId(42))?;
+    assert!(!requires_baselines(a.manifest()));
+    crate::m3::prediction_recovery(p)?;
+    check_room_on("ring", None, false, source)
+}
+
+fn check_room_on(
+    track: &'static str,
+    rules: Option<Rules>,
+    automatic: bool,
+    source: Source,
+) -> Outcome<()> {
     let root = std::env::temp_dir().join(transport::fingerprint(&transport::random()?));
     let _scratch = Scratch(root.clone());
     let dir = root.clone();
     let config = rules.clone().unwrap_or_default();
     let count = config.riders.as_ref().map_or(2, Vec::len);
-    let pack = data.clone();
+    let pack = source.clone();
     let (tx, rx) = mpsc::channel();
     let server = std::thread::spawn(move || {
         serve(
@@ -452,7 +515,7 @@ fn check_room(track: &'static str, rules: Option<Rules>, automatic: bool) -> Out
             "127.0.0.1:0",
             count.try_into().unwrap(),
             track,
-            &pack,
+            pack,
             dir.to_str().unwrap(),
             &|addr| tx.send(addr).unwrap(),
         )
@@ -473,14 +536,26 @@ fn check_room(track: &'static str, rules: Option<Rules>, automatic: bool) -> Out
             );
         }
         let pin = transport::fingerprint(&inv.cert);
-        let mut client = NativeClient::new(
-            &addr,
-            track,
-            data.as_ref(),
-            &file,
-            &pin,
-            rules.as_ref().map(|_| path.as_path()),
-        )?;
+        let mut client = match &source {
+            Source::Legacy(data) => NativeClient::new(
+                &addr,
+                track,
+                data,
+                &file,
+                &pin,
+                rules.as_ref().map(|_| path.as_path()),
+            )?,
+            Source::Content {
+                root,
+                kart,
+                character,
+                ..
+            } => {
+                let race =
+                    openkart_race_host::Race::load_content(root, track, kart, character, None)?;
+                NativeClient::with_content(&addr, root, &race, &file, &pin)?
+            }
+        };
         assert_eq!(usize::from(client.count()), count);
         assert_eq!(
             client.item_boxes(),
@@ -559,7 +634,7 @@ fn check_room(track: &'static str, rules: Option<Rules>, automatic: bool) -> Out
         let finish = wait(&mut spectator, u32::MAX)?;
         assert_eq!(finish.receipt.unwrap().dnf.len(), count);
         server.join().unwrap()?;
-        return record::verify(root.join("race.okr").to_str().unwrap(), &data);
+        return record::verify(root.join("race.okr").to_str().unwrap(), source.clone());
     }
     if automatic {
         let rules = rules.unwrap();
@@ -568,7 +643,7 @@ fn check_room(track: &'static str, rules: Option<Rules>, automatic: bool) -> Out
         let connection = Connection::load(
             &addr,
             track,
-            &data,
+            source.clone(),
             &file,
             &transport::fingerprint(&inv.cert),
             rules,
@@ -646,7 +721,7 @@ fn check_room(track: &'static str, rules: Option<Rules>, automatic: bool) -> Out
         bot.join().unwrap()?;
         server.join().unwrap()?;
         assert_eq!(one.manifest(), spectator.manifest());
-        return record::verify(root.join("race.okr").to_str().unwrap(), &data);
+        return record::verify(root.join("race.okr").to_str().unwrap(), source.clone());
     }
     let mut two = join("2")?;
     two.drive(1)?;
@@ -750,7 +825,7 @@ fn check_room(track: &'static str, rules: Option<Rules>, automatic: bool) -> Out
         record::reset_edges(&replay)?,
         [(1 - grant, true), (1 - grant, false)]
     );
-    record::verify(replay.to_str().unwrap(), &data)?;
+    record::verify(replay.to_str().unwrap(), source.clone())?;
     Ok(())
 }
 
@@ -840,7 +915,7 @@ fn opening_team_slots_travel_in_the_authoritative_baseline() -> Outcome<()> {
     )?;
     let (_p, mut grid) = prepare(
         &rules,
-        &std::env::var("OPENKART_TEST_P3563_DATA")?,
+        Source::legacy(std::env::var("OPENKART_TEST_P3563_DATA")?),
         "desert_I01",
         2,
         race,
@@ -902,7 +977,7 @@ fn ordinary_rooms_keep_pet_skills_and_timed_grants_out_of_pickups() -> Outcome<(
             if !nearby {
                 rules.items.as_mut().unwrap().boxes = vec![[100_000.; 3]];
             }
-            let (_, mut grid) = prepare(&rules, &data, "desert_I01", 2, race)?;
+            let (_, mut grid) = prepare(&rules, Source::legacy(&data), "desert_I01", 2, race)?;
             let m = grid.manifest().clone();
             assert!(matches!(
                 m.rules.source,
@@ -954,7 +1029,9 @@ fn ordinary_rooms_keep_pet_skills_and_timed_grants_out_of_pickups() -> Outcome<(
 fn mixed_grid_admission_and_pickup() -> Outcome<()> {
     let data = std::env::var("OPENKART_TEST_P3563_DATA")?;
     let race = RaceId(39);
-    let start = |rules: &Rules| prepare(rules, &data, "desert_I01", 2, race).map(|(_, a)| a);
+    let start = |rules: &Rules| {
+        prepare(rules, Source::legacy(&data), "desert_I01", 2, race).map(|(_, a)| a)
+    };
     let mut rules: Rules = serde_json::from_str(
         r#"{"riders":[{},{"kart":"waveX","character":"brodi","petId":178,"flyingPetId":1,"balloonId":1}],"items":{"seed":938,"boxes":[[537.298,30.199,-638.592]]}}"#,
     )?;
@@ -1027,7 +1104,7 @@ fn mixed_speed_grid_fits_admission_stream() -> Outcome<()> {
         ..Default::default()
     };
     rules.riders.as_mut().unwrap()[0] = serde_json::from_str("{}")?;
-    let (_, a) = prepare(&rules, &data, "village_R01", 8, race)?;
+    let (_, a) = prepare(&rules, Source::legacy(&data), "village_R01", 8, race)?;
     assert!(requires_baselines(a.manifest()));
     let hello = Hello {
         predict_grid: true,
@@ -1059,7 +1136,7 @@ fn ordered_room_capacities_and_distinct_starting_pools() -> Outcome<()> {
             if reverse {
                 rules.riders.as_mut().unwrap().reverse();
             }
-            let (_, mut grid) = prepare(&rules, &data, "village_R01", 2, race)?;
+            let (_, mut grid) = prepare(&rules, Source::legacy(&data), "village_R01", 2, race)?;
             let m = grid.manifest().clone();
             grid.begin_loading(0)?;
             for car in m.roster.entries() {

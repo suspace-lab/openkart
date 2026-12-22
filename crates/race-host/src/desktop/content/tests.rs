@@ -317,7 +317,7 @@ fn content_gpu_trace_and_teardown() -> Result<(), String> {
 
     for cycle in 0..20 {
         let mut s = c.start_on(renderer, 0, &mut [])?;
-        let mut scene = StaticScene::load(&mut s, c, 1, || Ok(())).unwrap();
+        let mut scene = StaticScene::load(&mut s, c, 1, false, || Ok(())).unwrap();
         scene.flags = 4;
         if cycle == 0 {
             s.advance(0., &[])?;
@@ -357,7 +357,7 @@ fn content_gpu_trace_and_teardown() -> Result<(), String> {
     // view and both pane targets. Fail each acquisition in turn.
     let mut stages = 0;
     let mut s = c.start_on(renderer, 0, &mut [])?;
-    let mut scene = StaticScene::load(&mut s, c, 2, || {
+    let mut scene = StaticScene::load(&mut s, c, 2, false, || {
         stages += 1;
         Ok(())
     })
@@ -369,7 +369,7 @@ fn content_gpu_trace_and_teardown() -> Result<(), String> {
     for failure in 1..=stages {
         let mut s = c.start_on(renderer, 0, &mut [])?;
         let mut step = 0;
-        assert!(StaticScene::load(&mut s, c, 2, || {
+        assert!(StaticScene::load(&mut s, c, 2, false, || {
             step += 1;
             if step == failure {
                 Err("injected allocation".into())
@@ -384,7 +384,7 @@ fn content_gpu_trace_and_teardown() -> Result<(), String> {
         clean(&mut renderer, &baseline);
     }
     eprintln!("20 cycles and {stages} allocation failures released");
-    check_live_feedback(local::race(renderer)?)
+    check_live_feedback(local::race(room_views(renderer)?)?)
 }
 
 // Keep one graphics owner for the whole test process. Feed the same timed
@@ -538,3 +538,84 @@ fn check_live_feedback(gpu: Gpu) -> Result<(), String> {
 }
 
 mod local;
+
+// Run the desktop subscription against real authority commits, including
+// a nonzero focus and a spectator. No local second player or split screen.
+fn room_views(mut gpu: Gpu) -> Result<Gpu, String> {
+    use crate::session::feed::FieldUpdate;
+    let (tmp, path) = fixture();
+    let packed = tmp.path().join("packed");
+    openkart_content_tools::pack(&path, &packed).unwrap();
+    let mut updates = Vec::new();
+    let mut manifest = None;
+    crate::world_session::content::pair_trace(&path, &packed, |a| {
+        if a.steps() == 300 || a.pending().is_some() {
+            manifest = Some(a.manifest().clone());
+            let receipt = a.pending().map(|result| {
+                let mut ranks = vec![None; 2];
+                for event in &result.finishers {
+                    ranks[usize::from(event.slot)] = event.rank;
+                }
+                ranks
+            });
+            updates.push(FieldUpdate {
+                step: a.steps(),
+                frames: a.frames().to_vec(),
+                receipt,
+                status: Default::default(),
+            });
+        }
+    })?;
+    let manifest = manifest.unwrap();
+    assert_eq!(updates.len(), 2);
+    for (seat, name) in [(Some(1), "driver2"), (None, "watch")] {
+        let mut race = prepare(&packed);
+        race.follow_field(
+            2,
+            seat,
+            room_pets::Feed {
+                manifest: manifest.clone(),
+                updates: updates.clone().into_iter(),
+            },
+        )?;
+        assert!(race.desktop_recorder(false).is_none());
+        let focus = seat.unwrap_or(0);
+        let [w, h] = gpu.surface_size();
+        let mut app = Desktop::new(Some(race), DesktopOptions::new(w, h), None, None)?;
+        app.send_display(RaceDisplayEvent::BeginEntry {
+            previous_owns_simulation: false,
+        });
+        app.load_content_candidate(gpu)?;
+        app.send_display(RaceDisplayEvent::ResourcesReady { attempt: 1 });
+        let Scene::Content(scene) = app.world.as_mut().unwrap() else {
+            unreachable!()
+        };
+        assert!(scene.split.is_none());
+        scene.flags = 4;
+        for (update, stage) in updates.iter().zip(["live", "receipt"]) {
+            for _ in 0..5 {
+                let now = Instant::now();
+                app.pacing = FramePacing::new(now - Duration::from_millis(TICK_MS.into()));
+                app.draw_candidate(|| now)?;
+                if app.ticks == update.step {
+                    break;
+                }
+            }
+            assert_eq!(app.ticks, update.step);
+            let session = app.session.as_mut().unwrap();
+            assert_eq!(session.last.position, update.frames[focus].position);
+            assert_eq!(app.race.as_ref().unwrap().ranks, update.receipt);
+            let world = app.world.as_mut().unwrap();
+            let Scene::Content(scene) = world else {
+                unreachable!()
+            };
+            let rank = update.receipt.as_ref().and_then(|ranks| ranks[focus]);
+            assert_eq!(scene.standing, hud::Standing::Projected(rank));
+            assert_eq!(scene.hud.room_peers, [update.frames[1 - focus].position]);
+            snapshot(world, session, &format!("room-{name}-{stage}"));
+        }
+        app.release_candidate();
+        gpu = app.entry_renderer.take().unwrap();
+    }
+    Ok(gpu)
+}

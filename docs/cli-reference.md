@@ -92,6 +92,7 @@ openkart list tracks|karts|characters --content DIR [--region REGION] [--search 
 openkart check --content DIR [SELECTION]
 openkart run --content DIR [SELECTION] [--local-player] [--width W --height H] [--windowed|--fullscreen] [--vsync on|off] [--screenshot FILE]
 openkart run --content DIR --headless [--ticks N] [SELECTION]
+openkart run --content DIR --track ID --kart ID --character ID --connect IP:PORT --invite FILE --pin HEX
 SELECTION = [--track ID] [--kart ID] [--character ID] [--laps 1..99]
 ```
 
@@ -110,6 +111,11 @@ The only supported run settings are `--speed standard --mode time-attack
 modern era and qualified IDs. The desktop race loads the selected scenery,
 vehicle, rider and optional media from the same collection snapshot. It
 uses a procedural HUD. Use `--screenshot` to save the first frame to a new PNG file and exit.
+
+For a [direct room](content-v1/interfaces.md#direct-rooms-and-recording),
+supply all three IDs explicitly. Use the authored lap count and the same
+kart on every seat. Omit `--rules`, `--laps`, `--screenshot`, `--local-player`
+and `--headless`. The host and clients may mix loose and packed collections.
 
 For two local drivers, run `openkart run --content DIR --local-player`.
 Both drivers use the selected kart and character. Slots 0 and 1 must fit
@@ -440,7 +446,7 @@ It cannot be combined with `--headless`, `--story`, `--plan`, `--share` or `--co
 
 Use [direct race setup](../crates/direct/README.md) for the server and invitation commands.
 `--invite`, `--pin` and `--rules` require `--connect`. Use a matching server build.
-The room fixes the region, speed, laps and rules. Set `rider` for a shared
+For client data, the room fixes the region, speed, laps and rules. Set `rider` for a shared
 loadout or `riders` for one kart, character and equipment selection per driving
 seat in invitation order. Every participant needs the same rules file.
 Omit local overrides, including `--era`, `--mode`, `--profile`, `--ghost`,
