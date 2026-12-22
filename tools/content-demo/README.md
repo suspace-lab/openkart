@@ -46,6 +46,9 @@ Pebble uses [standard/2](../../docs/content-v1/assets.md#driving-profile)
 with a 10° steering limit, 2250 N of forward force and 0.7 drag. To update
 an older demo, rebuild the binaries and regenerate into fresh directories.
 Existing packages retain their original settings and dependency pins.
+Earlier builds that only understand `standard/1` reject the new demo.
+Releasing the countersteer key restores the direction still held. When
+the small boost is ready after a drift, release and press **Up** again.
 
 Run `cargo test --locked -p openkart-race-host --lib content_suncoast`
 to check handling without a client. The test holds the throttle before

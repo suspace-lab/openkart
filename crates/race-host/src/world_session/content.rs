@@ -392,6 +392,12 @@ def chunk(key,b):
             b"5900".to_vec(),
             "vehicle",
         ),
+        (
+            src.join("karts/box/physics.json"),
+            b"standard/1".to_vec(),
+            b"standard/2".to_vec(),
+            "vehicle",
+        ),
     ]
     .into_iter()
     .enumerate()
@@ -558,26 +564,46 @@ fn content_leaf_pins_and_identity() {
 fn content_profile_controls_boost_and_countersteering() -> Result<(), String> {
     let (_tmp, src) = fixture();
     let path = src.join("karts/box/physics.json");
-    let first = load(&src).0.content().unwrap().identity;
+    let original = load(&src);
+    let reference = original.0.content().unwrap();
+    let first = reference.identity;
     for (profile, restored) in [("standard/1", false), ("standard/2", true)] {
         let mut doc: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         doc["profile"] = profile.into();
         fs::write(&path, doc.to_string()).unwrap();
         let mut race = load(&src);
-        let id = race.0.content().unwrap().identity;
+        let content = race.0.content().unwrap();
+        let id = content.identity;
+        let mut expected_words = reference.inputs.vehicle.values;
+        if restored {
+            expected_words[269] = 1.5;
+            expected_words[283] = 24.2;
+        }
+        assert_eq!(content.inputs.vehicle.values, expected_words);
+        assert_eq!(content.inputs.vehicle.flags, reference.inputs.vehicle.flags);
+        assert_eq!(
+            content.inputs.vehicle.packet,
+            reference.inputs.vehicle.packet
+        );
         assert_eq!(first.collision, id.collision);
         assert_eq!(first.checkpoints, id.checkpoints);
         assert_eq!(first.vehicle != id.vehicle, restored);
         assert_eq!(first.rules != id.rules, restored);
+        assert_eq!(first.room_rules != id.room_rules, restored);
         let mut session = race.session()?;
         let mut held = Action::default();
         let mut edges = [InputEdge::default(); 8];
-        for tick in 0..=215 {
+        // Press, countersteer, release the newer key, then release both.
+        // Repeat in the opposite direction with drift held.
+        let resume = f64::from(restored);
+        let expected = [1., -1., resume, 0., -1., 1., -resume, 0.];
+        for tick in 0..=217 {
             // Press throttle just after green to exercise the start boost.
             let next = Action {
                 forward: tick >= 190,
-                left: tick >= 210,
-                right: (212..214).contains(&tick),
+                left: matches!(tick, 210..=212 | 215),
+                right: matches!(tick, 211 | 214..=216),
+                drift: (214..217).contains(&tick),
                 ..Default::default()
             };
             let frame = session.advance(f64::from(tick * TICK_MS), next.edges(held, &mut edges))?;
@@ -586,19 +612,24 @@ fn content_profile_controls_boost_and_countersteering() -> Result<(), String> {
                 assert_eq!(frame.booster_state, 1);
                 assert_eq!(frame.speed_kmh > 1., restored);
             }
+            if tick >= 210 {
+                let raw = session
+                    .engine
+                    .simulation_read(session.session, 1, 0, 0, 387, 1)
+                    .unwrap();
+                assert_eq!(
+                    raw,
+                    [expected[(tick - 210) as usize]],
+                    "{profile} tick {tick}"
+                );
+            }
         }
-        // The right key was released while left was still held.
-        let raw = session
-            .engine
-            .simulation_read(session.session, 1, 0, 0, 387, 1)
-            .unwrap();
-        assert_eq!(raw, [f64::from(restored)]);
     }
     Ok(())
 }
 
 #[test]
-fn content_suncoast_steering_and_drift() -> Result<(), String> {
+fn content_suncoast_steering_drift_and_boosts() -> Result<(), String> {
     let tmp = tempfile::tempdir().unwrap();
     let src = tmp.path().join("suncoast");
     assert!(Command::new("python3")
@@ -610,6 +641,7 @@ fn content_suncoast_steering_and_drift() -> Result<(), String> {
         .unwrap()
         .success());
     let mut race = PreparedRace::load_content(&src, "suncoast", "pebble", "mochi", None)?;
+    check_suncoast_boosts(&mut race)?;
     for drift in [false, true] {
         let mut session = race.rollout()?;
         let mut held = Action::default();
@@ -638,5 +670,59 @@ fn content_suncoast_steering_and_drift() -> Result<(), String> {
         let expected = if drift { 32.0..34.0 } else { 27.0..30.0 };
         assert!(expected.contains(&yaw), "drift={drift}, yaw={yaw}");
     }
+    Ok(())
+}
+
+fn check_suncoast_boosts(race: &mut PreparedRace) -> Result<(), String> {
+    // Grant one inventory boost without changing the gauge or the boost duration.
+    let mut session = race.session()?;
+    let mut held = Action::default();
+    let mut edges = [InputEdge::default(); 8];
+    for tick in 0..=249 {
+        if tick == 230 {
+            session
+                .engine
+                .simulation_write(session.session, 1, 0, 0, 240, &[6.])
+                .unwrap();
+        }
+        let next = Action {
+            forward: tick > 0,
+            boost: tick == 230,
+            ..Default::default()
+        };
+        session.advance(f64::from(tick * TICK_MS), next.edges(held, &mut edges))?;
+        held = next;
+    }
+    assert_eq!(session.last.booster_state, 3);
+    assert_eq!(session.last.slots[0], -1.);
+    assert!((86.0..89.0).contains(&session.last.speed_kmh));
+
+    // Earn a small boost by drifting and countersteering. Compare reapplying
+    // the throttle with holding it through the same turn, before the wall.
+    let mut speeds = [0.; 2];
+    for tap in [false, true] {
+        let mut session = race.session()?;
+        held = Action::default();
+        for tick in 0..=314 {
+            let next = Action {
+                forward: tick > 0 && !(tap && tick == 309),
+                left: (250..290).contains(&tick),
+                drift: (250..275).contains(&tick),
+                right: (290..314).contains(&tick),
+                ..Default::default()
+            };
+            let frame = session.advance(f64::from(tick * TICK_MS), next.edges(held, &mut edges))?;
+            held = next;
+            if tick == 308 {
+                assert_eq!(frame.small_boost_ready, Some(true));
+            }
+            if tick == 314 {
+                assert_eq!(frame.small_boost_ready, Some(!tap));
+                assert_eq!(frame.booster_state, if tap { 2 } else { 0 });
+                speeds[tap as usize] = frame.speed_kmh;
+            }
+        }
+    }
+    assert!(speeds[1] > speeds[0] + 1., "{speeds:?}");
     Ok(())
 }
