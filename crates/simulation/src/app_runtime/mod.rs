@@ -1385,7 +1385,7 @@ pub fn kart_shadow(rect: [f64; 4], matrix: [f64; 16]) -> Result<Option<[f32; 12]
     super::kart::substep::outer_frame::shadow(rect, matrix)
 }
 pub use super::kart::substep::drift_frame::{
-    Drift, DriftParams, DriftPose, Timeline as DriftTimeline,
+    Drift, DriftParams, DriftPose, DriftSurface, Timeline as DriftTimeline,
 };
 
 /// Shared KSV status packing. Motion requests retain f64 truncation and

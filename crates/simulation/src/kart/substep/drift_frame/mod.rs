@@ -27,6 +27,16 @@ struct Particle {
     scale: f64,
     render: f64,
 }
+/// Per-wheel and road decisions from the simulation that produced the pose.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DriftSurface {
+    pub blocked: [bool; 2],
+    pub slip: bool,
+    pub mode: u32,
+    pub normal: bool,
+    pub dual_team: bool,
+}
+
 /// World-space pose used by both the live and recorded skid/particle paths.
 #[derive(Clone, Copy)]
 pub struct DriftPose {
@@ -297,6 +307,18 @@ impl Drift {
         s: &Step,
         ray: impl FnMut(V, V, bool) -> Result<Option<Hit>, i32>,
     ) -> crate::app_runtime::Result<()> {
+        let frame = DriftPose {
+            position: v(&k.values, kart_word::POSITION),
+            right: v(&k.values, RIGHT),
+            forward: v(&k.values, FORWARD),
+            up: v(&k.values, UP),
+            velocity: v(&k.values, VELOCITY),
+            drifting: k.values[kart_word::DRIFTING] != 0.,
+        };
+        self.advance_sample(tick, pose, visible, &frame, Self::surface(k, s), ray)
+    }
+
+    pub(crate) fn surface(k: &Kart, s: &Step) -> DriftSurface {
         let road = s.road(s.road_id(s.io[step_word::PRIMARY_WHEEL_TRIANGLE] as i32));
         let slip = road.kind == 9.;
         let mode = if k.n(RuntimeField::MotionMode) == 2. || k.n(RuntimeField::MotionMode) == 3. {
@@ -306,16 +328,8 @@ impl Drift {
         } else {
             0
         };
-        let frame = DriftPose {
-            position: v(&k.values, kart_word::POSITION),
-            right: v(&k.values, RIGHT),
-            forward: v(&k.values, FORWARD),
-            up: v(&k.values, UP),
-            velocity: v(&k.values, VELOCITY),
-            drifting: k.values[kart_word::DRIFTING] != 0.,
-        };
         let normal = mode == 0
-            && frame.drifting
+            && k.values[kart_word::DRIFTING] != 0.
             && k.flag(Flag::ContactWorking)
             && k.n(RuntimeField::CachedDisplaySpeedKmh) > f(50.)
             && k.n(RuntimeField::LocalForwardSpeed) > 0.;
@@ -325,9 +339,32 @@ impl Drift {
                 || s.io[step_word::OBSTACLE_WHEEL_HIT] != 0.
                 || k.flag(Flag::FullPhysicsBypass)
         });
-        self.step(
-            tick, pose, visible, &frame, blocked, slip, mode, normal, ray,
-        )?;
+        DriftSurface {
+            blocked,
+            slip,
+            mode,
+            normal,
+            dual_team: k.flag(Flag::DualBoosterTeam),
+        }
+    }
+
+    fn advance_sample(
+        &mut self,
+        tick: u32,
+        pose: u32,
+        visible: bool,
+        frame: &DriftPose,
+        surface: DriftSurface,
+        ray: impl FnMut(V, V, bool) -> Result<Option<Hit>, i32>,
+    ) -> crate::app_runtime::Result<()> {
+        let DriftSurface {
+            blocked,
+            slip,
+            mode,
+            normal,
+            ..
+        } = surface;
+        self.step(tick, pose, visible, frame, blocked, slip, mode, normal, ray)?;
         self.write();
         Ok(())
     }
@@ -581,6 +618,9 @@ mod direct_context_tests {
                 k.values[212] = 0.5;
                 k.values[213] = 0.5;
                 k.values[kart_word::DRIFTING] = 1.;
+                k.flags[Flag::ContactWorking as usize] = 1;
+                k.values[RuntimeField::CachedDisplaySpeedKmh.word()] = 100.;
+                k.values[RuntimeField::LocalForwardSpeed.word()] = 30.;
                 k.values[kart_word::DRIFT_BOOST_TICK] = 100.;
                 k.values[kart_word::SPEED_SLOT_COUNT] = 1.;
             });
@@ -604,6 +644,8 @@ mod direct_context_tests {
         };
         let mut old = make();
         let mut direct = make();
+        let mut projected = make();
+        let mut queries = bevy_ecs::system::SystemState::<DriftParams>::new(&mut world);
         let mut ray_hits = 0;
         for (i, tick) in [0, 17, 17, 34, 100, 50, 150, 0, 200]
             .into_iter()
@@ -632,6 +674,33 @@ mod direct_context_tests {
             direct
                 .advance_world(&mut world, tick, pose, visible)
                 .unwrap();
+            let sample = DriftPose {
+                position: [0., 1., i as f64 * 0.1],
+                right: [1., 0., 0.],
+                forward: [0., 0., 1.],
+                up: [0., 1., 0.],
+                velocity: [0., 0., 100.],
+                drifting: true,
+            };
+            let surface = DriftSurface {
+                blocked: [false; 2],
+                slip: false,
+                mode: 0,
+                normal: true,
+                dual_team: false,
+            };
+            queries
+                .get_mut(&mut world)
+                .advance_view(&mut projected, tick, pose, visible, Some((sample, surface)))
+                .unwrap();
+            assert_eq!(bits(&old.skid), bits(&projected.skid));
+            assert_eq!(bits(&old.trail), bits(&projected.trail));
+            if i == 3 {
+                assert!(projected
+                    .active
+                    .iter()
+                    .all(|s| s.as_ref().unwrap().pairs.len() >= 3));
+            }
             assert_eq!(old.random, direct.random);
             assert_eq!(old.mode, direct.mode);
             assert_eq!(bits(&old.skid), bits(&direct.skid));
@@ -646,5 +715,6 @@ mod direct_context_tests {
         }
         assert!(ray_hits > 0);
         assert!(!old.skid.is_empty());
+        assert!(!projected.trail.is_empty());
     }
 }

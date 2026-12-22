@@ -973,6 +973,7 @@ fn follow(
     let mut cursor = EventCursor::default();
     let mut result = None;
     loop {
+        let previous_end = end;
         while let Some(msg) = l.poll() {
             match msg {
                 Reliable::Applied { step, commands } => {
@@ -1099,8 +1100,13 @@ fn follow(
                 lead + elapsed
             };
             let target = end.checked_add(offset).ok_or("invalid baseline step")?;
-            if driver.update(end, held, target, steering, items, display.as_mut())? {
+            let generated = driver.update(end, held, target, steering, items, display.as_mut())?;
+            if generated {
                 l.datagram(driver.commands.packet(race, seat.into())?);
+            }
+            // A baseline can arrive just after the predictor crossed this tick.
+            // Rebase even when there is no new input packet to send.
+            if native::refresh_pose(generated, !console, previous_end, end) {
                 if let Some(d) = &mut display {
                     d.forecast(&driver, seat)?;
                 }

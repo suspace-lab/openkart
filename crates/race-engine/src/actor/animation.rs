@@ -893,6 +893,40 @@ mod tests {
     use super::finish_test_fixture::{transition_fixture, NoAward};
 
     #[test]
+    fn projected_mini_boost_matches_resident_motion_and_exhaust_state() {
+        let mut local = transition_fixture(0);
+        let mut projected = transition_fixture(0);
+        for (time, state) in [(1000, 0), (1200, 2), (1700, 0), (1900, 3), (2100, 4)] {
+            let mut v = [0.; 512];
+            v[67] = state as f64;
+            v[424] = state as f64;
+            let frame = crate::RolloutFrame {
+                booster_state: state,
+                motion: Some(crate::KartMotion::capture(&v, &[0; 36])),
+                ..Default::default()
+            };
+            let actor =
+                crate::world_scene::view_prepare::sample_actor([0.; 512], [0; 36], &frame).unwrap();
+            let mut input = [0.; 12];
+            input[..11].copy_from_slice(&crate::race_sample::live_actor_motion(
+                &v, &[0.; 36], &[0.; 31],
+            ));
+            local.drive_with_award(time, &input, &mut NoAward).unwrap();
+            projected
+                .drive_with_award(time, &actor, &mut NoAward)
+                .unwrap();
+            assert_eq!(
+                local.resource_accepted_motion(),
+                projected.resource_accepted_motion()
+            );
+            if state == 2 {
+                assert_eq!(projected.resource_accepted_motion(), 14);
+            }
+            assert_eq!(actor[43] as u32, frame.projected_fx().0.state);
+        }
+    }
+
+    #[test]
     fn initial_and_finish_rider_pose_is_idempotent_at_one_timestamp() {
         for family in [0, 1] {
             let mut rider = transition_fixture(family);

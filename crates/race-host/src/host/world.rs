@@ -1845,7 +1845,13 @@ impl WorldScene {
                     .is_some_and(|start| obs.time_ms >= start + 2000.),
             )?;
         }
-        let time_ms = frame.world_time_ms(render_remainder_ms);
+        // Animation follows the displayed pose. HUD timing and settlement stay authoritative.
+        let time_ms =
+            if let Some((_, time)) = self.projection.as_ref().and_then(|f| f.first()?.pose_clock) {
+                frame.world_time_ms(0.) + (time - obs.time_ms)
+            } else {
+                frame.world_time_ms(render_remainder_ms)
+            };
         let outline_aa = frame
             .passes
             .iter()

@@ -200,6 +200,78 @@ impl NativeClient {
     }
 }
 
+pub(super) fn refresh_pose(generated: bool, native: bool, previous: u32, end: u32) -> bool {
+    generated || (native && previous != end)
+}
+
+fn continuous(a: &RolloutFrame, b: &RolloutFrame) -> bool {
+    a.phase == 2
+        && b.phase == 2
+        && a.finish_ms.is_none()
+        && b.finish_ms.is_none()
+        && !a.reset_kart_action
+        && !b.reset_kart_action
+        && !a.rider.is_some_and(|p| p.resetting)
+        && !b.rider.is_some_and(|p| p.resetting)
+        && a.rider.map(|p| p.pose_revision) == b.rider.map(|p| p.pose_revision)
+}
+
+fn distance_squared(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a.into_iter().zip(b).map(|(x, y)| (x - y).powi(2)).sum()
+}
+
+// Delay peers by one short baseline interval. Only blend nearby poses;
+// progress, incidents and settlement always belong to the new baseline.
+fn interpolate(a: &RolloutFrame, b: &mut RolloutFrame, t: f64) {
+    if !continuous(a, b) || distance_squared(a.position, b.position) > 100. {
+        return;
+    }
+    let mix = |x: [f64; 3], y: [f64; 3]| std::array::from_fn(|i| x[i] + (y[i] - x[i]) * t);
+    b.position = mix(a.position, b.position);
+    b.velocity = mix(a.velocity, b.velocity);
+    for (from, to) in [
+        (a.forward, &mut b.forward),
+        (a.right, &mut b.right),
+        (a.up, &mut b.up),
+    ] {
+        let v = mix(from, *to);
+        let length = distance_squared(v, [0.; 3]).sqrt();
+        if length > 0.5 {
+            *to = v.map(|x| x / length);
+        }
+    }
+}
+
+#[derive(Default)]
+struct CorrectionOffset {
+    last: Option<(u32, RolloutFrame)>,
+    offset: [f64; 3],
+}
+
+impl CorrectionOffset {
+    fn apply(&mut self, end: u32, frames: &[RolloutFrame], current: &mut RolloutFrame) {
+        if let Some((step, last)) = self.last {
+            // Compare the same step in both forecasts, never consecutive positions.
+            let age = end.saturating_sub(step) as usize;
+            if let Some(revised) = frames.iter().rev().nth(age).filter(|f| {
+                continuous(&last, f)
+                    && continuous(f, current)
+                    && distance_squared(last.position, f.position) < 4.
+            }) {
+                let decay = 0.75_f64.powi(age as i32);
+                for i in 0..3 {
+                    self.offset[i] =
+                        (self.offset[i] + (last.position[i] - revised.position[i])) * decay;
+                    current.position[i] += self.offset[i];
+                }
+            } else {
+                self.offset = [0.; 3];
+            }
+        }
+        self.last = Some((end, *frames.last().unwrap()));
+    }
+}
+
 /// One coherent presentation per poll. A provisional local pose must not
 /// replace the authority's timing, finish, or item decisions.
 pub(super) struct FrameSink {
@@ -208,6 +280,10 @@ pub(super) struct FrameSink {
     accepted: Option<NativeFrame>,
     forecast: Option<(usize, RolloutFrame)>,
     changed: bool,
+    smoothing: CorrectionOffset,
+    previous: Option<(Instant, NativeFrame)>,
+    last_draw: Instant,
+    local: Option<usize>,
 }
 
 impl FrameSink {
@@ -218,6 +294,10 @@ impl FrameSink {
             accepted: None,
             forecast: None,
             changed: false,
+            smoothing: Default::default(),
+            previous: None,
+            last_draw: Instant::now(),
+            local: None,
         }
     }
     pub async fn closed(&self) {
@@ -258,6 +338,8 @@ impl FrameSink {
                     });
             }
         }
+        self.previous = self.accepted.take().map(|f| (Instant::now(), f));
+        self.local = seat.checked_sub(1).map(usize::from);
         self.accepted = Some(NativeFrame {
             status,
             frames: s.frames.clone(),
@@ -268,8 +350,13 @@ impl FrameSink {
         self.changed = true;
         Ok(())
     }
-    pub fn forecast(&mut self, seat: u8, frame: RolloutFrame) {
+    pub fn forecast(&mut self, seat: u8, end: u32, frames: &[RolloutFrame]) {
+        let Some(mut frame) = frames.last().copied() else {
+            return;
+        };
         if seat != 0 && finite(&frame) {
+            self.smoothing.apply(end, frames, &mut frame);
+            frame.pose_clock = Some((end, frame.time_ms));
             self.forecast = Some((usize::from(seat - 1), frame));
             self.changed = true;
         }
@@ -278,13 +365,30 @@ impl FrameSink {
         if self.tx.is_closed() {
             return Err("window closed".into());
         }
-        if !std::mem::take(&mut self.changed) {
+        if !std::mem::take(&mut self.changed)
+            && (self.previous.is_none() || self.last_draw.elapsed() < TICK)
+        {
             return Ok(());
         }
         let Some(mut frame) = self.accepted.clone() else {
             return Ok(());
         };
-        if let Some((index, guess)) = self.forecast.take() {
+        self.last_draw = Instant::now();
+        if let Some((at, prior)) = &self.previous {
+            let span = frame.step.saturating_sub(prior.step);
+            let alpha = at.elapsed().as_secs_f64() / (TICK * span.max(1)).as_secs_f64();
+            if span > 4 || alpha >= 1. {
+                // Never coast past a missing baseline or bridge a reconnect.
+                self.previous = None;
+            } else {
+                for (i, (car, from)) in frame.frames.iter_mut().zip(&prior.frames).enumerate() {
+                    if self.local != Some(i) {
+                        interpolate(from, car, alpha);
+                    }
+                }
+            }
+        }
+        if let Some((index, guess)) = self.forecast {
             let owner = &mut frame.frames[index];
             if owner.phase == 2 && guess.phase == 2 && owner.finish_ms.is_none() {
                 owner.position = guess.position;
@@ -295,6 +399,13 @@ impl FrameSink {
                 owner.speed_kmh = guess.speed_kmh;
                 owner.wheel_contact = guess.wheel_contact;
                 owner.drifting = guess.drifting;
+                owner.average_wheel_hit_normal = guess.average_wheel_hit_normal;
+                owner.motion = guess.motion;
+                owner.rider = guess.rider;
+                owner.booster_state = guess.booster_state;
+                owner.camera_mode = guess.camera_mode;
+                owner.pose_clock = guess.pose_clock;
+                owner.drift_surface = guess.drift_surface;
             }
         }
         self.tx.send_replace(Some(Ok(frame)));
