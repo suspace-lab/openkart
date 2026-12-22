@@ -526,6 +526,19 @@ impl AudioEngine {
         for event in self.director.frame(frame) {
             output.play_event(&event, &self.config);
         }
+        // A retry can discover a corrupt track after the initial bank validation.
+        if !output.bank.issues.is_empty() {
+            let mut issues = std::mem::take(&mut output.bank.issues);
+            eprintln!("audio degraded: {}", issues.join("; "));
+            if let AudioStatus::Degraded { assets, .. } = &mut self.status {
+                assets.append(&mut issues);
+            } else {
+                self.status = AudioStatus::Degraded {
+                    assets: issues,
+                    device: None,
+                };
+            }
+        }
         if !frame.reset && frame.phase < 4 {
             output.update_propulsion(frame, 1.0);
         }
@@ -595,9 +608,17 @@ enum ClipKind {
     Reset,
 }
 
+// The desktop releases the pack archives after loading. Keep compressed bytes
+// until this track wins a draw, then replace them with the reusable PCM.
+enum BgmTrack {
+    Encoded(Vec<u8>),
+    Ready(SamplesBuffer),
+}
+
 #[derive(Default)]
 struct AudioBank {
-    bgm: Vec<SamplesBuffer>,
+    bgm: Vec<(String, BgmTrack)>,
+    selected_bgm: Option<usize>,
     clips: BTreeMap<ClipKind, SamplesBuffer>,
     road_configs: Vec<RoadSoundConfig>,
     road_clips: BTreeMap<String, SamplesBuffer>,
@@ -652,11 +673,12 @@ impl AudioBank {
             }
         }
         paths.road_sounds = resolve_road_sound_paths(&entries, &bank.road_configs);
-        bank.bgm = paths
-            .bgm_candidates
-            .iter()
-            .filter_map(|path| load_clip(client, path, &mut bank.issues))
-            .collect();
+        for path in paths.bgm_candidates {
+            if let Some(bytes) = read_audio(client, &path, &mut bank.issues) {
+                bank.bgm.push((path, BgmTrack::Encoded(bytes)));
+            }
+        }
+        bank.shuffle_bgm();
         for (kind, path) in [
             (ClipKind::Countdown, paths.countdown.as_deref()),
             (ClipKind::Go, paths.go.as_deref()),
@@ -733,6 +755,36 @@ impl AudioBank {
             }
         }
         bank
+    }
+
+    fn shuffle_bgm(&mut self) {
+        self.select_bgm(|count| rand::rng().random_range(0..count));
+    }
+
+    fn select_bgm(&mut self, mut draw: impl FnMut(usize) -> usize) {
+        self.selected_bgm = None;
+        while !self.bgm.is_empty() {
+            let index = draw(self.bgm.len());
+            let (path, track) = &mut self.bgm[index];
+            if let BgmTrack::Encoded(bytes) = track {
+                let Some(clip) = decode_bank_clip(path, std::mem::take(bytes), &mut self.issues)
+                else {
+                    // Redraw from the remaining pool and never retry a broken asset.
+                    self.bgm.swap_remove(index);
+                    continue;
+                };
+                *track = BgmTrack::Ready(clip);
+            }
+            self.selected_bgm = Some(index);
+            break;
+        }
+    }
+
+    fn current_bgm(&self) -> Option<&SamplesBuffer> {
+        match &self.bgm[self.selected_bgm?].1 {
+            BgmTrack::Ready(clip) => Some(clip),
+            BgmTrack::Encoded(_) => None,
+        }
     }
 
     fn validate_minimum(&mut self, config: &AudioConfig, track: &str) {
@@ -861,7 +913,9 @@ impl AudioOutput {
         } else {
             (mixer, None)
         };
-        let bgm = choose_random_bgm(&bank.bgm).map(|clip| new_loop_player(&music_mixer, clip));
+        let bgm = bank
+            .current_bgm()
+            .map(|clip| new_loop_player(&music_mixer, clip));
         let motor = bank
             .clip(ClipKind::Motor)
             .map(|clip| new_loop_player(&mixer, clip));
@@ -1143,7 +1197,8 @@ impl AudioOutput {
                 for voice in self.countdown_one_shots.drain(..) {
                     voice.stop();
                 }
-                self.bgm = choose_random_bgm(&self.bank.bgm).map(|clip| {
+                self.bank.shuffle_bgm();
+                self.bgm = self.bank.current_bgm().map(|clip| {
                     let player = new_loop_player(&self.music_mixer, clip);
                     player.set_volume(config.bgm_gain());
                     player
@@ -1317,14 +1372,6 @@ fn new_loop_player(mixer: &Mixer, clip: &SamplesBuffer) -> Player {
     player.append(clip.clone().repeat_infinite());
     player.set_volume(0.0);
     player
-}
-
-fn choose_random_bgm(candidates: &[SamplesBuffer]) -> Option<&SamplesBuffer> {
-    if candidates.is_empty() {
-        return None;
-    }
-    let index = rand::rng().random_range(0..candidates.len());
-    candidates.get(index)
 }
 
 fn road_spacing_interval_ms(clip: &SamplesBuffer, speed: f64) -> f64 {
@@ -2509,7 +2556,8 @@ mod tests {
         let clip =
             |value| SamplesBuffer::new(samples.channels(), samples.sample_rate(), vec![value; 80]);
         let mut bank = AudioBank {
-            bgm: vec![clip(0.1)],
+            bgm: vec![("test".into(), BgmTrack::Ready(clip(0.1)))],
+            selected_bgm: Some(0),
             ..AudioBank::default()
         };
         bank.clips.insert(ClipKind::Win, clip(0.25));
@@ -2539,7 +2587,8 @@ mod tests {
             mixer,
             None,
             AudioBank {
-                bgm: vec![clip],
+                bgm: vec![("test".into(), BgmTrack::Ready(clip))],
+                selected_bgm: Some(0),
                 ..AudioBank::default()
             },
         );
@@ -2561,7 +2610,8 @@ mod tests {
             mixer,
             None,
             AudioBank {
-                bgm: vec![clip],
+                bgm: vec![("test".into(), BgmTrack::Ready(clip))],
+                selected_bgm: Some(0),
                 ..AudioBank::default()
             },
         );
@@ -2676,6 +2726,7 @@ mod tests {
         let mut bank = AudioBank::load(&mut client, &track, "", 0);
         bank.validate_minimum(&AudioConfig::default(), &track);
         assert!(bank.issues.is_empty(), "{pack}: {:?}", bank.issues);
+        assert_eq!(decoded_tracks(&bank), 1);
         if client.is_p3563() || client.resource_version().unwrap() == "p872" {
             for kind in [ClipKind::WrongWay, ClipKind::Win, ClipKind::Lose] {
                 assert!(bank.clip(kind).is_some(), "{pack}: missing {kind:?}");
@@ -2917,8 +2968,90 @@ mod tests {
         assert_eq!(engine.status(), &AudioStatus::Headless);
     }
 
+    fn decoded_tracks(bank: &AudioBank) -> usize {
+        bank.bgm
+            .iter()
+            .filter(|(_, track)| matches!(track, BgmTrack::Ready(_)))
+            .count()
+    }
+
     #[test]
-    fn truncated_wav_cannot_satisfy_required_bank_validation() {
+    fn six_tracks_decode_only_on_first_selection() {
+        let mut bank = AudioBank {
+            bgm: (0..6)
+                .map(|i| (format!("{i}.wav"), BgmTrack::Encoded(test_wave())))
+                .collect(),
+            ..Default::default()
+        };
+        for (index, expected) in [(4, 1), (4, 1), (1, 2), (4, 2), (1, 2)] {
+            bank.select_bgm(|count| {
+                assert_eq!(count, 6);
+                index
+            });
+            assert_eq!(bank.selected_bgm, Some(index));
+            assert_eq!(bank.current_bgm().unwrap().clone().count(), 4);
+            assert_eq!(decoded_tracks(&bank), expected);
+            assert!(bank.issues.is_empty());
+        }
+    }
+
+    #[test]
+    fn corrupt_music_reports_the_path_and_redraws_without_replacement() {
+        let mut bank = AudioBank {
+            bgm: vec![
+                ("bad.ogg".into(), BgmTrack::Encoded(vec![0])),
+                ("good.wav".into(), BgmTrack::Encoded(test_wave())),
+            ],
+            ..Default::default()
+        };
+        bank.select_bgm(|_| 0);
+        assert_eq!(bank.issues.len(), 1);
+        assert!(bank.issues[0].contains("bad.ogg"));
+        assert_eq!(bank.bgm.len(), 1);
+        assert!(bank.current_bgm().is_some());
+        bank.shuffle_bgm();
+        assert!(bank.current_bgm().is_some());
+        assert_eq!(bank.issues.len(), 1);
+    }
+
+    #[test]
+    fn retry_decodes_a_new_track_then_reuses_it() {
+        let (mixer, _samples) =
+            rodio::mixer::mixer(1.try_into().unwrap(), 8000.try_into().unwrap());
+        let mut output = AudioOutput::new(mixer, None, AudioBank::default());
+        // A single candidate makes both retry draws deterministic.
+        output
+            .bank
+            .bgm
+            .push(("next.wav".into(), BgmTrack::Encoded(test_wave())));
+        for _ in 0..2 {
+            output.play_event(&AudioEvent::Retry, &AudioConfig::default());
+            assert!(output.bgm.is_some());
+            assert_eq!(decoded_tracks(&output.bank), 1);
+            assert!(output.bank.issues.is_empty());
+        }
+    }
+
+    #[test]
+    fn no_decodable_music_degrades_without_opening_an_empty_bank() {
+        let mut bank = AudioBank {
+            bgm: vec![("bad.ogg".into(), BgmTrack::Encoded(vec![]))],
+            ..Default::default()
+        };
+        bank.shuffle_bgm();
+        let engine = AudioEngine::from_bank(bank, "test_R01", AudioConfig::default(), |_| {
+            panic!("empty bank")
+        });
+        let AudioStatus::Degraded { assets, .. } = engine.status() else {
+            panic!("expected degraded music")
+        };
+        assert!(assets.iter().any(|issue| issue.contains("bad.ogg")));
+        assert!(assets
+            .iter()
+            .any(|issue| issue.contains("no playable music")));
+    }
+
+    fn test_wave() -> Vec<u8> {
         let mut wave = Vec::from(&b"RIFF"[..]);
         wave.extend(44_u32.to_le_bytes());
         wave.extend(b"WAVEfmt ");
@@ -2932,6 +3065,12 @@ mod tests {
         wave.extend(b"data");
         wave.extend(8_u32.to_le_bytes()); // four samples
         wave.extend([1, 2, 3, 4, 5, 6, 7, 8]);
+        wave
+    }
+
+    #[test]
+    fn truncated_wav_cannot_satisfy_required_bank_validation() {
+        let mut wave = test_wave();
         let path = "sound_/fx/etc/race_over.wav";
         assert_eq!(decode_clip(path, wave.clone()).unwrap().count(), 4);
         wave.truncate(wave.len() - 4);
