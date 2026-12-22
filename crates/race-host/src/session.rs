@@ -34,6 +34,8 @@ pub const WIDTH: usize = 32 + 4 * DISTANCES.len();
 /// Public room data for the camera driver, in the authority's scoring order.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FieldStatus {
+    /// Elapsed whole seconds of the room's active finish window.
+    pub finish_count_second: Option<u32>,
     pub item_view: Option<crate::items::ItemView>,
     pub item: Option<crate::items::Item>,
     pub team: Option<u8>,

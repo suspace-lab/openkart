@@ -61,6 +61,17 @@ impl BevyRenderer {
         node: &str,
         center: Option<u32>,
     ) -> Result<(), RuntimeError> {
+        self.map_item_node_outline(view, scene, node, None, center)
+    }
+    /// Select an optional direct child in authored order, including unnamed geometry.
+    pub fn map_item_node_outline(
+        &mut self,
+        view: u32,
+        scene: u32,
+        node: &str,
+        child: Option<usize>,
+        center: Option<u32>,
+    ) -> Result<(), RuntimeError> {
         world_scene::preparation::run(&mut *self.main_world()?, view, |model, scenes| {
             if let Some(bank) = model
                 .instance
@@ -69,7 +80,7 @@ impl BevyRenderer {
                 .find(|s| s.scene == scene && !s.retired)
                 .and_then(|s| s.bank.as_ref())
             {
-                bank.item_outline(&mut scenes.banks, node, center)?;
+                bank.item_outline(&mut scenes.banks, node, child, center)?;
             }
             Ok(())
         })

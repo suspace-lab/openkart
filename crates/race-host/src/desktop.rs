@@ -1808,6 +1808,7 @@ impl Desktop {
             let race = self.race.as_ref().expect("race is loaded");
             let mut frame = if let Some(feed) = &race.feed {
                 let mut frame = crate::AudioFrame::from_observation(&obs, race.laps);
+                frame.finish_count_second = feed.status.finish_count_second;
                 frame.drifting = feed.drifting;
                 frame.boost_state = obs.booster_state;
                 frame.reset = reset;

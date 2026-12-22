@@ -274,3 +274,18 @@ fn era_pack_stock_rows_are_scoped_to_the_selected_channels() -> Result<(), Strin
     );
     Ok(())
 }
+
+#[test]
+#[ignore = "requires P3563 and isolated ghost storage"]
+fn pack_recovery_grade_reaches_driver() -> Result<(), String> {
+    assert!(std::env::var_os("OPENKART_GHOST_DIR").is_some());
+    for (kart, grade) in [("888Item9", 1.), ("DolphintubeXUN", 2.)] {
+        let (_, _, words, _) = assembled_at(kart, SpeedGrade::Standard, Era::Modern, None)?;
+        assert_eq!(
+            words[openkart_simulation::race_driver::EXTENDED_RECOVERY],
+            grade,
+            "{kart}"
+        );
+    }
+    Ok(())
+}

@@ -23,6 +23,11 @@ use wire::{AcceptedEvent, ItemAction, ItemCommand, MapSource};
 
 const GROUNDED_SLOT: usize = 222;
 
+/// Additional hit types enabled only by the highest recovery grade.
+pub fn requires_more_recovery(item: u32) -> bool {
+    RecoveryProfile::RecoveryV3More.accepts_hit(item, false) && !allows_landing_boost(item)
+}
+
 /// Live races use the normal landing recovery window of the current item profile.
 pub fn allows_landing_boost(item: u32) -> bool {
     RecoveryProfile::RecoveryV3.accepts_hit(item, false)

@@ -53,7 +53,11 @@ impl Definition {
             Talisman => require("escape")?,
             Thunderbolt => require("warn")?,
             SirenShield => require("siren")?,
-            LockdownRocket => require("sub")?,
+            LockdownRocket => {
+                require("sub")?;
+                require("rocketSpecial")?;
+                require("empSpecial")?;
+            }
             Ufo => {
                 require("headband")?;
                 require("bonus")?;

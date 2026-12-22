@@ -632,12 +632,28 @@ impl Binding {
         &self,
         context: &mut BankContext<'_, '_, '_>,
         name: &str,
+        child: Option<usize>,
         center: Option<u32>,
     ) -> R<()> {
         let Some(node) = self.named_node(context, name)? else {
             return Ok(());
         };
         let mut state = context.state(&self.owner)?;
+        let node = if let Some(index) = child {
+            let Some((id, _)) = state
+                .bank
+                .parents
+                .iter()
+                .enumerate()
+                .filter(|(_, parent)| **parent == node as i32)
+                .nth(index)
+            else {
+                return Ok(());
+            };
+            id
+        } else {
+            node
+        };
         let presentation = &mut state.bank.presentation;
         presentation.bind_driver(&[(node, true)]);
         presentation.driver_outline(center);

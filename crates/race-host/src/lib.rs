@@ -816,7 +816,17 @@ impl Race {
         if client.is_p2626() && !options.speed.p2626_time_attack() {
             return Err("P2626 time attack speed must be standard, s0, s1, s2 or s3".into());
         }
-        let selection = equipment.unwrap_or_default();
+        let mut selection = equipment.unwrap_or_default();
+        // A shared grid selects its vehicle by model. Attach a pet to that
+        // registered stock row without admitting garage overrides from a room.
+        if training && selection.pet_id.is_some() && selection.kart_item_id.is_none() {
+            let mut stock = selection.clone();
+            stock.pet_id = None;
+            if !stock.uses_explicit_build() {
+                selection.kart_item_id =
+                    host::bootstrap::kart_item_identity(&mut client, kart_id)?.map(|(id, _)| id);
+            }
+        }
         let equipment = if explicit_build {
             Some(host::race_equipment::resolve(
                 &mut client,

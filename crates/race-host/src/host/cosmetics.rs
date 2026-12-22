@@ -425,7 +425,11 @@ pub(crate) fn resolve_rider(
     } else {
         None
     };
-    if character_id.is_none() && selection.character_id.is_none() && !selection.has_cosmetics() {
+    if character_id.is_none()
+        && selection.character_id.is_none()
+        && selection.pet_id.is_none()
+        && !selection.has_cosmetics()
+    {
         return Ok((Rider::default(), vec![]));
     }
     let catalog = equipment_catalog(client)?;
@@ -488,6 +492,9 @@ pub(crate) fn resolve_rows(
     }
     let character_id = character_row.as_ref().map(|r| r.id).or(character_id);
     let mut rider = Rider::character(character_id, character_row.as_ref())?;
+    if let Some(pet) = &selection.pet_id {
+        rider.equip(&catalog.select(EquipmentSlot::Pet, pet, 0., character)?)?;
+    }
     let goggle_type = character_row
         .as_ref()
         .and_then(|r| r.row.attr("goggleType"))

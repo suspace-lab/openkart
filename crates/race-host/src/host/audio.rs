@@ -142,6 +142,7 @@ pub struct AudioAssetPaths {
     pub lap: Option<String>,
     pub final_lap: Option<String>,
     pub finish: Option<String>,
+    pub finish_count: Option<String>,
     pub motor: Option<String>,
     pub drift: Option<String>,
     pub boost: Option<String>,
@@ -171,6 +172,7 @@ pub enum AudioEvent {
     Lap,
     FinalLap,
     Finish,
+    FinishCount,
     DriftStart,
     DriftStop,
     ResultMusic(FinishOutcome),
@@ -189,6 +191,7 @@ pub struct AudioDirector {
     prev_countdown_step: u32,
     prev_lap: u32,
     prev_finished: bool,
+    last_finish_count: Option<u32>,
     prev_drifting: bool,
     wrong_way_since: Option<f64>,
     go_played: bool,
@@ -233,6 +236,15 @@ impl AudioDirector {
         if frame.phase == 2 && frame.countdown_step == 4 && !self.go_played {
             events.push(AudioEvent::CountdownGo);
             self.go_played = true;
+        }
+        if !frame.finished && !frame.paused && frame.phase == 2 {
+            if let Some(second) = frame.finish_count_second {
+                // Late joins and dropped updates play only the current beat.
+                if self.last_finish_count.is_none_or(|last| second > last) {
+                    events.push(AudioEvent::FinishCount);
+                    self.last_finish_count = Some(second);
+                }
+            }
         }
         if frame.finished && !self.prev_finished {
             events.push(AudioEvent::Finish);
@@ -609,6 +621,7 @@ enum ClipKind {
     Lap,
     FinalLap,
     Finish,
+    FinishCount,
     Motor,
     Drift,
     Boost(u32),
@@ -722,6 +735,7 @@ impl EncodedBank {
             (ClipKind::Lap, paths.lap.as_deref()),
             (ClipKind::FinalLap, paths.final_lap.as_deref()),
             (ClipKind::Finish, paths.finish.as_deref()),
+            (ClipKind::FinishCount, paths.finish_count.as_deref()),
             (ClipKind::Motor, paths.motor.as_deref()),
             (ClipKind::Drift, paths.drift.as_deref()),
             (
@@ -1360,6 +1374,7 @@ impl AudioOutput {
             AudioEvent::Lap => self.play_clip(ClipKind::Lap, fx),
             AudioEvent::FinalLap => self.play_clip(ClipKind::FinalLap, fx),
             AudioEvent::Finish => self.play_clip(ClipKind::Finish, fx),
+            AudioEvent::FinishCount => self.play_clip(ClipKind::FinishCount, fx),
             AudioEvent::WrongWay(active) => {
                 stop_player(&mut self.wrong_way);
                 if active {
@@ -1440,7 +1455,10 @@ impl AudioOutput {
         if let Some(player) = self.voice(kind, gain) {
             if kind == ClipKind::Finish {
                 self.finish = Some(player);
-            } else if matches!(kind, ClipKind::Countdown | ClipKind::Go) {
+            } else if matches!(
+                kind,
+                ClipKind::Countdown | ClipKind::Go | ClipKind::FinishCount
+            ) {
                 self.countdown_one_shots.push(player);
             } else {
                 self.one_shots.push(player);
@@ -1686,6 +1704,10 @@ pub fn resolve_audio_paths(
         final_lap: find_fixed(
             entries,
             &[FINAL_LAP_CUE_PATH, "sound_/fx/etc/final_lab.ogg"],
+        ),
+        finish_count: find_fixed(
+            entries,
+            &[FINISH_CUE_FALLBACK_PATH, "sound_/fx/etc/ro_count.ogg"],
         ),
         finish: find_fixed(
             entries,
@@ -2170,6 +2192,10 @@ mod tests {
             Some("sound_/fx/etc/final_lab.flac")
         );
         assert_eq!(
+            paths.finish_count.as_deref(),
+            Some("sound_/fx/etc/ro_count.flac")
+        );
+        assert_eq!(
             paths.finish.as_deref(),
             Some("sound_/fx/etc/race_over.flac")
         );
@@ -2378,6 +2404,36 @@ mod tests {
                 assert!(director.frame(&frame).is_empty());
             }
         }
+    }
+
+    #[test]
+    fn finish_count_only_plays_new_authoritative_beats_while_racing() {
+        let mut director = AudioDirector::default();
+        let mut frame = AudioFrame {
+            phase: 2,
+            ..Default::default()
+        };
+        assert!(director.frame(&frame).is_empty());
+        for second in [0, 1, 5] {
+            frame.finish_count_second = Some(second);
+            assert_eq!(director.frame(&frame), [AudioEvent::FinishCount]);
+            assert!(director.frame(&frame).is_empty());
+        }
+        frame.finish_count_second = Some(4);
+        assert!(director.frame(&frame).is_empty());
+        frame.finish_count_second = Some(6);
+        frame.paused = true;
+        assert!(director.frame(&frame).is_empty());
+        frame.paused = false;
+        frame.finished = true;
+        assert_eq!(director.frame(&frame), [AudioEvent::Finish]);
+        frame.finished = false;
+        frame.race_generation += 1;
+        frame.finish_count_second = Some(0);
+        assert_eq!(
+            director.frame(&frame),
+            [AudioEvent::Retry, AudioEvent::FinishCount]
+        );
     }
 
     #[test]
@@ -3014,6 +3070,9 @@ mod tests {
         bank.validate_minimum(&AudioConfig::default(), &track);
         assert!(bank.issues.is_empty(), "{pack}: {:?}", bank.issues);
         assert_eq!(decoded_tracks(&bank), 1);
+        if client.is_p3563() {
+            assert!(bank.clip(ClipKind::FinishCount).is_some());
+        }
         if client.is_p3563() || client.resource_version().unwrap() == "p872" {
             for kind in [ClipKind::WrongWay, ClipKind::Win, ClipKind::Lose] {
                 assert!(bank.clip(kind).is_some(), "{pack}: missing {kind:?}");

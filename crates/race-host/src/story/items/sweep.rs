@@ -307,6 +307,42 @@ fn all_item_stages() -> Result<(), String> {
 }
 
 #[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn unrestricted_conversions_reach_grid_pickups() -> Result<(), String> {
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    let mut client = Client::open_with_region(data.as_ref(), Region::Cn)?;
+    let cars = field();
+    for (kart, source, chance, expected) in [
+        (773, "waterBomb", 19, Item::InfectedBomb),
+        (773, "waterBomb", 20, Item::WaterBomb),
+        (773, "banana", 99, Item::WaterMine),
+        (1030, "banana", 99, Item::Mine),
+    ] {
+        let slot = if source == "banana" { 2 } else { 1 };
+        let bank = RaceItems::field_for_kart(
+            &mut client,
+            "village_R01",
+            kart,
+            3,
+            &[cars[slot].pos],
+            false,
+            Purpose::Grid,
+        )?;
+        let seed = (0..100_000)
+            .find(|&seed| {
+                let mut rng = seed;
+                bank.rules.draws.choose(&mut rng, &cars, &cars[slot]) == (source, chance)
+            })
+            .ok_or_else(|| format!("missing {source} roll {chance}"))?;
+        let mut game = ItemState::new(3, 1, seed);
+        game.tick(&bank.rules, &cars, 0, 0, 0, fixed_destination)?;
+        assert_eq!(game.cars[slot].slot, Some(expected));
+        assert!(bank.rules.defs.contains_key(expected.name()));
+    }
+    Ok(())
+}
+
+#[test]
 #[ignore = "requires OPENKART_P3563_DATA"]
 fn teams_equipment_and_late_baseline() -> Result<(), String> {
     let path = std::env::var("OPENKART_P3563_DATA").map_err(|e| e.to_string())?;
@@ -764,6 +800,19 @@ fn pack_balloon_and_mode_rewards() -> Result<(), String> {
     let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
     let mut c = Client::open_with_region(data.as_ref(), Region::Cn)?;
     let mut bank = bank(&mut c)?;
+    let shield = &bank.media.models["waterBomb-escape"];
+    assert_eq!(shield, &bank.media.models["waterFly-escape"]);
+    let graph = openkart_resources::parse_track(&c.find_exact(shield)?.unwrap().bytes)?;
+    let shell = graph
+        .object_ids()
+        .into_iter()
+        .filter_map(|id| graph.track_node_view(id))
+        .find(|node| node.name() == "Box01")
+        .unwrap()
+        .children()
+        .nth(1)
+        .unwrap();
+    assert_eq!(graph.track_node_view(shell).unwrap().class(), "ReToonRigid");
     for item in [
         Item::Rocket,
         Item::GuideRocket,
@@ -777,6 +826,9 @@ fn pack_balloon_and_mode_rewards() -> Result<(), String> {
         assert_eq!(bank.rules.defs[item.name()].small_ms, Some(life));
         check_balloon(&bank.rules, item, life)?;
     }
+    let lockdown = &bank.rules.defs["lockdownRocket"];
+    assert_eq!(lockdown.life("rocketSpecial"), 2000);
+    assert_eq!(lockdown.life("empSpecial"), 2000);
     let mut docs = vec![];
     for suffix in ["", "@cn"] {
         let file = c
@@ -897,6 +949,61 @@ fn talisman_releases_hit_then_slot_on_independent_clocks() -> Result<(), String>
     assert!(timeout.presentation().slots[2].1[0]);
     tick(&mut timeout, &cars, 6016)?;
     assert!(timeout.casts.is_empty() && !timeout.presentation().slots[2].1[0]);
+    Ok(())
+}
+
+#[test]
+fn lockdown_special_stops_countdown_or_secondary_without_spending_shield() -> Result<(), String> {
+    let mut rules = test_rules(Item::LockdownRocket);
+    rules
+        .defs
+        .get_mut("lockdownRocket")
+        .unwrap()
+        .duration
+        .extend([("rocketSpecial", 2000), ("empSpecial", 2000)]);
+    for (slot, at, phase) in [
+        (0, 1504, "rocketSpecial"),
+        (0, 1600, "rocketSpecial"),
+        (2, 2016, "empSpecial"),
+        (2, 2112, "empSpecial"),
+    ] {
+        let mut cars = field();
+        let mut game = ItemState::new(3, 0, 42);
+        game.cars[1].slot = Some(Item::LockdownRocket);
+        cars[1].pressed = true;
+        game.tick(&rules, &cars, 0, 0, 0, fixed_destination)?;
+        cars[1].pressed = false;
+        for time in [1504, 2016].into_iter().filter(|&time| time < at) {
+            game.tick(
+                &rules,
+                &cars,
+                time,
+                (time / 16).into(),
+                0,
+                fixed_destination,
+            )?;
+        }
+        game.cars[slot].special_shield_until = 200;
+        game.cars[slot].shield_until = 180;
+        let actions = game.tick(&rules, &cars, at, (at / 16).into(), 0, fixed_destination)?;
+        assert_eq!(game.cars[slot].shield_until, 180);
+        let index = game
+            .casts
+            .iter()
+            .position(|c| c.target == slot && c.phase == phase && c.end == at + 2000)
+            .unwrap();
+        assert_eq!(
+            actions
+                .iter()
+                .any(|a| matches!(a, Action::Impact(i) if *i == index)),
+            at == 2112
+        );
+        if slot == 0 {
+            assert!(!game.casts.iter().any(|c| c.phase == "set"));
+        } else {
+            assert!(game.casts.iter().any(|c| c.target == 0 && c.phase == "hit"));
+        }
+    }
     Ok(())
 }
 

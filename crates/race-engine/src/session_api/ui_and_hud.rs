@@ -270,7 +270,7 @@ impl BevyRenderer {
         id: u32,
         handles: &[u32],
         tints: &[f64],
-        drivers: &[openkart_race_hud::scene::MarkerPose],
+        drivers: &[Option<openkart_race_hud::scene::MarkerPose>],
     ) -> Result<(), RuntimeError> {
         hud_scene::driver_markers(&mut *self.hud_world()?, id, handles, tints, drivers)
     }

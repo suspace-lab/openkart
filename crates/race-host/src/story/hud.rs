@@ -282,6 +282,7 @@ impl Panels {
     }
 }
 
+#[cfg(test)]
 #[test]
 #[ignore = "requires OPENKART_P3563_DATA pointing at the CN client"]
 fn story_p3563_pack_hud() -> Result<(), String> {

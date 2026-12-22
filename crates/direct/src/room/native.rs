@@ -312,6 +312,13 @@ pub(super) struct FrameSink {
     local: Option<usize>,
 }
 
+// Ranked gate events use a zero-based step. The authority opens its
+// finish window after accepting that step, before publishing the baseline.
+fn finish_count_second(end: u32, winner: u32) -> Option<u32> {
+    let elapsed = end.checked_sub(winner.checked_add(1)?)?;
+    (elapsed < FINISH_WINDOW_STEPS).then(|| elapsed * TICK.as_millis() as u32 / 1000)
+}
+
 impl FrameSink {
     pub fn new(tx: watch::Sender<Update>, count: usize, boxes: Option<usize>) -> Self {
         Self {
@@ -346,6 +353,13 @@ impl FrameSink {
         let mut status = FieldStatus::default();
         if let Some(world) = &s.world {
             let focus = usize::from(seat.max(1) - 1);
+            if seat != 0 && s.frames[focus].finish_ms.is_none() {
+                status.finish_count_second = world
+                    .ranked
+                    .first()
+                    .filter(|event| event.rank == 1 && usize::from(event.slot) != focus)
+                    .and_then(|event| finish_count_second(s.end, event.step));
+            }
             if let Some(teams) = &world.teams {
                 status.team = Some(*teams.get(focus).ok_or("missing driver team")?);
                 status.scores = world

@@ -78,12 +78,36 @@ fn color(view: &ItemView, slot: usize) -> Option<u32> {
         .map(|(_, center)| center)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Surface {
+    Infection,
+    WaterShield,
+}
+
+impl Surface {
+    fn apply(
+        self,
+        renderer: &mut BevyRenderer,
+        view: u32,
+        scene: u32,
+        color: Option<u32>,
+    ) -> Result<(), RuntimeError> {
+        match self {
+            Self::Infection => renderer.map_item_outline(view, scene, "Box02_Geom", color),
+            // The first child carries the emblem. Only the second is the shield shell.
+            Self::WaterShield => {
+                renderer.map_item_node_outline(view, scene, "Box01", Some(1), color)
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Outlines {
     pending: Vec<(u32, u32)>,
     applied: Vec<u32>,
-    keys: Vec<(u32, u32)>,
-    applied_keys: Vec<u32>,
+    keys: Vec<((u32, Surface), u32)>,
+    applied_keys: Vec<(u32, Surface)>,
 }
 
 impl Outlines {
@@ -91,12 +115,19 @@ impl Outlines {
         self.keys.clear();
     }
     pub(super) fn placement(&mut self, scene: u32, key: &str, now: u32, start: Option<u32>) {
-        if matches!(key, "infectedBomb-post" | "timeInfectedBomb-post") {
-            if let Some(at) = start {
-                self.keys
-                    .push((scene, infected_post_color(now.into(), at.into(), false)));
-            }
-        }
+        let Some(at) = start else { return };
+        let (surface, center) = match key {
+            "infectedBomb-post" | "timeInfectedBomb-post" => (
+                Surface::Infection,
+                infected_post_color(now.into(), at.into(), false),
+            ),
+            "waterBomb-escape" | "waterFly-escape" => (
+                Surface::WaterShield,
+                devil_color(now.into(), at.into()) & 0xff00_0000 | 0x0246e1,
+            ),
+            _ => return,
+        };
+        self.keys.push(((scene, surface), center));
     }
     pub(super) fn stage(
         &mut self,
@@ -150,15 +181,15 @@ impl Outlines {
         if clear {
             self.keys.clear();
         }
-        for &scene in &self.applied_keys {
-            if !self.keys.iter().any(|&(id, _)| id == scene) {
-                renderer.map_item_outline(view, scene, "Box02_Geom", None)?;
+        for &(scene, surface) in &self.applied_keys {
+            if !self.keys.iter().any(|&(id, _)| id == (scene, surface)) {
+                surface.apply(renderer, view, scene, None)?;
             }
         }
         self.applied_keys.clear();
-        for &(scene, center) in &self.keys {
-            renderer.map_item_outline(view, scene, "Box02_Geom", Some(center))?;
-            self.applied_keys.push(scene);
+        for &((scene, surface), center) in &self.keys {
+            surface.apply(renderer, view, scene, Some(center))?;
+            self.applied_keys.push((scene, surface));
         }
         self.publish(clear, |actor, center| {
             renderer.map_driver_outline(view, actor, center)
@@ -371,7 +402,19 @@ mod tests {
         let mut outlines = Outlines::default();
         outlines.placement(11, "infectedBomb-post", 513, Some(0));
         outlines.placement(12, "timeInfectedBomb-post", 513, Some(513));
-        assert_eq!(outlines.keys, [(11, 0xff0add0a), (12, 0x540add0a)]);
+        outlines.placement(13, "waterBomb-escape", 513, Some(0));
+        outlines.placement(14, "waterFly-escape", 513, Some(513));
+        outlines.placement(15, "waterFly-escape:1", 513, Some(0));
+        outlines.placement(16, "waterBomb-escape", 513, None);
+        assert_eq!(
+            outlines.keys,
+            [
+                ((11, Surface::Infection), 0xff0add0a),
+                ((12, Surface::Infection), 0x540add0a),
+                ((13, Surface::WaterShield), 0xff0246e1),
+                ((14, Surface::WaterShield), 0x540246e1)
+            ]
+        );
         outlines.begin_placements();
         assert!(outlines.keys.is_empty());
     }

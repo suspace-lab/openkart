@@ -265,7 +265,8 @@ fn sound(c: &mut Client<'_>, kind: &str, node: &Value) -> Option<String> {
 }
 fn conversions(t: &Value, bonuses: &mut BTreeMap<u16, Bonus>) -> Result<(), String> {
     for r in rows(t, "item") {
-        if attr(r, "gitType") != Some("no_flag") {
+        // Missing mode covers all modes, including ordinary races.
+        if !matches!(attr(r, "gitType"), None | Some("" | "no_flag")) {
             continue;
         }
         let kart = required(r, "kartId")?
@@ -753,6 +754,35 @@ fn kart_conversion_rolls_and_region_override() {
 }
 
 #[test]
+fn ordinary_kart_conversions_include_unrestricted_rows() {
+    let row = |kart: &str, src: &str, dst: &str, probability: &str, mode: Option<&str>| {
+        let mut attrs = vec![
+            ("kartId", kart),
+            ("srcIdx", src),
+            ("dstIdx", dst),
+            ("probability", probability),
+        ];
+        if let Some(mode) = mode {
+            attrs.push(("gitType", mode));
+        }
+        json!({"name":"item", "attributes":attrs.into_iter()
+            .map(|(name,value)| json!({"name":name,"value":value})).collect::<Vec<_>>()})
+    };
+    let doc = json!({"children":[
+        row("1", "waterBomb", "infectedBomb", "20", None),
+        row("1", "banana", "waterMine", "100", Some("no_flag")),
+        row("2", "banana", "mine", "100", None),
+        row("2", "banana", "waterMine", "100", Some("bossOnly"))
+    ]});
+    let mut table = BTreeMap::new();
+    conversions(&doc, &mut table).unwrap();
+    assert_eq!(table[&1].convert("waterBomb", 19), "infectedBomb");
+    assert_eq!(table[&1].convert("waterBomb", 20), "waterBomb");
+    assert_eq!(table[&1].convert("banana", 99), "waterMine");
+    assert_eq!(table[&2].convert("banana", 99), "mine");
+}
+
+#[test]
 fn special_kart_water_conversion_and_resistance() {
     let mut bonus = Bonus::default();
     bonus.chance.insert("waterflyToWaterBomb".into(), 100);
@@ -788,7 +818,7 @@ fn story_p3563_pack() -> Result<(), String> {
             .values()
             .filter(|b| !b.transforms.is_empty())
             .count(),
-        245
+        246
     );
     assert_eq!(
         items
@@ -797,8 +827,13 @@ fn story_p3563_pack() -> Result<(), String> {
             .values()
             .map(|b| b.transforms.len())
             .sum::<usize>(),
-        607
+        609
     );
+    let kart = &items.rules.bonuses[&773];
+    assert_eq!(kart.convert("waterBomb", 19), "infectedBomb");
+    assert_eq!(kart.convert("waterBomb", 20), "waterBomb");
+    assert_eq!(kart.convert("banana", 99), "waterMine");
+    assert_eq!(items.rules.bonuses[&1030].convert("banana", 99), "mine");
     assert_eq!(
         items.rules.bonuses[&1410].convert("rocket", 99),
         "tigerRocket"
