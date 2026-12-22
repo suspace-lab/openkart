@@ -599,16 +599,17 @@ fn room_mine_release() -> Result<(), String> {
                     } else if t == 316 && item != Item::WaterMine {
                         // During Use the rendered mines rise from a common
                         // point while their armed positions stay fixed.
-                        for site in &v.active {
+                        for (idx, site) in v.active.iter().enumerate() {
                             let pose = site.ground.unwrap();
                             assert!(pose[14] > site.from[1] + 2.);
+                            assert_ne!(&pose[..12], &history[0].active[idx].ground.unwrap()[..12]);
                         }
                     } else if t >= 344 {
                         assert!(v
                             .active
                             .iter()
                             .filter(|a| a.phase == "set")
-                            .all(|a| a.ground.is_none()));
+                            .all(|a| a.ground.is_some() == (item != Item::WaterMine)));
                         let remaining = v
                             .active
                             .iter()

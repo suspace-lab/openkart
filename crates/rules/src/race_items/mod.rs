@@ -8,6 +8,8 @@ pub use cloud::{Cloud, Goggles};
 mod devil;
 mod draw;
 mod icons;
+mod mine;
+pub use mine::MineMotion;
 mod talisman;
 pub use talisman::Talisman;
 pub mod validation;
@@ -147,7 +149,7 @@ pub struct Cast {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mine_up: Option<Point>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub mine_launch: Option<Box<MineLaunch>>,
+    pub mine_launch: Option<Box<MineMotion>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cloud: Option<Box<Cloud>>,
     pub target: usize,
@@ -1047,7 +1049,9 @@ impl ItemState {
                     from,
                     cloud: item.cloud().then(|| Box::new(Cloud::new(car))),
                     mine_up: site.filter(|_| item.placed_mine()).map(|s| s.normal),
-                    mine_launch: site.and_then(|s| s.launch).map(Box::new),
+                    mine_launch: site
+                        .and_then(|s| s.launch)
+                        .map(|launch| Box::new(MineMotion::new(launch, &car.anchor, id))),
                     start,
                     impact,
                     end: impact + d.affect_ms,
@@ -1142,6 +1146,9 @@ impl ItemState {
                 self.contact(bank, field, c, actions);
             }
             if now < c.impact {
+                if let Some(mine) = &mut c.mine_launch {
+                    mine.advance(now - c.start, c.impact - c.start);
+                }
                 return;
             }
             self.last_resolved = Some(self.last_resolved.map_or(c.id, |v| v.max(c.id)));

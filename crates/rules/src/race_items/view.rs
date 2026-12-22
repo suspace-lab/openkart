@@ -145,31 +145,6 @@ impl ItemView {
             })
     }
 }
-impl Cast {
-    fn mine_pose(&self, now: u32) -> Option<Mat4> {
-        use crate::item_presentation::projectile::cubic_item_path;
-        let launch = self.mine_launch.as_deref()?;
-        if self.hit || now >= self.impact {
-            return None;
-        }
-        let t = (now - self.start) as f32 / (self.impact - self.start) as f32;
-        let [x, y, z] = self.from;
-        let end = [x, -z, y];
-        let point = match *launch {
-            MineLaunch::Center(up) => {
-                let height = t.min(1. - t) * 3.8 * 1.7;
-                std::array::from_fn(|i| f64::from(end[i] as f32 + up[i] as f32 * height))
-            }
-            MineLaunch::Side([a, b, c]) => {
-                cubic_item_path([a, b, c, end], t.into(), (1. - t).into())
-            }
-        };
-        let mut m = identity_mat4();
-        m[12..15].copy_from_slice(&point);
-        Some(m)
-    }
-}
-
 impl ItemState {
     pub fn presentation(&self) -> ItemView {
         let scan_mask = self
