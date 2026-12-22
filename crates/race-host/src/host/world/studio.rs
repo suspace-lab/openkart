@@ -105,14 +105,15 @@ impl Scene {
             asset.display_bounds().map_err(msg)?
         } else {
             let paint = catalog.actor_paint(kind, id);
-            let details = ["1.png", "body.dds", "body.tga"].map(|f| format!("{root}/{f}"));
-            let overlay = matches!(kind, AssetKind::Kart).then(|| format!("{root}/2.png"));
-            let (body, _) = uploader.layered_actor(
-                &format!("{root}/0.png"),
-                &details,
-                overlay.as_deref(),
-                paint,
-            )?;
+            let (mask, details, overlay) = if matches!(kind, AssetKind::Kart) {
+                let shared = uploader.client.shared_model_folder(root)?;
+                let (mask, details, overlay) = uploader.kart_layers(root, shared.as_deref())?;
+                (mask, details, Some(overlay))
+            } else {
+                let details = ["1.png", "body.dds", "body.tga"].map(|f| format!("{root}/{f}"));
+                (format!("{root}/0.png"), details.to_vec(), None)
+            };
+            let (body, _) = uploader.layered_actor(&mask, &details, overlay.as_deref(), paint)?;
             let (face, clips, motions) = if matches!(kind, AssetKind::Character) {
                 let split = ["f00_1.png", "f00_1.tga"].map(|f| format!("{root}/{f}"));
                 let face = if uploader.client.find_first(&split)?.is_some() {

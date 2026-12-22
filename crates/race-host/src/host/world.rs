@@ -185,6 +185,29 @@ impl TextureUploader<'_, '_> {
         Ok(())
     }
 
+    fn kart_layers(
+        &mut self,
+        kart_root: &str,
+        shared: Option<&str>,
+    ) -> Result<(String, Vec<String>, String), String> {
+        let mut mask = format!("{kart_root}/0.png");
+        let mut overlay = format!("{kart_root}/2.png");
+        let mut details = ["1.png", "body.dds", "body.tga"]
+            .map(|name| format!("{kart_root}/{name}"))
+            .to_vec();
+        if let Some(shared) = shared {
+            for (path, filename) in [(&mut mask, "0.png"), (&mut overlay, "2.png")] {
+                let candidates = [path.clone(), format!("{shared}/{filename}")];
+                if let Some((found, _)) = self.client.find_first(&candidates)? {
+                    *path = found;
+                }
+            }
+            details
+                .extend(["1.png", "body.dds", "body.tga"].map(|name| format!("{shared}/{name}")));
+        }
+        Ok((mask, details, overlay))
+    }
+
     fn driver_appearance(
         &mut self,
         kart_root: &str,
@@ -198,24 +221,12 @@ impl TextureUploader<'_, '_> {
         presentation: &Value,
     ) -> Result<DriverAppearance, String> {
         let uploader = self;
-        let shared = shared_kart_folder(kart_root, presentation["addModelFolder"].as_str())?;
-        let own_mask = format!("{kart_root}/0.png");
-        let own_overlay = format!("{kart_root}/2.png");
-        let mut mask = own_mask;
-        let mut overlay = own_overlay;
-        let mut details = ["1.png", "body.dds", "body.tga"]
-            .map(|name| format!("{kart_root}/{name}"))
-            .to_vec();
-        if let Some(shared) = &shared {
-            for (path, filename) in [(&mut mask, "0.png"), (&mut overlay, "2.png")] {
-                let candidates = [path.clone(), format!("{shared}/{filename}")];
-                if let Some((found, _)) = uploader.client.find_first(&candidates)? {
-                    *path = found;
-                }
-            }
-            details
-                .extend(["1.png", "body.dds", "body.tga"].map(|name| format!("{shared}/{name}")));
-        }
+        let shared = if presentation.is_null() {
+            uploader.client.shared_model_folder(kart_root)?
+        } else {
+            shared_kart_folder(kart_root, presentation["addModelFolder"].as_str())?
+        };
+        let (mask, mut details, overlay) = uploader.kart_layers(kart_root, shared.as_deref())?;
         if let Some(decal_path) = decal_path {
             details.insert(0, decal_path.to_owned());
         }
@@ -2924,7 +2935,7 @@ pub(super) fn vehicle_effects(
     single_rear_wheel: bool,
     skid_mark: Option<&str>,
 ) -> Result<RaceVehiclePlan, String> {
-    RaceVehiclePlan::from_model(
+    let mut plan = RaceVehiclePlan::from_model(
         kart,
         kart_root,
         presentation,
@@ -2934,7 +2945,17 @@ pub(super) fn vehicle_effects(
             skid_mark,
             ..Default::default()
         },
-    )
+    )?;
+    // A shared model may own the contact shadow as well as the body layers.
+    // Keep the selected kart's texture first when it supplies an override.
+    if let Some(shadow) = &mut plan.shadow {
+        if let Some(shared) =
+            shared_kart_folder(kart_root, presentation["addModelFolder"].as_str())?
+        {
+            shadow.texture.paths.push(format!("{shared}/shadow.png"));
+        }
+    }
+    Ok(plan)
 }
 
 pub(super) fn read_vehicle_texture(

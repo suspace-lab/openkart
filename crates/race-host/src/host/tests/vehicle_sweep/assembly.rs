@@ -877,3 +877,37 @@ fn original_pack_vehicle_short_trail_scan_requires_the_short_trail_binding() -> 
     );
     Ok(())
 }
+
+#[test]
+fn contact_shadow_follows_the_declared_shared_model() -> Result<(), String> {
+    let Some(data) = std::env::var_os("OPENKART_TEST_P3563_DATA") else {
+        return Ok(());
+    };
+    let mut client = Client::open(std::path::Path::new(&data))?;
+    let rig = super::super::read_rig(&mut client, 1284, "duck3R")?;
+    let parameters = crate::host::bootstrap::load_kart_parameter_tree(&mut client, &rig.root)?;
+    let mut visual = openkart_resources::vehicle::presentation(&parameters)?;
+    assert_eq!(
+        client.shared_model_folder(&rig.root)?.as_deref(),
+        Some("kart_/duck3")
+    );
+    let shadow = |v: &Value| {
+        let plan = vehicle_effects(&rig.model, &rig.root, v, 7, false, None)?;
+        Ok::<_, String>(plan.shadow.ok_or("missing contact shadow")?.texture)
+    };
+    let texture = shadow(&visual)?;
+    assert_eq!(
+        texture.paths,
+        ["kart_/duck3R/shadow.png", "kart_/duck3/shadow.png"]
+    );
+    assert_eq!(
+        read_vehicle_texture(&mut client, &texture)?.0,
+        texture.paths[1]
+    );
+
+    visual["addModelFolder"] = Value::Null;
+    assert!(read_vehicle_texture(&mut client, &shadow(&visual)?).is_err());
+    visual["addModelFolder"] = Value::from("../duck3");
+    assert!(shadow(&visual).is_err());
+    Ok(())
+}

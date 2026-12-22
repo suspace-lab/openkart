@@ -1087,6 +1087,26 @@ impl<'a> Client<'a> {
         self.with_shared_kart(id, |client, candidates| client.find_first(candidates))
     }
 
+    pub(crate) fn shared_model_folder(&mut self, logical: &str) -> Result<Option<String>, String> {
+        let Some((path, bytes)) = self.find_parameter(logical)? else {
+            return Ok(None);
+        };
+        let document = crate::host::bootstrap::parse_xml_bytes(&path, &bytes)?;
+        let body = if document["name"].as_str() == Some("BodyParam") {
+            Some(&document)
+        } else {
+            document["children"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|node| node["name"] == "BodyParam")
+        };
+        shared_kart_folder(
+            logical,
+            body.and_then(|node| table_attr(node, "addModelFolder")),
+        )
+    }
+
     fn with_shared_kart<T>(
         &mut self,
         id: &str,
@@ -1094,24 +1114,7 @@ impl<'a> Client<'a> {
     ) -> Result<Option<(String, T)>, String> {
         for root in AssetKind::Kart.roots() {
             let logical = format!("{root}/{id}");
-            let Some((path, bytes)) = self.find_parameter(&logical)? else {
-                continue;
-            };
-            let document = crate::host::bootstrap::parse_xml_bytes(&path, &bytes)?;
-            let body = if document["name"].as_str() == Some("BodyParam") {
-                Some(&document)
-            } else {
-                document["children"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .find(|node| node["name"] == "BodyParam")
-            };
-            let Some(shared) = shared_kart_folder(
-                &logical,
-                body.and_then(|node| table_attr(node, "addModelFolder")),
-            )?
-            else {
+            let Some(shared) = self.shared_model_folder(&logical)? else {
                 continue;
             };
             let candidates = asset_files(AssetKind::Kart, &self.pack_region)
