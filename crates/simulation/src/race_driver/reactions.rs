@@ -70,6 +70,10 @@ pub enum ItemReaction {
         escape: Option<WaterEscape>,
         after_boost_ms: Option<u32>,
     },
+    /// End an existing talisman hit on the EscapeAffect clock.
+    EscapeTalisman {
+        until: u32,
+    },
     /// Read the active anchor so early releases retire the matching visual.
     Observe,
 }
@@ -130,6 +134,12 @@ impl super::Driver {
 impl<K: Kernel> DriverKernel<'_, K> {
     pub fn item_reaction(&mut self, command: ItemReaction) -> Result<Option<[f64; 16]>> {
         match command {
+            ItemReaction::EscapeTalisman { until } => {
+                if let Some(hit) = &mut self.local_item_effects.reactions.hit {
+                    hit.life_ms = until.saturating_sub(hit.at);
+                }
+                Ok(None)
+            }
             ItemReaction::Observe => Ok(self.local_item_effects.reactions.hit.map(|h| h.anchor)),
             ItemReaction::Boost { life_ms } => {
                 if !self.item_stunned() {

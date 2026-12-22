@@ -326,6 +326,7 @@ pub struct NativeSession<E: RaceEngine> {
     pub(crate) story_item_scenes: std::collections::BTreeMap<String, u32>,
     pub(crate) story_items_active: bool,
     pub(crate) story_use: bool,
+    pub(crate) story_directions: Vec<u32>,
     pub(crate) story_held: u8,
     pub(crate) story_cancel: bool,
     pub(crate) story_steering: Option<crate::story::devil::Steering>,
@@ -380,6 +381,7 @@ impl<E: RaceEngine> NativeSession<E> {
             story_item_scenes: Default::default(),
             story_items_active: false,
             story_use: false,
+            story_directions: Vec::new(),
             story_held: 0,
             story_cancel: false,
             story_steering: None,
@@ -725,11 +727,16 @@ impl<E: RaceEngine> NativeSession<E> {
         let story_held = &mut self.story_held;
         let story_use = &mut self.story_use;
         let story_active = self.story_items_active;
+        let directions = &mut self.story_directions;
+        directions.clear();
         input_packet(
             &mut self.packet,
             now_ms,
             cancel,
             edges.filter(|(action, down, _)| {
+                if story_active && !cancel && *down && *action <= action::BRAKE {
+                    directions.push(*action);
+                }
                 if story_active && action::uses_item(*action) {
                     *story_use |= *down;
                     let bit = 1u8 << *action;
@@ -929,6 +936,7 @@ impl<E: RaceEngine> NativeSession<E> {
                 .map_err(|e| e.to_string())?;
         }
         self.story_items_active = false;
+        self.story_directions.clear();
         self.story_use = false;
         self.story_held = 0;
         self.story_cancel = false;

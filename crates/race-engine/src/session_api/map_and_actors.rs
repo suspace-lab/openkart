@@ -21,6 +21,27 @@ impl BevyRenderer {
     ) -> Result<(), RuntimeError> {
         world_scene::apply_scene_placements(&mut *self.main_world()?, view, rows)
     }
+    pub fn map_item_outline(
+        &mut self,
+        view: u32,
+        scene: u32,
+        node: &str,
+        center: Option<u32>,
+    ) -> Result<(), RuntimeError> {
+        world_scene::preparation::run(&mut *self.main_world()?, view, |model, scenes| {
+            if let Some(bank) = model
+                .instance
+                .sources
+                .iter()
+                .find(|s| s.scene == scene && !s.retired)
+                .and_then(|s| s.bank.as_ref())
+            {
+                bank.item_outline(&mut scenes.banks, node, center)?;
+            }
+            Ok(())
+        })
+        .map_err(world_scene::error)
+    }
     pub fn map_balloon_item(
         &mut self,
         view: u32,

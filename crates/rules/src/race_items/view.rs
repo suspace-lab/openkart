@@ -20,6 +20,7 @@ impl PhaseEvent {
         // Keep longer-lived transitions across skipped snapshots. Transient
         // sound cues still have the original half-second horizon.
         let retained = match self.phase.as_str() {
+            "cloudScreen" => return now.saturating_sub(self.time) <= cloud::SCREEN_MS,
             "set" => self.anchor.is_some(),
             "hit" | "small" => true,
             "use" => matches!(self.item, Item::Ufo | Item::Magnet),
@@ -38,11 +39,16 @@ pub struct ItemView {
     pub taken: Vec<u32>,
     pub allies: [u8; 8],
     pub aims: [Aim; 8],
+    #[serde(default, skip_serializing_if = "no_talismans")]
+    pub talismans: [Option<Talisman>; 8],
     pub capacity: [u8; 8],
     pub scan_mask: u8,
     pub balloons: [u8; 8],
     pub scanned: Vec<Vec<f64>>,
     pub slots: Vec<([f64; 3], [bool; 3])>,
+}
+fn no_talismans(t: &[Option<Talisman>; 8]) -> bool {
+    t.iter().all(Option::is_none)
 }
 impl ItemView {
     pub fn aim(&self, slot: usize) -> Option<Option<usize>> {
@@ -80,9 +86,14 @@ impl ItemView {
         })
     }
     pub fn validate(&self, count: usize, step: u32, boxes: usize) -> bool {
-        self.aims
+        self.talismans
             .iter()
-            .all(|a| !matches!(a,Aim::Locked(j) if *j>=count))
+            .flatten()
+            .all(|t| t.settled <= t.matched && t.matched <= 5 && t.keys.iter().all(|k| *k < 4))
+            && self
+                .aims
+                .iter()
+                .all(|a| !matches!(a,Aim::Locked(j) if *j>=count))
             && self.balloons.iter().all(|b| *b <= 2)
             && self.capacity.iter().all(|n| *n <= 3)
             && self.now == step.saturating_sub(1).saturating_mul(TICK_MS)
@@ -139,6 +150,7 @@ impl ItemState {
             balloons,
             capacity: self.capacity,
             allies: self.allies,
+            talismans: std::array::from_fn(|i| self.cars.get(i).and_then(|c| c.talisman)),
             aims: std::array::from_fn(|i| self.cars.get(i).map_or(Aim::Idle, |c| c.aim)),
             scan_mask,
             scanned: if scan_mask == 0 {
@@ -165,7 +177,7 @@ impl ItemState {
                         at: if c.hit { c.impact } else { c.start },
                         until: if c.hit { c.end } else { c.impact },
                         flight: c.flight.as_ref().map(|f| f.matrix),
-                        ground: c.impact_anchor,
+                        ground: c.cloud.as_ref().map(|v| v.pose(c.from)).or(c.impact_anchor),
                         from: c.from,
                     })
                 })

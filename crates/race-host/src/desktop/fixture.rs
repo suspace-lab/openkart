@@ -111,7 +111,7 @@ pub(super) fn advance(
             for &(at, owner, item) in &grants {
                 if tick == at {
                     let items = m.items.as_mut().ok_or("Missing capture item bank")?;
-                    if !items.bank.media.models.contains_key(item.name()) {
+                    if !items.bank.rules.defs.contains_key(item.name()) {
                         return Err(format!("Item {item:?} unavailable in this race"));
                     }
                     items

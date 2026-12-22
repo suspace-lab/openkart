@@ -431,6 +431,7 @@ pub struct WorldScene {
     scanned: Vec<Vec<f64>>,
     insets: insets::Insets,
     reticle: reticle::Reticle,
+    item_screens: super::hud::ItemScreens,
     projection: Option<Vec<crate::RolloutFrame>>,
     receipt: Option<[Option<u8>; 8]>,
     ghost: Vec<WorldGhost>,
@@ -716,6 +717,7 @@ impl WorldScene {
         };
         self.update_items(renderer, &mut items.bank.media, now, obs)?;
         if mission.report.passed.is_some() {
+            self.item_screens.reset();
             self.outlines
                 .apply(renderer, self.view, true)
                 .map_err(msg)?;
@@ -734,6 +736,7 @@ impl WorldScene {
         let clock = obs.time_ms as u32;
         self.scanned = items.view.scanned(items.focus).unwrap_or_default();
         self.reticle.update(items, now);
+        self.item_screens.observe(items, obs);
         self.insets.observe(items, clock);
         // Use the participant's visibility input so the body, linked props,
         // shadow and booster mounts disappear together. The local driver and
@@ -748,6 +751,7 @@ impl WorldScene {
                 rival.hidden = hidden;
             }
         }
+        self.outlines.begin_placements();
         let mut placements = Vec::with_capacity(self.story_models.len());
         for pool in &mut self.story_models {
             let mut used = 0;
@@ -767,6 +771,8 @@ impl WorldScene {
                     }
                     let (scene, slot) = &mut pool.scenes[used];
                     *slot = key_index;
+                    self.outlines
+                        .placement(*scene, &pool.keys[key_index], items.view.now, start);
                     placements.push(openkart_simulation::race_driver::ScenePlacement {
                         scene: *scene,
                         parent,
@@ -850,6 +856,7 @@ impl WorldScene {
         renderer.map_command(self.view, 0, 0., 0.).map_err(msg)?;
         self.insets.dispose(renderer);
         self.reticle.reset();
+        self.item_screens.reset();
         self.projection = None;
         self.receipt = None;
         self.outlines
@@ -1030,11 +1037,13 @@ impl WorldScene {
 
         let mut story_models = Vec::new();
         let mut reticle = reticle::Reticle::default();
+        let mut item_screens = super::hud::ItemScreens::default();
         if let Some(items) = story
             .and_then(|m| m.items.as_ref().map(|i| &i.bank.media))
             .or(field_items)
         {
             reticle.load(uploader.renderer, uploader.client);
+            item_screens.load(uploader.renderer, uploader.client, boot.session, items);
             let mut paths = std::collections::BTreeMap::new();
             for (key, path) in &items.models {
                 paths.entry(path).or_insert_with(Vec::new).push(key.clone());
@@ -1811,6 +1820,7 @@ impl WorldScene {
             scanned: vec![],
             insets: Default::default(),
             reticle,
+            item_screens,
             projection: None,
             receipt: None,
             ghost: world_ghost,
@@ -2041,6 +2051,20 @@ impl WorldScene {
             |renderer, pass, commands, floats, bytes, semantics| {
                 match pass {
                     FramePass::Hud { actions, .. } => {
+                        if frame.hud.screen_visible
+                            && !frame.hud.pause_menu_visible
+                            && !frame.hud.timing.paused
+                            && !obs.finished
+                            && self.receipt.is_none()
+                        {
+                            self.item_screens.emit(
+                                renderer,
+                                self.target,
+                                self.size,
+                                commands,
+                                bytes,
+                            )?;
+                        }
                         self.hud.prepare(
                             renderer, client, obs, &frame, actions, time_ms, metrics, total_laps,
                             &progress,
@@ -2192,6 +2216,7 @@ impl WorldScene {
         self.hud.dispose(renderer);
         self.insets.dispose(renderer);
         self.reticle.dispose(renderer);
+        self.item_screens.dispose(renderer);
         let owners = self
             .diagnostics
             .then(|| renderer.view_owned_race_resources(self.view));

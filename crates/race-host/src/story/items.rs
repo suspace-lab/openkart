@@ -22,6 +22,7 @@ fn variant(name: &str) -> (&str, usize) {
         "springMine" => ("mine", 7),
         "cogWheelMine" => ("mine", 8),
         "darkCloud2" => ("cloud2", 1),
+        "rainbowCloud2" => ("cloud2", 2),
         "tigerGhost" => ("ghost", 1),
         "randomRocket" => ("rocket", 2),
         "darkCloud" => ("cloud", 1),
@@ -216,6 +217,7 @@ pub(crate) struct ItemMedia {
     pub poses: Vec<[f64; 16]>,
     visuals: BTreeMap<String, Visual>,
     pub focus: usize,
+    pub spectator: bool,
     last_sound: Option<u64>,
     pub models: BTreeMap<String, String>,
     pub sounds: BTreeMap<String, String>,
@@ -929,6 +931,7 @@ impl StoryItems {
                     launched: true,
                     impact_anchor: None,
                     mine_up: None,
+                    cloud: None,
                     contacts: 0,
                     phase: "hit",
                     flight: Some(flight),
@@ -1097,6 +1100,9 @@ impl StoryItems {
                 car.held = true;
                 car.pressed = true;
             }
+        }
+        for key in s.story_directions.drain(..) {
+            self.game.talisman_press(0, key, now);
         }
         self.game.release_finished(now);
         let actions = self.game.tick(
