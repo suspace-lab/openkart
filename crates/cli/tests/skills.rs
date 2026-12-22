@@ -100,6 +100,11 @@ fn guide_routes_public_families_and_examples_parse() {
         "api.config.patch",
         "`client`",
         "`region`",
+        "$HOME/.local/bin/openkart",
+        r"%LOCALAPPDATA%\OpenKart\bin\openkart.exe",
+        "OPENKART_INSTALL_DIR",
+        "install.ps1",
+        "install.sh",
     ] {
         assert!(stub.contains(hint), "stub is missing {hint:?}");
     }
@@ -108,6 +113,11 @@ fn guide_routes_public_families_and_examples_parse() {
         "--connect HOST:PORT",
         "--record FILE",
         "api replay inspect --file FILE",
+        "$HOME/.local/bin/openkart",
+        r"%LOCALAPPDATA%\OpenKart\bin\openkart.exe",
+        "OPENKART_INSTALL_DIR",
+        "user `PATH`",
+        "only\nprints a `PATH` hint",
     ] {
         assert!(guide.contains(hint), "guide is missing {hint:?}");
     }
