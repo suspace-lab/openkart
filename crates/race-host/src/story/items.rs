@@ -819,6 +819,10 @@ fn story_p3563_pack() -> Result<(), String> {
     assert_eq!((slot.count, slot.pickup_id), (0, 6));
     let mut m = pack.story_mission("Castle_Episode1:5")?;
     assert_eq!(m.report.opponents, 1);
+    pack.prepare_story_kart(&mut m, "DolphintubeXUN")?;
+    let bank = &m.items.as_ref().unwrap().bank;
+    assert_eq!(bank.rules.karts[0], 1555);
+    assert!(bank.rules.bonuses.values().all(|b| b.opening.is_empty()));
     pack.prepare_story_kart(&mut m, "solid4")?;
     let story = m.items.as_mut().unwrap();
     let items = &mut story.bank;
