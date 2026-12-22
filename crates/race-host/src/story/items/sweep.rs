@@ -1865,6 +1865,8 @@ fn pet_blocks_are_per_target_and_do_not_spend_a_balloon() -> Result<(), String> 
             assert_eq!(shield.cars[0].shield_until, 0);
         }
         if matches!(item, Item::WaterBomb | Item::SnowBomb) {
+            // Only the water bomb skips the pet roll on a shield contact.
+            assert_eq!(shield.rng == game.rng, item == Item::SnowBomb);
             assert!(game
                 .events
                 .iter()
@@ -1969,6 +1971,7 @@ fn water_mine_checks_escape_only_after_shield_and_resistance() -> Result<(), Str
         }
         let actions = state.tick(&rules, &cars, 1504, 94, 0, fixed_destination)?;
         assert_eq!(state.cars[0].shield_until, 0);
+        assert_eq!(state.rng == game.rng, shield);
         assert_eq!(actions.is_empty(), phase == "guard");
         let hit = state.casts.iter().find(|c| c.target == 0).unwrap();
         assert_eq!(hit.phase, phase);
