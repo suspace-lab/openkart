@@ -741,6 +741,19 @@ fn pack_balloon_and_mode_rewards() -> Result<(), String> {
     let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
     let mut c = Client::open_with_region(data.as_ref(), Region::Cn)?;
     let mut bank = bank(&mut c)?;
+    let shield = &bank.media.models["waterBomb-escape"];
+    assert_eq!(shield, &bank.media.models["waterFly-escape"]);
+    let graph = openkart_resources::parse_track(&c.find_exact(shield)?.unwrap().bytes)?;
+    let shell = graph
+        .object_ids()
+        .into_iter()
+        .filter_map(|id| graph.track_node_view(id))
+        .find(|node| node.name() == "Box01")
+        .unwrap()
+        .children()
+        .nth(1)
+        .unwrap();
+    assert_eq!(graph.track_node_view(shell).unwrap().class(), "ReToonRigid");
     for item in [
         Item::Rocket,
         Item::GuideRocket,
