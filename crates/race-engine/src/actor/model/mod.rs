@@ -2220,6 +2220,35 @@ pub(crate) mod actor_component_tests {
     }
 
     #[test]
+    fn flying_pet_retry_or_rewind_discards_pending_recovery_and_cast_identity() {
+        for (generation, time) in [(2, 1500), (1, 100)] {
+            let mut actor = actor_with_animation(&[-1, 0, 0, 0, 0], None);
+            actor.flying_follower = Some(FlyingFollower {
+                node: 1,
+                second: Some(3),
+                ..Default::default()
+            });
+            actor.bind_flying_pet_launch(2, 4, 800);
+            actor.observe_flying_hits(1, 200, &[7]);
+            actor.observe_flying_hits(1, 300, &[]);
+            actor.observe_flying_hits(1, 812, &[]);
+            assert_eq!(
+                actor.flying_follower.as_ref().unwrap().race.ready,
+                Some(812)
+            );
+
+            actor.observe_flying_hits(generation, time, &[]);
+            let race = &actor.flying_follower.as_ref().unwrap().race;
+            assert!(!race.recovering && race.ready.is_none() && race.enabled.is_none());
+            assert_eq!(actor.flying_pet_effect(2), Some(None));
+            assert_eq!(actor.flying_pet_effect(4), Some(None));
+            actor.observe_flying_hits(generation, time + 10, &[7]);
+            actor.observe_flying_hits(generation, time + 20, &[7]);
+            assert_eq!(actor.flying_pet_effect(2), Some(Some(time + 10)));
+        }
+    }
+
+    #[test]
     fn flying_pet_skipped_draws_preserve_release_but_stationary_frames_hold_it() {
         for stationary in [false, true] {
             let mut race = FlyingRace::default();
