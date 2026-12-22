@@ -6,6 +6,7 @@ use openkart_race_hud::{finish::FinishOutcome, orchestrator::RaceResults};
 
 /// Frames stay in starting order. A receipt lists the final rank at each
 /// slot, with None for a driver who did not finish.
+#[cfg_attr(test, derive(Clone))]
 pub struct FieldUpdate {
     pub step: u32,
     pub frames: Vec<RolloutFrame>,

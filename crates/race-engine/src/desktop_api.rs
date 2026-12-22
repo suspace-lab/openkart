@@ -6,6 +6,7 @@ mod studio;
 #[cfg(feature = "desktop")]
 pub use studio::{display_camera, ReplayDriver};
 
+#[derive(Clone, Copy)]
 pub struct DriverPetModel<'a> {
     pub model: &'a resources::ResourceAsset,
     pub animation: u32,

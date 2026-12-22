@@ -429,6 +429,13 @@ fn water_repaint_keeps_alpha_and_strict_blue_threshold() {
     );
 }
 
+// Actor indices follow camera order. Item targets always use original grid slots.
+struct FlyingRider {
+    actor: u32,
+    slot: usize,
+    hits: Vec<u64>,
+}
+
 struct ItemRival {
     slot: usize,
     actor: u32,
@@ -436,6 +443,8 @@ struct ItemRival {
 }
 
 pub struct WorldScene {
+    #[cfg(test)]
+    pub(crate) offscreen: bool,
     item_rivals: Vec<ItemRival>,
     outlines: super::item_outline::Outlines,
     pending_balloons: Vec<(u32, u32)>,
@@ -464,8 +473,7 @@ pub struct WorldScene {
     receipt: Option<[Option<u8>; 8]>,
     ghost: Vec<WorldGhost>,
     has_opening_particle: bool,
-    has_flying_pet: bool,
-    flying_hits: Vec<u64>,
+    flying_riders: Vec<FlyingRider>,
     pet: Option<super::race_pet::OrdinaryPet>,
     hud: HudRenderer,
 }
@@ -767,18 +775,20 @@ impl WorldScene {
         self.reticle.update(items, now);
         self.item_screens.observe(items, obs);
         self.insets.observe(items, clock);
-        if self.has_flying_pet {
-            self.flying_hits.clear();
-            self.flying_hits
+        for rider in &mut self.flying_riders {
+            rider.hits.clear();
+            rider
+                .hits
                 .extend(items.view.active.iter().filter_map(|row| {
-                    super::race_pet::flying_hit(row, items.focus).then_some(row.cast)
+                    super::race_pet::flying_hit(row, rider.slot).then_some(row.cast)
                 }));
             renderer
-                .observe_flying_pet_hits(
+                .observe_driver_flying_hits(
                     self.view,
+                    rider.actor,
                     obs.revision.generation,
                     obs.time_ms,
-                    &self.flying_hits,
+                    &rider.hits,
                 )
                 .map_err(msg)?;
         }
@@ -853,6 +863,22 @@ impl WorldScene {
             .map_story_placements(self.view, &placements)
             .map_err(msg)
     }
+    #[cfg(test)]
+    pub(crate) fn flying_nodes(
+        &self,
+        renderer: &mut BevyRenderer,
+    ) -> Result<Vec<(usize, Vec<f64>)>, String> {
+        self.flying_riders
+            .iter()
+            .map(|r| {
+                let pose = renderer
+                    .map_actor_state(self.view, r.actor, 13)
+                    .map_err(msg)?;
+                Ok((r.slot, pose))
+            })
+            .collect()
+    }
+
     pub(crate) fn take_pet_cues(&self) -> Result<Vec<u32>, RuntimeError> {
         self.pet
             .as_ref()
@@ -907,6 +933,9 @@ impl WorldScene {
             .apply(renderer, self.view, true)
             .map_err(msg)?;
         self.pending_balloons.clear();
+        for rider in &mut self.flying_riders {
+            rider.hits.clear();
+        }
         if !self.story_models.is_empty() {
             self.pending_balloons.push((self.driver_actor, 0));
         }
@@ -964,7 +993,7 @@ impl WorldScene {
         video: VideoSettings,
         diagnostics: bool,
         ghost: Option<GhostPlayback>,
-        (live_count, primary_slot): (usize, usize),
+        (live_count, primary_slot, shared): (usize, usize, bool),
         story: Option<&crate::story::Mission>,
         field_items: Option<&crate::story::items::ItemMedia>,
         directories: &[String],
@@ -1400,22 +1429,20 @@ impl WorldScene {
             visuals
                 .decorations
                 .iter()
-                .chain(opening.iter())
                 .chain(alive.iter())
-                .chain(launch.iter()),
+                .chain(launch.iter())
+                .chain(opening.iter()),
             visuals.kart_paint,
             &mut missing,
         )?;
-        // A live item field shares the selected equipment. Exclude local
-        // opening and pet effects appended after the rider's decorations.
-        let peer_equipment = (field_items.is_some()
-            && live_count > 0
-            && !visuals.decorations.is_empty())
-        .then_some((
-            live_count,
-            &options,
-            &decorations[..visuals.decorations.len()],
-        ));
+        // Room riders share the same equipment, but each has independent
+        // follower motion and effect sockets. Opening particles stay local.
+        let peer_decorations = &decorations[..decorations.len() - usize::from(opening.is_some())];
+        let peer_equipment = (live_count > 0
+            && shared
+            && !peer_decorations.is_empty()
+            && (field_items.is_some() || flying.is_some()))
+        .then_some((live_count, &options, peer_decorations));
         let (driver_actor, nodes, driving_root, equipped_peers) = uploader
             .renderer
             .map_equipped_race_grid(
@@ -1853,7 +1880,24 @@ impl WorldScene {
             }
         }
 
+        let mut flying_riders = Vec::new();
+        if flying.is_some() {
+            flying_riders.push(FlyingRider {
+                actor: driver_actor,
+                slot: primary_slot,
+                hits: Vec::new(),
+            });
+            flying_riders.extend(item_rivals.iter().take(equipped_peers.len()).map(|r| {
+                FlyingRider {
+                    actor: r.actor,
+                    slot: r.slot,
+                    hits: Vec::new(),
+                }
+            }));
+        }
         Ok(Self {
+            #[cfg(test)]
+            offscreen: false,
             session: boot.session,
             race: boot.race,
             view,
@@ -1882,8 +1926,7 @@ impl WorldScene {
             receipt: None,
             ghost: world_ghost,
             has_opening_particle: opening.is_some(),
-            has_flying_pet: launch.is_some(),
-            flying_hits: Vec::new(),
+            flying_riders,
             pet: pet.map(|pet| pet.presentation),
             hud,
         })
@@ -1995,7 +2038,10 @@ impl WorldScene {
             size: self.size,
             video: self.video,
             clear_color: self.clear_color,
+            #[cfg(not(test))]
             flags: 0,
+            #[cfg(test)]
+            flags: if self.offscreen { 4 } else { 0 },
         };
         let frame = surface.plan(
             renderer,
@@ -2015,12 +2061,13 @@ impl WorldScene {
         if let Some(pet) = &mut self.pet {
             pet.prepare(frame.pet_clock(obs.revision.generation, obs.countdown_step))?;
         }
-        if self.has_flying_pet {
-            renderer.update_flying_pet_with_hits(
+        for rider in &self.flying_riders {
+            renderer.update_driver_flying_pet(
                 self.view,
+                rider.actor,
                 frame.pet_clock(obs.revision.generation, obs.countdown_step),
                 frame.world_time_ms(0.) as u32,
-                &self.flying_hits,
+                &rider.hits,
             )?;
         }
         if self.has_opening_particle {

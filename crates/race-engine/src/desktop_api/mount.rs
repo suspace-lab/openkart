@@ -622,8 +622,20 @@ impl BevyRenderer {
             decorations,
         )?;
         let mut opponents = Vec::new();
+        // Keep the animation handles registered until install_driver has
+        // bound every independent sequence owner to its actor.
+        let mut peer_animations = Vec::new();
         if let Some((count, peer_options, equipment)) = rivals {
             for _ in 0..count {
+                let mut peer_flying = flying.copied();
+                if let Some(parts) = &mut peer_flying {
+                    for part in parts {
+                        let owner =
+                            resources::ResourcePetAnimation::fresh_follower(part.animation)?;
+                        part.animation = owner.handle();
+                        peer_animations.push(owner);
+                    }
+                }
                 opponents.push(self.prepare_driver(
                     view,
                     kart,
@@ -634,7 +646,7 @@ impl BevyRenderer {
                     peer_options,
                     None,
                     None,
-                    None,
+                    peer_flying.as_ref(),
                     None,
                     equipment,
                 )?);
@@ -844,7 +856,18 @@ impl BevyRenderer {
         time: u32,
         hits: &[u64],
     ) -> Result<(), RuntimeError> {
-        world_scene::actor_mut(&mut *self.main_world()?, view, 0)?
+        self.update_driver_flying_pet(view, 0, clock, time, hits)
+    }
+
+    pub fn update_driver_flying_pet(
+        &mut self,
+        view: u32,
+        actor: u32,
+        clock: openkart_resources::parameters::RacePetClock,
+        time: u32,
+        hits: &[u64],
+    ) -> Result<(), RuntimeError> {
+        world_scene::actor_mut(&mut *self.main_world()?, view, actor as usize)?
             .update_flying_pet(clock, time, hits);
         Ok(())
     }
@@ -857,8 +880,19 @@ impl BevyRenderer {
         effective_ms: f64,
         hits: &[u64],
     ) -> Result<(), RuntimeError> {
+        self.observe_driver_flying_hits(view, 0, generation, effective_ms, hits)
+    }
+
+    pub fn observe_driver_flying_hits(
+        &mut self,
+        view: u32,
+        actor: u32,
+        generation: u32,
+        effective_ms: f64,
+        hits: &[u64],
+    ) -> Result<(), RuntimeError> {
         let time = (effective_ms - crate::race_lifecycle::INITIAL_EFFECTIVE_TIME_MS) as u32;
-        world_scene::actor_mut(&mut *self.main_world()?, view, 0)?
+        world_scene::actor_mut(&mut *self.main_world()?, view, actor as usize)?
             .observe_flying_hits(generation, time, hits);
         Ok(())
     }

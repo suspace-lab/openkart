@@ -1,0 +1,255 @@
+//! Replay real room snapshots for both drivers and a spectator.
+//! Only the shared pickup placement, seed and driver inputs are scripted.
+use super::*;
+use crate::{
+    authority::{Limits, Manifest},
+    host::inputs::{Entry, ParticipantId, Policy, RaceId, Roster, StepInput, VehicleId},
+    session::{
+        feed::{FieldUpdate, RaceFeed},
+        Action, FieldStatus,
+    },
+    EquipmentItem, InputEdge, PreparedRace, RaceEquipmentSelection, RaceOptions, RacePack, Records,
+    Region,
+};
+
+const BOXES: [[f64; 3]; 1] = [[142.5, 27., -539.]];
+
+struct Feed {
+    manifest: Manifest,
+    updates: std::vec::IntoIter<FieldUpdate>,
+}
+
+impl RaceFeed for Feed {
+    fn item_teams(&self) -> bool {
+        false
+    }
+    fn item_boxes(&self) -> Option<&[[f64; 3]]> {
+        Some(&BOXES)
+    }
+    fn manifest(&self) -> Option<&Manifest> {
+        Some(&self.manifest)
+    }
+    fn start(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+    fn drive(&mut self, _: Action) -> Result<(), String> {
+        panic!("unexpected input")
+    }
+    fn reset(&mut self) -> Result<(), String> {
+        panic!("unexpected reset")
+    }
+    fn poll(&mut self) -> Result<Option<FieldUpdate>, String> {
+        Ok(self.updates.next())
+    }
+}
+
+#[test]
+#[ignore = "requires desktop GPU, OPENKART_TEST_P3563_DATA and OPENKART_SHOW_FLYING_PET=1"]
+fn room_flying_pets_follow_grid_targets_across_device_restore() -> Result<(), String> {
+    let data = PathBuf::from(std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap());
+    let (track, kart, character) = ("village_R01", "dragonSaberX", "bazzi");
+    let options = RaceOptions::new(1);
+    let equipment = RaceEquipmentSelection {
+        flying_pet_id: Some(EquipmentItem::Id(1)),
+        ..Default::default()
+    };
+    let mut prepared = PreparedRace::load_with_equipment(
+        &data,
+        track,
+        kart,
+        character,
+        options.clone(),
+        Region::Cn,
+        Some(equipment.clone()),
+    )?;
+    let race_id = RaceId(42);
+    let roster = Roster::new(
+        race_id,
+        (0..2)
+            .map(|slot| Entry {
+                slot,
+                participant: ParticipantId(u64::from(slot) + 1),
+                vehicle: VehicleId(u64::from(slot) + 1),
+            })
+            .collect(),
+    )?;
+    let mut grid = prepared.authority(
+        roster,
+        Policy {
+            ahead: 2,
+            hold_steps: 1,
+        },
+        Limits {
+            loading_steps: 10,
+            grace_steps: 600,
+            first_finish_steps: None,
+            finish_steps: 100,
+        },
+    )?;
+    // The second driver leads. The first collects a rocket and fires at step 284.
+    grid.enable_items(88, BOXES.to_vec())?;
+    let manifest = grid.manifest().clone();
+    grid.begin_loading(0)?;
+    for car in manifest.roster.entries() {
+        grid.loaded(0, race_id, car.participant, &manifest)?;
+    }
+    let mut updates = Vec::new();
+    let mut previous = [Action::default(); 2];
+    for tick in 1..=555 {
+        let inputs = manifest
+            .roster
+            .entries()
+            .iter()
+            .map(|car| {
+                let mut edges = [InputEdge::default(); 8];
+                let held = Action {
+                    swap: car.slot == 0 && tick == 284,
+                    forward: tick > 204 - u64::from(car.slot) * 9,
+                    ..Action::default()
+                };
+                let before = std::mem::replace(&mut previous[car.slot as usize], held);
+                StepInput::from_edges(
+                    race_id,
+                    car.participant,
+                    tick - 1,
+                    tick - 1,
+                    held,
+                    held.edges(before, &mut edges),
+                )
+                .unwrap()
+            })
+            .collect::<Vec<_>>();
+        grid.advance(race_id, tick, &inputs)?;
+        if tick % 3 != 0 {
+            continue;
+        }
+        let view = grid.items().unwrap().presentation();
+        if matches!(tick, 300 | 402) {
+            let phase = if tick == 300 { "use" } else { "hit" };
+            assert!(view
+                .active
+                .iter()
+                .any(|row| row.item == crate::items::Item::Rocket
+                    && row.owner == 0
+                    && row.target == 1
+                    && row.phase == phase));
+        }
+        updates.push(FieldUpdate {
+            step: grid.steps(),
+            frames: grid.frames().to_vec(),
+            receipt: None,
+            status: FieldStatus {
+                item_view: Some(view),
+                ..Default::default()
+            },
+        });
+    }
+    let size = [960, 540];
+    let mut gpu =
+        pollster::block_on(BevyRenderer::offscreen(size, true)).map_err(|e| e.to_string())?;
+    for seat in [Some(1), Some(0), None] {
+        let (mut pack, _) = RacePack::discover_for_race(
+            &data,
+            Region::Cn,
+            Some([track, kart, character]),
+            &mut |_| {},
+        )?;
+        let mut gear = equipment.clone();
+        gear.kart_item_id = Some(pack.registered_kart(kart)?.unwrap().0);
+        let mut race = Race::load_from_pack(
+            pack.with_records(Records::Disabled),
+            track,
+            kart,
+            character,
+            options.clone(),
+            Some(gear),
+            None,
+            &mut |_| {},
+        )?;
+        race.follow_field(
+            2,
+            seat,
+            Feed {
+                manifest: manifest.clone(),
+                updates: updates.clone().into_iter(),
+            },
+        )?;
+        let client = race.legacy_mut()?.pack.take_client()?;
+        let mut app = Desktop::new(
+            Some(race),
+            DesktopOptions::new(size[0], size[1]),
+            Some("room.png".into()),
+            None,
+        )?;
+        app.load_candidate(gpu, client)?;
+        let scene = app.world.as_mut().unwrap();
+        scene.legacy()?.offscreen = true;
+        let session = app.session.as_mut().unwrap();
+        let feed = app.race.as_mut().unwrap().feed.as_mut().unwrap();
+        feed.start()?;
+        while let Some(update) = feed.poll(&mut app.input)? {
+            let step = update.step;
+            let g = &mut session.engine;
+            scene.project_drivers(g, &update.frames, step, None)?;
+            session.last.project(&update.frames[0], step, false);
+            let items = feed.items.as_mut().unwrap();
+            scene
+                .legacy()?
+                .update_items(g, items, items.view.now, &session.last)?;
+            if step == 402 {
+                g.force_device_loss().unwrap();
+                g.gpu_retire_lost().unwrap();
+                g.restore_gpu(
+                    pollster::block_on(BevyGpuReplacement::offscreen(size, true)).unwrap(),
+                )
+                .unwrap();
+            }
+            scene
+                .draw(
+                    g,
+                    app.client.as_mut(),
+                    &session.last,
+                    0.,
+                    1,
+                    ViewportMetrics::from_physical(size, 1.),
+                    (false, None),
+                )
+                .map_err(|e| e.to_string())?;
+            if [276, 300, 375, 381, 402, 480, 555].contains(&step) {
+                let nodes = scene.legacy()?.flying_nodes(g)?;
+                eprintln!("{} seat={seat:?} step={step} {nodes:?}", g.backend());
+                assert_eq!(nodes.len(), 2);
+                assert_eq!(nodes[0].0, seat.unwrap_or(0));
+                assert_ne!(nodes[1].0, nodes[0].0);
+                for (slot, pose) in nodes {
+                    assert_eq!(pose.len(), 14);
+                    // Both rigs follow their own driver's lateral position even after
+                    // the camera actor rotates to the front of the actor list.
+                    let driver = &update.frames[usize::from(slot != seat.unwrap_or(0))];
+                    assert!((pose[10] - driver.position[0]).abs() < 1.5);
+                    assert_eq!(
+                        pose[9],
+                        if slot == 1 && (381..=480).contains(&step) {
+                            0.
+                        } else {
+                            1.
+                        }
+                    );
+                }
+                if let Some(dir) = std::env::var_os("OPENKART_ROOM_PET_CAPTURE_DIR") {
+                    let name = match seat {
+                        Some(1) => "target",
+                        Some(_) => "attacker",
+                        None => "watch",
+                    };
+                    scene
+                        .save_png(g, &PathBuf::from(dir).join(format!("{name}-{step}.png")))
+                        .map_err(|e| e.to_string())?;
+                }
+            }
+        }
+        app.release_candidate();
+        gpu = app.entry_renderer.take().unwrap();
+    }
+    Ok(())
+}

@@ -45,6 +45,8 @@ use sound::Sound;
 pub(crate) mod notice;
 mod pacing;
 #[cfg(test)]
+mod room_pets;
+#[cfg(test)]
 use crate::host::{action, TimedInputEdge};
 use crate::session::live::{self, manual_reset_allowed, race_pause, DrivingInput as DesktopInput};
 use crate::session::remote::{Focus, Remote};
@@ -925,7 +927,7 @@ impl Desktop {
                 self.video,
                 self.screenshot.is_some(),
                 ghost_playback,
-                (extra.len(), primary_slot),
+                (extra.len(), primary_slot, race.feed.is_some()),
                 race.story.as_ref(),
                 race.feed.as_ref().and_then(|f| f.items.as_ref()),
                 &track_textures,

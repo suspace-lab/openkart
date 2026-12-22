@@ -403,8 +403,26 @@ impl Drop for ResourcePetAnimation {
 }
 impl ResourcePetAnimation {
     pub fn new(asset: u32) -> Result<Self, RuntimeError> {
-        let state = PetAnimation::new(asset_graph(asset).map_err(|e| RuntimeError::message(&e))?)
-            .map_err(|e| RuntimeError::message(&e))?;
+        Self::from_graph(asset_graph(asset).map_err(|e| RuntimeError::message(&e))?)
+    }
+
+    // Room followers share the immutable sequence, never a pose or clock.
+    pub(crate) fn fresh_follower(handle: u32) -> Result<Self, RuntimeError> {
+        let graph = {
+            let route = crate::cold_runtime::route()?;
+            let mut world = route.world()?;
+            let source = shared_pet(handle).map_err(RuntimeError::message)?;
+            let mut animations = WorldAnimations(&mut world);
+            let owner = source
+                .lock(&mut animations)
+                .map_err(|_| RuntimeError::message("Pet owner poisoned"))?;
+            owner.assets[0].clone()
+        };
+        Self::from_graph(graph)
+    }
+
+    fn from_graph(graph: Arc<AssetGraph>) -> Result<Self, RuntimeError> {
+        let state = PetAnimation::new(graph).map_err(|e| RuntimeError::message(&e))?;
         let route = crate::cold_runtime::route()?;
         let inner = {
             let mut world = route.world()?;
