@@ -770,3 +770,56 @@ fn opening_team_slots_travel_in_the_authoritative_baseline() -> Outcome<()> {
     assert_eq!(view.slots[1].0[0], 6.);
     Ok(())
 }
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn ordinary_rooms_keep_pet_skills_and_timed_grants_out_of_pickups() -> Outcome<()> {
+    let data = std::env::var("OPENKART_TEST_P3563_DATA")?;
+    let race = RaceId(43);
+    // Pet 86 has a response to an NPC special attack. A regular pickup
+    // on the second grid marker is not that event, even in team play.
+    for teams in [None, Some(vec![1, 2])] {
+        for nearby in [false, true] {
+            let mut rules: Rules = serde_json::from_str(
+                r#"{"rider":{"petId":86},"items":{"seed":938,"boxes":[[537.298,30.199,-638.592]]}}"#,
+            )?;
+            rules.teams = teams.clone();
+            if !nearby {
+                rules.items.as_mut().unwrap().boxes = vec![[100_000.; 3]];
+            }
+            let (_, mut grid) = prepare(&rules, &data, "desert_I01", 2, race)?;
+            let m = grid.manifest().clone();
+            grid.begin_loading(0)?;
+            for car in m.roster.entries() {
+                grid.loaded(0, race, car.participant, &m)?;
+            }
+            // Keep both seats connected through countdown and a full timer cycle.
+            let ticks = (m.rules.countdown_ms + 13_000).div_ceil(m.rules.tick_ms);
+            let mut pickups = [0; 2];
+            for step in 0..u64::from(ticks) {
+                let idle = Action::default();
+                let inputs = m
+                    .roster
+                    .entries()
+                    .iter()
+                    .map(|car| {
+                        StepInput::from_edges(race, car.participant, step, step + 1, idle, &[])
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                grid.advance(race, step + 1, &inputs)?;
+                let state = grid.items().unwrap();
+                for event in &state.events {
+                    if let openkart_race_host::items::Outcome::Pickup(0) = event.outcome {
+                        pickups[event.owner as usize] += 1;
+                    }
+                }
+                for (car, count) in state.cars.iter().zip(pickups) {
+                    assert_eq!(car.names().count(), count, "step {step}");
+                    assert_eq!(car.special_shield_until, 0);
+                }
+            }
+            assert_eq!(pickups[1] > 0, nearby);
+        }
+    }
+    Ok(())
+}
