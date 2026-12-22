@@ -365,21 +365,62 @@ fn victim_alert_ends_on_release_before_impact() {
 fn flying_pet_switches_on_impact_and_returns_after_recovery() {
     let log = capture(
         "509:1:Rocket",
-        837,
+        838,
         "",
         "437",
-        "505:506,540:541,580:581,600:601,603:604,618:619,670:671,696:697,730:731,746:747,790:791",
+        "505:506,540:541,580:581,600:601,603:604,618:619,670:671,696:697,730:731,746:747,790:791,837:838",
         ["", ""],
         Scenario::FlyingPet,
     );
     assert!(log.contains("tick=603 owner=1 target=0 item=Rocket outcome=Hit"));
-    for (tick, enabled) in [(600, 1.), (603, 0.), (670, 0.), (746, 0.), (837, 1.)] {
-        let before = log.split_once(submission(&log, tick)).unwrap().0;
+    assert_flying_pet(
+        &log,
+        &[(600, 1.), (603, 0.), (670, 0.), (746, 0.), (837, 1.)],
+    );
+}
+
+#[test]
+#[ignore = "requires a desktop GPU and OPENKART_TEST_P3563_DATA"]
+fn flying_pet_survives_water_bomb_flight_then_switches_inside_the_bubble() {
+    // Delay the other kart so its bomb lands on the uphill straight just
+    // ahead of us. Turn after release to separate the follower from the rider.
+    let log = capture(
+        "447:0:Siren,490:0:Booster,610:1:WaterBomb",
+        951,
+        "448:450,491:493",
+        "437",
+        "705:706,718:720,735:736,780:781,850:851,900:901,950:951",
+        ["869:950", ""],
+        Scenario::FlyingPet,
+    );
+    assert!(log.contains("tick=719 owner=1 target=0 item=WaterBomb outcome=Hit"));
+    rendered(submission(&log, 705), "waterBomb-set");
+    rendered(submission(&log, 735), "waterBomb-hit");
+    assert!(lift(&log, 0, 719, 780) > 2.);
+    assert_flying_pet(
+        &log,
+        &[
+            (705, 1.),
+            (718, 1.),
+            (719, 0.),
+            (735, 0.),
+            (850, 0.),
+            (950, 1.),
+        ],
+    );
+}
+
+fn assert_flying_pet(log: &str, samples: &[(u32, f64)]) {
+    // The final screenshot has no rider diagnostics. Require a pose from
+    // this exact draw, so an earlier frame cannot satisfy the assertion.
+    for &(tick, enabled) in samples {
+        let before = log.split_once(submission(log, tick)).unwrap().0;
         let poses = before
             .lines()
             .rev()
+            .take_while(|s| !s.starts_with("capture race vehicle tick="))
             .find_map(|s| s.strip_prefix("pet poses "))
-            .unwrap();
+            .unwrap_or_else(|| panic!("missing pet poses at tick {tick}"));
         let rigs: Vec<f64> = serde_json::from_str(poses).unwrap();
         assert_eq!(rigs[9], enabled, "tick {tick}");
     }
