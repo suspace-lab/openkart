@@ -504,9 +504,11 @@ fn full_contact_hides_cube_until_follower_can_collect() -> Result<(), String> {
 
 #[test]
 #[ignore = "P3563"]
-fn room_mine_release() -> Result<(), String> {
+fn room_ground_trap_release() -> Result<(), String> {
     let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
     for (kart, item, offsets) in [
+        ("dragonSaberX", Item::Banana, &[0.][..]),
+        ("gorillaX", Item::BigBanana, &[0.][..]),
         ("drmad5", Item::Mine, &[0., 6., -6.][..]),
         ("panda13", Item::WaterMine, &[3., -3.][..]),
         ("chicken2", Item::EggMine, &[0., 6., -6.][..]),
@@ -565,6 +567,12 @@ fn room_mine_release() -> Result<(), String> {
                     w.restore(&saved)?;
                 }
                 for t in 300..346 {
+                    if t == 344 && item == Item::Banana {
+                        // Within reach of the old rear offset, outside the actual radius.
+                        let mut behind = w.items().unwrap().casts[0].from;
+                        behind[2] += 3.;
+                        w.grid.contact_fixture(1 - owner, behind, [0.; 3])?;
+                    }
                     if t == 345 {
                         let site = w.items().unwrap().casts.last().unwrap().from;
                         w.grid.contact_fixture(1 - owner, site, [0.; 3])?;
@@ -595,8 +603,23 @@ fn room_mine_release() -> Result<(), String> {
                                 .map(|a| (site.from[a] - frame.position[a]) * frame.right[a])
                                 .sum();
                             assert!((lateral - distance).abs() < 0.01);
+                            if item == Item::Banana {
+                                let [x, y, z] = frame.up;
+                                assert_eq!(s.casts[idx].mine_up, Some([x, -z, y]));
+                            }
+                            if matches!(item, Item::Banana | Item::BigBanana) {
+                                // A banana lands vertically under the release pose.
+                                for axis in [0, 2] {
+                                    assert!(
+                                        (site.from[axis] - frame.position[axis]).abs() < 0.01,
+                                        "{kart} {:?} {:?}",
+                                        site.from,
+                                        frame.position
+                                    );
+                                }
+                            }
                         }
-                    } else if t == 316 && item != Item::WaterMine {
+                    } else if t == 316 && offsets.len() == 3 {
                         // During Use the rendered mines rise from a common
                         // point while their armed positions stay fixed.
                         for (idx, site) in v.active.iter().enumerate() {
@@ -609,7 +632,7 @@ fn room_mine_release() -> Result<(), String> {
                             .active
                             .iter()
                             .filter(|a| a.phase == "set")
-                            .all(|a| a.ground.is_some() == (item != Item::WaterMine)));
+                            .all(|a| a.ground.is_some() == (offsets.len() == 3)));
                         let remaining = v
                             .active
                             .iter()

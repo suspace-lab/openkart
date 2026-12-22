@@ -620,15 +620,16 @@ pub struct MineSite {
 }
 
 /// Queries run against the same course snapshot as the current driver poses.
-/// Route destinations and mine sites use native item coordinates.
+/// Route destinations and trap sites use native item coordinates.
+/// None keeps the scenario fallback. An empty list means all road rays missed.
 pub trait ItemCourse {
     fn ahead(&mut self, owner: usize, distance: f64) -> Result<Point, &'static str>;
-    fn mines(
+    fn traps(
         &mut self,
         owner: usize,
         car: &Racer,
-        water: bool,
-    ) -> Result<Vec<MineSite>, &'static str>;
+        item: Item,
+    ) -> Result<Option<Vec<MineSite>>, &'static str>;
 }
 
 // Scenario callers supply route lookahead only and retain their single trap.
@@ -637,12 +638,20 @@ impl<F: FnMut(usize, f64) -> Result<Point, &'static str>> ItemCourse for Routes<
     fn ahead(&mut self, owner: usize, distance: f64) -> Result<Point, &'static str> {
         (self.0)(owner, distance)
     }
-    fn mines(&mut self, _: usize, car: &Racer, _: bool) -> Result<Vec<MineSite>, &'static str> {
-        Ok(vec![MineSite {
+    fn traps(
+        &mut self,
+        _: usize,
+        car: &Racer,
+        item: Item,
+    ) -> Result<Option<Vec<MineSite>>, &'static str> {
+        if matches!(item, Item::Banana | Item::BigBanana) {
+            return Ok(None);
+        }
+        Ok(Some(vec![MineSite {
             point: rear(car),
             normal: std::array::from_fn(|a| car.anchor[8 + a]),
             launch: None,
-        }])
+        }]))
     }
 }
 
@@ -985,8 +994,10 @@ impl ItemState {
             }
             // Each valid trap has an independent lifetime. A failed road
             // projection removes only that site, not the entire spread.
-            let sites = if item.placed_mine() || item == Item::WaterMine {
-                Some(course.mines(i, car, item == Item::WaterMine)?)
+            let sites = if item.placed_mine()
+                || matches!(item, Item::WaterMine | Item::Banana | Item::BigBanana)
+            {
+                course.traps(i, car, item)?
             } else {
                 None
             };
@@ -1048,7 +1059,11 @@ impl ItemState {
                     target: k,
                     from,
                     cloud: item.cloud().then(|| Box::new(Cloud::new(car))),
-                    mine_up: site.filter(|_| item.placed_mine()).map(|s| s.normal),
+                    // Ordinary bananas copy the release basis. The large
+                    // variant builds a separate route-relative basis.
+                    mine_up: site
+                        .filter(|_| item.placed_mine() || item == Item::Banana)
+                        .map(|s| s.normal),
                     mine_launch: site
                         .and_then(|s| s.launch)
                         .map(|launch| Box::new(MineMotion::new(launch, &car.anchor, id))),

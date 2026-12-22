@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 
 pub const PHYSICS_REVISION: u16 = 1;
 pub const CONTACT_REVISION: u16 = 2;
-pub const ITEM_REVISION: u16 = 5;
+pub const ITEM_REVISION: u16 = 6;
 pub const TEAM_POINTS: [u8; 8] = [10, 8, 6, 5, 4, 3, 2, 1];
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
