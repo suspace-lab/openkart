@@ -40,9 +40,11 @@ openkart schema --protocol openkart.hud/1 --json
 
 升级直接使用内部类型的 Rust 调用方时，请检查以下变化。
 
-- 现有 `openkart_runtime::host::RaceEngine` 适配器可保留单人实现。支持多车手时，
-  需实现 `race_attach_drivers`、`race_peer_inputs` 和 `race_driver_frames`。
-  这三个操作默认返回不支持的错误。
+- 现有 `openkart_runtime::host::RaceEngine` 适配器可保留单人实现。普通多车批处理
+  需要 `race_attach_drivers` 和 `race_peer_inputs`。远端投影消费权威
+  `RolloutFrame`；适配器需要从引擎读取这些帧时实现 `race_driver_frames`。桌面本地有
+  多名人类车手时，还会在挂载后调用 `race_enable_car_contact` 开启车辆接触；远端房间
+  不通过这条本地人类车手路径开启接触。这些内部适配操作默认返回不支持的错误。
 - `openkart_cli::RunArgs` 新增 `local_player`、`connect`、`invite`、`pin` 和
   `rules`。使用 `..Default::default()` 可保持这些选项关闭。
 - `openkart_direct::transport::Hello` 新增 `predict_grid` 和 `render_grid`，
