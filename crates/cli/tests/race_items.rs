@@ -283,9 +283,12 @@ fn banana_replaces_gaze_and_coexists_with_rear_view() {
 #[test]
 #[ignore = "requires a desktop GPU and OPENKART_TEST_P3563_DATA"]
 fn all_three_panels_sample_one_main_world() {
+    // Let the local kart overtake the teammate slowed by the UFO so
+    // the rear view has a subject while both cut-ins are still active.
+    let overtaken = 650;
     let run = capture(
         "450:2:Ufo,460:0:WaterBomb",
-        565,
+        overtaken,
         "461:463",
         "437",
         "511:513,523:529",
@@ -293,7 +296,8 @@ fn all_three_panels_sample_one_main_world() {
         Scenario::Team,
     );
     assert!(run.contains("owner=2 target=4 item=Ufo outcome=Cast"));
-    let frame = presentation(&run, 565);
+    assert!(run.contains("owner=2 target=4 item=Ufo outcome=Hit"));
+    let frame = presentation(&run, overtaken);
     assert_eq!(frame["insetWorldPasses"], 3);
     let insets = &frame["insets"];
     assert_eq!(insets["subjects"][1], 4);
