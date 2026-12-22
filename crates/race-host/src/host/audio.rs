@@ -428,10 +428,14 @@ impl AudioEngine {
                     .entry(path)
                     .or_insert_with(|| load_clip(client, path, &mut self.missing_optional));
                 if let Some(clip) = clip {
-                    output
-                        .bank
-                        .map_clips
-                        .insert((u32::MAX, i as u32), clip.clone());
+                    if path.eq_ignore_ascii_case("sound_/fx/item/magnet/using.ogg") {
+                        output.bank.clips.insert(ClipKind::Magnet, clip.clone());
+                    } else {
+                        output
+                            .bank
+                            .map_clips
+                            .insert((u32::MAX, i as u32), clip.clone());
+                    }
                 }
             }
         }
@@ -547,6 +551,7 @@ impl AudioEngine {
         }
         if !frame.reset && frame.phase < 4 {
             output.update_propulsion(frame, 1.0);
+            output.states.update(frame, &output.mixer, &output.bank);
         }
     }
 
@@ -593,6 +598,11 @@ impl Drop for AudioEngine {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum ClipKind {
+    Draft,
+    SlipStream,
+    Transforming,
+    Pressed,
+    Magnet,
     PetJump,
     Countdown,
     Go,
@@ -727,6 +737,9 @@ impl EncodedBank {
             (ClipKind::Reset, paths.reset.as_deref()),
         ] {
             queue(kind, path);
+        }
+        for (kind, path) in state_audio_paths(&entries, engine) {
+            queue(kind, path.as_deref());
         }
         for (kind, _, path) in vehicle_audio_paths(
             &entries,
@@ -925,7 +938,73 @@ fn decode_bank_clip(path: &str, bytes: Vec<u8>, issues: &mut Vec<String>) -> Opt
     }
 }
 
+#[derive(Default)]
+struct StateVoices {
+    focus: usize,
+    vehicle: BTreeMap<ClipKind, Player>,
+    magnets: BTreeMap<(usize, u64, usize), Player>,
+}
+
+impl StateVoices {
+    fn stop(&mut self) {
+        for voice in self.vehicle.values().chain(self.magnets.values()) {
+            voice.stop();
+        }
+        self.vehicle.clear();
+        self.magnets.clear();
+    }
+
+    fn update(&mut self, frame: &AudioFrame, mixer: &Mixer, bank: &AudioBank) {
+        if self.focus != frame.focus {
+            self.stop();
+            self.focus = frame.focus;
+        }
+        // B4ECFF arms +EC8 while following. After the charge window,
+        // B4EAE2 sets +582 for the draft and B4EB39 clears +EC8.
+        // Retain even completed samples until the state ends. Only +CD0 uses
+        // the loop bit (B5B6C1). Pressed clamps both gain bounds to 1.4.
+        for (kind, active, gain) in [
+            (ClipKind::Draft, frame.draft_active, 1.),
+            (ClipKind::SlipStream, frame.slipstream_charging, 1.),
+            (ClipKind::Transforming, frame.transforming, 1.),
+            (ClipKind::Pressed, frame.pressed, 1.4),
+        ] {
+            if !active {
+                if let Some(voice) = self.vehicle.remove(&kind) {
+                    voice.stop();
+                }
+            } else if let Some(clip) = bank.clip(kind) {
+                self.vehicle.entry(kind).or_insert_with(|| {
+                    let voice = if kind == ClipKind::SlipStream {
+                        new_loop_player(mixer, clip)
+                    } else {
+                        new_clip_player(mixer, clip, gain)
+                    };
+                    voice.set_volume(gain);
+                    voice
+                });
+            }
+        }
+        self.magnets.retain(|key, voice| {
+            let locked = frame.magnets.contains(key);
+            if !locked {
+                voice.stop();
+            }
+            locked
+        });
+        // B5B993 passes 0xC (no loop). B5B9DD stops a short cast early.
+        if let Some(clip) = bank.clip(ClipKind::Magnet) {
+            for &key in &frame.magnets {
+                self.magnets
+                    .entry(key)
+                    .or_insert_with(|| new_clip_player(mixer, clip, 1.));
+            }
+        }
+    }
+}
+
 struct AudioOutput {
+    states: StateVoices,
     mixer: Mixer,
     music_mixer: Mixer,
     fx_bus: Option<Player>,
@@ -979,6 +1058,7 @@ impl AudioOutput {
         Self {
             mixer,
             music_mixer,
+            states: StateVoices::default(),
             fx_bus,
             _device: device,
             bank,
@@ -1017,6 +1097,7 @@ impl AudioOutput {
         }
         self.paused = paused;
         if paused {
+            self.states.stop();
             stop_player(&mut self.pet);
             for voice in self.countdown_one_shots.drain(..) {
                 voice.stop();
@@ -1214,6 +1295,7 @@ impl AudioOutput {
     }
 
     fn clear_feedback(&mut self) {
+        self.states.stop();
         for slot in [
             &mut self.drift,
             &mut self.boost,
@@ -1367,6 +1449,7 @@ impl AudioOutput {
     }
 
     fn stop(&mut self) {
+        self.states.stop();
         for player in self
             .bgm
             .iter()
@@ -1628,6 +1711,33 @@ pub fn resolve_audio_paths(
         road_config: find_fixed(entries, &[ROAD_CONFIG_PATH, "sound_/fx/road/road.xml"]),
         road_sounds: BTreeMap::new(),
     }
+}
+
+fn state_audio_paths(entries: &[String], engine: &str) -> [(ClipKind, Option<String>); 4] {
+    [
+        (
+            ClipKind::Draft,
+            find_fixed(entries, &["sound_/fx/kart/draft.ogg"]),
+        ),
+        (
+            ClipKind::SlipStream,
+            find_fixed(entries, &["sound_/fx/kart/slipStream.ogg"]),
+        ),
+        (
+            ClipKind::Pressed,
+            find_fixed(entries, &["sound_/fx/kart/pressed.ogg"]),
+        ),
+        (
+            ClipKind::Transforming,
+            find_fixed(
+                entries,
+                &[
+                    &format!("sound_/fx/kart/engine_{engine}/transforming.ogg"),
+                    "sound_/fx/kart/transforming.ogg",
+                ],
+            ),
+        ),
+    ]
 }
 
 fn vehicle_audio_paths<'a>(
@@ -2573,6 +2683,126 @@ mod tests {
     }
 
     #[test]
+    fn transforming_prefers_exact_engine_and_falls_back_to_generic() {
+        let entries = strings(&[
+            "sound_/fx/kart/transforming.ogg",
+            "sound_/fx/kart/engine_12/transforming.ogg",
+            "sound_/fx/kart/engine_12_rudolf/transforming.ogg",
+        ]);
+        for (engine, expected) in [("12", 1), ("12_rudolf", 2), ("9", 0)] {
+            let paths = state_audio_paths(&entries, engine);
+            assert_eq!(paths[3].1.as_ref(), Some(&entries[expected]));
+        }
+        assert!(state_audio_paths(&[], "12")[3].1.is_none());
+    }
+
+    #[test]
+    fn state_voices_hold_edges_stop_on_unlock_focus_pause_reset_and_finish() {
+        let (mixer, mut samples) =
+            rodio::mixer::mixer(1.try_into().unwrap(), 8000.try_into().unwrap());
+        let clip = SamplesBuffer::new(samples.channels(), samples.sample_rate(), vec![0.1; 80]);
+        let mut bank = AudioBank::default();
+        for kind in [
+            ClipKind::Draft,
+            ClipKind::SlipStream,
+            ClipKind::Pressed,
+            ClipKind::Transforming,
+            ClipKind::Magnet,
+        ] {
+            bank.clips.insert(kind, clip.clone());
+        }
+        let mut engine = AudioEngine::headless(AudioConfig::default());
+        engine.output = Some(AudioOutput::new(mixer, None, bank));
+        let mut frame = AudioFrame {
+            phase: 2,
+            slipstream_charging: true,
+            pressed: true,
+            transforming: true,
+            magnets: vec![(0, 7, 1), (0, 8, 2)],
+            ..Default::default()
+        };
+        engine.update(&frame);
+        let voices = &engine.output.as_ref().unwrap().states;
+        assert_eq!(voices.vehicle.len(), 3);
+        assert_eq!(voices.vehicle[&ClipKind::Pressed].volume(), 1.4);
+        assert_eq!(voices.vehicle[&ClipKind::Transforming].volume(), 1.);
+        assert_eq!(voices.magnets.len(), 2);
+        for _ in 0..500 {
+            let _ = samples.next();
+        }
+        engine.update(&frame);
+        let voices = &engine.output.as_ref().unwrap().states;
+        assert!(!voices.vehicle[&ClipKind::SlipStream].empty());
+        assert!(voices.vehicle[&ClipKind::Pressed].empty());
+        assert!(voices.vehicle[&ClipKind::Transforming].empty());
+        assert!(voices.magnets.values().all(Player::empty));
+        frame.slipstream_charging = false;
+        frame.draft_active = true;
+        frame.pressed = false;
+        frame.transforming = false;
+        frame.magnets.remove(0);
+        engine.update(&frame);
+        for _ in 0..500 {
+            let _ = samples.next();
+        }
+        engine.update(&frame);
+        let voices = &engine.output.as_ref().unwrap().states;
+        assert_eq!(voices.vehicle.len(), 1);
+        assert!(voices.vehicle[&ClipKind::Draft].empty());
+        assert_eq!(voices.magnets.len(), 1);
+        assert!(voices.magnets[&(0, 8, 2)].empty());
+        frame.focus = 2;
+        engine.update(&frame);
+        assert!(!engine.output.as_ref().unwrap().states.magnets[&(0, 8, 2)].empty());
+        let stopped = |engine: &AudioEngine| {
+            let voices = &engine.output.as_ref().unwrap().states;
+            assert!(voices.vehicle.is_empty() && voices.magnets.is_empty());
+        };
+        frame.draft_active = false;
+        frame.magnets.clear();
+        engine.update(&frame);
+        stopped(&engine);
+        frame.slipstream_charging = true;
+        frame.magnets.push((0, 9, 2));
+        engine.update(&frame);
+        engine.set_paused(true);
+        stopped(&engine);
+        engine.update(&frame);
+        assert_eq!(engine.output.as_ref().unwrap().states.magnets.len(), 1);
+        frame.reset = true;
+        engine.update(&frame);
+        stopped(&engine);
+        frame.reset = false;
+        engine.update(&frame);
+        engine.reset();
+        stopped(&engine);
+        engine.update(&frame);
+        frame.phase = 4;
+        engine.update(&frame);
+        stopped(&engine);
+    }
+
+    #[test]
+    #[ignore = "set OPENKART_P3563_DATA to the CN client"]
+    fn local_pack_vehicle_state_audio_decodes() {
+        let path = std::env::var("OPENKART_P3563_DATA").unwrap();
+        let mut client = Client::open(std::path::Path::new(&path)).unwrap();
+        for engine in ["12", "9"] {
+            let bank = EncodedBank::read(&mut client, "village_R01", engine, 9).decode();
+            for kind in [
+                ClipKind::Draft,
+                ClipKind::SlipStream,
+                ClipKind::Pressed,
+                ClipKind::Transforming,
+            ] {
+                let clip = bank.clip(kind).unwrap();
+                println!("{engine} {kind:?} {:?}", clip.total_duration());
+                assert!(clip.clone().any(|sample| sample.abs() > 0.001));
+            }
+        }
+    }
+
+    #[test]
     fn propulsion_owns_each_sound_until_its_state_changes() {
         let (mixer, samples) = rodio::mixer::mixer(1.try_into().unwrap(), 8000.try_into().unwrap());
         let clip = SamplesBuffer::new(samples.channels(), samples.sample_rate(), vec![0.5; 8]);
@@ -2799,6 +3029,16 @@ mod tests {
         let path = std::env::var("OPENKART_P3563_DATA").map_err(|e| e.to_string())?;
         let mut client = Client::open(std::path::Path::new(&path))?;
         let items = crate::story::items::RaceItems::all_item_cues(&mut client)?.media;
+        let bytes = client
+            .find(&items.sounds["magnet"])?
+            .ok_or("missing magnet sample")?;
+        let stream = lewton::inside_ogg::OggStreamReader::new(std::io::Cursor::new(bytes))
+            .map_err(|e| e.to_string())?;
+        assert!(!stream
+            .comment_hdr
+            .comment_list
+            .iter()
+            .any(|(key, _)| key.to_ascii_uppercase().starts_with("LOOP")));
         let test_output = || rodio::mixer::mixer(2.try_into().unwrap(), 44100.try_into().unwrap());
         let (mixer, _) = test_output();
         let mut engine = AudioEngine {
@@ -2817,7 +3057,7 @@ mod tests {
         );
         assert_eq!(
             engine.output.as_ref().unwrap().bank.map_clips.len(),
-            items.sounds.len()
+            items.sounds.len() - 1
         );
         for cue in [
             "eaten",
@@ -2859,14 +3099,23 @@ mod tests {
             let (mixer, samples) = test_output();
             engine.output.as_mut().unwrap().mixer = mixer;
             engine.play_map_item_cues(2, &[(u32::MAX, index as u32)]);
-            engine
-                .output
-                .as_mut()
-                .unwrap()
-                .one_shots
-                .pop()
-                .unwrap()
-                .detach();
+            let output = engine.output.as_mut().unwrap();
+            if cue == "magnet" {
+                assert!(output.one_shots.is_empty());
+                let frame = AudioFrame {
+                    magnets: vec![(0, 1, 1)],
+                    ..Default::default()
+                };
+                output.states.update(&frame, &output.mixer, &output.bank);
+                let voice = output.states.magnets.remove(&(0, 1, 1)).unwrap();
+                println!(
+                    "magnet duration {:?}",
+                    output.bank.clip(ClipKind::Magnet).unwrap().total_duration()
+                );
+                voice.detach();
+            } else {
+                output.one_shots.pop().unwrap().detach();
+            }
             let peak = samples
                 .take(44_100 * 2 * 10)
                 .map(f32::abs)

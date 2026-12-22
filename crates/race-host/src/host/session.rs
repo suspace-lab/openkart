@@ -872,6 +872,12 @@ impl<E: RaceEngine> NativeSession<E> {
                 frame.dual_boost = raw[4] as u32;
                 frame.charger = raw[7] != 0.;
                 frame.exceed = raw[8] != 0.;
+                frame.transforming = raw[9] == 1.;
+                if let Some(&[charge, active, pressed]) = raw.get(12..15) {
+                    frame.slipstream_charging = charge != 0.;
+                    frame.draft_active = active != 0. || (charge == 0. && frame.draft_active);
+                    frame.pressed = pressed != 0.;
+                }
                 frame.drifting = raw[5] != 0.0;
                 let triangle = raw[6];
                 if triangle >= 0.0 && triangle.is_finite() {

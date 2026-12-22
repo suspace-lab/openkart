@@ -31,9 +31,7 @@ use openkart_rules::{
 mod practice_history;
 #[cfg(feature = "desktop")]
 pub(crate) use context::ModeReadParams;
-pub(crate) use context::{
-    LegacyModeContext, ModeContext, ModeFrame, ModeKernel, ModeParams,
-};
+pub(crate) use context::{LegacyModeContext, ModeContext, ModeFrame, ModeKernel, ModeParams};
 fn err(s: impl ToString) -> RuntimeError {
     RuntimeError::message(&s.to_string())
 }
@@ -88,6 +86,22 @@ pub(crate) enum BoundModeKind {
     Magnet,
     Random,
     Ability,
+}
+
+pub(crate) fn audio_draft(world: &World, session: u32, race: u32) -> (bool, bool) {
+    world
+        .get_resource::<ModeOwners>()
+        .and_then(|owners| {
+            owners.states.values().find_map(|mode| {
+                if let Mode::Slipstream(stream) = mode {
+                    if stream.belongs_to_race(session, race) {
+                        return stream.presentation_flags(session, None, true);
+                    }
+                }
+                None
+            })
+        })
+        .unwrap_or_default()
 }
 
 impl BoundModeKind {
