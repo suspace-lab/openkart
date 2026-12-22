@@ -70,7 +70,7 @@ mod local {
             .map(File::from)
             .map_err(|_| err(BAD_PATH, "Cannot safely open entry"))
     }
-    pub fn scan(dir: &File, prefix: &str, files: &mut Files) -> Result<()> {
+    pub fn scan(dir: &File, prefix: &str, files: &mut Files, packed: bool) -> Result<()> {
         for item in Dir::read_from(dir).map_err(io)? {
             let entry = item.map_err(io)?;
             let name = entry
@@ -83,16 +83,34 @@ mod local {
             let path = format!("{prefix}{name}");
             document::path(&path).map_err(|e| e.at(&path))?;
             check(
-                !matches!(path.as_str(), "aaa.pk" | "manifest.okrm"),
+                packed || !matches!(path.as_str(), "aaa.pk" | "manifest.okrm"),
                 DOC,
                 "Conflicting content marker",
             )
             .map_err(|e| e.at(&path))?;
             let info = statat(dir, name, AtFlags::SYMLINK_NOFOLLOW).map_err(io)?;
-            match FileType::from_raw_mode(info.st_mode) {
-                FileType::Directory => scan(&child(dir, name, true)?, &format!("{path}/"), files)?,
+            let kind = FileType::from_raw_mode(info.st_mode);
+            if packed {
+                check(
+                    match kind {
+                        FileType::Directory => path == "packlets",
+                        FileType::RegularFile => path == "manifest.okrm" || prefix == "packlets/",
+                        _ => false,
+                    },
+                    "invalid_archive",
+                    "Unexpected packed tree entry",
+                )?;
+            }
+            match kind {
+                FileType::Directory => {
+                    scan(&child(dir, name, true)?, &format!("{path}/"), files, packed)?
+                }
                 FileType::RegularFile => {
-                    check(files.len() < 16384, LIMIT, "More than 16384 files")?;
+                    check(
+                        files.len() < if packed { 20001 } else { 16384 },
+                        LIMIT,
+                        "Too many files",
+                    )?;
                     let s = from_stat(&info).map_err(|e| e.at(&path))?;
                     files.insert(path, s);
                 }
@@ -112,7 +130,7 @@ mod local {
     pub fn child(_: &File, _: &str, _: bool) -> Result<File> {
         unreachable!()
     }
-    pub fn scan(_: &File, _: &str, _: &mut Files) -> Result<()> {
+    pub fn scan(_: &File, _: &str, _: &mut Files, _: bool) -> Result<()> {
         unreachable!()
     }
 }
@@ -120,45 +138,66 @@ mod local {
 pub struct LooseSource {
     root: File,
     files: Files,
+    packed: bool,
 }
 impl LooseSource {
     pub fn open(root: impl AsRef<Path>) -> Result<Self> {
-        let root = local::root(root.as_ref())?;
+        Self::scan(root.as_ref(), false)
+    }
+    pub(crate) fn scan(root: &Path, packed: bool) -> Result<Self> {
+        let root = local::root(root)?;
         let mut files = Files::new();
-        local::scan(&root, "", &mut files)?;
+        local::scan(&root, "", &mut files, packed)?;
+        if packed {
+            return Ok(Self {
+                root,
+                files,
+                packed,
+            });
+        }
         check(
             files.contains_key("meta/package.json"),
             DOC,
             "Missing loose package marker",
         )?;
-        let mut total = 0;
-        let mut json = 0;
-        for (path, s) in &files {
-            let max = match path.rsplit('.').next() {
-                Some("json") => 16,
-                Some("png") => 32,
-                Some("wav") => 64,
-                _ => 256,
-            };
-            check(s.len <= max * MIB, LIMIT, "File too large").map_err(|e| e.at(path))?;
-            total += s.len;
-            if path.ends_with(".json") {
-                json += s.len;
-            }
-            check(
-                total <= 4096 * MIB && json <= 64 * MIB,
-                LIMIT,
-                "Collection too large",
-            )?;
-        }
-        Ok(Self { root, files })
+        limits(files.iter().map(|(p, s)| (p.as_str(), s.len)))?;
+        Ok(Self {
+            root,
+            files,
+            packed,
+        })
     }
+}
+pub(crate) fn limits<'a>(rows: impl Iterator<Item = (&'a str, u64)>) -> Result<()> {
+    let mut total = 0;
+    let mut json = 0;
+    for (path, len) in rows {
+        let max = match path.rsplit('.').next() {
+            Some("json") => 16,
+            Some("png") => 32,
+            Some("wav") => 64,
+            _ => 256,
+        };
+        check(len > 0 && len <= max * MIB, LIMIT, "File too large").map_err(|e| e.at(path))?;
+        total += len;
+        if path.ends_with(".json") {
+            json += len;
+        }
+        check(
+            total <= 4096 * MIB && json <= 64 * MIB,
+            LIMIT,
+            "Collection too large",
+        )?;
+    }
+    Ok(())
+}
+impl LooseSource {
     pub(crate) fn paths(&self) -> impl Iterator<Item = &String> {
         self.files.keys()
     }
     pub(crate) fn unchanged(&self) -> Result<()> {
         let mut current = Files::new();
-        local::scan(&self.root, "", &mut current)?;
+        local::scan(&self.root, "", &mut current, self.packed)?;
         check(
             current == self.files,
             "stale_revision",
