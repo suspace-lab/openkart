@@ -789,6 +789,14 @@ fn ordinary_rooms_keep_pet_skills_and_timed_grants_out_of_pickups() -> Outcome<(
             }
             let (_, mut grid) = prepare(&rules, &data, "desert_I01", 2, race)?;
             let m = grid.manifest().clone();
+            assert!(matches!(
+                m.rules.source,
+                openkart_race_host::match_rules::RuleSource::Legacy {
+                    pet_id: Some(86),
+                    ..
+                }
+            ));
+            assert_eq!(m.rules.teams.as_ref().map(|t| &t.ids), teams.as_ref());
             grid.begin_loading(0)?;
             for car in m.roster.entries() {
                 grid.loaded(0, race, car.participant, &m)?;
@@ -809,7 +817,9 @@ fn ordinary_rooms_keep_pet_skills_and_timed_grants_out_of_pickups() -> Outcome<(
                 grid.advance(race, step + 1, &inputs)?;
                 let state = grid.items().unwrap();
                 for event in &state.events {
-                    if let openkart_race_host::items::Outcome::Pickup(0) = event.outcome {
+                    if let openkart_race_host::items::Outcome::Pickup(index) = event.outcome {
+                        assert!(nearby, "pickup from an unreachable box at step {step}");
+                        assert_eq!(index, 0);
                         pickups[event.owner as usize] += 1;
                     }
                 }
