@@ -121,9 +121,9 @@ fn frame(m: &mut Mission, s: &mut HeadlessSession, delta: u32) -> Result<(), Str
 }
 
 fn attack(m: &mut Mission, s: &mut HeadlessSession) -> Result<(), String> {
-    let targets = m.items.as_ref().unwrap().targets.len();
+    let targets = m.items.as_ref().unwrap().bank.media.targets.len();
     if targets == 0 {
-        s.last.position = m.items.as_ref().unwrap().cubes[0].pos;
+        s.last.position = m.items.as_ref().unwrap().bank.media.cubes[0].pos;
         frame(m, s, 16)?;
         s.story_use = true;
         frame(m, s, 16)?;
@@ -133,10 +133,10 @@ fn attack(m: &mut Mission, s: &mut HeadlessSession) -> Result<(), String> {
     for i in 0..targets {
         if m.report.items.as_ref().unwrap().ammo == 0 {
             let item = m.items.as_ref().unwrap();
-            s.last.position = item.cubes.get(i).ok_or("missing ammo cube")?.pos;
+            s.last.position = item.bank.media.cubes.get(i).ok_or("missing ammo cube")?.pos;
             frame(m, s, 16)?;
         }
-        let [x, y, z] = m.items.as_ref().unwrap().positions[i + 1];
+        let [x, y, z] = m.items.as_ref().unwrap().bank.media.positions[i + 1];
         s.last.position = [x, y, z - 10.];
         s.last.forward = [0., 0., 1.];
         s.story_use = true;

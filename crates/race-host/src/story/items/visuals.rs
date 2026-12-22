@@ -1,8 +1,8 @@
 //! Bind all three authored model columns. An emitter, a projectile and its
 //! recipient can be visible concurrently and have different transforms.
 use super::*;
+#[cfg(any(feature = "desktop", test))]
 use openkart_rules::item_presentation::Mat4;
-use serde::Deserialize;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Attach {
@@ -70,7 +70,7 @@ fn overlay_path(c: &mut Client<'_>, root: &str) -> Option<String> {
         })
     })
 }
-impl RaceItems {
+impl ItemMedia {
     #[cfg(test)]
     pub(super) fn has_screen(&self, name: &str) -> bool {
         self.visuals
@@ -102,18 +102,24 @@ impl RaceItems {
         );
         self.models.insert(key, path);
     }
-
+}
+impl RaceItems {
     pub(super) fn load_items(
         &mut self,
         c: &mut Client<'_>,
         required: Vec<String>,
     ) -> Result<(), String> {
-        let guard = table(c, "shield").ok().and_then(|doc| {
-            let row = rows(&doc, "state").find(|r| attr(r, "name") == Some("Shield"))?;
-            model_path(c, "shield", row, &["item", "firing", "fired"])
-        });
+        let media = self.purpose != Purpose::Grid;
+        let guard = media
+            .then(|| table(c, "shield").ok())
+            .flatten()
+            .and_then(|doc| {
+                let row = rows(&doc, "state").find(|r| attr(r, "name") == Some("Shield"))?;
+                model_path(c, "shield", row, &["item", "firing", "fired"])
+            });
         for name in required {
-            if self.defs.contains_key(&name) || matches!(name.as_str(), "booster" | "animalBooster")
+            if self.rules.defs.contains_key(&name)
+                || matches!(name.as_str(), "booster" | "animalBooster")
             {
                 continue;
             }
@@ -128,9 +134,13 @@ impl RaceItems {
                 docs.push(("block", 0, table(c, "block")?));
             }
             for (r, profile, t) in &docs {
-                audio::bind(c, &mut self.sounds, &name, r, *profile, t);
-                if *r != "block" {
-                    d.motion = motion::Reactions::load(c, r, *profile, t);
+                if media {
+                    audio::bind(c, &mut self.media.sounds, &name, r, *profile, t);
+                }
+                if *r != "block" && matches!(self.purpose, Purpose::Story | Purpose::Grid) {
+                    self.motion
+                        .0
+                        .insert(name.clone(), motion::Reactions::load(c, r, *profile, t));
                 }
                 let mut seen = BTreeMap::new();
                 for row in rows(t, "state") {
@@ -162,6 +172,9 @@ impl RaceItems {
                             .and_then(|s| s.parse().ok())
                             .unwrap_or_default();
                     }
+                    if !media {
+                        continue;
+                    }
                     for col in ["item", "firing", "fired"] {
                         let Some(path) = model_path(c, r, row, &[col]) else {
                             continue;
@@ -181,46 +194,51 @@ impl RaceItems {
                             }
                             _ => Attach::Target,
                         };
-                        self.add_model(&name, ph, a, path);
+                        self.media.add_model(&name, ph, a, path);
                     }
                 }
             }
-            if matches!(root, "waterFly" | "infectedWaterFly" | "snowWaterFly") {
-                let path = format!("item/{root}/alert.1s");
-                if c.find_exact(&path).ok().flatten().is_some() {
-                    self.add_model(&name, "use", Attach::Alert, path);
-                }
-            }
-            // Screen effects are separate scenes with a private camera.
-            // Discover their localised filenames from the pack, and prefer
-            // the higher-resolution scene when two versions are present.
-            if matches!(
-                name.as_str(),
-                "honeyBee"
-                    | "tigerRocket"
-                    | "lionMaskRocket"
-                    | "dinoClawRocket"
-                    | "deliveryRocket"
-                    | "pantherRocket"
-                    | "oil"
-            ) {
-                if let Some(path) = overlay_path(c, root) {
-                    self.add_model(&name, "hit", Attach::Screen, path.clone());
-                    if d.life("small") != 0 {
-                        self.add_model(&name, "small", Attach::Screen, path);
+            if media {
+                if matches!(root, "waterFly" | "infectedWaterFly" | "snowWaterFly") {
+                    let path = format!("item/{root}/alert.1s");
+                    if c.find_exact(&path).ok().flatten().is_some() {
+                        self.media.add_model(&name, "use", Attach::Alert, path);
                     }
                 }
-            }
-            // Some attack rows specify a defense duration but no asset.
-            // Use the pack's own shield contact effect on the protected car.
-            if let Some(path) = guard.as_ref() {
-                for stage in ["guard", "special"] {
-                    if !self
-                        .visuals
-                        .values()
-                        .any(|v| v.name == name && v.phase == stage)
-                    {
-                        self.add_model(&name, stage, Attach::Target, path.clone());
+                // Screen effects are separate scenes with a private camera.
+                // Discover their localised filenames from the pack, and prefer
+                // the higher-resolution scene when two versions are present.
+                if matches!(
+                    name.as_str(),
+                    "honeyBee"
+                        | "tigerRocket"
+                        | "lionMaskRocket"
+                        | "dinoClawRocket"
+                        | "deliveryRocket"
+                        | "pantherRocket"
+                        | "oil"
+                ) {
+                    if let Some(path) = overlay_path(c, root) {
+                        self.media
+                            .add_model(&name, "hit", Attach::Screen, path.clone());
+                        if d.life("small") != 0 {
+                            self.media.add_model(&name, "small", Attach::Screen, path);
+                        }
+                    }
+                }
+                // Some attack rows specify a defense duration but no asset.
+                // Use the pack's own shield contact effect on the protected car.
+                if let Some(path) = guard.as_ref() {
+                    for stage in ["guard", "special"] {
+                        if !self
+                            .media
+                            .visuals
+                            .values()
+                            .any(|v| v.name == name && v.phase == stage)
+                        {
+                            self.media
+                                .add_model(&name, stage, Attach::Target, path.clone());
+                        }
                     }
                 }
             }
@@ -229,11 +247,12 @@ impl RaceItems {
             d.small_ms = d.duration.get("small").copied();
             let item = Item::parse(&name).ok_or_else(|| format!("unknown item: {name}"))?;
             d.validate(item)?;
-            self.defs.insert(name, d);
+            self.rules.defs.insert(name, d);
         }
         Ok(())
     }
-
+}
+impl ItemMedia {
     #[cfg(feature = "desktop")]
     pub(crate) fn take_released(&mut self, slot: usize) -> usize {
         std::mem::take(&mut self.released[slot])
@@ -380,174 +399,5 @@ impl RaceItems {
             }
         }
         self.view = view;
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-struct Visible {
-    cast: u64,
-    item: Item,
-    phase: String,
-    owner: usize,
-    target: usize,
-    at: u32,
-    until: u32,
-    flight: Option<Mat4>,
-    ground: Option<Mat4>,
-    from: Point,
-}
-/// Self-contained live stages and a short sound history survive skipped network
-/// frames. The pack, geometry and physics controllers stay local.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct ItemView {
-    pub(crate) now: u32,
-    active: Vec<Visible>,
-    cues: Vec<game::Cue>,
-    taken: Vec<u32>,
-    allies: [u8; 8],
-    aims: [game::Aim; 8],
-    pub(crate) capacity: [u8; 8],
-    scan_mask: u8,
-    balloons: [u8; 8],
-    scanned: Vec<Vec<f64>>,
-    pub(crate) slots: Vec<([f64; 3], [bool; 3])>,
-}
-impl ItemView {
-    pub fn aim(&self, slot: usize) -> Option<Option<usize>> {
-        match self.aims.get(slot)? {
-            game::Aim::Idle => None,
-            game::Aim::Seeking => Some(None),
-            game::Aim::Locked(target) => Some(Some(*target)),
-        }
-    }
-    pub fn hidden(&self, focus: usize, other: usize) -> bool {
-        other != focus
-            && other < 8
-            && focus < 8
-            && self.allies[focus] & (1 << other) == 0
-            && self.active.iter().any(|c| {
-                c.item == Item::TigerGhost
-                    && c.target == other
-                    && c.phase == "hit"
-                    && c.until > self.now
-            })
-    }
-    pub fn scanned(&self, focus: usize) -> Option<Vec<Vec<f64>>> {
-        (focus < 8 && self.scan_mask & (1 << focus) != 0).then(|| {
-            self.scanned
-                .iter()
-                .enumerate()
-                .map(|(i, slots)| {
-                    if self.allies[focus] & (1 << i) == 0 {
-                        slots.clone()
-                    } else {
-                        vec![]
-                    }
-                })
-                .collect()
-        })
-    }
-    pub fn validate(&self, count: usize, step: u32, boxes: usize) -> bool {
-        self.aims
-            .iter()
-            .all(|a| !matches!(a,game::Aim::Locked(j) if *j>=count))
-            && self.balloons.iter().all(|b| *b <= 2)
-            && self.capacity.iter().all(|n| *n <= 3)
-            && self.now == step.saturating_sub(1).saturating_mul(crate::TICK_MS)
-            && self.slots.len() == count
-            && count <= 8
-            && self.slots.iter().all(|s| {
-                s.0.iter()
-                    .all(|x| x.is_finite() && x.fract() == 0. && (-1.0..=255.0).contains(x))
-            })
-            && (self.scanned.is_empty()
-                || self.scanned.len() == count
-                    && self
-                        .scanned
-                        .iter()
-                        .all(|s| s.len() <= 3 && s.iter().all(|n| n.is_finite())))
-            && self.taken.len() == boxes
-            && boxes <= 4096
-            && self.cues.len() <= 1024
-            && self.active.len() <= 1024
-            && self.cues.iter().all(|c| {
-                c.owner < count && c.target < count && c.time <= self.now && c.phase.len() <= 32
-            })
-            && self.active.iter().all(|c| {
-                c.owner < count
-                    && c.target < count
-                    && c.at <= c.until
-                    && c.phase.len() <= 32
-                    && c.from
-                        .iter()
-                        .chain(c.flight.iter().flatten())
-                        .chain(c.ground.iter().flatten())
-                        .all(|v| v.is_finite())
-            })
-    }
-}
-impl ItemState {
-    pub fn presentation(&self) -> ItemView {
-        let scan_mask = self
-            .cars
-            .iter()
-            .enumerate()
-            .fold(0, |m, (i, c)| m | (u8::from(c.scan_until > self.step) << i));
-        let balloons = std::array::from_fn(|i| match self.cars.get(i) {
-            Some(c) if c.pop_until > self.step => 1,
-            Some(c) if c.balloon_ready > self.step => 2,
-            _ => 0,
-        });
-        ItemView {
-            now: self.now,
-            balloons,
-            capacity: self.capacity,
-            allies: self.allies,
-            aims: std::array::from_fn(|i| self.cars.get(i).map_or(game::Aim::Idle, |c| c.aim)),
-            scan_mask,
-            scanned: if scan_mask == 0 {
-                vec![]
-            } else {
-                self.cars
-                    .iter()
-                    .map(|c| c.names().map(slot_icon).collect())
-                    .collect()
-            },
-            active: self
-                .casts
-                .iter()
-                .filter_map(|c| {
-                    if c.end <= self.now || c.start > self.now {
-                        return None;
-                    }
-                    Some(Visible {
-                        cast: c.id,
-                        item: Item::parse(&c.name)?,
-                        phase: if c.hit { c.phase } else { "use" }.into(),
-                        owner: c.owner,
-                        target: c.target,
-                        at: if c.hit { c.impact } else { c.start },
-                        until: if c.hit { c.end } else { c.impact },
-                        flight: c.flight.as_ref().map(|f| f.matrix),
-                        ground: c.impact_anchor,
-                        from: c.from,
-                    })
-                })
-                .collect(),
-            cues: self.cues.clone(),
-            taken: self
-                .ready
-                .iter()
-                .map(|&t| {
-                    if t > self.step {
-                        self.now
-                            .saturating_add(((t - self.step) as u32).saturating_mul(crate::TICK_MS))
-                    } else {
-                        0
-                    }
-                })
-                .collect(),
-            slots: self.cars.iter().map(|c| c.hud(self.step)).collect(),
-        }
     }
 }

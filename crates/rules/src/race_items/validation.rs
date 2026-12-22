@@ -1,7 +1,7 @@
 //! Check the simulation inputs for exactly the items reachable in this race.
 use super::*;
 
-pub(super) fn radius(name: &str, value: f64) -> Result<(), String> {
+pub fn radius(name: &str, value: f64) -> Result<(), String> {
     if value.is_finite() && value > 0. {
         Ok(())
     } else {
@@ -10,7 +10,7 @@ pub(super) fn radius(name: &str, value: f64) -> Result<(), String> {
 }
 
 impl Definition {
-    pub(super) fn validate(&self, item: Item) -> Result<(), String> {
+    pub fn validate(&self, item: Item) -> Result<(), String> {
         use Item::*;
         let name = item.name();
         let require = |phase| {

@@ -2,31 +2,69 @@
 //! Keep the effective chances in the race, independent of model and scene handles.
 use super::*;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
-pub(crate) struct Accessories {
-    pub(super) headband: u32,
-    pub(super) lucci_ufo: u32,
-    pub(super) lucci_mine: u32,
-    pub(super) lucci_force_zone: u32,
-}
+use game::Accessories;
+use openkart_resources::equipment::catalog::EquipmentRow;
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Rider {
-    character: Option<u16>,
-    headband: Option<u16>,
-    balloon: Option<(u32, u32)>,
+    pub character: Option<u16>,
+    pub gear: Accessories,
+    pub balloon: Option<(u32, u32)>,
 }
 
 impl Rider {
-    pub(crate) fn selected(
-        metadata: Option<&crate::host::ghost::RecordMetadata>,
-        visuals: &crate::VisualAssets,
-    ) -> Self {
-        Self {
-            character: metadata.and_then(|m| m.character_item_id),
-            headband: visuals.decorations.iter().find_map(|d| d.headband_gear),
-            balloon: visuals.decorations.iter().find_map(|d| d.balloon_gear),
+    pub(crate) fn character(
+        id: Option<u16>,
+        row: Option<&EquipmentRow<'_>>,
+    ) -> Result<Self, String> {
+        let chance = |key| match row.and_then(|r| r.row.attr(key)) {
+            None => Ok(0),
+            Some(raw) => probability(raw).ok_or_else(|| format!("invalid character {key}")),
+        };
+        Ok(Self {
+            character: id,
+            gear: Accessories {
+                headband: 0,
+                lucci_ufo: chance("lucciUfo")?,
+                lucci_mine: chance("lucciMine")?,
+                lucci_force_zone: chance("lucciForceZone")?,
+            },
+            balloon: None,
+        })
+    }
+    pub(crate) fn equip(&mut self, item: &EquipmentRow<'_>) -> Result<(), String> {
+        match item.tag {
+            "headBand" => {
+                self.gear.headband = item
+                    .row
+                    .attr("probability")
+                    .and_then(probability)
+                    .ok_or_else(|| {
+                        format!("missing or invalid headband probability for {}", item.id)
+                    })?
+            }
+            "balloon" => {
+                let get = |key| {
+                    item.row
+                        .attr(key)
+                        .and_then(|v| v.parse::<u32>().ok())
+                        .ok_or_else(|| format!("missing or invalid balloon {key} for {}", item.id))
+                };
+                // P3563's ordinary balloons (including #1) omit the chance
+                // override. Preserve the original 80% rule for those rows.
+                let p = if item.row.attr("prob").is_none() {
+                    80
+                } else {
+                    get("prob")?
+                };
+                if p > 100 {
+                    return Err("invalid balloon probability".into());
+                }
+                self.balloon = Some((p, get("effect")?));
+            }
+            _ => {}
         }
+        Ok(())
     }
 }
 
@@ -89,10 +127,14 @@ impl Tables {
 impl RaceItems {
     /// A direct race shares the prepared vehicle and outfit across the roster.
     /// A mission supplies separate opponent rows, leaving only the driver to fill.
-    pub(crate) fn equip(&mut self, rider: Rider, count: usize) {
-        let gear = self.accessories.resolve(rider.character, rider.headband);
-        self.gear[..count].fill(gear);
-        self.balloon = rider.balloon;
+    pub(crate) fn equip(&mut self, rider: Rider, count: usize) -> Result<(), String> {
+        rider.character.ok_or("missing character item identity")?;
+        if rider.balloon.is_some() && self.rules.balloon_lives.contains(&0) {
+            return Err("missing balloon recovery timing".into());
+        }
+        self.rules.gear[..count].fill(rider.gear);
+        self.rules.balloon = rider.balloon;
+        Ok(())
     }
 }
 
@@ -101,13 +143,118 @@ mod tests {
     use super::*;
 
     #[test]
+    fn rider_model_absence_preserves_defenses_hits_and_digest() -> Result<(), String> {
+        use crate::{
+            host::{cosmetics::resolve_rows, session::ItemParameters},
+            EquipmentItem, RaceEquipmentSelection,
+        };
+        use openkart_resources::equipment::catalog::EquipmentCatalog;
+        let row = |tag: &str, attrs: &[(&str, &str)]| json!({"name":tag,"attributes":attrs.iter().map(|(k,v)|json!({"name":k,"value":v})).collect::<Vec<_>>()});
+        let table = json!({"children":[
+            row("character",&[("id","4"),("name","pilot"),("lucciUfo","25")]),
+            row("headBand",&[("id","5"),("name","band"),("probability","50")]),
+            row("balloon",&[("id","6"),("name","orb"),("prob","100"),("effect","1")]),
+        ]});
+        let local = json!({"children":[row("headBand",&[("id","5"),("probability","100")])]});
+        let selection = RaceEquipmentSelection {
+            head_band_id: Some(EquipmentItem::Id(5)),
+            balloon_id: Some(EquipmentItem::Id(6)),
+            ..Default::default()
+        };
+        let catalog = EquipmentCatalog::new(table.clone(), local, Default::default());
+        let play = |models: bool| -> Result<_, String> {
+            let (rider, mounts) = resolve_rows(&catalog, "pilot", &selection, Some(4), |path| {
+                Ok(models && path.starts_with("stuff/"))
+            })?;
+            assert_eq!(mounts.len(), if models { 2 } else { 0 });
+            assert_eq!(rider.gear.headband, 100);
+            assert_eq!(rider.gear.lucci_ufo, 25);
+            assert_eq!(rider.balloon, Some((100, 1)));
+            let mut bank = RaceItems {
+                rules: ItemRules {
+                    draws: Draws::list(&["ufo".into()]),
+                    defs: Default::default(),
+                    gear: vec![Default::default(); 2],
+                    karts: vec![1; 2],
+                    bonuses: Default::default(),
+                    cubes: vec![],
+                    cube_ms: 2000,
+                    radius: 2.,
+                    balloon: None,
+                    balloon_lives: [1000; 2],
+                },
+                purpose: Purpose::Grid,
+                pool: vec![],
+                target_radius: 0.,
+                media: Default::default(),
+                motion: Default::default(),
+            };
+            bank.equip(rider, 2)?;
+            let parameters = ItemParameters::new(2., 3000., 3000.)?;
+            let mut outcomes = vec![];
+            for (item, phase) in [(Item::Ufo, "headband"), (Item::GuideRocket, "small")] {
+                bank.rules.defs.insert(
+                    item.name().into(),
+                    Definition {
+                        use_ms: 1504,
+                        affect_ms: 2000,
+                        small_ms: Some(1000),
+                        duration: BTreeMap::from([("headband", 500)]),
+                        ..Default::default()
+                    },
+                );
+                bank.motion.0.insert(item.name().into(), Default::default());
+                let cars = [0, 1].map(|slot| Racer {
+                    slot,
+                    team: None,
+                    pos: [0., 0., slot as f64],
+                    anchor: identity_mat4(),
+                    distance: slot as f64,
+                    active: true,
+                    pressed: slot == 0,
+                    held: false,
+                    cancel: false,
+                    parameters,
+                    balloon: bank.rules.balloon,
+                });
+                let mut game = ItemState::new(2, 0, 77);
+                game.cars[0].slot = Some(item);
+                for (now, step) in [(0, 0), (1504, 94)] {
+                    game.tick(&bank.rules, &cars, now, step, 0, |_, _| {
+                        Err("unexpected route sample")
+                    })?;
+                }
+                assert_eq!(game.casts[0].phase, phase);
+                assert_eq!(game.events[0].outcome, game::Outcome::Hit);
+                let hash = game.checksum(95)?;
+                let snapshot = game.clone();
+                game.history.events.clear();
+                assert_eq!(hash, game.checksum(95)?);
+                outcomes.push((snapshot, hash));
+            }
+            Ok((bank.item_digest(parameters)?, bank.rules.gear, outcomes))
+        };
+        assert_eq!(play(true)?, play(false)?);
+        for (index, column) in [(1, 2), (2, 3)] {
+            let mut bad = table.clone();
+            bad["children"][index]["attributes"]
+                .as_array_mut()
+                .unwrap()
+                .remove(column);
+            let catalog = EquipmentCatalog::new(bad, Value::Null, Default::default());
+            assert!(resolve_rows(&catalog, "pilot", &selection, Some(4), |_| Ok(false)).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
     #[ignore = "requires OPENKART_TEST_P3563_DATA"]
     fn story_applies_selected_gear_without_overwriting_opponents() -> Result<(), String> {
         let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
         let (mut pack, _) = RacePack::discover(data.as_ref(), Region::Cn, &mut |_| {})?;
         let mut mission = pack.story_mission("Castle_Episode1:5")?;
         pack.prepare_story_kart(&mut mission, "solid4")?;
-        let ai = mission.items.as_ref().unwrap().gear[1];
+        let ai = mission.items.as_ref().unwrap().bank.rules.gear[1];
         let mut race = crate::Race::load_from_pack(
             pack.with_records(crate::Records::Disabled),
             &mission.track,
@@ -122,17 +269,24 @@ mod tests {
             &mut |_| {},
         )?;
         race.attach_story(mission)?;
-        let bank = race.story.as_ref().unwrap().items.as_ref().unwrap();
+        let bank = &race.story.as_ref().unwrap().items.as_ref().unwrap().bank;
         assert_eq!(
-            bank.gear[0],
+            bank.rules.gear[0],
             Accessories {
                 headband: 100,
                 lucci_ufo: 100,
                 ..Default::default()
             }
         );
-        assert_eq!(bank.gear[1], ai);
-        let gear = bank.accessories.resolve(Some(16), Some(529));
+        assert_eq!(bank.rules.gear[1], ai);
+        let mut accessories = Tables::default();
+        let mut client = Client::open_with_region(data.as_ref(), Region::Cn)?;
+        for local in [false, true] {
+            if let Some(table) = crate::host::race_equipment::item_table(&mut client, local)? {
+                accessories.merge(&table);
+            }
+        }
+        let gear = accessories.resolve(Some(16), Some(529));
         assert_eq!(
             gear,
             Accessories {
@@ -142,7 +296,7 @@ mod tests {
                 ..Default::default()
             }
         );
-        assert_eq!(bank.accessories.resolve(Some(94), None).lucci_ufo, 10);
+        assert_eq!(accessories.resolve(Some(94), None).lucci_ufo, 10);
         Ok(())
     }
 }

@@ -590,14 +590,14 @@ fn local_contact_impulses_both_drivers_without_repositioning_after_restart() -> 
 #[test]
 #[ignore = "requires P3563 and isolated ghost storage"]
 fn grid_item_motion_escape_and_rewind() -> Result<(), String> {
-    use crate::story::items::{motion::MotionBank, RaceItems};
+    use crate::story::items::RaceItems;
     let track = "village_R01";
     let mut prepared = load(track)?;
     let mut world = prepared.world_session(roster(4), POLICY, None)?;
     let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
     let mut client = crate::assets::Client::open_with_region(data.as_ref(), Region::Cn)?;
     let field = RaceItems::field(&mut client, track, "dragonSaberX", 4, &[[1e5; 3]], false)?;
-    let mut bank = MotionBank::from_items(&field);
+    let mut bank = field.motion;
     bank.install(&mut world.grid)?;
 
     // A release in the same tick still counts as one tap. The last water fly
@@ -732,12 +732,13 @@ fn shared_grid_equipment_uses_the_selected_rider_for_every_slot() -> Result<(), 
         Region::Cn,
         Some(crate::RaceEquipmentSelection {
             head_band_id: Some(crate::EquipmentItem::Id(55)),
+            balloon_id: Some(crate::EquipmentItem::Id(1)),
             ..Default::default()
         }),
     )?;
     let mut world = prepared.world_session(roster(3), POLICY, None)?;
     world.enable_items(42, vec![[1e5; 3]])?;
-    let bank = &world.item_field.as_ref().unwrap().bank;
+    let bank = &world.rules.items.as_ref().unwrap().bank;
     let gear = serde_json::to_value(&bank.gear).unwrap();
     for i in 0..3 {
         assert_eq!(gear[i]["headband"], 100);
@@ -752,7 +753,13 @@ fn shared_grid_equipment_uses_the_selected_rider_for_every_slot() -> Result<(), 
         grace_steps: 50,
         finish_steps: 250,
     };
-    let dressed = prepared.authority(roster(3), POLICY, limits)?;
+    let mut dressed = prepared.authority(roster(3), POLICY, limits)?;
+    let decorations = &mut prepared.0.visuals.as_mut().unwrap().decorations;
+    assert!(!decorations.is_empty());
+    decorations.clear();
+    let mut no_models = prepared.authority(roster(3), POLICY, limits)?;
+    assert_eq!(dressed.manifest(), no_models.manifest());
+    assert_eq!(bank.balloon.map(|(p, _)| p), Some(80));
     let mut without_headband = PreparedRace::load(
         data.as_ref(),
         "village_R01",
@@ -765,6 +772,10 @@ fn shared_grid_equipment_uses_the_selected_rider_for_every_slot() -> Result<(), 
     assert_eq!(dressed.manifest().vehicle, stock.manifest().vehicle);
     assert_ne!(dressed.manifest().rules, stock.manifest().rules);
     assert!(stock.manifest().validate(dressed.manifest()).is_err());
+    for race in [&mut dressed, &mut no_models] {
+        race.enable_items(42, vec![[1e5; 3]])?;
+    }
+    assert_eq!(dressed.manifest(), no_models.manifest());
     Ok(())
 }
 
@@ -784,19 +795,21 @@ fn item_parameters_drive_story_and_grid_boosts() -> Result<(), String> {
         let source = &mut grid.item_source;
         assert_eq!(native.item_parameters?, source.parameters?);
         let mut client = crate::assets::Client::open_with_region(&source.path, source.region)?;
-        let mut story = RaceItems::field(
+        let story = RaceItems::field_for_kart(
             &mut client,
             &source.track,
-            &source.kart,
+            source.kart.unwrap(),
             1,
             &[[1e5; 3]],
             false,
+            crate::story::items::Purpose::Story,
         )?;
+        let mut story = crate::story::items::StoryItems::new(story);
         source.parameters = Ok(parameters);
         native.item_parameters = Ok(parameters);
         native.story_items_active = true;
         grid.enable_items(23, vec![[1e5; 3]])?;
-        assert_eq!(grid.item_field.as_ref().unwrap().parameters, parameters);
+        assert_eq!(grid.rules.items.as_ref().unwrap().parameters, parameters);
         let mut stats = Stats::default();
         let mut active_ms = 0u32;
         for tick in 0..=285 {
@@ -830,7 +843,7 @@ fn item_parameters_drive_story_and_grid_boosts() -> Result<(), String> {
             native.advance(tick as f64 * TICK_MS as f64, &edges)?;
             if tick >= 205 {
                 story.step(&mut native, 0, &[], &mut stats)?;
-                assert_eq!(story.view.capacity[0], 3);
+                assert_eq!(story.bank.media.view.capacity[0], 3);
                 assert_eq!(grid.items().unwrap().presentation().capacity[0], 3);
                 assert_eq!(native.last.velocity, f.velocity, "{item:?} tick {tick}");
                 if tick > 205 {

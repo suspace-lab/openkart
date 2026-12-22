@@ -177,7 +177,7 @@ pub fn audit(data: &Path, region: Region) -> Result<Value, String> {
                 }
             }
             if let Some(i) = &m.items {
-                for path in i.models.values() {
+                for path in i.bank.media.models.values() {
                     models.entry(path.clone()).or_insert_with(|| {
                         let check = (|| -> Result<(), String> {
                             let f = pack
@@ -192,9 +192,9 @@ pub fn audit(data: &Path, region: Region) -> Result<Value, String> {
                         check.map_or_else(|e| json!({"error":e}), |_| json!("parsed"))
                     });
                 }
-                row["models"] = json!(i.models.keys().collect::<Vec<_>>());
-                row["sounds"] = json!(i.sounds.keys().collect::<Vec<_>>());
-                if !i.models.contains_key("cube") {
+                row["models"] = json!(i.bank.media.models.keys().collect::<Vec<_>>());
+                row["sounds"] = json!(i.bank.media.sounds.keys().collect::<Vec<_>>());
+                if !i.bank.media.models.contains_key("cube") {
                     return Err("missing cube model".into());
                 }
             }
@@ -214,7 +214,7 @@ pub fn audit(data: &Path, region: Region) -> Result<Value, String> {
                 row["targets"] = check["targets"].clone();
                 if m.items
                     .as_ref()
-                    .is_some_and(|i| i.models.contains_key("target"))
+                    .is_some_and(|i| i.bank.media.models.contains_key("target"))
                     && row["targets"] == 0
                 {
                     return Err("missing authored target markers".into());

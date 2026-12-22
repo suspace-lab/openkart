@@ -105,7 +105,7 @@ pub(super) fn advance(
             for &(at, owner, item) in &grants {
                 if tick == at {
                     let items = m.items.as_mut().ok_or("Missing capture item bank")?;
-                    if !items.models.contains_key(item.name()) {
+                    if !items.bank.media.models.contains_key(item.name()) {
                         return Err(format!("Item {item:?} unavailable in this race"));
                     }
                     items
@@ -127,11 +127,17 @@ pub(super) fn advance(
                 if tick % 10 == 0 || active(&draw) {
                     eprintln!(
                         "capture item heights tick={tick} y={:?}",
-                        items.positions.iter().map(|p| p[1]).collect::<Vec<_>>()
+                        items
+                            .bank
+                            .media
+                            .positions
+                            .iter()
+                            .map(|p| p[1])
+                            .collect::<Vec<_>>()
                     );
                 }
-                if !items.cues.is_empty() {
-                    eprintln!("capture item cues tick={tick} {:?}", items.cues);
+                if !items.bank.media.cues.is_empty() {
+                    eprintln!("capture item cues tick={tick} {:?}", items.bank.media.cues);
                 }
             }
             world.update_story(

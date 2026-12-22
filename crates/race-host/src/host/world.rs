@@ -702,13 +702,13 @@ impl WorldScene {
         let Some(items) = mission.items.as_mut() else {
             return Ok(());
         };
-        self.update_items(renderer, items, now, clock)
+        self.update_items(renderer, &mut items.bank.media, now, clock)
     }
 
     pub(crate) fn update_items(
         &mut self,
         renderer: &mut BevyRenderer,
-        items: &mut crate::story::items::RaceItems,
+        items: &mut crate::story::items::ItemMedia,
         now: u32,
         clock: u32,
     ) -> Result<(), String> {
@@ -887,7 +887,7 @@ impl WorldScene {
         ghost: Option<GhostPlayback>,
         (live_count, primary_slot): (usize, usize),
         story: Option<&crate::story::Mission>,
-        field_items: Option<&crate::story::items::RaceItems>,
+        field_items: Option<&crate::story::items::ItemMedia>,
         directories: &[String],
     ) -> Result<Self, String> {
         if primary_slot > live_count {
@@ -1002,7 +1002,10 @@ impl WorldScene {
 
         let mut story_models = Vec::new();
         let mut reticle = reticle::Reticle::default();
-        if let Some(items) = story.and_then(|m| m.items.as_ref()).or(field_items) {
+        if let Some(items) = story
+            .and_then(|m| m.items.as_ref().map(|i| &i.bank.media))
+            .or(field_items)
+        {
             reticle.load(uploader.renderer, uploader.client);
             let mut paths = std::collections::BTreeMap::new();
             for (key, path) in &items.models {
@@ -1287,22 +1290,16 @@ impl WorldScene {
                 .as_ref()
                 .map(|path| super::cosmetics::RiderDecoration {
                     balloon_motion: None,
-                    balloon_gear: None,
-                    headband_gear: None,
                     slot: openkart_race_engine::DriverDecorationSlot::OpeningParticle,
                     paths: vec![path.to_owned()],
                 });
         let launch = flying.as_ref().map(|_| super::cosmetics::RiderDecoration {
             balloon_motion: None,
-            balloon_gear: None,
-            headband_gear: None,
             slot: openkart_race_engine::DriverDecorationSlot::FlyingPetLaunch,
             paths: vec!["flyingPet_/common/firedFx.1s".into()],
         });
         let alive = flying.as_ref().map(|_| super::cosmetics::RiderDecoration {
             balloon_motion: None,
-            balloon_gear: None,
-            headband_gear: None,
             slot: openkart_race_engine::DriverDecorationSlot::FlyingPetAlive,
             paths: vec!["flyingPet_/common/aliveFx.1s".into()],
         });

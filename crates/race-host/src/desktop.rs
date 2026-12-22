@@ -865,21 +865,18 @@ impl Desktop {
             let race = self.race.as_mut().unwrap();
             if let Some(feed) = &mut race.feed {
                 if let Some(boxes) = &feed.boxes {
-                    let mut items = crate::story::items::RaceItems::field(
+                    let items = crate::story::items::RaceItems::field_for_kart(
                         client,
                         &race.ids[0],
-                        &race.ids[1],
+                        race.loadout
+                            .kart_item_id
+                            .ok_or("missing kart item identity")?,
                         feed.count,
                         boxes,
                         feed.item_teams,
+                        crate::story::items::Purpose::Display,
                     )?;
-                    items.equip(
-                        crate::story::items::Rider::selected(
-                            race.competition.record_metadata(),
-                            &visuals,
-                        ),
-                        feed.count,
-                    );
+                    let mut items = items.media;
                     items.focus = primary_slot;
                     feed.items = Some(items);
                 }
@@ -1649,7 +1646,13 @@ impl Desktop {
                     session.last.time_ms as u32,
                 )?;
             }
-            if let Some(items) = field.or_else(|| race.story.as_mut()?.items.as_mut()) {
+            if let Some(items) = field.or_else(|| {
+                race.story
+                    .as_mut()?
+                    .items
+                    .as_mut()
+                    .map(|i| &mut i.bank.media)
+            }) {
                 for cue in items.cues.drain(..) {
                     if let Some(i) = items.sounds.keys().position(|s| s == &cue) {
                         session.last.map_audio_cues.push((u32::MAX, i as u32));

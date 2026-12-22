@@ -93,11 +93,9 @@ fn model_columns(c: &mut Client<'_>, bank: &RaceItems, name: &str) -> Result<usi
                     .ok_or_else(|| format!("{name} {state} {col} unresolved"))?;
                 let phase = visuals::phase(name, state)
                     .ok_or_else(|| format!("{name} {state} unhandled"))?;
-                if !bank
-                    .visuals
-                    .iter()
-                    .any(|(key, v)| v.name == name && v.phase == phase && bank.models[key] == path)
-                {
+                if !bank.media.visuals.iter().any(|(key, v)| {
+                    v.name == name && v.phase == phase && bank.media.models[key] == path
+                }) {
                     return Err(format!("{name} {state} {col} missing from scene bank"));
                 }
                 count += 1;
@@ -112,11 +110,11 @@ fn model_columns(c: &mut Client<'_>, bank: &RaceItems, name: &str) -> Result<usi
 
 fn bank(c: &mut Client<'_>) -> Result<RaceItems, String> {
     let mut bank = RaceItems::field(c, "village_R01", "cotton_9th", 3, &[[1000.; 3]], false)?;
-    bank.pool.extend(Draws::read(c, "team2")?.names().cloned());
-    bank.karts = bank.bonuses.keys().copied().collect();
+    bank.pool.extend(draw::read(c, "team2")?.names().cloned());
+    bank.rules.karts = bank.rules.bonuses.keys().copied().collect();
     bank.load_gear(c)?;
-    bank.karts = vec![u16::MAX; 3];
-    bank.focus = 0;
+    bank.rules.karts = vec![u16::MAX; 3];
+    bank.media.focus = 0;
     Ok(bank)
 }
 #[test]
@@ -129,17 +127,17 @@ fn all_item_stages() -> Result<(), String> {
     let mut bank = bank(&mut client)?;
     assert!(pool.iter().all(|s| bank.pool.contains(s)));
     assert_eq!(pool.len(), 8);
-    let direct = [&bank.draws, &Draws::read(&mut client, "team2")?]
+    let direct = [&bank.rules.draws, &draw::read(&mut client, "team2")?]
         .map(|d| d.names().cloned().collect::<BTreeSet<_>>());
     assert_eq!([direct[0].len(), direct[1].len()], [14, 19]);
     assert_eq!(levels, 91);
-    let names = RaceItems::reachable(&bank.pool, bank.bonuses.values());
+    let names = RaceItems::reachable(&bank.pool, bank.rules.bonuses.values());
     let supported = direct
         .each_ref()
-        .map(|p| RaceItems::reachable(p, bank.bonuses.values()));
+        .map(|p| RaceItems::reachable(p, bank.rules.bonuses.values()));
     assert_eq!(names.len(), 68, "{names:?}");
     let mut models = BTreeSet::new();
-    for path in bank.models.values() {
+    for path in bank.media.models.values() {
         if models.insert(path.clone()) {
             let bytes = client
                 .find_exact(path)?
@@ -150,7 +148,7 @@ fn all_item_stages() -> Result<(), String> {
                 .map_err(|e| format!("{path}: {e}"))?;
         }
     }
-    let sounds = bank.sounds.values().collect::<BTreeSet<_>>().len();
+    let sounds = bank.media.sounds.values().collect::<BTreeSet<_>>().len();
     println!(
         "{levels} levels, {} base items, {} reachable, {} models, {sounds} clips",
         pool.len(),
@@ -159,7 +157,7 @@ fn all_item_stages() -> Result<(), String> {
     );
     let mut report = vec![];
     let mut columns = 0;
-    let story_names = RaceItems::reachable(&pool, bank.bonuses.values());
+    let story_names = RaceItems::reachable(&pool, bank.rules.bonuses.values());
     assert_eq!(story_names.len(), 43);
     assert!(story_names.is_subset(&names));
     for name in &names {
@@ -175,9 +173,9 @@ fn all_item_stages() -> Result<(), String> {
                 | Item::PantherRocket
                 | Item::Oil
         ) {
-            assert!(bank.has_screen(name), "missing screen effect {name}");
+            assert!(bank.media.has_screen(name), "missing screen effect {name}");
         }
-        let bindings = if bank.defs.contains_key(name) {
+        let bindings = if bank.rules.defs.contains_key(name) {
             model_columns(&mut client, &bank, name)?
         } else {
             0
@@ -190,9 +188,9 @@ fn all_item_stages() -> Result<(), String> {
             cars[0] = racer(0, -2.);
         }
         for (i, r) in cars.iter().enumerate() {
-            bank.poses[i] = r.anchor;
+            bank.media.poses[i] = r.anchor;
         }
-        bank.last_sound = None;
+        bank.media.last_sound = None;
         let mut stages = BTreeSet::new();
         let mut event_count = 0;
         let mut sounds = vec![];
@@ -201,11 +199,11 @@ fn all_item_stages() -> Result<(), String> {
         for tick in 0..=800 {
             if item.ground() && !item.barrier() && tick == 64 {
                 cars[0] = racer(0, -2.);
-                bank.poses[0] = cars[0].anchor;
+                bank.media.poses[0] = cars[0].anchor;
             }
             let now = tick * 16;
             cars[1].pressed = tick == 0;
-            let actions = game.tick(&bank, &cars, now, tick.into(), 0, fixed_destination)?;
+            let actions = game.tick(&bank.rules, &cars, now, tick.into(), 0, fixed_destination)?;
             outcomes.extend(game.events.iter().map(|e| e.outcome));
             for a in actions {
                 if let Action::Impact(index) = a {
@@ -230,15 +228,15 @@ fn all_item_stages() -> Result<(), String> {
             let incoming: ItemView = serde_json::from_slice(&wire).unwrap();
             assert!(incoming.validate(3, tick + 1, 1));
             assert_eq!(incoming, view);
-            bank.accept_view(incoming.clone(), now);
-            sounds.append(&mut bank.cues);
-            bank.accept_view(incoming, now);
+            bank.media.accept_view(incoming.clone(), now);
+            sounds.append(&mut bank.media.cues);
+            bank.media.accept_view(incoming, now);
             assert!(
-                bank.cues.is_empty(),
+                bank.media.cues.is_empty(),
                 "repeated snapshot replayed {name} cue"
             );
-            for key in bank.models.keys().filter(|k| k.starts_with(name)) {
-                if let Some((m, _)) = bank.placement(key, 0, now) {
+            for key in bank.media.models.keys().filter(|k| k.starts_with(name)) {
+                if let Some((m, _)) = bank.media.placement(key, 0, now) {
                     assert!(m.iter().all(|v| v.is_finite()), "nonfinite transform {key}");
                     stages.insert(key.clone());
                 }
@@ -322,10 +320,10 @@ fn teams_equipment_and_late_baseline() -> Result<(), String> {
     game.cars[2].slot = Some(Item::TigerGhost);
     cars[0].pressed = true;
     cars[2].pressed = true;
-    game.tick(&bank, &cars, 0, 0, 0, fixed_destination)?;
+    game.tick(&bank.rules, &cars, 0, 0, 0, fixed_destination)?;
     cars[0].pressed = false;
     cars[2].pressed = false;
-    game.tick(&bank, &cars, 512, 32, 0, fixed_destination)?;
+    game.tick(&bank.rules, &cars, 512, 32, 0, fixed_destination)?;
     let view = game.presentation();
     assert_eq!(view.scanned(0), Some(vec![vec![], vec![4.], vec![]]));
     assert_eq!(view.scanned(2), view.scanned(0));
@@ -337,13 +335,13 @@ fn teams_equipment_and_late_baseline() -> Result<(), String> {
     wire["active"][0]["target"] = json!(3);
     let corrupt: ItemView = serde_json::from_value(wire).unwrap();
     assert!(!corrupt.validate(3, 33, 1));
-    game.tick(&bank, &cars, 9008, 563, 0, fixed_destination)?;
+    game.tick(&bank.rules, &cars, 9008, 563, 0, fixed_destination)?;
     assert!(game.presentation().scanned(0).is_none());
     assert!(!game.presentation().hidden(1, 2));
 
     // A shield used while a rocket is in flight consumes only one hit
     // regardless of the order of the driver and the attacker.
-    let shield = bank.defs.get_mut("shield").unwrap();
+    let shield = bank.rules.defs.get_mut("shield").unwrap();
     shield.use_ms = 100;
     shield.affect_ms = 2000;
     for (attacker, victim) in [(0, 1), (1, 0)] {
@@ -354,17 +352,17 @@ fn teams_equipment_and_late_baseline() -> Result<(), String> {
         let mut game = ItemState::new(3, 1, 1);
         game.cars[attacker].slot = Some(Item::Rocket);
         game.cars[victim].slot = Some(Item::Shield);
-        game.tick(&bank, &cars, 0, 0, 0, fixed_destination)?;
+        game.tick(&bank.rules, &cars, 0, 0, 0, fixed_destination)?;
         cars[attacker].pressed = false;
         cars[victim].pressed = true;
-        game.tick(&bank, &cars, 800, 50, 0, fixed_destination)?;
+        game.tick(&bank.rules, &cars, 800, 50, 0, fixed_destination)?;
         cars[victim].pressed = false;
-        game.tick(&bank, &cars, 912, 57, 0, fixed_destination)?;
+        game.tick(&bank.rules, &cars, 912, 57, 0, fixed_destination)?;
         assert!(game
             .casts
             .iter()
             .any(|c| c.name == "shield" && c.hit && c.end > 1504));
-        game.tick(&bank, &cars, 1504, 94, 0, fixed_destination)?;
+        game.tick(&bank.rules, &cars, 1504, 94, 0, fixed_destination)?;
         assert_eq!(game.events[0].outcome, Outcome::Blocked);
         assert_eq!(game.cars[victim].shield_until, 0);
         let view = serde_json::to_value(game.presentation()).unwrap();
@@ -380,13 +378,13 @@ fn teams_equipment_and_late_baseline() -> Result<(), String> {
     // Headgear takes precedence over the character's UFO bonus.
     cars = field();
     cars[1].pressed = true;
-    bank.gear[2].lucci_ufo = 100;
+    bank.rules.gear[2].lucci_ufo = 100;
     for (chance, expected, awards) in [(0, "bonus", 1), (100, "headband", 0)] {
-        bank.gear[2].headband = chance;
+        bank.rules.gear[2].headband = chance;
         let mut game = ItemState::new(3, 1, 17);
         game.cars[1].slot = Some(Item::Ufo);
-        game.tick(&bank, &cars, 0, 0, 0, fixed_destination)?;
-        game.tick(&bank, &cars, 1504, 94, 0, fixed_destination)?;
+        game.tick(&bank.rules, &cars, 0, 0, 0, fixed_destination)?;
+        game.tick(&bank.rules, &cars, 1504, 94, 0, fixed_destination)?;
         assert_eq!(game.casts[0].phase, expected);
         assert_eq!(game.awards, awards);
     }
@@ -406,20 +404,21 @@ fn aim_release_defense_and_repeated_traps() -> Result<(), String> {
     cars[1].held = true;
     cars[0].active = false;
     cars[2].active = false;
-    game.tick(&bank, &cars, 0, 0, 0, fixed_destination)?;
+    game.tick(&bank.rules, &cars, 0, 0, 0, fixed_destination)?;
     assert_eq!(game.presentation().aim(1), Some(None));
     cars[0].active = true;
     cars[1].pressed = false;
-    game.tick(&bank, &cars, 16, 1, 0, fixed_destination)?;
+    game.tick(&bank.rules, &cars, 16, 1, 0, fixed_destination)?;
     assert_eq!(game.presentation().aim(1), Some(Some(0)));
     assert_eq!(game.cars[1].slot, Some(Item::Rocket));
     assert!(game.casts.is_empty());
     cars[1].held = false;
-    game.tick(&bank, &cars, 32, 2, 0, fixed_destination)?;
+    game.tick(&bank.rules, &cars, 32, 2, 0, fixed_destination)?;
     assert_eq!(game.presentation().aim(1), None);
     assert_eq!(game.events[0].outcome, Outcome::Cast);
     assert_eq!(
-        game.cues
+        game.history
+            .events
             .iter()
             .map(|c| c.phase.as_str())
             .filter(|s| matches!(*s, "aiming" | "inrange"))
@@ -430,7 +429,7 @@ fn aim_release_defense_and_repeated_traps() -> Result<(), String> {
     cars[0].active = false;
     cars[0].balloon = Some((100, 1));
     assert!(game
-        .tick(&bank, &cars, 1536, 96, 0, fixed_destination)?
+        .tick(&bank.rules, &cars, 1536, 96, 0, fixed_destination)?
         .is_empty());
     assert_eq!(game.events[0].outcome, Outcome::Miss);
     assert_eq!(game.cars[0].balloon_ready, 0);
@@ -438,20 +437,21 @@ fn aim_release_defense_and_repeated_traps() -> Result<(), String> {
     let mut game = ItemState::new(3, 1, 90);
     cars = field();
     for (i, r) in cars.iter().enumerate() {
-        bank.poses[i] = r.anchor;
+        bank.media.poses[i] = r.anchor;
     }
     game.cars[1].slot = Some(Item::WaterBomb);
     game.cars[0].slot = Some(Item::Shield);
     cars[0].pressed = true;
     cars[1].pressed = true;
-    game.tick(&bank, &cars, 0, 0, 0, fixed_destination)?;
-    game.tick(&bank, &cars, 1008, 63, 0, fixed_destination)?;
+    game.tick(&bank.rules, &cars, 0, 0, 0, fixed_destination)?;
+    game.tick(&bank.rules, &cars, 1008, 63, 0, fixed_destination)?;
     assert_eq!(game.cars[0].shield_until, 0);
     assert_eq!(game.cars[0].hit_until, 0);
     assert!(game.cars[2].hit_until > 63);
-    bank.accept_view(game.presentation(), 1008);
-    assert!(bank.placement("waterBomb-special", 0, 1008).is_some());
+    bank.media.accept_view(game.presentation(), 1008);
+    assert!(bank.media.placement("waterBomb-special", 0, 1008).is_some());
     assert!(bank
+        .media
         .cues
         .iter()
         .any(|k| k.contains("guard") || k.contains("special")));
@@ -462,7 +462,7 @@ fn aim_release_defense_and_repeated_traps() -> Result<(), String> {
         cars[1] = racer(1, -5. * n as f64);
         cars[1].pressed = true;
         game.tick(
-            &bank,
+            &bank.rules,
             &cars,
             n * 640,
             u64::from(n) * 40,
@@ -470,11 +470,11 @@ fn aim_release_defense_and_repeated_traps() -> Result<(), String> {
             fixed_destination,
         )?;
     }
-    game.tick(&bank, &cars, 2560, 160, 0, fixed_destination)?;
-    bank.accept_view(game.presentation(), 2560);
+    game.tick(&bank.rules, &cars, 2560, 160, 0, fixed_destination)?;
+    bank.media.accept_view(game.presentation(), 2560);
     #[cfg(feature = "desktop")]
-    assert!(bank.instances("banana-set") >= 4);
-    assert!(bank.placement("banana-set", 3, 2560).is_some());
+    assert!(bank.media.instances("banana-set") >= 4);
+    assert!(bank.media.placement("banana-set", 3, 2560).is_some());
     Ok(())
 }
 
@@ -488,7 +488,7 @@ fn same_step_ids_and_post_pass_destinations() -> Result<(), String> {
     cars[1].pressed = true;
     let mut game = ItemState::new(3, 1, 17);
     game.cars[1].slot = Some(Item::Booster);
-    game.tick(&bank, &cars, 160, 10, 0, fixed_destination)?;
+    game.tick(&bank.rules, &cars, 160, 10, 0, fixed_destination)?;
     assert_eq!(game.events[0].id, 10 << 32);
     // In the next revision of step 10 car 0 has passed car 2.
     cars[0] = racer(0, 24.);
@@ -496,7 +496,7 @@ fn same_step_ids_and_post_pass_destinations() -> Result<(), String> {
     game.cars[1].slot = Some(Item::Barricade);
     game.cars[2].slot = Some(Item::WaterBomb);
     let mut samples = vec![];
-    game.tick(&bank, &cars, 168, 10, 0, |index, ahead| {
+    game.tick(&bank.rules, &cars, 168, 10, 0, |index, ahead| {
         samples.push((index, ahead));
         Ok([0., -cars[index].distance - ahead, 0.])
     })?;
@@ -510,7 +510,7 @@ fn same_step_ids_and_post_pass_destinations() -> Result<(), String> {
     for item in [Item::WaterBomb, Item::Barricade] {
         game.cars[1].slot = Some(item);
         assert_eq!(
-            game.tick(&bank, &cars, 176, 11, 0, |_, _| Err("missing sample"))
+            game.tick(&bank.rules, &cars, 176, 11, 0, |_, _| Err("missing sample"))
                 .unwrap_err(),
             "missing sample"
         );
@@ -525,26 +525,36 @@ fn double_launch_and_optional_audio_are_deterministic() -> Result<(), String> {
     let path = std::env::var("OPENKART_P3563_DATA").unwrap();
     let mut client = Client::open_with_region(Path::new(&path), Region::Cn)?;
     let mut bank = bank(&mut client)?;
-    bank.focus = 1;
-    bank.bonuses
+    bank.media.focus = 1;
+    bank.rules
+        .bonuses
         .entry(u16::MAX)
         .or_default()
         .chance
         .insert("useTwoRocket".into(), 100);
-    bank.sounds.insert("rocket".into(), "test-launch".into());
+    bank.media
+        .sounds
+        .insert("rocket".into(), "test-launch".into());
     let run = |bank: &RaceItems| -> Result<_, String> {
         let mut cars = field();
         cars[1].pressed = true;
         let mut game = ItemState::new(3, 1, 23);
         game.cars[1].slot = Some(Item::Rocket);
-        game.tick(bank, &cars, 0, 0, 0, fixed_destination)?;
+        game.tick(&bank.rules, &cars, 0, 0, 0, fixed_destination)?;
         let ids = [game.events[0].id, game.events[1].id];
         cars[1].pressed = false;
-        game.tick(bank, &cars, 144, 9, 0, fixed_destination)?;
-        assert_eq!(game.cues.iter().filter(|c| c.phase == "use").count(), 1);
+        game.tick(&bank.rules, &cars, 144, 9, 0, fixed_destination)?;
+        assert_eq!(
+            game.history
+                .events
+                .iter()
+                .filter(|c| c.phase == "use")
+                .count(),
+            1
+        );
         let first = serde_json::to_value(game.presentation()).unwrap();
         assert_eq!(first["active"].as_array().unwrap().len(), 1);
-        game.tick(bank, &cars, 160, 10, 0, fixed_destination)?;
+        game.tick(&bank.rules, &cars, 160, 10, 0, fixed_destination)?;
         let view = game.presentation();
         let live = serde_json::to_value(&view).unwrap();
         for (i, at) in [0, 150].into_iter().enumerate() {
@@ -552,25 +562,26 @@ fn double_launch_and_optional_audio_are_deterministic() -> Result<(), String> {
             assert_eq!(live["active"][i]["at"], at);
         }
         assert_eq!(
-            game.cues
+            game.history
+                .events
                 .iter()
                 .filter(|c| c.phase == "use")
                 .map(|c| (c.cast, c.time))
                 .collect::<Vec<_>>(),
             [(Some(ids[0]), 0), (Some(ids[1]), 150)]
         );
-        game.tick(bank, &cars, 704, 44, 0, fixed_destination)?;
-        assert!(game.cues.iter().any(|c| c.phase == "warn"));
+        game.tick(&bank.rules, &cars, 704, 44, 0, fixed_destination)?;
+        assert!(game.history.events.iter().any(|c| c.phase == "warn"));
         Ok((view, game.presentation(), game.checksum(45)?))
     };
     let fingerprint = bank.rules_fingerprint()?;
     let original = run(&bank)?;
     for _ in 0..2 {
-        bank.accept_view(original.0.clone(), 160);
+        bank.media.accept_view(original.0.clone(), 160);
     }
-    assert_eq!(bank.released[1], 2);
-    assert_eq!(bank.cues.iter().filter(|k| *k == "rocket").count(), 2);
-    bank.sounds.clear();
+    assert_eq!(bank.media.released[1], 2);
+    assert_eq!(bank.media.cues.iter().filter(|k| *k == "rocket").count(), 2);
+    bank.media.sounds.clear();
     assert_eq!(bank.rules_fingerprint()?, fingerprint);
     assert_eq!(run(&bank)?, original);
     Ok(())

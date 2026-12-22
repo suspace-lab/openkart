@@ -338,8 +338,6 @@ pub(crate) fn resolve(
 #[derive(Debug)]
 pub(crate) struct RiderDecoration {
     pub balloon_motion: Option<[f64; 6]>,
-    pub balloon_gear: Option<(u32, u32)>,
-    pub headband_gear: Option<u16>,
     pub slot: openkart_race_engine::DriverDecorationSlot,
     pub paths: Vec<String>,
 }
@@ -406,11 +404,43 @@ fn balloon_localized_motion() {
     assert!(balloon_parameters(|_| Some("NaN")).is_err());
 }
 
+use crate::story::items::Rider;
+
+#[cfg(feature = "desktop")]
 pub(crate) fn resolve_decorations(
     client: &mut Client<'_>,
     character: &str,
     selection: &RaceEquipmentSelection,
 ) -> Result<Vec<RiderDecoration>, String> {
+    Ok(resolve_rider(client, character, selection)?.1)
+}
+
+pub(crate) fn resolve_rider(
+    client: &mut Client<'_>,
+    character: &str,
+    selection: &RaceEquipmentSelection,
+) -> Result<(Rider, Vec<RiderDecoration>), String> {
+    let character_id = if selection.character_id.is_none() {
+        super::bootstrap::character_item_identity(client, character)?
+    } else {
+        None
+    };
+    if character_id.is_none() && selection.character_id.is_none() && !selection.has_cosmetics() {
+        return Ok((Rider::default(), vec![]));
+    }
+    let catalog = equipment_catalog(client)?;
+    resolve_rows(&catalog, character, selection, character_id, |path| {
+        Ok(client.find_exact(path)?.is_some())
+    })
+}
+
+pub(crate) fn resolve_rows(
+    catalog: &EquipmentCatalog,
+    character: &str,
+    selection: &RaceEquipmentSelection,
+    character_id: Option<u16>,
+    mut exists: impl FnMut(&str) -> Result<bool, String>,
+) -> Result<(Rider, Vec<RiderDecoration>), String> {
     use openkart_race_engine::DriverDecorationSlot as Mount;
     let options = [
         (EquipmentSlot::Goggle, Mount::Goggle, &selection.goggle_id),
@@ -436,39 +466,54 @@ pub(crate) fn resolve_decorations(
         ),
         (EquipmentSlot::Aura, Mount::Aura, &selection.aura_id),
     ];
-    if options.iter().all(|(_, _, selected)| selected.is_none()) {
-        return Ok(Vec::new());
-    }
-    let catalog = equipment_catalog(client)?;
-    let goggle_type = catalog
-        .items(EquipmentSlot::Character)?
-        .into_iter()
-        .find(|row| {
-            row.internal
+    let implicit = character_id.filter(|&id| id != 0).map(EquipmentItem::Id);
+    let character_row = selection
+        .character_id
+        .as_ref()
+        .or(implicit.as_ref())
+        .map(|selector| catalog.select(EquipmentSlot::Character, selector, 0., character))
+        .transpose()?;
+    if let Some(row) = &character_row {
+        if selection.character_id.is_some()
+            && !row
+                .internal
                 .as_deref()
                 .is_some_and(|name| name.eq_ignore_ascii_case(character))
-        })
-        .and_then(|row| row.row.attr("goggleType"))
+        {
+            return Err(format!(
+                "character item {} does not resolve to model {character}",
+                row.id
+            ));
+        }
+    }
+    let character_id = character_row.as_ref().map(|r| r.id).or(character_id);
+    let mut rider = Rider::character(character_id, character_row.as_ref())?;
+    let goggle_type = character_row
+        .as_ref()
+        .and_then(|r| r.row.attr("goggleType"))
         .filter(|name| super::race_equipment::model_token(name));
     let mut result = Vec::new();
     for (category, slot, selected) in options {
         let Some(selected) = selected else { continue };
         let item = catalog.select(category, selected, 0., character)?;
-        let name = item
-            .internal
-            .as_deref()
-            .filter(|name| {
-                !name.is_empty()
-                    && name
-                        .chars()
-                        .all(|ch| ch.is_alphanumeric() || matches!(ch, '_' | '-'))
-            })
-            .ok_or_else(|| format!("{} item {} has invalid model name", item.tag, item.id))?;
+        rider.equip(&item)?;
+        let Some(name) = item.internal.as_deref().filter(|name| {
+            !name.is_empty()
+                && name
+                    .chars()
+                    .all(|ch| ch.is_alphanumeric() || matches!(ch, '_' | '-'))
+        }) else {
+            eprintln!(
+                "openkart: warning: {} item {} has no usable decoration model",
+                item.tag, item.id
+            );
+            continue;
+        };
         let mut lookup = |file: &str| {
             let mut found = None;
             for root in ["stuff2_", "stuff"] {
                 let path = format!("{root}/{file}");
-                if client.find_exact(&path)?.is_some() {
+                if exists(&path)? {
                     if found.is_some() {
                         return Err(format!("decoration {file} has multiple exact owners"));
                     }
@@ -495,8 +540,6 @@ pub(crate) fn resolve_decorations(
                     result.push(RiderDecoration {
                         slot,
                         balloon_motion: None,
-                        balloon_gear: None,
-                        headband_gear: None,
                         paths: vec![path],
                     });
                     continue;
@@ -523,23 +566,14 @@ pub(crate) fn resolve_decorations(
             let balloon_motion = (slot == Mount::Balloon)
                 .then(|| balloon_parameters(|key| item.row.attr(key)))
                 .transpose()?;
-            let balloon_gear = balloon_motion.map(|_| {
-                let get = |key: &str| item.row.attr(key).and_then(|s| s.parse::<u32>().ok());
-                (
-                    get("prob").unwrap_or(80).min(100),
-                    get("effect").unwrap_or(5),
-                )
-            });
             result.push(RiderDecoration {
                 slot,
                 paths,
                 balloon_motion,
-                balloon_gear,
-                headband_gear: (slot == Mount::HeadBand).then_some(item.id),
             });
         }
     }
-    Ok(result)
+    Ok((rider, result))
 }
 
 #[derive(Debug)]

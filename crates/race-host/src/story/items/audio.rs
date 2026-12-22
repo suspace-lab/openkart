@@ -1,6 +1,6 @@
 //! Bind the sound of the object, its user and its target independently. The
 //! desktop drains the keys once per update, after all simultaneous casts.
-use super::{attr, rows, BTreeMap, Cast, Client, Value};
+use super::{attr, rows, BTreeMap, Client, Value};
 use crate::host::map_items::sound;
 
 type Sounds = BTreeMap<String, String>;
@@ -201,31 +201,27 @@ pub(super) fn emit(
     }
 }
 
-pub(super) fn should_warn(cast: &Cast, now: u32) -> bool {
-    // The standard fly and rocket clips are about one second long. Compare
-    // an interval so a skipped display frame cannot lose or duplicate the cue.
-    // Lightning has a separately timed Warning state after Use.
-    cast.name != "thunderbolt"
-        && !cast.warned
-        && !cast.hit
-        && now >= cast.start
-        && now < cast.impact
-        && cast.impact - now <= 1_000
-        && cast.name != "lionMaskRocket"
-        && (cast.flight.is_some() || cast.name == "snowman")
-}
-
+#[cfg(test)]
+use super::game::{should_warn, Cast};
 #[cfg(all(test, feature = "desktop"))]
 impl super::RaceItems {
     pub(crate) fn all_item_cues(client: &mut Client<'_>) -> Result<Self, String> {
-        let mut bank = Self::from_pack(client, None, "desert_I01", false, vec![0], false)?;
+        let mut bank = Self::from_pack(
+            client,
+            None,
+            "desert_I01",
+            false,
+            vec![0],
+            false,
+            super::Purpose::Story,
+        )?;
         bank.pool
-            .extend(super::Draws::read(client, "team2")?.names().cloned());
-        bank.karts = bank.bonuses.keys().copied().collect();
+            .extend(super::draw::read(client, "team2")?.names().cloned());
+        bank.rules.karts = bank.rules.bonuses.keys().copied().collect();
         bank.load_gear(client)?;
         // Boosters play via the kart's propulsion audio. All other pickups,
         // kart conversions and chained rewards should have their own cue.
-        for name in bank.defs.keys() {
+        for name in bank.rules.defs.keys() {
             let phase = match name.as_str() {
                 "shield" | "superShield" => "guard",
                 "sirenShield" => "siren",
@@ -233,7 +229,7 @@ impl super::RaceItems {
                 _ => "use",
             };
             assert!(
-                has_phase(&bank.sounds, name, phase),
+                has_phase(&bank.media.sounds, name, phase),
                 "no {phase} sound for {name}"
             );
         }

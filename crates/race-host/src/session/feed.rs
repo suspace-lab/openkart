@@ -30,7 +30,7 @@ pub(crate) struct Subscription {
     source: Box<dyn RaceFeed>,
     pub item_teams: bool,
     pub boxes: Option<Vec<[f64; 3]>>,
-    pub items: Option<crate::story::items::RaceItems>,
+    pub items: Option<crate::story::items::ItemMedia>,
     pub count: usize,
     pub slot: Option<usize>,
     held: Action,

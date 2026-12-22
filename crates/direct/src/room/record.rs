@@ -128,23 +128,15 @@ fn decode_record(bytes: &[u8]) -> Outcome<Recording> {
     Ok(record)
 }
 
-fn check_version(rules: &Rules, agreement: &Agreement) -> Outcome<()> {
-    if rules.items.is_some()
-        && !agreement
-            .simulation
-            .contains(openkart_race_host::items::VERSION_TAG)
-    {
-        return Err("incompatible item simulation version in recording".into());
-    }
-    Ok(())
-}
-
 fn check_agreement(
     rules: &Rules,
     agreement: &Agreement,
     prepared: &PreparedRace,
     manifest: &Manifest,
 ) -> Outcome<()> {
+    if rules.items.is_some() && agreement.simulation != manifest.simulation {
+        return Err("incompatible item simulation version or rules in recording".into());
+    }
     // Before shared riders, plain rooms hashed exactly four rule fields.
     // Require that exact digest and every other current manifest field.
     if rules.items.is_none() && rules.rider.is_none() && agreement.rules != manifest.rules {
@@ -168,7 +160,6 @@ pub(super) fn verify(path: &str, data: &str) -> Outcome<()> {
     let r = decode_record(&bytes)?;
     let race = RaceId(r.race);
     let count = u8::try_from(r.agreement.roster.len())?;
-    check_version(&r.rules, &r.agreement)?;
     let (prepared, mut a) = prepare(&r.rules, data, &r.agreement.track, count, race)?;
     let m = a.manifest().clone();
     check_agreement(&r.rules, &r.agreement, &prepared, &m)?;
@@ -319,8 +310,12 @@ fn legacy_recording_admission_is_limited_to_plain_rooms() -> Outcome<()> {
         seed: 42,
         boxes: vec![],
     });
+    let mut old_wire = serde_json::to_value(Agreement::from(m))?;
+    old_wire.as_object_mut().unwrap().remove("items");
+    let plain: Agreement = serde_json::from_value(old_wire)?;
+    plain.check(m)?;
     old.simulation.push_str("+items-v2-old");
-    assert!(check_version(&rules, &old)
+    assert!(check_agreement(&rules, &old, &prepared, m)
         .unwrap_err()
         .to_string()
         .contains("version"));

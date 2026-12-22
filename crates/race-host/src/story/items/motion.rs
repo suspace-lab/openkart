@@ -76,50 +76,7 @@ impl Reactions {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Impact {
-    Other,
-    Drag,
-    Shrink,
-    Stun,
-    Spin,
-    Reverse(bool),
-    Push,
-    ClearUfo,
-}
-
-// Keep this exhaustive. Adding an item to the pool requires choosing its
-// on-contact behaviour even when its only effect is handled by the item clock.
-fn impact(name: &str) -> Impact {
-    use Item::*;
-    let Some(item) = Item::parse(name) else {
-        return Impact::Other;
-    };
-    match item {
-        Shield | Magnet | Angel | Booster | GoldShield | ProtectShield | SuperShield
-        | AnimalBooster | Oil | DarkCloud | Cloud2 | DarkCloud2 | TigerGhost | Scanning
-        | SlotLock => Impact::Other,
-        Emp => Impact::ClearUfo,
-        ForceZone => Impact::Push,
-        Devil | NewDevil => Impact::Reverse(item == NewDevil),
-        Ufo | TigerRocket | DeliveryRocket | DinoClawRocket | PantherRocket | HoneyBee
-        | BlockRocket => Impact::Drag,
-        Snowman => Impact::Shrink,
-        Siren | SirenShield | LionMaskRocket | Banana | BigBanana => Impact::Spin,
-        Rocket | WaterFly | WaterBomb | CandyRocket | CokeBomb | CokeRocket
-        | CokeRocketWorldCup | DinoEggRocket | FoxTailRocket | GoldRocket | InfectedBomb
-        | InfectedWaterFly | LockdownRocket | PrisonBomb | PumpkinBomb | SnowBomb
-        | SnowWaterFly | SuperMagnet | Talisman | Thunderbolt | WaterbombFly | GuideRocket
-        | Mine | WaterMine | DuckMine | GoldEggMine | EggMine | SpringMine | CogWheelMine
-        | Barricade | AbyssBarricade | TimeBomb | TimeCokeBomb | TimeInfectedBomb
-        | TimeSnowBomb | RandomRocket => Impact::Stun,
-    }
-}
-
-pub(super) fn stuns(name: &str) -> bool {
-    matches!(impact(name), Impact::Stun | Impact::Spin)
-}
-
+use game::{impact, stuns, Impact};
 impl Reactions {
     pub(crate) fn load(c: &mut Client<'_>, root: &str, index: usize, doc: &Value) -> Self {
         let state = |key: &str| {
@@ -316,18 +273,9 @@ pub(crate) fn update<E: RaceEngine>(
 /// Grid motion sources belong to this world for the whole race. Replay snapshots
 /// hold only the driver's active hit, its local age and actual accepted inputs.
 #[derive(Default)]
-pub(crate) struct MotionBank(BTreeMap<String, Reactions>);
+pub(crate) struct MotionBank(pub(super) BTreeMap<String, Reactions>);
 
 impl MotionBank {
-    pub(crate) fn from_items(bank: &RaceItems) -> Self {
-        Self(
-            bank.defs
-                .iter()
-                .map(|(name, d)| (name.clone(), d.motion.clone()))
-                .collect(),
-        )
-    }
-
     pub(crate) fn install(&mut self, grid: &mut StaticGrid) -> Result<(), String> {
         let mut scenes = BTreeMap::new();
         for (name, reactions) in &mut self.0 {
@@ -416,18 +364,21 @@ mod tests {
         )?;
         let mut peer = authority.manifest().clone();
         authority.enable_items(7, vec![[1e5; 3]])?;
+        peer.items = authority.manifest().items;
         peer.seeds.clone_from(&authority.manifest().seeds);
         let check = |bank: &RaceItems| -> Result<(), String> {
             let mut candidate = peer.clone();
-            candidate
-                .simulation
-                .push_str(&bank.simulation_suffix(parameters)?);
+            candidate.simulation.push_str(&format!(
+                "{}{:x}",
+                crate::items::VERSION_TAG,
+                bank.item_digest(parameters)?
+            ));
             authority.manifest().validate(&candidate)
         };
-        let original = bank.defs["rocket"].motion.clone();
+        let original = bank.motion.0["rocket"].clone();
         check(&bank)?;
         for change in 0..4 {
-            let motion = &mut bank.defs.get_mut("rocket").unwrap().motion;
+            let motion = bank.motion.0.get_mut("rocket").unwrap();
             *motion = original.clone();
             let t = motion.tracks.get_mut("hit").unwrap();
             match change {
@@ -530,16 +481,16 @@ mod tests {
             false,
         )?;
         bank.pool
-            .extend(Draws::read(&mut client, "team2")?.names().cloned());
-        bank.karts = bank.bonuses.keys().copied().collect();
+            .extend(draw::read(&mut client, "team2")?.names().cloned());
+        bank.rules.karts = bank.rules.bonuses.keys().copied().collect();
         bank.load_gear(&mut client)?;
         let mut checked = BTreeSet::new();
-        for (name, d) in &bank.defs {
+        for name in bank.rules.defs.keys() {
             if !stuns(name) || matches!(name.as_str(), "barricade" | "talisman" | "thunderbolt") {
                 continue;
             }
             assert!(
-                d.motion.tracks.contains_key("hit"),
+                bank.motion.0[name].tracks.contains_key("hit"),
                 "missing firedkart for {name}"
             );
             checked.insert(name.as_str());
@@ -549,7 +500,7 @@ mod tests {
         }
         for name in ["rocket", "guideRocket"] {
             assert!(
-                bank.defs[name].motion.tracks.contains_key("small"),
+                bank.motion.0[name].tracks.contains_key("small"),
                 "{name} missing balloon reaction"
             );
         }

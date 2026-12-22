@@ -115,8 +115,14 @@ impl Wal {
         }
         // Check team standings before writing either part of the record.
         let receipt = MemoryResults::default().commit(r.clone())?;
-        let p = Pending::from(r.as_ref());
+        let mut p = Pending::from(r.as_ref());
         if let Some(old) = self.records.get(&p.race) {
+            // A retry can follow an upgrade. Preserve the old envelope only
+            // after checking the full agreement (including seed and digest).
+            if old.manifest.items.is_none() && p.manifest.items.is_some() {
+                old.manifest.check(&r.manifest)?;
+                p.manifest.items = None;
+            }
             if old != &p {
                 return Err("conflicting result".into());
             }
@@ -138,7 +144,15 @@ mod tests {
     #[test]
     #[ignore = "P3563"]
     fn m5_wal_restart() -> Outcome<()> {
+        restart(false)?;
+        restart(true)
+    }
+
+    fn restart(legacy_items: bool) -> Outcome<()> {
         let mut a = crate::m3::authority(&mut crate::m3::load()?, 2)?;
+        if legacy_items {
+            a.enable_items(0, vec![[1e5; 3]])?;
+        }
         let m = a.manifest().clone();
         let race = m.roster.race();
         a.begin_loading(0)?;
@@ -156,12 +170,21 @@ mod tests {
             "m5-{}.wal",
             transport::fingerprint(&transport::random()?)
         ));
-        Wal::open(&path)?.stage(&Pending::from(r.as_ref()))?;
+        let mut pending = Pending::from(r.as_ref());
+        if legacy_items {
+            assert_eq!(pending.manifest.items.take(), Some(true));
+        }
+        Wal::open(&path)?.stage(&pending)?;
         let mut wal = Wal::open(&path)?;
         assert_eq!(
             wal.receipts().next(),
             Some((race, &Finish::from(r.as_ref())))
         );
+        if legacy_items {
+            let mut changed = (*r).clone();
+            changed.manifest.seeds[0].1 += 1;
+            assert!(wal.commit(Arc::new(changed)).is_err());
+        }
         let first = wal.commit(r.clone())?;
         drop(wal);
         let mut wal = Wal::open(&path)?;
