@@ -62,7 +62,7 @@ pub enum ShareApi {
 pub enum PlayerShare {
     /// Preflight and print the portable token.
     #[command(after_help=include_str!("../../help/machine.zh-CN.md"))]
-    #[command(mut_args(RunArgs::preflight_help))]
+    #[command(mut_args(RunArgs::preflight_help),mut_arg("content", |a|a.hide(true)))]
     Make(RunArgs),
     /// Decode without a pack.
     #[command(after_help=include_str!("../../help/machine.zh-CN.md"))]
@@ -467,7 +467,7 @@ pub(crate) fn player(config: Option<&Path>, command: PlayerShare) -> Result<(), 
     match command {
         PlayerShare::Decode { token } => emit(decode(&token)?),
         PlayerShare::Make(a) => {
-            if a.plan.is_some() || a.has_execution_options() {
+            if a.content.is_some() || a.plan.is_some() || a.has_execution_options() {
                 return Err(Failure::usage("share make accepts only race options"));
             }
             crate::launch_race(config, a, Default::default(), Some(crate::Preflight::Share))

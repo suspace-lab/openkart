@@ -139,7 +139,7 @@ pub struct PackedSource {
     pub(crate) disk: LooseSource,
     manifest: Manifest,
     digest: String,
-    index: Index,
+    pub(crate) index: Index,
     parts: BTreeMap<String, usize>,
     cache: Mutex<Cache>,
 }
@@ -152,7 +152,9 @@ impl PackedSource {
         Self::load(root.as_ref(), Some(expected))
     }
     fn load(root: &Path, expected: Option<&str>) -> Result<Self> {
-        let disk = LooseSource::scan(root, true)?;
+        Self::from_disk(LooseSource::scan(root, true)?, expected)
+    }
+    pub(crate) fn from_disk(disk: LooseSource, expected: Option<&str>) -> Result<Self> {
         let bytes = disk.read(MANIFEST, CHUNK as u64)?;
         let digest = hex(&sha256(&bytes));
         check(

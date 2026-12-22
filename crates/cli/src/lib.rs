@@ -1,6 +1,7 @@
 //! OpenKart command-line interface: persistent config, local-pack listing,
 //! display-name resolution, and native/headless race execution.
 pub mod config;
+mod content;
 mod machine;
 pub use machine::run_cli;
 mod params;
@@ -179,6 +180,9 @@ pub enum Vsync {
 
 #[derive(Debug, Default, PartialEq, Args)]
 pub struct RunArgs {
+    /// Static content v1 directory (loose or packed). Use check or run --headless.
+    #[arg(long, value_name = "DIR", conflicts_with = "client")]
+    pub content: Option<PathBuf>,
     /// Join a direct room in the native window. The invitation fixes the starting slot.
     #[arg(
         long, value_name = "HOST:PORT", requires_all = ["invite", "pin", "track"],
@@ -356,6 +360,7 @@ pub enum ListKind {
     /// List available characters
     Characters(ListArgs),
     /// List records in an original ItemTable equipment category
+    #[command(mut_arg("content", |a|a.hide(true)))]
     Equipment {
         /// ItemTable tag such as plate, pet, goggle or partsEngine12
         #[arg(long)]
@@ -387,6 +392,9 @@ impl ListKind {
 
 #[derive(Debug, Args)]
 pub struct ListArgs {
+    /// List assets from a loose or packed content v1 directory.
+    #[arg(long, value_name = "DIR", conflicts_with = "client")]
+    pub content: Option<PathBuf>,
     /// Local Data directory containing aaa.pk and its archives
     #[arg(long, value_name = "PATH")]
     pub client: Option<PathBuf>,
@@ -462,7 +470,9 @@ pub struct ConfigInitArgs {
 impl RunArgs {
     fn session_help(arg: clap::Arg) -> clap::Arg {
         match arg.get_id().as_str() {
-            "plan" | "screenshot" | "connect" | "invite" | "pin" | "rules" => arg.hide(true),
+            "content" | "plan" | "screenshot" | "connect" | "invite" | "pin" | "rules" => {
+                arg.hide(true)
+            }
             _ => arg,
         }
     }
@@ -470,6 +480,7 @@ impl RunArgs {
     fn preflight_help(arg: clap::Arg) -> clap::Arg {
         match arg.get_id().as_str() {
             "vsync" | "ticks" | "headless" | "local_player" => arg.hide(true),
+            "content" => arg,
             _ => Self::session_help(arg),
         }
     }
@@ -494,6 +505,13 @@ impl Cli {
             return Err("--plan requires run");
         }
         match &self.command {
+            Some(Command::Session { args, .. }) if args.content.is_some() => {
+                return Err("--content is unavailable for session")
+            }
+            Some(Command::List {
+                kind: ListKind::Equipment { args, .. },
+                ..
+            }) if args.content.is_some() => return Err("--content is unavailable for equipment"),
             Some(Command::Check { args, .. }) if args.vsync.is_some() => {
                 return Err("--vsync requires a desktop window")
             }
@@ -724,6 +742,13 @@ fn run_list(
     region: Option<Region>,
 ) -> Result<(), String> {
     let args = kind.args();
+    if let Some(root) = &args.content {
+        if config_flag.is_some() || args.client.is_some() {
+            return Err("--content conflicts with --client and --config".into());
+        }
+        let rows = content::list(root, kind, region.unwrap_or_default())?;
+        return print_entries(args, &rows);
+    }
     let (client, region) = match (&args.client, region) {
         (Some(client), Some(region)) => (client.clone(), region),
         _ => {
@@ -746,7 +771,10 @@ fn run_list(
             .entries(kind.asset_kind().expect("asset list kind"))
             .to_vec()
     };
-    let entries = filter_entries(&rows, args.search.as_deref());
+    print_entries(args, &rows)
+}
+fn print_entries(args: &ListArgs, rows: &[AssetEntry]) -> Result<(), String> {
+    let entries = filter_entries(rows, args.search.as_deref());
     if args.json {
         println!(
             "{}",
@@ -812,6 +840,12 @@ fn launch_race(
     outputs: openkart_runtime::session::Outputs,
     preflight: Option<Preflight>,
 ) -> Result<Option<session::Receipt>, String> {
+    if let Some(root) = args.content.take() {
+        if config_flag.is_some() {
+            return Err("--content conflicts with --config".into());
+        }
+        return content::launch(&root, args, preflight);
+    }
     let check = preflight.is_some();
     let room_rules = if args.connect.is_some() {
         #[cfg(feature = "capture-fixtures")]

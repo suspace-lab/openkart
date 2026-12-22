@@ -3420,6 +3420,7 @@ dependencies = [
  "base64 0.22.1",
  "clap",
  "libc",
+ "openkart-content",
  "openkart-direct",
  "openkart-runtime",
  "same-file",
@@ -3548,6 +3549,8 @@ dependencies = [
  "hound",
  "lewton",
  "openkart-archive",
+ "openkart-content",
+ "openkart-content-tools",
  "openkart-native-ui",
  "openkart-race-core",
  "openkart-race-engine",
@@ -3620,6 +3623,7 @@ name = "openkart-rl"
 version = "5.1.1"
 dependencies = [
  "openkart-race-host",
+ "tempfile",
 ]
 
 [[package]]

@@ -408,6 +408,7 @@ struct ItemRival {
 
 pub struct WorldScene {
     item_rivals: Vec<ItemRival>,
+    outlines: super::item_outline::Outlines,
     pending_balloons: Vec<(u32, u32)>,
     story_models: Vec<ItemScenes>,
     session: u32,
@@ -712,7 +713,13 @@ impl WorldScene {
         let Some(items) = mission.items.as_mut() else {
             return Ok(());
         };
-        self.update_items(renderer, &mut items.bank.media, now, obs)
+        self.update_items(renderer, &mut items.bank.media, now, obs)?;
+        if mission.report.passed.is_some() {
+            self.outlines
+                .apply(renderer, self.view, true)
+                .map_err(msg)?;
+        }
+        Ok(())
     }
 
     pub(crate) fn update_items(
@@ -777,9 +784,11 @@ impl WorldScene {
                 });
             }
         }
-        for (slot, actor) in std::iter::once((items.focus, self.driver_actor))
-            .chain(self.item_rivals.iter().map(|r| (r.slot, r.actor)))
-        {
+        let actors = std::iter::once((items.focus, self.driver_actor))
+            .chain(self.item_rivals.iter().map(|r| (r.slot, r.actor)));
+        self.outlines
+            .stage(&items.view, actors.clone(), self.projection.as_deref());
+        for (slot, actor) in actors {
             if let Some(state) = items.take_balloon(slot) {
                 self.pending_balloons.push((actor, state));
             }
@@ -842,6 +851,9 @@ impl WorldScene {
         self.reticle.reset();
         self.projection = None;
         self.receipt = None;
+        self.outlines
+            .apply(renderer, self.view, true)
+            .map_err(msg)?;
         self.pending_balloons.clear();
         if !self.story_models.is_empty() {
             self.pending_balloons.push((self.driver_actor, 0));
@@ -1780,6 +1792,7 @@ impl WorldScene {
             view,
             story_models,
             item_rivals,
+            outlines: Default::default(),
             pending_balloons: Vec::new(),
             driver_actor,
             target,
@@ -1965,6 +1978,11 @@ impl WorldScene {
             } else {
                 frame.world_time_ms(render_remainder_ms)
             };
+        self.outlines.apply(
+            renderer,
+            self.view,
+            (obs.finished && self.projection.is_none()) || self.receipt.is_some(),
+        )?;
         // Balloon rebirth uses the actor's displayed animation clock too.
         for (actor, state) in self.pending_balloons.drain(..) {
             renderer.map_balloon_item(self.view, actor, state, time_ms)?;

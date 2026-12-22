@@ -63,7 +63,7 @@ impl RaceRules {
 pub struct WorldSession {
     items: Option<items::ItemState>,
     rules: RaceRules,
-    item_source: items::Source,
+    item_source: Option<items::Source>,
     grid: StaticGrid,
     inputs: InputQueue,
     header: Header,
@@ -77,6 +77,9 @@ impl PreparedRace {
         &mut self,
         roster: &Roster,
     ) -> Result<(crate::HeadlessSession, Vec<(u8, [f64; 3])>), String> {
+        if self.0.content().is_some() && roster.teams().is_some() {
+            return Err("unsupported_feature: content teams".into());
+        }
         let entries = roster.entries();
         let mut extra: Vec<_> = entries[1..]
             .iter()
@@ -143,14 +146,16 @@ impl PreparedRace {
         Ok(WorldSession {
             items: None,
             rules,
-            item_source: items::Source {
-                rider: self.0.loadout.rider,
-                path: self.0.pack.directory.clone(),
-                region: self.0.pack.region,
-                track: self.0.ids[0].clone(),
-                kart: self.0.loadout.kart_item_id,
-                parameters: session.item_parameters,
-            },
+            item_source: self.0.legacy().ok().and_then(|l| {
+                Some(items::Source {
+                    rider: self.0.loadout.rider,
+                    path: l.pack.directory.clone()?,
+                    region: l.pack.region,
+                    track: self.0.ids[0].clone(),
+                    kart: self.0.loadout.kart_item_id,
+                    parameters: session.item_parameters,
+                })
+            }),
             grid,
             inputs: InputQueue::new(roster, policy),
             header,
@@ -332,6 +337,8 @@ impl WorldSession {
     }
 }
 
+#[cfg(all(test, unix))]
+mod content;
 #[cfg(test)]
 mod m1_world;
 #[cfg(test)]

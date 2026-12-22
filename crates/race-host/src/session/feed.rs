@@ -48,6 +48,7 @@ impl Race {
         slot: Option<usize>,
         source: impl RaceFeed + 'static,
     ) -> Result<(), String> {
+        self.legacy()?;
         if !(1..=8).contains(&count)
             || slot.is_some_and(|i| i >= count)
             || self.feed.is_some()

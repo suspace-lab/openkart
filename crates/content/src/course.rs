@@ -90,9 +90,45 @@ impl Roads {
     }
 }
 const BAD: &str = "invalid_route";
-pub fn validate(mut route: Route, faces: Vec<Triangle>) -> Result<()> {
+pub struct CourseData {
+    pub triangles: Vec<[f64; 12]>,
+    pub descriptors: Vec<[f64; 4]>,
+    pub sections: Vec<[f64; 8]>,
+    pub frames: Vec<[f64; 9]>,
+    pub gates: Vec<[f64; 22]>,
+    pub edges: Vec<[f64; 2]>,
+    pub route: [f64; 5],
+    pub slots: Vec<[f64; 3]>,
+    pub basis: [f64; 9],
+    half_gate: f32,
+    roads: Roads,
+    walls: Vec<Triangle>,
+}
+fn xyz(p: V) -> [f64; 3] {
+    p.map(|x| f64::from(x + 0.))
+}
+pub fn compile(mut route: Route, mut faces: Vec<Triangle>, laps: u32) -> Result<CourseData> {
     let sections = &mut route.sections;
+    let mut triangles = Vec::with_capacity(faces.len());
+    let mut count = 0;
+    for &t in &faces {
+        let n = normal(t);
+        let len = length(n);
+        let unit = n.map(|x| x / len);
+        count += usize::from(unit[1] >= 0.65);
+        let mut row = [0.; 12];
+        for (dst, v) in row.chunks_exact_mut(3).zip(t.into_iter().chain([unit])) {
+            dst.copy_from_slice(&xyz(v));
+        }
+        triangles.push(row);
+    }
+    // GLB admission emits road faces first, regardless of the node order.
+    let walls = faces.split_off(count);
     let roads = Roads::build(faces);
+    let mut compiled = Vec::new();
+    let mut frames = Vec::new();
+    let mut gates = Vec::new();
+    let mut edges = Vec::new();
     let mut centers = std::collections::BTreeSet::new();
     for (i, s) in sections.iter_mut().enumerate() {
         for (j, f) in s.frames.iter_mut().enumerate() {
@@ -129,6 +165,35 @@ pub fn validate(mut route: Route, faces: Vec<Triangle>) -> Result<()> {
     }
     for (i, s) in sections.iter().enumerate() {
         let next = &sections[(i + 1) % sections.len()].frames[0];
+        let p = s.frames[0].position;
+        let f = s.frames[0].forward;
+        let r = [f[2], 0., -f[0]];
+        let corner = |sign: f32, h: f32| {
+            xyz(std::array::from_fn(|i| {
+                p[i] + sign * (s.gate_width / 2.) * r[i] + if i == 1 { h } else { 0. }
+            }))
+        };
+        let (a, b, c, d) = (
+            corner(-1., -1.),
+            corner(1., -1.),
+            corner(-1., 4.),
+            corner(1., 4.),
+        );
+        let mut gate = [0.; 22];
+        gate[..21].copy_from_slice([a, b, c, b, d, c, xyz(f)].as_flattened());
+        gate[21] = f64::from(i == 0);
+        gates.push(gate);
+        let n = sections.len();
+        edges.push([((i + 1) % n) as f64; 2]);
+        edges.push([((i + n - 1) % n) as f64, i as f64]);
+        let first = frames.len();
+        for frame in s.frames.iter().chain([next]) {
+            let mut row = [0.; 9];
+            row[..3].copy_from_slice(&xyz(frame.position));
+            row[3..6].copy_from_slice(&xyz(frame.forward));
+            row[7] = 1.;
+            frames.push(row);
+        }
         let mut sum = 0.;
         for (j, (a, b)) in s
             .frames
@@ -149,11 +214,29 @@ pub fn validate(mut route: Route, faces: Vec<Triangle>) -> Result<()> {
             .map_err(|e| e.at(&format!("#/sections/{i}/frames/{j}")))?;
             sum += n;
         }
+        compiled.push([
+            sum as f64,
+            first as f64,
+            (frames.len() - first) as f64,
+            (2 * i) as f64,
+            1.,
+            (2 * i + 1) as f64,
+            1.,
+            0.,
+        ]);
     }
     let start = &sections[0].frames[0];
     let last = &sections.last().unwrap().frames;
     let f = start.forward;
+    let mut slots = Vec::new();
     for (i, p) in route.spawns.iter().enumerate() {
+        let mut snapped = *p;
+        snapped[1] = roads
+            .hit(xyz(*p))
+            .filter(|y| (*y - p[1] as f64).abs() <= 0.05)
+            .ok_or_else(|| err(BAD, "Unsupported spawn").at(&format!("#/spawns/{i}")))?
+            as f32;
+        slots.push(xyz(snapped));
         let d = sub(*p, start.position);
         let end = last
             .iter()
@@ -167,7 +250,6 @@ pub fn validate(mut route: Route, faces: Vec<Triangle>) -> Result<()> {
                 ) > 0.);
         check(
             positive
-                && roads.supports(*p)
                 && dot(d, f) <= -0.5
                 && dot(d, [f[2], 0., -f[0]]).abs() < sections[0].gate_width / 2.,
             BAD,
@@ -175,5 +257,102 @@ pub fn validate(mut route: Route, faces: Vec<Triangle>) -> Result<()> {
         )
         .map_err(|e| e.at(&format!("#/spawns/{i}")))?;
     }
-    Ok(())
+    let mut basis = [0.; 9];
+    basis[..3].copy_from_slice(&xyz([f[2], 0., -f[0]]));
+    basis[3..6].copy_from_slice(&xyz(f));
+    basis[7] = 1.;
+    Ok(CourseData {
+        descriptors: vec![[0., 0., 1., 0.]; triangles.len()],
+        triangles,
+        sections: compiled,
+        frames,
+        gates,
+        edges,
+        slots,
+        basis,
+        roads,
+        walls,
+        half_gate: sections[0].gate_width / 2.,
+        route: [0., (sections.len() - 1) as f64, laps as f64, 4., 1.],
+    })
+}
+
+impl CourseData {
+    /// Validate just the selected oriented footprints before creating any actors.
+    pub fn grid(&self, vehicle: &VehicleData, slots: &[u8]) -> Result<Vec<[f64; 3]>> {
+        let w = vehicle.values[257] as f32;
+        let l = vehicle.values[258] as f32;
+        let origin = std::array::from_fn(|i| self.frames[0][i] as f32);
+        let r = std::array::from_fn(|i| self.basis[i] as f32);
+        let f = std::array::from_fn(|i| self.basis[i + 3] as f32);
+        let mut grid = Vec::<[f64; 3]>::new();
+        check(
+            !slots.is_empty() && slots.len() <= 8,
+            BAD,
+            "Expected 1–8 slots",
+        )?;
+        for &slot in slots {
+            let &pos = self
+                .slots
+                .get(slot as usize)
+                .ok_or_else(|| err(BAD, format!("Missing grid slot {slot}")))?;
+            let p = pos.map(|x| x as f32);
+            for other in &grid {
+                let delta = sub(p, other.map(|x| x as f32));
+                check(
+                    dot(delta, r).abs() >= 2. * w + 0.1 || dot(delta, f).abs() >= 2. * l + 0.1,
+                    BAD,
+                    "Grid footprints overlap or lack clearance",
+                )?;
+            }
+            for side in [-w, w] {
+                for end in [-l, l] {
+                    let q = std::array::from_fn(|i| p[i] + side * r[i] + end * f[i]);
+                    check(
+                        q.iter().all(|x| x.abs() <= 8192.)
+                            && self.roads.supports(q)
+                            && dot(sub(q, origin), r).abs() + 0.1 <= self.half_gate,
+                        BAD,
+                        "Unsupported grid corner or insufficient gate margin",
+                    )?;
+                }
+            }
+            for wall in &self.walls {
+                let local = wall.map(|v| {
+                    let d = sub(v, p);
+                    [dot(d, r), d[1] - 0.5, dot(d, f)]
+                });
+                check(
+                    !intersects(local, [w, 0.5, l]),
+                    BAD,
+                    "Grid footprint intersects wall",
+                )?;
+            }
+            grid.push(pos);
+        }
+        Ok(grid)
+    }
+}
+
+// Separating axes of the box, triangle and every edge pair. Touching counts.
+fn intersects(t: Triangle, half: V) -> bool {
+    let separates = |axis: V| {
+        let radius = dot(half, axis.map(f32::abs));
+        let d = t.map(|v| dot(v, axis));
+        d.iter().all(|x| *x > radius) || d.iter().all(|x| *x < -radius)
+    };
+    let axes = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
+    if axes.into_iter().any(separates) || separates(normal(t)) {
+        return false;
+    }
+    for i in 0..3 {
+        let edge = sub(t[(i + 1) % 3], t[i]);
+        if axes
+            .into_iter()
+            .any(|axis| separates(normal([[0.; 3], edge, axis])))
+        {
+            return false;
+        }
+    }
+    true
 }

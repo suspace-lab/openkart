@@ -166,7 +166,7 @@ impl Reactions {
         now: u32,
         others: &[Value],
     ) -> Result<(), String> {
-        let life = c.end.saturating_sub(c.impact);
+        let life = c.end.saturating_sub(now);
         if life == 0 {
             return Ok(());
         }

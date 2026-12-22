@@ -681,6 +681,11 @@ pub(crate) fn driver_topology(
         .as_ref()
         .map(|coating| kart_coating(kart, &builder.objects, root_id, coating))
         .transpose()?;
+    // Optional named rigid attachments share the kart's outline.
+    let attachments: Vec<_> = (1..=8)
+        .filter_map(|i| find_named_attachment(&format!("hart{i:02}")))
+        .map(|id| builder.objects[&id])
+        .collect();
     let kart_bindings = std::mem::take(&mut builder.bindings);
     builder.objects.clear();
     builder.face_nodes.clear();
@@ -705,6 +710,7 @@ pub(crate) fn driver_topology(
     let mut config = json!({
         "toonTexture": toon,
         "wheels": wheel_wire,
+        "kartAttachments": attachments,
         "models": [
             {
                 "asset": 0,

@@ -2,10 +2,11 @@
 
 **English** | [简体中文](README.zh-CN.md) · [Roadmap](../roadmap.md#open-content-v1)
 
-**Status — C0 library in progress.** The example generator and
-`openkart-content` loose validator run on Unix. Content commands, packed
-storage and race integration remain implementation targets. The current public interfaces remain those in
-[public-api.md](../public-api.md).
+**Unix preview.** Loose trees and OKRM/OKPK releases support catalog
+listing, gameplay checks and headless time attack. Use the standalone
+`openkart-content-tools` for packing and verification. Use `openkart content validate DIR`
+for a loose tree with up to 16 pinned leaves. Desktop presentation and network rooms remain planned. See the [CLI reference](../cli-reference.md#static-content-v1)
+for current options.
 
 ## Implementation map
 
@@ -45,11 +46,17 @@ PackedSource ┘                                      │   race-host → RaceFi
    Keep public JSON separate from Rust layouts, GPU handles and simulation
    buffers. Record or reject unsupported capabilities explicitly.
 
-## First changeset
+## Run the example
 
-Start with [C0](tests.md#c0-source-tree-and-validation). Run the
-[fixture generator](example.md#generate-the-loose-tree), deserialize the
-seven source JSON files, reject duplicate fields before map construction,
-resolve the four GLBs and reproduce the 11-file digest. Add the schema
-failure cases before wiring CLI discovery. Keep `--client` as the only
-released race source until [C1](tests.md#c1-static-race) passes.
+Generate the [11-file tree](example.md#generate-the-loose-tree), then run
+these commands from the repository root. The release directory must be new.
+
+```sh
+openkart check --content target/content-example --track ring
+openkart-content-tools pack target/content-example --output target/content-release
+openkart run --content target/content-release --headless --ticks 300
+cargo test --locked -p openkart-race-host --lib -- content_full_race
+```
+
+The CLI applies fixed throttle. The final test steers through a full lap,
+compares both sources and replays the same inputs in a separate process.

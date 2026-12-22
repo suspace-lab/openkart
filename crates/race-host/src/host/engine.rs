@@ -36,10 +36,44 @@ pub(crate) fn sim_op(name: &str) -> Result<u32, String> {
 pub(super) struct DeliveryProbe {
     pub fail: &'static str,
     pub calls: Vec<&'static str>,
+    pub writes: Vec<(u32, u32, u32, u32, Vec<u64>)>,
+    pub batches: Vec<(Vec<u32>, Vec<f64>)>,
+}
+
+#[cfg(test)]
+macro_rules! probe_upload {
+    ($s:ident, simulation_write, $session:ident,$domain:ident,$kind:ident,$id:ident,$offset:ident,$values:ident) => {
+        $s.writes.push((
+            $domain,
+            $kind,
+            $id,
+            $offset,
+            $values.iter().map(|x| x.to_bits()).collect(),
+        ))
+    };
+    ($s:ident, simulation_batch, $session:ident,$ops:ident,$args:ident) => {
+        $s.batches.push(($ops.to_vec(), $args.to_vec()))
+    };
+    ($s:ident, $name:ident $(, $arg:ident)*) => {};
 }
 
 #[cfg(test)]
 macro_rules! probe_result {
+    ($s:ident, simulation_batch) => {
+        Ok(vec![0.])
+    };
+    ($s:ident, simulation_write) => {
+        Ok(())
+    };
+    ($s:ident, race_lifecycle_create) => {
+        Ok(1)
+    };
+    ($s:ident, race_input_command) => {
+        Ok(vec![])
+    };
+    ($s:ident, race_lifecycle_command) => {
+        Ok(vec![])
+    };
     ($s:ident, race_engine_advance_binary) => {
         Ok(vec![0.; 120])
     };
@@ -92,6 +126,7 @@ macro_rules! race_engine {
                 let _ = ($($arg,)*);
                 self.calls.push(stringify!($name));
                 if self.fail == stringify!($name) { return Err("injected".into()); }
+                probe_upload!(self,$name $(,$arg)*);
                 probe_result!(self, $name)
             })*
         }

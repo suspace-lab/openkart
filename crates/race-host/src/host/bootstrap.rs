@@ -1950,6 +1950,129 @@ fn kart_configuration_words(
     (a, flags)
 }
 
+pub(crate) fn upload_collision(
+    engine: &mut impl RaceEngine,
+    session: u32,
+    tri_count: usize,
+    collision_descriptor_count: usize,
+    road_count: usize,
+    obstacle_capacity: usize,
+    road_verts: &[f64],
+    tri_descriptors: &[f64],
+    encoded_roads: &[f64],
+) -> Result<(), String> {
+    call_sim(engine, session, "configure", &[tri_count as f64, 256.0])?;
+    engine
+        .simulation_write(session, 0, 0, 0, 0, road_verts)
+        .map_err(|err| err.to_string())?;
+    call_sim(engine, session, "seal", &[])?;
+
+    call_sim(
+        engine,
+        session,
+        "simulation_configure",
+        &[
+            collision_descriptor_count as f64,
+            road_count as f64,
+            obstacle_capacity as f64,
+        ],
+    )?;
+    let step_io = initial_step_io(tri_count);
+    engine
+        .simulation_write(session, 2, 0, 0, 0, &step_io)
+        .map_err(|err| err.to_string())?;
+    engine
+        .simulation_write(session, 2, 1, 0, 0, tri_descriptors)
+        .map_err(|err| err.to_string())?;
+    engine
+        .simulation_write(session, 2, 2, 0, 0, encoded_roads)
+        .map_err(|err| err.to_string())?;
+
+    Ok(())
+}
+
+pub(crate) fn upload_route(
+    engine: &mut impl RaceEngine,
+    session: u32,
+    section_count: usize,
+    gate_count: usize,
+    event_count: usize,
+    map_item_count: usize,
+    section_words: &[f64],
+    frame_words: &[f64],
+    gate_words: &[f64],
+    edge_words: &[f64],
+) -> Result<(), String> {
+    call_sim(
+        engine,
+        session,
+        "track_configure",
+        &[
+            section_count as f64,
+            (frame_words.len() / 9) as f64,
+            gate_count as f64,
+            (edge_words.len() / 2) as f64,
+            event_count as f64,
+            map_item_count as f64,
+        ],
+    )?;
+    engine
+        .simulation_write(session, 3, 0, 0, 0, section_words)
+        .map_err(|err| err.to_string())?;
+    engine
+        .simulation_write(session, 3, 1, 0, 0, frame_words)
+        .map_err(|err| err.to_string())?;
+    if !gate_words.is_empty() {
+        engine
+            .simulation_write(session, 3, 2, 0, 0, gate_words)
+            .map_err(|err| err.to_string())?;
+    }
+    if !edge_words.is_empty() {
+        engine
+            .simulation_write(session, 3, 3, 0, 0, edge_words)
+            .map_err(|err| err.to_string())?;
+    }
+    Ok(())
+}
+
+pub(crate) fn upload_driver(
+    engine: &mut impl RaceEngine,
+    session: u32,
+    a: &[f64; 512],
+    flags: &[f64; 36],
+    previous_best_ms: &[f64],
+    skip_intro: bool,
+    restore_opposite: bool,
+    restrict_race_records: bool,
+) -> Result<u32, String> {
+    engine
+        .simulation_write(session, 1, 0, 0, 0, a)
+        .map_err(|err| err.to_string())?;
+    engine
+        .simulation_write(session, 1, 1, 0, 0, flags)
+        .map_err(|err| err.to_string())?;
+
+    // 6. Create and configure the shared race lifecycle orchestrator.
+    let race = engine
+        .race_lifecycle_create(session, previous_best_ms, skip_intro)
+        .map_err(|err| err.to_string())?;
+    engine
+        .race_input_command(session, race, 10, &[f64::from(restore_opposite)])
+        .map_err(|err| err.to_string())?;
+    if restrict_race_records {
+        engine
+            .race_lifecycle_command(
+                session,
+                race,
+                openkart_race_engine::RESTRICT_RACE_RECORDS,
+                &[],
+            )
+            .map_err(|err| err.to_string())?;
+    }
+
+    Ok(race)
+}
+
 pub(crate) fn bootstrap_race<E: RaceEngine>(
     engine: &mut E,
     client: &mut Client<'_>,
@@ -2440,33 +2563,17 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
     let tri_count = triangles_json.len();
     let road_count = road_keys.len();
 
-    call_sim(engine, session, "configure", &[tri_count as f64, 256.0])?;
-    engine
-        .simulation_write(session, 0, 0, 0, 0, &road_verts)
-        .map_err(|err| err.to_string())?;
-    call_sim(engine, session, "seal", &[])?;
-
-    let collision_descriptor_count = tri_count + deferred_triangles.len();
-    call_sim(
+    upload_collision(
         engine,
         session,
-        "simulation_configure",
-        &[
-            collision_descriptor_count as f64,
-            road_count as f64,
-            obstacle_capacity as f64,
-        ],
+        tri_count,
+        tri_count + deferred_triangles.len(),
+        road_count,
+        obstacle_capacity,
+        &road_verts,
+        &tri_descriptors,
+        &encoded_roads,
     )?;
-    let step_io = initial_step_io(tri_count);
-    engine
-        .simulation_write(session, 2, 0, 0, 0, &step_io)
-        .map_err(|err| err.to_string())?;
-    engine
-        .simulation_write(session, 2, 1, 0, 0, &tri_descriptors)
-        .map_err(|err| err.to_string())?;
-    engine
-        .simulation_write(session, 2, 2, 0, 0, &encoded_roads)
-        .map_err(|err| err.to_string())?;
 
     // Event geometry capacity is a track-owner input consumed by track_configure.
     if !admitted_events.is_empty() {
@@ -2482,35 +2589,18 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
             .simulation_write(session, 8, 0, 0, 0, &event_capacities)
             .map_err(|err| err.to_string())?;
     }
-    call_sim(
+    upload_route(
         engine,
         session,
-        "track_configure",
-        &[
-            sections_json.len() as f64,
-            (frame_words.len() / 9) as f64,
-            gate_count as f64,
-            (edge_words.len() / 2) as f64,
-            admitted_events.len() as f64,
-            map_item_count as f64,
-        ],
+        sections_json.len(),
+        gate_count,
+        admitted_events.len(),
+        map_item_count,
+        &section_words,
+        &frame_words,
+        &gate_words,
+        &edge_words,
     )?;
-    engine
-        .simulation_write(session, 3, 0, 0, 0, &section_words)
-        .map_err(|err| err.to_string())?;
-    engine
-        .simulation_write(session, 3, 1, 0, 0, &frame_words)
-        .map_err(|err| err.to_string())?;
-    if !gate_words.is_empty() {
-        engine
-            .simulation_write(session, 3, 2, 0, 0, &gate_words)
-            .map_err(|err| err.to_string())?;
-    }
-    if !edge_words.is_empty() {
-        engine
-            .simulation_write(session, 3, 3, 0, 0, &edge_words)
-            .map_err(|err| err.to_string())?;
-    }
     let mut route_io = [0.0; 128];
     route_io[120] = first_section as f64; // FINISH_SECTION
     route_io[121] = last_section as f64; // START_SECTION
@@ -2997,34 +3087,20 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
     a[9..12].copy_from_slice(&spawn_right);
     a[12..15].copy_from_slice(&spawn_forward);
     a[15..18].copy_from_slice(&spawn_up);
-    engine
-        .simulation_write(session, 1, 0, 0, 0, &a)
-        .map_err(|err| err.to_string())?;
-    engine
-        .simulation_write(session, 1, 1, 0, 0, &flags)
-        .map_err(|err| err.to_string())?;
-
-    // 6. Create and configure the shared race lifecycle orchestrator.
-    let race = engine
-        .race_lifecycle_create(session, previous_best_ms.as_slice(), skip_intro)
-        .map_err(|err| err.to_string())?;
     let restore_opposite = matches!(
         mapped["inputProfile"].as_str(),
         Some("p1141" | "p1141-later")
     );
-    engine
-        .race_input_command(session, race, 10, &[f64::from(restore_opposite)])
-        .map_err(|err| err.to_string())?;
-    if restrict_race_records {
-        engine
-            .race_lifecycle_command(
-                session,
-                race,
-                openkart_race_engine::RESTRICT_RACE_RECORDS,
-                &[],
-            )
-            .map_err(|err| err.to_string())?;
-    }
+    let race = upload_driver(
+        engine,
+        session,
+        &a,
+        &flags,
+        previous_best_ms.as_slice(),
+        skip_intro,
+        restore_opposite,
+        restrict_race_records,
+    )?;
 
     let mut event_rows: Vec<f64> = Vec::new();
     let mut event_capabilities: Vec<Value> = Vec::new();
@@ -3596,6 +3672,99 @@ pub(super) fn equipment_configuration(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn content_shared_upload_preserves_legacy_order_and_word_bits() {
+        use crate::host::engine::{sim_op, DeliveryProbe};
+        let vertices = [-0.; 12];
+        let descriptors = [1.; 4];
+        let roads = [2.; 12];
+        let sections = [3.; 8];
+        let frames = [4.; 9];
+        let gates = [5.; 22];
+        let edges = [6.; 2];
+        let values = [7.; 512];
+        let flags = [8.; 36];
+        let run = |e: &mut DeliveryProbe| -> Result<u32, String> {
+            upload_collision(e, 1, 1, 2, 1, 3, &vertices, &descriptors, &roads)?;
+            upload_route(e, 1, 1, 1, 2, 3, &sections, &frames, &gates, &edges)?;
+            upload_driver(e, 1, &values, &flags, &[50.], false, true, true)
+        };
+        let mut e = DeliveryProbe::default();
+        assert_eq!(run(&mut e).unwrap(), 1);
+        assert_eq!(
+            e.calls,
+            [
+                "simulation_batch",
+                "simulation_write",
+                "simulation_batch",
+                "simulation_batch",
+                "simulation_write",
+                "simulation_write",
+                "simulation_write",
+                "simulation_batch",
+                "simulation_write",
+                "simulation_write",
+                "simulation_write",
+                "simulation_write",
+                "simulation_write",
+                "simulation_write",
+                "race_lifecycle_create",
+                "race_input_command",
+                "race_lifecycle_command"
+            ]
+        );
+        for ((ops, args), (name, expected)) in e.batches.iter().zip([
+            ("configure", vec![1., 256.]),
+            ("seal", vec![]),
+            ("simulation_configure", vec![2., 1., 3.]),
+            ("track_configure", vec![1., 1., 1., 1., 2., 3.]),
+        ]) {
+            assert_eq!(ops, &[sim_op(name).unwrap()]);
+            assert_eq!(args, &expected);
+        }
+        let expected: [(u32, u32, &[f64]); 10] = [
+            (0, 0, &vertices),
+            (2, 0, &initial_step_io(1)),
+            (2, 1, &descriptors),
+            (2, 2, &roads),
+            (3, 0, &sections),
+            (3, 1, &frames),
+            (3, 2, &gates),
+            (3, 3, &edges),
+            (1, 0, &values),
+            (1, 1, &flags),
+        ];
+        for (write, (domain, kind, words)) in e.writes.iter().zip(expected) {
+            assert_eq!(
+                write,
+                &(
+                    domain,
+                    kind,
+                    0,
+                    0,
+                    words.iter().map(|x| x.to_bits()).collect()
+                )
+            );
+        }
+        for fail in [
+            "simulation_batch",
+            "simulation_write",
+            "race_lifecycle_create",
+            "race_input_command",
+            "race_lifecycle_command",
+        ] {
+            let mut failed = DeliveryProbe {
+                fail,
+                ..Default::default()
+            };
+            assert!(run(&mut failed).is_err());
+            assert_eq!(
+                failed.calls,
+                e.calls[..=e.calls.iter().position(|name| *name == fail).unwrap()]
+            );
+        }
+    }
+
     #[test]
     fn preparation_retries_errors_and_reuses_only_success() {
         let cache = TrainingPreparation::default();

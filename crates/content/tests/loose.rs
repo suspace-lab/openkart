@@ -320,17 +320,17 @@ fn paths_markers_and_capture() {
     }
 }
 #[test]
-fn dependencies_are_gated() {
+fn dependencies_require_exact_leaf_mounts() {
     let dep = |id: &str| json!({"id":id,"version":"1.0.0","sha256":DIGEST});
     for (deps, code) in [
-        (vec![dep("example.ring")], "unsupported_feature"),
+        (vec![dep("example.ring")], "dependency_mismatch"),
         (vec![dep("example.leaf"); 2], "duplicate_id"),
         (
             (0..17).map(|i| dep(&format!("example.p{i}"))).collect(),
             "limit",
         ),
-        (vec![dep("example.leaf")], "unsupported_feature"),
-        (vec![], "invalid_document"),
+        (vec![dep("example.leaf")], "dependency_mismatch"),
+        (vec![], "dependency_mismatch"),
     ] {
         let t = Tree::new();
         t.edit(PACKAGE, |v| v["dependencies"] = json!(deps));
@@ -494,5 +494,122 @@ fn nested_names_and_qualified_order() {
         v["id"] = json!("example.extra");
         v["dependencies"] = json!([]);
     });
-    t.fails("unsupported_feature");
+    t.fails("missing_asset");
+}
+
+#[test]
+fn compiled_course_and_vehicle_oracle() {
+    let t = Tree::new();
+    let inputs = t
+        .discover()
+        .unwrap()
+        .prepare(None, None, None, None)
+        .unwrap();
+    let c = &inputs.course;
+    assert_eq!(c.triangles.len(), 48);
+    assert_eq!(c.sections.len(), 8);
+    assert_eq!(c.frames.len(), 24);
+    assert_eq!(c.edges[..4], [[1., 1.], [7., 0.], [2., 2.], [0., 1.]]);
+    assert_eq!(
+        c.gates[0],
+        [
+            0., -1., -48., 0., -1., -72., 0., 4., -48., 0., -1., -72., 0., 4., -72., 0., 4., -48.,
+            1., 0., 0., 1.
+        ]
+    );
+    assert_eq!(c.basis, [0., 0., -1., 1., 0., 0., 0., 1., 0.]);
+    for (i, s) in c.sections.iter().enumerate() {
+        assert_eq!(
+            *s,
+            [
+                54.1421356201171875,
+                (3 * i) as f64,
+                3.,
+                (2 * i) as f64,
+                1.,
+                (2 * i + 1) as f64,
+                1.,
+                0.
+            ]
+        );
+    }
+    let vehicle = &inputs.vehicle;
+    let oracle = DOC
+        .split("### Vehicle vector")
+        .nth(1)
+        .unwrap()
+        .split("```python\n")
+        .nth(1)
+        .unwrap()
+        .split("\n```")
+        .next()
+        .unwrap();
+    let out=Command::new("python3").args(["-c",&format!("{oracle}\nimport struct,sys\nsys.stdout.buffer.write(struct.pack('<591d',*(v+flags+packet)))")]).output().unwrap();
+    assert!(out.status.success());
+    let bytes = vehicle
+        .values
+        .iter()
+        .chain(&vehicle.flags)
+        .chain(&vehicle.packet)
+        .flat_map(|x| x.to_le_bytes())
+        .collect::<Vec<_>>();
+    assert_eq!(bytes, out.stdout);
+    assert_eq!(c.grid(vehicle, &[0, 1, 2, 3, 4, 5, 6, 7]).unwrap(), c.slots);
+    assert!(c.grid(vehicle, &[0, 0]).is_err());
+    assert!(c.grid(vehicle, &[8]).is_err());
+    t.edit(ROUTE, |v| v["spawns"][1] = json!([-4, 0, -57.1]));
+    let close = t
+        .discover()
+        .unwrap()
+        .prepare(None, None, None, None)
+        .unwrap();
+    assert!(close.course.grid(vehicle, &[0, 1]).is_err());
+    t.edit(ROUTE, |v| v["spawns"][0] = json!([-4, 0, -48.5]));
+    let margin = t
+        .discover()
+        .unwrap()
+        .prepare(None, None, None, None)
+        .unwrap();
+    assert!(margin.course.grid(vehicle, &[0]).is_err());
+}
+
+#[test]
+fn sixteen_leaves_do_not_override_root_or_each_other() {
+    let t = Tree::new();
+    let mut pins = Vec::new();
+    for i in 0..16 {
+        let id = format!("example.leaf{i:02}");
+        let dir = t.file(&format!("deps/{id}"));
+        for path in [PACKAGE, RIDER, MODEL] {
+            fs::create_dir_all(dir.join(path).parent().unwrap()).unwrap();
+            fs::copy(t.file(path), dir.join(path)).unwrap();
+        }
+        t.edit(&format!("deps/{id}/{PACKAGE}"), |v| {
+            v["id"] = json!(id);
+            v["tracks"] = json!([]);
+            v["karts"] = json!([]);
+        });
+        let leaf = Collection::open(&dir).unwrap().validate().unwrap();
+        pins.push(json!({"id":id,"version":"1.0.0","sha256":leaf.report.package_sha256}));
+    }
+    t.edit(PACKAGE, |v| v["dependencies"] = json!(pins));
+    let c = t.discover().unwrap();
+    assert_eq!(c.validate().unwrap().report.characters, 17);
+    let err = c.catalog().select(None, None, Some("pilot")).unwrap_err();
+    assert_eq!(err.code, "duplicate_id");
+    assert!(err
+        .message
+        .contains("example.leaf00/pilot, example.leaf01/pilot"));
+    assert_eq!(
+        c.prepare(None, None, None, None).unwrap().ids[2],
+        "example.leaf00/pilot"
+    );
+    assert_eq!(
+        c.prepare(None, None, Some("example.ring/pilot"), None)
+            .unwrap()
+            .ids[2],
+        "example.ring/pilot"
+    );
+    fs::remove_file(t.file("deps/example.leaf00/characters/pilot/character.json")).unwrap();
+    t.fails("missing_asset");
 }

@@ -125,6 +125,8 @@ cargo build --release -p openkart-cli
 | Crate | 职责 |
 | --- | --- |
 | `openkart-archive` | 只读的 `aaa.pk` 资源包索引、挂载与压缩归档解码。 |
+| `openkart-content` | [内容格式 v1](docs/content-v1/README.zh-CN.md) 加载与静态比赛输入。 |
+| `openkart-content-tools` | 离线打包与校验。 |
 | `openkart-resources` | 原始资源解码、XML 与二进制 XML 解析、资源图、赛道准入和载具参数表。 |
 | `openkart-native-ui` | 原生 UI 树、布局、文本、控件和绘制计算。 |
 | `openkart-race-hud` | 比赛 HUD 的布局和状态，包括仪表、道具栏和小地图。 |

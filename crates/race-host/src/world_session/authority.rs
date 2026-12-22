@@ -149,6 +149,7 @@ impl PreparedRace {
     /// compare the full vehicle and equipment selection.
     pub fn legacy_recording_rules(&self) -> Result<[u8; 32], String> {
         use sha2::{Digest, Sha256};
+        self.0.legacy()?;
         Ok(Sha256::digest(
             serde_json::to_vec(&(
                 self.0.mode,
@@ -174,38 +175,52 @@ impl PreparedRace {
         if limits.first_finish_steps == Some(0) {
             return Err("Invalid first_finish_steps".into());
         }
-        self.0
-            .preparation
-            .as_mut()
-            .ok_or("Missing preparation")?
-            .authority
-            .get_or_insert_default();
+        if let Ok(l) = self.0.legacy_mut() {
+            l.preparation
+                .as_mut()
+                .ok_or("Missing preparation")?
+                .authority
+                .get_or_insert_default();
+        }
         let world = self.world_session(roster.clone(), policy, None)?;
-        let ([collision, checkpoints, vehicle], dynamic) = self
-            .0
-            .preparation
-            .as_ref()
-            .and_then(|p| p.authority.as_ref()?.get())
-            .copied()
-            .ok_or("Missing course digests")?;
-        // Different karts and characters can share physics but change the
-        // draw, defense and reward tables. Compare the agreed selection as
-        // well as the physics digest, without including local profile data.
-        let rules = Sha256::digest(
-            serde_json::to_vec(&(
-                self.0.mode,
-                self.0.speed,
-                self.0.era,
-                openkart_race_engine::GRID_COUNTDOWN_MS,
-                &self.0.ids[1..],
-                self.0.loadout.kart_item_id,
-                self.0.loadout.rider.character,
-                &self.0.loadout.head_band,
-                &self.0.loadout.balloon,
-            ))
-            .map_err(|e| e.to_string())?,
-        )
-        .into();
+        let (collision, checkpoints, vehicle, dynamic, rules) = if let Some(c) = self.0.content() {
+            let id = c.identity;
+            (
+                id.collision,
+                id.checkpoints,
+                id.vehicle,
+                false,
+                id.room_rules,
+            )
+        } else {
+            let ([collision, checkpoints, vehicle], dynamic) = self
+                .0
+                .legacy()?
+                .preparation
+                .as_ref()
+                .and_then(|p| p.authority.as_ref()?.get())
+                .copied()
+                .ok_or("Missing course digests")?;
+            // Different karts and characters can share physics but change the
+            // draw, defense and reward tables. Compare the agreed selection as
+            // well as the physics digest, without including local profile data.
+            let rules = Sha256::digest(
+                serde_json::to_vec(&(
+                    self.0.mode,
+                    self.0.speed,
+                    self.0.era,
+                    openkart_race_engine::GRID_COUNTDOWN_MS,
+                    &self.0.ids[1..],
+                    self.0.loadout.kart_item_id,
+                    self.0.loadout.rider.character,
+                    &self.0.loadout.head_band,
+                    &self.0.loadout.balloon,
+                ))
+                .map_err(|e| e.to_string())?,
+            )
+            .into();
+            (collision, checkpoints, vehicle, dynamic, rules)
+        };
         let header = &world.header;
         let manifest = Manifest {
             roster,

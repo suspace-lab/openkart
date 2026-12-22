@@ -961,3 +961,181 @@ fn viewer_commands_are_discoverable_and_reject_driving() {
     assert_eq!(err["code"], "already_exists");
     assert_eq!(fs::read(path).unwrap(), b"original");
 }
+
+#[cfg(unix)]
+#[test]
+fn content_player_uses_only_the_explicit_source() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let src = root.join("example");
+    let script = include_str!("../../../docs/content-v1/example.md")
+        .split("<<'PY'\n")
+        .nth(1)
+        .unwrap()
+        .split("\nPY\n")
+        .next()
+        .unwrap();
+    assert!(Command::new("python3")
+        .args(["-c", script])
+        .arg(&src)
+        .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
+        .output()
+        .unwrap()
+        .status
+        .success());
+    fs::write(root.join("broken.yaml"), "[").unwrap();
+    let player = |args: &[&str], code| {
+        let out = Command::new(env!("CARGO_BIN_EXE_openkart"))
+            .current_dir(root)
+            .env("OPENKART_CONFIG", root.join("broken.yaml"))
+            .env("OPENKART_GHOST_DIR", root.join("records"))
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(code), "{args:?}: {out:?}");
+        let (data, empty) = if code == 0 {
+            (out.stdout, out.stderr)
+        } else {
+            (out.stderr, out.stdout)
+        };
+        assert!(empty.is_empty());
+        String::from_utf8(data).unwrap()
+    };
+    let report: Value =
+        serde_json::from_str(&player(&["content", "validate", "example"], 0)).unwrap();
+    let schema: Value =
+        serde_json::from_str(&player(&["schema", "--command", "content.validate"], 0)).unwrap();
+    assert_eq!(
+        schema["outputSchemas"],
+        json!(["openkart.content-report/1"])
+    );
+    assert_eq!(
+        report,
+        serde_json::from_str::<Value>(&player(
+            &[
+                "--json",
+                "content",
+                "validate",
+                "example",
+                "--non-interactive"
+            ],
+            0
+        ))
+        .unwrap()
+    );
+    let usage: Value = serde_json::from_str(&player(&["content", "validate", "-"], 2)).unwrap();
+    assert_eq!(usage["code"], "usage");
+    assert_eq!(report["files"], 11);
+    assert_eq!(
+        report["packageSha256"],
+        "427bdb102d258e2d33b41a4516ae9ace2618cbac97e06bef10140052a96383c2"
+    );
+    let error: Value =
+        serde_json::from_str(&player(&["content", "validate", "missing"], 3)).unwrap();
+    assert_eq!(error["code"], "not_found");
+    assert_eq!(error["command"], json!(["content", "validate"]));
+    assert_eq!(
+        player(&["list", "tracks", "--content", "example", "--json"], 0),
+        "[{\"id\":\"example.ring/ring\",\"name\":\"Ring\"}]\n"
+    );
+    assert_eq!(player(&["check","--content","example","--track","ring"],0),"track=example.ring/ring kart=example.ring/box character=example.ring/pilot laps=1 records=off\n");
+    let summary = player(
+        &[
+            "run",
+            "--content",
+            "example",
+            "--headless",
+            "--track",
+            "example.ring/ring",
+            "--kart",
+            "box",
+            "--character",
+            "pilot",
+        ],
+        0,
+    );
+    assert_eq!(
+        summary,
+        player(&["--content", "example", "--headless", "--ticks", "300"], 0)
+    );
+    let v: Value = serde_json::from_str(&summary).unwrap();
+    assert_eq!(v["track"], "example.ring/ring");
+    assert_eq!(v["era"], "modern");
+    assert_eq!(v["ticks"], 300);
+    assert_eq!(v["new_record"], false);
+    assert!(v["best_ms"].is_null());
+    assert!(player(
+        &[
+            "run",
+            "--client",
+            "missing",
+            "--content",
+            "missing",
+            "--headless"
+        ],
+        2
+    )
+    .contains("--client"));
+    for kind in ["track", "kart", "character"] {
+        let e = player(
+            &[
+                "check",
+                "--content",
+                "example",
+                &format!("--{kind}"),
+                "unknown",
+            ],
+            1,
+        );
+        assert!(e.contains("missing_asset") && e.contains(kind), "{e}");
+    }
+    for flags in [
+        vec![],
+        vec!["--headless", "--records", "local"],
+        vec!["--headless", "--ghost", "best"],
+        vec!["--headless", "--profile", "bad"],
+        vec!["--headless", "--legacy-stock", "missing"],
+    ] {
+        let mut args = vec!["run", "--content", "missing"];
+        args.extend(flags);
+        assert!(player(&args, 1).contains("unsupported_feature"));
+    }
+    assert!(Command::new("python3")
+        .arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tools/content-test-leaves.py"
+        ))
+        .arg(&src)
+        .status()
+        .unwrap()
+        .success());
+    assert_eq!(
+        invoke(root, &["content", "validate", "example"], 0)["files"],
+        13
+    );
+    assert_eq!(
+        invoke(
+            root,
+            &["list", "karts", "--content", "example", "--json"],
+            0
+        )[0]["id"],
+        "example.vehicle/box"
+    );
+    assert_eq!(player(&["check","--content","example","--kart","example.vehicle/box"],0),"track=example.ring/ring kart=example.vehicle/box character=example.rider/pilot laps=1 records=off\n");
+    let multi = invoke(
+        root,
+        &["run", "--content", "example", "--headless", "--ticks", "1"],
+        0,
+    );
+    assert_eq!(multi["kart"], "example.vehicle/box");
+    assert_eq!(multi["character"], "example.rider/pilot");
+    let path = src.join("meta/package.json");
+    let mut doc: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    doc["dependencies"] = json!([{"id":"example.other","version":"1.0.0","sha256":"0".repeat(64)}]);
+    fs::write(path, serde_json::to_vec(&doc).unwrap()).unwrap();
+    assert!(player(&["run", "--content", "example", "--headless"], 1).contains("missing_asset"));
+    let error: Value =
+        serde_json::from_str(&player(&["content", "validate", "example"], 3)).unwrap();
+    assert_eq!(error["field"], "deps/example.other/meta/package.json");
+    assert!(!root.join("records").exists());
+}

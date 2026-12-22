@@ -163,6 +163,8 @@ The [architecture guide](docs/architecture.md) describes how these crates fit to
 | Crate | Responsibility |
 | --- | --- |
 | `openkart-archive` | Read-only `aaa.pk` pack index, mounts, and compressed archive decoding. |
+| `openkart-content` | [Content v1](docs/content-v1/README.md) loading and static race inputs. |
+| `openkart-content-tools` | Offline packing and verification. |
 | `openkart-resources` | Raw resource decoding, XML and binary-XML parsing, asset graphs, track admission, and vehicle parameter tables. |
 | `openkart-native-ui` | Native UI tree, layout, text, widget, and paint compute. |
 | `openkart-race-hud` | Race HUD layout and state, including gauges, item slots, and the minimap. |

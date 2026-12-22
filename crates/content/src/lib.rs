@@ -1,6 +1,11 @@
 //! Bounded loose and packed content discovery and validation. No runtime or device access.
 #![forbid(unsafe_code)]
 mod course;
+mod identity;
+mod vehicle;
+pub use course::CourseData;
+pub use identity::RaceIdentity;
+pub use vehicle::VehicleData;
 mod document;
 mod glb;
 mod media;
