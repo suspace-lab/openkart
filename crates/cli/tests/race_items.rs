@@ -8,6 +8,7 @@ use support::TempDir;
 
 enum Scenario {
     Solo,
+    FlyingPet,
     UfoBonus,
     MirrorOff,
     Team,
@@ -34,6 +35,15 @@ fn capture(
     }
     let mut command = Command::new(env!("CARGO_BIN_EXE_openkart"));
     let mission = match scenario {
+        Scenario::FlyingPet => {
+            let path = temp.path().join("pet.json");
+            std::fs::write(&path, r#"{"kartItemId":19,"flyingPetId":1}"#).unwrap();
+            command
+                .arg("--race-equipment")
+                .arg(path)
+                .env("OPENKART_SHOW_FLYING_PET", "1");
+            "Castle_Episode1:5:0"
+        }
         Scenario::UfoBonus => {
             command.args(["--character", "taki"]);
             "Castle_Episode1:5:0"
@@ -348,4 +358,30 @@ fn victim_alert_ends_on_release_before_impact() {
     assert!(run.contains("owner=1 target=0 item=Rocket outcome=Cast"));
     assert_eq!(presentation(&run, 538)["incomingRocket"], true);
     assert_eq!(presentation(&run, 540)["incomingRocket"], false);
+}
+
+#[test]
+#[ignore = "requires a desktop GPU and OPENKART_TEST_P3563_DATA"]
+fn flying_pet_switches_on_impact_and_returns_after_recovery() {
+    let log = capture(
+        "509:1:Rocket",
+        837,
+        "",
+        "437",
+        "505:506,540:541,580:581,600:601,603:604,618:619,670:671,696:697,730:731,746:747,790:791",
+        ["", ""],
+        Scenario::FlyingPet,
+    );
+    assert!(log.contains("tick=603 owner=1 target=0 item=Rocket outcome=Hit"));
+    for (tick, enabled) in [(600, 1.), (603, 0.), (670, 0.), (746, 0.), (837, 1.)] {
+        let before = log.split_once(submission(&log, tick)).unwrap().0;
+        let poses = before
+            .lines()
+            .rev()
+            .find_map(|s| s.strip_prefix("pet poses "))
+            .unwrap();
+        let rigs: Vec<f64> = serde_json::from_str(poses).unwrap();
+        assert_eq!(rigs[9], enabled, "tick {tick}");
+    }
+    assert!(log.contains("resident pet release before=2 after=Some(0)"));
 }
