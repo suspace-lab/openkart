@@ -44,7 +44,7 @@ impl Reticle {
             let _ = renderer.port_remove(2, image);
         }
     }
-    pub(super) fn update(&mut self, items: &crate::story::items::RaceItems, now: u32) {
+    pub(super) fn update(&mut self, items: &crate::story::items::ItemMedia, now: u32) {
         let aim = items.view.aim(items.focus);
         let target = aim
             .flatten()

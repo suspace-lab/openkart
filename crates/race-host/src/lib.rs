@@ -74,7 +74,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub const TICK_MS: u32 = 16;
+pub use openkart_rules::TICK_MS;
 const MAX_STOCK_BYTES: u64 = 4 * 1024 * 1024;
 const P872_BASELINE_WARNING: &str = "This legacy pack is using local body settings and the shared speed baseline; exact stock values may differ. Ghosts and best records are disabled. Supply matching authorized JSON with --legacy-stock.";
 
@@ -308,6 +308,15 @@ pub struct Race {
     ghost_playback: Option<host::ghost::GhostPlayback>,
     equipment: Option<host::race_equipment::ResolvedRaceEquipment>,
     cosmetics: host::cosmetics::RaceCosmetics,
+    loadout: ItemLoadout,
+}
+
+struct ItemLoadout {
+    rider: story::items::Rider,
+    kart_item_id: Option<u16>,
+    // Preserve the original selectors for the v1 agreement digest.
+    head_band: Option<EquipmentItem>,
+    balloon: Option<EquipmentItem>,
 }
 
 pub(crate) struct VisualAssets {
@@ -494,14 +503,8 @@ impl Race {
             self.ghost_playback = Some(ghost);
         }
         if let Some(items) = &mut mission.items {
-            items.equip(
-                story::items::Rider::selected(
-                    self.competition.record_metadata(),
-                    self.visuals.as_ref().ok_or("no track")?,
-                ),
-                1,
-            );
-            if Some(items.karts[0]) != self.effective_kart_item_id() {
+            items.bank.equip(self.loadout.rider, 1)?;
+            if Some(items.bank.rules.karts[0]) != self.effective_kart_item_id() {
                 return Err("story kart mismatch".into());
             }
         }
@@ -854,21 +857,10 @@ impl Race {
                 ));
             }
         }
-        if let Some(selector) = &selection.character_id {
-            let catalog = host::cosmetics::equipment_catalog(&mut client)?;
-            let row = catalog.select(EquipmentSlot::Character, selector, 0., character)?;
-            if !row
-                .internal
-                .as_deref()
-                .is_some_and(|model| model.eq_ignore_ascii_case(character))
-            {
-                return Err(format!(
-                    "character item {} does not resolve to model {character}",
-                    row.id
-                ));
-            }
-        }
-        let character_item_id = host::bootstrap::character_item_identity(&mut client, character)?;
+        let (rider, decorations) =
+            host::cosmetics::resolve_rider(&mut client, character, &selection)?;
+        let character_item_id = rider.character;
+        let kart_item_id = item_identity.as_ref().map(|(id, _)| *id);
         progress(&crate::loading_text::get("reading_kart").replace("{kart_id}", kart_id));
         let (kart_path, kart_bytes) = client.read_kart(kart)?;
         progress(&crate::loading_text::get("parsing_kart").replace("{kart_id}", kart_id));
@@ -911,7 +903,7 @@ impl Race {
                 .then(|| Box::new(selection.clone())),
             kart: kart.to_owned(),
             player_name: "Player".into(),
-            kart_item_id: item_identity.as_ref().map(|(id, _)| *id),
+            kart_item_id,
             character: character.to_owned(),
             character_item_id,
             kart_paint_id: color.or_else(|| paints.color_id(AssetKind::Kart, kart_id)),
@@ -971,7 +963,6 @@ impl Race {
                 character_path.clone_from(&costume.model);
             }
         }
-        let decorations = host::cosmetics::resolve_decorations(&mut client, character, &selection)?;
         progress(&crate::loading_text::get("parsing_character").replace("{character}", character));
         #[cfg(feature = "perf-timing")]
         let _timing = crate::perf_timing::Span::start("parse_character");
@@ -1122,13 +1113,17 @@ impl Race {
             ghost_playback,
             equipment,
             cosmetics,
+            loadout: ItemLoadout {
+                rider,
+                kart_item_id,
+                head_band: selection.head_band_id,
+                balloon: selection.balloon_id,
+            },
         })
     }
 
     pub fn effective_kart_item_id(&self) -> Option<u16> {
-        self.competition
-            .record_metadata()
-            .and_then(|row| row.kart_item_id)
+        self.loadout.kart_item_id
     }
     pub fn stock_source(&self) -> &'static str {
         if self.p872_baseline {
@@ -1568,10 +1563,7 @@ impl Race {
             outcome,
             track: self.ids[0].clone(),
             kart: self.ids[1].clone(),
-            kart_item_id: self
-                .competition
-                .record_metadata()
-                .and_then(|row| row.kart_item_id),
+            kart_item_id: self.effective_kart_item_id(),
             character: self.ids[2].clone(),
             laps: self.laps,
             ticks,

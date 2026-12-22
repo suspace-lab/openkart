@@ -42,16 +42,15 @@ fn variant(name: &str) -> (&str, usize) {
 mod audio;
 mod draw;
 mod gear;
+#[cfg(test)]
 mod icons;
-mod validation;
-use draw::Draws;
+pub use game::ItemView;
+use game::{diff, slot_icon, validation, Bonus, Cast, Definition, Draws, ItemRules};
 pub(crate) use gear::Rider;
-pub(crate) mod game;
+pub(crate) use openkart_rules::race_items as game;
 pub(crate) mod motion;
 mod visuals;
 use game::{Action, Item, ItemState, Racer};
-use icons::slot_icon;
-pub use visuals::ItemView;
 use visuals::Visual;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -78,28 +77,6 @@ pub struct Stats {
     pub model_count: usize,
     pub sound_count: usize,
 }
-#[derive(Default)]
-struct Definition {
-    use_ms: u32,
-    affect_ms: u32,
-    small_ms: Option<u32>,
-    duration: BTreeMap<&'static str, u32>,
-    radius: f64,
-    blast: f64,
-    motion: motion::Reactions,
-}
-impl Definition {
-    fn life(&self, phase: &str) -> u32 {
-        self.duration.get(phase).copied().unwrap_or_default()
-    }
-}
-#[derive(Default, Serialize)]
-struct Bonus {
-    firing: BTreeMap<String, (String, u32)>,
-    fired: BTreeMap<String, (String, u32)>,
-    transforms: BTreeMap<String, (String, u32)>,
-    chance: BTreeMap<String, u32>,
-}
 fn probability(raw: &str) -> Option<u32> {
     raw.split(',')
         .next()?
@@ -108,53 +85,9 @@ fn probability(raw: &str) -> Option<u32> {
         .ok()
         .filter(|n| *n <= 100)
 }
-impl Bonus {
-    fn resists(&self, name: &str, roll: u32) -> bool {
-        self.applies(
-            match name {
-                "waterFly" => "waterfly",
-                "waterBomb" => "onlyWaterBomb",
-                _ => name,
-            },
-            roll,
-        )
-    }
-    fn applies(&self, key: &str, roll: u32) -> bool {
-        self.chance.get(key).is_some_and(|p| roll < *p)
-    }
-    fn convert(&self, item: &str, roll: u32) -> String {
-        if item == "waterFly"
-            && (self.applies("waterflyToWaterBomb", roll) || self.applies("allflyToAllBomb", roll))
-        {
-            return "waterBomb".into();
-        }
-        self.transforms
-            .get(item)
-            .filter(|(_, p)| roll < *p)
-            .map_or_else(|| item.to_owned(), |(v, _)| v.clone())
-    }
-}
 pub(crate) struct Cube {
     pub pos: Point,
     pub ready: u32,
-}
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub(crate) struct Cast {
-    pub id: u64,
-    pub warned: bool,
-    pub launched: bool,
-    pub impact_anchor: Option<[f64; 16]>,
-    pub contacts: u8,
-    pub phase: &'static str,
-    pub flight: Option<ItemFlightState>,
-    pub owner: usize,
-    pub name: String,
-    pub start: u32,
-    pub from: Point,
-    pub target: usize,
-    pub impact: u32,
-    pub end: u32,
-    pub hit: bool,
 }
 // C2BEF9 always loads rockets. Only subsequent cube pickups use +B18.
 struct AttackSlot {
@@ -201,36 +134,52 @@ fn story_attack_slot() {
         }
     }
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Purpose {
+    Story,
+    Grid,
+    #[cfg(feature = "desktop")]
+    Display,
+}
+
+/// Pack assembly. A grid takes the rules and motion, a display takes only media.
 pub(crate) struct RaceItems {
-    pub balloon: Option<(u32, u32)>,
-    balloon_state: [Option<u32>; 8],
-    balloon_lives: [u32; 2],
-    released: [usize; 8],
-    pub cubes: Vec<Cube>,
-    pub targets: Vec<bool>,
+    purpose: Purpose,
+    pub rules: ItemRules,
+    pub media: ItemMedia,
+    pub motion: motion::MotionBank,
+    pool: Vec<String>,
+    target_radius: f64,
+}
+
+/// Only a mission drives its own local item clock.
+pub(crate) struct StoryItems {
+    pub bank: RaceItems,
+    pub game: ItemState,
     pub attack: bool,
     initial_ammo: u32,
     attack_slot: AttackSlot,
-    target_radius: f64,
+    target_points: Vec<Point>,
+    live_targets: Vec<bool>,
+    pickup_ms: Vec<u32>,
+}
+
+#[derive(Default)]
+pub(crate) struct ItemMedia {
+    balloon_state: [Option<u32>; 8],
+    released: [usize; 8],
+    pub cubes: Vec<Cube>,
+    pub targets: Vec<bool>,
     pub positions: Vec<Point>,
-    pub game: ItemState,
-    pub(crate) view: ItemView,
-    pub(crate) poses: Vec<[f64; 16]>,
+    pub view: ItemView,
+    pub poses: Vec<[f64; 16]>,
     visuals: BTreeMap<String, Visual>,
     pub focus: usize,
     last_sound: Option<u64>,
     pub models: BTreeMap<String, String>,
     pub sounds: BTreeMap<String, String>,
     pub cues: Vec<String>,
-    pub cube_ms: u32,
-    radius: f64,
-    defs: BTreeMap<String, Definition>,
-    bonuses: BTreeMap<u16, Bonus>,
-    pub karts: Vec<u16>,
-    pub(crate) gear: Vec<gear::Accessories>,
-    accessories: gear::Tables,
-    pool: Vec<String>,
-    draws: Draws,
+    cube_ms: u32,
 }
 fn number(v: &Value, key: &str) -> Option<u32> {
     attr(v, key)?.parse().ok()
@@ -291,24 +240,7 @@ fn conversions(t: &Value, bonuses: &mut BTreeMap<u16, Bonus>) -> Result<(), Stri
     }
     Ok(())
 }
-pub(crate) fn diff(a: Point, b: Point) -> f64 {
-    a.iter().zip(b).map(|(x, y)| (x - y).powi(2)).sum::<f64>()
-}
-// Shared draw order, including gear rolls on karts without bonuses.
-pub(crate) fn roll(seed: &mut u32, n: u32) -> u32 {
-    *seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
-    ((*seed as u64 * n as u64) >> 32) as u32
-}
-pub(crate) fn draw(seed: &mut u32, n: u32) -> (usize, u32) {
-    (roll(seed, n) as usize, roll(seed, 100))
-}
-pub(crate) fn impact_rolls(seed: &mut u32) -> (u32, u32) {
-    (roll(seed, 100), roll(seed, 100))
-}
-pub(crate) fn shield_blocks(until: u64, now: u64) -> bool {
-    until > now
-}
-impl RaceItems {
+impl StoryItems {
     pub(crate) fn load(
         c: &mut Client<'_>,
         level: &Value,
@@ -323,9 +255,57 @@ impl RaceItems {
                     .map_err(|_| "invalid AI kart")?,
             );
         }
-        Self::from_pack(c, Some(level), track, attack, karts, false)
+        let bank =
+            RaceItems::from_pack(c, Some(level), track, attack, karts, false, Purpose::Story)?;
+        let mut story = Self::new(bank);
+        story.attack = attack;
+        story.initial_ammo = number(level, "RocketCount").unwrap_or_default();
+        story.attack_slot = AttackSlot::new(story.initial_ammo, number(level, "useItemId"));
+        Ok(story)
     }
+    pub(crate) fn new(bank: RaceItems) -> Self {
+        Self {
+            game: ItemState::new(bank.rules.karts.len(), bank.rules.cubes.len(), 1),
+            bank,
+            attack: false,
+            initial_ammo: 0,
+            attack_slot: AttackSlot::new(0, None),
+            target_points: vec![],
+            live_targets: vec![],
+            pickup_ms: vec![],
+        }
+    }
+    pub fn prepare(&mut self, g: &openkart_resources::AssetGraph) -> Result<(), String> {
+        self.bank.prepare(g)?;
+        if self.attack {
+            self.pickup_ms = vec![0; self.bank.rules.cubes.len()];
+        }
+        if self.bank.target_radius > 0. {
+            let points = openkart_resources::track_admission::story_targets(g)?;
+            if points.is_empty() {
+                return Err("missing authored target markers".into());
+            }
+            self.live_targets = vec![true; points.len()];
+            self.bank.media.targets.clone_from(&self.live_targets);
+            self.bank.media.positions.truncate(1);
+            self.bank.media.positions.extend_from_slice(&points);
+            self.target_points = points;
+            self.bank.media.poses = self
+                .bank
+                .media
+                .positions
+                .iter()
+                .copied()
+                .map(matrix)
+                .collect();
+        }
 
+        self.game = ItemState::new(self.bank.rules.karts.len(), self.bank.rules.cubes.len(), 1);
+        Ok(())
+    }
+}
+impl RaceItems {
+    #[cfg(test)]
     pub(crate) fn field(
         c: &mut Client<'_>,
         track: &str,
@@ -334,15 +314,27 @@ impl RaceItems {
         boxes: &[Point],
         teams: bool,
     ) -> Result<Self, String> {
-        let id = crate::host::bootstrap::kart_item_identity(c, kart)?.map_or(0, |v| v.0);
-        let mut bank = Self::from_pack(c, None, track, false, vec![id; n], teams)?;
+        let id = crate::host::bootstrap::kart_item_identity(c, kart)?
+            .ok_or("missing kart item identity")?
+            .0;
+        Self::field_for_kart(c, track, id, n, boxes, teams, Purpose::Story)
+    }
+    pub(crate) fn field_for_kart(
+        c: &mut Client<'_>,
+        track: &str,
+        id: u16,
+        n: usize,
+        boxes: &[Point],
+        teams: bool,
+        purpose: Purpose,
+    ) -> Result<Self, String> {
+        let mut bank = Self::from_pack(c, None, track, false, vec![id; n], teams, purpose)?;
         if boxes.is_empty() {
             let asset = c.read_track(track)?;
             bank.prepare(&openkart_resources::parse_track(&asset.bytes)?)?;
         } else {
-            bank.cubes = boxes.iter().map(|&pos| Cube { pos, ready: 0 }).collect();
+            bank.place(boxes.to_vec());
         }
-        bank.game = ItemState::new(n, bank.cubes.len(), 1);
         Ok(bank)
     }
 
@@ -353,6 +345,7 @@ impl RaceItems {
         attack: bool,
         karts: Vec<u16>,
         teams: bool,
+        purpose: Purpose,
     ) -> Result<Self, String> {
         let pool_source = level.map(|l| attr(l, "item"));
         let level = level.unwrap_or(&Value::Null);
@@ -422,7 +415,7 @@ impl RaceItems {
             let d = Draws::list(&pool);
             (pool, d)
         } else {
-            let draws = Draws::for_field(teams, |name| Draws::read(c, name))?;
+            let draws = Draws::for_field(teams, |name| draw::read(c, name))?;
             let pool = draws
                 .names()
                 .cloned()
@@ -449,25 +442,30 @@ impl RaceItems {
             .map_err(|_| "invalid cube radius")?;
         validation::radius("itemCube", radius)?;
         let cube_ms = number(eaten, "life").ok_or("missing cube recovery")?;
-        let theme = track.split('_').next().unwrap_or_default();
-        for locale in [&region, "zz"] {
-            let path = format!("item/itemCube/{theme}/{locale}/itemCube.1s");
-            if c.find_exact(&path)?.is_some() {
-                models.insert("cube".into(), path);
-                break;
+        if purpose != Purpose::Grid {
+            let theme = track.split('_').next().unwrap_or_default();
+            for locale in [&region, "zz"] {
+                let path = format!("item/itemCube/{theme}/{locale}/itemCube.1s");
+                if c.find_exact(&path)?.is_some() {
+                    models.insert("cube".into(), path);
+                    break;
+                }
             }
-        }
-        if let Some(p) = model_path(c, "itemCube", eaten, &["fired"]) {
-            models.insert("eaten".into(), p);
-        }
-        if let Some(p) = sound(c, "itemCube", eaten) {
-            sounds.insert("eaten".into(), p);
+            if let Some(p) = model_path(c, "itemCube", eaten, &["fired"]) {
+                models.insert("eaten".into(), p);
+            }
+            if let Some(p) = sound(c, "itemCube", eaten) {
+                sounds.insert("eaten".into(), p);
+            }
         }
         let mut balloon_lives = [0; 2];
         if let Ok(t) = table(c, "balloon") {
             for (i, state) in ["Affect", "Reborn"].into_iter().enumerate() {
                 if let Some(r) = rows(&t, "state").find(|r| attr(r, "name") == Some(state)) {
                     balloon_lives[i] = number(r, "life").unwrap_or_default();
+                    if purpose == Purpose::Grid {
+                        continue;
+                    }
                     if let Some(p) = sound(c, "balloon", r) {
                         sounds.insert(format!("balloon-{i}"), p);
                     }
@@ -499,38 +497,33 @@ impl RaceItems {
             }
         }
         let mut result = Self {
-            attack,
-            initial_ammo: ammo,
-            attack_slot,
-            targets: vec![],
-            target_radius,
-            balloon: None,
-            balloon_state: [None; 8],
-            balloon_lives,
-            released: [0; 8],
-            bonuses,
-            karts,
-            gear: vec![Default::default(); n],
-            accessories,
+            purpose,
             pool,
-            draws,
-            defs,
-            cube_ms,
-            radius,
-            models,
-            sounds,
-            cubes: vec![],
-            game: ItemState::new(n, 0, 1),
-            view: Default::default(),
-            poses: vec![identity_mat4(); n],
-            visuals: BTreeMap::new(),
-            focus: 0,
-            last_sound: None,
-            positions: vec![[0.; 3]; n],
-            cues: vec![],
+            target_radius,
+            motion: Default::default(),
+            rules: ItemRules {
+                balloon: None,
+                balloon_lives,
+                bonuses,
+                karts,
+                gear: vec![Default::default(); n],
+                draws,
+                defs,
+                cube_ms,
+                radius,
+                cubes: vec![],
+            },
+            media: ItemMedia {
+                models,
+                sounds,
+                cube_ms,
+                poses: vec![identity_mat4(); n],
+                positions: vec![[0.; 3]; n],
+                ..Default::default()
+            },
         };
         for (i, actor) in rows(level, "AiKart").enumerate() {
-            result.gear[i + 1] = result.accessories.opponent(actor);
+            result.rules.gear[i + 1] = accessories.opponent(actor);
         }
         result.load_gear(c)?;
 
@@ -574,47 +567,45 @@ impl RaceItems {
     fn load_gear(&mut self, c: &mut Client<'_>) -> Result<(), String> {
         let needed = Self::reachable(
             &self.pool,
-            self.karts.iter().filter_map(|id| self.bonuses.get(id)),
+            self.rules
+                .karts
+                .iter()
+                .filter_map(|id| self.rules.bonuses.get(id)),
         );
         self.load_items(c, needed.into_iter().collect())
     }
     pub fn select_kart(&mut self, c: &mut Client<'_>, id: u16) -> Result<(), String> {
-        self.karts[0] = id;
+        self.rules.karts[0] = id;
         self.load_gear(c)
     }
     pub fn prepare(&mut self, g: &openkart_resources::AssetGraph) -> Result<(), String> {
-        if self.attack && self.models.contains_key("target") {
-            let points = openkart_resources::track_admission::story_targets(g)?;
-            if points.is_empty() {
-                return Err("missing authored target markers".into());
-            }
-            self.targets = vec![true; points.len()];
-            self.positions.truncate(1);
-            self.positions.extend(points);
-            self.poses = self.positions.iter().copied().map(matrix).collect();
-        }
-        self.cubes = openkart_resources::track_admission::story_cubes(g)
-            .map_err(|e| e.to_string())?
-            .into_iter()
-            .map(|pos| Cube { pos, ready: 0 })
-            .collect();
-        self.game = ItemState::new(self.karts.len(), self.cubes.len(), 1);
+        self.place(openkart_resources::track_admission::story_cubes(g).map_err(|e| e.to_string())?);
         Ok(())
     }
+    fn place(&mut self, points: Vec<Point>) {
+        if self.purpose != Purpose::Grid {
+            self.media.cubes = points.iter().map(|&pos| Cube { pos, ready: 0 }).collect();
+        }
+        self.rules.cubes = points;
+    }
+}
+impl StoryItems {
     pub fn reset(&mut self) {
-        for c in &mut self.cubes {
+        for c in &mut self.bank.media.cubes {
             c.ready = 0
         }
 
-        self.balloon_state = [Some(0); 8];
-        self.released = [0; 8];
-        self.positions[0] = [0.; 3];
-        self.targets.fill(true);
+        self.bank.media.balloon_state = [Some(0); 8];
+        self.bank.media.released = [0; 8];
+        self.bank.media.positions[0] = [0.; 3];
+        self.live_targets.fill(true);
+        self.pickup_ms.fill(0);
+        self.bank.media.targets.fill(true);
         self.attack_slot = AttackSlot::new(self.initial_ammo, Some(self.attack_slot.pickup_id));
-        self.game = ItemState::new(self.karts.len(), self.cubes.len(), 1);
-        self.last_sound = None;
-        self.view = ItemView::default();
-        self.cues.clear();
+        self.game = ItemState::new(self.bank.rules.karts.len(), self.bank.rules.cubes.len(), 1);
+        self.bank.media.last_sound = None;
+        self.bank.media.view = ItemView::default();
+        self.bank.media.cues.clear();
     }
 }
 
@@ -686,10 +677,12 @@ fn story_p3563_pack() -> Result<(), String> {
     let mut m = pack.story_mission("Castle_Episode1:5")?;
     assert_eq!(m.report.opponents, 1);
     pack.prepare_story_kart(&mut m, "solid4")?;
-    let items = m.items.as_mut().unwrap();
-    assert_eq!(items.karts, [19, 24]);
+    let story = m.items.as_mut().unwrap();
+    let items = &mut story.bank;
+    assert_eq!(items.rules.karts, [19, 24]);
     assert_eq!(
         items
+            .rules
             .bonuses
             .values()
             .filter(|b| !b.transforms.is_empty())
@@ -698,17 +691,28 @@ fn story_p3563_pack() -> Result<(), String> {
     );
     assert_eq!(
         items
+            .rules
             .bonuses
             .values()
             .map(|b| b.transforms.len())
             .sum::<usize>(),
         607
     );
-    assert_eq!(items.bonuses[&1410].convert("rocket", 99), "tigerRocket");
-    assert_eq!(items.bonuses[&1453].convert("magnet", 99), "superMagnet");
-    assert!(items.bonuses[&1380].applies("useTwoRocket", 99));
-    assert_eq!(items.bonuses[&1380].convert("waterFly", 99), "snowWaterFly");
+    assert_eq!(
+        items.rules.bonuses[&1410].convert("rocket", 99),
+        "tigerRocket"
+    );
+    assert_eq!(
+        items.rules.bonuses[&1453].convert("magnet", 99),
+        "superMagnet"
+    );
+    assert!(items.rules.bonuses[&1380].applies("useTwoRocket", 99));
+    assert_eq!(
+        items.rules.bonuses[&1380].convert("waterFly", 99),
+        "snowWaterFly"
+    );
     let names: std::collections::BTreeSet<_> = items
+        .rules
         .bonuses
         .values()
         .flat_map(|b| b.transforms.iter())
@@ -733,22 +737,22 @@ fn story_p3563_pack() -> Result<(), String> {
     )?;
     let missing = names
         .iter()
-        .filter(|n| n.as_str() != "booster" && !items.defs.contains_key(*n))
+        .filter(|n| n.as_str() != "booster" && !items.rules.defs.contains_key(*n))
         .collect::<Vec<_>>();
     assert!(missing.is_empty(), "{missing:?}");
-    assert_eq!(items.defs["protectShield"].affect_ms, 4000);
-    assert_eq!(items.defs["superShield"].use_ms, 3000);
-    assert_eq!(items.balloon_lives, [1000, 1000]);
-    assert_eq!(items.defs["rocket"].small_ms, Some(1000));
-    assert!(items.models.contains_key("cube") && items.models.contains_key("eaten"));
-    assert!(items.sounds.contains_key("eaten"));
+    assert_eq!(items.rules.defs["protectShield"].affect_ms, 4000);
+    assert_eq!(items.rules.defs["superShield"].use_ms, 3000);
+    assert_eq!(items.rules.balloon_lives, [1000, 1000]);
+    assert_eq!(items.rules.defs["rocket"].small_ms, Some(1000));
+    assert!(items.media.models.contains_key("cube") && items.media.models.contains_key("eaten"));
+    assert!(items.media.sounds.contains_key("eaten"));
     assert!(items
         .pool
         .iter()
-        .all(|s| s == "booster" || items.defs.contains_key(s)));
-    items.game.cars[0].slot = Some(Item::Rocket);
-    items.reset();
-    assert!(items.game.cars[0].slot.is_none());
+        .all(|s| s == "booster" || items.rules.defs.contains_key(s)));
+    story.game.cars[0].slot = Some(Item::Rocket);
+    story.reset();
+    assert!(story.game.cars[0].slot.is_none());
     assert_eq!(pack.story_mission("chapter_olympos:5")?.report.opponents, 5);
     assert_eq!(
         pack.story_mission("chapter_northeu:1")?.opponent_delay_ms,
@@ -765,7 +769,7 @@ fn story_p3563_pack() -> Result<(), String> {
     Ok(())
 }
 
-impl RaceItems {
+impl StoryItems {
     pub fn attack_step<E: RaceEngine>(
         &mut self,
         s: &mut NativeSession<E>,
@@ -773,15 +777,16 @@ impl RaceItems {
     ) -> Result<(), String> {
         let now = s.last.elapsed_ms as u32;
         let p = s.last.position;
-        self.positions[0] = p;
-        self.cues.clear();
+        self.bank.media.positions[0] = p;
+        self.bank.media.cues.clear();
 
-        for cube in &mut self.cubes {
-            if cube.ready <= now && diff(p, cube.pos) <= self.radius * self.radius {
-                cube.ready = now + self.cube_ms;
+        for (index, &pos) in self.bank.rules.cubes.iter().enumerate() {
+            if self.pickup_ms[index] <= now && diff(p, pos) <= self.bank.rules.radius.powi(2) {
+                self.pickup_ms[index] = now + self.bank.rules.cube_ms;
+                self.bank.media.cubes[index].ready = self.pickup_ms[index];
                 self.attack_slot.pickup();
                 stats.collected += 1;
-                self.cues.push("eaten".into());
+                self.bank.media.cues.push("eaten".into());
             }
         }
         for shot in &mut self.game.casts {
@@ -792,25 +797,25 @@ impl RaceItems {
                 f.update(
                     now.into(),
                     &matrix(p),
-                    Some(&matrix(self.positions[shot.target])),
+                    Some(&matrix(self.target_points[shot.target - 1])),
                 );
             }
             if now >= shot.impact {
                 shot.hit = true;
-                self.targets[shot.target - 1] = false;
-                self.cues.push("rocket-hit".into());
+                self.live_targets[shot.target - 1] = false;
+                self.bank.media.cues.push("rocket-hit".into());
             }
         }
         self.game.casts.retain(|c| c.end > now);
         let pressed = std::mem::take(&mut s.story_use);
         if self.attack_slot.count > 0 && pressed {
             let target = self
-                .positions
+                .target_points
                 .iter()
                 .enumerate()
-                .skip(1)
+                .map(|(i, q)| (i + 1, q))
                 .filter(|(i, q)| {
-                    self.targets[*i - 1]
+                    self.live_targets[*i - 1]
                         && !self.game.casts.iter().any(|c| c.target == *i)
                         && diff(p, **q) < 150. * 150.
                         && (0..3)
@@ -820,7 +825,12 @@ impl RaceItems {
                 })
                 .min_by(|a, b| diff(p, *a.1).total_cmp(&diff(p, *b.1)));
             if let Some((i, &q)) = target.filter(|_| self.attack_slot.id == 7) {
-                let d = self.defs.get("rocket").ok_or("missing rocket definition")?;
+                let d = self
+                    .bank
+                    .rules
+                    .defs
+                    .get("rocket")
+                    .ok_or("missing rocket definition")?;
                 let flight = ItemFlightState::new(
                     FlightKind::parse("rocket")?,
                     now.into(),
@@ -847,8 +857,8 @@ impl RaceItems {
                 });
                 self.attack_slot.count -= 1;
                 stats.used += 1;
-                self.cues.push("rocket".into());
-                self.released[0] += 1;
+                self.bank.media.cues.push("rocket".into());
+                self.bank.media.released[0] += 1;
             } else if self.attack_slot.id == 6 {
                 s.engine
                     .story_local_item(
@@ -864,24 +874,32 @@ impl RaceItems {
             }
         }
         if self
-            .targets
+            .live_targets
             .iter()
-            .zip(&self.positions[1..])
-            .any(|(&live, &q)| live && diff(p, q) < self.target_radius.powi(2))
+            .zip(&self.target_points)
+            .any(|(&live, &q)| live && diff(p, q) < self.bank.target_radius.powi(2))
         {
             s.engine
                 .story_local_item(s.session, s.race, "stop", [0.; 3], 0.)
                 .map_err(|e| e.to_string())?;
         }
-        stats.targets = self.targets.len();
-        stats.destroyed = self.targets.iter().filter(|&&live| !live).count();
+        self.bank.media.targets.clone_from(&self.live_targets);
+        stats.targets = self.live_targets.len();
+        stats.destroyed = self.live_targets.iter().filter(|&&live| !live).count();
 
-        stats.model_count = self.models.len();
-        stats.sound_count = self.sounds.len();
-        stats.cubes = self.cubes.len();
+        stats.model_count = self.bank.media.models.len();
+        stats.sound_count = self.bank.media.sounds.len();
+        stats.cubes = self.bank.rules.cubes.len();
         self.game.now = now;
-        self.view = self.game.presentation();
-        self.poses = self.positions.iter().copied().map(matrix).collect();
+        self.bank.media.view = self.game.presentation();
+        self.bank.media.poses = self
+            .bank
+            .media
+            .positions
+            .iter()
+            .copied()
+            .map(matrix)
+            .collect();
         self.publish_slot(s, stats);
         Ok(())
     }
@@ -914,7 +932,7 @@ pub(crate) fn kart_pose(
         false,
     )
 }
-impl RaceItems {
+impl StoryItems {
     pub fn step<E: RaceEngine>(
         &mut self,
         s: &mut NativeSession<E>,
@@ -924,19 +942,19 @@ impl RaceItems {
     ) -> Result<(), String> {
         let now = s.last.elapsed_ms as u32;
         let parameters = s.item_parameters?;
-        self.cues.clear();
+        self.bank.media.cues.clear();
         motion::update(s, &mut self.game.casts, now)?;
-        if others.len() + 1 != self.positions.len() {
+        if others.len() + 1 != self.bank.rules.karts.len() {
             return Err("story opponent count changed".into());
         }
-        let mut field = Vec::with_capacity(self.positions.len());
+        let mut field = Vec::with_capacity(self.bank.rules.karts.len());
         let mut routes = [0; 8];
         let eligible = !s.last.finished
             && !s.last.reset_kart_action
             && s.engine
                 .story_item_eligible(s.session, s.race)
                 .map_err(|e| e.to_string())?;
-        for i in 0..self.positions.len() {
+        for i in 0..self.bank.rules.karts.len() {
             let (pos, anchor, distance, pressed, route) = if i == 0 {
                 let f = &s.last;
                 (
@@ -963,8 +981,8 @@ impl RaceItems {
                 )
             };
             routes[i] = route;
-            self.positions[i] = pos;
-            self.poses[i] = anchor;
+            self.bank.media.positions[i] = pos;
+            self.bank.media.poses[i] = anchor;
             field.push(Racer {
                 pos,
                 anchor,
@@ -976,13 +994,16 @@ impl RaceItems {
                 active: now > 0 && (i != 0 || eligible),
                 team: None,
                 parameters,
-                balloon: if i == 0 { self.balloon } else { None },
+                balloon: if i == 0 {
+                    self.bank.rules.balloon
+                } else {
+                    None
+                },
             });
         }
-        let mut game = std::mem::take(&mut self.game);
-        game.release_finished(now);
-        let actions = game.tick(
-            self,
+        self.game.release_finished(now);
+        let actions = self.game.tick(
+            &self.bank.rules,
             &field,
             now,
             u64::from(now / crate::TICK_MS),
@@ -992,9 +1013,7 @@ impl RaceItems {
                     .story_item_destination(s.session, s.race, routes[owner], ahead)
                     .map_err(|_| "Missing story item route sample")
             },
-        );
-        self.game = game;
-        let actions = actions?;
+        )?;
         for action in actions {
             match action {
                 Action::Boost(0, life_ms) => {
@@ -1034,10 +1053,11 @@ impl RaceItems {
                 }
                 Action::Impact(index) => {
                     let c = &mut self.game.casts[index];
-                    self.defs
+                    self.bank
+                        .motion
+                        .0
                         .get_mut(&c.name)
                         .ok_or("Missing item impact definition")?
-                        .motion
                         .hit(s, id, c, now, others)?;
                 }
                 Action::Balloon(0, reduced) => {
@@ -1047,14 +1067,16 @@ impl RaceItems {
                 Action::Balloon(..) => (),
             }
         }
-        stats.model_count = self.models.len();
-        stats.sound_count = self.sounds.len();
-        stats.cubes = self.cubes.len();
+        stats.model_count = self.bank.media.models.len();
+        stats.sound_count = self.bank.media.sounds.len();
+        stats.cubes = self.bank.rules.cubes.len();
         stats.extra_shots = self.game.doubles;
         stats.rewards = self.game.awards;
         stats.conversions = self
+            .bank
+            .rules
             .bonuses
-            .get(&self.karts[0])
+            .get(&self.bank.rules.karts[0])
             .map_or(0, |v| v.transforms.len());
         let mut used = BTreeSet::new();
         for e in &self.game.events {
@@ -1072,10 +1094,16 @@ impl RaceItems {
                 _ => (),
             }
         }
-        self.accept_view(self.game.presentation(), now);
-        stats.warnings += self.cues.iter().filter(|k| k.contains("-warn")).count() as u32;
+        self.bank.media.accept_view(self.game.presentation(), now);
+        stats.warnings += self
+            .bank
+            .media
+            .cues
+            .iter()
+            .filter(|k| k.contains("-warn"))
+            .count() as u32;
         s.last.slot_count = parameters.capacity as u32;
-        (s.last.slots, s.last.slot_disabled) = self.view.slots[0];
+        (s.last.slots, s.last.slot_disabled) = self.bank.media.view.slots[0];
         stats.inventory = self.game.cars[0].names().map(str::to_owned).collect();
         Ok(())
     }
@@ -1084,24 +1112,34 @@ impl RaceItems {
 impl RaceItems {
     pub(crate) fn rules_fingerprint(&self) -> Result<Vec<u8>, String> {
         let timings = self
+            .rules
             .defs
             .iter()
-            .map(|(name, d)| (name, &d.duration, d.radius, d.blast, d.motion.fingerprint()))
+            .map(|(name, d)| {
+                (
+                    name,
+                    &d.duration,
+                    d.radius,
+                    d.blast,
+                    self.motion.0[name].fingerprint(),
+                )
+            })
             .collect::<Vec<_>>();
         let gear = self
+            .rules
             .karts
             .iter()
-            .map(|k| (k, self.bonuses.get(k)))
+            .map(|k| (k, self.rules.bonuses.get(k)))
             .collect::<Vec<_>>();
         serde_json::to_vec(&(
-            &self.draws,
+            &self.rules.draws,
             timings,
             gear,
-            &self.gear,
-            self.balloon,
-            self.balloon_lives,
-            self.radius,
-            self.cube_ms,
+            &self.rules.gear,
+            self.rules.balloon,
+            self.rules.balloon_lives,
+            self.rules.radius,
+            self.rules.cube_ms,
         ))
         .map_err(|e| e.to_string())
     }

@@ -43,6 +43,10 @@ pub struct Agreement {
     dynamic: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     contact: bool,
+    // v1 recordings predate this flag. Admission still compares the entire
+    // simulation encoding and seed list against the locally prepared race.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    items: Option<bool>,
     protocol: u32,
     simulation: String,
     tick_ms: u32,
@@ -70,6 +74,7 @@ impl From<&Manifest> for Agreement {
             teams: m.roster.teams().map(<[u8]>::to_vec),
             dynamic: m.dynamic,
             contact: m.contact,
+            items: m.items.then_some(true),
             protocol: m.protocol,
             simulation: m.simulation.clone(),
             tick_ms: m.tick_ms,
@@ -109,6 +114,7 @@ impl Agreement {
         }
         peer.dynamic = self.dynamic;
         peer.contact = self.contact;
+        peer.items = self.items.unwrap_or(m.items);
         peer.protocol = self.protocol;
         peer.simulation.clone_from(&self.simulation);
         peer.tick_ms = self.tick_ms;

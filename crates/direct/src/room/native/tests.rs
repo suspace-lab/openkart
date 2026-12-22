@@ -86,7 +86,14 @@ fn item_room_transfers_authoritative_view_with_track_markers() -> Outcome<()> {
         .contains(openkart_race_host::items::VERSION_TAG));
     let count = grid.items().unwrap().ready.len();
     assert!(count > 0);
-    let mut old = Agreement::from(&m);
+    let mut wire = serde_json::to_value(Agreement::from(&m))?;
+    assert_eq!(wire["items"], true);
+    wire.as_object_mut().unwrap().remove("items");
+    let mut old: Agreement = serde_json::from_value(wire)?;
+    old.check(&m)?;
+    old.items = Some(false);
+    assert!(old.check(&m).is_err());
+    old.items = None;
     old.simulation = old
         .simulation
         .replace(openkart_race_host::items::VERSION_TAG, "+items-v1-");

@@ -5,31 +5,7 @@ pub mod inputs;
 use crate::host::engine::RaceEngine;
 use crate::host::AudioFrame;
 
-/// Resolved once from the prepared kart, before any mission or room is attached.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
-pub(crate) struct ItemParameters {
-    pub capacity: usize,
-    pub boost_ms: u32,
-    pub animal_ms: u32,
-}
-impl ItemParameters {
-    pub(crate) fn new(slots: f64, boost: f64, animal: f64) -> Result<Self, &'static str> {
-        // A zero animal duration means the kart uses its ordinary item boost.
-        let animal = if animal == 0. { boost } else { animal };
-        if ![1., 2., 3.].contains(&slots)
-            || [boost, animal]
-                .iter()
-                .any(|v| !(1.0..=f64::from(u32::MAX)).contains(v))
-        {
-            return Err("Invalid kart item capacity or booster duration");
-        }
-        Ok(Self {
-            capacity: slots as usize,
-            boost_ms: boost as u32,
-            animal_ms: animal as u32,
-        })
-    }
-}
+pub(crate) use openkart_rules::race_items::ItemParameters;
 
 /// Input action codes matching `crates/race-engine/src/race/input.rs`.
 pub mod action {

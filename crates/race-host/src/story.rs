@@ -171,7 +171,7 @@ pub struct Mission {
     max_distance: Option<f64>,
 
     fleet: Option<Value>,
-    pub(crate) items: Option<items::RaceItems>,
+    pub(crate) items: Option<items::StoryItems>,
 }
 impl Mission {
     /// Set the StayZone target sequence before attaching the mission.
@@ -531,7 +531,7 @@ impl RacePack {
     pub fn prepare_story_kart(&mut self, m: &mut Mission, kart: &str) -> Result<(), String> {
         if let Some(items) = &mut m.items {
             let id = self.registered_kart(kart)?.ok_or("unknown story kart")?.0;
-            items.select_kart(
+            items.bank.select_kart(
                 self.prepared.as_mut().ok_or("race pack already consumed")?,
                 id,
             )?;
@@ -716,7 +716,7 @@ impl RacePack {
         let items = if kind == "AiKart" && get("gameType") == Some("item")
             || kind.starts_with("ItemAttack")
         {
-            Some(items::RaceItems::load(
+            Some(items::StoryItems::load(
                 c,
                 row,
                 &track,

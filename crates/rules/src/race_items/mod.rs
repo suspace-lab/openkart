@@ -1,7 +1,205 @@
 //! One item clock for the whole field. The caller supplies poses, team IDs and
 //! button edges. No rendering, network, or AI decisions are made here.
-use super::*;
+use crate::item_presentation::{identity_mat4, place_world_matrix, FlightKind, ItemFlightState};
+use serde::Serialize;
+use std::collections::BTreeMap;
+mod draw;
+mod icons;
+pub mod validation;
+mod view;
+pub use draw::Draws;
+pub use icons::slot_icon;
+pub use view::ItemView;
+pub type Point = [f64; 3];
 use crate::TICK_MS;
+
+/// Prepared input to the shared clock. No asset paths, playback or scene handles.
+pub struct ItemRules {
+    pub cubes: Vec<Point>,
+    pub cube_ms: u32,
+    pub radius: f64,
+    pub balloon: Option<(u32, u32)>,
+    pub balloon_lives: [u32; 2],
+    pub defs: BTreeMap<String, Definition>,
+    pub bonuses: BTreeMap<u16, Bonus>,
+    pub karts: Vec<u16>,
+    pub gear: Vec<Accessories>,
+    pub draws: Draws,
+}
+/// Resolved once from the prepared kart, before any mission or room is attached.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub struct ItemParameters {
+    pub capacity: usize,
+    pub boost_ms: u32,
+    pub animal_ms: u32,
+}
+impl ItemParameters {
+    pub fn new(slots: f64, boost: f64, animal: f64) -> Result<Self, &'static str> {
+        // A zero animal duration means the kart uses its ordinary item boost.
+        let animal = if animal == 0. { boost } else { animal };
+        if ![1., 2., 3.].contains(&slots)
+            || [boost, animal]
+                .iter()
+                .any(|v| !(1.0..=f64::from(u32::MAX)).contains(v))
+        {
+            return Err("Invalid kart item capacity or booster duration");
+        }
+        Ok(Self {
+            capacity: slots as usize,
+            boost_ms: boost as u32,
+            animal_ms: animal as u32,
+        })
+    }
+}
+
+#[derive(Default)]
+pub struct Definition {
+    pub use_ms: u32,
+    pub affect_ms: u32,
+    pub small_ms: Option<u32>,
+    pub duration: BTreeMap<&'static str, u32>,
+    pub radius: f64,
+    pub blast: f64,
+}
+impl Definition {
+    pub fn life(&self, phase: &str) -> u32 {
+        self.duration.get(phase).copied().unwrap_or_default()
+    }
+}
+#[derive(Default, Serialize)]
+pub struct Bonus {
+    pub firing: BTreeMap<String, (String, u32)>,
+    pub fired: BTreeMap<String, (String, u32)>,
+    pub transforms: BTreeMap<String, (String, u32)>,
+    pub chance: BTreeMap<String, u32>,
+}
+impl Bonus {
+    pub fn resists(&self, name: &str, roll: u32) -> bool {
+        self.applies(
+            match name {
+                "waterFly" => "waterfly",
+                "waterBomb" => "onlyWaterBomb",
+                _ => name,
+            },
+            roll,
+        )
+    }
+    pub fn applies(&self, key: &str, roll: u32) -> bool {
+        self.chance.get(key).is_some_and(|p| roll < *p)
+    }
+    pub fn convert(&self, item: &str, roll: u32) -> String {
+        if item == "waterFly"
+            && (self.applies("waterflyToWaterBomb", roll) || self.applies("allflyToAllBomb", roll))
+        {
+            return "waterBomb".into();
+        }
+        self.transforms
+            .get(item)
+            .filter(|(_, p)| roll < *p)
+            .map_or_else(|| item.to_owned(), |(v, _)| v.clone())
+    }
+}
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Cast {
+    pub id: u64,
+    pub warned: bool,
+    pub launched: bool,
+    pub impact_anchor: Option<[f64; 16]>,
+    pub contacts: u8,
+    pub phase: &'static str,
+    pub flight: Option<ItemFlightState>,
+    pub owner: usize,
+    pub name: String,
+    pub start: u32,
+    pub from: Point,
+    pub target: usize,
+    pub impact: u32,
+    pub end: u32,
+    pub hit: bool,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub struct Accessories {
+    pub headband: u32,
+    pub lucci_ufo: u32,
+    pub lucci_mine: u32,
+    pub lucci_force_zone: u32,
+}
+
+pub fn diff(a: Point, b: Point) -> f64 {
+    a.iter().zip(b).map(|(x, y)| (x - y).powi(2)).sum::<f64>()
+}
+// Shared draw order, including gear rolls on karts without bonuses.
+fn roll(seed: &mut u32, n: u32) -> u32 {
+    *seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+    ((*seed as u64 * n as u64) >> 32) as u32
+}
+fn draw(seed: &mut u32, n: u32) -> (usize, u32) {
+    (roll(seed, n) as usize, roll(seed, 100))
+}
+fn impact_rolls(seed: &mut u32) -> (u32, u32) {
+    (roll(seed, 100), roll(seed, 100))
+}
+fn shield_blocks(until: u64, now: u64) -> bool {
+    until > now
+}
+pub fn should_warn(cast: &Cast, now: u32) -> bool {
+    // The standard fly and rocket clips are about one second long. Compare
+    // an interval so a skipped display frame cannot lose or duplicate the cue.
+    // Lightning has a separately timed Warning state after Use.
+    cast.name != "thunderbolt"
+        && !cast.warned
+        && !cast.hit
+        && now >= cast.start
+        && now < cast.impact
+        && cast.impact - now <= 1_000
+        && cast.name != "lionMaskRocket"
+        && (cast.flight.is_some() || cast.name == "snowman")
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Impact {
+    Other,
+    Drag,
+    Shrink,
+    Stun,
+    Spin,
+    Reverse(bool),
+    Push,
+    ClearUfo,
+}
+
+// Keep this exhaustive. Adding an item to the pool requires choosing its
+// on-contact behaviour even when its only effect is handled by the item clock.
+pub fn impact(name: &str) -> Impact {
+    use Item::*;
+    let Some(item) = Item::parse(name) else {
+        return Impact::Other;
+    };
+    match item {
+        Shield | Magnet | Angel | Booster | GoldShield | ProtectShield | SuperShield
+        | AnimalBooster | Oil | DarkCloud | Cloud2 | DarkCloud2 | TigerGhost | Scanning
+        | SlotLock => Impact::Other,
+        Emp => Impact::ClearUfo,
+        ForceZone => Impact::Push,
+        Devil | NewDevil => Impact::Reverse(item == NewDevil),
+        Ufo | TigerRocket | DeliveryRocket | DinoClawRocket | PantherRocket | HoneyBee
+        | BlockRocket => Impact::Drag,
+        Snowman => Impact::Shrink,
+        Siren | SirenShield | LionMaskRocket | Banana | BigBanana => Impact::Spin,
+        Rocket | WaterFly | WaterBomb | CandyRocket | CokeBomb | CokeRocket
+        | CokeRocketWorldCup | DinoEggRocket | FoxTailRocket | GoldRocket | InfectedBomb
+        | InfectedWaterFly | LockdownRocket | PrisonBomb | PumpkinBomb | SnowBomb
+        | SnowWaterFly | SuperMagnet | Talisman | Thunderbolt | WaterbombFly | GuideRocket
+        | Mine | WaterMine | DuckMine | GoldEggMine | EggMine | SpringMine | CogWheelMine
+        | Barricade | AbyssBarricade | TimeBomb | TimeCokeBomb | TimeInfectedBomb
+        | TimeSnowBomb | RandomRocket => Impact::Stun,
+    }
+}
+
+pub fn stuns(name: &str) -> bool {
+    matches!(impact(name), Impact::Stun | Impact::Spin)
+}
+
 use serde::Deserialize;
 
 macro_rules! items {
@@ -10,7 +208,7 @@ macro_rules! items {
         pub enum Item { $($kind),+ }
         impl Item {
             pub fn name(self) -> &'static str {match self { $(Self::$kind => $name),+ }}
-            pub(super) fn parse(name:&str)->Option<Self>{
+            pub fn parse(name:&str)->Option<Self>{
                 match name { $($name => Some(Self::$kind),)+ _=>None }
             }
         }
@@ -73,25 +271,25 @@ impl Item {
     fn magnet(self) -> bool {
         matches!(self, Self::Magnet | Self::SuperMagnet)
     }
-    pub(super) fn booster(self) -> bool {
+    pub fn booster(self) -> bool {
         matches!(self, Self::Booster | Self::AnimalBooster)
     }
-    pub(super) fn timer(self) -> bool {
+    pub fn timer(self) -> bool {
         self.name().starts_with("time")
     }
-    pub(crate) fn bomb(self) -> bool {
+    pub fn bomb(self) -> bool {
         self.name().ends_with("Bomb") && !self.timer()
     }
-    pub(crate) fn barrier(self) -> bool {
+    pub fn barrier(self) -> bool {
         matches!(self, Self::Barricade | Self::AbyssBarricade)
     }
-    pub(super) fn cloud(self) -> bool {
+    pub fn cloud(self) -> bool {
         matches!(self, Self::Cloud2 | Self::DarkCloud2 | Self::DarkCloud)
     }
     fn mine(self) -> bool {
         self == Self::Mine || self.name().ends_with("Mine")
     }
-    pub(super) fn ground(self) -> bool {
+    pub fn ground(self) -> bool {
         self.mine()
             || self.cloud()
             || self.barrier()
@@ -129,7 +327,7 @@ impl Item {
             Ok(None)
         }
     }
-    pub(super) fn flight(self) -> Option<FlightKind> {
+    pub fn flight(self) -> Option<FlightKind> {
         if self.bomb() {
             Some(FlightKind::WaterBomb)
         } else if self.fly() {
@@ -164,18 +362,18 @@ pub struct ItemEvent {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize)]
 pub struct Inventory {
-    pub(super) aim: Aim,
+    pub aim: Aim,
     pub slot: Option<Item>,
     reserve: [Option<Item>; 2],
     pub shield_until: u64,
     pub hit_until: u64,
     immune_until: u64,
     locked_until: u64,
-    pub(super) scan_until: u64,
+    pub scan_until: u64,
     invisible_until: u64,
     emp_until: u64,
-    pub(super) balloon_ready: u64,
-    pub(super) pop_until: u64,
+    pub balloon_ready: u64,
+    pub pop_until: u64,
 }
 impl Inventory {
     fn count(&self) -> usize {
@@ -197,13 +395,13 @@ impl Inventory {
         self.slot = self.reserve[0];
         self.reserve = [self.reserve[1], None];
     }
-    pub(crate) fn names(&self) -> impl Iterator<Item = &'static str> + '_ {
+    pub fn names(&self) -> impl Iterator<Item = &'static str> + '_ {
         [self.slot, self.reserve[0], self.reserve[1]]
             .into_iter()
             .flatten()
             .map(Item::name)
     }
-    pub(crate) fn hud(&self, step: u64) -> ([f64; 3], [bool; 3]) {
+    fn hud(&self, step: u64) -> ([f64; 3], [bool; 3]) {
         let slots = [self.slot, self.reserve[0], self.reserve[1]]
             .map(|s| s.map_or(-1., |i| slot_icon(i.name())));
         (
@@ -220,19 +418,21 @@ pub struct ItemState {
     pub rng: u32,
     pub events: Vec<ItemEvent>,
     pub last_resolved: Option<u64>,
-    pub(crate) casts: Vec<Cast>,
-    pub(super) cues: Vec<Cue>,
-    serial: u64,
-    pub(super) now: u32,
-    pub(super) step: u64,
+    pub casts: Vec<Cast>,
+    // Retained for late frames and cloned on rewind. Neither the phase history
+    // nor its delivery cursor contributes to the gameplay checksum.
+    #[serde(skip)]
+    pub history: PhaseHistory,
+    pub now: u32,
+    pub step: u64,
     offset: usize,
-    pub(super) allies: [u8; 8],
-    pub(super) capacity: [u8; 8],
-    pub(super) awards: u32,
-    pub(super) doubles: u32,
+    pub allies: [u8; 8],
+    pub capacity: [u8; 8],
+    pub awards: u32,
+    pub doubles: u32,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub(super) struct Cue {
+pub struct PhaseEvent {
     pub serial: u64,
     pub cast: Option<u64>,
     pub time: u32,
@@ -242,14 +442,14 @@ pub(super) struct Cue {
     pub phase: String,
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub(super) enum Aim {
+pub enum Aim {
     #[default]
     Idle,
     Seeking,
     Locked(usize),
 }
 
-pub(crate) struct Racer {
+pub struct Racer {
     pub slot: u8,
     pub team: Option<u8>,
     pub pos: Point,
@@ -259,11 +459,11 @@ pub(crate) struct Racer {
     pub pressed: bool,
     pub held: bool,
     pub cancel: bool,
-    pub parameters: crate::host::session::ItemParameters,
+    pub parameters: ItemParameters,
     pub balloon: Option<(u32, u32)>,
 }
 impl Racer {
-    pub(super) fn leader(field: &[Self]) -> Option<(usize, &Self)> {
+    fn leader(field: &[Self]) -> Option<(usize, &Self)> {
         field
             .iter()
             .enumerate()
@@ -271,19 +471,19 @@ impl Racer {
             .max_by(|(_, a), (_, b)| a.distance.total_cmp(&b.distance).then(b.slot.cmp(&a.slot)))
     }
 
-    pub(crate) fn opponent(&self, other: &Self) -> bool {
+    fn opponent(&self, other: &Self) -> bool {
         self.slot != other.slot && other.active && (self.team.is_none() || self.team != other.team)
     }
 }
 #[derive(Debug)]
-pub(crate) enum Action {
+pub enum Action {
     Boost(usize, u32),
     Pull(usize, Point),
     Impact(usize),
     Balloon(usize, bool),
 }
 
-pub(crate) fn steps(ms: u32) -> u64 {
+pub fn steps(ms: u32) -> u64 {
     u64::from(ms.div_ceil(TICK_MS))
 }
 
@@ -333,7 +533,7 @@ fn target(item: Item, i: usize, field: &[Racer], state: &mut ItemState) -> Optio
     for a in 0..3 {
         body[12 + a] = -m[4 + a];
     }
-    let aim = openkart_rules::magnet::MagnetBody::from_words(&body);
+    let aim = crate::magnet::MagnetBody::from_words(&body);
     others
         .map(|(j, p)| (j, aim.aim(p.pos), diff(p.pos, car.pos)))
         .filter(|(_, score, _)| *score < 1.)
@@ -342,7 +542,7 @@ fn target(item: Item, i: usize, field: &[Racer], state: &mut ItemState) -> Optio
 }
 
 impl ItemState {
-    pub(crate) fn new(n: usize, boxes: usize, seed: u32) -> Self {
+    pub fn new(n: usize, boxes: usize, seed: u32) -> Self {
         Self {
             cars: vec![Inventory::default(); n],
             ready: vec![0; boxes],
@@ -360,7 +560,7 @@ impl ItemState {
             )
         })
     }
-    pub(crate) fn checksum(&self, step: u32) -> Result<u64, String> {
+    pub fn checksum(&self, step: u32) -> Result<u64, String> {
         use std::hash::{Hash, Hasher};
         let mut hash = std::collections::hash_map::DefaultHasher::new();
         step.hash(&mut hash);
@@ -388,10 +588,10 @@ impl ItemState {
         });
         id
     }
-    fn sound(&mut self, item: Item, phase: &str, owner: usize, target: usize) {
-        self.cue(item, phase, owner, target, self.now, None);
+    fn signal(&mut self, item: Item, phase: &str, owner: usize, target: usize) {
+        self.signal_at(item, phase, owner, target, self.now, None);
     }
-    fn cue(
+    fn signal_at(
         &mut self,
         item: Item,
         phase: &str,
@@ -400,9 +600,9 @@ impl ItemState {
         time: u32,
         cast: Option<u64>,
     ) {
-        self.serial += 1;
-        self.cues.push(Cue {
-            serial: self.serial,
+        self.history.serial += 1;
+        self.history.events.push(PhaseEvent {
+            serial: self.history.serial,
             time,
             cast,
             owner,
@@ -421,9 +621,9 @@ impl ItemState {
         }
     }
     /// Resolve simultaneous pickup claims before consuming any queued item.
-    pub(crate) fn tick(
+    pub fn tick(
         &mut self,
-        bank: &RaceItems,
+        bank: &ItemRules,
         field: &[Racer],
         now: u32,
         step: u64,
@@ -443,7 +643,9 @@ impl ItemState {
         self.now = now;
         self.step = step;
         self.events.clear();
-        self.cues.retain(|cue| now.saturating_sub(cue.time) <= 500);
+        self.history
+            .events
+            .retain(|cue| now.saturating_sub(cue.time) <= 500);
         let mut actions = Vec::new();
         let mut picked = [false; 8];
         for (i, c) in self.cars.iter_mut().enumerate() {
@@ -469,7 +671,7 @@ impl ItemState {
                 .filter(|(i, p)| {
                     !picked[*i] && p.active && self.cars[*i].count() < p.parameters.capacity
                 })
-                .map(|(i, p)| (i, diff(p.pos, b.pos)))
+                .map(|(i, p)| (i, diff(p.pos, *b)))
                 .filter(|(_, d)| *d <= bank.radius.powi(2))
                 .min_by(|(i, a), (k, b)| a.total_cmp(b).then(field[*i].slot.cmp(&field[*k].slot)));
             if let Some((i, _)) = winner {
@@ -483,7 +685,7 @@ impl ItemState {
                 self.cars[i].add(item, field[i].parameters.capacity);
                 self.ready[j] = step + steps(bank.cube_ms);
                 self.emit(&field[i], &field[i], item, Outcome::Pickup(j as u32), None);
-                self.sound(item, "eaten", i, i);
+                self.signal(item, "eaten", i, i);
             }
         }
         for (i, car) in field.iter().enumerate() {
@@ -505,10 +707,10 @@ impl ItemState {
                 let lock = target(item, i, field, self);
                 let aim = lock.map_or(Aim::Seeking, Aim::Locked);
                 if previous == Aim::Idle {
-                    self.sound(item, "aiming", i, i);
+                    self.signal(item, "aiming", i, i);
                 }
                 if previous != aim && lock.is_some() {
-                    self.sound(item, "inrange", i, i);
+                    self.signal(item, "inrange", i, i);
                 }
                 self.cars[i].aim = aim;
                 continue;
@@ -516,11 +718,12 @@ impl ItemState {
             let Some(j) = target(item, i, field, self) else {
                 if item.aimed()
                     && !self
-                        .cues
+                        .history
+                        .events
                         .iter()
                         .any(|c| c.phase == "misfire" && c.owner == i)
                 {
-                    self.sound(item, "misfire", i, i);
+                    self.signal(item, "misfire", i, i);
                 }
                 // Leave the aimed item available and bring the next slot forward.
                 if self.cars[i].count() > 1 {
@@ -534,7 +737,7 @@ impl ItemState {
                 .map(|(owner, ahead)| sample(owner, ahead))
                 .transpose()?;
             if item.aimed() {
-                self.sound(item, "ontarget", i, i);
+                self.signal(item, "ontarget", i, i);
             }
             self.cars[i].pop();
             let bonus = bank.bonuses.get(&bank.karts[i]);
@@ -548,7 +751,7 @@ impl ItemState {
             self.reward(i, car, bonus.and_then(|b| b.firing.get(item.name())));
             if item.booster() {
                 let id = self.emit(car, car, item, Outcome::Cast, None);
-                self.cue(item, "use", i, i, now, Some(id));
+                self.signal_at(item, "use", i, i, now, Some(id));
                 actions.push(Action::Boost(
                     i,
                     if item == Item::AnimalBooster {
@@ -671,7 +874,7 @@ impl ItemState {
 impl ItemState {
     fn advance_cast(
         &mut self,
-        bank: &RaceItems,
+        bank: &ItemRules,
         field: &[Racer],
         c: &mut Cast,
         actions: &mut Vec<Action>,
@@ -685,12 +888,12 @@ impl ItemState {
         }
         if !c.hit {
             if !c.launched {
-                self.cue(item, "use", i, j, c.start, Some(c.id));
+                self.signal_at(item, "use", i, j, c.start, Some(c.id));
                 c.launched = true;
             }
-            if audio::should_warn(c, now) {
+            if should_warn(c, now) {
                 c.warned = true;
-                self.sound(item, "warn", i, j);
+                self.signal(item, "warn", i, j);
             }
             if let Some(f) = &mut c.flight {
                 f.update(now.into(), &field[i].anchor, Some(&field[j].anchor));
@@ -831,12 +1034,12 @@ impl ItemState {
         c.impact = self.now;
         c.end = self.now + life;
         if life > 0 {
-            self.sound(Item::parse(&c.name).unwrap(), phase, c.owner, c.target);
+            self.signal(Item::parse(&c.name).unwrap(), phase, c.owner, c.target);
         }
     }
     fn contact(
         &mut self,
-        bank: &RaceItems,
+        bank: &ItemRules,
         field: &[Racer],
         c: &mut Cast,
         actions: &mut Vec<Action>,
@@ -882,7 +1085,7 @@ impl ItemState {
             }
         }
     }
-    fn blocked(&mut self, field: &[Racer], c: &mut Cast, item: Item, bank: &RaceItems) -> bool {
+    fn blocked(&mut self, field: &[Racer], c: &mut Cast, item: Item, bank: &ItemRules) -> bool {
         let target = &field[c.target];
         let inv = &mut self.cars[c.target];
         let bonus = bank.bonuses.get(&bank.karts[c.target]);
@@ -954,7 +1157,7 @@ impl ItemState {
     }
     fn hit(
         &mut self,
-        bank: &RaceItems,
+        bank: &ItemRules,
         field: &[Racer],
         c: &mut Cast,
         actions: &mut Vec<Action>,
@@ -1012,7 +1215,7 @@ impl ItemState {
         ) {
             self.cars[j].locked_until = self.step + steps(life + d.life("post"));
         }
-        if motion::stuns(item.name()) && phase != "sub" {
+        if stuns(item.name()) && phase != "sub" {
             self.cars[j].hit_until = self.step + steps(life);
             c.impact_anchor = Some(target.anchor);
         }
@@ -1023,11 +1226,17 @@ impl ItemState {
 }
 
 impl ItemState {
-    pub(crate) fn release_finished(&mut self, now: u32) {
+    pub fn release_finished(&mut self, now: u32) {
         for c in &self.casts {
             if c.hit && c.impact_anchor.is_some() && c.end <= now {
                 self.cars[c.target].hit_until = 0;
             }
         }
     }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PhaseHistory {
+    pub events: Vec<PhaseEvent>,
+    serial: u64,
 }

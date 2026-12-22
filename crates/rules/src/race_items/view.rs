@@ -1,0 +1,172 @@
+//! Snapshot projection for a local viewer or a skipped network frame.
+use super::*;
+use crate::item_presentation::Mat4;
+use serde::Deserialize;
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Visible {
+    pub cast: u64,
+    pub item: Item,
+    pub phase: String,
+    pub owner: usize,
+    pub target: usize,
+    pub at: u32,
+    pub until: u32,
+    pub flight: Option<Mat4>,
+    pub ground: Option<Mat4>,
+    pub from: Point,
+}
+/// Self-contained live stages and a short sound history survive skipped network
+/// frames. The pack, geometry and physics controllers stay local.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ItemView {
+    pub now: u32,
+    pub active: Vec<Visible>,
+    pub cues: Vec<PhaseEvent>,
+    pub taken: Vec<u32>,
+    pub allies: [u8; 8],
+    pub aims: [Aim; 8],
+    pub capacity: [u8; 8],
+    pub scan_mask: u8,
+    pub balloons: [u8; 8],
+    pub scanned: Vec<Vec<f64>>,
+    pub slots: Vec<([f64; 3], [bool; 3])>,
+}
+impl ItemView {
+    pub fn aim(&self, slot: usize) -> Option<Option<usize>> {
+        match self.aims.get(slot)? {
+            Aim::Idle => None,
+            Aim::Seeking => Some(None),
+            Aim::Locked(target) => Some(Some(*target)),
+        }
+    }
+    pub fn hidden(&self, focus: usize, other: usize) -> bool {
+        other != focus
+            && other < 8
+            && focus < 8
+            && self.allies[focus] & (1 << other) == 0
+            && self.active.iter().any(|c| {
+                c.item == Item::TigerGhost
+                    && c.target == other
+                    && c.phase == "hit"
+                    && c.until > self.now
+            })
+    }
+    pub fn scanned(&self, focus: usize) -> Option<Vec<Vec<f64>>> {
+        (focus < 8 && self.scan_mask & (1 << focus) != 0).then(|| {
+            self.scanned
+                .iter()
+                .enumerate()
+                .map(|(i, slots)| {
+                    if self.allies[focus] & (1 << i) == 0 {
+                        slots.clone()
+                    } else {
+                        vec![]
+                    }
+                })
+                .collect()
+        })
+    }
+    pub fn validate(&self, count: usize, step: u32, boxes: usize) -> bool {
+        self.aims
+            .iter()
+            .all(|a| !matches!(a,Aim::Locked(j) if *j>=count))
+            && self.balloons.iter().all(|b| *b <= 2)
+            && self.capacity.iter().all(|n| *n <= 3)
+            && self.now == step.saturating_sub(1).saturating_mul(TICK_MS)
+            && self.slots.len() == count
+            && count <= 8
+            && self.slots.iter().all(|s| {
+                s.0.iter()
+                    .all(|x| x.is_finite() && x.fract() == 0. && (-1.0..=255.0).contains(x))
+            })
+            && (self.scanned.is_empty()
+                || self.scanned.len() == count
+                    && self
+                        .scanned
+                        .iter()
+                        .all(|s| s.len() <= 3 && s.iter().all(|n| n.is_finite())))
+            && self.taken.len() == boxes
+            && boxes <= 4096
+            && self.cues.len() <= 1024
+            && self.active.len() <= 1024
+            && self.cues.iter().all(|c| {
+                c.owner < count && c.target < count && c.time <= self.now && c.phase.len() <= 32
+            })
+            && self.active.iter().all(|c| {
+                c.owner < count
+                    && c.target < count
+                    && c.at <= c.until
+                    && c.phase.len() <= 32
+                    && c.from
+                        .iter()
+                        .chain(c.flight.iter().flatten())
+                        .chain(c.ground.iter().flatten())
+                        .all(|v| v.is_finite())
+            })
+    }
+}
+impl ItemState {
+    pub fn presentation(&self) -> ItemView {
+        let scan_mask = self
+            .cars
+            .iter()
+            .enumerate()
+            .fold(0, |m, (i, c)| m | (u8::from(c.scan_until > self.step) << i));
+        let balloons = std::array::from_fn(|i| match self.cars.get(i) {
+            Some(c) if c.pop_until > self.step => 1,
+            Some(c) if c.balloon_ready > self.step => 2,
+            _ => 0,
+        });
+        ItemView {
+            now: self.now,
+            balloons,
+            capacity: self.capacity,
+            allies: self.allies,
+            aims: std::array::from_fn(|i| self.cars.get(i).map_or(Aim::Idle, |c| c.aim)),
+            scan_mask,
+            scanned: if scan_mask == 0 {
+                vec![]
+            } else {
+                self.cars
+                    .iter()
+                    .map(|c| c.names().map(slot_icon).collect())
+                    .collect()
+            },
+            active: self
+                .casts
+                .iter()
+                .filter_map(|c| {
+                    if c.end <= self.now || c.start > self.now {
+                        return None;
+                    }
+                    Some(Visible {
+                        cast: c.id,
+                        item: Item::parse(&c.name)?,
+                        phase: if c.hit { c.phase } else { "use" }.into(),
+                        owner: c.owner,
+                        target: c.target,
+                        at: if c.hit { c.impact } else { c.start },
+                        until: if c.hit { c.end } else { c.impact },
+                        flight: c.flight.as_ref().map(|f| f.matrix),
+                        ground: c.impact_anchor,
+                        from: c.from,
+                    })
+                })
+                .collect(),
+            cues: self.history.events.clone(),
+            taken: self
+                .ready
+                .iter()
+                .map(|&t| {
+                    if t > self.step {
+                        self.now
+                            .saturating_add(((t - self.step) as u32).saturating_mul(TICK_MS))
+                    } else {
+                        0
+                    }
+                })
+                .collect(),
+            slots: self.cars.iter().map(|c| c.hud(self.step)).collect(),
+        }
+    }
+}

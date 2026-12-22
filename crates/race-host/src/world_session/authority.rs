@@ -27,6 +27,7 @@ pub struct Manifest {
     pub track: String,
     pub dynamic: bool,
     pub contact: bool,
+    pub items: bool,
     pub collision: [u8; 32],
     pub checkpoints: [u8; 32],
     pub vehicle: [u8; 32],
@@ -36,6 +37,15 @@ pub struct Manifest {
 }
 
 impl Manifest {
+    pub fn requires_baselines(&self) -> bool {
+        self.dynamic || self.contact || self.items || self.roster.teams().is_some()
+    }
+    fn update_rules(&mut self, world: &WorldSession) {
+        self.contact = world.rules.contact;
+        self.items = world.rules.items.is_some();
+        self.simulation.clone_from(&world.header.simulation);
+        self.seeds.clone_from(&world.header.seeds);
+    }
     pub fn validate(&self, other: &Self) -> Result<(), String> {
         macro_rules! compare {
             ($($field:ident),+) => {$(
@@ -54,6 +64,7 @@ impl Manifest {
             track,
             dynamic,
             contact,
+            items,
             collision,
             checkpoints,
             vehicle,
@@ -180,8 +191,6 @@ impl PreparedRace {
         // Different karts and characters can share physics but change the
         // draw, defense and reward tables. Compare the agreed selection as
         // well as the physics digest, without including local profile data.
-        let rider = self.0.competition.record_metadata();
-        let equipment = rider.and_then(|r| r.equipment.as_deref());
         let rules = Sha256::digest(
             serde_json::to_vec(&(
                 self.0.mode,
@@ -189,10 +198,10 @@ impl PreparedRace {
                 self.0.era,
                 openkart_race_engine::GRID_COUNTDOWN_MS,
                 &self.0.ids[1..],
-                rider.and_then(|r| r.kart_item_id),
-                rider.and_then(|r| r.character_item_id),
-                equipment.and_then(|e| e.head_band_id.as_ref()),
-                equipment.and_then(|e| e.balloon_id.as_ref()),
+                self.0.loadout.kart_item_id,
+                self.0.loadout.rider.character,
+                &self.0.loadout.head_band,
+                &self.0.loadout.balloon,
             ))
             .map_err(|e| e.to_string())?,
         )
@@ -206,7 +215,8 @@ impl PreparedRace {
             seeds: header.seeds.clone(),
             laps: self.0.laps,
             dynamic,
-            contact: false,
+            contact: world.rules.contact,
+            items: world.rules.items.is_some(),
             track: self.0.ids[0].clone(),
             collision,
             checkpoints,
@@ -274,10 +284,7 @@ impl Authority {
             return Err("Contact policy already published".into());
         }
         self.world.enable_car_contact()?;
-        self.manifest.contact = true;
-        self.manifest
-            .simulation
-            .clone_from(&self.world.header.simulation);
+        self.manifest.update_rules(&self.world);
         Ok(())
     }
     pub fn enable_items(&mut self, seed: u32, boxes: Vec<[f64; 3]>) -> Result<(), String> {
@@ -285,10 +292,7 @@ impl Authority {
             return Err("Item policy already published".into());
         }
         self.world.enable_items(seed, boxes)?;
-        self.manifest
-            .simulation
-            .clone_from(&self.world.header.simulation);
-        self.manifest.seeds.clone_from(&self.world.header.seeds);
+        self.manifest.update_rules(&self.world);
         Ok(())
     }
     pub fn observe(&mut self, id: ParticipantId) -> Result<crate::session::Observation, String> {
@@ -554,16 +558,11 @@ impl Authority {
             roster = roster.with_teams(ids.to_vec())?;
         }
         let mut next = prepared.authority(roster, self.manifest.policy, self.manifest.limits)?;
-        if self.world.grid.car_contact_enabled() {
+        if self.world.rules.contact {
             next.enable_car_contact()?;
         }
-        if let Some((_, seed)) = self
-            .manifest
-            .seeds
-            .iter()
-            .find(|(name, _)| name == "items-v1")
-        {
-            next.enable_items(*seed as u32, self.world.boxes.clone())?;
+        if let Some(items) = &self.world.rules.items {
+            next.enable_items(items.seed, items.bank.cubes.clone())?;
         }
         *self = next;
         Ok(())

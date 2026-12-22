@@ -410,14 +410,14 @@ impl AudioEngine {
             }
         }
         if let Some(items) = &mission.items {
-            self.load_item_cues(client, items);
+            self.load_item_cues(client, &items.bank.media);
         }
     }
 
     pub(crate) fn load_item_cues(
         &mut self,
         client: &mut Client<'_>,
-        items: &crate::story::items::RaceItems,
+        items: &crate::story::items::ItemMedia,
     ) {
         if let Some(output) = &mut self.output {
             // Shared entries (notably flight/warning and full/reduced
@@ -2798,7 +2798,7 @@ mod tests {
     fn pack_item_cues_survive_preload_and_produce_audio_without_a_device() -> Result<(), String> {
         let path = std::env::var("OPENKART_P3563_DATA").map_err(|e| e.to_string())?;
         let mut client = Client::open(std::path::Path::new(&path))?;
-        let items = crate::story::items::RaceItems::all_item_cues(&mut client)?;
+        let items = crate::story::items::RaceItems::all_item_cues(&mut client)?.media;
         let test_output = || rodio::mixer::mixer(2.try_into().unwrap(), 44100.try_into().unwrap());
         let (mixer, _) = test_output();
         let mut engine = AudioEngine {

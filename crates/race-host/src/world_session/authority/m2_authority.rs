@@ -43,6 +43,7 @@ fn receipts_are_unique_and_reject_conflicts() {
         track: "test".into(),
         dynamic: false,
         contact: false,
+        items: false,
         collision: [1; 32],
         checkpoints: [2; 32],
         vehicle: [3; 32],
@@ -344,5 +345,55 @@ fn dynamic_course_continues_after_owner_times_out() -> Result<(), String> {
         a.advance(RACE, now, &[])?;
     }
     assert_eq!(a.phase(), Phase::Settling);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires P3563 and isolated ghost storage"]
+fn typed_rules_are_order_independent_and_survive_rematch() -> Result<(), String> {
+    let mut prepared = load("village_R01")?;
+    let boxes = vec![[1000., 1., 2.], [2000., 3., 4.]];
+    for teams in [false, true] {
+        let roster = if teams {
+            roster(2).with_teams(vec![1, 2])?
+        } else {
+            roster(2)
+        };
+        let mut a = prepared.authority(roster.clone(), POLICY, LIMITS)?;
+        let mut b = prepared.authority(roster, POLICY, LIMITS)?;
+        assert_eq!(a.manifest().requires_baselines(), teams);
+        let mut fake = a.manifest().clone();
+        fake.seeds.push(("items-v1".into(), 1));
+        fake.simulation.push_str("+items-v3-decoy");
+        assert_eq!(fake.requires_baselines(), teams);
+        a.enable_car_contact()?;
+        assert!(a.manifest().requires_baselines() && !a.manifest().items);
+        b.enable_items(0, boxes.clone())?;
+        assert!(b.manifest().requires_baselines() && !b.manifest().contact);
+        a.enable_items(0, boxes.clone())?;
+        b.enable_car_contact()?;
+        assert_eq!(a.manifest(), b.manifest());
+        let mut expected = a.manifest().clone();
+        assert_eq!(expected.seeds, [("items-v1".into(), 0)]);
+        assert!(expected.simulation.starts_with(&format!(
+            "{}{}+car-contact-v2+items-v3-",
+            env!("CARGO_PKG_VERSION"),
+            if teams { "+teams-v1-12" } else { "" }
+        )));
+        let go = start(&mut a)?;
+        for now in 3..=go + LIMITS.grace_steps as u64 + 1 {
+            if a.phase() == Phase::Settling {
+                break;
+            }
+            a.advance(RACE, now, &[])?;
+        }
+        let receipt = MemoryResults::default().commit(a.pending().ok_or("missing result")?)?;
+        a.acknowledge(receipt)?;
+        a.rematch(&mut prepared, RaceId(43))?;
+        expected.roster = a.manifest().roster.clone();
+        assert_eq!(a.manifest(), &expected);
+        assert_eq!(a.items().unwrap().rng, 0);
+        assert_eq!(a.world.rules.items.as_ref().unwrap().bank.cubes, boxes);
+    }
     Ok(())
 }

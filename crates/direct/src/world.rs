@@ -4,10 +4,7 @@ use openkart_race_host::{items, TeamScore};
 
 /// Any of these rules makes the static single-driver replay contract inapplicable.
 pub fn requires_baselines(m: &Manifest) -> bool {
-    m.dynamic
-        || m.contact
-        || m.roster.teams().is_some()
-        || m.seeds.iter().any(|(name, _)| name == "items-v1")
+    m.requires_baselines()
 }
 #[derive(Serialize, Deserialize, Debug, PartialEq, Clone)]
 pub struct Score {
