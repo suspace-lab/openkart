@@ -1777,7 +1777,7 @@ impl Desktop {
         let reset = obs.phase != 5 && std::mem::take(&mut self.audio_reset_pending);
         if self.audio.as_ref().is_some_and(AudioEngine::has_output) {
             let race = self.race.as_ref().expect("race is loaded");
-            let frame = if let Some(feed) = &race.feed {
+            let mut frame = if let Some(feed) = &race.feed {
                 let mut frame = crate::AudioFrame::from_observation(&obs, race.laps);
                 frame.drifting = feed.drifting;
                 frame.boost_state = obs.booster_state;
@@ -1787,6 +1787,14 @@ impl Desktop {
                 session.audio_frame(race.laps, obs.phase == 5, reset)
             };
             if let Some(audio) = self.audio.as_mut() {
+                if let Some(items) = race
+                    .feed
+                    .as_ref()
+                    .and_then(|f| f.items.as_ref())
+                    .or_else(|| Some(&race.story.as_ref()?.items.as_ref()?.bank.media))
+                {
+                    frame.read_magnets(&items.view, items.focus);
+                }
                 audio.update_course(&mut session.engine, &obs, reset)?;
                 audio.update(&frame);
                 if obs.phase != 5 {

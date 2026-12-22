@@ -1130,6 +1130,22 @@ fn read_mut(world: &mut World, session: u32, race: u32) -> Option<Mut<'_, Lifecy
     let entity = race_entity(world, session, race)?;
     world.get_mut::<Lifecycle>(entity)
 }
+/// A simulation session admits only one driving owner (claim_driving).
+pub(crate) fn audio_driver(world: &World) -> Option<(u32, u32, bool)> {
+    let owner = world.get_resource::<crate::simulation::Owner>()?;
+    iter(world).find_map(|(race, session, life)| {
+        if session != owner.generation || !owner.active {
+            return None;
+        }
+        let driver = life
+            .multiplayer
+            .as_ref()
+            .map(|multi| &multi.driver)
+            .or(life.driver.as_ref())?;
+        Some((session, race, driver.visual_scale_mode() != 0))
+    })
+}
+
 fn iter(world: &World) -> impl Iterator<Item = (u32, u32, &Lifecycle)> {
     world
         .get_resource::<Sessions>()

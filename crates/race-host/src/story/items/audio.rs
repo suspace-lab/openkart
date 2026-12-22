@@ -186,6 +186,11 @@ pub(super) fn emit(
         let Some(path) = sounds.get(&id) else {
             continue;
         };
+        // The live lock snapshot owns this sample. Replaying cue history
+        // after a skipped frame must never resurrect an expired cast.
+        if path.eq_ignore_ascii_case("sound_/fx/item/magnet/using.ogg") {
+            continue;
+        }
         if phase == "use"
             && owner != 0
             && (name == "lionMaskRocket"
@@ -240,6 +245,22 @@ impl super::RaceItems {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn magnet_history_preserves_aim_but_cannot_restart_a_lock() {
+        let sounds = Sounds::from([
+            ("magnet".into(), "sound_/fx/item/magnet/using.ogg".into()),
+            (
+                "magnet-aiming".into(),
+                "sound_/fx/item/magnet/aiming.ogg".into(),
+            ),
+        ]);
+        let mut cues = vec![];
+        emit(&sounds, &mut cues, "magnet", "aiming", 0, 1);
+        emit(&sounds, &mut cues, "magnet", "use", 0, 1);
+        emit(&sounds, &mut cues, "magnet", "use", 1, 0);
+        assert_eq!(cues, ["magnet-aiming"]);
+    }
 
     #[test]
     fn incoming_clip_is_timed_once_for_the_victim_and_immediate_for_the_owner() {
