@@ -67,3 +67,28 @@ opt-level = "s"
 # Desktop races decode the selected Vorbis track before starting playback.
 [profile.dev.package.lewton]
 opt-level = 3
+
+# Reduce dev startup time for archive reads, image/audio decoding and shaders.
+[profile.dev.package.md5]
+opt-level = 3
+
+[profile.dev.package.flate2]
+opt-level = 3
+
+[profile.dev.package.miniz_oxide]
+opt-level = 3
+
+[profile.dev.package.claxon]
+opt-level = 3
+
+[profile.dev.package.sha2]
+opt-level = 3
+
+[profile.dev.package.naga]
+opt-level = 3
+
+[profile.dev.package.openkart-resources]
+opt-level = 2
+
+[profile.dev.package.openkart-archive]
+opt-level = 2
