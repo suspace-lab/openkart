@@ -1,12 +1,14 @@
 //! Receiver-only item HUD. Cloud2 uses a Play1SPanel with an external
 //! camera. Talisman panels are sprites selected by the accepted key sequence.
 use super::*;
+mod opening;
 use crate::assets::{read_pack_document, table_attr};
 use crate::story::items::ItemMedia;
 use openkart_rules::race_items::{Item, Talisman};
 
 #[derive(Default)]
 pub(crate) struct ItemScreens {
+    opening: opening::Opening,
     panels: [Option<u32>; 3],
     arrows: [[Option<u32>; 4]; 4],
     active: Option<(usize, u32)>,
@@ -22,6 +24,11 @@ impl ItemScreens {
         session: u32,
         items: &ItemMedia,
     ) {
+        if items.opening_slot && !items.spectator {
+            if let Err(e) = self.opening.load(r, c, session) {
+                eprintln!("opening slot panel: {e}");
+            }
+        }
         for name in items.models.keys() {
             if let Some(i) = Item::parse(name).and_then(Item::cloud_profile) {
                 match cloud(r, c, session, i) {
@@ -51,7 +58,7 @@ impl ItemScreens {
             }
         }
     }
-    pub(crate) fn observe(&mut self, items: &ItemMedia, obs: &FrameObservation) {
+    pub(crate) fn observe(&mut self, items: &mut ItemMedia, obs: &FrameObservation) {
         let view = &items.view;
         if items.spectator || obs.finished || obs.reset_kart_action {
             self.reset();
@@ -61,15 +68,20 @@ impl ItemScreens {
             self.reset();
         }
         self.now = view.now;
+        if items.opening_slot && self.opening.observe(obs) {
+            items.cues.push("opening-slot".into());
+        }
         self.active = view.cloud_screen(items.focus);
         self.talisman = view.talismans.get(items.focus).copied().flatten();
     }
     pub(crate) fn reset(&mut self) {
+        self.opening.elapsed = None;
         self.active = None;
         self.playing = None;
         self.talisman = None;
     }
     pub(crate) fn dispose(&mut self, r: &mut BevyRenderer) {
+        self.opening.dispose(r);
         for view in self.panels.iter_mut().filter_map(Option::take) {
             let _ = r.panel_remove(view);
             let _ = r.remove_view(view);

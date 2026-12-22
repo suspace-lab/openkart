@@ -405,6 +405,30 @@ impl ItemScenes {
     }
 }
 
+// Replacing hue with red while retaining HSV saturation and value
+// reduces to (max, min, min). Preserve alpha and neutral highlights.
+fn repaint_water(rgba: &mut [u8]) {
+    for pixel in rgba.chunks_exact_mut(4) {
+        let (r, g, b) = (pixel[0], pixel[1], pixel[2]);
+        if u16::from(b) * 2 > u16::from(r) + u16::from(g) {
+            let low = r.min(g).min(b);
+            pixel[..3].copy_from_slice(&[r.max(g).max(b), low, low]);
+        }
+    }
+}
+
+#[test]
+fn water_repaint_keeps_alpha_and_strict_blue_threshold() {
+    let mut pixels = [
+        5, 120, 201, 77, 180, 120, 150, 255, 240, 255, 248, 0, 255, 255, 255, 18,
+    ];
+    repaint_water(&mut pixels);
+    assert_eq!(
+        pixels,
+        [201, 5, 5, 77, 180, 120, 150, 255, 255, 240, 240, 0, 255, 255, 255, 18]
+    );
+}
+
 struct ItemRival {
     slot: usize,
     actor: u32,
@@ -1061,11 +1085,11 @@ impl WorldScene {
                 // A shared model can have different cloud opacity or coin artwork.
                 let alpha = items.texture_alpha(key).map(f32::to_bits);
                 paths
-                    .entry((path, alpha, items.lucci_amount(key)))
+                    .entry((path, alpha, items.lucci_amount(key), items.red_water(key)))
                     .or_insert_with(Vec::new)
                     .push(key.clone());
             }
-            for ((path, alpha, lucci), keys) in paths {
+            for ((path, alpha, lucci, red), keys) in paths {
                 let result = (|| -> Result<(), String> {
                     let file = uploader
                         .client
@@ -1079,8 +1103,13 @@ impl WorldScene {
                     if path.starts_with("item/bossPrison/") {
                         roots.push("item/waterFly".to_owned());
                     }
-                    let bindings =
-                        uploader.scene_bindings_with_lucci(&asset, &roots, &mut missing, lucci)?;
+                    let bindings = uploader.item_bindings(
+                        &asset,
+                        &roots,
+                        &mut missing,
+                        lucci,
+                        red.then_some(&items.water_textures),
+                    )?;
                     // All course markers can be present at once. Item
                     // animations need one warm instance per distinct asset.
                     let count = keys
@@ -2120,6 +2149,22 @@ impl WorldScene {
                             )?;
                         }
                         self.hud.emit_tree(self.target, commands, floats, semantics);
+                        if frame.hud.screen_visible
+                            && !frame.hud.pause_menu_visible
+                            && !frame.hud.timing.paused
+                            && !obs.finished
+                            && self.receipt.is_none()
+                        {
+                            self.item_screens.emit_opening(
+                                renderer,
+                                &self.hud,
+                                self.target,
+                                obs.slot_count,
+                                commands,
+                                floats,
+                                semantics,
+                            )?;
+                        }
                         self.insets.emit(commands, self.size);
                         for sprite in aim.iter().flatten() {
                             sprite.append(self.target, commands, bytes);
@@ -2512,15 +2557,16 @@ impl TextureUploader<'_, '_> {
         directories: &[String],
         missing: &mut BTreeSet<String>,
     ) -> Result<Vec<f64>, String> {
-        self.scene_bindings_with_lucci(asset, directories, missing, None)
+        self.item_bindings(asset, directories, missing, None, None)
     }
 
-    fn scene_bindings_with_lucci(
+    fn item_bindings(
         &mut self,
         asset: &ResourceAsset,
         directories: &[String],
         missing: &mut BTreeSet<String>,
         lucci: Option<u16>,
+        red_textures: Option<&BTreeSet<String>>,
     ) -> Result<Vec<f64>, String> {
         let raw = asset.scene_requirements().map_err(msg)?;
         let requirements: SceneManifest = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
@@ -2571,7 +2617,17 @@ impl TextureUploader<'_, '_> {
                         .rsplit_once('/')
                         .is_some_and(|(dir, _)| dir.eq_ignore_ascii_case(TRACK_EVENT_TEXTURE_ROOT));
                 let candidates = scene_texture_candidates(&name, directories, allow_explicit);
-                let slot = self.first(&candidates, sampler)?.map(|(slot, _)| slot);
+                let slot = if red_textures.is_some_and(|set| set.contains(&name)) {
+                    if let Some((path, bytes)) = self.client.find_first(&candidates)? {
+                        let (size, mut rgba) = decode_image(&path, &bytes)?;
+                        repaint_water(&mut rgba);
+                        Some(self.upload_rgba(size, &rgba, sampler)?)
+                    } else {
+                        None
+                    }
+                } else {
+                    self.first(&candidates, sampler)?.map(|(slot, _)| slot)
+                };
                 if slot.is_none() {
                     missing.insert(name);
                 }

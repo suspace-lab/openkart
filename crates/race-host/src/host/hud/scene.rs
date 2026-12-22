@@ -769,6 +769,15 @@ pub(crate) fn panel_view(
     path: &str,
     dir: &str,
 ) -> Result<u32, String> {
+    timed_panel_view(renderer, client, session, path, dir).map(|(view, _)| view)
+}
+pub(super) fn timed_panel_view(
+    renderer: &mut BevyRenderer,
+    client: &mut Client<'_>,
+    session: u32,
+    path: &str,
+    dir: &str,
+) -> Result<(u32, f64), String> {
     let pack = client.resource_version()?.to_owned();
     let (path, asset) = load_scene(client, &pack, "dashboard panel", &[path])?;
     let manifest = scene_manifest(&asset)?;
@@ -781,6 +790,7 @@ pub(crate) fn panel_view(
         &manifest,
         &[dir.to_owned()],
     )
+    .map(|view| (view, manifest.duration))
 }
 
 /// Authored HUD geometry with a borrowed world target in its texture-less

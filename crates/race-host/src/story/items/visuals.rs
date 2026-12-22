@@ -15,10 +15,13 @@ enum Attach {
     Alert,
     Lucci,
 }
+#[derive(Clone)]
 pub(super) struct Visual {
     pub(super) name: String,
     pub(super) phase: &'static str,
     attach: Attach,
+    #[cfg(any(feature = "desktop", test))]
+    repaint: Option<bool>,
 }
 
 pub(super) fn phase(name: &str, state: &str) -> Option<&'static str> {
@@ -121,6 +124,8 @@ impl ItemMedia {
                 name: name.into(),
                 phase,
                 attach,
+                #[cfg(any(feature = "desktop", test))]
+                repaint: None,
             },
         );
         self.models.insert(key, path);
@@ -164,6 +169,18 @@ impl RaceItems {
                     self.motion
                         .0
                         .insert(name.clone(), motion::Reactions::load(c, r, *profile, t));
+                }
+                #[cfg(feature = "desktop")]
+                if self.purpose == Purpose::Display
+                    && self.media.teams
+                    && c.is_p3563()
+                    && name == "waterBomb"
+                {
+                    self.media.water_textures.extend(
+                        rows(t, "repaint")
+                            .filter(|row| attr(row, "color").is_none())
+                            .filter_map(|row| attr(row, "texture").map(str::to_owned)),
+                    );
                 }
                 let mut seen = BTreeMap::new();
                 for row in rows(t, "state") {
@@ -266,6 +283,10 @@ impl RaceItems {
                     }
                 }
             }
+            #[cfg(feature = "desktop")]
+            if name == "waterBomb" && !self.media.water_textures.is_empty() {
+                self.media.add_water_variants();
+            }
             d.use_ms = d.life("use");
             d.affect_ms = d.life("hit");
             d.small_ms = d.duration.get("small").copied();
@@ -277,6 +298,42 @@ impl RaceItems {
     }
 }
 impl ItemMedia {
+    #[cfg(feature = "desktop")]
+    fn add_water_variants(&mut self) {
+        // The thrown balloon and the deployed dome follow the caster.
+        // A trapped driver's attachment has separate ownership rules.
+        for key in ["waterBomb", "waterBomb-set"] {
+            let Some(visual) = self.visuals.get_mut(key) else {
+                continue;
+            };
+            visual.repaint = Some(false);
+            let mut red = visual.clone();
+            red.repaint = Some(true);
+            let variant = format!("{key}:red");
+            self.models
+                .insert(variant.clone(), self.models[key].clone());
+            self.visuals.insert(variant, red);
+        }
+    }
+    #[cfg(feature = "desktop")]
+    pub(crate) fn red_water(&self, key: &str) -> bool {
+        self.visuals
+            .get(key)
+            .is_some_and(|v| v.repaint == Some(true))
+    }
+    #[cfg(feature = "desktop")]
+    pub(crate) fn set_water_teams(&mut self, teams: Option<&[u8]>) {
+        self.repaint_owners = 0;
+        if let Some(ids) = teams.filter(|ids| {
+            ids.contains(&1) && ids.contains(&2) && ids.iter().all(|id| matches!(id, 1 | 2))
+        }) {
+            for (i, &id) in ids.iter().enumerate().take(8) {
+                if id == 1 {
+                    self.repaint_owners |= 1 << i;
+                }
+            }
+        }
+    }
     #[cfg(feature = "desktop")]
     pub(crate) fn take_released(&mut self, slot: usize) -> usize {
         std::mem::take(&mut self.released[slot])
@@ -333,6 +390,7 @@ impl ItemMedia {
             .filter(|row| {
                 row.item.name() == v.name
                     && row.phase == v.phase
+                    && v.repaint.is_none_or(|red|red==(self.repaint_owners & (1<<row.owner)!=0))
                     && row.at <= now
                     && row.until > now
                     // The one-second coin animation belongs to this cast's
@@ -448,4 +506,64 @@ fn magnet_beam_keeps_authored_length_when_target_moves_away() {
         assert_eq!(&beam[..3], &[0., 1., 0.]);
         assert!((beam[4] + 0.6).abs() < 1e-6 && (beam[6] + 0.8).abs() < 1e-6);
     }
+}
+
+#[cfg(feature = "desktop")]
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn water_repaint_follows_caster_across_overlapping_throws() -> Result<(), String> {
+    let dir = std::path::PathBuf::from(std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap());
+    let mut c = Client::open_with_region(&dir, Region::Cn)?;
+    for teams in [false, true] {
+        let mut m = RaceItems::field_for_kart(
+            &mut c,
+            "desert_I01",
+            1555,
+            2,
+            &[[0.; 3]],
+            teams,
+            Purpose::Display,
+        )?
+        .media;
+        assert_eq!(m.models.contains_key("waterBomb:red"), teams);
+        assert!(!m.models.contains_key("waterBomb-hit:red"));
+        if !teams {
+            continue;
+        }
+        assert_eq!(m.water_textures.len(), 10);
+        assert!(m.water_textures.contains("w-boom"));
+        for (key, phase) in [("waterBomb", "use"), ("waterBomb-set", "set")] {
+            m.view.active = (0..2)
+                .map(|owner| game::Visible {
+                    cast: 10 + owner as u64,
+                    owner,
+                    target: 1 - owner,
+                    item: Item::WaterBomb,
+                    phase: phase.into(),
+                    at: 100 + owner as u32,
+                    until: 1100,
+                    flight: None,
+                    ground: None,
+                    from: [0.; 3],
+                })
+                .collect();
+            let red = format!("{key}:red");
+            for (ids, first) in [([1, 2], 100), ([2, 1], 101)] {
+                m.set_water_teams(Some(&ids));
+                for focus in [0, 1] {
+                    m.focus = focus;
+                    assert_eq!(m.placement(&red, 0, 200).unwrap().1, Some(first));
+                    assert_eq!(m.placement(key, 0, 200).unwrap().1, Some(201 - first));
+                    assert!(m.placement(&red, 1, 200).is_none());
+                    assert!(m.placement(key, 1, 200).is_none());
+                }
+            }
+            for ids in [None, Some(&[1, 2, 3][..]), Some(&[1, 3][..])] {
+                m.set_water_teams(ids);
+                assert!(m.placement(&red, 0, 200).is_none());
+                assert!(m.placement(key, 1, 200).is_some());
+            }
+        }
+    }
+    Ok(())
 }

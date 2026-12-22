@@ -197,7 +197,25 @@ impl Panels {
         let Some(plan) = self.draws.get(&segment) else {
             return;
         };
-        let panel = &self.views[&plan.node];
+        Self::emit_panel(
+            self.views[&plan.node].view,
+            plan,
+            target,
+            layout,
+            commands,
+            floats,
+            semantics,
+        );
+    }
+    pub(super) fn emit_panel(
+        view: u32,
+        plan: &DashboardPanelDraw,
+        target: u32,
+        layout: &DisplayLayout,
+        commands: &mut Vec<u32>,
+        floats: &mut Vec<f32>,
+        semantics: &mut Vec<u8>,
+    ) {
         let [width, height] = layout.physical;
         let bottom_up = |[x, y, w, h]: [f64; 4]| {
             [
@@ -218,7 +236,7 @@ impl Panels {
         draw[..7].copy_from_slice(&[
             11,
             target,
-            panel.view,
+            view,
             left as u32,
             bottom as u32,
             w as u32,

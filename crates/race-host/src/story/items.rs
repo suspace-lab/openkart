@@ -212,6 +212,12 @@ pub(crate) struct ItemMedia {
     cloud_alpha: Option<f32>,
     #[cfg(feature = "desktop")]
     pub animal_icon: Option<u16>,
+    #[cfg(feature = "desktop")]
+    pub opening_slot: bool,
+    #[cfg(any(feature = "desktop", test))]
+    repaint_owners: u8,
+    #[cfg(feature = "desktop")]
+    pub water_textures: BTreeSet<String>,
     pub teams: bool,
     balloon_state: [Option<u32>; 8],
     released: [usize; 8],
@@ -503,6 +509,23 @@ impl RaceItems {
         let defs = BTreeMap::new();
         let mut models = BTreeMap::new();
         let mut sounds = BTreeMap::new();
+        #[cfg(feature = "desktop")]
+        let opening_slot = purpose == Purpose::Display
+            && karts
+                .first()
+                .and_then(|id| bonuses.get(id))
+                .is_some_and(|b| !b.opening.is_empty());
+        #[cfg(feature = "desktop")]
+        if opening_slot {
+            // The middle of the numbered cue name is localized.
+            let mut clips = c
+                .entries_with_prefix("sound_/fx/charger")?
+                .into_iter()
+                .filter(|p| p.starts_with("sound_/fx/charger/05_") && p.ends_with("_Large.ogg"));
+            if let (Some(path), None) = (clips.next(), clips.next()) {
+                sounds.insert("opening-slot".into(), path);
+            }
+        }
         let cube = table(c, "itemCube")?;
         let stay = rows(&cube, "state")
             .find(|x| attr(x, "name") == Some("Stay"))
@@ -592,6 +615,8 @@ impl RaceItems {
                 cubes: vec![],
             },
             media: ItemMedia {
+                #[cfg(feature = "desktop")]
+                opening_slot,
                 teams,
                 models,
                 sounds,

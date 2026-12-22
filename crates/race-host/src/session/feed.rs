@@ -193,6 +193,8 @@ impl Subscription {
                 f.slot_count = u32::from(view.capacity[i].max(1));
                 (f.slots, f.slot_disabled) = view.slots[i];
             }
+            // A rebuilt media bank can outlive the first admitted baseline.
+            bank.set_water_teams(manifest.roster.teams());
             bank.spectator = self.slot.is_none();
             bank.accept_view(view, now);
         }

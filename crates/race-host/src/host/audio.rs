@@ -3087,7 +3087,23 @@ mod tests {
     fn pack_item_cues_survive_preload_and_produce_audio_without_a_device() -> Result<(), String> {
         let path = std::env::var("OPENKART_P3563_DATA").map_err(|e| e.to_string())?;
         let mut client = Client::open(std::path::Path::new(&path))?;
-        let items = crate::story::items::RaceItems::all_item_cues(&mut client)?.media;
+        use crate::story::items::{Purpose, RaceItems};
+        let mut items = RaceItems::all_item_cues(&mut client)?.media;
+        let room = RaceItems::field_for_kart(
+            &mut client,
+            "desert_I01",
+            1555,
+            2,
+            &[[0.; 3]],
+            true,
+            Purpose::Display,
+        )?;
+        assert!(room.media.opening_slot);
+        assert!(!items.opening_slot);
+        items.sounds.insert(
+            "opening-slot".into(),
+            room.media.sounds["opening-slot"].clone(),
+        );
         let bytes = client
             .find(&items.sounds["magnet"])?
             .ok_or("missing magnet sample")?;
@@ -3157,7 +3173,8 @@ mod tests {
             // Isolate the mix so a previous voice cannot mask an empty cue.
             let (mixer, samples) = test_output();
             engine.output.as_mut().unwrap().mixer = mixer;
-            engine.play_map_item_cues(2, &[(u32::MAX, index as u32)]);
+            let phase = if cue == "opening-slot" { 1 } else { 2 };
+            engine.play_map_item_cues(phase, &[(u32::MAX, index as u32)]);
             let output = engine.output.as_mut().unwrap();
             if cue == "magnet" {
                 assert!(output.one_shots.is_empty());
