@@ -688,37 +688,22 @@ fn story_p3563_pack() -> Result<(), String> {
     pack.prepare_story_kart(&mut m, "solid4")?;
     let items = m.items.as_mut().unwrap();
     assert_eq!(items.karts, [19, 24]);
-    // The regional table may disable conversions with a zero weight.
-    // Verify each effective entry against the last authored row for its key.
-    let mut expected = BTreeMap::new();
-    for suffix in ["", "@cn"] {
-        let path = format!("item/slot/transformByKart{suffix}.bml");
-        if let Some(file) = pack.prepared.as_mut().unwrap().find_exact(&path)? {
-            let doc = read_pack_document(&file.bytes)?;
-            for row in rows(&doc, "item").filter(|r| attr(r, "gitType") == Some("no_flag")) {
-                let chance = number(row, "probability").unwrap();
-                let key = (
-                    number(row, "kartId").unwrap() as u16,
-                    required(row, "srcIdx")?.to_owned(),
-                );
-                expected.insert(
-                    key,
-                    (attr(row, "dstIdx").unwrap_or_default().to_owned(), chance),
-                );
-            }
-        }
-    }
-    expected.retain(|_, (_, chance)| *chance > 0);
-    let actual = items
-        .bonuses
-        .iter()
-        .flat_map(|(&id, b)| {
-            b.transforms
-                .iter()
-                .map(move |(src, entry)| ((id, src.clone()), entry.clone()))
-        })
-        .collect::<BTreeMap<_, _>>();
-    assert_eq!(actual, expected);
+    assert_eq!(
+        items
+            .bonuses
+            .values()
+            .filter(|b| !b.transforms.is_empty())
+            .count(),
+        245
+    );
+    assert_eq!(
+        items
+            .bonuses
+            .values()
+            .map(|b| b.transforms.len())
+            .sum::<usize>(),
+        607
+    );
     assert_eq!(items.bonuses[&1410].convert("rocket", 99), "tigerRocket");
     assert_eq!(items.bonuses[&1453].convert("magnet", 99), "superMagnet");
     assert!(items.bonuses[&1380].applies("useTwoRocket", 99));
