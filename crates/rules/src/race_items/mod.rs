@@ -147,6 +147,8 @@ pub struct Cast {
     pub start: u32,
     pub from: Point,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub owner_trigger_at: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub mine_up: Option<Point>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mine_launch: Option<Box<MineMotion>>,
@@ -644,18 +646,10 @@ impl<F: FnMut(usize, f64) -> Result<Point, &'static str>> ItemCourse for Routes<
     fn traps(
         &mut self,
         _: usize,
-        car: &Racer,
-        item: Item,
+        _: &Racer,
+        _: Item,
     ) -> Result<Option<Vec<TrapSite>>, &'static str> {
-        if matches!(item, Item::Banana | Item::BigBanana) {
-            return Ok(None);
-        }
-        Ok(Some(vec![TrapSite {
-            point: rear(car),
-            normal: std::array::from_fn(|a| car.anchor[8 + a]),
-            launch: None,
-            fixed: None,
-        }]))
+        Ok(None)
     }
 }
 
@@ -1064,9 +1058,17 @@ impl ItemState {
                     from,
                     cloud: item.cloud().then(|| Box::new(Cloud::new(car))),
                     banana_pose: site.and_then(|s| s.fixed).map(Box::new),
-                    mine_up: site
-                        .filter(|s| item.placed_mine() || s.fixed.is_some())
-                        .map(|s| s.normal),
+                    // Only room sites can be triggered by their owner. Count
+                    // the large banana's grace from the authored Set boundary.
+                    owner_trigger_at: site
+                        .map(|_| impact + if item == Item::BigBanana { 1000 } else { 0 }),
+                    mine_up: match site {
+                        Some(s) if item.placed_mine() || s.fixed.is_some() => Some(s.normal),
+                        None if item.placed_mine() => {
+                            Some(std::array::from_fn(|a| car.anchor[8 + a]))
+                        }
+                        _ => None,
+                    },
                     mine_launch: site
                         .and_then(|s| s.launch)
                         .map(|launch| Box::new(MineMotion::new(launch, &car.anchor, id))),
@@ -1268,10 +1270,11 @@ impl ItemState {
         if c.phase == "set"
             && item == Item::WaterMine
             && now < c.end
-            && field
-                .iter()
-                .enumerate()
-                .any(|(k, p)| k != i && p.active && diff(p.pos, c.from) <= d.radius * d.radius)
+            && field.iter().enumerate().any(|(k, p)| {
+                (k != i || c.owner_trigger_at.is_some_and(|at| now >= at))
+                    && p.active
+                    && diff(p.pos, c.from) <= d.radius * d.radius
+            })
         {
             self.phase(c, "explode", d.life("explode"));
         }
@@ -1352,13 +1355,8 @@ impl ItemState {
         } else {
             d.radius
         };
-        // Only the large room banana gives its owner a grace period.
-        // Measure from the authored Set boundary even on a sparse update.
-        let protect_owner = item.ground()
-            && c.phase == "set"
-            && (!matches!(item, Item::Banana | Item::BigBanana)
-                || c.mine_up.is_none()
-                || (item == Item::BigBanana && self.now.saturating_sub(c.start + d.use_ms) < 1000));
+        let protect_owner =
+            item.ground() && c.phase == "set" && c.owner_trigger_at.is_none_or(|at| self.now < at);
         for (k, p) in field.iter().enumerate() {
             if !p.active
                 || (protect_owner && k == c.owner)

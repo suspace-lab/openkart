@@ -572,27 +572,44 @@ fn room_ground_trap_release() -> Result<(), String> {
                 assert!(state.cars[owner].slot.is_none());
                 assert!(state.casts.is_empty() && state.events.is_empty());
                 w.restore(&saved)?;
-
-                // Re-enter the trap as its owner at the first eligible step.
-                let first = if item == Item::Banana { 332 } else { 394 };
-                for t in 300..=first {
-                    if t >= 332 {
-                        let position = w.items().unwrap().casts[0].from;
-                        w.grid.contact_fixture(owner, position, [0.; 3])?;
-                    }
-                    w.advance(&[drive(t)])?;
-                    let s = w.items().unwrap();
+            }
+            // Put the owner back on the first site before arming and on
+            // each protected step. Other sites in the spread must survive.
+            let first = if item == Item::BigBanana { 394 } else { 332 };
+            for t in 300..=first {
+                if t >= 331 {
+                    let position = w.items().unwrap().casts[0].from;
+                    w.grid.contact_fixture(owner, position, [0.; 3])?;
+                }
+                w.advance(&[drive(t)])?;
+                let s = w.items().unwrap();
+                let contacts = s
+                    .events
+                    .iter()
+                    .filter(|e| {
+                        e.owner as usize == owner
+                            && e.target as usize == owner
+                            && matches!(e.outcome, Outcome::Hit | Outcome::Blocked)
+                    })
+                    .count();
+                assert_eq!(
+                    contacts,
+                    usize::from(t == first),
+                    "{kart} {teams} {t} {:?}",
+                    s.events
+                );
+                if t == first {
                     assert_eq!(
-                        s.events
+                        s.presentation()
+                            .active
                             .iter()
-                            .any(|e| e.target as usize == owner && e.outcome == Outcome::Hit),
-                        t == first,
-                        "{kart} {t} {:?}",
-                        s.events
+                            .filter(|a| a.phase == "set")
+                            .count(),
+                        offsets.len() - 1
                     );
                 }
-                w.restore(&saved)?;
             }
+            w.restore(&saved)?;
             let mut history = vec![];
             for replay in [false, true] {
                 if replay {

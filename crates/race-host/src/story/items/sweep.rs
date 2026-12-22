@@ -696,6 +696,11 @@ fn scenario_traps_keep_a_single_rear_site() -> Result<(), String> {
         assert_eq!(game.casts.len(), 1);
         assert_eq!(game.casts[0].from, [0., 0., -2.]);
         assert!(game.casts[0].mine_launch.is_none());
+        // Scenario traps retain their owner exclusion even after arming.
+        cars[1] = racer(1, -2.);
+        let actions = game.tick(&test_rules(item), &cars, 3008, 188, 0, fixed_destination)?;
+        assert!(actions.is_empty(), "{item:?}");
+        assert_eq!(game.casts[0].phase, "set", "{item:?}");
     }
     Ok(())
 }

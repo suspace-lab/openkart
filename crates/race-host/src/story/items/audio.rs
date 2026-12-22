@@ -290,6 +290,7 @@ mod tests {
             launched: true,
             contacts: 0,
             impact_anchor: None,
+            owner_trigger_at: None,
             mine_up: None,
             mine_launch: None,
             banana_pose: None,
