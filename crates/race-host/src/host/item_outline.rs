@@ -1,8 +1,28 @@
 //! World-space item highlights. Rebuild from the accepted snapshot, including
 //! all remote racers. Neither the camera nor the local display clock owns a cast.
 use openkart_race_engine::{BevyRenderer, RuntimeError};
-use openkart_rules::item_presentation::projectile::devil_color;
+use openkart_rules::item_presentation::projectile::{devil_color, infected_post_color};
 use openkart_rules::race_items::{Item, ItemView};
+
+fn pulse(item: Item, phase: &str, now: u32, at: u32) -> Option<u32> {
+    let rgb = match (item, phase) {
+        (Item::LockdownRocket, "countdown" | "sub") => 0xffffff,
+        (Item::InfectedBomb | Item::TimeInfectedBomb, "post") => {
+            return Some(infected_post_color(now.into(), at.into(), false))
+        }
+        (
+            Item::TigerRocket
+            | Item::DeliveryRocket
+            | Item::PantherRocket
+            | Item::LionMaskRocket
+            | Item::DinoClawRocket,
+            "hit" | "small",
+        ) => 0xfffa20,
+        (item, "hit") => return devil(item.name(), now, at),
+        _ => return None,
+    };
+    Some((devil_color(now.into(), at.into()) & 0xff00_0000) | rgb)
+}
 
 fn devil(name: &str, now: u32, at: u32) -> Option<u32> {
     let rgb = match name {
@@ -48,8 +68,8 @@ fn color(view: &ItemView, slot: usize) -> Option<u32> {
                 return None;
             }
             let center = match (row.item, row.phase.as_str()) {
-                (item, "hit") if row.target == slot => devil(item.name(), view.now, row.at)?,
                 (Item::TimeBomb, "use") if row.owner == slot => bomb(view.now.wrapping_sub(row.at)),
+                (item, phase) if row.target == slot => pulse(item, phase, view.now, row.at)?,
                 _ => return None,
             };
             Some(((row.at, row.cast), center))
@@ -62,9 +82,22 @@ fn color(view: &ItemView, slot: usize) -> Option<u32> {
 pub(super) struct Outlines {
     pending: Vec<(u32, u32)>,
     applied: Vec<u32>,
+    keys: Vec<(u32, u32)>,
+    applied_keys: Vec<u32>,
 }
 
 impl Outlines {
+    pub(super) fn begin_placements(&mut self) {
+        self.keys.clear();
+    }
+    pub(super) fn placement(&mut self, scene: u32, key: &str, now: u32, start: Option<u32>) {
+        if matches!(key, "infectedBomb-post" | "timeInfectedBomb-post") {
+            if let Some(at) = start {
+                self.keys
+                    .push((scene, infected_post_color(now.into(), at.into(), false)));
+            }
+        }
+    }
     pub(super) fn stage(
         &mut self,
         view: &ItemView,
@@ -114,6 +147,19 @@ impl Outlines {
         view: u32,
         clear: bool,
     ) -> Result<(), RuntimeError> {
+        if clear {
+            self.keys.clear();
+        }
+        for &scene in &self.applied_keys {
+            if !self.keys.iter().any(|&(id, _)| id == scene) {
+                renderer.map_item_outline(view, scene, "Box02_Geom", None)?;
+            }
+        }
+        self.applied_keys.clear();
+        for &(scene, center) in &self.keys {
+            renderer.map_item_outline(view, scene, "Box02_Geom", Some(center))?;
+            self.applied_keys.push(scene);
+        }
         self.publish(clear, |actor, center| {
             renderer.map_driver_outline(view, actor, center)
         })
@@ -264,5 +310,69 @@ mod tests {
         let purple = Some(0x54aa00aa);
         assert_eq!(writes, [(9, purple), (9, None), (5, purple), (5, None)]);
         assert!(outlines.pending.is_empty() && outlines.applied.is_empty());
+    }
+
+    #[test]
+    fn phase_switches_are_receiver_scoped() {
+        for phase in [
+            "use",
+            "set",
+            "hit",
+            "empIgnore",
+            "empShield",
+            "guard",
+            "small",
+        ] {
+            assert_eq!(pulse(Item::LockdownRocket, phase, 513, 0), None);
+        }
+        for phase in ["countdown", "sub"] {
+            assert_eq!(pulse(Item::LockdownRocket, phase, 513, 0), Some(0xffffffff));
+        }
+        for item in [Item::InfectedBomb, Item::TimeInfectedBomb] {
+            assert_eq!(pulse(item, "hit", 1000, 1000), None);
+            assert_eq!(pulse(item, "post", 1000, 1000), Some(0x540add0a));
+            assert_eq!(pulse(item, "post", 1513, 1000), Some(0xff0add0a));
+        }
+        for item in [
+            Item::TigerRocket,
+            Item::DeliveryRocket,
+            Item::PantherRocket,
+            Item::LionMaskRocket,
+            Item::DinoClawRocket,
+        ] {
+            assert_eq!(pulse(item, "use", 513, 0), None);
+            for phase in ["hit", "small"] {
+                assert_eq!(pulse(item, phase, 513, 0), Some(0xfffffa20));
+                assert_eq!(pulse(item, phase, 1024, 0), Some(0x54fffa20));
+            }
+        }
+    }
+
+    #[test]
+    fn overlapping_receivers_resume_then_release() {
+        let mut view = ItemView {
+            active: vec![
+                row(Item::InfectedBomb, "post", 0, 5000),
+                row(Item::LockdownRocket, "countdown", 1000, 1500),
+                row(Item::LockdownRocket, "empShield", 1500, 2500),
+            ],
+            ..Default::default()
+        };
+        for (now, want) in [
+            (999, Some(0x0add0a)),
+            (1000, Some(0xffffff)),
+            (1500, Some(0x0add0a)),
+            (5000, None),
+        ] {
+            view.now = now;
+            assert_eq!(color(&view, 1).map(|x| x & 0xffffff), want);
+            assert!(color(&view, 2).is_none());
+        }
+        let mut outlines = Outlines::default();
+        outlines.placement(11, "infectedBomb-post", 513, Some(0));
+        outlines.placement(12, "timeInfectedBomb-post", 513, Some(513));
+        assert_eq!(outlines.keys, [(11, 0xff0add0a), (12, 0x540add0a)]);
+        outlines.begin_placements();
+        assert!(outlines.keys.is_empty());
     }
 }

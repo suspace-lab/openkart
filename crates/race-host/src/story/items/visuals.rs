@@ -321,6 +321,7 @@ impl ItemMedia {
             Attach::Target | Attach::Screen | Attach::Alert => target(),
             Attach::Owner => self.poses[row.owner],
             Attach::Projectile => row.flight.unwrap_or(self.poses[row.owner]),
+            Attach::Ground if row.item.cloud() => row.ground.unwrap_or_else(|| matrix(row.from)),
             Attach::Ground => matrix(row.from),
             Attach::Beam => magnet_pose(self.poses[row.owner], target()),
         };

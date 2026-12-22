@@ -626,6 +626,23 @@ impl Binding {
     ) -> R<crate::presentation_state::NodePresentation> {
         Ok(context.state(&self.owner)?.bank.presentation.resolve(node))
     }
+    /// Item scenes are pooled independently of their recipient actor.
+    /// Keep the temporary selector above the authored presentation state.
+    pub(crate) fn item_outline(
+        &self,
+        context: &mut BankContext<'_, '_, '_>,
+        name: &str,
+        center: Option<u32>,
+    ) -> R<()> {
+        let Some(node) = self.named_node(context, name)? else {
+            return Ok(());
+        };
+        let mut state = context.state(&self.owner)?;
+        let presentation = &mut state.bank.presentation;
+        presentation.bind_driver(&[(node, true)]);
+        presentation.driver_outline(center);
+        Ok(())
+    }
     pub(crate) fn named_node(
         &self,
         context: &mut BankContext<'_, '_, '_>,

@@ -3,9 +3,13 @@
 use crate::item_presentation::{identity_mat4, place_world_matrix, FlightKind, ItemFlightState};
 use serde::Serialize;
 use std::collections::BTreeMap;
+mod cloud;
+pub use cloud::Cloud;
 mod devil;
 mod draw;
 mod icons;
+mod talisman;
+pub use talisman::Talisman;
 pub mod validation;
 mod view;
 pub use draw::Draws;
@@ -115,6 +119,8 @@ pub struct Cast {
     pub from: Point,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mine_up: Option<Point>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cloud: Option<Box<Cloud>>,
     pub target: usize,
     pub impact: u32,
     pub end: u32,
@@ -180,8 +186,8 @@ pub fn impact(name: &str) -> Impact {
     };
     match item {
         Shield | Magnet | Angel | Booster | GoldShield | ProtectShield | SuperShield
-        | AnimalBooster | Oil | DarkCloud | Cloud2 | DarkCloud2 | TigerGhost | Scanning
-        | SlotLock => Impact::Other,
+        | AnimalBooster | Oil | DarkCloud | Cloud2 | DarkCloud2 | RainbowCloud2 | TigerGhost
+        | Scanning | SlotLock => Impact::Other,
         Emp => Impact::ClearUfo,
         ForceZone => Impact::Push,
         Devil | NewDevil => Impact::Reverse(item == NewDevil),
@@ -255,6 +261,7 @@ items! {
     ForceZone=>"forceZone",
     Cloud2=>"cloud2",
     DarkCloud2=>"darkCloud2",
+    RainbowCloud2=>"rainbowCloud2",
     TigerGhost=>"tigerGhost",
     Devil=>"devil",
     NewDevil=>"newDevil",
@@ -309,7 +316,10 @@ impl Item {
         matches!(self, Self::Barricade | Self::AbyssBarricade)
     }
     pub fn cloud(self) -> bool {
-        matches!(self, Self::Cloud2 | Self::DarkCloud2 | Self::DarkCloud)
+        matches!(
+            self,
+            Self::Cloud2 | Self::DarkCloud2 | Self::RainbowCloud2 | Self::DarkCloud
+        )
     }
     fn mine(self) -> bool {
         self == Self::Mine || self.name().ends_with("Mine")
@@ -397,6 +407,10 @@ pub struct Inventory {
     pub hit_until: u64,
     immune_until: u64,
     locked_until: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    talisman: Option<Talisman>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    talisman_until: Option<u64>,
     pub scan_until: u64,
     invisible_until: u64,
     emp_until: u64,
@@ -429,13 +443,15 @@ impl Inventory {
             .flatten()
             .map(Item::name)
     }
+    fn locked(&self, step: u64) -> bool {
+        self.locked_until > step
+            || self.talisman_until.is_some_and(|t| t > step)
+            || self.hit_until > step
+    }
     fn hud(&self, step: u64) -> ([f64; 3], [bool; 3]) {
         let slots = [self.slot, self.reserve[0], self.reserve[1]]
             .map(|s| s.map_or(-1., |i| slot_icon(i.name())));
-        (
-            slots,
-            slots.map(|s| s >= 0. && (self.locked_until > step || self.hit_until > step)),
-        )
+        (slots, slots.map(|s| s >= 0. && self.locked(step)))
     }
 }
 
@@ -679,7 +695,9 @@ impl ItemState {
         self.now = now;
         self.step = step;
         self.events.clear();
-        self.history.events.retain(|cue| cue.recent(now));
+        self.history.events.retain(|cue| {
+            cue.recent(now) && (cue.phase != "cloudScreen" || field[cue.target].active)
+        });
         let mut actions = Vec::new();
         let mut picked = [false; 8];
         for (i, c) in self.cars.iter_mut().enumerate() {
@@ -688,6 +706,9 @@ impl ItemState {
                 let allied = i == j || (p.team.is_some() && p.team == field[i].team);
                 mask | (u8::from(allied) << j)
             });
+            if c.talisman_until.is_some_and(|until| until <= step) {
+                c.talisman_until = None;
+            }
             if c.hit_until <= step || !field[i].active {
                 c.hit_until = 0;
             }
@@ -727,11 +748,7 @@ impl ItemState {
                 continue;
             };
             let previous = std::mem::take(&mut self.cars[i].aim);
-            if !car.active
-                || car.cancel
-                || self.cars[i].locked_until > step
-                || self.cars[i].hit_until > step
-            {
+            if !car.active || car.cancel || self.cars[i].locked(step) {
                 continue;
             }
             if previous == Aim::Idle && (!car.pressed || picked[i]) {
@@ -863,6 +880,7 @@ impl ItemState {
                     owner: i,
                     target: k,
                     from,
+                    cloud: item.cloud_profile().map(|_| Box::new(Cloud::new(car))),
                     mine_up: (item == Item::Mine)
                         .then(|| std::array::from_fn(|a| car.anchor[8 + a])),
                     start,
@@ -1018,6 +1036,9 @@ impl ItemState {
                 return;
             }
         }
+        if item == Item::Talisman && c.phase == "hit" {
+            self.advance_talisman(c, d, actions);
+        }
         if c.phase == "warn" && now >= c.end {
             self.phase(c, "pre", d.life("pre"));
         }
@@ -1049,6 +1070,22 @@ impl ItemState {
                 .any(|(k, p)| k != i && p.active && diff(p.pos, c.from) <= d.radius * d.radius)
         {
             self.phase(c, "explode", d.life("explode"));
+        }
+        if c.phase == "set" && now < c.end {
+            if let Some(cloud) = &mut c.cloud {
+                for (slot, car) in field.iter().enumerate() {
+                    if cloud.crosses(slot, car, c.from)
+                        && !self.history.events.iter().any(|cue| {
+                            cue.item == item
+                                && cue.target == slot
+                                && cue.phase == "cloudScreen"
+                                && self.now.saturating_sub(cue.time) <= cloud::SCREEN_MS
+                        })
+                    {
+                        self.signal_at(item, "cloudScreen", i, slot, now, Some(c.id));
+                    }
+                }
+            }
         }
         let armed = match c.phase {
             "set" => {
@@ -1296,16 +1333,20 @@ impl ItemState {
             _ => d.affect_ms,
         };
         self.phase(c, phase, life);
-        if matches!(
+        if item == Item::Talisman {
+            self.cars[j].talisman = Some(Talisman::new(c.id, self.rng));
+            self.cars[j].talisman_until = Some(self.step + steps(life) + steps(d.life("post")));
+        } else if matches!(
             item,
-            Item::Talisman
-                | Item::InfectedWaterFly
+            Item::InfectedWaterFly
                 | Item::InfectedBomb
                 | Item::PumpkinBomb
                 | Item::SlotLock
                 | Item::TimeInfectedBomb
         ) {
-            self.cars[j].locked_until = self.step + steps(life + d.life("post"));
+            self.cars[j].locked_until = self.cars[j]
+                .locked_until
+                .max(self.step + steps(life + d.life("post")));
         }
         if matches!(phase_impact(&c.name, phase), Impact::Stun | Impact::Spin) && phase != "sub" {
             self.cars[j].hit_until = self.step + steps(life);

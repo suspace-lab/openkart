@@ -159,6 +159,7 @@ impl Subscription {
                 f.slot_count = u32::from(view.capacity[i].max(1));
                 (f.slots, f.slot_disabled) = view.slots[i];
             }
+            bank.spectator = self.slot.is_none();
             bank.accept_view(view, now);
         }
         // Keep the camera actor first only at the presentation boundary.

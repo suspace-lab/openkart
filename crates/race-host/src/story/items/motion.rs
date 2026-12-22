@@ -121,6 +121,9 @@ impl Reactions {
             return ItemReaction::Observe;
         }
         let until = at.saturating_add(life_ms);
+        if name == "talisman" && phase == "escape" {
+            return ItemReaction::EscapeTalisman { until };
+        }
         let spin = match phase_impact(name, phase) {
             Impact::Other => return ItemReaction::Observe,
             Impact::Drag => {

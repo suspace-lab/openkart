@@ -50,6 +50,7 @@ impl Definition {
             require("countdown")?;
         }
         match item {
+            Talisman => require("escape")?,
             Thunderbolt => require("warn")?,
             SirenShield => require("siren")?,
             LockdownRocket => require("sub")?,

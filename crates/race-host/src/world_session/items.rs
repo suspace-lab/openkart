@@ -68,6 +68,15 @@ pub(super) fn advance(
             c.end = c.end.min(now);
         }
     }
+    for (i, input) in batch.iter().enumerate() {
+        if !input.frame().cancel {
+            for edge in &input.frame().edges {
+                if edge.down != 0. {
+                    state.talisman_press(i, edge.action as u32, now);
+                }
+            }
+        }
+    }
     state.release_finished(now);
     let cars = frames
         .iter()

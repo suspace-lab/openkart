@@ -785,3 +785,124 @@ fn pack_balloon_and_mode_rewards() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[test]
+fn cloud_screen_is_a_local_segment_event_independent_of_set() -> Result<(), String> {
+    for (profile, item) in [Item::Cloud2, Item::DarkCloud2, Item::RainbowCloud2]
+        .into_iter()
+        .enumerate()
+    {
+        let mut rules = test_rules(item);
+        let def = rules.defs.get_mut(item.name()).unwrap();
+        def.use_ms = 666;
+        def.duration.insert("set", 10000);
+        let mut game = ItemState::new(3, 0, 42);
+        let mut cars = field();
+        cars[1].pressed = true;
+        game.cars[1].slot = Some(item);
+        game.tick(&rules, &cars, 0, 0, 0, fixed_destination)?;
+        cars[1].pressed = false;
+        cars[2].pos[0] = 20.;
+        game.tick(&rules, &cars, 672, 42, 0, fixed_destination)?;
+        let center = game.casts[0].from;
+        cars[0].pos[2] = center[2] - 1.;
+        cars[2].pos[2] = center[2] - 1.;
+        game.tick(&rules, &cars, 688, 43, 0, fixed_destination)?;
+        let view = game.presentation();
+        assert_eq!(view.cloud_screen(0), Some((profile, 688)));
+        assert_eq!(view.cloud_screen(1), None);
+        assert_eq!(view.cloud_screen(2), None);
+        assert_eq!(view.active[0].until, 10672);
+        for now in [2672, 2688] {
+            game.tick(
+                &rules,
+                &cars,
+                now,
+                u64::from(now / 16),
+                0,
+                fixed_destination,
+            )?;
+            assert_eq!(game.presentation().cloud_screen(0).is_some(), now < 2688);
+            assert_eq!(game.casts[0].phase, "set");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn talisman_releases_hit_then_slot_on_independent_clocks() -> Result<(), String> {
+    let mut rules = test_rules(Item::Talisman);
+    let def = rules.defs.get_mut("talisman").unwrap();
+    def.affect_ms = 4000;
+    def.duration.extend([("escape", 500), ("post", 500)]);
+    let mut game = ItemState::new(3, 0, 42);
+    let mut cars = field();
+    cars[1].pressed = true;
+    game.cars[1].slot = Some(Item::Talisman);
+    game.cars[2].slot = Some(Item::Shield);
+    let tick = |game: &mut ItemState, cars: &[Racer], now: u32| {
+        game.tick(&rules, cars, now, u64::from(now / 16), 0, fixed_destination)
+    };
+    tick(&mut game, &cars, 0)?;
+    cars[1].pressed = false;
+    tick(&mut game, &cars, 1504)?;
+    let mut timeout = game.clone();
+    let keys = game.presentation().talismans[2].unwrap().keys;
+    for (i, key) in keys.into_iter().enumerate() {
+        let now = 1520 + i as u32 * 128;
+        game.talisman_press(2, key.into(), now);
+        tick(&mut game, &cars, now)?;
+    }
+    tick(&mut game, &cars, 2128)?;
+    assert_eq!(game.casts[0].phase, "hit");
+    assert!(matches!(
+        tick(&mut game, &cars, 2144)?.as_slice(),
+        [Action::Impact(0)]
+    ));
+    assert_eq!(game.presentation().talismans[2], None);
+    assert_eq!((game.casts[0].phase, game.casts[0].end), ("escape", 2644));
+    tick(&mut game, &cars, 2656)?;
+    assert_eq!((game.casts[0].phase, game.casts[0].end), ("post", 3156));
+    assert!(game.presentation().slots[2].1[0]);
+    tick(&mut game, &cars, 3168)?;
+    assert!(game.casts.is_empty() && !game.presentation().slots[2].1[0]);
+    tick(&mut timeout, &cars, 5504)?;
+    assert_eq!(timeout.casts[0].phase, "post");
+    assert!(timeout.presentation().slots[2].1[0]);
+    tick(&mut timeout, &cars, 6016)?;
+    assert!(timeout.casts.is_empty() && !timeout.presentation().slots[2].1[0]);
+    Ok(())
+}
+
+#[test]
+fn lockdown_late_shield_stops_primary_without_suppressing_secondary() -> Result<(), String> {
+    let rules = test_rules(Item::LockdownRocket);
+    let mut cars = field();
+    let mut game = ItemState::new(3, 0, 42);
+    game.cars[1].slot = Some(Item::LockdownRocket);
+    cars[1].pressed = true;
+    game.tick(&rules, &cars, 0, 0, 0, fixed_destination)?;
+    cars[1].pressed = false;
+    game.tick(&rules, &cars, 1504, 94, 0, fixed_destination)?;
+    assert_eq!(
+        (game.casts[0].target, game.casts[0].phase),
+        (0, "countdown")
+    );
+    game.cars[0].shield_until = 150;
+    game.tick(&rules, &cars, 2016, 126, 0, fixed_destination)?;
+    assert_eq!(game.cars[0].shield_until, 0);
+    let view = game.presentation();
+    assert!(view
+        .active
+        .iter()
+        .any(|c| c.target == 0 && c.phase == "empShield"));
+    assert!(view
+        .active
+        .iter()
+        .any(|c| c.target == 2 && c.phase == "sub"));
+    assert!(!view
+        .active
+        .iter()
+        .any(|c| c.phase == "countdown" || c.phase == "hit"));
+    Ok(())
+}
