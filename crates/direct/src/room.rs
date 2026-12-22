@@ -55,6 +55,7 @@ const POLICY: Policy = Policy {
     hold_steps: 3,
 };
 const TICK: Duration = Duration::from_millis(16);
+const FINISH_WINDOW_STEPS: u32 = 600;
 #[derive(Serialize, Deserialize)]
 struct Invite {
     race: u64,
@@ -205,7 +206,7 @@ fn configured(p: &mut PreparedRace, count: u8, race: RaceId, rules: &Rules) -> O
             loading_steps: 7500,
             first_finish_steps: Some(12_000),
             grace_steps: 250,
-            finish_steps: 600,
+            finish_steps: FINISH_WINDOW_STEPS,
         },
     )?;
     if rules.contact {

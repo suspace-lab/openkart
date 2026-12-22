@@ -1,6 +1,17 @@
 use super::*;
 
 #[test]
+fn finish_count_follows_accepted_steps_until_the_room_deadline() {
+    assert_eq!(finish_count_second(20, 20), None);
+    assert_eq!(finish_count_second(21, 20), Some(0));
+    assert_eq!(finish_count_second(83, 20), Some(0));
+    assert_eq!(finish_count_second(84, 20), Some(1));
+    assert_eq!(finish_count_second(620, 20), Some(9));
+    assert_eq!(finish_count_second(621, 20), None);
+    assert_eq!(finish_count_second(0, u32::MAX), None);
+}
+
+#[test]
 fn shared_rider_defaults_and_recording_round_trip() -> Outcome<()> {
     for spec in ["{}", r#"{"rider":{}}"#, r#"{"rider":{"balloonId":1}}"#] {
         let rules: Rules = serde_json::from_str(spec)?;
@@ -186,6 +197,26 @@ fn presentation_keeps_only_the_latest_frame_but_never_a_predicted_result() -> Ou
     assert!(sink.baseline(&snap, 2).is_err());
     snap.frames[0] = frame;
     sink.baseline(&snap, 2)?;
+    assert_eq!(
+        sink.accepted.as_ref().unwrap().status.finish_count_second,
+        None
+    );
+    snap.world = Some(World {
+        ranked: vec![Event {
+            id: 1,
+            step: 4,
+            slot: 0,
+            gate: 0,
+            lap: 1,
+            time_ms: 80.,
+            rank: 1,
+        }],
+        teams: None,
+        scores: vec![],
+        items: None,
+        contacts: vec![],
+    });
+    sink.baseline(&snap, 2)?;
     sink.flush()?;
     let mut predicted = frame;
     predicted.position = [1., 2., 3.];
@@ -198,6 +229,7 @@ fn presentation_keeps_only_the_latest_frame_but_never_a_predicted_result() -> Ou
     sink.forecast(2, 13, &[predicted]);
     sink.flush()?;
     let shown = client.poll()?.unwrap();
+    assert_eq!(shown.status.finish_count_second, Some(0));
     assert_eq!(shown.frames[0], frame);
     assert_eq!(shown.frames[1].position, predicted.position);
     assert_eq!(shown.frames[1].time_ms, frame.time_ms);
