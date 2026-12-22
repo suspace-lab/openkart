@@ -4,10 +4,18 @@ description: Use OpenKart to inspect local packs, configure a kart, check or run
 ---
 
 Use one trusted OpenKart executable for the whole task. If `openkart` is not on
-`PATH`, use a known executable path (a built checkout has `target/debug/openkart`
-or `target/release/openkart`). If no binary is available, report that instead
-of searching unrelated user files. Reuse the same build for every command; in
-fresh shells, repeat the variable assignment or use its quoted absolute path.
+`PATH`, first check the one-click install location: `$HOME/.local/bin/openkart`
+on macOS/Linux or `%LOCALAPPDATA%\OpenKart\bin\openkart.exe` on Windows. If
+`OPENKART_INSTALL_DIR` was set, check that directory instead. Windows
+`install.ps1` adds its directory to the user `PATH`; open a new terminal to use
+it. POSIX `install.sh` only prints a `PATH` hint; add its directory to `PATH`,
+then open a new terminal or run
+`export PATH="${OPENKART_INSTALL_DIR:-$HOME/.local/bin}:$PATH"` in the current
+shell. If still unavailable, use a known executable path (a built checkout has
+`target/debug/openkart` or `target/release/openkart`). If no binary is
+available, report that instead of searching unrelated user files. Reuse the
+same build for every command; in fresh shells, repeat the variable assignment
+or use its quoted absolute path.
 
 ```sh
 OPENKART=openkart

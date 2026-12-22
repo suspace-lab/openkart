@@ -1,5 +1,6 @@
 //! Destination meshes use track Z-up coordinates. The treasure course has
 //! eight visually identical rings and no target index in its LevelContent.
+use rand::{rngs::SmallRng, Rng, SeedableRng};
 use std::collections::BTreeMap;
 
 #[derive(Clone, Copy)]
@@ -16,6 +17,7 @@ impl Ring {
 pub(super) struct Zone {
     rings: Vec<Ring>,
     target: usize,
+    rng: Option<SmallRng>,
     anchor: u32,
     counting: bool,
 }
@@ -69,12 +71,19 @@ impl Zone {
         self.reset();
         Ok(())
     }
+    pub(super) fn set_seed(&mut self, seed: u64) {
+        self.rng = Some(SmallRng::seed_from_u64(seed));
+    }
     pub fn reset(&mut self) {
         self.anchor = 0;
         self.counting = false;
         // Local approximation of the hidden choice. Never accept all eight.
         self.target = if self.rings.len() > 1 {
-            rand::random_range(0..self.rings.len())
+            let range = 0..self.rings.len();
+            match &mut self.rng {
+                Some(rng) => rng.random_range(range),
+                None => rand::random_range(range),
+            }
         } else {
             0
         };
@@ -149,5 +158,31 @@ impl Zone {
                 .find(|(i, _)| *i != self.target)
                 .map(|(_, r)| r.center),
         )
+    }
+}
+
+#[test]
+fn seeded_resets_replay_valid_targets() {
+    for count in [1, 8] {
+        let mut zone = Zone {
+            rings: vec![Ring { center: [0.; 3] }; count],
+            ..Default::default()
+        };
+        let mut sequence = |seed| {
+            zone.set_seed(seed);
+            std::array::from_fn::<_, 128, _>(|_| {
+                zone.reset();
+                assert!(zone.target < count);
+                zone.target
+            })
+        };
+        let first = sequence(42);
+        assert_eq!(first, sequence(42));
+        if count == 8 {
+            assert_ne!(first, sequence(43));
+            assert!((0..8).all(|i| first.contains(&i)));
+        } else {
+            assert_eq!(first, [0; 128]);
+        }
     }
 }

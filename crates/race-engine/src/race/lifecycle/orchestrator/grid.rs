@@ -308,31 +308,6 @@ impl StaticGrid {
         crate::asset_core_scene::compile(&asset.graph, &[])?.install(&mut self.world)
     }
 
-    /// Compatibility adapter for hosts supplying one velocity impulse per hit.
-    pub fn advance_interactions<'a>(
-        &mut self,
-        inputs: impl ExactSizeIterator<Item = &'a InputFrame> + Clone,
-        active: [bool; 8],
-        resolve: impl FnOnce(&[RolloutFrame], [bool; 8], usize) -> [bool; 8],
-    ) -> core::Result<()> {
-        self.advance_item_interactions(inputs, active, |frames, eligible, offset, _| {
-            let hits = resolve(frames, eligible, offset);
-            frames
-                .iter()
-                .enumerate()
-                .filter(|(i, _)| hits[*i])
-                .map(|(i, frame)| {
-                    (
-                        i,
-                        ItemReaction::Pull {
-                            velocity: frame.velocity.map(|v| v * 0.5),
-                        },
-                    )
-                })
-                .collect()
-        })
-    }
-
     /// Ordered item effects are resolved after contacts, once per fixed step.
     /// The last argument describes the live hit state after accepted input edges.
     pub fn advance_item_interactions<'a>(

@@ -5,6 +5,7 @@ use super::{session::Observer, DesktopOptions, Outcome, Race, Summary};
 use crate::{
     assets::Client,
     host::{
+        audio::{AudioBank, EncodedBank},
         ghost::BestRecorder,
         session::SimulationClock,
         world::{track_texture_directories, ViewportMetrics},
@@ -782,6 +783,7 @@ impl Desktop {
             crate::host::bootstrap::BootstrappedRace,
             WorldScene,
             Option<BestRecorder>,
+            Option<AudioBank>,
         ),
         String,
     > {
@@ -846,49 +848,61 @@ impl Desktop {
         drop(_timing);
         let ghost_playback = race.ghost_playback.clone();
         let ghost_recorder = race.desktop_recorder(self.screenshot.is_some());
+        let encoded = (!diagnostics).then(|| {
+            EncodedBank::read(
+                client,
+                &race.ids[0],
+                boot.vehicle_presentation["engineSound"]
+                    .as_str()
+                    .unwrap_or_default(),
+                boot.engine_grade,
+            )
+        });
         self.set_loading_status_with_renderer(crate::loading_text::get("loading_actors"), renderer);
         #[cfg(feature = "perf-timing")]
         let _timing = crate::perf_timing::Span::start("actors");
-        let race = self.race.as_mut().unwrap();
-        if let Some(feed) = &mut race.feed {
-            if let Some(boxes) = &feed.boxes {
-                let mut items = crate::story::items::RaceItems::field(
-                    client,
-                    &race.ids[0],
-                    &race.ids[1],
-                    feed.count,
-                    boxes,
-                    feed.item_teams,
-                )?;
-                items.equip(
-                    crate::story::items::Rider::selected(
-                        race.competition.record_metadata(),
-                        &visuals,
-                    ),
-                    feed.count,
-                );
-                items.focus = primary_slot;
-                feed.items = Some(items);
+        let (world, bank) = EncodedBank::decode_during(encoded, || {
+            let race = self.race.as_mut().unwrap();
+            if let Some(feed) = &mut race.feed {
+                if let Some(boxes) = &feed.boxes {
+                    let mut items = crate::story::items::RaceItems::field(
+                        client,
+                        &race.ids[0],
+                        &race.ids[1],
+                        feed.count,
+                        boxes,
+                        feed.item_teams,
+                    )?;
+                    items.equip(
+                        crate::story::items::Rider::selected(
+                            race.competition.record_metadata(),
+                            &visuals,
+                        ),
+                        feed.count,
+                    );
+                    items.focus = primary_slot;
+                    feed.items = Some(items);
+                }
             }
-        }
-        let world = WorldScene::load(
-            renderer,
-            client,
-            &visuals,
-            &boot,
-            self.video,
-            self.screenshot.is_some(),
-            ghost_playback,
-            (extra.len(), primary_slot),
-            race.story.as_ref(),
-            race.feed.as_ref().and_then(|f| f.items.as_ref()),
-            &track_textures,
-        )?;
+            WorldScene::load(
+                renderer,
+                client,
+                &visuals,
+                &boot,
+                self.video,
+                self.screenshot.is_some(),
+                ghost_playback,
+                (extra.len(), primary_slot),
+                race.story.as_ref(),
+                race.feed.as_ref().and_then(|f| f.items.as_ref()),
+                &track_textures,
+            )
+        })?;
 
         if self.race.as_ref().expect("race is loaded").refresh_best {
             self.assets = Some(visuals);
         }
-        Ok((boot, world, ghost_recorder))
+        Ok((boot, world, ghost_recorder, bank))
     }
 
     fn load_candidate(
@@ -898,7 +912,7 @@ impl Desktop {
     ) -> Result<(), String> {
         #[cfg(feature = "perf-timing")]
         let _timing = crate::perf_timing::Span::start("load_candidate");
-        let (boot, mut world, ghost_recorder) =
+        let (boot, mut world, ghost_recorder, bank) =
             match self.build_candidate(&mut renderer, &mut client) {
                 Ok(candidate) => candidate,
                 Err(error) => {
@@ -946,16 +960,7 @@ impl Desktop {
             crate::loading_text::get("loading_audio"),
             &mut session.engine,
         );
-        let mut audio = AudioEngine::load(
-            &mut client,
-            &track_id,
-            boot.vehicle_presentation["engineSound"]
-                .as_str()
-                .unwrap_or_default(),
-            boot.engine_grade,
-            self.audio_config.clone(),
-            self.screenshot.is_some(),
-        );
+        let mut audio = AudioEngine::open(bank, &track_id, self.audio_config.clone());
         if audio.has_output() {
             if let Some(folder) = boot
                 .pet

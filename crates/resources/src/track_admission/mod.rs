@@ -339,10 +339,12 @@ pub fn runtime_features_for_track(graph: &AssetGraph, mode: &str, track_id: &str
     let mut map_item_occurrences = Vec::new();
     let mut item_cubes = 0usize;
     let omit = runtime_omission(mode, false);
+    // Only this course has verified legacy force-zone admission.
+    const FORCE_ZONE_TRACK: &str = "factory_I02";
     let factory_track = track_id
         .rsplit(['/', '\\'])
         .next()
-        .is_some_and(|id| id.eq_ignore_ascii_case("factory_I02"));
+        .is_some_and(|id| id.eq_ignore_ascii_case(FORCE_ZONE_TRACK));
     for (index, id) in course.placement_ids().enumerate() {
         let Some(placement) = graph.track_placement(id) else {
             continue;

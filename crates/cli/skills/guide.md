@@ -1,3 +1,11 @@
+If `openkart` is missing from `PATH`, first check the one-click install path:
+`$HOME/.local/bin/openkart` on macOS/Linux or
+`%LOCALAPPDATA%\OpenKart\bin\openkart.exe` on Windows. Check
+`OPENKART_INSTALL_DIR` instead when set. Windows `install.ps1` adds the
+directory to the user `PATH` (open a new terminal); POSIX `install.sh` only
+prints a `PATH` hint, so add it to `PATH` and reopen the terminal or export it
+in the current shell.
+
 Use `openkart schema` for the installed command index. Inspect just the
 relevant dotted path, e.g. `openkart schema --command api.race.plan`.
 Use `openkart --help` and subcommand help for player options. Replace

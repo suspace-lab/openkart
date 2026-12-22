@@ -49,9 +49,14 @@ The JSON summary omits absent standings. The training observation width is uncha
 When updating Rust callers, review the following changes to internal types.
 
 - Existing `openkart_runtime::host::RaceEngine` adapters can keep their solo
-  implementations. To support additional drivers, implement `race_attach_drivers`,
-  `race_peer_inputs` and `race_driver_frames`. These operations return an error
-  by default.
+  implementations. Ordinary multi-driver batch stepping needs
+  `race_attach_drivers` and `race_peer_inputs`. Remote projection consumes
+  authoritative `RolloutFrame`s; adapters that need to read these frames from
+  the engine implement `race_driver_frames`. Desktop races with additional
+  local human drivers also call `race_enable_car_contact` after attachment so
+  the cars can collide; remote rooms do not enable contact through this
+  local-human path. These internal adapter operations return an unsupported
+  error by default.
 - `openkart_cli::RunArgs` adds `local_player`, `connect`, `invite`, `pin` and
   `rules`. Use `..Default::default()` to leave these options off.
 - `openkart_direct::transport::Hello` adds `predict_grid` for accepted inputs

@@ -312,23 +312,11 @@ impl AudioEngine {
         }
     }
 
-    pub(crate) fn load(
-        client: &mut Client<'_>,
-        track_id: &str,
-        engine: &str,
-        grade: u16,
-        config: AudioConfig,
-        headless: bool,
-    ) -> Self {
-        if headless {
-            return Self::headless(config);
+    pub(crate) fn open(bank: Option<AudioBank>, track_id: &str, config: AudioConfig) -> Self {
+        match bank {
+            Some(bank) => Self::from_bank(bank, track_id, config, open_output),
+            None => Self::headless(config),
         }
-        Self::from_bank(
-            AudioBank::load(client, track_id, engine, grade),
-            track_id,
-            config,
-            open_output,
-        )
     }
 
     fn from_bank(
@@ -634,7 +622,7 @@ enum BgmTrack {
 }
 
 #[derive(Default)]
-struct AudioBank {
+pub(crate) struct AudioBank {
     bgm: Vec<(String, BgmTrack)>,
     selected_bgm: Option<usize>,
     clips: BTreeMap<ClipKind, SamplesBuffer>,
@@ -645,9 +633,18 @@ struct AudioBank {
     missing_optional: Vec<String>,
 }
 
-impl AudioBank {
-    fn load(client: &mut Client<'_>, track_id: &str, engine: &str, grade: u16) -> Self {
-        let mut bank = Self::default();
+// Only owned data crosses the thread boundary. The scene keeps exclusive
+// access to Client and the output device is opened after a successful load.
+#[derive(Default)]
+pub(crate) struct EncodedBank {
+    bank: AudioBank,
+    clips: Vec<(ClipKind, String, Vec<u8>)>,
+    roads: Vec<(String, String, Vec<u8>)>,
+}
+
+impl EncodedBank {
+    pub(crate) fn read(client: &mut Client<'_>, track_id: &str, engine: &str, grade: u16) -> Self {
+        let mut bank = AudioBank::default();
         let booster_delivery = !["castle_I01", "nymph_I01", "nymph_I02"].contains(&track_id);
         let metadata = load_track_metadata(client, track_id, &mut bank.issues);
         let mut entries = Vec::new();
@@ -696,7 +693,19 @@ impl AudioBank {
                 bank.bgm.push((path, BgmTrack::Encoded(bytes)));
             }
         }
-        bank.shuffle_bgm();
+        let music_bank = if client.is_p3563() {
+            ResultMusicBank::P3563
+        } else {
+            ResultMusicBank::Classic
+        };
+        let mut clips = Vec::new();
+        let mut queue = |kind, path: Option<&str>| {
+            if let Some(path) = path {
+                if let Some(bytes) = read_audio(client, path, &mut bank.issues) {
+                    clips.push((kind, path.to_owned(), bytes));
+                }
+            }
+        };
         for (kind, path) in [
             (ClipKind::Countdown, paths.countdown.as_deref()),
             (ClipKind::Go, paths.go.as_deref()),
@@ -717,9 +726,7 @@ impl AudioBank {
             (ClipKind::Shock, paths.shock.as_deref()),
             (ClipKind::Reset, paths.reset.as_deref()),
         ] {
-            if let Some(clip) = path.and_then(|path| load_clip(client, path, &mut bank.issues)) {
-                bank.clips.insert(kind, clip);
-            }
+            queue(kind, path);
         }
         for (kind, _, path) in vehicle_audio_paths(
             &entries,
@@ -728,15 +735,8 @@ impl AudioBank {
             booster_delivery,
             paths.boost.as_deref(),
         ) {
-            if let Some(clip) = path.and_then(|path| load_clip(client, &path, &mut bank.issues)) {
-                bank.clips.insert(kind, clip);
-            }
+            queue(kind, path.as_deref());
         }
-        let music_bank = if client.is_p3563() {
-            ResultMusicBank::P3563
-        } else {
-            ResultMusicBank::Classic
-        };
         for (outcome, kind) in [
             (FinishOutcome::BeatTarget, ClipKind::Win),
             (FinishOutcome::MissedTarget, ClipKind::Lose),
@@ -758,23 +758,62 @@ impl AudioBank {
                     })
                     .cloned(),
             };
-            if let Some(clip) = path.and_then(|path| load_clip(client, &path, &mut bank.issues)) {
-                bank.clips.insert(kind, clip);
-            }
+            queue(kind, path.as_deref());
         }
+        let mut roads = Vec::new();
         for config in &bank.road_configs {
             if let Some(path) = paths.road_sounds.get(&config.name) {
-                if let Some(clip) = load_clip(client, path, &mut bank.issues) {
-                    bank.road_clips.insert(config.name.clone(), clip);
+                if let Some(bytes) = read_audio(client, path, &mut bank.issues) {
+                    roads.push((config.name.clone(), path.clone(), bytes));
                 }
             } else {
                 bank.missing_optional
                     .push(format!("sound_/fx/road/{}", config.filename));
             }
         }
+        Self { bank, clips, roads }
+    }
+
+    fn decode(self) -> AudioBank {
+        let mut bank = self.bank;
+        bank.shuffle_bgm();
+        for (kind, path, bytes) in self.clips {
+            if let Some(clip) = decode_bank_clip(&path, bytes, &mut bank.issues) {
+                bank.clips.insert(kind, clip);
+            }
+        }
+        for (name, path, bytes) in self.roads {
+            if let Some(clip) = decode_bank_clip(&path, bytes, &mut bank.issues) {
+                bank.road_clips.insert(name, clip);
+            }
+        }
         bank
     }
 
+    pub(crate) fn decode_during<T>(
+        encoded: Option<Self>,
+        build: impl FnOnce() -> Result<T, String>,
+    ) -> Result<(T, Option<AudioBank>), String> {
+        let Some(encoded) = encoded else {
+            return build().map(|scene| (scene, None));
+        };
+        // One scoped worker per candidate. Even a failed scene build joins it
+        // before the renderer is returned for cancellation or another entry.
+        std::thread::scope(|scope| {
+            let worker = std::thread::Builder::new()
+                .name("race-audio".into())
+                .spawn_scoped(scope, move || encoded.decode())
+                .map_err(|err| format!("start audio decoder: {err}"))?;
+            let scene = build();
+            let bank = worker
+                .join()
+                .map_err(|_| "audio decoder panicked".to_owned());
+            Ok((scene?, Some(bank?)))
+        })
+    }
+}
+
+impl AudioBank {
     fn shuffle_bgm(&mut self) {
         self.select_bgm(|count| rand::rng().random_range(0..count));
     }
@@ -2741,7 +2780,7 @@ mod tests {
         let pack = std::env::var("OPENKART_TEST_PACK").expect("set OPENKART_TEST_PACK");
         let track = std::env::var("OPENKART_TEST_TRACK").unwrap_or_else(|_| "village_R01".into());
         let mut client = Client::open(std::path::Path::new(&pack)).unwrap();
-        let mut bank = AudioBank::load(&mut client, &track, "", 0);
+        let mut bank = EncodedBank::read(&mut client, &track, "", 0).decode();
         bank.validate_minimum(&AudioConfig::default(), &track);
         assert!(bank.issues.is_empty(), "{pack}: {:?}", bank.issues);
         assert_eq!(decoded_tracks(&bank), 1);
@@ -2848,8 +2887,11 @@ mod tests {
         let pack = std::env::var("OPENKART_TEST_PACK").expect("set OPENKART_TEST_PACK");
         let track = std::env::var("OPENKART_TEST_TRACK").unwrap_or_else(|_| "village_R01".into());
         let mut client = Client::open(std::path::Path::new(&pack)).unwrap();
-        let mut engine =
-            AudioEngine::load(&mut client, &track, "", 0, AudioConfig::default(), false);
+        let mut engine = AudioEngine::open(
+            Some(EncodedBank::read(&mut client, &track, "", 0).decode()),
+            &track,
+            AudioConfig::default(),
+        );
         assert_eq!(engine.status(), &AudioStatus::Active);
         assert!(engine.has_output());
         engine.stop();
@@ -3079,6 +3121,67 @@ mod tests {
             .iter()
             .filter(|(_, track)| matches!(track, BgmTrack::Ready(_)))
             .count()
+    }
+
+    #[test]
+    fn cancelled_scene_discards_the_pending_bank() {
+        let encoded = EncodedBank {
+            clips: vec![(ClipKind::Countdown, "number.wav".into(), test_wave())],
+            ..Default::default()
+        };
+        let result = EncodedBank::decode_during(Some(encoded), || Err::<(), _>("closed".into()));
+        assert_eq!(result.err().as_deref(), Some("closed"));
+        let (_, bank) = EncodedBank::decode_during(None, || Ok(())).unwrap();
+        assert!(bank.is_none());
+    }
+
+    #[test]
+    fn parallel_decode_reports_broken_music_and_keeps_the_first_beep() {
+        let mut encoded = EncodedBank::default();
+        encoded
+            .bank
+            .bgm
+            .push(("bad.ogg".into(), BgmTrack::Encoded(vec![0])));
+        encoded
+            .clips
+            .push((ClipKind::Countdown, "number.wav".into(), test_wave()));
+        let (_, bank) = EncodedBank::decode_during(Some(encoded), || Ok(())).unwrap();
+        let mut bank = bank.unwrap();
+        assert!(bank.bgm.is_empty());
+        bank.shuffle_bgm();
+        assert_eq!(bank.issues.len(), 1);
+        assert!(bank.issues[0].contains("bad.ogg"));
+        let (mixer, _samples) =
+            rodio::mixer::mixer(1.try_into().unwrap(), 8000.try_into().unwrap());
+        let mut output = AudioOutput::new(mixer, None, bank);
+        output.play_event(&AudioEvent::CountdownBeep, &AudioConfig::default());
+        assert_eq!(output.countdown_one_shots.len(), 1);
+    }
+
+    #[test]
+    fn parallel_decode_leaves_other_tracks_encoded_and_retry_reuses_pcm() {
+        let mut encoded = EncodedBank::default();
+        for index in 0..6 {
+            encoded
+                .bank
+                .bgm
+                .push((format!("{index}.wav"), BgmTrack::Encoded(test_wave())));
+        }
+        let (_, bank) = EncodedBank::decode_during(Some(encoded), || Ok(())).unwrap();
+        let mut bank = bank.unwrap();
+        assert_eq!(decoded_tracks(&bank), 1);
+        bank.bgm
+            .retain(|(_, track)| matches!(track, BgmTrack::Ready(_)));
+        bank.selected_bgm = Some(0);
+        let (mixer, _samples) =
+            rodio::mixer::mixer(1.try_into().unwrap(), 8000.try_into().unwrap());
+        let mut output = AudioOutput::new(mixer, None, bank);
+        for _ in 0..2 {
+            output.play_event(&AudioEvent::Retry, &AudioConfig::default());
+            assert!(output.bgm.is_some());
+            assert_eq!(decoded_tracks(&output.bank), 1);
+            assert!(output.bank.issues.is_empty());
+        }
     }
 
     #[test]

@@ -1142,8 +1142,27 @@ fn load_race(
     let client = request.client.as_deref().ok_or_else(no_client_error)?;
     let (mut pack, catalog) = match prepared {
         Some(pair) => pair,
-        None => RacePack::discover(client, request.region, progress)
-            .map_err(|err| format!("cannot read local pack {}: {err}", client.display()))?,
+        None => {
+            // Config-only runs can also have three literal selectors. Profile,
+            // loadout and mission rows can still replace one of these IDs.
+            let selectors = match (
+                request.track.as_deref(),
+                request.kart.as_deref(),
+                request.character.as_deref(),
+            ) {
+                (Some(track), Some(kart), Some(character))
+                    if args.story.is_none()
+                        && args.race_equipment.is_none()
+                        && profile.is_none()
+                        && resolved.loadout.is_none() =>
+                {
+                    Some([track, kart, character])
+                }
+                _ => None,
+            };
+            RacePack::discover_for_race(client, request.region, selectors, progress)
+                .map_err(|err| format!("cannot read local pack {}: {err}", client.display()))?
+        }
     };
     let mut mission = args
         .story
