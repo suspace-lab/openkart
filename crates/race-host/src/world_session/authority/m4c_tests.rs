@@ -501,3 +501,126 @@ fn full_contact_hides_cube_until_follower_can_collect() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "P3563"]
+fn room_mine_release() -> Result<(), String> {
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    for (kart, item, offsets) in [
+        ("drmad5", Item::Mine, &[0., 6., -6.][..]),
+        ("panda13", Item::WaterMine, &[3., -3.][..]),
+        ("chicken2", Item::EggMine, &[0., 6., -6.][..]),
+        ("chicken3", Item::GoldEggMine, &[0., 6., -6.][..]),
+        ("duck3R", Item::DuckMine, &[0., 6., -6.][..]),
+        ("SteamIV1", Item::CogWheelMine, &[0., 6., -6.][..]),
+        ("skunaV1", Item::SpringMine, &[0., 6., -6.][..]),
+    ] {
+        let mut p = PreparedRace::load(
+            data.as_ref(),
+            "village_R01",
+            kart,
+            "bazzi",
+            crate::RaceOptions::new(1),
+            crate::Region::Cn,
+        )?;
+        for teams in [false, true] {
+            let owner = usize::from(teams);
+            let mut r = roster(2);
+            if teams {
+                r = r.with_teams(vec![1, 2])?;
+            }
+            let mut w = p.world_session(r, POLICY, None)?;
+            // The leader draws a banana. Only the registered kart converts it.
+            w.enable_items(1, vec![[144.65, 27., -539.]])?;
+            let drive = |t: u64| {
+                let action = |step| Action {
+                    forward: step >= 210,
+                    swap: step == 300,
+                    ..Default::default()
+                };
+                let mut edges = [InputEdge::default(); 8];
+                StepInput::from_edges(
+                    RACE,
+                    ParticipantId(owner as u64 + 1),
+                    t,
+                    t,
+                    action(t),
+                    action(t).edges(action(t.saturating_sub(1)), &mut edges),
+                )
+                .unwrap()
+            };
+            for t in 0..300 {
+                w.advance(&[drive(t)])?;
+            }
+            assert_eq!(
+                w.items().unwrap().cars[owner].slot,
+                Some(item),
+                "{kart} {owner} {:?}",
+                w.grid.frames()[owner].position
+            );
+            let saved = w.checkpoint()?;
+            let mut history = vec![];
+            for replay in [false, true] {
+                if replay {
+                    w.restore(&saved)?;
+                }
+                for t in 300..346 {
+                    if t == 345 {
+                        let site = w.items().unwrap().casts.last().unwrap().from;
+                        w.grid.contact_fixture(1 - owner, site, [0.; 3])?;
+                    }
+                    w.advance(&[drive(t)])?;
+                    let s = w.items().unwrap();
+                    let v = s.presentation();
+                    if replay {
+                        assert_eq!(history[t as usize - 300], v);
+                    } else {
+                        history.push(v.clone());
+                    }
+                    if t == 300 {
+                        assert!(s.cars[owner].slot.is_none());
+                        assert_eq!(v.cues.iter().filter(|c| c.phase == "use").count(), 1);
+                        assert_eq!(s.events.len(), offsets.len());
+                        assert_eq!(v.active.len(), offsets.len());
+                        assert!(s.events.iter().all(|e| e.outcome == Outcome::Cast
+                            && e.owner as usize == owner
+                            && e.item == item));
+                        let frame = &w.grid.frames()[owner];
+                        for (idx, (&distance, site)) in offsets.iter().zip(&v.active).enumerate() {
+                            assert_eq!(site.cast, s.events[idx].id);
+                            assert_eq!(site.phase, "use");
+                            let lateral: f64 = (0..3)
+                                .map(|a| (site.from[a] - frame.position[a]) * frame.right[a])
+                                .sum();
+                            assert!((lateral - distance).abs() < 0.01);
+                        }
+                    } else if t == 316 && item != Item::WaterMine {
+                        // During Use the rendered mines rise from a common
+                        // point while their armed positions stay fixed.
+                        for site in &v.active {
+                            let pose = site.ground.unwrap();
+                            assert!(pose[14] > site.from[1] + 2.);
+                        }
+                    } else if t >= 344 {
+                        assert!(v
+                            .active
+                            .iter()
+                            .filter(|a| a.phase == "set")
+                            .all(|a| a.ground.is_none()));
+                        let remaining = v
+                            .active
+                            .iter()
+                            .filter(|a| a.item == item && a.phase == "set")
+                            .count();
+                        assert_eq!(remaining, offsets.len() - usize::from(t == 345));
+                        if t == 345 {
+                            assert!(s.events.iter().any(|e| e.target as usize != owner
+                                && matches!(e.outcome, Outcome::Hit | Outcome::Blocked)));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}

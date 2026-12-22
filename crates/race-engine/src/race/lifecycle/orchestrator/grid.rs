@@ -3,8 +3,40 @@
 use super::*;
 use crate::{engine_frame::Frame, RolloutFrame};
 use bevy::ecs::system::SystemState;
+use openkart_rules::{
+    item_authority::geometry,
+    race_items::{ItemCourse, MineSite, Point, Racer},
+};
 use openkart_simulation::race_driver::{GridCourse, ItemReaction};
 use std::time::{Duration, Instant};
+
+struct ItemSampler<'a, 'w, 's> {
+    kernel: &'a mut core::KernelParams<'w, 's>,
+    primary: core::VehicleBinding,
+    peers: &'a [(core::VehicleBinding, Lifecycle)],
+}
+
+impl ItemCourse for ItemSampler<'_, '_, '_> {
+    fn ahead(&mut self, owner: usize, distance: f64) -> core::Result<Point> {
+        geometry::route_ahead(self.kernel, owner as u32, distance)
+    }
+
+    fn mines(&mut self, owner: usize, car: &Racer, water: bool) -> core::Result<Vec<MineSite>> {
+        use openkart_simulation::app_runtime::Kernel;
+        let binding = if owner == 0 {
+            self.primary
+        } else {
+            self.peers.get(owner - 1).ok_or("Unknown mine owner")?.0
+        };
+        let axis = |i: usize| [car.anchor[i], car.anchor[i + 2], -car.anchor[i + 1]];
+        self.kernel.with_vehicle(binding, |k| {
+            geometry::room_mine_placements(car.pos, axis(0), axis(8), water, |origin, direction| {
+                Ok(k.presentation_ray(origin, direction)?
+                    .map(|hit| (hit.point, hit.normal)))
+            })
+        })
+    }
+}
 
 type Access = SystemState<(
     core::KernelParams<'static, 'static>,
@@ -354,7 +386,7 @@ impl StaticGrid {
             [bool; 8],
             usize,
             [bool; 8],
-            &mut dyn FnMut(usize, f64) -> core::Result<[f64; 3]>,
+            &mut dyn ItemCourse,
         ) -> core::Result<Vec<(usize, ItemReaction)>>,
     ) -> core::Result<()> {
         if self.failed {
@@ -610,7 +642,7 @@ impl RaceField {
             [bool; 8],
             usize,
             [bool; 8],
-            &mut dyn FnMut(usize, f64) -> core::Result<[f64; 3]>,
+            &mut dyn ItemCourse,
         ) -> core::Result<Vec<(usize, ItemReaction)>>,
         mut rules: R,
         #[cfg(feature = "test-fixtures")] samples: &mut [u32; 3],
@@ -759,8 +791,10 @@ impl RaceField {
             receivers,
             events.len() + self.progress.contacts.as_ref().map_or(0, Vec::len),
             stunned,
-            &mut |index, ahead| {
-                openkart_rules::item_authority::geometry::route_ahead(kernel, index as u32, ahead)
+            &mut ItemSampler {
+                kernel,
+                primary,
+                peers: &self.peers,
             },
         )?;
         for (i, command) in commands {

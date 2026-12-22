@@ -147,6 +147,8 @@ pub struct Cast {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mine_up: Option<Point>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub mine_launch: Option<Box<MineLaunch>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub cloud: Option<Box<Cloud>>,
     pub target: usize,
     pub impact: u32,
@@ -602,6 +604,50 @@ pub enum Action {
     Balloon(usize, bool),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub enum MineLaunch {
+    Center(Point),
+    Side([Point; 3]),
+}
+
+#[derive(Clone, Copy)]
+pub struct MineSite {
+    pub point: Point,
+    pub normal: Point,
+    pub launch: Option<MineLaunch>,
+}
+
+/// Queries run against the same course snapshot as the current driver poses.
+/// Route destinations and mine sites use native item coordinates.
+pub trait ItemCourse {
+    fn ahead(&mut self, owner: usize, distance: f64) -> Result<Point, &'static str>;
+    fn mines(
+        &mut self,
+        owner: usize,
+        car: &Racer,
+        water: bool,
+    ) -> Result<Vec<MineSite>, &'static str>;
+}
+
+// Scenario callers supply route lookahead only and retain their single trap.
+struct Routes<F>(F);
+impl<F: FnMut(usize, f64) -> Result<Point, &'static str>> ItemCourse for Routes<F> {
+    fn ahead(&mut self, owner: usize, distance: f64) -> Result<Point, &'static str> {
+        (self.0)(owner, distance)
+    }
+    fn mines(&mut self, _: usize, car: &Racer, _: bool) -> Result<Vec<MineSite>, &'static str> {
+        Ok(vec![MineSite {
+            point: rear(car),
+            normal: std::array::from_fn(|a| car.anchor[8 + a]),
+            launch: None,
+        }])
+    }
+}
+
+fn rear(car: &Racer) -> Point {
+    std::array::from_fn(|a| car.anchor[12 + a] + car.anchor[4 + a] * 2.)
+}
+
 pub fn steps(ms: u32) -> u64 {
     u64::from(ms.div_ceil(TICK_MS))
 }
@@ -770,7 +816,19 @@ impl ItemState {
         now: u32,
         step: u64,
         offset: usize,
-        mut sample: impl FnMut(usize, f64) -> Result<Point, &'static str>,
+        sample: impl FnMut(usize, f64) -> Result<Point, &'static str>,
+    ) -> Result<Vec<Action>, &'static str> {
+        self.tick_on_course(bank, field, now, step, offset, &mut Routes(sample))
+    }
+
+    pub fn tick_on_course(
+        &mut self,
+        bank: &ItemRules,
+        field: &[Racer],
+        now: u32,
+        step: u64,
+        offset: usize,
+        course: &mut dyn ItemCourse,
     ) -> Result<Vec<Action>, &'static str> {
         if step < self.step {
             return Err("Item clock moved backwards");
@@ -884,7 +942,7 @@ impl ItemState {
             };
             let destination = item
                 .destination(i, field)?
-                .map(|(owner, ahead)| sample(owner, ahead))
+                .map(|(owner, ahead)| course.ahead(owner, ahead))
                 .transpose()?;
             if item.aimed() {
                 self.signal(item, "ontarget", i, i);
@@ -923,6 +981,13 @@ impl ItemState {
                 self.launch_devil(field, i, item, d);
                 continue;
             }
+            // Each valid trap has an independent lifetime. A failed road
+            // projection removes only that site, not the entire spread.
+            let sites = if item.placed_mine() || item == Item::WaterMine {
+                Some(course.mines(i, car, item == Item::WaterMine)?)
+            } else {
+                None
+            };
             let targets: Vec<_> = match item {
                 Item::SlotLock => field
                     .iter()
@@ -942,18 +1007,20 @@ impl ItemState {
                     .filter(|(_, p)| car.opponent(p) && p.distance > car.distance)
                     .map(|(k, _)| k)
                     .collect(),
-                _ => vec![j; 1 + usize::from(double)],
+                _ => vec![j; sites.as_ref().map_or(1 + usize::from(double), Vec::len)],
             };
             for (shot, k) in targets.into_iter().enumerate() {
+                let site = sites.as_ref().map(|sites| sites[shot]);
+                let dest = if let Some(site) = site {
+                    Some(site.point)
+                } else if item.ground() && !item.barrier() {
+                    Some(rear(car))
+                } else {
+                    destination
+                };
                 let id = self.emit(car, &field[k], item, Outcome::Cast, None);
                 let start = now + if double && shot == 1 { 150 } else { 0 };
                 let impact = start + d.use_ms;
-                let mut dest = destination;
-                if item.ground() && !item.barrier() {
-                    dest = Some(std::array::from_fn(|a| {
-                        car.anchor[12 + a] + car.anchor[4 + a] * 2.
-                    }));
-                }
                 if item.defense() || item == Item::SirenShield || item == Item::SuperMagnet {
                     let until = step + steps(d.use_ms + d.affect_ms.max(d.life("siren")));
                     if item == Item::SirenShield {
@@ -979,9 +1046,8 @@ impl ItemState {
                     target: k,
                     from,
                     cloud: item.cloud().then(|| Box::new(Cloud::new(car))),
-                    mine_up: item
-                        .placed_mine()
-                        .then(|| std::array::from_fn(|a| car.anchor[8 + a])),
+                    mine_up: site.filter(|_| item.placed_mine()).map(|s| s.normal),
+                    mine_launch: site.and_then(|s| s.launch).map(Box::new),
                     start,
                     impact,
                     end: impact + d.affect_ms,

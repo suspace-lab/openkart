@@ -55,7 +55,7 @@ pub(super) fn advance(
     eligible: [bool; 8],
     offset: usize,
     stunned: [bool; 8],
-    sample: &mut dyn FnMut(usize, f64) -> Result<[f64; 3], &'static str>,
+    sample: &mut dyn openkart_rules::race_items::ItemCourse,
 ) -> Result<Vec<(usize, ItemReaction)>, &'static str> {
     let step = batch[0].step;
     // Step one prepares the countdown. The transition to two displays 3.
@@ -102,7 +102,7 @@ pub(super) fn advance(
             balloon: field.bank.balloon,
         })
         .collect::<Vec<_>>();
-    let actions = state.tick(&field.bank, &cars, now, step, offset, sample)?;
+    let actions = state.tick_on_course(&field.bank, &cars, now, step, offset, sample)?;
     Ok(actions
         .into_iter()
         .filter_map(|action| {

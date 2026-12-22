@@ -1,4 +1,5 @@
 //! Request geometry sampled from the same resident Driver/road/route owners.
+use crate::race_items::{MineLaunch, MineSite};
 use core::Kernel;
 use openkart_simulation::{app_runtime as core, race_driver::DriverKernel};
 use serde::Serialize;
@@ -100,14 +101,62 @@ pub fn school_mine_placements(
     let Some(base) = ground_item_point(p, &mut road_ray)? else {
         return Ok([None; 3]);
     };
-    // School mines bypass the second road ray for the zero offset. The two
-    // sides transform (±6, 0, 5) with scalar f32 multiply/add order.
-    let side_origin =
-        |offset| std::array::from_fn(|i| f(base[i] + f(f(right[i] * offset) + f(up[i] * 5.))));
-    let left = road_ray(side_origin(6.), [0., -50., 0.])?.map(native);
-    let right = road_ray(side_origin(-6.), [0., -50., 0.])?.map(native);
+    let left = road_ray(side_origin(base, right, up, 6., 5.), [0., -50., 0.])?.map(native);
+    let right = road_ray(side_origin(base, right, up, -6., 5.), [0., -50., 0.])?.map(native);
     Ok([left, Some(native(base)), right])
 }
+
+fn side_origin(base: V, right: V, up: V, offset: f64, height: f64) -> V {
+    std::array::from_fn(|i| f(base[i] + f(f(right[i] * offset) + f(up[i] * height))))
+}
+
+/// Room traps land on the road under the release pose. Side rays can
+/// miss independently. Only a dry spread needs a center and launch arc.
+pub fn room_mine_placements(
+    p: V,
+    right: V,
+    up: V,
+    water: bool,
+    mut road_ray: impl FnMut(V, V) -> Result<Option<(V, V)>>,
+) -> Result<Vec<MineSite>> {
+    let mut sites = Vec::with_capacity(if water { 2 } else { 3 });
+    let down = [0., -100., 0.];
+    let above = |p| add(p, [0., 1., 0.]);
+    if water {
+        for offset in [3., -3.] {
+            if let Some((point, normal)) = road_ray(above(add(p, scale(right, offset))), down)? {
+                sites.push(MineSite {
+                    point: native(point),
+                    normal: native(normal),
+                    launch: None,
+                });
+            }
+        }
+        return Ok(sites);
+    }
+    let Some((base, _)) = road_ray(above(p), down)? else {
+        return Ok(sites);
+    };
+    sites.push(MineSite {
+        point: native(base),
+        normal: native(up),
+        launch: Some(MineLaunch::Center(native(up))),
+    });
+    for offset in [6., -6.] {
+        let origin = side_origin(base, right, up, offset, 5.);
+        if let Some((point, normal)) = road_ray(origin, [0., -50., 0.])? {
+            let control =
+                |factor| native(side_origin(base, right, up, f(offset * f(factor)), f(3.8)));
+            sites.push(MineSite {
+                point: native(point),
+                normal: native(normal),
+                launch: Some(MineLaunch::Side([native(base), control(0.3), control(0.7)])),
+            });
+        }
+    }
+    Ok(sites)
+}
+
 // Cloud items sample the current route frame, then apply the authored distance
 // along its horizontal tangent.
 pub fn cloud_position<K: Kernel>(kernel: &mut K, actor: u32, distance: f64) -> Result<Option<V>> {
@@ -297,4 +346,45 @@ pub(super) fn request<'a, K: Kernel>(
         target_id,
         geometry,
     })
+}
+
+#[test]
+fn room_mines_drop_only_the_sites_that_miss_the_road() -> Result<()> {
+    let origin = [0., 2., 4.];
+    let right = [1., 0., 0.];
+    let up = [0., 1., 0.];
+    let mut rays = vec![];
+    let mut road = |o: V, d: V| {
+        rays.push((o, d));
+        Ok((o[0] <= 0.).then_some(([o[0], 1., o[2]], [0., 0.8, 0.6])))
+    };
+    let dry = room_mine_placements(origin, right, up, false, &mut road)?;
+    assert_eq!(dry.len(), 2);
+    assert_eq!(dry[0].point, [0., -4., 1.]);
+    assert_eq!(dry[0].normal, [0., 0., 1.]);
+    assert_eq!(dry[1].point, [-6., -4., 1.]);
+    assert_eq!(dry[1].normal, [0., -0.6, 0.8]);
+    let wet = room_mine_placements(origin, right, up, true, &mut road)?;
+    assert_eq!(wet.len(), 1);
+    assert_eq!(wet[0].point, [-3., -4., 1.]);
+    let down = [0., -100., 0.];
+    let short = [0., -50., 0.];
+    assert_eq!(
+        rays,
+        [
+            ([0., 3., 4.], down),
+            ([6., 6., 4.], short),
+            ([-6., 6., 4.], short),
+            ([3., 3., 4.], down),
+            ([-3., 3., 4.], down)
+        ]
+    );
+    let mut misses = 0;
+    let none = room_mine_placements(origin, right, up, false, |_, _| {
+        misses += 1;
+        Ok(None)
+    })?;
+    assert!(none.is_empty());
+    assert_eq!(misses, 1);
+    Ok(())
 }

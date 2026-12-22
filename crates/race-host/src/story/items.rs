@@ -1031,6 +1031,7 @@ impl StoryItems {
                     launched: true,
                     impact_anchor: None,
                     mine_up: None,
+                    mine_launch: None,
                     cloud: None,
                     contacts: 0,
                     phase: "hit",

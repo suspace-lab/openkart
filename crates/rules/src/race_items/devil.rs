@@ -29,6 +29,7 @@ impl ItemState {
             flight: None,
             impact_anchor: None,
             mine_up: None,
+            mine_launch: None,
             cloud: None,
         };
         self.signal_at(item, "use", owner, owner, self.now, Some(id));
