@@ -134,6 +134,12 @@ impl NativeClient {
         self.count
     }
 
+    pub fn item_teams(&self) -> bool {
+        self.connection
+            .as_ref()
+            .is_some_and(|c| c.rules.teams.is_some())
+    }
+
     /// Before start, provide the same pickup layout that the client submits
     /// for agreement. An empty slice requests the local course markers.
     pub fn item_boxes(&self) -> Option<&[[f64; 3]]> {

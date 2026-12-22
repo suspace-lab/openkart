@@ -103,7 +103,11 @@ impl RaceItems {
         self.models.insert(key, path);
     }
 
-    pub(super) fn load_items(&mut self, c: &mut Client<'_>, required: Vec<String>) {
+    pub(super) fn load_items(
+        &mut self,
+        c: &mut Client<'_>,
+        required: Vec<String>,
+    ) -> Result<(), String> {
         let guard = table(c, "shield").ok().and_then(|doc| {
             let row = rows(&doc, "state").find(|r| attr(r, "name") == Some("Shield"))?;
             model_path(c, "shield", row, &["item", "firing", "fired"])
@@ -114,20 +118,14 @@ impl RaceItems {
                 continue;
             }
             let (root, index) = variant(&name);
-            let Ok(doc) = table(c, root) else {
-                continue;
-            };
+            let doc = table(c, root).map_err(|e| format!("{name}: {e}"))?;
             let mut d = Definition::default();
             let mut docs = vec![(root, index, doc)];
             if name == "waterbombFly" {
-                if let Ok(t) = table(c, "timeFlyBomb") {
-                    docs.push(("timeFlyBomb", 0, t));
-                }
+                docs.push(("timeFlyBomb", 0, table(c, "timeFlyBomb")?));
             }
             if name == "blockRocket" {
-                if let Ok(t) = table(c, "block") {
-                    docs.push(("block", 0, t));
-                }
+                docs.push(("block", 0, table(c, "block")?));
             }
             for (r, profile, t) in &docs {
                 audio::bind(c, &mut self.sounds, &name, r, *profile, t);
@@ -229,14 +227,15 @@ impl RaceItems {
             d.use_ms = d.life("use");
             d.affect_ms = d.life("hit");
             d.small_ms = d.duration.get("small").copied();
-            if d.use_ms > 0 {
-                self.defs.insert(name, d);
-            }
+            let item = Item::parse(&name).ok_or_else(|| format!("unknown item: {name}"))?;
+            d.validate(item)?;
+            self.defs.insert(name, d);
         }
+        Ok(())
     }
 
     #[cfg(feature = "desktop")]
-    pub(crate) fn take_released(&mut self, slot: usize) -> bool {
+    pub(crate) fn take_released(&mut self, slot: usize) -> usize {
         std::mem::take(&mut self.released[slot])
     }
     #[cfg(feature = "desktop")]
@@ -344,7 +343,7 @@ impl RaceItems {
             let owner = usize::from(c.owner != self.focus);
             let target = usize::from(c.target != self.focus);
             if c.phase == "use" {
-                self.released[c.owner] = true;
+                self.released[c.owner] += 1;
             }
             if c.phase == "warn" && target != 0 {
                 continue;
@@ -355,14 +354,22 @@ impl RaceItems {
                 }
                 continue;
             }
+            // Deduplicate roles inside one launch, never two different shots
+            // received together after a skipped display frame.
+            let mut launch = Vec::new();
             audio::emit(
                 &self.sounds,
-                &mut self.cues,
+                if c.cast.is_some() {
+                    &mut launch
+                } else {
+                    &mut self.cues
+                },
                 c.item.name(),
                 &c.phase,
                 owner,
                 target,
             );
+            self.cues.extend(launch);
         }
         for (slot, &state) in view.balloons.iter().enumerate() {
             if self.view.balloons[slot] != state {
@@ -378,6 +385,7 @@ impl RaceItems {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct Visible {
+    cast: u64,
     item: Item,
     phase: String,
     owner: usize,
@@ -509,7 +517,11 @@ impl ItemState {
                 .casts
                 .iter()
                 .filter_map(|c| {
+                    if c.end <= self.now || c.start > self.now {
+                        return None;
+                    }
                     Some(Visible {
+                        cast: c.id,
                         item: Item::parse(&c.name)?,
                         phase: if c.hit { c.phase } else { "use" }.into(),
                         owner: c.owner,

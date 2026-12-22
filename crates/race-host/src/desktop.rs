@@ -871,6 +871,7 @@ impl Desktop {
                         &race.ids[1],
                         feed.count,
                         boxes,
+                        feed.item_teams,
                     )?;
                     items.equip(
                         crate::story::items::Rider::selected(
@@ -942,6 +943,7 @@ impl Desktop {
             .cloned()
             .map(DesktopInput::new)
             .collect();
+        session.item_parameters = boot.item_parameters;
         session.scenario_config = boot.scenario_config;
         session.retain_audio_cues();
         if let Err(error) = session

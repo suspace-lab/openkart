@@ -1,6 +1,7 @@
 //! The grid adapter translates fixed-step controls and physical reactions.
 //! The item rules and the rendered stages are also used by scenario drivers.
 use super::*;
+use crate::host::session::ItemParameters;
 use crate::story::items::{
     game::{Action, Racer},
     kart_pose,
@@ -13,17 +14,20 @@ pub use crate::story::items::{
 };
 use openkart_simulation::race_driver::ItemReaction;
 
+/// Simulation version for item agreement and recording admission.
+pub const VERSION_TAG: &str = "+items-v3-";
+
 pub(super) struct Source {
     pub rider: crate::story::items::Rider,
     pub path: std::path::PathBuf,
     pub region: crate::Region,
     pub track: String,
     pub kart: String,
-    pub config: serde_json::Value,
+    pub parameters: Result<ItemParameters, &'static str>,
 }
 pub(super) struct Field {
     pub bank: RaceItems,
-    pub capacity: usize,
+    pub parameters: ItemParameters,
     pub motion: MotionBank,
 }
 
@@ -39,7 +43,9 @@ impl ItemState {
             && self.events.iter().enumerate().all(|(i, e)| {
                 step > 0 && e.id == ((step - 1) << 32) | (saved.grid.event_count() + i) as u64
             })
-            && Some(self.checksum(saved.grid.steps())) == saved.item_checksum
+            && self
+                .checksum(saved.grid.steps())
+                .is_ok_and(|hash| Some(hash) == saved.item_checksum)
     }
 
     pub(super) fn advance(
@@ -51,8 +57,8 @@ impl ItemState {
         eligible: [bool; 8],
         offset: usize,
         stunned: [bool; 8],
-        destinations: [Option<[f64; 3]>; 8],
-    ) -> Vec<(usize, ItemReaction)> {
+        sample: &mut dyn FnMut(usize, f64) -> Result<[f64; 3], &'static str>,
+    ) -> Result<Vec<(usize, ItemReaction)>, &'static str> {
         let step = batch[0].step;
         let now = (step * crate::TICK_MS as u64) as u32;
         for c in &mut self.casts {
@@ -78,13 +84,12 @@ impl ItemState {
                         batch[i].decision,
                         crate::host::session::inputs::Decision::Release
                     ),
-                capacity: field.capacity,
-                destination: destinations[i],
+                parameters: field.parameters,
                 balloon: field.bank.balloon,
             })
             .collect::<Vec<_>>();
-        let actions = self.tick(&field.bank, &cars, now, step, offset);
-        actions
+        let actions = self.tick(&field.bank, &cars, now, step, offset, sample)?;
+        Ok(actions
             .into_iter()
             .filter_map(|action| {
                 Some(match action {
@@ -105,7 +110,7 @@ impl ItemState {
                     Action::Balloon(..) => return None,
                 })
             })
-            .collect()
+            .collect())
     }
 }
 pub(super) fn pressed(input: &StepInput) -> bool {
@@ -116,10 +121,22 @@ pub(super) fn pressed(input: &StepInput) -> bool {
         .any(|e| crate::host::session::action::uses_item(e.action as u32) && e.down != 0.)
 }
 
+impl RaceItems {
+    pub(crate) fn simulation_suffix(&self, parameters: ItemParameters) -> Result<String, String> {
+        use sha2::{Digest, Sha256};
+        let mut hash = Sha256::new();
+        for x in self.cubes.iter().flat_map(|c| c.pos) {
+            hash.update(x.to_le_bytes());
+        }
+        hash.update(serde_json::to_vec(&parameters).map_err(|e| e.to_string())?);
+        hash.update(self.rules_fingerprint()?);
+        Ok(format!("{VERSION_TAG}{:x}", hash.finalize()))
+    }
+}
+
 impl WorldSession {
     /// Empty placement lists use the course's own item cubes.
     pub fn enable_items(&mut self, seed: u32, boxes: Vec<[f64; 3]>) -> Result<(), String> {
-        use sha2::{Digest, Sha256};
         self.ready()?;
         if self.steps() != 0
             || self.items.is_some()
@@ -129,31 +146,32 @@ impl WorldSession {
             return Err("Invalid or already published item configuration".into());
         }
         let source = &self.item_source;
+        let parameters = source.parameters?;
         let n = self.roster().entries().len();
         let mut client = crate::assets::Client::open_with_region(&source.path, source.region)?;
-        let mut bank = RaceItems::field(&mut client, &source.track, &source.kart, n, &boxes)?;
+        let mut bank = RaceItems::field(
+            &mut client,
+            &source.track,
+            &source.kart,
+            n,
+            &boxes,
+            self.roster().teams().is_some(),
+        )?;
         if bank.cubes.is_empty() || bank.cubes.len() > 4096 {
             return Err("Expected 1..4096 item boxes".into());
         }
         bank.equip(source.rider, n);
-        let capacity = bank.configure(&source.config);
         let mut motion = MotionBank::from_items(&bank);
         motion.install(&mut self.grid)?;
-        let mut hash = Sha256::new();
         self.boxes = bank.cubes.iter().map(|c| c.pos).collect();
-        for x in self.boxes.iter().flatten() {
-            hash.update(x.to_le_bytes());
-        }
-        hash.update([capacity as u8]);
-        hash.update(bank.rules_fingerprint());
         self.header
             .simulation
-            .push_str(&format!("+items-v2-{:x}", hash.finalize()));
+            .push_str(&bank.simulation_suffix(parameters)?);
         self.header.seeds.push(("items-v1".into(), seed.into()));
         self.items = Some(ItemState::new(n, self.boxes.len(), seed));
         self.item_field = Some(Box::new(Field {
             bank,
-            capacity,
+            parameters,
             motion,
         }));
         Ok(())

@@ -14,6 +14,9 @@ pub struct FieldUpdate {
 }
 
 pub trait RaceFeed: Send + Sync {
+    fn item_teams(&self) -> bool {
+        false
+    }
     fn item_boxes(&self) -> Option<&[[f64; 3]]> {
         None
     }
@@ -25,6 +28,7 @@ pub trait RaceFeed: Send + Sync {
 
 pub(crate) struct Subscription {
     source: Box<dyn RaceFeed>,
+    pub item_teams: bool,
     pub boxes: Option<Vec<[f64; 3]>>,
     pub items: Option<crate::story::items::RaceItems>,
     pub count: usize,
@@ -64,6 +68,7 @@ impl Race {
             "spectator"
         };
         self.feed = Some(Subscription {
+            item_teams: source.item_teams(),
             boxes: source.item_boxes().map(<[_]>::to_vec),
             items: None,
             source: Box::new(source),

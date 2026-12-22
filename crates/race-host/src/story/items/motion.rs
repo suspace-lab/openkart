@@ -61,6 +61,21 @@ pub(crate) struct Reactions {
     after_boost_ms: Option<u32>,
 }
 
+impl Reactions {
+    // A scene handle is local to a simulation. Hash its source and selected
+    // controller instead, in phase order, before or after installation.
+    pub(super) fn fingerprint(&self) -> (Option<u32>, Vec<(&'static str, u32, [u8; 32])>) {
+        use sha2::{Digest, Sha256};
+        (
+            self.after_boost_ms,
+            self.tracks
+                .iter()
+                .map(|(&phase, t)| (phase, t.node, Sha256::digest(&t.bytes).into()))
+                .collect(),
+        )
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Impact {
     Other,
@@ -352,6 +367,85 @@ mod tests {
     use super::*;
 
     #[test]
+    #[ignore = "requires P3563 and isolated ghost storage"]
+    fn motion_changes_reject_admission_but_scene_ids_do_not() -> Result<(), String> {
+        use crate::{
+            authority::Limits,
+            host::inputs::{Entry, ParticipantId, Policy, RaceId, Roster, VehicleId},
+            PreparedRace, RaceOptions,
+        };
+        let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+        let mut prepared = PreparedRace::load(
+            data.as_ref(),
+            "village_R01",
+            "dragonSaberX",
+            "bazzi",
+            RaceOptions::new(1),
+            Region::Cn,
+        )?;
+        let parameters = prepared.session()?.item_parameters.unwrap();
+        let roster = Roster::new(
+            RaceId(7),
+            vec![Entry {
+                slot: 0,
+                participant: ParticipantId(1),
+                vehicle: VehicleId(1),
+            }],
+        )?;
+        let mut authority = prepared.authority(
+            roster,
+            Policy {
+                ahead: 2,
+                hold_steps: 1,
+            },
+            Limits {
+                loading_steps: 10,
+                grace_steps: 50,
+                first_finish_steps: None,
+                finish_steps: 250,
+            },
+        )?;
+        let mut client = Client::open_with_region(data.as_ref(), Region::Cn)?;
+        let mut bank = RaceItems::field(
+            &mut client,
+            "village_R01",
+            "dragonSaberX",
+            1,
+            &[[1e5; 3]],
+            false,
+        )?;
+        let mut peer = authority.manifest().clone();
+        authority.enable_items(7, vec![[1e5; 3]])?;
+        peer.seeds.clone_from(&authority.manifest().seeds);
+        let check = |bank: &RaceItems| -> Result<(), String> {
+            let mut candidate = peer.clone();
+            candidate
+                .simulation
+                .push_str(&bank.simulation_suffix(parameters)?);
+            authority.manifest().validate(&candidate)
+        };
+        let original = bank.defs["rocket"].motion.clone();
+        check(&bank)?;
+        for change in 0..4 {
+            let motion = &mut bank.defs.get_mut("rocket").unwrap().motion;
+            *motion = original.clone();
+            let t = motion.tracks.get_mut("hit").unwrap();
+            match change {
+                0 => t.scene = Some(91),
+                1 => t.node += 1,
+                2 => Arc::make_mut(&mut t.bytes)[0] ^= 1,
+                _ => motion.after_boost_ms = Some(741),
+            }
+            if change == 0 {
+                check(&bank)?;
+            } else {
+                assert!(check(&bank).unwrap_err().contains("simulation"));
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn special_impact_profiles_do_not_inherit_their_base_models_abilities() {
         let bank = Reactions::default();
         let hit = |name, phase| bank.command(name, phase, 100, 400);
@@ -427,8 +521,16 @@ mod tests {
     fn pack_target_tracks_cover_all_lifting_and_spinning_hits() -> Result<(), String> {
         let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
         let mut client = Client::open_with_region(data.as_ref(), Region::Cn)?;
-        let mut bank =
-            RaceItems::field(&mut client, "village_R01", "dragonSaberX", 1, &[[1e5; 3]])?;
+        let mut bank = RaceItems::field(
+            &mut client,
+            "village_R01",
+            "dragonSaberX",
+            1,
+            &[[1e5; 3]],
+            false,
+        )?;
+        bank.pool
+            .extend(Draws::read(&mut client, "team2")?.names().cloned());
         bank.karts = bank.bonuses.keys().copied().collect();
         bank.load_gear(&mut client)?;
         let mut checked = BTreeSet::new();
