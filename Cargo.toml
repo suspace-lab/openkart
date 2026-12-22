@@ -64,6 +64,6 @@ opt-level = 2
 codegen-units = 1
 opt-level = "s"
 
-# Desktop races decode all candidate Vorbis tracks before starting playback.
+# Desktop races decode the selected Vorbis track before starting playback.
 [profile.dev.package.lewton]
 opt-level = 3
