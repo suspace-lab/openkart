@@ -288,6 +288,7 @@ mod tests {
             launched: true,
             contacts: 0,
             impact_anchor: None,
+            mine_up: None,
             phase: "hit",
             flight: Some(
                 super::super::ItemFlightState::new(

@@ -28,6 +28,7 @@ impl ItemState {
             contacts: 0,
             flight: None,
             impact_anchor: None,
+            mine_up: None,
         };
         self.signal_at(item, "use", owner, owner, self.now, Some(id));
         self.casts.push(launch.clone());

@@ -491,9 +491,18 @@ fn magnet_pulls_for_one_tick_and_never_starts_a_booster() {
         fleet
             .command(&json!({"op":"story-tick","time":100}))
             .unwrap();
-        let before = fleet.actors.phase().unwrap()[0].shared.state.position;
+        let (before, force, mass, accel) = {
+            let actors = fleet.actors.phase().unwrap();
+            let a = &actors[0];
+            (
+                a.shared.state.speed,
+                axis(&a.shared.state.matrix, 1).scale(-4000.).course(),
+                a.source.mass,
+                a.source.accel,
+            )
+        };
         fleet
-            .command(&json!({"op":"pull","index":0,"velocity":{"x":12.,"y":0.,"z":-16.}}))
+            .command(&json!({"op":"pull","index":0,"force":{"x":force.x,"y":force.y,"z":force.z}}))
             .unwrap();
         fleet
             .command(&json!({"op":"story-tick","time":116}))
@@ -501,9 +510,7 @@ fn magnet_pulls_for_one_tick_and_never_starts_a_booster() {
         let actors = fleet.actors.phase().unwrap();
         let actor = &actors[0];
         assert!(actor.pull.is_none() && actor.boost.is_none());
-        assert_eq!(actor.shared.state.speed, 20.);
-        assert!((actor.shared.state.position.x - before.x - 0.192).abs() < 0.001);
-        assert!((actor.shared.state.position.y - before.y - 0.256).abs() < 0.001);
+        assert!((actor.shared.state.speed - before - (accel + 4000. / mass) * 0.016).abs() < 0.001);
     });
 }
 

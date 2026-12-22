@@ -76,7 +76,9 @@ impl Reactions {
     }
 }
 
-use game::{impact, stuns, Impact};
+#[cfg(test)]
+use game::stuns;
+use game::{phase_impact, Impact};
 impl Reactions {
     pub(crate) fn load(c: &mut Client<'_>, root: &str, index: usize, doc: &Value) -> Self {
         let state = |key: &str| {
@@ -119,7 +121,7 @@ impl Reactions {
             return ItemReaction::Observe;
         }
         let until = at.saturating_add(life_ms);
-        let spin = match impact(name) {
+        let spin = match phase_impact(name, phase) {
             Impact::Other => return ItemReaction::Observe,
             Impact::Drag => {
                 return ItemReaction::Drag {
@@ -175,7 +177,7 @@ impl Reactions {
         } else {
             "hit"
         };
-        if stuns(&c.name) && c.phase != "sub" {
+        if c.impact_anchor.is_some() {
             if let Some(track) = self.tracks.get_mut(key) {
                 track.install(s)?;
             }
@@ -279,11 +281,10 @@ impl MotionBank {
     pub(crate) fn install(&mut self, grid: &mut StaticGrid) -> Result<(), String> {
         let mut scenes = BTreeMap::new();
         for (name, reactions) in &mut self.0 {
-            if !stuns(name) {
-                continue;
-            }
             for (phase, track) in &mut reactions.tracks {
-                if *phase == "sub" {
+                if *phase == "sub"
+                    || !matches!(phase_impact(name, phase), Impact::Spin | Impact::Stun)
+                {
                     continue;
                 }
                 let scene = match scenes.get(&track.path) {
@@ -498,7 +499,15 @@ mod tests {
         for name in ["rocket", "banana", "mine", "waterBomb", "waterFly"] {
             assert!(checked.contains(name), "{name} was never covered");
         }
-        for name in ["rocket", "guideRocket"] {
+        for name in [
+            "rocket",
+            "guideRocket",
+            "cokeRocket",
+            "cokeRocketWorldCup",
+            "blockRocket",
+            "randomRocket",
+            "lockdownRocket",
+        ] {
             assert!(
                 bank.motion.0[name].tracks.contains_key("small"),
                 "{name} missing balloon reaction"

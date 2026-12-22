@@ -59,7 +59,7 @@ pub enum ItemReaction {
         life_ms: u32,
     },
     Pull {
-        velocity: [f64; 3],
+        force: [f64; 3],
     },
     Hit {
         at: u32,
@@ -140,19 +140,22 @@ impl<K: Kernel> DriverKernel<'_, K> {
                 }
                 Ok(None)
             }
-            ItemReaction::Pull { velocity } => {
-                if velocity.iter().any(|v| !v.is_finite()) {
-                    return Err("Invalid item velocity");
+            ItemReaction::Pull { force } => {
+                if force.iter().any(|v| !v.is_finite()) {
+                    return Err("Invalid item force");
                 }
                 if !self.item_stunned() {
                     self.kernel.physics(|p| {
-                        p.set_velocity(velocity);
+                        p.magnet_force(force);
                         Ok(())
                     })?;
                 }
                 Ok(None)
             }
             ItemReaction::Shrink { until } => {
+                // Snowman owns its own drag factor, independent of UFO removal
+                // and of the visual scale deadline shared by repeated hits.
+                self.add_drag(until, false)?;
                 self.local_item_body_scale(0.5, false)?;
                 let deadline = &mut self.local_item_effects.reactions.shrink_until;
                 *deadline = Some(until.max(deadline.unwrap_or_default()));
@@ -179,13 +182,7 @@ impl<K: Kernel> DriverKernel<'_, K> {
                 Ok(None)
             }
             ItemReaction::Drag { until, ufo } => {
-                let word = RuntimeField::LiveDragFactor.word();
-                let value = crate::f(self.values(word, 1)?[0] * 4.);
-                if !value.is_finite() {
-                    return Err("Invalid item drag factor");
-                }
-                self.put(word, &[value])?;
-                self.local_item_effects.reactions.drag.push((until, ufo));
+                self.add_drag(until, ufo)?;
                 Ok(None)
             }
             ItemReaction::Hit {
@@ -239,6 +236,31 @@ impl<K: Kernel> DriverKernel<'_, K> {
             MapItemKind::Generic
         };
         self.apply_affect_sample(hit.anchor, sample, kind as u32)
+    }
+
+    pub(super) fn dispose_item_modifiers(&mut self) -> Result<()> {
+        self.retain_drag(|_, _| false)?;
+        if self
+            .local_item_effects
+            .reactions
+            .shrink_until
+            .take()
+            .is_some()
+        {
+            self.local_item_body_scale(1., false)?;
+        }
+        self.put(kart_word::EXTRA, &[0.; 3])
+    }
+
+    fn add_drag(&mut self, until: u32, ufo: bool) -> Result<()> {
+        let word = RuntimeField::LiveDragFactor.word();
+        let value = crate::f(self.values(word, 1)?[0] * 4.);
+        if !value.is_finite() {
+            return Err("Invalid item drag factor");
+        }
+        self.put(word, &[value])?;
+        self.local_item_effects.reactions.drag.push((until, ufo));
+        Ok(())
     }
 
     fn retain_drag(&mut self, keep: impl Fn(u32, bool) -> bool) -> Result<()> {

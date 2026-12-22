@@ -124,25 +124,6 @@ fn aim(body: MagnetBody, target: Vector) -> f32 {
         1.
     }
 }
-fn force(position: Vector, target: Vector) -> Vector {
-    let x = target.x - position.x;
-    let z = (-target.z) - (-position.z);
-    let y = target.y - position.y;
-    let distance = (((x * x + z * z) + y * y) as f64).sqrt() as f32;
-    if !(distance > 0.) || !distance.is_finite() {
-        return Vector {
-            x: 0.,
-            y: 0.,
-            z: -0.,
-        };
-    }
-    Vector {
-        x: (x / distance) * 4000.,
-        y: (y / distance) * 4000.,
-        z: -((z / distance) * 4000.),
-    }
-}
-
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 enum MagnetPhase {
@@ -360,7 +341,9 @@ impl Magnet {
                 let force = self
                     .target_position(&peers)
                     .map_or(Vector::default(), |target| {
-                        force(Vector::new(origin), Vector::new(target))
+                        Vector::new(openkart_simulation::app_runtime::magnet_force(
+                            origin, target,
+                        ))
                     });
                 return Ok(MagnetReply::Force(force));
             }

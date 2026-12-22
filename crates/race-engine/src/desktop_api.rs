@@ -234,7 +234,7 @@ impl HeadlessRaceHost {
         session: u32,
         race: u32,
         kind: &str,
-        velocity: [f64; 3],
+        vector: [f64; 3],
         duration: f64,
     ) -> Result<(), RuntimeError> {
         crate::race_lifecycle::closed::with_driver(&mut self.world, session, race, |driver| {
@@ -242,10 +242,10 @@ impl HeadlessRaceHost {
             driver.kernel().physics(|physics| {
                 match kind {
                     "booster" => physics.story_booster(duration),
-                    "pull" => physics.set_velocity(velocity),
+                    "pull" => physics.magnet_force(vector),
                     "stop" => {
                         physics.cancel_boost();
-                        physics.set_velocity(velocity);
+                        physics.set_velocity(vector);
                     }
                     _ => return Err("unknown story action"),
                 }

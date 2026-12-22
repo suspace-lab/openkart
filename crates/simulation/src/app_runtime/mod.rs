@@ -1,5 +1,5 @@
 //! Reusable kernel boundary for a Bevy App. No raw memory escapes this API.
-pub use crate::kart::force_zone_vector;
+pub use crate::kart::{force_zone_vector, magnet_force};
 use bevy_ecs::{system::SystemState, world::World};
 pub type Result<T> = std::result::Result<T, &'static str>;
 mod course;

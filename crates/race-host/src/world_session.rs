@@ -154,6 +154,7 @@ impl PreparedRace {
                     track: self.0.ids[0].clone(),
                     kart: self.0.loadout.kart_item_id,
                     parameters: session.item_parameters,
+                    start: session.item_start,
                 })
             }),
             grid,

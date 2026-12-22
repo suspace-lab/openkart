@@ -162,15 +162,15 @@ impl ScenarioFleet {
                 a.start_boost(time?, life);
                 Ok(ScenarioReply::Empty)
             }
-            ScenarioCommand::Pull { actor, velocity } => {
+            ScenarioCommand::Pull { actor, force } => {
                 let mut actors = access.phase(&self.actors)?;
                 let a = actors.get_mut(actor?).ok_or("Foreign scenario actor")?;
-                let velocity = velocity?.ai();
-                if !velocity.length().is_finite() {
-                    return Err("Invalid magnet velocity");
+                let force = force?.ai();
+                if !force.length().is_finite() {
+                    return Err("Invalid magnet force");
                 }
                 if a.effect.is_none() && a.last.unwrap_or_default() >= a.stun_until {
-                    a.pull = Some(velocity);
+                    a.pull = Some(force);
                 }
                 Ok(ScenarioReply::Empty)
             }

@@ -586,3 +586,202 @@ fn double_launch_and_optional_audio_are_deterministic() -> Result<(), String> {
     assert_eq!(run(&bank)?, original);
     Ok(())
 }
+
+fn test_rules(item: Item) -> ItemRules {
+    ItemRules {
+        cubes: vec![],
+        cube_ms: 0,
+        radius: 1.,
+        balloon: None,
+        balloon_lives: [1000, 1000],
+        defs: BTreeMap::from([(
+            item.name().into(),
+            Definition {
+                use_ms: 1500,
+                affect_ms: 1500,
+                small_ms: Some(1000),
+                radius: 2.,
+                duration: BTreeMap::from([("set", 30000), ("countdown", 500), ("sub", 3000)]),
+                ..Default::default()
+            },
+        )]),
+        bonuses: Default::default(),
+        karts: vec![0; 3],
+        gear: vec![Default::default(); 3],
+        draws: Draws::list(&[]),
+    }
+}
+
+#[test]
+fn placed_mine_requires_strict_up_alignment_at_the_same_distance() -> Result<(), String> {
+    let rules = test_rules(Item::Mine);
+    for dot in [-1., 0.4999, 0.5, 0.5001, 1.] {
+        let mut cars = field();
+        let mut game = ItemState::new(3, 0, 42);
+        game.cars[1].slot = Some(Item::Mine);
+        cars[1].pressed = true;
+        game.tick(&rules, &cars, 0, 0, 0, fixed_destination)?;
+        cars[1].pressed = false;
+        // Rotating the owner after placing the mine must not rotate its up axis.
+        cars[1].anchor[10] = -1.;
+        cars[0] = racer(0, -2.);
+        cars[0].anchor[8] = (1_f64 - dot * dot).sqrt();
+        cars[0].anchor[10] = dot;
+        let actions = game.tick(&rules, &cars, 1504, 94, 0, fixed_destination)?;
+        assert_eq!(
+            matches!(actions.as_slice(), [Action::Impact(_)]),
+            dot > 0.5,
+            "{dot}"
+        );
+        if dot <= 0.5 {
+            cars[0] = racer(0, -2.);
+            assert!(matches!(
+                game.tick(&rules, &cars, 1520, 95, 0, fixed_destination)?
+                    .as_slice(),
+                [Action::Impact(_)]
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn magnet_force_stops_on_lost_target_and_timeout() -> Result<(), String> {
+    for disconnect in [false, true] {
+        let mut cars = field();
+        cars[0] = racer(0, 5.);
+        cars[1].pressed = true;
+        let mut game = ItemState::new(3, 0, 42);
+        game.cars[1].slot = Some(Item::Magnet);
+        let rules = test_rules(Item::Magnet);
+        let a = game.tick(&rules, &cars, 0, 0, 0, fixed_destination)?;
+        assert!(matches!(a.as_slice(), [Action::Pull(1, [0., 0., 4000.])]));
+        cars[1].pressed = false;
+        cars[0].active = !disconnect;
+        let step = if disconnect { 1 } else { 94 };
+        assert!(game
+            .tick(&rules, &cars, step * 16, step.into(), 0, fixed_destination)?
+            .is_empty());
+        assert!(game.casts.is_empty());
+    }
+    Ok(())
+}
+
+fn check_balloon(rules: &ItemRules, item: Item, life: u32) -> Result<(), String> {
+    let mut game = ItemState::new(3, rules.cubes.len(), 42);
+    let mut cars = field();
+    cars[2] = racer(2, 19.);
+    cars[0].balloon = Some((100, 1));
+    cars[2].balloon = Some((100, 1));
+    game.cars[1].slot = Some(item);
+    cars[1].pressed = true;
+    game.tick(rules, &cars, 0, 0, 0, fixed_destination)?;
+    cars[1].pressed = false;
+    let j = game.casts[0].target;
+    let actions = game.tick(rules, &cars, 1504, 94, 0, fixed_destination)?;
+    assert!(
+        matches!(actions.as_slice(), [Action::Balloon(i, true), Action::Impact(0)] if *i == j),
+        "{item:?} {actions:?}"
+    );
+    assert_eq!(game.casts[0].phase, "small");
+    assert_eq!(game.casts[0].end, 1504 + life);
+    assert_eq!(game.cars[j].pop_until, 94 + game::steps(1000));
+    assert_eq!(game.cars[j].balloon_ready, 94 + game::steps(2000));
+    for step in 95..=270 {
+        let now = step * 16;
+        game.release_finished(now);
+        assert!(game
+            .tick(rules, &cars, now, step.into(), 0, fixed_destination)?
+            .is_empty());
+        assert!(game.casts.iter().all(|c| c.phase == "small"));
+    }
+    assert!(game.casts.is_empty());
+    Ok(())
+}
+
+#[test]
+fn rocket_balloon_replaces_countdown_and_emp() -> Result<(), String> {
+    for item in [Item::CokeRocket, Item::LockdownRocket] {
+        let rules = test_rules(item);
+        check_balloon(&rules, item, 1000)?;
+        for (ready, prob, effect, pop) in [(95, 100, 1, false), (94, 1, 1, true), (94, 1, 0, false)]
+        {
+            let mut game = ItemState::new(3, 0, 42);
+            let mut cars = field();
+            cars[0].balloon = Some((prob, effect));
+            game.cars[0].balloon_ready = ready;
+            game.cars[1].slot = Some(item);
+            cars[1].pressed = true;
+            game.tick(&rules, &cars, 0, 0, 0, fixed_destination)?;
+            cars[1].pressed = false;
+            let a = game.tick(&rules, &cars, 1504, 94, 0, fixed_destination)?;
+            assert_eq!(
+                a.iter().any(|a| matches!(a, Action::Balloon(0, false))),
+                pop
+            );
+            assert_eq!(
+                game.casts[0].phase,
+                if item == Item::LockdownRocket {
+                    "countdown"
+                } else {
+                    "hit"
+                }
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn pack_balloon_and_mode_rewards() -> Result<(), String> {
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    let mut c = Client::open_with_region(data.as_ref(), Region::Cn)?;
+    let mut bank = bank(&mut c)?;
+    for item in [
+        Item::Rocket,
+        Item::GuideRocket,
+        Item::CokeRocket,
+        Item::CokeRocketWorldCup,
+        Item::LockdownRocket,
+        Item::BlockRocket,
+        Item::RandomRocket,
+    ] {
+        let life = if item == Item::BlockRocket { 200 } else { 1000 };
+        assert_eq!(bank.rules.defs[item.name()].small_ms, Some(life));
+        check_balloon(&bank.rules, item, life)?;
+    }
+    let mut docs = vec![];
+    for suffix in ["", "@cn"] {
+        let file = c
+            .find_exact(&format!("item/slot/firing2Gain{suffix}.bml"))?
+            .unwrap();
+        docs.push(("firing", read_pack_document(&file.bytes)?));
+    }
+    let expected = [(898, 33), (899, 33), (1450, 100), (1467, 45), (1496, 60)];
+    for _ in 0..2 {
+        for mode in ["ItemIndi", "ItemTeam", "FlagTeam", "FlagIndi"] {
+            let mut bonuses = BTreeMap::new();
+            gains(&docs, mode, &mut bonuses)?;
+            let enabled = !mode.starts_with("Flag");
+            for (id, p) in expected {
+                assert_eq!(
+                    bonuses[&id].firing.get("magnet").cloned(),
+                    enabled.then(|| ("siren".into(), p))
+                );
+            }
+            bank.rules.bonuses = bonuses;
+            bank.rules.karts[1] = 1450;
+            let mut game = ItemState::new(3, bank.rules.cubes.len(), 42);
+            game.cars[1].slot = Some(Item::Magnet);
+            let mut cars = field();
+            cars[1].pressed = true;
+            game.tick(&bank.rules, &cars, 0, 0, 0, fixed_destination)?;
+            assert_eq!(game.cars[1].slot, enabled.then_some(Item::Siren));
+        }
+        for (_, doc) in &mut docs {
+            doc["children"].as_array_mut().unwrap().reverse();
+        }
+    }
+    Ok(())
+}

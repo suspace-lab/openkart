@@ -14,7 +14,7 @@ use openkart_resources::{
     binary_xml, parameters, resource_number, road, text_xml_root, track_admission, track_config,
     track_summary, vehicle, AssetGraph, Reader,
 };
-use openkart_simulation::peer_driving;
+use openkart_simulation::{peer_driving, race_driver::StartBoost};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 
@@ -36,6 +36,7 @@ pub struct MinimapProjection {
 }
 
 pub struct BootstrappedRace {
+    pub(crate) item_start: StartBoost,
     pub(crate) item_parameters: Result<super::session::ItemParameters, &'static str>,
     pub(crate) scenario_config: Value,
     pub session: u32,
@@ -150,10 +151,8 @@ struct KartRuntimeParameters {
     slip_brake: f64,
     special_slot_capacity: f64,
     speed_slot_capacity: f64,
-    start_booster_time_item: f64,
-    start_booster_time_speed: f64,
-    start_forward_accel_item: f64,
-    start_forward_accel_speed: f64,
+    item_start: StartBoost,
+    speed_start: StartBoost,
     steer_constraint: f64,
     steer_lean_factor: f64,
     super_booster_time: f64,
@@ -265,13 +264,20 @@ impl KartRuntimeParameters {
             slip_brake: json_f64(&spec["slipBrake"], 1415.0),
             special_slot_capacity: json_f64(&spec["specialSlotCapacity"], 1.0),
             speed_slot_capacity: json_f64(&spec["speedSlotCapacity"], 2.0),
-            start_booster_time_item: json_f64(&spec["startBoosterTimeItem"], 1000.0),
-            start_booster_time_speed: json_f64(&spec["startBoosterTimeSpeed"], 1000.0),
-            start_forward_accel_item: json_f64(&spec["startForwardAccelItem"], 0.0),
-            start_forward_accel_speed: json_f64(
-                &spec["startForwardAccelSpeed"],
-                json_f64(&spec["forwardAccel"], 2150.0),
-            ),
+            item_start: StartBoost {
+                duration_ms: json_f64(&spec["startBoosterTimeItem"], 1000.0),
+                forward_accel: json_f64(
+                    &spec["startForwardAccelItem"],
+                    json_f64(&spec["forwardAccel"], 2150.0),
+                ),
+            },
+            speed_start: StartBoost {
+                duration_ms: json_f64(&spec["startBoosterTimeSpeed"], 1000.0),
+                forward_accel: json_f64(
+                    &spec["startForwardAccelSpeed"],
+                    json_f64(&spec["forwardAccel"], 2150.0),
+                ),
+            },
             steer_constraint: json_f64(&spec["steerConstraint"], 22.25),
             steer_lean_factor: json_f64(&spec["steerLeanFactor"], 0.0),
             super_booster_time: json_f64(&spec["superBoosterTime"], 3500.0),
@@ -290,7 +296,11 @@ impl KartRuntimeParameters {
 
 /// Writes the complete resource-row subset that feeds ABI3 driving values.
 /// Item and team mode parameters have explicit scope exclusions below.
-fn write_kart_driving_parameters(values: &mut [f64; 512], parameters: KartRuntimeParameters) {
+fn write_kart_driving_parameters(
+    values: &mut [f64; 512],
+    parameters: KartRuntimeParameters,
+    items: bool,
+) {
     let KartRuntimeParameters {
         air_friction,
         animal_booster_time,
@@ -345,10 +355,8 @@ fn write_kart_driving_parameters(values: &mut [f64; 512], parameters: KartRuntim
         slip_brake,
         special_slot_capacity: _item_only_special_slots,
         speed_slot_capacity,
-        start_booster_time_item: _item_only_start_duration,
-        start_booster_time_speed,
-        start_forward_accel_item: _item_only_start_accel,
-        start_forward_accel_speed,
+        item_start,
+        speed_start,
         steer_constraint,
         steer_lean_factor,
         super_booster_time: _item_only_super_duration,
@@ -362,13 +370,13 @@ fn write_kart_driving_parameters(values: &mut [f64; 512], parameters: KartRuntim
         wall_coll_gauge_min_vel_loss,
     } = parameters;
 
+    (if items { item_start } else { speed_start }).write(values);
     values[32 + 40] = forward_accel; // liveForwardAccel
     values[32 + 41] = drag_factor; // liveDragFactor
     values[32 + 56] = f32_round(f32_round(mass) * f32_round(9.8)); // massGravityForce
     values[256] = mass;
     values[262] = air_friction;
     values[266] = use_transform_booster;
-    values[267] = start_forward_accel_speed;
     values[268] = trans_accel_factor;
     values[269] = boost_accel_factor;
     values[271] = drift_boost_mul_accel_factor;
@@ -402,7 +410,6 @@ fn write_kart_driving_parameters(values: &mut [f64; 512], parameters: KartRuntim
     values[308] = speed_slot_capacity.clamp(1.0, 3.0);
     values[309] = normal_booster_time;
     values[310] = team_booster_time; // Team-only mode is outside this test scope.
-    values[312] = start_booster_time_speed;
     values[313] = drift_boost_tick;
     values[314] = inst_accel_gauge_min_usable;
     values[315] = inst_accel_gauge_cooldown_time;
@@ -1806,6 +1813,7 @@ fn configure_race_kart(
 
 fn kart_configuration_words(
     spec: &Value,
+    items: bool,
     mapped: &Value,
     motorcycle: bool,
     team_mode: bool,
@@ -1822,7 +1830,7 @@ fn kart_configuration_words(
     for slot in 0..slot_count {
         a[240 + slot] = -1.0;
     }
-    write_kart_driving_parameters(&mut a, KartRuntimeParameters::from_spec(spec));
+    write_kart_driving_parameters(&mut a, KartRuntimeParameters::from_spec(spec), items);
     write_kart_mapped_driving_parameters(&mut a, KartMappedDrivingParameters::from_mapped(mapped));
 
     // Runtime slots (base = 32)
@@ -2094,10 +2102,11 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
     cosmetics: &super::cosmetics::RaceCosmetics,
     track_textures: Option<&[String]>,
     restrict_race_records: bool,
-    story_track: Option<&str>,
+    story: Option<(&str, bool)>,
     preparation: Option<&TrainingPreparation>,
     extra_grid: &mut [(u8, [f64; 3])],
 ) -> Result<BootstrappedRace, String> {
+    let story_track = story.map(|(track, _)| track);
     let resource_version = client.resource_version()?;
     let modern_layout = client.modern_layout()?;
     let local = TrainingPreparation::default();
@@ -3073,6 +3082,7 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
     // 5. Populate authentic Kart physics values[0..512] and flags[0..36].
     let (mut a, flags) = kart_configuration_words(
         &spec,
+        mode_tag == "item" || story.is_some_and(|(_, items)| items),
         &mapped,
         driver_options.motorcycle,
         team_mode,
@@ -3489,9 +3499,10 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
         }
         _ => None,
     };
+    let p = KartRuntimeParameters::from_spec(&spec);
     Ok(BootstrappedRace {
+        item_start: p.item_start,
         item_parameters: {
-            let p = KartRuntimeParameters::from_spec(&spec);
             super::session::ItemParameters::new(
                 p.item_slot_capacity,
                 p.item_booster_time,
@@ -3641,6 +3652,7 @@ pub(super) fn equipment_configuration(
     let ([half_width, half_length], _) = kart_graph_footprint(graph, &config.spec);
     let (words, flags) = kart_configuration_words(
         &config.spec,
+        matches!(mode, RaceMode::ItemSolo | RaceMode::ItemTeam),
         &config.mapped,
         config.driver_options.motorcycle,
         false,
@@ -4116,6 +4128,18 @@ mod tests {
             probe: DrivingProbe::SlotCount,
         },
         DrivingSensitivityCase {
+            field: "startBoosterTimeItem",
+            baseline: 1000.0,
+            changed: 1450.0,
+            probe: DrivingProbe::StartBoost,
+        },
+        DrivingSensitivityCase {
+            field: "startForwardAccelItem",
+            baseline: 2150.0,
+            changed: 3600.0,
+            probe: DrivingProbe::StartBoost,
+        },
+        DrivingSensitivityCase {
             field: "startBoosterTimeSpeed",
             baseline: 1000.0,
             changed: 2000.0,
@@ -4256,7 +4280,7 @@ mod tests {
         .expect("valid driving sensitivity fixture")
     }
 
-    fn run_driving_sensitivity(spec: &Value, probe: DrivingProbe) -> f64 {
+    fn run_driving_sensitivity(spec: &Value, probe: DrivingProbe, items: bool) -> f64 {
         let parameters = KartRuntimeParameters::from_spec(spec);
         let auto_charge_low_speed = spec["autoChargeLowSpeed"]
             .as_f64()
@@ -4300,7 +4324,7 @@ mod tests {
             "vehicle-mapped driftGaugeReset"
         );
         let mut values = [0.0; 512];
-        write_kart_driving_parameters(&mut values, parameters);
+        write_kart_driving_parameters(&mut values, parameters, items);
         write_kart_mapped_driving_parameters(
             &mut values,
             KartMappedDrivingParameters::from_mapped(&mapped),
@@ -4349,11 +4373,12 @@ mod tests {
         for case in DRIVING_SENSITIVITY_CASES {
             let mut before_spec = base.clone();
             before_spec[case.field] = json!(case.baseline);
-            let before = run_driving_sensitivity(&before_spec, case.probe);
+            let items = matches!(case.field, "startBoosterTimeItem" | "startForwardAccelItem");
+            let before = run_driving_sensitivity(&before_spec, case.probe, items);
 
             let mut changed_spec = before_spec;
             changed_spec[case.field] = json!(case.changed);
-            let after = run_driving_sensitivity(&changed_spec, case.probe);
+            let after = run_driving_sensitivity(&changed_spec, case.probe, items);
             assert!(
                 before.is_finite() && after.is_finite(),
                 "{} produced a non-finite result",
@@ -4403,7 +4428,11 @@ mod tests {
             (json!({"useExtendedAfterBoosterMore":true}), 1.),
         ] {
             let mut values = [0.; 512];
-            write_kart_driving_parameters(&mut values, KartRuntimeParameters::from_spec(&spec));
+            write_kart_driving_parameters(
+                &mut values,
+                KartRuntimeParameters::from_spec(&spec),
+                false,
+            );
             assert_eq!(
                 values[openkart_simulation::race_driver::EXTENDED_RECOVERY],
                 expected
@@ -4442,7 +4471,7 @@ mod tests {
             .unwrap()
         };
         let bind = |values: &mut [f64; 512], spec: &Value, mapped: &Value| {
-            write_kart_driving_parameters(values, KartRuntimeParameters::from_spec(spec));
+            write_kart_driving_parameters(values, KartRuntimeParameters::from_spec(spec), false);
             write_kart_mapped_driving_parameters(
                 values,
                 KartMappedDrivingParameters::from_mapped(mapped),

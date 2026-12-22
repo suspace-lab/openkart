@@ -215,6 +215,7 @@ impl<K: Kernel> DriverKernel<'_, K> {
         Ok(())
     }
     pub fn dispose_local_items(&mut self) -> Result<()> {
+        self.dispose_item_modifiers()?;
         if self.driver.local_item_effects.robot_until.is_some() {
             self.local_item_body_scale(1., false)?;
             self.driver.local_item_effects.robot_until = None;
@@ -323,6 +324,83 @@ mod tests {
     }
 
     #[test]
+    fn magnet_adds_force_across_substeps_and_clears_after_the_frame() {
+        driver_test(|d| {
+            d.put(kart_word::MASS, &[100.]).unwrap();
+            d.put(kart_word::SPEED_SLOT_COUNT, &[2.]).unwrap();
+            for initial in [[40., 0., 90.], [0.; 3]] {
+                d.put(kart_word::VELOCITY, &initial).unwrap();
+                let force = core::magnet_force([0.; 3], [0., 0., 5.]);
+                d.item_reaction(ItemReaction::Pull { force }).unwrap();
+                d.kernel
+                    .physics(|p| {
+                        assert_eq!(p.velocity(), initial);
+                        for _ in 0..8 {
+                            p.values_mut()[kart_word::FORCE..kart_word::FORCE + 3].fill(0.);
+                            p.command(4, 0.002, 0);
+                        }
+                        let v = p.velocity();
+                        assert_eq!(v[0], initial[0]);
+                        assert!((v[2] - initial[2] - 0.64).abs() < 0.0001);
+                        p.command(90, 16., 0);
+                        assert_eq!(
+                            &p.values()[kart_word::EXTRA..kart_word::EXTRA + 3],
+                            &[0.; 3]
+                        );
+                        p.values_mut()[kart_word::FORCE..kart_word::FORCE + 3].fill(0.);
+                        p.command(4, 0.002, 0);
+                        assert_eq!(p.velocity(), v);
+                        Ok(())
+                    })
+                    .unwrap();
+            }
+        });
+    }
+
+    #[test]
+    fn snowman_quadruples_coasting_drag_and_releases_before_ufo() {
+        driver_test(|d| {
+            let coast = |d: &mut DriverKernel<'_, core::LegacyKernel>| {
+                d.kernel
+                    .physics(|p| {
+                        let a = p.values_mut();
+                        a[kart_word::MASS] = 100.;
+                        a[kart_word::SURFACE_DRAG] = 1.;
+                        a[RuntimeField::DragScale.word()] = 1.;
+                        a[RuntimeField::CatchupDragScale.word()] = 1.;
+                        a[kart_word::FORCE..kart_word::FORCE + 3].fill(0.);
+                        p.set_velocity([0., 0., 20.]);
+                        p.command(3, 0., 1);
+                        p.command(4, 0.002, 0);
+                        Ok(p.velocity()[2])
+                    })
+                    .unwrap()
+            };
+            let normal = coast(d);
+            d.item_reaction(ItemReaction::Shrink { until: 2000 })
+                .unwrap();
+            let snow = coast(d);
+            assert!((20. - snow - 4. * (20. - normal)).abs() < 0.00001);
+            d.item_reaction(ItemReaction::Drag {
+                until: 3000,
+                ufo: true,
+            })
+            .unwrap();
+            let drag = RuntimeField::LiveDragFactor.word();
+            assert_eq!(d.values(drag, 1).unwrap()[0], 48.);
+            d.map_handlers(2000., false).unwrap();
+            assert_eq!(d.values(drag, 1).unwrap()[0], 12.);
+            d.item_reaction(ItemReaction::ClearUfo).unwrap();
+            assert_eq!(coast(d), normal);
+            d.item_reaction(ItemReaction::Shrink { until: 5000 })
+                .unwrap();
+            d.dispose_local_items().unwrap();
+            assert_eq!(coast(d), normal);
+            assert_eq!(d.collision_scale(), [1.; 3]);
+        });
+    }
+
+    #[test]
     fn drag_and_shrink_have_independent_deadlines() {
         driver_test(|d| {
             let drag = RuntimeField::LiveDragFactor.word();
@@ -338,15 +416,16 @@ mod tests {
             .unwrap();
             d.item_reaction(ItemReaction::Shrink { until: 2500 })
                 .unwrap();
-            assert_eq!(d.values(drag, 1).unwrap()[0], 48.);
+            assert_eq!(d.values(drag, 1).unwrap()[0], 192.);
             assert_eq!(d.collision_scale(), [0.5; 3]);
             assert!(!d.item_stunned());
             d.item_reaction(ItemReaction::ClearUfo).unwrap();
-            assert_eq!(d.values(drag, 1).unwrap()[0], 12.);
+            assert_eq!(d.values(drag, 1).unwrap()[0], 48.);
             d.map_handlers(2000., false).unwrap();
-            assert_eq!(d.values(drag, 1).unwrap()[0], 12.);
+            assert_eq!(d.values(drag, 1).unwrap()[0], 48.);
             assert_eq!(d.collision_scale(), [0.5; 3]);
             d.map_handlers(2500., false).unwrap();
+            assert_eq!(d.values(drag, 1).unwrap()[0], 12.);
             assert_eq!(
                 &d.packet.as_wire()[frame_word::TARGET_SCALE..frame_word::START_SCALE],
                 &[1.; 3]
