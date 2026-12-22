@@ -3,6 +3,7 @@
 //! `map_gpu_skin`, `map_world_depth16`, `map_raw_source`, `map_driver_actor`,
 //! `map_native_view_prepare`, `map_blur`, FXAA, `WORLD_WITH_DEPTH_RESOLVE`)
 //! and `HudRenderer` (`hud_scene` + `ui_tree`).
+pub(crate) mod frame;
 mod insets;
 mod reticle;
 pub(crate) mod studio;
@@ -1917,23 +1918,22 @@ impl WorldScene {
         metrics: ViewportMetrics,
         (new_record, best_ms): (bool, Option<u32>),
     ) -> Result<Option<openkart_race_hud::finish::FinishFrame>, RuntimeError> {
-        let [width, height] = self.size;
         let white_image = self.hud.frame_white_image();
-        let mut frame = renderer.normal_race_frame(
-            self.session,
-            self.race,
-            self.view,
-            obs.time_ms as u32,
-            height,
+        let surface = frame::RaceSurface {
+            session: self.session,
+            race: self.race,
+            view: self.view,
+            target: self.target,
+            size: self.size,
+            video: self.video,
+            clear_color: self.clear_color,
+            flags: 0,
+        };
+        let frame = surface.plan(
+            renderer,
+            obs,
             FrameCapabilities {
-                surface_ready: true,
-                // The desktop Port target supports the D16-to-D32 resolve
-                // and draws the outlines with the resident world.
-                depth_resolve: true,
                 boost_blur: self.has_blur,
-                fxaa: true,
-                smaa: true,
-                hud_depth: true,
                 race_hud: white_image.is_some(),
                 action_windows: white_image.is_some(),
                 packed_pause_menu: self.hud.has_pause_menu(),
@@ -1942,16 +1942,8 @@ impl WorldScene {
                 native_ui: white_image.is_some(),
                 ..Default::default()
             },
-            FrameSettings {
-                boost_blur: self.video.boost_blur,
-                antialiasing: self.video.antialiasing,
-                hud_screen_visible: true,
-                ..Default::default()
-            },
+            (new_record, best_ms),
         )?;
-        if let Some(finish) = &mut frame.hud.finish {
-            apply_settlement(finish, new_record, best_ms);
-        }
         if let Some(pet) = &mut self.pet {
             pet.prepare(frame.pet_clock(obs.revision.generation, obs.countdown_step))?;
         }
@@ -1987,18 +1979,7 @@ impl WorldScene {
         for (actor, state) in self.pending_balloons.drain(..) {
             renderer.map_balloon_item(self.view, actor, state, time_ms)?;
         }
-        let outline_aa = frame
-            .passes
-            .iter()
-            .any(|pass| matches!(pass, FramePass::Antialiasing { .. }));
-        let viewport = [
-            width.into(),
-            height.into(),
-            0., // use the scene-bound race clip
-            f64::from(self.video.z7_head_effect),
-            f64::from(outline_aa),
-            f64::from(self.video.adaptive_fov),
-        ];
+        let outline_aa = frame::RaceSurface::outline_aa(&frame);
         let mut progress = super::hud::ParticipantProgress::new(
             self.primary_slot,
             self.ghost.len() + self.live_count,
@@ -2037,31 +2018,11 @@ impl WorldScene {
             progress.driver(frame);
         }
         progress.receipt = self.receipt;
-        // Course animation has its own clock. Item placements and reset
-        // visibility share the effective time of the accepted observation.
-        let clock = time_ms.max(0.0) as u32;
-        let aim = if self.reticle.active()
-            && frame.hud.screen_visible
-            && !frame.hud.pause_menu_visible
-            && !obs.finished
-        {
-            let camera = renderer.map_native_item_prepare(
-                self.view,
-                clock,
-                obs.time_ms as u32,
-                &viewport,
-            )?;
-            self.reticle.project(obs, camera, self.size)
-        } else {
-            renderer.map_native_view_prepare_with_simulation_time(
-                self.view,
-                clock,
-                obs.time_ms as u32,
-                &viewport,
-            )?;
-            [None, None]
-        };
-
+        let aim = surface
+            .prepare(renderer, &frame, obs, time_ms, 0., self.reticle.active())?
+            .map_or([None, None], |camera| {
+                self.reticle.project(obs, camera, self.size)
+            });
         let drivers = self.inset_drivers(obs, peers);
         self.prepare_insets(
             renderer,
@@ -2071,81 +2032,59 @@ impl WorldScene {
             frame.hud.screen_visible && !frame.hud.pause_menu_visible && !frame.hud.timing.paused,
             time_ms,
         )?;
-        let mut commands: Vec<u32> = Vec::with_capacity(40 * 8);
-        let mut floats: Vec<f32> = self.clear_color.to_vec();
-        let mut bytes = vec![0; 256];
-        let mut semantics = Vec::new();
         let mut hud_prepared = false;
-        for &pass in &frame.passes {
-            if let Some(row) = pass.port_row(self.target, self.view, self.size) {
-                commands.extend_from_slice(&row);
-                continue;
-            }
-            match pass {
-                FramePass::Hud { actions, .. } => {
-                    self.hud.prepare(
-                        renderer, client, obs, &frame, actions, time_ms, metrics, total_laps,
-                        &progress,
-                    )?;
-                    self.hud.prepare_classic_rider(
-                        renderer,
-                        (self.view, self.driver_actor),
-                        obs.revision.generation,
-                        time_ms,
-                        frame.hud,
-                        outline_aa,
-                    )?;
-                    self.hud
-                        .emit_overlays(self.target, &frame.hud_layers, &mut commands)?;
-                    hud_prepared = true;
-                }
-                FramePass::NativeUi { .. } => {
-                    if !hud_prepared {
+        let commands = surface.submit(
+            renderer,
+            &frame,
+            time_ms,
+            white_image,
+            |renderer, pass, commands, floats, bytes, semantics| {
+                match pass {
+                    FramePass::Hud { actions, .. } => {
                         self.hud.prepare(
-                            renderer,
-                            client,
-                            obs,
-                            &frame,
-                            ActionWindows::Hidden,
-                            time_ms,
-                            metrics,
-                            total_laps,
+                            renderer, client, obs, &frame, actions, time_ms, metrics, total_laps,
                             &progress,
                         )?;
+                        self.hud.prepare_classic_rider(
+                            renderer,
+                            (self.view, self.driver_actor),
+                            obs.revision.generation,
+                            time_ms,
+                            frame.hud,
+                            outline_aa,
+                        )?;
+                        self.hud
+                            .emit_overlays(self.target, &frame.hud_layers, commands)?;
+                        hud_prepared = true;
                     }
-                    self.hud
-                        .emit_tree(self.target, &mut commands, &mut floats, &mut semantics);
-                    self.insets.emit(&mut commands, self.size);
-                    for sprite in aim.iter().flatten() {
-                        sprite.append(self.target, &mut commands, &mut bytes);
+                    FramePass::NativeUi { .. } => {
+                        if !hud_prepared {
+                            self.hud.prepare(
+                                renderer,
+                                client,
+                                obs,
+                                &frame,
+                                ActionWindows::Hidden,
+                                time_ms,
+                                metrics,
+                                total_laps,
+                                &progress,
+                            )?;
+                        }
+                        self.hud.emit_tree(self.target, commands, floats, semantics);
+                        self.insets.emit(commands, self.size);
+                        for sprite in aim.iter().flatten() {
+                            sprite.append(self.target, commands, bytes);
+                        }
                     }
+                    FramePass::Present => {
+                        self.append_display_filter_overlay(renderer, commands, bytes)?
+                    }
+                    _ => return Err("Normal-race pass has no desktop encoder".into()),
                 }
-                FramePass::WarpBars { height } | FramePass::FinishBars { height } => {
-                    let white_image = white_image.ok_or("Missing desktop letterbox image")?;
-                    append_warp_bars(
-                        self.target,
-                        white_image,
-                        self.size,
-                        height,
-                        &mut commands,
-                        &mut bytes,
-                    )?;
-                }
-                FramePass::Present => {
-                    self.append_display_filter_overlay(renderer, &mut commands, &mut bytes)?;
-                    renderer.port_frame(
-                        time_ms.max(0.0),
-                        &commands,
-                        &floats,
-                        &bytes,
-                        self.target,
-                        &semantics,
-                        0,
-                    )?;
-                }
-                _ => return Err("Normal-race pass has no desktop encoder".into()),
-            }
-        }
+                Ok(())
+            },
+        )?;
         if self.diagnostics {
             self.frame_evidence = Some(serde_json::json!({
                 "plan": frame,

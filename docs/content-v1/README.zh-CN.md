@@ -2,7 +2,7 @@
 
 [English](README.md) | **简体中文** · [路线图](../roadmap.zh-CN.md#开放内容格式-v1)
 
-**Unix 预览版。** 散装目录和 OKRM/OKPK 发布包已支持资源列表、玩法检查和无头计时赛。打包与校验使用独立工具 `openkart-content-tools`。用 `openkart content validate DIR` 校验散装目录，支持最多 16 个精确锁定的叶子依赖。桌面画面和联机房间尚未开放。可用参数见 [CLI 手册](../cli-reference.md#static-content-v1)。
+**Unix 预览版。** 散装目录和 OKRM/OKPK 发布包已支持资源列表、玩法检查、单人桌面计时赛和无头计时赛。打包与校验使用独立工具 `openkart-content-tools`。用 `openkart content validate DIR` 校验散装目录，支持最多 16 个精确锁定的叶子依赖。本地多人和联机房间尚未开放。可用参数见 [CLI 手册](../cli-reference.md#static-content-v1)。
 
 ## 实现入口
 
@@ -32,6 +32,7 @@
 ```sh
 openkart check --content target/content-example --track ring
 openkart-content-tools pack target/content-example --output target/content-release
+openkart run --content target/content-release
 openkart run --content target/content-release --headless --ticks 300
 cargo test --locked -p openkart-race-host --lib -- content_full_race
 ```

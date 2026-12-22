@@ -3,9 +3,9 @@
 **English** | [简体中文](README.zh-CN.md) · [Roadmap](../roadmap.md#open-content-v1)
 
 **Unix preview.** Loose trees and OKRM/OKPK releases support catalog
-listing, gameplay checks and headless time attack. Use the standalone
+listing, gameplay checks and solo desktop or headless time attack. Use the standalone
 `openkart-content-tools` for packing and verification. Use `openkart content validate DIR`
-for a loose tree with up to 16 pinned leaves. Desktop presentation and network rooms remain planned. See the [CLI reference](../cli-reference.md#static-content-v1)
+for a loose tree with up to 16 pinned leaves. Network rooms and local multiplayer remain planned. See the [CLI reference](../cli-reference.md#static-content-v1)
 for current options.
 
 ## Implementation map
@@ -54,6 +54,7 @@ these commands from the repository root. The release directory must be new.
 ```sh
 openkart check --content target/content-example --track ring
 openkart-content-tools pack target/content-example --output target/content-release
+openkart run --content target/content-release
 openkart run --content target/content-release --headless --ticks 300
 cargo test --locked -p openkart-race-host --lib -- content_full_race
 ```

@@ -29,9 +29,11 @@ example paths, IDs and the example region `cn` with local values.
 ## Static content on Unix
 
 Use `openkart content validate DIR` for a loose tree and its pinned dependencies.
-For loose or packed content, use `openkart list tracks --content DIR --json`,
-`openkart check --content DIR` and `openkart run --content DIR --headless`.
-Select qualified IDs when a short ID has multiple matches.
+Inspect loose or packed content with `openkart list tracks --content DIR --json`
+and `openkart check --content DIR`. Select qualified IDs when a short ID has
+multiple matches. Use `openkart run --content DIR` for the desktop race or
+add `--headless --ticks 300` for a CPU smoke test. Content races keep
+records and ghosts disabled and ignore the ambient player configuration.
 
 ## Check or run a race
 

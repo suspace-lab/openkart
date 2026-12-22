@@ -9,7 +9,9 @@ use openkart_content::{Collection, RaceIdentity, RaceInputs};
 use serde_json::json;
 
 pub(super) struct StaticRace {
-    inputs: RaceInputs,
+    pub(super) inputs: RaceInputs,
+    #[cfg(feature = "desktop")]
+    pub(super) scene: Option<openkart_content::SceneData>,
     road: [f64; 12],
     pub(super) identity: RaceIdentity,
 }
@@ -96,6 +98,8 @@ impl Race {
             laps: inputs.laps,
             source: RaceSource::Content(Box::new(StaticRace {
                 inputs,
+                #[cfg(feature = "desktop")]
+                scene: None,
                 road,
                 identity,
             })),
@@ -143,6 +147,20 @@ impl Race {
         })
     }
 
+    /// Bind presentation while the caller still owns the preparation snapshot.
+    #[cfg(feature = "desktop")]
+    pub fn with_content_scene(mut self, collection: &Collection) -> Result<Self, String> {
+        let scene = self.content_scene(collection)?;
+        let RaceSource::Content(c) = &mut self.source else {
+            return Err("Expected content race".into());
+        };
+        scene
+            .check_generation(&c.inputs)
+            .map_err(|e| e.to_string())?;
+        c.scene = Some(scene);
+        Ok(self)
+    }
+
     pub fn check_content(&self) -> Result<(&[String; 3], u32), String> {
         let c = self.content().ok_or("Expected content race")?;
         c.inputs
@@ -173,6 +191,15 @@ impl StaticRace {
         slot: u8,
         extra: &mut [(u8, [f64; 3])],
     ) -> Result<HeadlessSession, String> {
+        self.start_on(HeadlessRaceHost::new(), slot, extra)
+    }
+
+    pub(super) fn start_on<E: RaceEngine>(
+        &self,
+        mut host: E,
+        slot: u8,
+        extra: &mut [(u8, [f64; 3])],
+    ) -> Result<NativeSession<E>, String> {
         let slots = std::iter::once(slot)
             .chain(extra.iter().map(|x| x.0))
             .collect::<Vec<_>>();
@@ -181,7 +208,7 @@ impl StaticRace {
             .course
             .grid(&self.inputs.vehicle, &slots)
             .map_err(|e| e.to_string())?;
-        let mut host = HeadlessRaceHost::new();
+
         let session = host.simulation_begin().map_err(|e| e.to_string())?;
         let race = match self.upload(&mut host, session, positions[0]) {
             Ok(race) => race,

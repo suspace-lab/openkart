@@ -15,7 +15,7 @@ use std::{
     process::Command,
 };
 
-fn fixture() -> (tempfile::TempDir, PathBuf) {
+pub(crate) fn fixture() -> (tempfile::TempDir, PathBuf) {
     let tmp = tempfile::tempdir().unwrap();
     let src = tmp.path().join("loose");
     let script = include_str!("../../../../docs/content-v1/example.md")
@@ -80,6 +80,19 @@ fn content_vectors() {
     }
 }
 
+pub(crate) fn trace_action(obs: Observation, tick: u32) -> Action {
+    let x = obs.ahead[1]
+        .or(obs.ahead[0])
+        .or(obs.ahead[2])
+        .unwrap_or_default()[0];
+    Action {
+        forward: tick > 0,
+        left: x > 2.,
+        right: x < -2.,
+        ..Default::default()
+    }
+}
+
 #[test]
 fn content_full_race() -> Result<(), String> {
     // A new process replays only the recorded edges, without running the pilot.
@@ -130,16 +143,7 @@ fn content_full_race() -> Result<(), String> {
     let mut trace = Sha256::new();
     for tick in 0..12000 {
         let obs = Observation::read(&mut pilot)?;
-        let x = obs.ahead[1]
-            .or(obs.ahead[0])
-            .or(obs.ahead[2])
-            .unwrap_or_default()[0];
-        let next = Action {
-            forward: tick > 0,
-            left: x > 2.,
-            right: x < -2.,
-            ..Default::default()
-        };
+        let next = trace_action(obs, tick);
         let input = next.edges(held, &mut edges);
         recorded.push(input.len() as u8);
         for e in input {

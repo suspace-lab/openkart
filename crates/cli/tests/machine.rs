@@ -1089,8 +1089,8 @@ fn content_player_uses_only_the_explicit_source() {
         );
         assert!(e.contains("missing_asset") && e.contains(kind), "{e}");
     }
+    assert!(player(&["run", "--content", "missing"], 1).contains("not_found"));
     for flags in [
-        vec![],
         vec!["--headless", "--records", "local"],
         vec!["--headless", "--ghost", "best"],
         vec!["--headless", "--profile", "bad"],

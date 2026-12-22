@@ -180,7 +180,7 @@ pub enum Vsync {
 
 #[derive(Debug, Default, PartialEq, Args)]
 pub struct RunArgs {
-    /// Static content v1 directory (loose or packed). Use check or run --headless.
+    /// Static content v1 directory (loose or packed). Use check, run or run --headless.
     #[arg(long, value_name = "DIR", conflicts_with = "client")]
     pub content: Option<PathBuf>,
     /// Join a direct room in the native window. The invitation fixes the starting slot.
@@ -834,6 +834,26 @@ enum Preflight {
     Explain,
     Share,
 }
+
+fn validate_capture(args: &RunArgs) -> Result<(), String> {
+    if let Some(path) = &args.screenshot {
+        match std::fs::symlink_metadata(path) {
+            Ok(_) => return Err("--screenshot target already exists".into()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.to_string()),
+        }
+        if !path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."))
+            .is_dir()
+        {
+            return Err("--screenshot requires an existing parent directory".into());
+        }
+    }
+    Ok(())
+}
+
 fn launch_race(
     config_flag: Option<&Path>,
     mut args: RunArgs,
@@ -875,21 +895,7 @@ fn launch_race(
         args.screenshot = Some(path);
         args.records = Some(RecordMode::Off);
     }
-    if let Some(path) = &args.screenshot {
-        match std::fs::symlink_metadata(path) {
-            Ok(_) => return Err("--screenshot target already exists".into()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e.to_string()),
-        }
-        if !path
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or(Path::new("."))
-            .is_dir()
-        {
-            return Err("--screenshot requires an existing parent directory".into());
-        }
-    }
+    validate_capture(&args)?;
     if args.ticks.is_some() && !args.headless {
         return Err("--ticks requires --headless".into());
     }
