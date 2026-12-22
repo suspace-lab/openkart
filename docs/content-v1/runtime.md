@@ -138,7 +138,7 @@ operations in [host/engine.rs](../../crates/race-host/src/host/engine.rs).
 | 2 | `simulation_configure`, `simulation_write` | Triangle count, one surface, zero obstacles. `initial_step_io`, descriptors and road record |
 | 3 | `track_configure`, `simulation_write`, `track_prepare_prefixes` | Section, frame, gate and edge counts, zero events and map items. [Course tables](track.md#upload-and-lap-semantics) |
 | 4 | `simulation_write` to 1/0 and 1/1 | [Vehicle words and flags](assets.md#driving-profile), position at 0..3, basis at 9..18 |
-| 5 | `race_lifecycle_create`, `race_input_command`, `RESTRICT_RACE_RECORDS` | Empty best time, skip intro, opposite-input restore off, records disabled |
+| 5 | `race_lifecycle_create`, `race_input_command`, `RESTRICT_RACE_RECORDS` | Empty best time, skip intro, opposite-input restore enabled only for `standard/2`, records disabled |
 | 6 | `race_native_configure` | Ordinary static packet. Obstacle handle −1, no dynamic rows, no rails, trailing map item count zero |
 | 7 | `race_capabilities_configure`, `race_frame_configure` | One empty surface label, no moving road, no rail distance, no events. One empty label per section, body scale 1, auxiliary +Y, resolved boost slots |
 | 8 | Attach roster, initialize session and begin | Resolve all slot positions before mutation. One vehicle definition shared by the roster. Use existing native or grid binding exactly once |
@@ -176,7 +176,7 @@ in upload order. Slice ranges below exclude the upper bound.
 | `collision` | `collision` | Road vertices with normals, triangle descriptors, encoded roads |
 | `checkpoints` | `checkpoints` | Sections, frames, gates, edges, route words 120..125, all snapped slots as XYZ in slot order, start basis R/F/U |
 | `vehicle` | `vehicle` | Values 18..512 before driving, flags, static native packet before the first tick |
-| `rules` | `rules` | Single row `[1,16,2,GRID_COUNTDOWN_MS,laps,4]`. Version 1 denotes standard speed, automatic era, time attack and profile `standard/1` |
+| `rules` | `rules` | Single row `[version,16,2,GRID_COUNTDOWN_MS,laps,4]`. Versions 1 and 2 select `standard/1` and `standard/2` respectively, both with standard speed, automatic era and time attack |
 
 Define `resources = H("openkart.resources/1\0" || str(qualifiedTrack) ||
 str(qualifiedKart) || collision || checkpoints || vehicle)`. All child

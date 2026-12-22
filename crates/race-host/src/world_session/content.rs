@@ -553,3 +553,90 @@ fn content_leaf_pins_and_identity() {
     assert_eq!(loose.content_identity(), release.content_identity());
     assert_eq!(direct.content_identity(), release.content_identity());
 }
+
+#[test]
+fn content_profile_controls_boost_and_countersteering() -> Result<(), String> {
+    let (_tmp, src) = fixture();
+    let path = src.join("karts/box/physics.json");
+    let first = load(&src).0.content().unwrap().identity;
+    for (profile, restored) in [("standard/1", false), ("standard/2", true)] {
+        let mut doc: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        doc["profile"] = profile.into();
+        fs::write(&path, doc.to_string()).unwrap();
+        let mut race = load(&src);
+        let id = race.0.content().unwrap().identity;
+        assert_eq!(first.collision, id.collision);
+        assert_eq!(first.checkpoints, id.checkpoints);
+        assert_eq!(first.vehicle != id.vehicle, restored);
+        assert_eq!(first.rules != id.rules, restored);
+        let mut session = race.session()?;
+        let mut held = Action::default();
+        let mut edges = [InputEdge::default(); 8];
+        for tick in 0..=215 {
+            // Press throttle just after green to exercise the start boost.
+            let next = Action {
+                forward: tick >= 190,
+                left: tick >= 210,
+                right: (212..214).contains(&tick),
+                ..Default::default()
+            };
+            let frame = session.advance(f64::from(tick * TICK_MS), next.edges(held, &mut edges))?;
+            held = next;
+            if tick == 209 {
+                assert_eq!(frame.booster_state, 1);
+                assert_eq!(frame.speed_kmh > 1., restored);
+            }
+        }
+        // The right key was released while left was still held.
+        let raw = session
+            .engine
+            .simulation_read(session.session, 1, 0, 0, 387, 1)
+            .unwrap();
+        assert_eq!(raw, [f64::from(restored)]);
+    }
+    Ok(())
+}
+
+#[test]
+fn content_suncoast_steering_and_drift() -> Result<(), String> {
+    let tmp = tempfile::tempdir().unwrap();
+    let src = tmp.path().join("suncoast");
+    assert!(Command::new("python3")
+        .args(["-B", "tools/content-demo/generate.py"])
+        .arg(&src)
+        .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
+        .stdout(std::process::Stdio::null())
+        .status()
+        .unwrap()
+        .success());
+    let mut race = PreparedRace::load_content(&src, "suncoast", "pebble", "mochi", None)?;
+    for drift in [false, true] {
+        let mut session = race.rollout()?;
+        let mut held = Action::default();
+        let mut edges = [InputEdge::default(); 8];
+        // On the flat start straight, steer for 400 ms, optionally tapping
+        // drift for the first 96 ms. Measure before any wall contact.
+        for tick in 0..275 {
+            let next = Action {
+                forward: tick > 0,
+                left: tick >= 250,
+                drift: drift && (250..256).contains(&tick),
+                ..Default::default()
+            };
+            let frame = session.advance(f64::from(tick * TICK_MS), next.edges(held, &mut edges))?;
+            held = next;
+            if tick == 249 {
+                assert!((73.0..78.0).contains(&frame.speed_kmh));
+            }
+            if tick >= 250 {
+                assert!(frame.wheel_contact && frame.crashes == 0);
+            }
+        }
+        let frame = session.last();
+        assert_eq!(frame.drifting, drift);
+        let yaw = frame.forward[0].atan2(frame.forward[2]).to_degrees();
+        let expected = if drift { 32.0..34.0 } else { 27.0..30.0 };
+        assert!(expected.contains(&yaw), "drift={drift}, yaw={yaw}");
+    }
+    Ok(())
+}

@@ -30,7 +30,8 @@ For an optimized build, add `--release` to the Cargo command and replace
 `target/debug/` with `target/release/` for both executables.
 
 Press **Up** to accelerate, **Left / Right** to steer, **Down** to brake and
-**R** to reset on the course. Follow the arrows through the first left bend
+**R** to reset on the course. Tap **Shift** while turning to drift. Use
+**Ctrl** to spend a charged boost. Follow the arrows through the first left bend
 and cross the line again to finish one lap. Use **Enter** to retry or **Esc**
 to leave the results screen. Add `--laps 3` to the run command for a longer race.
 
@@ -38,6 +39,19 @@ For a first-frame comparison, add `--screenshot` with a different new PNG path
 to each desktop run. This saves one image and exits. The headless CLI holds
 the throttle and provides no steering. A full automated lap requires steering
 inputs through the race host API. This demo has no music or engine audio.
+
+## Handling
+
+Pebble uses [standard/2](../../docs/content-v1/assets.md#driving-profile)
+with a 10° steering limit, 2250 N of forward force and 0.7 drag. To update
+an older demo, rebuild the binaries and regenerate into fresh directories.
+Existing packages retain their original settings and dependency pins.
+
+Run `cargo test --locked -p openkart-race-host --lib content_suncoast`
+to check handling without a client. The test holds the throttle before
+the countdown ends, then steers left for 400 ms on the start straight.
+Tapping drift for the first 96 ms turns the kart about 33°, up from
+about 29° with steering alone. Both measurements end before wall contact.
 
 ## Package layout
 

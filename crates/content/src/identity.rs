@@ -57,9 +57,14 @@ impl RaceInputs {
             ],
         )?;
         let vehicle = tables("vehicle", &[&v.values[18..], &v.flags, &v.packet])?;
+        // Input policy is part of the rules even when vehicle words coincide.
+        let version = match v.profile {
+            DrivingProfile::Standard1 => 1.,
+            DrivingProfile::Standard2 => 2.,
+        };
         let rules = tables(
             "rules",
-            &[&[1., 16., 2., countdown_ms.into(), self.laps.into(), 4.]],
+            &[&[version, 16., 2., countdown_ms.into(), self.laps.into(), 4.]],
         )?;
         let mut h = Sha256::new();
         h.update(b"openkart.resources/1\0");

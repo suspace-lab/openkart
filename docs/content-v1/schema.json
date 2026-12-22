@@ -136,7 +136,7 @@
       "required": ["schema", "profile", "massKg", "halfWidthM", "halfLengthM", "forwardForceN", "dragFactor", "maxSteerDeg"],
       "properties": {
         "schema": { "const": "openkart.physics/1" },
-        "profile": { "const": "standard/1" },
+        "profile": { "enum": ["standard/1", "standard/2"] },
         "massKg": { "type": "number", "minimum": 50, "maximum": 400 },
         "halfWidthM": { "type": "number", "minimum": 0.25, "maximum": 2 },
         "halfLengthM": { "type": "number", "minimum": 0.5, "maximum": 3 },

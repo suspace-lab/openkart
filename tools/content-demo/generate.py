@@ -42,7 +42,7 @@ def package(root, key, name, kind, dependencies=()):
     lists = {"karts": [], "characters": [], "tracks": []}
     lists[kind + "s"].append(key)
     package_id = "demo." + key
-    version = "1.0.0"
+    version = "1.0.0" if key == "mochi" else "1.1.0"
     document(
         root / "meta/package.json",
         "package",
@@ -74,13 +74,13 @@ def generate(root):
     document(
         k / "physics.json",
         "physics",
-        profile="standard/1",
+        profile="standard/2",
         massKg=100,
         halfWidthM=1.112,
         halfLengthM=1.51,
-        forwardForceN=4500,
-        dragFactor=2.7,
-        maxSteerDeg=19,
+        forwardForceN=2250,
+        dragFactor=0.7,
+        maxSteerDeg=10,
     )
     document(
         k / "attachments.json",

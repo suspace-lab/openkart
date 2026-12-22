@@ -231,7 +231,7 @@ fn types_bounds_and_semantics() {
             json!("attachments.json"),
             "invalid_document",
         ),
-        (PHYSICS, "/profile", json!("standard/2"), "invalid_document"),
+        (PHYSICS, "/profile", json!("standard/3"), "invalid_document"),
         (PHYSICS, "/massKg", json!(401), "invalid_document"),
         (PHYSICS, "/halfLengthM", json!(0.5), "invalid_vehicle"),
         (WHEELS, "/seat", json!([0, 9, 0]), "invalid_vehicle"),
