@@ -1439,3 +1439,96 @@ fn siren_contact_keeps_overlapping_shields_independent() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn pack_reward_sources_keep_normal_grid_pickups() -> Result<(), String> {
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    let mut client = Client::open_with_region(data.as_ref(), Region::Cn)?;
+    let table = crate::host::race_equipment::item_table(&mut client, true)?
+        .ok_or("missing local equipment table")?;
+    // A raw reward field alone does not establish a payout or a roll.
+    let mut karts = BTreeSet::new();
+    for row in rows(&table, "kart").filter(|r| attr(r, "lucciItemCube").is_some()) {
+        assert_eq!(number(row, "lucciItemCube"), Some(10));
+        karts.insert(
+            required(row, "id")?
+                .parse::<u16>()
+                .map_err(|e| e.to_string())?,
+        );
+    }
+    assert_eq!(karts, BTreeSet::from([273, 430, 784, 983, 1128, 1230]));
+    let cars = field();
+    for kart in karts {
+        let bank = RaceItems::field_for_kart(
+            &mut client,
+            "village_R01",
+            kart,
+            3,
+            &[cars[1].pos],
+            false,
+            Purpose::Grid,
+        )?;
+        let mut game = ItemState::new(3, 1, 90);
+        game.tick(&bank.rules, &cars, 0, 0, 0, fixed_destination)?;
+        let [event] = game.events.as_slice() else {
+            return Err(format!("expected one grid pickup for kart {kart}"));
+        };
+        assert_eq!(event.outcome, Outcome::Pickup(0));
+        assert_eq!(game.cars[1].slot, Some(event.item));
+        let rng = game.rng;
+        game.tick(&bank.rules, &cars, 16, 1, 0, fixed_destination)?;
+        assert!(game.events.is_empty(), "{kart}");
+        assert_eq!(game.rng, rng);
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn pack_reward_sources_reference_existing_coin_placements() -> Result<(), String> {
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    let mut client = Client::open_with_region(data.as_ref(), Region::Cn)?;
+    for id in [
+        "village_B01",
+        "village_B02",
+        "village_B03",
+        "village_B04",
+        "ice_B01",
+        "forest_B01",
+    ] {
+        let read = client.read_track(id)?;
+        let graph = openkart_resources::parse_track(&read.bytes)?;
+        assert!(
+            openkart_resources::track_admission::story_cubes(&graph)?.is_empty(),
+            "{id}"
+        );
+        let coins =
+            openkart_resources::track_summary::run(&graph, "coinPositions", None, false, true)?;
+        let coins = coins.as_array().ok_or("missing coin list")?;
+        assert_eq!(coins.len(), 164, "{id}");
+        let doc = document(&mut client, &format!("track_/{id}/track.bml"))?;
+        let mut seen = BTreeSet::new();
+        let mut ranks = BTreeSet::new();
+        for row in rows(&doc, "bonusItem") {
+            let ordinal = number(row, "id").ok_or("missing bonus ordinal")?;
+            assert!(seen.insert(ordinal), "{id} {ordinal}");
+            assert_eq!(number(row, "netId"), Some(0xf000_0000 | ordinal));
+            let coin = coins
+                .iter()
+                .find(|c| c["ordinal"] == ordinal)
+                .ok_or("missing placement")?;
+            assert_eq!(coin["name"], required(row, "name")?);
+            if attr(row, "isForce") == Some("true") {
+                assert_eq!(attr(row, "alwaysJewel"), Some("false"));
+                assert!(ranks.insert(number(row, "riderRank").ok_or("missing rider rank")?));
+            } else {
+                assert_eq!(attr(row, "alwaysJewel"), Some("true"));
+            }
+        }
+        assert_eq!(seen.len() - ranks.len(), 14, "{id}");
+        let seats = if id == "village_B04" { 8 } else { 0 };
+        assert!(ranks.into_iter().eq(0..seats), "{id}");
+    }
+    Ok(())
+}
