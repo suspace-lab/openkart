@@ -2,7 +2,7 @@
 
 [English](README.md) | **简体中文** · [路线图](../roadmap.zh-CN.md#开放内容格式-v1)
 
-**技术规范草案，C0–C4 均待实现。** 示例生成器目前可运行。下列命令、新增 crate 和加载接口属于待实现项。已发布接口见[兼容性说明](../public-api.zh-CN.md)。
+**C0 校验库建设中。** 示例生成器和 `openkart-content` 目录校验库可在 Unix 上运行。内容命令、分包存储和比赛接入仍待实现。已发布接口见[兼容性说明](../public-api.zh-CN.md)。
 
 ## 实现入口
 
@@ -13,7 +13,7 @@
 | [车辆与画面](assets.md) | `content/src/vehicle.rs`、`media.rs`、桌面场景适配器 | 驾驶参数、刚体模型、挂点、HUD、音频 |
 | [引擎接入](runtime.md) | `race-host` 的预加载、比赛初始化和桌面场景创建 | 共用比赛推进、资源释放顺序和比赛数据摘要 |
 | [命令与库接口](interfaces.md) | `cli`、`content-tools`、`race-host`、`direct` | 参数约束、输出、错误码、独立回放验证 |
-| [发布包](storage.md) | `content-tools` 写入、`content` 读取、`archive::vfs` 编解码 | WKRM v2 单项目目录与 WKPK v1 分包 |
+| [发布包](storage.md) | `content-tools` 写入、`content` 读取、`archive::vfs` 编解码 | OKRM v1 单项目目录与 OKPK v1 分包 |
 | [编辑器导出](authoring.md) | `tools/content-export/` | 网格转换、路线与挂点导出、暂存校验 |
 | [示例和预期值](example.md) · [分阶段验收](tests.md) | CI 合成样例与集成测试 | 文件摘要、数值表、损坏样例和通过条件 |
 

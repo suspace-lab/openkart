@@ -119,7 +119,7 @@ host. Run the sample with an empty home directory and no `Data` tree.
 ## C3 Packing and verification
 
 Implement [stable group planning](storage.md#deterministic-packing),
-chunking, file-index encoding, WKPK writing, bounded WKRM loading,
+chunking, file-index encoding, OKPK writing, bounded OKRM loading,
 `PackedSource`, `pack` and `verify` in that order.
 
 ```sh

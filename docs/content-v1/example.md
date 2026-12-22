@@ -238,18 +238,18 @@ room rules  b860f2742a5781c0605a44a402e272fb890529f061128d9766855b7cec6ed953
 ## Packed vectors
 
 The [reference packing algorithm](storage.md) using `ruzstd 0.8.3`
-and `pack::encode_zstd` produces 11 distinct source chunks plus the index.
+and `pack::encode_zstd` with the OKPK v1 and OKRM v1 headers produces 11 distinct source chunks plus the index.
 The canonical index is 2252 bytes, SHA-256
 `adfd30c59ba890db5f1f745f1169b5de3deb04f0f1187c06be14a4ce688b1680`.
 Read the lines below as pack number, stage, domain, member count, wire
-length and wire SHA-256. The final line gives the WKRM length and SHA-256.
+length and wire SHA-256. The final line gives the OKRM length and SHA-256.
 
 ```text
-0 0 8 1 6348 dccaad6b21c3234bbc1ad82ee68e38095defcc78a17b6d6f8c4f4c58f9cfb125
-1 1 8 4 4592 a5d7a8dfb4ce42b43086512b906242050ab018515558603af6e10116c7576bef
-2 2 9 2 5599 fe49b837c5f32bfc2519cdeab48f0946836268fba1218038dde519162cab0902
-3 2 10 1 4305 9a827a9524842fafda220d1123edf8e113d6c55970f65bf25cdf9c1183e84e1e
-4 3 9 1 5238 27a6d2a53aa5d333ecfcb2e6d44ffe2e294b2f0c575453789e7c5992a3de4fa4
-5 3 10 3 5638 64d10f6777f5cd88fbf3ca86c2d97d76ef8031c260089108a8e98b9ceae62b48
-manifest 2045 6d00ec73a64b0e1a6945f6795740c7e976fcc1fa61504744e1c0a15b277dead0
+0 0 8 1 6348 8553ce10a8bcbbcd883b63bb3aeb1ce273e5c7c3e7a3f9936bc9a0717a4f51ca
+1 1 8 4 4592 9d3fc2e3e3cfbb6d3239d0819fe055bab2b0a33f7366d3665c8fd6afab3a6cb9
+2 2 9 2 5599 878cda54f0b3eaef81ad3ab80e16a6f52bcfd592573a69a87aff1a95b284a7f0
+3 2 10 1 4305 78c60052cecf22b4ed69e09499acfb4a36a1ddd81d7b09c88dbfed6fc3495e98
+4 3 9 1 5238 54ab76f4c7df5cf79442f29612010adc8fe7abfe2c544a431b3516afce3ce3b8
+5 3 10 3 5638 4daa04dbe5358d3a180b132a10a1403b7c84f767b4456e61b18cee31280640b3
+manifest 2045 fb9b7a0fcf7c3ad7c2f48459db240e87eac512e748402790d72dc6f96e0b022d
 ```

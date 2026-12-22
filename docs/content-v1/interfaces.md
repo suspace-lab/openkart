@@ -35,7 +35,7 @@ for all three commands. `operation` is the verb. `id` and `version` describe
 the root. `packageSha256` is the root package digest. `manifestSha256` is
 null for loose validation and a hex digest otherwise. Counts include
 dependencies and exclude generated metadata. `packlets` counts physical
-WKPK files and is zero for loose validation.
+OKPK files and is zero for loose validation.
 
 ```json
 {"schema":"openkart.content-report/1","operation":"validate","id":"example.ring","version":"1.0.0","packageSha256":"427bdb102d258e2d33b41a4516ae9ace2618cbac97e06bef10140052a96383c2","manifestSha256":null,"files":11,"packlets":0,"tracks":1,"karts":1,"characters":1}

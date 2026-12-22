@@ -74,7 +74,7 @@ and retains the source unchanged.
 
 1. Select the source only through `--content DIR` or the new typed API.
    Exactly one marker must exist at the root. `meta/package.json` selects a
-   loose tree. `manifest.wkrm` selects the [packed profile](storage.md).
+   loose tree. `manifest.okrm` selects the [packed profile](storage.md).
    Reject both, neither or any adjacent `aaa.pk`. Never probe a legacy
    mount on failure. A package is immutable for a session.
 2. Define package-local paths relative to the directory containing `meta/`.
