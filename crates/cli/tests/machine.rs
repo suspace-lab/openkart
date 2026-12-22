@@ -234,6 +234,34 @@ fn errors_are_structured_even_before_dispatch() {
     }
 }
 
+#[test]
+fn config_set_names_inline_field_and_points_to_supported_keys() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let config = root.join("config.yaml");
+    fs::write(&config, "{}\n").unwrap();
+
+    let error = invoke(
+        root,
+        &[
+            "config",
+            "set",
+            "--config",
+            config.to_str().unwrap(),
+            "--set",
+            "client=\"Data\"",
+            "--dry-run",
+            "--json",
+        ],
+        4,
+    );
+    assert_eq!(error["field"], "--set");
+    assert!(error["message"]
+        .as_str()
+        .unwrap()
+        .contains("openkart schema --command api.config.patch"));
+}
+
 fn normalized_usage(help: &str) -> String {
     help.replace("Usage: openkart.exe", "Usage: openkart")
 }

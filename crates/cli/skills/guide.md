@@ -5,10 +5,13 @@ example paths, IDs and the example region `cn` with local values.
 
 - For a player's saved setup, locate it with `openkart config path`.
   Player commands can inherit YAML, profile and loadout defaults.
-  Use `openkart list tracks --search QUERY` to resolve names. Keep exact
-  IDs and ask about ambiguous choices. Omitted selectors can fall back to
-  the first asset. Inspect the selected garage setup with
-  `openkart profile show` and available choices with `openkart tune show`.
+  Use `openkart list tracks --search QUERY` or `openkart list karts --search QUERY`
+  to resolve names and aliases. Keep exact IDs and ask about ambiguous choices.
+  Omitted selectors can fall back to the first asset. When a kart has multiple
+  `kartItemIds`, pass the chosen row with `--kart-item-id` to `tune show` and
+  the race command. Inspect the selected garage with `openkart profile show`;
+  inspect compatible choices with `openkart tune show --section appearance`
+  or `--section parts`. Do not infer color or rarity from a numeric ID.
 - For automation, prefer entries marked `openkart.cli/1`. They never prompt.
   Parse one JSON value on stdout on success. On failure read
   `openkart.error/1` on stderr and branch on `exitCode` and `code`.
@@ -23,9 +26,18 @@ windowless smoke test use `openkart run --headless --ticks 300 --records off`
 with those selectors. Ticks include countdown. Desktop races can update
 personal bests. For regular infinite boost on modern packs, validate with
 `openkart check --speed standard --mode infinite-boost`. The infinite speed
-grade gives longer boosts.
+grade gives longer boosts. For isolated runs, set `OPENKART_GHOST_DIR` to a
+fresh directory and pass `--ghost off --records off`.
 Use `openkart share make` to produce a readable token for the selected
 race. It omits local paths and records.
+
+Use `openkart run --client DATA --story list` to inspect local story chapters,
+then `openkart run --client DATA --story play` to enter one. A direct room join uses
+`openkart run --client DATA --track TRACK --connect HOST:PORT --invite FILE --pin HEX`;
+include `--rules FILE` when supplied by the room. Keep invite files private.
+Save a new KSV with `openkart run --client DATA --track TRACK --record FILE`, inspect it with
+`openkart api replay inspect --file FILE`, and view it with
+`openkart replay play FILE --client DATA`.
 
 For reproducible runs, use an explicit plan. This bypasses saved settings
 and personal records.
@@ -50,6 +62,9 @@ and personal records.
 ## Change settings or a profile
 
 Prefer launch options for a one-off race. Use a patch for a persistent edit.
+`openkart config set` accepts only the keys in `api.config.patch`; it cannot
+set `client` or `region`. `config init` creates a config. Review any YAML edit
+to an existing config before applying it.
 
 1. Identify the exact file. Read it with
    `openkart api profile read --profile FILE` or

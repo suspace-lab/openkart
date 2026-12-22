@@ -340,10 +340,13 @@ pub(super) fn update(path: PathBuf, edit: Edit, options: Update) -> Result<Value
         return Err(conflict());
     }
     let (after, changes) = match edit {
-        Edit::Settings(source) => {
-            super::settings::apply(&before, &input(&source, INPUT, Some(&target))?, &path)?
-        }
-        Edit::SettingsInline(bytes) => super::settings::apply(&before, &bytes, &path)?,
+        Edit::Settings(source) => super::settings::apply(
+            &before,
+            &input(&source, INPUT, Some(&target))?,
+            &path,
+            INPUT,
+        )?,
+        Edit::SettingsInline(bytes) => super::settings::apply(&before, &bytes, &path, "--set")?,
         Edit::Patch(_) | Edit::Inline(_) => {
             let original = documents::profile(&before, PROFILE)?;
             let bytes = match edit {
