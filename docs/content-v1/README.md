@@ -10,9 +10,9 @@ tree with up to 16 pinned leaves.
 
 Run `openkart run --content DIR --local-player` for two drivers.
 P1 drives on the left and P2 on the right. Each has a separate chase
-camera and instruments until both drivers finish. While P1 is driving,
-Esc pauses the race. If P1 finishes first, Esc ends the race for both
-drivers immediately, before the final ranks are available. Try the
+camera and instruments until both drivers finish. While either driver is
+racing, Esc pauses both. Press Esc again to resume or choose Retry or
+Leave from the menu. Try the
 [Suncoast example](../../tools/content-demo/README.md) or see the
 [CLI reference](../cli-reference.md#static-content-v1) for the controls
 and grid requirements. Network rooms remain planned.

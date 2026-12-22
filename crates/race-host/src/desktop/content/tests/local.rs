@@ -217,6 +217,7 @@ route.write_text(json.dumps(doc))
     };
     let images = handles(scene);
     let mut held = [Action::default(); 2];
+    let mut keys = Vec::new();
     let mut contacts = 0;
     let mut waiting = false;
     let mut separated = false;
@@ -241,16 +242,14 @@ route.write_text(json.dumps(doc))
                 race_id, id, tick, tick, next, changes,
             )?);
             for edge in changes {
-                key(
-                    &mut app,
-                    match edge.action {
-                        action::FORWARD => [ArrowUp, Numpad8],
-                        action::LEFT => [ArrowLeft, Numpad4],
-                        action::RIGHT => [ArrowRight, Numpad6],
-                        _ => unreachable!(),
-                    }[i],
-                    edge.down,
-                );
+                let button = match edge.action {
+                    action::FORWARD => [ArrowUp, Numpad8],
+                    action::LEFT => [ArrowLeft, Numpad4],
+                    action::RIGHT => [ArrowRight, Numpad6],
+                    _ => unreachable!(),
+                }[i];
+                keys.push((tick, button, edge.down));
+                key(&mut app, button, edge.down);
             }
             *previous = next;
         }
@@ -289,21 +288,6 @@ route.write_text(json.dumps(doc))
 
                 snapshot(app.world.as_mut().unwrap(), s, &name("wait"));
                 check_views(app.world.as_ref().unwrap(), &mut s.engine);
-                assert_eq!(app.escape_quits_field(), leader == 0);
-                if leader == 1 {
-                    let session = app.session.as_mut().unwrap();
-                    assert_eq!(
-                        session
-                            .engine
-                            .normal_race_pause_command(
-                                session.session,
-                                session.race,
-                                PauseIntent::Escape
-                            )
-                            .map_err(|e| e.to_string())?,
-                        Some(PauseCommand::Pause)
-                    );
-                }
                 waiting = true;
             }
         }
@@ -324,7 +308,7 @@ route.write_text(json.dumps(doc))
         draw(&mut app)?;
     }
     assert!(app.results_ready());
-    assert!(!app.escape_quits_field());
+    assert_eq!(app.escape_pressed(false)?, Some(Outcome::Finished));
     let s = app.session.as_mut().unwrap();
     let summary =
         app.race
@@ -345,7 +329,10 @@ route.write_text(json.dumps(doc))
     let Scene::Content(scene) = app.world.as_mut().unwrap() else {
         unreachable!()
     };
-    assert_eq!(scene.standing, hud::Standing::Local(summary.ranks.unwrap()));
+    assert_eq!(
+        scene.standing,
+        hud::Standing::Local(summary.ranks.clone().unwrap())
+    );
     scene.flags = 4;
     let s = app.session.as_mut().unwrap();
     assert!(s.engine.port_images_released(&images).unwrap());
@@ -389,9 +376,145 @@ route.write_text(json.dumps(doc))
         .keys
         .is_empty());
     app.pause_input(PauseIntent::Resume)?;
+    app.pause_input(PauseIntent::Escape)?;
+    app.pause_input(PauseIntent::Retry)?;
+    // Replay real keyboard edges on fresh grids. Check both the finish
+    // animation and the later personal result while the other car is moving.
+    for (tick, choice) in [
+        (1312, PauseIntent::Retry),
+        (1500, PauseIntent::Resume),
+        (941, PauseIntent::Leave),
+    ] {
+        draw(&mut app)?;
+        assert!(!app.personal_settled && !app.settlement_complete);
+        let grid = app.session.as_mut().unwrap().driver_frames()?;
+        assert_eq!(grid[0].position, [-10., 0., -57.]);
+        assert_eq!(grid[1].position, [-4., 0., -58.]);
+        assert!(grid.iter().all(|f| f.finish_ms.is_none()));
+        let mut events = keys.iter().copied().peekable();
+        for step in 1..=tick {
+            while events.peek().is_some_and(|e| e.0 == step) {
+                let (_, button, down) = events.next().unwrap();
+                key(&mut app, button, down);
+            }
+            draw(&mut app)?;
+            if choice == PauseIntent::Resume && step == 825 {
+                // The first driver is done. Resume from the menu before the
+                // second driver presses the accelerator at step 850.
+                assert_eq!(app.escape_pressed(false)?, None);
+                assert!(app.pause_menu_open());
+                draw(&mut app)?;
+                assert_eq!(choose(&mut app, choice, &name("resume-selected"))?, None);
+                assert!(!app.pause_menu_open());
+            }
+        }
+        if choice == PauseIntent::Resume {
+            assert!(app.settlement_complete);
+            assert_eq!(app.race.as_ref().unwrap().ranks, summary.ranks);
+            for _ in 0..550 {
+                if app.results_ready() {
+                    break;
+                }
+                draw(&mut app)?;
+            }
+            assert!(app.results_ready());
+            // Key repeats can span the transition from racing to results.
+            assert_eq!(app.escape_pressed(true)?, None);
+            assert_eq!(app.escape_pressed(false)?, Some(Outcome::Finished));
+            snapshot(
+                app.world.as_mut().unwrap(),
+                app.session.as_mut().unwrap(),
+                &name("resumed-results"),
+            );
+            app.replay_after_results()?;
+        } else {
+            pause_after_finish(&mut app, leader, choice)?;
+        }
+    }
     app.release_candidate();
     let mut gpu = app.entry_renderer.take().unwrap();
     assert!(gpu.port_images_released(&images).unwrap());
     clean(&mut gpu, &baseline);
     Ok(gpu)
+}
+
+fn pause_after_finish(app: &mut Desktop, leader: usize, choice: PauseIntent) -> Result<(), String> {
+    use KeyCode::*;
+    let tag = |stage: &str| format!("p{}-{choice:?}-{stage}", leader + 1);
+    let live = 1 - leader;
+    let s = app.session.as_mut().unwrap();
+    let before = s.driver_frames()?;
+    let result = s.last.results;
+    assert!(before[leader].finish_ms.is_some());
+    assert!(before[live].finish_ms.is_none() && before[live].speed_kmh > 1.);
+    assert_eq!(app.escape_pressed(false)?, None);
+    assert!(app.pause_menu_open());
+    assert_eq!(app.escape_pressed(true)?, None);
+    for _ in 0..16 {
+        draw(app)?;
+    }
+    let s = app.session.as_mut().unwrap();
+    let paused = s.driver_frames()?;
+    assert!(app.input.keys.is_empty() && s.local_drivers[0].keys.is_empty());
+    for i in 0..2 {
+        assert_eq!(paused[i].phase, 5);
+        assert_eq!(paused[i].position, before[i].position);
+        assert_eq!(paused[i].elapsed_ms, before[i].elapsed_ms);
+        assert_eq!(paused[i].finish_ms, before[i].finish_ms);
+    }
+    assert_eq!(s.last.results, result);
+    snapshot(app.world.as_mut().unwrap(), s, &tag("paused"));
+    assert_eq!(app.escape_pressed(false)?, None);
+    assert!(!app.pause_menu_open());
+    // No new simulation frame between these two key presses.
+    assert_eq!(app.escape_pressed(false)?, None);
+    assert!(app.pause_menu_open());
+    assert_eq!(app.escape_pressed(false)?, None);
+    assert!(!app.pause_menu_open());
+    key(app, [ArrowUp, Numpad8][live], true);
+    for _ in 0..5 {
+        draw(app)?;
+    }
+    let s = app.session.as_mut().unwrap();
+    let after = s.driver_frames()?;
+    assert_eq!(after[leader].finish_ms, before[leader].finish_ms);
+    assert_eq!(
+        after[live].elapsed_ms,
+        before[live].elapsed_ms + 5. * f64::from(TICK_MS)
+    );
+    assert_ne!(after[live].position, before[live].position);
+    assert!(app.race.as_ref().unwrap().ranks.is_none());
+    snapshot(app.world.as_mut().unwrap(), s, &tag("resumed"));
+    assert_eq!(app.escape_pressed(false)?, None);
+    assert!(app.pause_menu_open());
+    assert_eq!(
+        choose(app, choice, &tag("selected"))?,
+        (choice == PauseIntent::Leave).then_some(Outcome::Quit)
+    );
+    Ok(())
+}
+
+fn choose(
+    app: &mut Desktop,
+    choice: PauseIntent,
+    capture: &str,
+) -> Result<Option<Outcome>, String> {
+    use KeyCode::*;
+    for _ in 0..hud::MENU.len() {
+        if app.pause_keyboard.focused() == Some(choice) {
+            break;
+        }
+        app.pause_menu_key(ArrowDown, ElementState::Pressed, false)?;
+    }
+    assert_eq!(app.pause_keyboard.focused(), Some(choice));
+    assert_eq!(
+        app.pause_menu_key(Enter, ElementState::Pressed, false)?,
+        None
+    );
+    snapshot(
+        app.world.as_mut().unwrap(),
+        app.session.as_mut().unwrap(),
+        capture,
+    );
+    app.pause_menu_key(Enter, ElementState::Released, false)
 }

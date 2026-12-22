@@ -119,10 +119,11 @@ on the left and P2 uses the [numeric keypad](../README.md) on the right.
 Each half has its own chase camera, lap timer, speed, boost gauge and
 driving cues. Your minimap shows you in gold and the other kart in white.
 The first finisher's time appears only on their side while the other
-driver keeps racing. While P1 is driving, Esc pauses the race, including
-when P2 has already finished. If P1 finishes first, Esc immediately ends
-the race for both drivers without final ranks. Wait for the final screen
-to see both times and ranks. Press Enter to retry or Esc to exit. The JSON summary lists
+driver keeps racing. Esc pauses both drivers while either is racing.
+Press Esc again to resume, or choose Retry or Leave from the pause menu.
+Once both drivers finish, the results show both times and ranks. Press
+Enter to retry or Esc to exit. Holding Esc while resuming will not dismiss
+the results. The JSON summary lists
 `ranks` in starting order. This option excludes headless runs and checks.
 
 ## Agent skill

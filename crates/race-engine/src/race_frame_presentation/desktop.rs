@@ -596,7 +596,7 @@ impl RaceWorldLook {
 }
 
 impl BevyRenderer {
-    /// Resolve an ordinary single-player menu intent against the resident
+    /// Resolve an ordinary race menu intent against the resident
     /// lifecycle. This read leaves the actual transition to the existing API.
     pub fn normal_race_pause_command(
         &mut self,
@@ -608,7 +608,13 @@ impl BevyRenderer {
         crate::simulation::validate(&world, session)?;
         let life = crate::race_lifecycle::read(&world, session, race)
             .ok_or_else(|| RuntimeError::message("Foreign or stale normal-race lifecycle"))?;
-        Ok(life.pause_command(intent))
+        #[cfg(not(target_arch = "wasm32"))]
+        let field_running = crate::race_lifecycle::race_entity(&world, session, race)
+            .and_then(|entity| world.get::<crate::race_lifecycle::closed::grid::RaceField>(entity))
+            .is_some_and(|field| field.has_unfinished_field());
+        #[cfg(target_arch = "wasm32")]
+        let field_running = false;
+        Ok(life.pause_command(intent, field_running))
     }
 
     /// String/JSON adapter for WASM host bindings.

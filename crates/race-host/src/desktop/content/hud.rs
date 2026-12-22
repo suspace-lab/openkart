@@ -168,10 +168,8 @@ impl Hud {
             if let Some(ms) = local[slot].finish_ms {
                 ui.rect([28., 26., 424., 76.], INK);
                 ui.text(48., 50., 4., &format!("FINISH {}", clock(ms)), color);
-                if slot == 0 {
-                    ui.rect([28., 102., 424., 48.], INK);
-                    ui.text(48., 112., 3., "ESC EXITS BOTH", WHITE);
-                }
+                ui.rect([28., 102., 424., 48.], INK);
+                ui.text(48., 112., 3., "ESC PAUSES BOTH", WHITE);
                 return Ok(());
             }
         }

@@ -1095,10 +1095,18 @@ impl RaceField {
 }
 
 impl RaceField {
+    /// Use the last committed field for both the menu and its transition.
+    pub(crate) fn has_unfinished_field(&self) -> bool {
+        // A quick resume and pause can occur between two simulation
+        // steps, when the last committed poses still have the paused phase.
+        !self.peers.is_empty() && self.progress.frames.iter().any(|f| f.finish_ms.is_none())
+    }
+
     pub(super) fn control_peers(
         &mut self,
         kernel: &mut core::KernelParams<'_, '_>,
         control: &ControlFrame,
+        field_running: bool,
     ) -> Result<(), RuntimeError> {
         // Checkpoint resets are personal. Pause, focus loss and restarting a
         // local race affect every driver's own input and lifecycle state.
@@ -1107,8 +1115,9 @@ impl RaceField {
             ControlKind::Pause | ControlKind::Cancel | ControlKind::Restart
         ) {
             for (binding, life) in &mut self.peers {
-                kernel
-                    .with_vehicle(*binding, |k| Ok(resident::control(life, k, control, None)))??;
+                kernel.with_vehicle(*binding, |k| {
+                    Ok(resident::control(life, k, control, None, field_running))
+                })??;
             }
             self.pending.clear();
         }

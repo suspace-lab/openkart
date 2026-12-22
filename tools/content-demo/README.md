@@ -41,8 +41,8 @@ drivers race Pebble with Mochi. P1's camera follows the kart on the left
 and P2's camera follows the kart on the right. Use the
 numeric keypad for P2. Press **8** to accelerate, **5** to brake, **4 / 6**
 to steer, **7** to drift, **9** to boost and **0** to reset. **Esc** pauses
-while P1 is driving. If P1 finishes first, **Esc** immediately ends the
-race for both drivers. Let P2 finish to see the ranks and retry.
+both drivers while either is racing. Press **Esc** again to resume, or
+choose **Retry** or **Leave** from the pause menu.
 
 For a first-frame comparison, add `--screenshot` with a different new PNG path
 to each desktop run. This saves one image and exits. The headless CLI holds

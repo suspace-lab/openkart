@@ -568,6 +568,11 @@ impl<E: RaceEngine> NativeSession<E> {
         let mut obs = self.decoded(decode_control_reply(&reply, &self.last))?;
         self.log_control(&control, reply)?;
         obs.velocity = self.last.velocity;
+        // The personal result is emitted only once, before the field
+        // settles if the primary driver crosses first.
+        if obs.finished {
+            obs.results = obs.results.or(self.last.results);
+        }
         self.deliver(Delivery {
             stage: DeliveryStage::Acknowledge,
             observation: obs,

@@ -516,7 +516,7 @@ fn check_live_feedback(gpu: Gpu) -> Result<(), String> {
             "missing cue at tick {tick}"
         );
     }
-    app.pause_input(PauseIntent::Escape)?;
+    assert_eq!(app.escape_pressed(false)?, None);
     assert!(app.pause_menu_open());
     app.pause_menu_key(ArrowDown, ElementState::Pressed, false)?;
     let Scene::Content(scene) = app.world.as_mut().unwrap() else {

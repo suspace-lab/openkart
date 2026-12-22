@@ -882,16 +882,7 @@ impl UiHud {
             self.logical_size,
             true,
         );
-        let out = obs.finished
-            && presentation.finish.is_some_and(|f| {
-                f.stage == openkart_race_hud::finish::FinishStage::Results && f.results.is_none()
-            });
-        let progress = participant_progress.standings(ProgressRow {
-            distance: obs.continuous_distance,
-            finish: (obs.finished && !out)
-                .then_some(obs.results.map_or(obs.elapsed_ms, |r| r.finish_ms)),
-            out,
-        });
+        let progress = participant_progress.standings(ProgressRow::primary(obs, presentation));
         let time = presentation.timing.time_ms;
         let board = self
             .rank_board

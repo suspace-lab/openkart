@@ -203,6 +203,24 @@ struct ProgressRow {
     out: bool,
 }
 
+impl ProgressRow {
+    fn primary(obs: &FrameObservation, presentation: HudPresentation) -> Self {
+        // A pause hides the personal results panel while the other driver races.
+        // Its empty panel does not mean the primary driver retired.
+        let out = obs.finished
+            && !presentation.timing.paused
+            && presentation.finish.is_some_and(|f| {
+                f.stage == openkart_race_hud::finish::FinishStage::Results && f.results.is_none()
+            });
+        Self {
+            distance: obs.continuous_distance,
+            finish: (obs.finished && !out)
+                .then_some(obs.results.map_or(obs.elapsed_ms, |r| r.finish_ms)),
+            out,
+        }
+    }
+}
+
 impl ParticipantProgress {
     pub(crate) fn new(primary_slot: usize, count: usize) -> Self {
         Self {
@@ -882,6 +900,28 @@ mod tests {
         obs.gauge_full_revision = Some(8);
         assert_eq!(draw(&obs, 700.), [1., 0., 700., 1., 0.]);
     }
+}
+
+#[test]
+fn a_hidden_personal_result_during_pause_keeps_first_place() {
+    use openkart_race_hud::finish::{FinishFrame, FinishStage};
+    let obs = FrameObservation {
+        finished: true,
+        elapsed_ms: 9900.,
+        ..Default::default()
+    };
+    let mut hud = HudPresentation::default().with_finish(Some(FinishFrame {
+        stage: FinishStage::Results,
+        ..Default::default()
+    }));
+    assert!(ProgressRow::primary(&obs, hud).out);
+    hud.timing.paused = true;
+    let mut field = ParticipantProgress::new(0, 1);
+    field.driver(&crate::RolloutFrame::default(), false);
+    let rows = field.standings(ProgressRow::primary(&obs, hud));
+    assert!(!rows[0].0.out);
+    assert_eq!(rows[0].0.finish, Some(obs.elapsed_ms));
+    assert_eq!(rows[0].1, 1);
 }
 
 #[test]

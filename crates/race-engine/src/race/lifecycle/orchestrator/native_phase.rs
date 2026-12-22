@@ -75,16 +75,23 @@ impl SimulationParams<'_, '_> {
             .get_mut(entity)
             .map_err(|_| error("Stale native race"))?;
         #[cfg(not(target_arch = "wasm32"))]
-        self.fields
-            .get_mut(entity)
-            .map_err(|_| error("Missing race field"))?
-            .control_peers(&mut self.kernel, control)?;
+        let field_running = {
+            let mut field = self
+                .fields
+                .get_mut(entity)
+                .map_err(|_| error("Missing race field"))?;
+            let running = field.has_unfinished_field();
+            field.control_peers(&mut self.kernel, control, running)?;
+            running
+        };
+        #[cfg(target_arch = "wasm32")]
+        let field_running = false;
         let mut modes = self.modes.frame();
         let rules = life.rule.is_some().then_some(rule_driver::native::Rules {
             modes: &mut modes,
             replay: &mut self.replay,
         });
-        resident::control(&mut life, &mut self.kernel, control, rules)
+        resident::control(&mut life, &mut self.kernel, control, rules, field_running)
     }
     pub(crate) fn multiplayer(
         &mut self,
@@ -776,6 +783,7 @@ mod resident_tests {
                 allow_countdown: false,
             },
             None,
+            false,
         );
         assert_eq!(
             result.err().unwrap().to_string(),

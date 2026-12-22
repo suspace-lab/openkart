@@ -602,6 +602,7 @@ pub(super) fn control<K: core::Kernel>(
     kernel: &mut K,
     control: &ControlFrame,
     mut rules: Option<rule_driver::native::Rules<'_, '_, '_, '_, '_, '_>>,
+    field_running: bool,
 ) -> Result<FrameResult, RuntimeError> {
     let (mut life, driver) = split(life)?;
     let mut driver = driver.with_kernel(kernel);
@@ -631,7 +632,11 @@ pub(super) fn control<K: core::Kernel>(
             if let Some(rules) = rules.as_mut() {
                 rules.pause(&mut life, &mut driver, raw, control)?;
             } else {
-                let (_, frame) = life.execute(3, &[raw, control.allow_countdown as u8 as f64])?;
+                let frame = life.toggle_pause(
+                    core::number_word(raw),
+                    control.allow_countdown,
+                    field_running,
+                );
                 if !frame.is_empty() {
                     cancel(life.clock, &mut driver, control.flag)?;
                     emit_actions(life.clock, life.ai, &mut driver, &frame, &mut actions)?;

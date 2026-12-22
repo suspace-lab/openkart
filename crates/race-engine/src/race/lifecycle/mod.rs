@@ -42,13 +42,19 @@ impl Lifecycle {
     pub(crate) fn pause_command(
         &self,
         intent: openkart_race_hud::presentation::PauseIntent,
+        field_running: bool,
     ) -> Option<openkart_race_hud::presentation::PauseCommand> {
         use openkart_race_hud::presentation::{PauseCommand, PauseIntent};
 
         if self.multiplayer.is_some() || self.rule.is_some() {
             return (intent == PauseIntent::Escape).then_some(PauseCommand::Leave);
         }
-        openkart_race_hud::presentation::pause_command(self.clock.word(0), intent)
+        // A personal finish does not end the shared driving menu.
+        let phase = match self.clock.word(0) {
+            3 | 4 if field_running => 2,
+            phase => phase,
+        };
+        openkart_race_hud::presentation::pause_command(phase, intent)
     }
 
     #[cfg(feature = "desktop")]
@@ -347,7 +353,7 @@ pub struct Clock {
     input: crate::race_input::Input,
     origin: Option<f64>,
     low_speed: u32,
-    /// Phase restored when a countdown pause ends. Racing pause stays on 2.
+    /// Restore each driver's own countdown, racing or finish phase.
     resume_phase: u32,
     result_started_at: Option<u32>,
     coordinator: crate::race_coordinator::Coordinator,
@@ -502,6 +508,31 @@ impl Clock {
         Ok(out)
     }
 
+    fn toggle_pause(
+        &mut self,
+        raw: u32,
+        allow_countdown: bool,
+        field_running: bool,
+    ) -> Vec<[f64; 5]> {
+        let phase = self.word(0);
+        if phase == 5 {
+            self.set(8, self.word(8).wrapping_add(raw.wrapping_sub(self.word(9))));
+            self.set(9, 0);
+            self.set(0, self.resume_phase);
+            vec![[16., 0., 0., 0., 0.]]
+        } else if phase == 2
+            || phase == 1 && allow_countdown
+            || matches!(phase, 3 | 4) && field_running
+        {
+            self.resume_phase = phase;
+            self.set(0, 5);
+            self.set(9, raw);
+            vec![[15., 0., 0., 0., 0.]]
+        } else {
+            Vec::new()
+        }
+    }
+
     // Resident frames consume the scalar or actions directly. Only protocol
     // callers need the state copied into a contiguous reply.
     fn execute(&mut self, op: u32, args: &[f64]) -> Result<(f64, Vec<[f64; 5]>), &'static str> {
@@ -644,30 +675,7 @@ impl Clock {
             }
             3 => {
                 let allow_countdown = args.get(1).copied().unwrap_or(0.) != 0.;
-                match self.word(0) {
-                    2 => {
-                        self.resume_phase = 2;
-                        self.set(0, 5);
-                        self.set(9, arg(0));
-                        actions.push([15., 0., 0., 0., 0.]);
-                    }
-                    1 if allow_countdown => {
-                        self.resume_phase = 1;
-                        self.set(0, 5);
-                        self.set(9, arg(0));
-                        actions.push([15., 0., 0., 0., 0.]);
-                    }
-                    5 => {
-                        self.set(
-                            8,
-                            self.word(8).wrapping_add(arg(0).wrapping_sub(self.word(9))),
-                        );
-                        self.set(9, 0);
-                        self.set(0, self.resume_phase);
-                        actions.push([16., 0., 0., 0., 0.]);
-                    }
-                    _ => {}
-                }
+                actions = self.toggle_pause(arg(0), allow_countdown, false);
             }
             4 => result = self.effective(arg(0)) as f64,
             5 => {
@@ -1449,6 +1457,30 @@ mod countdown_pause {
         assert!(!resumed.paused);
         assert_eq!(resumed.countdown.control_start_ms, Some(14000.));
         assert_eq!(resumed.countdown.seconds_remaining, 2);
+    }
+
+    #[test]
+    fn only_an_unfinished_field_can_pause_a_personal_finish() {
+        use openkart_race_hud::presentation::{PauseCommand, PauseIntent};
+        for phase in [3, 4] {
+            let mut life = Lifecycle::new(None, false);
+            life.clock.set(0, phase);
+            life.clock.set(3, 15_000);
+            assert_eq!(life.pause_command(PauseIntent::Escape, false), None);
+            assert!(life.clock.toggle_pause(16_000, true, false).is_empty());
+            assert_eq!(life.clock.word(0), phase);
+            assert_eq!(
+                life.pause_command(PauseIntent::Escape, true),
+                Some(PauseCommand::Pause)
+            );
+            life.clock.toggle_pause(16_000, true, true);
+            assert_eq!(life.clock.word(0), 5);
+            assert_eq!(life.clock.effective(30_000), 16_000);
+            life.clock.toggle_pause(30_000, true, true);
+            assert_eq!(life.clock.word(0), phase);
+            assert_eq!(life.clock.word(3), 15_000);
+            assert_eq!(life.clock.effective(30_016), 16_016);
+        }
     }
 
     #[test]

@@ -42,6 +42,8 @@ mod content;
 use content::Scene;
 mod sound;
 use sound::Sound;
+#[cfg(test)]
+mod local_pause;
 pub(crate) mod notice;
 mod pacing;
 #[cfg(test)]
@@ -251,9 +253,9 @@ fn display_event(
 
 impl Desktop {
     fn pause_menu_open(&self) -> bool {
-        self.session
-            .as_ref()
-            .is_some_and(|session| session.last.phase == 5 && !session.last.finished)
+        self.session.as_ref().is_some_and(|session| {
+            session.last.phase == 5 && (!session.last.finished || !session.local_drivers.is_empty())
+        })
     }
 
     fn set_pause_ui_interaction(
@@ -276,9 +278,6 @@ impl Desktop {
         if state == ElementState::Pressed {
             if repeat {
                 return Ok(None);
-            }
-            if key == KeyCode::Escape {
-                return self.pause_input(PauseIntent::Escape);
             }
             let direction = match key {
                 KeyCode::ArrowLeft | KeyCode::ArrowUp => Some(-1),
@@ -1184,13 +1183,20 @@ impl Desktop {
         window.request_redraw();
     }
 
-    // The primary driver's result ends the ordinary pause menu. Until
-    // the field settles, Escape leaves the entire local race.
-    fn escape_quits_field(&self) -> bool {
-        self.race.as_ref().is_some_and(|r| {
-            r.feed.is_some()
-                || !r.local_drivers.is_empty() && self.personal_settled && !self.settlement_complete
-        })
+    fn escape_pressed(&mut self, repeat: bool) -> Result<Option<Outcome>, String> {
+        if self.race.as_ref().is_some_and(|race| race.feed.is_some()) {
+            return Ok(Some(Outcome::Quit));
+        }
+        // Holding Escape to resume must not dismiss the next results screen.
+        if repeat {
+            return Ok(None);
+        }
+        if self.session.as_ref().is_some_and(|s| {
+            s.last.finished && (s.local_drivers.is_empty() || self.settlement_complete)
+        }) {
+            return Ok(self.results_ready().then_some(Outcome::Finished));
+        }
+        self.pause_input(PauseIntent::Escape)
     }
 
     fn results_ready(&self) -> bool {
@@ -2168,10 +2174,8 @@ impl ApplicationHandler for Desktop {
                     {
                         Ok(field_result_key(event.state, key))
                     }
-                    ElementState::Pressed
-                        if key == KeyCode::Escape && self.escape_quits_field() =>
-                    {
-                        Ok(Some(Outcome::Quit))
+                    ElementState::Pressed if key == KeyCode::Escape => {
+                        self.escape_pressed(event.repeat)
                     }
                     ElementState::Pressed if self.pause_menu_open() && plan.prompt.is_none() => {
                         self.pause_menu_key(key, event.state, event.repeat)
@@ -2201,9 +2205,6 @@ impl ApplicationHandler for Desktop {
                                     self.copy_race();
                                     Ok(None)
                                 }
-                                KeyCode::Escape if self.results_ready() => {
-                                    Ok(Some(Outcome::Finished))
-                                }
                                 KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space
                                     if !event.repeat && self.results_ready() =>
                                 {
@@ -2212,8 +2213,6 @@ impl ApplicationHandler for Desktop {
                                 }
                                 _ => Ok(None),
                             }
-                        } else if key == KeyCode::Escape && !event.repeat {
-                            self.pause_input(PauseIntent::Escape)
                         } else if self.input.is_pause_key(key) && !event.repeat {
                             self.pause_input(PauseIntent::Toggle)
                         } else if matches!(
