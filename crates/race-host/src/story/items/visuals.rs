@@ -25,6 +25,8 @@ pub(super) fn phase(name: &str, state: &str) -> Option<&'static str> {
         "EatBonus" => "eatBonus",
         "HeadBandAffect" => "headband",
         "BonusAffect" => "bonus",
+        "RocketSpecialShield" => "rocketSpecial",
+        "EmpSpecialShield" => "empSpecial",
         "EmpShield" => "empShield",
         "EmpIgnore" => "empIgnore",
         "Escape" => "escape",

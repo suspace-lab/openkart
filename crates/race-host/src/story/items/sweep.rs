@@ -751,6 +751,9 @@ fn pack_balloon_and_mode_rewards() -> Result<(), String> {
         assert_eq!(bank.rules.defs[item.name()].small_ms, Some(life));
         check_balloon(&bank.rules, item, life)?;
     }
+    let lockdown = &bank.rules.defs["lockdownRocket"];
+    assert_eq!(lockdown.life("rocketSpecial"), 2000);
+    assert_eq!(lockdown.life("empSpecial"), 2000);
     let mut docs = vec![];
     for suffix in ["", "@cn"] {
         let file = c
@@ -871,6 +874,61 @@ fn talisman_releases_hit_then_slot_on_independent_clocks() -> Result<(), String>
     assert!(timeout.presentation().slots[2].1[0]);
     tick(&mut timeout, &cars, 6016)?;
     assert!(timeout.casts.is_empty() && !timeout.presentation().slots[2].1[0]);
+    Ok(())
+}
+
+#[test]
+fn lockdown_special_stops_countdown_or_secondary_without_spending_shield() -> Result<(), String> {
+    let mut rules = test_rules(Item::LockdownRocket);
+    rules
+        .defs
+        .get_mut("lockdownRocket")
+        .unwrap()
+        .duration
+        .extend([("rocketSpecial", 2000), ("empSpecial", 2000)]);
+    for (slot, at, phase) in [
+        (0, 1504, "rocketSpecial"),
+        (0, 1600, "rocketSpecial"),
+        (2, 2016, "empSpecial"),
+        (2, 2112, "empSpecial"),
+    ] {
+        let mut cars = field();
+        let mut game = ItemState::new(3, 0, 42);
+        game.cars[1].slot = Some(Item::LockdownRocket);
+        cars[1].pressed = true;
+        game.tick(&rules, &cars, 0, 0, 0, fixed_destination)?;
+        cars[1].pressed = false;
+        for time in [1504, 2016].into_iter().filter(|&time| time < at) {
+            game.tick(
+                &rules,
+                &cars,
+                time,
+                (time / 16).into(),
+                0,
+                fixed_destination,
+            )?;
+        }
+        game.cars[slot].special_shield_until = 200;
+        game.cars[slot].shield_until = 180;
+        let actions = game.tick(&rules, &cars, at, (at / 16).into(), 0, fixed_destination)?;
+        assert_eq!(game.cars[slot].shield_until, 180);
+        let index = game
+            .casts
+            .iter()
+            .position(|c| c.target == slot && c.phase == phase && c.end == at + 2000)
+            .unwrap();
+        assert_eq!(
+            actions
+                .iter()
+                .any(|a| matches!(a, Action::Impact(i) if *i == index)),
+            at == 2112
+        );
+        if slot == 0 {
+            assert!(!game.casts.iter().any(|c| c.phase == "set"));
+        } else {
+            assert!(game.casts.iter().any(|c| c.target == 0 && c.phase == "hit"));
+        }
+    }
     Ok(())
 }
 

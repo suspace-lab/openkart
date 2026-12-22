@@ -63,6 +63,8 @@ pub(super) fn bind(
             "BonusAffect" => "bonus",
             "HeadBandAffect" => "headband",
             "EatBonus" => "eatBonus",
+            "RocketSpecialShield" => "rocketSpecial",
+            "EmpSpecialShield" => "empSpecial",
             "EmpShield" => "empShield",
             "EmpIgnore" => "empIgnore",
             "SetEmp" => "set",

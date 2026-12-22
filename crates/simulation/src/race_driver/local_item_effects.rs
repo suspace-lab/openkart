@@ -453,6 +453,10 @@ mod tests {
             .unwrap();
             d.item_reaction(ItemReaction::Shrink { until: 2500 })
                 .unwrap();
+            d.item_reaction(ItemReaction::LockdownDrag(Some(4000)))
+                .unwrap();
+            assert_eq!(d.values(drag, 1).unwrap()[0], 768.);
+            d.item_reaction(ItemReaction::LockdownDrag(None)).unwrap();
             assert_eq!(d.values(drag, 1).unwrap()[0], 192.);
             assert_eq!(d.collision_scale(), [0.5; 3]);
             assert!(!d.item_stunned());

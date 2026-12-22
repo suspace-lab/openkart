@@ -1051,6 +1051,20 @@ impl ItemState {
             }
             return;
         }
+        // Special protection can interrupt an armed rocket or an active
+        // secondary slowdown. The deployed area remains independent.
+        if item == Item::LockdownRocket
+            && matches!(c.phase, "countdown" | "sub")
+            && self.cars[j].special_shield_until > self.step
+            && (now < c.end || c.phase == "countdown")
+        {
+            let secondary = c.phase == "sub";
+            self.lockdown_special(field, c, d, secondary);
+            if secondary {
+                actions.push(Action::Impact(self.casts.len()));
+            }
+            return;
+        }
         if c.phase == "countdown" && now >= c.end {
             c.from = field[j].pos;
             self.phase(c, "set", d.life("set"));
@@ -1185,8 +1199,27 @@ impl ItemState {
             }
         }
     }
+    fn lockdown_special(&mut self, field: &[Racer], c: &mut Cast, d: &Definition, emp: bool) {
+        let phase = if emp { "empSpecial" } else { "rocketSpecial" };
+        self.emit(
+            &field[c.owner],
+            &field[c.target],
+            Item::LockdownRocket,
+            Outcome::Blocked,
+            Some(c.id),
+        );
+        self.phase(c, phase, d.life(phase));
+    }
+
     fn blocked(&mut self, field: &[Racer], c: &mut Cast, item: Item, bank: &ItemRules) -> bool {
         let target = &field[c.target];
+        if item == Item::LockdownRocket
+            && target.active
+            && self.cars[c.target].special_shield_until > self.step
+        {
+            self.lockdown_special(field, c, &bank.defs[&c.name], c.phase == "set");
+            return true;
+        }
         let inv = &mut self.cars[c.target];
         let bonus = bank.bonuses.get(&bank.karts[c.target]);
         let resist = bonus.is_some_and(|b| b.resists(&c.name, roll(&mut self.rng, 100)));

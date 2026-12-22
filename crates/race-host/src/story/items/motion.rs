@@ -121,6 +121,13 @@ impl Reactions {
             return ItemReaction::Observe;
         }
         let until = at.saturating_add(life_ms);
+        if name == "lockdownRocket" {
+            match phase {
+                "sub" => return ItemReaction::LockdownDrag(Some(until)),
+                "empSpecial" => return ItemReaction::LockdownDrag(None),
+                _ => {}
+            }
+        }
         if name == "talisman" && phase == "escape" {
             return ItemReaction::EscapeTalisman { until };
         }
@@ -216,11 +223,15 @@ impl Reactions {
             let index = c.target - 1;
             let actor = others.get(index).ok_or("Unknown story item recipient")?;
             let op = match command {
+                ItemReaction::LockdownDrag(None) => {
+                    json!({"op":"clear-item","index":index,"item":slot_icon(&c.name) as u32})
+                }
                 ItemReaction::ClearUfo => json!({"op":"clear-item","index":index,"item":3}),
                 ItemReaction::ForceZone { life_ms, .. } => {
                     json!({"op":"force-zone","index":index,"life":life_ms,"at":now})
                 }
-                ItemReaction::Drag { .. }
+                ItemReaction::LockdownDrag(Some(_))
+                | ItemReaction::Drag { .. }
                 | ItemReaction::Shrink { .. }
                 | ItemReaction::Reverse { .. } => {
                     json!({"op":"item","index":index, "item":slot_icon(&c.name) as u32,"at":now,"until":c.end,
@@ -459,7 +470,7 @@ mod tests {
         assert!(matches!(hit("emp", "hit"), ItemReaction::ClearUfo));
         assert!(matches!(
             hit("lockdownRocket", "sub"),
-            ItemReaction::Drag { ufo: false, .. }
+            ItemReaction::LockdownDrag(Some(500))
         ));
         assert!(matches!(
             hit("lionMaskRocket", "hit"),
