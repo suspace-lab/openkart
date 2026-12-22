@@ -762,7 +762,7 @@ fn upload_hud_textures(
     Ok(bindings)
 }
 
-pub(super) fn panel_view(
+pub(crate) fn panel_view(
     renderer: &mut BevyRenderer,
     client: &mut Client<'_>,
     session: u32,

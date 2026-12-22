@@ -142,16 +142,85 @@ impl Cuts {
     }
 }
 
-fn trailing(field: &Field, focus: usize) -> Option<usize> {
+#[derive(Default)]
+struct Warning {
+    sirens: u8,
+    incoming: bool,
+}
+
+impl Warning {
+    fn observe(view: &ItemView, focus: usize) -> Self {
+        let mut tag = Self::default();
+        for row in &view.active {
+            if !(row.at..row.until).contains(&view.now) {
+                continue;
+            }
+            match (row.item, row.phase.as_str()) {
+                (Item::Siren | Item::SirenShield, "use") | (Item::SirenShield, "siren")
+                    if row.owner < 8 =>
+                {
+                    tag.sirens |= 1 << row.owner
+                }
+                (
+                    Item::WaterFly
+                    | Item::InfectedWaterFly
+                    | Item::SnowWaterFly
+                    | Item::WaterbombFly
+                    | Item::HoneyBee,
+                    "use",
+                ) if row.target == focus => tag.incoming = true,
+                _ => {}
+            }
+        }
+        tag
+    }
+}
+
+#[derive(Default, Copy, Clone)]
+enum Alert {
+    #[default]
+    Off,
+    Enter(u32),
+    Loop(u32),
+    Drain(u32, u32),
+    Exit(u32),
+}
+impl Alert {
+    fn tick(&mut self, now: u32, active: bool) -> Option<(usize, u32)> {
+        use Alert::*;
+        *self = match *self {
+            Off if active => Enter(now),
+            Enter(at) if now.saturating_sub(at) >= 500 => Loop(now),
+            Loop(at) if !active => {
+                Drain(at, now.saturating_add(1000 - now.saturating_sub(at) % 1000))
+            }
+            Drain(_, end) if now >= end => Exit(now),
+            Exit(at) if now.saturating_sub(at) >= 500 => Off,
+            state => state,
+        };
+        match *self {
+            Off => None,
+            Enter(at) => Some((0, now - at)),
+            Loop(at) | Drain(at, _) => Some((1, (now - at) % 1000)),
+            Exit(at) => Some((2, now - at)),
+        }
+    }
+}
+
+fn rear_target(field: &Field, focus: usize, warning: &Warning) -> Option<(usize, bool)> {
     let p = field[focus]?;
     let mut best = 2500.;
+    let mut tagged = false;
     let mut target = None;
     for (slot, q) in field.iter().enumerate() {
         let Some(q) = q else { continue };
         let d: [f64; 3] = std::array::from_fn(|i| p.position[i] - q.position[i]);
         let d2 = d.iter().map(|x| x * x).sum::<f64>();
         if d2 < best && (0..3).map(|i| d[i] * p.forward[i]).sum::<f64>() > 2. {
-            target = Some(slot);
+            // A closer ordinary kart replaces the camera subject but does
+            // not cancel a tag already assigned during this traversal.
+            tagged |= warning.sirens & (1 << slot) != 0;
+            target = Some((slot, tagged && !warning.incoming));
             best = d2;
         }
     }
@@ -160,6 +229,8 @@ fn trailing(field: &Field, focus: usize) -> Option<usize> {
 
 #[derive(Default)]
 struct Stress {
+    warning: Warning,
+    tagged: bool,
     stage: usize,
     start: Option<u32>,
     // Losing a target keeps this exact viewing transform through exit.
@@ -185,11 +256,16 @@ impl Stress {
         Some((age, due(self.last, now)))
     }
     fn tick(&mut self, now: u32, field: &Field, focus: usize) -> Option<u32> {
+        let target = rear_target(field, focus, &self.warning);
+        if target.is_none() {
+            self.tagged = false;
+        }
         if self.stage == 0
             || self.stage == 3
             || self.last.is_none_or(|t| now.saturating_sub(t) >= 100)
         {
-            if let Some(slot) = trailing(field, focus) {
+            if let Some((slot, tagged)) = target {
+                self.tagged = tagged;
                 self.pose = Some((field[focus]?, field[slot]?.position));
                 if self.stage == 0 || self.stage == 3 {
                     self.stage = 1;
@@ -219,6 +295,8 @@ impl Stress {
 pub(super) struct Insets {
     cuts: Cuts,
     stress: Stress,
+    alert: Alert,
+    siren: render::Siren,
     field: Field,
     identity: Option<(u32, usize)>,
     clock: u32,
@@ -257,6 +335,7 @@ impl Insets {
         if !media.targets.is_empty() || media.focus >= 8 {
             return;
         }
+        self.stress.warning = Warning::observe(&media.view, media.focus);
         self.cuts.observe(&media.view, media.focus, clock);
         self.cuts.team = media.teams;
         self.field = [None; 8];
@@ -271,12 +350,14 @@ impl Insets {
         }
     }
     pub(super) fn dispose(&mut self, renderer: &mut BevyRenderer) {
+        self.siren.dispose(renderer);
         for w in &mut self.windows {
             w.dispose(renderer)
         }
         *self = Self::default();
     }
     pub(super) fn resize(&mut self, renderer: &mut BevyRenderer) {
+        self.siren.dispose(renderer);
         for w in &mut self.windows {
             w.dispose(renderer)
         }
@@ -294,6 +375,61 @@ mod tests {
             forward: [0., 0., -1.],
             ..Default::default()
         })
+    }
+
+    fn trailing(field: &Field, focus: usize) -> Option<usize> {
+        rear_target(field, focus, &Warning::default()).map(|(slot, _)| slot)
+    }
+
+    #[test]
+    fn siren_finishes_current_cycle_even_if_target_changes() {
+        let mut alert = Alert::default();
+        assert_eq!(alert.tick(1, false), None);
+        assert_eq!(alert.tick(10, true), Some((0, 0)));
+        assert_eq!(alert.tick(509, false), Some((0, 499)));
+        assert_eq!(alert.tick(510, false), Some((1, 0)));
+        assert_eq!(alert.tick(1510, false), Some((1, 0)));
+        assert_eq!(alert.tick(2509, true), Some((1, 999)));
+        assert_eq!(alert.tick(2510, true), Some((2, 0)));
+        assert_eq!(alert.tick(3009, false), Some((2, 499)));
+        assert_eq!(alert.tick(3010, true), None);
+        assert_eq!(alert.tick(3011, true), Some((0, 0)));
+    }
+
+    #[test]
+    fn siren_tag_uses_rear_traversal_and_local_fly_priority() {
+        use openkart_rules::race_items::Visible;
+        let mut field = [None; 8];
+        field[4] = pose(0., 0.);
+        field[0] = pose(0., 9.);
+        field[1] = pose(0., 6.);
+        let row = Visible {
+            cast: 0,
+            item: Item::SirenShield,
+            phase: "siren".into(),
+            owner: 0,
+            target: 0,
+            at: 0,
+            until: 1000,
+            from: [0.; 3],
+            ground: None,
+            flight: None,
+        };
+        let mut view = ItemView::default();
+        view.active.push(row.clone());
+        let select = |v: &ItemView| rear_target(&field, 4, &Warning::observe(v, 4));
+        assert_eq!(select(&view), Some((1, true)));
+        view.active.push(Visible {
+            item: Item::WaterFly,
+            phase: "use".into(),
+            target: 4,
+            ..row
+        });
+        assert_eq!(select(&view), Some((1, false)));
+        view.active[1].target = 1;
+        assert_eq!(select(&view), Some((1, true)));
+        view.now = 1000;
+        assert_eq!(select(&view), Some((1, false)));
     }
 
     #[test]

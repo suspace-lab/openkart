@@ -234,6 +234,31 @@ fn presentation(log: &str, tick: u32) -> Value {
 
 #[test]
 #[ignore = "requires a desktop GPU and OPENKART_TEST_P3563_DATA"]
+fn rear_siren_enters_loops_and_leaves_without_a_second_world_pass() {
+    let run = |scenario| {
+        capture("535:1:Siren", 694, "", "437",
+        "495:496,535:536,550:551,565:566,575:577,587:588,608:609,637:638,646:647,665:666,684:685",
+        ["",""], scenario)
+    };
+    let enabled = run(Scenario::Solo);
+    assert!(enabled.contains("owner=1 target=1 item=Siren outcome=Cast"));
+    let disabled = run(Scenario::MirrorOff);
+    for (tick, phase) in [
+        (535, None),
+        (565, Some(0)),
+        (587, Some(1)),
+        (665, Some(2)),
+        (694, None),
+    ] {
+        let frame = presentation(&enabled, tick);
+        assert_eq!(frame["insets"]["siren"].as_u64(), phase, "tick {tick}");
+        assert!(frame["insetWorldPasses"].as_u64().unwrap() <= 1);
+        assert!(presentation(&disabled, tick)["insets"]["siren"].is_null());
+    }
+}
+
+#[test]
+#[ignore = "requires a desktop GPU and OPENKART_TEST_P3563_DATA"]
 fn stress_mirror_refreshes_only_its_projection_and_respects_config() {
     let run = |scenario| {
         capture(
