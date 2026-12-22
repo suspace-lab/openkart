@@ -651,10 +651,7 @@ impl RaceField {
                 {
                     receivers[i] = frame.finish_ms.is_none();
                     if self.progress.contacts.is_some() {
-                        bodies[i] = Some(contact::Snapshot::read(
-                            &mut driver.with_kernel(k),
-                            before[i],
-                        )?);
+                        bodies[i] = Some(contact::Snapshot::read(&mut driver.with_kernel(k))?);
                     }
                 }
                 Ok(Ok(frame))

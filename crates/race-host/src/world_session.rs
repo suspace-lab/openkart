@@ -136,7 +136,7 @@ impl WorldSession {
                 .simulation
                 .find("+items-v1-")
                 .unwrap_or(self.header.simulation.len());
-            self.header.simulation.insert_str(index, "+car-contact-v1");
+            self.header.simulation.insert_str(index, "+car-contact-v2");
         }
         Ok(())
     }

@@ -35,6 +35,49 @@ fn bits(w: &WorldSession) -> Vec<u64> {
 
 #[test]
 #[ignore = "P3563"]
+fn m4b_dragon_saber_x_contact_parameters_reach_the_grid() -> Result<(), String> {
+    let mut prepared = load("village_R01")?;
+    let (mut session, _) = prepared.start_roster(&roster(2))?;
+    let mut read = |offset, count| {
+        session
+            .engine
+            .simulation_read(session.session, 1, 0, 0, offset, count)
+            .unwrap()
+    };
+    assert_eq!(read(256, 3), [100., 0.7826187610626221, 1.2764452695846558]);
+    let config = openkart_simulation::peer_driving::Parameters::decode(&read(
+        openkart_simulation::peer_driving::CONFIG_OFFSET as u32,
+        openkart_simulation::peer_driving::CONFIG_LEN as u32,
+    ))
+    .unwrap();
+    assert_eq!(config.ordinary_balance, f64::from(0.9_f32));
+    assert_eq!(config.charger_balance, 1.);
+    Ok(())
+}
+
+#[test]
+#[ignore = "P3563"]
+fn m4b_passing_centers_do_not_trigger_a_swept_hit() -> Result<(), String> {
+    let mut solid = start("village_R01", 2, true)?;
+    let mut ghost = start("village_R01", 2, false)?;
+    let axis = solid.grid.frames()[0].right;
+    for w in [&mut solid, &mut ghost] {
+        // The cars start 0.1 m apart and pass each other within one step.
+        arrange(w, axis, &[5., -5.])?;
+        w.advance(&script(210, 2))?;
+        let frames = w.grid.frames();
+        let offset: f64 = (0..3)
+            .map(|i| (frames[1].position[i] - frames[0].position[i]) * axis[i])
+            .sum();
+        assert!(offset < 0. && offset > -1.);
+        assert!(w.contact_events().is_empty());
+    }
+    assert_eq!(bits(&solid), bits(&ghost));
+    Ok(())
+}
+
+#[test]
+#[ignore = "P3563"]
 fn m4b_head_on_rear_and_side() -> Result<(), String> {
     let mut ghost = start("village_R01", 2, false)?;
     let mut solid = start("village_R01", 2, true)?;
@@ -62,7 +105,7 @@ fn m4b_head_on_rear_and_side() -> Result<(), String> {
         assert!(ghost.contact_events().is_empty());
         assert_eq!(solid.contact_events().len(), 1);
         for i in 0..2 {
-            assert_ne!(
+            assert_eq!(
                 ghost.grid.frames()[i].position,
                 solid.grid.frames()[i].position
             );
@@ -142,14 +185,13 @@ fn m4b_simultaneous_checkpoint() -> Result<(), String> {
 #[ignore = "P3563"]
 fn m4b_reset_preempts_contact() -> Result<(), String> {
     let mut w = start("village_R01", 2, true)?;
-    let axis = w.grid.frames()[0].right;
-    arrange(&mut w, axis, &[5., -5.])?;
+    closing_pair(&mut w)?;
     let saved = w.checkpoint()?;
     w.advance(&script(210, 2))?;
     assert_eq!(w.contact_events().len(), 1);
     w.restore(&saved)?;
     let mut ghost = start("village_R01", 2, false)?;
-    arrange(&mut ghost, axis, &[5., -5.])?;
+    closing_pair(&mut ghost)?;
     for world in [&mut w, &mut ghost] {
         assert!(world.request_reset(ParticipantId(2))?);
     }
@@ -177,9 +219,7 @@ fn m4b_contact_on_accepted_finish() -> Result<(), String> {
             w.advance(&batch)?;
             continue;
         }
-        let leader = w.grid.frames()[0];
-        w.grid
-            .contact_fixture(1, leader.position, leader.velocity)?;
+        closing_pair(&mut w)?;
         let before = w.checkpoint()?;
         w.advance(&batch)?;
         assert_eq!(w.finishers(), reference.finishers());

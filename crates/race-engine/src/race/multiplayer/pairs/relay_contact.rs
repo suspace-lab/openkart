@@ -1,4 +1,4 @@
-//! OBB entry-side and overlap correction. Samples belong to Pairing.
+//! Legacy swept geometry for explicit collision queries only.
 use crate::{
     race_ai::{axis, f, V},
     scenario_ai::{overlap, PairBody},
@@ -7,30 +7,6 @@ use crate::{
 pub(crate) struct Contact {
     pub normal: V,
     pub depth: f64,
-}
-#[derive(Clone, Copy)]
-pub(crate) struct Sample {
-    pub local: V,
-    pub remote: V,
-    pub time: u32,
-    pub local_revision: u32,
-    pub remote_revision: Option<u64>,
-    pub scales: [f64; 4],
-}
-impl Sample {
-    pub fn valid(
-        &self,
-        time: u32,
-        local_revision: u32,
-        remote_revision: Option<u64>,
-        scales: [f64; 4],
-    ) -> bool {
-        time > self.time
-            && time - self.time <= 100
-            && local_revision == self.local_revision
-            && remote_revision == self.remote_revision
-            && scales == self.scales
-    }
 }
 fn divide(v: V, length: f64) -> V {
     V::new(f(v.x / length), f(v.y / length), f(v.z / length))
@@ -44,14 +20,6 @@ fn radius(body: &PairBody, normal: V) -> f64 {
     })
 }
 pub(crate) fn contact(
-    local: &PairBody,
-    remote: &PairBody,
-    previous: Option<&Sample>,
-) -> Option<Contact> {
-    swept_contact(local, remote, previous.map(|s| (s.local, s.remote)))
-}
-
-pub(super) fn swept_contact(
     local: &PairBody,
     remote: &PairBody,
     previous: Option<(V, V)>,
@@ -144,9 +112,7 @@ pub(super) fn swept_contact(
     }
     result
 }
-// PARITY-LOCK(relay-contact-precision): keep main's staged f32 vector operations
-// and Number projection sums. SIMD/glam gains NOT_MEASURED; require rotated,
-// coincident/swept/vertical contacts, scale/reset gates and 30/60/120 fps A/B.
+// Explicit sweep queries preserve staged f32 vectors and f64 projection sums.
 
 #[cfg(test)]
 mod tests {
@@ -189,19 +155,13 @@ mod tests {
         .unwrap();
         assert_eq!(fixture["cases"].as_array().unwrap().len(), 82);
         for row in fixture["cases"].as_array().unwrap() {
-            let previous = row["previous"].as_object().map(|_| Sample {
-                local: vector(&row["previous"]["local"]),
-                remote: vector(&row["previous"]["remote"]),
-                time: 0,
-                local_revision: 0,
-                remote_revision: None,
-                scales: [1.; 4],
+            let previous = row["previous"].as_object().map(|_| {
+                (
+                    vector(&row["previous"]["local"]),
+                    vector(&row["previous"]["remote"]),
+                )
             });
-            let actual = contact(
-                &body(&row["local"]),
-                &body(&row["remote"]),
-                previous.as_ref(),
-            );
+            let actual = contact(&body(&row["local"]), &body(&row["remote"]), previous);
             let expected = &row["expected"];
             assert_eq!(actual.is_some(), !expected.is_null(), "{}", row["name"]);
             if let Some(actual) = actual {
@@ -219,28 +179,6 @@ mod tests {
                     row["name"]
                 );
             }
-        }
-    }
-    #[test]
-    fn sweep_samples_are_invalidated_by_clocks_resets_and_both_scales() {
-        let s = Sample {
-            local: V::default(),
-            remote: V::default(),
-            time: 1000,
-            local_revision: 4,
-            remote_revision: Some(7),
-            scales: [1.; 4],
-        };
-        assert!(s.valid(1100, 4, Some(7), [1.; 4]));
-        assert!(!s.valid(1000, 4, Some(7), [1.; 4]));
-        assert!(!s.valid(1101, 4, Some(7), [1.; 4]));
-        assert!(!s.valid(999, 4, Some(7), [1.; 4]));
-        assert!(!s.valid(1017, 5, Some(7), [1.; 4]));
-        assert!(!s.valid(1017, 4, Some(8), [1.; 4]));
-        for i in 0..4 {
-            let mut scales = [1.; 4];
-            scales[i] = 2.;
-            assert!(!s.valid(1017, 4, Some(7), scales));
         }
     }
 }

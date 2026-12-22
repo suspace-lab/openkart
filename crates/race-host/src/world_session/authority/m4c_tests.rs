@@ -347,9 +347,7 @@ fn m4c_impact_after_finish_and_contact_order() -> Result<(), String> {
     assert_eq!(w.items().unwrap().cars[0].hit_until, 0);
 
     w.restore(recent.back().unwrap())?;
-    let leader = w.grid.frames()[0];
-    w.grid
-        .contact_fixture(1, leader.position, leader.velocity)?;
+    closing_pair(&mut w)?;
     w.items.as_mut().unwrap().cars[1].slot = Some(Item::Shield);
     let mut batch = history.last().unwrap().clone();
     batch.push(tap(w.steps().into(), 2));

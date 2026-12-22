@@ -166,9 +166,10 @@ journal. The WAL can complete an intact pending result after restart. It cannot
 restore a live race or its connections. Its SHA-256 detects corruption. Anyone
 able to rewrite the whole journal can also replace the checksum.
 
-M4 adds dynamic tracks and optional interactions. Contact uses swept kart
-bounds and accumulates pair corrections before applying them in grid order.
-A reset takes priority. Separation cannot add a gate crossing. Each pair emits
+M4 adds dynamic tracks and optional interactions. The `+car-contact-v2`
+policy tests oriented boxes at the end of each step. Only closing contacts
+produce impulses and events. The grid accumulates linear and angular velocity
+changes in slot order, leaving positions unchanged. A reset takes priority. Each pair emits
 at most one contact per step. Item boxes resolve by box index, distance at the
 end of the step and grid slot, with radius 2 and a 125-step cooldown. A
 `SWAP_SLOT` press can use the single slot starting on the next step. Shields
@@ -355,9 +356,9 @@ TX/RX of 317071/32716 and 316860/32764 B/s. Neither run missed a step deadline.
 
 | Two-kart M6 fixture RTT | UDP loss | Contact IDs per run | Casts per run | Ranked per run |
 | --- | --- | ---: | ---: | ---: |
-| 50 ms | 0%, 5% | 21 | 1 | 2 |
-| 100 ms | 0%, 5% | 23 | 1 | 2 |
-| 200 ms | 0%, 5% | 26 | 1 | 2 |
+| 50 ms | 0%, 5% | 31 | 1 | 2 |
+| 100 ms | 0%, 5% | 32 | 1 | 2 |
+| 200 ms | 0%, 5% | 35 | 1 | 2 |
 
 The TCP/UDP fixture delays input datagrams and ordered route feedback on the
 simulation clock, with ±24 ms jitter rounded to 16 ms steps. Only input

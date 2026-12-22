@@ -475,30 +475,6 @@ impl FleetFrame<'_> {
         Ok(())
     }
 
-    pub fn relay(&self) -> bool {
-        self.fleet.events.relay
-    }
-    pub fn apply_impulse(
-        &mut self,
-        id: &str,
-        linear: [f64; 3],
-        angular: [f64; 3],
-    ) -> Result<(), String> {
-        let motion = self
-            .fleet
-            .events
-            .motion_handle(id)
-            .ok_or_else(|| error("Foreign relay contact"))?;
-        frame_motion(self.entries, motion)?.relay_impulse(linear, angular)
-    }
-    pub fn separate(&mut self, id: &str, offset: [f64; 3]) -> Result<(), String> {
-        let motion = self
-            .fleet
-            .events
-            .motion_handle(id)
-            .ok_or_else(|| error("Foreign relay separation"))?;
-        frame_motion(self.entries, motion)?.relay_separate(offset)
-    }
     pub(crate) fn advance(&mut self, time: f64, options: FleetAdvance) -> Result<(), String> {
         let entries = &mut self.entries;
         self.fleet

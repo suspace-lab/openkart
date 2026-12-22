@@ -39,6 +39,18 @@ pub(super) fn load(track: &str) -> Result<PreparedRace, String> {
     )
 }
 
+// A stationary or co-moving overlap does not create a P3563 impact.
+// Put the second kart alongside the first and moving toward it.
+pub(super) fn closing_pair(w: &mut WorldSession) -> Result<(), String> {
+    let a = w.grid.frames()[0];
+    w.grid.contact_fixture(
+        1,
+        std::array::from_fn(|i| a.position[i] + a.right[i]),
+        std::array::from_fn(|i| a.velocity[i] - 10. * a.right[i]),
+    )?;
+    Ok(())
+}
+
 pub(super) fn script(tick: u64, count: u8) -> Vec<StepInput> {
     let buttons = |t: u64, i: u8| Action {
         forward: t > i as u64 * 5,
@@ -518,7 +530,7 @@ fn local_keyboard_and_pause_share_the_field() -> Result<(), String> {
 #[cfg(feature = "desktop")]
 #[test]
 #[ignore = "requires a local pack and isolated record storage"]
-fn local_contact_separates_and_impulses_both_drivers_after_restart() -> Result<(), String> {
+fn local_contact_impulses_both_drivers_without_repositioning_after_restart() -> Result<(), String> {
     use crate::{session::live::DrivingInput, ControlBindings};
     let encounter = |enabled: bool| -> Result<_, String> {
         let mut prepared = load("village_R01")?;
@@ -566,16 +578,10 @@ fn local_contact_separates_and_impulses_both_drivers_after_restart() -> Result<(
     };
     let ghost = encounter(false)?;
     let solid = encounter(true)?;
-    let separation = |frames: &[crate::RolloutFrame]| {
-        (0..3)
-            .map(|i| (frames[0].position[i] - frames[1].position[i]).powi(2))
-            .sum::<f64>()
-    };
     for (hit, pass) in solid.iter().zip(&ghost) {
-        assert!(separation(hit) > separation(pass));
         for i in 0..2 {
             assert_ne!(hit[i].velocity, pass[i].velocity);
-            assert_ne!(hit[i].position, pass[i].position);
+            assert_eq!(hit[i].position, pass[i].position);
         }
     }
     Ok(())

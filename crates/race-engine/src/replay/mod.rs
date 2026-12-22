@@ -840,9 +840,14 @@ pub(crate) struct ReplayRouteReadParams<'w, 's> {
 }
 impl ReplayRouteReadParams<'_, '_> {
     pub(crate) fn environment(
-        &self, session: u32, id: u32, time: u32,
+        &self,
+        session: u32,
+        id: u32,
+        time: u32,
     ) -> Option<openkart_simulation::race_driver::RoutePresentation> {
-        let Owner::Routes(handle) = self.owners.as_deref()?.entries.get(&id)? else { return None };
+        let Owner::Routes(handle) = self.owners.as_deref()?.entries.get(&id)? else {
+            return None;
+        };
         let state = self.routes.get(handle.entity).ok()?;
         if handle.session != session || state.id != id || state.world != handle.world {
             return None;
@@ -851,14 +856,22 @@ impl ReplayRouteReadParams<'_, '_> {
     }
 }
 
-pub(crate) fn validate_environment_route(world: &World, session: u32, id: u32) -> Result<(), RuntimeError> {
-    let owner = world.get_resource::<Owners>().and_then(|owners| owners.entries.get(&id));
+pub(crate) fn validate_environment_route(
+    world: &World,
+    session: u32,
+    id: u32,
+) -> Result<(), RuntimeError> {
+    let owner = world
+        .get_resource::<Owners>()
+        .and_then(|owners| owners.entries.get(&id));
     if matches!(owner, Some(Owner::Routes(handle)) if handle.session == session
         && handle.world == world.id() && world.get::<RouteState>(handle.entity).is_some_and(|state| state.id == id))
     {
         Ok(())
     } else {
-        Err(RuntimeError::message("Stale or foreign observed weather route"))
+        Err(RuntimeError::message(
+            "Stale or foreign observed weather route",
+        ))
     }
 }
 impl ReplayReadParams<'_> {
@@ -1055,7 +1068,6 @@ pub struct ViewMotion {
     pub velocity: [f64; 3],
 }
 pub struct FleetCollision {
-    pub contact_revision: Option<u64>,
     pub id: String,
     pub position: [f64; 3],
     pub basis_rows: [[f64; 3]; 3],

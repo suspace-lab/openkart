@@ -125,21 +125,17 @@ pub(crate) fn command(c: &Value) -> Result<Value, crate::RuntimeError> {
             let a: Body = parse(&c["local"])?;
             let b: Body = parse(&c["remote"])?;
             let previous = if c["previous"].is_object() {
-                Some(crate::race_multiplayer::pairs::relay_contact::Sample {
-                    local: parse(&c["previous"]["local"])?,
-                    remote: parse(&c["previous"]["remote"])?,
-                    time: 0,
-                    local_revision: 0,
-                    remote_revision: None,
-                    scales: [1.; 4],
-                })
+                Some((
+                    parse(&c["previous"]["local"])?,
+                    parse(&c["previous"]["remote"])?,
+                ))
             } else {
                 None
             };
             Ok(crate::race_multiplayer::pairs::relay_contact::contact(
                 &a.pair(),
                 &b.pair(),
-                previous.as_ref(),
+                previous,
             )
             .map(|v| json!({"normal":v.normal,"depth":v.depth}))
             .unwrap_or(Value::Null))

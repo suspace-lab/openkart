@@ -293,6 +293,9 @@ fn m4b_dnf_on_contact_step() -> Result<(), String> {
     let ghost = a.manifest().clone();
     a.enable_car_contact()?;
     assert!(a.manifest().validate(&ghost).is_err());
+    let mut old = a.manifest().clone();
+    old.simulation = old.simulation.replace("+car-contact-v2", "+car-contact-v1");
+    assert!(a.manifest().validate(&old).is_err());
     let go = start(&mut a)?;
     assert!(a.enable_car_contact().is_err());
     for now in 3..=go + 4 {
@@ -302,8 +305,7 @@ fn m4b_dnf_on_contact_step() -> Result<(), String> {
         }
         a.advance(RACE, now, &batch)?;
     }
-    let pos = a.frames()[0].position;
-    a.world.grid.contact_fixture(1, pos, [0.; 3])?;
+    closing_pair(&mut a.world)?;
     let saved = a.checkpoint()?;
     a.advance(
         RACE,

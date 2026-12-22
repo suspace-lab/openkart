@@ -189,7 +189,7 @@ hash via `H("openkart.room/1\0" || rules || str(qualifiedKart))`.
 Keep the existing protocol version and require the content simulation
 suffix. Direct rooms keep `contact=false`. For a CPU comparison of the
 local pair call `WorldSession::enable_car_contact` before the first advance.
-Its simulation string ends in `+content-v1+car-contact-v1`. Reject replay
+Its simulation string ends in `+content-v1+car-contact-v2`. Reject replay
 under a different contact policy even when the four table hashes agree.
 
 In [input_header](../../crates/race-host/src/host/session/inputs/journal.rs)

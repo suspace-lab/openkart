@@ -26,7 +26,7 @@ fn transform(m: &[f64; 9], v: V) -> V {
         V::read(&m[6..]).dot(v),
     )
 }
-fn inertia(b: &PairBody, v: V) -> V {
+fn inertia(b: &PairBody, v: V, policy: Policy) -> V {
     let inv = f(12. / f(b.mass));
     let transpose = [
         b.matrix[0],
@@ -39,6 +39,10 @@ fn inertia(b: &PairBody, v: V) -> V {
         b.matrix[5],
         b.matrix[8],
     ];
+    let right = match policy {
+        Policy::Scenario => &transpose,
+        Policy::P3563 => &b.matrix,
+    };
     let diagonal = [inv, 0., 0., 0., inv, 0., 0., 0., inv];
     let mut scaled = [0.; 9];
     for r in 0..3 {
@@ -49,15 +53,32 @@ fn inertia(b: &PairBody, v: V) -> V {
     let mut matrix = [0.; 9];
     for r in 0..3 {
         for c in 0..3 {
-            matrix[r * 3 + c] = V::read(&scaled[r * 3..]).dot(axis(&transpose, c));
+            matrix[r * 3 + c] = V::read(&scaled[r * 3..]).dot(axis(right, c));
         }
     }
     transform(&matrix, v)
 }
-// Pair impulse includes separating contacts and uncapped 0.02 angular
-// adaptation. Keep scalar f32 operation order; SIMD or diagonal-inertia
-// simplification risks rotated inertia rounding. Validate rotated unequal-mass
-// pairs and isolated CPU tails before changing this code.
+#[derive(Clone, Copy)]
+enum Policy {
+    Scenario,
+    P3563,
+}
+
+/// P3563 tests the current OBB once. Contact arms use the
+/// unscaled radii, even when the boxes have grown. Only closing pairs hit.
+pub fn p3563_pair_response(
+    a: &PairBody,
+    b: &PairBody,
+    a_half: [f64; 2],
+    b_half: [f64; 2],
+) -> Option<(V, V, f64)> {
+    if !overlap(a, b) {
+        return None;
+    }
+    solve(a, b, a_half, b_half, None, Policy::P3563)
+}
+
+// The P872 scenario owner also responds to separating contacts.
 pub fn pair_response(a: &PairBody, b: &PairBody) -> (V, V, f64) {
     pair_response_with_radii(a, b, [a.half[0], a.half[1]], [b.half[0], b.half[1]])
 }
@@ -76,28 +97,57 @@ pub fn pair_response_with_normal(
     b_half: [f64; 2],
     normal: Option<V>,
 ) -> (V, V, f64) {
+    solve(a, b, a_half, b_half, normal, Policy::Scenario).unwrap()
+}
+
+fn solve(
+    a: &PairBody,
+    b: &PairBody,
+    a_half: [f64; 2],
+    b_half: [f64; 2],
+    normal: Option<V>,
+    policy: Policy,
+) -> Option<(V, V, f64)> {
     let (aa, ba, center_normal, relative) = pair_contact(a, b, a_half, b_half);
     let normal = normal.unwrap_or(center_normal);
     let closing = relative.dot(normal);
+    if matches!(policy, Policy::P3563) && closing <= 0. {
+        return None;
+    }
     let direction = if relative.dot(relative) >= 6.25 {
         relative.unit_copy()
     } else {
         normal
     };
-    let rotational = f(direction.dot(inertia(a, aa.cross(direction)).cross(aa))
-        + direction.dot(inertia(b, ba.cross(direction)).cross(ba)))
+    let rotational = f(
+        direction.dot(inertia(a, aa.cross(direction), policy).cross(aa))
+            + direction.dot(inertia(b, ba.cross(direction), policy).cross(ba)),
+    )
     .abs();
     let inverse = f(f(1. / f(a.mass)) + f(1. / f(b.mass)));
     let normal_impulse = -f(f(closing * f(1.4)) / inverse);
     let angular_impulse = -f(f(relative.dot(direction) * f(1.4)) / f(inverse + rotational));
-    let angular = inertia(a, aa.cross(direction.scale(angular_impulse))).scale(f(0.02));
+    let spin = inertia(a, aa.cross(direction.scale(angular_impulse)), policy);
+    let angular = match policy {
+        Policy::Scenario => spin.scale(f(0.02)),
+        Policy::P3563 => {
+            // Limit the vector length before balance and FPS scaling.
+            let angular = spin.scale(f(0.05));
+            let limit = f(1.570796);
+            if angular.length() > limit {
+                angular.unit_copy().scale(limit)
+            } else {
+                angular
+            }
+        }
+    };
     let linear = normal.scale(normal_impulse);
     let linear = V::new(
         f(linear.x / f(a.mass)),
         f(linear.y / f(a.mass)),
         f(linear.z / f(a.mass)),
     );
-    (linear, angular, f(normal_impulse / f(a.mass)).abs())
+    Some((linear, angular, f(normal_impulse / f(a.mass)).abs()))
 }
 
 fn pair_contact(a: &PairBody, b: &PairBody, a_half: [f64; 2], b_half: [f64; 2]) -> (V, V, V, V) {
@@ -126,4 +176,95 @@ pub fn pair_is_closing(
     let (_, _, center_normal, relative) = pair_contact(a, b, a_half, b_half);
     let normal = normal.unwrap_or(center_normal);
     relative.dot(normal) > 0.
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const IDENTITY: [f64; 9] = [1., 0., 0., 0., 1., 0., 0., 0., 1.];
+    const QUARTER_TURN: [f64; 9] = [0., -1., 0., 1., 0., 0., 0., 0., 1.];
+
+    fn body(half: [f64; 2]) -> PairBody {
+        PairBody {
+            position: V::default(),
+            matrix: IDENTITY,
+            velocity: V::default(),
+            angular: V::default(),
+            mass: 100.,
+            half: [half[0], half[1], 1.],
+        }
+    }
+
+    #[test]
+    fn dragon_saber_x_obb_has_no_margin_on_any_axis() {
+        // Same P3563 model bounds as the pack-backed driving verification.
+        let half = [0.7826187610626221, 1.2764452695846558];
+        let a = body(half);
+        let mut b = body(half);
+        for (rotation, extents) in [(IDENTITY, a.half), (QUARTER_TURN, [half[1], half[0], 1.])] {
+            b.matrix = rotation;
+            for i in 0..3 {
+                let n = axis(&a.matrix, i);
+                let end = (a.half[i] + extents[i]) as f32;
+                b.velocity = n.scale(-1.);
+                for (distance, hit) in
+                    [(end.next_down(), true), (end, true), (end.next_up(), false)]
+                {
+                    b.position = n.scale(distance.into());
+                    assert_eq!(
+                        p3563_pair_response(&a, &b, half, half).is_some(),
+                        hit,
+                        "axis {i} at {distance}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn p3563_separating_and_tangential_pairs_skip_response() {
+        let mut a = body([1.; 2]);
+        let mut b = body([1.; 2]);
+        b.position.x = 0.5;
+        for velocity in [V::default(), V::new(-1., 0., 0.), V::new(0., 8., 0.)] {
+            a.velocity = velocity;
+            assert!(overlap(&a, &b));
+            assert!(p3563_pair_response(&a, &b, [1.; 2], [1.; 2]).is_none());
+        }
+        a.velocity.x = -1.;
+        assert_eq!(pair_response(&a, &b).0.x, f(0.7));
+    }
+
+    #[test]
+    fn p3563_native_impulses_before_balance() {
+        // P3563 whiteKnightXUN against a synthetic peer, before network scaling.
+        let half = [f(0.7504), f(0.9518)];
+        let mut a = body(half);
+        let mut b = body([1.; 2]);
+        b.position.x = 0.5;
+        for (mass, side, linear, spin) in [
+            (100., 0., -0.7, 0.),
+            (100., 16., -0.7, -0.8853311538696289),
+            (100., 240., -0.7, -1.570796),
+            (150., 16., -0.84, -1.0765372514724731),
+        ] {
+            b.mass = mass;
+            a.velocity = V::new(1., side, 0.);
+            for scale in [[1., 1.], [2., 3.]] {
+                a.half = [f(half[0] * scale[0]), f(half[1] * scale[1]), 1.];
+                let (dv, dw, strength) = p3563_pair_response(&a, &b, half, [1.; 2]).unwrap();
+                assert_eq!(dv, V::new(f(linear), 0., 0.));
+                assert_eq!(dw, V::new(0., 0., f(spin)));
+                assert_eq!(strength, -f(linear));
+            }
+        }
+        // R * I^-1 * R changes the sign for a rotated body.
+        a.velocity = V::new(1., 0., 16.);
+        a.matrix = QUARTER_TURN;
+        assert_eq!(
+            p3563_pair_response(&a, &b, half, [1.; 2]).unwrap().1,
+            V::new(0., -f(1.570796), 0.)
+        );
+    }
 }

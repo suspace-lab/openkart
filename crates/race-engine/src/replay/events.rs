@@ -709,7 +709,6 @@ impl Events {
                     .ok_or_else(|| error("Invalid numeric field"))?;
                 let [mass, half_width, half_length] = peer.footprint.dimensions()?;
                 Ok(super::FleetCollision {
-                    contact_revision: contact.revision,
                     id: id.clone(),
                     position: pose.position,
                     basis_rows: pose.rotation,

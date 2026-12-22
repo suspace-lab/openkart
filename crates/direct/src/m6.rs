@@ -206,8 +206,9 @@ fn faults(rtt: u32, loss: u32) -> Outcome<()> {
                 while routes[i].front().is_some_and(|&(due, _)| due <= t) {
                     steering[i] = routes[i].pop_front().unwrap().1;
                 }
-                // Steer toward the other grid slot before resuming route following.
-                let x = if (195..220).contains(&step) {
+                // Resume route following after the initial side impact so
+                // both drivers can finish within the 600-step window at high RTT.
+                let x = if (195..218).contains(&step) {
                     if i == 0 {
                         -3.
                     } else {

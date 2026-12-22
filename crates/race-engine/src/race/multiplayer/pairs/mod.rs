@@ -1,12 +1,11 @@
-//! Original P872 multiplayer kart contact policy, using the same solver as
-//! scenario actors and the same resident remote fleet. No body DTO enters host.
+//! P3563 multiplayer kart contact policy for the resident remote fleet.
 use super::{command_native, get_native, number_or_zero, put_native, text_or_empty, Result};
 use crate::{
     race_ai::{f, V},
     race_mode_physics::Giant,
     race_modes::RandomAbility,
     replay::FleetAdvance,
-    scenario_ai::{overlap, pair_is_closing, pair_response_with_normal, PairBody},
+    scenario_ai::{p3563_pair_response, PairBody},
 };
 pub(crate) mod grid;
 pub(crate) mod relay_contact;
@@ -133,7 +132,6 @@ pub struct Pairing {
     pub roundtrip: Option<f64>,
     pub fps: f64,
     pub shadow: bool,
-    samples: BTreeMap<String, relay_contact::Sample>,
 }
 pub struct Frame<'a, 'f, 'g> {
     pub remote: &'a mut crate::replay_runtime::FleetFrame<'f>,
@@ -158,7 +156,6 @@ impl Pairing {
             roundtrip: None,
             fps: 60.,
             shadow: false,
-            samples: BTreeMap::new(),
         })
     }
     pub fn command(&mut self, c: &Value) {
@@ -228,7 +225,6 @@ impl Pairing {
             return Ok(());
         }
         if !driver.interaction {
-            self.samples.clear();
             return Ok(());
         }
 
@@ -239,11 +235,8 @@ impl Pairing {
             .remote
             .rows(self.roundtrip)
             .map_err(|_| "Native remote collision rows failed")?;
-        self.samples
-            .retain(|id, _| rows.iter().any(|row| row.id == *id));
         let mut giant = giant;
         let mut random = random;
-        let mut contacts = 0;
         for row in rows {
             if let Some(random) = random.as_mut() {
                 let allowed = random
@@ -261,7 +254,6 @@ impl Pairing {
                     || (time as f64) < start - lead(&random.local_id)
                     || (time as f64) < start - lead(&row.id)
                 {
-                    self.samples.remove(&row.id);
                     continue;
                 }
             }
@@ -293,65 +285,18 @@ impl Pairing {
                     1.,
                 ],
             };
-            let sample_scales = [scales[0], scales[1], collision_scale[0], collision_scale[1]];
-            let previous = self.samples.get(&row.id).filter(|sample| {
-                sample.valid(
-                    time,
-                    driver.pose_revision,
-                    row.contact_revision,
-                    sample_scales,
-                )
-            });
-            let contact = if frame.remote.relay() {
-                relay_contact::contact(&local, &remote, previous)
-            } else {
-                None
-            };
-            let hit = if frame.remote.relay() {
-                contact.is_some()
-            } else {
-                overlap(&local, &remote)
-            };
-            let normal = contact.map(|contact| contact.normal);
-            let response = hit
-                && (!frame.remote.relay()
-                    || pair_is_closing(
-                        &local,
-                        &remote,
-                        [shape[1], shape[2]],
-                        [row.half_width, row.half_length],
-                        normal,
-                    ));
-            frame.history.record(&row.id, hit)?;
-            let mut sampled_remote = remote.position;
-            if !hit {
-                if frame.remote.relay() {
-                    self.samples.insert(
-                        row.id,
-                        relay_contact::Sample {
-                            local: local.position,
-                            remote: sampled_remote,
-                            time,
-                            local_revision: driver.pose_revision,
-                            remote_revision: row.contact_revision,
-                            scales: sample_scales,
-                        },
-                    );
-                }
+            let local_half = [shape[1], shape[2]];
+            let remote_half = [row.half_width, row.half_length];
+            let response = p3563_pair_response(&local, &remote, local_half, remote_half);
+            // A separating overlap clears the per-opponent history.
+            frame.history.record(&row.id, response.is_some())?;
+            let Some((linear, angular, strength)) = response else {
                 continue;
-            }
-            contacts += 1;
+            };
             frame
                 .remote
                 .mark_contact(&row.id, time as f64)
                 .map_err(|_| "Native contact marker rejected")?;
-            let (linear, angular, strength) = pair_response_with_normal(
-                &local,
-                &remote,
-                [shape[1], shape[2]],
-                [row.half_width, row.half_length],
-                normal,
-            );
             if let Some(giant) = giant.as_mut() {
                 let remote_giant =
                     remote_giant.ok_or("Giant collision requires actual opponent rule")?;
@@ -376,156 +321,15 @@ impl Pairing {
                     continue;
                 }
             }
-            if response {
-                let opposite_normal = normal.map(|normal| normal.scale(-1.));
-                if frame.remote.relay()
-                    && pair_is_closing(
-                        &remote,
-                        &local,
-                        [row.half_width, row.half_length],
-                        [shape[1], shape[2]],
-                        opposite_normal,
-                    )
-                {
-                    let (other_linear, other_angular, _) = pair_response_with_normal(
-                        &remote,
-                        &local,
-                        [row.half_width, row.half_length],
-                        [shape[1], shape[2]],
-                        opposite_normal,
-                    );
-                    frame
-                        .remote
-                        .apply_impulse(
-                            &row.id,
-                            scale_impulse(other_linear, row.contact_scale, balance, framerate)
-                                .values(),
-                            scale_impulse(other_angular, row.contact_scale, balance, framerate)
-                                .values(),
-                        )
-                        .map_err(|_| "Native relay impulse rejected")?;
-                }
-                let linear = scale_impulse(linear, row.contact_scale, balance, framerate).course();
-                let angular =
-                    scale_impulse(angular, row.contact_scale, balance, framerate).course();
-                let mut impulse = linear.values().to_vec();
-                impulse.extend(angular.values());
-                put_native(driver.kernel(), 0, 400, &impulse)?;
-                command_native(driver.kernel(), 77, strength, 1)?;
-            }
-            if let Some(contact) = contact.filter(|contact| contact.depth > 0.) {
-                let separation = contact
-                    .normal
-                    .scale((contact.depth + 0.001) * row.contact_scale.min(1.));
-                let local_shift = separation
-                    .scale(-remote.mass / (local.mass + remote.mass))
-                    .course();
-                let body = get_native(driver.kernel(), 0, 0, 3)?;
-                let position = V::read(&body).add(local_shift);
-                put_native(driver.kernel(), 0, 0, &position.values())?;
-                let remote_shift = separation.scale(local.mass / (local.mass + remote.mass));
-                frame
-                    .remote
-                    .separate(&row.id, remote_shift.values())
-                    .map_err(|_| "Native relay separation rejected")?;
-                sampled_remote = sampled_remote.add(remote_shift);
-            }
-            if frame.remote.relay() {
-                let body = get_native(driver.kernel(), 0, 0, 3)?;
-                self.samples.insert(
-                    row.id,
-                    relay_contact::Sample {
-                        local: V::new(f(body[0]), f(-body[2]), f(body[1])),
-                        remote: sampled_remote,
-                        time,
-                        local_revision: driver.pose_revision,
-                        remote_revision: row.contact_revision,
-                        scales: sample_scales,
-                    },
-                );
-            }
+            // This driver owns only its own velocity. The peer publishes
+            // its response with its own balance and contact history.
+            let linear = scale_impulse(linear, row.contact_scale, balance, framerate).course();
+            let angular = scale_impulse(angular, row.contact_scale, balance, framerate).course();
+            let mut impulse = linear.values().to_vec();
+            impulse.extend(angular.values());
+            put_native(driver.kernel(), 0, 400, &impulse)?;
+            command_native(driver.kernel(), 77, strength, 1)?;
         }
-
-        if frame.remote.relay() && contacts > 1 {
-            for _ in 0..3 {
-                let mut shifted = false;
-                let rows = frame
-                    .remote
-                    .rows(self.roundtrip)
-                    .map_err(|_| "Native overlap rows failed")?;
-                for row in rows {
-                    if let Some(random) = random.as_mut() {
-                        if !random
-                            .contact(&row.id)
-                            .map_err(|_| "Native contact gate rejected")?
-                        {
-                            continue;
-                        }
-                    }
-                    let remote_giant = row.giant.and_then(|id| frame.giants.get(&id));
-                    if giant.is_some() && remote_giant.is_some_and(|g| g.flattened()) {
-                        continue;
-                    }
-                    let scales = remote_giant.map_or([row.scale_x, row.scale_y], |g| {
-                        [g.main_scale.x, g.main_scale.y]
-                    });
-                    let local = local_body(driver, &shape, collision_scale)?;
-                    let mut remote = PairBody {
-                        position: V::read(&row.position),
-                        matrix: row
-                            .basis_rows
-                            .into_iter()
-                            .flatten()
-                            .collect::<Vec<_>>()
-                            .try_into()
-                            .unwrap(),
-                        velocity: V::read(&row.velocity),
-                        angular: V::read(&row.angular_velocity),
-                        mass: row.mass,
-                        half: [
-                            f(row.half_width * scales[0]),
-                            f(row.half_length * scales[1]),
-                            1.,
-                        ],
-                    };
-                    if let Some(contact) =
-                        relay_contact::contact(&local, &remote, None).filter(|c| c.depth > 0.001)
-                    {
-                        let separation = contact
-                            .normal
-                            .scale((contact.depth + 0.001) * row.contact_scale.min(1.));
-                        let shift = separation
-                            .scale(-remote.mass / (local.mass + remote.mass))
-                            .course();
-                        let body = get_native(driver.kernel(), 0, 0, 3)?;
-                        put_native(driver.kernel(), 0, 0, &V::read(&body).add(shift).values())?;
-                        let shift = separation.scale(local.mass / (local.mass + remote.mass));
-                        frame
-                            .remote
-                            .separate(&row.id, shift.values())
-                            .map_err(|_| "Native overlap separation rejected")?;
-                        remote.position = remote.position.add(shift);
-                        frame
-                            .remote
-                            .mark_contact(&row.id, time as f64)
-                            .map_err(|_| "Native contact marker rejected")?;
-                        shifted = true;
-                    }
-                    if let Some(sample) = self.samples.get_mut(&row.id) {
-                        sample.remote = remote.position;
-                    }
-                }
-                if !shifted {
-                    break;
-                }
-            }
-            let body = get_native(driver.kernel(), 0, 0, 3)?;
-            let local = V::new(f(body[0]), f(-body[2]), f(body[1]));
-            for sample in self.samples.values_mut().filter(|s| s.time == time) {
-                sample.local = local;
-            }
-        }
-
         Ok(())
     }
 }
@@ -577,10 +381,8 @@ mod tests {
         };
         let local = make_body(0., 10.);
         let remote = make_body(1., 0.);
-        assert!(overlap(&local, &remote));
-        let (linear, _, _) =
-            pair_response_with_normal(&local, &remote, [0.75, 1.], [0.75, 1.], None);
-        assert_ne!(linear.x, 0.);
+        let (linear, _, _) = p3563_pair_response(&local, &remote, [0.75, 1.], [0.75, 1.]).unwrap();
+        assert_eq!(linear.x, -7.);
         let mut world = bevy::prelude::World::new();
         core::prepare_world(&mut world);
         let mut impulse = |words: &[f64], charger: bool| {
@@ -614,6 +416,12 @@ mod tests {
             assert_eq!(impulse(&words, false), f(linear.x * f(ordinary)));
             assert_eq!(impulse(&words, true), f(linear.x * f(charged)));
         }
+        let neutral_charger = peer_driving::Parameters {
+            charger_balance: 1.,
+            ..reference
+        }
+        .encode();
+        assert_eq!(impulse(&neutral_charger, true), f(linear.x * f(0.9)));
         assert_eq!(impulse(&[0.; peer_driving::CONFIG_LEN], false), linear.x);
         assert_eq!(impulse(&[0.; peer_driving::CONFIG_LEN], true), linear.x);
     }

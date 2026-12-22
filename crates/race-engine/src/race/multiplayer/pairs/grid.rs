@@ -13,21 +13,16 @@ pub struct ContactEvent {
 
 pub(crate) struct Snapshot {
     body: PairBody,
-    start: V,
     half: [f64; 2],
     balance: f64,
 }
 
 impl Snapshot {
-    pub(crate) fn read<K: core::Kernel>(
-        driver: &mut DriverKernel<'_, K>,
-        start: [f64; 3],
-    ) -> Result<Self> {
+    pub(crate) fn read<K: core::Kernel>(driver: &mut DriverKernel<'_, K>) -> Result<Self> {
         let shape = get_native(driver.kernel(), 0, 256, 3)?;
         let scale = driver.collision_scale();
         Ok(Self {
             body: local_body(driver, &shape, scale)?,
-            start: V::read(&start).ai(),
             half: [shape[1], shape[2]],
             balance: balance(driver.kernel(), None, None)?,
         })
@@ -36,24 +31,16 @@ impl Snapshot {
 
 #[derive(Default, Clone, Copy)]
 pub(crate) struct Change {
-    shift: V,
     linear: V,
     angular: V,
     strength: Option<f64>,
 }
 
 impl Change {
-    fn accumulate(&mut self, a: &Snapshot, b: &Snapshot, normal: V, separation: V) {
-        self.shift = self
-            .shift
-            .add(separation.scale(-b.body.mass / (a.body.mass + b.body.mass)));
-        if pair_is_closing(&a.body, &b.body, a.half, b.half, Some(normal)) {
-            let (linear, angular, strength) =
-                pair_response_with_normal(&a.body, &b.body, a.half, b.half, Some(normal));
-            self.linear = self.linear.add(scale_impulse(linear, 1., a.balance, 1.));
-            self.angular = self.angular.add(scale_impulse(angular, 1., a.balance, 1.));
-            self.strength = Some(self.strength.unwrap_or_default().max(strength));
-        }
+    fn accumulate(&mut self, (linear, angular, strength): (V, V, f64), balance: f64) {
+        self.linear = self.linear.add(scale_impulse(linear, 1., balance, 1.));
+        self.angular = self.angular.add(scale_impulse(angular, 1., balance, 1.));
+        self.strength = Some(self.strength.unwrap_or_default().max(strength));
     }
     pub(crate) fn apply<K: core::Kernel>(
         self,
@@ -69,13 +56,6 @@ impl Change {
             frame
                 .velocity
                 .copy_from_slice(&get_native(driver.kernel(), 0, 3, 3)?);
-        }
-        if !self.shift.zero() {
-            let position = V::read(&frame.position).add(self.shift.course()).values();
-            put_native(driver.kernel(), 0, 0, &position)?;
-            // Separation isn't a travelled gate segment, including on the next tick.
-            driver.previous = position;
-            frame.position = position;
         }
         Ok(())
     }
@@ -93,20 +73,19 @@ pub(crate) fn solve(
         let Some(a) = a else { continue };
         for (j, b) in cars.iter().enumerate().skip(i + 1) {
             let Some(b) = b else { continue };
-            // Both endpoints belong to this tick. Reset and pose discontinuities
-            // were excluded before capture, so no inter-frame sample cache.
-            let Some(hit) =
-                relay_contact::swept_contact(&a.body, &b.body, Some((a.start, b.start)))
-            else {
+            // P3563 applies velocity changes only. A swept entry or a
+            // penetration correction here would move cars outside the native box.
+            let first = p3563_pair_response(&a.body, &b.body, a.half, b.half);
+            let second = p3563_pair_response(&b.body, &a.body, b.half, a.half);
+            if first.is_none() && second.is_none() {
                 continue;
-            };
-            let separation = if hit.depth > 0. {
-                hit.normal.scale(hit.depth + 0.001)
-            } else {
-                V::default()
-            };
-            changes[i].accumulate(a, b, hit.normal, separation);
-            changes[j].accumulate(b, a, hit.normal.scale(-1.), separation.scale(-1.));
+            }
+            if let Some(response) = first {
+                changes[i].accumulate(response, a.balance);
+            }
+            if let Some(response) = second {
+                changes[j].accumulate(response, b.balance);
+            }
             events.push(ContactEvent {
                 id: (u64::from(step) << 32) | (gate_count + events.len()) as u64,
                 step,
@@ -122,7 +101,6 @@ fn m4b_opposing_hits_cancel_on_frozen_middle_body() {
     let car = |x, speed| {
         let position = V::new(x, 0., 0.);
         Some(Snapshot {
-            start: position,
             body: PairBody {
                 position,
                 matrix: [1., 0., 0., 0., 1., 0., 0., 0., 1.],
@@ -143,6 +121,6 @@ fn m4b_opposing_hits_cancel_on_frozen_middle_body() {
     assert_eq!(events[0].id, (5 << 32) + 2);
     assert!(changes[0].linear.x < 0.);
     assert_eq!(changes[0].linear.x, -changes[2].linear.x);
-    assert!(changes[1].linear.zero() && changes[1].shift.zero());
+    assert!(changes[1].linear.zero());
     assert!(changes[1].strength.unwrap() > 0.);
 }
