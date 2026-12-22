@@ -26,6 +26,7 @@ mod desktop;
 mod discovery;
 pub mod host;
 mod loading_text;
+pub mod match_rules;
 pub mod options;
 pub mod session;
 pub mod story;
@@ -342,7 +343,7 @@ pub struct Race {
 struct ItemLoadout {
     rider: story::items::Rider,
     kart_item_id: Option<u16>,
-    // Preserve the original selectors for the v1 agreement digest.
+    // Preserve the original selectors for the rule digest.
     goggle: Option<EquipmentItem>,
     head_band: Option<EquipmentItem>,
     balloon: Option<EquipmentItem>,

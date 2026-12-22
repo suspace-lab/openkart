@@ -12,17 +12,13 @@ const CAR: Entry = Entry {
 
 fn header() -> Header {
     Header {
-        format: 1,
+        format: INPUT_FORMAT,
         build: env!("CARGO_PKG_VERSION").into(),
-        simulation: "ordinary-v1".into(),
         resources: [1; 32],
-        rules: [2; 32],
-        tick_ms: TICK_MS,
-        seeds: vec![],
-        policy: Policy {
+        rules: crate::match_rules::sample(Policy {
             ahead: 2,
             hold_steps: 1,
-        },
+        }),
         roster: Roster::new(RACE, vec![CAR]).unwrap(),
     }
 }
@@ -48,7 +44,7 @@ fn freeze_is_in_grid_order_and_timeout_releases_once() -> Result<(), String> {
         vehicle: VehicleId(5),
         slot: 1,
     };
-    let mut queue = InputQueue::new(Roster::new(RACE, vec![second, CAR])?, header().policy);
+    let mut queue = InputQueue::new(Roster::new(RACE, vec![second, CAR])?, header().rules.policy);
     let first = StepInput::decode(RACE, DRIVER, 0, 1, 1, &[0., 0., 0., 2., 1.])?;
     queue.submit(first.clone())?;
     assert!(queue.submit(first).is_err());
@@ -116,8 +112,18 @@ fn failed_submit_and_delivery_retry_are_distinct() -> Result<(), String> {
     assert_eq!(input.held, 0);
     log.replay(&mut probe(), &header())?;
     let mut wrong = header();
-    wrong.rules[0] = 9;
-    assert!(log.replay(&mut probe(), &wrong).is_err());
+    wrong.build = "another client".into();
+    log.replay(&mut probe(), &wrong)?;
+    wrong.rules.physics += 1;
+    assert!(log
+        .replay(&mut probe(), &wrong)
+        .unwrap_err()
+        .contains("rules.physics"));
+    wrong.format += 1;
+    assert!(log
+        .replay(&mut probe(), &wrong)
+        .unwrap_err()
+        .contains("input format"));
     log.records[0].reply[5] = 1.;
     assert!(log
         .replay(&mut probe(), &header())
@@ -130,7 +136,7 @@ fn failed_submit_and_delivery_retry_are_distinct() -> Result<(), String> {
 fn disabled_log_still_rejects_stale_input_and_bad_held_state() -> Result<(), String> {
     let mut session = probe();
     session.bind_inputs(header(), false)?;
-    let mut queue = InputQueue::new(header().roster, header().policy);
+    let mut queue = InputQueue::new(header().roster, header().rules.policy);
     let invalid = StepInput::decode(RACE, DRIVER, 0, 1, 1, &[0., 0., 0.])?;
     assert!(queue.submit(invalid).is_err());
     let valid = StepInput::decode(RACE, DRIVER, 0, 1, 1, &[0., 0., 0., 2., 1.])?;
@@ -146,7 +152,7 @@ fn disabled_log_still_rejects_stale_input_and_bad_held_state() -> Result<(), Str
 fn frozen_missing_inputs_replay_without_arrivals() -> Result<(), String> {
     let mut session = probe();
     session.bind_inputs(header(), true)?;
-    let mut queue = InputQueue::new(header().roster, header().policy);
+    let mut queue = InputQueue::new(header().roster, header().rules.policy);
     queue.submit(StepInput::decode(
         RACE,
         DRIVER,
@@ -184,9 +190,10 @@ fn ordinary_countdown_reset_restart_and_finish() -> Result<(), String> {
     )?;
     let mut old = prepared.session()?;
     let mut new = prepared.session()?;
-    let manifest = prepared.input_header(header().roster, header().policy, "pack-test".into())?;
+    let manifest =
+        prepared.input_header(header().roster, header().rules.policy, "pack-test".into())?;
     new.bind_inputs(manifest, true)?;
-    let mut queue = InputQueue::new(header().roster, header().policy);
+    let mut queue = InputQueue::new(header().roster, header().rules.policy);
     let mut previous = Action::default();
     let mut storage = [InputEdge::default(); 8];
     let mut packet = vec![];
@@ -278,7 +285,8 @@ fn ordinary_countdown_reset_restart_and_finish() -> Result<(), String> {
     old.try_end()?;
     new.try_end()?;
     let mut replay = prepared.session()?;
-    let actual = prepared.input_header(header().roster, header().policy, "pack-test".into())?;
+    let actual =
+        prepared.input_header(header().roster, header().rules.policy, "pack-test".into())?;
     log.replay(&mut replay, &actual)?;
     assert!(replay.last.finished);
     replay.try_end()

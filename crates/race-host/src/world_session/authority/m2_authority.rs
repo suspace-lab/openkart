@@ -35,20 +35,12 @@ pub(super) fn neutral(race: RaceId, step: u64, participant: u64) -> StepInput {
 fn receipts_are_unique_and_reject_conflicts() {
     let manifest = Manifest {
         roster: roster(2),
-        protocol: 1,
-        simulation: "v1".into(),
-        tick_ms: 16,
-        seeds: vec![],
-        laps: 1,
+        rules: crate::match_rules::sample(POLICY),
         track: "test".into(),
         dynamic: false,
-        contact: false,
-        items: false,
         collision: [1; 32],
         checkpoints: [2; 32],
         vehicle: [3; 32],
-        rules: [4; 32],
-        policy: POLICY,
         limits: LIMITS,
     };
     let results = Results {
@@ -91,23 +83,13 @@ fn mismatch_timeout_revalidation_and_common_go() -> Result<(), String> {
         }};
     }
     mismatch!(roster, roster(1));
-    mismatch!(protocol, 0);
-    mismatch!(simulation, String::new());
-    mismatch!(tick_ms, 0);
-    mismatch!(seeds, vec![("unexpected".into(), 7)]);
-    mismatch!(laps, 0);
+    let mut changed = m.rules.clone();
+    changed.tick_ms = 0;
+    mismatch!(rules, changed);
     mismatch!(track, String::new());
     mismatch!(collision, [0; 32]);
     mismatch!(checkpoints, [0; 32]);
     mismatch!(vehicle, [0; 32]);
-    mismatch!(rules, [0; 32]);
-    mismatch!(
-        policy,
-        Policy {
-            ahead: 0,
-            hold_steps: 0
-        }
-    );
     mismatch!(
         limits,
         Limits {
@@ -295,7 +277,7 @@ fn m4b_dnf_on_contact_step() -> Result<(), String> {
     a.enable_car_contact()?;
     assert!(a.manifest().validate(&ghost).is_err());
     let mut old = a.manifest().clone();
-    old.simulation = old.simulation.replace("+car-contact-v2", "+car-contact-v1");
+    old.rules.contact = Some(1);
     assert!(a.manifest().validate(&old).is_err());
     let go = start(&mut a)?;
     assert!(a.enable_car_contact().is_err());
@@ -362,24 +344,17 @@ fn typed_rules_are_order_independent_and_survive_rematch() -> Result<(), String>
         let mut a = prepared.authority(roster.clone(), POLICY, LIMITS)?;
         let mut b = prepared.authority(roster, POLICY, LIMITS)?;
         assert_eq!(a.manifest().requires_baselines(), teams);
-        let mut fake = a.manifest().clone();
-        fake.seeds.push(("items-v1".into(), 1));
-        fake.simulation.push_str("+items-v3-decoy");
-        assert_eq!(fake.requires_baselines(), teams);
         a.enable_car_contact()?;
-        assert!(a.manifest().requires_baselines() && !a.manifest().items);
+        assert!(a.manifest().requires_baselines() && a.manifest().rules.items.is_none());
         b.enable_items(0, boxes.clone())?;
-        assert!(b.manifest().requires_baselines() && !b.manifest().contact);
+        assert!(b.manifest().requires_baselines() && b.manifest().rules.contact.is_none());
         a.enable_items(0, boxes.clone())?;
         b.enable_car_contact()?;
         assert_eq!(a.manifest(), b.manifest());
         let mut expected = a.manifest().clone();
-        assert_eq!(expected.seeds, [("items-v1".into(), 0)]);
-        assert!(expected.simulation.starts_with(&format!(
-            "{}{}+car-contact-v2+items-v3-",
-            env!("CARGO_PKG_VERSION"),
-            if teams { "+teams-v1-12" } else { "" }
-        )));
+        assert_eq!(expected.rules.items.as_ref().unwrap().seed, 0);
+        assert_eq!(expected.rules.contact, Some(2));
+        assert_eq!(expected.rules.teams.is_some(), teams);
         let go = start(&mut a)?;
         for now in 3..=go + LIMITS.grace_steps as u64 + 1 {
             if a.phase() == Phase::Settling {
@@ -393,7 +368,7 @@ fn typed_rules_are_order_independent_and_survive_rematch() -> Result<(), String>
         expected.roster = a.manifest().roster.clone();
         assert_eq!(a.manifest(), &expected);
         assert_eq!(a.items().unwrap().rng, 0);
-        assert_eq!(a.world.rules.items.as_ref().unwrap().bank.cubes, boxes);
+        assert_eq!(a.world.item_field.as_ref().unwrap().bank.cubes, boxes);
     }
     Ok(())
 }

@@ -76,9 +76,22 @@ impl Step {
     }
 }
 
+const RECORDING_VERSION: u32 = 2;
+
+fn read_version<'de, D: serde::Deserializer<'de>>(de: D) -> Result<u32, D::Error> {
+    let version = u32::deserialize(de)?;
+    if version != RECORDING_VERSION {
+        return Err(serde::de::Error::custom(format!(
+            "Unsupported recording format {version}, expected {RECORDING_VERSION}"
+        )));
+    }
+    Ok(version)
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Recording {
+    #[serde(deserialize_with = "read_version")]
     version: u32,
     race: u64,
     agreement: Agreement,
@@ -95,7 +108,7 @@ pub(super) fn save(
     result: &Finish,
 ) -> Outcome<()> {
     let record = Recording {
-        version: 1,
+        version: RECORDING_VERSION,
         race: m.roster.race().0,
         agreement: Agreement::from(m),
         rules: rules.clone(),
@@ -119,34 +132,13 @@ fn decode_record(bytes: &[u8]) -> Outcome<Recording> {
         return Err("recording checksum mismatch".into());
     }
     let record: Recording = serde_json::from_slice(body)?;
-    if record.version != 1
-        || record.steps.len() != record.result.steps as usize
+    if record.steps.len() != record.result.steps as usize
         || !(1..=12_600).contains(&record.steps.len())
     {
         return Err("unsupported or incomplete recording".into());
     }
+    record.agreement.check_digest()?;
     Ok(record)
-}
-
-fn check_agreement(
-    rules: &Rules,
-    agreement: &Agreement,
-    prepared: &PreparedRace,
-    manifest: &Manifest,
-) -> Outcome<()> {
-    if rules.items.is_some() && agreement.simulation != manifest.simulation {
-        return Err("incompatible item simulation version or rules in recording".into());
-    }
-    // Before shared riders, plain rooms hashed exactly four rule fields.
-    // Require that exact digest and every other current manifest field.
-    if rules.items.is_none() && rules.rider.is_none() && agreement.rules != manifest.rules {
-        let mut legacy = manifest.clone();
-        legacy.rules = prepared.legacy_recording_rules()?;
-        agreement.check(&legacy)?;
-    } else {
-        agreement.check(manifest)?;
-    }
-    Ok(())
 }
 
 pub(super) fn verify(path: &str, data: &str) -> Outcome<()> {
@@ -160,9 +152,9 @@ pub(super) fn verify(path: &str, data: &str) -> Outcome<()> {
     let r = decode_record(&bytes)?;
     let race = RaceId(r.race);
     let count = u8::try_from(r.agreement.roster.len())?;
-    let (prepared, mut a) = prepare(&r.rules, data, &r.agreement.track, count, race)?;
+    let (_, mut a) = prepare(&r.rules, data, &r.agreement.track, count, race)?;
     let m = a.manifest().clone();
-    check_agreement(&r.rules, &r.agreement, &prepared, &m)?;
+    r.agreement.check(&m)?;
     a.begin_loading(0)?;
     for e in m.roster.entries() {
         a.loaded(0, race, e.participant, &m)?;
@@ -286,38 +278,49 @@ pub(super) fn reset_edges(path: &Path) -> Outcome<Vec<(usize, bool)>> {
 }
 
 #[test]
-#[ignore = "requires P3563 and isolated ghost storage"]
-fn legacy_recording_admission_is_limited_to_plain_rooms() -> Outcome<()> {
-    let data = std::env::var("OPENKART_TEST_P3563_DATA")?;
-    let mut rules = Rules::default();
-    let (prepared, a) = prepare(&rules, &data, "village_R01", 2, RaceId(1))?;
-    let m = a.manifest();
-    let mut old = Agreement::from(m);
-    check_agreement(&rules, &old, &prepared, m)?;
-    // Historical SHA-256 of ["time-attack","standard","modern",3000].
-    old.rules = [
-        236, 236, 155, 110, 19, 226, 118, 5, 230, 176, 135, 160, 252, 128, 4, 239, 142, 58, 44, 25,
-        19, 106, 56, 89, 112, 245, 210, 198, 142, 244, 71, 76,
-    ];
-    assert!(old.check(m).is_err());
-    check_agreement(&rules, &old, &prepared, m)?;
-    old.vehicle[0] ^= 1;
-    assert!(check_agreement(&rules, &old, &prepared, m).is_err());
-    old.vehicle[0] ^= 1;
-    old.rules[0] ^= 1;
-    assert!(check_agreement(&rules, &old, &prepared, m).is_err());
-    rules.items = Some(ItemRules {
-        seed: 42,
-        boxes: vec![],
-    });
-    let mut old_wire = serde_json::to_value(Agreement::from(m))?;
-    old_wire.as_object_mut().unwrap().remove("items");
-    let plain: Agreement = serde_json::from_value(old_wire)?;
-    plain.check(m)?;
-    old.simulation.push_str("+items-v2-old");
-    assert!(check_agreement(&rules, &old, &prepared, m)
-        .unwrap_err()
+fn rejects_legacy_format_before_reading_incomplete_rules() {
+    let body = r#"{"version":1,"agreement":{"simulation":"old"}}"#;
+    let bytes = format!("{}\n{body}", fingerprint(body.as_bytes()));
+    let error = decode_record(bytes.as_bytes()).err().unwrap();
+    assert!(error.to_string().contains("Unsupported recording format 1"));
+}
+
+#[test]
+fn recording_checks_rules_independently_of_file_checksum() -> Outcome<()> {
+    let m = crate::agreement_tests::manifest();
+    let mut record = Recording {
+        version: RECORDING_VERSION,
+        race: m.roster.race().0,
+        agreement: Agreement::from(&m),
+        rules: serde_json::from_str(r#"{"teams":[1,2],"items":{"seed":0},"contact":true}"#)?,
+        steps: vec![Step {
+            inputs: vec![Input::Neutral, Input::Neutral],
+            digest: "step".into(),
+        }],
+        result: Finish {
+            steps: 1,
+            ranked: vec![],
+            dnf: vec![1, 2],
+            teams: vec![],
+        },
+    };
+    let read = |r: &Recording| -> Outcome<Recording> {
+        let body = serde_json::to_string(r)?;
+        let bytes = format!("{}\n{body}", fingerprint(body.as_bytes()));
+        decode_record(bytes.as_bytes())
+    };
+    read(&record)?.agreement.check(&m)?;
+    record.agreement.rules.items.as_mut().unwrap().seed = 1;
+    assert!(read(&record)
+        .err()
+        .unwrap()
         .to_string()
-        .contains("version"));
+        .contains("rules digest"));
+    record.agreement.rules_digest = record.agreement.rules.digest();
+    assert!(read(&record)?
+        .agreement
+        .check(&m)
+        .unwrap_err()
+        .contains("rules.items.seed"));
     Ok(())
 }

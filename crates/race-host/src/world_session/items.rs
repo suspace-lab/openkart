@@ -14,9 +14,6 @@ pub use crate::story::items::{
 };
 use openkart_simulation::race_driver::ItemReaction;
 
-/// Simulation version for item agreement and recording admission.
-pub const VERSION_TAG: &str = "+items-v3-";
-
 pub(super) struct Source {
     pub rider: crate::story::items::Rider,
     pub path: std::path::PathBuf,
@@ -28,7 +25,6 @@ pub(super) struct Source {
 }
 pub(super) struct Field {
     pub seed: u32,
-    pub digest: sha2::digest::Output<sha2::Sha256>,
     pub bank: openkart_rules::race_items::ItemRules,
     pub parameters: ItemParameters,
     pub motion: MotionBank,
@@ -183,14 +179,17 @@ impl WorldSession {
         motion.install(&mut self.grid)?;
         self.grid.configure_item_start(source.start)?;
         self.items = Some(ItemState::new(n, bank.rules.cubes.len(), seed));
-        self.rules.items = Some(Box::new(Field {
+        self.header.rules.items = Some(crate::match_rules::ItemRules {
+            revision: crate::match_rules::ITEM_REVISION,
             seed,
-            digest,
+            digest: digest.into(),
+        });
+        self.item_field = Some(Box::new(Field {
+            seed,
             bank: bank.rules,
             parameters,
             motion,
         }));
-        self.rules.encode(&mut self.header);
         Ok(())
     }
     pub fn items(&self) -> Option<&ItemState> {

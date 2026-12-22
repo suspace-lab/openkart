@@ -473,10 +473,12 @@ fn serve(
             let Ok((h, p)) = pending.try_recv() else {
                 break;
             };
+            if let Err(reason) = h.loaded.check(&m) {
+                eprintln!("manifest rejected: {reason}");
+                p.reject(&reason);
+                continue;
+            }
             if h.seat == 0 {
-                if h.loaded.check(&m).is_err() {
-                    continue;
-                }
                 let Ok(token) = viewer.reclaim(0, &h.token, false, closed(&watch)) else {
                     continue;
                 };
@@ -497,10 +499,6 @@ fn serve(
             let Some(ticket) = tickets.get_mut(i) else {
                 continue;
             };
-            if h.loaded.check(&m).is_err() {
-                eprintln!("manifest rejected");
-                continue;
-            }
             let Ok(token) =
                 ticket.reclaim(h.seat, &h.token, a.is_dnf(seats[i].id)?, closed(&links[i]))
             else {
@@ -781,7 +779,11 @@ fn run_client(connection: native::Connection, mode: ClientMode) -> Outcome<()> {
     let (mut p, a) = prepare(&rules, &data, &track, invite.count, race)?;
     let manifest = a.manifest().clone();
     let m = &manifest;
-    let render_grid = matches!(mode, ClientMode::Native(_));
+    let published = match &mode {
+        ClientMode::Native(output) => Some(output.manifest.clone()),
+        _ => None,
+    };
+    let render_grid = published.is_some();
     let mut display = match mode {
         ClientMode::Automatic => None,
         ClientMode::Console { keyboard } => Some(Display::new(&p, a, keyboard)?),
@@ -809,6 +811,9 @@ fn run_client(connection: native::Connection, mode: ClientMode) -> Outcome<()> {
             connect.await
         }
     })?;
+    if let Some(published) = published {
+        let _ = published.set(m.clone());
+    }
     invite.token = token;
     invite.save(&file)?;
     l.send(Reliable::Saved);

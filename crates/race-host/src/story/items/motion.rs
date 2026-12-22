@@ -366,17 +366,10 @@ mod tests {
             &[[1e5; 3]],
             false,
         )?;
-        let mut peer = authority.manifest().clone();
         authority.enable_items(7, vec![[1e5; 3]])?;
-        peer.items = authority.manifest().items;
-        peer.seeds.clone_from(&authority.manifest().seeds);
         let check = |bank: &RaceItems| -> Result<(), String> {
-            let mut candidate = peer.clone();
-            candidate.simulation.push_str(&format!(
-                "{}{:x}",
-                crate::items::VERSION_TAG,
-                bank.item_digest(parameters)?
-            ));
+            let mut candidate = authority.manifest().clone();
+            candidate.rules.items.as_mut().unwrap().digest = bank.item_digest(parameters)?.into();
             authority.manifest().validate(&candidate)
         };
         let original = bank.motion.0["rocket"].clone();
@@ -394,7 +387,7 @@ mod tests {
             if change == 0 {
                 check(&bank)?;
             } else {
-                assert!(check(&bank).unwrap_err().contains("simulation"));
+                assert!(check(&bank).unwrap_err().contains("rules.items.digest"));
             }
         }
         Ok(())

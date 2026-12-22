@@ -739,7 +739,7 @@ fn shared_grid_equipment_uses_the_selected_rider_for_every_slot() -> Result<(), 
     )?;
     let mut world = prepared.world_session(roster(3), POLICY, None)?;
     world.enable_items(42, vec![[1e5; 3]])?;
-    let bank = &world.rules.items.as_ref().unwrap().bank;
+    let bank = &world.item_field.as_ref().unwrap().bank;
     let gear = serde_json::to_value(&bank.gear).unwrap();
     for i in 0..3 {
         assert_eq!(gear[i]["headband"], 100);
@@ -819,7 +819,7 @@ fn item_parameters_drive_story_and_grid_boosts() -> Result<(), String> {
         native.item_parameters = Ok(parameters);
         native.story_items_active = true;
         grid.enable_items(23, vec![[1e5; 3]])?;
-        assert_eq!(grid.rules.items.as_ref().unwrap().parameters, parameters);
+        assert_eq!(grid.item_field.as_ref().unwrap().parameters, parameters);
         let mut stats = Stats::default();
         let mut active_ms = 0u32;
         for tick in 0..=285 {

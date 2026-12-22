@@ -2,10 +2,11 @@
 mod journal;
 mod queue;
 pub(super) use journal::Journal;
-pub use journal::{Header, InputLog, Record};
+pub use journal::{Header, InputLog, Record, INPUT_FORMAT};
 pub use queue::InputQueue;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Policy {
     pub ahead: u64,
     pub hold_steps: u64,

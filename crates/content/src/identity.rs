@@ -31,6 +31,16 @@ fn tables(label: &str, rows: &[&[f64]]) -> Result<Hash> {
     Ok(h.finalize().into())
 }
 
+impl DrivingProfile {
+    /// Shared by the content-v1 rules table and the host's match agreement.
+    pub fn revision(self) -> u16 {
+        match self {
+            Self::Standard1 => 1,
+            Self::Standard2 => 2,
+        }
+    }
+}
+
 impl RaceInputs {
     /// The host supplies the shared ordinary-road encoder output and grid clock.
     pub fn identity(&self, road: &[f64; 12], countdown_ms: u32) -> Result<RaceIdentity> {
@@ -58,10 +68,7 @@ impl RaceInputs {
         )?;
         let vehicle = tables("vehicle", &[&v.values[18..], &v.flags, &v.packet])?;
         // Input policy is part of the rules even when vehicle words coincide.
-        let version = match v.profile {
-            DrivingProfile::Standard1 => 1.,
-            DrivingProfile::Standard2 => 2.,
-        };
+        let version = f64::from(v.profile.revision());
         let rules = tables(
             "rules",
             &[&[version, 16., 2., countdown_ms.into(), self.laps.into(), 4.]],

@@ -118,7 +118,7 @@ fn atomic_rejections_and_future_queue() -> Result<(), String> {
     let mut other = good.clone();
     other.header.roster = roster(2);
     let mut bad = good.clone();
-    bad.header.rules[0] ^= 1;
+    bad.header.rules.physics ^= 1;
     for rejected in [&stale, &other, &bad, &foreign] {
         assert!(world.restore(rejected).is_err());
         assert_eq!(world.steps(), 250);

@@ -1,19 +1,35 @@
 //! Optional in-memory log at the engine commit boundary. Delivery may still fail.
 use super::*;
 use crate::host::{NativeSession, RaceEngine};
+use crate::match_rules::{MatchRules, PHYSICS_REVISION};
 use openkart_race_core::protocol::ControlKind;
+
+pub const INPUT_FORMAT: u32 = 2;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Header {
     pub format: u32,
     pub build: String,
-    pub simulation: String,
     pub resources: [u8; 32],
-    pub rules: [u8; 32],
-    pub tick_ms: u32,
-    pub seeds: Vec<(String, u64)>,
-    pub policy: Policy,
+    pub rules: MatchRules,
     pub roster: Roster,
+}
+
+impl Header {
+    pub fn validate(&self, other: &Self) -> Result<(), String> {
+        // Build labels are diagnostic metadata only.
+        if self.format != other.format {
+            return Err("Incompatible input format".into());
+        }
+        self.rules.validate(&other.rules)?;
+        if self.resources != other.resources {
+            return Err("Incompatible race resources".into());
+        }
+        if self.roster != other.roster {
+            return Err("Incompatible roster".into());
+        }
+        Ok(())
+    }
 }
 
 impl crate::PreparedRace {
@@ -27,41 +43,32 @@ impl crate::PreparedRace {
     ) -> Result<Header, String> {
         use sha2::{Digest, Sha256};
         let race = &self.0;
-        if let Some(c) = race.content() {
-            return Ok(Header {
-                format: 1,
-                build,
-                simulation: concat!(env!("CARGO_PKG_VERSION"), "+content-v1").into(),
-                resources: c.identity.resources,
-                rules: c.identity.rules,
-                tick_ms: crate::TICK_MS,
-                seeds: vec![],
-                policy,
-                roster,
-            });
-        }
-        let legacy = race.legacy()?;
-        let assets = legacy.visuals.as_ref().ok_or("Missing race assets")?;
-        let parameters = legacy
-            .preparation
-            .as_ref()
-            .and_then(|cache| cache.driving_parameters())
-            .ok_or("Bootstrap a session first")?;
-        let mut resources = Sha256::new();
-        for asset in [&assets.track, &assets.kart, &assets.character] {
-            resources.update(&asset.hash);
-        }
-        let rules = serde_json::to_vec(&(&legacy.competition, &race.ids, parameters))
-            .map_err(|error| error.to_string())?;
+        let resources = if let Some(c) = race.content() {
+            c.identity.resources
+        } else {
+            let legacy = race.legacy()?;
+            let assets = legacy.visuals.as_ref().ok_or("Missing race assets")?;
+            let parameters = legacy
+                .preparation
+                .as_ref()
+                .and_then(|cache| cache.driving_parameters())
+                .ok_or("Bootstrap a session first")?;
+            let mut resources = Sha256::new();
+            for asset in [&assets.track, &assets.kart, &assets.character] {
+                resources.update(&asset.hash);
+            }
+            // Local recording inputs only. Never send private metadata to peers.
+            resources.update(
+                serde_json::to_vec(&(&legacy.competition, &race.ids, parameters))
+                    .map_err(|error| error.to_string())?,
+            );
+            resources.finalize().into()
+        };
         Ok(Header {
-            format: 1,
+            format: INPUT_FORMAT,
             build,
-            simulation: env!("CARGO_PKG_VERSION").into(),
-            resources: resources.finalize().into(),
-            rules: Sha256::digest(rules).into(),
-            tick_ms: crate::TICK_MS,
-            seeds: vec![],
-            policy,
+            resources,
+            rules: MatchRules::new(race, &roster, policy),
             roster,
         })
     }
@@ -164,9 +171,13 @@ impl<E: RaceEngine> NativeSession<E> {
             || self.entrants.is_some()
             || self.journal.is_some()
             || header.build.is_empty()
-            || header.simulation.is_empty()
-            || header.format != 1
-            || header.tick_ms != crate::TICK_MS
+            || header.format != INPUT_FORMAT
+            || header.rules.physics != PHYSICS_REVISION
+            || header.rules.tick_ms != crate::TICK_MS
+            || header.rules.countdown_ms != openkart_race_engine::GRID_COUNTDOWN_MS
+            || header.rules.teams.is_some()
+            || header.rules.items.is_some()
+            || header.rules.contact.is_some()
             || header.roster.entries().len() != 1
         {
             return Err("Expected a fresh single-car session and compatible input header".into());
@@ -247,9 +258,9 @@ impl InputLog {
         session: &mut NativeSession<E>,
         header: &Header,
     ) -> Result<(), String> {
-        if &self.header != header {
-            return Err("Input log manifest mismatch".into());
-        }
+        self.header
+            .validate(header)
+            .map_err(|reason| format!("Input log manifest mismatch: {reason}"))?;
         session.bind_inputs(header.clone(), true)?;
         let result = self.compare(session);
         session.take_input_log();

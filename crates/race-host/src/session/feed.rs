@@ -14,12 +14,11 @@ pub struct FieldUpdate {
 }
 
 pub trait RaceFeed: Send + Sync {
-    fn item_teams(&self) -> bool {
-        false
-    }
-    fn item_boxes(&self) -> Option<&[[f64; 3]]> {
-        None
-    }
+    /// Required even for clients without item play. Resolve media before
+    /// start, then expose the admitted manifest before the first frame.
+    fn item_teams(&self) -> bool;
+    fn item_boxes(&self) -> Option<&[[f64; 3]]>;
+    fn manifest(&self) -> Option<&crate::authority::Manifest>;
     fn start(&mut self) -> Result<(), String>;
     fn drive(&mut self, action: Action) -> Result<(), String>;
     fn reset(&mut self) -> Result<(), String>;
@@ -140,6 +139,23 @@ impl Subscription {
         let focus = self.slot.unwrap_or(0);
         if update.frames.len() != self.count || self.last.is_some_and(|last| update.step < last) {
             return Err("Invalid roster or stale race update".into());
+        }
+        let manifest = self
+            .source
+            .manifest()
+            .ok_or("Missing admitted race manifest")?;
+        let team = manifest
+            .roster
+            .teams()
+            .and_then(|ids| ids.get(focus))
+            .copied();
+        if manifest.roster.entries().len() != self.count
+            || self.item_teams != manifest.rules.teams.is_some()
+            || update.status.team != team
+            || self.boxes.is_some() != manifest.rules.items.is_some()
+            || update.status.item_view.is_some() != manifest.rules.items.is_some()
+        {
+            return Err("Presentation disagrees with admitted teams or items".into());
         }
         if let Some(ranks) = &update.receipt {
             validate_receipt(ranks, &update.frames)?;

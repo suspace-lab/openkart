@@ -89,7 +89,7 @@ fn m6_agreement_and_team_journal() -> Outcome<()> {
     other.dynamic = true;
     assert!(other.check(&m).is_err());
     other.dynamic = false;
-    other.teams = Some(vec![2, 1]);
+    other.rules.teams.as_mut().unwrap().ids = vec![2, 1];
     assert!(other.check(&m).is_err());
     for i in 0..3 {
         match i {
@@ -428,7 +428,7 @@ fn r0_no_winner_settles_once_at_room_limit() -> Outcome<()> {
     let m = a.manifest().clone();
     assert_eq!(m.limits.first_finish_steps, Some(12_000));
     let mut legacy = Agreement::from(&m);
-    legacy.first_finish_steps = None;
+    legacy.limits.first_finish_steps = None;
     assert!(legacy.check(&m).is_err());
     a.begin_loading(0)?;
     for e in m.roster.entries() {

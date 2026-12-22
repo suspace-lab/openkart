@@ -13,7 +13,24 @@ pub mod prediction;
 mod world;
 pub use world::*;
 
-pub const VERSION: u16 = 1;
+/// Direct stream and datagram envelope. Independent of input logs, .okr
+/// recordings and gameplay revisions. Check before decoding the payload.
+pub const VERSION: u16 = 2;
+
+#[derive(Deserialize)]
+#[serde(try_from = "u16")]
+struct WireVersion;
+impl TryFrom<u16> for WireVersion {
+    type Error = String;
+    fn try_from(value: u16) -> Result<Self, String> {
+        if value != VERSION {
+            return Err(format!(
+                "Unsupported direct protocol {value}, expected {VERSION}"
+            ));
+        }
+        Ok(Self)
+    }
+}
 pub const MTU: usize = 1200;
 pub const MAX_STREAM: usize = 1 << 20;
 pub const REDUNDANCY: usize = 4;
@@ -25,42 +42,27 @@ pub fn decode<T: serde::de::DeserializeOwned>(race: RaceId, bytes: &[u8]) -> Res
     if bytes.len() > MAX_STREAM {
         return Err("Message too large".into());
     }
-    let (version, id, payload): (u16, u64, T) =
+    let (_, id, payload): (WireVersion, u64, T) =
         serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
-    if version != VERSION || id != race.0 {
-        return Err("Wrong protocol or race".into());
+    if id != race.0 {
+        return Err("Wrong race".into());
     }
     Ok(payload)
 }
 
 // Explicit required fields. Never deserialize a Roster without validation.
 #[derive(Serialize, Deserialize, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct Agreement {
     roster: Vec<(u64, u64, u8)>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    teams: Option<Vec<u8>>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     dynamic: bool,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    contact: bool,
-    // v1 recordings predate this flag. Admission still compares the entire
-    // simulation encoding and seed list against the locally prepared race.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    items: Option<bool>,
-    protocol: u32,
-    simulation: String,
-    tick_ms: u32,
-    seeds: Vec<(String, u64)>,
-    laps: u32,
+    rules: openkart_race_host::match_rules::MatchRules,
+    rules_digest: [u8; 32],
     track: String,
     collision: [u8; 32],
     checkpoints: [u8; 32],
     vehicle: [u8; 32],
-    rules: [u8; 32],
-    policy: [u64; 2],
-    limits: [u32; 3],
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    first_finish_steps: Option<u32>,
+    limits: openkart_race_host::authority::Limits,
 }
 impl From<&Manifest> for Agreement {
     fn from(m: &Manifest) -> Self {
@@ -71,34 +73,20 @@ impl From<&Manifest> for Agreement {
                 .iter()
                 .map(|e| (e.participant.0, e.vehicle.0, e.slot))
                 .collect(),
-            teams: m.roster.teams().map(<[u8]>::to_vec),
             dynamic: m.dynamic,
-            contact: m.contact,
-            items: m.items.then_some(true),
-            protocol: m.protocol,
-            simulation: m.simulation.clone(),
-            tick_ms: m.tick_ms,
-            seeds: m.seeds.clone(),
-            laps: m.laps,
+            rules: m.rules.clone(),
+            rules_digest: m.rules.digest(),
             track: m.track.clone(),
             collision: m.collision,
             checkpoints: m.checkpoints,
             vehicle: m.vehicle,
-            rules: m.rules,
-            policy: [m.policy.ahead, m.policy.hold_steps],
-            first_finish_steps: m.limits.first_finish_steps,
-            limits: [
-                m.limits.loading_steps,
-                m.limits.grace_steps,
-                m.limits.finish_steps,
-            ],
+            limits: m.limits,
         }
     }
 }
 impl Agreement {
     pub fn check(&self, m: &Manifest) -> Result<(), String> {
-        let mut peer = m.clone();
-        peer.roster = Roster::new(
+        let mut roster = Roster::new(
             m.roster.race(),
             self.roster
                 .iter()
@@ -109,30 +97,29 @@ impl Agreement {
                 })
                 .collect(),
         )?;
-        if let Some(ids) = &self.teams {
-            peer.roster = peer.roster.with_teams(ids.clone())?;
+        if let Some(teams) = &self.rules.teams {
+            roster = roster.with_teams(teams.ids.clone())?;
         }
-        peer.dynamic = self.dynamic;
-        peer.contact = self.contact;
-        peer.items = self.items.unwrap_or(m.items);
-        peer.protocol = self.protocol;
-        peer.simulation.clone_from(&self.simulation);
-        peer.tick_ms = self.tick_ms;
-        peer.seeds.clone_from(&self.seeds);
-        peer.laps = self.laps;
-        peer.track.clone_from(&self.track);
-        peer.collision = self.collision;
-        peer.checkpoints = self.checkpoints;
-        peer.vehicle = self.vehicle;
-        peer.rules = self.rules;
-        [peer.policy.ahead, peer.policy.hold_steps] = self.policy;
-        [
-            peer.limits.loading_steps,
-            peer.limits.grace_steps,
-            peer.limits.finish_steps,
-        ] = self.limits;
-        peer.limits.first_finish_steps = self.first_finish_steps;
-        m.validate(&peer)
+        // Exhaustive construction forces every new manifest field through
+        // the wire. Never fill missing peer values from the local manifest.
+        m.validate(&Manifest {
+            roster,
+            rules: self.rules.clone(),
+            dynamic: self.dynamic,
+            track: self.track.clone(),
+            collision: self.collision,
+            checkpoints: self.checkpoints,
+            vehicle: self.vehicle,
+            limits: self.limits,
+        })?;
+        self.check_digest()
+    }
+
+    fn check_digest(&self) -> Result<(), String> {
+        if self.rules.digest() != self.rules_digest {
+            return Err("Incompatible rules digest".into());
+        }
+        Ok(())
     }
 }
 #[derive(Serialize, Deserialize, Debug, PartialEq, Clone, Copy)]
@@ -586,15 +573,17 @@ mod tests {
     #[test]
     fn m3_required_version_and_start() {
         for bytes in [
-            "[2,7,\"Resync\"]",
-            "[1,7,{\"Start\":{\"go\":10}}]",
-            "[1,7,{\"Loaded\":{}}]",
+            "[1,7,\"Resync\"]",
+            "[2,7,{\"Start\":{\"go\":10}}]",
+            "[2,7,{\"Loaded\":{}}]",
         ] {
             assert!(decode::<Reliable>(RaceId(7), bytes.as_bytes()).is_err());
         }
     }
 }
 
+#[cfg(test)]
+mod agreement_tests;
 #[cfg(test)]
 mod m3;
 pub mod transport;

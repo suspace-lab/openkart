@@ -157,6 +157,35 @@ input log and test report.
   stabilize after returning to the room. Increase concurrent rooms and set host
   limits from missed step deadlines and memory budgets.
 
+### Match agreement
+
+Direct streams and datagrams use `[2,race_id,payload]`. The direct wire
+version, `.okr` recording format and in-memory input log format each have
+their own version constant. All three currently use 2. Old direct clients
+and version 1 recordings lack the required fields. Use the matching older
+build to read those recordings or settlement journals. No migration runs
+when opening a file. Local best records and imported ghosts are separate.
+
+The prepared race supplies [MatchRules](../crates/race-host/src/match_rules.rs)
+to logs, checkpoints, load acknowledgments, recordings and settlement.
+For another client, serialize the entire typed `rules` object in declaration
+order as compact UTF-8 JSON. Use decimal integers, explicit nulls for
+disabled features, and arrays of 32 unsigned bytes for digests. Team IDs
+follow sorted grid slots. The item block binds the seed and a digest of
+resolved placements, parameters, tables and motion. Advance the relevant
+component revision when changing algorithm behavior without changing data.
+Package versions, UI, sound and rendering options are outside the rules.
+
+Compute `rules_digest = SHA256("openkart.match/1\0" || JSON(rules))` with
+one trailing zero byte in the prefix. The [test vector](../crates/direct/src/agreement_tests.rs)
+has digest `b20c82d0c6ab0163589c9bba60fbdc3d1c6756a34324d67728a17128fea1f019`.
+Reconstruct typed fields before hashing. Compare the full agreement against
+local preparation, including roster, track, dynamic features, collision,
+checkpoints, vehicle and room deadlines. A matching digest alone cannot
+admit a client. Both drivers and spectators receive the mismatching field
+on rejection. Native feeds must expose the admitted manifest before
+delivering frames and preserve team assignments and item layout.
+
 ### Implementation through M6
 
 M0–M2 cover fixed-step inputs, a shared world for up to eight karts, gate order,
@@ -166,7 +195,7 @@ journal. The WAL can complete an intact pending result after restart. It cannot
 restore a live race or its connections. Its SHA-256 detects corruption. Anyone
 able to rewrite the whole journal can also replace the checksum.
 
-M4 adds dynamic tracks and optional interactions. The `+car-contact-v2`
+M4 adds dynamic tracks and optional interactions. The `rules.contact = 2`
 policy tests oriented boxes at the end of each step. Only closing contacts
 produce impulses and events. The grid accumulates linear and angular velocity
 changes in slot order, leaving positions unchanged. A reset takes priority. Each pair emits

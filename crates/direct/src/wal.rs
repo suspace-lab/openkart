@@ -79,7 +79,9 @@ impl Wal {
                 if hash != transport::fingerprint(json.as_bytes()) {
                     return Err("bad WAL checksum".into());
                 }
-                let p: Pending = serde_json::from_str(json)?;
+                let p: Pending = serde_json::from_str(json)
+                    .map_err(|e| format!("Incompatible WAL record: {e}"))?;
+                p.manifest.check_digest()?;
                 if records.contains_key(&p.race) {
                     return Err("duplicate WAL record".into());
                 }
@@ -115,14 +117,8 @@ impl Wal {
         }
         // Check team standings before writing either part of the record.
         let receipt = MemoryResults::default().commit(r.clone())?;
-        let mut p = Pending::from(r.as_ref());
+        let p = Pending::from(r.as_ref());
         if let Some(old) = self.records.get(&p.race) {
-            // A retry can follow an upgrade. Preserve the old envelope only
-            // after checking the full agreement (including seed and digest).
-            if old.manifest.items.is_none() && p.manifest.items.is_some() {
-                old.manifest.check(&r.manifest)?;
-                p.manifest.items = None;
-            }
             if old != &p {
                 return Err("conflicting result".into());
             }
@@ -148,9 +144,9 @@ mod tests {
         restart(true)
     }
 
-    fn restart(legacy_items: bool) -> Outcome<()> {
+    fn restart(with_items: bool) -> Outcome<()> {
         let mut a = crate::m3::authority(&mut crate::m3::load()?, 2)?;
-        if legacy_items {
+        if with_items {
             a.enable_items(0, vec![[1e5; 3]])?;
         }
         let m = a.manifest().clone();
@@ -170,19 +166,16 @@ mod tests {
             "m5-{}.wal",
             transport::fingerprint(&transport::random()?)
         ));
-        let mut pending = Pending::from(r.as_ref());
-        if legacy_items {
-            assert_eq!(pending.manifest.items.take(), Some(true));
-        }
+        let pending = Pending::from(r.as_ref());
         Wal::open(&path)?.stage(&pending)?;
         let mut wal = Wal::open(&path)?;
         assert_eq!(
             wal.receipts().next(),
             Some((race, &Finish::from(r.as_ref())))
         );
-        if legacy_items {
+        if with_items {
             let mut changed = (*r).clone();
-            changed.manifest.seeds[0].1 += 1;
+            changed.manifest.rules.items.as_mut().unwrap().seed += 1;
             assert!(wal.commit(Arc::new(changed)).is_err());
         }
         let first = wal.commit(r.clone())?;
