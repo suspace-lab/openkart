@@ -1,21 +1,28 @@
-# WKRM project storage profile
+# OKRM project storage profile
 
 [Content v1](README.md) · [Package rules](package.md) · [Binary vectors](example.md#packed-vectors)
 
 ## Representation
 
 Use the existing [manifest](../../crates/archive/src/vfs/manifest.rs) and
-[pack](../../crates/archive/src/vfs/pack.rs) Rust modules directly. The
+[pack](../../crates/archive/src/vfs/pack.rs) layouts through a separate content profile. The
 source tree and the packed tree expose identical logical bytes. A packer
 accepts a validated loose collection and emits a directory with only these
 files.
 
 ```text
-manifest.wkrm
-packlets/<lowercase wire SHA-256>.wkpk
+manifest.okrm
+packlets/<lowercase wire SHA-256>.okpk
 ```
 
-The manifest is WKRM version 2 with one project view. WKPK is version 1.
+OKRM v1 (OpenKart Resource Manifest) stores one project view. OKPK v1
+(OpenKart Package) stores one packlet. Require the four ASCII magic bytes
+`OKRM` or `OKPK` respectively at offset 0 and little-endian u16 version 1
+at offset 4. The manifest view count at offset 6 is u16 1. Keep all other
+project layout and codec bytes unchanged, including MICRO framing.
+The C3 adapter must write these headers before computing wire digests and
+check them before parsing. Use profile-specific entry points for the calls
+below. Existing archive entry points retain their original headers.
 The project view contains exactly `meta/files.json` and one
 `parts/<lowercase raw SHA-256>` binding per distinct source chunk.
 The index is itself one ordinary blob. Its `openkart.files/1` tag selects
@@ -88,12 +95,12 @@ by ordering key. No group crosses a pack boundary with another group.
 ## Table construction
 
 Use the Rust constructors. The table below defines the complete mapping
-from the packing plan. All offsets are relative to the start of one WKPK.
+from the packing plan. All offsets are relative to the start of one OKPK.
 
 | Field | Value |
 | --- | --- |
 | `Packlet.content_merkle_root` | `pack::merkle_root` over raw member SHA-256 values in entry order |
-| `wire_sha256, wire_len` | SHA-256 and length of the complete WKPK |
+| `wire_sha256, wire_len` | SHA-256 and length of the complete OKPK |
 | `volume, volume_offset` | `ONLINE_OBJECT` (65535), 0, even for local files |
 | `era_mask, domain, stage, local_only` | 0, group domain, group stage, false |
 | `Blob.packlet_id, entry_index` | Zero-based pack order and entry order |
@@ -107,8 +114,8 @@ from the packing plan. All offsets are relative to the start of one WKPK.
 | Remaining in-memory views | Empty. Only view 0 goes on disk |
 
 Use `Manifest::from_tables` then `encode`. Parse the result before
-publication. WKPK uses a 64-byte header, 48-byte entries and a payload
-start rounded up to 4096 bytes. WKRM has a 24-byte header, 80-byte
+publication. OKPK uses a 64-byte header, 48-byte entries and a payload
+start rounded up to 4096 bytes. OKRM has a 24-byte header, 80-byte
 packlet rows, 24-byte blob rows, a parallel 32-byte digest array, a
 prefix-compressed path pool and one counted view. All integer fields
 are little-endian. Do not serialize Rust object layouts.
@@ -116,7 +123,7 @@ are little-endian. Do not serialize Rust object layouts.
 ## Read and verify
 
 1. Preflight the 24-byte header, version and view count before calling
-   `Manifest::parse`. Limit WKRM to 8 MiB, packlets to 20,000, paths and
+   `Manifest::parse`. Limit OKRM to 8 MiB, packlets to 20,000, paths and
    blobs to 20,000 each. Require equal positive path and blob counts.
    Check row arithmetic and the counted view length against the input.
    Preflight the prefix pool with a maximum reconstructed key length of

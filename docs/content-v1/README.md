@@ -2,9 +2,9 @@
 
 **English** | [简体中文](README.zh-CN.md) · [Roadmap](../roadmap.md#open-content-v1)
 
-**Status — proposed specification, C0–C4 pending.** The example generator
-can run now. The content commands, new crates and loader methods are
-implementation targets. The current public interfaces remain those in
+**Status — C0 library in progress.** The example generator and
+`openkart-content` loose validator run on Unix. Content commands, packed
+storage and race integration remain implementation targets. The current public interfaces remain those in
 [public-api.md](../public-api.md).
 
 ## Implementation map
@@ -16,7 +16,7 @@ implementation targets. The current public interfaces remain those in
 | [Vehicles and presentation](assets.md) | `content/src/vehicle.rs`, `media.rs` and desktop scene adapter | Resolved driving profile, rigid meshes, anchors, HUD and audio |
 | [Host integration](runtime.md) | `race-host` preparation, bootstrap and desktop candidate | Shared race progression, release order and gameplay identity |
 | [CLI and library interfaces](interfaces.md) | `cli`, `content-tools`, `race-host` and `direct` | Commands, outputs, diagnostic codes and replay verification |
-| [Packed storage](storage.md) | `content-tools` writer and `content` reader over `archive::vfs` | Immutable WKRM v2 project directory and WKPK v1 files |
+| [Packed storage](storage.md) | `content-tools` writer and `content` reader over `archive::vfs` | Immutable OKRM v1 project directory and OKPK v1 files |
 | [Editor export](authoring.md) | `tools/content-export/` | Mesh conversion, route and attachment export, staged validation |
 | [Worked example](example.md) · [Test plan](tests.md) | CI fixtures and integration suites | Reproducible inputs, expected hashes, negative cases and stage gates |
 

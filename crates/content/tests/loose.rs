@@ -1,0 +1,498 @@
+#![cfg(unix)]
+use openkart_content::*;
+use serde_json::{json, Value};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+    sync::LazyLock,
+};
+use tempfile::TempDir;
+const DOC: &str = include_str!("../../../docs/content-v1/example.md");
+const PACKAGE: &str = "meta/package.json";
+const TRACK: &str = "tracks/ring/track.json";
+const ROUTE: &str = "tracks/ring/route.json";
+const PHYSICS: &str = "karts/box/physics.json";
+const WHEELS: &str = "karts/box/attachments.json";
+const KART: &str = "karts/box/kart.json";
+const RIDER: &str = "characters/pilot/character.json";
+const MODEL: &str = "characters/pilot/model.glb";
+const DIGEST: &str = "427bdb102d258e2d33b41a4516ae9ace2618cbac97e06bef10140052a96383c2";
+fn vectors() -> &'static str {
+    DOC.split("## Expected values")
+        .nth(1)
+        .unwrap()
+        .split("```text\n")
+        .nth(1)
+        .unwrap()
+        .split("```")
+        .next()
+        .unwrap()
+}
+static SAMPLE: LazyLock<Vec<(String, Vec<u8>)>> = LazyLock::new(|| {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("sample");
+    let script = DOC
+        .split("<<'PY'\n")
+        .nth(1)
+        .unwrap()
+        .split("\nPY\n")
+        .next()
+        .unwrap();
+    let out = Command::new("python3")
+        .args(["-c", script])
+        .arg(&root)
+        .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8(out.stdout).unwrap(), vectors());
+    vectors()
+        .lines()
+        .take(11)
+        .map(|line| {
+            let p = line.split_whitespace().next().unwrap();
+            (p.into(), fs::read(root.join(p)).unwrap())
+        })
+        .collect()
+});
+struct Tree(TempDir);
+impl Tree {
+    fn new() -> Self {
+        let t = Self(tempfile::tempdir().unwrap());
+        for (p, b) in SAMPLE.iter().rev() {
+            fs::create_dir_all(t.file(p).parent().unwrap()).unwrap();
+            t.put(p, b)
+        }
+        t
+    }
+    fn file(&self, p: &str) -> PathBuf {
+        self.0.path().join(p)
+    }
+    fn put(&self, p: &str, b: impl AsRef<[u8]>) {
+        fs::write(self.file(p), b).unwrap()
+    }
+    fn read(&self, p: &str) -> Vec<u8> {
+        fs::read(self.file(p)).unwrap()
+    }
+    fn edit(&self, p: &str, f: impl FnOnce(&mut Value)) {
+        let mut v = serde_json::from_slice(&self.read(p)).unwrap();
+        f(&mut v);
+        self.put(p, serde_json::to_vec(&v).unwrap())
+    }
+    fn discover(&self) -> Result<Collection> {
+        LooseSource::open(self.0.path())?.discover()
+    }
+    fn validate(&self) -> Result<Validation> {
+        self.discover()?.validate()
+    }
+    fn fails(&self, code: &str) {
+        let e = self.validate().unwrap_err();
+        assert_eq!(e.code, code, "{e}");
+    }
+}
+#[test]
+fn exact_inventory_and_selection() {
+    for _ in 0..2 {
+        let t = Tree::new();
+        let c = t.discover().unwrap();
+        let report = c.validate().unwrap();
+        assert_eq!(report.files.len(), 11);
+        report.verify(DIGEST).unwrap();
+        let interfaces = include_str!("../../../docs/content-v1/interfaces.md");
+        let expected = interfaces
+            .lines()
+            .find(|line| line.starts_with(r#"{"schema":"openkart.content-report/1""#))
+            .unwrap();
+        assert_eq!(serde_json::to_string(&report.report).unwrap(), expected);
+        for ((p, row), line) in report.files.iter().zip(vectors().lines()) {
+            let hash: String = row.sha256.iter().map(|x| format!("{x:02x}")).collect();
+            assert_eq!(format!("{p} {} {hash}", row.length), line);
+        }
+        let cat = c.catalog();
+        let s = cat
+            .select(Some("example.ring/ring"), Some("box"), None)
+            .unwrap();
+        assert_eq!(s.track.laps, 1);
+        assert_eq!(s.character.id, "pilot");
+        assert_eq!(
+            cat.select(None, None, Some("unknown/pilot"))
+                .unwrap_err()
+                .code,
+            "missing_asset"
+        );
+        assert_eq!(cat.list(Kind::Track, "fr")[0].id, "example.ring/ring");
+        assert_eq!(cat.list(Kind::Track, "fr")[0].name, s.track.name["en"]);
+        t.edit(TRACK, |v| {
+            v["name"]["fr"] = json!("Anneau");
+            v["laps"] = json!(1.0)
+        });
+        let c = t.discover().unwrap();
+        assert_eq!(c.catalog().list(Kind::Track, "fr-CA")[0].name, "Anneau");
+        assert_eq!(
+            c.validate().unwrap().verify(DIGEST).unwrap_err().code,
+            "digest_mismatch"
+        );
+    }
+}
+#[test]
+fn track_only() {
+    let t = Tree::new();
+    for k in ["karts", "characters"] {
+        fs::remove_dir_all(t.file(k)).unwrap();
+        t.edit(PACKAGE, |v| v[k] = json!([]));
+    }
+    let c = t.discover().unwrap();
+    assert_eq!(c.validate().unwrap().files.len(), 5);
+    assert_eq!(
+        c.catalog().select(None, None, None).unwrap_err().code,
+        "missing_asset"
+    );
+    t.edit(PACKAGE, |v| v["tracks"] = json!([]));
+    t.fails("invalid_document")
+}
+#[test]
+fn tokens() {
+    for (a, b) in [(r#""id":"x","#, ""), ("", r#""\u0065n":"x","#)] {
+        let t = Tree::new();
+        let s = String::from_utf8(t.read(PACKAGE))
+            .unwrap()
+            .replacen('{', &format!("{{{a}"), 1)
+            .replace("\"en\":", &format!("{b}\"en\":"));
+        t.put(PACKAGE, s);
+        t.fails("invalid_document")
+    }
+    for raw in [
+        b"\xff".as_slice(),
+        b"\xef\xbb\xbf{}",
+        br#"{"id":"\ud800"}"#,
+        b"{}{}",
+        b"1e999",
+    ] {
+        let t = Tree::new();
+        t.put(PACKAGE, raw);
+        t.fails("invalid_document")
+    }
+    let t = Tree::new();
+    t.put(PACKAGE, format!("{}{}", "[".repeat(65), "]".repeat(65)));
+    t.fails("limit")
+}
+#[test]
+fn every_document_has_a_role_and_closed_shape() {
+    for p in [PACKAGE, TRACK, ROUTE, KART, PHYSICS, WHEELS, RIDER] {
+        for (key, value, code) in [
+            ("unknown", json!(true), "invalid_document"),
+            ("schema", json!("openkart.package/2"), "unsupported_schema"),
+            (
+                "schema",
+                json!(if p == TRACK {
+                    "openkart.kart/1"
+                } else {
+                    "openkart.track/1"
+                }),
+                "invalid_document",
+            ),
+        ] {
+            let t = Tree::new();
+            t.edit(p, |v| v[key] = value);
+            t.fails(code)
+        }
+        let t = Tree::new();
+        t.edit(p, |v| {
+            v.as_object_mut().unwrap().remove("schema");
+        });
+        t.fails("invalid_document");
+    }
+    let t = Tree::new();
+    t.edit(PACKAGE, |v| {
+        v.as_object_mut().unwrap().remove("id");
+    });
+    assert_eq!(t.validate().unwrap_err().field, "meta/package.json#/id");
+}
+#[test]
+fn types_bounds_and_semantics() {
+    for (p, ptr, x, code) in [
+        (PACKAGE, "/version", json!("01.0.0"), "invalid_document"),
+        (PACKAGE, "/id", json!("abc"), "invalid_document"),
+        (PACKAGE, "/name/en", json!(" \t"), "invalid_document"),
+        (PACKAGE, "/tracks", json!(["ring", "ring"]), "duplicate_id"),
+        (TRACK, "/id", json!("other"), "invalid_document"),
+        (TRACK, "/scene", json!("collision.glb"), "invalid_document"),
+        (TRACK, "/laps", json!(1.5), "invalid_document"),
+        (TRACK, "/laps", json!(100), "invalid_document"),
+        (TRACK, "/laps", json!("1"), "invalid_document"),
+        (
+            KART,
+            "/physics",
+            json!("attachments.json"),
+            "invalid_document",
+        ),
+        (PHYSICS, "/profile", json!("standard/2"), "invalid_document"),
+        (PHYSICS, "/massKg", json!(401), "invalid_document"),
+        (PHYSICS, "/halfLengthM", json!(0.5), "invalid_vehicle"),
+        (WHEELS, "/seat", json!([0, 9, 0]), "invalid_vehicle"),
+        (WHEELS, "/wheels/0/0", json!(0.5), "invalid_vehicle"),
+        (
+            ROUTE,
+            "/sections/0/frames/0/forward",
+            json!([0, 0, 0]),
+            "invalid_route",
+        ),
+        (
+            ROUTE,
+            "/sections/0/frames/0/forward",
+            json!([-1, 0, 0]),
+            "invalid_route",
+        ),
+        (ROUTE, "/spawns/0", json!([-4, 1, -57]), "invalid_route"),
+        (
+            ROUTE,
+            "/sections/0/gateWidth",
+            json!(257),
+            "invalid_document",
+        ),
+        (RIDER, "/model", json!("a.png"), "invalid_document"),
+    ] {
+        let t = Tree::new();
+        t.edit(p, |v| *v.pointer_mut(ptr).unwrap() = x);
+        t.fails(code)
+    }
+    let t = Tree::new();
+    t.edit(PHYSICS, |v| v["boostSlots"] = json!(0));
+    t.fails("invalid_document");
+    let t = Tree::new();
+    t.edit(ROUTE, |v| {
+        let f = v["sections"][0]["frames"][0].clone();
+        let section = json!({"gateWidth":2,"frames":vec![f;256]});
+        v["sections"] = json!(vec![section; 256])
+    });
+    t.fails("limit");
+}
+#[test]
+fn paths_markers_and_capture() {
+    for p in [
+        "../x.glb",
+        "/x.glb",
+        "x\\y.glb",
+        "C:/x.glb",
+        "foo//x.glb",
+        "foo./x.glb",
+        "con.glb",
+        "lpt9.x.glb",
+        "X.glb",
+        "%2f.glb",
+        "model.glb\n",
+    ] {
+        let t = Tree::new();
+        t.edit(RIDER, |v| v["model"] = json!(p));
+        t.fails("unsafe_path")
+    }
+    for p in ["manifest.okrm", "stray.txt"] {
+        let t = Tree::new();
+        t.put(p, "x");
+        t.fails("invalid_document")
+    }
+    let t = Tree::new();
+    fs::rename(t.file(MODEL), t.file("characters/pilot/Model.glb")).unwrap();
+    t.fails("unsafe_path");
+    let t = Tree::new();
+    fs::remove_file(t.file(MODEL)).unwrap();
+    assert!(t.discover().is_ok());
+    t.fails("missing_asset");
+    std::os::unix::fs::symlink(t.file(TRACK), t.file(MODEL)).unwrap();
+    t.fails("unsafe_path");
+    let t = Tree::new();
+    let c = t.discover().unwrap();
+    t.put("new", t.read(MODEL));
+    fs::rename(t.file("new"), t.file(MODEL)).unwrap();
+    assert_eq!(c.validate().unwrap_err().code, "stale_revision");
+    for (path, mib) in [(TRACK, 1), (ROUTE, 16), (MODEL, 256)] {
+        let t = Tree::new();
+        fs::File::create(t.file(path))
+            .unwrap()
+            .set_len(mib * 1024 * 1024 + 1)
+            .unwrap();
+        t.fails("limit")
+    }
+}
+#[test]
+fn dependencies_are_gated() {
+    let dep = |id: &str| json!({"id":id,"version":"1.0.0","sha256":DIGEST});
+    for (deps, code) in [
+        (vec![dep("example.ring")], "unsupported_feature"),
+        (vec![dep("example.leaf"); 2], "duplicate_id"),
+        (
+            (0..17).map(|i| dep(&format!("example.p{i}"))).collect(),
+            "limit",
+        ),
+        (vec![dep("example.leaf")], "unsupported_feature"),
+        (vec![], "invalid_document"),
+    ] {
+        let t = Tree::new();
+        t.edit(PACKAGE, |v| v["dependencies"] = json!(deps));
+        fs::create_dir_all(t.file("deps/example.leaf/meta")).unwrap();
+        t.put("deps/example.leaf/meta/package.json", t.read(PACKAGE));
+        t.edit("deps/example.leaf/meta/package.json", |v| {
+            v["id"] = json!("example.leaf");
+            v["dependencies"] = json!([dep("example.nested")])
+        });
+        t.fails(code)
+    }
+}
+
+fn mutate_model(t: &Tree, f: impl FnOnce(&mut Value, &mut [u8])) {
+    let raw = t.read(MODEL);
+    let n = u32::from_le_bytes(raw[12..16].try_into().unwrap()) as usize;
+    let mut doc: Value = serde_json::from_slice(&raw[20..20 + n]).unwrap();
+    let mut tail = raw[20 + n..].to_vec();
+    f(&mut doc, &mut tail[8..]);
+    let mut text = serde_json::to_vec(&doc).unwrap();
+    text.resize(text.len().next_multiple_of(4), b' ');
+    let mut b = raw[..20].to_vec();
+    b[12..16].copy_from_slice(&(text.len() as u32).to_le_bytes());
+    b.extend(text);
+    b.extend(tail);
+    let len = b.len() as u32;
+    b[8..12].copy_from_slice(&len.to_le_bytes());
+    t.put(MODEL, b)
+}
+#[test]
+fn glb_envelope_and_data() {
+    for i in [0, 4, 8, 12, 16, 20, usize::MAX] {
+        let t = Tree::new();
+        let mut b = t.read(MODEL);
+        if i == usize::MAX {
+            b.truncate(11)
+        } else {
+            b[i] ^= 1
+        }
+        t.put(MODEL, b);
+        t.fails("invalid_glb");
+    }
+    for i in 0..9 {
+        let t = Tree::new();
+        mutate_model(&t, |v, bin| {
+            let offset = v["bufferViews"][1]["byteOffset"].as_u64().unwrap() as usize;
+            match i {
+                0 => v["accessors"][0]["count"] = json!(3_000_000),
+                1 => v["images"] = json!([{"uri":"https://example.invalid/image.png"}]),
+                2 => v["accessors"][0]["byteOffset"] = json!(1),
+                3 => bin[offset..offset + 2].copy_from_slice(&u16::MAX.to_le_bytes()),
+                4 => bin[offset..offset + 6].fill(0),
+                5 => v["buffers"][0]["uri"] = json!("external.bin"),
+                6 => v["asset"]["version"] = json!("1.0"),
+                7 => v["accessors"][0]["min"][0] = json!(7),
+                _ => v["nodes"][0]["children"] = json!([0]),
+            }
+        });
+        t.fails(if i == 0 { "limit" } else { "invalid_glb" })
+    }
+}
+fn image(width: u32) -> Vec<u8> {
+    let mut b = vec![];
+    let mut enc = png::Encoder::new(&mut b, width, 1);
+    enc.set_color(png::ColorType::Rgb);
+    enc.write_header()
+        .unwrap()
+        .write_image_data(&vec![0; 3 * width as usize])
+        .unwrap();
+    b
+}
+#[test]
+fn media() {
+    let t = Tree::new();
+    t.edit(TRACK, |v| v["preview"] = json!("preview.png"));
+    let path = "tracks/ring/preview.png";
+    t.put(path, image(1));
+    assert_eq!(t.validate().unwrap().files.len(), 12);
+    t.put(path, image(1025));
+    t.fails("limit");
+    let mut b = image(1);
+    *b.last_mut().unwrap() ^= 1;
+    t.put(path, b);
+    t.fails("invalid_media");
+    t.put(path, image(1));
+    t.edit(KART, |v| v["engineSound"] = json!("clip.wav"));
+    let mut wav=b"RIFF\x26\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x44\xac\0\0\x88\x58\x01\0\x02\0\x10\0data\x02\0\0\0\0\0".to_vec();
+    t.put("karts/box/clip.wav", &wav);
+    assert_eq!(t.validate().unwrap().files.len(), 13);
+    wav[20] = 3;
+    t.put("karts/box/clip.wav", wav);
+    t.fails("invalid_media")
+}
+
+#[test]
+fn marker_and_resource_limits() {
+    let empty = tempfile::tempdir().unwrap();
+    assert_eq!(
+        LooseSource::open(empty.path().join("absent"))
+            .err()
+            .unwrap()
+            .code,
+        "not_found"
+    );
+    assert_eq!(
+        LooseSource::open(empty.path()).err().unwrap().code,
+        "invalid_document"
+    );
+    let t = Tree::new();
+    for i in 0..4 {
+        fs::File::create(t.file(&format!("extra{i}.json")))
+            .unwrap()
+            .set_len(16 << 20)
+            .unwrap();
+    }
+    t.fails("limit");
+    let t = Tree::new();
+    for i in 0..16 {
+        fs::File::create(t.file(&format!("extra{i}.glb")))
+            .unwrap()
+            .set_len(256 << 20)
+            .unwrap();
+    }
+    t.fails("limit");
+}
+
+#[test]
+fn nested_names_and_qualified_order() {
+    let t = Tree::new();
+    fs::create_dir_all(t.file("characters/alpha/models")).unwrap();
+    t.put("characters/alpha/models/body.glb", t.read(MODEL));
+    t.put("characters/alpha/character.json", t.read(RIDER));
+    t.edit("characters/alpha/character.json", |v| {
+        v["id"] = json!("alpha");
+        v["model"] = json!("models/body.glb");
+    });
+    t.edit(PACKAGE, |v| v["characters"] = json!(["pilot", "alpha"]));
+    let c = t.discover().unwrap();
+    assert_eq!(
+        c.catalog().select(None, None, None).unwrap().character.id,
+        "alpha"
+    );
+    let items = c.catalog().list(Kind::Character, "en");
+    assert_eq!(
+        items.iter().map(|e| e.id).collect::<Vec<_>>(),
+        ["example.ring/alpha", "example.ring/pilot"]
+    );
+    let report = c.validate().unwrap();
+    assert_eq!(report.files.len(), 13);
+    assert_eq!(
+        report.files[MODEL],
+        report.files["characters/alpha/models/body.glb"]
+    );
+    t.edit(
+        PACKAGE,
+        |v| v["dependencies"] = json!([{"id":"example.extra","version":"1.0.0","sha256":DIGEST}]),
+    );
+    fs::create_dir_all(t.file("deps/example.extra/meta")).unwrap();
+    t.put("deps/example.extra/meta/package.json", t.read(PACKAGE));
+    t.edit("deps/example.extra/meta/package.json", |v| {
+        v["id"] = json!("example.extra");
+        v["dependencies"] = json!([]);
+    });
+    t.fails("unsupported_feature");
+}
