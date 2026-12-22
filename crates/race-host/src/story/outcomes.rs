@@ -333,7 +333,10 @@ fn story_p3563_outcomes() -> Result<(), String> {
         }
         eprintln!("PASS {id} {kind} {reason}");
         session.try_end()?;
-        pack = race.pack;
+        let crate::RaceSource::Legacy(l) = race.source else {
+            unreachable!()
+        };
+        pack = l.pack;
     }
     Ok(())
 }
@@ -418,7 +421,10 @@ fn story_p3563_missing_track_rules_on_fixture() -> Result<(), String> {
             m.track
         );
         session.try_end()?;
-        pack = race.pack;
+        let crate::RaceSource::Legacy(l) = race.source else {
+            unreachable!()
+        };
+        pack = l.pack;
     }
     Ok(())
 }

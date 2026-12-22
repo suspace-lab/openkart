@@ -27,8 +27,22 @@ impl crate::PreparedRace {
     ) -> Result<Header, String> {
         use sha2::{Digest, Sha256};
         let race = &self.0;
-        let assets = race.visuals.as_ref().ok_or("Missing race assets")?;
-        let parameters = race
+        if let Some(c) = race.content() {
+            return Ok(Header {
+                format: 1,
+                build,
+                simulation: concat!(env!("CARGO_PKG_VERSION"), "+content-v1").into(),
+                resources: c.identity.resources,
+                rules: c.identity.rules,
+                tick_ms: crate::TICK_MS,
+                seeds: vec![],
+                policy,
+                roster,
+            });
+        }
+        let legacy = race.legacy()?;
+        let assets = legacy.visuals.as_ref().ok_or("Missing race assets")?;
+        let parameters = legacy
             .preparation
             .as_ref()
             .and_then(|cache| cache.driving_parameters())
@@ -37,7 +51,7 @@ impl crate::PreparedRace {
         for asset in [&assets.track, &assets.kart, &assets.character] {
             resources.update(&asset.hash);
         }
-        let rules = serde_json::to_vec(&(&race.competition, &race.ids, parameters))
+        let rules = serde_json::to_vec(&(&legacy.competition, &race.ids, parameters))
             .map_err(|error| error.to_string())?;
         Ok(Header {
             format: 1,

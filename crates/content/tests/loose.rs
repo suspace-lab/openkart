@@ -496,3 +496,79 @@ fn nested_names_and_qualified_order() {
     });
     t.fails("unsupported_feature");
 }
+
+#[test]
+fn compiled_course_and_vehicle_oracle() {
+    let t = Tree::new();
+    let inputs = t
+        .discover()
+        .unwrap()
+        .prepare(None, None, None, None)
+        .unwrap();
+    let c = &inputs.course;
+    assert_eq!(c.triangles.len(), 48);
+    assert_eq!(c.sections.len(), 8);
+    assert_eq!(c.frames.len(), 24);
+    assert_eq!(c.edges[..4], [[1., 1.], [7., 0.], [2., 2.], [0., 1.]]);
+    assert_eq!(
+        c.gates[0],
+        [
+            0., -1., -48., 0., -1., -72., 0., 4., -48., 0., -1., -72., 0., 4., -72., 0., 4., -48.,
+            1., 0., 0., 1.
+        ]
+    );
+    assert_eq!(c.basis, [0., 0., -1., 1., 0., 0., 0., 1., 0.]);
+    for (i, s) in c.sections.iter().enumerate() {
+        assert_eq!(
+            *s,
+            [
+                54.1421356201171875,
+                (3 * i) as f64,
+                3.,
+                (2 * i) as f64,
+                1.,
+                (2 * i + 1) as f64,
+                1.,
+                0.
+            ]
+        );
+    }
+    let vehicle = &inputs.vehicle;
+    let oracle = DOC
+        .split("### Vehicle vector")
+        .nth(1)
+        .unwrap()
+        .split("```python\n")
+        .nth(1)
+        .unwrap()
+        .split("\n```")
+        .next()
+        .unwrap();
+    let out=Command::new("python3").args(["-c",&format!("{oracle}\nimport struct,sys\nsys.stdout.buffer.write(struct.pack('<591d',*(v+flags+packet)))")]).output().unwrap();
+    assert!(out.status.success());
+    let bytes = vehicle
+        .values
+        .iter()
+        .chain(&vehicle.flags)
+        .chain(&vehicle.packet)
+        .flat_map(|x| x.to_le_bytes())
+        .collect::<Vec<_>>();
+    assert_eq!(bytes, out.stdout);
+    assert_eq!(c.grid(vehicle, &[0, 1, 2, 3, 4, 5, 6, 7]).unwrap(), c.slots);
+    assert!(c.grid(vehicle, &[0, 0]).is_err());
+    assert!(c.grid(vehicle, &[8]).is_err());
+    t.edit(ROUTE, |v| v["spawns"][1] = json!([-4, 0, -57.1]));
+    let close = t
+        .discover()
+        .unwrap()
+        .prepare(None, None, None, None)
+        .unwrap();
+    assert!(close.course.grid(vehicle, &[0, 1]).is_err());
+    t.edit(ROUTE, |v| v["spawns"][0] = json!([-4, 0, -48.5]));
+    let margin = t
+        .discover()
+        .unwrap()
+        .prepare(None, None, None, None)
+        .unwrap();
+    assert!(margin.course.grid(vehicle, &[0]).is_err());
+}

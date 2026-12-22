@@ -26,6 +26,7 @@ perf-timing = ["openkart-race-engine/perf-timing"]
 capture-placement = ["desktop", "openkart-race-engine/diagnostics"]
 
 [dependencies]
+openkart-content = { path = "../content" }
 openkart-race-core = { path = "../race-core" }
 openkart-rules = { path = "../rules" }
 arboard = { optional = true, version = "3", default-features = false }
@@ -53,6 +54,7 @@ fs2 = "0.4.3"
 tempfile = "3"
 
 [dev-dependencies]
+openkart-content-tools = { path = "../content-tools" }
 bevy_ecs = { workspace = true }
 openkart-race-engine = { path = "../race-engine", features = ["test-fixtures"] }
 openkart-simulation = { path = "../simulation", features = ["test-fixtures"] }

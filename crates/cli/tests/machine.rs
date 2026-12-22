@@ -961,3 +961,117 @@ fn viewer_commands_are_discoverable_and_reject_driving() {
     assert_eq!(err["code"], "already_exists");
     assert_eq!(fs::read(path).unwrap(), b"original");
 }
+
+#[cfg(unix)]
+#[test]
+fn content_player_uses_only_the_explicit_source() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let src = root.join("example");
+    let script = include_str!("../../../docs/content-v1/example.md")
+        .split("<<'PY'\n")
+        .nth(1)
+        .unwrap()
+        .split("\nPY\n")
+        .next()
+        .unwrap();
+    assert!(Command::new("python3")
+        .args(["-c", script])
+        .arg(&src)
+        .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
+        .output()
+        .unwrap()
+        .status
+        .success());
+    fs::write(root.join("broken.yaml"), "[").unwrap();
+    let player = |args: &[&str], code| {
+        let out = Command::new(env!("CARGO_BIN_EXE_openkart"))
+            .current_dir(root)
+            .env("OPENKART_CONFIG", root.join("broken.yaml"))
+            .env("OPENKART_GHOST_DIR", root.join("records"))
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(code), "{args:?}: {out:?}");
+        let (data, empty) = if code == 0 {
+            (out.stdout, out.stderr)
+        } else {
+            (out.stderr, out.stdout)
+        };
+        assert!(empty.is_empty());
+        String::from_utf8(data).unwrap()
+    };
+    assert_eq!(
+        player(&["list", "tracks", "--content", "example", "--json"], 0),
+        "[{\"id\":\"example.ring/ring\",\"name\":\"Ring\"}]\n"
+    );
+    assert_eq!(player(&["check","--content","example","--track","ring"],0),"track=example.ring/ring kart=example.ring/box character=example.ring/pilot laps=1 records=off\n");
+    let summary = player(
+        &[
+            "run",
+            "--content",
+            "example",
+            "--headless",
+            "--track",
+            "example.ring/ring",
+            "--kart",
+            "box",
+            "--character",
+            "pilot",
+        ],
+        0,
+    );
+    assert_eq!(
+        summary,
+        player(&["--content", "example", "--headless", "--ticks", "300"], 0)
+    );
+    let v: Value = serde_json::from_str(&summary).unwrap();
+    assert_eq!(v["track"], "example.ring/ring");
+    assert_eq!(v["era"], "modern");
+    assert_eq!(v["ticks"], 300);
+    assert_eq!(v["new_record"], false);
+    assert!(v["best_ms"].is_null());
+    assert!(player(
+        &[
+            "run",
+            "--client",
+            "missing",
+            "--content",
+            "missing",
+            "--headless"
+        ],
+        2
+    )
+    .contains("--client"));
+    for kind in ["track", "kart", "character"] {
+        let e = player(
+            &[
+                "check",
+                "--content",
+                "example",
+                &format!("--{kind}"),
+                "unknown",
+            ],
+            1,
+        );
+        assert!(e.contains("missing_asset") && e.contains(kind), "{e}");
+    }
+    for flags in [
+        vec![],
+        vec!["--headless", "--records", "local"],
+        vec!["--headless", "--ghost", "best"],
+        vec!["--headless", "--profile", "bad"],
+        vec!["--headless", "--legacy-stock", "missing"],
+    ] {
+        let mut args = vec!["run", "--content", "missing"];
+        args.extend(flags);
+        assert!(player(&args, 1).contains("unsupported_feature"));
+    }
+    let path = src.join("meta/package.json");
+    let mut doc: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    doc["dependencies"] = json!([{"id":"example.other","version":"1.0.0","sha256":"0".repeat(64)}]);
+    fs::write(path, serde_json::to_vec(&doc).unwrap()).unwrap();
+    assert!(player(&["run", "--content", "example", "--headless"], 1)
+        .contains("Dependencies require C4"));
+    assert!(!root.join("records").exists());
+}

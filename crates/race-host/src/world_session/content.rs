@@ -1,0 +1,522 @@
+use super::{
+    m1_world::{roster, POLICY, RACE},
+    *,
+};
+use crate::{
+    session::{Action, Observation},
+    InputEdge, TICK_MS,
+};
+use openkart_content::storage::hex;
+use openkart_content_tools::pack;
+use sha2::{Digest, Sha256};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+fn fixture() -> (tempfile::TempDir, PathBuf) {
+    let tmp = tempfile::tempdir().unwrap();
+    let src = tmp.path().join("loose");
+    let script = include_str!("../../../../docs/content-v1/example.md")
+        .split("<<'PY'\n")
+        .nth(1)
+        .unwrap()
+        .split("\nPY\n")
+        .next()
+        .unwrap();
+    assert!(Command::new("python3")
+        .args(["-c", script])
+        .arg(&src)
+        .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
+        .output()
+        .unwrap()
+        .status
+        .success());
+    (tmp, src)
+}
+fn load(p: &Path) -> PreparedRace {
+    PreparedRace::load_content(p, "ring", "box", "pilot", None).unwrap()
+}
+
+#[test]
+fn content_vectors() {
+    let (_tmp, src) = fixture();
+    let prepared = load(&src);
+    let id = prepared.0.content().unwrap().identity;
+    for (key, actual, expected) in [
+        (
+            "collision",
+            id.collision,
+            "b6ffe4675901a986aceec16be6c45643d5e5d56e6a8b834697fa17c31cb63fd4",
+        ),
+        (
+            "checkpoints",
+            id.checkpoints,
+            "33e9816ce747cd662d309df211c98e1a440911e76ed0631c2ab8993352846dc2",
+        ),
+        (
+            "vehicle",
+            id.vehicle,
+            "945c2333f080563f8f50e23c842847692b8d1ffe94976f44d1b15a9f885c58ee",
+        ),
+        (
+            "rules",
+            id.rules,
+            "5362badae81a8c468c31885b6424976aa762735fc3b065c5cd9fe685d6e45676",
+        ),
+        (
+            "resources",
+            id.resources,
+            "384bff99be395fa3c7b49347549719d52070db1027631bb5da65537b77df3eb4",
+        ),
+        (
+            "room",
+            id.room_rules,
+            "b860f2742a5781c0605a44a402e272fb890529f061128d9766855b7cec6ed953",
+        ),
+    ] {
+        assert_eq!(hex(&actual), expected, "{key}");
+    }
+}
+
+#[test]
+fn content_full_race() -> Result<(), String> {
+    // A new process replays only the recorded edges, without running the pilot.
+    if let Some(root) = std::env::var_os("OPENKART_C1_TRACE_ROOT") {
+        let root = PathBuf::from(root);
+        let data = fs::read(root.join("inputs")).unwrap();
+        let mut replay = load(&root.join("packed")).session()?;
+        let mut trace = Sha256::new();
+        let mut bytes = data.as_slice();
+        let mut tick = 0;
+        while let Some((&count, remaining)) = bytes.split_first() {
+            let (row, rest) = remaining.split_at(5 * count as usize);
+            let edges = row
+                .chunks_exact(5)
+                .map(|e| InputEdge {
+                    action: u32::from_le_bytes(e[..4].try_into().unwrap()),
+                    down: e[4] != 0,
+                })
+                .collect::<Vec<_>>();
+            let f = replay.advance(f64::from(tick * TICK_MS), &edges)?;
+            trace.update(format!("{f:?}"));
+            tick += 1;
+            bytes = rest;
+        }
+        assert!(replay.last.results_complete);
+        assert_eq!(
+            fs::read(root.join("expected")).unwrap(),
+            trace.finalize().to_vec()
+        );
+        return Ok(());
+    }
+    let (tmp, src) = fixture();
+    let out = tmp.path().join("packed");
+    assert_eq!(pack(&src, &out).unwrap().files.len(), 11);
+    let mut loose = load(&src);
+    let mut packed = load(&out);
+    let mut pilot = loose.rollout()?;
+    let mut a = loose.session()?;
+    let mut b = packed.session()?;
+    let mut ga = loose.world_session(roster(1), POLICY, Some("test".into()))?;
+    let mut gb = packed.world_session(roster(1), POLICY, Some("test".into()))?;
+    assert_eq!(ga.log().unwrap().0, gb.log().unwrap().0);
+    assert!(ga.log().unwrap().0.simulation.ends_with("+content-v1"));
+    let mut held = Action::default();
+    let mut edges = [InputEdge::default(); 8];
+    let mut gates = vec![];
+    let mut recorded = vec![];
+    let mut trace = Sha256::new();
+    for tick in 0..12000 {
+        let obs = Observation::read(&mut pilot)?;
+        let x = obs.ahead[1]
+            .or(obs.ahead[0])
+            .or(obs.ahead[2])
+            .unwrap_or_default()[0];
+        let next = Action {
+            forward: tick > 0,
+            left: x > 2.,
+            right: x < -2.,
+            ..Default::default()
+        };
+        let input = next.edges(held, &mut edges);
+        recorded.push(input.len() as u8);
+        for e in input {
+            recorded.extend(e.action.to_le_bytes());
+            recorded.push(e.down.into());
+        }
+        let time = f64::from(tick * TICK_MS);
+        let f = a.advance(time, input)?;
+        let g = b.advance(time, input)?;
+        let r = pilot.advance(time, input)?;
+        assert_eq!(
+            f.position.map(f64::to_bits),
+            r.position.map(f64::to_bits),
+            "tick {tick}"
+        );
+        assert_eq!(
+            f.velocity.map(f64::to_bits),
+            r.velocity.map(f64::to_bits),
+            "tick {tick}"
+        );
+        assert_eq!((f.phase, f.section, f.lap), (r.phase, r.section, r.lap));
+        let encoded = format!("{f:?}");
+        assert_eq!(encoded, format!("{g:?}"), "tick {tick}");
+        trace.update(encoded);
+        if !ga.all_finished() {
+            let batch = [StepInput::from_edges(
+                RACE,
+                ParticipantId(1),
+                tick.into(),
+                tick.into(),
+                next,
+                input,
+            )?];
+            let frame = ga.advance(&batch)?[0];
+            assert_eq!(frame, gb.advance(&batch)?[0], "tick {tick}");
+            assert_eq!(*r, frame, "grid tick {tick}");
+            assert_eq!(ga.gate_events(), gb.gate_events());
+            gates.extend(ga.gate_events().iter().map(|e| e.pass.gate));
+        }
+        if f.finished && f.results_complete {
+            assert_eq!(gates, [0, 1, 2, 3, 4, 5, 6, 7, 0]);
+            assert_eq!(ga.finishers(), gb.finishers());
+            assert_eq!(ga.finishers()[0].rank, Some(1));
+            assert_eq!(Some(f.results.unwrap().finish_ms), r.finish_ms);
+            let digest = trace.finalize();
+            eprintln!(
+                "tick={tick} finish={:?} trace={:x} edges={:x}",
+                f.results,
+                digest,
+                Sha256::digest(&recorded)
+            );
+            fs::write(tmp.path().join("inputs"), recorded).unwrap();
+            fs::write(tmp.path().join("expected"), digest).unwrap();
+            let child = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "world_session::content::content_full_race",
+                    "--nocapture",
+                ])
+                .env("OPENKART_C1_TRACE_ROOT", tmp.path())
+                .output()
+                .unwrap();
+            assert!(
+                child.status.success()
+                    && String::from_utf8_lossy(&child.stdout).contains("1 passed"),
+                "{child:?}"
+            );
+            return Ok(());
+        }
+        held = next;
+    }
+    Err(format!("Pilot failed {:?}", pilot.last()))
+}
+
+const LIMITS: authority::Limits = authority::Limits {
+    loading_steps: 10,
+    grace_steps: 10,
+    first_finish_steps: Some(12000),
+    finish_steps: 500,
+};
+
+#[test]
+fn content_two_driver_settlement() -> Result<(), String> {
+    let (tmp, src) = fixture();
+    let out = tmp.path().join("packed");
+    pack(&src, &out).unwrap();
+    let mut a = load(&src).authority(roster(2), POLICY, LIMITS)?;
+    let mut b = load(&out).authority(roster(2), POLICY, LIMITS)?;
+    let manifest = a.manifest().clone();
+    assert_eq!(&manifest, b.manifest());
+    for race in [&mut a, &mut b] {
+        race.begin_loading(0)?;
+        for id in [1, 2] {
+            race.loaded(0, RACE, ParticipantId(id), &manifest)?;
+        }
+    }
+    let mut held = [Action::default(); 2];
+    for tick in 0..12000u64 {
+        let mut batch = vec![];
+        for (index, prev) in held.iter_mut().enumerate() {
+            let id = ParticipantId(index as u64 + 1);
+            let x = if tick == 0 {
+                0.
+            } else {
+                let obs = a.observe(id)?;
+                obs.ahead[1]
+                    .or(obs.ahead[0])
+                    .or(obs.ahead[2])
+                    .unwrap_or_default()[0]
+            };
+            let next = Action {
+                forward: tick > 0,
+                left: x > 2.,
+                right: x < -2.,
+                ..Default::default()
+            };
+            let mut edges = [InputEdge::default(); 8];
+            batch.push(StepInput::from_edges(
+                RACE,
+                id,
+                tick,
+                tick,
+                next,
+                next.edges(*prev, &mut edges),
+            )?);
+            *prev = next;
+        }
+        a.advance(RACE, tick + 1, &batch)?;
+        b.advance(RACE, tick + 1, &batch)?;
+        assert_eq!(a.frames(), b.frames(), "tick {tick}");
+        assert_eq!(a.events(), b.events());
+        if tick == 0 {
+            assert_eq!(a.frames()[0].position, [-4., 0., -57.]);
+            assert_eq!(a.frames()[1].position, [-4., 0., -63.]);
+        }
+        if let Some(result) = a.pending() {
+            assert_eq!(Some(&result), b.pending().as_ref());
+            assert!(result.dnf.is_empty());
+            assert_eq!(result.finishers.len(), 2);
+            let mut store = authority::MemoryResults::default();
+            eprintln!("pair {:?}", result.finishers);
+            for race in [&mut a, &mut b] {
+                race.acknowledge(store.commit(race.pending().unwrap())?)?;
+                assert_eq!(race.phase(), authority::Phase::Settled);
+            }
+            return Ok(());
+        }
+    }
+    Err("Missing grid settlement".into())
+}
+
+fn replace(path: &Path, from: &[u8], to: &[u8]) {
+    let mut bytes = fs::read(path).unwrap();
+    let at = bytes.windows(from.len()).position(|w| w == from).unwrap();
+    bytes.splice(at..at + from.len(), to.iter().copied());
+    fs::write(path, bytes).unwrap();
+}
+
+#[test]
+fn content_agreement_and_lazy_media() -> Result<(), String> {
+    let (tmp, src) = fixture();
+    let mut original = load(&src);
+    let base = original
+        .authority(roster(1), POLICY, LIMITS)?
+        .manifest()
+        .clone();
+    let journal = original.input_header(roster(1), POLICY, "test".into())?;
+    let mut recorded = original.session()?;
+    recorded.bind_inputs(journal.clone(), true)?;
+    recorded.advance(0., &[])?;
+    let log = recorded.take_input_log().unwrap();
+    let mut pair = original.authority(roster(2), POLICY, LIMITS)?;
+    let no_contact = pair.manifest().clone();
+    pair.enable_car_contact()?;
+    assert!(pair
+        .manifest()
+        .simulation
+        .ends_with("+content-v1+car-contact-v2"));
+    assert!(pair.manifest().validate(&no_contact).is_err());
+    assert!(pair.enable_items(42, vec![]).is_err());
+    let first = pack(&src, tmp.path().join("initial")).unwrap().report;
+    let track = src.join("tracks/ring");
+    replace(
+        &track.join("track.json"),
+        b"\"laps\": 1",
+        b"\"laps\": 1, \"music\":\"tone.wav\", \"preview\":\"preview.png\"",
+    );
+    let media = r#"
+import wave,sys,zlib,struct
+from pathlib import Path
+p=Path(sys.argv[1])
+with wave.open(str(p/'tone.wav'),'wb') as w:
+    w.setparams((1,2,44100,1,'NONE',''))
+    w.writeframes(bytes(2))
+def chunk(key,b):
+    return struct.pack('>I',len(b))+key+b+struct.pack('>I',zlib.crc32(key+b))
+(p/'preview.png').write_bytes(b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('>IIBBBBB',1,1,8,2,0,0,0))+chunk(b'IDAT',zlib.compress(bytes(4)))+chunk(b'IEND',b''))
+"#;
+    assert!(Command::new("python3")
+        .args(["-c", media])
+        .arg(&track)
+        .status()
+        .unwrap()
+        .success());
+    let rider = src.join("characters/pilot/model.glb");
+    replace(&rider, b"0.9,0.8", b"0.7,0.6");
+    replace(&track.join("scene.glb"), b"0.3,0.3", b"0.1,0.3");
+    let out = tmp.path().join("media");
+    let changed = pack(&src, &out).unwrap().report;
+    assert_ne!(first.package_sha256, changed.package_sha256);
+    assert_ne!(first.manifest_sha256, changed.manifest_sha256);
+    for path in [&src, &out] {
+        let mut race = load(path);
+        assert_eq!(race.authority(roster(1), POLICY, LIMITS)?.manifest(), &base);
+        assert_eq!(
+            race.input_header(roster(1), POLICY, "test".into())?,
+            journal
+        );
+    }
+    for (i, (path, from, to, field)) in [
+        (
+            track.join("collision.glb"),
+            [
+                (-48f32).to_le_bytes(),
+                3f32.to_le_bytes(),
+                (-72f32).to_le_bytes(),
+            ]
+            .concat(),
+            [
+                (-48f32).to_le_bytes(),
+                2f32.to_le_bytes(),
+                (-72f32).to_le_bytes(),
+            ]
+            .concat(),
+            "collision",
+        ),
+        (
+            track.join("route.json"),
+            b"[-4, 0, -57]".to_vec(),
+            b"[-5, 0, -57]".to_vec(),
+            "checkpoints",
+        ),
+        (
+            src.join("karts/box/physics.json"),
+            b"6000".to_vec(),
+            b"5900".to_vec(),
+            "vehicle",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let saved = fs::read(&path).unwrap();
+        replace(&path, &from, &to);
+        let out = tmp.path().join(i.to_string());
+        pack(&src, &out).unwrap();
+        for root in [&src, &out] {
+            let mut race = load(root);
+            let mut authority = race.authority(roster(1), POLICY, LIMITS)?;
+            let changed = race.input_header(roster(1), POLICY, "test".into())?;
+            assert!(log
+                .replay(&mut race.session()?, &changed)
+                .unwrap_err()
+                .contains("manifest mismatch"));
+            assert_ne!(
+                race.input_header(roster(1), POLICY, "test".into())?
+                    .resources,
+                journal.resources
+            );
+            authority.begin_loading(0)?;
+            assert!(authority
+                .loaded(0, RACE, ParticipantId(1), &base)
+                .unwrap_err()
+                .contains(field));
+            assert_eq!(authority.steps(), 0);
+        }
+        fs::write(path, saved).unwrap();
+    }
+    // A CPU race must never fetch presentation files or the stage-3 packlets.
+    for path in [
+        rider,
+        track.join("scene.glb"),
+        track.join("tone.wav"),
+        track.join("preview.png"),
+        src.join("karts/box/model.glb"),
+        src.join("karts/box/attachments.json"),
+    ] {
+        fs::remove_file(path).unwrap();
+    }
+    let manifest = fs::read(out.join("manifest.okrm")).unwrap();
+    for id in [4, 5] {
+        let start = 24 + 80 * id + 32;
+        let hash = manifest[start..start + 32].try_into().unwrap();
+        let p = out.join(openkart_content::storage::filename(hash));
+        assert!(p.exists());
+        fs::write(p, b"unreadable visual packlet").unwrap();
+    }
+    assert!(openkart_content_tools::verify(&out).is_err());
+    for root in [&src, &out] {
+        load(root).session()?.advance(0., &[])?;
+    }
+    fs::remove_dir_all(src).unwrap();
+    original.session()?.advance(0., &[])?;
+    Ok(())
+}
+
+#[test]
+fn content_physics_reaches_driver() -> Result<(), String> {
+    let (_tmp, src) = fixture();
+    let path = src.join("karts/box/physics.json");
+    let base = load(&src).0.content().unwrap().identity;
+    let mut doc: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    for (key, n) in [
+        ("boostMs", 3000),
+        ("boostSlots", 2),
+        ("brakeForceN", 2070),
+        ("reverseForceN", 1725),
+    ] {
+        doc[key] = n.into();
+    }
+    fs::write(&path, doc.to_string()).unwrap();
+    assert_eq!(load(&src).0.content().unwrap().identity, base);
+    for (key, word, value) in [
+        ("massKg", 256, 105.),
+        ("halfWidthM", 257, 0.75),
+        ("halfLengthM", 258, 1.5),
+        ("forwardForceN", 72, 5500.),
+        ("dragFactor", 73, 0.55),
+        ("maxSteerDeg", 282, 20.),
+        ("brakeForceN", 279, 2100.),
+        ("reverseForceN", 278, 1800.),
+        ("boostSlots", 308, 3.),
+        ("boostMs", 309, 1234.),
+    ] {
+        let mut changed = doc.clone();
+        changed[key] = value.into();
+        fs::write(&path, changed.to_string()).unwrap();
+        let mut prepared = load(&src);
+        assert_ne!(prepared.0.content().unwrap().identity.vehicle, base.vehicle);
+        let mut s = prepared.session()?;
+        let id = s.session;
+        let values = s
+            .engine
+            .simulation_read(id, 1, 0, 0, 0, 512)
+            .map_err(|e| e.to_string())?;
+        assert_eq!(values[word], value, "{key}");
+        if key == "boostMs" {
+            for tick in 0..230 {
+                let edge = InputEdge {
+                    action: crate::action::FORWARD,
+                    down: true,
+                };
+                s.advance(
+                    f64::from(tick * TICK_MS),
+                    if tick == 1 {
+                        std::slice::from_ref(&edge)
+                    } else {
+                        &[]
+                    },
+                )?;
+            }
+            assert!(s.last.wheel_contact && s.last.speed_kmh > 0.);
+            s.engine
+                .simulation_write(id, 1, 0, 0, 240, &[6.])
+                .map_err(|e| e.to_string())?;
+            s.advance(
+                f64::from(230 * TICK_MS),
+                &[InputEdge {
+                    action: crate::action::BOOST,
+                    down: true,
+                }],
+            )?;
+            assert_eq!(
+                s.engine.simulation_read(id, 1, 0, 0, 413, 1).unwrap(),
+                [value]
+            );
+        }
+    }
+    Ok(())
+}

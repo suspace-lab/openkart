@@ -376,7 +376,10 @@ impl Observer {
             speed: race.speed.as_str(),
             mode: race.mode.as_str(),
             laps: race.laps,
-            records_policy: if matches!(race.pack.records, crate::Records::Disabled) {
+            records_policy: if race
+                .legacy()
+                .map_or(true, |l| matches!(l.pack.records, crate::Records::Disabled))
+            {
                 "off"
             } else {
                 "local"

@@ -745,7 +745,7 @@ fn route_step_with(w: &mut World, id: usize, mut accepted: impl FnMut(u32, f64, 
                 let next = w.geometry.edge(edge).destination();
                 let gate = w.geometry.edge(edge).gate();
                 // One displacement consumes each gate once, in either direction.
-                // The maze bit still disables lookahead; license arenas are not special.
+                // Maze (2) and strict content gates (4) both disable forward lookahead.
                 if j.visited[gate] {
                     continue;
                 }
@@ -753,7 +753,7 @@ fn route_step_with(w: &mut World, id: usize, mut accepted: impl FnMut(u32, f64, 
                     .filter(|(direction, _)| (*direction < 0) == reverse)
                     .map(|(_, fraction)| fraction);
                 let mut hit = direct.is_some();
-                if !hit && !reverse && (w.io[route_io::RULE_FLAGS] as u32 & 2) == 0 {
+                if !hit && !reverse && (w.io[route_io::RULE_FLAGS] as u32 & (2 | 4)) == 0 {
                     let n = w.geometry.section(next);
                     for other in n.encoded_outgoing() {
                         let other = w.geometry.edge(other).gate();
@@ -2052,7 +2052,7 @@ fn lookahead_detects_cycles_and_resets_after_progress() {
     assert_eq!(world.io[route_io::SAMPLED_SECTION], 64.);
 }
 
-#[cfg(all(test, feature = "app-world"))]
+#[cfg(test)]
 mod m1_gate {
     use super::*;
     fn course() -> World {
@@ -2095,6 +2095,19 @@ mod m1_gate {
             [(0, 0.25, 1, false), (1, 0.75, 2, true)]
         );
         assert_eq!(w.actors.read(0).section(), 2);
+        assert!(step(&mut w, 8., 0.).is_empty());
+        assert_eq!(w.actors.read(0).section(), 0);
+    }
+    #[test]
+    fn content_gate_requires_direct_crossings() {
+        let mut w = course();
+        w.io[route_io::RULE_FLAGS] = 4.;
+        assert!(step(&mut w, 4., 8.).is_empty());
+        assert_eq!(w.actors.read(0).section(), 0);
+        assert_eq!(
+            step(&mut w, 0., 8.),
+            [(0, 0.25, 1, false), (1, 0.75, 2, true)]
+        );
         assert!(step(&mut w, 8., 0.).is_empty());
         assert_eq!(w.actors.read(0).section(), 0);
     }

@@ -229,7 +229,14 @@ fn m4a_zone_fixture_on_moving_road() -> Result<(), String> {
         .err()
         .unwrap()
         .contains("personal map effect"));
-    let rows = factory.0.preparation.as_mut().unwrap().map_fixture();
+    let rows = factory
+        .0
+        .legacy_mut()
+        .unwrap()
+        .preparation
+        .as_mut()
+        .unwrap()
+        .map_fixture();
     assert_eq!(rows.len(), 3);
     assert!(rows.iter().all(|r| r["kind"] == "banana"));
     for n in [2, 8] {
@@ -239,7 +246,14 @@ fn m4a_zone_fixture_on_moving_road() -> Result<(), String> {
             probe.advance(&script(tick, n))?;
         }
         let [x, y, z] = probe.grid.frames()[n as usize - 1].position;
-        let rows = prepared.0.preparation.as_mut().unwrap().map_fixture();
+        let rows = prepared
+            .0
+            .legacy_mut()
+            .unwrap()
+            .preparation
+            .as_mut()
+            .unwrap()
+            .map_fixture();
         assert!(rows.is_empty());
         rows.push(serde_json::json!({
             "kind":"forceZone",

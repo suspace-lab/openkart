@@ -58,6 +58,7 @@ fn assembled_at(
         selection,
     )?;
     let identity = race
+        .legacy()?
         .competition
         .record_metadata()
         .unwrap()
@@ -73,12 +74,12 @@ fn assembled_at(
             .era,
         speed.driving_era(era)
     );
-    let client = &mut race.pack.take_client()?;
+    let client = &mut race.legacy_mut()?.pack.take_client()?;
     let mut host = HeadlessRaceHost::new();
     let boot = race.bootstrap(
         &mut host,
         client,
-        race.visuals.as_ref().unwrap(),
+        race.legacy()?.visuals.as_ref().unwrap(),
         0,
         true,
         None,
@@ -87,7 +88,7 @@ fn assembled_at(
     let words = host
         .simulation_read(boot.session, 1, 0, 0, 0, 512)
         .map_err(|e| e.to_string())?;
-    Ok((identity, boot, words, race.competition.path()?))
+    Ok((identity, boot, words, race.legacy()?.competition.path()?))
 }
 
 #[test]

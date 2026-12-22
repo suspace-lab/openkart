@@ -754,7 +754,14 @@ fn shared_grid_equipment_uses_the_selected_rider_for_every_slot() -> Result<(), 
         finish_steps: 250,
     };
     let mut dressed = prepared.authority(roster(3), POLICY, limits)?;
-    let decorations = &mut prepared.0.visuals.as_mut().unwrap().decorations;
+    let decorations = &mut prepared
+        .0
+        .legacy_mut()
+        .unwrap()
+        .visuals
+        .as_mut()
+        .unwrap()
+        .decorations;
     assert!(!decorations.is_empty());
     decorations.clear();
     let mut no_models = prepared.authority(roster(3), POLICY, limits)?;
@@ -792,7 +799,7 @@ fn item_parameters_drive_story_and_grid_boosts() -> Result<(), String> {
     for (item, duration) in [(Item::Booster, 640), (Item::AnimalBooster, 960)] {
         let mut native = prepared.session()?;
         let mut grid = prepared.world_session(roster(1), POLICY, None)?;
-        let source = &mut grid.item_source;
+        let source = grid.item_source.as_mut().unwrap();
         assert_eq!(native.item_parameters?, source.parameters?);
         let mut client = crate::assets::Client::open_with_region(&source.path, source.region)?;
         let story = RaceItems::field_for_kart(

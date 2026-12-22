@@ -2,7 +2,7 @@
 
 [English](README.md) | **简体中文** · [路线图](../roadmap.zh-CN.md#开放内容格式-v1)
 
-**C0 校验库建设中。** 示例生成器和 `openkart-content` 目录校验库可在 Unix 上运行。内容命令、分包存储和比赛接入仍待实现。已发布接口见[兼容性说明](../public-api.zh-CN.md)。
+**Unix 预览版。** 散装目录和 OKRM/OKPK 发布包已支持资源列表、玩法检查和无头计时赛。打包与校验使用独立工具 `openkart-content-tools`。桌面画面、跨包依赖和联机房间尚未开放。可用参数见 [CLI 手册](../cli-reference.md#static-content-v1)。
 
 ## 实现入口
 
@@ -25,6 +25,15 @@
 4. 发布包保留原始逻辑文件字节。分别校验[包内文件](package.md#package-digest)、[分包字节](storage.md#read-and-verify)和[比赛数据](runtime.md#race-identity)。公开格式不保存 Rust 对象布局、GPU 句柄或模拟缓冲区。
 5. 联机和回放分别核对碰撞、检查门、车辆及规则。单独更换贴图、角色外观或音乐不改变比赛摘要。改变墙体、发车位或驾驶参数后必须重新校验，失败时禁止进入第一步。
 
-## 第一批提交
+## 运行示例
 
-从 [C0](tests.md#c0-source-tree-and-validation) 开始。在仓库根目录运行[示例生成器](example.md#generate-the-loose-tree)，读取 7 份源 JSON，在构造键值表前拒绝重复字段，校验 4 份 GLB，并核对 11 个文件的总摘要。先添加错误样例，再接入 CLI 命令发现。[C1](tests.md#c1-static-race) 通过后再开放自制内容比赛入口。
+按[示例生成器](example.md#generate-the-loose-tree)生成 11 个文件，在仓库根目录执行以下命令。发布目录须为新目录。
+
+```sh
+openkart check --content target/content-example --track ring
+openkart-content-tools pack target/content-example --output target/content-release
+openkart run --content target/content-release --headless --ticks 300
+cargo test --locked -p openkart-race-host --lib -- content_full_race
+```
+
+CLI 使用固定油门。最后一条测试会自动转向跑完整圈，对比两种来源的逐步状态，再用独立进程回放相同输入。

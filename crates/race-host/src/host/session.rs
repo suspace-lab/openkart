@@ -1481,7 +1481,7 @@ impl RolloutSession {
         inner.road_sounds = Vec::new();
         inner.engine.prepare_rollout(
             course,
-            (!inner.step_track_scene).then_some(inner.track_scene),
+            (!inner.step_track_scene && inner.track_scene_nodes > 0).then_some(inner.track_scene),
         );
         Self {
             inner,

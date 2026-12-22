@@ -103,7 +103,8 @@ pub enum Records {
 /// Explicit retries open a fresh index even when the directory is unchanged.
 pub struct RacePack {
     records: Records,
-    directory: PathBuf,
+    // Absent only on the rejected content branch of the legacy probe_story API.
+    directory: Option<PathBuf>,
     region: Region,
     prepared: Option<assets::Client<'static>>,
 }
@@ -148,7 +149,7 @@ impl RacePack {
         Ok((
             Self {
                 records: Records::ReadWrite(None),
-                directory: directory.to_owned(),
+                directory: Some(directory.to_owned()),
                 region,
                 prepared: Some(client),
             },
@@ -187,7 +188,12 @@ impl RacePack {
     fn take_client(&mut self) -> Result<assets::Client<'static>, String> {
         match self.prepared.take() {
             Some(client) => Ok(client),
-            None => assets::Client::open_race(self.directory.clone(), self.region),
+            None => assets::Client::open_race(
+                self.directory
+                    .clone()
+                    .ok_or("unsupported_feature: no legacy pack")?,
+                self.region,
+            ),
         }
     }
 }
@@ -199,7 +205,10 @@ pub struct PreparedRace(Race, openkart_race_engine::SharedCourse);
 impl PreparedRace {
     /// Local route center lines for a top-down display after bootstrap.
     pub fn course_lines(&self) -> Option<Vec<Vec<[f64; 3]>>> {
-        self.0.preparation.as_ref()?.course_lines()
+        match &self.0.source {
+            RaceSource::Legacy(l) => l.preparation.as_ref()?.course_lines(),
+            RaceSource::Content(c) => Some(c.lines()),
+        }
     }
 
     pub fn load(
@@ -228,7 +237,7 @@ impl PreparedRace {
         }
         let pack = RacePack {
             records: Records::Disabled,
-            directory: directory.to_owned(),
+            directory: Some(directory.to_owned()),
             region,
             prepared: None,
         };
@@ -260,16 +269,38 @@ impl PreparedRace {
         extra: &mut [(u8, [f64; 3])],
     ) -> Result<HeadlessSession, String> {
         let race = &mut self.0;
-        let visuals = race.visuals.as_ref().ok_or("Missing race assets")?;
-        let mut client = race.pack.take_client()?;
+        if let Some(c) = race.content() {
+            return c.start(slot, extra);
+        }
+        let legacy = race.legacy_mut()?;
+        if legacy.visuals.is_none() {
+            return Err("Missing race assets".into());
+        }
+        let mut client = legacy.pack.take_client()?;
+        // Reborrow after taking the client, keeping the prepared assets pinned.
+        let visuals = race.legacy()?.visuals.as_ref().expect("checked above");
         let session = race.bootstrap_headless(slot, visuals, &mut client, extra);
-        race.pack.prepared = Some(client);
+        race.legacy_mut()?.pack.prepared = Some(client);
         session
     }
 
     pub fn into_headless_session(self) -> Result<HeadlessSession, String> {
         self.0.into_headless_session()
     }
+}
+
+mod content;
+
+struct LegacyRace {
+    pack: RacePack,
+    visuals: Option<VisualAssets>,
+    preparation: Option<Box<host::bootstrap::TrainingPreparation>>,
+    competition: host::ghost::CompetitionIdentity,
+}
+
+enum RaceSource {
+    Legacy(Box<LegacyRace>),
+    Content(Box<content::StaticRace>),
 }
 
 pub struct Race {
@@ -283,9 +314,7 @@ pub struct Race {
     export_status: Option<&'static str>,
     origin: session::Origin,
     share_command: Option<String>,
-    pack: RacePack,
-    visuals: Option<VisualAssets>,
-    preparation: Option<Box<host::bootstrap::TrainingPreparation>>,
+    source: RaceSource,
     ids: [String; 3],
     laps: u32,
     speed: SpeedGrade,
@@ -293,7 +322,6 @@ pub struct Race {
     mode: RaceMode,
     ghost: GhostStatus,
     refresh_best: bool,
-    competition: host::ghost::CompetitionIdentity,
     previous_best_ms: Option<f64>,
     current_best_ms: Option<u32>,
     current_best_metadata: Option<host::ghost::RecordMetadata>,
@@ -464,9 +492,29 @@ pub struct Summary {
 }
 
 impl Race {
+    fn legacy(&self) -> Result<&LegacyRace, String> {
+        match &self.source {
+            RaceSource::Legacy(l) => Ok(l),
+            RaceSource::Content(_) => Err("unsupported_feature: legacy client required".into()),
+        }
+    }
+    fn legacy_mut(&mut self) -> Result<&mut LegacyRace, String> {
+        match &mut self.source {
+            RaceSource::Legacy(l) => Ok(l),
+            RaceSource::Content(_) => Err("unsupported_feature: legacy client required".into()),
+        }
+    }
+    fn content(&self) -> Option<&content::StaticRace> {
+        match &self.source {
+            RaceSource::Content(c) => Some(c),
+            _ => None,
+        }
+    }
+
     /// Add a local controller to the existing native race, in starting order.
     #[cfg(feature = "desktop")]
     pub fn add_local_driver(&mut self, controls: ControlBindings) -> Result<(), String> {
+        self.legacy()?;
         let ghost_count = self
             .ghost_playback
             .as_ref()
@@ -486,6 +534,7 @@ impl Race {
     }
 
     pub fn attach_story(&mut self, mut mission: story::Mission) -> Result<(), String> {
+        self.legacy()?;
         #[cfg(feature = "desktop")]
         if self.feed.is_some() || !self.local_drivers.is_empty() {
             return Err("Story mission requires its own roster".into());
@@ -508,12 +557,23 @@ impl Race {
                 return Err("story kart mismatch".into());
             }
         }
-        mission.prepare(&self.visuals.as_ref().ok_or("no track")?.track.graph)?;
+        mission.prepare(
+            &self
+                .legacy()?
+                .visuals
+                .as_ref()
+                .ok_or("no track")?
+                .track
+                .graph,
+        )?;
         self.story = Some(mission);
         Ok(())
     }
 
     pub fn record_to(&mut self, path: Option<PathBuf>) {
+        if self.content().is_some() {
+            return;
+        }
         self.export_status = path.as_ref().map(|_| "unfinished");
         self.export_path = path;
     }
@@ -556,13 +616,15 @@ impl Race {
     }
 
     pub fn set_rider_paint(&mut self, paint: ActorPaint) {
-        if let Some(visuals) = &mut self.visuals {
+        if let Some(visuals) = self.legacy_mut().ok().and_then(|l| l.visuals.as_mut()) {
             visuals.character_paint = Some(paint);
         }
     }
 
     pub fn set_rider_color_id(&mut self, color_id: u32) {
-        self.competition.set_character_color_id(color_id);
+        if let Ok(l) = self.legacy_mut() {
+            l.competition.set_character_color_id(color_id);
+        }
     }
     pub fn load(
         directory: &Path,
@@ -649,7 +711,7 @@ impl Race {
         Self::load_from_pack(
             RacePack {
                 records: Records::ReadWrite(None),
-                directory: directory.to_owned(),
+                directory: Some(directory.to_owned()),
                 region,
                 prepared: None,
             },
@@ -1056,33 +1118,36 @@ impl Race {
             pack.prepared = Some(client);
         }
         Ok(Self {
-            pack,
             origin: Default::default(),
             share_command: None,
-            preparation: training.then(Default::default),
-            visuals: Some(VisualAssets {
-                track: VisualAsset::new(
-                    track_asset,
-                    track_read.path,
-                    &track_read.bytes,
-                    track_read.absence_authoritative,
-                ),
-                kart: VisualAsset::new(kart_asset, kart_path, &kart_bytes, false),
-                character: VisualAsset::new(
-                    character_asset,
-                    character_path,
-                    &character_bytes,
-                    false,
-                ),
-                kart_paint: selected_paint.or_else(|| paints.paint(AssetKind::Kart, kart_id)),
-                character_paint: selected_paint
-                    .or_else(|| paints.paint(AssetKind::Character, character)),
-                plate_path: cosmetics.plate_path.clone(),
-                decal_path: cosmetics.decal_path.clone(),
-                character_root,
-                rider_costume,
-                decorations,
-            }),
+            source: RaceSource::Legacy(Box::new(LegacyRace {
+                pack,
+                competition,
+                preparation: training.then(Default::default),
+                visuals: Some(VisualAssets {
+                    track: VisualAsset::new(
+                        track_asset,
+                        track_read.path,
+                        &track_read.bytes,
+                        track_read.absence_authoritative,
+                    ),
+                    kart: VisualAsset::new(kart_asset, kart_path, &kart_bytes, false),
+                    character: VisualAsset::new(
+                        character_asset,
+                        character_path,
+                        &character_bytes,
+                        false,
+                    ),
+                    kart_paint: selected_paint.or_else(|| paints.paint(AssetKind::Kart, kart_id)),
+                    character_paint: selected_paint
+                        .or_else(|| paints.paint(AssetKind::Character, character)),
+                    plate_path: cosmetics.plate_path.clone(),
+                    decal_path: cosmetics.decal_path.clone(),
+                    character_root,
+                    rider_costume,
+                    decorations,
+                }),
+            })),
             ids: [track, kart, character].map(str::to_owned),
             laps,
             speed: options.speed,
@@ -1090,7 +1155,6 @@ impl Race {
             mode: options.mode,
             ghost,
             refresh_best,
-            competition,
             previous_best_ms,
             current_best_ms: displayed_best_ms,
             current_best_metadata,
@@ -1162,8 +1226,10 @@ impl Race {
         if !self.refresh_best {
             return false;
         }
-        let (status, playback) =
-            Self::best_playback(self.competition.load_best(), self.recording_allowed);
+        let (status, playback) = Self::best_playback(
+            self.legacy().and_then(|l| l.competition.load_best()),
+            self.recording_allowed,
+        );
         self.ghost = status;
         // Compare the decoded KSV, including equipment, grid slot and every stamp.
         // The summary time may already refer to the newly saved run.
@@ -1213,7 +1279,7 @@ impl Race {
             track_textures,
             !self.recording_allowed,
             self.story.as_ref().map(|m| m.track.as_str()),
-            self.preparation.as_deref(),
+            self.legacy()?.preparation.as_deref(),
             extra_grid,
         )
     }
@@ -1228,12 +1294,19 @@ impl Race {
         &mut self,
         start_slot: u8,
     ) -> Result<NativeSession<HeadlessRaceHost>, String> {
-        let visuals = self.visuals.take().ok_or("Missing race assets")?;
-        let mut client = self.pack.take_client()?;
+        if let Some(c) = self.content() {
+            return c.start(start_slot, &mut []);
+        }
+        let visuals = self
+            .legacy_mut()?
+            .visuals
+            .take()
+            .ok_or("Missing race assets")?;
+        let mut client = self.legacy_mut()?.pack.take_client()?;
         let session = self.bootstrap_headless(start_slot, &visuals, &mut client, &mut []);
         if client.story_sweep {
             client.finish_discovery();
-            self.pack.prepared = Some(client);
+            self.legacy_mut()?.pack.prepared = Some(client);
         }
         session
     }
@@ -1277,8 +1350,23 @@ impl Race {
         self.drive_headless(ticks, observer)
     }
     pub fn probe_story(mut self, ticks: u32) -> (RacePack, Result<Summary, String>) {
+        // This legacy API must return ownership of the caller's pack.
+        if self.content().is_some() {
+            return (
+                RacePack {
+                    directory: None,
+                    region: Region::Auto,
+                    prepared: None,
+                    records: Records::Disabled,
+                },
+                Err("unsupported_feature: content has no story pack".into()),
+            );
+        }
         let result = self.drive_headless(ticks, None);
-        (self.pack, result)
+        let RaceSource::Legacy(l) = self.source else {
+            unreachable!()
+        };
+        (l.pack, result)
     }
     fn drive_headless(
         &mut self,
@@ -1436,7 +1524,9 @@ impl Race {
             }
             Err(error) => {
                 eprintln!("best record save failed: {error}");
-                if let Ok((record, issues)) = self.competition.read_best_record() {
+                if let Ok((record, issues)) =
+                    self.legacy().and_then(|l| l.competition.read_best_record())
+                {
                     if record.is_some() || issues.is_empty() {
                         self.current_best_ms = record.as_ref().map(|record| record.best_time_ms);
                         self.current_best_metadata = record.map(|record| record.metadata);
@@ -1573,7 +1663,11 @@ impl Race {
             best_ms: self.current_best_ms,
             new_record: self.new_record,
             record_notice: self.record_notice.clone(),
-            race_metadata: self.competition.record_metadata().cloned(),
+            race_metadata: self
+                .legacy()
+                .ok()
+                .and_then(|l| l.competition.record_metadata())
+                .cloned(),
             best_metadata: self.current_best_metadata.clone(),
             position: obs.position,
             velocity: obs.velocity,
@@ -1660,17 +1754,17 @@ mod tests {
                 assert!(selected.recording_allowed);
                 assert_eq!(selected.recording_allowed, reference.recording_allowed);
                 assert_eq!(
-                    selected.competition.record_metadata(),
-                    reference.competition.record_metadata()
+                    selected.legacy().unwrap().competition.record_metadata(),
+                    reference.legacy().unwrap().competition.record_metadata()
                 );
 
-                let mut client = selected.pack.take_client()?;
+                let mut client = selected.legacy_mut().unwrap().pack.take_client()?;
                 let paints = discovery::PaintTable::load(&mut client);
                 client.begin_equipment_reads();
                 selected.bootstrap(
                     &mut HeadlessRaceHost::new(),
                     &mut client,
-                    selected.visuals.as_ref().unwrap(),
+                    selected.legacy().unwrap().visuals.as_ref().unwrap(),
                     0,
                     true,
                     None,
@@ -1793,10 +1887,10 @@ mod tests {
                 .unwrap()
                 .contains("multiplayer"));
             let mut extra = [(1, [0.; 3])];
-            let mut client = local.pack.take_client()?;
+            let mut client = local.legacy_mut().unwrap().pack.take_client()?;
             let mut field = local.bootstrap_headless(
                 0,
-                local.visuals.as_ref().unwrap(),
+                local.legacy().unwrap().visuals.as_ref().unwrap(),
                 &mut client,
                 &mut extra,
             )?;
@@ -1814,10 +1908,16 @@ mod tests {
             drive_lap(&mut field, recorder.as_mut())?;
             session::live::settle(&mut field, &mut local, recorder.as_mut(), &mut None);
             assert!(!local.new_record);
-            assert!(local.competition.read_best_record()?.0.is_none());
-            assert!(local.competition.load_best()?.is_none());
+            assert!(local
+                .legacy()
+                .unwrap()
+                .competition
+                .read_best_record()?
+                .0
+                .is_none());
+            assert!(local.legacy().unwrap().competition.load_best()?.is_none());
         }
-        let mut recorder = BestRecorder::new(race.competition.clone(), track);
+        let mut recorder = BestRecorder::new(race.legacy().unwrap().competition.clone(), track);
         let mut session = race.start_headless(race.start_slot())?;
         drive_lap(&mut session, Some(&mut recorder))?;
         let settlement = session::Settlement::new(&race, &session.last, false);

@@ -1,6 +1,6 @@
 # Architecture
 
-OpenKart is a Cargo workspace with 16 crates that separate archive
+OpenKart is a Cargo workspace with 18 crates that separate archive
 decoding, resource parsing, simulation, game rules, replay, native UI, GPU
 rendering, runtime orchestration, and the command-line front end. Every crate is
 Rust; the native application does not embed a browser engine, script runtime, or
@@ -15,13 +15,15 @@ Names omit the common `openkart-` prefix. See the [compatibility checks](p00-che
 for build isolation and the [roadmap](roadmap.md) for proposed changes.
 
 ```text
-cli          -> runtime, direct
+cli          -> runtime, direct, content
+content-tools -> content, archive
+content      -> archive
 direct       -> race-host
 rl-ffi       -> rl
 rl           -> race-host
 runtime      -> race-host (desktop)
 renderer     -> race-engine (desktop)
-race-host    -> race-core, rules, archive, native-ui, race-hud, resources, race-engine, replay, simulation
+race-host    -> race-core, rules, archive, content, native-ui, race-hud, resources, race-engine, replay, simulation
 race-engine  -> race-core, replay, archive, resources, race-hud, native-ui, rules, simulation
 race-core    -> resources, rules, simulation
 race-hud     -> native-ui
@@ -38,6 +40,8 @@ archive      -> (none)
 | Crate | Package | Responsibility | Key dependencies |
 | --- | --- | --- | --- |
 | `crates/archive` | `openkart-archive` | Read-only `aaa.pk` pack index, mount table, RHO/RHO5 archive decoding, hashing, compression, and virtual file system ownership. | `serde`, `flate2`, `ruzstd`, `md5`, `sha2` |
+| `crates/content` | `openkart-content` | Bounded loose and packed loading, course and vehicle compilation, gameplay identity. | `openkart-archive`, `sha2` |
+| `crates/content-tools` | `openkart-content-tools` | Offline content packing and verification. | `openkart-content`, `openkart-archive` |
 | `crates/resources` | `openkart-resources` | Raw resource decoding, XML and binary-XML parsers, asset graphs, image codecs, track admission/summary, road geometry, and vehicle parameter tables. | `openkart-archive` |
 | `crates/native-ui` | `openkart-native-ui` | Native UI tree, layout solver, text layout, CSS color parsing, quad encoding, authored bitmap-font rasterization, widget bindings, paint compute, dialog/dialect presentation. | `bevy_ecs`, `serde`, `serde_json` |
 | `crates/race-hud` | `openkart-race-hud` | Race HUD layout, gauges, item slots and minimap. | `openkart-native-ui` |

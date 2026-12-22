@@ -1675,7 +1675,7 @@ mod tests {
         client.p2626_toon = Some(vec![0]);
         let mut selection = crate::RacePack {
             records: crate::Records::Disabled,
-            directory: pack.0.clone(),
+            directory: Some(pack.0.clone()),
             region: Region::Cn,
             prepared: Some(client),
         };

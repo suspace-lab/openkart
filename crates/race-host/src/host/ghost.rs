@@ -1616,20 +1616,24 @@ mod tests {
         let mut race = load(GhostMode::Best);
         assert!(race.ghost_playback.is_none());
         assert_eq!(race.start_slot(), 0);
-        let path = race.competition.path().unwrap();
+        let path = race.legacy().unwrap().competition.path().unwrap();
         for (time, changed, target, slot) in [
             (2500, true, 2500, 1),
             (1800, true, 1800, 0),
             (2200, false, 1800, 0),
         ] {
-            let words = GhostPlayback::from_ksv_bytes(&candidate(&race.competition, time))
-                .unwrap()
-                .flat_words()
-                .to_vec();
-            let saved = BestRecorder::new(race.competition.clone(), "village_R01")
-                .with_start_slot(race.start_slot())
-                .save_in(Path::new(&root), time, Ok(words))
-                .unwrap();
+            let words = GhostPlayback::from_ksv_bytes(&candidate(
+                &race.legacy().unwrap().competition,
+                time,
+            ))
+            .unwrap()
+            .flat_words()
+            .to_vec();
+            let saved =
+                BestRecorder::new(race.legacy().unwrap().competition.clone(), "village_R01")
+                    .with_start_slot(race.start_slot())
+                    .save_in(Path::new(&root), time, Ok(words))
+                    .unwrap();
             assert_eq!(saved.ghost_saved, changed);
             race.apply_save_result(Ok(Some(saved)));
             assert_eq!(race.refresh_best_for_retry(), changed);

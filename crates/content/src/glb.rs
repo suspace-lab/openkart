@@ -212,6 +212,7 @@ pub fn validate(bytes: &[u8], collision: bool) -> Result<Vec<Triangle>> {
     };
     let mut names = BTreeSet::new();
     let mut roads = Vec::new();
+    let mut walls = Vec::new();
     let (mut vertices, mut indices, mut primitives) = (0, 0, 0);
     let (vmax, imax) = if collision {
         (300000, 300000)
@@ -320,6 +321,8 @@ pub fn validate(bytes: &[u8], collision: bool) -> Result<Vec<Triangle>> {
                     )?;
                     if name == "road" {
                         roads.push(t)
+                    } else {
+                        walls.push(t)
                     }
                 }
             }
@@ -339,5 +342,6 @@ pub fn validate(bytes: &[u8], collision: bool) -> Result<Vec<Triangle>> {
             require(array(v)?.len() == m.seen.get(key).map_or(0, BTreeSet::len))?
         }
     }
+    roads.extend(walls);
     Ok(roads)
 }

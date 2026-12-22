@@ -102,7 +102,11 @@ impl Catalog {
         kart: Option<&str>,
         character: Option<&str>,
     ) -> Result<Selection<'_>> {
-        fn pick<'a, T>(items: &'a BTreeMap<String, T>, id: Option<&str>) -> Result<&'a T> {
+        fn pick<'a, T>(
+            items: &'a BTreeMap<String, T>,
+            id: Option<&str>,
+            kind: &str,
+        ) -> Result<&'a T> {
             items
                 .iter()
                 .find(|(k, _)| {
@@ -111,12 +115,17 @@ impl Catalog {
                     })
                 })
                 .map(|(_, v)| v)
-                .ok_or_else(|| err("missing_asset", "Unknown or absent asset"))
+                .ok_or_else(|| {
+                    err(
+                        "missing_asset",
+                        format!("Unknown or absent {kind} {}", id.unwrap_or("")),
+                    )
+                })
         }
         Ok(Selection {
-            track: pick(&self.tracks, track)?,
-            kart: pick(&self.karts, kart)?,
-            character: pick(&self.characters, character)?,
+            track: pick(&self.tracks, track, "track")?,
+            kart: pick(&self.karts, kart, "kart")?,
+            character: pick(&self.characters, character, "character")?,
         })
     }
 }
@@ -290,14 +299,7 @@ impl Collection {
         }
         for k in self.catalog.karts.values() {
             let dir = format!("karts/{}", k.id);
-            let physics = format!("{dir}/{}", k.physics);
-            let p: Physics = r.doc(&physics, "physics")?;
-            check(
-                p.half_length_m >= p.half_width_m,
-                "invalid_vehicle",
-                "Half length below half width",
-            )
-            .map_err(|e| e.at(&format!("{physics}#/halfLengthM")))?;
+            r.vehicle(k)?;
             let attachments = format!("{dir}/{}", k.attachments);
             let a: Attachments = r.doc(&attachments, "attachments")?;
             check(
@@ -325,10 +327,7 @@ impl Collection {
         }
         for t in self.catalog.tracks.values() {
             let dir = format!("tracks/{}", t.id);
-            let road = r.model(&format!("{dir}/{}", t.collision), true)?;
-            let path = format!("{dir}/{}", t.route);
-            let route: Route = r.doc(&path, "route")?;
-            course::validate(route, road).map_err(|e| e.at(&path))?;
+            r.course(t, t.laps.into())?;
             r.model(&format!("{dir}/{}", t.scene), false)?;
             r.optional(&dir, &t.preview, "preview")?;
             r.optional(&dir, &t.minimap, "minimap")?;
@@ -372,6 +371,64 @@ impl Collection {
                 characters: self.catalog.characters.len(),
             },
             files: r.files,
+        })
+    }
+}
+
+pub struct RaceInputs {
+    pub ids: [String; 3],
+    pub laps: u32,
+    pub course: CourseData,
+    pub vehicle: VehicleData,
+}
+
+impl Reader<'_> {
+    fn vehicle(&mut self, k: &Kart) -> Result<VehicleData> {
+        let path = format!("karts/{}/{}", k.id, k.physics);
+        VehicleData::standard(self.doc(&path, "physics")?).map_err(|e| e.at(&path))
+    }
+    fn course(&mut self, t: &Track, laps: u32) -> Result<CourseData> {
+        let dir = format!("tracks/{}", t.id);
+        let faces = self.model(&format!("{dir}/{}", t.collision), true)?;
+        let path = format!("{dir}/{}", t.route);
+        course::compile(self.doc(&path, "route")?, faces, laps).map_err(|e| e.at(&path))
+    }
+}
+
+impl Collection {
+    pub fn open(root: impl AsRef<std::path::Path>) -> Result<Self> {
+        let (disk, packed) = LooseSource::detect(root.as_ref())?;
+        if packed {
+            PackedSource::from_disk(disk, None)?.discover()
+        } else {
+            disk.discover()
+        }
+    }
+    /// Freeze selected simulation inputs only. Presentation and inventory
+    /// validation remain independent consumers of this collection.
+    pub fn prepare(
+        &self,
+        track: Option<&str>,
+        kart: Option<&str>,
+        character: Option<&str>,
+        laps: Option<u32>,
+    ) -> Result<RaceInputs> {
+        let s = self.catalog.select(track, kart, character)?;
+        let laps = laps.unwrap_or_else(|| s.track.laps.into());
+        check((1..=99).contains(&laps), DOC, "Expected 1–99 laps")?;
+        let mut r = Reader {
+            source: &self.source,
+            files: self.descriptors.clone(),
+        };
+        let vehicle = r.vehicle(s.kart)?;
+        let course = r.course(s.track, laps)?;
+        self.unchanged()?;
+        Ok(RaceInputs {
+            ids: [&s.track.id, &s.kart.id, &s.character.id]
+                .map(|id| format!("{}/{id}", self.package.id)),
+            laps,
+            course,
+            vehicle,
         })
     }
 }

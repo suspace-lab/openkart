@@ -1,0 +1,98 @@
+//! Content commands bypass ambient player profiles, records and legacy discovery.
+use super::*;
+use openkart_content::{Collection, Kind};
+
+pub(super) fn list(
+    root: &Path,
+    kind: &ListKind,
+    region: Region,
+) -> Result<Vec<AssetEntry>, String> {
+    let kind = match kind {
+        ListKind::Tracks(_) => Kind::Track,
+        ListKind::Karts(_) => Kind::Kart,
+        ListKind::Characters(_) => Kind::Character,
+        ListKind::Equipment { .. } => return Err("unsupported_feature: content equipment".into()),
+    };
+    let locale = match region {
+        Region::Cn => "zh-CN",
+        Region::Tw => "zh-TW",
+        Region::Kr => "ko-KR",
+        _ => "en",
+    };
+    let source = Collection::open(root).map_err(|e| e.to_string())?;
+    Ok(source
+        .catalog()
+        .list(kind, locale)
+        .into_iter()
+        .map(|entry| AssetEntry {
+            id: entry.id.into(),
+            name: Some(entry.name.into()),
+            aliases: vec![],
+        })
+        .collect())
+}
+
+pub(super) fn launch(
+    root: &Path,
+    mut args: RunArgs,
+    preflight: Option<Preflight>,
+) -> Result<Option<session::Receipt>, String> {
+    let (track, kart, character, laps) = (
+        args.track.take(),
+        args.kart.take(),
+        args.character.take(),
+        args.laps.take(),
+    );
+    if laps.is_some_and(|n| !(1..=99).contains(&n)) {
+        return Err("--content requires 1–99 laps".into());
+    }
+    let check = match preflight {
+        Some(Preflight::Summary) => true,
+        Some(_) => return Err("unsupported_feature: content supports plain check only".into()),
+        None => false,
+    };
+    let mut ticks = 300;
+    if !check {
+        if !args.headless {
+            return Err("unsupported_feature: --content requires --headless".into());
+        }
+        args.headless = false;
+        ticks = args.ticks.take().unwrap_or(300);
+        if ticks == 0 {
+            return Err("--ticks must be positive".into());
+        }
+        if args.speed.take().is_some_and(|s| s != "standard")
+            || args.mode.take().is_some_and(|s| s != "time-attack")
+            || args
+                .era
+                .take()
+                .is_some_and(|e| e != openkart_runtime::Era::Auto)
+            || args.records.take().is_some_and(|r| r != RecordMode::Off)
+            || args.ghost.take().is_some_and(|g| g != "off")
+        {
+            return Err("unsupported_feature: --content requires standard speed, time-attack, auto era, records off and ghost off".into());
+        }
+    }
+    // Any new legacy option stays unavailable until explicitly supported here.
+    if args != RunArgs::default() {
+        return Err("unsupported_feature: incompatible options for --content".into());
+    }
+    let source = Collection::open(root).map_err(|e| e.to_string())?;
+    let race = Race::prepare_content(
+        &source,
+        track.as_deref(),
+        kart.as_deref(),
+        character.as_deref(),
+        laps,
+    )?;
+    if check {
+        let ([track, kart, character], laps) = race.check_content()?;
+        println!("track={track} kart={kart} character={character} laps={laps} records=off");
+        return Ok(None);
+    }
+    let summary = race.run_headless(ticks)?;
+    Ok(Some(session::Receipt {
+        outcome: summary.outcome,
+        written: write_summary(std::io::stdout().lock(), &summary),
+    }))
+}

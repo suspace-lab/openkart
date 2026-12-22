@@ -60,6 +60,13 @@ mod local {
                 )
             })
     }
+    pub fn packed(dir: &File) -> Result<bool> {
+        match statat(dir, storage::MANIFEST, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(_) => Ok(true),
+            Err(rustix::io::Errno::NOENT) => Ok(false),
+            Err(e) => Err(io(e)),
+        }
+    }
     pub fn child(dir: &File, name: &str, folder: bool) -> Result<File> {
         let mode = if folder {
             OFlags::DIRECTORY
@@ -127,6 +134,9 @@ mod local {
     pub fn root(_: &Path) -> Result<File> {
         Err(err("unsupported_feature", "No secure directory backend"))
     }
+    pub fn packed(_: &File) -> Result<bool> {
+        unreachable!()
+    }
     pub fn child(_: &File, _: &str, _: bool) -> Result<File> {
         unreachable!()
     }
@@ -145,7 +155,14 @@ impl LooseSource {
         Self::scan(root.as_ref(), false)
     }
     pub(crate) fn scan(root: &Path, packed: bool) -> Result<Self> {
-        let root = local::root(root)?;
+        Self::inventory(local::root(root)?, packed)
+    }
+    pub(crate) fn detect(root: &Path) -> Result<(Self, bool)> {
+        let dir = local::root(root)?;
+        let packed = local::packed(&dir)?;
+        Ok((Self::inventory(dir, packed)?, packed))
+    }
+    fn inventory(root: File, packed: bool) -> Result<Self> {
         let mut files = Files::new();
         local::scan(&root, "", &mut files, packed)?;
         if packed {

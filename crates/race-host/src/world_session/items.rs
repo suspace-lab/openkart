@@ -148,7 +148,10 @@ impl WorldSession {
         {
             return Err("Invalid or already published item configuration".into());
         }
-        let source = &self.item_source;
+        let source = self
+            .item_source
+            .as_ref()
+            .ok_or("unsupported_feature: content items")?;
         let parameters = source.parameters?;
         let n = self.roster().entries().len();
         let mut client = crate::assets::Client::open_with_region(&source.path, source.region)?;

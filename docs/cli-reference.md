@@ -80,6 +80,27 @@ remove the reference. Preview with `--dry-run`. Edit the top-level
 `profile` key manually for unsupported layouts such as anchors, flow
 mappings or multi-document YAML.
 
+## Static content v1
+
+On Unix, select a [loose package or an OKRM/OKPK release](content-v1/README.md)
+explicitly. These commands skip YAML, profiles, client discovery, records
+and ghost playback. Combining `--client` with `--content` is an argument error.
+
+```text
+openkart list tracks|karts|characters --content DIR [--region REGION] [--search QUERY] [--json]
+openkart check --content DIR [SELECTION]
+openkart run --content DIR --headless [--ticks N] [SELECTION]
+SELECTION = [--track ID] [--kart ID] [--character ID] [--laps 1..99]
+```
+
+Use exact local or qualified IDs. Each omitted selector chooses the first
+qualified ID in byte order. Laps default to the selected track. `check`
+validates the gameplay inputs and slot 0. It skips visual and audio assets.
+The headless script applies fixed throttle for up to 300 ticks by default.
+The only supported run settings are `--speed standard --mode time-attack
+--era auto --records off --ghost off`. The summary reports the effective
+modern era and qualified IDs. Desktop runs and dependencies are unavailable.
+
 ## Agent skill
 
 Run `openkart skills get` to print the Markdown guide bundled with this

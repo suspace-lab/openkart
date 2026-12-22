@@ -77,8 +77,9 @@ impl Race {
     }
 
     pub(super) fn desktop_recorder(&self, screenshot: bool) -> Option<BestRecorder> {
+        let legacy = self.legacy().ok()?;
         ((self.recording_allowed || self.export_path.is_some()) && !screenshot).then(|| {
-            BestRecorder::new(self.competition.clone(), &self.ids[0])
+            BestRecorder::new(legacy.competition.clone(), &self.ids[0])
                 .with_start_slot(self.start_slot())
         })
     }
@@ -327,7 +328,12 @@ impl Desktop {
         loading_events: Option<mpsc::Receiver<LoadingMessage>>,
     ) -> Result<Self, String> {
         let assets = match race.as_mut() {
-            Some(race) => Some(race.visuals.take().ok_or("Missing desktop race assets")?),
+            Some(race) => Some(
+                race.legacy_mut()?
+                    .visuals
+                    .take()
+                    .ok_or("Missing desktop race assets")?,
+            ),
             None => None,
         };
         let display = NormalRaceDisplay::new(false);
@@ -474,7 +480,7 @@ impl Desktop {
                         }
                     }
                     self.loading_events = None;
-                    match race.visuals.take() {
+                    match race.legacy_mut().ok().and_then(|l| l.visuals.take()) {
                         Some(assets) => {
                             self.assets = Some(assets);
                             self.race = Some(race);
@@ -742,7 +748,7 @@ impl Desktop {
         let renderer = self.entry_renderer.take().unwrap();
 
         let race = self.race.as_mut().expect("race is loaded");
-        let client = match race.pack.take_client() {
+        let client = match race.legacy_mut().and_then(|l| l.pack.take_client()) {
             Ok(client) => client,
             Err(error) => {
                 self.entry_renderer = Some(renderer);
@@ -1309,7 +1315,9 @@ impl Desktop {
     fn display_failure(&mut self, event: RaceDisplayEvent, error: String) {
         // Device creation can fail before the candidate takes its pack.
         if let Some(race) = &mut self.race {
-            race.pack.prepared = None;
+            if let Ok(l) = race.legacy_mut() {
+                l.pack.prepared = None;
+            }
         }
         self.send_display(event);
         self.set_loading_status(crate::loading_text::get("failed"));
