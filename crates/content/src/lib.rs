@@ -5,7 +5,7 @@ mod identity;
 mod vehicle;
 pub use course::CourseData;
 pub use identity::RaceIdentity;
-pub use vehicle::VehicleData;
+pub use vehicle::{DrivingProfile, VehicleData};
 mod document;
 mod glb;
 mod media;
