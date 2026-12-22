@@ -2238,3 +2238,108 @@ fn full_magnet_recipient_cannot_defer_the_reward_to_impact() -> Result<(), Strin
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn coke_hits_use_the_recipients_rocket_reward() -> Result<(), String> {
+    use Item::*;
+    #[derive(Clone, Copy, PartialEq)]
+    enum Contact {
+        Normal,
+        Reduced,
+        Protected,
+        Pet,
+        Full,
+    }
+    use Contact::*;
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    let mut client = Client::open_with_region(data.as_ref(), Region::Cn)?;
+    for team in [false, true] {
+        for (sender, shot, receiver, reward) in [
+            (69, CokeRocket, 1220, Some(GoldRocket)),
+            (77, CokeRocketWorldCup, 1115, Some(Oil)),
+            (96, CokeRocket, 1417, Some(Magnet)),
+            (69, CokeRocket, 1, None),
+            (1, Rocket, 1220, Some(GoldRocket)),
+            (419, GoldRocket, 1220, None),
+        ] {
+            let mut cars = [
+                racer(0, 10.),
+                racer(1, 0.),
+                racer(2, if team { 5. } else { 15. }),
+            ];
+            if team {
+                cars[0].team = Some(1);
+                cars[1].team = Some(2);
+                cars[2].team = Some(2);
+            }
+            let mut bank = RaceItems::field_for_grid(
+                &mut client,
+                "village_R01",
+                vec![receiver, sender, 1220],
+                &[cars[1].pos],
+                team,
+                Purpose::Grid,
+            )?;
+            let rules = &mut bank.rules;
+            let seed = (1..10000)
+                .find(|&seed| {
+                    let mut rng = seed;
+                    rules.draws.choose(&mut rng, &cars, &cars[1]).0 == "rocket"
+                })
+                .ok_or("missing rocket draw")?;
+            let mut state = ItemState::new(3, 1, seed);
+            state.tick(rules, &cars, 0, 0, 0, fixed_destination)?;
+            assert_eq!(state.cars[1].slot, Some(shot));
+            cars[1].pressed = true;
+            state.tick(rules, &cars, 16, 1, 0, fixed_destination)?;
+            cars[1].pressed = false;
+            assert_eq!(state.cars[1].slot, None);
+            assert_eq!(state.awards, 0);
+            let step = 1 + rules.defs[shot.name()].use_ms.div_ceil(16);
+            if let Some(gain) = reward {
+                let pool = [shot.name().to_owned()];
+                assert!(RaceItems::reachable(&pool, rules.bonuses.values()).contains(gain.name()));
+            }
+            let parameters = cars[0].parameters;
+            for contact in [Normal, Reduced, Protected, Pet, Full] {
+                if shot == GoldRocket && matches!(contact, Reduced | Pet) {
+                    continue;
+                }
+                let mut hit = state.clone();
+                cars[0].balloon = None;
+                cars[0].parameters = parameters;
+                rules.gear[0].pet_rocket = (contact == Pet).then_some(100);
+                match contact {
+                    Reduced => cars[0].balloon = Some((100, 1)),
+                    Protected => hit.cars[0].shield_until = u64::from(step) + 1,
+                    Full => {
+                        cars[0].parameters =
+                            crate::host::session::ItemParameters::new(1., 2400., 3600.)?;
+                        hit.cars[0].slot = Some(Shield);
+                    }
+                    _ => {}
+                }
+                hit.tick(rules, &cars, step * 16, step.into(), 0, fixed_destination)?;
+                assert_eq!(hit.cars[0].balloon_ready > 0, contact == Reduced);
+                let blocked = matches!(contact, Protected | Pet);
+                let full = contact == Full;
+                assert_eq!(
+                    hit.events[0].outcome,
+                    if blocked {
+                        Outcome::Blocked
+                    } else {
+                        Outcome::Hit
+                    }
+                );
+                assert_eq!(hit.events[0].target, 0);
+                assert_eq!(hit.cars[0].shield_until, 0);
+                let gain = reward.filter(|_| !blocked && !full);
+                assert_eq!(hit.cars[0].slot, if full { Some(Shield) } else { gain });
+                assert_eq!(hit.awards, u32::from(gain.is_some()));
+                assert_eq!(hit.cars[2].slot, None);
+            }
+        }
+    }
+    Ok(())
+}
