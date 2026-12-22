@@ -48,7 +48,10 @@ jobs:
           cargo test --locked -p openkart-race-core -p openkart-race-engine -p openkart-race-host -p openkart-rl -p openkart-rl-ffi --lib
 
       - name: Check shared commits, input recovery and recording validation without game assets
-        run: cargo test --locked -p openkart-direct --lib -- room::record:: room::m6::r0_follow room::display:: room::native:: room::soak::room_deadlines
+        run: >-
+          cargo test --locked -p openkart-direct --lib --
+          room::record:: room::m6::r0_follow room::display:: room::native::
+          room::soak::room_deadlines
 
       - name: Check independent Rust and C v1 callers
         if: runner.os == 'Linux'
