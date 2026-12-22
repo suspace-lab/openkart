@@ -151,6 +151,8 @@ pub struct Cast {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mine_launch: Option<Box<MineMotion>>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub banana_pose: Option<Box<[f64; 16]>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub cloud: Option<Box<Cloud>>,
     pub target: usize,
     pub impact: u32,
@@ -613,10 +615,11 @@ pub enum MineLaunch {
 }
 
 #[derive(Clone, Copy)]
-pub struct MineSite {
+pub struct TrapSite {
     pub point: Point,
     pub normal: Point,
     pub launch: Option<MineLaunch>,
+    pub fixed: Option<[f64; 16]>,
 }
 
 /// Queries run against the same course snapshot as the current driver poses.
@@ -629,7 +632,7 @@ pub trait ItemCourse {
         owner: usize,
         car: &Racer,
         item: Item,
-    ) -> Result<Option<Vec<MineSite>>, &'static str>;
+    ) -> Result<Option<Vec<TrapSite>>, &'static str>;
 }
 
 // Scenario callers supply route lookahead only and retain their single trap.
@@ -643,14 +646,15 @@ impl<F: FnMut(usize, f64) -> Result<Point, &'static str>> ItemCourse for Routes<
         _: usize,
         car: &Racer,
         item: Item,
-    ) -> Result<Option<Vec<MineSite>>, &'static str> {
+    ) -> Result<Option<Vec<TrapSite>>, &'static str> {
         if matches!(item, Item::Banana | Item::BigBanana) {
             return Ok(None);
         }
-        Ok(Some(vec![MineSite {
+        Ok(Some(vec![TrapSite {
             point: rear(car),
             normal: std::array::from_fn(|a| car.anchor[8 + a]),
             launch: None,
+            fixed: None,
         }]))
     }
 }
@@ -1059,10 +1063,9 @@ impl ItemState {
                     target: k,
                     from,
                     cloud: item.cloud().then(|| Box::new(Cloud::new(car))),
-                    // Ordinary bananas copy the release basis. The large
-                    // variant builds a separate route-relative basis.
+                    banana_pose: site.and_then(|s| s.fixed).map(Box::new),
                     mine_up: site
-                        .filter(|_| item.placed_mine() || item == Item::Banana)
+                        .filter(|s| item.placed_mine() || s.fixed.is_some())
                         .map(|s| s.normal),
                     mine_launch: site
                         .and_then(|s| s.launch)
@@ -1349,9 +1352,16 @@ impl ItemState {
         } else {
             d.radius
         };
+        // Only the large room banana gives its owner a grace period.
+        // Measure from the authored Set boundary even on a sparse update.
+        let protect_owner = item.ground()
+            && c.phase == "set"
+            && (!matches!(item, Item::Banana | Item::BigBanana)
+                || c.mine_up.is_none()
+                || (item == Item::BigBanana && self.now.saturating_sub(c.start + d.use_ms) < 1000));
         for (k, p) in field.iter().enumerate() {
             if !p.active
-                || (item.ground() && k == c.owner && c.phase == "set")
+                || (protect_owner && k == c.owner)
                 || c.contacts & (1 << k) != 0
                 || (item.siren() && !owner.opponent(p))
                 || diff(p.pos, center) > radius * radius

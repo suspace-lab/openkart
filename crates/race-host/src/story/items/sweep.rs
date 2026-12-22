@@ -675,8 +675,10 @@ fn test_rules(item: Item) -> ItemRules {
 }
 
 #[test]
-fn scenario_mines_keep_a_single_rear_trap() -> Result<(), String> {
+fn scenario_traps_keep_a_single_rear_site() -> Result<(), String> {
     for item in [
+        Item::Banana,
+        Item::BigBanana,
         Item::Mine,
         Item::WaterMine,
         Item::DuckMine,
@@ -1585,5 +1587,71 @@ fn full_winner_does_not_pass_box_to_another_car_in_range() -> Result<(), String>
     cars[1].active = false;
     game.tick(&rules, &cars, 2000, 125, 0, fixed_destination)?;
     assert_eq!(game.cars[0].slot, Some(Item::Shield));
+    Ok(())
+}
+
+#[test]
+fn room_banana_owner_and_slope_contacts() -> Result<(), String> {
+    use openkart_rules::race_items::{ItemCourse, TrapSite};
+    struct Course;
+    impl ItemCourse for Course {
+        fn ahead(&mut self, _: usize, _: f64) -> Result<Point, &'static str> {
+            unreachable!()
+        }
+        fn traps(
+            &mut self,
+            _: usize,
+            car: &Racer,
+            item: Item,
+        ) -> Result<Option<Vec<TrapSite>>, &'static str> {
+            Ok(Some(vec![TrapSite::banana(
+                [0.; 3],
+                [0.8, 0., 0.6],
+                &car.anchor,
+                (item == Item::BigBanana).then_some([0., 1., 0.]),
+            )]))
+        }
+    }
+    for item in [Item::Banana, Item::BigBanana] {
+        let mut rules = test_rules(item);
+        rules.defs.get_mut(item.name()).unwrap().use_ms = 500;
+        let mut game = ItemState::new(3, 0, 42);
+        let mut cars = field();
+        cars[1].pressed = true;
+        game.cars[1].slot = Some(item);
+        game.tick_on_course(&rules, &cars, 0, 0, 0, &mut Course)?;
+        let pose = game.presentation().active[0].ground.unwrap();
+        if item == Item::BigBanana {
+            assert!((pose[8] - 0.8).abs() < 1e-6 && (pose[10] - 0.6).abs() < 1e-6);
+            assert!(pose[0] < -0.59 && pose[5] < -0.99 && pose[2] > 0.79);
+        }
+        for (time, owner, up, expected) in [
+            (499, true, 1., false),
+            (500, true, 1., item == Item::Banana),
+            (1499, true, 1., item == Item::Banana),
+            (1500, true, 1., true),
+            (500, false, -1., false),
+            (500, false, 1., true),
+        ] {
+            let mut copy = game.clone();
+            let mut field = field();
+            let target = if owner { 1 } else { 0 };
+            if !owner {
+                field[0] = racer(0, 0.);
+                field[1] = racer(1, 20.);
+            }
+            field[target].anchor[10] = up;
+            let actions =
+                copy.tick_on_course(&rules, &field, time, (time / 16).into(), 0, &mut Course)?;
+            assert_eq!(
+                matches!(actions.as_slice(), [Action::Impact(_)]),
+                expected,
+                "{item:?} {time} {target} {up}"
+            );
+            if expected {
+                assert_eq!(copy.events.last().unwrap().target as usize, target);
+            }
+        }
+    }
     Ok(())
 }

@@ -30,6 +30,7 @@ impl ItemState {
             impact_anchor: None,
             mine_up: None,
             mine_launch: None,
+            banana_pose: None,
             cloud: None,
         };
         self.signal_at(item, "use", owner, owner, self.now, Some(id));

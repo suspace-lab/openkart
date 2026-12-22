@@ -194,6 +194,13 @@ impl ItemState {
                             .as_ref()
                             .map(|v| v.pose(c.from))
                             .or_else(|| c.mine_pose(self.now))
+                            .or_else(|| {
+                                if !c.hit || c.phase == "set" {
+                                    c.banana_pose.as_deref().copied()
+                                } else {
+                                    None
+                                }
+                            })
                             .or(c.impact_anchor),
                         from: c.from,
                     })

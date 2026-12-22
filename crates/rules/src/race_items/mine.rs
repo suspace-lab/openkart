@@ -1,4 +1,4 @@
-//! Snapshot-safe poses for the dry room mines. Collision uses the fixed
+//! Snapshot-safe poses for room traps. Collision uses the fixed
 //! landing site and its normal, never the spinning presentation axes.
 use super::*;
 use crate::item_presentation::Mat4;
@@ -70,6 +70,27 @@ fn pose(axes: Basis, point: Point) -> Mat4 {
     }
     m[12..15].copy_from_slice(&point);
     m
+}
+
+impl TrapSite {
+    /// The large peel follows the route, independently of the kart heading.
+    /// The ordinary peel copies the release frame.
+    pub fn banana(point: Point, normal: Point, anchor: &Mat4, route: Option<Point>) -> Self {
+        let axes = if let Some(forward) = route {
+            let right = unit_cross(forward, normal);
+            let up = unit_cross(right, forward);
+            // A local half turn reverses the first two axes only.
+            [right.map(|x| -x), forward.map(|x| -x), up]
+        } else {
+            std::array::from_fn(|i| std::array::from_fn(|j| anchor[i * 4 + j]))
+        };
+        Self {
+            point,
+            normal: axes[2],
+            launch: None,
+            fixed: Some(pose(axes, point)),
+        }
+    }
 }
 
 impl Cast {

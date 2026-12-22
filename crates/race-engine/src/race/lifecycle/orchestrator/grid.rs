@@ -5,7 +5,7 @@ use crate::{engine_frame::Frame, RolloutFrame};
 use bevy::ecs::system::SystemState;
 use openkart_rules::{
     item_authority::geometry,
-    race_items::{Item, ItemCourse, MineSite, Point, Racer},
+    race_items::{Item, ItemCourse, Point, Racer, TrapSite},
 };
 use openkart_simulation::race_driver::{GridCourse, ItemReaction};
 use std::time::{Duration, Instant};
@@ -26,7 +26,7 @@ impl ItemCourse for ItemSampler<'_, '_, '_> {
         owner: usize,
         car: &Racer,
         item: Item,
-    ) -> core::Result<Option<Vec<MineSite>>> {
+    ) -> core::Result<Option<Vec<TrapSite>>> {
         use openkart_simulation::app_runtime::Kernel;
         let binding = if owner == 0 {
             self.primary
@@ -36,19 +36,27 @@ impl ItemCourse for ItemSampler<'_, '_, '_> {
         let axis = |i: usize| [car.anchor[i], car.anchor[i + 2], -car.anchor[i + 1]];
         self.kernel.with_vehicle(binding, |k| {
             if matches!(item, Item::Banana | Item::BigBanana) {
-                let point = geometry::ground_item_point(car.pos, |origin, direction| {
-                    Ok(k.presentation_ray(origin, direction)?.map(|hit| hit.point))
-                })?;
-                return Ok(Some(
-                    point
-                        .into_iter()
-                        .map(|[x, y, z]| MineSite {
-                            point: [x, -z, y],
-                            normal: std::array::from_fn(|a| car.anchor[8 + a]),
-                            launch: None,
-                        })
-                        .collect(),
-                ));
+                let [x, y, z] = car.pos;
+                let Some(hit) = k.presentation_ray([x, y + 1., z], [0., -100., 0.])? else {
+                    return Ok(Some(Vec::new()));
+                };
+                let route = if item == Item::BigBanana {
+                    // The route query fills a zero-initialized forward vector.
+                    let frame = k
+                        .route(|r| r.sample_ahead(owner as u32, 0., 0))?
+                        .unwrap_or([0.; 9]);
+                    Some([frame[3], -frame[5], frame[4]])
+                } else {
+                    None
+                };
+                let [x, y, z] = hit.point;
+                let [nx, ny, nz] = hit.normal;
+                return Ok(Some(vec![TrapSite::banana(
+                    [x, -z, y],
+                    [nx, -nz, ny],
+                    &car.anchor,
+                    route,
+                )]));
             }
             geometry::room_mine_placements(
                 car.pos,

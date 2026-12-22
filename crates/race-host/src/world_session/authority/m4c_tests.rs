@@ -561,6 +561,38 @@ fn room_ground_trap_release() -> Result<(), String> {
                 w.grid.frames()[owner].position
             );
             let saved = w.checkpoint()?;
+            if matches!(item, Item::Banana | Item::BigBanana) {
+                // No road within the launch ray: spend the slot without a floating trap.
+                let mut high = w.grid.frames()[owner].position;
+                high[1] += 150.;
+                w.grid.contact_fixture(owner, high, [0.; 3])?;
+                w.advance(&[drive(300)])?;
+                assert!(w.grid.frames()[owner].position[1] > 150.);
+                let state = w.items().unwrap();
+                assert!(state.cars[owner].slot.is_none());
+                assert!(state.casts.is_empty() && state.events.is_empty());
+                w.restore(&saved)?;
+
+                // Re-enter the trap as its owner at the first eligible step.
+                let first = if item == Item::Banana { 332 } else { 394 };
+                for t in 300..=first {
+                    if t >= 332 {
+                        let position = w.items().unwrap().casts[0].from;
+                        w.grid.contact_fixture(owner, position, [0.; 3])?;
+                    }
+                    w.advance(&[drive(t)])?;
+                    let s = w.items().unwrap();
+                    assert_eq!(
+                        s.events
+                            .iter()
+                            .any(|e| e.target as usize == owner && e.outcome == Outcome::Hit),
+                        t == first,
+                        "{kart} {t} {:?}",
+                        s.events
+                    );
+                }
+                w.restore(&saved)?;
+            }
             let mut history = vec![];
             for replay in [false, true] {
                 if replay {
@@ -632,7 +664,7 @@ fn room_ground_trap_release() -> Result<(), String> {
                             .active
                             .iter()
                             .filter(|a| a.phase == "set")
-                            .all(|a| a.ground.is_some() == (offsets.len() == 3)));
+                            .all(|a| a.ground.is_some() == (item != Item::WaterMine)));
                         let remaining = v
                             .active
                             .iter()
