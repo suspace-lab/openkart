@@ -5,25 +5,35 @@ use std::collections::BTreeMap;
 #[derive(Clone, Copy)]
 struct Ring {
     center: [f64; 3],
-    radius: f64,
 }
 impl Ring {
     fn contains(self, p: [f64; 3]) -> bool {
         let [x, y, z] = self.center;
-        (p[0] - x).hypot(p[2] - z) <= self.radius && (p[1] - y).abs() <= self.radius
+        (p[0] - x).hypot(p[1] - y).hypot(p[2] - z) <= 13.
     }
 }
 #[derive(Default)]
 pub(super) struct Zone {
     rings: Vec<Ring>,
     target: usize,
-    since: Option<f64>,
+    anchor: u32,
+    counting: bool,
 }
 #[derive(Default, Clone, Debug, serde::Serialize)]
 pub struct Status {
     pub candidates: usize,
     pub wrong_ring: bool,
     pub held_ms: u32,
+    #[serde(skip)]
+    pub(super) counting: bool,
+    #[serde(skip)]
+    pub(super) cleared: bool,
+}
+impl Status {
+    #[cfg(any(feature = "desktop", test))]
+    pub(crate) fn action_elapsed(&self) -> Option<u32> {
+        self.held_ms.checked_sub(1500).filter(|_| self.counting)
+    }
 }
 impl Zone {
     pub fn bind(&mut self, graph: &openkart_resources::AssetGraph) -> Result<(), String> {
@@ -45,13 +55,9 @@ impl Zone {
                 _ => continue,
             };
             let t = n.transform();
-            let [a, b] = n.bounds();
             let [x, y, z] = t.translation;
             let center = [x, z, -y];
-            let radius =
-                ((b[0] - a[0]) * t.scale[0].abs()).min((b[1] - a[1]) * t.scale[1].abs()) / 2.;
-            if !(radius > 0. && radius.is_finite() && center.iter().all(|x| x.is_finite()))
-                || rings.insert(key, Ring { center, radius }).is_some()
+            if !center.iter().all(|x| x.is_finite()) || rings.insert(key, Ring { center }).is_some()
             {
                 return Err("invalid destination ring".into());
             }
@@ -64,7 +70,8 @@ impl Zone {
         Ok(())
     }
     pub fn reset(&mut self) {
-        self.since = None;
+        self.anchor = 0;
+        self.counting = false;
         // Local approximation of the hidden choice. Never accept all eight.
         self.target = if self.rings.len() > 1 {
             rand::random_range(0..self.rings.len())
@@ -79,9 +86,17 @@ impl Zone {
             ..Default::default()
         };
         if inside {
-            s.held_ms = (ms - *self.since.get_or_insert(ms)) as u32;
+            s.held_ms = (ms as u32).saturating_sub(self.anchor);
+            if self.counting {
+                s.cleared = s.held_ms > 4500;
+            } else if s.held_ms > 1000 {
+                self.counting = true;
+            }
+            s.counting = self.counting;
         } else {
-            self.since = None;
+            // P3563 measures from the last outside sample, not first entry.
+            self.anchor = ms as u32;
+            self.counting = false;
             s.wrong_ring = self.rings.iter().any(|r| r.contains(p));
         }
         s
@@ -93,25 +108,33 @@ fn only_one_ring_counts_and_time_must_be_continuous() {
         let mut z = Zone {
             rings: (0..8)
                 .map(|i| Ring {
-                    center: [10. * i as f64, 0., 0.],
-                    radius: 3.,
+                    center: [30. * i as f64, 0., 0.],
                 })
                 .collect(),
             target,
-            since: None,
+            ..Default::default()
         };
         let p = z.rings[target].center;
         for i in 0..8 {
             let q = z.rings[i].center;
             assert_eq!(z.update(q, 0.).wrong_ring, i != target);
         }
-        z.update(p, 0.);
-        assert_eq!(z.update(p, 2999.).held_ms, 2999);
-        assert_eq!(z.update([p[0], 4., 0.], 3000.).held_ms, 0);
-        assert_eq!(z.update(p, 3100.).held_ms, 0);
-        assert_eq!(z.update(p, 6100.).held_ms, 3000);
+        let edge = [p[0], 5., 12.];
+        let outside = [p[0], 5.01, 12.];
+        z.update(outside, 100.);
+        assert!(!z.update(edge, 1100.).counting);
+        assert!(z.update(edge, 1101.).counting);
+        assert_eq!(z.update(edge, 1599.).action_elapsed(), None);
+        assert_eq!(z.update(edge, 1600.).action_elapsed(), Some(0));
+        assert!(!z.update(edge, 4600.).cleared);
+        assert!(z.update(edge, 4601.).cleared);
+        assert_eq!(z.update(outside, 4700.).action_elapsed(), None);
+        z.update(outside, 4900.);
+        assert_eq!(z.update(p, 5000.).held_ms, 100);
+        assert!(!z.update(p, 5900.).counting);
+        assert!(z.update(p, 5901.).counting);
         z.reset();
-        assert!(z.since.is_none());
+        assert!(!z.counting);
     }
 }
 

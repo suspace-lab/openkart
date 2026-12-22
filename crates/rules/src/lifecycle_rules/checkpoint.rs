@@ -208,6 +208,13 @@ impl Checkpoint {
         self.popup
     }
 
+    pub fn visible_popup(&self, now: f64) -> Option<CheckpointPopup> {
+        self.popup.filter(|p| match *p {
+            CheckpointPopup::Time { value, at } => value != 0. && now - at <= 2000.,
+            CheckpointPopup::Speed { at, .. } => now - at <= 2000.,
+        })
+    }
+
     pub fn next_speed(&self) -> Option<f64> {
         if self.kind == CheckpointKind::MaxSpeed {
             self.values.get(self.passed).copied()
@@ -315,6 +322,7 @@ impl Checkpoint {
         self.next += 1.;
         if self.kind == CheckpointKind::MaxSpeed && measured < value {
             self.failed = true;
+            self.popup = None;
             return Ok(true);
         }
         self.cues += 1;
@@ -330,7 +338,10 @@ impl Checkpoint {
                 self.complete = self.passed == self.values.len();
                 CheckpointPopup::Speed {
                     value: measured,
-                    at: elapsed,
+                    at: match self.visible_popup(elapsed) {
+                        Some(CheckpointPopup::Speed { at, .. }) => at,
+                        _ => elapsed,
+                    },
                 }
             }
         });
@@ -439,9 +450,35 @@ fn final_speed_gate_must_be_fast_enough() -> Result<(), String> {
             speed: Some(speed),
             elapsed: Some(1000.),
         })?;
+        assert_eq!(c.visible_popup(3000.).is_some(), pass);
+        assert!(c.visible_popup(3001.).is_none());
         assert_eq!(c.all_passed(), pass);
         assert_eq!(c.diagnostics().complete, pass);
         assert_eq!(c.diagnostics().failed, !pass);
+    }
+    Ok(())
+}
+
+#[test]
+fn story_checkpoints_keep_speed_anchor_but_restart_time() -> Result<(), String> {
+    for kind in ["TimeAttack", "MaxSpeed"] {
+        let mut cp = Checkpoint::new(CheckpointConfig::from_story(
+            &serde_json::json!({"kind":kind,"laps":1,"values":if kind=="TimeAttack" {[1000,2000]}else{[100,110]}}),
+        )?);
+        cp.apply(CheckpointRequest::from_wire(
+            &serde_json::json!({"op":"bind","surfaces":["checkPoint1","checkPoint2"]}),
+        ))?;
+        for (tag, at) in [("checkPoint1", 100.), ("checkPoint2", 500.)] {
+            cp.surface(CheckpointSurface {
+                tag,
+                lap: 1.,
+                speed: Some(110.99),
+                elapsed: Some(at),
+            })?;
+        }
+        let end = if kind == "TimeAttack" { 2500. } else { 2100. };
+        assert!(cp.visible_popup(end).is_some());
+        assert!(cp.visible_popup(end + 1.).is_none());
     }
     Ok(())
 }

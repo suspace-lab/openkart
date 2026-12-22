@@ -181,6 +181,8 @@ fn gates(m: &mut Mission, s: &mut HeadlessSession) -> Result<(), String> {
             frame(m, s, 16)?;
             count += 1;
             assert_eq!(m.report.checkpoints, count);
+            #[cfg(feature = "desktop")]
+            assert_eq!(s.last.map_audio_cues.pop(), Some(CHECKPOINT_CUE));
         }
     }
     assert!(count > 0 && m.checkpoint.as_ref().unwrap().all_passed());
@@ -223,7 +225,7 @@ fn challenge(
             }
             s.last.position = goal;
             frame(m, s, 16)?;
-            frame(m, s, 2999)?;
+            frame(m, s, 4484)?;
             frame(m, s, 1)?;
         }
         "Tracing" | "Escape" => {
@@ -326,7 +328,7 @@ fn finish_line_does_not_override_unmet_objectives() {
     assert_eq!(gate.reason, Some("missedGate"));
     let mut zone = Report {
         zone: Some(zone::Status {
-            held_ms: 2999,
+            held_ms: 4500,
             ..Default::default()
         }),
         ..Default::default()
@@ -392,4 +394,18 @@ fn story_p3563_missing_track_rules_on_fixture() -> Result<(), String> {
         pack = race.pack;
     }
     Ok(())
+}
+
+#[test]
+fn ai_optional_deadline() {
+    for raw in [None, Some("0"), Some("6000")] {
+        let r = Report {
+            kind: "AiKart".into(),
+            limit_ms: mission_limit(raw).unwrap(),
+            ..Default::default()
+        };
+        assert_eq!(r.limit_ms.is_some(), raw == Some("6000"));
+        assert!(!r.expired(6000.));
+        assert_eq!(r.expired(6001.), raw == Some("6000"));
+    }
 }

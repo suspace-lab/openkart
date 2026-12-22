@@ -153,7 +153,7 @@ pub struct HudRenderer {
     lap_scenes: BTreeMap<&'static str, scene::ClassicAction>,
     wrong_way: Option<scene::ClassicAction>,
     zone_countdown: Option<scene::ClassicAction>,
-    zone_held_ms: u32,
+    zone_action_ms: Option<u32>,
     classic_rider: Option<ClassicRider>,
 }
 
@@ -171,7 +171,11 @@ impl HudRenderer {
     pub(crate) fn update_story(&mut self, mission: &crate::story::Mission, now: u32) {
         if let Some(ui) = &mut self.ui {
             ui.story.update(mission, now);
-            self.zone_held_ms = mission.report.zone.as_ref().map_or(0, |z| z.held_ms);
+            self.zone_action_ms = mission
+                .report
+                .zone
+                .as_ref()
+                .and_then(|z| z.action_elapsed());
         }
     }
 
@@ -463,11 +467,12 @@ impl HudRenderer {
             )?;
         }
         if let Some(countdown) = &mut self.zone_countdown {
-            let active = self.zone_held_ms > 0 && actions != ActionWindows::Hidden;
             countdown.update_feedback(
                 renderer,
                 now,
-                active.then_some(now - f64::from(self.zone_held_ms)),
+                self.zone_action_ms
+                    .filter(|_| actions != ActionWindows::Hidden)
+                    .map(|ms| now - f64::from(ms)),
             )?;
         }
         if let Some(wrong_way) = &mut self.wrong_way {

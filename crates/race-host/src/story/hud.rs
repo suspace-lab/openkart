@@ -10,9 +10,14 @@ use openkart_rules::lifecycle_rules::checkpoint::CheckpointPopup;
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 
-// Classic story timing. The modern templates supply states but no thresholds.
-const WARNING_MS: u32 = 10_000;
-const FEEDBACK_MS: f64 = 2_000.;
+// P3563 C92BB0 latches red. C9D0A0 clears it after a checkpoint bonus.
+fn warning(kind: &str, remaining: u32, latched: bool) -> bool {
+    match kind {
+        "AiKart" => remaining <= 5000,
+        "CheckpointTimeAttack" | "CheckpointMaxSpeed" => remaining <= 11000,
+        _ => latched || remaining <= 11000,
+    }
+}
 
 fn named<'a>(root: &'a mut Value, name: &str) -> Result<&'a mut Value, String> {
     find_xml_mut(root, name).ok_or_else(|| format!("Missing scenario HUD node {name}"))
@@ -87,6 +92,8 @@ pub(crate) fn windows(client: &mut Client<'_>, mission: &Mission) -> Result<Vec<
 
 #[derive(Default)]
 pub(crate) struct Panels {
+    red: bool,
+    generation: Option<u32>,
     nodes: HashMap<String, u32>,
     values: HashMap<(u32, &'static str), String>,
 }
@@ -147,7 +154,10 @@ impl Panels {
         };
         if let Some(limit) = r.limit_ms {
             let left = limit.saturating_sub(r.finish_ms.unwrap_or(now));
-            let red = left <= WARNING_MS;
+            let generation = mission.last_tick.map(|t| t.0);
+            let red = warning(&r.kind, left, self.red && self.generation == generation);
+            self.generation = generation;
+            self.red = red;
             set("storylefttime", "visible", (!red).to_string());
             set("storylefttimered", "visible", red.to_string());
             let face = if red {
@@ -181,12 +191,12 @@ impl Panels {
         if let Some(cp) = &mission.checkpoint {
             let mut time = false;
             let mut speed = false;
-            match cp.popup() {
-                Some(CheckpointPopup::Time { at, value }) if now as f64 - at <= FEEDBACK_MS => {
+            match cp.visible_popup(now.into()) {
+                Some(CheckpointPopup::Time { value, .. }) => {
                     time = true;
                     set("timeCheckLeft", "text", format!("+{value}"));
                 }
-                Some(CheckpointPopup::Speed { at, value }) if now as f64 - at <= FEEDBACK_MS => {
+                Some(CheckpointPopup::Speed { value, .. }) => {
                     speed = true;
                     set("okSpeed", "text", value.to_string());
                 }
@@ -197,7 +207,7 @@ impl Panels {
             set(
                 "chSpeedPanel",
                 "visible",
-                (!speed && cp.next_speed().is_some()).to_string(),
+                (!speed && r.passed.is_none() && cp.next_speed().is_some()).to_string(),
             );
             if let Some(goal) = cp.next_speed() {
                 set("chSpeed", "text", goal.to_string());
@@ -234,6 +244,22 @@ fn story_p3563_pack_hud() -> Result<(), String> {
     use openkart_native_ui::host_tree::FlatTreeBuilder;
     let dir = std::env::var("OPENKART_P3563_DATA").map_err(|e| e.to_string())?;
     let (mut pack, _) = RacePack::discover(std::path::Path::new(&dir), Region::Cn, &mut |_| {})?;
+    for id in ["chapter2:3", "chapter_NewChina2:8"] {
+        let mut mission = pack.story_mission(id)?;
+        assert_eq!(mission.report.limit_ms, None);
+        assert!(windows(pack.prepared.as_mut().unwrap(), &mission)?.is_empty());
+        mission.report.limit_ms = Some(6000);
+        let mut builder = FlatTreeBuilder::new();
+        for window in windows(pack.prepared.as_mut().unwrap(), &mission)? {
+            builder.emit(&window, None);
+        }
+        let mut source = serde_json::json!({"nodes":builder.nodes});
+        let mut hud = Panels::bind(&mut source, &FontBank::default())?;
+        for (now, red) in [(999, "false"), (1000, "true")] {
+            hud.update(&mission, now);
+            assert_eq!(hud.values[&(hud.nodes["storylefttimered"], "visible")], red);
+        }
+    }
     for (id, panel) in [
         ("chapter_NewChina2:18", "screenImg_1600"),
         ("chapter_maple:8", "storyClock"),
@@ -288,19 +314,43 @@ fn story_p3563_pack_hud() -> Result<(), String> {
             mission.report.distance_m = Some(9.25);
             mission.report.lead_m = Some(-0.16);
             let limit = mission.report.limit_ms.unwrap();
-            hud.update(&mission, limit - 10001);
+            hud.update(&mission, limit - 11001);
             assert_eq!(hud.values[&(hud.nodes["tracingLeft"], "text")], "9");
             assert_eq!(hud.values[&(hud.nodes["storylefttime"], "visible")], "true");
-            hud.update(&mission, limit - 10000);
+            hud.update(&mission, limit - 11000);
             assert_eq!(
                 hud.values[&(hud.nodes["storylefttimered"], "visible")],
                 "true"
             );
             assert_eq!(
                 hud.values[&(hud.nodes["storylefttimeredsec"], "text")],
-                "10"
+                "11"
             );
         }
     }
     Ok(())
+}
+
+#[test]
+fn story_warning_boundaries() {
+    for kind in [
+        "TimeAttack",
+        "Shadow",
+        "Tracing",
+        "Escape",
+        "Delivery",
+        "CheckpointTimeAttack",
+        "CheckpointMaxSpeed",
+    ] {
+        let mut red = false;
+        assert_eq!(
+            [11001, 11000, 10999, 11001].map(|ms| {
+                red = warning(kind, ms, red);
+                red
+            }),
+            [false, true, true, !kind.starts_with("Checkpoint")]
+        );
+    }
+    assert!(!warning("AiKart", 5001, false));
+    assert!(warning("AiKart", 5000, false));
 }

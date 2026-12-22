@@ -179,6 +179,7 @@ struct Desktop {
         Option<String>,
     )>,
     settlement_complete: bool,
+    story_result_at: Option<Instant>,
     released_observation: Option<crate::host::FrameObservation>,
     result: Option<Result<Summary, String>>,
 }
@@ -348,6 +349,7 @@ impl Desktop {
             display_title: None,
             painted_notice: None,
             settlement_complete: false,
+            story_result_at: None,
             released_observation: None,
             result: None,
         })
@@ -852,13 +854,8 @@ impl Desktop {
             {
                 audio.load_pet_cues(&mut client, folder);
             }
-            if let Some(items) = self
-                .race
-                .as_ref()
-                .and_then(|r| r.story.as_ref())
-                .and_then(|m| m.items.as_ref())
-            {
-                audio.load_story_cues(&mut client, items);
+            if let Some(mission) = self.race.as_ref().and_then(|r| r.story.as_ref()) {
+                audio.load_story_cues(&mut client, mission);
             }
             audio.load_map_item_cues(&mut client, &boot.map_items);
             let result = world
@@ -994,13 +991,6 @@ impl Desktop {
             if let Some(t) = m.report.limit_ms {
                 title.push_str(&format!(" · {:.2} s", t as f64 / 1000.));
             }
-            if let Some(z) = &m.report.zone {
-                if z.wrong_ring {
-                    title.push_str(" · Wrong target");
-                } else if z.held_ms > 0 {
-                    title.push_str(&format!(" · Hold {:.1} / 3 s", z.held_ms as f64 / 1000.));
-                }
-            }
             if let Some(i) = &m.report.items {
                 title.push_str(&format!(" · [{}]", i.inventory.join(", ")));
             }
@@ -1018,6 +1008,9 @@ impl Desktop {
     }
 
     fn results_ready(&self) -> bool {
+        if self.story_result_at.is_some() {
+            return false;
+        }
         self.display.can_dismiss_results(
             self.session
                 .as_ref()
@@ -1056,6 +1049,7 @@ impl Desktop {
         }
         self.audio_reset_pending = true;
         self.settlement_complete = false;
+        self.story_result_at = None;
         self.episode += 1;
         if let Some(race) = &mut self.race {
             if race.origin.input_source == "mixed" {
@@ -1295,6 +1289,9 @@ impl Desktop {
     }
 
     fn input_deadline(&self, now: Instant) -> Option<Instant> {
+        if self.story_result_at.is_some() {
+            return None;
+        }
         let edge = self.input.pending_edges.first()?;
         let session = self.session.as_ref()?;
         let plan = self.display.plan();
@@ -1322,6 +1319,12 @@ impl Desktop {
     }
 
     fn draw_candidate(&mut self) -> Result<Option<Outcome>, String> {
+        if self
+            .story_result_at
+            .is_some_and(|at| story_result_over(at.elapsed()))
+        {
+            return Ok(Some(Outcome::Finished));
+        }
         let metrics = self.viewport_metrics();
         let diagnostics = self.screenshot.is_some();
         if self
@@ -1389,7 +1392,8 @@ impl Desktop {
                     metrics,
                 )?;
             }
-        } else if !advance_clock {
+        } else if !advance_clock || (self.story_result_at.is_some() && !session.last.finished) {
+            // Keep an early story verdict on its final driving observation.
             // Entry and recovery submit the current lifecycle observation.
         } else if session.last.finished {
             // A failed submission retries the same lifecycle and rider pose.
@@ -1420,17 +1424,9 @@ impl Desktop {
         }
 
         if let Some(m) = self.race.as_mut().and_then(|r| r.story.as_mut()) {
-            if m.update(session)? {
-                if !self.settlement_complete {
-                    live::settle(
-                        session,
-                        self.race.as_mut().expect("loaded"),
-                        self.ghost_recorder.as_mut(),
-                        &mut self.observer,
-                    );
-                    self.settlement_complete = true;
-                }
-                return Ok(Some(Outcome::Finished));
+            m.update(session)?;
+            if m.report.passed.is_some() {
+                self.story_result_at.get_or_insert_with(Instant::now);
             }
         }
         if session.last.reset_kart_action {
@@ -1438,11 +1434,16 @@ impl Desktop {
             session.last.reset_kart_action = false;
         }
         if let Some(m) = self.race.as_mut().and_then(|r| r.story.as_mut()) {
+            // Feedback expires independently of the frozen verdict time.
+            let presentation_ms = match (m.report.finish_ms, self.story_result_at) {
+                (Some(finish), Some(at)) => finish.saturating_add(at.elapsed().as_millis() as u32),
+                _ => session.last.elapsed_ms as u32,
+            };
             world.update_story(
                 &mut session.engine,
                 session.story_fleet,
                 m,
-                session.last.elapsed_ms as u32,
+                presentation_ms,
                 session.last.time_ms as u32,
             )?;
             if let Some(items) = &mut m.items {
@@ -1454,7 +1455,7 @@ impl Desktop {
             }
         }
         let finished_obs = session.last.clone();
-        if finished_obs.finished {
+        if finished_obs.finished || self.story_result_at.is_some() {
             if !self.settlement_complete {
                 live::settle(
                     session,
@@ -1641,8 +1642,12 @@ impl Desktop {
                 observer.results_ready();
             }
         }
-        Ok(complete.then_some(Outcome::Finished))
+        Ok((complete && self.story_result_at.is_none()).then_some(Outcome::Finished))
     }
+}
+
+fn story_result_over(elapsed: Duration) -> bool {
+    elapsed.as_millis() > 5000
 }
 
 fn audio_hotkey(config: &mut AudioConfig, key: KeyCode) -> bool {
@@ -1834,6 +1839,9 @@ impl ApplicationHandler for Desktop {
                             window.request_redraw();
                         }
                     }
+                    return;
+                }
+                if self.story_result_at.is_some() {
                     return;
                 }
                 match event.state {
@@ -2158,5 +2166,11 @@ mod tests {
                 event_at_ms: 12.5,
             }]
         );
+    }
+
+    #[test]
+    fn story_result_hold() {
+        assert!(!story_result_over(Duration::from_millis(5000)));
+        assert!(story_result_over(Duration::from_millis(5001)));
     }
 }

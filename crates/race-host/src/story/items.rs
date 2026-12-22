@@ -137,6 +137,51 @@ pub(crate) struct Cast {
     pub end: u32,
     pub hit: bool,
 }
+// C2BEF9 always loads rockets. Only subsequent cube pickups use +B18.
+struct AttackSlot {
+    id: u32,
+    count: u32,
+    pickup_id: u32,
+}
+impl AttackSlot {
+    fn new(count: u32, configured: Option<u32>) -> Self {
+        Self {
+            id: 7,
+            count,
+            pickup_id: configured.filter(|id| (1..139).contains(id)).unwrap_or(7),
+        }
+    }
+    fn pickup(&mut self) {
+        self.id = self.pickup_id;
+        self.count = self.count.saturating_add(1);
+    }
+    fn icon(&self) -> f64 {
+        if self.count == 0 {
+            -1.
+        } else {
+            f64::from(self.id)
+        }
+    }
+}
+#[test]
+fn story_attack_slot() {
+    for n in [0, 1, 9, 12] {
+        for id in [None, Some(0), Some(6), Some(138), Some(139)] {
+            let mut slot = AttackSlot::new(n, id);
+            assert_eq!(slot.icon(), if n == 0 { -1. } else { 7. });
+            slot.pickup();
+            assert_eq!(slot.count, n + 1);
+            assert_eq!(
+                slot.icon(),
+                match id {
+                    Some(6) => 6.,
+                    Some(138) => 138.,
+                    _ => 7.,
+                }
+            );
+        }
+    }
+}
 pub(crate) struct RaceItems {
     pub balloon: Option<(u32, u32)>,
     pub balloon_state: Option<u32>,
@@ -148,7 +193,7 @@ pub(crate) struct RaceItems {
     pub targets: Vec<bool>,
     pub attack: bool,
     initial_ammo: u32,
-    ammo: u32,
+    attack_slot: AttackSlot,
     target_radius: f64,
     pub positions: Vec<Point>,
     pub casts: Vec<Cast>,
@@ -243,7 +288,12 @@ pub(crate) fn shield_blocks(until: u64, now: u64) -> bool {
     until > now
 }
 impl RaceItems {
-    pub fn load(c: &mut Client<'_>, level: &Value, track: &str) -> Result<Self, String> {
+    pub fn load(
+        c: &mut Client<'_>,
+        level: &Value,
+        track: &str,
+        attack: bool,
+    ) -> Result<Self, String> {
         let mut bonuses = BTreeMap::new();
         let region = c.region().to_ascii_lowercase();
         for suffix in [String::new(), format!("@{region}")] {
@@ -292,10 +342,10 @@ impl RaceItems {
                     .map_err(|_| "invalid AI kart")?,
             );
         }
-        let attack = attr(level, "item").is_none()
-            && (attr(level, "targetBlockName").is_some() || attr(level, "useItemId") == Some("6"));
+        let ammo = number(level, "RocketCount").unwrap_or_default();
+        let attack_slot = AttackSlot::new(ammo, number(level, "useItemId"));
         let pool: Vec<_> = if attack {
-            if attr(level, "targetBlockName").is_some() {
+            if attack_slot.pickup_id == 7 || ammo > 0 {
                 "Rocket"
             } else {
                 "Booster"
@@ -359,7 +409,6 @@ impl RaceItems {
             }
         }
         let n = karts.len();
-        let ammo = number(level, "RocketCount").unwrap_or_default();
         let mut target_radius = 0.;
         if attack {
             if let Some(key) = attr(level, "targetBlockName") {
@@ -385,7 +434,7 @@ impl RaceItems {
         let mut result = Self {
             attack,
             initial_ammo: ammo,
-            ammo,
+            attack_slot,
             targets: vec![],
             target_radius,
             balloon: None,
@@ -532,7 +581,7 @@ impl RaceItems {
         self.released = false;
         self.positions[0] = [0.; 3];
         self.targets.fill(true);
-        self.ammo = self.initial_ammo;
+        self.attack_slot = AttackSlot::new(self.initial_ammo, Some(self.attack_slot.pickup_id));
         self.shields.fill(0);
         self.casts.clear();
         self.cues.clear();
@@ -877,6 +926,10 @@ fn special_kart_water_conversion_and_resistance() {
 fn story_p3563_pack() -> Result<(), String> {
     let path = std::env::var("OPENKART_P3563_DATA").map_err(|e| e.to_string())?;
     let (mut pack, _) = RacePack::discover(Path::new(&path), Region::Cn, &mut |_| {})?;
+    let no_bonus = pack.story_mission("chapter_fengshen2:12")?;
+    assert!(no_bonus.checkpoint.is_none());
+    let slot = &no_bonus.items.as_ref().unwrap().attack_slot;
+    assert_eq!((slot.count, slot.pickup_id), (0, 6));
     let mut m = pack.story_mission("Castle_Episode1:5")?;
     assert_eq!(m.report.opponents, 1);
     pack.prepare_story_kart(&mut m, "solid4")?;
@@ -970,11 +1023,11 @@ impl RaceItems {
         let p = s.last.position;
         self.positions[0] = p;
         self.cues.clear();
-        let rockets = !self.targets.is_empty();
+
         for cube in &mut self.cubes {
             if cube.ready <= now && diff(p, cube.pos) <= self.radius * self.radius {
                 cube.ready = now + self.cube_ms;
-                self.ammo += 1;
+                self.attack_slot.pickup();
                 stats.collected += 1;
                 self.cues.push("eaten".into());
             }
@@ -998,7 +1051,7 @@ impl RaceItems {
         }
         self.casts.retain(|c| c.end > now);
         let pressed = std::mem::take(&mut s.story_use);
-        if self.ammo > 0 && pressed {
+        if self.attack_slot.count > 0 && pressed {
             let target = self
                 .positions
                 .iter()
@@ -1014,7 +1067,7 @@ impl RaceItems {
                             > 0.
                 })
                 .min_by(|a, b| diff(p, *a.1).total_cmp(&diff(p, *b.1)));
-            if let Some((i, &q)) = target {
+            if let Some((i, &q)) = target.filter(|_| self.attack_slot.id == 7) {
                 let d = self.defs.get("rocket").ok_or("missing rocket definition")?;
                 let flight = ItemFlightState::new(
                     FlightKind::parse("rocket")?,
@@ -1035,11 +1088,11 @@ impl RaceItems {
                     end: now + d.use_ms + d.affect_ms,
                     hit: false,
                 });
-                self.ammo -= 1;
+                self.attack_slot.count -= 1;
                 stats.used += 1;
                 self.cues.push("rocket".into());
                 self.released = true;
-            } else if !rockets {
+            } else if self.attack_slot.id == 6 {
                 s.engine
                     .story_local_item(
                         s.session,
@@ -1049,7 +1102,7 @@ impl RaceItems {
                         s.scenario_config["itemBoostMs"].as_f64().unwrap_or(3000.),
                     )
                     .map_err(|e| e.to_string())?;
-                self.ammo -= 1;
+                self.attack_slot.count -= 1;
                 stats.used += 1;
             }
         }
@@ -1065,20 +1118,26 @@ impl RaceItems {
         }
         stats.targets = self.targets.len();
         stats.destroyed = self.targets.iter().filter(|&&live| !live).count();
-        stats.ammo = self.ammo;
+
         stats.model_count = self.models.len();
         stats.sound_count = self.sounds.len();
         stats.cubes = self.cubes.len();
-        let item = if rockets { "rocket" } else { "booster" };
-        s.last.slot_count = self.ammo.clamp(1, 3);
-        s.last.slots = std::array::from_fn(|i| {
-            if i < self.ammo as usize {
-                slot_icon(item)
-            } else {
-                -1.
-            }
-        });
-        stats.inventory = vec![item.to_owned(); self.ammo.min(3) as usize];
+        self.publish_slot(s, stats);
         Ok(())
+    }
+
+    pub(super) fn publish_slot<E: RaceEngine>(&self, s: &mut NativeSession<E>, stats: &mut Stats) {
+        let slot = &self.attack_slot;
+        s.last.slot_count = 1;
+        s.last.slots = [slot.icon(), -1., -1.];
+        stats.ammo = slot.count;
+        stats.inventory.clear();
+        if slot.count > 0 {
+            stats.inventory.push(match slot.id {
+                6 => "booster".into(),
+                7 => "rocket".into(),
+                id => id.to_string(),
+            });
+        }
     }
 }

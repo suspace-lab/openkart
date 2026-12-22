@@ -15,6 +15,9 @@ pub use audit::audit;
 #[cfg(test)]
 mod outcomes;
 mod zone;
+#[cfg(feature = "desktop")]
+pub(crate) const CHECKPOINT_CUE: (u32, u32) = (u32::MAX, u32::MAX);
+
 use openkart_rules::lifecycle_rules::{
     checkpoint::{Checkpoint, CheckpointConfig, CheckpointRequest, CheckpointSurface},
     knockout::{Knockout, KnockoutConfig, KnockoutRow, KnockoutUpdate},
@@ -149,7 +152,7 @@ pub struct Mission {
     devil: Option<(u32, u32)>,
     was_behind: bool,
     zone: Option<zone::Zone>,
-    checkpoint: Option<Checkpoint>,
+    pub(crate) checkpoint: Option<Checkpoint>,
     initial_limit: Option<u32>,
     knockout: Option<Knockout>,
     rivals: Vec<GhostSampler>,
@@ -249,7 +252,13 @@ impl Mission {
             return Ok(false);
         }
         let obs = &session.last.clone();
-        if self.items.as_ref().is_some_and(|i| i.attack) {
+        if let Some(items) = self.items.as_ref().filter(|i| i.attack) {
+            if obs.elapsed_ms <= 0.
+                || self.report.passed.is_some()
+                || self.report.expired(obs.elapsed_ms)
+            {
+                items.publish_slot(session, self.report.items.as_mut().unwrap());
+            }
             session.story_items_active = true;
         }
         let time = obs.results.map_or(obs.elapsed_ms, |r| r.finish_ms);
@@ -362,6 +371,11 @@ impl Mission {
                 })?;
                 let state = cp.diagnostics();
                 if state.passed as u32 > self.report.checkpoints {
+                    // The success sound belongs to the gate crossing, never the timer.
+                    #[cfg(feature = "desktop")]
+                    if !state.failed {
+                        session.last.map_audio_cues.push(CHECKPOINT_CUE);
+                    }
                     self.report.checkpoint_speed = target.map(|t| [obs.speed_kmh.trunc(), t]);
                 }
                 self.report.checkpoints = state.passed as u32;
@@ -448,6 +462,13 @@ impl Mission {
         Ok(self.report.passed.is_some() && !obs.finished)
     }
 }
+fn mission_limit(raw: Option<&str>) -> Result<Option<u32>, String> {
+    Ok(raw
+        .map(str::parse::<u32>)
+        .transpose()
+        .map_err(|_| "invalid story timeLimit")?
+        .filter(|&ms| ms != 0))
+}
 impl Report {
     fn expired(&self, time: f64) -> bool {
         self.limit_ms.is_some_and(|limit| time > f64::from(limit))
@@ -475,7 +496,7 @@ impl Report {
         } else if let Some(result) = event {
             result
         } else if let Some(z) = &self.zone {
-            if z.held_ms >= 3000 {
+            if z.cleared {
                 (true, "heldZone")
             } else if finished {
                 (false, "zoneNotHeld")
@@ -567,13 +588,12 @@ impl RacePack {
         let mut opponent = None;
         let mut opponent_delay_ms = 0;
         let limit_ms = match kind {
-            "TimeAttack" | "MaxSpeed" | "Delivery" | "ItemAttack" | "ItemAttackCheckPoint" => {
-                get("timeLimit")
-                    .filter(|v| *v != "0")
-                    .map(|_| num("timeLimit"))
-                    .transpose()?
-            }
-            "AiKart" => None,
+            "TimeAttack"
+            | "MaxSpeed"
+            | "Delivery"
+            | "ItemAttack"
+            | "ItemAttackCheckPoint"
+            | "AiKart" => mission_limit(get("timeLimit"))?,
             "Shadow" | "Tracing" | "Escape" | "KnockOut" => {
                 let name = required(row, "ksv")?;
                 if name.is_empty()
@@ -696,7 +716,12 @@ impl RacePack {
         let items = if kind == "AiKart" && get("gameType") == Some("item")
             || kind.starts_with("ItemAttack")
         {
-            Some(items::RaceItems::load(c, row, &track)?)
+            Some(items::RaceItems::load(
+                c,
+                row,
+                &track,
+                kind.starts_with("ItemAttack"),
+            )?)
         } else {
             None
         };

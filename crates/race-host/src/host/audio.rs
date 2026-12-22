@@ -405,9 +405,24 @@ impl AudioEngine {
     pub(crate) fn load_story_cues(
         &mut self,
         client: &mut Client<'_>,
-        items: &crate::story::items::RaceItems,
+        mission: &crate::story::Mission,
     ) {
         if let Some(output) = &mut self.output {
+            if mission.checkpoint.is_some() {
+                if let Some(clip) = load_clip(
+                    client,
+                    "sound_/fx/etc/mission_count.ogg",
+                    &mut self.missing_optional,
+                ) {
+                    output
+                        .bank
+                        .map_clips
+                        .insert(crate::story::CHECKPOINT_CUE, clip);
+                }
+            }
+            let Some(items) = &mission.items else {
+                return;
+            };
             for (i, path) in items.sounds.values().enumerate() {
                 if let Some(clip) = load_clip(client, path, &mut self.missing_optional) {
                     output.bank.map_clips.insert((u32::MAX, i as u32), clip);
