@@ -12,6 +12,21 @@ OpenKart 是用 Rust 编写的开源跨平台卡丁车竞速引擎和命令行�
 
 ## 快速开始
 
+用一条命令安装或升级命令行工具：
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/suspace-lab/openkart/main/install.sh | sh
+```
+
+```powershell
+irm https://raw.githubusercontent.com/suspace-lab/openkart/main/install.ps1 | iex
+```
+
+重跑同一条命令即可升级；可设置 `OPENKART_VERSION`、`OPENKART_INSTALL_DIR`，
+也可在 `install.sh` 中使用 `--version <tag>`、`--install-dir <dir>`，或在
+`install.ps1` 中使用 `-Version <tag>`、`-InstallDir <dir>` 来指定版本和目录。
+运行比赛时仍需用 `--client` 指向已有的本地 `Data` 目录。
+
 安装可执行文件后，先保存本地资源包路径，再列出可用资源并选择赛道、卡丁车和角色。
 
 ```sh

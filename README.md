@@ -17,6 +17,22 @@ Upgrading from v4.0? See [v5.0 Alpha changes and platform checks](docs/v5-alpha.
 
 ## Quickstart
 
+Install or upgrade the CLI with one command:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/suspace-lab/openkart/main/install.sh | sh
+```
+
+```powershell
+irm https://raw.githubusercontent.com/suspace-lab/openkart/main/install.ps1 | iex
+```
+
+Re-run the same command to upgrade; set `OPENKART_VERSION` and
+`OPENKART_INSTALL_DIR`, or use `--version <tag>` / `--install-dir <dir>` in
+`install.sh` and `-Version <tag>` / `-InstallDir <dir>` in `install.ps1`, to
+choose a release and destination. Running a race still requires `--client` to
+point to an existing local `Data` directory.
+
 After installing the executable, save your local pack path, list the available
 assets, and select a track, kart, and character.
 
