@@ -23,6 +23,12 @@ fn shared_rider_defaults_and_recording_round_trip() -> Outcome<()> {
     let restored: Rules = serde_json::from_slice(&serde_json::to_vec(&rules)?)?;
     assert_eq!((restored.kart(), restored.character()), ("waveX", "brodi"));
     let equipment = restored.equipment().unwrap();
+    let goggles: Rules = serde_json::from_str(r#"{"rider":{"goggleId":251}}"#)?;
+    let restored: Rules = serde_json::from_slice(&serde_json::to_vec(&goggles)?)?;
+    assert_eq!(
+        restored.equipment().unwrap().goggle_id,
+        Some(EquipmentItem::Id(251))
+    );
     assert_eq!(equipment.head_band_id, Some(EquipmentItem::Id(55)));
     assert_eq!(equipment.balloon_id, Some(EquipmentItem::Id(1)));
     assert!(serde_json::from_str::<Rules>(r#"{"rider":{"profile":"player.json"}}"#).is_err());
@@ -43,6 +49,9 @@ fn shared_rider_changes_authoritative_pickup_and_admission() -> Outcome<()> {
     let mut stock = start(&Rules::default())?;
     let agreement = Agreement::from(grid.manifest());
     assert!(agreement.check(stock.manifest()).is_err());
+    custom.rider.as_mut().unwrap().goggle_id = Some(251);
+    assert!(agreement.check(start(&custom)?.manifest()).is_err());
+    custom.rider.as_mut().unwrap().goggle_id = None;
     custom.rider.as_mut().unwrap().balloon_id = None;
     assert!(agreement.check(start(&custom)?.manifest()).is_err());
     // The same first draw under the second grid slot exercises CN kart 1184's

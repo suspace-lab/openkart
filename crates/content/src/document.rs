@@ -156,6 +156,9 @@ fn validate(v: &mut Value, s: &Value, role: &str, p: &str) -> Result<()> {
         }
         return Ok(());
     }
+    if let Some(choices) = s["enum"].as_array() {
+        return choices.contains(v).then_some(()).ok_or_else(invalid);
+    }
     if let Some(c) = s.get("const") {
         if v != c && !(c.is_number() && v.as_f64() == c.as_f64()) {
             return Err(invalid());

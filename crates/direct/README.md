@@ -97,18 +97,18 @@ cues and slot contents with each authoritative snapshot. See [the full rules exa
 
 ### Shared kart and equipment
 
-A room can select a different kart, character, headband and balloon by adding
+A room can select a different kart, character, goggles, headband and balloon by adding
 `rider` to the same rules file. For example, this individual item race gives
 everyone a `waveX`, whose P3563 CN item table converts water bombs into snow bombs.
 
 ```json
-{"items":{"seed":938},"rider":{"kart":"waveX","character":"brodi","headBandId":55,"balloonId":1}}
+{"items":{"seed":938},"rider":{"kart":"waveX","character":"brodi","goggleId":251,"headBandId":55,"balloonId":1}}
 ```
 
-All four fields are optional. The defaults are `dragonSaberX`, `bazzi`, no
-headband and no balloon. Use exact asset IDs for `kart` and `character`, and
+All five fields are optional. The defaults are `dragonSaberX`, `bazzi` and no
+equipment. Use exact asset IDs for `kart` and `character`, and
 numeric ItemTable IDs for the equipment. To find them, run `openkart list karts`,
-`openkart list characters` and `openkart list equipment --category headBand`
+`openkart list characters`, `openkart list equipment --category goggle`, `--category headBand`
 or `--category balloon` with the same client and CN region. Each seat uses
 the room selection, including after reconnects and during recording verification.
 The native window ignores saved loadouts and rejects individual overrides.

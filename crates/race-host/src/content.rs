@@ -135,6 +135,7 @@ impl Race {
             loadout: ItemLoadout {
                 rider: Default::default(),
                 kart_item_id: None,
+                goggle: None,
                 head_band: None,
                 balloon: None,
             },
@@ -285,7 +286,17 @@ impl StaticRace {
         let mut values = v.values;
         values[..3].copy_from_slice(&position);
         values[9..18].copy_from_slice(&c.basis);
-        let race = upload_driver(engine, session, &values, &v.flags, &[], true, false, true)?;
+        let restore_opposite = v.profile == openkart_content::DrivingProfile::Standard2;
+        let race = upload_driver(
+            engine,
+            session,
+            &values,
+            &v.flags,
+            &[],
+            true,
+            restore_opposite,
+            true,
+        )?;
         engine
             .race_native_configure(session, race, &v.packet)
             .map_err(|e| e.to_string())?;

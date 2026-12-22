@@ -4,7 +4,7 @@ use crate::item_presentation::{identity_mat4, place_world_matrix, FlightKind, It
 use serde::Serialize;
 use std::collections::BTreeMap;
 mod cloud;
-pub use cloud::Cloud;
+pub use cloud::{Cloud, Goggles};
 mod devil;
 mod draw;
 mod icons;
@@ -18,8 +18,17 @@ pub use view::{ItemView, Visible};
 pub type Point = [f64; 3];
 use crate::TICK_MS;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub enum ItemMode {
+    #[default]
+    Ordinary,
+    CrossoverIndi,
+    DeathMatchTeam,
+}
+
 /// Prepared input to the shared clock. No asset paths, playback or scene handles.
 pub struct ItemRules {
+    pub mode: ItemMode,
     pub cubes: Vec<Point>,
     pub cube_ms: u32,
     pub radius: f64,
@@ -73,12 +82,28 @@ impl Definition {
 }
 #[derive(Default, Serialize)]
 pub struct Bonus {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cloud_alpha: Option<f32>,
     pub firing: BTreeMap<String, (String, u32)>,
     pub fired: BTreeMap<String, (String, u32)>,
     pub transforms: BTreeMap<String, (String, u32)>,
     pub chance: BTreeMap<String, u32>,
 }
 impl Bonus {
+    // Only a plain mine has the character bonus gate. Missing columns
+    // consume no rolls, and the two egg columns cover the whole family.
+    fn eat_mine(&self, item: Item, gear: Accessories, rng: &mut u32) -> Option<&'static str> {
+        let check =
+            |key: &str, rng: &mut u32| self.chance.get(key).is_some_and(|p| roll(rng, 100) < *p);
+        if item == Item::Mine && check("eatMine", rng) && roll(rng, 100) < gear.lucci_mine {
+            return Some("eatBonus");
+        }
+        ((item == Item::Mine && check("mine", rng))
+            || check("mineWithKindOfEgg", rng)
+            || check("mineWithEggMine", rng))
+        .then_some("eat")
+    }
+
     pub fn resists(&self, name: &str, roll: u32) -> bool {
         self.applies(
             match name {
@@ -126,8 +151,10 @@ pub struct Cast {
     pub end: u32,
     pub hit: bool,
 }
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize)]
 pub struct Accessories {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub goggles: Option<Goggles>,
     pub headband: u32,
     /// An equipped ordinary pet gets a separate draw after the kart fails.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -189,8 +216,8 @@ pub fn impact(name: &str) -> Impact {
     };
     match item {
         Shield | Magnet | Angel | Booster | GoldShield | ProtectShield | SuperShield
-        | AnimalBooster | Oil | DarkCloud | Cloud2 | DarkCloud2 | RainbowCloud2 | TigerGhost
-        | Scanning | SlotLock => Impact::Other,
+        | AnimalBooster | Oil | Cloud | RainbowCloud | DarkCloud | Cloud2 | DarkCloud2
+        | RainbowCloud2 | TigerGhost | Scanning | SlotLock => Impact::Other,
         Emp => Impact::ClearUfo,
         ForceZone => Impact::Push,
         Devil | NewDevil => Impact::Reverse(item == NewDevil),
@@ -278,6 +305,7 @@ items! {
     TimeInfectedBomb=>"timeInfectedBomb",
     TimeSnowBomb=>"timeSnowBomb",
     RandomRocket=>"randomRocket",
+    Cloud=>"cloud", RainbowCloud=>"rainbowCloud",
 
 }
 
@@ -321,14 +349,28 @@ impl Item {
     pub fn cloud(self) -> bool {
         matches!(
             self,
-            Self::Cloud2 | Self::DarkCloud2 | Self::RainbowCloud2 | Self::DarkCloud
+            Self::Cloud2
+                | Self::DarkCloud2
+                | Self::RainbowCloud2
+                | Self::DarkCloud
+                | Self::Cloud
+                | Self::RainbowCloud
         )
     }
-    fn mine(self) -> bool {
-        self == Self::Mine || self.name().ends_with("Mine")
+    fn placed_mine(self) -> bool {
+        matches!(
+            self,
+            Self::Mine
+                | Self::DuckMine
+                | Self::EggMine
+                | Self::GoldEggMine
+                | Self::SpringMine
+                | Self::CogWheelMine
+        )
     }
     pub fn ground(self) -> bool {
-        self.mine()
+        self.placed_mine()
+            || self == Self::WaterMine
             || self.cloud()
             || self.barrier()
             || matches!(
@@ -404,6 +446,10 @@ pub struct Inventory {
     pub slot: Option<Item>,
     reserve: [Option<Item>; 2],
     pub shield_until: u64,
+    // A siren shield can overlap an ordinary one. Only the ordinary
+    // shield protects against an incoming siren.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    siren_shield_until: Option<u64>,
     /// Active GoItemSpecialShield (state 1) supplied by the independent skill.
     /// Ordinary Shield, Angel and equipment responses never grant this state.
     pub special_shield_until: u64,
@@ -421,6 +467,20 @@ pub struct Inventory {
     pub pop_until: u64,
 }
 impl Inventory {
+    /// Direct snapshots expose the combined protection window.
+    pub fn shield_expiry(&self) -> u64 {
+        self.shield_until
+            .max(self.siren_shield_until.unwrap_or_default())
+    }
+
+    fn consume_shield(&mut self) {
+        if self.shield_until != 0 {
+            self.shield_until = 0;
+        } else {
+            self.siren_shield_until = None;
+        }
+    }
+
     fn count(&self) -> usize {
         usize::from(self.slot.is_some()) + self.reserve.iter().flatten().count()
     }
@@ -480,6 +540,9 @@ pub struct ItemState {
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PhaseEvent {
+    /// Receiver-specific Cloud2 lifetime. Absent on full-length cues.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloud_ms: Option<u32>,
     /// World position at Set survives expiry of the moving cast.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub anchor: Option<Point>,
@@ -656,6 +719,7 @@ impl ItemState {
             self.history.events.remove(0);
         }
         self.history.events.push(PhaseEvent {
+            cloud_ms: None,
             anchor: None,
             serial: self.history.serial,
             time,
@@ -717,6 +781,9 @@ impl ItemState {
             }
             if c.shield_until <= step {
                 c.shield_until = 0;
+            }
+            if c.siren_shield_until.is_some_and(|until| until <= step) {
+                c.siren_shield_until = None;
             }
         }
         for (j, b) in bank.cubes.iter().enumerate() {
@@ -860,10 +927,9 @@ impl ItemState {
                 }
                 if item.defense() || item == Item::SirenShield || item == Item::SuperMagnet {
                     let until = step + steps(d.use_ms + d.affect_ms.max(d.life("siren")));
-                    if matches!(
-                        item,
-                        Item::Shield | Item::SuperShield | Item::SuperMagnet | Item::SirenShield
-                    ) {
+                    if item == Item::SirenShield {
+                        self.cars[i].siren_shield_until = Some(until);
+                    } else if matches!(item, Item::Shield | Item::SuperShield | Item::SuperMagnet) {
                         self.cars[i].shield_until = until;
                     } else {
                         self.cars[k].immune_until = self.cars[k].immune_until.max(until);
@@ -883,8 +949,9 @@ impl ItemState {
                     owner: i,
                     target: k,
                     from,
-                    cloud: item.cloud_profile().map(|_| Box::new(Cloud::new(car))),
-                    mine_up: (item == Item::Mine)
+                    cloud: item.cloud().then(|| Box::new(Cloud::new(car))),
+                    mine_up: item
+                        .placed_mine()
                         .then(|| std::array::from_fn(|a| car.anchor[8 + a])),
                     start,
                     impact,
@@ -1088,18 +1155,17 @@ impl ItemState {
         {
             self.phase(c, "explode", d.life("explode"));
         }
-        if c.phase == "set" && now < c.end {
+        if c.phase == "set" && now < c.end && item.cloud_profile().is_some() {
             if let Some(cloud) = &mut c.cloud {
                 for (slot, car) in field.iter().enumerate() {
                     if cloud.crosses(slot, car, c.from)
                         && !self.history.events.iter().any(|cue| {
-                            cue.item == item
-                                && cue.target == slot
-                                && cue.phase == "cloudScreen"
-                                && self.now.saturating_sub(cue.time) <= cloud::SCREEN_MS
+                            cue.item == item && cue.target == slot && cue.phase == "cloudScreen"
                         })
                     {
                         self.signal_at(item, "cloudScreen", i, slot, now, Some(c.id));
+                        self.history.events.last_mut().unwrap().cloud_ms =
+                            item.screen_override(bank.mode, bank.gear[slot]);
                     }
                 }
             }
@@ -1220,29 +1286,50 @@ impl ItemState {
             self.lockdown_special(field, c, &bank.defs[&c.name], c.phase == "set");
             return true;
         }
-        let inv = &mut self.cars[c.target];
-        let bonus = bank.bonuses.get(&bank.karts[c.target]);
-        let resist = bonus.is_some_and(|b| b.resists(&c.name, roll(&mut self.rng, 100)));
-        if (item.mine() || item == Item::ForceZone)
-            && bonus.is_some_and(|b| {
-                b.applies(
-                    if item.mine() {
-                        "eatMine"
-                    } else {
-                        "eatForceZone"
-                    },
-                    roll(&mut self.rng, 100),
-                )
-            })
+        let inv = self.cars[c.target];
+        let kart = bank.karts[c.target];
+        let bonus = bank.bonuses.get(&kart);
+        let shield_until = if item.siren() {
+            inv.shield_until
+        } else {
+            inv.shield_expiry()
+        };
+        let shield = shield_blocks(shield_until, self.step) && item != Item::Ufo;
+        let immune = inv.immune_until > self.step
+            || (item == Item::Ufo && inv.emp_until > self.step)
+            || ((item.siren() || item.placed_mine()) && inv.special_shield_until > self.step);
+        let protected = shield || immune;
+        let resist = if item.siren() {
+            // Existing protection bypasses the kart roll and isn't consumed.
+            !protected && bank.mode != ItemMode::DeathMatchTeam && kart != 0 && {
+                let chance = roll(&mut self.rng, 100);
+                bonus.is_some_and(|b| b.applies("siren", chance))
+            }
+        } else if item.placed_mine() {
+            if shield && !immune {
+                self.cars[c.target].consume_shield();
+            }
+            if let Some(phase) =
+                bonus.and_then(|b| b.eat_mine(item, bank.gear[c.target], &mut self.rng))
+            {
+                self.emit(&field[c.owner], target, item, Outcome::Blocked, Some(c.id));
+                if protected {
+                    c.end = self.now;
+                } else {
+                    self.awards += u32::from(phase == "eatBonus");
+                    self.phase(c, phase, bank.defs[&c.name].life(phase));
+                }
+                return true;
+            }
+            false
+        } else {
+            bonus.is_some_and(|b| b.resists(&c.name, roll(&mut self.rng, 100)))
+        };
+        if item == Item::ForceZone
+            && bonus.is_some_and(|b| b.applies("eatForceZone", roll(&mut self.rng, 100)))
         {
             self.emit(&field[c.owner], target, item, Outcome::Blocked, Some(c.id));
-            let gear = &bank.gear[c.target];
-            let p = if item.mine() {
-                gear.lucci_mine
-            } else {
-                gear.lucci_force_zone
-            };
-            let phase = if roll(&mut self.rng, 100) < p {
+            let phase = if roll(&mut self.rng, 100) < bank.gear[c.target].lucci_force_zone {
                 self.awards += 1;
                 "eatBonus"
             } else {
@@ -1251,9 +1338,6 @@ impl ItemState {
             self.phase(c, phase, bank.defs[&c.name].life(phase));
             return true;
         }
-        let shield = shield_blocks(inv.shield_until, self.step) && item != Item::Ufo;
-        let immune =
-            inv.immune_until > self.step || (item == Item::Ufo && inv.emp_until > self.step);
         let outcome = if !target.active {
             Outcome::Miss
         } else if immune || shield || resist {
@@ -1265,8 +1349,8 @@ impl ItemState {
         };
         self.emit(&field[c.owner], target, item, outcome, Some(c.id));
         if outcome == Outcome::Blocked {
-            if shield && !immune && !resist {
-                self.cars[c.target].shield_until = 0;
+            if shield && !immune && !resist && !item.siren() && !item.placed_mine() {
+                self.cars[c.target].consume_shield();
             }
             let d = &bank.defs[&c.name];
             let phase = if item == Item::LockdownRocket && c.phase == "set" {
@@ -1408,4 +1492,32 @@ impl ItemState {
 pub struct PhaseHistory {
     pub events: Vec<PhaseEvent>,
     serial: u64,
+}
+
+#[test]
+fn mine_columns_only_roll_until_the_first_success() {
+    let mut bonus = Bonus::default();
+    let gear = Accessories::default();
+    let mut rng = 42;
+    assert_eq!(bonus.eat_mine(Item::Mine, gear, &mut rng), None);
+    assert_eq!(rng, 42);
+    bonus.chance.insert("mine".into(), 70);
+    for threshold in [69, 70] {
+        let mut seed = (0..10_000)
+            .find(|&seed| roll(&mut { seed }, 100) == threshold)
+            .unwrap();
+        let mut expected = seed;
+        roll(&mut expected, 100);
+        assert_eq!(
+            bonus.eat_mine(Item::Mine, gear, &mut seed),
+            (threshold < 70).then_some("eat")
+        );
+        assert_eq!(seed, expected);
+    }
+    bonus.chance.insert("mineWithKindOfEgg".into(), 100);
+    bonus.chance.insert("mineWithEggMine".into(), 0);
+    let mut expected = rng;
+    roll(&mut expected, 100);
+    assert_eq!(bonus.eat_mine(Item::EggMine, gear, &mut rng), Some("eat"));
+    assert_eq!(rng, expected);
 }

@@ -1,8 +1,15 @@
 use super::*;
 
-/// Frozen standard/1 simulation inputs, independent of legacy stock defaults.
+/// Frozen driving profiles, independent of changes to legacy stock defaults.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DrivingProfile {
+    Standard1,
+    Standard2,
+}
+
 /// The first 18 words are reserved for per-actor pose and velocity.
 pub struct VehicleData {
+    pub profile: DrivingProfile,
     pub values: [f64; 512],
     pub flags: [f64; 36],
     pub packet: [f64; 43],
@@ -16,6 +23,11 @@ impl VehicleData {
             "Half length below half width",
         )
         .map_err(|e| e.at("#/halfLengthM"))?;
+        let profile = match p.profile.as_str() {
+            "standard/1" => DrivingProfile::Standard1,
+            "standard/2" => DrivingProfile::Standard2,
+            _ => return Err(err(DOC, "Unknown driving profile").at("#/profile")),
+        };
         let slots = p.boost_slots.unwrap_or(2) as usize;
         let spring = p.mass_kg as f32 * 58.800003_f32 * 0.5;
         let damp = spring * 0.2;
@@ -40,6 +52,12 @@ impl VehicleData {
             1.,
         ]);
         v[267] = p.forward_force_n;
+        // The start and drift boost states also multiply propulsion by this factor.
+        let (boost_accel_factor, steer_constraint) = match profile {
+            DrivingProfile::Standard1 => (0., 22.25),
+            DrivingProfile::Standard2 => (1.5, 24.2),
+        };
+        v[269] = boost_accel_factor;
         v[271] = 1.;
         v[274..281].copy_from_slice(&[
             1.1,
@@ -50,7 +68,7 @@ impl VehicleData {
             p.brake_force_n.unwrap_or(2070.),
             1415.,
         ]);
-        v[282..289].copy_from_slice(&[p.max_steer_deg, 22.25, 5., 5., 0.2, 0.2, 0.2]);
+        v[282..289].copy_from_slice(&[p.max_steer_deg, steer_constraint, 5., 5., 0.2, 0.2, 0.2]);
         v[291..293].copy_from_slice(&[0.18, 4300.]);
         v[302..304].fill(0.02);
         v[308] = slots as f64;
@@ -70,6 +88,7 @@ impl VehicleData {
         packet[22..25].fill(1.);
         packet[27..39].fill(1.);
         Ok(Self {
+            profile,
             values: v,
             flags,
             packet,

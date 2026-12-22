@@ -4,7 +4,9 @@
 
 ## Driving profile
 
-Read `kart.physics` as `openkart.physics/1`. Require profile `standard/1`.
+Read `kart.physics` as `openkart.physics/1`. Choose `standard/2` for new
+karts. Existing `standard/1` packages retain their exact simulation inputs.
+Both profiles use the same steering, drift and collision kernels.
 Use `SpeedGrade::Standard`, requested `Era::Auto` and `RaceMode::TimeAttack`.
 Resolve the requested era with [driving_era](../../crates/race-host/src/options.rs)
 before building driver state. The effective era and summary value are `modern`.
@@ -32,7 +34,17 @@ inputs. Do not divide by mass during import. Height scale is 1.0. Collision
 dimensions come exclusively from physics, even if a replacement model
 changes its bounds.
 
-For all unlisted inputs freeze the following reference construction against
+For `standard/2`, apply three changes to the frozen `standard/1` construction.
+
+- Set `boostAccelFactor` (word 269) to 1.5. The original zero multiplier
+  suppresses propulsion during start, drift and inventory boosts.
+- Set `steerConstraint` (word 283) to 24.2 instead of 22.25. This reduces
+  the loss of steering angle at speed. The authored `maxSteerDeg` also
+  determines drift initiation torque.
+- Restore the held direction when the opposing direction is released.
+  Include the profile version in the [rules digest](runtime.md#race-identity).
+
+For all other inputs freeze the following reference construction against
 revision `7450f6fbdbe6f108a6f8476cf2263b57e82cdb8c` of
 [host/bootstrap.rs](../../crates/race-host/src/host/bootstrap.rs).
 

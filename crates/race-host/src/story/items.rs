@@ -26,6 +26,7 @@ fn variant(name: &str) -> (&str, usize) {
         "tigerGhost" => ("ghost", 1),
         "randomRocket" => ("rocket", 2),
         "darkCloud" => ("cloud", 1),
+        "rainbowCloud" => ("cloud", 2),
         "guideRocket" => ("rocket", 1),
         "superMagnet" => ("superMag", 0),
         "blockRocket" => ("rocket", 3),
@@ -207,6 +208,7 @@ pub(crate) struct StoryItems {
 
 #[derive(Default)]
 pub(crate) struct ItemMedia {
+    cloud_alpha: Option<f32>,
     pub teams: bool,
     balloon_state: [Option<u32>; 8],
     released: [usize; 8],
@@ -421,7 +423,13 @@ impl RaceItems {
                 for r in rows(&t, "kart") {
                     if let Some(id) = number(r, "id").and_then(|n| u16::try_from(n).ok()) {
                         let b = bonuses.entry(id).or_default();
+                        if let Some(alpha) = attr(r, "trans").and_then(gear::fraction) {
+                            b.cloud_alpha = Some(alpha);
+                        }
                         for key in [
+                            "siren",
+                            "mineWithEggMine",
+                            "mineWithKindOfEgg",
                             "rocket",
                             "banana",
                             "waterMine",
@@ -554,6 +562,11 @@ impl RaceItems {
             target_radius,
             motion: Default::default(),
             rules: ItemRules {
+                mode: match game_type {
+                    "CrossoverIndi" | "72" | "0x48" => game::ItemMode::CrossoverIndi,
+                    "DeathMatchTeam" => game::ItemMode::DeathMatchTeam,
+                    _ => game::ItemMode::Ordinary,
+                },
                 balloon: None,
                 balloon_lives,
                 bonuses,
@@ -1270,6 +1283,7 @@ impl RaceItems {
             .map(|k| (k, self.rules.bonuses.get(k)))
             .collect::<Vec<_>>();
         serde_json::to_vec(&(
+            self.rules.mode,
             &self.rules.draws,
             timings,
             gear,
