@@ -1,0 +1,55 @@
+# Suncoast Circuit
+
+Generate and drive an original [Content v1](../../docs/content-v1/README.md)
+collection. All geometry, lettering and texture pixels come from these scripts.
+This solo time trial runs without a client pack, a `Data` directory or a
+player profile.
+
+## Build and drive
+
+Use Python 3.9+ (standard library), Rust 1.95+ and the
+[platform build prerequisites](../../tutorial/getting-started.md#build-from-source).
+Content v1 supports Unix desktops. Use Metal on macOS or Vulkan with X11 or
+XWayland on Linux. Run from the repository root with Cargo's default target
+directory. Choose fresh paths for both the loose and packed directories.
+
+```sh
+cargo build --locked --bin openkart --bin openkart-content-tools
+python3 tools/content-demo/generate.py target/suncoast
+target/debug/openkart content validate target/suncoast
+target/debug/openkart-content-tools pack target/suncoast --output target/suncoast-release
+target/debug/openkart-content-tools verify target/suncoast-release
+target/debug/openkart check --content target/suncoast-release
+target/debug/openkart run --content target/suncoast-release --windowed --width 960 --height 540
+```
+
+Repeat only the last command to play again. Point `--content` at the directory
+containing `manifest.okrm` and `packlets/`. Keep the entire directory together.
+To drive the loose collection instead, use `--content target/suncoast`.
+For an optimized build, add `--release` to the Cargo command and replace
+`target/debug/` with `target/release/` for both executables.
+
+Press **Up** to accelerate, **Left / Right** to steer, **Down** to brake and
+**R** to reset on the course. Follow the arrows through the first left bend
+and cross the line again to finish one lap. Use **Enter** to retry or **Esc**
+to leave the results screen. Add `--laps 3` to the run command for a longer race.
+
+For a first-frame comparison, add `--screenshot` with a different new PNG path
+to each desktop run. This saves one image and exits. The headless CLI holds
+the throttle and provides no steering. A full automated lap requires steering
+inputs through the race host API. This demo has no music or engine audio.
+
+## Package layout
+
+| Package | Selection | Source |
+| --- | --- | --- |
+| Root | `demo.suncoast/suncoast` | `suncoast.py` builds the coastal scenery, 28 gates, road and inward-facing walls from a common survey. |
+| Kart | `demo.pebble/pebble` | `actors.py` supplies the vehicle, wheels, exhaust outlets and seat position. |
+| Rider | `demo.mochi/mochi` | `actors.py` builds a seated character in seat-local coordinates, facing +Z. |
+
+The root pins both leaf packages under `deps/`. Edit the scripts and generate
+a fresh directory to recalculate pins. Each leaf also validates independently.
+`mesh.py` writes indexed triangles and embeds RGB PNGs into the visual GLBs.
+The unlit materials use baked colour ramps, a painted visor and a rigid contact
+shadow. The road and walls reuse the collision vertices, with a small depth
+offset for painted markings. The HUD draws the live route from the frames.
