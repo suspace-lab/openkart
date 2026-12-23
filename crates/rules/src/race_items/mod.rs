@@ -367,6 +367,9 @@ impl Item {
                 | Self::RandomRocket
         )
     }
+    fn persistent(self) -> bool {
+        matches!(self, Self::Angel | Self::GoldShield | Self::ProtectShield)
+    }
     fn defense(self) -> bool {
         matches!(
             self,
@@ -502,7 +505,6 @@ pub struct Inventory {
     /// Ordinary Shield, Angel and equipment responses never grant this state.
     pub special_shield_until: u64,
     pub hit_until: u64,
-    immune_until: u64,
     locked_until: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     talisman: Option<Talisman>,
@@ -559,7 +561,8 @@ impl Inventory {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
-struct ShieldCharge {
+struct Protection {
+    item: Item,
     owner: usize,
     cast: u64,
     until: u64,
@@ -569,7 +572,7 @@ struct ShieldCharge {
 pub struct ItemState {
     // Keep registration order across the cast queue drain and checkpoint restore.
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    shields: Vec<ShieldCharge>,
+    shields: Vec<Protection>,
     pub cars: Vec<Inventory>,
     pub ready: Vec<u64>,
     pub rng: u32,
@@ -757,22 +760,25 @@ fn target(item: Item, i: usize, field: &[Racer], state: &mut ItemState) -> Optio
 
 impl ItemState {
     fn consume_shield(&mut self, owner: usize) {
-        if self.cars[owner].shield_until == 0 {
-            self.cars[owner].siren_shield_until = None;
-            return;
-        }
-        if let Some(index) = self.shields.iter().position(|s| s.owner == owner) {
-            self.shields.remove(index);
-        }
-        // The room snapshot exposes the last expiry, even when a shorter
-        // shield was added after a longer one.
-        self.cars[owner].shield_until = self
+        // Only called after a consumable protection won the contact.
+        let removed = self
             .shields
             .iter()
-            .filter(|s| s.owner == owner)
-            .map(|s| s.until)
-            .max()
-            .unwrap_or_default();
+            .position(|s| s.owner == owner)
+            .map(|i| self.shields.remove(i));
+        let remaining = self.shields.iter().filter(|s| s.owner == owner);
+        if removed.is_some_and(|s| s.item == Item::SirenShield) {
+            self.cars[owner].siren_shield_until = remaining
+                .filter(|s| s.item == Item::SirenShield)
+                .map(|s| s.until)
+                .max();
+        } else {
+            self.cars[owner].shield_until = remaining
+                .filter(|s| !s.item.persistent() && s.item != Item::SirenShield)
+                .map(|s| s.until)
+                .max()
+                .unwrap_or_default();
+        }
     }
 
     pub fn new(n: usize, boxes: usize, seed: u32) -> Self {
@@ -1093,18 +1099,26 @@ impl ItemState {
                 let start = now + if double && shot == 1 { 150 } else { 0 };
                 let impact = start + d.use_ms;
                 if item.defense() || item == Item::SirenShield || item == Item::SuperMagnet {
-                    let until = step + steps(d.use_ms + d.affect_ms.max(d.life("siren")));
-                    if item == Item::SirenShield {
-                        self.cars[i].siren_shield_until = Some(until);
-                    } else if matches!(item, Item::Shield | Item::SuperShield | Item::SuperMagnet) {
-                        self.shields.push(ShieldCharge {
-                            owner: i,
-                            cast: id,
-                            until,
-                        });
-                        self.cars[i].shield_until = self.cars[i].shield_until.max(until);
+                    // Angel and gold shield spawn the recipient's Affect
+                    // immediately, in parallel with the caster's Use.
+                    let owner = if item.persistent() { k } else { i };
+                    let life = if item.persistent() {
+                        d.affect_ms
                     } else {
-                        self.cars[k].immune_until = self.cars[k].immune_until.max(until);
+                        d.use_ms + d.affect_ms.max(d.life("siren"))
+                    };
+                    let until = step + steps(life);
+                    self.shields.push(Protection {
+                        item,
+                        owner,
+                        cast: id,
+                        until,
+                    });
+                    if item == Item::SirenShield {
+                        self.cars[i].siren_shield_until =
+                            self.cars[i].siren_shield_until.max(Some(until));
+                    } else if !item.persistent() {
+                        self.cars[i].shield_until = self.cars[i].shield_until.max(until);
                     }
                 }
                 let flight = item
@@ -1262,7 +1276,12 @@ impl ItemState {
                 return;
             }
             if item.defense() {
-                self.phase(c, "hit", d.affect_ms);
+                let life = if item.persistent() {
+                    d.affect_ms.saturating_sub(now - c.start)
+                } else {
+                    d.affect_ms
+                };
+                self.phase(c, "hit", life);
                 return;
             }
             if matches!(item, Item::Magnet | Item::Siren) {
@@ -1516,10 +1535,22 @@ impl ItemState {
         } else {
             inv.shield_expiry()
         };
-        let shield = shield_blocks(shield_until, self.step) && item != Item::Ufo;
-        let immune = inv.immune_until > self.step
-            || (item == Item::Ufo && inv.emp_until > self.step)
-            || ((item.siren() || item.placed_mine()) && inv.special_shield_until > self.step);
+        // UFO and delayed super magnet bypass the ordinary protection list.
+        // Other contacts visit the receiver's protections in registration order.
+        let first = self
+            .shields
+            .iter()
+            .find(|s| s.owner == c.target && !(item.siren() && s.item == Item::SirenShield));
+        let persistent = first.is_some_and(|s| s.item.persistent());
+        let shield = shield_blocks(shield_until, self.step)
+            && !matches!(item, Item::Ufo | Item::SuperMagnet)
+            && !persistent;
+        let immune = if matches!(item, Item::SuperMagnet | Item::Ufo) {
+            inv.special_shield_until > self.step || (item == Item::Ufo && inv.emp_until > self.step)
+        } else {
+            persistent
+                || ((item.siren() || item.placed_mine()) && inv.special_shield_until > self.step)
+        };
         let protected = shield || immune;
         // Only these attacks consult the receiver's pet before the kart.
         // Existing protection handles the contact first. Do not spend a

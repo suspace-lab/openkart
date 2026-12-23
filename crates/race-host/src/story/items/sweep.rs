@@ -1174,6 +1174,10 @@ fn siren_checks_the_receiver_after_existing_defenses() -> Result<(), String> {
                 .insert("siren".into(), 100);
             if let Some(d) = defense {
                 rules.defs.extend(test_rules(d).defs);
+                // Keep the recipient protected past the siren's 1500 ms windup.
+                if matches!(d, Item::GoldShield | Item::Angel) {
+                    rules.defs.get_mut(d.name()).unwrap().affect_ms = 2500;
+                }
             }
             for d in rules.defs.values_mut() {
                 d.duration.insert("siren", 2000);
@@ -2204,21 +2208,28 @@ fn magnet_recipient_gets_one_reward_per_attack() -> Result<(), String> {
             assert_eq!(spent.cars[0].slot, None);
             assert_eq!(spent.awards, 1);
 
-            for shield in [false, true] {
+            for special in [false, true] {
                 let mut hit = state.clone();
-                if shield {
-                    hit.cars[0].shield_until = u64::from(step) + 1;
+                let until = u64::from(step) + 1;
+                hit.cars[0].shield_until = until;
+                if special {
+                    hit.cars[0].special_shield_until = until;
                 }
                 hit.tick(rules, &cars, step * 16, step.into(), 0, fixed_destination)?;
                 assert_eq!(
                     hit.events[0].outcome,
-                    if shield {
+                    if special {
                         Outcome::Blocked
                     } else {
                         Outcome::Hit
                     }
                 );
-                assert_eq!(hit.cars[0].shield_until, 0);
+                assert_eq!(hit.cars[0].shield_until, until);
+                assert!(hit
+                    .casts
+                    .iter()
+                    .any(|c| c.name == item.name()
+                        && c.phase == if special { "special" } else { "hit" }));
                 assert_eq!(hit.awards, 1);
                 assert_eq!(hit.cars[0].names().collect::<Vec<_>>(), ["siren"]);
                 assert_eq!(hit.cars[2].slot, None);
@@ -2529,6 +2540,12 @@ fn ufo_headband_shortens_drag_then_plays_once() -> Result<(), String> {
             state.tick(rules, &cars, 16, 1, 0, fixed_destination)?;
             cars[0].pressed = false;
             state.cars[1].shield_until = 500;
+            let mut special = state.clone();
+            special.cars[1].special_shield_until = 500;
+            special.tick(rules, &cars, 1520, 95, 0, fixed_destination)?;
+            assert_eq!(special.events[0].outcome, Outcome::Blocked);
+            assert_eq!(special.cars[1].shield_until, 500);
+            assert_eq!(special.awards, 0);
             state.tick(rules, &cars, 1520, 95, 0, fixed_destination)?;
             let phase = if bonus == 100 { "bonus" } else { "hit" };
             let c = &state.casts[0];
@@ -2681,6 +2698,117 @@ fn overlapping_shields_keep_cast_order_owner_and_expiry() -> Result<(), String> 
             fixed_destination,
         )?;
         assert_eq!(game.cars[2].shield_expiry(), 0);
+    }
+    Ok(())
+}
+
+#[test]
+fn persistent_protection_respects_registration_order() -> Result<(), String> {
+    use Item::*;
+    let mut rules = test_rules(WaterFly);
+    for item in [Shield, SirenShield, GoldShield, ProtectShield, Angel] {
+        rules.defs.insert(
+            item.name().into(),
+            Definition {
+                use_ms: if item == Shield { 2000 } else { 500 },
+                affect_ms: if item == Shield { 0 } else { 2000 },
+                duration: BTreeMap::from([("siren", 2000)]),
+                ..Default::default()
+            },
+        );
+    }
+    for persistent in [GoldShield, ProtectShield, Angel] {
+        for single in [Shield, SirenShield] {
+            for single_first in [true, false] {
+                let mut game = ItemState::new(3, 0, 17);
+                let mut cars = [racer(0, 0.), racer(1, 10.), racer(2, 20.)];
+                for car in &mut cars {
+                    car.team = Some(if car.slot == 0 { 1 } else { 2 });
+                }
+                let source = if persistent == Angel { 2 } else { 1 };
+                let mut uses = [(1, single), (source, persistent)];
+                if !single_first {
+                    uses.reverse();
+                }
+                for (t, (seat, item)) in uses
+                    .into_iter()
+                    .chain([(0, WaterFly), (0, WaterFly)])
+                    .enumerate()
+                {
+                    game.cars[seat].slot = Some(item);
+                    cars[seat].pressed = true;
+                    game.tick(&rules, &cars, t as u32 * 16, t as u64, 0, fixed_destination)?;
+                    cars[seat].pressed = false;
+                }
+                for t in [96, 97] {
+                    game.tick(&rules, &cars, t * 16, t.into(), 0, fixed_destination)?;
+                    assert_eq!(game.events[0].outcome, Outcome::Blocked);
+                }
+                assert_eq!(
+                    game.cars[1].shield_expiry() == 0,
+                    single_first,
+                    "{single:?} {persistent:?}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn recast_protection_survives_earlier_expiry() -> Result<(), String> {
+    use Item::*;
+    for (first, second) in [
+        (Angel, Angel),
+        (GoldShield, GoldShield),
+        (ProtectShield, ProtectShield),
+        (SirenShield, SirenShield),
+        (Angel, GoldShield),
+        (GoldShield, ProtectShield),
+        (ProtectShield, Angel),
+    ] {
+        let mut rules = test_rules(WaterFly);
+        for item in [first, second] {
+            rules.defs.insert(
+                item.name().into(),
+                Definition {
+                    use_ms: 500,
+                    affect_ms: if item == SirenShield { 1500 } else { 2000 },
+                    duration: BTreeMap::from([("siren", 1500)]),
+                    ..Default::default()
+                },
+            );
+        }
+        let mut cars = field();
+        let mut game = ItemState::new(3, 0, 0);
+        // The second protection expires at step 150. The first has gone by step 125.
+        for (step, seat, kind) in [
+            (0, 0, first),
+            (25, 0, second),
+            (31, 1, WaterFly),
+            (56, 1, WaterFly),
+        ] {
+            cars[seat].pressed = true;
+            game.cars[seat].slot = Some(kind);
+            game.tick(&rules, &cars, step * 16, step.into(), 0, fixed_destination)?;
+            cars[seat].pressed = false;
+        }
+        for step in [57, 125, 150] {
+            game.tick(&rules, &cars, step * 16, step.into(), 0, fixed_destination)?;
+            if step != 57 {
+                let event = game.events.iter().find(|e| e.item == WaterFly).unwrap();
+                assert_eq!(event.target, 0);
+                assert_eq!(
+                    event.outcome,
+                    if step == 125 {
+                        Outcome::Blocked
+                    } else {
+                        Outcome::Hit
+                    },
+                    "{first:?} then {second:?}"
+                );
+            }
+        }
     }
     Ok(())
 }

@@ -39,7 +39,7 @@ impl ItemState {
         self.casts.push(launch.clone());
         for (target, other) in field.iter().enumerate() {
             // Team Angel filters recipients before Preaffect. Other forms
-            // of immunity share the generic deadline but do not block Devil.
+            // of immunity do not block Devil.
             let protected = car.team.is_some()
                 && self.casts.iter().any(|c| {
                     c.target == target
@@ -299,7 +299,12 @@ mod tests {
             );
             let (mut game, bank, field) = setup(item);
             game.cars[2].shield_until = 100;
-            game.cars[3].immune_until = 100;
+            game.shields.push(Protection {
+                item: Item::GoldShield,
+                owner: 3,
+                cast: 9,
+                until: 100,
+            });
             game.cars[3].hit_until = 100;
             tick(&mut game, &bank, &field, 0);
             assert_eq!(tick(&mut game, &bank, &field, 1000), [2, 3]);
