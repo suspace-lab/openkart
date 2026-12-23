@@ -29,6 +29,8 @@ pub(super) fn phase(name: &str, state: &str) -> Option<&'static str> {
         "EatBonus" => "eatBonus",
         "HeadBandAffect" => "headband",
         "BonusAffect" => "bonus",
+        "BobusAffect" if name == "areaUfo" => "bonus",
+        "AreaAffect" if name == "areaUfo" => "area",
         "RocketSpecialShield" => "rocketSpecial",
         "EmpSpecialShield" => "empSpecial",
         "EmpShield" => "empShield",
@@ -209,12 +211,12 @@ impl RaceItems {
                     }
                     let life = number(row, "life").unwrap_or_default();
                     d.duration.insert(ph, life);
-                    if ph == "explode" || ph == "active" {
+                    if ph == "explode" || ph == "active" || (name == "areaUfo" && ph == "bonus") {
                         d.blast = attr(row, "size")
                             .and_then(|s| s.parse().ok())
                             .unwrap_or_default();
                     }
-                    if ph == "set" {
+                    if ph == "set" || (name == "areaUfo" && ph == "hit") {
                         d.radius = attr(row, "size")
                             .and_then(|s| s.parse().ok())
                             .unwrap_or_default();
@@ -227,7 +229,9 @@ impl RaceItems {
                             continue;
                         };
                         let a = match (col, ph) {
-                            ("item", "bonus") if name == "ufo" => Attach::Lucci,
+                            ("item", "bonus") if matches!(name.as_str(), "ufo" | "areaUfo") => {
+                                Attach::Lucci
+                            }
                             ("firing", "use" | "siren") => Attach::Owner,
                             ("fired", "use") => Attach::Target,
                             ("item", "use") if name == "magnet" => Attach::Beam,

@@ -130,6 +130,9 @@ impl Reactions {
             return ItemReaction::Observe;
         }
         let until = at.saturating_add(life_ms);
+        if name == "areaUfo" && phase == "area" {
+            return ItemReaction::AreaUfo { until };
+        }
         if name == "lockdownRocket" {
             match phase {
                 "sub" => return ItemReaction::LockdownDrag(Some(until)),
@@ -145,7 +148,7 @@ impl Reactions {
             Impact::Drag => {
                 return ItemReaction::Drag {
                     until,
-                    ufo: name == "ufo",
+                    ufo: matches!(name, "ufo" | "areaUfo"),
                 }
             }
             Impact::Shrink => return ItemReaction::Shrink { until },
@@ -235,7 +238,18 @@ impl Reactions {
                 ItemReaction::LockdownDrag(None) => {
                     json!({"op":"clear-item","index":index,"item":slot_icon(&c.name) as u32})
                 }
-                ItemReaction::ClearUfo => json!({"op":"clear-item","index":index,"item":3}),
+                ItemReaction::ClearUfo => {
+                    s.engine
+                        .story_fleet_command(
+                            fleet,
+                            &json!({"op":"clear-item","index":index,"item":26}).to_string(),
+                        )
+                        .map_err(|e| e.to_string())?;
+                    json!({"op":"clear-item","index":index,"item":3})
+                }
+                ItemReaction::AreaUfo { until } => {
+                    json!({"op":"item","index":index,"item":26,"state":"AreaAffect","at":now,"until":until,"eventId":c.id})
+                }
                 ItemReaction::ForceZone { life_ms, .. } => {
                     json!({"op":"force-zone","index":index,"life":life_ms,"at":now})
                 }
@@ -518,6 +532,16 @@ assert list(digest(b'openkart.match/1\0' + encode(rules))) == expected
                     after_boost_ms: None,
                     ..
                 }
+            ));
+        }
+        assert!(matches!(
+            hit("areaUfo", "area"),
+            ItemReaction::AreaUfo { .. }
+        ));
+        for phase in ["hit", "bonus"] {
+            assert!(matches!(
+                hit("areaUfo", phase),
+                ItemReaction::Drag { ufo: true, .. }
             ));
         }
         assert!(matches!(hit("ufo", "headband"), ItemReaction::Observe));

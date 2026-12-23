@@ -44,6 +44,10 @@ pub enum ItemReaction {
         until: u32,
         ufo: bool,
     },
+    /// One renewable secondary field per recipient, independent of primary hits.
+    AreaUfo {
+        until: u32,
+    },
     ClearUfo,
     /// None removes only the secondary EMP slowdown.
     LockdownDrag(Option<u32>),
@@ -99,6 +103,7 @@ struct Hit {
 enum DragSource {
     Generic,
     Ufo,
+    AreaUfo,
     Lockdown,
 }
 
@@ -199,7 +204,26 @@ impl<K: Kernel> DriverKernel<'_, K> {
                 Ok(None)
             }
             ItemReaction::ClearUfo => {
-                self.retain_drag(|_, source| source != DragSource::Ufo)?;
+                self.retain_drag(|_, source| {
+                    !matches!(source, DragSource::Ufo | DragSource::AreaUfo)
+                })?;
+                Ok(None)
+            }
+            ItemReaction::AreaUfo { until } => {
+                let drag = &mut self.driver.local_item_effects.reactions.drag;
+                if let Some((end, _)) = drag
+                    .iter_mut()
+                    .find(|(_, source)| *source == DragSource::AreaUfo)
+                {
+                    *end = until;
+                } else {
+                    self.add_drag(until, DragSource::AreaUfo)?;
+                }
+                // The driving kernel clears the brake threshold when speed reaches it.
+                self.put(
+                    RuntimeField::ItemBrakeUntilSpeed.word(),
+                    &[crate::f(60. / crate::f(3.6))],
+                )?;
                 Ok(None)
             }
             ItemReaction::Drag { until, ufo } => {

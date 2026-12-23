@@ -3,6 +3,7 @@
 use crate::item_presentation::{identity_mat4, place_world_matrix, FlightKind, ItemFlightState};
 use serde::Serialize;
 use std::collections::BTreeMap;
+mod area_ufo;
 mod cloud;
 pub use cloud::{Cloud, Goggles};
 mod devil;
@@ -261,8 +262,8 @@ pub fn impact(name: &str) -> Impact {
         Emp => Impact::ClearUfo,
         ForceZone => Impact::Push,
         Devil | NewDevil => Impact::Reverse(item == NewDevil),
-        Ufo | TigerRocket | DeliveryRocket | DinoClawRocket | PantherRocket | HoneyBee
-        | BlockRocket => Impact::Drag,
+        Ufo | AreaUfo | TigerRocket | DeliveryRocket | DinoClawRocket | PantherRocket
+        | HoneyBee | BlockRocket => Impact::Drag,
         Snowman => Impact::Shrink,
         Siren | SirenShield | LionMaskRocket | Banana | BigBanana => Impact::Spin,
         Rocket | WaterFly | WaterBomb | CandyRocket | CokeBomb | CokeRocket
@@ -346,6 +347,7 @@ items! {
     TimeSnowBomb=>"timeSnowBomb",
     RandomRocket=>"randomRocket",
     Cloud=>"cloud", RainbowCloud=>"rainbowCloud",
+    AreaUfo=>"areaUfo",
 
 }
 
@@ -740,7 +742,10 @@ fn target(item: Item, i: usize, field: &[Racer], state: &mut ItemState) -> Optio
         return Some(i);
     }
     let visible = |j: usize| state.cars[j].invisible_until <= state.step;
-    if matches!(item, Item::Ufo | Item::GuideRocket | Item::Talisman) {
+    if matches!(
+        item,
+        Item::Ufo | Item::AreaUfo | Item::GuideRocket | Item::Talisman
+    ) {
         return Racer::leader(field)
             .filter(|(j, p)| car.opponent(p) && visible(*j))
             .map(|(j, _)| j);
@@ -1020,9 +1025,9 @@ impl ItemState {
                 continue;
             }
             let Some(j) = target(item, i, field, self) else {
-                // Automatic rockets spend the slot even when target selection
+                // Automatic rockets and the area UFO spend the slot even when target selection
                 // fails. There is no projectile or firing bonus on this path.
-                if matches!(item, Item::GuideRocket | Item::RandomRocket) {
+                if matches!(item, Item::GuideRocket | Item::RandomRocket | Item::AreaUfo) {
                     self.cars[i].pop();
                     self.emit(car, car, item, Outcome::Miss, None);
                     continue;
@@ -1241,6 +1246,9 @@ impl ItemState {
                 c.hit = true;
             }
         }
+        if let Some(def) = bank.defs.get("areaUfo") {
+            self.area_ufo_contacts(def, field, &mut actions);
+        }
         Ok(actions)
     }
 }
@@ -1310,7 +1318,7 @@ impl ItemState {
                     Item::Emp => {
                         self.cars[j].emp_until = until;
                         for prev in &mut self.casts {
-                            if prev.target == j && prev.name == "ufo" {
+                            if prev.target == j && matches!(prev.name.as_str(), "ufo" | "areaUfo") {
                                 prev.headband_pending = false;
                                 prev.end = now;
                                 prev.impact = now;
@@ -1476,6 +1484,11 @@ impl ItemState {
                 self.phase(c, "headband", d.life("headband"));
                 return;
             }
+            // EMP closes both ends of the active interval. A cancelled
+            // area field must not return in PostAffect on the next tick.
+            if item == Item::AreaUfo && c.impact == c.end {
+                return;
+            }
             let after = match c.phase {
                 "hit" | "small" | "escape" | "bonus" if d.life("post") > 0 => Some("post"),
                 "hit" | "set" | "active" | "explode" if d.life("disappear") > 0 => {
@@ -1620,11 +1633,13 @@ impl ItemState {
             .iter()
             .find(|s| s.owner == c.target && !(item.siren() && s.item == Item::SirenShield));
         let persistent = first.is_some_and(|s| s.item.persistent());
+        let ufo = matches!(item, Item::Ufo | Item::AreaUfo);
         let shield = shield_blocks(shield_until, self.step)
-            && !matches!(item, Item::Ufo | Item::SuperMagnet)
+            && !ufo
+            && item != Item::SuperMagnet
             && !persistent;
-        let immune = if matches!(item, Item::SuperMagnet | Item::Ufo) {
-            inv.special_shield_until > self.step || (item == Item::Ufo && inv.emp_until > self.step)
+        let immune = if ufo || item == Item::SuperMagnet {
+            inv.special_shield_until > self.step || (ufo && inv.emp_until > self.step)
         } else {
             persistent
                 || ((item.siren() || item.placed_mine()) && inv.special_shield_until > self.step)
@@ -1650,7 +1665,7 @@ impl ItemState {
         // check water angel on a hit. Protected water attacks skip draws.
         // Rockets and snow bombs still roll behind a shield.
         let resist = if item.skips_defense_rolls()
-            || item == Item::PrisonBomb
+            || matches!(item, Item::PrisonBomb | Item::AreaUfo)
             || (protected && item.allows_water_angel())
         {
             false
@@ -1749,7 +1764,16 @@ impl ItemState {
             } else {
                 "guard"
             };
-            self.phase(c, phase, d.life(phase).max(500));
+            let life = d.life(phase);
+            self.phase(
+                c,
+                phase,
+                if item == Item::AreaUfo {
+                    life
+                } else {
+                    life.max(500)
+                },
+            );
         } else {
             c.end = self.now;
         }
@@ -1804,6 +1828,14 @@ impl ItemState {
         }
         let j = c.target;
         let b = bank.bonuses.get(&bank.karts[j]);
+        if item == Item::AreaUfo {
+            // Only the primary target rolls for the character bonus.
+            if roll(&mut self.rng, 100) < bank.gear[j].lucci_ufo {
+                phase = "bonus";
+                self.awards += 1;
+            }
+            return self.apply_hit(bank, field, c, actions, phase);
+        }
         let (bonus_roll, gear) = impact_rolls(&mut self.rng);
         if item == Item::Ufo {
             let accessory = &bank.gear[j];

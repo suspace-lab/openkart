@@ -438,6 +438,32 @@ mod tests {
         });
     }
 
+    #[test]
+    fn area_ufo_refreshes_only_the_contact_factor() {
+        driver_test(|d| {
+            let drag = RuntimeField::LiveDragFactor.word();
+            let brake = RuntimeField::ItemBrakeUntilSpeed.word();
+            d.item_reaction(ItemReaction::Drag {
+                until: 4000,
+                ufo: true,
+            })
+            .unwrap();
+            for until in [1000, 1500] {
+                d.item_reaction(ItemReaction::AreaUfo { until }).unwrap();
+                assert_eq!(d.values(drag, 1).unwrap()[0], 48.);
+                assert!((d.values(brake, 1).unwrap()[0] - 60. / 3.6).abs() < 1e-5);
+            }
+            d.map_handlers(1100., false).unwrap();
+            assert_eq!(d.values(drag, 1).unwrap()[0], 48.);
+            d.map_handlers(1500., false).unwrap();
+            assert_eq!(d.values(drag, 1).unwrap()[0], 12.);
+            d.item_reaction(ItemReaction::AreaUfo { until: 2500 })
+                .unwrap();
+            d.item_reaction(ItemReaction::ClearUfo).unwrap();
+            assert_eq!(d.values(drag, 1).unwrap()[0], 3.);
+        });
+    }
+
     fn check_staggered_ufo_drag(clear: bool) {
         driver_test(|d| {
             let drag = RuntimeField::LiveDragFactor.word();

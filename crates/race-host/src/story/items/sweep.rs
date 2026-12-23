@@ -3748,6 +3748,286 @@ fn automatic_rockets_reward_the_actual_recipient() -> Result<(), String> {
 }
 
 #[test]
+#[ignore = "requires OPENKART_TEST_P872_DATA, P1141, P1243, P1616 and P2626"]
+fn area_ufo_uses_the_rank_pool_and_the_recipients_bonus() -> Result<(), String> {
+    for (v, weight) in [(872, 0), (1141, 4), (1243, 5), (1616, 2), (2626, 0)] {
+        check_area_ufo(v, weight)?;
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn area_ufo_can_be_loaded_without_adding_a_normal_pickup() -> Result<(), String> {
+    check_area_ufo(3563, 0)
+}
+
+fn check_area_ufo(v: u32, weight: usize) -> Result<(), String> {
+    let data = std::env::var_os(format!("OPENKART_TEST_P{v}_DATA")).ok_or("missing fixture")?;
+    let mut client = Client::open_with_region(data.as_ref(), Region::Cn)?;
+    let mut cars = [racer(0, 0.), racer(1, 350.), racer(2, 380.)];
+    cars[2].distance = 100.;
+    let mut bank = RaceItems::field_for_grid(
+        &mut client,
+        "village_R01",
+        vec![1; 3],
+        &[cars[0].pos],
+        false,
+        Purpose::Story,
+    )?;
+    let item = Item::AreaUfo;
+    assert_eq!(
+        bank.rules.draws.tiers[2]
+            .iter()
+            .filter(|k| *k == item.name())
+            .count(),
+        weight
+    );
+    let mut start = ItemState::new(3, 1, 42);
+    if weight == 0 {
+        assert!(!bank.rules.draws.names().any(|name| name == item.name()));
+        bank.load_items(&mut client, vec![item.name().into()])?;
+        start.cars[0].slot = Some(item);
+        start.ready[0] = 1000;
+    } else {
+        start.rng = (0..10000)
+            .find(|&seed| bank.rules.draws.choose(&mut { seed }, &cars, &cars[0]).0 == item.name())
+            .ok_or("unreachable midrank item")?;
+        start.tick(&bank.rules, &cars, 0, 0, 0, fixed_destination)?;
+    }
+    assert_eq!(start.cars[0].slot, Some(item));
+    let rules = &mut bank.rules;
+    let d = &rules.defs[item.name()];
+    assert_eq!(
+        (
+            d.use_ms,
+            d.affect_ms,
+            d.life("bonus"),
+            d.life("post"),
+            d.life("area"),
+            d.life("guard")
+        ),
+        (1500, 3000, 3000, 500, 1000, 100)
+    );
+    assert_eq!((d.radius, d.blast), (10., 10.));
+    cars[0].pressed = true;
+    start.tick(rules, &cars, 16, 1, 0, fixed_destination)?;
+    assert_eq!(start.cars[0].slot, None);
+    assert_eq!(start.casts[0].target, 1);
+    cars[0].pressed = false;
+    for focus in 0..3 {
+        bank.media.focus = focus;
+        bank.media.last_sound = None;
+        bank.media.cues.clear();
+        bank.media.accept_view(start.presentation(), 16);
+        let expected = ["areaUfo:owner", "areaUfo:target", ""][focus];
+        assert_eq!(
+            bank.media
+                .cues
+                .iter()
+                .filter(|k| k.starts_with("areaUfo"))
+                .count(),
+            usize::from(focus != 2)
+        );
+        if focus != 2 {
+            assert!(bank.media.cues.iter().any(|k| k == expected));
+        }
+        bank.media.cues.clear();
+        bank.media.accept_view(start.presentation(), 16);
+        assert!(bank.media.cues.is_empty());
+    }
+    let mut nearby = field();
+    nearby[0].pos = nearby[1].pos;
+    nearby[2].pos = [100.; 3];
+    let mut area = start.clone();
+    area.tick(rules, &nearby, 1520, 95, 0, fixed_destination)?;
+    assert!(area
+        .casts
+        .iter()
+        .any(|c| c.phase == "area" && c.target == 0 && c.end == 2520));
+    rules.gear[1].headband = 100;
+    rules.gear[1].pet_rocket = Some(100);
+    start.cars[1].shield_until = 500;
+    for (bonus, protected, phase) in [
+        (0, false, "hit"),
+        (100, false, "bonus"),
+        (100, true, "guard"),
+    ] {
+        let mut state = start.clone();
+        rules.gear[1].lucci_ufo = bonus;
+        if protected {
+            state.cars[1].special_shield_until = 500;
+        }
+        let rng = state.rng;
+        state.tick(rules, &cars, 1504, 94, 0, fixed_destination)?;
+        assert!(!state.casts[0].hit);
+        let actions = state.tick(rules, &cars, 1520, 95, 0, fixed_destination)?;
+        assert_eq!(state.casts[0].phase, phase);
+        assert_eq!(state.awards, u32::from(phase == "bonus"));
+        assert_eq!(state.cars[1].shield_until, 500);
+        assert_eq!(
+            state.rng,
+            if protected {
+                rng
+            } else {
+                rng.wrapping_mul(1664525).wrapping_add(1013904223)
+            }
+        );
+        if protected {
+            assert!(actions.is_empty());
+            assert_eq!(state.casts[0].end, 1620);
+            continue;
+        }
+        assert_eq!(actions.len(), 1);
+        assert_eq!(state.casts[0].end, 4520);
+        state.tick(rules, &cars, 4528, 283, 0, fixed_destination)?;
+        assert_eq!(state.casts[0].phase, "post");
+        state.tick(rules, &cars, 5040, 315, 0, fixed_destination)?;
+        assert!(state.casts.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn area_ufo_miss_and_secondary_emp_are_local_to_the_recipient() -> Result<(), String> {
+    let item = Item::AreaUfo;
+    let mut rules = test_rules(item);
+    rules.defs.extend(test_rules(Item::Emp).defs);
+    rules
+        .defs
+        .get_mut(item.name())
+        .unwrap()
+        .duration
+        .insert("area", 1000);
+    let mut cars = field();
+    let mut state = ItemState::new(3, 0, 42);
+    state.cars[2].slot = Some(item);
+    cars[2].pressed = true;
+    state.tick(&rules, &cars, 0, 0, 0, fixed_destination)?;
+    assert_eq!(state.cars[2].slot, None);
+    assert_eq!(state.events[0].outcome, Outcome::Miss);
+    assert!(state.casts.is_empty());
+    cars[2].pressed = false;
+    cars[1].pressed = true;
+    state.cars[1].slot = Some(item);
+    state.tick(&rules, &cars, 16, 1, 0, fixed_destination)?;
+    cars[1].pressed = false;
+    cars[0].pressed = true;
+    state.cars[0].slot = Some(Item::Emp);
+    state.tick(&rules, &cars, 32, 2, 0, fixed_destination)?;
+    cars[0].pressed = false;
+    state.tick(&rules, &cars, 1520, 95, 0, fixed_destination)?;
+    let child = |s: &ItemState| {
+        s.presentation()
+            .active
+            .iter()
+            .any(|c| c.item == item && c.target == 0)
+    };
+    assert!(child(&state));
+    for reverse in [false, true] {
+        let mut replay = state.clone();
+        if reverse {
+            replay.casts.reverse();
+        }
+        replay.tick(&rules, &cars, 1536, 96, 0, fixed_destination)?;
+        assert!(!child(&replay));
+        let after_emp = replay.rng;
+        replay.tick(&rules, &cars, 1552, 97, 0, fixed_destination)?;
+        assert!(child(&replay));
+        assert_eq!(replay.rng, after_emp);
+    }
+    Ok(())
+}
+
+#[test]
+fn area_ufo_tracks_the_leader_and_refreshes_one_child_per_kart() -> Result<(), String> {
+    let item = Item::AreaUfo;
+    let mut rules = test_rules(item);
+    rules.defs.extend(test_rules(Item::Emp).defs);
+    let def = rules.defs.get_mut(item.name()).unwrap();
+    def.affect_ms = 3000;
+    def.radius = 10.;
+    def.blast = 10.;
+    def.duration
+        .extend([("area", 1000), ("bonus", 3000), ("post", 500)]);
+    for (team, bonus) in [(false, 0), (true, 100)] {
+        let mut cars = field();
+        if team {
+            cars[0].team = Some(1);
+            cars[1].team = Some(1);
+            cars[2].team = Some(2);
+        }
+        let mut game = ItemState::new(3, 0, 42);
+        rules.gear[2].lucci_ufo = bonus;
+        for i in 0..2 {
+            cars[i].pressed = true;
+            game.cars[i].slot = Some(item);
+            game.cars[i].shield_until = 500;
+            rules.gear[i].lucci_ufo = 100;
+        }
+        game.tick(&rules, &cars, 0, 0, 0, fixed_destination)?;
+        cars[0].pressed = false;
+        cars[1].pressed = false;
+        cars[0].pos = [6., 8., 22.];
+        cars[1].pos = [6., 8.01, 22.];
+        game.tick(&rules, &cars, 1504, 94, 0, fixed_destination)?;
+        assert_eq!(game.awards, if team { 2 } else { 0 });
+        let children = |s: &ItemState| {
+            s.casts
+                .iter()
+                .filter(|c| c.phase == "area")
+                .map(|c| (c.target, c.end))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(children(&game), [(0, 2504)]);
+        assert_eq!(game.cars[0].shield_until, 500);
+        let rng = game.rng;
+        let mut replay = game.clone();
+        for s in [&mut game, &mut replay] {
+            cars[2].pos = [0., 0., 22.];
+            cars[1].pos = [0., 0., 22.];
+            cars[1].active = false;
+            assert_eq!(
+                s.tick(&rules, &cars, 1520, 95, 0, fixed_destination)?.len(),
+                1
+            );
+            assert!(s.events.is_empty());
+            assert_eq!(children(s), [(0, 2520)]);
+            cars[1].active = true;
+            cars[2].pos = [0., 0., 32.];
+            s.tick(&rules, &cars, 1536, 96, 0, fixed_destination)?;
+            assert_eq!(children(s), [(0, 2520), (1, 2536)]);
+            assert_eq!(s.rng, rng);
+            cars[2].pos = [0., 0., 80.];
+            s.tick(&rules, &cars, 2528, 158, 0, fixed_destination)?;
+            assert_eq!(children(s), [(1, 2536)]);
+            s.tick(&rules, &cars, 2544, 159, 0, fixed_destination)?;
+            assert!(children(s).is_empty());
+        }
+        assert_eq!(game, replay);
+        cars[0].pos = cars[2].pos;
+        game.tick(&rules, &cars, 2560, 160, 0, fixed_destination)?;
+        assert_eq!(children(&game), [(0, 3560)]);
+        game.cars[2].slot = Some(Item::Emp);
+        cars[2].pressed = true;
+        game.tick(&rules, &cars, 2576, 161, 0, fixed_destination)?;
+        cars[2].pressed = false;
+        game.tick(&rules, &cars, 3504, 219, 0, fixed_destination)?;
+        game.tick(&rules, &cars, 4080, 255, 0, fixed_destination)?;
+        assert!(!game
+            .presentation()
+            .active
+            .iter()
+            .any(|c| c.item == item && c.target == 2));
+        assert_eq!(children(&game), [(0, 4504)]);
+        game.tick(&rules, &cars, 4512, 282, 0, fixed_destination)?;
+        assert!(children(&game).is_empty());
+        assert!(!game.casts.iter().any(|c| c.name == item.name()));
+    }
+    Ok(())
+}
+
+#[test]
 #[ignore = "requires OPENKART_TEST_P3563_DATA"]
 fn ufo_headband_shortens_drag_then_plays_once() -> Result<(), String> {
     let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
