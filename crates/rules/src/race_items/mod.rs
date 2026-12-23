@@ -1330,6 +1330,15 @@ impl ItemState {
                 self.phase(c, "siren", d.life("siren"));
             } else if item == Item::Thunderbolt {
                 self.phase(c, "warn", d.life("warn"));
+            } else if item == Item::Snowman {
+                // Shrink is a direct effect. Keep target eligibility, but do
+                // not consume protection or roll defenses on this contact.
+                if field[j].active && self.cars[j].hit_until <= self.step {
+                    self.apply_hit(bank, field, c, actions, "hit");
+                } else {
+                    self.emit(&field[i], &field[j], item, Outcome::Miss, Some(c.id));
+                    c.end = now;
+                }
             } else if item.balloon_rocket() {
                 if !self.blocked(field, c, item, bank) {
                     self.rocket_impact(bank, field, c, actions);
