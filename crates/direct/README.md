@@ -167,8 +167,10 @@ the focused rider’s sound only.
 performance adjustments from the pack. All participants, including spectators,
 must agree on the pet ID and the resulting vehicle parameters. Update all
 participants together. The pack's `inGameFlyingPetVisible` switch controls
-rendering. If absent, rooms show equipped flying pets by default. Set
-`OPENKART_SHOW_FLYING_PET=0` to hide them locally in that case. Display settings do not change vehicle performance.
+rendering for every driver in solo races, rooms and spectator views. If the entry
+is absent, flying pets are hidden by default. Only in that case, set
+`OPENKART_SHOW_FLYING_PET=1` to show them locally or `0` to hide them.
+Visibility has no effect on equipment or vehicle performance.
 
 ## Keyboard and prediction
 
