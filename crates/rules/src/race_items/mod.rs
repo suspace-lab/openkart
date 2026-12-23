@@ -1229,8 +1229,24 @@ impl ItemState {
         }
         let mut queue = std::mem::take(&mut self.casts);
         let sources = course.contact_sources();
+        // Check the entire batch before advancing any projectile. The order of
+        // the launchers in the grid must not change which UFO gets dispelled.
+        let mut dispel = [false; 8];
+        for cast in &queue {
+            if cast.name == "emp" && !cast.hit && cast.impact <= now {
+                dispel[cast.target] = true;
+            }
+        }
         for mut cast in queue.drain(..) {
-            self.advance_cast(bank, field, &mut cast, &mut actions, sources.as_ref());
+            let clear = dispel[cast.target];
+            self.advance_cast(
+                bank,
+                field,
+                &mut cast,
+                &mut actions,
+                sources.as_ref(),
+                clear,
+            );
             if !cast.hit || cast.end > now {
                 self.casts.push(cast);
             }
@@ -1261,6 +1277,7 @@ impl ItemState {
         c: &mut Cast,
         actions: &mut Vec<Action>,
         sources: Option<&[u8; 8]>,
+        dispel: bool,
     ) {
         let now = self.now;
         let item = Item::parse(&c.name).unwrap();
@@ -1278,6 +1295,13 @@ impl ItemState {
         if !c.launched {
             self.signal_at(item, "use", i, j, c.start, Some(c.id));
             c.launched = true;
+        }
+        // The ordinary EMP selects ordinary UFOs in flight or in a drag
+        // phase. An area field and its contacts are independent effects.
+        if dispel && item == Item::Ufo && (!c.hit || matches!(c.phase, "hit" | "bonus")) {
+            c.hit = true;
+            c.end = now;
+            return;
         }
         if !c.hit {
             if should_warn(c, now) {
@@ -1315,17 +1339,7 @@ impl ItemState {
                 match item {
                     Item::Scanning => self.cars[j].scan_until = until,
                     Item::TigerGhost => self.cars[j].invisible_until = until,
-                    Item::Emp => {
-                        self.cars[j].emp_until = until;
-                        for prev in &mut self.casts {
-                            if prev.target == j && matches!(prev.name.as_str(), "ufo" | "areaUfo") {
-                                prev.headband_pending = false;
-                                prev.end = now;
-                                prev.impact = now;
-                                prev.hit = true;
-                            }
-                        }
-                    }
+                    Item::Emp => self.cars[j].emp_until = until,
                     _ => unreachable!(),
                 }
                 self.hit(bank, field, c, actions, "hit");
@@ -1484,11 +1498,6 @@ impl ItemState {
                 self.phase(c, "headband", d.life("headband"));
                 return;
             }
-            // EMP closes both ends of the active interval. A cancelled
-            // area field must not return in PostAffect on the next tick.
-            if item == Item::AreaUfo && c.impact == c.end {
-                return;
-            }
             let after = match c.phase {
                 "hit" | "small" | "escape" | "bonus" if d.life("post") > 0 => Some("post"),
                 "hit" | "set" | "active" | "explode" if d.life("disappear") > 0 => {
@@ -1639,7 +1648,7 @@ impl ItemState {
             && item != Item::SuperMagnet
             && !persistent;
         let immune = if ufo || item == Item::SuperMagnet {
-            inv.special_shield_until > self.step || (ufo && inv.emp_until > self.step)
+            inv.special_shield_until > self.step || (item == Item::Ufo && inv.emp_until > self.step)
         } else {
             persistent
                 || ((item.siren() || item.placed_mine()) && inv.special_shield_until > self.step)

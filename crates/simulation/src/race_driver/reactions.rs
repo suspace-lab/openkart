@@ -204,9 +204,7 @@ impl<K: Kernel> DriverKernel<'_, K> {
                 Ok(None)
             }
             ItemReaction::ClearUfo => {
-                self.retain_drag(|_, source| {
-                    !matches!(source, DragSource::Ufo | DragSource::AreaUfo)
-                })?;
+                self.retain_drag(|_, source| source != DragSource::Ufo)?;
                 Ok(None)
             }
             ItemReaction::AreaUfo { until } => {

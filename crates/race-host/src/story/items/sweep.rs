@@ -3930,7 +3930,8 @@ fn area_ufo_miss_and_secondary_emp_are_local_to_the_recipient() -> Result<(), St
             replay.casts.reverse();
         }
         replay.tick(&rules, &cars, 1536, 96, 0, fixed_destination)?;
-        assert!(!child(&replay));
+        assert!(child(&replay));
+        assert!(!replay.events.iter().any(|e| e.item == item));
         let after_emp = replay.rng;
         replay.tick(&rules, &cars, 1552, 97, 0, fixed_destination)?;
         assert!(child(&replay));
@@ -4014,14 +4015,15 @@ fn area_ufo_tracks_the_leader_and_refreshes_one_child_per_kart() -> Result<(), S
         cars[2].pressed = false;
         game.tick(&rules, &cars, 3504, 219, 0, fixed_destination)?;
         game.tick(&rules, &cars, 4080, 255, 0, fixed_destination)?;
-        assert!(!game
+        assert!(game
             .presentation()
             .active
             .iter()
             .any(|c| c.item == item && c.target == 2));
-        assert_eq!(children(&game), [(0, 4504)]);
+        assert_eq!(children(&game), [(0, 5080)]);
         game.tick(&rules, &cars, 4512, 282, 0, fixed_destination)?;
-        assert!(children(&game).is_empty());
+        assert_eq!(children(&game), [(0, 5080)]);
+        game.tick(&rules, &cars, 5088, 318, 0, fixed_destination)?;
         assert!(!game.casts.iter().any(|c| c.name == item.name()));
     }
     Ok(())
@@ -4538,3 +4540,5 @@ fn pack_team_angel_filters_converted_devil_at_launch() -> Result<(), String> {
     }
     Ok(())
 }
+
+mod emp;

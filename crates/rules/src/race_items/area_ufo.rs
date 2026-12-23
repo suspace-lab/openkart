@@ -14,11 +14,7 @@ impl ItemState {
         // either launch order. Keep the indices already emitted by impacts.
         let mut sources = [None; 8];
         let mut children = [None; 8];
-        let mut cleared = [false; 8];
         for (index, c) in self.casts.iter().enumerate() {
-            if c.name == "emp" && c.hit && c.impact == self.now {
-                cleared[c.target] = true;
-            }
             if c.name != "areaUfo" || !c.hit || c.end <= self.now {
                 continue;
             }
@@ -47,13 +43,6 @@ impl ItemState {
         }
         let life = def.life("area");
         for (slot, source) in sources.into_iter().enumerate() {
-            if cleared[slot] {
-                // The EMP may precede its recipient's child in the queue.
-                if let Some(index) = children[slot] {
-                    self.casts[index].end = self.now;
-                }
-                continue;
-            }
             let Some(source) = source else { continue };
             let index = if let Some(index) = children[slot] {
                 let child = &mut self.casts[index];

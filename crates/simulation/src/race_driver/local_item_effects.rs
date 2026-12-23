@@ -460,6 +460,8 @@ mod tests {
             d.item_reaction(ItemReaction::AreaUfo { until: 2500 })
                 .unwrap();
             d.item_reaction(ItemReaction::ClearUfo).unwrap();
+            assert_eq!(d.values(drag, 1).unwrap()[0], 12.);
+            d.map_handlers(2500., false).unwrap();
             assert_eq!(d.values(drag, 1).unwrap()[0], 3.);
         });
     }
