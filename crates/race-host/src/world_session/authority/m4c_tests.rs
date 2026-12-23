@@ -805,3 +805,126 @@ fn ice_banana_in_mixed_rooms() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn two_shields_survive_mixed_room_rollback() -> Result<(), String> {
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    let track = "village_R01";
+    let kart = "waveX";
+    let load = |id: &str, pet| {
+        PreparedRace::load_with_equipment(
+            data.as_ref(),
+            track,
+            id,
+            "bazzi",
+            crate::RaceOptions::new(1),
+            crate::Region::Cn,
+            Some(crate::RaceEquipmentSelection {
+                pet_id: Some(crate::EquipmentItem::Id(pet)),
+                ..Default::default()
+            }),
+        )
+    };
+    let mut owner = load("chariotX", 87)?;
+    for teams in [false, true] {
+        let mut r = roster(2);
+        if teams {
+            r = r.with_teams(vec![1, 2])?;
+        }
+        let mut a = owner.authority_with_peers(
+            r,
+            POLICY,
+            Limits {
+                loading_steps: 20,
+                first_finish_steps: None,
+                grace_steps: 4,
+                finish_steps: 50,
+            },
+            std::iter::once(load(kart, 178)),
+        )?;
+        // The leader takes two shields and the pursuer takes two water flies.
+        a.enable_items(
+            if teams { 841 } else { 553 },
+            vec![
+                [146.5, 27., -529.],
+                [146.5, 27., -533.],
+                [142.5, 27., -539.],
+                [142.5, 27., -543.],
+            ],
+        )?;
+        super::m2_authority::start(&mut a)?;
+        let advance = |a: &mut Authority, t: u64| {
+            let inputs = [1, 2].map(|id| {
+                let held = |n| Action {
+                    forward: n >= if id == 1 { 204 } else { 195 },
+                    swap: if id == 1 {
+                        n == 306 || n == 336
+                    } else {
+                        n == 370 || n == 390
+                    },
+                    ..Default::default()
+                };
+                let mut edges = [InputEdge::default(); 8];
+                StepInput::from_edges(
+                    RACE,
+                    ParticipantId(id),
+                    t,
+                    t,
+                    held(t),
+                    held(t).edges(held(t.saturating_sub(1)), &mut edges),
+                )
+                .unwrap()
+            });
+            a.advance(RACE, t + 3, &inputs)
+        };
+        for t in 0..304 {
+            advance(&mut a, t)?;
+        }
+        let cars = &a.items().unwrap().cars;
+        assert_eq!(cars[0].names().collect::<Vec<_>>(), ["waterFly"; 2]);
+        assert_eq!(cars[1].names().collect::<Vec<_>>(), ["shield"; 2]);
+        for t in 304..400 {
+            advance(&mut a, t)?;
+        }
+        assert_eq!(
+            a.items()
+                .unwrap()
+                .casts
+                .iter()
+                .filter(|c| c.name == "shield")
+                .count(),
+            2
+        );
+        let saved = a.checkpoint()?;
+        let mut history = vec![];
+        for replay in [false, true] {
+            if replay {
+                a.restore(&saved)?;
+            }
+            let mut outcomes = vec![];
+            for t in 400..520 {
+                advance(&mut a, t)?;
+                let state = a.items().unwrap();
+                outcomes.extend(
+                    state
+                        .events
+                        .iter()
+                        .filter(|e| e.item == Item::WaterFly && e.target == 1 && e.owner == 0)
+                        .map(|e| e.outcome),
+                );
+                if replay {
+                    assert_eq!(state, &history[(t - 400) as usize]);
+                } else {
+                    history.push(state.clone());
+                }
+            }
+            assert_eq!(
+                outcomes,
+                [Outcome::Blocked, Outcome::Blocked],
+                "{track} {kart} teams={teams}"
+            );
+        }
+    }
+    Ok(())
+}
