@@ -3232,7 +3232,7 @@ mod tests {
             "shield-guard:owner",
             "infectedWaterFly-post:target",
             "waterbombFly-countdown:target",
-            "waterbombFly-set",
+            "waterbombFly-set:target",
             "lockdownRocket-countdown",
             "lockdownRocket-sub:target",
             "sirenShield-siren",

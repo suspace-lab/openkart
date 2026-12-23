@@ -1170,6 +1170,8 @@ fn resistant_traps_replay_the_same_shield_contact_in_mixed_rooms() -> Result<(),
         ("dragonSaberX", "spinteacupV1", "bazzi", Item::Banana, "eat"),
         ("zongziV1", "indust2", "brodi", Item::ForceZone, "eatBonus"),
         ("zongziV1", "indust2", "bazzi", Item::ForceZone, "eat"),
+        ("drmad5", "indust2", "brodi", Item::Mine, "eatBonus"),
+        ("drmad5", "indust2", "bazzi", Item::Mine, "eat"),
     ] {
         let mut owner = load(sender, "bazzi")?;
         for teams in [false, true] {
@@ -1189,7 +1191,7 @@ fn resistant_traps_replay_the_same_shield_contact_in_mixed_rooms() -> Result<(),
                 std::iter::once(load(receiver, rider)),
             )?;
             // Seed 2 draws a leader banana, then a pursuer shield. Only the
-            // sender's actual kart can convert that banana to a force zone.
+            // sender's actual kart can convert the banana into another trap.
             let second = [150., 27., -525.];
             let boxes = [[144.65, 27., -539.], second];
             a.enable_items(2, boxes.to_vec())?;
@@ -1276,8 +1278,16 @@ fn resistant_traps_replay_the_same_shield_contact_in_mixed_rooms() -> Result<(),
                                 [(0, 1, Outcome::Blocked)],
                                 "{sender} {teams} {trigger:?}"
                             );
-                            let phase = if trigger.is_some() { "guard" } else { effect };
-                            check_trap_audio(&mut media, state.presentation(), trap, phase);
+                            if trigger.is_some() && trap == Item::Mine {
+                                // A protected pickup retires the mine without an eating effect.
+                                assert!(!state.presentation().cues.iter().any(|c| {
+                                    c.item == Some(trap)
+                                        && matches!(c.phase.as_str(), "eat" | "eatBonus")
+                                }));
+                            } else {
+                                let phase = if trigger.is_some() { "guard" } else { effect };
+                                check_trap_audio(&mut media, state.presentation(), trap, phase);
+                            }
                             assert_eq!(state.cars[1].shield_expiry(), 0);
                             assert_eq!(
                                 state.cars[1].names().collect::<Vec<_>>(),
@@ -1328,6 +1338,8 @@ fn check_trap_audio(
         assert_eq!(media.cues, [key.as_str()]);
         let sample = if phase == "guard" {
             "shield/shield"
+        } else if trap == Item::Mine {
+            "mine/eat"
         } else if trap == Item::Banana {
             "banana/eat"
         } else {
@@ -1598,6 +1610,45 @@ fn skipped_display_keeps_both_fly_payloads() -> Result<(), String> {
             let replay = w.items().unwrap().presentation();
             assert_eq!(&replay, expected);
             assert_eq!(consume(&mut skipped, &replay), 0);
+        }
+
+        // Separate the launcher from the blast. The carrier still owns both
+        // attacks, but the payload's sounds follow the receiving kart.
+        let mut blasts = vec![];
+        for t in 447..=525 {
+            if t == 505 {
+                w.grid.contact_fixture(0, [145., 27., -610.], [0.; 3])?;
+                w.grid.contact_fixture(2, [145., 27., -560.], [0.; 3])?;
+            }
+            w.advance(&[])?;
+            if matches!(t, 518 | 524 | 525) {
+                blasts.push(w.items().unwrap().presentation());
+            }
+        }
+        let events = blasts[1]
+            .cues
+            .iter()
+            .filter(|e| e.item == Some(Item::WaterbombFly) && e.phase == "set")
+            .map(|e| (e.owner, e.target))
+            .collect::<Vec<_>>();
+        assert_eq!(events, [(2, 0); 2]);
+        for focus in 0..3 {
+            let mut media = display(focus)?;
+            for view in &blasts {
+                media.accept_view(view.clone(), view.now);
+                media.accept_view(view.clone(), view.now);
+            }
+            let payload: Vec<_> = media
+                .cues
+                .iter()
+                .filter(|k| k.starts_with("waterbombFly-set"))
+                .map(String::as_str)
+                .collect();
+            if focus == 0 {
+                assert_eq!(payload, ["waterbombFly-set:target"; 2]);
+            } else {
+                assert!(payload.is_empty());
+            }
         }
     }
     Ok(())

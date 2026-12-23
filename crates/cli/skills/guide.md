@@ -25,7 +25,8 @@ Launching does not imply automation, control takeover, capture or a finish.
   only the level. Do not unlock research or allocate points on the player's behalf.
 - Start with isolated discovery using
   `openkart api catalog list --client DATA --region cn --kind karts --search QUERY`.
-  Search can find 棉花糖20周年 and 彩虹轮胎印. If dropping 限定版 yields a
+  Try `NAME20周年` for an anniversary or `NAME轮胎印` for a skid mark,
+  replacing `NAME` with the player’s search term. If dropping 限定版 yields a
   suggestion, match is null and candidateReason is editionSuffixRemoved.
   Confirm the variant and any ambiguous kartItemIds before using exact IDs.
   For player lists use `openkart list tracks --client DATA --region cn --search QUERY`

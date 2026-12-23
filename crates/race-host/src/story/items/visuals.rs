@@ -468,18 +468,20 @@ impl ItemMedia {
                 continue;
             }
             let Some(item) = c.item else { continue };
-            // Deduplicate roles within each launch, payload or shield contact.
-            // All three lockdown defenses share a clip, so none can use the
-            // pending queue to decide whether its event has already played.
-            let independent = (c.phase == "use" && c.cast.is_some())
-                || matches!(
-                    (item, c.phase.as_str()),
-                    (Item::WaterbombFly, "countdown")
-                        | (
-                            Item::LockdownRocket,
-                            "countdown" | "set" | "sub" | "guard" | "empShield" | "empIgnore"
-                        )
-                );
+            // These cues each represent a distinct event. In particular a bomb
+            // emits one blast per payload, independent of how many karts it hits.
+            // Only merge duplicate roles within that event.
+            let independent = match c.phase.as_str() {
+                "use" => c.cast.is_some(),
+                "countdown" => matches!(item, Item::WaterbombFly | Item::LockdownRocket),
+                "set" => {
+                    item.bomb()
+                        || item.timer()
+                        || matches!(item, Item::WaterbombFly | Item::LockdownRocket)
+                }
+                "sub" | "guard" | "empShield" | "empIgnore" => item == Item::LockdownRocket,
+                _ => false,
+            };
             let mut event = Vec::new();
             audio::emit(
                 &self.sounds,
