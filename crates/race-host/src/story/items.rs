@@ -461,6 +461,7 @@ impl RaceItems {
                             "waterAngel",
                             "eatMine",
                             "eatForceZone",
+                            "forceZone",
                             "waterflyToWaterBomb",
                             "waterfly",
                             "onlyWaterBomb",

@@ -1150,7 +1150,7 @@ impl ItemState {
                 let from = dest
                     .filter(|_| item.bomb() || item.ground())
                     .map_or(car.pos, |[x, y, z]| [x, z, -y]);
-                self.casts.push(Cast {
+                let mut cast = Cast {
                     id,
                     owner: i,
                     target: k,
@@ -1185,7 +1185,24 @@ impl ItemState {
                     contacts: 0,
                     siren_guarded: 0,
                     impact_anchor: None,
-                });
+                };
+                if item.persistent() {
+                    // The caster's Use runs alongside each recipient's protection.
+                    // Keep a single launch even when an ally precedes the caster.
+                    cast.launched = true;
+                    cast.impact = start;
+                    if shot == 0 {
+                        self.casts.push(Cast {
+                            target: i,
+                            phase: "use",
+                            launched: false,
+                            hit: true,
+                            end: impact,
+                            ..cast.clone()
+                        });
+                    }
+                }
+                self.casts.push(cast);
                 if item.magnet() {
                     self.reward(
                         k,
@@ -1242,11 +1259,11 @@ impl ItemState {
             }
             return;
         }
+        if !c.launched {
+            self.signal_at(item, "use", i, j, c.start, Some(c.id));
+            c.launched = true;
+        }
         if !c.hit {
-            if !c.launched {
-                self.signal_at(item, "use", i, j, c.start, Some(c.id));
-                c.launched = true;
-            }
             if should_warn(c, now) {
                 c.warned = true;
                 self.signal(item, "warn", i, j);
@@ -1299,12 +1316,7 @@ impl ItemState {
                 return;
             }
             if item.defense() {
-                let life = if item.persistent() {
-                    d.affect_ms.saturating_sub(now - c.start)
-                } else {
-                    d.affect_ms
-                };
-                self.phase(c, "hit", life);
+                self.phase(c, "hit", d.affect_ms);
                 return;
             }
             if matches!(item, Item::Magnet | Item::Siren) {
@@ -1637,6 +1649,21 @@ impl ItemState {
                 let chance = roll(&mut self.rng, 100);
                 bonus.is_some_and(|b| b.applies("siren", chance))
             }
+        } else if item == Item::ForceZone {
+            // The kart first qualifies for a character bonus. Without a
+            // bonus, ordinary resistance is a separate kart roll.
+            let award = bonus.is_some_and(|b| b.applies("eatForceZone", roll(&mut self.rng, 100)))
+                && roll(&mut self.rng, 100) < gear.lucci_force_zone;
+            let eats = award || kart_resists(&mut self.rng);
+            // Protection replaces the eating effect but preserves the character reward.
+            self.awards += u32::from(award);
+            if eats && !protected {
+                self.emit(&field[c.owner], target, item, Outcome::Blocked, Some(c.id));
+                let phase = if award { "eatBonus" } else { "eat" };
+                self.phase(c, phase, bank.defs[&c.name].life(phase));
+                return true;
+            }
+            false
         } else if item.placed_mine() {
             if shield && !immune {
                 self.consume_shield(c.target);
@@ -1657,19 +1684,6 @@ impl ItemState {
         } else {
             kart_resists(&mut self.rng)
         };
-        if item == Item::ForceZone
-            && bonus.is_some_and(|b| b.applies("eatForceZone", roll(&mut self.rng, 100)))
-        {
-            self.emit(&field[c.owner], target, item, Outcome::Blocked, Some(c.id));
-            let phase = if roll(&mut self.rng, 100) < bank.gear[c.target].lucci_force_zone {
-                self.awards += 1;
-                "eatBonus"
-            } else {
-                "eat"
-            };
-            self.phase(c, phase, bank.defs[&c.name].life(phase));
-            return true;
-        }
         let outcome = if !target.active {
             Outcome::Miss
         } else if immune || shield || resist {
@@ -1681,12 +1695,21 @@ impl ItemState {
         };
         self.emit(&field[c.owner], target, item, outcome, Some(c.id));
         if outcome == Outcome::Blocked {
-            // A kart that eats a banana still gets its contact reward. A
-            // shield alone does not qualify, and clean hits use apply_hit.
+            // A banana checks protection before kart resistance. Both can
+            // succeed, but only an unprotected eater gets the eating effect.
             if item == Item::Banana && resist {
                 self.reward(c.target, target, bonus.and_then(|b| b.fired.get(&c.name)));
+                if !protected {
+                    self.phase(c, "eat", bank.defs[&c.name].life("eat"));
+                    return true;
+                }
             }
-            if shield && !immune && !resist && !item.siren() && !item.placed_mine() {
+            if shield
+                && !immune
+                && (!resist || item == Item::Banana)
+                && !item.siren()
+                && !item.placed_mine()
+            {
                 self.consume_shield(c.target);
             }
             let d = &bank.defs[&c.name];

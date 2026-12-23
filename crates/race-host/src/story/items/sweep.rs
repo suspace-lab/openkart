@@ -1323,6 +1323,8 @@ fn pack_goggles_and_kart_contact_columns() -> Result<(), String> {
         ("siren", 2),
         ("mine", 32),
         ("eatMine", 4),
+        ("eatForceZone", 2),
+        ("forceZone", 2),
         ("mineWithKindOfEgg", 2),
         ("mineWithEggMine", 8),
     ] {
@@ -1339,6 +1341,10 @@ fn pack_goggles_and_kart_contact_columns() -> Result<(), String> {
         assert!(bonuses[&id].applies("siren", 99));
     }
     let cup = &bonuses[&1457];
+    for id in [153, 154] {
+        assert!(bonuses[&id].applies("eatForceZone", 99));
+        assert!(bonuses[&id].applies("forceZone", 99));
+    }
     assert!(cup.applies("banana", 99));
     assert_eq!(cup.fired["banana"], ("guideRocket".into(), 100));
     assert_eq!(bonuses[&62].chance["mine"], 70);
@@ -1682,6 +1688,12 @@ fn banana_contact_reward_is_not_a_generic_shield_bonus() -> Result<(), String> {
         (false, false, false, 1),
     ] {
         let mut rules = test_rules(Item::Banana);
+        rules
+            .defs
+            .get_mut("banana")
+            .unwrap()
+            .duration
+            .insert("eat", 2000);
         rules.karts[0] = 1;
         let bonus = rules.bonuses.entry(1).or_default();
         bonus.fired.insert("banana".into(), ("booster".into(), 100));
@@ -1709,6 +1721,17 @@ fn banana_contact_reward_is_not_a_generic_shield_bonus() -> Result<(), String> {
             Outcome::Hit
         };
         assert_eq!(game.events[0].outcome, outcome);
+        assert_eq!(game.cars[0].shield_expiry(), 0);
+        assert_eq!(
+            game.casts[0].phase,
+            if shield {
+                "guard"
+            } else if resist {
+                "eat"
+            } else {
+                "hit"
+            }
+        );
         game.tick(&rules, &cars, 1520, 95, 0, fixed_destination)?;
         assert_eq!(game.awards, awards);
         assert_eq!(
@@ -1723,6 +1746,177 @@ fn banana_contact_reward_is_not_a_generic_shield_bonus() -> Result<(), String> {
             game.cars[0].names().count(),
             usize::from(full || awards == 1)
         );
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn banana_resistance_uses_the_receivers_eat_effect_unless_protected() -> Result<(), String> {
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    let mut client = Client::open_with_region(data.as_ref(), Region::Cn)?;
+    for shield in [false, true] {
+        let mut bank = RaceItems::field_for_grid(
+            &mut client,
+            "village_R01",
+            vec![1457, 1, 1],
+            &[[1000.; 3]],
+            false,
+            Purpose::Story,
+        )?;
+        let mut game = ItemState::new(3, 1, 42);
+        let mut cars = field();
+        game.cars[1].slot = Some(Item::Banana);
+        cars[1].pressed = true;
+        if shield {
+            game.cars[0].slot = Some(Item::Shield);
+            cars[0].pressed = true;
+        }
+        game.tick(&bank.rules, &cars, 0, 0, 0, fixed_destination)?;
+        assert_eq!(game.cars[0].shield_expiry() > 0, shield);
+        cars[1].pressed = false;
+        cars[0] = racer(0, -2.);
+        assert!(game
+            .tick(&bank.rules, &cars, 512, 32, 0, fixed_destination)?
+            .is_empty());
+        assert_eq!(game.events[0].outcome, Outcome::Blocked);
+        assert_eq!(game.cars[0].slot, Some(Item::GuideRocket));
+        assert_eq!(game.cars[0].shield_expiry(), 0);
+        let media = &mut bank.media;
+        media.poses[0] = cars[0].anchor;
+        media.accept_view(game.presentation(), 512);
+        let cue = if shield {
+            "banana-guard:target"
+        } else {
+            "banana-eat:target"
+        };
+        assert!(media.cues.iter().any(|key| key == cue), "{:?}", media.cues);
+        assert_eq!(
+            media.placement("banana-eat", 0, 2511),
+            (!shield).then_some((place_world_matrix(cars[0].anchor), Some(512)))
+        );
+        assert!(media.placement("banana-eat", 0, 2512).is_none());
+        media.cues.clear();
+        media.accept_view(game.presentation(), 528);
+        assert!(media.cues.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn converted_force_zone_respects_protection_and_character_bonus() -> Result<(), String> {
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    let mut client = Client::open_with_region(data.as_ref(), Region::Cn)?;
+    let mut gear = gear::Tables::default();
+    for local in [false, true] {
+        gear.merge(&crate::host::race_equipment::item_table(&mut client, local)?.unwrap());
+    }
+    for (sender, receiver) in [(1407, 153), (1551, 154)] {
+        let mut cars = field();
+        let mut bank = RaceItems::field_for_grid(
+            &mut client,
+            "village_R01",
+            vec![receiver, 1, sender],
+            &[cars[2].pos],
+            false,
+            Purpose::Grid,
+        )?;
+        let rules = &mut bank.rules;
+        let seed = (1..10000)
+            .find(|&seed| {
+                let mut rng = seed;
+                rules.draws.choose(&mut rng, &cars, &cars[2]).0 == "banana"
+            })
+            .ok_or("missing banana draw")?;
+        let mut game = ItemState::new(3, 1, seed);
+        game.tick(rules, &cars, 0, 0, 0, fixed_destination)?;
+        assert_eq!(game.cars[2].slot, Some(Item::ForceZone));
+        cars[2].pressed = true;
+        game.tick(rules, &cars, 16, 1, 0, fixed_destination)?;
+        cars[2].pressed = false;
+        for (character, shield, phase) in [
+            (1, false, "eat"),
+            (1, true, "guard"),
+            (16, false, "eatBonus"),
+            (16, true, "guard"),
+        ] {
+            rules.gear[0] = gear.opponent(
+                &json!({"attributes":[{"name":"characterId","value":character.to_string()}]}),
+            );
+            let mut contact = game.clone();
+            if shield {
+                contact.cars[0].shield_until = 100;
+            }
+            assert!(contact
+                .tick(rules, &cars, 528, 33, 0, fixed_destination)?
+                .is_empty());
+            assert_eq!(contact.casts[0].target, 0);
+            assert_eq!(contact.casts[0].phase, phase);
+            assert_eq!(contact.cars[0].shield_expiry(), 0);
+            assert_eq!(contact.awards, u32::from(character == 16));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn force_zone_resistance_and_bonus_are_separate_checks() -> Result<(), String> {
+    for (eat, character, resist, shield, phase, awards, draws) in [
+        // After launch, seed 42 rolls 8, 57, 22. A failed first check
+        // skips the character roll, leaving 57 for ordinary resistance.
+        // Unblocked hits also take two impact rolls.
+        (8, 100, 57, false, "hit", 0, 4),
+        (8, 100, 58, false, "eat", 0, 2),
+        (9, 57, 22, false, "hit", 0, 5),
+        (9, 57, 23, false, "eat", 0, 3),
+        (9, 58, 0, false, "eatBonus", 1, 2),
+        (9, 57, 23, true, "guard", 0, 3),
+        (9, 58, 0, true, "guard", 1, 2),
+        (0, 100, 100, false, "eat", 0, 2),
+        (100, 0, 0, false, "hit", 0, 5),
+        (100, 0, 100, false, "eat", 0, 3),
+        (100, 100, 0, false, "eatBonus", 1, 2),
+        (100, 100, 100, true, "guard", 1, 2),
+        (0, 0, 100, true, "guard", 0, 2),
+    ] {
+        let mut rules = test_rules(Item::ForceZone);
+        rules
+            .defs
+            .get_mut("forceZone")
+            .unwrap()
+            .duration
+            .extend([("eat", 3000), ("eatBonus", 3000)]);
+        rules.karts[0] = 1;
+        rules
+            .bonuses
+            .entry(1)
+            .or_default()
+            .chance
+            .extend([("eatForceZone".into(), eat), ("forceZone".into(), resist)]);
+        rules.gear[0].lucci_force_zone = character;
+        let mut game = ItemState::new(3, 0, 42);
+        let mut cars = field();
+        game.cars[1].slot = Some(Item::ForceZone);
+        cars[1].pressed = true;
+        game.tick(&rules, &cars, 0, 0, 0, fixed_destination)?;
+        cars[1].pressed = false;
+        cars[0] = racer(0, -2.);
+        if shield {
+            game.cars[0].shield_until = 200;
+        }
+        let expected_rng = (0..draws).fold(game.rng, |seed, _| {
+            seed.wrapping_mul(1664525).wrapping_add(1013904223)
+        });
+        let actions = game.tick(&rules, &cars, 1504, 94, 0, fixed_destination)?;
+        assert_eq!(game.casts[0].phase, phase);
+        assert_eq!(actions.is_empty(), phase != "hit");
+        assert_eq!(
+            game.rng, expected_rng,
+            "{eat} {character} {resist} {shield}"
+        );
+        assert_eq!(game.awards, awards);
+        assert_eq!(game.cars[0].shield_expiry(), 0);
     }
     Ok(())
 }
@@ -2802,6 +2996,151 @@ fn overlapping_shields_keep_cast_order_owner_and_expiry() -> Result<(), String> 
         )?;
         assert_eq!(game.cars[2].shield_expiry(), 0);
     }
+    Ok(())
+}
+
+#[test]
+fn persistent_protection_starts_with_one_launch_and_parallel_recipients() -> Result<(), String> {
+    for item in [Item::Angel, Item::GoldShield, Item::ProtectShield] {
+        let mut rules = test_rules(item);
+        let d = rules.defs.get_mut(item.name()).unwrap();
+        d.use_ms = 500;
+        d.affect_ms = 2400;
+        for teams in [false, true] {
+            let mut cars = field();
+            if teams {
+                for (racer, team) in cars.iter_mut().zip([1, 2, 1]) {
+                    racer.team = Some(team);
+                }
+            }
+            let targets = if teams && item == Item::Angel {
+                vec![0, 2]
+            } else {
+                vec![2]
+            };
+            let mut game = ItemState::new(3, 0, 42);
+            game.cars[2].slot = Some(item);
+            cars[2].pressed = true;
+            game.tick(&rules, &cars, 160, 10, 0, fixed_destination)?;
+            cars[2].pressed = false;
+            let initial = game.presentation();
+            let cues: Vec<_> = initial
+                .cues
+                .iter()
+                .map(|e| (e.phase.as_str(), e.target, e.time))
+                .collect();
+            let expected: Vec<_> = std::iter::once(("use", 2, 160))
+                .chain(targets.iter().map(|&target| ("hit", target, 160)))
+                .collect();
+            assert_eq!(cues, expected, "{item:?} {teams}");
+            let checkpoint = game.clone();
+            for step in [10, 41, 42, 159, 160] {
+                if step != 10 {
+                    game.tick(&rules, &cars, step * 16, step.into(), 0, fixed_destination)?;
+                }
+                let view = game.presentation();
+                assert!(view.validate(3, step + 1, 0));
+                assert!(view.cues.iter().all(|c| c.time == 160));
+                let rows: Vec<_> = view
+                    .active
+                    .iter()
+                    .map(|c| (c.phase.as_str(), c.target, c.at, c.until))
+                    .collect();
+                let expected: Vec<_> = (step < 42)
+                    .then_some(("use", 2, 160, 660))
+                    .into_iter()
+                    .chain(
+                        targets
+                            .iter()
+                            .filter(|_| step < 160)
+                            .map(|&target| ("hit", target, 160, 2560)),
+                    )
+                    .collect();
+                assert_eq!(rows, expected, "{item:?} {teams} step {step}");
+                if step == 42 {
+                    let mut replay = checkpoint.clone();
+                    replay.tick(&rules, &cars, step * 16, step.into(), 0, fixed_destination)?;
+                    assert_eq!(game, replay);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn pack_persistent_protection_keeps_the_original_recipient_clock() -> Result<(), String> {
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    let mut client = Client::open_with_region(data.as_ref(), Region::Cn)?;
+    let mut bank = bank(&mut client)?;
+    for (item, life) in [
+        (Item::Angel, 4000u32),
+        (Item::GoldShield, 2500),
+        (Item::ProtectShield, 4000),
+    ] {
+        let mut cars = field();
+        let mut game = ItemState::new(3, 1, 42);
+        game.cars[0].slot = Some(item);
+        cars[0].pressed = true;
+        let media = &mut bank.media;
+        media.last_sound = None;
+        media.poses[0] = cars[0].anchor;
+        let key = format!("{}-hit", item.name());
+        for now in [0, 496, 512, life.div_ceil(16) * 16] {
+            game.tick(
+                &bank.rules,
+                &cars,
+                now,
+                (now / 16).into(),
+                0,
+                fixed_destination,
+            )?;
+            cars[0].pressed = false;
+            let view = game.presentation();
+            media.accept_view(view.clone(), now);
+            if now == 0 {
+                assert_eq!(
+                    media.cues,
+                    [item.name().to_owned(), format!("{key}:target")]
+                );
+                media.cues.clear();
+            }
+            media.accept_view(view, now);
+            assert!(media.cues.is_empty());
+            let start = media.placement(&key, 0, now).and_then(|(_, at)| at);
+            assert_eq!(start, (now < life).then_some(0), "{item:?} {now}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn parallel_protection_keeps_same_tick_launch_order() -> Result<(), String> {
+    let mut rules = test_rules(Item::Shield);
+    rules.defs.insert(
+        Item::Angel.name().into(),
+        Definition {
+            use_ms: 500,
+            affect_ms: 4000,
+            ..Default::default()
+        },
+    );
+    let mut cars = field();
+    let mut game = ItemState::new(3, 0, 42);
+    for (slot, item) in [(0, Item::Shield), (2, Item::Angel)] {
+        game.cars[slot].slot = Some(item);
+        cars[slot].pressed = true;
+    }
+    game.tick(&rules, &cars, 0, 0, 0, fixed_destination)?;
+    let view = game.presentation();
+    let launches: Vec<_> = view
+        .cues
+        .iter()
+        .filter(|c| c.phase == "use")
+        .map(|c| c.owner)
+        .collect();
+    assert_eq!(launches, [0, 2]);
     Ok(())
 }
 
