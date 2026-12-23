@@ -880,6 +880,17 @@ pub(crate) struct DecorationMount<'a> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn pet_rider_model(config: &Value) -> usize {
+    // Driver topology emits kart, normal rider, then optional linked rider.
+    // Only a permanent replacement hides the normal rider from the start.
+    if config["linked"]["alwaysLinked"] == true {
+        2
+    } else {
+        1
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn driver_decoration_mounts<'a>(
     skeleton: &mut Vec<f64>,
     config: &mut Value,
@@ -924,7 +935,10 @@ pub(crate) fn driver_decoration_mounts<'a>(
             FlyingPetLaunch | FlyingPetAlive => {
                 let mut local = identity;
                 local[12..15].copy_from_slice(&crate::actor_model::FLYING_PET_START);
-                builder.node(model(1, character_root)? as i32, true, true, local)?
+                let driver = config["models"][pet_rider_model(config)]["outlineRoot"]
+                    .as_u64()
+                    .ok_or("Missing flying pet effect driver")?;
+                builder.node(driver as i32, true, true, local)?
             }
             OpeningParticle => {
                 let parent = model(0, kart_root)?;
@@ -1005,7 +1019,8 @@ pub(crate) fn append_driver_pets(
     pets: &crate::DriverPets<'_>,
     handles: &mut Vec<u32>,
 ) -> R<()> {
-    let driver = config["models"][1]["outlineRoot"]
+    let rider_model = pet_rider_model(config);
+    let driver = config["models"][rider_model]["outlineRoot"]
         .as_u64()
         .ok_or("Missing driver node")? as u32;
     let seat = skeleton[1 + driver as usize * 19] as u32;
@@ -1016,7 +1031,7 @@ pub(crate) fn append_driver_pets(
     let socket = CharacterNode::read(character, head)?
         .children()?
         .id(5, "Pet head socket unavailable")?;
-    let socket = config["models"][1]["nodes"]
+    let socket = config["models"][rider_model]["nodes"]
         .as_array()
         .and_then(|nodes| {
             nodes
@@ -1652,6 +1667,67 @@ mod driver_topology_tests {
     }
 
     #[test]
+    fn pet_effects_follow_the_initially_visible_rider() {
+        use crate::DriverDecorationSlot::{FlyingPetAlive, FlyingPetLaunch};
+        let kart = minimal_kart("Relement", "ReToonRigid");
+        let character = minimal_character();
+        let effects = [FlyingPetLaunch, FlyingPetAlive].map(|slot| crate::DriverDecoration {
+            slot,
+            scenes: vec![],
+            wire_color: 0,
+            balloon_motion: None,
+        });
+        for always in [false, true] {
+            let (mut skeleton, mut config, _) = driver_topology(
+                &kart,
+                &character,
+                [1, 2, 3, 4],
+                &Default::default(),
+                1,
+                &[],
+                Some(LinkedCharacterTopology {
+                    graph: &character,
+                    body_texture: 5,
+                    face_texture: 6,
+                    face_textures: &[],
+                    clip_count: 1,
+                    motions: &[],
+                    always,
+                }),
+            )
+            .unwrap();
+            let linked = &config["linked"];
+            let enabled = |node: &Value| skeleton[2 + 19 * node.as_u64().unwrap() as usize] != 0.;
+            assert_eq!(enabled(&linked["normalPrefixNodes"][0]), !always);
+            assert_eq!(enabled(&linked["linkedMountNode"]), always);
+            let expected = if always {
+                &linked["linkedCharacterNode"]
+            } else {
+                &config["models"][1]["outlineRoot"]
+            }
+            .as_u64()
+            .unwrap();
+            assert_eq!(
+                config["models"][pet_rider_model(&config)]["outlineRoot"],
+                expected
+            );
+            let mounts = driver_decoration_mounts(
+                &mut skeleton,
+                &mut config,
+                &kart,
+                &character,
+                false,
+                &effects,
+            )
+            .unwrap();
+            assert_eq!(mounts.len(), 2);
+            for mount in mounts {
+                assert_eq!(skeleton[1 + 19 * mount.node as usize] as u64, expected);
+            }
+        }
+    }
+
+    #[test]
     fn steering_handle_rejects_wrong_mount_or_child_classes() {
         let character = minimal_character();
         let options = crate::DriverActorOptions::default();
@@ -1714,6 +1790,7 @@ mod driver_topology_tests {
         );
         assert_eq!(config["linked"]["alwaysLinked"], true);
         assert_eq!(config["linked"]["mode"], 3);
+        assert_eq!(pet_rider_model(&config), 2);
         let normal_mount = config["linked"]["normalPrefixNodes"][0].as_u64().unwrap() as usize;
         let parent = 1 + normal_mount * 19;
         let skeleton = _skeleton;

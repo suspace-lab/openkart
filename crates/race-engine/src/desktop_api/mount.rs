@@ -104,17 +104,21 @@ fn assemble_driver(
         config["models"][0]["animation"] = plan.actor_config(&slots, |id| nodes.get(&id).copied());
     }
     if let Some(pets) = pets {
+        let rider_graph = linked
+            .filter(|link| link.always)
+            .map_or(&character.graph, |link| &link.model.graph);
         actor_native_topology::append_driver_pets(
             &mut skeleton,
             &mut config,
-            &character.graph,
+            rider_graph,
             pets,
             &mut handles,
         )
         .map_err(|err| RuntimeError::message(&err))?;
     }
     if let Some([first, second]) = flying {
-        let driver = config["models"][1]["outlineRoot"]
+        let rider_model = actor_native_topology::pet_rider_model(&config);
+        let driver = config["models"][rider_model]["outlineRoot"]
             .as_u64()
             .ok_or_else(|| RuntimeError::message("Missing flying pet driver"))?
             as u32;

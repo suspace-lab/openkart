@@ -1063,6 +1063,7 @@ impl Actor {
     }
     pub fn configure_race_pet(
         &mut self,
+        rider: usize,
         ground: usize,
         head_handle: u32,
         character: usize,
@@ -1087,16 +1088,11 @@ impl Actor {
             RigSequence::Pet(owner) if std::sync::Arc::ptr_eq(owner, &head_owner))
             })
             .ok_or("Pet race head owner is outside this actor")?;
-        let riders: Vec<_> = self
-            .characters
-            .iter()
-            .enumerate()
-            .filter_map(|(index, character)| {
-                matches!(&character.sequence, RigSequence::Character(_)).then_some(index)
-            })
-            .collect();
-        if riders.len() != 1 || ground == head || riders[0] >= ground.min(head) {
-            return Err("Pet race requires one preceding accepted rider owner");
+        if ground == head
+            || rider >= ground.min(head)
+            || !matches!(&self.characters[rider].sequence, RigSequence::Character(_))
+        {
+            return Err("Pet race requires a preceding rider owner");
         }
         let ground_root = self
             .characters
@@ -1112,7 +1108,7 @@ impl Actor {
         self.race_pets.push(RacePetBinding {
             ground,
             head,
-            rider: riders[0],
+            rider,
             character,
             socket,
             mount,
