@@ -2343,3 +2343,96 @@ fn coke_hits_use_the_recipients_rocket_reward() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn automatic_rockets_reward_the_actual_recipient() -> Result<(), String> {
+    use Item::*;
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    let mut client = Client::open_with_region(data.as_ref(), Region::Cn)?;
+    for (team, sender, source, shot) in [
+        (true, 1, "randomRocket", RandomRocket),
+        (true, 1439, "randomRocket", GuideRocket),
+        (false, 1390, "rocket", GuideRocket),
+    ] {
+        let mut cars = [racer(0, 20.), racer(1, 0.), racer(2, 10.)];
+        if team {
+            cars[0].team = Some(1);
+            cars[1].team = Some(2);
+            cars[2].team = Some(2);
+        }
+        let mut bank = RaceItems::field_for_grid(
+            &mut client,
+            "village_R01",
+            vec![873, sender, 1220],
+            &[cars[1].pos],
+            team,
+            Purpose::Grid,
+        )?;
+        let rules = &mut bank.rules;
+        // Rocket resistance is specific to direct shots. It must not
+        // follow the recipient reward alias.
+        rules.gear[0].pet_rocket = Some(100);
+        assert_eq!(rules.bonuses[&873].chance["rocket"], 40);
+        let seed = (1..10000)
+            .find(|&seed| {
+                let mut rng = seed;
+                rules.draws.choose(&mut rng, &cars, &cars[1]).0 == source
+            })
+            .ok_or("missing rocket draw")?;
+        let mut state = ItemState::new(3, 1, seed);
+        state.tick(rules, &cars, 0, 0, 0, fixed_destination)?;
+        cars[1].pressed = true;
+        let start = if team {
+            1
+        } else {
+            // The nearer kart takes the aimed shot. Firing it grants
+            // a guided shot which targets the leader instead.
+            assert_eq!(state.cars[1].slot, Some(LockdownRocket));
+            state.tick(rules, &cars, 16, 1, 0, fixed_destination)?;
+            assert_eq!(state.events[0].target, 2);
+            cars[1].pressed = false;
+            state.tick(rules, &cars, 32, 2, 0, fixed_destination)?;
+            cars[1].pressed = true;
+            3
+        };
+        assert_eq!(state.cars[1].slot, Some(shot));
+        if team {
+            // With only an ally ahead, neither automatic shot may launch.
+            let mut no_target = state.clone();
+            cars[0].active = false;
+            no_target.tick(rules, &cars, 16, 1, 0, fixed_destination)?;
+            assert_eq!(no_target.cars[1].slot, Some(shot));
+            assert!(no_target.casts.is_empty());
+            cars[0].active = true;
+        }
+        state.tick(rules, &cars, start * 16, start.into(), 0, fixed_destination)?;
+        cars[1].pressed = false;
+        assert_eq!(state.cars[1].slot, None);
+        assert_eq!(state.cars[0].slot, None);
+        let step = start + rules.defs[shot.name()].use_ms.div_ceil(16);
+        for (shield, balloon) in [(false, false), (false, true), (true, true)] {
+            let mut hit = state.clone();
+            if shield {
+                hit.cars[0].shield_until = u64::from(step) + 1;
+            }
+            cars[0].balloon = balloon.then_some((100, 1));
+            hit.tick(rules, &cars, step * 16, step.into(), 0, fixed_destination)?;
+            let outcome = if shield {
+                Outcome::Blocked
+            } else {
+                Outcome::Hit
+            };
+            assert!(hit
+                .events
+                .iter()
+                .any(|e| e.item == shot && e.target == 0 && e.outcome == outcome));
+            assert_eq!(hit.cars[0].shield_until, 0);
+            assert_eq!(hit.cars[0].balloon_ready > 0, balloon && !shield);
+            assert_eq!(hit.cars[0].slot, (!shield).then_some(Booster));
+            assert_eq!(hit.cars[2].slot, None);
+            assert_eq!(hit.awards, state.awards + u32::from(!shield));
+        }
+    }
+    Ok(())
+}

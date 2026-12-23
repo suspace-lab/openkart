@@ -341,11 +341,14 @@ items! {
 }
 
 impl Item {
-    /// Both cola projectiles report a regular rocket to the recipient's
+    /// Cola, guided and random projectiles report a regular rocket to the recipient's
     /// reward table, including on a balloon-reduced hit.
     pub fn recipient_key(self) -> &'static str {
         match self {
-            Self::CokeRocket | Self::CokeRocketWorldCup => Self::Rocket.name(),
+            Self::CokeRocket
+            | Self::CokeRocketWorldCup
+            | Self::GuideRocket
+            | Self::RandomRocket => Self::Rocket.name(),
             _ => self.name(),
         }
     }
