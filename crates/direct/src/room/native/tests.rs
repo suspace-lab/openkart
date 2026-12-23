@@ -1477,6 +1477,35 @@ fn invalid_teams_are_rejected_before_opening_the_course() -> Outcome<()> {
 }
 
 #[test]
+fn selection_order_depends_on_rows_not_model_equality() -> Outcome<()> {
+    let shared = Rules::default().with_defaults("box", "pilot");
+    let separate =
+        serde_json::from_str::<Rules>(r#"{"riders":[{"kart":"box"},{"character":"pilot"},{}]}"#)?
+            .with_defaults("box", "pilot");
+    for rules in [&shared, &separate] {
+        rules.validate_grid(3)?;
+        for slot in 0..3 {
+            let row = rules.at(slot);
+            assert_eq!((row.kart(), row.character()), ("box", "pilot"));
+        }
+    }
+    assert_eq!(shared.selection_slots(None).collect::<Vec<_>>(), [0]);
+    assert_eq!(shared.selection_slots(Some(1)).count(), 0);
+    assert_eq!(
+        separate.selection_slots(None).collect::<Vec<_>>(),
+        [0, 1, 2]
+    );
+    assert_eq!(
+        separate.selection_slots(Some(1)).collect::<Vec<_>>(),
+        [0, 2]
+    );
+    let defaults = separate.with_defaults("other", "other");
+    assert_eq!(defaults.at(1).kart(), "box");
+    assert_eq!(defaults.at(0).character(), "pilot");
+    Ok(())
+}
+
+#[test]
 fn mixed_grid_requires_one_selection_per_slot() -> Outcome<()> {
     for spec in [
         r#"{"riders":[]}"#,

@@ -262,16 +262,21 @@ impl Rules {
         self.drivers(source, track, Some(focus), display)
     }
 
+    // The presence of per-seat rows decides the selection mode, never
+    // equality of their values. A display already owns its focus vehicle.
+    fn selection_slots(&self, focus: Option<usize>) -> impl Iterator<Item = usize> + Clone {
+        let count = match &self.riders {
+            Some(rows) => rows.len(),
+            None if focus.is_some() => 0,
+            None => 1,
+        };
+        (0..count).filter(move |slot| Some(*slot) != focus)
+    }
+
     // Both the desktop and the independent admission pass consume the same
     // bounded reader. Never carry a reader or an admitted grid across passes.
     fn drivers(&self, source: &Source, track: &str, omit: Option<usize>, display: bool) -> Drivers {
-        // A homogeneous room has one selection regardless of the focus
-        // slot. It only needs the authority's primary, never a display peer.
-        let seats = self
-            .riders
-            .as_ref()
-            .map_or(usize::from(omit.is_none()), Vec::len);
-        let slots = (0..seats).filter(move |i| Some(*i) != omit);
+        let slots = self.selection_slots(omit);
         let remaining = slots.clone().count();
         let (send, recv) = std::sync::mpsc::sync_channel(0);
         let mut reader = Drivers {
