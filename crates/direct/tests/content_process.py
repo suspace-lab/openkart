@@ -100,10 +100,12 @@ def run(root, count, children):
         children[name] = child
         return child
 
-    def wait(name, prefix):
+    def wait(name, prefix, min_step=0):
         for _ in range(400):
             for line in (root / name).read_text().splitlines():
                 if line.startswith(prefix):
+                    if min_step and int(line.split()[0].split("=")[1]) < min_step:
+                        continue
                     return line
             if children[name].poll() is not None:
                 break
@@ -133,24 +135,51 @@ def run(root, count, children):
     # rejoin from another storage format with the automatic driver.
     first = join("manual", 1, packed, "--drive")
     live = [str(i) for i in range(2, count + 1)]
-    for i in live:
-        join(i, i, loose if int(i) % 2 == 0 else packed)
+    if count == 2:
+        parked = join("parked", 2, loose, "--drive")
+    else:
+        for i in live:
+            join(i, i, loose if int(i) % 2 == 0 else packed)
     wait("manual", "baseline=")
-    for mask in (5, 1):
+    for mask in ((5, 1, 0) if count == 2 else (5, 1)):
         first.stdin.write(f"{mask}\n".encode())
         first.stdin.flush()
         wait("manual", f"key={mask}")
         time.sleep(0.25)
     join("watch", "watch", packed)
     wait("watch", "baseline=")
-    time.sleep(2.7)
-    first.kill()
-    first.wait()
     invite = room / "1.json"
     before = invite.read_bytes()
+    if count == 2:
+        # A second launch prepares with the current ticket but fails to load.
+        # The original driver keeps sending real inputs until late in the window.
+        start = int(wait("watch", "snapshot=", 216).split()[0].split("=")[1])
+        for offset in (0, 600):
+            wait("watch", "snapshot=", start + offset)
+            name = f"preparing-{offset}"
+            assert join(name, 1, missing).wait(10) != 0
+            output = (root / name).read_text()
+            assert "Reconnect preparation acknowledged" in output
+            assert "deps/example.vehicle" in output and before == invite.read_bytes()
+        wait("watch", "snapshot=", start + 625)
+    else:
+        time.sleep(2.7)
+    first.kill()
+    first.wait()
+    if count == 2:
+        # Past the first 750-step window, within 250 steps of input loss.
+        # The duplicate must not have moved the deadline.
+        wait("watch", "snapshot=", start + 800)
+        parked.kill()
+        parked.wait()
+        join("2", 2, loose)
     join("rejoined", 1, loose)
     baseline = int(wait("rejoined", "baseline=").split("=")[1])
     assert baseline > 188 and before != invite.read_bytes()
+    if count == 2:
+        output = (root / "rejoined").read_text()
+        assert "Reconnect preparation window expired" in output
+        assert "Reconnect preparation acknowledged" not in output
     assert server.wait(65) == 0
     result = wait("server", "result=")
     finish = json.loads(result[7:])

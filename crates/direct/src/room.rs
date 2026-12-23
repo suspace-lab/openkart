@@ -103,8 +103,12 @@ impl Invite {
                 )
                 .await
             });
-            if matches!(response, Ok(Ok(()))) {
-                eprintln!("Reconnect preparation acknowledged");
+            if let Ok(Ok(available)) = response {
+                if available {
+                    eprintln!("Reconnect preparation acknowledged");
+                } else {
+                    eprintln!("Reconnect preparation window expired. Trying normal admission.");
+                }
             }
         }
     }
@@ -605,10 +609,17 @@ struct Reload {
     admitted: bool,
 }
 impl Reload {
-    fn request(&mut self, step: u32) {
+    // The old link can still send inputs while a replacement loads. The
+    // fixed window can therefore expire before the ordinary DNF deadline.
+    fn request(&mut self, step: u32, missing: u64) -> bool {
         if self.until == 0 {
             self.until = step.saturating_add(LIMITS.reconnect_steps());
         }
+        self.available(step, missing)
+    }
+
+    fn available(&self, step: u32, missing: u64) -> bool {
+        step < self.until && missing < u64::from(LIMITS.reconnect_steps())
     }
 
     fn active(&mut self, step: u32, missing: u64, received: bool) -> bool {
@@ -618,10 +629,7 @@ impl Reload {
         if received && (self.admitted || step >= self.until) {
             *self = Self::default();
         }
-        !received
-            && step < self.until
-            && (u64::from(LIMITS.grace_steps)..u64::from(LIMITS.reconnect_steps()))
-                .contains(&missing)
+        !received && missing >= u64::from(LIMITS.grace_steps) && self.available(step, missing)
     }
 }
 
@@ -717,8 +725,7 @@ fn serve(
                 && !a.is_dnf(seats[i].id)?
                 && a.frames()[i].finish_ms.is_none()
             {
-                reloads[i].request(t);
-                p.prepared();
+                p.preparation(reloads[i].request(t, seats[i].missing));
             } else {
                 p.reject(&transport::invalid_invitation());
             }
@@ -1464,22 +1471,36 @@ mod tests {
     #[test]
     fn reload_is_bounded_and_rearms_only_after_input() {
         let mut seat = Reload::default();
-        let grace = u64::from(LIMITS.grace_steps);
-        let cap = LIMITS.reconnect_steps();
-        assert!(!seat.active(10, grace, false));
-        seat.request(10);
-        assert!(!seat.active(11, grace - 1, false));
-        assert!(seat.active(12, grace, false));
-        seat.request(13);
-        assert!(seat.active(10 + cap - 1, u64::from(cap) - 1, false));
-        assert!(!seat.active(10 + cap, grace, false));
-        seat.request(11 + cap);
-        assert!(!seat.active(11 + cap, grace, false));
+        let grace = LIMITS.grace_steps;
+        let until = LIMITS.reconnect_steps();
+        assert!(!seat.active(0, grace.into(), false));
+        assert!(seat.request(0, 0));
+        assert!(!seat.active(grace - 1, (grace - 1).into(), false));
+        assert!(seat.active(grace, grace.into(), false));
+        // The original link recovers briefly, then goes quiet near expiry.
+        assert!(!seat.active(until - 101, 0, true));
+        assert!(seat.request(until - 1, 99));
+        assert!(!seat.request(until, 100));
+        assert!(!seat.request(until + 1, 101));
+        let last = until + grace - 100;
+        let mut abandoned = seat;
+        assert!(!abandoned.active(last, grace.into(), false));
         seat.admitted = true;
-        assert!(!seat.active(12 + cap, grace, true));
-        seat.request(13 + cap);
-        assert!(seat.active(14 + cap, grace, false));
-        assert!(!seat.active(15 + cap, u64::from(cap), false));
+        assert!(!seat.request(last, grace.into()));
+        assert!(!seat.active(last, grace.into(), true));
+        assert!(seat.request(last + 1, 0));
+        assert!(seat.active(last + 1 + grace, grace.into(), false));
+    }
+
+    #[test]
+    fn late_preparation_cannot_acknowledge_an_exhausted_missing_input_budget() {
+        let mut seat = Reload::default();
+        let cap = LIMITS.reconnect_steps();
+        assert!(seat.request(100, 100));
+        assert!(seat.request(cap - 1, (cap - 1).into()));
+        assert!(seat.active(cap - 1, (cap - 1).into(), false));
+        assert!(!seat.request(cap, cap.into()));
+        assert!(!seat.active(cap, cap.into(), false));
     }
 
     #[test]

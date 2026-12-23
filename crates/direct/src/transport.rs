@@ -97,6 +97,7 @@ pub(crate) struct Preparing {
     pub token: Token,
 }
 const PREPARING: u32 = 4;
+const PREPARATION_EXPIRED: u32 = 5;
 type Requests<T> = mpsc::Receiver<(T, Pending)>;
 
 pub(crate) fn listen_room(ep: Endpoint, race: RaceId) -> (Requests<Hello>, Requests<Preparing>) {
@@ -162,13 +163,15 @@ async fn open(addr: SocketAddr, der: &[u8], pin: &str) -> Outcome<(Endpoint, Con
     Ok((ep, c))
 }
 
+/// Only an authenticated response can distinguish an expired window from
+/// an available one. Either still requires normal admission.
 pub(crate) async fn preparing(
     addr: SocketAddr,
     der: &[u8],
     pin: &str,
     race: RaceId,
     request: Preparing,
-) -> Outcome<()> {
+) -> Outcome<bool> {
     let (_ep, c) = open(addr, der, pin).await?;
     let (mut s, _r) = c.open_bi().await?;
     write(&mut s, &encode(race, &request)?).await?;
@@ -176,7 +179,12 @@ pub(crate) async fn preparing(
         quinn::ConnectionError::ApplicationClosed(close)
             if close.error_code == PREPARING.into() =>
         {
-            Ok(())
+            Ok(true)
+        }
+        quinn::ConnectionError::ApplicationClosed(close)
+            if close.error_code == PREPARATION_EXPIRED.into() =>
+        {
+            Ok(false)
         }
         _ => Err("Reconnect preparation unavailable".into()),
     }
@@ -311,8 +319,13 @@ impl Drop for Link {
     }
 }
 impl Pending {
-    pub(crate) fn prepared(self) {
-        self.0.close(PREPARING.into(), b"")
+    pub(crate) fn preparation(self, available: bool) {
+        let code = if available {
+            PREPARING
+        } else {
+            PREPARATION_EXPIRED
+        };
+        self.0.close(code.into(), b"")
     }
     pub(crate) fn reject(self, reason: &str) {
         self.0.close(AGREEMENT_REJECTED.into(), reason.as_bytes());

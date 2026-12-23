@@ -93,7 +93,10 @@ with its current driver invitation contacts the pinned host before loading.
 The request must reach the host before retirement. Once acknowledged,
 the seat can miss up to 750 consecutive inputs (about 12 seconds total),
 also capped at 750 steps from the first request. Repeating the request
-cannot extend it. The host keeps simulating, releases held controls as
+cannot extend it. If you see `Reconnect preparation window expired`,
+the client still tries normal admission. The host may still accept it
+if the previous connection kept sending inputs until recently.
+The host keeps simulating, releases held controls as
 usual and keeps the race deadlines. The client still needs to pass the
 full agreement check and resume input before the window closes.
 
