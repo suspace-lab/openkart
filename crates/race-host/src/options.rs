@@ -289,6 +289,13 @@ impl SpeedGrade {
         }
     }
 
+    pub(crate) fn historical_s_selector(self) -> Option<u8> {
+        match self {
+            Self::S1 | Self::S2 | Self::S3 => Some(self.speed_type()),
+            _ => None,
+        }
+    }
+
     pub(crate) fn p2626_time_attack(self) -> bool {
         matches!(self, Self::Standard | Self::S0 | Self::S1 | Self::S2 | Self::S3)
     }

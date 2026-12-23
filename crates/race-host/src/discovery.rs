@@ -74,6 +74,7 @@ pub struct Catalog {
     track_laps: HashMap<String, u32>,
     modern: bool,
     p2626: bool,
+    legacy_s: bool,
     paints: Arc<PaintTable>,
 }
 
@@ -124,6 +125,7 @@ impl Catalog {
             track_laps: load_track_laps(client),
             modern: client.modern_layout().ok()?,
             p2626: client.is_p2626(),
+            legacy_s: false,
             paints: PaintTable::load(client),
         })
     }
@@ -172,6 +174,7 @@ impl Catalog {
             track_laps,
             modern,
             p2626,
+            legacy_s: client.legacy_time_attack().is_some(),
             paints,
         })
     }
@@ -193,10 +196,13 @@ impl Catalog {
     }
 
     pub fn speed_grades(&self) -> Vec<SpeedGrade> {
-        SpeedGrade::available_for_pack(self.modern)
-            .into_iter()
-            .filter(|grade| !self.p2626 || grade.p2626_time_attack())
-            .collect()
+        let mut grades = SpeedGrade::available_for_pack(self.modern);
+        if self.p2626 {
+            grades.retain(|grade| grade.p2626_time_attack());
+        } else if self.legacy_s {
+            grades.extend([SpeedGrade::S1, SpeedGrade::S2, SpeedGrade::S3]);
+        }
+        grades
     }
 
     pub fn default_speed(&self) -> SpeedGrade {
@@ -583,6 +589,31 @@ pub(crate) fn merged_item_ids(roots: &[Arc<Value>]) -> HashMap<(AssetKind, Strin
         }
     }
     out
+}
+
+/// S-series stock is keyed by number and model. A display alias alone
+/// cannot distinguish two ungraded registrations of the same model.
+pub(crate) fn unique_legacy_kart(
+    client: &mut Client<'_>,
+    model: &str,
+) -> Result<(u16, String), String> {
+    let ids = merged_item_ids(&item_table_roots(client));
+    let rows = ids
+        .get(&(AssetKind::Kart, model.to_ascii_lowercase()))
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    match rows {
+        [] => Err(format!("no legacy kart registration for {model}")),
+        [id] => Ok((
+            id.parse()
+                .map_err(|_| format!("invalid kart item id for {model}"))?,
+            model.to_owned(),
+        )),
+        _ => Err(format!(
+            "ambiguous kart {model}, specify --kart-item-id or kartItemId from {}",
+            rows.join(", ")
+        )),
+    }
 }
 
 pub(crate) fn collect_item_names(root: &Value, out: &mut HashMap<(String, String), String>) {
@@ -1100,6 +1131,7 @@ mod tests {
             track_laps: HashMap::new(),
             modern: true,
             p2626: false,
+            legacy_s: false,
             paints: Arc::default(),
         }
     }
@@ -1342,6 +1374,23 @@ mod tests {
         let error = classic.resolve_speed(Some("standard")).unwrap_err();
         assert!(error.contains("rookie"), "{error}");
         assert!(error.contains("auto default: l1"), "{error}");
+        assert!(classic.resolve_speed(Some("s1")).is_err());
+        let series = Catalog {
+            legacy_s: true,
+            ..classic
+        };
+        assert_eq!(series.resolve_speed(None).unwrap(), SpeedGrade::L1);
+        for (index, speed) in ["s1", "s2", "s3"].into_iter().enumerate() {
+            let grade = series.resolve_speed(Some(speed)).unwrap();
+            assert_eq!(grade.historical_s_selector(), Some(index as u8));
+        }
+        for speed in ["standard", "s0", "s4", "infinite"] {
+            assert!(series.resolve_speed(Some(speed)).is_err());
+        }
+        for grade in SpeedGrade::available_for_pack(false) {
+            assert!(series.speed_grades().contains(&grade));
+            assert_eq!(grade.historical_s_selector(), None);
+        }
     }
 
     #[test]
