@@ -1085,6 +1085,7 @@ impl StoryItems {
                     banana_pose: None,
                     cloud: None,
                     contacts: 0,
+                    siren_guarded: 0,
                     phase: "hit",
                     flight: Some(flight),
                     owner: 0,

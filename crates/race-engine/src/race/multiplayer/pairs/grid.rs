@@ -34,6 +34,7 @@ pub(crate) struct Change {
     linear: V,
     angular: V,
     strength: Option<f64>,
+    pub(crate) sources: u8,
 }
 
 impl Change {
@@ -81,9 +82,11 @@ pub(crate) fn solve(
                 continue;
             }
             if let Some(response) = first {
+                changes[i].sources |= 1 << j;
                 changes[i].accumulate(response, a.balance);
             }
             if let Some(response) = second {
+                changes[j].sources |= 1 << i;
                 changes[j].accumulate(response, b.balance);
             }
             events.push(ContactEvent {
@@ -116,6 +119,7 @@ fn m4b_opposing_hits_cancel_on_frozen_middle_body() {
     let cars = [car(-1., 10.), car(0., 0.), car(1., -10.)];
     let (changes, events) = solve(&cars, &[1, 4, 7], 5, 2);
     assert_eq!(events.len(), 2);
+    assert_eq!(changes.map(|c| c.sources), [2, 5, 2, 0, 0, 0, 0, 0]);
     assert_eq!(events[0].slots, [1, 4]);
     assert_eq!(events[1].slots, [4, 7]);
     assert_eq!(events[0].id, (5 << 32) + 2);

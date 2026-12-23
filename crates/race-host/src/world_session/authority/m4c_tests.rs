@@ -928,3 +928,161 @@ fn two_shields_survive_mixed_room_rollback() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "P3563"]
+fn siren_uses_grid_contacts_in_mixed_rooms() -> Result<(), String> {
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    let load = |id: &str, pet| {
+        PreparedRace::load_with_equipment(
+            data.as_ref(),
+            "village_R01",
+            id,
+            "bazzi",
+            crate::RaceOptions::new(1),
+            crate::Region::Cn,
+            Some(crate::RaceEquipmentSelection {
+                pet_id: Some(crate::EquipmentItem::Id(pet)),
+                ..Default::default()
+            }),
+        )
+    };
+    let mut owner = load("gorillaV1", 87)?;
+    for (team, kart) in [
+        (None, "waveX"),
+        (Some(2), "waveX"),
+        (Some(1), "waveX"),
+        (Some(2), "spinteacupV1"),
+    ] {
+        let mut r = roster(3);
+        if let Some(id) = team {
+            r = r.with_teams(vec![1, id, 2])?;
+        }
+        let mut a = owner.authority_with_peers(
+            r,
+            POLICY,
+            Limits {
+                loading_steps: 20,
+                first_finish_steps: None,
+                grace_steps: 4,
+                finish_steps: 50,
+            },
+            [load(kart, 178), load("chariotX", 87)].into_iter(),
+        )?;
+        a.enable_car_contact()?;
+        a.enable_items(42, vec![[1e5; 3]])?;
+        let manifest = a.manifest().clone();
+        a.begin_loading(0)?;
+        for id in 1..=3 {
+            a.loaded(2, RACE, ParticipantId(id), &manifest)?;
+        }
+        let input = |t, id| super::m2_authority::neutral(RACE, t, id);
+        for t in 0..210 {
+            a.advance(RACE, t + 3, &[input(t, 1), input(t, 2), input(t, 3)])?;
+        }
+        let origin = a.frames()[0].position;
+        let axis = a.frames()[0].right;
+        let place = |a: &mut Authority, gap, speed| {
+            a.world.grid.contact_fixture(
+                2,
+                std::array::from_fn(|k| origin[k] - axis[k] * 6.),
+                [0.; 3],
+            )?;
+            a.world
+                .grid
+                .contact_fixture(0, origin, axis.map(|x| x * speed))?;
+            a.world.grid.contact_fixture(
+                1,
+                std::array::from_fn(|k| origin[k] + axis[k] * gap),
+                [0.; 3],
+            )
+        };
+        let initial = a.checkpoint()?;
+        let item = Item::Siren;
+        for shield in [false, true] {
+            a.restore(&initial)?;
+            a.world.items.as_mut().unwrap().cars[0].slot = Some(item);
+            if shield {
+                a.world.items.as_mut().unwrap().cars[1].slot = Some(Item::Shield);
+            }
+            for t in 210..230 {
+                place(&mut a, 2.35, 0.)?;
+                a.advance(
+                    RACE,
+                    t + 3,
+                    &[
+                        if t == 210 { tap(t, 1) } else { input(t, 1) },
+                        if shield && t == 210 {
+                            tap(t, 2)
+                        } else {
+                            input(t, 2)
+                        },
+                        input(t, 3),
+                    ],
+                )?;
+                assert!(a.contact_events().is_empty());
+                assert!(
+                    !a.items()
+                        .unwrap()
+                        .events
+                        .iter()
+                        .any(|e| e.outcome == Outcome::Hit),
+                    "{item:?} near miss at {t}"
+                );
+            }
+            let before = a.checkpoint()?;
+            let mut previous = None;
+            for _ in 0..2 {
+                a.restore(&before)?;
+                place(&mut a, 0.5, 10.)?;
+                a.advance(RACE, 233, &[input(230, 1), input(230, 2), input(230, 3)])?;
+                assert_eq!(a.contact_events().len(), 1);
+                let outcome = |a: &Authority| {
+                    a.items()
+                        .unwrap()
+                        .events
+                        .iter()
+                        .find(|e| e.item == item && e.target == 1)
+                        .map(|e| e.outcome)
+                };
+                let expected = |protected| {
+                    if team == Some(1) {
+                        None
+                    } else if protected || kart == "spinteacupV1" {
+                        Some(Outcome::Blocked)
+                    } else {
+                        Some(Outcome::Hit)
+                    }
+                };
+                assert_eq!(outcome(&a), expected(shield));
+                if shield {
+                    assert!(a.items().unwrap().cars[1].shield_until > 230);
+                }
+                // Repeat contact immediately, then separate until both the
+                // ordinary shield and a clean hit's spin would have expired.
+                for t in 231..360 {
+                    if t == 231 {
+                        place(&mut a, 0.5, 10.)?;
+                    } else {
+                        place(&mut a, 4., 0.)?;
+                    }
+                    a.advance(RACE, t + 3, &[input(t, 1), input(t, 2), input(t, 3)])?;
+                    assert_eq!(outcome(&a), None);
+                }
+                place(&mut a, 0.5, 10.)?;
+                a.advance(RACE, 363, &[input(360, 1), input(360, 2), input(360, 3)])?;
+                assert_eq!(a.contact_events().len(), 1);
+                if !shield && kart == "spinteacupV1" {
+                    assert_eq!(outcome(&a), None);
+                } else {
+                    assert_eq!(outcome(&a), expected(false));
+                }
+                let hash = a.items().unwrap().checksum(361)?;
+                if let Some(old) = previous.replace(hash) {
+                    assert_eq!(old, hash);
+                }
+            }
+        }
+    }
+    Ok(())
+}

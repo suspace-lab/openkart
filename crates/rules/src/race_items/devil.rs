@@ -27,6 +27,7 @@ impl ItemState {
             warned: false,
             headband_pending: false,
             contacts: 0,
+            siren_guarded: 0,
             flight: None,
             impact_anchor: None,
             owner_trigger_at: None,

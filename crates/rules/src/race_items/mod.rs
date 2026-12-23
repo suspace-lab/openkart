@@ -146,6 +146,10 @@ impl Bonus {
             .map_or_else(|| item.to_owned(), |(v, _)| v.clone())
     }
 }
+fn no_guards(mask: &u8) -> bool {
+    *mask == 0
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Cast {
     pub id: u64,
@@ -155,6 +159,9 @@ pub struct Cast {
     pub launched: bool,
     pub impact_anchor: Option<[f64; 16]>,
     pub contacts: u8,
+    /// Suppress duplicate guard cues while the same protection is active.
+    #[serde(skip_serializing_if = "no_guards")]
+    pub siren_guarded: u8,
     pub phase: &'static str,
     pub flight: Option<ItemFlightState>,
     pub owner: usize,
@@ -671,6 +678,12 @@ pub struct TrapSite {
 /// Route destinations and trap sites use native item coordinates.
 /// None keeps the scenario fallback. An empty list means all road rays missed.
 pub trait ItemCourse {
+    /// Per receiver, the roster indices that caused a body response this step.
+    /// Scenarios and rooms without pair physics keep their proximity test.
+    fn contact_sources(&self) -> Option<[u8; 8]> {
+        None
+    }
+
     fn ahead(&mut self, owner: usize, distance: f64) -> Result<Point, &'static str>;
     fn traps(
         &mut self,
@@ -1163,6 +1176,7 @@ impl ItemState {
                     // An area effect has one launch shared by all targets.
                     launched: shot != 0 && !double,
                     contacts: 0,
+                    siren_guarded: 0,
                     impact_anchor: None,
                 });
                 if item.magnet() {
@@ -1177,8 +1191,9 @@ impl ItemState {
             }
         }
         let mut queue = std::mem::take(&mut self.casts);
+        let sources = course.contact_sources();
         for mut cast in queue.drain(..) {
-            self.advance_cast(bank, field, &mut cast, &mut actions);
+            self.advance_cast(bank, field, &mut cast, &mut actions, sources.as_ref());
             if !cast.hit || cast.end > now {
                 self.casts.push(cast);
             }
@@ -1205,6 +1220,7 @@ impl ItemState {
         field: &[Racer],
         c: &mut Cast,
         actions: &mut Vec<Action>,
+        sources: Option<&[u8; 8]>,
     ) {
         let now = self.now;
         let item = Item::parse(&c.name).unwrap();
@@ -1243,7 +1259,7 @@ impl ItemState {
                 ));
             }
             if item == Item::Siren {
-                self.contact(bank, field, c, actions);
+                self.contact(bank, field, c, actions, sources);
             }
             if now < c.impact {
                 if let Some(mine) = &mut c.mine_launch {
@@ -1416,7 +1432,7 @@ impl ItemState {
             _ => false,
         };
         if armed && now < c.end {
-            self.contact(bank, field, c, actions);
+            self.contact(bank, field, c, actions, sources);
         }
         if now >= c.end {
             if c.headband_pending {
@@ -1457,10 +1473,12 @@ impl ItemState {
         field: &[Racer],
         c: &mut Cast,
         actions: &mut Vec<Action>,
+        sources: Option<&[u8; 8]>,
     ) {
         let item = Item::parse(&c.name).unwrap();
         let d = &bank.defs[&c.name];
         let owner = &field[c.owner];
+        let pairs = sources.filter(|_| item.siren());
         let center = if item.siren() { owner.pos } else { c.from };
         let radius = if item.siren() {
             2.5
@@ -1472,11 +1490,24 @@ impl ItemState {
         let protect_owner =
             item.ground() && c.phase == "set" && c.owner_trigger_at.is_none_or(|at| self.now < at);
         for (k, p) in field.iter().enumerate() {
+            let guarded = pairs.is_some()
+                && (self.cars[k].special_shield_until > self.step
+                    || self.cars[k].shield_until > self.step
+                    || self
+                        .shields
+                        .iter()
+                        .any(|s| s.owner == k && s.item.persistent()));
+            if !guarded {
+                c.siren_guarded &= !(1 << k);
+            }
             if !p.active
                 || (protect_owner && k == c.owner)
-                || c.contacts & (1 << k) != 0
+                || (c.contacts | c.siren_guarded) & (1 << k) != 0
                 || (item.siren() && !owner.opponent(p))
-                || diff(p.pos, center) > radius * radius
+                || match pairs {
+                    Some(rows) => rows[k] & (1 << c.owner) == 0 || self.cars[k].hit_until > self.step,
+                    None => diff(p.pos, center) > radius * radius,
+                }
                 // AE5996 comiss / jbe rejects equality and unordered results.
                 || c.mine_up.is_some_and(|up| {
                     let dot = (0..3).map(|a| up[a] as f32 * p.anchor[8 + a] as f32).sum::<f32>();
@@ -1485,7 +1516,11 @@ impl ItemState {
             {
                 continue;
             }
-            c.contacts |= 1 << k;
+            if guarded {
+                c.siren_guarded |= 1 << k;
+            } else {
+                c.contacts |= 1 << k;
+            }
             let mut hit = c.clone();
             hit.hit = true;
             hit.target = k;
@@ -1496,6 +1531,11 @@ impl ItemState {
                     "hit"
                 };
                 self.hit(bank, field, &mut hit, actions, phase);
+                // Spin suppresses pair responses until recovery. A kart
+                // resistance retains its independent per-cast latch.
+                if pairs.is_some() {
+                    c.contacts &= !(1 << k);
+                }
             }
             if hit.end > self.now {
                 self.casts.push(hit);

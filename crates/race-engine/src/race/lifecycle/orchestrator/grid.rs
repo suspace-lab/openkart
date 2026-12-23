@@ -11,12 +11,17 @@ use openkart_simulation::race_driver::{GridCourse, ItemReaction};
 use std::time::{Duration, Instant};
 
 struct ItemSampler<'a, 'w, 's> {
+    contact_sources: Option<[u8; 8]>,
     kernel: &'a mut core::KernelParams<'w, 's>,
     primary: core::VehicleBinding,
     peers: &'a [(core::VehicleBinding, Lifecycle)],
 }
 
 impl ItemCourse for ItemSampler<'_, '_, '_> {
+    fn contact_sources(&self) -> Option<[u8; 8]> {
+        self.contact_sources
+    }
+
     fn ahead(&mut self, owner: usize, distance: f64) -> core::Result<Point> {
         geometry::route_ahead(self.kernel, owner as u32, distance)
     }
@@ -838,6 +843,7 @@ impl RaceField {
                 )?;
             }
         }
+        let mut contact_sources = None;
         if let Some(contacts) = &mut self.progress.contacts {
             let (changes, hits) = contact::solve(
                 &bodies[..self.staging.len()],
@@ -862,6 +868,7 @@ impl RaceField {
                     })?;
                 }
             }
+            contact_sources = Some(changes.map(|c| c.sources));
             *contacts = hits;
         }
         let commands = resolve(
@@ -870,6 +877,7 @@ impl RaceField {
             events.len() + self.progress.contacts.as_ref().map_or(0, Vec::len),
             stunned,
             &mut ItemSampler {
+                contact_sources,
                 kernel,
                 primary,
                 peers: &self.peers,

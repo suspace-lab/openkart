@@ -290,6 +290,7 @@ mod tests {
             headband_pending: false,
             launched: true,
             contacts: 0,
+            siren_guarded: 0,
             impact_anchor: None,
             owner_trigger_at: None,
             mine_up: None,
