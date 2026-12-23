@@ -296,7 +296,7 @@ mod tests {
             bank.equip(rider, 2)?;
             let parameters = ItemParameters::new(2., 3000., 3000.)?;
             let mut outcomes = vec![];
-            for (item, phase) in [(Item::Ufo, "headband"), (Item::GuideRocket, "small")] {
+            for (item, phase) in [(Item::Ufo, "hit"), (Item::GuideRocket, "small")] {
                 bank.rules.defs.insert(
                     item.name().into(),
                     Definition {

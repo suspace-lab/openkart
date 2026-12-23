@@ -416,18 +416,18 @@ fn teams_equipment_and_late_baseline() -> Result<(), String> {
         assert!(game.casts.iter().any(|c| c.phase == "guard"));
     }
 
-    // Headgear takes precedence over the character's UFO bonus.
+    // Headgear does not suppress a successful character bonus.
     cars = field();
     cars[1].pressed = true;
     bank.rules.gear[2].lucci_ufo = 100;
-    for (chance, expected, awards) in [(0, "bonus", 1), (100, "headband", 0)] {
+    for chance in [0, 100] {
         bank.rules.gear[2].headband = chance;
         let mut game = ItemState::new(3, 1, 17);
         game.cars[1].slot = Some(Item::Ufo);
         game.tick(&bank.rules, &cars, 0, 0, 0, fixed_destination)?;
         game.tick(&bank.rules, &cars, 1504, 94, 0, fixed_destination)?;
-        assert_eq!(game.casts[0].phase, expected);
-        assert_eq!(game.awards, awards);
+        assert_eq!(game.casts[0].phase, "bonus");
+        assert_eq!(game.awards, 1);
         #[cfg(feature = "desktop")]
         {
             let media = &mut bank.media;
@@ -442,7 +442,7 @@ fn teams_equipment_and_late_baseline() -> Result<(), String> {
             for now in [1504, 1810, 2503, 2504] {
                 media.accept_view(view.clone(), now);
                 let start = media.placement(&key, 0, now).and_then(|(_, t)| t);
-                assert_eq!(start, (awards == 1 && now < 2504).then_some(1504));
+                assert_eq!(start, (now < 2504).then_some(1504));
                 assert!(media.placement(&key, 1, now).is_none());
             }
             media.spectator = true;
@@ -2478,6 +2478,102 @@ fn automatic_rockets_reward_the_actual_recipient() -> Result<(), String> {
             assert_eq!(hit.cars[0].slot, (!shield).then_some(Booster));
             assert_eq!(hit.cars[2].slot, None);
             assert_eq!(hit.awards, state.awards + u32::from(!shield));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn ufo_headband_shortens_drag_then_plays_once() -> Result<(), String> {
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    let mut client = Client::open_with_region(data.as_ref(), Region::Cn)?;
+    for team in [false, true] {
+        let mut cars = [racer(0, 0.), racer(1, 350.), racer(2, 300.)];
+        if team {
+            cars[0].team = Some(1);
+            cars[1].team = Some(2);
+            cars[2].team = Some(1);
+        }
+        let mut bank = RaceItems::field_for_grid(
+            &mut client,
+            "village_R01",
+            vec![1, 724, 1],
+            &[cars[0].pos],
+            team,
+            Purpose::Grid,
+        )?;
+        bank.load_items(&mut client, vec!["emp".into()])?;
+        let rules = &mut bank.rules;
+        let seed = (1..10000)
+            .find(|&seed| rules.draws.choose(&mut { seed }, &cars, &cars[0]).0 == "ufo")
+            .unwrap();
+        for (band, bonus) in [(100, 0), (100, 100), (0, 0), (0, 100)] {
+            rules.gear[0].headband = 100 - band;
+            rules.gear[1].headband = band;
+            rules.gear[1].lucci_ufo = bonus;
+            rules.gear[1].pet_water_fly = Some(100);
+            let mut state = ItemState::new(3, 1, seed);
+            cars[0].pressed = false;
+            state.tick(rules, &cars, 0, 0, 0, fixed_destination)?;
+            assert_eq!(state.cars[0].slot, Some(Item::Ufo));
+            cars[0].pressed = true;
+            if team {
+                let mut ally_first = state.clone();
+                cars[2].distance = 400.;
+                ally_first.tick(rules, &cars, 16, 1, 0, fixed_destination)?;
+                assert!(ally_first.casts.is_empty());
+                assert_eq!(ally_first.cars[0].slot, Some(Item::Ufo));
+                cars[2].distance = 300.;
+            }
+            state.tick(rules, &cars, 16, 1, 0, fixed_destination)?;
+            cars[0].pressed = false;
+            state.cars[1].shield_until = 500;
+            state.tick(rules, &cars, 1520, 95, 0, fixed_destination)?;
+            let phase = if bonus == 100 { "bonus" } else { "hit" };
+            let c = &state.casts[0];
+            assert_eq!((c.phase, c.target), (phase, 1));
+            assert_eq!(c.end - c.impact, if band == 100 { 1701 } else { 3000 });
+            assert_eq!(state.cars[1].shield_until, 500);
+            assert_eq!(state.cars[1].slot, Some(Item::Shield));
+            // Dispel the UFO during drag. No scheduled headgear effect
+            // should reappear after the EMP clears it.
+            let mut dispelled = state.clone();
+            dispelled.cars[1].slot = Some(Item::Emp);
+            cars[1].pressed = true;
+            dispelled.tick(rules, &cars, 1536, 96, 0, fixed_destination)?;
+            cars[1].pressed = false;
+            for t in [128, 202] {
+                dispelled.tick(rules, &cars, t * 16, t.into(), 0, fixed_destination)?;
+                assert!(
+                    !dispelled
+                        .presentation()
+                        .active
+                        .iter()
+                        .any(|v| v.item == Item::Ufo && v.phase != "post"),
+                    "{t} {:?}",
+                    dispelled.presentation().active
+                );
+            }
+            let mut replay = state.clone();
+            for run in [&mut state, &mut replay] {
+                run.tick(rules, &cars, 3216, 201, 0, fixed_destination)?;
+                assert_eq!(run.casts[0].phase, phase);
+                run.tick(rules, &cars, 3232, 202, 0, fixed_destination)?;
+                assert_eq!(
+                    run.casts[0].phase,
+                    if band == 100 { "headband" } else { phase }
+                );
+                assert!(run.events.is_empty());
+                // One shield from the receiving kart, plus any character bonus.
+                assert_eq!(run.awards, 1 + bonus / 100);
+                if band == 100 {
+                    run.tick(rules, &cars, 4736, 296, 0, fixed_destination)?;
+                    assert!(run.casts.is_empty());
+                    assert_eq!(run.cars[1].names().count(), 1);
+                }
+            }
+            assert_eq!(state, replay);
         }
     }
     Ok(())

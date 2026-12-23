@@ -287,6 +287,7 @@ mod tests {
             target: 0,
             hit: false,
             warned: false,
+            headband_pending: false,
             launched: true,
             contacts: 0,
             impact_anchor: None,
