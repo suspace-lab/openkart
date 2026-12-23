@@ -662,9 +662,14 @@ impl Authority {
     }
 
     /// The host assigns a monotonically increasing ID across its rooms.
+    /// This single-race input can only rebuild a shared vehicle. For independent
+    /// seats, supply the full lineup to [`PreparedRace::authority_with_peers`].
     pub fn rematch(&mut self, prepared: &mut PreparedRace, new_id: RaceId) -> Result<(), String> {
         if self.cursor.phase != Phase::Settled || new_id.0 <= self.manifest.roster.race().0 {
             return Err("Expected settled race and fresh RaceId".into());
+        }
+        if !self.manifest.rules.peers.is_empty() {
+            return Err("Independent vehicles require authority_with_peers for a rematch".into());
         }
         let mut roster = Roster::new(new_id, self.manifest.roster.entries().to_vec())?;
         if let Some(ids) = self.manifest.roster.teams() {

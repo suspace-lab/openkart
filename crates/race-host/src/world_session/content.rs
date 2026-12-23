@@ -15,6 +15,67 @@ use std::{
     process::Command,
 };
 
+pub(crate) fn mixed_fixture() -> (tempfile::TempDir, PathBuf) {
+    fixture_with(
+        r#"
+second=root/"karts/sprint"
+shutil.copytree(root/"karts/box",second)
+for path,key,value in [(root/"meta/package.json","karts",["box","sprint"]),(second/"kart.json","id","sprint"),(second/"physics.json","forwardForceN",7200),(second/"attachments.json","seat",[0,0.75,-0.2])]:
+    doc=json.loads(path.read_text())
+    doc[key]=value
+    path.write_text(json.dumps(doc))
+glb(second/"model.glb",[("body",box(0.7,0.5,1.4),[0.9,0.1,0.1])])
+"#,
+    )
+}
+
+#[test]
+fn rematch_requires_a_new_grid_for_independent_vehicles() -> Result<(), String> {
+    use crate::host::inputs::RaceId;
+    let (_tmp, path) = mixed_fixture();
+    let mut race = load(&path);
+    for independent in [true, false] {
+        let peers =
+            independent.then(|| PreparedRace::load_content(&path, "ring", "sprint", "pilot", None));
+        let mut grid = race.authority_with_peers(
+            roster(2).with_teams(vec![1, 2])?,
+            POLICY,
+            LIMITS,
+            peers.into_iter(),
+        )?;
+        grid.enable_car_contact()?;
+        let original = grid.manifest().clone();
+        assert_eq!(original.rules.peers.len(), usize::from(independent));
+        grid.begin_loading(0)?;
+        for id in [1, 2] {
+            grid.loaded(0, RACE, ParticipantId(id), &original)?;
+        }
+        // Both seats time out with no input after the countdown.
+        let end =
+            original.rules.countdown_ms.div_ceil(original.rules.tick_ms) + LIMITS.grace_steps + 1;
+        for step in 1..=end {
+            grid.advance(RACE, step.into(), &[])?;
+        }
+        let receipt = authority::MemoryResults::default().commit(grid.pending().unwrap())?;
+        grid.acknowledge(receipt.clone())?;
+        let next = RaceId(RACE.0 + 1);
+        let result = grid.rematch(&mut race, next);
+        if independent {
+            assert!(result.unwrap_err().contains("authority_with_peers"));
+            assert_eq!(grid.phase(), authority::Phase::Settled);
+            assert_eq!(grid.manifest(), &original);
+            assert_eq!(grid.receipt(), Some(&receipt));
+        } else {
+            result?;
+            assert_eq!(grid.manifest().roster.race(), next);
+            assert_eq!(grid.manifest().rules, original.rules);
+            assert!(grid.receipt().is_none());
+            assert_eq!(grid.steps(), 0);
+        }
+    }
+    Ok(())
+}
+
 #[cfg(feature = "desktop")]
 pub(crate) fn mixed_grid(path: &Path) -> Result<authority::Authority, String> {
     let mut grid = load(path).authority_with_peers(

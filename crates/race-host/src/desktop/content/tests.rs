@@ -675,17 +675,7 @@ glb(second/"model.glb",[("body",box(0.45,0.5,0.4),[0.9,0.1,0.1])])
 
 // Check both a nonzero focus and a spectator against real authority commits.
 fn mixed_views(mut gpu: Gpu) -> Result<Gpu, String> {
-    let (_tmp, path) = crate::world_session::content::fixture_with(
-        r#"
-second=root/"karts/sprint"
-shutil.copytree(root/"karts/box",second)
-for path,key,value in [(root/"meta/package.json","karts",["box","sprint"]),(second/"kart.json","id","sprint"),(second/"physics.json","forwardForceN",7200),(second/"attachments.json","seat",[0,0.75,-0.2])]:
-    doc=json.loads(path.read_text())
-    doc[key]=value
-    path.write_text(json.dumps(doc))
-glb(second/"model.glb",[("body",box(0.7,0.5,1.4),[0.9,0.1,0.1])])
-"#,
-    );
+    let (_tmp, path) = crate::world_session::content::mixed_fixture();
     let grid = crate::world_session::content::mixed_grid(&path)?;
     let source = Collection::open(&path).unwrap();
     for (seat, kart, other) in [(Some(1), "sprint", "box"), (None, "box", "sprint")] {
