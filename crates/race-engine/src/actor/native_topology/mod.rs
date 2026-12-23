@@ -1706,7 +1706,7 @@ mod driver_topology_tests {
     fn conditional_link_switches_body_and_rider_together_without_hiding_the_seat() {
         let kart = minimal_kart("Relement", "ReToonRigid");
         let character = minimal_character();
-        let (skeleton, config, _) = driver_topology(
+        let (mut skeleton, mut config, _) = driver_topology(
             &kart,
             &character,
             [1, 2, 3, 4],
@@ -1724,6 +1724,23 @@ mod driver_topology_tests {
             }),
         )
         .unwrap();
+        // Equipped balloons are added after the authored kart has been built.
+        let decorations = [crate::DriverDecoration {
+            slot: crate::DriverDecorationSlot::Balloon,
+            scenes: vec![],
+            wire_color: 0,
+            balloon_motion: None,
+        }];
+        let mounts = driver_decoration_mounts(
+            &mut skeleton,
+            &mut config,
+            &kart,
+            &character,
+            false,
+            &decorations,
+        )
+        .unwrap();
+        let [anchor, swing, balloon] = mounts[0].balloon.unwrap();
         let node = |id: u64| {
             config["models"][0]["nodes"]
                 .as_array()
@@ -1735,6 +1752,9 @@ mod driver_topology_tests {
                 .unwrap() as usize
         };
         let parent = |index: usize| skeleton[1 + 19 * index] as usize;
+        assert_eq!(parent(anchor as usize), node(1));
+        assert_eq!(parent(swing as usize), anchor as usize);
+        assert_eq!(parent(balloon as usize), swing as usize);
         let gate = parent(node(2));
         for id in [3, 4, 5, 6, 7, 9] {
             assert_eq!(parent(node(id)), gate);
