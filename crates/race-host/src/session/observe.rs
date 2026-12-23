@@ -382,7 +382,7 @@ impl Observer {
                 "local"
             },
             effective_records: race.recording_allowed,
-            eligibility: race.eligible_by_rules,
+            eligibility: race.eligibility.qualifies(),
             origin: race.origin,
             capabilities: Capabilities {
                 control: race.origin.control_used,

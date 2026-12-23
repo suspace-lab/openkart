@@ -393,14 +393,33 @@ pub struct Race {
     record_notice: Option<String>,
     #[cfg(feature = "capture-fixtures")]
     fixture: bool,
-    eligible_by_rules: bool,
+    eligibility: RecordEligibility,
     recording_allowed: bool,
     legacy_stock: Option<serde_json::Map<String, serde_json::Value>>,
-    p872_baseline: bool,
     ghost_playback: Option<host::ghost::GhostPlayback>,
     equipment: Option<host::race_equipment::ResolvedRaceEquipment>,
     cosmetics: host::cosmetics::RaceCosmetics,
     loadout: ItemLoadout,
+}
+
+// Keep the independent exclusions, even when more than one applies.
+// Read/write policy and the current recording destination are separate.
+struct RecordEligibility {
+    training: bool,
+    p872_baseline: bool,
+    path_challenge: bool,
+    external_route: bool,
+    local_multiplayer: bool,
+}
+
+impl RecordEligibility {
+    fn qualifies(&self) -> bool {
+        !self.training
+            && !self.p872_baseline
+            && !self.path_challenge
+            && !self.external_route
+            && !self.local_multiplayer
+    }
 }
 
 struct RaceBuild {
@@ -635,7 +654,7 @@ impl Race {
         }
         // Local drivers can push each other, so this result cannot qualify for solo records.
         self.recording_allowed = false;
-        self.eligible_by_rules = false;
+        self.eligibility.local_multiplayer = true;
         self.local_drivers.push(controls);
         Ok(())
     }
@@ -701,13 +720,12 @@ impl Race {
 
     /// Predict eligibility without consulting personal records or write access.
     pub fn ineligible_reason(&self) -> Option<&str> {
-        #[cfg(feature = "desktop")]
-        if !self.local_drivers.is_empty() {
+        if self.eligibility.local_multiplayer {
             return Some("Local multiplayer does not qualify for solo records");
         }
-        if self.eligible_by_rules {
+        if self.eligibility.qualifies() {
             None
-        } else if self.p872_baseline {
+        } else if self.eligibility.p872_baseline {
             Some(P872_BASELINE_WARNING)
         } else {
             Some(
@@ -1275,7 +1293,14 @@ impl Race {
             .filter(|time| *time > 0 && *time <= i64::from(u32::MAX));
         let path_challenge = matches!(&options.ghost, GhostMode::Path(_));
 
-        let eligible_by_rules = !training && !p872_baseline && !path_challenge && !external_route;
+        let eligibility = RecordEligibility {
+            training,
+            p872_baseline,
+            path_challenge,
+            external_route,
+            local_multiplayer: false,
+        };
+        let eligible_by_rules = eligibility.qualifies();
         let recording_allowed = eligible_by_rules && can_write;
         let mut record_notice = external_route
             .then(|| "Course is outside the pack track catalog. Records are disabled.".to_string());
@@ -1373,10 +1398,9 @@ impl Race {
             record_notice,
             #[cfg(feature = "capture-fixtures")]
             fixture: false,
-            eligible_by_rules,
+            eligibility,
             recording_allowed,
             legacy_stock,
-            p872_baseline,
             story: None,
             #[cfg(feature = "desktop")]
             local_drivers: Vec::new(),
@@ -1394,7 +1418,7 @@ impl Race {
         self.loadout.kart_item_id
     }
     pub fn stock_source(&self) -> &'static str {
-        if self.p872_baseline {
+        if self.eligibility.p872_baseline {
             "baseline"
         } else if self.legacy_stock.is_some() {
             "legacy"
@@ -1403,7 +1427,9 @@ impl Race {
         }
     }
     pub fn physics_warning(&self) -> Option<&'static str> {
-        self.p872_baseline.then_some(P872_BASELINE_WARNING)
+        self.eligibility
+            .p872_baseline
+            .then_some(P872_BASELINE_WARNING)
     }
 
     fn best_playback(
@@ -1926,7 +1952,7 @@ impl Race {
             .to_owned(),
             ghost: self.ghost.mode.clone(),
             ghost_status: self.ghost.status.clone(),
-            physics_source: if self.p872_baseline {
+            physics_source: if self.eligibility.p872_baseline {
                 Some("legacy_client_baseline")
             } else {
                 self.legacy_stock.as_ref().map(|_| "legacy_local_stock")
@@ -2266,7 +2292,8 @@ mod tests {
             let mut local = load()?;
             assert!(local.desktop_recorder(false).is_some());
             local.add_local_driver(ControlBindings::default())?;
-            assert!(!local.recording_allowed && !local.eligible_by_rules);
+            assert!(local.eligibility.local_multiplayer);
+            assert!(!local.recording_allowed && !local.eligibility.qualifies());
             assert!(local.desktop_recorder(false).is_none());
             assert!(local
                 .recording_disabled_reason()

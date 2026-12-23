@@ -48,14 +48,14 @@ impl Settlement {
         Self {
             recording: None,
             race_metadata: race.competition.record_metadata().cloned().map(Box::new),
-            eligibility: race.eligible_by_rules,
+            eligibility: race.eligibility.qualifies(),
             save_attempted: false,
             record_saved: false,
             ghost_saved: false,
             new_record: false,
             reason_code: if scripted {
                 "scripted"
-            } else if !race.eligible_by_rules {
+            } else if !race.eligibility.qualifies() {
                 "ineligible"
             } else if !race.recording_allowed {
                 "recordsOff"

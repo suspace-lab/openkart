@@ -193,20 +193,22 @@ impl WorldSession {
         let mut motion = bank.motion;
         motion.install(&mut self.grid)?;
         self.grid.configure_item_starts(&starts)?;
-        self.items = Some(ItemState::new(n, bank.rules.cubes.len(), seed));
-        self.header.rules.items = Some(crate::match_rules::ItemRules {
+        // The simulation and the retained field use the published seed.
+        let rules = crate::match_rules::ItemRules {
             revision: crate::match_rules::ITEM_REVISION,
             seed,
             layout: layout_digest(bank.rules.cubes.iter().copied()),
             digest,
-        });
+        };
+        self.items = Some(ItemState::new(n, bank.rules.cubes.len(), rules.seed));
         self.item_field = Some(Box::new(Field {
-            seed,
+            seed: rules.seed,
             bank: bank.rules,
             parameters,
             balloons,
             motion,
         }));
+        self.header.rules.items = Some(rules);
         Ok(())
     }
     pub fn items(&self) -> Option<&ItemState> {

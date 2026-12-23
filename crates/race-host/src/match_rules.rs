@@ -97,6 +97,7 @@ pub struct MatchRules {
 impl MatchRules {
     /// A freshly loaded race has no network queue, teams or interactions.
     pub(crate) fn solo(race: &Race) -> Self {
+        let ([_, kart, character], laps) = race.selection();
         let source = if let Some(c) = race.content() {
             RuleSource::ContentV1 {
                 driving_profile: c.inputs.vehicle.profile.revision(),
@@ -104,7 +105,7 @@ impl MatchRules {
             }
         } else {
             RuleSource::Legacy {
-                character: race.ids[2].clone(),
+                character: character.clone(),
                 kart_id: race.loadout.kart_item_id,
                 character_id: race.loadout.rider.character,
                 goggle: race.loadout.goggle.clone(),
@@ -130,11 +131,11 @@ impl MatchRules {
             mode: race.mode,
             speed: race.speed,
             era: race.era,
-            kart: race.ids[1].clone(),
+            kart: kart.clone(),
             source,
             tick_ms: crate::TICK_MS,
             countdown_ms: openkart_race_engine::GRID_COUNTDOWN_MS,
-            laps: race.laps,
+            laps,
             policy: Policy {
                 ahead: 0,
                 hold_steps: 0,

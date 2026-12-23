@@ -30,6 +30,44 @@ glb(second/"model.glb",[("body",box(0.7,0.5,1.4),[0.9,0.1,0.1])])
 }
 
 #[test]
+fn identical_selections_still_bind_independent_seats() -> Result<(), String> {
+    let (_dir, path) = fixture();
+    let mut race = load(&path);
+    let seats = roster(2).with_teams(vec![2, 1])?;
+    let shared = race.authority(seats.clone(), POLICY, LIMITS)?;
+    let independent = race.authority_with_peers(
+        seats.clone(),
+        POLICY,
+        LIMITS,
+        std::iter::once(Ok(load(&path))),
+    )?;
+    let primary = race.input_header(seats.clone(), POLICY, "test".into())?;
+    assert_eq!(shared.manifest().rules, primary.rules);
+    assert!(serde_json::to_value(&primary.rules)
+        .unwrap()
+        .get("peers")
+        .is_none());
+    let manifest = independent.manifest();
+    assert_eq!(manifest.roster, seats);
+    assert_eq!(manifest.track, race.0.selection().0[0]);
+    let mut expected = primary.rules;
+    expected.peers.push(crate::match_rules::PeerRules {
+        kart: expected.kart.clone(),
+        source: expected.source.clone(),
+        era: expected.era,
+        vehicle: shared.manifest().vehicle,
+    });
+    assert_eq!(manifest.rules, expected);
+    let mut local = race.0.frozen_grid()?;
+    local.validate(shared.manifest())?;
+    assert!(local.validate(manifest).is_err());
+    local.push(load(&path).0.frozen_grid()?)?;
+    local.validate(manifest)?;
+    assert!(local.validate(shared.manifest()).is_err());
+    Ok(())
+}
+
+#[test]
 fn rematch_requires_a_new_grid_for_independent_vehicles() -> Result<(), String> {
     use crate::host::inputs::RaceId;
     let (_tmp, path) = mixed_fixture();

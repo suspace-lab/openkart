@@ -136,53 +136,48 @@ impl PreparedRace {
         }
         let mut header = self.input_header(roster.clone(), policy, build)?;
         let mut vehicles = Vec::new();
-        let mut binding = peers
-            .peek()
-            .is_some()
-            .then(|| self.0.frozen_grid())
-            .transpose()?;
         let mut peer_sources = Vec::new();
-        let road = openkart_race_engine::SharedRoad::default();
-        for peer in peers {
-            let mut peer = peer?;
-            if vehicles.len() >= entries.len() - 1
-                || peer.0.ids[0] != self.0.ids[0]
-                || peer.0.laps != self.0.laps
-                || peer.0.speed != self.0.speed
-                || peer.0.mode != self.0.mode
-                || peer.0.story.is_some()
-            {
-                return Err("Incompatible grid vehicle".into());
+        // Extend the recorded primary rules in slot order. Even an identical
+        // independently selected kart must retain its own row.
+        if peers.peek().is_some() {
+            let mut binding = self.0.bind_grid_rules(header.rules)?;
+            let road = openkart_race_engine::SharedRoad::default();
+            for peer in peers {
+                let mut peer = peer?;
+                if vehicles.len() >= entries.len() - 1
+                    || peer.0.ids[0] != self.0.ids[0]
+                    || peer.0.laps != self.0.laps
+                    || peer.0.speed != self.0.speed
+                    || peer.0.mode != self.0.mode
+                    || peer.0.story.is_some()
+                {
+                    return Err("Incompatible grid vehicle".into());
+                }
+                peer.0.request_digests();
+                let other = peer.0.headless_grid(
+                    entries[vehicles.len() + 1].slot,
+                    &mut [],
+                    true,
+                    crate::HeadlessRaceHost::for_grid(&road),
+                )?;
+                binding.push(peer.0.frozen_grid()?)?;
+                if let Some(source) = peer.0.item_source(&other) {
+                    peer_sources.push(source);
+                }
+                if let crate::RaceSource::Content(row) = peer.0.source {
+                    footprints.push(row.inputs.vehicle);
+                }
+                vehicles.push(
+                    other
+                        .engine
+                        .into_grid_vehicle(other.session, other.race)
+                        .map_err(|e| e.to_string())?,
+                );
             }
-            peer.0.request_digests();
-            let other = peer.0.headless_grid(
-                entries[vehicles.len() + 1].slot,
-                &mut [],
-                true,
-                crate::HeadlessRaceHost::for_grid(&road),
-            )?;
-            binding
-                .as_mut()
-                .ok_or("Missing grid binding")?
-                .push(peer.0.frozen_grid()?)?;
-            if let Some(source) = peer.0.item_source(&other) {
-                peer_sources.push(source);
+            if vehicles.len() + 1 != entries.len() {
+                return Err("Incomplete grid vehicles".into());
             }
-            if let crate::RaceSource::Content(row) = peer.0.source {
-                footprints.push(row.inputs.vehicle);
-            }
-            vehicles.push(
-                other
-                    .engine
-                    .into_grid_vehicle(other.session, other.race)
-                    .map_err(|e| e.to_string())?,
-            );
-        }
-        if !vehicles.is_empty() && vehicles.len() + 1 != entries.len() {
-            return Err("Incomplete grid vehicles".into());
-        }
-        if let Some(binding) = binding {
-            header.rules.peers = binding.rules.peers;
+            header.rules = binding.rules;
         }
         let slots: Vec<_> = entries.iter().map(|e| e.slot).collect();
         let positions = if let Some(course) = self.0.content().filter(|_| mixed_slots) {

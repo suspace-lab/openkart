@@ -223,10 +223,15 @@ impl GridBinding {
 
 impl crate::Race {
     pub fn frozen_grid(&self) -> Result<GridBinding, String> {
+        self.bind_grid_rules(MatchRules::solo(self))
+    }
+
+    pub(super) fn bind_grid_rules(&self, rules: MatchRules) -> Result<GridBinding, String> {
+        let ([track, _, _], _) = self.selection();
         Ok(GridBinding {
-            track: self.ids[0].clone(),
+            track: track.clone(),
             region: self.legacy().ok().map(|l| l.pack.region),
-            rules: MatchRules::solo(self),
+            rules,
             digests: self.digests()?,
         })
     }
@@ -297,13 +302,14 @@ impl PreparedRace {
             return Err("Invalid first_finish_steps".into());
         }
         self.0.request_digests();
-        let world = self.world_with_peers(roster.clone(), policy, None, peers)?;
+        let world = self.world_with_peers(roster, policy, None, peers)?;
         let ([collision, checkpoints, vehicle], dynamic) = self.0.digests()?;
+        let ([track, _, _], _) = self.0.selection();
         let manifest = Manifest {
-            roster,
+            roster: world.header.roster.clone(),
             rules: world.header.rules.clone(),
             dynamic,
-            track: self.0.ids[0].clone(),
+            track: track.clone(),
             collision,
             checkpoints,
             vehicle,
