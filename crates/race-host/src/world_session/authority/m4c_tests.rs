@@ -1369,25 +1369,7 @@ fn team_protection_on_fresh_and_late_display_snapshots() -> Result<(), String> {
         let id = race.0.loadout.kart_item_id.unwrap();
         let mut w = race.world_session(roster(3).with_teams(vec![1, 2, 1])?, POLICY, None)?;
         w.enable_items(seed, boxes.to_vec())?;
-        for t in 0..300 {
-            if t == 299 {
-                w.grid.contact_fixture(2, boxes[0], [0.; 3])?;
-            }
-            let drive = |step| Action {
-                forward: step >= 210,
-                ..Default::default()
-            };
-            let mut edges = [InputEdge::default(); 8];
-            let input = StepInput::from_edges(
-                RACE,
-                ParticipantId(1),
-                t,
-                t,
-                drive(t),
-                drive(t).edges(drive(t.saturating_sub(1)), &mut edges),
-            )?;
-            w.advance(&[input])?;
-        }
+        drive_to_rear_pickup(&mut w, boxes[0])?;
         assert_eq!(w.items().unwrap().cars[2].slot, Some(item), "{kart}");
         w.advance(&[tap(300, 3)])?;
         let launched = w.checkpoint()?;
@@ -1476,6 +1458,146 @@ fn team_protection_on_fresh_and_late_display_snapshots() -> Result<(), String> {
                 elapsed += 1;
             }
             assert_eq!(w.items().unwrap(), &state);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(feature = "desktop")]
+fn drive_to_rear_pickup(w: &mut WorldSession, pos: [f64; 3]) -> Result<(), String> {
+    for t in 0..300 {
+        if t == 299 {
+            w.grid.contact_fixture(2, pos, [0.; 3])?;
+        }
+        let drive = |step| Action {
+            forward: step >= 210,
+            ..Default::default()
+        };
+        let mut edges = [InputEdge::default(); 8];
+        let input = StepInput::from_edges(
+            RACE,
+            ParticipantId(1),
+            t,
+            t,
+            drive(t),
+            drive(t).edges(drive(t.saturating_sub(1)), &mut edges),
+        )?;
+        w.advance(&[input])?;
+    }
+    Ok(())
+}
+
+#[cfg(feature = "desktop")]
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn skipped_display_keeps_both_fly_payloads() -> Result<(), String> {
+    use crate::story::items::{Purpose, RaceItems};
+    use openkart_rules::race_items::ItemView;
+
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    let mut client = crate::assets::Client::open_with_region(data.as_ref(), crate::Region::Cn)?;
+    let track = "village_R01";
+    let boxes = [[145., 27., -557.], [145., 27., -565.]];
+    let mut race = PreparedRace::load(
+        data.as_ref(),
+        track,
+        "skunaX",
+        "bazzi",
+        crate::RaceOptions::new(1),
+        crate::Region::Cn,
+    )?;
+    let id = race.0.loadout.kart_item_id.unwrap();
+    for (teams, seed) in [(false, 1217), (true, 1053)] {
+        let mut r = roster(3);
+        if teams {
+            r = r.with_teams(vec![1, 1, 2])?;
+        }
+        let mut w = race.world_session(r, POLICY, None)?;
+        w.enable_items(seed, boxes.to_vec())?;
+        drive_to_rear_pickup(&mut w, boxes[0])?;
+        for t in 300..=424 {
+            if t == 304 {
+                w.grid.contact_fixture(2, boxes[1], [0.; 3])?;
+            }
+            if t == 300 || t == 305 {
+                assert_eq!(w.items().unwrap().cars[2].slot, Some(Item::WaterbombFly));
+                w.advance(&[tap(t, 3)])?;
+            } else {
+                w.advance(&[])?;
+            }
+        }
+        // The two timers start on steps 425 and 430. A skipped display
+        // receives both events in a single view, without another launch.
+        let saved = w.checkpoint()?;
+        let mut views = vec![];
+        for t in 424..=446 {
+            if t != 424 {
+                w.advance(&[])?;
+            }
+            let wire = serde_json::to_vec(&w.items().unwrap().presentation()).unwrap();
+            let view: ItemView = serde_json::from_slice(&wire).unwrap();
+            assert!(view.validate(3, t + 1, boxes.len()));
+            views.push(view);
+        }
+        let timers: Vec<_> = views[6]
+            .active
+            .iter()
+            .filter(|c| c.item == Item::WaterbombFly && c.phase == "countdown")
+            .map(|c| (c.cast, c.target, c.at))
+            .collect();
+        assert_eq!(timers.len(), 2);
+        assert_ne!(timers[0].0, timers[1].0);
+        assert_eq!((timers[0].1, timers[1].1), (0, 0));
+        assert_eq!(timers[1].2 - timers[0].2, 80);
+
+        let mut display = |focus| -> Result<_, String> {
+            let mut media = RaceItems::field_for_kart(
+                &mut client,
+                track,
+                id,
+                3,
+                &boxes,
+                teams,
+                Purpose::Display,
+            )?
+            .media;
+            media.focus = focus;
+            Ok(media)
+        };
+        let consume = |media: &mut crate::story::items::ItemMedia, view: &ItemView| {
+            media.accept_view(view.clone(), view.now);
+            let cues = std::mem::take(&mut media.cues);
+            if media.focus == 2 {
+                // The launcher also picked up a box in this view.
+                assert_eq!(cues, ["eaten"]);
+            } else {
+                assert!(cues.iter().all(|c| c == "waterbombFly-countdown:target"));
+            }
+            assert_eq!(media.take_released(2), 0);
+            media.accept_view(view.clone(), view.now);
+            assert!(media.cues.is_empty());
+            cues.len()
+        };
+        let mut live = display(0)?;
+        let mut skipped = display(0)?;
+        for (i, view) in views.iter().enumerate() {
+            assert_eq!(consume(&mut live, view), usize::from(i == 1 || i == 6));
+        }
+        assert_eq!(consume(&mut skipped, &views[0]), 0);
+        assert_eq!(consume(&mut skipped, &views[6]), 2);
+        assert_eq!(consume(&mut skipped, &views[7]), 0);
+        // First delivery at ages 80/0, 240/160, 256/176, 320/240, 336/256.
+        for (i, count) in [(6, 2), (16, 2), (17, 1), (21, 1), (22, 0)] {
+            assert_eq!(consume(&mut display(0)?, &views[i]), count);
+        }
+        assert_eq!(consume(&mut display(1)?, &views[6]), 0);
+        assert_eq!(consume(&mut display(2)?, &views[6]), 1);
+        w.restore(&saved)?;
+        for expected in &views[1..] {
+            w.advance(&[])?;
+            let replay = w.items().unwrap().presentation();
+            assert_eq!(&replay, expected);
+            assert_eq!(consume(&mut skipped, &replay), 0);
         }
     }
     Ok(())

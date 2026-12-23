@@ -468,12 +468,14 @@ impl ItemMedia {
                 continue;
             }
             let Some(item) = c.item else { continue };
-            // Deduplicate roles inside one launch, never two different shots
-            // received together after a skipped display frame.
+            // Deduplicate roles within one launch. Each attached fly timer
+            // also starts independently, even after a skipped display frame.
             let mut launch = Vec::new();
             audio::emit(
                 &self.sounds,
-                if c.phase == "use" && c.cast.is_some() {
+                if (c.phase == "use" && c.cast.is_some())
+                    || (item == Item::WaterbombFly && c.phase == "countdown")
+                {
                     &mut launch
                 } else {
                     &mut self.cues

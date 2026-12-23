@@ -3156,6 +3156,7 @@ mod tests {
             "angel",
             "shield-guard:owner",
             "infectedWaterFly-post:target",
+            "waterbombFly-countdown:target",
             "waterbombFly-set",
             "lockdownRocket-countdown",
             "lockdownRocket-sub:target",
@@ -3199,6 +3200,13 @@ mod tests {
                 .fold(0.0_f32, f32::max);
             assert!(peak > 0.001, "{cue} is silent ({path})");
         }
+        let timer = items
+            .sounds
+            .keys()
+            .position(|cue| cue == "waterbombFly-countdown:target")
+            .unwrap();
+        engine.play_map_item_cues(2, &[(u32::MAX, timer as u32); 2]);
+        assert_eq!(engine.output.as_ref().unwrap().one_shots.len(), 2);
         println!(
             "Mixed {} distinct clips across {} item cues",
             checked.len(),
