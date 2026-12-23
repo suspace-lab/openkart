@@ -863,3 +863,336 @@ fn room_views(mut gpu: Gpu) -> Result<Gpu, String> {
     }
     Ok(gpu)
 }
+
+// Drive the CPU once. Every presentation schedule reuses its accepted edges
+// and reset at the same simulation times, including the first wall impact.
+#[test]
+#[ignore = "requires a graphics adapter"]
+fn presentation_keeps_committed_drive() -> Result<(), String> {
+    // RuntimeField::word adds 32 to CollisionAudioStrength (60).
+    // Reading the snapshot does not acknowledge the edge as audio_frame does.
+    let impact = |app: &mut Desktop| {
+        let s = app.session.as_mut().unwrap();
+        s.engine
+            .simulation_read(s.session, 1, 0, 0, 32 + 60, 1)
+            .unwrap()[0]
+    };
+    let (_tmp, path) = fixture();
+    let mut cpu = PreparedRace::load_content(&path, "ring", "box", "pilot", None)?.session()?;
+    let mut trace = Vec::new();
+    let mut held = Action::default();
+    let mut reset = None;
+    for tick in 0..12000 {
+        let (drift, crashes) = cpu.engine.driving_events(cpu.session).unwrap();
+        let next = if tick == 0 || cpu.last.finished {
+            held
+        } else if reset.is_none() {
+            Action {
+                forward: true,
+                ..Default::default()
+            }
+        } else {
+            let points = cpu
+                .engine
+                .sample_ahead(cpu.session, crate::session::DISTANCES)
+                .unwrap();
+            trace_action(
+                Observation::project(&cpu.last.driving_frame(drift, crashes), points),
+                tick,
+            )
+        };
+        let mut edges = [InputEdge::default(); 8];
+        let input = next.edges(held, &mut edges);
+        let time = f64::from(tick * TICK_MS);
+        cpu.advance(time, input)?;
+        let (drift, crashes) = cpu.engine.driving_events(cpu.session).unwrap();
+        if crashes > 0 && reset.is_none() {
+            assert!(cpu.request_reset(time)?);
+            reset = Some(tick);
+        }
+        trace.push((input.to_vec(), cpu.last.driving_frame(drift, crashes)));
+        held = next;
+        if cpu.last.results_complete {
+            break;
+        }
+    }
+    let reset = reset.expect("must hit the wall and reset");
+    assert!(cpu.last.results_complete && cpu.last.results.is_some());
+    let size = [320, 180];
+    let mut gpu = pollster::block_on(Gpu::offscreen(size, true)).unwrap();
+    let device = std::env::var_os("OPENKART_C2_AUDIO_DEVICE").is_some();
+    if !device {
+        eprintln!("Only running without audio output. Set OPENKART_C2_AUDIO_DEVICE for volume comparisons.");
+    }
+    for (volume, stride, retry) in [
+        (None, 1, false),
+        (None, 2, true),
+        (Some((1., 1.)), 1, false),
+        (Some((1., 0.)), 1, false),
+        (Some((0., 0.)), 1, false),
+        (Some((1., 1.)), 2, false),
+        (Some((0., 0.)), 2, true),
+    ] {
+        if volume.is_some() && !device {
+            continue;
+        }
+        let mut race = prepare(&path);
+        let mut options = DesktopOptions::new(size[0], size[1]);
+        if let Some((music, fx)) = volume {
+            options.audio.bgm_volume *= music;
+            options.audio.fx_volume *= fx;
+            let crate::RaceSource::Content(c) = &mut race.source else {
+                unreachable!()
+            };
+            let data = c.scene.as_mut().unwrap();
+            let pcm = || openkart_content::Pcm {
+                rate: 44100,
+                channels: 1,
+                samples: vec![0; 4410],
+            };
+            data.music = Some(pcm());
+            data.engine_sound = Some(pcm());
+        }
+        let mut app = Desktop::new(Some(race), options, None, None)?;
+        app.send_display(RaceDisplayEvent::BeginEntry {
+            previous_owns_simulation: false,
+        });
+        app.mount_candidate(gpu, None)?;
+        let Scene::Content(scene) = app.world.as_mut().unwrap() else {
+            unreachable!()
+        };
+        scene.flags = 4;
+        app.send_display(RaceDisplayEvent::ResourcesReady { attempt: 1 });
+        assert_eq!(
+            app.audio.as_ref().is_some_and(Sound::has_output),
+            volume.is_some()
+        );
+        let draw = |app: &mut Desktop, elapsed| {
+            let now = Instant::now();
+            app.pacing = FramePacing::new(now - Duration::from_millis(elapsed));
+            app.draw_candidate(|| now)
+        };
+        let mut settlements = 0;
+        eprintln!(
+            "schedule {volume:?} {stride} {retry} reset={reset} frames={}",
+            trace.len()
+        );
+        for (tick, (input, expected)) in trace.iter().enumerate() {
+            let tick = tick as u32;
+            let settled = app.personal_settled;
+            // Prime and post-finish observations belong to the display clock.
+            if tick == 0 || settled {
+                assert!(input.is_empty());
+                draw(&mut app, if settled { TICK_MS.into() } else { 0 })?;
+            } else {
+                let time = app.clock.step_fixed(f64::from(TICK_MS));
+                let s = app.session.as_mut().unwrap();
+                if s.advance(time, input)?.finished {
+                    app.display.stage_finish_event();
+                }
+                if tick == reset {
+                    assert!(app.manual_reset()?);
+                }
+            }
+            // Compare at commit, before desktop consumes the one-shot reset flag.
+            let s = app.session.as_ref().unwrap();
+            let (drift, crashes) = s.engine.driving_events(s.session).unwrap();
+            assert_eq!(
+                s.last.driving_frame(drift, crashes),
+                *expected,
+                "tick {tick}"
+            );
+            if tick == 0 || settled {
+                continue;
+            }
+            let revision = s.last.revision.simulation;
+            let crossing = s.last.finished;
+            let epoch = s.engine.gpu_epoch();
+            let recover = retry && (tick == 1 || tick == reset || crossing);
+            if recover {
+                app.occluded = true;
+                app.update_surface_availability();
+                draw(&mut app, 100)?;
+                app.occluded = false;
+                app.update_surface_availability();
+                app.send_display(RaceDisplayEvent::SurfaceRetry);
+                app.session
+                    .as_ref()
+                    .unwrap()
+                    .engine
+                    .force_device_loss()
+                    .unwrap();
+            }
+            if retry && tick == reset {
+                let strength = impact(&mut app);
+                assert!(strength > 0., "missing collision before draw");
+                if volume.is_none() {
+                    app.session
+                        .as_mut()
+                        .unwrap()
+                        .last
+                        .map_audio_cues
+                        .push((2, 0));
+                }
+                let Scene::Content(scene) = app.world.as_mut().unwrap() else {
+                    unreachable!()
+                };
+                let target = std::mem::replace(&mut scene.target, u32::MAX);
+                let err = draw(&mut app, 0).unwrap_err();
+                assert!(err.contains("Stale M4 target"), "{err}");
+                assert_eq!(impact(&mut app), strength);
+                if volume.is_none() {
+                    assert_eq!(app.session.as_ref().unwrap().last.map_audio_cues, [(2, 0)]);
+                }
+                assert!(app.audio_reset_pending);
+                let Scene::Content(scene) = app.world.as_mut().unwrap() else {
+                    unreachable!()
+                };
+                scene.target = target;
+            }
+            if recover
+                || tick == reset
+                || crossing
+                || (tick % stride == 0 && !(retry && (500..510).contains(&tick)))
+            {
+                draw(&mut app, 0)?;
+                if retry && tick == reset {
+                    assert!(!app.audio_reset_pending);
+                    assert!(app.session.as_ref().unwrap().last.map_audio_cues.is_empty());
+                    let remaining = impact(&mut app);
+                    assert_eq!(remaining == 0., volume.is_some());
+                    draw(&mut app, 0)?;
+                    assert!(!app.audio_reset_pending);
+                    assert_eq!(impact(&mut app), remaining);
+                }
+            }
+            settlements += usize::from(app.personal_settled);
+            let s = app.session.as_ref().unwrap();
+            if recover {
+                assert_ne!(s.engine.gpu_epoch(), epoch);
+            }
+            let obs = &s.last;
+            assert_eq!(obs.revision.simulation, revision);
+            assert_eq!(obs.position, expected.position);
+            assert_eq!(obs.velocity, expected.velocity);
+        }
+        assert_eq!(settlements, 1);
+        assert!(app.settlement_complete && app.results_ready());
+        app.release_candidate();
+        gpu = app.entry_renderer.take().unwrap();
+    }
+    Ok(())
+}
+
+// Each subscription is a fresh spectator. The test feed rejects any drive
+// or reset call. Only the control field chooses the two drivers' inputs.
+#[test]
+fn mixed_spectator_rejoin_preserves_team_receipt() -> Result<(), String> {
+    use crate::{
+        authority::MemoryResults,
+        host::inputs::{ParticipantId, StepInput},
+        session::feed::FieldUpdate,
+        world_session::content::{mixed_fixture, mixed_grid},
+    };
+    let (_tmp, path) = mixed_fixture();
+    let mut control = mixed_grid(&path)?;
+    let mut watched = mixed_grid(&path)?;
+    let race = control.manifest().roster.race();
+    assert_eq!(control.manifest(), watched.manifest());
+    let mut held = [Action::default(); 2];
+    let mut input = DesktopInput::new(Default::default());
+    let mut joins = 0;
+    for step in control.steps()..12000 {
+        let mut batch = Vec::new();
+        for (slot, prior) in held.iter_mut().enumerate() {
+            let id = ParticipantId(slot as u64 + 1);
+            let obs = control.observe(id)?;
+            let next = if obs.finished {
+                *prior
+            } else {
+                trace_action(obs, step)
+            };
+            let mut edges = [InputEdge::default(); 8];
+            batch.push(StepInput::from_edges(
+                race,
+                id,
+                step.into(),
+                step.into(),
+                next,
+                next.edges(*prior, &mut edges),
+            )?);
+            *prior = next;
+        }
+        for grid in [&mut control, &mut watched] {
+            grid.advance(race, u64::from(step) + 1, &batch)?;
+        }
+        assert_eq!(control.frames(), watched.frames());
+        assert_eq!(control.events(), watched.events());
+        assert_eq!(control.contact_events(), watched.contact_events());
+        assert_eq!(control.pending(), watched.pending());
+        let result = watched.pending();
+        if step != 300 && step != 500 && result.is_none() {
+            continue;
+        }
+        let ranks = result.as_ref().map(|r| {
+            let mut ranks = vec![None; 2];
+            for event in &r.finishers {
+                ranks[event.slot as usize] = event.rank;
+            }
+            ranks
+        });
+        let update = FieldUpdate {
+            step: watched.steps(),
+            frames: watched.frames().to_vec(),
+            receipt: ranks.clone(),
+            status: crate::session::FieldStatus {
+                team: Some(1),
+                scores: watched.team_scores()?,
+                ..Default::default()
+            },
+        };
+        let copies = if result.is_some() { 1 } else { 2 };
+        let mut viewer = prepare(&path);
+        let feed = room_pets::Feed {
+            manifest: watched.manifest().clone(),
+            updates: vec![update; copies].into_iter(),
+        };
+        viewer.follow_field_with_peers(
+            2,
+            None,
+            feed,
+            std::iter::once(PreparedRace::load_static_driver(
+                &path, "ring", "sprint", "pilot", true,
+            )),
+        )?;
+        let sub = viewer.feed.as_mut().unwrap();
+        sub.start()?;
+        joins += 1;
+        assert!(input.logical("forward", true, 0.));
+        assert!(input.logical("forward", false, 0.));
+        assert!(!sub.request_reset(&mut input)?);
+        for _ in 0..copies {
+            let projected = sub.poll(&mut input)?.unwrap();
+            assert_eq!(projected.step, control.steps());
+            if ranks.is_none() {
+                assert_eq!(projected.frames, control.frames());
+            }
+            assert_eq!(projected.receipt, ranks);
+            assert_eq!(sub.status.scores, control.team_scores()?);
+        }
+        assert!(sub.poll(&mut input)?.is_none());
+        if let Some(result) = result {
+            assert_eq!(joins, 3);
+            assert_eq!(result.teams.len(), 2);
+            assert!(result.dnf.is_empty());
+            assert_eq!(result.finishers.len(), 2);
+            for grid in [&mut control, &mut watched] {
+                let receipt = MemoryResults::default().commit(grid.pending().unwrap())?;
+                grid.acknowledge(receipt)?;
+            }
+            assert_eq!(control.receipt(), watched.receipt());
+            return Ok(());
+        }
+    }
+    Err("missing team receipt".into())
+}
