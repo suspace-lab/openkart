@@ -1681,12 +1681,21 @@ impl ItemState {
         };
         self.emit(&field[c.owner], target, item, outcome, Some(c.id));
         if outcome == Outcome::Blocked {
-            // A kart that eats a banana still gets its contact reward. A
-            // shield alone does not qualify, and clean hits use apply_hit.
+            // A banana checks protection before kart resistance. Both can
+            // succeed, but only an unprotected eater gets the eating effect.
             if item == Item::Banana && resist {
                 self.reward(c.target, target, bonus.and_then(|b| b.fired.get(&c.name)));
+                if !protected {
+                    self.phase(c, "eat", bank.defs[&c.name].life("eat"));
+                    return true;
+                }
             }
-            if shield && !immune && !resist && !item.siren() && !item.placed_mine() {
+            if shield
+                && !immune
+                && (!resist || item == Item::Banana)
+                && !item.siren()
+                && !item.placed_mine()
+            {
                 self.consume_shield(c.target);
             }
             let d = &bank.defs[&c.name];

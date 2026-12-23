@@ -786,6 +786,13 @@ fn ice_banana_in_mixed_rooms() -> Result<(), String> {
                 for t in 304..470 {
                     advance(&mut a, t)?;
                     let state = a.items().unwrap();
+                    if state.events.iter().any(|e| {
+                        e.item == Item::Banana && e.target == 1 && e.outcome == Outcome::Blocked
+                    }) {
+                        assert!(state.presentation().active.iter().any(|v| {
+                            v.item == Item::Banana && v.target == 1 && v.phase == "eat"
+                        }));
+                    }
                     outcomes.extend(
                         state
                             .events

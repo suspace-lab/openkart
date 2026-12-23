@@ -1682,6 +1682,12 @@ fn banana_contact_reward_is_not_a_generic_shield_bonus() -> Result<(), String> {
         (false, false, false, 1),
     ] {
         let mut rules = test_rules(Item::Banana);
+        rules
+            .defs
+            .get_mut("banana")
+            .unwrap()
+            .duration
+            .insert("eat", 2000);
         rules.karts[0] = 1;
         let bonus = rules.bonuses.entry(1).or_default();
         bonus.fired.insert("banana".into(), ("booster".into(), 100));
@@ -1709,6 +1715,17 @@ fn banana_contact_reward_is_not_a_generic_shield_bonus() -> Result<(), String> {
             Outcome::Hit
         };
         assert_eq!(game.events[0].outcome, outcome);
+        assert_eq!(game.cars[0].shield_expiry(), 0);
+        assert_eq!(
+            game.casts[0].phase,
+            if shield {
+                "guard"
+            } else if resist {
+                "eat"
+            } else {
+                "hit"
+            }
+        );
         game.tick(&rules, &cars, 1520, 95, 0, fixed_destination)?;
         assert_eq!(game.awards, awards);
         assert_eq!(
@@ -1723,6 +1740,59 @@ fn banana_contact_reward_is_not_a_generic_shield_bonus() -> Result<(), String> {
             game.cars[0].names().count(),
             usize::from(full || awards == 1)
         );
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn banana_resistance_uses_the_receivers_eat_effect_unless_protected() -> Result<(), String> {
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    let mut client = Client::open_with_region(data.as_ref(), Region::Cn)?;
+    for shield in [false, true] {
+        let mut bank = RaceItems::field_for_grid(
+            &mut client,
+            "village_R01",
+            vec![1457, 1, 1],
+            &[[1000.; 3]],
+            false,
+            Purpose::Story,
+        )?;
+        let mut game = ItemState::new(3, 1, 42);
+        let mut cars = field();
+        game.cars[1].slot = Some(Item::Banana);
+        cars[1].pressed = true;
+        if shield {
+            game.cars[0].slot = Some(Item::Shield);
+            cars[0].pressed = true;
+        }
+        game.tick(&bank.rules, &cars, 0, 0, 0, fixed_destination)?;
+        assert_eq!(game.cars[0].shield_expiry() > 0, shield);
+        cars[1].pressed = false;
+        cars[0] = racer(0, -2.);
+        assert!(game
+            .tick(&bank.rules, &cars, 512, 32, 0, fixed_destination)?
+            .is_empty());
+        assert_eq!(game.events[0].outcome, Outcome::Blocked);
+        assert_eq!(game.cars[0].slot, Some(Item::GuideRocket));
+        assert_eq!(game.cars[0].shield_expiry(), 0);
+        let media = &mut bank.media;
+        media.poses[0] = cars[0].anchor;
+        media.accept_view(game.presentation(), 512);
+        let cue = if shield {
+            "banana-guard:target"
+        } else {
+            "banana-eat:target"
+        };
+        assert!(media.cues.iter().any(|key| key == cue), "{:?}", media.cues);
+        assert_eq!(
+            media.placement("banana-eat", 0, 2511),
+            (!shield).then_some((place_world_matrix(cars[0].anchor), Some(512)))
+        );
+        assert!(media.placement("banana-eat", 0, 2512).is_none());
+        media.cues.clear();
+        media.accept_view(game.presentation(), 528);
+        assert!(media.cues.is_empty());
     }
     Ok(())
 }
