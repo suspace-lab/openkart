@@ -194,6 +194,24 @@ impl Rules {
         }
         Ok(())
     }
+    // The invitation already fixes the seat count. Check the same starting
+    // order and team assignments before loading any driver or reserving a seat.
+    fn roster(&self, count: u8, race: RaceId) -> Result<Roster, String> {
+        self.validate_grid(count)?;
+        let entries = (0..count)
+            .map(|slot| Entry {
+                slot,
+                participant: ParticipantId(slot as u64 + 1),
+                vehicle: VehicleId(slot as u64 + 21),
+            })
+            .collect();
+        let mut roster = Roster::new(race, entries)?;
+        if let Some(ids) = &self.teams {
+            roster = roster.with_teams(ids.clone())?;
+        }
+        Ok(roster)
+    }
+
     fn at(&self, slot: usize) -> Self {
         Self {
             rider: self
@@ -209,7 +227,7 @@ impl Rules {
         let invite: Invite =
             serde_json::from_slice(&std::fs::read(path).map_err(|e| e.to_string())?)
                 .map_err(|e| e.to_string())?;
-        self.validate_grid(invite.count)?;
+        self.roster(invite.count, RaceId(invite.race))?;
         if invite.seat > invite.count {
             return Err("Invalid invitation seat".into());
         }
@@ -481,10 +499,10 @@ fn prepare(
     count: u8,
     race: RaceId,
 ) -> Outcome<(PreparedRace, Authority)> {
-    rules.validate_grid(count)?;
+    let roster = rules.roster(count, race)?;
     let mut drivers = rules.drivers(&source, track, None, false);
     let mut p = drivers.next().ok_or("Missing primary driver")??;
-    let a = configure_grid(&mut p, count, race, rules, drivers)?;
+    let a = configure_grid(&mut p, roster, rules, drivers)?;
     Ok((p, a))
 }
 #[cfg(test)]
@@ -493,26 +511,14 @@ fn build(p: &mut PreparedRace, count: u8, race: RaceId) -> Outcome<Authority> {
 }
 #[cfg(test)]
 fn configured(p: &mut PreparedRace, count: u8, race: RaceId, rules: &Rules) -> Outcome<Authority> {
-    configure_grid(p, count, race, rules, std::iter::empty())
+    configure_grid(p, rules.roster(count, race)?, rules, std::iter::empty())
 }
 fn configure_grid(
     p: &mut PreparedRace,
-    count: u8,
-    race: RaceId,
+    roster: Roster,
     rules: &Rules,
     peers: impl Iterator<Item = Result<PreparedRace, String>>,
 ) -> Outcome<Authority> {
-    let entries = (0..count)
-        .map(|slot| Entry {
-            slot,
-            participant: ParticipantId(slot as u64 + 1),
-            vehicle: VehicleId(slot as u64 + 21),
-        })
-        .collect();
-    let mut roster = Roster::new(race, entries)?;
-    if let Some(ids) = &rules.teams {
-        roster = roster.with_teams(ids.clone())?;
-    }
     let mut a = p.authority_with_peers(roster, POLICY, LIMITS, peers)?;
     if rules.contact {
         a.enable_car_contact()?;

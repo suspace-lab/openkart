@@ -51,7 +51,7 @@ impl Connection {
         rules: Rules,
     ) -> Outcome<Self> {
         let invite: Invite = serde_json::from_slice(&std::fs::read(file)?)?;
-        rules.validate_grid(invite.count)?;
+        rules.roster(invite.count, RaceId(invite.race))?;
         if invite.seat > invite.count {
             return Err("invalid room roster".into());
         }

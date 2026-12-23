@@ -12,17 +12,19 @@ use openkart_runtime::{
 pub(super) fn configure(
     args: &mut RunArgs,
 ) -> Result<(room::Rules, room::Rules, Option<room::Source>), String> {
-    room::prepare_reconnect(
-        args.connect.as_deref().ok_or("missing address")?,
-        args.invite.as_deref().ok_or("missing invitation")?,
-        args.pin.as_deref().ok_or("missing server fingerprint")?,
-    )?;
     let rules = room::Rules::load(args.rules.as_deref())?;
     let rules = match (&args.kart, &args.character) {
         (Some(k), Some(c)) => rules.with_defaults(k, c),
         _ => rules,
     };
     let focus = rules.display_rider(args.invite.as_deref().ok_or("missing invitation")?)?;
+    // Reject invalid rosters before requesting a seat hold. A valid returning
+    // driver still needs protection during pack discovery and scene loading.
+    room::prepare_reconnect(
+        args.connect.as_deref().ok_or("missing address")?,
+        args.invite.as_deref().ok_or("missing invitation")?,
+        args.pin.as_deref().ok_or("missing server fingerprint")?,
+    )?;
     let source = if let Some(root) = &args.content {
         let (kart, character) = if let (Some(k), Some(c)) = (&args.kart, &args.character) {
             (k.clone(), c.clone())

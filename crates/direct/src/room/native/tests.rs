@@ -1459,6 +1459,24 @@ fn mixed_grid_admission_and_pickup() -> Outcome<()> {
 }
 
 #[test]
+fn invalid_teams_are_rejected_before_opening_the_course() -> Outcome<()> {
+    for ids in [vec![1], vec![1, 1], vec![1, 9]] {
+        let rules = Rules {
+            teams: Some(ids),
+            ..Default::default()
+        };
+        let err = prepare(&rules, Source::legacy("unused"), "unused", 2, RaceId(42))
+            .err()
+            .expect("invalid teams");
+        assert_eq!(
+            err.to_string(),
+            "Expected at least two teams and one valid ID per racer"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn mixed_grid_requires_one_selection_per_slot() -> Outcome<()> {
     for spec in [
         r#"{"riders":[]}"#,
