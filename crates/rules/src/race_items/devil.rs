@@ -38,15 +38,13 @@ impl ItemState {
         self.signal_at(item, "use", owner, owner, self.now, Some(id));
         self.casts.push(launch.clone());
         for (target, other) in field.iter().enumerate() {
-            // Team Angel filters recipients before Preaffect. Other forms
-            // of immunity do not block Devil.
+            // The recipient's Angel is active while the caster is still
+            // playing Use. Check it only when selecting Preaffect targets.
             let protected = car.team.is_some()
-                && self.casts.iter().any(|c| {
-                    c.target == target
-                        && c.name == Item::Angel.name()
-                        && c.impact <= self.now
-                        && self.now < c.end
-                });
+                && self
+                    .shields
+                    .iter()
+                    .any(|s| s.owner == target && s.item == Item::Angel);
             if car.opponent(other) && !protected {
                 self.signal_at(item, "pre", owner, target, self.now, Some(id));
                 self.casts.push(Cast {
@@ -244,10 +242,12 @@ mod tests {
     fn angel_filters_team_targets_only_during_affect() {
         for item in [Item::Devil, Item::NewDevil] {
             for (at, team, protected) in [
-                (499, true, false),
+                (16, true, true),
+                (496, true, true),
                 (500, true, true),
                 (500, false, false),
-                (4500, true, false),
+                (3984, true, true),
+                (4000, true, false),
             ] {
                 let (mut game, mut bank, mut field) = setup(item);
                 bank.defs.insert(
@@ -268,11 +268,43 @@ mod tests {
                     field[0].team = None;
                 }
                 tick(&mut game, &bank, &field, at);
-                assert_eq!(
-                    game.casts.iter().any(|c| c.target == 2 && c.phase == "pre"),
-                    !protected
-                );
+                for target in [2, 3] {
+                    assert_eq!(
+                        game.casts
+                            .iter()
+                            .any(|c| c.target == target && c.phase == "pre"),
+                        !protected,
+                        "{item:?} at {at}, target {target}"
+                    );
+                }
             }
+        }
+    }
+
+    #[test]
+    fn late_angel_does_not_cancel_pending_devil_or_skip_pet_resistance() {
+        for item in [Item::Devil, Item::NewDevil] {
+            let (mut game, mut bank, mut field) = setup(item);
+            bank.defs.insert(
+                "angel".into(),
+                Definition {
+                    use_ms: 500,
+                    affect_ms: 4000,
+                    ..Default::default()
+                },
+            );
+            bank.gear[2].pet_devil = Some(100);
+            tick(&mut game, &bank, &field, 0);
+            field[0].pressed = false;
+            field[2].pressed = true;
+            game.cars[2].slot = Some(Item::Angel);
+            tick(&mut game, &bank, &field, 16);
+            field[2].pressed = false;
+            assert_eq!(tick(&mut game, &bank, &field, 1008), [3]);
+            assert!(game
+                .casts
+                .iter()
+                .any(|c| c.target == 2 && c.phase == "escape"));
         }
     }
 
