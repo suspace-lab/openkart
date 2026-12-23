@@ -110,7 +110,7 @@ fn pair_app(gpu: Gpu, source: &Path) -> Result<Desktop, String> {
     app.send_display(RaceDisplayEvent::BeginEntry {
         previous_owns_simulation: false,
     });
-    app.load_content_candidate(gpu)?;
+    app.mount_candidate(gpu, None)?;
     app.send_display(RaceDisplayEvent::ResourcesReady { attempt: 1 });
     let Scene::Content(scene) = app.world.as_mut().unwrap() else {
         unreachable!()
@@ -145,7 +145,9 @@ fn peer_feedback(gpu: Gpu) -> Result<Gpu, String> {
         let Scene::Content(scene) = app.world.as_mut().unwrap() else {
             unreachable!()
         };
-        scene.draw(&mut s.engine, &s.last, 0., 1).unwrap();
+        scene
+            .draw(&mut s.engine, &s.last, 0., 1, (false, None))
+            .unwrap();
         if tick < 309 {
             continue;
         }
@@ -183,7 +185,9 @@ fn peer_feedback(gpu: Gpu) -> Result<Gpu, String> {
         };
         assert_eq!(cue(width / 4), 0);
         assert!(cue(width * 3 / 4) > 80);
-        scene.draw(&mut s.engine, &s.last, 0., 1).unwrap();
+        scene
+            .draw(&mut s.engine, &s.last, 0., 1, (false, None))
+            .unwrap();
         assert!(
             pixels == s.engine.read_presented_rgba(scene.target).unwrap().1,
             "unstable split redraw"
@@ -271,7 +275,9 @@ route.write_text(json.dumps(doc))
             let Scene::Content(scene) = app.world.as_mut().unwrap() else {
                 unreachable!()
             };
-            scene.draw(&mut s.engine, &s.last, 0., 1).unwrap();
+            scene
+                .draw(&mut s.engine, &s.last, 0., 1, (false, None))
+                .unwrap();
         }
         let distance = (actual[0].position[0] - actual[1].position[0])
             .hypot(actual[0].position[2] - actual[1].position[2]);

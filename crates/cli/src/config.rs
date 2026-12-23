@@ -184,6 +184,8 @@ impl LoadoutConfig {
 #[serde(default)]
 pub struct ConfigFile {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub content: Option<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub profile: Option<PathBuf>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub client: Option<PathBuf>,
@@ -203,6 +205,7 @@ impl Default for ConfigFile {
     fn default() -> Self {
         Self {
             profile: None,
+            content: None,
             client: None,
             region: Region::Auto,
             defaults: ConfigDefaults::default(),
@@ -233,6 +236,7 @@ impl ConfigFile {
 /// Resolved configuration: config-file values with built-in defaults applied.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ResolvedConfig {
+    pub content: Option<PathBuf>,
     pub profile: Option<PathBuf>,
     pub config_path: PathBuf,
     pub loadout: Option<LoadoutConfig>,
@@ -254,6 +258,12 @@ impl ResolvedConfig {
         let client = file
             .and_then(|file| file.client.as_deref())
             .map(|client| resolve_configured_path(config_path, client));
+        let content = file
+            .and_then(|f| f.content.as_deref())
+            .map(|p| resolve_configured_path(config_path, p));
+        if client.is_some() && content.is_some() {
+            return Err("Configure either client or content".into());
+        }
         let defaults = file.map(|file| &file.defaults);
         let speed = defaults
             .and_then(|defaults| defaults.speed.as_deref())
@@ -312,6 +322,7 @@ impl ResolvedConfig {
                 .map(|p| resolve_configured_path(config_path, p)),
             config_path: config_path.to_path_buf(),
             loadout: file.and_then(|file| file.loadout.clone()),
+            content,
             client,
             region: file.map(|file| file.region).unwrap_or_default(),
             track: defaults.and_then(|defaults| defaults.track.clone()),
@@ -434,6 +445,8 @@ impl ResolvedConfig {
             config: String,
             #[serde(skip_serializing_if = "Option::is_none")]
             profile: Option<&'a Path>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            content: Option<String>,
             client: Option<String>,
             region: Region,
             defaults: ShownDefaults<'a>,
@@ -446,6 +459,7 @@ impl ResolvedConfig {
         let shown = Shown {
             profile: self.profile.as_deref(),
             config: self.config_path.display().to_string(),
+            content: self.content.as_ref().map(|p| p.display().to_string()),
             client: self.client.as_ref().map(|path| path.display().to_string()),
             region: self.region,
             defaults: ShownDefaults {
@@ -528,6 +542,7 @@ pub struct CliOverrides<'a> {
 pub struct InitOptions {
     pub profile: Option<PathBuf>,
     pub client: PathBuf,
+    pub content: Option<PathBuf>,
     pub region: Option<Region>,
     pub track: Option<String>,
     pub kart: Option<String>,
@@ -547,6 +562,7 @@ impl Default for InitOptions {
         Self {
             profile: None,
             client: PathBuf::new(),
+            content: None,
             region: None,
             track: None,
             kart: None,
@@ -614,8 +630,14 @@ pub fn load_config_file(path: &Path) -> Result<Option<ConfigFile>, String> {
 }
 
 pub fn init_config(path: &Path, options: &InitOptions) -> Result<(), String> {
-    if options.client.as_os_str().is_empty() {
-        return Err("--client must not be empty".into());
+    let client = (!options.client.as_os_str().is_empty()).then_some(&options.client);
+    if client.is_some() == options.content.is_some()
+        || options
+            .content
+            .as_ref()
+            .is_some_and(|path| path.as_os_str().is_empty())
+    {
+        return Err("Specify a nonempty --client or --content directory".into());
     }
     if path.try_exists().map_err(|e| e.to_string())? {
         return Err(format!(
@@ -680,8 +702,9 @@ pub fn init_config(path: &Path, options: &InitOptions) -> Result<(), String> {
     };
     let region = options.region.unwrap_or_default();
     let file = ConfigFile {
+        content: options.content.as_deref().map(absolutize).transpose()?,
         profile: options.profile.as_deref().map(absolutize).transpose()?,
-        client: Some(absolutize(&options.client)?),
+        client: client.map(|p| absolutize(p)).transpose()?,
         region,
         defaults: ConfigDefaults {
             track: options.track.clone(),
@@ -1076,6 +1099,7 @@ mod tests {
         let client = temp_path("client-pack");
         let options = InitOptions {
             profile: None,
+            content: None,
             client: client.clone(),
             region: Some("KR".parse().unwrap()),
             track: Some("myTrack".into()),
@@ -1215,6 +1239,7 @@ mod tests {
     #[test]
     fn show_yaml_reports_full_resolved_configuration() {
         let resolved = ResolvedConfig {
+            content: None,
             profile: None,
             config_path: PathBuf::from("example.yaml"),
             loadout: None,

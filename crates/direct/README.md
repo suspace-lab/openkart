@@ -12,7 +12,9 @@ a two-car room on one machine.
 On Unix, host 2–8 drivers and one spectator using local loose or packed
 collections. See the [content room commands](../../docs/content-v1/interfaces.md#direct-rooms-and-recording).
 Use explicit track, kart and character IDs. The track supplies laps and
-starting slots. All seats share one kart with no contact, teams or items.
+starting slots. Put `--rules FILE` before the source arguments on each
+machine to choose per-seat karts and characters, contact or teams. The v1
+schema has no item tables or equipment catalog.
 The private invitations and server fingerprint below work the same way.
 
 After a drift, `MINI READY` signals that you can release and press the

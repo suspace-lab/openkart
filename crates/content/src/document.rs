@@ -97,6 +97,13 @@ pub(crate) fn path(s: &str) -> Result<()> {
         });
     check(valid, BAD_PATH, "Expected a safe lowercase relative path")
 }
+/// Qualified selectors are logical package keys, never filesystem paths.
+pub fn qualified_id(value: &str) -> bool {
+    value
+        .split_once('/')
+        .is_some_and(|(package, id)| pattern("packageId", package) && pattern("id", id))
+}
+
 fn pattern(role: &str, s: &str) -> bool {
     let id = |v: &str| {
         v.as_bytes().first().is_some_and(u8::is_ascii_lowercase)

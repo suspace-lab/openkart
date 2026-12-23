@@ -16,7 +16,7 @@ openkart [--config <PATH>] profile <init|show> [OPTIONS]
 openkart [--config <PATH>] profile edit (--profile <FILE> | --default-profile) [OPTIONS]
 openkart [--config <PATH>] profile use (--profile <FILE> | --clear) [--dry-run]
 openkart [--config <PATH>] tune show [OPTIONS]
-openkart [--config <PATH>] config init --client <PATH> [OPTIONS]
+openkart [--config <PATH>] config init (--client <PATH> | --content <PATH>) [OPTIONS]
 openkart [--config <PATH>] config show
 openkart [--config <PATH>] config path
 openkart skills get [--stub]
@@ -39,9 +39,9 @@ openkart check [OPTIONS] [--explain]
 openkart run --plan FILE --client DIR
 openkart share make [OPTIONS]
 openkart share decode TOKEN
-openkart api race plan --client DIR --region REGION --input <FILE|->
-openkart api race simulate --client DIR --input <FILE|-> --ticks N
-openkart api race capture --client DIR --input <FILE|-> --screenshot ABS
+openkart api race plan (--client DIR | --content DIR) --region REGION --input <FILE|->
+openkart api race simulate (--client DIR | --content DIR) --input <FILE|-> --ticks N
+openkart api race capture (--client DIR | --content DIR) --input <FILE|-> --screenshot ABS
 openkart api share encode --input <FILE|->
 openkart api share decode --input <FILE|->
 openkart api render preview --client DIR --region REGION --kind kart|character|track --id ID [--kart-item-id ROW] --size WxH --output ABS.png
@@ -83,8 +83,8 @@ mappings or multi-document YAML.
 ## Static content v1
 
 On Unix, select a [loose package or an OKRM/OKPK release](content-v1/README.md)
-explicitly. These commands skip YAML, profiles, client discovery, records
-and ghost playback. Combining `--client` with `--content` is an argument error.
+with `--content DIR` or the YAML key `content`. The player uses the same
+configuration, profiles and record policy for both resource providers. Combining `--client` with `--content` is an argument error.
 
 ```text
 openkart content validate DIR
@@ -106,21 +106,23 @@ Use qualified IDs or short IDs unique within the kind. Each omitted selector cho
 qualified ID in byte order. Laps default to the selected track. `check`
 validates the gameplay inputs and slot 0. It skips media decoding and verifies all leaf pins.
 The headless script applies fixed throttle for up to 300 ticks by default.
-The only supported run settings are `--speed standard --mode time-attack
---era auto --records off --ghost off`. The summary reports the effective
+Use standard speed and the modern era (auto by default). Both time attack
+and infinite boost are available. Solo desktop races support personal
+bests, ghosts and KSV export. Use `--records off` for a disposable run.
+Plans require qualified IDs and an explicit resource binding. The v1 schema
+has no equipment, tuning, story or item tables. The summary reports the effective
 modern era and qualified IDs. The desktop race loads the selected scenery,
 vehicle, rider and optional media from the same collection snapshot. It
 uses a procedural HUD. Use `--screenshot` to save the first frame to a new PNG file and exit.
 
 For a [direct room](content-v1/interfaces.md#direct-rooms-and-recording),
-supply all three IDs explicitly. Use the authored lap count and the same
-kart on every seat. Omit `--rules`, `--laps`, `--screenshot`, `--local-player`
+use the authored lap count. Use `--rules FILE` on all peers to select
+per-seat karts, characters, contact or teams. Omit `--laps`, `--screenshot`, `--local-player`
 and `--headless`. The host and clients may mix loose and packed collections.
 
 For two local drivers, run `openkart run --content DIR --local-player`.
-Both drivers use the selected kart and character. Slots 0 and 1 must fit
-the kart with clearance on the road. The desktop checks both before
-opening the window. The karts can collide. P1 uses the default controls
+Both drivers use the selected kart and character. Two free slots must fit
+the kart with clearance on the road. The desktop checks both before racing. The karts can collide. P1 uses the default controls
 on the left and P2 uses the [numeric keypad](../README.md) on the right.
 Each half has its own chase camera, lap timer, speed, boost gauge and
 driving cues. Your minimap shows you in gold and the other kart in white.
@@ -232,7 +234,7 @@ config, saved choices, capture settings, a local pack or personal records.
   settings in `config` and a `revision`. References remain literal. Missing
   files fail. No settings are merged in.
 - `config create` accepts a [settings mapping](../tutorial/configuration.md#complete-config-schema)
-  in YAML or JSON. Supply a nonempty `client` path and a `region`, including
+  in YAML or JSON. Supply one nonempty path (`client` or `content`) and a `region`, including
   `auto` if desired. Other sections are optional. The file contains only the
   supplied settings. Referenced paths are never opened.
 - `config set-profile` validates the selected profile and writes an absolute
@@ -406,7 +408,7 @@ openkart run --headless --ticks 300 --track YOUR_TRACK
 | `--character <ID_OR_NAME>` | Asset ID, localized display name or keyword | Config `defaults.character`, else first local character | Character selector. |
 | `--speed <GRADE>` | `auto`, `standard`, `s0`, `s1`, `s2`, `s3`, `s4`, `s5`, `infinite`, `s8`, `rookie`, `beginner`, `l3`, `l2`, `l1`, `pro` (case-insensitive) | Config `defaults.speed`, else `standard` for modern packs or `l1` for classic packs | Speed grade. Modern packs expose `standard`, `s0`–`s5`, `infinite`, `s8` (`cn` channel); classic packs expose `rookie`, `beginner`, `l3`, `l2`, `l1`, `pro` (region-aware: `kr-retro` for Korean packs, `cn-retro` otherwise; P872 selectors `beginner`, `l3`, `l2`, `l1` can use a local stock table). |
 | `--mode <MODE>` | `time-attack`, `infinite-boost` (case-insensitive; `speed-solo`, `speed-team`, `item-solo`, `item-team`, RP, and item/bokbulbok modes are currently rejected as unimplemented) | Config `defaults.mode`, else `time-attack` | Race mode. |
-| `--local-player` | flag | off | Add a second local keyboard driver in a desktop time trial with a free grid slot. Use the [numeric keypad controls](../README.md). The client race shares the primary camera. Content races use split screen. Local karts collide. Solo records and best ghosts are read-only. |
+| `--local-player` | flag | off | Add a second local keyboard driver in a desktop time trial with a free grid slot. Use the [numeric keypad controls](../README.md). Each half of the screen follows its driver. Local karts collide. Solo records and best ghosts are read-only. |
 | `--connect HOST:PORT` | numeric IP and port | off | Drive or spectate in the native window. Requires an exact `--track`, a writable invitation and a server fingerprint. |
 | `--invite FILE` | private invitation | none | Use the seat in this file. Successful connections update the file for reconnects. |
 | `--pin HEX` | certificate fingerprint | none | Verify this value with the host over a trusted channel. |

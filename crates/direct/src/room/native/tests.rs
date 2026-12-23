@@ -473,7 +473,7 @@ fn content_prediction_and_native_rejoin() -> Outcome<()> {
     };
     let mut changed = source.clone();
     if let Source::Content { presentation, .. } = &mut changed {
-        *presentation = Some(([0; 32], [0; 32]));
+        *presentation = Some((0, [0; 32], [0; 32]));
     }
     let error = prepare(&Rules::default(), changed, "ring", 2, RaceId(42))
         .err()
@@ -485,15 +485,59 @@ fn content_prediction_and_native_rejoin() -> Outcome<()> {
         r#"{"contact":true}"#,
         r#"{"riders":[{},{}]}"#,
         r#"{"teams":[1,2]}"#,
-        r#"{"items":{"seed":1}}"#,
     ] {
         let rules = serde_json::from_str(json)?;
-        assert!(prepare(&rules, source.clone(), "ring", 2, RaceId(42)).is_err());
+        prepare(&rules, source.clone(), "ring", 2, RaceId(42))?;
+    }
+    for (json, capability) in [
+        (r#"{"items":{"seed":1}}"#, "item tables"),
+        (r#"{"rider":{"petId":1}}"#, "equipment catalog"),
+    ] {
+        let rules = serde_json::from_str(json)?;
+        let error = prepare(&rules, source.clone(), "ring", 2, RaceId(42))
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains(capability), "{error}");
     }
     let (p, a) = prepare(&Rules::default(), source.clone(), "ring", 2, RaceId(42))?;
     assert!(!requires_baselines(a.manifest()));
     crate::m3::prediction_recovery(p)?;
-    check_room_on("ring", None, false, source)
+    check_room_on("ring", None, false, source.clone())?;
+    let Source::Content { root, .. } = &source else {
+        unreachable!()
+    };
+    let second = root.join("karts/sprint");
+    std::fs::create_dir(&second)?;
+    for file in std::fs::read_dir(root.join("karts/box"))? {
+        let file = file?;
+        std::fs::copy(file.path(), second.join(file.file_name()))?;
+    }
+    for (name, key, value) in [
+        (
+            "meta/package.json",
+            "karts",
+            serde_json::json!(["box", "sprint"]),
+        ),
+        ("karts/sprint/kart.json", "id", serde_json::json!("sprint")),
+        (
+            "karts/sprint/physics.json",
+            "forwardForceN",
+            serde_json::json!(7200),
+        ),
+    ] {
+        let path = root.join(name);
+        let mut doc: serde_json::Value = serde_json::from_slice(&std::fs::read(&path)?)?;
+        doc[key] = value;
+        std::fs::write(path, serde_json::to_vec(&doc)?)?;
+    }
+    let rules =
+        serde_json::from_str(r#"{"riders":[{},{"kart":"sprint"}],"teams":[1,2],"contact":true}"#)?;
+    let (_, grid) = prepare(&rules, source.clone(), "ring", 2, RaceId(42))?;
+    let m = grid.manifest();
+    assert!(requires_baselines(m));
+    assert!(m.rules.contact.is_some() && m.rules.teams.is_some());
+    assert_ne!(m.vehicle, m.rules.peers[0].vehicle);
+    check_room_on("ring", Some(rules), false, source)
 }
 
 fn check_room_on(
@@ -544,6 +588,14 @@ fn check_room_on(
                 &file,
                 &pin,
                 rules.as_ref().map(|_| path.as_path()),
+            )?,
+            Source::Content { .. } if rules.is_some() => NativeClient::with_source(
+                &addr,
+                track,
+                source.clone(),
+                &file,
+                &pin,
+                rules.clone().unwrap(),
             )?,
             Source::Content {
                 root,
@@ -796,8 +848,9 @@ fn check_room_on(
         Some("protoXUN_item") => 7.,
         _ => 6.,
     };
+    let has_items = rules.as_ref().is_some_and(|r| r.items.is_some());
     let check_slots = |frame: &NativeFrame| {
-        if rules.is_some() {
+        if has_items {
             let slots = &frame.status.item_view.as_ref().unwrap().slots;
             assert_eq!((slots[grant].0[0], slots[1 - grant].0[0]), (8., other_slot));
         } else {
@@ -838,7 +891,7 @@ fn check_room_on(
     // Wait through the input horizon before disconnecting either driver.
     let prior = wait(&mut one, racing.step + 40)?;
     check_slots(&prior);
-    let prior = if rules.is_some() {
+    let prior = if has_items {
         assert_eq!(prior.status.item, Some(Prize::Banana));
         one.drive(
             Action {
@@ -871,7 +924,7 @@ fn check_room_on(
     }
     let mut retry = join(if reversed { "2" } else { "1" })?;
     let resumed = wait(&mut retry, prior.step + 1)?;
-    if rules.is_some() {
+    if has_items {
         // Rejoining must neither refill a spent slot nor grant the other
         // driver an opening item their own vehicle never received.
         let slots = &resumed.status.item_view.as_ref().unwrap().slots;

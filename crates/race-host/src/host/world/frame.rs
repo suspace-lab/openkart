@@ -249,7 +249,60 @@ impl SplitScreen {
         }
     }
 
-    pub fn draw(
+    pub(crate) fn draw_pair(
+        &mut self,
+        g: &mut BevyRenderer,
+        surface: &RaceSurface,
+        frame: &NormalRaceFrame,
+        obs: &FrameObservation,
+        peer: &crate::RolloutFrame,
+        time: f64,
+        far: f64,
+        instruments: &crate::desktop::hud::Hud,
+        laps: u32,
+        standing: &crate::desktop::hud::Standing,
+        local: &[crate::RolloutFrame],
+    ) -> Result<(), RuntimeError> {
+        use crate::desktop::hud;
+        let mut second = FrameObservation::default();
+        second.project(peer, obs.revision.simulation, peer.phase == 4);
+        let peer_hud =
+            openkart_race_engine::race_frame_presentation::NormalRaceFrame::driver_hud(peer)?;
+        let shared = frame.hud.pause_menu_visible || matches!(standing, hud::Standing::Local(_));
+        self.draw(
+            g,
+            surface,
+            frame,
+            obs,
+            peer,
+            time,
+            far,
+            |slot, pane, commands, bytes| {
+                if shared != slot.is_none() {
+                    return Ok(());
+                }
+                let (driver, hud) = if slot == Some(1) {
+                    (&second, peer_hud)
+                } else {
+                    (obs, frame.hud)
+                };
+                instruments.draw(
+                    pane.size,
+                    pane.target,
+                    driver,
+                    hud,
+                    laps,
+                    standing,
+                    local,
+                    slot,
+                    commands,
+                    bytes,
+                )
+            },
+        )?;
+        Ok(())
+    }
+    fn draw(
         &mut self,
         g: &mut BevyRenderer,
         dest: &RaceSurface,

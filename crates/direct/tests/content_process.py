@@ -83,11 +83,13 @@ def run(root, count, children):
         data = json.loads(route.read_text())
         data["spawns"] = data["spawns"][:1]
         route.write_text(json.dumps(data))
+        missing_data = root / "item-rules.json"
+        missing_data.write_text(json.dumps({"items": {"seed": 1}}))
         for selectors, seats, error in [
             (flags(short), "2", b"Missing grid slot"),
             (flags(loose), "9", b"driving seats"),
             (flags(loose)[:-2], "2", b"--character"),
-            (["--rules", "file", *flags(loose)], "2", b"conflicts"),
+            (["--rules", missing_data, *flags(loose)], "2", b"Missing"),
         ]:
             failed = subprocess.run([host, *selectors, "127.0.0.1:0", seats, "ring", room],
                                     capture_output=True, timeout=5)
@@ -112,11 +114,16 @@ def run(root, count, children):
             time.sleep(0.05)
         raise RuntimeError(f"{name} did not report {prefix}")
 
-    server = spawn("server", host, *flags(loose), "127.0.0.1:0", str(count), "ring", room)
+    options = []
+    if count == 2:
+        rules = root / "rules.json"
+        rules.write_text(json.dumps({"teams": [1, 2], "contact": True}))
+        options = ["--rules", rules]
+    server = spawn("server", host, *options, *flags(loose), "127.0.0.1:0", str(count), "ring", room)
     addr, pin = [v.split("=")[1] for v in wait("server", "listen=").split()]
 
     def join(name, seat, source, *extra):
-        return spawn(name, client, *extra, *flags(source), addr, "ring", room / f"{seat}.json", pin)
+        return spawn(name, client, *options, *extra, *flags(source), addr, "ring", room / f"{seat}.json", pin)
 
     for name, seat, source, reason in [
         ("absent", 1, root / "no-pack", "not_found"),
@@ -174,7 +181,7 @@ def run(root, count, children):
         parked.wait()
         join("2", 2, loose)
     join("rejoined", 1, loose)
-    baseline = int(wait("rejoined", "baseline=").split("=")[1])
+    baseline = int(wait("rejoined", "baseline=").split()[0].split("=")[1])
     assert baseline > 188 and before != invite.read_bytes()
     if count == 2:
         output = (root / "rejoined").read_text()

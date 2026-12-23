@@ -215,8 +215,8 @@ pub struct RunArgs {
     /// Observe a natural story result with no input.
     #[arg(long,requires_all=["story","headless"],conflicts_with="story_drive")]
     pub story_idle: bool,
-    /// Strict race plan, with explicit --client.
-    #[arg(long, requires = "client")]
+    /// Strict race plan with an explicit resource directory.
+    #[arg(long)]
     pub plan: Option<PathBuf>,
     /// Use this player profile instead of the configured profile
     #[arg(long, conflicts_with_all=["share","no_profile"])]
@@ -360,7 +360,6 @@ pub enum ListKind {
     /// List available characters
     Characters(ListArgs),
     /// List records in an original ItemTable equipment category
-    #[command(mut_arg("content", |a|a.hide(true)))]
     Equipment {
         /// ItemTable tag such as plate, pet, goggle or partsEngine12
         #[arg(long)]
@@ -426,8 +425,16 @@ pub struct ConfigInitArgs {
     #[arg(long)]
     pub profile: Option<PathBuf>,
     /// Local Data directory containing aaa.pk and its archives
-    #[arg(long, value_name = "PATH")]
-    pub client: PathBuf,
+    #[arg(
+        long,
+        value_name = "PATH",
+        required_unless_present = "content",
+        conflicts_with = "content"
+    )]
+    pub client: Option<PathBuf>,
+    /// Loose or packed content v1 collection
+    #[arg(long, value_name = "PATH", required_unless_present = "client")]
+    pub content: Option<PathBuf>,
     /// Pack resource locale (auto, cn, kr, tw, en, zz)
     #[arg(long, value_name = "REGION")]
     pub region: Option<Region>,
@@ -470,9 +477,7 @@ pub struct ConfigInitArgs {
 impl RunArgs {
     fn session_help(arg: clap::Arg) -> clap::Arg {
         match arg.get_id().as_str() {
-            "content" | "plan" | "screenshot" | "connect" | "invite" | "pin" | "rules" => {
-                arg.hide(true)
-            }
+            "plan" | "screenshot" | "connect" | "invite" | "pin" | "rules" => arg.hide(true),
             _ => arg,
         }
     }
@@ -503,14 +508,11 @@ impl Cli {
             Some(Command::Run(args)) => args,
             _ => &self.run,
         };
-        if run.connect.is_some() {
-            if run.content.is_some() {
-                if run.kart.is_none() || run.character.is_none() || run.rules.is_some() {
-                    return Err("Content rooms require --kart and --character and exclude --rules");
-                }
-            } else if run.kart.is_some() || run.character.is_some() {
-                return Err("Use room rules to select a kart or character for --connect");
-            }
+        if run.connect.is_some() && run.kart.is_some() != run.character.is_some() {
+            return Err("Specify both room selectors or neither");
+        }
+        if run.plan.is_some() && run.content.is_none() && run.client.is_none() {
+            return Err("--plan requires --client or --content");
         }
         if self.run.plan.is_some()
             || matches!(&self.command,Some(Command::Session{args,..}|Command::Check{args,..}) if args.plan.is_some())
@@ -518,13 +520,6 @@ impl Cli {
             return Err("--plan requires run");
         }
         match &self.command {
-            Some(Command::Session { args, .. }) if args.content.is_some() => {
-                return Err("--content is unavailable for session")
-            }
-            Some(Command::List {
-                kind: ListKind::Equipment { args, .. },
-                ..
-            }) if args.content.is_some() => return Err("--content is unavailable for equipment"),
             Some(Command::Check { args, .. }) if args.vsync.is_some() => {
                 return Err("--vsync requires a desktop window")
             }
@@ -728,7 +723,8 @@ fn run_config(config_flag: Option<&Path>, command: ConfigCommand) -> Result<(), 
         ConfigCommand::Init(args) => {
             let options = InitOptions {
                 profile: args.profile,
-                client: args.client,
+                client: args.client.unwrap_or_default(),
+                content: args.content,
                 region: args.region,
                 track: args.track,
                 kart: args.kart,
@@ -755,26 +751,20 @@ fn run_list(
     region: Option<Region>,
 ) -> Result<(), String> {
     let args = kind.args();
-    if let Some(root) = &args.content {
-        if config_flag.is_some() || args.client.is_some() {
-            return Err("--content conflicts with --client and --config".into());
-        }
-        let rows = content::list(root, kind, region.unwrap_or_default())?;
-        return print_entries(args, &rows);
+    let resolved = ResolvedConfig::load(&active_config_path(config_flag)?)?;
+    let region = region.unwrap_or(resolved.region);
+    if let Some(root) = args
+        .content
+        .as_ref()
+        .or(resolved.content.as_ref().filter(|_| args.client.is_none()))
+    {
+        return print_entries(args, &content::list(root, kind, region)?);
     }
-    let (client, region) = match (&args.client, region) {
-        (Some(client), Some(region)) => (client.clone(), region),
-        _ => {
-            let path = active_config_path(config_flag)?;
-            let resolved = ResolvedConfig::load(&path)?;
-            let client = args
-                .client
-                .clone()
-                .or(resolved.client)
-                .ok_or_else(no_client_error)?;
-            (client, region.unwrap_or(resolved.region))
-        }
-    };
+    let client = args
+        .client
+        .clone()
+        .or(resolved.client)
+        .ok_or_else(no_client_error)?;
     let pack_error = |err| format!("cannot read local pack {}: {err}", client.display());
     let rows = if let ListKind::Equipment { category, .. } = kind {
         list_equipment(&client, region, *category).map_err(pack_error)?
@@ -873,11 +863,13 @@ fn launch_race(
     outputs: openkart_runtime::session::Outputs,
     preflight: Option<Preflight>,
 ) -> Result<Option<session::Receipt>, String> {
-    if let Some(root) = args.content.take() {
-        if config_flag.is_some() {
-            return Err("--content conflicts with --config".into());
-        }
-        return content::launch(&root, args, preflight);
+    let config_path = active_config_path(config_flag)?;
+    let mut resolved = ResolvedConfig::load(&config_path)?;
+    if args.client.is_none() && args.content.is_none() {
+        args.content = resolved.content.clone();
+    }
+    if args.ticks == Some(0) {
+        return Err("--ticks must be positive".into());
     }
     let check = preflight.is_some();
     let room_rules = if args.connect.is_some() {
@@ -912,9 +904,8 @@ fn launch_race(
     if args.ticks.is_some() && !args.headless {
         return Err("--ticks requires --headless".into());
     }
-    let config_path = active_config_path(config_flag)?;
-    let mut resolved = ResolvedConfig::load(&config_path)?;
-    let profile = if let Some((_, rules)) = &room_rules {
+
+    let profile = if let Some((_, rules, _)) = &room_rules {
         // Only the room supplies equipment. Keep local profiles and stored
         // loadouts out of both the renderer and the network worker.
         resolved.loadout = None;
@@ -947,8 +938,18 @@ fn launch_race(
         height: args.height,
         fullscreen,
     })?;
+    // Only the bound resource provider may supply mission scripts or room defaults.
+    if args.content.is_some() {
+        request.client = None;
+    }
+    if args.connect.is_some() {
+        request.laps = args.laps;
+    }
     if let Some(id) = &args.story {
-        let data = request.client.as_deref().ok_or_else(no_client_error)?;
+        let data = request
+            .client
+            .as_deref()
+            .ok_or("Missing mission catalog and scenario actors")?;
         if id == "audit" {
             let audit = openkart_runtime::story::audit(data, request.region)?;
             write_summary(std::io::stdout().lock(), &audit)?;
@@ -993,14 +994,22 @@ fn launch_race(
     }
     let antialiasing = request.video.antialiasing.ensure_supported()?;
     request.audio.ensure_supported()?;
-    let client = request.client.clone().ok_or_else(no_client_error)?;
-    let prepared = params::prepare(
-        &config_path,
-        &client,
-        &mut request,
-        &mut args,
-        default_kart_row(&resolved, profile.as_ref()),
-    )?;
+    let client = args
+        .content
+        .clone()
+        .or_else(|| request.client.clone())
+        .ok_or_else(no_client_error)?;
+    let prepared = if args.content.is_some() {
+        None
+    } else {
+        params::prepare(
+            &config_path,
+            &client,
+            &mut request,
+            &mut args,
+            default_kart_row(&resolved, profile.as_ref()),
+        )?
+    };
     if args.story.as_deref() == Some("sweep") {
         if !args.headless || outputs.observer.is_some() {
             return Err("story sweep requires headless mode without observers".into());
@@ -1105,10 +1114,17 @@ fn launch_race(
             }
             race.record_to(args.record.clone());
             if args.local_player {
-                race.add_local_driver(openkart_runtime::ControlBindings::numeric_keypad())?;
+                race.add_local_driver(openkart_runtime::ControlBindings::numeric_keypad())
+                    .map_err(|e| format!("--local-player: {e}"))?;
             }
-            if let Some((rules, _)) = room_rules {
-                room::attach(&mut race, &args, &client, &share.track, rules)?;
+            if let Some((rules, _, source)) = room_rules {
+                room::attach(
+                    &mut race,
+                    &args,
+                    source.unwrap_or_else(|| openkart_direct::room::Source::legacy(client)),
+                    &share.track,
+                    rules,
+                )?;
             } else if args.story.is_none() {
                 race.set_share_command(share.command()?);
             }
@@ -1182,6 +1198,28 @@ fn load_race(
     records: openkart_runtime::Records,
     progress: &mut dyn FnMut(&str),
 ) -> Result<(Race, Share), String> {
+    let mut per_race = args
+        .race_equipment
+        .as_ref()
+        .map(|path| {
+            let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+            serde_json::from_slice::<RaceEquipmentSelection>(&bytes)
+                .map_err(|e| format!("{}: {e}", path.display()))
+        })
+        .transpose()?
+        .unwrap_or_default();
+    if let Some(root) = &args.content {
+        return content::load(
+            root,
+            request,
+            resolved,
+            args,
+            profile.unwrap_or_default(),
+            per_race,
+            mode,
+            records,
+        );
+    }
     let client = request.client.as_deref().ok_or_else(no_client_error)?;
     let (mut pack, catalog) = match prepared {
         Some(pair) => pair,
@@ -1216,16 +1254,6 @@ fn load_race(
         Some(m) => m.resolve_track(&catalog)?,
         None => select_asset(&catalog, AssetKind::Track, request.track.as_deref(), client)?,
     };
-    let mut per_race = args
-        .race_equipment
-        .as_ref()
-        .map(|path| {
-            let bytes = std::fs::read(path).map_err(|err| format!("{}: {err}", path.display()))?;
-            serde_json::from_slice::<RaceEquipmentSelection>(&bytes)
-                .map_err(|err| format!("{}: {err}", path.display()))
-        })
-        .transpose()?
-        .unwrap_or_default();
     if let Some(m) = &mission {
         if !args.headless {
             eprintln!("{} — {}", m.report.title, m.report.goal);
@@ -1698,16 +1726,6 @@ mod tests {
             &["--character", "pilot"],
             &["--content", "root", "--kart", "box"],
             &["--content", "root", "--character", "pilot"],
-            &[
-                "--content",
-                "root",
-                "--kart",
-                "box",
-                "--character",
-                "pilot",
-                "--rules",
-                "file",
-            ],
         ] {
             let args = ["openkart", "run"]
                 .into_iter()
@@ -1980,7 +1998,7 @@ mod tests {
             Some(Command::Config {
                 command: ConfigCommand::Init(args),
             }) => {
-                assert_eq!(args.client, PathBuf::from("/packs/Data"));
+                assert_eq!(args.client, Some(PathBuf::from("/packs/Data")));
                 assert_eq!(args.track.as_deref(), Some("myTrack"));
                 assert_eq!(args.kart.as_deref(), Some("myKart"));
                 assert_eq!(args.character.as_deref(), Some("myDriver"));

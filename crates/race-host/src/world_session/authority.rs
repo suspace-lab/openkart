@@ -156,6 +156,31 @@ pub struct Authority {
 }
 
 impl PreparedRace {
+    pub(super) fn request_digests(&mut self) -> Result<(), String> {
+        if let Ok(l) = self.0.legacy_mut() {
+            l.preparation
+                .as_mut()
+                .ok_or("Missing preparation")?
+                .authority
+                .get_or_insert_default();
+        }
+        Ok(())
+    }
+    pub(super) fn digests(&self) -> Result<([[u8; 32]; 3], bool), String> {
+        Ok(if let Some(c) = self.0.content() {
+            let id = c.identity;
+            ([id.collision, id.checkpoints, id.vehicle], false)
+        } else {
+            self.0
+                .legacy()?
+                .preparation
+                .as_ref()
+                .and_then(|p| p.authority.as_ref()?.get())
+                .copied()
+                .ok_or("Missing course digests")?
+        })
+    }
+
     pub fn authority(
         &mut self,
         roster: Roster,
@@ -180,26 +205,9 @@ impl PreparedRace {
         if limits.first_finish_steps == Some(0) {
             return Err("Invalid first_finish_steps".into());
         }
-        if let Ok(l) = self.0.legacy_mut() {
-            l.preparation
-                .as_mut()
-                .ok_or("Missing preparation")?
-                .authority
-                .get_or_insert_default();
-        }
+        self.request_digests()?;
         let world = self.world_with_peers(roster.clone(), policy, None, peers)?;
-        let ([collision, checkpoints, vehicle], dynamic) = if let Some(c) = self.0.content() {
-            let id = c.identity;
-            ([id.collision, id.checkpoints, id.vehicle], false)
-        } else {
-            self.0
-                .legacy()?
-                .preparation
-                .as_ref()
-                .and_then(|p| p.authority.as_ref()?.get())
-                .copied()
-                .ok_or("Missing course digests")?
-        };
+        let ([collision, checkpoints, vehicle], dynamic) = self.digests()?;
         let manifest = Manifest {
             roster,
             rules: world.header.rules.clone(),

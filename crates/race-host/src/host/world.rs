@@ -592,6 +592,7 @@ struct ItemRival {
 }
 
 pub struct WorldScene {
+    split: Option<(frame::SplitScreen, crate::desktop::hud::Hud)>,
     #[cfg(test)]
     pub(crate) offscreen: bool,
     item_rivals: Vec<ItemRival>,
@@ -1075,6 +1076,9 @@ impl WorldScene {
     ) -> Result<(), String> {
         renderer.map_command(self.view, 0, 0., 0.).map_err(msg)?;
         self.insets.dispose(renderer);
+        if let Some((split, _)) = &mut self.split {
+            split.reset();
+        }
         self.reticle.reset();
         self.item_screens.reset();
         self.projection = None;
@@ -1115,6 +1119,9 @@ impl WorldScene {
         renderer: &mut BevyRenderer,
         position: [f64; 2],
     ) -> Result<Option<openkart_race_hud::presentation::PauseIntent>, String> {
+        if let Some((_, hud)) = &self.split {
+            return Ok(hud.hit(self.size, position));
+        }
         self.hud.pause_hit(renderer, position)
     }
 
@@ -1124,6 +1131,10 @@ impl WorldScene {
         pressed: Option<openkart_race_hud::presentation::PauseIntent>,
         focus: Option<openkart_race_hud::presentation::PauseIntent>,
     ) {
+        if let Some((_, hud)) = &mut self.split {
+            hud.focus = pressed.or(hover).or(focus);
+            return;
+        }
         self.hud.set_pause_interaction(hover, pressed, focus);
     }
 
@@ -1132,6 +1143,13 @@ impl WorldScene {
         current: Option<openkart_race_hud::presentation::PauseIntent>,
         direction: i8,
     ) -> Option<openkart_race_hud::presentation::PauseIntent> {
+        if self.split.is_some() {
+            return openkart_race_hud::presentation::next_pause_focus(
+                &crate::desktop::hud::MENU,
+                current,
+                direction,
+            );
+        }
         self.hud.next_pause_focus(current, direction)
     }
 
@@ -2067,7 +2085,24 @@ impl WorldScene {
                 pet.add_peer(ground).map_err(msg)?;
             }
         }
+        let split = if live_count == 1 && !shared && story.is_none() {
+            let mut hud =
+                crate::desktop::hud::Hud::from_lines(boot.grid_lines.clone()).map_err(msg)?;
+            let result = hud.upload(renderer, None, &mut || Ok(())).and_then(|()| {
+                frame::SplitScreen::new(renderer, boot.session, size, &mut || Ok(()))
+            });
+            match result {
+                Ok(split) => Some((split, hud)),
+                Err(e) => {
+                    hud.dispose(renderer);
+                    return Err(msg(e));
+                }
+            }
+        } else {
+            None
+        };
         Ok(Self {
+            split,
             #[cfg(test)]
             offscreen: false,
             session: boot.session,
@@ -2202,7 +2237,10 @@ impl WorldScene {
         metrics: ViewportMetrics,
         (new_record, best_ms): (bool, Option<u32>),
     ) -> Result<Option<openkart_race_hud::finish::FinishFrame>, RuntimeError> {
-        let white_image = self.hud.frame_white_image();
+        let white_image = self
+            .hud
+            .frame_white_image()
+            .filter(|_| self.split.is_none());
         let surface = frame::RaceSurface {
             session: self.session,
             race: self.race,
@@ -2220,13 +2258,13 @@ impl WorldScene {
             renderer,
             obs,
             FrameCapabilities {
-                boost_blur: self.has_blur,
+                boost_blur: self.has_blur && self.split.is_none(),
                 race_hud: white_image.is_some(),
                 action_windows: white_image.is_some(),
-                packed_pause_menu: self.hud.has_pause_menu(),
+                packed_pause_menu: self.split.is_none() && self.hud.has_pause_menu(),
                 warp_bars: white_image.is_some(),
                 finish_bars: white_image.is_some(),
-                native_ui: white_image.is_some(),
+                native_ui: self.split.is_some() || white_image.is_some(),
                 ..Default::default()
             },
             (new_record, best_ms),
@@ -2307,6 +2345,17 @@ impl WorldScene {
         for (index, frame) in peers.iter().enumerate() {
             let hidden = self.item_rivals.get(index).is_some_and(|r| r.hidden);
             progress.driver(frame, hidden);
+        }
+        if let (Some((split, hud)), [_, peer]) = (&mut self.split, drivers) {
+            use crate::desktop::hud::Standing;
+            let standing = self
+                .receipt
+                .map_or(Standing::Pending, |r| Standing::Local(r[..2].to_vec()));
+            split.draw_pair(
+                renderer, &surface, &frame, obs, peer, time_ms, 4096., hud, total_laps, &standing,
+                drivers,
+            )?;
+            return Ok(frame.hud.finish);
         }
         progress.receipt = self.receipt;
         let aim = surface
@@ -2496,6 +2545,10 @@ impl WorldScene {
     }
 
     pub(crate) fn dispose(&mut self, renderer: &mut BevyRenderer) {
+        if let Some((split, mut hud)) = self.split.take() {
+            split.dispose(renderer);
+            hud.dispose(renderer);
+        }
         for ghost in self.ghost.drain(..) {
             renderer.ghost_route_owner_remove(ghost.route_owner);
             renderer.ghost_owner_remove(ghost.owner);

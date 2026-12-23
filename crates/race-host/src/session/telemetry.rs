@@ -47,12 +47,7 @@ impl Settlement {
     pub(crate) fn new(race: &Race, f: &FrameObservation, scripted: bool) -> Self {
         Self {
             recording: None,
-            race_metadata: race
-                .legacy()
-                .ok()
-                .and_then(|l| l.competition.record_metadata())
-                .cloned()
-                .map(Box::new),
+            race_metadata: race.competition.record_metadata().cloned().map(Box::new),
             eligibility: race.eligible_by_rules,
             save_attempted: false,
             record_saved: false,

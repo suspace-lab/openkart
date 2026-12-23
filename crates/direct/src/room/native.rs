@@ -119,9 +119,33 @@ impl NativeClient {
         pin: &str,
         rules: Rules,
     ) -> Result<Self, String> {
-        let connection = Connection::load(addr, track, Source::legacy(data), file, pin, rules)
-            .map_err(|e| e.to_string())?;
+        Self::with_source(addr, track, Source::legacy(data), file, pin, rules)
+    }
+    pub fn with_source(
+        addr: &str,
+        track: &str,
+        source: Source,
+        file: &Path,
+        pin: &str,
+        rules: Rules,
+    ) -> Result<Self, String> {
+        let connection =
+            Connection::load(addr, track, source, file, pin, rules).map_err(|e| e.to_string())?;
         Ok(Self::from_connection(connection))
+    }
+
+    /// Freeze the focus seat before the worker opens its local data.
+    pub fn bind_display(&mut self, race: &openkart_race_host::Race) -> Result<(), String> {
+        let connection = self.connection.as_mut().ok_or("Already connected")?;
+        if let Source::Content { presentation, .. } = &mut connection.source {
+            let (_, id) = race.content_identity().ok_or("missing content identity")?;
+            *presentation = Some((
+                usize::from(connection.invite.seat.saturating_sub(1)),
+                id.resources,
+                id.room_rules,
+            ));
+        }
+        Ok(())
     }
 
     /// Use the qualified selectors resolved by the desktop. Only gameplay
@@ -134,16 +158,15 @@ impl NativeClient {
         pin: &str,
     ) -> Result<Self, String> {
         let ([track, kart, character], _) = race.check_content()?;
-        let (_, id) = race.content_identity().ok_or("missing content identity")?;
         let source = Source::Content {
             root: root.into(),
             kart: kart.clone(),
             character: character.clone(),
-            presentation: Some((id.resources, id.room_rules)),
+            presentation: None,
         };
-        let connection = Connection::load(addr, track, source, file, pin, Rules::default())
-            .map_err(|e| e.to_string())?;
-        Ok(Self::from_connection(connection))
+        let mut client = Self::with_source(addr, track, source, file, pin, Rules::default())?;
+        client.bind_display(race)?;
+        Ok(client)
     }
 
     fn from_connection(connection: Connection) -> Self {

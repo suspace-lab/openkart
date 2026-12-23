@@ -39,6 +39,7 @@ use winit::{
 
 mod channels;
 mod content;
+pub(crate) mod hud;
 use content::Scene;
 mod sound;
 use sound::Sound;
@@ -57,6 +58,39 @@ use pacing::FramePacing;
 const MAX_BACKBUFFER_DIM: u32 = 4096;
 
 impl Race {
+    fn take_desktop_assets(&mut self) -> Result<Option<crate::VisualAssets>, String> {
+        match &mut self.source {
+            crate::RaceSource::Legacy(l) => l
+                .visuals
+                .take()
+                .map(Some)
+                .ok_or_else(|| "Missing desktop race assets".into()),
+            crate::RaceSource::Content(c) => {
+                c.scene
+                    .as_ref()
+                    .ok_or("Missing rigid scene snapshot")?
+                    .check_generation(&c.inputs)
+                    .map_err(|e| e.to_string())?;
+                Ok(None)
+            }
+        }
+    }
+    fn scene_client(&mut self) -> Result<Option<Client<'static>>, String> {
+        match &mut self.source {
+            crate::RaceSource::Legacy(l) => l.pack.take_client().map(Some),
+            crate::RaceSource::Content(_) => Ok(None),
+        }
+    }
+
+    pub(super) fn desktop_slots(&self) -> Result<Vec<(u8, [f64; 3])>, String> {
+        Ok(self
+            .available_slots(self.other_drivers() + 1)?
+            .into_iter()
+            .skip(1)
+            .map(|slot| (slot, [0.; 3]))
+            .collect())
+    }
+
     pub(super) fn attach_desktop_drivers(
         &self,
         engine: &mut impl crate::host::RaceEngine,
@@ -85,9 +119,8 @@ impl Race {
     }
 
     pub(super) fn desktop_recorder(&self, screenshot: bool) -> Option<BestRecorder> {
-        let legacy = self.legacy().ok()?;
         ((self.recording_allowed || self.export_path.is_some()) && !screenshot).then(|| {
-            BestRecorder::new(legacy.competition.clone(), &self.ids[0])
+            BestRecorder::new(self.competition.clone(), &self.ids[0])
                 .with_start_slot(self.start_slot())
         })
     }
@@ -176,6 +209,15 @@ fn run_app(mut app: Desktop) -> Result<Summary, String> {
         Some(_) => Ok(app.build_summary(Outcome::Quit)),
         None => Err("Race loading did not complete".into()),
     }
+}
+
+/// A staged asset adapter cannot publish a partially mounted race.
+struct MountedRace {
+    session: NativeSession<BevyRenderer>,
+    world: Scene,
+    audio: Option<Sound>,
+    client: Option<Client<'static>>,
+    clock: SimulationClock,
 }
 
 struct Desktop {
@@ -334,16 +376,11 @@ impl Desktop {
         screenshot: Option<PathBuf>,
         loading_events: Option<mpsc::Receiver<LoadingMessage>>,
     ) -> Result<Self, String> {
-        let assets = match race.as_mut() {
-            Some(race) if race.content().is_some() => None,
-            Some(race) => Some(
-                race.legacy_mut()?
-                    .visuals
-                    .take()
-                    .ok_or("Missing desktop race assets")?,
-            ),
-            None => None,
-        };
+        let assets = race
+            .as_mut()
+            .map(Race::take_desktop_assets)
+            .transpose()?
+            .flatten();
         let display = NormalRaceDisplay::new(false);
         let display = if screenshot.is_some() {
             display
@@ -489,22 +526,18 @@ impl Desktop {
                         }
                     }
                     self.loading_events = None;
-                    if race.content().is_some_and(|c| c.scene.is_some()) {
-                        self.race = Some(race);
-                        continue;
-                    }
-                    match race.legacy_mut().ok().and_then(|l| l.visuals.take()) {
-                        Some(assets) => {
-                            self.assets = Some(assets);
+                    match race.take_desktop_assets() {
+                        Ok(assets) => {
+                            self.assets = assets;
                             self.race = Some(race);
                             self.set_loading_status(crate::loading_text::get("preparing_scene"));
                         }
-                        None => self.display_failure(
+                        Err(error) => self.display_failure(
                             RaceDisplayEvent::ResourceFailed {
                                 attempt: 1,
                                 retryable: false,
                             },
-                            "Missing desktop race assets".into(),
+                            error,
                         ),
                     }
                 }
@@ -721,13 +754,12 @@ impl Desktop {
 
     fn open_candidate(&mut self, attempt: u32) {
         let window = self.window.clone();
-        let content = self.race.as_ref().is_some_and(|r| r.content().is_some());
-        if content && self.session.is_some() {
+        if matches!(self.world, Some(Scene::Content(_))) && self.session.is_some() {
             let result = self.refresh_content_scene();
             self.candidate_result(attempt, result);
             return;
         }
-        if !content && self.entry_renderer.is_none() {
+        if self.entry_renderer.is_none() {
             self.set_loading_status(crate::loading_text::get("preparing_graphics"));
         }
         let result = if let Some(renderer) = self.entry_renderer.take() {
@@ -757,11 +789,6 @@ impl Desktop {
                 return;
             }
         };
-        if content {
-            let result = self.load_content_candidate(renderer);
-            self.candidate_result(attempt, result);
-            return;
-        }
         self.entry_renderer = Some(renderer);
         self.paint_display_notice();
 
@@ -772,7 +799,7 @@ impl Desktop {
         let renderer = self.entry_renderer.take().unwrap();
 
         let race = self.race.as_mut().expect("race is loaded");
-        let client = match race.legacy_mut().and_then(|l| l.pack.take_client()) {
+        let client = match race.scene_client() {
             Ok(client) => client,
             Err(error) => {
                 self.entry_renderer = Some(renderer);
@@ -786,7 +813,7 @@ impl Desktop {
                 return;
             }
         };
-        let result = self.load_candidate(renderer, client);
+        let result = self.mount_candidate(renderer, client);
         self.candidate_result(attempt, result);
     }
 
@@ -817,7 +844,6 @@ impl Desktop {
         (
             crate::host::bootstrap::BootstrappedRace,
             WorldScene,
-            Option<BestRecorder>,
             Option<AudioBank>,
         ),
         String,
@@ -851,24 +877,15 @@ impl Desktop {
         #[cfg(feature = "perf-timing")]
         let _timing = crate::perf_timing::Span::start("bootstrap");
         let primary_slot = race.feed.as_ref().and_then(|s| s.slot).unwrap_or(0);
-        let slots: Vec<u8> = match &race.ghost_playback {
-            Some(playback) => playback
-                .vacant_start_slots()
-                .skip(1)
-                .take(race.other_drivers())
-                .collect(),
-            None => (1..=race.other_drivers() as u8).collect(),
-        };
-        if slots.len() != race.other_drivers() {
-            return Err("No free grid position".into());
-        }
-        let mut extra: Vec<_> = slots.into_iter().map(|slot| (slot, [0.; 3])).collect();
+        let mut extra = race.desktop_slots()?;
         let boot = race.bootstrap(
             renderer,
             client,
             &visuals,
             start_slot,
-            false,
+            // A shared field starts both chase views on the grid. A local
+            // intro must never delay an authoritative snapshot either.
+            race.other_drivers() > 0,
             Some(&track_textures),
             &mut extra,
         )?;
@@ -882,7 +899,6 @@ impl Desktop {
         #[cfg(feature = "perf-timing")]
         drop(_timing);
         let ghost_playback = race.ghost_playback.clone();
-        let ghost_recorder = race.desktop_recorder(self.screenshot.is_some());
         let encoded = (!diagnostics).then(|| {
             EncodedBank::read(
                 client,
@@ -943,25 +959,55 @@ impl Desktop {
         if self.race.as_ref().expect("race is loaded").refresh_best {
             self.assets = Some(visuals);
         }
-        Ok((boot, world, ghost_recorder, bank))
+        Ok((boot, world, bank))
     }
 
-    fn load_candidate(
+    fn mount_candidate(
+        &mut self,
+        g: BevyRenderer,
+        client: Option<Client<'static>>,
+    ) -> Result<(), String> {
+        let mut mounted = match client {
+            Some(c) => self.stage_animated(g, c)?,
+            None => self.stage_rigid(g)?,
+        };
+        let race = self.race.as_ref().expect("loaded race");
+        let recorder = race.desktop_recorder(self.screenshot.is_some());
+        mounted.session.local_drivers = race
+            .local_drivers
+            .iter()
+            .cloned()
+            .map(DesktopInput::new)
+            .collect();
+        // A failed output delivery may retry once, without replaying input.
+        mounted.session.retry_output_once = true;
+        if let Some(audio) = &mut mounted.audio {
+            audio.set_config(self.audio_config.clone());
+        }
+        self.release_candidate();
+        self.entry_renderer = None;
+        self.world = Some(mounted.world);
+        self.client = mounted.client;
+        self.session = Some(mounted.session);
+        self.audio = mounted.audio;
+        self.finish_mount(recorder, mounted.clock);
+        Ok(())
+    }
+    fn stage_animated(
         &mut self,
         mut renderer: BevyRenderer,
         mut client: Client<'static>,
-    ) -> Result<(), String> {
+    ) -> Result<MountedRace, String> {
         #[cfg(feature = "perf-timing")]
         let _timing = crate::perf_timing::Span::start("load_candidate");
-        let (boot, mut world, ghost_recorder, bank) =
-            match self.build_candidate(&mut renderer, &mut client) {
-                Ok(candidate) => candidate,
-                Err(error) => {
-                    let _ = renderer.simulation_cancel_entry();
-                    self.entry_renderer = Some(renderer);
-                    return Err(error);
-                }
-            };
+        let (boot, mut world, bank) = match self.build_candidate(&mut renderer, &mut client) {
+            Ok(candidate) => candidate,
+            Err(error) => {
+                let _ = renderer.simulation_cancel_entry();
+                self.entry_renderer = Some(renderer);
+                return Err(error);
+            }
+        };
         let laps = self.race.as_ref().expect("race is loaded").laps;
         let track_id = self.race.as_ref().expect("race is loaded").ids[0].clone();
         let mut session = NativeSession::new(
@@ -975,15 +1021,6 @@ impl Desktop {
             false,
             boot.road_sounds,
         );
-        session.local_drivers = self
-            .race
-            .as_ref()
-            .unwrap()
-            .local_drivers
-            .iter()
-            .cloned()
-            .map(DesktopInput::new)
-            .collect();
         session.item_parameters = boot.item_parameters;
         session.scenario_config = boot.scenario_config;
         session.retain_audio_cues();
@@ -1060,20 +1097,28 @@ impl Desktop {
             },
             &mut session.engine,
         );
-        self.audio = Some(Sound::Bank(Box::new(audio)));
-
-        self.pacing = FramePacing::new(Instant::now());
-        self.clock = SimulationClock::with_max_frame_advance(boot.max_frame_advance_ms);
-        self.ticks = 0;
-        self.session = Some(session);
-        self.world = Some(Scene::Legacy(Box::new(world)));
         client.release_archives();
-        self.client = Some(client);
+        Ok(MountedRace {
+            audio: Some(Sound::Bank(Box::new(audio))),
+            session,
+            world: Scene::Legacy(Box::new(world)),
+            client: Some(client),
+            clock: SimulationClock::with_max_frame_advance(boot.max_frame_advance_ms),
+        })
+    }
+
+    fn finish_mount(&mut self, ghost_recorder: Option<BestRecorder>, clock: SimulationClock) {
+        self.pacing = FramePacing::new(Instant::now());
+        self.clock = clock;
+        self.ticks = 0;
+        self.personal_settled = false;
+        self.settlement_complete = false;
+        self.input.clear();
+        self.audio_reset_pending = false;
         self.ghost_recorder = ghost_recorder;
         if let Some(observer) = &mut self.observer {
             observer.ready(self.race.as_ref().expect("loaded"), self.preview.is_some());
         }
-        Ok(())
     }
 
     fn build_summary(&self, outcome: Outcome) -> Summary {
@@ -1231,10 +1276,10 @@ impl Desktop {
             .ok_or("Missing race")?
             .refresh_best_for_retry()
         {
-            let client = self.client.take().ok_or("Missing race client")?;
+            let client = self.client.take();
             self.release_candidate();
             let renderer = self.entry_renderer.take().ok_or("Missing race renderer")?;
-            self.load_candidate(renderer, client)?;
+            self.mount_candidate(renderer, client)?;
         }
         let session = self.session.as_mut().ok_or("Missing race session")?;
         if let Some(recorder) = &mut self.ghost_recorder {
@@ -2311,7 +2356,8 @@ impl ApplicationHandler for Desktop {
                 Ok(None) => {}
             }
         }
-        if self.screenshot.is_some() {
+        // No candidate exists to retry after the asset loader has failed.
+        if self.screenshot.is_some() || (self.race.is_none() && self.loading_events.is_none()) {
             if let Some(error) = self.failure.take() {
                 self.stop(event_loop, Err(error));
                 return;

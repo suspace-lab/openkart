@@ -45,14 +45,26 @@ pub struct WorldSession {
     failed: bool,
 }
 
+impl crate::Race {
+    fn item_source(&self, session: &crate::HeadlessSession) -> Option<items::Source> {
+        let pack = &self.legacy().ok()?.pack;
+        Some(items::Source {
+            rider: self.loadout.rider,
+            path: pack.directory.clone()?,
+            region: pack.region,
+            track: self.ids[0].clone(),
+            kart: self.loadout.kart_item_id,
+            parameters: session.item_parameters,
+            start: session.item_start,
+        })
+    }
+}
+
 impl PreparedRace {
     fn start_roster(
         &mut self,
         roster: &Roster,
     ) -> Result<(crate::HeadlessSession, Vec<(u8, [f64; 3])>), String> {
-        if self.0.content().is_some() && roster.teams().is_some() {
-            return Err("unsupported_feature: content teams".into());
-        }
         let entries = roster.entries();
         let mut extra: Vec<_> = entries[1..]
             .iter()
@@ -97,7 +109,16 @@ impl PreparedRace {
             return Err("Shared grid requires ordinary time attack".into());
         }
         let entries = roster.entries();
-        let (session, extra) = self.start_roster(&roster)?;
+        // Keep the course once. Defer clearance checks on authored slots until
+        // the actual footprints have been resolved in start order.
+        let mut peers = peers.peekable();
+        let mixed_slots = self.0.content().is_some() && peers.peek().is_some();
+        let (session, extra) = if mixed_slots {
+            (self.session_for_grid(entries[0].slot, &mut [])?, Vec::new())
+        } else {
+            self.start_roster(&roster)?
+        };
+        let mut footprints = Vec::new();
         let scene = (session.step_track_scene && session.track_scene_nodes > 0).then(|| {
             (
                 session.track_scene,
@@ -127,31 +148,13 @@ impl PreparedRace {
             {
                 return Err("Incompatible grid vehicle".into());
             }
-            peer.0
-                .legacy_mut()?
-                .preparation
-                .as_mut()
-                .ok_or("Missing peer preparation")?
-                .authority
-                .get_or_insert_default();
-            let other = peer.session_for_grid(entries[0].slot, &mut [])?;
-            let legacy = peer.0.legacy()?;
-            let digests = |race: &crate::Race| {
-                race.legacy()
-                    .ok()?
-                    .preparation
-                    .as_ref()?
-                    .authority
-                    .as_ref()?
-                    .get()
-                    .copied()
-            };
-            let ([collision, route, vehicle], dynamic) =
-                digests(&peer.0).ok_or("Missing peer digests")?;
-            let ([host_collision, host_route, _], host_dynamic) =
-                digests(&self.0).ok_or("Missing host digests")?;
+            peer.request_digests()?;
+            let other = peer.session_for_grid(entries[vehicles.len() + 1].slot, &mut [])?;
+            let ([collision, route, vehicle], dynamic) = peer.digests()?;
+            let ([host_collision, host_route, _], host_dynamic) = self.digests()?;
             if (collision, route, dynamic) != (host_collision, host_route, host_dynamic)
-                || legacy.pack.region != self.0.legacy()?.pack.region
+                || peer.0.legacy().ok().map(|l| l.pack.region)
+                    != self.0.legacy().ok().map(|l| l.pack.region)
             {
                 return Err("Mismatched peer course".into());
             }
@@ -162,15 +165,12 @@ impl PreparedRace {
                 era: rules.era,
                 vehicle,
             });
-            peer_sources.push(items::Source {
-                rider: peer.0.loadout.rider,
-                path: legacy.pack.directory.clone().ok_or("Missing peer pack")?,
-                region: legacy.pack.region,
-                track: peer.0.ids[0].clone(),
-                kart: peer.0.loadout.kart_item_id,
-                parameters: other.item_parameters,
-                start: other.item_start,
-            });
+            if let Some(source) = peer.0.item_source(&other) {
+                peer_sources.push(source);
+            }
+            if let crate::RaceSource::Content(row) = peer.0.source {
+                footprints.push(row.inputs.vehicle);
+            }
             vehicles.push(
                 other
                     .engine
@@ -178,8 +178,26 @@ impl PreparedRace {
                     .map_err(|e| e.to_string())?,
             );
         }
-        let positions: Vec<_> = extra.into_iter().map(|(_, p)| p).collect();
+        if !vehicles.is_empty() && vehicles.len() + 1 != entries.len() {
+            return Err("Incomplete grid vehicles".into());
+        }
         let slots: Vec<_> = entries.iter().map(|e| e.slot).collect();
+        let positions = if let Some(course) = self.0.content().filter(|_| mixed_slots) {
+            let rows = std::iter::once(&course.inputs.vehicle)
+                .chain(&footprints)
+                .collect::<Vec<_>>();
+            course
+                .inputs
+                .course
+                .grid_for(&slots, &rows)
+                .map_err(|e| e.to_string())?
+                .into_iter()
+                .skip(1)
+                .collect::<Vec<_>>()
+        } else {
+            extra.into_iter().map(|(_, p)| p).collect()
+        };
+        let item_source = self.0.item_source(&session);
         let grid = session
             .engine
             .into_vehicle_grid(
@@ -195,17 +213,7 @@ impl PreparedRace {
             peer_sources,
             items: None,
             item_field: None,
-            item_source: self.0.legacy().ok().and_then(|l| {
-                Some(items::Source {
-                    rider: self.0.loadout.rider,
-                    path: l.pack.directory.clone()?,
-                    region: l.pack.region,
-                    track: self.0.ids[0].clone(),
-                    kart: self.0.loadout.kart_item_id,
-                    parameters: session.item_parameters,
-                    start: session.item_start,
-                })
-            }),
+            item_source,
             grid,
             inputs: InputQueue::new(roster, policy),
             header,

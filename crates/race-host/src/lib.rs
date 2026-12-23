@@ -273,20 +273,7 @@ impl PreparedRace {
         slot: u8,
         extra: &mut [(u8, [f64; 3])],
     ) -> Result<HeadlessSession, String> {
-        let race = &mut self.0;
-        if let Some(c) = race.content() {
-            return c.start(slot, extra);
-        }
-        let legacy = race.legacy_mut()?;
-        if legacy.visuals.is_none() {
-            return Err("Missing race assets".into());
-        }
-        let mut client = legacy.pack.take_client()?;
-        // Reborrow after taking the client, keeping the prepared assets pinned.
-        let visuals = race.legacy()?.visuals.as_ref().expect("checked above");
-        let session = race.bootstrap_headless(slot, visuals, &mut client, extra);
-        race.legacy_mut()?.pack.prepared = Some(client);
-        session
+        self.0.headless_grid(slot, extra, true)
     }
 
     pub fn into_headless_session(mut self) -> Result<HeadlessSession, String> {
@@ -300,7 +287,6 @@ struct LegacyRace {
     pack: RacePack,
     visuals: Option<VisualAssets>,
     preparation: Option<Box<host::bootstrap::TrainingPreparation>>,
-    competition: host::ghost::CompetitionIdentity,
 }
 
 enum RaceSource {
@@ -320,6 +306,8 @@ pub struct Race {
     origin: session::Origin,
     share_command: Option<String>,
     source: RaceSource,
+    competition: host::ghost::CompetitionIdentity,
+    records_enabled: bool,
     ids: [String; 3],
     laps: u32,
     speed: SpeedGrade,
@@ -344,6 +332,23 @@ pub struct Race {
     loadout: ItemLoadout,
 }
 
+struct RaceBuild {
+    source: RaceSource,
+    ids: [String; 3],
+    options: RaceOptions,
+    layout: String,
+    records: Records,
+    record_metadata: host::ghost::RecordMetadata,
+    training: bool,
+    external_route: bool,
+    p872_stock: Option<serde_json::Map<String, serde_json::Value>>,
+    p872_baseline: bool,
+    equipment: Option<host::race_equipment::ResolvedRaceEquipment>,
+    cosmetics: host::cosmetics::RaceCosmetics,
+    loadout: ItemLoadout,
+}
+
+#[derive(Default)]
 struct ItemLoadout {
     rider: story::items::Rider,
     kart_item_id: Option<u16>,
@@ -533,10 +538,9 @@ impl Race {
         {
             return Err("Expected an available ordinary time-trial slot".into());
         }
-        // Validate the complete prospective grid before changing eligibility or
-        // opening the window. Static races have contiguous seats and no ghosts.
+        // Reserve the recorded starting positions before validating live cars.
         if let Some(c) = self.content() {
-            let slots = (0..=(self.local_drivers.len() + 1) as u8).collect::<Vec<_>>();
+            let slots = self.available_slots(self.local_drivers.len() + 2)?;
             c.inputs
                 .course
                 .grid(&c.inputs.vehicle, &slots)
@@ -550,7 +554,14 @@ impl Race {
     }
 
     pub fn attach_story(&mut self, mut mission: story::Mission) -> Result<(), String> {
-        self.legacy()?;
+        let actors = self
+            .legacy()
+            .ok()
+            .and_then(|l| l.visuals.as_ref())
+            .ok_or("Missing scenario track graph")?
+            .track
+            .graph
+            .clone();
         #[cfg(feature = "desktop")]
         if self.feed.is_some() || !self.local_drivers.is_empty() {
             return Err("Story mission requires its own roster".into());
@@ -573,23 +584,12 @@ impl Race {
                 return Err("story kart mismatch".into());
             }
         }
-        mission.prepare(
-            &self
-                .legacy()?
-                .visuals
-                .as_ref()
-                .ok_or("no track")?
-                .track
-                .graph,
-        )?;
+        mission.prepare(&actors)?;
         self.story = Some(mission);
         Ok(())
     }
 
     pub fn record_to(&mut self, path: Option<PathBuf>) {
-        if self.content().is_some() {
-            return;
-        }
         self.export_status = path.as_ref().map(|_| "unfinished");
         self.export_path = path;
     }
@@ -638,9 +638,7 @@ impl Race {
     }
 
     pub fn set_rider_color_id(&mut self, color_id: u32) {
-        if let Ok(l) = self.legacy_mut() {
-            l.competition.set_character_color_id(color_id);
-        }
+        self.competition.set_character_color_id(color_id);
     }
     pub fn load(
         directory: &Path,
@@ -781,19 +779,6 @@ impl Race {
         let explicit_build = equipment
             .as_ref()
             .is_some_and(RaceEquipmentSelection::uses_explicit_build);
-        let explicit_playback = match &options.ghost {
-            GhostMode::Path(path) => Some(host::ghost::GhostPlayback::from_file(path)?),
-            _ => None,
-        };
-        if let (GhostMode::Path(path), Some(playback)) = (&options.ghost, &explicit_playback) {
-            if playback.best_time_ms() <= 0 {
-                return Err(format!(
-                    "{}: challenge KSV must contain a positive bestTimeMs",
-                    path.display()
-                ));
-            }
-        }
-        let laps = options.laps;
         // The optional exact track model stem preserves the ordinary course default.
         let (track_id, variant) = track
             .split_once(':')
@@ -1006,24 +991,6 @@ impl Race {
                 .unwrap_or_default(),
             ..Default::default()
         };
-        let (can_read, can_write, root) = match &pack.records {
-            Records::Disabled => (false, false, None),
-            Records::ReadOnly(root) => (true, false, root.clone()),
-            Records::ReadWrite(root) => (true, true, root.clone()),
-        };
-        let competition = host::ghost::CompetitionIdentity::new(
-            &layout,
-            track,
-            options.speed,
-            options.laps,
-            options.mode,
-        )
-        .with_root(root)
-        .with_driving_rules(options.era)
-        .with_record_metadata(record_metadata);
-        if let (GhostMode::Path(path), Some(playback)) = (&options.ghost, &explicit_playback) {
-            competition.admit(path, playback, false)?;
-        }
         progress(&crate::loading_text::get("reading_track").replace("{track_id}", track_id));
         let track_read = client.read_track(track)?;
         progress(&crate::loading_text::get("parsing_track").replace("{track_id}", track_id));
@@ -1062,12 +1029,114 @@ impl Race {
             .map_err(|err| format!("{character_path}: {err}"))?;
         #[cfg(feature = "perf-timing")]
         drop(_timing);
+        let external_route = !training && !discovery::is_catalog_track(&mut client, track_id);
+        if reuse {
+            pack.prepared = Some(client);
+        }
+        Self::assemble(RaceBuild {
+            records: pack.records.clone(),
+            layout,
+            record_metadata,
+            training,
+            external_route,
+            p872_baseline,
+            p872_stock,
+            options,
+            source: RaceSource::Legacy(Box::new(LegacyRace {
+                pack,
+
+                preparation: training.then(Default::default),
+                visuals: Some(VisualAssets {
+                    track: VisualAsset::new(
+                        track_asset,
+                        track_read.path,
+                        &track_read.bytes,
+                        track_read.absence_authoritative,
+                    ),
+                    kart: VisualAsset::new(kart_asset, kart_path, &kart_bytes, false),
+                    character: VisualAsset::new(
+                        character_asset,
+                        character_path,
+                        &character_bytes,
+                        false,
+                    ),
+                    kart_paint: selected_paint.or_else(|| paints.paint(AssetKind::Kart, kart_id)),
+                    character_paint: selected_paint
+                        .or_else(|| paints.paint(AssetKind::Character, character)),
+                    plate_path: cosmetics.plate_path.clone(),
+                    decal_path: cosmetics.decal_path.clone(),
+                    character_root,
+                    rider_costume,
+                    decorations,
+                }),
+            })),
+            ids: [track, kart, character].map(str::to_owned),
+            equipment,
+            cosmetics,
+            loadout: ItemLoadout {
+                rider,
+                kart_item_id,
+                goggle: selection.goggle_id,
+                head_band: selection.head_band_id,
+                balloon: selection.balloon_id,
+            },
+        })
+    }
+
+    fn assemble(build: RaceBuild) -> Result<Self, String> {
+        let RaceBuild {
+            source,
+            ids,
+            options,
+            layout,
+            records,
+            record_metadata,
+            training,
+            external_route,
+            p872_stock,
+            p872_baseline,
+            equipment,
+            cosmetics,
+            loadout,
+        } = build;
+        let track = ids[0].as_str();
+        let laps = options.laps;
+        let explicit_playback = match &options.ghost {
+            GhostMode::Path(path) => Some(host::ghost::GhostPlayback::from_file(path)?),
+            _ => None,
+        };
+        if let (GhostMode::Path(path), Some(playback)) = (&options.ghost, &explicit_playback) {
+            if playback.best_time_ms() <= 0 {
+                return Err(format!(
+                    "{}: challenge KSV must contain a positive bestTimeMs",
+                    path.display()
+                ));
+            }
+        }
+        let (can_read, can_write, root) = match &records {
+            Records::Disabled => (false, false, None),
+            Records::ReadOnly(root) => (true, false, root.clone()),
+            Records::ReadWrite(root) => (true, true, root.clone()),
+        };
+        let competition = host::ghost::CompetitionIdentity::new(
+            &layout,
+            track,
+            options.speed,
+            options.laps,
+            options.mode,
+        )
+        .with_root(root)
+        .with_driving_rules(options.era)
+        .with_record_metadata(record_metadata);
+        if let (GhostMode::Path(path), Some(playback)) = (&options.ghost, &explicit_playback) {
+            competition.admit(path, playback, false)?;
+        }
         let path_target_ms = explicit_playback
             .as_ref()
             .map(|playback| playback.best_time_ms())
             .filter(|time| *time > 0 && *time <= i64::from(u32::MAX));
         let path_challenge = matches!(&options.ghost, GhostMode::Path(_));
-        let external_route = !training && !discovery::is_catalog_track(&mut client, track_id);
+
         let eligible_by_rules = !training && !p872_baseline && !path_challenge && !external_route;
         let recording_allowed = eligible_by_rules && can_write;
         let mut record_notice = external_route
@@ -1144,41 +1213,13 @@ impl Race {
                 .then(|| path_target_ms.map(|time| time as u32))
                 .flatten()
         });
-        if reuse {
-            pack.prepared = Some(client);
-        }
         Ok(Self {
             origin: Default::default(),
             share_command: None,
-            source: RaceSource::Legacy(Box::new(LegacyRace {
-                pack,
-                competition,
-                preparation: training.then(Default::default),
-                visuals: Some(VisualAssets {
-                    track: VisualAsset::new(
-                        track_asset,
-                        track_read.path,
-                        &track_read.bytes,
-                        track_read.absence_authoritative,
-                    ),
-                    kart: VisualAsset::new(kart_asset, kart_path, &kart_bytes, false),
-                    character: VisualAsset::new(
-                        character_asset,
-                        character_path,
-                        &character_bytes,
-                        false,
-                    ),
-                    kart_paint: selected_paint.or_else(|| paints.paint(AssetKind::Kart, kart_id)),
-                    character_paint: selected_paint
-                        .or_else(|| paints.paint(AssetKind::Character, character)),
-                    plate_path: cosmetics.plate_path.clone(),
-                    decal_path: cosmetics.decal_path.clone(),
-                    character_root,
-                    rider_costume,
-                    decorations,
-                }),
-            })),
-            ids: [track, kart, character].map(str::to_owned),
+            source,
+            ids,
+            competition,
+            records_enabled: can_read,
             laps,
             speed: options.speed,
             era: options.era,
@@ -1207,13 +1248,7 @@ impl Race {
             ghost_playback,
             equipment,
             cosmetics,
-            loadout: ItemLoadout {
-                rider,
-                kart_item_id,
-                goggle: selection.goggle_id,
-                head_band: selection.head_band_id,
-                balloon: selection.balloon_id,
-            },
+            loadout,
         })
     }
 
@@ -1257,10 +1292,8 @@ impl Race {
         if !self.refresh_best {
             return false;
         }
-        let (status, playback) = Self::best_playback(
-            self.legacy().and_then(|l| l.competition.load_best()),
-            self.recording_allowed,
-        );
+        let (status, playback) =
+            Self::best_playback(self.competition.load_best(), self.recording_allowed);
         self.ghost = status;
         // Compare the decoded KSV, including equipment, grid slot and every stamp.
         // The summary time may already refer to the newly saved run.
@@ -1270,6 +1303,22 @@ impl Race {
         self.ghost_playback = playback;
         self.previous_best_ms = self.current_best_ms.map(f64::from);
         true
+    }
+
+    #[cfg(feature = "desktop")]
+    fn available_slots(&self, count: usize) -> Result<Vec<u8>, String> {
+        let slots = match &self.ghost_playback {
+            Some(g) => g.vacant_start_slots().take(count).collect::<Vec<_>>(),
+            None => (0..count as u8).collect(),
+        };
+        if slots.len() != count {
+            return Err("No free grid position".into());
+        }
+        Ok(slots)
+    }
+
+    pub fn selection(&self) -> (&[String; 3], u32) {
+        (&self.ids, self.laps)
     }
 
     fn start_slot(&self) -> u8 {
@@ -1330,19 +1379,32 @@ impl Race {
         &mut self,
         start_slot: u8,
     ) -> Result<NativeSession<HeadlessRaceHost>, String> {
-        if let Some(c) = self.content() {
-            return c.start(start_slot, &mut []);
+        self.headless_grid(start_slot, &mut [], false)
+    }
+
+    fn headless_grid(
+        &mut self,
+        slot: u8,
+        extra: &mut [(u8, [f64; 3])],
+        reuse: bool,
+    ) -> Result<HeadlessSession, String> {
+        let race = self;
+        if let Some(c) = race.content() {
+            return c.start_on(HeadlessRaceHost::new(), race, slot, extra);
         }
-        let visuals = self
-            .legacy_mut()?
-            .visuals
-            .take()
-            .ok_or("Missing race assets")?;
-        let mut client = self.legacy_mut()?.pack.take_client()?;
-        let session = self.bootstrap_headless(start_slot, &visuals, &mut client, &mut []);
+        let legacy = race.legacy_mut()?;
+        if legacy.visuals.is_none() {
+            return Err("Missing race assets".into());
+        }
+        let mut client = legacy.pack.take_client()?;
+        // Reborrow after taking the client, keeping the prepared assets pinned.
+        let visuals = race.legacy()?.visuals.as_ref().expect("checked above");
+        let session = race.bootstrap_headless(slot, visuals, &mut client, extra);
         if client.story_sweep {
             client.finish_discovery();
-            self.legacy_mut()?.pack.prepared = Some(client);
+        }
+        if reuse || client.story_sweep {
+            race.legacy_mut()?.pack.prepared = Some(client);
         }
         session
     }
@@ -1396,7 +1458,7 @@ impl Race {
                     prepared: None,
                     records: Records::Disabled,
                 },
-                Err("unsupported_feature: content has no story pack".into()),
+                Err("Missing mission catalog and scenario actors".into()),
             );
         }
         let result = self.drive_headless(ticks, None);
@@ -1561,9 +1623,7 @@ impl Race {
             }
             Err(error) => {
                 eprintln!("best record save failed: {error}");
-                if let Ok((record, issues)) =
-                    self.legacy().and_then(|l| l.competition.read_best_record())
-                {
+                if let Ok((record, issues)) = self.competition.read_best_record() {
                     if record.is_some() || issues.is_empty() {
                         self.current_best_ms = record.as_ref().map(|record| record.best_time_ms);
                         self.current_best_metadata = record.map(|record| record.metadata);
@@ -1710,11 +1770,7 @@ impl Race {
             best_ms: self.current_best_ms,
             new_record: self.new_record,
             record_notice: self.record_notice.clone(),
-            race_metadata: self
-                .legacy()
-                .ok()
-                .and_then(|l| l.competition.record_metadata())
-                .cloned(),
+            race_metadata: self.competition.record_metadata().cloned(),
             best_metadata: self.current_best_metadata.clone(),
             position: obs.position,
             velocity: obs.velocity,
@@ -1801,8 +1857,8 @@ mod tests {
                 assert!(selected.recording_allowed);
                 assert_eq!(selected.recording_allowed, reference.recording_allowed);
                 assert_eq!(
-                    selected.legacy().unwrap().competition.record_metadata(),
-                    reference.legacy().unwrap().competition.record_metadata()
+                    selected.competition.record_metadata(),
+                    reference.competition.record_metadata()
                 );
 
                 let mut client = selected.legacy_mut().unwrap().pack.take_client()?;
@@ -1843,11 +1899,86 @@ mod tests {
         Ok(())
     }
 
+    pub(crate) fn drive_lap(
+        session: &mut HeadlessSession,
+        mut recorder: Option<&mut host::ghost::BestRecorder>,
+    ) -> Result<(), String> {
+        use session::{trace_action, Action, Observation, DISTANCES};
+        let mut held = Action::default();
+        for tick in 0..12000 {
+            let points = session
+                .engine
+                .sample_ahead(session.session, DISTANCES)
+                .map_err(|e| e.to_string())?;
+            let obs = Observation::project(&session.last.driving_frame(false, 0), points);
+            let next = trace_action(obs, tick);
+            let mut edges = [InputEdge::default(); 8];
+            let obs = session
+                .advance(f64::from(tick * TICK_MS), next.edges(held, &mut edges))?
+                .clone();
+            held = next;
+            if let Some(recorder) = recorder.as_deref_mut() {
+                recorder.arm_before_start(session, &obs)?;
+            }
+            if obs.finished {
+                break;
+            }
+        }
+        assert!(session.last.finished);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn qualified_race_records_reload_only_with_matching_physics() -> Result<(), String> {
+        let (dir, path) = crate::world_session::content::fixture();
+        let root = dir.path().join("records");
+        let load = || {
+            let source = openkart_content::Collection::open(&path).map_err(|e| e.to_string())?;
+            Race::prepare_static(
+                &source,
+                None,
+                None,
+                None,
+                None,
+                RaceOptions {
+                    ghost: GhostMode::Best,
+                    ..RaceOptions::new(1)
+                },
+                Records::ReadWrite(Some(root.clone())),
+            )
+        };
+        let mut race = load()?;
+        assert!(race.ghost_playback.is_none());
+        let mut recorder = host::ghost::BestRecorder::new(race.competition.clone(), &race.ids[0]);
+        let mut session = race.start_headless(race.start_slot())?;
+        drive_lap(&mut session, Some(&mut recorder))?;
+        let saved = recorder.finish_and_save(&mut session)?.unwrap();
+        assert!(saved.new_record && saved.ghost_saved);
+        let replay = load()?;
+        assert_eq!(replay.current_best_ms, Some(saved.best_time_ms as u32));
+        assert!(replay
+            .ghost_playback
+            .as_ref()
+            .unwrap()
+            .track()
+            .starts_with("ok_"));
+        assert_eq!(replay.start_slot(), 1);
+        replay.into_headless_session()?;
+        let physics = path.join("karts/box/physics.json");
+        let data = std::fs::read_to_string(&physics)
+            .unwrap()
+            .replace("6000", "6500");
+        std::fs::write(physics, data).unwrap();
+        let changed = load()?;
+        assert!(changed.current_best_ms.is_none() && changed.ghost_playback.is_none());
+        Ok(())
+    }
+
     #[test]
     #[ignore = "requires a local pack and isolated record storage"]
     fn performance_build_completes_a_lap_and_reloads_its_record_and_ghost() -> Result<(), String> {
         use host::ghost::BestRecorder;
-        use session::{trace_action, Action, Observation, DISTANCES};
         let data = PathBuf::from(std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap());
         let root = PathBuf::from(std::env::var_os("OPENKART_GHOST_DIR").unwrap())
             .join(format!("equipped-test-{}", std::process::id()));
@@ -1883,34 +2014,6 @@ mod tests {
                 &mut |_| {},
             )
         };
-        fn drive_lap(
-            session: &mut HeadlessSession,
-            mut recorder: Option<&mut BestRecorder>,
-        ) -> Result<(), String> {
-            let mut held = Action::default();
-            for tick in 0..12000 {
-                let points = session
-                    .engine
-                    .sample_ahead(session.session, DISTANCES)
-                    .map_err(|e| e.to_string())?;
-                let obs = Observation::project(&session.last.driving_frame(false, 0), points);
-                let next = trace_action(obs, tick);
-                let mut edges = [InputEdge::default(); 8];
-                let obs = session
-                    .advance(f64::from(tick * TICK_MS), next.edges(held, &mut edges))?
-                    .clone();
-                held = next;
-                if let Some(recorder) = recorder.as_deref_mut() {
-                    recorder.arm_before_start(session, &obs)?;
-                }
-                if obs.finished {
-                    break;
-                }
-            }
-            assert!(session.last.finished);
-            Ok(())
-        }
-
         let mut race = load()?;
         assert!(race.recording_allowed && race.ghost_playback.is_none());
         #[cfg(feature = "desktop")]
@@ -1946,16 +2049,10 @@ mod tests {
             drive_lap(&mut field, recorder.as_mut())?;
             session::live::settle(&mut field, &mut local, recorder.as_mut(), &mut None);
             assert!(!local.new_record);
-            assert!(local
-                .legacy()
-                .unwrap()
-                .competition
-                .read_best_record()?
-                .0
-                .is_none());
-            assert!(local.legacy().unwrap().competition.load_best()?.is_none());
+            assert!(local.competition.read_best_record()?.0.is_none());
+            assert!(local.competition.load_best()?.is_none());
         }
-        let mut recorder = BestRecorder::new(race.legacy().unwrap().competition.clone(), track);
+        let mut recorder = BestRecorder::new(race.competition.clone(), track);
         let mut session = race.start_headless(race.start_slot())?;
         drive_lap(&mut session, Some(&mut recorder))?;
         let settlement = session::Settlement::new(&race, &session.last, false);

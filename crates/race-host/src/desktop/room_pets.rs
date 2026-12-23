@@ -21,7 +21,7 @@ pub(super) struct Feed {
 
 impl RaceFeed for Feed {
     fn item_teams(&self) -> bool {
-        false
+        self.manifest.rules.teams.is_some()
     }
     fn item_boxes(&self) -> Option<&[[f64; 3]]> {
         self.manifest.rules.items.as_ref().map(|_| BOXES.as_slice())
@@ -266,7 +266,7 @@ fn check_pets(
             Some("room.png".into()),
             None,
         )?;
-        app.load_candidate(gpu, client)?;
+        app.mount_candidate(gpu, Some(client))?;
         let scene = app.world.as_mut().unwrap();
         scene.legacy()?.offscreen = true;
         let session = app.session.as_mut().unwrap();

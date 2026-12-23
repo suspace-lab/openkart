@@ -12,21 +12,30 @@ pub(super) fn isolate_diagnostics() {
     });
 }
 
+#[derive(Debug, Args)]
+pub struct Binding {
+    #[arg(long, required_unless_present = "content", conflicts_with = "content")]
+    client: Option<PathBuf>,
+    #[arg(long, required_unless_present = "client")]
+    content: Option<PathBuf>,
+}
 #[derive(Debug, Subcommand)]
 pub enum Api {
     /// Resolve openkart.race-spec/1 against an explicit pack.
     #[command(after_help=include_str!("../../help/machine.zh-CN.md"))]
     Plan {
         #[command(flatten)]
-        pack: catalog::Pack,
+        binding: Binding,
+        #[arg(long,value_parser=["cn","kr","tw","en","zz"])]
+        region: String,
         #[arg(long)]
         input: PathBuf,
     },
     /// Run a fixed script without records.
     #[command(after_help=include_str!("../../help/machine.zh-CN.md"))]
     Simulate {
-        #[arg(long)]
-        client: PathBuf,
+        #[command(flatten)]
+        binding: Binding,
         #[arg(long)]
         input: PathBuf,
         #[arg(long,value_parser=clap::value_parser!(u32).range(1..))]
@@ -35,8 +44,8 @@ pub enum Api {
     /// Save one new frame.
     #[command(after_help=include_str!("../../help/machine.zh-CN.md"))]
     Capture {
-        #[arg(long)]
-        client: PathBuf,
+        #[command(flatten)]
+        binding: Binding,
         #[arg(long)]
         input: PathBuf,
         #[arg(long, value_name = "ABS")]
@@ -62,7 +71,7 @@ pub enum ShareApi {
 pub enum PlayerShare {
     /// Preflight and print the portable token.
     #[command(after_help=include_str!("../../help/machine.zh-CN.md"))]
-    #[command(mut_args(RunArgs::preflight_help),mut_arg("content", |a|a.hide(true)))]
+    #[command(mut_args(RunArgs::preflight_help))]
     Make(RunArgs),
     /// Decode without a pack.
     #[command(after_help=include_str!("../../help/machine.zh-CN.md"))]
@@ -111,6 +120,9 @@ pub(crate) fn portable(v: &Value) -> bool {
         _ => true,
     }
 }
+pub(crate) fn portable_id(id: &str) -> bool {
+    portable(&json!(id)) || openkart_content::qualified_id(id)
+}
 fn spec(v: &Value) -> Result<Spec, Failure> {
     for key in ["trackId", "kartId", "characterId"] {
         if !v[key].as_str().is_some_and(|s| !s.trim().is_empty()) {
@@ -119,13 +131,10 @@ fn spec(v: &Value) -> Result<Spec, Failure> {
     }
     let s: Spec = serde_json::from_value(v.clone()).map_err(|_| invalid())?;
     if s.schema != "openkart.race-spec/1"
-        || !portable(&json!([
-            s.track_id,
-            s.kart_id,
-            s.character_id,
-            s.mode,
-            s.speed
-        ]))
+        || ![&s.track_id, &s.kart_id, &s.character_id]
+            .iter()
+            .all(|id| portable_id(id))
+        || !portable(&json!([s.mode, s.speed]))
     {
         return Err(invalid());
     }
@@ -152,92 +161,173 @@ fn spec(v: &Value) -> Result<Spec, Failure> {
     }
     Ok(s)
 }
-fn plan(pack: catalog::Pack, requested: Value) -> Result<(Value, Race), Failure> {
+fn plan(
+    binding: Binding,
+    region: String,
+    requested: Value,
+    desktop: bool,
+) -> Result<(Value, Race), Failure> {
     let s = spec(&requested)?;
-    let (snap, pack, cat) = catalog::load(&pack)?;
-    for (kind, id, key) in [
-        (AssetKind::Track, &s.track_id, "trackId"),
-        (AssetKind::Kart, &s.kart_id, "kartId"),
-        (AssetKind::Character, &s.character_id, "characterId"),
-    ] {
-        if !cat.entries(kind).iter().any(|e| e.id == *id) {
-            return Err(Failure::new(
-                3,
-                "not_found",
-                "Unknown exact asset ID",
-                Some(key),
-            ));
-        }
-    }
-    let mut profile = s.profile.unwrap_or_default();
-    let rows = snap.kart_rows(&s.kart_id);
-    let row = match s.kart_item_id.or(profile.equipment.kart_item_id) {
-        Some(id) if rows.contains(&id) => Some(id),
-        None => match rows {
-            [] => None,
-            [id] => Some(*id),
-            _ => {
-                return Err(Failure::new(
-                    4,
-                    "ambiguous_kart",
-                    "Specify kartItemId",
-                    Some("kartItemId"),
-                ))
-            }
-        },
-        _ => {
-            return Err(Failure::new(
-                4,
-                "invalid_selection",
-                "Row does not match kart",
-                Some("kartItemId"),
-            ))
-        }
-    };
-    profile.equipment.kart_item_id = row;
-    if let Some(item) = profile.equipment.character_id.as_ref() {
-        if cat.resolve_item(AssetKind::Character, item).as_ref() != Ok(&s.character_id) {
-            return Err(invalid());
-        }
-    }
-    let speed = cat
-        .resolve_speed(s.speed.as_deref().filter(|s| *s != "auto"))
-        .map_err(|_| documents::invalid("speed"))?;
     let era = s.era.unwrap_or(Era::Auto);
-    let laps = s
-        .laps
-        .map_or_else(|| cat.default_laps(&s.track_id), |n| n.get());
     let mode = RaceMode::parse(s.mode.as_deref().unwrap_or("time-attack"))
         .and_then(crate::ensure_supported_mode)
         .map_err(|_| documents::invalid("mode"))?;
-    let mut race = Race::load_from_pack(
-        pack.with_records(Records::Disabled),
-        &s.track_id,
-        &s.kart_id,
-        &s.character_id,
-        RaceOptions {
-            laps,
-            speed,
+    let (race, profile, row, speed, laps, info, binding_name) = if let Some(root) = binding.content
+    {
+        // Use the same adapter as interactive play, with no ambient settings.
+        let config =
+            crate::ResolvedConfig::from_file(Path::new(""), None).map_err(|_| invalid())?;
+        let mut profile = s.profile.unwrap_or_default();
+        profile.equipment.kart_item_id = s.kart_item_id.or(profile.equipment.kart_item_id);
+        let args = RunArgs {
+            headless: !desktop,
+            era: Some(era),
+            rider_color: profile.rider_color,
+            ..Default::default()
+        };
+        let request = config
+            .with_cli_overrides(&crate::CliOverrides {
+                track: Some(&s.track_id),
+                kart: Some(&s.kart_id),
+                character: Some(&s.character_id),
+                laps: s.laps.map(|n| n.get()),
+                speed: s.speed.as_deref(),
+                mode: s.mode.as_deref(),
+                region: Some(region.parse().map_err(|_| invalid())?),
+                ..Default::default()
+            })
+            .map_err(|_| invalid())?;
+        let (race, share) = crate::content::load(
+            &root,
+            &request,
+            &config,
+            &args,
+            profile.clone(),
+            Default::default(),
             mode,
-            era,
-            ghost: GhostMode::Off,
-        },
-        Some(profile.equipment.clone()),
-        None,
-        &mut |_| {},
-    )
-    .map_err(|_| {
-        Failure::new(
-            4,
-            "invalid_selection",
-            "Cannot prepare race with this selection",
-            Some("--input"),
+            Records::Disabled,
         )
-    })?;
-    if let Some(id) = profile.rider_color {
-        race.set_rider_paint(cat.palette_color(id).ok_or_else(invalid)?);
-        race.set_rider_color_id(id)
-    }
+        .map_err(|_| {
+            Failure::new(
+                4,
+                "invalid_selection",
+                "Cannot resolve requested assets or driving data",
+                Some("--input"),
+            )
+        })?;
+        if share.track != s.track_id
+            || share.profile.kart.as_ref() != Some(&s.kart_id)
+            || share.profile.character.as_ref() != Some(&s.character_id)
+        {
+            return Err(Failure::new(
+                4,
+                "invalid_selection",
+                "Plan requires exact qualified asset IDs",
+                Some("--input"),
+            ));
+        }
+        let (pins, id) = race.content_identity().ok_or_else(invalid)?;
+        let pins = pins
+            .iter()
+            .map(|p| (&p.id, &p.version, &p.sha256))
+            .collect::<Vec<_>>();
+        let info = json!({"region":region,"catalogRevision":catalog::digest(&(pins,id.resources,id.room_rules)),"eraBySpeed":{"standard":"modern"}});
+        (
+            race,
+            profile,
+            None,
+            openkart_runtime::SpeedGrade::Standard,
+            share.laps.get(),
+            info,
+            "content",
+        )
+    } else {
+        let pack = catalog::Pack {
+            client: binding.client.ok_or_else(invalid)?,
+            region,
+        };
+        let (snap, pack, cat) = catalog::load(&pack)?;
+        for (kind, id, key) in [
+            (AssetKind::Track, &s.track_id, "trackId"),
+            (AssetKind::Kart, &s.kart_id, "kartId"),
+            (AssetKind::Character, &s.character_id, "characterId"),
+        ] {
+            if !cat.entries(kind).iter().any(|e| e.id == *id) {
+                return Err(Failure::new(
+                    3,
+                    "not_found",
+                    "Unknown exact asset ID",
+                    Some(key),
+                ));
+            }
+        }
+        let mut profile = s.profile.unwrap_or_default();
+        let rows = snap.kart_rows(&s.kart_id);
+        let row = match s.kart_item_id.or(profile.equipment.kart_item_id) {
+            Some(id) if rows.contains(&id) => Some(id),
+            None => match rows {
+                [] => None,
+                [id] => Some(*id),
+                _ => {
+                    return Err(Failure::new(
+                        4,
+                        "ambiguous_kart",
+                        "Specify kartItemId",
+                        Some("kartItemId"),
+                    ))
+                }
+            },
+            _ => {
+                return Err(Failure::new(
+                    4,
+                    "invalid_selection",
+                    "Row does not match kart",
+                    Some("kartItemId"),
+                ))
+            }
+        };
+        profile.equipment.kart_item_id = row;
+        if let Some(item) = profile.equipment.character_id.as_ref() {
+            if cat.resolve_item(AssetKind::Character, item).as_ref() != Ok(&s.character_id) {
+                return Err(invalid());
+            }
+        }
+        let speed = cat
+            .resolve_speed(s.speed.as_deref().filter(|s| *s != "auto"))
+            .map_err(|_| documents::invalid("speed"))?;
+        let laps = s
+            .laps
+            .map_or_else(|| cat.default_laps(&s.track_id), |n| n.get());
+        let mut race = Race::load_from_pack(
+            pack.with_records(Records::Disabled),
+            &s.track_id,
+            &s.kart_id,
+            &s.character_id,
+            RaceOptions {
+                laps,
+                speed,
+                mode,
+                era,
+                ghost: GhostMode::Off,
+            },
+            Some(profile.equipment.clone()),
+            None,
+            &mut |_| {},
+        )
+        .map_err(|_| {
+            Failure::new(
+                4,
+                "invalid_selection",
+                "Cannot prepare race with this selection",
+                Some("--input"),
+            )
+        })?;
+        if let Some(id) = profile.rider_color {
+            race.set_rider_paint(cat.palette_color(id).ok_or_else(invalid)?);
+            race.set_rider_color_id(id)
+        }
+        (race, profile, row, speed, laps, snap.info, "client")
+    };
     let warning = race.physics_warning().is_some();
     let mut reasons = vec!["records_disabled"];
     if race.ineligible_reason().is_some() {
@@ -255,12 +345,12 @@ fn plan(pack: catalog::Pack, requested: Value) -> Result<(Value, Race), Failure>
         env!("CARGO_PKG_VERSION"),
         RaceMode::SUPPORTED,
         Era::ALL,
-        &snap.info["eraBySpeed"],
+        &info["eraBySpeed"],
     ));
     let mut doc = json!({
         "schema":"openkart.race-plan/1", "requested":requested,
         "resolved":{
-            "region":snap.info["region"], "trackId":s.track_id, "kartId":s.kart_id,
+            "region":info["region"], "trackId":s.track_id, "kartId":s.kart_id,
             "kartItemId":row, "effectiveKartItemId":race.effective_kart_item_id(),
             "characterId":s.character_id, "profile":profile, "speed":speed.as_str(),
             "selectedEra":era, "effectiveEra":speed.driving_era(era),
@@ -270,12 +360,12 @@ fn plan(pack: catalog::Pack, requested: Value) -> Result<(Value, Race), Failure>
             "trackId":"requested", "kartId":"requested", "characterId":"requested",
             "region":"binding", "kartItemId":row_source
         },
-        "dependencies":["client"], "warnings":if warning{vec!["baseline_stock"]}else{vec![]},
+        "dependencies":[binding_name], "warnings":if warning{vec!["baseline_stock"]}else{vec![]},
         "eligibility":{
             "eligibleByRules":race.ineligible_reason().is_none(), "recordsPolicy":"off",
             "effectiveRecords":"off", "reasonCodes":reasons
         },
-        "catalogRevision":snap.info["catalogRevision"], "rulesRevision":rules_revision,
+        "catalogRevision":info["catalogRevision"], "rulesRevision":rules_revision,
         "scope":"packAndSelection"
     });
     for field in ["laps", "speed", "mode", "era"] {
@@ -307,7 +397,7 @@ fn checked(v: &Value) -> Result<(), Failure> {
     Ok(())
 }
 fn consume(
-    client: PathBuf,
+    binding: Binding,
     input: PathBuf,
     ticks: Option<u32>,
     target: Option<PathBuf>,
@@ -335,11 +425,9 @@ fn consume(
     }
     let v = read(&input)?;
     checked(&v)?;
-    let pack = catalog::Pack {
-        client,
-        region: v["resolved"]["region"].as_str().ok_or_else(stale)?.into(),
-    };
-    let (fresh, race) = plan(pack, v["requested"].clone()).map_err(|_| stale())?;
+    let region = v["resolved"]["region"].as_str().ok_or_else(stale)?.into();
+    let (fresh, race) =
+        plan(binding, region, v["requested"].clone(), ticks.is_none()).map_err(|_| stale())?;
     if fresh != v {
         return Err(stale());
     }
@@ -398,28 +486,35 @@ fn consume(
 }
 pub(super) fn execute(cmd: Api) -> Result<Value, Failure> {
     match cmd {
-        Api::Plan { pack, input } => plan(pack, read(&input)?).map(|(v, _)| v),
+        Api::Plan {
+            binding,
+            region,
+            input,
+        } => plan(binding, region, read(&input)?, false).map(|(v, _)| v),
         Api::Simulate {
-            client,
+            binding,
             input,
             ticks,
-        } => consume(client, input, Some(ticks), None),
+        } => consume(binding, input, Some(ticks), None),
         Api::Capture {
-            client,
+            binding,
             input,
             screenshot,
-        } => consume(client, input, None, Some(screenshot)),
+        } => consume(binding, input, None, Some(screenshot)),
     }
 }
 pub(crate) fn run(mut args: RunArgs, config: Option<PathBuf>) -> Result<(), Failure> {
     let plan = args.plan.take().unwrap();
-    let client = args.client.take().ok_or_else(invalid)?;
+    let binding = Binding {
+        client: args.client.take(),
+        content: args.content.take(),
+    };
     if config.is_some() || args != RunArgs::default() {
         return Err(Failure::usage(
-            "Strict run accepts only --plan and --client",
+            "Strict run accepts only --plan and one of --client or --content",
         ));
     }
-    emit(consume(client, plan, None, None)?)
+    emit(consume(binding, plan, None, None)?)
 }
 fn decode(token: &str) -> Result<Value, Failure> {
     let s = Share::decode(token.trim()).map_err(|_| invalid())?;
@@ -467,7 +562,7 @@ pub(crate) fn player(config: Option<&Path>, command: PlayerShare) -> Result<(), 
     match command {
         PlayerShare::Decode { token } => emit(decode(&token)?),
         PlayerShare::Make(a) => {
-            if a.content.is_some() || a.plan.is_some() || a.has_execution_options() {
+            if a.plan.is_some() || a.has_execution_options() {
                 return Err(Failure::usage("share make accepts only race options"));
             }
             crate::launch_race(config, a, Default::default(), Some(crate::Preflight::Share))

@@ -36,6 +36,8 @@ pub struct MinimapProjection {
 }
 
 pub struct BootstrappedRace {
+    #[cfg(feature = "desktop")]
+    pub(crate) grid_lines: Vec<Vec<[f64; 3]>>,
     pub(crate) item_start: StartBoost,
     pub(crate) item_parameters: Result<super::session::ItemParameters, &'static str>,
     pub(crate) scenario_config: Value,
@@ -2615,6 +2617,22 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
         spawn_position
     };
     let spawn_position = grid_position(start_slot);
+    #[cfg(feature = "desktop")]
+    let grid_lines = if extra_grid.len() == 1 {
+        sections_json
+            .iter()
+            .map(|s| {
+                s["frames"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|f| vec3(&f["position"]))
+                    .collect()
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     for (slot, position) in extra_grid {
         *position = grid_position(*slot);
     }
@@ -3602,6 +3620,8 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
     };
     let p = KartRuntimeParameters::from_spec(&spec);
     Ok(BootstrappedRace {
+        #[cfg(feature = "desktop")]
+        grid_lines,
         item_start: p.item_start,
         item_parameters: {
             super::session::ItemParameters::new(

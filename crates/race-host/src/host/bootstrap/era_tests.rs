@@ -58,7 +58,6 @@ fn assembled_at(
         selection,
     )?;
     let identity = race
-        .legacy()?
         .competition
         .record_metadata()
         .unwrap()
@@ -88,7 +87,7 @@ fn assembled_at(
     let words = host
         .simulation_read(boot.session, 1, 0, 0, 0, 512)
         .map_err(|e| e.to_string())?;
-    Ok((identity, boot, words, race.legacy()?.competition.path()?))
+    Ok((identity, boot, words, race.competition.path()?))
 }
 
 #[test]

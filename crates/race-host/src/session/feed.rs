@@ -54,7 +54,19 @@ pub(crate) struct PeerVisual {
     pub pet: Option<crate::host::race_equipment::RacePetModel>,
     pub flying: Option<crate::host::race_equipment::RacePetModel>,
     pub kart: Option<u16>,
-    selection: crate::match_rules::MatchRules,
+}
+
+struct Selection {
+    rules: crate::match_rules::MatchRules,
+    identity: Option<openkart_content::RaceIdentity>,
+}
+impl Selection {
+    fn new(r: &Race) -> Self {
+        Self {
+            rules: crate::match_rules::MatchRules::solo(r),
+            identity: r.content_identity().map(|(_, id)| id),
+        }
+    }
 }
 
 pub(crate) struct Subscription {
@@ -62,7 +74,7 @@ pub(crate) struct Subscription {
     pub opening_cue: OpeningCue,
     source: Box<dyn RaceFeed>,
     track: String,
-    selection: crate::match_rules::MatchRules,
+    selections: Vec<Selection>,
     admitted: Option<crate::authority::Manifest>,
     pub item_teams: bool,
     pub boxes: Option<Vec<[f64; 3]>>,
@@ -95,10 +107,8 @@ impl Race {
         source: impl RaceFeed + 'static,
         peers: impl Iterator<Item = Result<crate::PreparedRace, String>>,
     ) -> Result<(), String> {
-        if self.content().is_some()
-            && (count < 2 || source.item_teams() || source.item_boxes().is_some())
-        {
-            return Err("Content rooms require 2–8 slots without items or teams".into());
+        if source.item_boxes().is_some() && self.loadout.kart_item_id.is_none() {
+            return Err("Missing kart item identity and item media".into());
         }
         if !(1..=8).contains(&count)
             || slot.is_some_and(|i| i >= count)
@@ -114,13 +124,23 @@ impl Race {
             );
         }
         let mut visuals = Vec::new();
+        let mut selections = Vec::new();
+        let mut rigid = Vec::new();
+        let mut vehicles = Vec::new();
         for peer in peers {
-            self.legacy()?;
             let mut race = peer?.0;
-            if race.ids[0] != self.ids[0] || visuals.len() >= count - 1 {
+            if race.ids[0] != self.ids[0] || selections.len() >= count - 1 {
                 return Err("Invalid display peer".into());
             }
-            let selection = crate::match_rules::MatchRules::solo(&race);
+            selections.push(Selection::new(&race));
+            if let crate::RaceSource::Content(c) = race.source {
+                let data = c.scene.ok_or("Missing peer scene")?;
+                data.check_generation(&c.inputs)
+                    .map_err(|e| e.to_string())?;
+                vehicles.push(c.inputs.vehicle);
+                rigid.push(data);
+                continue;
+            }
             let mut assets = race
                 .legacy_mut()?
                 .visuals
@@ -141,12 +161,39 @@ impl Race {
                 pet,
                 flying,
                 kart: race.loadout.kart_item_id,
-                selection,
             });
         }
-        if !visuals.is_empty() && visuals.len() + 1 != count {
+        if !selections.is_empty()
+            && (selections.len() + 1 != count
+                || (if self.content().is_some() {
+                    rigid.len()
+                } else {
+                    visuals.len()
+                }) != selections.len())
+        {
             return Err("Incomplete display grid".into());
         }
+        if let crate::RaceSource::Content(c) = &mut self.source {
+            if !vehicles.is_empty() {
+                let mut rows = vehicles.iter().collect::<Vec<_>>();
+                rows.insert(slot.unwrap_or(0), &c.inputs.vehicle);
+                c.projected_grid = Some(
+                    c.inputs
+                        .course
+                        .grid_for(&(0..count as u8).collect::<Vec<_>>(), &rows)
+                        .map_err(|e| e.to_string())?,
+                );
+            }
+            c.peers = rigid;
+        }
+        selections.insert(
+            if selections.is_empty() {
+                0
+            } else {
+                slot.unwrap_or(0)
+            },
+            Selection::new(self),
+        );
         self.refresh_best = false;
         self.origin.input_source = if slot.is_some() {
             "network"
@@ -157,7 +204,7 @@ impl Race {
             peers: visuals,
             opening_cue: OpeningCue::default(),
             track: self.ids[0].clone(),
-            selection: crate::match_rules::MatchRules::solo(self),
+            selections,
             admitted: None,
             item_teams: source.item_teams(),
             boxes: source.item_boxes().map(<[_]>::to_vec),
@@ -244,20 +291,31 @@ impl Subscription {
                 .items
                 .as_ref()
                 .map(|media| crate::items::layout_digest(media.cubes.iter().map(|cube| cube.pos)));
-            if self.peers.len() != manifest.rules.peers.len() {
+            if self.selections.len() != manifest.rules.peers.len() + 1 {
                 return Err("Display roster differs from admission".into());
             }
-            let mut ordered = self.peers.iter().map(|p| &p.selection).collect::<Vec<_>>();
-            // A shared loadout has one selection regardless of camera seat.
-            ordered.insert(if ordered.is_empty() { 0 } else { focus }, &self.selection);
-            let mut selection = ordered[0].clone();
-            for (row, admitted) in ordered[1..].iter().zip(&manifest.rules.peers) {
-                selection.peers.push(crate::match_rules::PeerRules {
-                    kart: row.kart.clone(),
-                    source: row.source.clone(),
-                    era: row.era,
-                    vehicle: admitted.vehicle,
-                });
+            let mut selection = self.selections[0].rules.clone();
+            for (i, row) in self.selections.iter().enumerate() {
+                let vehicle = if i == 0 {
+                    manifest.vehicle
+                } else {
+                    manifest.rules.peers[i - 1].vehicle
+                };
+                if let Some(id) = row.identity {
+                    if (id.collision, id.checkpoints, id.vehicle)
+                        != (manifest.collision, manifest.checkpoints, vehicle)
+                    {
+                        return Err("Driver or course changed since desktop preparation".into());
+                    }
+                }
+                if i > 0 {
+                    selection.peers.push(crate::match_rules::PeerRules {
+                        kart: row.rules.kart.clone(),
+                        source: row.rules.source.clone(),
+                        era: row.rules.era,
+                        vehicle,
+                    });
+                }
             }
             manifest.validate_presentation(&self.track, &selection, layout)?;
             self.admitted = Some(manifest.clone());

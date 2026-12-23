@@ -16,7 +16,7 @@ use openkart_race_hud::finish::FinishFrame;
 use std::path::Path;
 
 pub(super) mod audio;
-mod hud;
+
 use hud::Hud;
 
 type Gpu = BevyRenderer;
@@ -39,6 +39,9 @@ impl Scene {
             Self::Legacy(s) => s.reset_race_presentation(g),
             Self::Content(s) => {
                 s.standing = Default::default();
+                for (_, ghost) in &mut s.ghosts {
+                    ghost.reset()?;
+                }
                 if let Some(split) = &mut s.split {
                     split.reset();
                 }
@@ -131,7 +134,7 @@ impl Scene {
                 metrics,
                 record,
             ),
-            Self::Content(s) => s.draw(g, obs, remainder, laps),
+            Self::Content(s) => s.draw(g, obs, remainder, laps, record),
         }
     }
     pub(super) fn save_png(&self, g: &mut Gpu, path: &Path) -> ResultGpu<()> {
@@ -193,6 +196,7 @@ impl Desktop {
             c,
             race.other_drivers() + 1,
             race.feed.is_some(),
+            race.ghost_playback.as_ref(),
             || Ok(()),
         )
         .map_err(|e| e.to_string())?;
@@ -220,7 +224,7 @@ impl Desktop {
         scene.video = self.video;
         self.world = Some(Scene::Content(Box::new(scene)));
     }
-    pub(super) fn load_content_candidate(&mut self, g: Gpu) -> Result<(), String> {
+    pub(super) fn stage_rigid(&mut self, g: Gpu) -> Result<MountedRace, String> {
         let race = self.race.as_ref().ok_or("Missing race")?;
         let c = race.content().ok_or("Missing static selection")?;
         let data = c
@@ -231,10 +235,8 @@ impl Desktop {
             .map_err(|e| e.to_string())?;
         // Keep the numerical grid ordered. Subscription::poll moves the
         // focus car to the front only when it projects an admitted frame.
-        let mut extra: Vec<_> = (1..=race.other_drivers() as u8)
-            .map(|slot| (slot, [0.; 3]))
-            .collect();
-        let mut session = c.start_on(g, race.start_slot(), &mut extra)?;
+        let mut extra = race.desktop_slots()?;
+        let mut session = c.start_on(g, race, race.start_slot(), &mut extra)?;
         if let Err(e) = race.attach_desktop_drivers(
             &mut session.engine,
             session.session,
@@ -245,18 +247,12 @@ impl Desktop {
             session.end();
             return Err(e);
         }
-        session.local_drivers = race
-            .local_drivers
-            .iter()
-            .cloned()
-            .map(DesktopInput::new)
-            .collect();
-        session.retry_output_once = true;
-        let scene = match StaticScene::load(
+        let mut scene = match StaticScene::load(
             &mut session,
             c,
             extra.len() + 1,
             race.feed.is_some(),
+            race.ghost_playback.as_ref(),
             || Ok(()),
         ) {
             Ok(s) => s,
@@ -265,23 +261,14 @@ impl Desktop {
                 return Err(e.to_string());
             }
         };
-        // No fallible work after this point. A failed candidate never borrows
-        // the previous renderer or changes its session or presentation.
-        self.release_candidate();
-        self.entry_renderer = None;
-        self.session = Some(session);
-        self.install_content_scene(scene);
-        self.pacing = FramePacing::new(Instant::now());
-        self.clock = SimulationClock::new();
-        self.personal_settled = false;
-        self.settlement_complete = false;
-        self.input.clear();
-        self.audio_reset_pending = false;
-        self.ticks = 0;
-        if let Some(observer) = &mut self.observer {
-            observer.ready(self.race.as_ref().expect("loaded"), self.preview.is_some());
-        }
-        Ok(())
+        scene.video = self.video;
+        Ok(MountedRace {
+            session,
+            audio: scene.audio.take().map(Sound::Loops),
+            world: Scene::Content(Box::new(scene)),
+            client: None,
+            clock: SimulationClock::new(),
+        })
     }
 }
 
@@ -298,6 +285,8 @@ pub(super) struct StaticScene {
     audio: Option<audio::Output>,
     standing: hud::Standing,
     split: Option<SplitScreen>,
+    ghosts: Vec<([u32; 2], crate::host::ghost::GhostSampler)>,
+    seat: [[f64; 4]; 4],
 }
 
 fn target(g: &mut Gpu, [w, h]: [u32; 2]) -> ResultGpu<u32> {
@@ -349,6 +338,7 @@ impl StaticScene {
         c: &crate::content::StaticRace,
         count: usize,
         projected: bool,
+        playback: Option<&crate::host::ghost::GhostPlayback>,
         mut allocated: impl FnMut() -> ResultGpu<()>,
     ) -> ResultGpu<Self> {
         if !(1..=8).contains(&count) {
@@ -374,27 +364,60 @@ impl StaticScene {
             let kart = upload(g, view, &data.kart, &mut allocated)?;
             let rider = upload(g, view, &data.character, &mut allocated)?;
             let mut drivers = vec![];
-            for _ in 0..count {
-                let k = g.content_instance(view, &kart)?;
+            let mut seats = vec![data.rider_local()];
+            for slot in 0..count {
+                let models;
+                let (kart, rider) = if slot > 0 && !c.peers.is_empty() {
+                    let peer = c.peers.get(slot - 1).ok_or("Incomplete rigid peer grid")?;
+                    seats.push(peer.rider_local());
+                    models = (
+                        upload(g, view, &peer.kart, &mut allocated)?,
+                        upload(g, view, &peer.character, &mut allocated)?,
+                    );
+                    (&models.0, &models.1)
+                } else {
+                    if slot > 0 {
+                        seats.push(data.rider_local());
+                    }
+                    (&kart, &rider)
+                };
+                let k = g.content_instance(view, kart)?;
                 allocated()?;
-                let r = g.content_instance(view, &rider)?;
+                let r = g.content_instance(view, rider)?;
                 allocated()?;
                 drivers.push([k, r]);
             }
-            g.map_rigid_driver(view, session.race, &drivers, data.rider_local())?;
+            let mut ghosts = Vec::new();
+            if let Some(playback) = playback {
+                for (words, _) in playback.drivers() {
+                    let sampler =
+                        crate::host::ghost::GhostSampler::new(words, playback.time_offset_ms())
+                            .map_err(|_| "Invalid replay trajectory")?;
+                    ghosts.push((
+                        [
+                            g.content_instance(view, &kart)?,
+                            g.content_instance(view, &rider)?,
+                        ],
+                        sampler,
+                    ));
+                }
+            }
+            g.map_rigid_grid(view, session.race, &drivers, &seats)?;
             allocated()?;
             let id = target(g, size)?;
             output = Some(id);
             allocated()?;
-            hud.upload(g, data, &mut allocated)?;
+            hud.upload(g, Some(data), &mut allocated)?;
             if count == 2 && !projected {
                 split = Some(SplitScreen::new(g, session.session, size, &mut allocated)?);
             }
             let audio = audio::Output::open(data, &mut allocated)?;
-            Ok((id, drivers, audio))
+            Ok((id, drivers, audio, ghosts))
         })();
         match result {
-            Ok((target, drivers, audio)) => Ok(Self {
+            Ok((target, drivers, audio, ghosts)) => Ok(Self {
+                ghosts,
+                seat: data.rider_local(),
                 session: session.session,
                 race: session.race,
                 view,
@@ -440,6 +463,7 @@ impl StaticScene {
         obs: &FrameObservation,
         remainder: f64,
         laps: u32,
+        record: (bool, Option<u32>),
     ) -> ResultGpu<Option<FinishFrame>> {
         let surface = crate::host::world::frame::RaceSurface {
             session: self.session,
@@ -458,7 +482,7 @@ impl StaticScene {
                 native_ui: true,
                 ..Default::default()
             },
-            (false, None),
+            record,
         )?;
         // Read committed poses only. Projected fields already supply a focused
         // observation and must never display this renderer's local simulation.
@@ -469,14 +493,25 @@ impl StaticScene {
                 Vec::new()
             };
         let time = frame.world_time_ms(remainder);
+        if !self.ghosts.is_empty() {
+            self.hud.room_peers.clear();
+            let elapsed = local
+                .iter()
+                .fold(obs.elapsed_ms, |t, f| t.max(f.elapsed_ms));
+            for (roots, sampler) in &mut self.ghosts {
+                let sample = sampler
+                    .sample(elapsed)
+                    .map_err(|_| "Failed to sample replay")?;
+                let pose =
+                    openkart_rules::ghost_pose::plain_ghost_matrix(sample.position, sample.basis);
+                g.rigid_replay_pose(self.view, *roots, self.seat, pose, sample.visible)?;
+                if sample.visible {
+                    self.hud.room_peers.push([pose[12], pose[13], pose[14]]);
+                }
+            }
+        }
         if let (Some(split), [_, peer]) = (&mut self.split, local.as_slice()) {
-            let mut second = FrameObservation::default();
-            second.project(peer, obs.revision.simulation, peer.phase == 4);
-            let peer_hud =
-                openkart_race_engine::race_frame_presentation::NormalRaceFrame::driver_hud(peer)?;
-            let shared =
-                frame.hud.pause_menu_visible || matches!(self.standing, hud::Standing::Local(_));
-            split.draw(
+            split.draw_pair(
                 g,
                 &surface,
                 &frame,
@@ -484,28 +519,10 @@ impl StaticScene {
                 peer,
                 time,
                 4096.,
-                |slot, pane, commands, bytes| {
-                    if shared != slot.is_none() {
-                        return Ok(());
-                    }
-                    let (driver, hud) = if slot == Some(1) {
-                        (&second, peer_hud)
-                    } else {
-                        (obs, frame.hud)
-                    };
-                    self.hud.draw(
-                        pane.size,
-                        pane.target,
-                        driver,
-                        hud,
-                        laps,
-                        &self.standing,
-                        &local,
-                        slot,
-                        commands,
-                        bytes,
-                    )
-                },
+                &self.hud,
+                laps,
+                &self.standing,
+                &local,
             )?;
             return Ok(frame.hud.finish);
         }
@@ -532,4 +549,4 @@ impl StaticScene {
 }
 
 #[cfg(all(test, unix))]
-mod tests;
+pub(super) mod tests;

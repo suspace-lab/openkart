@@ -14,11 +14,39 @@ pub(super) struct StaticRace {
     pub(super) inputs: RaceInputs,
     #[cfg(feature = "desktop")]
     pub(super) scene: Option<openkart_content::SceneData>,
+    #[cfg(feature = "desktop")]
+    pub(super) peers: Vec<openkart_content::SceneData>,
+    #[cfg(feature = "desktop")]
+    pub(super) projected_grid: Option<Vec<[f64; 3]>>,
     road: [f64; 12],
     pub(super) identity: RaceIdentity,
 }
 
 impl PreparedRace {
+    /// Resolve presentation only for a desktop peer, using the same snapshot as its physics.
+    pub fn load_static_driver(
+        root: &Path,
+        track: &str,
+        kart: &str,
+        character: &str,
+        display: bool,
+    ) -> Result<Self, String> {
+        let collection = Collection::open(root).map_err(|e| e.to_string())?;
+        let race =
+            Race::prepare_content(&collection, Some(track), Some(kart), Some(character), None)?;
+        #[cfg(feature = "desktop")]
+        let race = if display {
+            race.with_content_scene(&collection)?
+        } else {
+            race
+        };
+        #[cfg(not(feature = "desktop"))]
+        if display {
+            return Err("Desktop scene support required".into());
+        }
+        Ok(Self(race, Default::default()))
+    }
+
     /// Verified leaf pins and compiled identity frozen at selection time.
     pub fn content_identity(&self) -> Option<(&[openkart_content::Dependency], RaceIdentity)> {
         let race = self.0.content()?;
@@ -77,66 +105,79 @@ impl Race {
         character: Option<&str>,
         laps: Option<u32>,
     ) -> Result<Self, String> {
-        let inputs = collection
+        Self::prepare_static(
+            collection,
+            track,
+            kart,
+            character,
+            laps,
+            RaceOptions::new(1),
+            Records::Disabled,
+        )
+    }
+
+    /// A missing lap override uses the selected course default.
+    pub fn prepare_static(
+        collection: &Collection,
+        track: Option<&str>,
+        kart: Option<&str>,
+        character: Option<&str>,
+        laps: Option<u32>,
+        mut options: RaceOptions,
+        records: Records,
+    ) -> Result<Self, String> {
+        ensure_supported_runtime_mode(options.mode)?;
+        options.era = options.speed.driving_era(options.era);
+        if options.speed != SpeedGrade::Standard
+            || options.era != SpeedGrade::Standard.driving_era(Era::Auto)
+        {
+            return Err("Missing vehicle parameters for requested speed or driving era (available: standard, modern)".into());
+        }
+        let mut inputs = collection
             .prepare(track, kart, character, laps)
             .map_err(|e| e.to_string())?;
+        options.laps = inputs.laps;
+        if options.mode == RaceMode::InfiniteBoost {
+            // Same driftMaxGauge word as EquipmentRaceMode::InfiniteBoost.
+            inputs.vehicle.values[292] = 1.;
+        }
         let road = RoadKey::default().encode()?;
         const { assert!(openkart_content::RaceInputs::TICK_MS == crate::TICK_MS) };
         let identity = inputs
             .identity(&road, openkart_race_engine::GRID_COUNTDOWN_MS)
             .map_err(|e| e.to_string())?;
-        Ok(Self {
+        Self::assemble(RaceBuild {
             ids: inputs.ids.clone(),
-            laps: inputs.laps,
+            layout: format!(
+                "static-{}-{}",
+                openkart_content::storage::hex(&identity.resources),
+                openkart_content::storage::hex(&identity.room_rules)
+            ),
+            record_metadata: host::ghost::RecordMetadata {
+                kart: inputs.ids[1].clone(),
+                character: inputs.ids[2].clone(),
+                ..Default::default()
+            },
+            options,
+            records,
+            training: false,
+            external_route: false,
+            p872_stock: None,
+            p872_baseline: false,
+            equipment: None,
+            cosmetics: Default::default(),
+            loadout: Default::default(),
             source: RaceSource::Content(Box::new(StaticRace {
                 inputs,
                 #[cfg(feature = "desktop")]
                 scene: None,
+                #[cfg(feature = "desktop")]
+                peers: Vec::new(),
+                #[cfg(feature = "desktop")]
+                projected_grid: None,
                 road,
                 identity,
             })),
-            speed: SpeedGrade::Standard,
-            era: SpeedGrade::Standard.driving_era(Era::Auto),
-            mode: RaceMode::TimeAttack,
-            ghost: GhostStatus {
-                mode: "off".into(),
-                status: "off".into(),
-                track: None,
-                best_time_ms: None,
-                samples: None,
-            },
-            refresh_best: false,
-            previous_best_ms: None,
-            current_best_ms: None,
-            current_best_metadata: None,
-            export_path: None,
-            export_status: None,
-            new_record: false,
-            record_notice: None,
-            eligible_by_rules: false,
-            recording_allowed: false,
-            ghost_playback: None,
-            equipment: None,
-            story: None,
-            ranks: None,
-            origin: Default::default(),
-            share_command: None,
-            p872_stock: None,
-            p872_baseline: false,
-            cosmetics: Default::default(),
-            loadout: ItemLoadout {
-                rider: Default::default(),
-                kart_item_id: None,
-                goggle: None,
-                head_band: None,
-                balloon: None,
-            },
-            #[cfg(feature = "capture-fixtures")]
-            fixture: false,
-            #[cfg(feature = "desktop")]
-            local_drivers: vec![],
-            #[cfg(feature = "desktop")]
-            feed: None,
         })
     }
 
@@ -158,7 +199,7 @@ impl Race {
         let c = self.content().ok_or("Expected content race")?;
         c.inputs
             .course
-            .grid(&c.inputs.vehicle, &[0])
+            .grid(&c.inputs.vehicle, &[self.start_slot()])
             .map_err(|e| e.to_string())?;
         Ok((&self.ids, self.laps))
     }
@@ -179,31 +220,33 @@ impl StaticRace {
             .collect()
     }
 
-    pub(super) fn start(
-        &self,
-        slot: u8,
-        extra: &mut [(u8, [f64; 3])],
-    ) -> Result<HeadlessSession, String> {
-        self.start_on(HeadlessRaceHost::new(), slot, extra)
-    }
-
     pub(super) fn start_on<E: RaceEngine>(
         &self,
         mut host: E,
+        lifecycle: &Race,
         slot: u8,
         extra: &mut [(u8, [f64; 3])],
     ) -> Result<NativeSession<E>, String> {
         let slots = std::iter::once(slot)
             .chain(extra.iter().map(|x| x.0))
             .collect::<Vec<_>>();
-        let positions = self
-            .inputs
-            .course
-            .grid(&self.inputs.vehicle, &slots)
-            .map_err(|e| e.to_string())?;
+        let grid = || {
+            self.inputs
+                .course
+                .grid(&self.inputs.vehicle, &slots)
+                .map_err(|e| e.to_string())
+        };
+        #[cfg(feature = "desktop")]
+        let positions = match &self.projected_grid {
+            Some(positions) if positions.len() == slots.len() => positions.clone(),
+            Some(_) => return Err("Mismatched projected grid".into()),
+            None => grid()?,
+        };
+        #[cfg(not(feature = "desktop"))]
+        let positions = grid()?;
 
         let session = host.simulation_begin().map_err(|e| e.to_string())?;
-        let race = match self.upload(&mut host, session, positions[0]) {
+        let race = match self.upload(&mut host, session, positions[0], lifecycle) {
             Ok(race) => race,
             Err(e) => {
                 let _ = host.simulation_end(session);
@@ -236,6 +279,7 @@ impl StaticRace {
         engine: &mut impl RaceEngine,
         session: u32,
         position: [f64; 3],
+        lifecycle: &Race,
     ) -> Result<u32, String> {
         let c = &self.inputs.course;
         let v = &self.inputs.vehicle;
@@ -284,10 +328,10 @@ impl StaticRace {
             session,
             &values,
             &v.flags,
-            &[],
-            true,
+            lifecycle.previous_best_ms.as_slice(),
+            true, // no authored introduction
             restore_opposite,
-            true,
+            !lifecycle.recording_allowed,
         )?;
         configure_native_race(
             engine,

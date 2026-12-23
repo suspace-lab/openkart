@@ -6,7 +6,7 @@ use super::*;
 pub(crate) struct RigidDriver {
     pub roots: std::sync::Arc<[[usize; 2]]>,
     pub race: u32,
-    pub seat: [f64; 16],
+    pub seats: std::sync::Arc<[[f64; 16]]>,
 }
 
 impl RigidDriver {
@@ -33,7 +33,7 @@ impl RigidDriver {
     fn place(&self, model: &mut ModelMut<'_>, slot: usize, pose: [f64; 16], visible: bool) {
         for (root, parent) in self.roots[slot]
             .into_iter()
-            .zip([pose, core::matrix_multiply(pose, self.seat)])
+            .zip([pose, core::matrix_multiply(pose, self.seats[slot])])
         {
             let source = &mut model.instance.sources[root];
             source.parent = parent;

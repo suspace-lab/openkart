@@ -99,12 +99,51 @@ impl BevyRenderer {
         })
     }
 
+    /// A recorded driver is presentation only. It never joins the live grid.
+    pub fn rigid_replay_pose(
+        &mut self,
+        view: u32,
+        roots: [u32; 2],
+        seat: [[f64; 4]; 4],
+        pose: [f64; 16],
+        visible: bool,
+    ) -> Result<(), RuntimeError> {
+        let world = &mut *self.main_world()?;
+        let local = seat.as_flattened().try_into().unwrap();
+        let rider = openkart_simulation::app_runtime::matrix_multiply(pose, local);
+        world_scene::edit(world, view, |model| {
+            if !roots
+                .iter()
+                .all(|id| model.instance.live_sources.contains(&(*id as usize)))
+                || !pose.iter().chain(&rider).all(|x| x.is_finite())
+            {
+                return Err("Invalid rigid replay pose");
+            }
+            for (id, parent) in roots.into_iter().zip([pose, rider]) {
+                let source = &mut model.instance.sources[id as usize];
+                source.parent = parent;
+                source.visible = visible;
+            }
+            Ok(())
+        })
+    }
+
     pub fn map_rigid_driver(
         &mut self,
         view: u32,
         race: u32,
         drivers: &[[u32; 2]],
         seat: [[f64; 4]; 4],
+    ) -> Result<(), RuntimeError> {
+        self.map_rigid_grid(view, race, drivers, &vec![seat; drivers.len()])
+    }
+
+    pub fn map_rigid_grid(
+        &mut self,
+        view: u32,
+        race: u32,
+        drivers: &[[u32; 2]],
+        seats: &[[[f64; 4]; 4]],
     ) -> Result<(), RuntimeError> {
         let world = &mut *self.main_world()?;
         let roots: Vec<_> = drivers.iter().map(|ids| ids.map(|v| v as usize)).collect();
@@ -116,7 +155,8 @@ impl BevyRenderer {
                     .iter()
                     .flatten()
                     .any(|id| !bound.insert(*id) || !model.instance.live_sources.contains(id))
-                || seat.iter().flatten().any(|v| !v.is_finite())
+                || seats.len() != roots.len()
+                || seats.iter().flatten().flatten().any(|v| !v.is_finite())
             {
                 return Err("Invalid rigid driver mount");
             }
@@ -132,7 +172,10 @@ impl BevyRenderer {
             .insert(world_scene::view_prepare::RigidDriver {
                 roots: roots.into(),
                 race,
-                seat: seat.as_flattened().try_into().unwrap(),
+                seats: seats
+                    .iter()
+                    .map(|s| s.as_flattened().try_into().unwrap())
+                    .collect(),
             });
         Ok(())
     }

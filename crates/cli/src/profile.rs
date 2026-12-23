@@ -130,14 +130,20 @@ impl Share {
     }
 
     pub(crate) fn token(&self) -> Result<String, String> {
-        if !machine::race::portable(&serde_json::json!([
-            self.track,
-            self.profile.kart,
-            self.profile.character,
-            self.profile.equipment,
-            self.mode,
-            self.speed
-        ])) {
+        if ![
+            Some(&self.track),
+            self.profile.kart.as_ref(),
+            self.profile.character.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+        .all(|id| machine::race::portable_id(id))
+            || !machine::race::portable(&serde_json::json!([
+                self.profile.equipment,
+                self.mode,
+                self.speed
+            ]))
+        {
             return Err("Share contains a nonportable identifier".into());
         }
         let encoded = URL_SAFE_NO_PAD.encode(

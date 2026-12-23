@@ -287,8 +287,12 @@ impl CourseData {
 
     /// Validate just the selected oriented footprints before creating any actors.
     pub fn grid(&self, vehicle: &VehicleData, slots: &[u8]) -> Result<Vec<[f64; 3]>> {
-        let w = vehicle.values[257] as f32;
-        let l = vehicle.values[258] as f32;
+        self.grid_for(slots, &vec![vehicle; slots.len()])
+    }
+
+    /// Validate each starting footprint against its own body and neighbours.
+    pub fn grid_for(&self, slots: &[u8], vehicles: &[&VehicleData]) -> Result<Vec<[f64; 3]>> {
+        check(vehicles.len() == slots.len(), BAD, "Missing grid vehicles")?;
         let origin = std::array::from_fn(|i| self.frames[0][i] as f32);
         let r = std::array::from_fn(|i| self.basis[i] as f32);
         let f = std::array::from_fn(|i| self.basis[i + 3] as f32);
@@ -298,16 +302,19 @@ impl CourseData {
             BAD,
             "Expected 1–8 slots",
         )?;
-        for &slot in slots {
+        for (&slot, vehicle) in slots.iter().zip(vehicles) {
+            let w = vehicle.values[257] as f32;
+            let l = vehicle.values[258] as f32;
             let &pos = self
                 .slots
                 .get(slot as usize)
                 .ok_or_else(|| err(BAD, format!("Missing grid slot {slot}")))?;
             let p = pos.map(|x| x as f32);
-            for other in &grid {
+            for (other, prior) in grid.iter().zip(vehicles) {
                 let delta = sub(p, other.map(|x| x as f32));
                 check(
-                    dot(delta, r).abs() >= 2. * w + 0.1 || dot(delta, f).abs() >= 2. * l + 0.1,
+                    dot(delta, r).abs() >= w + prior.values[257] as f32 + 0.1
+                        || dot(delta, f).abs() >= l + prior.values[258] as f32 + 0.1,
                     BAD,
                     "Grid footprints overlap or lack clearance",
                 )?;
