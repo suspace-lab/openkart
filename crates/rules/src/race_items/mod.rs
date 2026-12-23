@@ -1637,6 +1637,20 @@ impl ItemState {
                 let chance = roll(&mut self.rng, 100);
                 bonus.is_some_and(|b| b.applies("siren", chance))
             }
+        } else if item == Item::ForceZone {
+            // The kart first qualifies for a character bonus. Without a
+            // bonus, ordinary resistance is a separate kart roll.
+            let award = bonus.is_some_and(|b| b.applies("eatForceZone", roll(&mut self.rng, 100)))
+                && roll(&mut self.rng, 100) < gear.lucci_force_zone;
+            let eats = award || kart_resists(&mut self.rng);
+            if eats && !protected {
+                self.emit(&field[c.owner], target, item, Outcome::Blocked, Some(c.id));
+                self.awards += u32::from(award);
+                let phase = if award { "eatBonus" } else { "eat" };
+                self.phase(c, phase, bank.defs[&c.name].life(phase));
+                return true;
+            }
+            false
         } else if item.placed_mine() {
             if shield && !immune {
                 self.consume_shield(c.target);
@@ -1657,19 +1671,6 @@ impl ItemState {
         } else {
             kart_resists(&mut self.rng)
         };
-        if item == Item::ForceZone
-            && bonus.is_some_and(|b| b.applies("eatForceZone", roll(&mut self.rng, 100)))
-        {
-            self.emit(&field[c.owner], target, item, Outcome::Blocked, Some(c.id));
-            let phase = if roll(&mut self.rng, 100) < bank.gear[c.target].lucci_force_zone {
-                self.awards += 1;
-                "eatBonus"
-            } else {
-                "eat"
-            };
-            self.phase(c, phase, bank.defs[&c.name].life(phase));
-            return true;
-        }
         let outcome = if !target.active {
             Outcome::Miss
         } else if immune || shield || resist {

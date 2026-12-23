@@ -1323,6 +1323,8 @@ fn pack_goggles_and_kart_contact_columns() -> Result<(), String> {
         ("siren", 2),
         ("mine", 32),
         ("eatMine", 4),
+        ("eatForceZone", 2),
+        ("forceZone", 2),
         ("mineWithKindOfEgg", 2),
         ("mineWithEggMine", 8),
     ] {
@@ -1339,6 +1341,10 @@ fn pack_goggles_and_kart_contact_columns() -> Result<(), String> {
         assert!(bonuses[&id].applies("siren", 99));
     }
     let cup = &bonuses[&1457];
+    for id in [153, 154] {
+        assert!(bonuses[&id].applies("eatForceZone", 99));
+        assert!(bonuses[&id].applies("forceZone", 99));
+    }
     assert!(cup.applies("banana", 99));
     assert_eq!(cup.fired["banana"], ("guideRocket".into(), 100));
     assert_eq!(bonuses[&62].chance["mine"], 70);
@@ -1793,6 +1799,106 @@ fn banana_resistance_uses_the_receivers_eat_effect_unless_protected() -> Result<
         media.cues.clear();
         media.accept_view(game.presentation(), 528);
         assert!(media.cues.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn converted_force_zone_respects_protection_and_character_bonus() -> Result<(), String> {
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    let mut client = Client::open_with_region(data.as_ref(), Region::Cn)?;
+    let mut gear = gear::Tables::default();
+    for local in [false, true] {
+        gear.merge(&crate::host::race_equipment::item_table(&mut client, local)?.unwrap());
+    }
+    for (sender, receiver) in [(1407, 153), (1551, 154)] {
+        let mut cars = field();
+        let mut bank = RaceItems::field_for_grid(
+            &mut client,
+            "village_R01",
+            vec![receiver, 1, sender],
+            &[cars[2].pos],
+            false,
+            Purpose::Grid,
+        )?;
+        let rules = &mut bank.rules;
+        let seed = (1..10000)
+            .find(|&seed| {
+                let mut rng = seed;
+                rules.draws.choose(&mut rng, &cars, &cars[2]).0 == "banana"
+            })
+            .ok_or("missing banana draw")?;
+        let mut game = ItemState::new(3, 1, seed);
+        game.tick(rules, &cars, 0, 0, 0, fixed_destination)?;
+        assert_eq!(game.cars[2].slot, Some(Item::ForceZone));
+        cars[2].pressed = true;
+        game.tick(rules, &cars, 16, 1, 0, fixed_destination)?;
+        cars[2].pressed = false;
+        for (character, shield, phase) in [
+            (1, false, "eat"),
+            (16, false, "eatBonus"),
+            (16, true, "guard"),
+        ] {
+            rules.gear[0] = gear.opponent(
+                &json!({"attributes":[{"name":"characterId","value":character.to_string()}]}),
+            );
+            let mut contact = game.clone();
+            if shield {
+                contact.cars[0].shield_until = 100;
+            }
+            assert!(contact
+                .tick(rules, &cars, 528, 33, 0, fixed_destination)?
+                .is_empty());
+            assert_eq!(contact.casts[0].target, 0);
+            assert_eq!(contact.casts[0].phase, phase);
+            assert_eq!(contact.cars[0].shield_expiry(), 0);
+            assert_eq!(contact.awards, u32::from(phase == "eatBonus"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn force_zone_resistance_and_bonus_are_separate_checks() -> Result<(), String> {
+    for (eat, character, resist, shield, phase) in [
+        (0, 100, 100, false, "eat"),
+        (100, 0, 0, false, "hit"),
+        (100, 0, 100, false, "eat"),
+        (100, 100, 0, false, "eatBonus"),
+        (100, 100, 100, true, "guard"),
+        (0, 0, 100, true, "guard"),
+    ] {
+        let mut rules = test_rules(Item::ForceZone);
+        rules
+            .defs
+            .get_mut("forceZone")
+            .unwrap()
+            .duration
+            .extend([("eat", 3000), ("eatBonus", 3000)]);
+        rules.karts[0] = 1;
+        rules
+            .bonuses
+            .entry(1)
+            .or_default()
+            .chance
+            .extend([("eatForceZone".into(), eat), ("forceZone".into(), resist)]);
+        rules.gear[0].lucci_force_zone = character;
+        let mut game = ItemState::new(3, 0, 42);
+        let mut cars = field();
+        game.cars[1].slot = Some(Item::ForceZone);
+        cars[1].pressed = true;
+        game.tick(&rules, &cars, 0, 0, 0, fixed_destination)?;
+        cars[1].pressed = false;
+        cars[0] = racer(0, -2.);
+        if shield {
+            game.cars[0].shield_until = 200;
+        }
+        let actions = game.tick(&rules, &cars, 1504, 94, 0, fixed_destination)?;
+        assert_eq!(game.casts[0].phase, phase);
+        assert_eq!(actions.is_empty(), phase != "hit");
+        assert_eq!(game.awards, u32::from(phase == "eatBonus"));
+        assert_eq!(game.cars[0].shield_expiry(), 0);
     }
     Ok(())
 }
