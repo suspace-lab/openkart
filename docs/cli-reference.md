@@ -148,8 +148,8 @@ leaves other successful selections in place and the command exits nonzero.
 
 For scripts, pass one `--harness` or a literal directory to bypass the menu.
 When any standard stream is redirected or `CI` is set, omitting both selects
-only `codex`. This writes to the shared directory, which Pi and DeepSeek
-Harness also read by default. Choose Claude Code and WorkBuddy separately.
+only `codex`. By default this writes to the shared user directory, which Pi
+and DeepSeek Harness also read. Choose Claude Code and WorkBuddy separately.
 Use `--project` for project scope with either the menu or a named agent.
 
 ```sh
@@ -167,10 +167,13 @@ openkart skills install "custom directory/skills"
 | [`deepseek`](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/subsystems/skills.md) (DeepSeek Harness) | `~/.dsh/skills` | `.dsh/skills` |
 | `workbuddy` | [`~/.workbuddy/skills`](https://www.workbuddy.cn/docs/workbuddy/From-Beginner-to-Expert-Guide/FAQ) | [`.codebuddy/skills`](https://www.codebuddy.cn/docs/workbuddy/From-Beginner-to-Expert-Guide/Function-Description/Project) for local code projects |
 
-Run `--project` from the project root. OpenKart never installs above the
-current directory for a project preset. For DeepSeek, it rejects installs
-below the nearest Git root and reports that root. Outside Git, use the working
-directory where you start the harness.
+Run `--project` from the project root. In a Git subdirectory, the shared
+preset still writes to that subdirectory's `.agents/skills`. Codex and Pi
+(in a trusted project) can discover it there. DeepSeek Harness reads project
+skills only at the nearest Git root, for both `.agents` and `.dsh`.
+The dedicated `--harness deepseek --project` preset reports that root and
+stops if run below it. No project preset writes above the current directory.
+Outside Git, use the working directory where you start the harness.
 
 User presets require an absolute `HOME` on Unix or `USERPROFILE` on Windows.
 If the latter is missing or empty, OpenKart will not guess from `HOME`.

@@ -70,3 +70,13 @@ run(None, "legacy")
 run("2,3", "--project")
 for folder in ["legacy", ".claude/skills", ".pi/skills"]:
     assert (root / folder / "openkart/SKILL.md").read_bytes() == stub
+
+(root / ".git").mkdir()
+nested = root / "nested"
+nested.mkdir()
+os.chdir(nested)
+output = run("1", "--project")
+shared = next(line for line in output.splitlines() if b"1. Codex" in line)
+assert b"DeepSeek reads only the repository root" in shared
+assert (nested / ".agents/skills/openkart/SKILL.md").read_bytes() == stub
+assert not (root / ".agents").exists()

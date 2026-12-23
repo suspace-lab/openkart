@@ -109,6 +109,10 @@ fn deepseek_project_requires_the_actual_git_root() {
     let args = ["skills", "install", "--project", "--harness", "deepseek"];
     assert!(invoke(&sub, &args, 1).contains("run --project"));
     assert!(!sub.join(".dsh").exists() && !root.join(".dsh").exists());
+    let shared = invoke(&sub, &["skills", "install", "--project"], 0);
+    assert!(shared.contains("DeepSeek reads project skills only at the repository root"));
+    assert!(sub.join(".agents/skills/openkart/SKILL.md").is_file());
+    assert!(!root.join(".agents").exists());
     invoke(root, &args, 0);
     assert!(root.join(".dsh/skills/openkart/SKILL.md").is_file());
 }

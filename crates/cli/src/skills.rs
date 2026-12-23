@@ -29,7 +29,7 @@ pub enum Action {
         /// Select one agent's skills directory.
         #[arg(long, value_enum)]
         harness: Option<Harness>,
-        /// Use the current directory as project root instead of the user home.
+        /// Install under the current directory. In Git, run at the repository root for DeepSeek.
         #[arg(long)]
         project: bool,
     },
@@ -122,6 +122,9 @@ fn choose(project: bool) -> io::Result<Vec<Harness>> {
     let options = Harness::value_variants();
     for (i, &agent) in options.iter().enumerate() {
         let label = match agent {
+            Harness::Codex if project => {
+                "Codex, Pi with project trust (in Git, DeepSeek reads only the repository root)"
+            }
             Harness::Codex => "Codex (shared with Pi and DeepSeek by default)",
             Harness::Claude => "Claude Code",
             Harness::Pi => "Pi",
@@ -185,6 +188,10 @@ fn install_selected(
     for agent in agents {
         let note = match agent {
             Harness::Workbuddy => "\nCheck WorkBuddy's installed skills. Upload and enable the skill if needed.",
+            Harness::Codex if project && !interactive && harness.is_none() => concat!(
+                "\nShared directory only. In Git, DeepSeek reads project skills only at the repository root.",
+                "\nFor Claude Code or WorkBuddy use --harness claude or --harness workbuddy.",
+            ),
             Harness::Codex if !interactive && harness.is_none() =>
                 "\nShared directory only. For Claude Code or WorkBuddy use --harness claude or --harness workbuddy.",
             _ => "",
