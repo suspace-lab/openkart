@@ -469,15 +469,19 @@ impl ItemMedia {
                 continue;
             }
             let Some(item) = c.item else { continue };
-            // Deduplicate roles within one launch. Each attached fly timer
-            // also starts independently, even after a skipped display frame.
-            let mut launch = Vec::new();
+            // Deduplicate roles within each launch or payload event, even
+            // when the display receives several shots before draining audio.
+            let independent = (c.phase == "use" && c.cast.is_some())
+                || matches!(
+                    (item, c.phase.as_str()),
+                    (Item::WaterbombFly, "countdown")
+                        | (Item::LockdownRocket, "countdown" | "set" | "sub")
+                );
+            let mut event = Vec::new();
             audio::emit(
                 &self.sounds,
-                if (c.phase == "use" && c.cast.is_some())
-                    || (item == Item::WaterbombFly && c.phase == "countdown")
-                {
-                    &mut launch
+                if independent {
+                    &mut event
                 } else {
                     &mut self.cues
                 },
@@ -486,7 +490,7 @@ impl ItemMedia {
                 owner,
                 target,
             );
-            self.cues.extend(launch);
+            self.cues.extend(event);
         }
         for (slot, &state) in view.balloons.iter().enumerate() {
             if self.view.balloons[slot] != state {

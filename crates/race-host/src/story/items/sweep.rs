@@ -1030,6 +1030,122 @@ fn talisman_releases_hit_then_slot_on_independent_clocks() -> Result<(), String>
 }
 
 #[test]
+#[ignore = "requires OPENKART_P3563_DATA"]
+fn double_lockdown_timers_survive_display_gaps() -> Result<(), String> {
+    let data = std::env::var_os("OPENKART_P3563_DATA").unwrap();
+    let mut client = Client::open_with_region(data.as_ref(), Region::Cn)?;
+    for (teams, seed) in [(false, 98), (true, 398)] {
+        let boxes = [[0.; 3], [0., 0., 8.]];
+        let bank = RaceItems::field_for_grid(
+            &mut client,
+            "village_R01",
+            vec![1, 843, 1],
+            &boxes,
+            teams,
+            Purpose::Story,
+        )?;
+        let mut cars = [racer(0, 20.), racer(1, 0.), racer(2, -15.)];
+        if teams {
+            cars[0].team = Some(1);
+            cars[1].team = Some(2);
+            cars[2].team = Some(2);
+        }
+        // Two pickups transform into shots at the same driver, 80 ms apart.
+        let mut state = ItemState::new(3, boxes.len(), seed);
+        for step in 0..=94 {
+            if step == 5 {
+                let team = cars[1].team;
+                cars[1] = racer(1, 8.);
+                cars[1].team = team;
+            }
+            cars[1].pressed = step == 1 || step == 6;
+            if cars[1].pressed {
+                assert_eq!(state.cars[1].slot, Some(Item::LockdownRocket));
+            }
+            state.tick(
+                &bank.rules,
+                &cars,
+                step * 16,
+                step.into(),
+                0,
+                fixed_destination,
+            )?;
+        }
+        let saved = state.clone();
+        let mut views = vec![];
+        for step in 95..=132 {
+            state.tick(
+                &bank.rules,
+                &cars,
+                step * 16,
+                step.into(),
+                0,
+                fixed_destination,
+            )?;
+            views.push(state.presentation());
+        }
+        let timers: Vec<_> = views[5]
+            .active
+            .iter()
+            .filter(|c| c.item == Item::LockdownRocket && c.phase == "countdown")
+            .map(|c| (c.cast, c.target, c.at))
+            .collect();
+        assert_eq!(timers.len(), 2);
+        assert_ne!(timers[0].0, timers[1].0);
+        assert_eq!((timers[0].1, timers[1].1), (0, 0));
+        assert_eq!(timers[1].2 - timers[0].2, 80);
+
+        let mut replay = saved;
+        for (step, view) in (95..=132).zip(&views) {
+            replay.tick(
+                &bank.rules,
+                &cars,
+                step * 16,
+                step.into(),
+                0,
+                fixed_destination,
+            )?;
+            assert_eq!(&replay.presentation(), view);
+        }
+        assert_eq!(state, replay);
+        for (focus, expected) in [(0, [2, 2, 0]), (1, [2, 2, 2]), (2, [0, 0, 0])] {
+            // Compare drained, accumulated and skipped display frames.
+            for (skip, drain) in [(false, true), (false, false), (true, true)] {
+                let mut media = ItemMedia {
+                    focus,
+                    sounds: bank.media.sounds.clone(),
+                    ..Default::default()
+                };
+                let mut cues = vec![];
+                for (step, view) in (95..=132).zip(&views) {
+                    if skip && !matches!(step, 100 | 132) {
+                        continue;
+                    }
+                    media.accept_view(view.clone(), view.now);
+                    if drain {
+                        cues.append(&mut media.cues);
+                    }
+                }
+                cues.append(&mut media.cues);
+                let counts = [
+                    "lockdownRocket-countdown",
+                    "lockdownRocket-set",
+                    "lockdownRocket-sub:target",
+                ]
+                .map(|key| cues.iter().filter(|k| *k == key).count());
+                assert_eq!(counts, expected, "{teams} {focus} {skip} {drain}");
+                for view in &views {
+                    media.accept_view(view.clone(), view.now);
+                }
+                assert!(media.cues.is_empty());
+                assert_eq!(media.released, [0; 8]);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn lockdown_special_stops_countdown_or_secondary_without_spending_shield() -> Result<(), String> {
     let mut rules = test_rules(Item::LockdownRocket);
     rules
