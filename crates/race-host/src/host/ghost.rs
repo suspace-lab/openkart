@@ -270,6 +270,19 @@ impl CompetitionIdentity {
         if let Some(bytes) = blob.strip_prefix(COMPETITION_TAG) {
             let actual: Self = serde_json::from_slice(bytes)
                 .map_err(|err| error(format!("invalid competition identity: {err}")))?;
+            if self.track.contains('/') {
+                let ([track, kart, _], _) = playback.qualified_selection().map_err(error)?;
+                if !self.track.eq_ignore_ascii_case(&track)
+                    || self
+                        .record_metadata
+                        .as_ref()
+                        .is_some_and(|m| m.kart != kart)
+                {
+                    return Err(error(
+                        "Recorded driver does not match the selected competition".into(),
+                    ));
+                }
+            }
             if actual.physics != self.physics {
                 return Err(error(format!(
                     "competition physics version {:?} differs from {:?}",
@@ -292,7 +305,14 @@ impl CompetitionIdentity {
                 )));
             }
         } else if stored || self.track.contains('/') {
-            return Err(error("saved best is missing competition identity".into()));
+            return Err(error(
+                if stored {
+                    "saved best is missing competition identity"
+                } else {
+                    "challenge requires a qualified competition identity"
+                }
+                .into(),
+            ));
         }
         if self.physics.is_some() && !stored && !blob.starts_with(COMPETITION_TAG) {
             eprintln!(
@@ -673,8 +693,46 @@ impl GhostPlayback {
         serde_json::from_slice(blob.strip_prefix(COMPETITION_TAG)?).ok()
     }
 
+    /// Overview renders positions only. Older files can still identify a
+    /// course by its short KSV key, provided exactly one local ID matches.
     #[cfg(feature = "desktop")]
+    pub(crate) fn overview_track<'a>(
+        &self,
+        tracks: impl IntoIterator<Item = &'a String>,
+    ) -> Result<&'a str, String> {
+        let mut matches = tracks.into_iter().filter(|id| {
+            openkart_content::qualified_id(id)
+                && ksv_track_id(id).eq_ignore_ascii_case(self.track())
+        });
+        let track = matches
+            .next()
+            .ok_or("No local course matches the recorded KSV track")?;
+        if matches.next().is_some() {
+            return Err("Ambiguous recorded KSV track".into());
+        }
+        let blob: Vec<u8> = serde_json::from_value(self.info["opaqueBlob"].clone())
+            .map_err(|_| "Invalid KSV metadata")?;
+        if let Some(bytes) = blob.strip_prefix(COMPETITION_TAG) {
+            #[derive(serde::Deserialize)]
+            struct Course {
+                track: String,
+            }
+            let course: Course =
+                serde_json::from_slice(bytes).map_err(|_| "Invalid KSV competition track")?;
+            if !track.eq_ignore_ascii_case(&course.track) {
+                return Err("KSV track conflicts with competition metadata".into());
+            }
+        }
+        Ok(track)
+    }
+
     pub(crate) fn qualified_selection(&self) -> Result<([String; 3], crate::RaceOptions), String> {
+        if self.tracks.len() != 1 {
+            return Err(
+                "Multi-driver KSV lacks per-driver qualified identities. Use overview for playback"
+                    .into(),
+            );
+        }
         let identity = self
             .competition_identity()
             .ok_or("KSV lacks a qualified competition identity")?;
@@ -682,7 +740,7 @@ impl GhostPlayback {
             .record_metadata
             .ok_or("KSV lacks recorded driver metadata")?;
         let ids = [identity.track, rider.kart, rider.character];
-        if self.tracks.len() != 1 || !ids.iter().all(|id| openkart_content::qualified_id(id)) {
+        if !ids.iter().all(|id| openkart_content::qualified_id(id)) {
             return Err(
                 "Expected one recorded driver with qualified track, kart and character IDs".into(),
             );

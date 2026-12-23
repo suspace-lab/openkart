@@ -246,14 +246,16 @@ impl Assets {
                 result
             }
             Self::Rigid(c) => {
-                let inputs = crate::content::replay_inputs(c, file, replay)?;
-                let [track, kart, rider] = &inputs.ids;
+                let track = replay.overview_track(c.catalog().tracks.keys())?;
+                let driver = if chase {
+                    let inputs = crate::content::replay_inputs(c, file, replay)?;
+                    let [_, kart, rider] = &inputs.ids;
+                    Some(c.driver_models(kart, rider).map_err(|e| e.to_string())?)
+                } else {
+                    None
+                };
                 let model = c
                     .model(openkart_content::Kind::Track, track)
-                    .map_err(|e| e.to_string())?;
-                let driver = chase
-                    .then(|| c.driver_models(kart, rider))
-                    .transpose()
                     .map_err(|e| e.to_string())?;
                 Scene::rigid(gpu, session, Some(&model), driver.as_ref(), true, chase)
             }
@@ -740,18 +742,24 @@ pub(crate) mod tests {
         let replay = GhostPlayback::from_file(file)?;
         let mut assets = Assets::open(Source::Content(path.to_owned()), Region::Cn)?;
         let mut clock = Clock::new(&replay, 400, 1.5)?;
-        let mut previous = None;
+        let mut panel = Panel::new(gpu)?;
         for chase in [true, false] {
             let scene = assets.replay(gpu, session, file, &replay, chase)?;
+            let mut previous = None;
             for at in [400., 1600.] {
                 clock.change(Op::Seek, json!({"positionMs":at}))?;
-                let (_, frame) = clock.frame(chase)?;
-                scene.draw(gpu, at, 0., 1., true, None, frame.as_ref())?;
-                let pixels = gpu.read_presented_rgba(scene.target).unwrap().1;
+                let (sample, frame) = clock.frame(chase)?;
+                panel.update(gpu, &clock, &sample, None)?;
+                scene.draw(gpu, at, 0., 1., true, Some(&panel), frame.as_ref())?;
+                let ([width, height], mut pixels) = gpu.read_presented_rgba(scene.target).unwrap();
+                // Exclude the changing time label and scrubber. In overview
+                // the only moving element on the course is the rider marker.
+                pixels.truncate(((height - 54) * width * 4) as usize);
                 if let Some(last) = previous.replace(pixels) {
-                    if chase || at == 400. {
-                        assert!(previous.as_ref().unwrap() != &last);
-                    }
+                    assert!(
+                        previous.as_ref().unwrap() != &last,
+                        "stationary replay (chase={chase})"
+                    );
                 }
             }
             scene.dispose(gpu);

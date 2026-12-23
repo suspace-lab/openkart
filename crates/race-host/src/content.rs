@@ -243,7 +243,7 @@ impl Race {
     ) -> Result<Self, openkart_content::Error> {
         let (inputs, road, identity) =
             compile(collection, track, kart, character, laps, &mut options)?;
-        Self::assemble(RaceBuild {
+        let race = Self::assemble(RaceBuild {
             ids: inputs.ids.clone(),
             layout: layout(&identity),
             record_metadata: host::ghost::RecordMetadata {
@@ -274,7 +274,16 @@ impl Race {
                 identity,
             })),
         })
-        .map_err(invalid_selection)
+        .map_err(invalid_selection)?;
+        if let Some(replay) = &race.ghost_playback {
+            let ([_, _, character], _) = replay.qualified_selection().map_err(invalid_selection)?;
+            if !collection.catalog().characters.contains_key(&character) {
+                return Err(invalid_selection(
+                    "Missing recorded character in the local catalog".into(),
+                ));
+            }
+        }
+        Ok(race)
     }
 
     /// Bind presentation while the caller still owns the preparation snapshot.
@@ -295,21 +304,7 @@ impl Race {
         let scene = collection.presentation(&c.inputs)?;
         scene.check_generation(&c.inputs)?;
         if let Some(replay) = &self.ghost_playback {
-            let ([track, kart, character], _) =
-                replay
-                    .qualified_selection()
-                    .map_err(|message| openkart_content::Error {
-                        code: "invalid_replay",
-                        field: "--ghost".into(),
-                        message,
-                    })?;
-            if track != c.inputs.ids[0] || kart != c.inputs.ids[1] {
-                return Err(openkart_content::Error {
-                    code: "invalid_replay",
-                    field: "--ghost".into(),
-                    message: "Recorded driver does not match the selected competition".into(),
-                });
-            }
+            let ([_, _, character], _) = replay.qualified_selection().map_err(invalid_selection)?;
             if character != c.inputs.ids[2] {
                 let model = collection.model(openkart_content::Kind::Character, &character)?;
                 c.ghost_character = Some((character, model));

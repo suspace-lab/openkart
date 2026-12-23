@@ -1979,6 +1979,51 @@ mod tests {
         {
             let source = openkart_content::Collection::open(&path).map_err(|e| e.to_string())?;
             let playback = host::ghost::GhostPlayback::from_file(&file)?;
+            for multi in [false, true] {
+                let mut info = playback.info().clone();
+                if multi {
+                    for key in ["players", "records"] {
+                        let row = info[key][0].clone();
+                        info[key].as_array_mut().unwrap().push(row);
+                    }
+                } else {
+                    info["headerVersion"] = serde_json::json!(8);
+                    info["recordVersion"] = serde_json::json!(8);
+                    info["opaqueBlob"] = serde_json::json!(vec![0; 8]);
+                    info.as_object_mut().unwrap().remove("speed");
+                    info["players"][0]["equipment"]
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("kartPaint");
+                }
+                let variant = dir.path().join(if multi { "multi.ksv" } else { "old.ksv" });
+                std::fs::write(
+                    &variant,
+                    host::ghost::encode_ksv_bytes(&info, playback.ceiling())?,
+                )
+                .unwrap();
+                let sample = host::ghost::GhostPlayback::from_file(&variant)?;
+                let tracks = &source.catalog().tracks;
+                assert_eq!(sample.overview_track(tracks.keys())?, replay.ids[0]);
+                assert!(sample
+                    .overview_track(tracks.keys().chain(tracks.keys()))
+                    .is_err());
+                assert!(sample.overview_track(std::iter::empty()).is_err());
+                assert!(content::replay_inputs(&source, &variant, &sample).is_err());
+                let check = Race::prepare_static(
+                    &source,
+                    None,
+                    None,
+                    None,
+                    None,
+                    RaceOptions {
+                        ghost: GhostMode::Path(variant.clone()),
+                        ..RaceOptions::new(1)
+                    },
+                    Records::Disabled,
+                );
+                assert!(check.is_err());
+            }
             assert_eq!(
                 content::replay_inputs(&source, &file, &playback)?.ids,
                 replay.ids
@@ -1997,6 +2042,10 @@ mod tests {
             let source = openkart_content::Collection::open(&path).map_err(|e| e.to_string())?;
             let playback = host::ghost::GhostPlayback::from_file(&file)?;
             assert!(content::replay_inputs(&source, &file, &playback).is_err());
+            assert_eq!(
+                playback.overview_track(source.catalog().tracks.keys())?,
+                changed.ids[0]
+            );
         }
         Ok(())
     }

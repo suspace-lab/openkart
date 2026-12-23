@@ -6,7 +6,7 @@
 
 For PNGs, showroom and both replay commands, bind exactly one directory with
 `--client DIR` or `--content DIR`. Use qualified IDs for content assets. Content
-replay requires a single recorded driver and matching competition metadata,
+chase playback requires a single recorded driver and matching competition metadata,
 including the track, kart, physics and rules. Chase loads the recorded character.
 Rigid meshes use their authored seat and have no animated effects or paint rows.
 
@@ -89,7 +89,14 @@ local pack to assemble every recorded kart and rider. It derives speed and
 steering from successive poses. If a rider or kart is unavailable, use
 `--view overview` to see the selected rider's marker on the whole course.
 
-Chase playback uses recorded boost and drift flags to trigger the local
+For content overview the KSV track key must uniquely match a qualified
+course with a readable scene. The viewer checks any recorded competition
+track against that key. Older recordings without competition metadata and
+multi-driver recordings can show the selected marker without loading a
+driver or comparing physics versions. Changes to the course can move the
+marker off the road. Overview never establishes a best or admits a challenge.
+
+For animated models, chase playback uses recorded boost and drift flags to trigger the local
 kart's effects. It rebuilds the last 1.5 seconds of tire marks and drift
 particles on a fixed 25 ms grid. Marks follow the recorded pose because
 the trajectory lacks wheel contacts. Brake and impact effects are omitted.

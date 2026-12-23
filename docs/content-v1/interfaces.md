@@ -68,7 +68,9 @@ record policy, telemetry, share tokens and the [race launcher](../../crates/cli/
   at `simulate`, `capture` and `run --plan`. Plans omit local paths.
 - Equipment, tuning, paint palettes, story scripts, animated actors and
   item tables require data absent from v1. Requests for them fail during
-  preparation. The standalone legacy replay viewer still needs client media.
+  preparation. Both [replay viewers](../viewers.md) accept content scenes.
+  Overview needs a unique track match. Chase also requires the recorded
+  driver and matching competition metadata.
 
 ## Worked CLI sequence
 
