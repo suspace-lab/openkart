@@ -1206,48 +1206,45 @@ fn launch_race(
         };
         let vsync = args.vsync != Some(Vsync::Off);
         let screenshot = args.screenshot.clone();
-        let local_content =
-            args.local_player && matches!(prepared, params::Prepared::Collection(_));
-        let loader = move |progress: &mut dyn FnMut(&str)| {
-            let (mut race, share) = load_race(
-                prepared, &request, &resolved, &args, profile, mode, records, progress,
-            )?;
-            #[cfg(feature = "capture-fixtures")]
-            if args.fixture_capture.is_some() {
-                race.enable_capture_fixture();
-            }
-            race.record_to(args.record.clone());
-            if args.local_player {
-                race.add_local_driver(openkart_runtime::ControlBindings::numeric_keypad())
-                    .map_err(|e| format!("--local-player: {e}"))?;
-            }
-            if let Some((rules, _, source)) = room_rules {
-                room::attach(
-                    &mut race,
-                    &args,
-                    source.unwrap_or_else(|| openkart_direct::room::Source::legacy(client)),
-                    &share.track,
-                    rules,
-                )?;
-            } else if args.story.is_none() {
-                race.set_share_command(args.share_command(&share)?);
-            }
-            Ok(race)
-        };
-        if local_content {
-            // Validate both starting positions before winit can mask a grid error.
-            // Reuse the loaded race so selection and slot reservation happen once.
-            let race = loader(&mut |_| {})?;
-            Race::run_desktop_observed_with_vsync(
-                options,
-                screenshot,
-                move |_| Ok(race),
-                outputs,
-                vsync,
-            )?
-        } else {
-            Race::run_desktop_observed_with_vsync(options, screenshot, loader, outputs, vsync)?
+        // Resolve the actual drivers and grid before a window or GPU error can
+        // mask a selection failure. Mount this same race, including its pack.
+        let (mut race, share) = load_race(
+            prepared,
+            &request,
+            &resolved,
+            &args,
+            profile,
+            mode,
+            records,
+            &mut |_| {},
+        )?;
+        #[cfg(feature = "capture-fixtures")]
+        if args.fixture_capture.is_some() {
+            race.enable_capture_fixture();
         }
+        race.record_to(args.record.clone());
+        if args.local_player {
+            race.add_local_driver(openkart_runtime::ControlBindings::numeric_keypad())
+                .map_err(|e| format!("--local-player: {e}"))?;
+        }
+        if let Some((rules, _, source)) = room_rules {
+            room::attach(
+                &mut race,
+                &args,
+                source.unwrap_or_else(|| openkart_direct::room::Source::legacy(client)),
+                &share.track,
+                rules,
+            )?;
+        } else if args.story.is_none() {
+            race.set_share_command(args.share_command(&share)?);
+        }
+        Race::run_desktop_observed_with_vsync(
+            options,
+            screenshot,
+            move |_| Ok(race),
+            outputs,
+            vsync,
+        )?
     };
     if let Some(report) = &summary.story {
         if let Some(pass) = report.passed {

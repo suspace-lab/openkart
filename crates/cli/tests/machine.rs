@@ -1400,17 +1400,19 @@ fn content_player_uses_the_shared_race_pipeline() {
     )
     .contains("--client"));
     for kind in ["track", "kart", "character"] {
-        let e = player(
-            &[
-                "check",
-                "--content",
-                "example",
-                &format!("--{kind}"),
-                "unknown",
-            ],
-            1,
-        );
-        assert!(e.contains("missing_asset") && e.contains(kind), "{e}");
+        for entry in ["check", "run"] {
+            let e = player(
+                &[
+                    entry,
+                    "--content",
+                    "example",
+                    &format!("--{kind}"),
+                    "unknown",
+                ],
+                1,
+            );
+            assert!(e.contains("missing_asset") && e.contains(kind), "{e}");
+        }
     }
     assert!(player(&["run", "--content", "missing"], 1).contains("not_found"));
     for (flags, reason) in [
@@ -1418,9 +1420,12 @@ fn content_player_uses_the_shared_race_pipeline() {
         (["--legacy-stock", "missing"], "stock parameter"),
         (["--rider-color", "1"], "equipment catalog"),
     ] {
-        let mut args = vec!["run", "--content", "example", "--headless"];
+        let mut args = vec!["run", "--content", "example"];
         args.extend(flags);
-        assert!(player(&args, 1).contains(reason));
+        let desktop = player(&args, 1);
+        assert!(desktop.contains(reason), "{desktop}");
+        args.push("--headless");
+        assert_eq!(desktop, player(&args, 1));
     }
     let best: Value = serde_json::from_str(&player(
         &[
