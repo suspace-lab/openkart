@@ -1186,6 +1186,162 @@ fn double_lockdown_timers_survive_display_gaps() -> Result<(), String> {
 }
 
 #[test]
+fn lockdown_shields_merge_roles_only_within_one_contact() {
+    let mut view = ItemView::default();
+    let mut media = ItemMedia::default();
+    // Different launchers, one listener. Even a non-launcher can receive
+    // empIgnore. Duplicate role bindings should still yield one key per cue.
+    for (i, phase) in ["empShield", "empIgnore", "guard"].into_iter().enumerate() {
+        for role in ["", ":target"] {
+            media
+                .sounds
+                .insert(format!("lockdownRocket-{phase}{role}"), "shield.ogg".into());
+        }
+        view.cues.push(game::PhaseEvent {
+            serial: i as u64 + 1,
+            item: Some(Item::LockdownRocket),
+            phase: phase.into(),
+            owner: i + 1,
+            target: 0,
+            time: 0,
+            cast: None,
+            cloud_ms: None,
+            anchor: None,
+        });
+    }
+    media.accept_view(view.clone(), 250);
+    media.accept_view(view.clone(), 250);
+    assert_eq!(
+        media.cues,
+        [
+            "lockdownRocket-empShield",
+            "lockdownRocket-empIgnore",
+            "lockdownRocket-guard"
+        ]
+    );
+    media.cues.clear();
+    media.last_sound = None;
+    media.accept_view(view, 251);
+    assert!(media.cues.is_empty());
+}
+
+#[test]
+#[ignore = "requires OPENKART_P3563_DATA"]
+fn lockdown_crossfire_keeps_both_shield_contacts() -> Result<(), String> {
+    let data = std::env::var_os("OPENKART_P3563_DATA").unwrap();
+    let mut client = Client::open_with_region(data.as_ref(), Region::Cn)?;
+    let boxes = [[-3., 0., 0.], [3., 0., 0.], [-3., 0., 8.], [3., 0., 8.]];
+    let path = "sound_/fx/item/lockdownRocket/shield.ogg";
+    let own = "lockdownRocket-empIgnore:target";
+    let other = "lockdownRocket-empShield:target";
+    for (teams, seed) in [(false, 239), (true, 404)] {
+        let bank = RaceItems::field_for_grid(
+            &mut client,
+            "village_R01",
+            vec![1, 843, 843],
+            &boxes,
+            teams,
+            Purpose::Story,
+        )?;
+        for key in [own, other, "lockdownRocket-guard:target"] {
+            assert_eq!(bank.media.sounds[key], path);
+        }
+        let at = |slot, pos: [f64; 3]| {
+            let mut car = racer(slot, pos[2]);
+            car.pos = pos;
+            car.anchor = kart_pose(pos, [1., 0., 0.], [0., 0., 1.], [0., 1., 0.]);
+            car.team = teams.then_some(if slot == 0 { 1 } else { 2 });
+            car
+        };
+        for fire in [[1, 1], [1, 6], [6, 1]] {
+            let first = if fire[0] <= fire[1] { 1 } else { 2 };
+            let last = if fire[0] == fire[1] { 127 } else { 132 };
+            let pickup = last - 31;
+            let mut cars = [at(0, [0., 0., 20.]), at(1, boxes[0]), at(2, boxes[1])];
+            let mut state = ItemState::new(3, boxes.len(), seed);
+            let tick = |s: &mut ItemState, cars: &[Racer], step: u32| {
+                s.tick(
+                    &bank.rules,
+                    cars,
+                    step * 16,
+                    step.into(),
+                    0,
+                    fixed_destination,
+                )
+            };
+            // Each launcher picks up a second box and shields after both locks.
+            for step in 0..=126 {
+                for i in 1..=2 {
+                    if step == pickup {
+                        cars[i] = at(i as u8, boxes[i + 1]);
+                    }
+                    cars[i].pressed = step == fire[i - 1] || step == pickup + 1;
+                    if cars[i].pressed {
+                        let item = if step == pickup + 1 {
+                            Item::Shield
+                        } else {
+                            Item::LockdownRocket
+                        };
+                        assert_eq!(state.cars[i].slot, Some(item));
+                    }
+                }
+                tick(&mut state, &cars, step)?;
+            }
+            assert!(state.cars[1..].iter().all(|c| c.shield_until > 126));
+            let mut replay = state.clone();
+            let mut views = vec![state.presentation()];
+            for step in 127..=last {
+                tick(&mut state, &cars, step)?;
+                tick(&mut replay, &cars, step)?;
+                assert_eq!(state, replay);
+                let view: ItemView =
+                    serde_json::from_slice(&serde_json::to_vec(&state.presentation()).unwrap())
+                        .unwrap();
+                assert!(view.validate(3, step + 1, boxes.len()));
+                // Only the other driver's pulse consumes a shield.
+                assert_eq!(state.cars[first].shield_until == 0, step == last);
+                assert_eq!(state.cars[3 - first].shield_until, 0);
+                views.push(view);
+            }
+            for focus in 0..3 {
+                let fresh = || ItemMedia {
+                    focus,
+                    sounds: bank.media.sounds.clone(),
+                    ..Default::default()
+                };
+                let expected = match focus {
+                    0 => vec![],
+                    i if i == first => vec![own, other],
+                    _ => vec![other, own],
+                };
+                for (skip, drain) in [(false, true), (false, false), (true, true)] {
+                    let mut media = fresh();
+                    let mut cues = vec![];
+                    for view in &views {
+                        if skip && view.now != views[0].now && view.now != last * 16 {
+                            continue;
+                        }
+                        media.accept_view(view.clone(), view.now);
+                        if drain {
+                            cues.append(&mut media.cues);
+                        }
+                    }
+                    cues.append(&mut media.cues);
+                    cues.retain(|k| media.sounds[k] == path);
+                    assert_eq!(cues, expected, "{teams} {fire:?} {focus} {skip} {drain}");
+                    for view in &views {
+                        media.accept_view(view.clone(), view.now);
+                    }
+                    assert!(media.cues.is_empty());
+                    assert_eq!(media.released, [0; 8]);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn lockdown_launcher_feedback_precedes_defenses_and_latches_on_entry() -> Result<(), String> {
     let item = Item::LockdownRocket;
     let mut rules = test_rules(item);
