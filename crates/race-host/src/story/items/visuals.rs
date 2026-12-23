@@ -195,7 +195,15 @@ impl RaceItems {
                     let Some(ph) = phase(&name, state) else {
                         continue;
                     };
-                    if *r == "timeFlyBomb" && !matches!(ph, "set" | "hit")
+                    // On contact the receiver starts a separate bomb. Its Use
+                    // times the fuse, while the fly's Use times the flight.
+                    if *r == "timeFlyBomb" && ph == "use" {
+                        d.duration
+                            .insert("countdown", number(row, "life").unwrap_or_default());
+                        continue;
+                    }
+                    if *r == "waterbombFly" && ph == "countdown"
+                        || *r == "timeFlyBomb" && !matches!(ph, "set" | "hit")
                         || *r == "block" && ph != "hit"
                     {
                         continue;

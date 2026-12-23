@@ -2000,31 +2000,41 @@ fn flies_arm_the_receivers_timer_after_defenses() -> Result<(), String> {
             (1174, 1, WaterFly, None),
             (1, 1189, WaterFly, Some(TimeBomb)),
             (1173, 1423, WaterbombFly, Some(TimeBomb)),
+            (1173, 1, WaterbombFly, None),
+            (1505, 1, WaterbombFly, None),
             (1149, 1424, InfectedWaterFly, Some(TimeInfectedBomb)),
             (1089, 1627, SnowWaterFly, Some(TimeSnowBomb)),
             (1089, 1174, SnowWaterFly, None),
         ] {
-            let mut cars = [racer(0, 10.), racer(1, 0.)];
+            let mut cars = [racer(0, 10.), racer(1, 0.), racer(2, 30.)];
             if team {
                 cars[0].team = Some(1);
                 cars[1].team = Some(2);
+                // A nearer teammate must not intercept the fly.
+                cars[2] = racer(2, 5.);
+                cars[2].team = Some(2);
             }
             let mut bank = RaceItems::field_for_grid(
                 &mut client,
                 "village_R01",
-                vec![receiver, sender],
+                vec![receiver, sender, 1],
                 &[cars[1].pos],
                 team,
                 Purpose::Grid,
             )?;
             let rules = &mut bank.rules;
+            if fly == WaterbombFly {
+                // Ordinary fly and thrown bomb protections are distinct.
+                rules.gear[0].pet_water_fly = Some(100);
+                rules.gear[0].pet_water_bomb = Some(100);
+            }
             let seed = (1..10000)
                 .find(|&seed| {
                     let mut rng = seed;
                     rules.draws.choose(&mut rng, &cars, &cars[1]).0 == "waterFly"
                 })
                 .ok_or("missing water fly draw")?;
-            let mut state = ItemState::new(2, 1, seed);
+            let mut state = ItemState::new(3, 1, seed);
             state.cars[0].slot = Some(Shield);
             state.tick(rules, &cars, 0, 0, 0, fixed_destination)?;
             assert_eq!(state.cars[1].slot, Some(fly));
@@ -2040,6 +2050,41 @@ fn flies_arm_the_receivers_timer_after_defenses() -> Result<(), String> {
             };
             contact(&mut state, rules)?;
             assert_eq!(state.cars[0].slot, Some(Shield));
+            if fly == WaterbombFly && timer.is_none() {
+                let def = &rules.defs[fly.name()];
+                assert_eq!(def.use_ms, 2000);
+                let fuse = state.casts.iter().find(|c| c.phase == "countdown").unwrap();
+                assert_eq!(fuse.end, step * 16 + 1500);
+                let end = step + 1500u32.div_ceil(16);
+                let mut moved = [racer(0, 80.), racer(1, -10.), racer(2, 30.)];
+                moved[1].team = cars[1].team;
+                moved[2].team = cars[2].team;
+                moved[0].team = cars[0].team;
+                let mut replay = state.clone();
+                for run in [&mut state, &mut replay] {
+                    for t in [end - 1, end] {
+                        run.tick(rules, &moved, t * 16, t.into(), 0, fixed_destination)?;
+                        assert_eq!(
+                            run.casts
+                                .iter()
+                                .any(|c| c.phase == "set" && c.from == moved[0].pos),
+                            t == end
+                        );
+                    }
+                    assert_eq!(run.events.len(), 1);
+                    assert_eq!(
+                        (run.events[0].outcome, run.events[0].target),
+                        (Outcome::Hit, 0)
+                    );
+                }
+                assert_eq!(state, replay);
+                let mut shield = before;
+                shield.cars[0].shield_until = u64::from(step) + 1;
+                contact(&mut shield, rules)?;
+                assert_eq!(shield.events[0].outcome, Outcome::Blocked);
+                assert!(!shield.casts.iter().any(|c| c.phase == "countdown"));
+                continue;
+            }
             let Some(timer) = timer else {
                 assert!(state
                     .events
@@ -2058,8 +2103,9 @@ fn flies_arm_the_receivers_timer_after_defenses() -> Result<(), String> {
             assert_eq!(state, replay);
             let end = step + rules.defs[timer.name()].use_ms.div_ceil(16);
             // The timer travels with the receiver until the fuse expires.
-            let mut moved = [racer(0, 80.), racer(1, -10.)];
+            let mut moved = [racer(0, 80.), racer(1, -10.), racer(2, 30.)];
             moved[1].team = cars[1].team;
+            moved[2].team = cars[2].team;
             moved[0].team = cars[0].team;
             state.tick(rules, &moved, end * 16, end.into(), 0, fixed_destination)?;
             assert_eq!(
