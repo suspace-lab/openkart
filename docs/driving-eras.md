@@ -21,9 +21,10 @@ Recognized P1141 and P1616 CN packs also offer S1–S3 in time attack.
 L1 remains the default. Each S grade requires a stock row matching both the kart
 item number and the model in that pack. For a shared model name, specify the
 registration, for example `--kart cotton15 --kart-item-id 473 --speed s1`.
-With `auto` or `peak`, matching P1141 rows use `classic` handling and P1616 rows
-use `wide` handling. Explicit era choices still take precedence. Each of these
-packs keeps its own S-series records and ghosts.
+With `auto` or `peak`, P1141 karts #5, #15 and #20 retain `origin` handling with
+P1141 S-series stock. The other supported P1141 rows use `classic` handling.
+P1616 rows use `wide` handling. Explicit era choices still take precedence.
+Each pack keeps its own S-series records and ghosts.
 
 For regular infinite boost on modern packs, use `--speed standard --mode infinite-boost`.
 This keeps the standard boost duration. Reserve `--speed infinite` for extra-long boosts.

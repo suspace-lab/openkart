@@ -376,6 +376,72 @@ fn legacy_series_stock_controls_camera_and_record_binding() -> Result<(), String
 }
 
 #[test]
+#[ignore = "requires OPENKART_TEST_P1141_DATA"]
+fn legacy_series_early_karts_keep_controls_and_pack_stock() -> Result<(), String> {
+    let dir = PathBuf::from(std::env::var_os("OPENKART_TEST_P1141_DATA").unwrap());
+    let catalog = crate::Catalog::load(&dir)?;
+    for (id, model, track) in [
+        (5, "burst5", "forest_S03"),
+        (15, "cotton5", "village_R03"),
+        (20, "solid5", "village_I04"),
+    ] {
+        for (channel, speed, era) in [
+            (0, "s1", Era::Auto),
+            (1, "s2", Era::Auto),
+            (2, "s3", Era::Peak),
+            (1, "s2", Era::Classic),
+        ] {
+            let mut options = RaceOptions::new(1);
+            options.speed = catalog.resolve_speed(Some(speed))?;
+            options.era = era;
+            let mut prepared = crate::PreparedRace::load_with_equipment(
+                &dir,
+                track,
+                model,
+                "dao",
+                options,
+                Region::Cn,
+                Some(RaceEquipmentSelection {
+                    kart_item_id: Some(id),
+                    ..Default::default()
+                }),
+            )?;
+            drop(prepared.rollout()?);
+            let race = &prepared.0;
+            assert_eq!(race.effective_kart_item_id(), Some(id));
+            assert_eq!(race.stock_source(), "legacy");
+            let legacy = race.legacy()?;
+            let (spec, mapped) = legacy
+                .preparation
+                .as_ref()
+                .unwrap()
+                .driving_parameters()
+                .unwrap();
+            let expected =
+                parameters::legacy_stock::legacy_time_attack_fields("p1141", id, model, channel)?
+                    .unwrap();
+            for (key, value) in expected {
+                assert_eq!(
+                    spec[&key].as_f64().unwrap() as f32,
+                    value.as_f64().unwrap() as f32,
+                    "{model} {speed} {key}"
+                );
+            }
+            assert_eq!(mapped["drivingCameraProfile"], 0.);
+            assert_eq!(
+                mapped["inputProfile"],
+                if era == Era::Classic {
+                    "p1141"
+                } else {
+                    "default"
+                }
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
 #[ignore = "requires OPENKART_TEST_P1616_DATA"]
 fn legacy_series_requires_an_exact_ungraded_registration() -> Result<(), String> {
     let dir = PathBuf::from(std::env::var_os("OPENKART_TEST_P1616_DATA").unwrap());

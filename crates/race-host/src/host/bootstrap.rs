@@ -1742,22 +1742,26 @@ fn configure_race_kart(
         spec["footprintExtent0"] = half_width.into();
         spec["footprintExtent1"] = half_length.into();
     }
-    if let Some(selector) = legacy_time_attack_selector(stock, speed) {
-        let fields = if let Some(fields) = legacy_stock {
-            Some(fields.clone())
-        } else if stock == Era::Origin {
+    // Pack-specific rows already have a validated channel. In particular,
+    // early P1141 karts keep Origin controls but use this pack's S grades.
+    let fields = if let Some(fields) = legacy_stock {
+        Some(fields.clone())
+    } else if let Some(selector) = legacy_time_attack_selector(stock, speed) {
+        if stock == Era::Origin {
             spec["teamBoosterTime"] = 3000.into();
             None
         } else if let Some((id, internal_id)) = kart_identity {
             parameters::legacy_stock::stock_fields(stock, *id, internal_id, selector)?
         } else {
             None
-        };
-        if let Some(fields) = fields {
-            spec.as_object_mut()
-                .ok_or("missing vehicle parameter object")?
-                .extend(fields);
         }
+    } else {
+        None
+    };
+    if let Some(fields) = fields {
+        spec.as_object_mut()
+            .ok_or("missing vehicle parameter object")?
+            .extend(fields);
     }
     if let Some(row) = equipment.filter(|_| param_tree["body"]["name"].as_str().is_none()) {
         return Err(format!(
