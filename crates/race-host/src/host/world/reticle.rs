@@ -21,7 +21,7 @@ pub(super) struct Sprite {
     screen: [f64; 2],
 }
 
-fn rocket_lock(view: &crate::story::items::ItemView, focus: usize) -> bool {
+fn rocket_lock(view: &openkart_rules::race_items::ItemView, focus: usize) -> bool {
     view.slots.iter().enumerate().any(|(owner, (slots, _))| {
         owner != focus && slots[0] == 7. && view.aim(owner) == Some(Some(focus))
     })
@@ -57,7 +57,7 @@ impl Reticle {
             ..Default::default()
         };
     }
-    pub(super) fn update(&mut self, items: &crate::story::items::ItemMedia, now: u32) {
+    pub(super) fn update(&mut self, items: &crate::item_media::ItemMedia, now: u32) {
         self.threatened = rocket_lock(&items.view, items.focus);
         let aim = items.view.aim(items.focus);
         let target = aim

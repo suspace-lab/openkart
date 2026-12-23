@@ -2,14 +2,14 @@
 //! tables from the installed pack. Never copy game data into the fixture.
 use super::*;
 use crate::item_digest::rules_fingerprint;
-use crate::item_tables::{gains, reachable, Rider, RiderTable};
+use crate::item_tables::{canonical, gains, reachable, Rider, RiderTable};
 use game::Outcome;
 use openkart_race_engine::resources::ResourceAsset;
 
 fn scenario_pool(c: &mut Client<'_>) -> Result<(BTreeSet<String>, BTreeSet<String>), String> {
     let mut pool = BTreeSet::new();
     let mut missions = BTreeSet::new();
-    let base = root(c);
+    let base = crate::story::root(c);
     let chapters = document(c, &format!("{base}/scenario.bml"))?;
     for chapter in rows(&chapters, "Chapter") {
         let ch = token(required(chapter, "name")?)?;
@@ -37,7 +37,7 @@ fn scenario_pool(c: &mut Client<'_>) -> Result<(BTreeSet<String>, BTreeSet<Strin
     }
     Ok((missions, pool))
 }
-fn racer(slot: u8, distance: f64) -> Racer {
+pub(crate) fn racer(slot: u8, distance: f64) -> Racer {
     let pos = [0., 0., distance];
     let anchor = kart_pose(pos, [1., 0., 0.], [0., 0., 1.], [0., 1., 0.]);
     Racer {
@@ -54,7 +54,7 @@ fn racer(slot: u8, distance: f64) -> Racer {
         balloon: None,
     }
 }
-fn fixed_destination(_: usize, _: f64) -> Result<Point, &'static str> {
+pub(crate) fn fixed_destination(_: usize, _: f64) -> Result<Point, &'static str> {
     Ok([0., -20., 0.])
 }
 fn field() -> [Racer; 3] {
@@ -112,9 +112,7 @@ fn model_columns(c: &mut Client<'_>, bank: &RaceItems, name: &str) -> Result<usi
 
 fn bank(c: &mut Client<'_>) -> Result<RaceItems, String> {
     let mut bank = RaceItems::field(c, "village_R01", "cotton_9th", 3, &[[1000.; 3]], false)?;
-    bank.pool.extend(draw::read(c, "team2")?.names().cloned());
-    bank.rules.karts = bank.rules.bonuses.keys().copied().collect();
-    bank.load_gear(c)?;
+    bank.load_all_gear(c)?;
     bank.rules.karts = vec![u16::MAX; 3];
     bank.media.focus = 0;
     Ok(bank)

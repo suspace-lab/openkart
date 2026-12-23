@@ -3,7 +3,7 @@
 use super::*;
 mod opening;
 use crate::assets::{read_pack_document, table_attr};
-use crate::story::items::ItemMedia;
+use crate::item_media::ItemMedia;
 use openkart_rules::race_items::{Item, Talisman};
 
 #[derive(Default)]

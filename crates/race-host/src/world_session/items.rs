@@ -4,8 +4,8 @@ use super::*;
 pub(crate) use crate::item_digest::layout_digest;
 use crate::{
     item_digest,
+    item_media::{kart_pose, RaceItems},
     item_motion::MotionBank,
-    story::items::{kart_pose, RaceItems},
 };
 use openkart_rules::race_items::{Action, ItemParameters, Racer};
 pub use openkart_rules::race_items::{Inventory, Item, ItemEvent, ItemState, ItemView, Outcome};
@@ -176,7 +176,7 @@ impl WorldSession {
                 .collect::<Result<Vec<_>, _>>()?,
             &boxes,
             self.roster().teams().is_some(),
-            crate::story::items::Purpose::Grid,
+            crate::item_media::Purpose::Grid,
         )?;
         if bank.rules.cubes.is_empty() || bank.rules.cubes.len() > 4096 {
             return Err("Expected 1..4096 item boxes".into());

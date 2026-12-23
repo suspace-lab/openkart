@@ -2,7 +2,10 @@ use super::slot_icon;
 #[cfg(test)]
 mod tests {
     use super::slot_icon;
-    use crate::story::{attr, document, Client, Region};
+    use crate::{
+        assets::{document, table_attr as attr, Client},
+        Region,
+    };
     use std::{collections::BTreeSet, path::Path};
 
     #[test]

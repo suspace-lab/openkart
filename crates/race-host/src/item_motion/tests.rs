@@ -6,7 +6,7 @@ fn motion_changes_reject_admission_but_scene_ids_do_not() -> Result<(), String> 
     use crate::{
         authority::Limits,
         host::inputs::{Entry, ParticipantId, Policy, RaceId, Roster, VehicleId},
-        story::items::RaceItems,
+        item_media::RaceItems,
         PreparedRace, RaceOptions, Region,
     };
     let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();

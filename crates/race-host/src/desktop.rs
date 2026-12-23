@@ -937,13 +937,13 @@ impl Desktop {
                     for (dst, peer) in karts[1..].iter_mut().zip(&feed.peers) {
                         *dst = peer.kart.ok_or("missing peer kart identity")?;
                     }
-                    let mut items = crate::story::items::RaceItems::field_for_grid(
+                    let mut items = crate::item_media::RaceItems::field_for_grid(
                         client,
                         &race.ids[0],
                         karts,
                         boxes,
                         feed.item_teams,
-                        crate::story::items::Purpose::Display,
+                        crate::item_media::Purpose::Display,
                     )?;
                     items.equip(race.loadout.rider, feed.count)?;
                     let mut items = items.media;

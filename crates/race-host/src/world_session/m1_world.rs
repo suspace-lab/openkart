@@ -590,7 +590,7 @@ fn local_contact_impulses_both_drivers_without_repositioning_after_restart() -> 
 #[test]
 #[ignore = "requires P3563 and isolated ghost storage"]
 fn grid_item_motion_escape_and_rewind() -> Result<(), String> {
-    use crate::story::items::RaceItems;
+    use crate::item_media::RaceItems;
     let track = "village_R01";
     let mut prepared = load(track)?;
     let mut world = prepared.world_session(roster(4), POLICY, None)?;
@@ -832,10 +832,7 @@ fn shared_grid_equipment_uses_the_selected_rider_for_every_slot() -> Result<(), 
 #[test]
 #[ignore = "requires P3563 and isolated ghost storage"]
 fn item_parameters_drive_story_and_grid_boosts() -> Result<(), String> {
-    use crate::{
-        host::session::ItemParameters,
-        story::items::{RaceItems, Stats},
-    };
+    use crate::{host::session::ItemParameters, item_media::RaceItems, story::items::Stats};
     use items::Item;
     let mut prepared = load("village_R01")?;
     let parameters = ItemParameters::new(3., 640., 960.)?;
@@ -852,7 +849,7 @@ fn item_parameters_drive_story_and_grid_boosts() -> Result<(), String> {
             1,
             &[[1e5; 3]],
             false,
-            crate::story::items::Purpose::Story,
+            crate::item_media::Purpose::Story,
         )?;
         let mut story = crate::story::items::StoryItems::new(story);
         source.parameters = Ok(parameters);

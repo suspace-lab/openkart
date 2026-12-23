@@ -405,7 +405,7 @@ fn m4c_impact_after_finish_and_contact_order() -> Result<(), String> {
 #[test]
 #[ignore = "P3563"]
 fn full_contact_hides_cube_until_follower_can_collect() -> Result<(), String> {
-    use crate::story::items::RaceItems;
+    use crate::item_media::RaceItems;
     let mut p = load("village_R01")?;
     let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
     let mut client = crate::assets::Client::open_with_region(data.as_ref(), crate::Region::Cn)?;
@@ -1153,7 +1153,7 @@ fn siren_uses_grid_contacts_in_mixed_rooms() -> Result<(), String> {
 #[test]
 #[ignore = "requires OPENKART_TEST_P3563_DATA"]
 fn resistant_traps_replay_the_same_shield_contact_in_mixed_rooms() -> Result<(), String> {
-    use crate::story::items::RaceItems;
+    use crate::item_media::RaceItems;
     let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
     let mut client = crate::assets::Client::open_with_region(data.as_ref(), crate::Region::Cn)?;
     let load = |kart: &str, rider: &str| {
@@ -1316,7 +1316,7 @@ fn resistant_traps_replay_the_same_shield_contact_in_mixed_rooms() -> Result<(),
 }
 
 fn check_trap_audio(
-    media: &mut crate::story::items::ItemMedia,
+    media: &mut crate::item_media::ItemMedia,
     view: openkart_rules::race_items::ItemView,
     trap: Item,
     phase: &str,
@@ -1356,7 +1356,7 @@ fn check_trap_audio(
 #[test]
 #[ignore = "requires OPENKART_TEST_P3563_DATA"]
 fn team_protection_on_fresh_and_late_display_snapshots() -> Result<(), String> {
-    use crate::story::items::{kart_pose, Purpose, RaceItems};
+    use crate::item_media::{kart_pose, Purpose, RaceItems};
     use openkart_rules::{item_presentation::place_world_matrix, race_items::ItemView};
 
     let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
@@ -1503,7 +1503,7 @@ fn drive_to_rear_pickup(w: &mut WorldSession, pos: [f64; 3]) -> Result<(), Strin
 #[test]
 #[ignore = "requires OPENKART_TEST_P3563_DATA"]
 fn skipped_display_keeps_both_fly_payloads() -> Result<(), String> {
-    use crate::story::items::{Purpose, RaceItems};
+    use crate::item_media::{Purpose, RaceItems};
     use openkart_rules::race_items::ItemView;
 
     let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
@@ -1576,7 +1576,7 @@ fn skipped_display_keeps_both_fly_payloads() -> Result<(), String> {
             media.focus = focus;
             Ok(media)
         };
-        let consume = |media: &mut crate::story::items::ItemMedia, view: &ItemView| {
+        let consume = |media: &mut crate::item_media::ItemMedia, view: &ItemView| {
             media.accept_view(view.clone(), view.now);
             let cues = std::mem::take(&mut media.cues);
             if media.focus == 2 {

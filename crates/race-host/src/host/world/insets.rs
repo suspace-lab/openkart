@@ -331,7 +331,7 @@ impl Insets {
         }
         Ok(())
     }
-    pub(super) fn observe(&mut self, media: &crate::story::items::ItemMedia, clock: u32) {
+    pub(super) fn observe(&mut self, media: &crate::item_media::ItemMedia, clock: u32) {
         if !media.targets.is_empty() || media.focus >= 8 {
             return;
         }

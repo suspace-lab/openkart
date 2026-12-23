@@ -147,7 +147,8 @@ pub(crate) fn update<E: RaceEngine>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use game::stuns;
+    use crate::item_media::sweep::{fixed_destination, racer};
+    use game::{stuns, Item};
     #[test]
     #[ignore = "requires OPENKART_TEST_P3563_DATA"]
     fn pack_target_tracks_cover_all_lifting_and_spinning_hits() -> Result<(), String> {
@@ -161,10 +162,7 @@ mod tests {
             &[[1e5; 3]],
             false,
         )?;
-        bank.pool
-            .extend(draw::read(&mut client, "team2")?.names().cloned());
-        bank.rules.karts = bank.rules.bonuses.keys().copied().collect();
-        bank.load_gear(&mut client)?;
+        bank.load_all_gear(&mut client)?;
         let mut checked = BTreeSet::new();
         for name in bank.rules.defs.keys() {
             if !stuns(name) || matches!(name.as_str(), "barricade" | "talisman" | "thunderbolt") {
@@ -194,5 +192,134 @@ mod tests {
             );
         }
         Ok(())
+    }
+
+    // Script the incoming contact separately from the mission's own inventory.
+    // The opponent, clock offset, movement, and race-host dispatch are real.
+    #[test]
+    #[ignore = "requires P3563"]
+    fn npc_area_deadline_uses_race_time() -> Result<(), String> {
+        let once = route_with_contact(false, false)?;
+        let refreshed = route_with_contact(true, false)?;
+        let with_emp = route_with_contact(true, true)?;
+        assert_eq!(refreshed, with_emp);
+        assert_eq!(once[0], refreshed[0]);
+        assert!(once[1] > refreshed[1]);
+        Ok(())
+    }
+
+    fn route_with_contact(refresh: bool, emp: bool) -> Result<[f64; 2], String> {
+        let path = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+        let (mut pack, _) = RacePack::discover(path.as_ref(), Region::Cn, &mut |_| {})?;
+        let mut m = pack.story_mission("Castle_Episode1:5:0")?;
+        pack.prepare_story_kart(&mut m, "solid4")?;
+        let mut race = crate::Race::load_from_pack(
+            pack.with_records(crate::Records::Disabled),
+            &m.track,
+            "solid4",
+            "taki",
+            crate::RaceOptions::new(m.laps),
+            None,
+            None,
+            &mut |_| {},
+        )?;
+        race.attach_story(m)?;
+        let mut s = race.start_headless(race.start_slot())?;
+        let m = race.story.as_mut().unwrap();
+        const START: u32 = 4512;
+        for step in 0..=START / 16 {
+            s.advance(f64::from(step * 16), &[])?;
+            m.update(&mut s)?;
+        }
+        let id = s.story_fleet.unwrap();
+        let now = s.last.elapsed_ms as u32;
+        assert_eq!((s.last.time_ms as u32, now), (14512, 1512));
+        let mut client = Client::open_with_region(path.as_ref(), Region::Cn)?;
+        let mut bank = RaceItems::field_for_grid(
+            &mut client,
+            "village_R01",
+            vec![1; 3],
+            &[[1000.; 3]],
+            true,
+            Purpose::Story,
+        )?;
+        bank.load_items(&mut client, vec!["areaUfo".into(), "emp".into()])?;
+        assert!(matches!(
+            bank.motion
+                .command("areaUfo", "area", s.last.time_ms as u32, 1000),
+            openkart_simulation::race_driver::ItemReaction::AreaUfo { until: 15512 }
+        ));
+        let mut cars = [racer(0, 20.), racer(1, 18.), racer(2, 0.)];
+        cars[0].team = Some(1);
+        cars[1].team = Some(1);
+        cars[2].team = Some(2);
+        let mut game = ItemState::new(3, 1, 42);
+        cars[2].pressed = true;
+        game.cars[2].slot = Some(Item::AreaUfo);
+        game.tick(&bank.rules, &cars, 0, 0, 0, fixed_destination)?;
+        cars[2].pressed = false;
+        let mut samples = [0.; 2];
+        let mut deadline = 0;
+        let mut received_emp = false;
+        for delta in (0..=1920).step_by(16) {
+            let time = now + delta;
+            if delta != 0 {
+                s.advance(f64::from(START + delta), &[])?;
+                assert_eq!(s.last.elapsed_ms as u32, time);
+                let raw = s
+                    .engine
+                    .story_fleet_command(id, &json!({"op":"story-tick","time":time}).to_string())
+                    .map_err(|e| e.to_string())?;
+                let reply: Value = serde_json::from_str(&raw).unwrap();
+                let o = &reply["result"][0];
+                if time < deadline {
+                    assert_eq!(o["slowUntil"], deadline);
+                }
+                if let Some(i) = [2504, 3432].iter().position(|&n| n == time) {
+                    samples[i] = o["route"]["distance"].as_f64().unwrap();
+                }
+            }
+            if delta == 16 && emp {
+                game.cars[0].slot = Some(Item::Emp);
+            }
+            cars[0].pressed = delta == 16 && emp;
+            cars[1].pos[2] = if delta == 0 || refresh && delta == 240 {
+                18.
+            } else {
+                0.
+            };
+            let actions = game.tick(
+                &bank.rules,
+                &cars,
+                time,
+                u64::from(time / 16),
+                0,
+                fixed_destination,
+            )?;
+            for action in actions {
+                let Action::Impact(index) = action else {
+                    continue;
+                };
+                let c = &mut game.casts[index];
+                if c.target != 1 {
+                    continue;
+                }
+                if c.name == "emp" {
+                    received_emp = true;
+                } else {
+                    assert_eq!(c.phase, "area");
+                    deadline = time + 1000;
+                    assert_eq!(c.end, deadline);
+                }
+                bank.motion
+                    .0
+                    .get_mut(&c.name)
+                    .unwrap()
+                    .hit(&mut s, id, c, time, &[json!({})])?;
+            }
+        }
+        assert_eq!(received_emp, emp);
+        assert_eq!(deadline, if refresh { 2752 } else { 2512 });
+        Ok(samples)
     }
 }

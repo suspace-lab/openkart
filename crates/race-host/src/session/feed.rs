@@ -44,7 +44,7 @@ pub(crate) struct OpeningCue {
 impl OpeningCue {
     pub(crate) fn observe(
         &mut self,
-        items: &mut crate::story::items::ItemMedia,
+        items: &mut crate::item_media::ItemMedia,
         obs: &FrameObservation,
     ) {
         if !self.consumed && items.opening_elapsed(obs).is_some() {
@@ -72,7 +72,7 @@ pub(crate) struct Subscription {
     admitted: Option<crate::authority::Manifest>,
     pub item_teams: bool,
     pub boxes: Option<Vec<[f64; 3]>>,
-    pub items: Option<crate::story::items::ItemMedia>,
+    pub items: Option<crate::item_media::ItemMedia>,
     pub count: usize,
     pub slot: Option<usize>,
     held: Action,
@@ -323,8 +323,7 @@ impl Subscription {
             }
             let now = view.now;
             for (i, f) in update.frames.iter_mut().enumerate() {
-                bank.poses[i] =
-                    crate::story::items::kart_pose(f.position, f.right, f.forward, f.up);
+                bank.poses[i] = crate::item_media::kart_pose(f.position, f.right, f.forward, f.up);
                 bank.positions[i] = f.position;
                 f.slot_count = u32::from(view.capacity[i].max(1));
                 (f.slots, f.slot_disabled) = view.slots[i];

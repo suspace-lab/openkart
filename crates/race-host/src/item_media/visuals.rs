@@ -134,7 +134,7 @@ impl ItemMedia {
     }
 }
 impl RaceItems {
-    pub(super) fn load_items(
+    pub(crate) fn load_items(
         &mut self,
         c: &mut Client<'_>,
         required: Vec<String>,
@@ -461,7 +461,7 @@ impl ItemMedia {
             let owner = usize::from(c.owner != self.focus);
             let target = usize::from(c.target != self.focus);
             if c.phase == "use" {
-                self.released[c.owner] += 1;
+                self.release(c.owner);
             }
             if c.phase == "warn" && target != 0 {
                 continue;

@@ -1,38 +1,13 @@
 use super::*;
-#[cfg(any(feature = "desktop", test))]
-use crate::assets::read_pack_document;
-#[cfg(test)]
-use crate::item_tables::draw;
-use crate::item_tables::{
-    self, canonical, model_path, number, table, variant, ItemTables, UnresolvedRewards,
+use crate::item_media::{kart_pose, matrix, Purpose, RaceItems};
+use crate::item_tables::{canonical, number, table, ItemTables};
+use openkart_rules::item_presentation::{FlightKind, ItemFlightState};
+use openkart_rules::race_items::{
+    self as game, diff, slot_icon, validation, Action, Cast, Draws, ItemState, Racer,
 };
-use openkart_rules::item_presentation::{
-    identity_mat4, place_world_matrix,
-    projectile::{item_cube_anchor, mat4_set_position},
-    FlightKind, ItemFlightState,
-};
+use std::collections::BTreeSet;
 
-pub(crate) fn anchor([x, y, z]: Point, now: u32) -> [f64; 16] {
-    place_world_matrix(item_cube_anchor([x, -z, y], now.into()))
-}
-fn matrix([x, y, z]: Point) -> [f64; 16] {
-    let mut m = identity_mat4();
-    mat4_set_position(&mut m, [x, -z, y]);
-    m
-}
-mod audio;
-mod gear;
-#[cfg(test)]
-mod icons;
-pub use game::ItemView;
-use game::{diff, slot_icon, validation, Cast, Definition, Draws, ItemRules};
-pub(crate) use openkart_rules::race_items as game;
 mod motion;
-mod visuals;
-use game::{Action, Item, ItemState, Racer};
-use visuals::Visual;
-
-use std::collections::{BTreeMap, BTreeSet};
 
 type Point = [f64; 3];
 #[derive(Default, Clone, Debug, Serialize)]
@@ -55,10 +30,6 @@ pub struct Stats {
     pub rewards: u32,
     pub model_count: usize,
     pub sound_count: usize,
-}
-pub(crate) struct Cube {
-    pub pos: Point,
-    pub ready: u32,
 }
 // C2BEF9 always loads rockets. Only subsequent cube pickups use +B18.
 struct AttackSlot {
@@ -141,25 +112,6 @@ fn story_attack_slot() {
         }
     }
 }
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Purpose {
-    Story,
-    Grid,
-    #[cfg(feature = "desktop")]
-    Display,
-}
-
-/// Pack assembly. A grid takes the rules and motion, a display takes only media.
-pub(crate) struct RaceItems {
-    purpose: Purpose,
-    pub rules: ItemRules,
-    pub media: ItemMedia,
-    pub motion: crate::item_motion::MotionBank,
-    pool: Vec<String>,
-    unresolved_rewards: UnresolvedRewards,
-    target_radius: f64,
-}
-
 /// Only a mission drives its own local item clock.
 pub(crate) struct StoryItems {
     pub bank: RaceItems,
@@ -171,44 +123,12 @@ pub(crate) struct StoryItems {
     pub fixture_hold: u8,
     initial_ammo: u32,
     attack_slot: AttackSlot,
+    target_radius: f64,
     target_points: Vec<Point>,
     live_targets: Vec<bool>,
     pickup_ms: Vec<u32>,
 }
 
-#[derive(Default)]
-pub(crate) struct ItemMedia {
-    cloud_alpha: Option<f32>,
-    #[cfg(feature = "desktop")]
-    pub animal_icon: Option<u16>,
-    #[cfg(feature = "desktop")]
-    pub opening_slot: bool,
-    #[cfg(any(feature = "desktop", test))]
-    repaint_owners: u8,
-    #[cfg(feature = "desktop")]
-    pub water_textures: BTreeSet<String>,
-    pub teams: bool,
-    balloon_state: [Option<u32>; 8],
-    released: [usize; 8],
-    pub cubes: Vec<Cube>,
-    pub targets: Vec<bool>,
-    pub positions: Vec<Point>,
-    pub view: ItemView,
-    pub poses: Vec<[f64; 16]>,
-    visuals: BTreeMap<String, Visual>,
-    pub focus: usize,
-    pub spectator: bool,
-    last_sound: Option<u64>,
-    pub models: BTreeMap<String, String>,
-    pub sounds: BTreeMap<String, String>,
-    pub cues: Vec<String>,
-    cube_ms: u32,
-}
-fn sound(c: &mut Client<'_>, kind: &str, node: &Value) -> Option<String> {
-    ["itemFx", "firedFx", "firingFx"]
-        .iter()
-        .find_map(|key| crate::host::map_items::sound(c, kind, attr(node, key)?).ok())
-}
 impl StoryItems {
     pub(crate) fn load(
         c: &mut Client<'_>,
@@ -224,12 +144,66 @@ impl StoryItems {
                     .map_err(|_| "invalid AI kart")?,
             );
         }
-        let bank =
-            RaceItems::from_pack(c, Some(level), track, attack, karts, false, Purpose::Story)?;
+        let game_type = attr(level, "gameType").unwrap_or("ItemIndi");
+        let tables = ItemTables::load(c, track, game_type, None)?;
+        let ammo = number(level, "RocketCount").unwrap_or_default();
+        let attack_slot = AttackSlot::new(ammo, number(level, "useItemId"));
+        let pool: Vec<_> = if attack {
+            if attack_slot.pickup_id == 7 || ammo > 0 {
+                "Rocket"
+            } else {
+                "Booster"
+            }
+        } else {
+            attr(level, "item").ok_or("missing item pool")?
+        }
+        .split(';')
+        .filter(|s| !s.is_empty())
+        .map(canonical)
+        .collect();
+        let draws = Draws::list(&pool);
+        let (mut bank, accessories) = RaceItems::from_tables(
+            c,
+            track,
+            karts,
+            false,
+            Purpose::Story,
+            tables,
+            (pool, draws),
+        )?;
+        let mut target_radius = 0.;
+        if attack {
+            if let Some(key) = attr(level, "targetBlockName") {
+                let doc = table(c, key)?;
+                let stay = rows(&doc, "state")
+                    .find(|x| attr(x, "name") == Some("Stay"))
+                    .ok_or("missing target state")?;
+                target_radius = required(stay, "size")?
+                    .parse::<f64>()
+                    .map_err(|_| "invalid target radius")?;
+                validation::radius(key, target_radius)?;
+                let path = format!(
+                    "item/{key}/{}.1s",
+                    if key.starts_with("targetBlock") {
+                        "targetBlock"
+                    } else {
+                        key
+                    }
+                );
+                c.find_exact(&path)?.ok_or("target model missing")?;
+                bank.media.models.insert("target".into(), path);
+            }
+        }
+        for (i, actor) in rows(level, "AiKart").enumerate() {
+            bank.rules.gear[i + 1] = accessories.opponent(actor);
+        }
+        bank.load_gear(c)?;
+
         let mut story = Self::new(bank);
         story.attack = attack;
-        story.initial_ammo = number(level, "RocketCount").unwrap_or_default();
-        story.attack_slot = AttackSlot::new(story.initial_ammo, number(level, "useItemId"));
+        story.target_radius = target_radius;
+        story.initial_ammo = ammo;
+        story.attack_slot = attack_slot;
         Ok(story)
     }
     pub(crate) fn new(bank: RaceItems) -> Self {
@@ -243,6 +217,7 @@ impl StoryItems {
             fixture_hold: 0,
             initial_ammo: 0,
             attack_slot: AttackSlot::new(0, None),
+            target_radius: 0.,
             target_points: vec![],
             live_targets: vec![],
             pickup_ms: vec![],
@@ -253,7 +228,7 @@ impl StoryItems {
         if self.attack {
             self.pickup_ms = vec![0; self.bank.rules.cubes.len()];
         }
-        if self.bank.target_radius > 0. {
+        if self.target_radius > 0. {
             let points = openkart_resources::track_admission::story_targets(g)?;
             if points.is_empty() {
                 return Err("missing authored target markers".into());
@@ -277,287 +252,13 @@ impl StoryItems {
         Ok(())
     }
 }
-impl RaceItems {
-    #[cfg(test)]
-    pub(crate) fn field(
-        c: &mut Client<'_>,
-        track: &str,
-        kart: &str,
-        n: usize,
-        boxes: &[Point],
-        teams: bool,
-    ) -> Result<Self, String> {
-        let id = crate::host::bootstrap::kart_item_identity(c, kart)?
-            .ok_or("missing kart item identity")?
-            .0;
-        Self::field_for_kart(c, track, id, n, boxes, teams, Purpose::Story)
-    }
-    #[cfg(test)]
-    pub(crate) fn field_for_kart(
-        c: &mut Client<'_>,
-        track: &str,
-        id: u16,
-        n: usize,
-        boxes: &[Point],
-        teams: bool,
-        purpose: Purpose,
-    ) -> Result<Self, String> {
-        Self::field_for_grid(c, track, vec![id; n], boxes, teams, purpose)
-    }
-    pub(crate) fn field_for_grid(
-        c: &mut Client<'_>,
-        track: &str,
-        karts: Vec<u16>,
-        boxes: &[Point],
-        teams: bool,
-        purpose: Purpose,
-    ) -> Result<Self, String> {
-        let mut bank = Self::from_pack(c, None, track, false, karts, teams, purpose)?;
-        if boxes.is_empty() {
-            let asset = c.read_track(track)?;
-            bank.prepare(&openkart_resources::parse_track(&asset.bytes)?)?;
-        } else {
-            bank.place(boxes.to_vec());
-        }
-        Ok(bank)
-    }
-
-    fn from_pack(
-        c: &mut Client<'_>,
-        level: Option<&Value>,
-        track: &str,
-        attack: bool,
-        karts: Vec<u16>,
-        teams: bool,
-        purpose: Purpose,
-    ) -> Result<Self, String> {
-        let pool_source = level.map(|l| attr(l, "item"));
-        let level = level.unwrap_or(&Value::Null);
-        let game_type =
-            attr(level, "gameType").unwrap_or(if teams { "ItemTeam" } else { "ItemIndi" });
-        let opening_karts =
-            (pool_source.is_none() && purpose != Purpose::Story).then_some(karts.as_slice());
-        let ItemTables {
-            mode,
-            siren_resistance,
-            bonuses,
-            accessories,
-            unresolved_rewards,
-        } = ItemTables::load(c, track, game_type, opening_karts)?;
-        let ammo = number(level, "RocketCount").unwrap_or_default();
-        let attack_slot = AttackSlot::new(ammo, number(level, "useItemId"));
-        let (pool, draws) = if let Some(config) = pool_source {
-            let pool: Vec<_> = if attack {
-                if attack_slot.pickup_id == 7 || ammo > 0 {
-                    "Rocket"
-                } else {
-                    "Booster"
-                }
-            } else {
-                config.ok_or("missing item pool")?
-            }
-            .split(';')
-            .filter(|s| !s.is_empty())
-            .map(canonical)
-            .collect();
-            let d = Draws::list(&pool);
-            (pool, d)
-        } else {
-            item_tables::field_pool(c, teams)?
-        };
-        if pool.is_empty() {
-            return Err("empty story item pool".into());
-        }
-        let defs = BTreeMap::new();
-        let mut models = BTreeMap::new();
-        let mut sounds = BTreeMap::new();
-        #[cfg(feature = "desktop")]
-        let opening_slot = purpose == Purpose::Display
-            && karts
-                .first()
-                .and_then(|id| bonuses.get(id))
-                .is_some_and(|b| !b.opening.is_empty());
-        #[cfg(feature = "desktop")]
-        if opening_slot {
-            // The middle of the numbered cue name is localized.
-            let mut clips = c
-                .entries_with_prefix("sound_/fx/charger")?
-                .into_iter()
-                .filter(|p| p.starts_with("sound_/fx/charger/05_") && p.ends_with("_Large.ogg"));
-            if let (Some(path), None) = (clips.next(), clips.next()) {
-                sounds.insert("opening-slot".into(), path);
-            }
-        }
-        let cube = table(c, "itemCube")?;
-        let (radius, cube_ms, eaten) = item_tables::cube_parameters(&cube)?;
-        if purpose != Purpose::Grid {
-            let theme = track.split('_').next().unwrap_or_default();
-            let region = c.region().to_ascii_lowercase();
-            for locale in [&region, "zz"] {
-                let path = format!("item/itemCube/{theme}/{locale}/itemCube.1s");
-                if c.find_exact(&path)?.is_some() {
-                    models.insert("cube".into(), path);
-                    break;
-                }
-            }
-            if let Some(p) = model_path(c, "itemCube", eaten, &["fired"]) {
-                models.insert("eaten".into(), p);
-            }
-            if let Some(p) = sound(c, "itemCube", eaten) {
-                sounds.insert("eaten".into(), p);
-            }
-        }
-        let mut balloon_lives = [0; 2];
-        if let Ok(t) = table(c, "balloon") {
-            for (i, state) in item_tables::balloon_states(&t).into_iter().enumerate() {
-                if let Some(r) = state {
-                    balloon_lives[i] = number(r, "life").unwrap_or_default();
-                    if purpose == Purpose::Grid {
-                        continue;
-                    }
-                    if let Some(p) = sound(c, "balloon", r) {
-                        sounds.insert(format!("balloon-{i}"), p);
-                    }
-                }
-            }
-        }
-        let n = karts.len();
-        let mut target_radius = 0.;
-        if attack {
-            if let Some(key) = attr(level, "targetBlockName") {
-                let doc = table(c, key)?;
-                let stay = rows(&doc, "state")
-                    .find(|x| attr(x, "name") == Some("Stay"))
-                    .ok_or("missing target state")?;
-                target_radius = required(stay, "size")?
-                    .parse::<f64>()
-                    .map_err(|_| "invalid target radius")?;
-                validation::radius(key, target_radius)?;
-                let path = format!(
-                    "item/{key}/{}.1s",
-                    if key.starts_with("targetBlock") {
-                        "targetBlock"
-                    } else {
-                        key
-                    }
-                );
-                c.find_exact(&path)?.ok_or("target model missing")?;
-                models.insert("target".into(), path);
-            }
-        }
-        let mut result = Self {
-            purpose,
-            pool,
-            unresolved_rewards,
-            target_radius,
-            motion: Default::default(),
-            rules: ItemRules {
-                mode,
-                balloon: None,
-                balloon_lives,
-                siren_resistance,
-                bonuses,
-                karts,
-                gear: vec![Default::default(); n],
-                draws,
-                defs,
-                cube_ms,
-                radius,
-                cubes: vec![],
-            },
-            media: ItemMedia {
-                #[cfg(feature = "desktop")]
-                opening_slot,
-                teams,
-                models,
-                sounds,
-                cube_ms,
-                poses: vec![identity_mat4(); n],
-                positions: vec![[0.; 3]; n],
-                ..Default::default()
-            },
-        };
-        for (i, actor) in rows(level, "AiKart").enumerate() {
-            result.rules.gear[i + 1] = accessories.opponent(actor);
-        }
-        result.load_gear(c)?;
-
-        Ok(result)
-    }
-    fn load_gear(&mut self, c: &mut Client<'_>) -> Result<(), String> {
-        #[cfg(feature = "desktop")]
-        if let Some(&kart) = self
-            .rules
-            .karts
-            .first()
-            .filter(|_| self.purpose != Purpose::Grid)
-        {
-            self.media.animal_icon = gear::animal_icon(c, kart)?;
-        }
-        let needed = item_tables::reachable(
-            &self.pool,
-            self.rules
-                .karts
-                .iter()
-                .filter_map(|id| self.rules.bonuses.get(id)),
-        );
-        #[cfg(feature = "capture-fixtures")]
-        let needed = {
-            // Inventory grants can name an item outside this mission's draw pool.
-            let mut needed = needed;
-            if let Ok(script) = std::env::var("OPENKART_CAPTURE_ITEMS") {
-                for row in script.split(',') {
-                    if let Some(name) = row.split(':').nth(2) {
-                        if let Ok(item) = serde_json::from_value::<Item>(serde_json::json!(name)) {
-                            needed.insert(item.name().into());
-                            for kart in &self.rules.karts {
-                                if let Some((timer, _)) =
-                                    self.rules.bonuses.get(kart).and_then(|b| b.fly_timer(item))
-                                {
-                                    needed.insert(timer.name().into());
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            needed
-        };
-        self.unresolved_rewards.check(&self.rules.karts, &needed)?;
-        self.load_items(c, needed.into_iter().collect())
-    }
-    pub fn select_kart(&mut self, c: &mut Client<'_>, id: u16) -> Result<(), String> {
-        self.rules.karts[0] = id;
-        self.load_gear(c)
-    }
-    pub fn prepare(&mut self, g: &openkart_resources::AssetGraph) -> Result<(), String> {
-        self.place(openkart_resources::track_admission::story_cubes(g).map_err(|e| e.to_string())?);
-        Ok(())
-    }
-    fn place(&mut self, points: Vec<Point>) {
-        if self.purpose != Purpose::Grid {
-            self.media.cubes = points.iter().map(|&pos| Cube { pos, ready: 0 }).collect();
-        }
-        self.rules.cubes = points;
-    }
-}
 impl StoryItems {
     pub fn reset(&mut self) {
-        for c in &mut self.bank.media.cubes {
-            c.ready = 0
-        }
-
-        self.bank.media.balloon_state = [Some(0); 8];
-        self.bank.media.released = [0; 8];
-        self.bank.media.positions[0] = [0.; 3];
+        self.bank.media.reset();
         self.live_targets.fill(true);
         self.pickup_ms.fill(0);
-        self.bank.media.targets.fill(true);
         self.attack_slot = AttackSlot::new(self.initial_ammo, Some(self.attack_slot.pickup_id));
         self.game = ItemState::new(self.bank.rules.karts.len(), self.bank.rules.cubes.len(), 1);
-        self.bank.media.last_sound = None;
-        self.bank.media.view = ItemView::default();
-        self.bank.media.cues.clear();
     }
 }
 
@@ -682,10 +383,10 @@ fn story_p3563_pack() -> Result<(), String> {
     assert!(items.media.models.contains_key("cube") && items.media.models.contains_key("eaten"));
     assert!(items.media.sounds.contains_key("eaten"));
     assert!(items
-        .pool
+        .pool()
         .iter()
         .all(|s| s == "booster" || items.rules.defs.contains_key(s)));
-    story.game.cars[0].slot = Some(Item::Rocket);
+    story.game.cars[0].slot = Some(game::Item::Rocket);
     story.reset();
     assert!(story.game.cars[0].slot.is_none());
     assert_eq!(pack.story_mission("chapter_olympos:5")?.report.opponents, 5);
@@ -810,7 +511,7 @@ impl StoryItems {
                 self.attack_slot.count -= 1;
                 stats.used += 1;
                 self.bank.media.cues.push("rocket".into());
-                self.bank.media.released[0] += 1;
+                self.bank.media.release(0);
             } else if self.attack_slot.id == 6 {
                 s.engine
                     .story_local_item(
@@ -829,7 +530,7 @@ impl StoryItems {
             .live_targets
             .iter()
             .zip(&self.target_points)
-            .any(|(&live, &q)| live && diff(p, q) < self.bank.target_radius.powi(2))
+            .any(|(&live, &q)| live && diff(p, q) < self.target_radius.powi(2))
         {
             s.engine
                 .story_local_item(s.session, s.race, "stop", [0.; 3], 0.)
@@ -873,18 +574,6 @@ impl StoryItems {
     }
 }
 
-pub(crate) fn kart_pose(
-    [x, y, z]: Point,
-    [rx, ry, rz]: Point,
-    [fx, fy, fz]: Point,
-    [ux, uy, uz]: Point,
-) -> [f64; 16] {
-    openkart_simulation::race_driver::Driver::kart_anchor_from_client(
-        [x, -z, y],
-        [[rx, -rz, ry], [-fx, fz, -fy], [ux, -uz, uy]],
-        false,
-    )
-}
 impl StoryItems {
     pub fn step<E: RaceEngine>(
         &mut self,
@@ -1074,6 +763,3 @@ impl StoryItems {
         Ok(())
     }
 }
-
-#[cfg(test)]
-mod sweep;

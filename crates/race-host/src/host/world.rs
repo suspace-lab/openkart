@@ -993,7 +993,7 @@ impl WorldScene {
     pub(crate) fn update_items(
         &mut self,
         renderer: &mut BevyRenderer,
-        items: &mut crate::story::items::ItemMedia,
+        items: &mut crate::item_media::ItemMedia,
         now: u32,
         obs: &FrameObservation,
     ) -> Result<(), String> {
@@ -1237,7 +1237,7 @@ impl WorldScene {
         (live_count, primary_slot, shared): (usize, usize, bool),
         peers: &[crate::session::feed::PeerVisual],
         story: Option<&crate::story::Mission>,
-        field_items: Option<&crate::story::items::ItemMedia>,
+        field_items: Option<&crate::item_media::ItemMedia>,
         directories: &[String],
     ) -> Result<Self, String> {
         if primary_slot > live_count {

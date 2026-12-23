@@ -429,7 +429,7 @@ impl AudioEngine {
     pub(crate) fn load_item_cues(
         &mut self,
         client: &mut Client<'_>,
-        items: &crate::story::items::ItemMedia,
+        items: &crate::item_media::ItemMedia,
     ) {
         if let Some(output) = &mut self.output {
             // Shared entries (notably flight/warning and full/reduced
@@ -3163,7 +3163,7 @@ mod tests {
     fn pack_item_cues_survive_preload_and_produce_audio_without_a_device() -> Result<(), String> {
         let path = std::env::var("OPENKART_P3563_DATA").map_err(|e| e.to_string())?;
         let mut client = Client::open(std::path::Path::new(&path))?;
-        use crate::story::items::{Purpose, RaceItems};
+        use crate::item_media::{Purpose, RaceItems};
         let mut items = RaceItems::all_item_cues(&mut client)?.media;
         let room = RaceItems::field_for_kart(
             &mut client,

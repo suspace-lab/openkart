@@ -59,7 +59,7 @@ fn ai_paths(c: &mut Client<'_>, track: &str) -> Result<Vec<Value>, String> {
     Ok(paths)
 }
 
-fn root(client: &Client<'_>) -> String {
+pub(crate) fn root(client: &Client<'_>) -> String {
     format!("zeta_/{}/scenario", client.region().to_ascii_lowercase())
 }
 

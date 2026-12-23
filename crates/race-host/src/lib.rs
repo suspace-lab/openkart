@@ -26,6 +26,7 @@ mod desktop;
 mod discovery;
 pub mod host;
 mod item_digest;
+mod item_media;
 mod item_motion;
 mod item_tables;
 mod loading_text;

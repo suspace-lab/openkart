@@ -68,6 +68,7 @@ def main():
         run(
             "openkart-race-host",
             "story::items::",
+            "item_media::",
             "pack_item_cues_survive_preload",
             "grid_item_motion_escape_and_rewind",
             "shared_grid_equipment_uses_the_selected_rider",

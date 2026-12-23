@@ -468,7 +468,7 @@ fn empty_log_requires_the_actual_track_and_rules() -> Result<(), String> {
 fn display_resolves_course_markers_before_comparing_layout() -> Result<(), String> {
     use crate::{
         assets::Client,
-        story::items::{Purpose, RaceItems},
+        item_media::{Purpose, RaceItems},
         Region,
     };
     let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
@@ -486,7 +486,7 @@ fn display_resolves_course_markers_before_comparing_layout() -> Result<(), Strin
         Purpose::Display,
     )?
     .media;
-    let check = |media: &crate::story::items::ItemMedia| {
+    let check = |media: &crate::item_media::ItemMedia| {
         let layout = items::layout_digest(media.cubes.iter().map(|cube| cube.pos));
         a.manifest().validate_presentation(
             &prepared.0.ids[0],
