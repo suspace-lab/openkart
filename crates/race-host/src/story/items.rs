@@ -673,6 +673,11 @@ impl RaceItems {
         }
         loop {
             let before = needed.len();
+            let incoming = needed
+                .iter()
+                .filter_map(|name| Item::parse(name))
+                .map(Item::recipient_key)
+                .collect::<BTreeSet<_>>();
             for b in bonuses.clone() {
                 // A transformed or awarded fly can arm another rider's timer.
                 for fly in [
@@ -687,7 +692,12 @@ impl RaceItems {
                         }
                     }
                 }
-                for (src, (dst, _)) in b.fired.iter().chain(b.firing.iter()) {
+                for (src, (dst, _)) in &b.fired {
+                    if incoming.contains(src.as_str()) {
+                        needed.insert(dst.clone());
+                    }
+                }
+                for (src, (dst, _)) in &b.firing {
                     if needed.contains(src) {
                         needed.insert(dst.clone());
                     }

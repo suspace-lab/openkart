@@ -341,6 +341,15 @@ items! {
 }
 
 impl Item {
+    /// Both cola projectiles report a regular rocket to the recipient's
+    /// reward table, including on a balloon-reduced hit.
+    pub fn recipient_key(self) -> &'static str {
+        match self {
+            Self::CokeRocket | Self::CokeRocketWorldCup => Self::Rocket.name(),
+            _ => self.name(),
+        }
+    }
+
     fn balloon_rocket(self) -> bool {
         matches!(
             self,
@@ -1686,7 +1695,7 @@ impl ItemState {
         // Both magnets already resolve the recipient's reward on launch.
         // The delayed impact must not roll again, even if a slot opened.
         if !item.magnet() {
-            self.reward(j, target, b.and_then(|v| v.fired.get(&c.name)));
+            self.reward(j, target, b.and_then(|v| v.fired.get(item.recipient_key())));
         }
         self.emit(&field[c.owner], target, item, Outcome::Hit, Some(c.id));
         actions.push(Action::Impact(self.casts.len()));
