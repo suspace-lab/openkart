@@ -249,7 +249,7 @@ mod tests {
         })
         .unwrap();
     }
-    fn check_bomb_recovery(grade: f64) {
+    fn check_hit_recovery(grade: f64, minimum_grade: u8) {
         driver_test(|d| {
             d.put(crate::race_driver::EXTENDED_RECOVERY, &[grade])
                 .unwrap();
@@ -260,7 +260,7 @@ mod tests {
                 escape: None,
                 spin: false,
                 after_boost_ms: Some(0),
-                more_only: true,
+                minimum_grade,
             };
             assert!(d.item_reaction(hit).unwrap().is_some());
             d.map_handlers(3000., false).unwrap();
@@ -268,20 +268,39 @@ mod tests {
             d.put(kart_word::THROTTLE, &[1.]).unwrap();
             d.put(kart_word::GROUNDED, &[1.]).unwrap();
             d.map_handlers(3002., false).unwrap();
-            assert_eq!(d.flag(Flag::ItemRecoveryBoost).unwrap(), grade == 2.);
+            assert_eq!(
+                d.flag(Flag::ItemRecoveryBoost).unwrap(),
+                grade >= f64::from(minimum_grade)
+            );
         });
     }
     #[test]
+    fn rocket_recovery_base() {
+        check_hit_recovery(0., 0);
+    }
+    #[test]
+    fn water_recovery_base() {
+        check_hit_recovery(0., 1);
+    }
+    #[test]
+    fn water_recovery_extended() {
+        check_hit_recovery(1., 1);
+    }
+    #[test]
+    fn water_recovery_more() {
+        check_hit_recovery(2., 1);
+    }
+    #[test]
     fn bomb_recovery_base() {
-        check_bomb_recovery(0.);
+        check_hit_recovery(0., 2);
     }
     #[test]
     fn bomb_recovery_extended() {
-        check_bomb_recovery(1.);
+        check_hit_recovery(1., 2);
     }
     #[test]
     fn bomb_recovery_more() {
-        check_bomb_recovery(2.);
+        check_hit_recovery(2., 2);
     }
 
     #[test]
@@ -300,7 +319,7 @@ mod tests {
                     escape: Some(escape),
                     spin: false,
                     after_boost_ms: Some(0),
-                    more_only: false,
+                    minimum_grade: 0,
                 };
                 assert!(d.item_reaction(command).unwrap().is_some());
                 assert!(d.item_reaction(command).unwrap().is_none());
@@ -330,7 +349,7 @@ mod tests {
                         spin: false,
                         escape: Some(escape),
                         after_boost_ms: None,
-                        more_only: false,
+                        minimum_grade: 0,
                     })
                     .unwrap()
                     .is_some());

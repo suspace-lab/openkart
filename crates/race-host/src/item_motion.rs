@@ -167,7 +167,7 @@ impl Reactions {
             spin,
             escape,
             after_boost_ms,
-            more_only,
+            minimum_grade: openkart_rules::item_authority::landing_boost_grade(id),
         }
     }
 

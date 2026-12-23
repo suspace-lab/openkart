@@ -41,6 +41,7 @@ pub struct HudUiDocument {
     pub combined_lap: bool,
     pub minimap_node: Option<u32>,
     pub minimap_ancestors: Vec<u32>,
+    pub classic_row_gap: f64,
     pub classic_rank_list: Option<(u32, Vec<u32>)>,
     pub classic_rank_digit_ancestors: Vec<u32>,
     pub asset_tokens: Vec<String>,
@@ -55,12 +56,18 @@ pub struct HudUiDocument {
 
 #[derive(Clone, Copy, Default)]
 pub struct VehicleHudArt {
+    item_mode: bool,
     story_roster: bool,
     slot_frame: Option<&'static str>,
     solo_boost_template: Option<&'static str>,
 }
 
 impl VehicleHudArt {
+    pub fn with_item_mode(mut self, enabled: bool) -> Self {
+        self.item_mode = enabled;
+        self
+    }
+
     pub fn with_story_roster(mut self, enabled: bool) -> Self {
         self.story_roster = enabled;
         self
@@ -72,6 +79,7 @@ impl VehicleHudArt {
             .strip_prefix("gui_/tachometer/")
             .and_then(|path| path.strip_suffix("/tacho.bml"));
         Self {
+            item_mode: false,
             story_roster: false,
             slot_frame: None,
             solo_boost_template: Some(if matches!(folder, Some("nine" | "nine_lodi")) {
@@ -111,6 +119,7 @@ impl VehicleHudArt {
             _ => Some(BASE_SOLO_TEMPLATE),
         };
         Self {
+            item_mode: false,
             story_roster: false,
             slot_frame: Some(slot_frame),
             solo_boost_template,
@@ -445,6 +454,58 @@ fn bind_classic_count(root: &mut Value, ghost_count: usize) {
     }
 }
 
+// Keep the pack's own rank art, glyphs and label renderers. Network
+// indicators and equipment overlays are separate from a local race roster.
+fn pack_rider_row(slot: usize, numbered: bool, template: Option<&Value>) -> Option<Value> {
+    let mut row = template?.clone();
+    row["children"].as_array_mut()?.retain(|child| {
+        !matches!(
+            xml_attr(child, "name"),
+            Some("ping" | "logout" | "exceedCon")
+        ) && xml_attr(child, "visible") != Some("false")
+            && (numbered || slot != 0 || xml_attr(child, "name") != Some("spot"))
+            && child["name"] != "RiderPanel"
+    });
+    for name in ["spot", "riderBG_0"] {
+        if let Some(panel) = find_xml_mut(&mut row, name) {
+            // The rank slot's color is a texture modulation, not a solid
+            // rectangle behind the alpha mask.
+            panel["attributes"]
+                .as_array_mut()?
+                .retain(|a| a["name"] != "color");
+            set_xml_attr(panel, "rankTintSlot", &slot.to_string());
+        }
+    }
+    if numbered || slot != 0 {
+        let label = find_xml_mut(&mut row, "rid")?;
+        set_xml_attr(label, "name", &format!("openkartRiderName{slot}"));
+        set_xml_attr(label, "text", " ");
+    }
+    if numbered {
+        let rank = find_xml_mut(&mut row, "rankStr")?;
+        set_xml_attr(rank, "name", &format!("openkartRiderRank{slot}"));
+        set_xml_attr(rank, "text", "1");
+        row["name"] = "Container".into();
+        set_xml_attr(&mut row, "name", &format!("openkartRiderRow{slot}"));
+        Some(row)
+    } else {
+        // The portrait itself is drawn by the 3D rider pass.
+        let height = if slot == 0 { 62 } else { 18 };
+        Some(hud_xml_node(
+            "Container",
+            &[
+                ("name", &format!("openkartRiderRow{slot}")),
+                ("windowRect", &format!("0 0 204 {height}")),
+            ],
+            vec![hud_xml_node(
+                "Container",
+                &[("windowRect", &format!("4 0 204 {height}"))],
+                vec![row],
+            )],
+        ))
+    }
+}
+
 fn rider_row(slot: usize, numbered: bool) -> Value {
     // The classic local entry is the existing 3D rider panel.
     let portrait = !numbered && slot == 0;
@@ -461,6 +522,19 @@ fn rider_row(slot: usize, numbered: bool) -> Value {
             Vec::new(),
         ));
     }
+    if !numbered && !portrait {
+        children.push(hud_xml_node(
+            "Panel",
+            &[
+                ("rankTintSlot", &slot.to_string()),
+                ("texture", "aw_01@cn"),
+                ("windowRect", "4 1 19 16"),
+                ("uvRect", "0 200 15 215"),
+                ("alphaBlend", "true"),
+            ],
+            Vec::new(),
+        ));
+    }
     if !portrait {
         children.push(hud_xml_node(
             "Label",
@@ -471,7 +545,7 @@ fn rider_row(slot: usize, numbered: bool) -> Value {
                     if numbered {
                         "28 0 204 18"
                     } else {
-                        "27 1 204 18"
+                        "31 1 204 18"
                     },
                 ),
                 ("text", " "),
@@ -888,7 +962,9 @@ pub fn build_solo_hud_document_with_ghost_count(
         rename_dashboard_panels(&mut tacho);
         let retained_nine = early_monocoque && find_xml_mut(&mut tacho, "sideEffect").is_some();
         children.push(tacho);
-        solo_boost_template = if retained_nine {
+        solo_boost_template = if art.item_mode {
+            None
+        } else if retained_nine {
             Some(crate::retained_boost::NINE_SOLO_TEMPLATE)
         } else {
             art.solo_boost_template
@@ -985,9 +1061,31 @@ pub fn build_solo_hud_document_with_ghost_count(
         if let Some(list) =
             find_xml_mut(&mut root, "rankboard").and_then(|board| find_xml_mut(board, "ranklist"))
         {
+            let dir = if modern_layout {
+                "stage_/speedIndiGame"
+            } else {
+                "gui_/windowTemplate"
+            };
+            if !modern_layout {
+                roots.push(dir.into());
+            }
+            let mut template = |name: &str| -> Result<_, Box<dyn std::error::Error>> {
+                let Some((_, row)) = load(&[format!("{dir}/ranklist_{name}.bml")])? else {
+                    return Ok(None);
+                };
+                Ok(Some(expand_dialect_includes(layout, row, |path| {
+                    load(&[format!("{dir}/{path}")])
+                })?))
+            };
+            let local = template("mySpot")?;
+            let other = template("spot")?;
             list["children"] = Value::Array(
                 (0..=ghost_count)
-                    .map(|slot| rider_row(slot, modern_layout))
+                    .map(|slot| {
+                        let template = if slot == 0 { &local } else { &other };
+                        pack_rider_row(slot, modern_layout, template.as_ref())
+                            .unwrap_or_else(|| rider_row(slot, modern_layout))
+                    })
                     .collect(),
             );
         } else if modern_layout {
@@ -1574,6 +1672,7 @@ pub fn build_solo_hud_document_with_ghost_count(
         combined_lap,
         minimap_node,
         minimap_ancestors,
+        classic_row_gap: if unified_legacy { 6. } else { 10. },
         classic_rank_list,
         classic_rank_digit_ancestors,
         asset_tokens,

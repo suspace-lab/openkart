@@ -236,10 +236,10 @@ fn assert_six_rider_warning_clearance() {
     assert_eq!(insets["waterFly"], true);
     // Player leads. The five 18-unit names follow the portrait.
     let portrait = &rider["portrait"];
-    let scale = portrait[3].as_f64().unwrap() / 67.;
+    let scale = portrait[3].as_f64().unwrap() / 58.;
     let last = portrait[1].as_f64().unwrap()
         + portrait[3].as_f64().unwrap()
-        + 5. * (18. + rider["rowGap"].as_f64().unwrap()) * scale;
+        + (2. + 5. * (18. + rider["rowGap"].as_f64().unwrap())) * scale;
     let screen = insets["viewports"][2][3].as_f64().unwrap();
     let alert = &insets["warningViewport"];
     let bottom = screen - alert[1].as_f64().unwrap();

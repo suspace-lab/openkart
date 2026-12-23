@@ -28,9 +28,20 @@ pub fn requires_more_recovery(item: u32) -> bool {
     RecoveryProfile::RecoveryV3More.accepts_hit(item, false) && !allows_landing_boost(item)
 }
 
-/// Live races use the normal landing recovery window of the current item profile.
+/// Hits with an authored recovery row. Vehicle eligibility is checked at contact.
 pub fn allows_landing_boost(item: u32) -> bool {
-    RecoveryProfile::RecoveryV3.accepts_hit(item, false)
+    RecoveryProfile::RecoveryV3Extended.accepts_hit(item, false)
+}
+
+/// Minimum vehicle recovery grade, independent of the authored animation length.
+pub fn landing_boost_grade(item: u32) -> u8 {
+    if requires_more_recovery(item) {
+        2
+    } else if !RecoveryProfile::RecoveryV3.accepts_hit(item, false) && allows_landing_boost(item) {
+        1
+    } else {
+        0
+    }
 }
 
 fn fround(v: f64) -> f64 {

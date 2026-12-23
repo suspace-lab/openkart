@@ -155,6 +155,42 @@ fn fly_payload_escape_uses_the_attached_bomb_window() {
 }
 
 #[test]
+fn water_requires_vehicle_recovery_and_a_full_hit() {
+    let bank = Reactions {
+        after_boost_ms: Some(0),
+        ..Default::default()
+    };
+    for (name, grade) in [("rocket", 0), ("waterFly", 1), ("waterBomb", 1)] {
+        assert!(
+            matches!(bank.command(name, "hit", 0, 1000),
+            ItemReaction::Hit { after_boost_ms: Some(0), minimum_grade, .. } if minimum_grade == grade),
+            "{name}"
+        );
+    }
+    assert!(matches!(
+        bank.command("rocket", "small", 0, 1000),
+        ItemReaction::Hit {
+            after_boost_ms: None,
+            ..
+        }
+    ));
+    assert!(matches!(
+        Reactions::default().command("waterBomb", "hit", 0, 1000),
+        ItemReaction::Hit {
+            after_boost_ms: None,
+            ..
+        }
+    ));
+    assert!(matches!(
+        bank.command("waterFly", "escape", 0, 1000),
+        ItemReaction::Hit {
+            after_boost_ms: None,
+            ..
+        }
+    ));
+}
+
+#[test]
 fn special_impact_profiles_do_not_inherit_their_base_models_abilities() {
     let bank = Reactions::default();
     let hit = |name, phase| bank.command(name, phase, 100, 400);
@@ -162,7 +198,7 @@ fn special_impact_profiles_do_not_inherit_their_base_models_abilities() {
         assert!(matches!(
             hit(name, "hit"),
             ItemReaction::Hit {
-                more_only: true,
+                minimum_grade: 2,
                 after_boost_ms: Some(0),
                 ..
             }

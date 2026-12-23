@@ -523,19 +523,17 @@ impl PaintState {
                     c.matrix[1] *= -1.;
                     dest.x = 0.;
                 }
-                self.image(
-                    key,
-                    Rect {
-                        x: v[0],
-                        y: v[1],
-                        w: v[2] - v[0],
-                        h: v[3] - v[1],
-                    },
-                    dest,
-                    c,
-                    ton || n.is("hudRetainedPaint"),
-                    out,
-                );
+                let src = Rect {
+                    x: v[0],
+                    y: v[1],
+                    w: v[2] - v[0],
+                    h: v[3] - v[1],
+                };
+                if let Some(tint) = n.a("hudTint") {
+                    self.tinted_image(key, src, dest, Some(tint), c, out);
+                } else {
+                    self.image(key, src, dest, c, ton || n.is("hudRetainedPaint"), out);
+                }
             }
         }
         let mut icon_state = if n.animation_inputs.icon.is_none() {

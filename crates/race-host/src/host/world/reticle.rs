@@ -29,6 +29,12 @@ fn rocket_lock(view: &openkart_rules::race_items::ItemView, focus: usize) -> boo
     })
 }
 
+// Aiming uses the front of the firing kart and the rear of the
+// victim. Their headings need not agree even on a straight.
+fn aim_anchor(p: [f64; 3], forward: [f64; 3], up: [f64; 3], along: f64) -> [f64; 3] {
+    std::array::from_fn(|i| p[i] + along * forward[i] + 1.5 * up[i])
+}
+
 impl Reticle {
     pub(super) fn load(&mut self, renderer: &mut BevyRenderer, client: &mut Client<'_>) {
         for (image, suffix) in self.images.iter_mut().zip(['a', 'b', 'c']) {
@@ -71,7 +77,19 @@ impl Reticle {
         self.score = score;
         self.target = index
             .filter(|&i| i != items.focus && !items.view.hidden(items.focus, i))
-            .and_then(|i| items.positions.get(i).map(|&p| (i, p)));
+            .and_then(|i| {
+                let m = items.poses.get(i)?;
+                let column = |j: usize| [m[j], m[j + 2], -m[j + 1]];
+                Some((
+                    i,
+                    aim_anchor(
+                        *items.positions.get(i)?,
+                        column(4).map(|v| -v),
+                        column(8),
+                        -2.,
+                    ),
+                ))
+            });
         self.aiming = aim.is_some();
         self.now = now;
     }
@@ -84,19 +102,26 @@ impl Reticle {
         obs: &FrameObservation,
         camera: ([f64; 16], [f64; 16]),
         size: [u32; 2],
+        scale_factor: f64,
     ) -> [Option<Sprite>; 2] {
-        let offset: [f64; 3] = std::array::from_fn(|i| obs.up[i] * 1.5 - obs.forward[i] * 2.);
-        let anchor = |p: [f64; 3]| std::array::from_fn(|i| p[i] + offset[i]);
-        let origin = anchor(obs.position);
+        let front = aim_anchor(obs.position, obs.forward, obs.up, 2.);
+        let rear = aim_anchor(obs.position, obs.forward, obs.up, -2.);
         let incoming = self
             .threatened
-            .then(|| self.alert(origin, camera, size))
+            .then(|| self.alert(rear, camera, size))
             .flatten();
         let own = self
             .aiming
-            .then(|| self.sprite(origin, self.target.map(|(_, p)| anchor(p)), camera, size))
+            .then(|| self.sprite(front, self.target.map(|(_, p)| p), camera, size))
             .flatten();
-        [incoming, own]
+        [incoming, own].map(|sprite| {
+            sprite.map(|mut s| {
+                // Projection already returns framebuffer coordinates. Only the
+                // texture extent is expressed in logical window pixels.
+                s.size *= scale_factor;
+                s
+            })
+        })
     }
     fn alert(
         &self,
@@ -184,6 +209,38 @@ impl Sprite {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn firing_and_receiving_karts_have_distinct_anchors() {
+        let up = [0., 1., 0.];
+        assert_eq!(aim_anchor([0.; 3], [0., 0., -1.], up, 2.), [0., 1.5, -2.]);
+        assert_eq!(
+            aim_anchor([1., 0., -8.], [1., 0., 0.], up, -2.),
+            [-1., 1.5, -8.]
+        );
+    }
+
+    #[test]
+    fn high_dpi_scales_the_sprite_without_moving_its_projection() {
+        let mut r = Reticle {
+            images: [Some(1), Some(2), Some(3)],
+            aiming: true,
+            now: 100,
+            ..Default::default()
+        };
+        let m = std::array::from_fn(|i| if i % 5 == 0 { 1. } else { 0. });
+        let mut obs = FrameObservation::default();
+        obs.forward = [0.; 3];
+        obs.up = [0.; 3];
+        let draw = |r: &Reticle| {
+            r.project(&obs, (m, m), [1600, 1200], 2.)[1]
+                .as_ref()
+                .map(|s| (s.center, s.size))
+        };
+        assert_eq!(draw(&r), Some(([800., 600.], 512.)));
+        r.target = Some((1, [0.5, 0.25, 0.]));
+        assert_eq!(draw(&r), Some(([1200., 450.], 192.)));
+    }
 
     #[test]
     fn only_held_ordinary_rockets_alert_the_local_victim() {
