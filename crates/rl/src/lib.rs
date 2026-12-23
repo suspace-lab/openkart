@@ -16,6 +16,14 @@ pub struct Snapshot {
     last: Step,
 }
 
+impl Snapshot {
+    // Explicit restores and cached prerolls must resume with the same input edges.
+    fn restore_into(&self, session: &mut RolloutSession) -> Result<(Action, Step), String> {
+        session.restore(&self.session)?;
+        Ok((self.held, self.last))
+    }
+}
+
 /// Thread-affine: the engine world contains Bevy non-send resources.
 pub struct Env {
     _owner: std::marker::PhantomData<std::rc::Rc<()>>,
@@ -68,9 +76,7 @@ impl Env {
     }
 
     pub fn restore(&mut self, snapshot: &Snapshot) -> Result<Step, String> {
-        self.session.restore(&snapshot.session)?;
-        self.held = snapshot.held;
-        self.last = snapshot.last;
+        (self.held, self.last) = snapshot.restore_into(&mut self.session)?;
         Ok(self.last)
     }
 
@@ -96,9 +102,7 @@ impl Env {
             .as_ref()
             .filter(|s| s.last.status.ticks == ticks)
         {
-            self.session.restore(&saved.session)?;
-            self.held = saved.held;
-            self.last = saved.last;
+            (self.held, self.last) = saved.restore_into(&mut self.session)?;
             return Ok(self.last);
         }
         self.reset()?;
@@ -153,8 +157,7 @@ mod tests {
 }
 
 #[cfg(all(test, unix))]
-#[test]
-fn content_training_snapshot_and_two_laps() -> Result<(), String> {
+fn training_fixture() -> (tempfile::TempDir, std::path::PathBuf) {
     use std::{path::Path, process::Command};
     let tmp = tempfile::tempdir().unwrap();
     let src = tmp.path().join("loose");
@@ -173,6 +176,55 @@ fn content_training_snapshot_and_two_laps() -> Result<(), String> {
         .unwrap()
         .status
         .success());
+    (tmp, src)
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn reset_only_selected_rows_and_resume_neutral_preroll() -> Result<(), String> {
+    let (_tmp, src) = training_fixture();
+    let load = || PreparedRace::load_content(&src, "ring", "box", "pilot", Some(2));
+    let mut env = Env::new(load()?, 500)?;
+    let neutral = env.step_repeat(Action::default(), 120)?;
+    let drive = Action {
+        forward: true,
+        ..Default::default()
+    };
+    let first = env.step_repeat(drive, 200)?;
+    for _ in 0..2 {
+        assert_eq!(env.reset_with_preroll(120)?, neutral);
+        assert_eq!(env.step_repeat(drive, 200)?, first);
+    }
+    assert!(env.reset_with_preroll(500).is_err());
+    assert_eq!(env.last(), first);
+
+    // The two rows share one worker. Resetting one must leave the other intact.
+    let mut batch = VecEnv::new(load()?, 2, 8, 1)?;
+    let rows = batch.step_repeat(&[drive; 2], 3)?;
+    let other = (rows.statuses[1], rows.observations[WIDTH..].to_vec());
+    assert_eq!(batch.reset_at_with_preroll(0, 1)?.status.ticks, 1);
+    assert_eq!(batch.last().statuses[1], other.0);
+    assert_eq!(&batch.last().observations[WIDTH..], other.1);
+    let rows = batch.step_repeat(&[drive; 2], 5)?;
+    assert!(!rows.statuses[0].done() && rows.statuses[1].done());
+    let active = (rows.statuses[0], rows.observations[..WIDTH].to_vec());
+    let rows = batch.reset_done(2)?;
+    assert_eq!(rows.statuses[0], active.0);
+    assert_eq!(&rows.observations[..WIDTH], active.1);
+    assert_eq!(rows.statuses[1].ticks, 2);
+    assert!(batch
+        .reset()?
+        .statuses
+        .iter()
+        .all(|s| *s == Status::default()));
+    Ok(())
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn content_training_snapshot_and_two_laps() -> Result<(), String> {
+    use std::process::Command;
+    let (_tmp, src) = training_fixture();
     let baseline = PreparedRace::load_content(&src, "ring", "box", "pilot", Some(2))?;
     assert!(Command::new("python3")
         .arg(concat!(

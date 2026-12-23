@@ -671,6 +671,12 @@ impl Authority {
     /// This single-race input can only rebuild a shared vehicle. For independent
     /// seats, supply the full lineup to [`PreparedRace::authority_with_peers`].
     pub fn rematch(&mut self, prepared: &mut PreparedRace, new_id: RaceId) -> Result<(), String> {
+        // Keep the settled world and receipt intact until every rule is installed.
+        *self = self.prepare_rematch(prepared, new_id)?;
+        Ok(())
+    }
+
+    fn prepare_rematch(&self, prepared: &mut PreparedRace, new_id: RaceId) -> Result<Self, String> {
         if self.cursor.phase != Phase::Settled || new_id.0 <= self.manifest.roster.race().0 {
             return Err("Expected settled race and fresh RaceId".into());
         }
@@ -689,8 +695,7 @@ impl Authority {
         if let Some(items) = &self.world.item_field {
             next.enable_items(items.seed, items.bank.cubes.clone())?;
         }
-        *self = next;
-        Ok(())
+        Ok(next)
     }
 }
 

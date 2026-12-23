@@ -97,6 +97,16 @@ fn rematch_requires_a_new_grid_for_independent_vehicles() -> Result<(), String> 
         let receipt = authority::MemoryResults::default().commit(grid.pending().unwrap())?;
         grid.acknowledge(receipt.clone())?;
         let next = RaceId(RACE.0 + 1);
+        if !independent {
+            let mut invalid = load(&path);
+            invalid.0.mode = crate::RaceMode::InfiniteBoost;
+            let err = grid.rematch(&mut invalid, next).unwrap_err();
+            assert!(err.contains("ordinary time attack"));
+            assert_eq!(grid.phase(), authority::Phase::Settled);
+            assert_eq!(grid.manifest(), &original);
+            assert_eq!(grid.receipt(), Some(&receipt));
+            assert_eq!(grid.steps(), end);
+        }
         let result = grid.rematch(&mut race, next);
         if independent {
             assert!(result.unwrap_err().contains("authority_with_peers"));
@@ -105,7 +115,12 @@ fn rematch_requires_a_new_grid_for_independent_vehicles() -> Result<(), String> 
             assert_eq!(grid.receipt(), Some(&receipt));
         } else {
             result?;
+            assert_eq!(grid.phase(), authority::Phase::Preparing);
             assert_eq!(grid.manifest().roster.race(), next);
+            assert_eq!(grid.manifest().roster.entries(), original.roster.entries());
+            assert_eq!(grid.manifest().roster.teams(), original.roster.teams());
+            assert_eq!(grid.manifest().limits, original.limits);
+            assert!(grid.pending().is_none());
             assert_eq!(grid.manifest().rules, original.rules);
             assert!(grid.receipt().is_none());
             assert_eq!(grid.steps(), 0);

@@ -587,12 +587,7 @@ impl Desktop {
         if command.is_some() {
             self.focus.release();
             self.pointer = None;
-            self.input.clear();
-            if let Some(session) = self.session.as_mut() {
-                for driver in &mut session.local_drivers {
-                    driver.clear();
-                }
-            }
+            self.clear_driver_inputs();
             self.pause_pointer.press(None);
             self.pause_keyboard.cancel();
             self.pause_key = None;
@@ -1319,37 +1314,44 @@ impl Desktop {
         if let Some(world) = &mut self.world {
             world.reset_race_presentation(&mut session.engine)?;
         }
-        self.audio_reset_pending = true;
-        self.personal_settled = false;
-        self.race.as_mut().expect("loaded race").ranks = None;
-        self.settlement_complete = false;
-        self.story_result_at = None;
-        self.episode += 1;
-        if let Some(race) = &mut self.race {
-            if race.origin.input_source == "mixed" {
-                race.origin = Default::default();
-            }
-        }
+        self.reset_episode_state();
+        Ok(())
+    }
+
+    fn clear_driver_inputs(&mut self) {
         self.input.clear();
         if let Some(session) = self.session.as_mut() {
             for driver in &mut session.local_drivers {
                 driver.clear();
             }
         }
+    }
+
+    fn reset_episode_state(&mut self) {
+        let race = self.race.as_mut().expect("loaded race");
+        race.ranks = None;
+        race.new_record = false;
+        if race.origin.input_source == "mixed" {
+            race.origin = Default::default();
+        }
+        self.audio_reset_pending = true;
+        self.personal_settled = false;
+        self.settlement_complete = false;
+        self.story_result_at = None;
+        self.episode += 1;
+        self.clear_driver_inputs();
         self.focus.release();
         self.pointer = None;
         self.pause_pointer.press(None);
         self.pause_keyboard.cancel();
         self.pause_key = None;
         self.ticks = 0;
-        self.race.as_mut().expect("race is loaded").new_record = false;
         if let Some(observer) = &mut self.observer {
             observer.retry(self.clock.sim_ms());
         }
         if let Some(preview) = &mut self.preview {
             preview.retry();
         }
-        Ok(())
     }
 
     fn replay_after_results(&mut self) -> Result<Option<Outcome>, String> {
@@ -1370,12 +1372,7 @@ impl Desktop {
                 )],
             )
             .map_err(|err| err.to_string())?;
-        self.input.clear();
-        if let Some(session) = self.session.as_mut() {
-            for driver in &mut session.local_drivers {
-                driver.clear();
-            }
-        }
+        self.clear_driver_inputs();
         self.pause_pointer.press(None);
 
         self.send_display(RaceDisplayEvent::RaceRestarted);

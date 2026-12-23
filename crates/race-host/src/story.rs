@@ -189,14 +189,7 @@ impl Mission {
             z.reset();
             self.report.zone = None;
         }
-        self.report.passed = None;
-        self.report.reason = None;
-        self.report.distance_m = None;
-        self.report.checkpoint_speed = None;
-        self.report.finish_ms = None;
-        self.report.retired.clear();
-        self.report.checkpoints = 0;
-        self.report.limit_ms = self.initial_limit;
+        self.report.reset_progress(self.initial_limit);
         for r in &mut self.rivals {
             r.reset()?
         }
@@ -452,6 +445,18 @@ fn mission_limit(raw: Option<&str>) -> Result<Option<u32>, String> {
         .filter(|&ms| ms != 0))
 }
 impl Report {
+    #[cfg(feature = "desktop")]
+    fn reset_progress(&mut self, initial_limit: Option<u32>) {
+        self.passed = None;
+        self.reason = None;
+        self.distance_m = None;
+        self.checkpoint_speed = None;
+        self.finish_ms = None;
+        self.retired.clear();
+        self.checkpoints = 0;
+        self.limit_ms = initial_limit;
+    }
+
     fn expired(&self, time: f64) -> bool {
         self.limit_ms.is_some_and(|limit| time > f64::from(limit))
     }

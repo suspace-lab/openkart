@@ -95,14 +95,11 @@ impl Worker {
                         let index = start + i;
                         chunk.steps[i] = match command {
                             Command::Step(n) => env.step_repeat(chunk.actions[i], n),
-                            Command::Reset(ticks) => env.reset_with_preroll(ticks),
-                            Command::ResetDone(ticks) if env.last().status.done() => {
-                                env.reset_with_preroll(ticks)
-                            }
-                            Command::ResetAt(target, ticks) if target == index => {
-                                env.reset_with_preroll(ticks)
-                            }
-                            _ => return Ok(()),
+                            Command::ResetDone(_) if !env.last().status.done() => return Ok(()),
+                            Command::ResetAt(target, _) if target != index => return Ok(()),
+                            Command::Reset(ticks)
+                            | Command::ResetDone(ticks)
+                            | Command::ResetAt(_, ticks) => env.reset_with_preroll(ticks),
                         }
                         .map_err(|e| format!("environment {index}: {e}"))?;
                         Ok::<(), String>(())

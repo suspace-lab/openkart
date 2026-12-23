@@ -753,6 +753,11 @@ impl Reload {
         step < self.until && missing < u64::from(LIMITS.reconnect_steps())
     }
 
+    fn on_admission(&mut self) {
+        // Swapping links never renews the window. Wait for actual input to rearm it.
+        self.admitted = self.until != 0;
+    }
+
     fn active(&mut self, step: u32, missing: u64, received: bool) -> bool {
         if self.until == 0 {
             return false;
@@ -900,33 +905,33 @@ fn serve(
                     continue;
                 }
             };
+            // Drivers and spectators join the existing timeline, even mid-countdown.
+            let mut resume = |link: &Link, driver: Option<usize>| -> Outcome<()> {
+                if let Some((first, go)) = start {
+                    link.send(Reliable::Start { first, go });
+                    if t > 0 {
+                        baseline(link, &mut a, &seats, driver, cursor, h.render_grid)?;
+                    }
+                }
+                Ok(())
+            };
             if h.seat == 0 {
                 render_watch = h.render_grid;
                 let l = p.start(race, Some(token));
-                if let Some((first, go)) = start {
-                    l.send(Reliable::Start { first, go });
-                    if t > 0 {
-                        baseline(&l, &mut a, &seats, None, cursor, render_watch)?;
-                    }
-                }
+                resume(&l, None)?;
                 if let Some(old) = watch.replace(l) {
                     stats(&old, 0);
                 }
                 continue;
             }
             let i = usize::from(h.seat - 1);
-            reloads[i].admitted = reloads[i].until != 0;
+            reloads[i].on_admission();
             render[i] = h.render_grid;
             let link = p.start(race, Some(token));
             if let Some(old) = links[i].take() {
                 stats(&old, i + 1)
             }
-            if let Some((first, go)) = start {
-                link.send(Reliable::Start { first, go });
-                if t > 0 {
-                    baseline(&link, &mut a, &seats, Some(i), cursor, render[i])?;
-                }
-            }
+            resume(&link, Some(i))?;
             predict[i] = (extended || render[i]) && h.predict_grid && t == 0;
             links[i] = Some(link);
         }
@@ -1681,11 +1686,30 @@ mod tests {
         let last = until + grace - 100;
         let mut abandoned = seat;
         assert!(!abandoned.active(last, grace.into(), false));
-        seat.admitted = true;
+        seat.on_admission();
         assert!(!seat.request(last, grace.into()));
         assert!(!seat.active(last, grace.into(), true));
         assert!(seat.request(last + 1, 0));
         assert!(seat.active(last + 1 + grace, grace.into(), false));
+    }
+
+    #[test]
+    fn admission_does_not_renew_the_reconnect_window() {
+        let mut seat = Reload::default();
+        let until = LIMITS.reconnect_steps();
+        seat.on_admission();
+        assert!(seat.request(0, 0));
+        assert!(!seat.active(1, 0, true)); // Original link still driving.
+        seat.on_admission();
+        assert!(seat.request(until - 1, 0));
+        assert!(!seat.request(until, 0));
+
+        let mut resumed = Reload::default();
+        assert!(resumed.request(0, 0));
+        resumed.on_admission();
+        assert!(!resumed.active(1, 0, true)); // New link actually drove.
+        assert!(resumed.request(2, 0));
+        assert!(resumed.request(until, 0));
     }
 
     #[test]

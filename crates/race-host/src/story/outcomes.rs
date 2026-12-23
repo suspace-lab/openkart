@@ -316,6 +316,8 @@ fn story_p3563_outcomes() -> Result<(), String> {
         );
         let mut session = race.start_headless(race.start_slot())?;
         let m = race.story.as_mut().unwrap();
+        #[cfg(feature = "desktop")]
+        let initial = serde_json::to_value(&m.report).unwrap();
         challenge(m, &mut session, kind, reason)?;
         #[cfg(feature = "desktop")]
         {
@@ -328,10 +330,11 @@ fn story_p3563_outcomes() -> Result<(), String> {
             session.restart(0.)?;
             assert_eq!(session.last.revision.generation, generation + 1);
             assert!(session.story_fleet.is_none() && session.story_routes.is_empty());
-            assert!(m.report.passed.is_none() && m.report.finish_ms.is_none());
-            assert!(m.report.retired.is_empty());
-            assert_eq!(m.report.checkpoints, 0);
-            assert_eq!(m.report.limit_ms, m.initial_limit);
+            assert_eq!(
+                serde_json::to_value(&m.report).unwrap(),
+                initial,
+                "reset {id}"
+            );
             challenge(m, &mut session, kind, reason)?;
             assert_eq!(
                 serde_json::to_value(&m.report).unwrap(),

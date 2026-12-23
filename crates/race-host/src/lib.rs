@@ -2190,7 +2190,17 @@ mod tests {
                 replay.ids
             );
         }
-        replay.into_headless_session()?;
+        // The ghost changes the vacant slot. Compare retries at the same slot.
+        let mut solo = race.start_headless(replay.start_slot())?;
+        let mut with_ghost = replay.into_headless_session()?;
+        for run in [&mut solo, &mut with_ghost] {
+            run.advance(0., &[])?;
+            run.restart(0.)?;
+            drive_lap(run, None)?;
+        }
+        let finish = solo.last.driving_frame(false, 0);
+        assert!(finish.finish_ms.is_some());
+        assert_eq!(with_ghost.last.driving_frame(false, 0), finish);
         let physics = path.join("karts/box/physics.json");
         let data = std::fs::read_to_string(&physics)
             .unwrap()
