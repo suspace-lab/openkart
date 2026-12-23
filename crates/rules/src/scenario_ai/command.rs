@@ -233,11 +233,17 @@ impl ScenarioFleet {
                         .retain(|(key, _)| !key.starts_with("drag104:"));
                 }
                 if [3, 26].contains(&item) {
-                    a.slow_until = 0;
                     let prefix = format!("ufo{item}:");
                     a.item_factors.retain(|(key, _)| {
                         !(key.starts_with(&prefix) || item == 26 && key == "areaUfo")
                     });
+                    a.slow_until = a
+                        .item_factors
+                        .iter()
+                        .filter(|(key, _)| key.starts_with("ufo") || key == "areaUfo")
+                        .map(|(_, end)| *end)
+                        .max()
+                        .unwrap_or(0);
                 }
                 Ok(ScenarioReply::Empty)
             }

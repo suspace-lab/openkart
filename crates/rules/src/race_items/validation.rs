@@ -59,6 +59,14 @@ impl Definition {
                 require("rocketSpecial")?;
                 require("empSpecial")?;
             }
+            AreaUfo => {
+                require("bonus")?;
+                require("post")?;
+                require("area")?;
+                require("guard")?;
+                radius(name, self.radius)?;
+                radius(name, self.blast)?;
+            }
             Ufo => {
                 require("headband")?;
                 require("bonus")?;

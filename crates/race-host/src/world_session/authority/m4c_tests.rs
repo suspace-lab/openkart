@@ -1653,3 +1653,34 @@ fn skipped_display_keeps_both_fly_payloads() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P1141_DATA, P1243 and P1616"]
+fn area_ufo_pools_allow_individual_and_team_rooms() -> Result<(), String> {
+    for version in [1141, 1243, 1616] {
+        let dir =
+            std::env::var_os(format!("OPENKART_TEST_P{version}_DATA")).ok_or("missing fixture")?;
+        let mut race = PreparedRace::load(
+            dir.as_ref(),
+            "village_R01",
+            "solid4",
+            "bazzi",
+            crate::RaceOptions::new(1),
+            crate::Region::Cn,
+        )?;
+        for r in [roster(2), roster(2).with_teams(vec![1, 2])?] {
+            let mut world = race.world_session(r, POLICY, None)?;
+            world.enable_items(8, vec![[1000.; 3]])?;
+            for _ in 0..210 {
+                world.advance(&[])?;
+            }
+            let saved = world.checkpoint()?;
+            world.advance(&[])?;
+            let expected = world.items().unwrap().clone();
+            world.restore(&saved)?;
+            world.advance(&[])?;
+            assert_eq!(world.items().unwrap(), &expected);
+        }
+    }
+    Ok(())
+}

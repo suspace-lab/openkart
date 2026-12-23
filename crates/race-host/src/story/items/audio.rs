@@ -61,6 +61,8 @@ pub(super) fn bind(
             "Affect" | "AffectMain" => "hit",
             "AffectSub" => "sub",
             "BonusAffect" => "bonus",
+            "BobusAffect" if name == "areaUfo" => "bonus",
+            "AreaAffect" if name == "areaUfo" => "area",
             "HeadBandAffect" => "headband",
             "EatBonus" => "eatBonus",
             "RocketSpecialShield" => "rocketSpecial",

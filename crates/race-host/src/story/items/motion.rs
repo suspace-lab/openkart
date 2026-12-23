@@ -130,6 +130,9 @@ impl Reactions {
             return ItemReaction::Observe;
         }
         let until = at.saturating_add(life_ms);
+        if name == "areaUfo" && phase == "area" {
+            return ItemReaction::AreaUfo { until };
+        }
         if name == "lockdownRocket" {
             match phase {
                 "sub" => return ItemReaction::LockdownDrag(Some(until)),
@@ -236,6 +239,11 @@ impl Reactions {
                     json!({"op":"clear-item","index":index,"item":slot_icon(&c.name) as u32})
                 }
                 ItemReaction::ClearUfo => json!({"op":"clear-item","index":index,"item":3}),
+                // NPCs use race time. Only the local driver needs its deadline
+                // translated to the simulation clock (including the countdown).
+                ItemReaction::AreaUfo { .. } => {
+                    json!({"op":"item","index":index,"item":26,"state":"AreaAffect","at":now,"until":c.end,"eventId":c.id})
+                }
                 ItemReaction::ForceZone { life_ms, .. } => {
                     json!({"op":"force-zone","index":index,"life":life_ms,"at":now})
                 }
@@ -518,6 +526,16 @@ assert list(digest(b'openkart.match/1\0' + encode(rules))) == expected
                     after_boost_ms: None,
                     ..
                 }
+            ));
+        }
+        assert!(matches!(
+            hit("areaUfo", "area"),
+            ItemReaction::AreaUfo { .. }
+        ));
+        for phase in ["hit", "bonus"] {
+            assert!(matches!(
+                hit("areaUfo", phase),
+                ItemReaction::Drag { ufo: false, .. }
             ));
         }
         assert!(matches!(hit("ufo", "headband"), ItemReaction::Observe));
