@@ -1206,6 +1206,8 @@ fn launch_race(
         };
         let vsync = args.vsync != Some(Vsync::Off);
         let screenshot = args.screenshot.clone();
+        let local_content =
+            args.local_player && matches!(prepared, params::Prepared::Collection(_));
         let loader = move |progress: &mut dyn FnMut(&str)| {
             let (mut race, share) = load_race(
                 prepared, &request, &resolved, &args, profile, mode, records, progress,
@@ -1232,7 +1234,20 @@ fn launch_race(
             }
             Ok(race)
         };
-        Race::run_desktop_observed_with_vsync(options, screenshot, loader, outputs, vsync)?
+        if local_content {
+            // Validate both starting positions before winit can mask a grid error.
+            // Reuse the loaded race so selection and slot reservation happen once.
+            let race = loader(&mut |_| {})?;
+            Race::run_desktop_observed_with_vsync(
+                options,
+                screenshot,
+                move |_| Ok(race),
+                outputs,
+                vsync,
+            )?
+        } else {
+            Race::run_desktop_observed_with_vsync(options, screenshot, loader, outputs, vsync)?
+        }
     };
     if let Some(report) = &summary.story {
         if let Some(pass) = report.passed {
