@@ -32,6 +32,8 @@ pub enum ItemMode {
 /// Prepared input to the shared clock. No asset paths, playback or scene handles.
 pub struct ItemRules {
     pub mode: ItemMode,
+    /// The pack defines a kart resistance check for siren contacts.
+    pub siren_resistance: bool,
     pub cubes: Vec<Point>,
     pub cube_ms: u32,
     pub radius: f64,
@@ -1322,7 +1324,9 @@ impl ItemState {
                     openkart_simulation::app_runtime::magnet_force(field[i].pos, field[j].pos),
                 ));
             }
-            if item == Item::Siren {
+            // Both sirens can strike during launch. On the transition
+            // tick the shield variant uses its armed phase below.
+            if item == Item::Siren || (item == Item::SirenShield && now < c.impact) {
                 self.contact(bank, field, c, actions, sources);
             }
             if now < c.impact {
@@ -1692,10 +1696,14 @@ impl ItemState {
             }
         } else if item.siren() {
             // Existing protection bypasses the kart roll and isn't consumed.
-            !protected && bank.mode != ItemMode::DeathMatchTeam && kart != 0 && {
-                let chance = roll(&mut self.rng, 100);
-                bonus.is_some_and(|b| b.applies("siren", chance))
-            }
+            !protected
+                && bank.siren_resistance
+                && bank.mode != ItemMode::DeathMatchTeam
+                && kart != 0
+                && {
+                    let chance = roll(&mut self.rng, 100);
+                    bonus.is_some_and(|b| b.applies("siren", chance))
+                }
         } else if item == Item::ForceZone {
             // The kart first qualifies for a character bonus. Without a
             // bonus, ordinary resistance is a separate kart roll.
@@ -1832,7 +1840,9 @@ impl ItemState {
         mut phase: &'static str,
     ) {
         let item = Item::parse(&c.name).unwrap();
-        if item.skips_defense_rolls() {
+        // Siren contact has already resolved protection and kart
+        // resistance. A spin needs no additional accessory rolls.
+        if item.skips_defense_rolls() || item.siren() {
             return self.apply_hit(bank, field, c, actions, phase);
         }
         let j = c.target;

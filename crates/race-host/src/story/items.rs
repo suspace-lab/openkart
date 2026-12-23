@@ -629,6 +629,9 @@ impl RaceItems {
                 },
                 balloon: None,
                 balloon_lives,
+                // Resistance is a table capability, even if no kart in
+                // this particular race has a nonzero chance.
+                siren_resistance: bonuses.values().any(|b| b.chance.contains_key("siren")),
                 bonuses,
                 karts,
                 gear: vec![Default::default(); n],
@@ -1526,6 +1529,7 @@ impl RaceItems {
             .collect::<Vec<_>>();
         serde_json::to_vec(&(
             self.rules.mode,
+            self.rules.siren_resistance,
             &self.rules.draws,
             timings,
             gear,

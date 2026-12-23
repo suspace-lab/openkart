@@ -752,6 +752,7 @@ fn double_launch_and_optional_audio_are_deterministic() -> Result<(), String> {
 fn test_rules(item: Item) -> ItemRules {
     ItemRules {
         mode: Default::default(),
+        siren_resistance: true,
         cubes: vec![],
         cube_ms: 0,
         radius: 1.,
@@ -1949,6 +1950,176 @@ fn goggles_only_shorten_the_wearers_ordinary_cloud_screen() -> Result<(), String
 }
 
 #[test]
+fn siren_shield_uses_body_contacts_across_launch() -> Result<(), String> {
+    use openkart_rules::race_items::{ItemCourse, TrapSite};
+    struct Course(bool);
+    impl ItemCourse for Course {
+        fn contact_sources(&self) -> Option<[u8; 8]> {
+            let mut sources = [0; 8];
+            if self.0 {
+                sources[0] = 1 << 1;
+                sources[2] = 1 << 1;
+            }
+            Some(sources)
+        }
+        fn ahead(&mut self, _: usize, _: f64) -> Result<Point, &'static str> {
+            unreachable!()
+        }
+        fn traps(
+            &mut self,
+            _: usize,
+            _: &Racer,
+            _: Item,
+        ) -> Result<Option<Vec<TrapSite>>, &'static str> {
+            unreachable!()
+        }
+    }
+    let mut rules = test_rules(Item::SirenShield);
+    let d = rules.defs.get_mut("sirenShield").unwrap();
+    d.use_ms = 200;
+    d.duration.insert("siren", 2000);
+    let mut cars = field();
+    cars[0].team = Some(2);
+    cars[1].team = Some(1);
+    cars[2].team = Some(1);
+    for contact in [0, 12, 13, 14] {
+        let mut run = ItemState::new(3, 0, 42);
+        run.cars[1].slot = Some(Item::SirenShield);
+        for step in 0..16u32 {
+            cars[1].pressed = step == 0;
+            run.tick_on_course(
+                &rules,
+                &cars,
+                step * 16,
+                step.into(),
+                0,
+                &mut Course(step >= contact),
+            )?;
+            let mut events = run.events.iter();
+            if step == 0 {
+                assert_eq!(events.next().unwrap().outcome, Outcome::Cast);
+            }
+            if step == contact {
+                let e = events.next().unwrap();
+                assert_eq!(
+                    (e.owner, e.target, e.item, e.outcome),
+                    (1, 0, Item::SirenShield, Outcome::Hit)
+                );
+            }
+            assert!(events.next().is_none());
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires P2626 and P3563"]
+fn magnet_rewards_can_strike_during_launch() -> Result<(), String> {
+    for version in [2626, 3563] {
+        let path =
+            std::env::var_os(format!("OPENKART_TEST_P{version}_DATA")).ok_or("missing package")?;
+        let mut client = Client::open_with_region(path.as_ref(), Region::Cn)?;
+        for team in [false, true] {
+            for (kart, reward) in [(856, Item::SirenShield), (1008, Item::Siren)] {
+                for receiver in [1, 1457] {
+                    if receiver == 1457 && version != 3563 {
+                        continue;
+                    }
+                    let mut cars = field();
+                    if team {
+                        cars[0].team = Some(1);
+                        cars[1].team = Some(2);
+                        cars[2].team = Some(2);
+                    }
+                    let mut bank = RaceItems::field_for_grid(
+                        &mut client,
+                        "village_R01",
+                        vec![receiver, kart, 1],
+                        &[cars[1].pos],
+                        team,
+                        Purpose::Grid,
+                    )?;
+                    if receiver == 1 && kart == 856 {
+                        let original = bank.rules_fingerprint()?;
+                        bank.rules.siren_resistance = !bank.rules.siren_resistance;
+                        assert_ne!(original, bank.rules_fingerprint()?);
+                        bank.rules.siren_resistance = !bank.rules.siren_resistance;
+                    }
+                    let rules = &bank.rules;
+                    let seed = (1..10000)
+                        .find(|&seed| {
+                            let mut rng = seed;
+                            rules.draws.choose(&mut rng, &cars, &cars[1]).0 == "magnet"
+                        })
+                        .ok_or("missing magnet draw")?;
+                    let mut earned = ItemState::new(3, 1, seed);
+                    earned.tick(rules, &cars, 0, 0, 0, fixed_destination)?;
+                    assert_eq!(earned.cars[1].slot, Some(Item::Magnet));
+                    cars[1].pressed = true;
+                    earned.tick(rules, &cars, 16, 1, 0, fixed_destination)?;
+                    assert_eq!(earned.cars[1].slot, Some(reward));
+                    cars[1].pressed = false;
+                    cars[1].pos[2] = -10.;
+                    let end = 1 + rules.defs["magnet"].use_ms.div_ceil(16);
+                    earned.tick(rules, &cars, end * 16, end.into(), 0, fixed_destination)?;
+                    let step = end + 1;
+                    cars[1].pressed = true;
+                    earned.tick(rules, &cars, step * 16, step.into(), 0, fixed_destination)?;
+                    cars[1].pressed = false;
+                    assert!(earned.cars[1].slot.is_none());
+                    assert_eq!(
+                        earned.cars[1].shield_expiry() > u64::from(step),
+                        reward == Item::SirenShield
+                    );
+                    // A brief encounter during launch or after the shield transition.
+                    for (guard, contact) in [(false, 1), (true, 1), (false, 14)] {
+                        let mut run = earned.clone();
+                        if guard {
+                            run.cars[0].shield_until = u64::from(step) + 30;
+                        }
+                        let mut replay = run.clone();
+                        for game in [&mut run, &mut replay] {
+                            for offset in 1..=15 {
+                                let t = step + offset;
+                                cars[0].pos[2] = if offset == contact { -9. } else { 20. };
+                                game.tick(rules, &cars, t * 16, t.into(), 0, fixed_destination)?;
+                                if offset == contact {
+                                    let outcome = if guard || receiver == 1457 {
+                                        Outcome::Blocked
+                                    } else {
+                                        Outcome::Hit
+                                    };
+                                    assert_eq!(
+                                        game.events
+                                            .iter()
+                                            .map(|e| (e.owner, e.target, e.item, e.outcome))
+                                            .collect::<Vec<_>>(),
+                                        [(1, 0, reward, outcome)]
+                                    );
+                                    assert_eq!(game.cars[0].hit_until > 0, outcome == Outcome::Hit);
+                                } else {
+                                    assert!(game.events.is_empty());
+                                }
+                            }
+                            let expected = if guard || version == 2626 {
+                                earned.rng
+                            } else {
+                                earned.rng.wrapping_mul(1664525).wrapping_add(1013904223)
+                            };
+                            assert_eq!(game.rng, expected);
+                            assert_eq!(game.cars[0].shield_until > 0, guard);
+                            assert_eq!(game.awards, earned.awards);
+                        }
+                        assert_eq!(run, replay);
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn siren_checks_the_receiver_after_existing_defenses() -> Result<(), String> {
     use game::ItemMode::*;
     for item in [Item::Siren, Item::SirenShield] {
@@ -1972,10 +2143,6 @@ fn siren_checks_the_receiver_after_existing_defenses() -> Result<(), String> {
                 .insert("siren".into(), 100);
             if let Some(d) = defense {
                 rules.defs.extend(test_rules(d).defs);
-                // Keep the recipient protected past the siren's 1500 ms windup.
-                if matches!(d, Item::GoldShield | Item::Angel) {
-                    rules.defs.get_mut(d.name()).unwrap().affect_ms = 2500;
-                }
             }
             for d in rules.defs.values_mut() {
                 d.duration.insert("siren", 2000);
@@ -1993,11 +2160,6 @@ fn siren_checks_the_receiver_after_existing_defenses() -> Result<(), String> {
             game.cars[1].slot = Some(item);
             let actions = game.tick(&rules, &cars, 0, 0, 0, fixed_destination)?;
             assert!(actions.iter().any(|a| matches!(a, Action::Boost(1, _))));
-            if item == Item::SirenShield {
-                cars[0].pressed = false;
-                cars[1].pressed = false;
-                game.tick(&rules, &cars, 1504, 94, 0, fixed_destination)?;
-            }
             let event = game
                 .events
                 .iter()
@@ -2249,6 +2411,10 @@ fn siren_contact_keeps_overlapping_shields_independent() -> Result<(), String> {
         let mut game = ItemState::new(3, 0, 42);
         let mut cars = field();
         cars[0].pressed = true;
+        // The returning siren can spin the two attackers during launch.
+        // Keep them able to fire while testing the first car's shields.
+        game.cars[1].shield_until = 30;
+        game.cars[2].shield_until = 30;
         for (step, item) in defenses.into_iter().enumerate() {
             game.cars[0].slot = Some(item);
             game.tick(
@@ -2264,7 +2430,10 @@ fn siren_contact_keeps_overlapping_shields_independent() -> Result<(), String> {
         cars[1].pressed = true;
         game.cars[1].slot = Some(Item::Siren);
         game.tick(&rules, &cars, 32, 2, 0, fixed_destination)?;
-        assert_eq!(game.events.last().unwrap().outcome, Outcome::Blocked);
+        assert!(game
+            .events
+            .iter()
+            .any(|e| e.owner == 1 && e.target == 0 && e.outcome == Outcome::Blocked));
         // The ordinary shield has now expired. The longer siren shield alone
         // must not block another siren, even though it still protects from mines.
         cars[1].pressed = false;

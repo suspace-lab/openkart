@@ -119,6 +119,7 @@ mod tests {
         };
         let bank = ItemRules {
             mode: Default::default(),
+            siren_resistance: true,
             cubes: vec![],
             cube_ms: 1000,
             radius: 1.,
