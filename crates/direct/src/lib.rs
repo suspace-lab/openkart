@@ -15,7 +15,8 @@ pub use world::*;
 
 /// Direct stream and datagram envelope. Independent of input logs, .okr
 /// recordings and gameplay revisions. Check before decoding the payload.
-pub const VERSION: u16 = 2;
+/// A v2 predictor would ignore the reconnect mask and retire a live peer.
+pub const VERSION: u16 = 3;
 
 #[derive(Deserialize)]
 #[serde(try_from = "u16")]
@@ -173,10 +174,16 @@ impl From<&Results> for Finish {
     }
 }
 
+fn no_reload(mask: &u8) -> bool {
+    *mask == 0
+}
+
 #[derive(Serialize, Deserialize, Debug, PartialEq)]
 pub enum Reliable {
     Applied {
         step: u32,
+        #[serde(default, skip_serializing_if = "no_reload")]
+        reloading: u8,
         commands: Vec<Option<Controls>>,
     },
     Loaded(Box<Agreement>),
@@ -592,8 +599,9 @@ mod tests {
     fn m3_required_version_and_start() {
         for bytes in [
             "[1,7,\"Resync\"]",
-            "[2,7,{\"Start\":{\"go\":10}}]",
-            "[2,7,{\"Loaded\":{}}]",
+            "[2,7,\"Resync\"]",
+            "[3,7,{\"Start\":{\"go\":10}}]",
+            "[3,7,{\"Loaded\":{}}]",
         ] {
             assert!(decode::<Reliable>(RaceId(7), bytes.as_bytes()).is_err());
         }

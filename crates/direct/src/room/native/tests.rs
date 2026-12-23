@@ -605,61 +605,92 @@ fn check_room_on(
         Err("no native room frame".into())
     };
     if count == 8 {
-        let others = (2..8)
+        let others = (2..7)
             .map(|i| join(&i.to_string()))
             .collect::<Outcome<Vec<_>>>()?;
-        let mut last = join("8")?;
-        wait(&mut last, 270)?;
-        // Preparing eight distinct vehicles under load can take longer than
-        // the entire input grace period. Stage the replacement locally while
-        // the old driver still sends input, then disconnect before its hello.
-        let file = root.join("8.json");
-        let saved = std::fs::read(&file)?;
-        let (ready, prepared) = mpsc::channel();
-        let (resume, gate) = mpsc::channel();
-        let mut resumed = launch("8", Some((ready, gate)))?;
-        prepared.recv_timeout(Duration::from_secs(60))?;
-        let prior = wait(&mut last, 270)?;
+        let mut seven = join("7")?;
+        let mut eight = join("8")?;
+        wait(&mut seven, 270)?;
+        let prior = wait(&mut eight, 270)?;
         assert!(prior.receipt.is_none());
-        drop(last);
-        // Let the spectator measure a real gap beyond the last queued input.
-        let drain = u32::try_from(POLICY.ahead)? + 12;
+        drop((seven, eight));
+
+        // Two simultaneous cold restarts. Stall *after* the preparation
+        // request but *before* loading any vehicles for longer than grace.
         let disconnected = wait(&mut spectator, prior.step)?.step;
-        let gap = wait(&mut spectator, disconnected + drain)?;
-        assert!(std::fs::read(&file)? == saved);
-        resume.send(())?;
-        let baseline = wait(&mut resumed, gap.step)?;
-        assert!(std::fs::read(&file)? != saved);
-        assert!(baseline.receipt.is_none());
-        resumed.drive(
-            Action {
-                forward: true,
-                ..Default::default()
-            }
-            .mask(),
-        )?;
-        let moved = wait(&mut resumed, baseline.step + 70)?;
-        let watched = wait(&mut spectator, moved.step)?;
-        for frame in [&moved, &watched] {
-            assert!(frame.frames[7].speed_kmh > baseline.frames[7].speed_kmh + 5.);
-            assert!(frame.frames[0].speed_kmh < 5.);
+        let restart = |name: &str| -> Outcome<_> {
+            let file = root.join(format!("{name}.json"));
+            let saved = std::fs::read(&file)?;
+            let (ready, notified) = mpsc::channel();
+            let (resume, gate) = mpsc::channel();
+            let client = launch(name, Some((ready, gate)))?;
+            notified.recv_timeout(Duration::from_secs(5))?;
+            Ok((client, resume, saved, file))
+        };
+        let mut drivers = [restart("7")?, restart("8")?];
+        let drain = u32::try_from(POLICY.ahead)? + 12;
+        let gap = wait(&mut spectator, disconnected + LIMITS.grace_steps + drain)?;
+        assert!(gap.receipt.is_none());
+        for (_, resume, saved, file) in &drivers {
+            assert!(std::fs::read(file)? == *saved);
+            resume.send(())?;
         }
-        // A cold restart after the grace period must still be rejected.
-        // Leave the other seven seats active so the room cannot settle.
-        drop(resumed);
-        let saved = std::fs::read(&file)?;
+        let mut end = gap.step;
+        for (client, _, saved, file) in &mut drivers {
+            let baseline = wait(client, gap.step)?;
+            assert!(baseline.receipt.is_none());
+            assert!(std::fs::read(file)? != *saved);
+            end = end.max(baseline.step);
+            client.drive(
+                Action {
+                    forward: true,
+                    ..Default::default()
+                }
+                .mask(),
+            )?;
+        }
+        let watched = wait(&mut spectator, end + 70)?;
+        for (i, (client, ..)) in drivers.iter_mut().enumerate() {
+            let moved = wait(client, watched.step)?;
+            for frame in [&moved, &watched] {
+                assert!(frame.frames[6 + i].speed_kmh > 5.);
+                assert!(frame.frames[0].speed_kmh < 5.);
+            }
+        }
+
+        // No preparation from 8 this time. Seat 7 requests a restart but
+        // never follows through. Repeating the request cannot keep it alive.
+        drop(drivers);
         let disconnected = wait(&mut spectator, watched.step)?.step;
-        let end = wait(&mut spectator, disconnected + LIMITS.grace_steps + drain)?;
+        let seven = root.join("7.json");
+        let inv: Invite = serde_json::from_slice(&std::fs::read(&seven)?)?;
+        let reserve = || prepare_reconnect(&addr, &seven, &transport::fingerprint(&inv.cert));
+        reserve()?;
+        let expired = |name: &str| -> Outcome<()> {
+            let file = root.join(format!("{name}.json"));
+            let saved = std::fs::read(&file)?;
+            let mut late = join(name)?;
+            let error = wait(&mut late, 0).err().ok_or("retired seat rejoined")?;
+            assert!(error.to_string().contains("Driver marked DNF"), "{error}");
+            assert!(std::fs::read(&file)? == saved);
+            Ok(())
+        };
+        wait(&mut spectator, disconnected + LIMITS.grace_steps + drain)?;
+        reserve()?;
+        expired("8")?;
+        let end = wait(
+            &mut spectator,
+            disconnected + LIMITS.reconnect_steps() + drain,
+        )?;
         assert!(end.receipt.is_none());
-        let mut late = join("8")?;
-        let error = wait(&mut late, 0).err().ok_or("retired seat rejoined")?;
-        assert!(error.to_string().contains("Driver marked DNF"), "{error}");
-        assert!(std::fs::read(&file)? == saved);
-        drop((late, others, one));
+        expired("7")?;
+        drop((others, one));
         let finish = wait(&mut spectator, u32::MAX)?;
         assert_eq!(finish.receipt.unwrap().dnf.len(), count);
         server.join().unwrap()?;
-        return record::verify(root.join("race.okr").to_str().unwrap(), source.clone());
+        let replay = root.join("race.okr");
+        record::check_reloads(&replay)?;
+        return record::verify(replay.to_str().unwrap(), source.clone());
     }
     if automatic {
         let rules = rules.unwrap();
@@ -825,6 +856,19 @@ fn check_room_on(
     };
     drop(one);
     sleep(Duration::from_millis(120));
+    if matches!(&source, Source::Content { .. }) {
+        // The desktop signals before opening the pack. The second driver's
+        // live predictor must follow the authority across the extended gap.
+        let file = root.join("1.json");
+        let saved = std::fs::read(&file)?;
+        let inv: Invite = serde_json::from_slice(&saved)?;
+        prepare_reconnect(&addr, &file, &transport::fingerprint(&inv.cert))?;
+        let gap = wait(&mut spectator, prior.step + LIMITS.grace_steps + 48)?;
+        assert!(gap.receipt.is_none());
+        let forecast = wait(&mut two, gap.step)?;
+        assert!(forecast.frames[1].pose_clock.is_some());
+        assert!(std::fs::read(file)? == saved);
+    }
     let mut retry = join(if reversed { "2" } else { "1" })?;
     let resumed = wait(&mut retry, prior.step + 1)?;
     if rules.is_some() {
@@ -840,6 +884,12 @@ fn check_room_on(
     }
     assert_eq!(resumed.status.item, prior.status.item);
     assert!(resumed.frames[grant].elapsed_ms > prior.frames[grant].elapsed_ms);
+    // Wait for accepted input after the baseline before disconnecting again.
+    let live = wait(&mut retry, resumed.step + 40)?;
+    assert!(live.receipt.is_none());
+    if matches!(&source, Source::Content { .. }) {
+        assert!(wait(&mut two, live.step)?.frames[1].pose_clock.is_some());
+    }
     drop((retry, two));
     let final_frame = wait(&mut spectator, u32::MAX)?;
     assert_eq!(final_frame.receipt.unwrap().dnf, vec![1, 2]);

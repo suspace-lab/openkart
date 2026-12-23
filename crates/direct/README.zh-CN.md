@@ -59,7 +59,11 @@ target/debug/direct-server --verify target/room/race.okr --content target/suncoa
 
 ## 邀请、重连与恢复
 
-房间支持 2–8 个驾驶席，可混用自动驾驶和键盘客户端，等待加载 120 秒。每次认证后客户端会原子替换本地邀请文件，请保证目录可写。重连时直接重跑同一命令，旧副本失效。竞速阶段连续缺输入超过 250 步（约 4 秒）判 DNF，含重启和重新加载耗时。使用当前邀请收到 `Driver marked DNF` 时，该席不能再参加本场比赛，邀请文件保持不变。客户端同步写入并原子替换邀请后发送 Saved。仅在尚未收到 Saved、旧连接已关闭、轮换后 4 秒内且未 DNF 时，上一代可重领同一新凭证一次。该窗口仍需保密旧凭证，网络断开检测过慢或连续崩溃可能错过窗口。主机退出后所有邀请失效。
+房间支持 2–8 个驾驶席，可混用自动驾驶和键盘客户端，等待加载 120 秒。每次认证后客户端会原子替换本地邀请文件，请保证目录可写。断线后请尽快重跑同一命令。竞速阶段通常连续缺输入超过 250 步（约 4 秒）判 DNF。
+
+重启客户端用最新驾驶邀请在加载前向已校验指纹的主机请求准备。请求必须在判退前到达。主机确认后，该席最多可连续缺输入 750 步（总计约 12 秒），同时受首次请求起 750 步的期限约束。重复请求不续期。主机继续模拟，按原规则释放按键，比赛结算期限不变。准备请求不会接管驾驶席或轮换邀请，观战凭证和旧密钥无权申请。客户端仍须在期限内通过完整规则校验并恢复输入。
+
+使用当前邀请收到 `Driver marked DNF` 时，该席不能再参加本场比赛，邀请文件保持不变。客户端同步写入并原子替换邀请后发送 Saved。仅在尚未收到 Saved、旧连接已关闭、轮换后 4 秒内且未 DNF 时，上一代可重领同一新凭证一次。该窗口仍需保密旧凭证，网络断开检测过慢或连续崩溃可能错过窗口。主机退出后所有邀请失效。
 
 同一客户端命令换用 watch.json 即可只读观战（一个独立凭证，席位号 0）。Start 和全量基准按序到达，末步 first + end − 1 与 go 决定阶段。随后输出各车快照、可靠事件和相同赛果。观战连接不进入输入或加载列表。观战者可见道具栏和效果，收不到驾驶输入历史、持键掩码、输入确认或预测指令。
 有效邀请可获取[具体规则差异](../../docs/multiplayer.zh-CN.md#比赛一致性校验)，校验不通过时凭证保持不变。
@@ -72,10 +76,11 @@ target/debug/direct-server --verify target/room/race.okr --content target/suncoa
 python3 crates/direct/tests/process.py 2
 python3 crates/direct/tests/process.py 8
 python3 crates/direct/tests/process.py 8 --dnf
+python3 crates/direct/tests/process.py 8 --slow-rejoin --dnf
 cargo test --locked -p openkart-direct --lib -- --skip m5_capacity --skip m5_dynamic_capacity --include-ignored --test-threads=1
 ```
 
-进程测试均杀掉 1 号再重连，最后一组还会暂停 8 号进程并检查超时。单元测试中的 TCP/UDP 夹具只用于可重复的延迟、丢包和乱序矩阵。
+进程测试均杀掉 1 号再重连。`--slow-rejoin` 在主机确认后暂停 1 号进程 5.2 秒，检查录像中的保护步和空输入。`--dnf` 另行暂停 8 号进程并检查普通掉线超时。单元测试中的 TCP/UDP 夹具只用于可重复的延迟、丢包和乱序矩阵。
 
 ## 动态赛道、接触、道具和组队
 

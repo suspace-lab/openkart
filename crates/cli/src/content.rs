@@ -116,6 +116,9 @@ pub(super) fn launch(
     if args != RunArgs::default() {
         return Err("unsupported_feature: incompatible options for --content".into());
     }
+    if let Some((addr, file, pin)) = &connection {
+        openkart_direct::room::prepare_reconnect(addr, file, pin)?;
+    }
     let source = Collection::open(root).map_err(|e| e.to_string())?;
     let mut race = Race::prepare_content(
         &source,

@@ -35,6 +35,8 @@ impl From<&StepInput> for Input {
 #[derive(Serialize, Deserialize, PartialEq)]
 pub(super) struct Step {
     inputs: Vec<Input>,
+    #[serde(default, skip_serializing_if = "no_reload")]
+    reloading: u8,
     digest: String,
 }
 
@@ -42,6 +44,7 @@ impl Step {
     pub(super) fn capture(
         a: &Authority,
         batch: &[StepInput],
+        reloading: u8,
         world: &World,
         bytes: &mut Vec<u8>,
     ) -> Outcome<Self> {
@@ -69,8 +72,13 @@ impl Step {
             .collect::<Result<Vec<_>, _>>()?;
         bytes.clear();
         serde_json::to_writer(&mut *bytes, &(a.steps(), states, gates, world, items, dnf))?;
+        // Preserve every pre-existing digest for a normal step.
+        if reloading != 0 {
+            bytes.push(reloading);
+        }
         Ok(Self {
             inputs: batch.iter().map(Input::from).collect(),
+            reloading,
             digest: fingerprint(bytes),
         })
     }
@@ -177,6 +185,12 @@ pub(super) fn verify(path: &str, source: Source) -> Outcome<()> {
         }
         inputs.clear();
         for (i, input) in row.inputs.iter().enumerate() {
+            if row.reloading & (1 << i) != 0
+                && (!matches!(input, Input::Neutral)
+                    || a.is_dnf(m.roster.entries()[i].participant)?)
+            {
+                return Err(format!("invalid reconnect at step {step}").into());
+            }
             if let Input::Received(seq, c) = input {
                 if *seq != step as u64 + 1 {
                     return Err("invalid sequence".into());
@@ -190,8 +204,15 @@ pub(super) fn verify(path: &str, source: Source) -> Outcome<()> {
                 )?);
             }
         }
-        let batch = a.advance_batch(race, step as u64 + 1, &inputs)?;
-        if Step::capture(&a, &batch, &World::capture(&a), &mut digest_bytes)? != *row {
+        let batch = a.advance_reconnecting(race, step as u64 + 1, &inputs, row.reloading)?;
+        if Step::capture(
+            &a,
+            &batch,
+            row.reloading,
+            &World::capture(&a),
+            &mut digest_bytes,
+        )? != *row
+        {
             return Err(format!("replay divergence at step {step}").into());
         }
     }
@@ -270,6 +291,34 @@ fn repairs_all_held_buttons_after_a_full_packet() -> Outcome<()> {
 }
 
 #[cfg(test)]
+pub(super) fn check_reloads(path: &Path) -> Outcome<()> {
+    let r = decode_record(&std::fs::read(path)?)?;
+    assert!(r.steps.iter().any(|s| s.reloading == 0xc0));
+    // Seat 7 received the extension on the second gap. Inputs already in
+    // flight can consume part of the fixed window before the first miss.
+    let held = r
+        .steps
+        .iter()
+        .rev()
+        .skip_while(|s| s.reloading == 0)
+        .take_while(|s| s.reloading == 0x40)
+        .count();
+    let extension = (LIMITS.reconnect_steps() - LIMITS.grace_steps) as usize;
+    assert!(
+        (extension - POLICY.ahead as usize - 1..=extension).contains(&held),
+        "{held}"
+    );
+    for step in &r.steps {
+        for (i, input) in step.inputs.iter().enumerate() {
+            if step.reloading & (1 << i) != 0 {
+                assert!(matches!(input, Input::Neutral));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
 pub(super) fn reset_edges(path: &Path) -> Outcome<Vec<(usize, bool)>> {
     let record = decode_record(&std::fs::read(path)?)?;
     let mut taps = Vec::new();
@@ -305,6 +354,7 @@ fn recording_checks_rules_independently_of_file_checksum() -> Outcome<()> {
         rules: serde_json::from_str(r#"{"teams":[1,2],"items":{"seed":0},"contact":true}"#)?,
         steps: vec![Step {
             inputs: vec![Input::Neutral, Input::Neutral],
+            reloading: 0,
             digest: "step".into(),
         }],
         result: Finish {

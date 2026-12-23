@@ -85,7 +85,23 @@ async fn read(s: &mut RecvStream, max: usize) -> Outcome<Vec<u8>> {
 }
 pub struct Pending(Connection, SendStream, RecvStream);
 pub fn listen(ep: Endpoint, race: RaceId) -> mpsc::Receiver<(Hello, Pending)> {
+    listen_room(ep, race).0
+}
+
+// A separate short request carries no input or agreement. It cannot replace
+// a link, spend a retry, rotate an invitation or make a driver ready.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Preparing {
+    pub reloading: u8,
+    pub token: Token,
+}
+const PREPARING: u32 = 4;
+type Requests<T> = mpsc::Receiver<(T, Pending)>;
+
+pub(crate) fn listen_room(ep: Endpoint, race: RaceId) -> (Requests<Hello>, Requests<Preparing>) {
     let (tx, rx) = mpsc::channel(16);
+    let (prepare, requests) = mpsc::channel(16);
     tokio::spawn(async move {
         let permits = Arc::new(Semaphore::new(16));
         while let Some(incoming) = ep.accept().await {
@@ -94,14 +110,22 @@ pub fn listen(ep: Endpoint, race: RaceId) -> mpsc::Receiver<(Hello, Pending)> {
                 continue;
             };
             let tx = tx.clone();
+            let prepare = prepare.clone();
             tokio::spawn(async move {
                 let _permit = permit;
                 let _ = tokio::time::timeout(Duration::from_secs(5), async {
                     let conn = incoming.await?;
                     let (send, mut recv) = conn.accept_bi().await?;
-                    let h = match decode::<Hello>(race, &read(&mut recv, 8192).await?) {
+                    let bytes = read(&mut recv, 8192).await?;
+                    let h = match decode::<Hello>(race, &bytes) {
                         Ok(h) => h,
                         Err(_) => {
+                            if bytes.len() <= 256 {
+                                if let Ok(request) = decode::<Preparing>(race, &bytes) {
+                                    let _ = prepare.try_send((request, Pending(conn, send, recv)));
+                                    return Ok(());
+                                }
+                            }
                             // Advertise only the public envelope version before authentication.
                             conn.close(AGREEMENT_REJECTED.into(), invalid_invitation().as_bytes());
                             return Ok(());
@@ -114,15 +138,10 @@ pub fn listen(ep: Endpoint, race: RaceId) -> mpsc::Receiver<(Hello, Pending)> {
             });
         }
     });
-    rx
+    (rx, requests)
 }
-pub async fn connect(
-    addr: SocketAddr,
-    der: &[u8],
-    pin: &str,
-    race: RaceId,
-    hello: Hello,
-) -> Outcome<(Endpoint, Link, Token)> {
+
+async fn open(addr: SocketAddr, der: &[u8], pin: &str) -> Outcome<(Endpoint, Connection)> {
     if fingerprint(der) != pin {
         return Err("certificate pin mismatch".into());
     }
@@ -140,6 +159,37 @@ pub async fn connect(
     )?;
     ep.set_default_client_config(cfg);
     let c = ep.connect(addr, "openkart.local")?.await?;
+    Ok((ep, c))
+}
+
+pub(crate) async fn preparing(
+    addr: SocketAddr,
+    der: &[u8],
+    pin: &str,
+    race: RaceId,
+    request: Preparing,
+) -> Outcome<()> {
+    let (_ep, c) = open(addr, der, pin).await?;
+    let (mut s, _r) = c.open_bi().await?;
+    write(&mut s, &encode(race, &request)?).await?;
+    match c.closed().await {
+        quinn::ConnectionError::ApplicationClosed(close)
+            if close.error_code == PREPARING.into() =>
+        {
+            Ok(())
+        }
+        _ => Err("Reconnect preparation unavailable".into()),
+    }
+}
+
+pub async fn connect(
+    addr: SocketAddr,
+    der: &[u8],
+    pin: &str,
+    race: RaceId,
+    hello: Hello,
+) -> Outcome<(Endpoint, Link, Token)> {
+    let (ep, c) = open(addr, der, pin).await?;
     let (mut s, mut r) = c.open_bi().await?;
     write(&mut s, &encode(race, &hello)?).await?;
     let reply = read(&mut r, 256)
@@ -177,6 +227,11 @@ impl Ticket {
     }
     pub fn initial(&self) -> Token {
         self.secret
+    }
+    pub(crate) fn current(&self, request: &Preparing) -> bool {
+        self.seat != 0
+            && self.seat == request.reloading
+            && bool::from(self.secret.ct_eq(&request.token))
     }
     pub fn saved(&mut self) {
         self.retry = None
@@ -256,6 +311,9 @@ impl Drop for Link {
     }
 }
 impl Pending {
+    pub(crate) fn prepared(self) {
+        self.0.close(PREPARING.into(), b"")
+    }
     pub(crate) fn reject(self, reason: &str) {
         self.0.close(AGREEMENT_REJECTED.into(), reason.as_bytes());
     }
@@ -400,6 +458,24 @@ async fn stalled_writer_is_bounded() -> Outcome<()> {
     }
     assert!(!link.send(Reliable::Resync));
     assert!(link.conn.close_reason().is_some());
+    Ok(())
+}
+
+#[test]
+fn preparation_requires_current_driver_without_spending_retry() -> Outcome<()> {
+    let mut ticket = Ticket::new(8)?;
+    let old = ticket.initial();
+    let next = ticket.rotate(8, &old, false)?;
+    let request = |seat, token| Preparing {
+        reloading: seat,
+        token,
+    };
+    assert!(!ticket.current(&request(8, old)));
+    assert!(!ticket.current(&request(7, next)));
+    let watch = Ticket::new(0)?;
+    assert!(!watch.current(&request(0, watch.initial())));
+    assert!(ticket.current(&request(8, next)));
+    assert!(ticket.reclaim(8, &old, false, true)? == next);
     Ok(())
 }
 

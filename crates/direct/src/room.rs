@@ -68,8 +68,46 @@ struct Invite {
     seat: u8,
     cert: Vec<u8>,
     token: Token,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    reconnect: bool,
 }
+/// Notify the host before a desktop loader opens the course, other vehicles
+/// and renderer. The worker also requests protection before headless setup.
+/// Requests are idempotent and never substitute for full admission.
+pub fn prepare_reconnect(addr: &str, file: &Path, pin: &str) -> Result<(), String> {
+    let invite: Invite = serde_json::from_slice(&std::fs::read(file).map_err(|e| e.to_string())?)
+        .map_err(|e| e.to_string())?;
+    if transport::fingerprint(&invite.cert) != pin {
+        return Err("certificate pin mismatch".into());
+    }
+    invite.prepare(addr.parse().map_err(|_| "invalid address")?, pin);
+    Ok(())
+}
+
 impl Invite {
+    fn prepare(&self, addr: std::net::SocketAddr, pin: &str) {
+        if !self.reconnect || self.seat == 0 || self.seat > self.count {
+            return;
+        }
+        // Best effort. A lost-ack retry can only use the ordinary hello.
+        // Leave that path available even when preparation fails.
+        if let Ok(rt) = runtime() {
+            let request = transport::Preparing {
+                reloading: self.seat,
+                token: self.token,
+            };
+            let response = rt.block_on(async {
+                tokio::time::timeout(
+                    Duration::from_millis(1200),
+                    transport::preparing(addr, &self.cert, pin, RaceId(self.race), request),
+                )
+                .await
+            });
+            if matches!(response, Ok(Ok(()))) {
+                eprintln!("Reconnect preparation acknowledged");
+            }
+        }
+    }
     fn save(&self, path: &Path) -> Outcome<()> {
         let tmp = path.with_extension(format!(
             "{}.tmp",
@@ -559,6 +597,34 @@ impl Deadlines {
     }
 }
 
+// One fixed window per driving seat. A duplicate preparation, including
+// the network worker following the desktop loader, never moves the deadline.
+#[derive(Default, Clone, Copy)]
+struct Reload {
+    until: u32,
+    admitted: bool,
+}
+impl Reload {
+    fn request(&mut self, step: u32) {
+        if self.until == 0 {
+            self.until = step.saturating_add(LIMITS.reconnect_steps());
+        }
+    }
+
+    fn active(&mut self, step: u32, missing: u64, received: bool) -> bool {
+        if self.until == 0 {
+            return false;
+        }
+        if received && (self.admitted || step >= self.until) {
+            *self = Self::default();
+        }
+        !received
+            && step < self.until
+            && (u64::from(LIMITS.grace_steps)..u64::from(LIMITS.reconnect_steps()))
+                .contains(&missing)
+    }
+}
+
 fn serve(
     rules: &Rules,
     bind: &str,
@@ -574,7 +640,8 @@ fn serve(
     let _guard = rt.enter();
     let (ep, cert) = transport::server(bind.parse()?)?;
     let addr = ep.local_addr()?;
-    let mut pending = transport::listen(ep, race);
+    let (mut pending, mut requests) = transport::listen_room(ep, race);
+    let mut reloads = [Reload::default(); 8];
     let m = a.manifest().clone();
     #[cfg(test)]
     let _active = soak::ActiveRoom::enter(m.roster.entries().len());
@@ -590,6 +657,7 @@ fn serve(
         seat: 0,
         cert: cert.clone(),
         token: viewer.initial(),
+        reconnect: false,
     }
     .save(&Path::new(dir).join("watch.json"))?;
     // A first finish on the last permitted step still opens the full
@@ -605,6 +673,7 @@ fn serve(
             seat,
             cert: cert.clone(),
             token: ticket.initial(),
+            reconnect: false,
         }
         .save(&Path::new(dir).join(format!("{seat}.json")))?;
         tickets.push(ticket);
@@ -634,6 +703,26 @@ fn serve(
     loop {
         let begin = Instant::now();
         let t = a.steps();
+        // Keep the normal hello queue independent and bounded. Preparing
+        // never replaces a live link or grants access to any room data.
+        for _ in 0..8 {
+            let Ok((request, p)) = requests.try_recv() else {
+                break;
+            };
+            let i = usize::from(request.reloading.saturating_sub(1));
+            if start.is_some()
+                && tickets
+                    .get(i)
+                    .is_some_and(|ticket| ticket.current(&request))
+                && !a.is_dnf(seats[i].id)?
+                && a.frames()[i].finish_ms.is_none()
+            {
+                reloads[i].request(t);
+                p.prepared();
+            } else {
+                p.reject(&transport::invalid_invitation());
+            }
+        }
         for _ in 0..4 {
             let Ok((h, p)) = pending.try_recv() else {
                 break;
@@ -670,6 +759,7 @@ fn serve(
                 continue;
             }
             let i = usize::from(h.seat - 1);
+            reloads[i].admitted = reloads[i].until != 0;
             render[i] = h.render_grid;
             let link = p.start(race, Some(token));
             if let Some(old) = links[i].take() {
@@ -719,6 +809,7 @@ fn serve(
             }
         }
         inputs.clear();
+        let mut reloading = 0u8;
         for (i, l) in links.iter_mut().enumerate() {
             let Some(l) = l else { continue };
             if a.is_dnf(seats[i].id)? {
@@ -738,15 +829,21 @@ fn serve(
                 let Some(b) = l.packet() else { break };
                 seats[i].receive(&b);
             }
-            inputs.extend(seats[i].due()?);
+            let due = seats[i].due()?;
+            if reloads[i].active(t, seats[i].missing, due.is_some()) {
+                reloading |= 1 << i;
+            }
+            inputs.extend(due);
         }
         let received = Instant::now();
-        let batch = a.advance_batch(race, start.unwrap().0 + u64::from(t), &inputs)?;
+        let batch =
+            a.advance_reconnecting(race, start.unwrap().0 + u64::from(t), &inputs, reloading)?;
         let advanced = Instant::now();
         let world = World::capture(&a);
         log.push(record::Step::capture(
             &a,
             &batch,
+            reloading,
             &world,
             &mut digest_bytes,
         )?);
@@ -767,6 +864,7 @@ fn serve(
                 if let Some(l) = link.as_ref().filter(|_| predict[i]) {
                     l.send(Reliable::Applied {
                         step: t,
+                        reloading,
                         commands: commands.clone(),
                     });
                 }
@@ -948,6 +1046,12 @@ fn run_client(connection: native::Connection, mode: ClientMode) -> Outcome<()> {
         connect_gate,
     } = connection;
     let race = RaceId(invite.race);
+    invite.prepare(addr, &pin);
+    #[cfg(test)]
+    if let Some((ready, resume)) = connect_gate {
+        ready.send(())?;
+        resume.recv_timeout(Duration::from_secs(30))?;
+    }
     let (mut p, a) = prepare(&rules, source, &track, invite.count, race)?;
     let manifest = a.manifest().clone();
     let m = &manifest;
@@ -972,11 +1076,6 @@ fn run_client(connection: native::Connection, mode: ClientMode) -> Outcome<()> {
         token: invite.token,
         loaded: Agreement::from(m),
     };
-    #[cfg(test)]
-    if let Some((ready, resume)) = connect_gate {
-        ready.send(())?;
-        resume.recv_timeout(Duration::from_secs(30))?;
-    }
     let (_ep, mut l, token) = rt.block_on(async {
         let connect = transport::connect(addr, &invite.cert, &pin, race, hello);
         if let Some(output) = display.as_ref().and_then(|d| d.output.as_ref()) {
@@ -992,6 +1091,7 @@ fn run_client(connection: native::Connection, mode: ClientMode) -> Outcome<()> {
         let _ = published.set(m.clone());
     }
     invite.token = token;
+    invite.reconnect = !watching;
     invite.save(&file)?;
     l.send(Reliable::Saved);
     if watching || extended {
@@ -1211,9 +1311,13 @@ fn follow(
         let previous_end = end;
         while let Some(msg) = l.poll() {
             match msg {
-                Reliable::Applied { step, commands } => {
+                Reliable::Applied {
+                    step,
+                    reloading,
+                    commands,
+                } => {
                     if let Some(d) = &mut display {
-                        d.applied(seat, step, &commands);
+                        d.applied(seat, step, reloading, &commands);
                     }
                 }
                 Reliable::Start { first, go } => start = Some((first, go)),
@@ -1357,6 +1461,27 @@ fn follow(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn reload_is_bounded_and_rearms_only_after_input() {
+        let mut seat = Reload::default();
+        let grace = u64::from(LIMITS.grace_steps);
+        let cap = LIMITS.reconnect_steps();
+        assert!(!seat.active(10, grace, false));
+        seat.request(10);
+        assert!(!seat.active(11, grace - 1, false));
+        assert!(seat.active(12, grace, false));
+        seat.request(13);
+        assert!(seat.active(10 + cap - 1, u64::from(cap) - 1, false));
+        assert!(!seat.active(10 + cap, grace, false));
+        seat.request(11 + cap);
+        assert!(!seat.active(11 + cap, grace, false));
+        seat.admitted = true;
+        assert!(!seat.active(12 + cap, grace, true));
+        seat.request(13 + cap);
+        assert!(seat.active(14 + cap, grace, false));
+        assert!(!seat.active(15 + cap, u64::from(cap), false));
+    }
+
     #[test]
     #[ignore = "P3563 and QUIC loopback"]
     fn m5_spectator_cannot_drive() -> Outcome<()> {

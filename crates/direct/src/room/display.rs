@@ -113,7 +113,7 @@ impl Display {
         ))
     }
 
-    fn apply(&mut self, step: u32, commands: &[Option<Controls>]) -> Outcome<()> {
+    fn apply(&mut self, step: u32, reloading: u8, commands: &[Option<Controls>]) -> Outcome<()> {
         let Some(a) = self.grid.as_mut() else {
             return Ok(());
         };
@@ -134,7 +134,7 @@ impl Display {
             }
         }
         for (i, row) in a
-            .advance_batch(race, u64::from(step) + 1, &inputs)?
+            .advance_reconnecting(race, u64::from(step) + 1, &inputs, reloading)?
             .iter()
             .enumerate()
         {
@@ -143,7 +143,7 @@ impl Display {
         Ok(())
     }
 
-    pub fn applied(&mut self, seat: u8, step: u32, commands: &[Option<Controls>]) {
+    pub fn applied(&mut self, seat: u8, step: u32, reloading: u8, commands: &[Option<Controls>]) {
         // A tap may start and end between two snapshots. For the keyboard
         // diagnostic, report the room's accepted changes before local replay.
         if self.keys.is_some() && self.output.is_none() && seat != 0 {
@@ -155,7 +155,7 @@ impl Display {
                 }
             }
         }
-        if let Err(e) = self.apply(step, commands) {
+        if let Err(e) = self.apply(step, reloading, commands) {
             self.disable(&e.to_string());
         }
     }

@@ -17,6 +17,13 @@ pub struct Limits {
     pub finish_steps: u32,
 }
 
+impl Limits {
+    /// Total consecutive missing inputs allowed on an authenticated reload.
+    pub fn reconnect_steps(&self) -> u32 {
+        self.grace_steps.saturating_mul(3)
+    }
+}
+
 /// Required gameplay agreement. Textures, UI, music and build labels are
 /// deliberately absent. Item rules carry their own random seed.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -421,8 +428,24 @@ impl Authority {
         now: u64,
         inputs: &[StepInput],
     ) -> Result<Vec<StepInput>, String> {
+        self.advance_reconnecting(race, now, inputs, 0)
+    }
+
+    /// The host may defer missing-input retirement for reloading drivers.
+    /// Grid bits apply only to this step, never to the finish deadline. Even
+    /// repeated grants cannot exceed three grace periods without real input.
+    pub fn advance_reconnecting(
+        &mut self,
+        race: RaceId,
+        now: u64,
+        inputs: &[StepInput],
+        reloading: u8,
+    ) -> Result<Vec<StepInput>, String> {
         if race != self.world.roster().race() {
             return Err("Wrong race".into());
+        }
+        if u16::from(reloading) >> self.manifest.roster.entries().len() != 0 {
+            return Err("Invalid reconnect grid".into());
         }
         let racing = match self.cursor.phase {
             Phase::Countdown { go } => now >= go,
@@ -441,6 +464,7 @@ impl Authority {
         let count = self.manifest.roster.entries().len();
         let mut dnf = self.cursor.dnf;
         let grace = u64::from(self.manifest.limits.grace_steps);
+        let reload_limit = u64::from(self.manifest.limits.reconnect_steps());
         let race_ticks = self.steps().saturating_add(1).saturating_sub(
             self.manifest
                 .rules
@@ -460,7 +484,12 @@ impl Authority {
             |queue| {
                 if racing && u64::from(race_ticks) > grace {
                     for i in 0..count {
-                        if !finished[i] && queue.missing_steps(i) > grace {
+                        let limit = if reloading & (1 << i) != 0 {
+                            reload_limit
+                        } else {
+                            grace
+                        };
+                        if !finished[i] && queue.missing_steps(i) > limit {
                             dnf[i] = true;
                         }
                     }

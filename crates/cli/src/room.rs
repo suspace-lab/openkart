@@ -11,6 +11,11 @@ use openkart_runtime::{
 use std::path::Path;
 
 pub(super) fn configure(args: &mut RunArgs) -> Result<(room::Rules, room::Rules), String> {
+    room::prepare_reconnect(
+        args.connect.as_deref().ok_or("missing address")?,
+        args.invite.as_deref().ok_or("missing invitation")?,
+        args.pin.as_deref().ok_or("missing server fingerprint")?,
+    )?;
     let rules = room::Rules::load(args.rules.as_deref())?;
     let focus = rules.display_rider(args.invite.as_deref().ok_or("missing invitation")?)?;
     args.region = Some(room::REGION);

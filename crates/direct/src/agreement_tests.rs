@@ -220,7 +220,7 @@ import hashlib, json, sys
 def encode(value):
     return json.dumps(value, ensure_ascii=False, separators=(',', ':')).encode()
 version, race, agreement = json.loads(sys.argv[1])
-assert version == 2 and race == 2**53 + 1
+assert version == 3 and race == 2**53 + 1
 assert agreement['roster'][0][0] == 2**64 - 1
 digest = hashlib.sha256(b'openkart.match/1\0' + encode(agreement['rules'])).digest()
 assert list(digest) == agreement['rules_digest']

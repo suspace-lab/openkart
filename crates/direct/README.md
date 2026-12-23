@@ -87,11 +87,21 @@ A failed rules check leaves the invitation unchanged.
 
 Each successful connection rotates the secret in the invitation. Keep the
 file in a writable directory. Reconnect with the same command and updated
-file. A racing driver missing inputs for more than 250 steps (about four
-seconds) can be marked DNF, including the time taken to reload. If the
-server replies `Driver marked DNF` to the current invitation, that seat
-cannot resume this race. The invitation stays unchanged. If a
-connection failed before the new secret was saved, the server can accept
+file. Restart promptly. A racing driver normally retires after more than
+250 consecutive missing inputs (about four seconds). A client restarting
+with its current driver invitation contacts the pinned host before loading.
+The request must reach the host before retirement. Once acknowledged,
+the seat can miss up to 750 consecutive inputs (about 12 seconds total),
+also capped at 750 steps from the first request. Repeating the request
+cannot extend it. The host keeps simulating, releases held controls as
+usual and keeps the race deadlines. The client still needs to pass the
+full agreement check and resume input before the window closes.
+
+Preparation neither takes over the seat nor rotates the invitation.
+Spectator credentials and old secrets cannot request it. If the server
+replies `Driver marked DNF` to the current invitation, that seat cannot
+resume this race. The invitation stays unchanged. If a connection
+failed before the new secret was saved, the server can accept
 the previous one once within a short recovery window. Invitations expire
 when the server exits.
 
@@ -204,14 +214,18 @@ cargo test --locked -p openkart-direct --lib r0_follow
 cargo test --release --locked -p openkart-direct --lib -- room::native:: --include-ignored --test-threads=1
 cargo build --release --locked -p openkart-direct --bins
 python3 crates/direct/tests/process.py 2 --release --m6
+python3 crates/direct/tests/process.py 8 --release --slow-rejoin --dnf
 ```
 
 The first test uses synthetic input. The other checks require the local
 data and isolated paths above and permission to use loopback UDP. The
 native tests use the Rust client interface without opening a window.
 The process test runs separate clients, reconnects a driver, checks
-spectating, and verifies the recording and journal. It removes temporary
-invites during cleanup. Treat a forcibly interrupted run's directory as
+spectating, and verifies the recording and journal. On POSIX,
+`--slow-rejoin` suspends the restarting client for 5.2 seconds after
+acknowledgment and checks the replay for protected neutral steps.
+`--dnf` interrupts a different driver without preparation. The test removes
+temporary invites during cleanup. Treat a forcibly interrupted run's directory as
 private. For the broader test matrix, see [verification details](README.zh-CN.md#隔离验收).
 
 ## Room capacity on Linux

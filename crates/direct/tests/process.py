@@ -53,12 +53,12 @@ def spawn(name, role, *args):
     return child
 
 
-def wait_line(name, prefix):
-    for _ in range(500):
+def wait_line(name, prefix, interval=0.05):
+    for _ in range(round(25 / interval)):
         for line in (root / name).read_text().splitlines():
             if line.startswith(prefix):
                 return line
-        time.sleep(0.05)
+        time.sleep(interval)
     raise RuntimeError((root / name).read_text())
 
 
@@ -109,9 +109,17 @@ try:
     (root / "1").rename(root / "killed")
     before = json.loads((room / "1.json").read_text())
     clients[1] = client(1)
+    if "--slow-rejoin" in sys.argv:
+        # Stall an actual client during reload with the race still advancing.
+        wait_line("1", "Reconnect preparation acknowledged", interval=0.001)
+        clients[1].send_signal(signal.SIGSTOP)
+        time.sleep(5.2)
+        assert before == json.loads((room / "1.json").read_text())
+        clients[1].send_signal(signal.SIGCONT)
     wait_line("1", "baseline=")
     assert before["token"] != json.loads((room / "1.json").read_text())["token"]
     reject("reconnect-reuse", **before)
+    assert "Reconnect preparation acknowledged" not in (root / "reconnect-reuse").read_text()
     if n == 8 and "--dnf" in sys.argv:
         slow = clients.pop(8)
         slow.send_signal(signal.SIGSTOP)
@@ -121,6 +129,7 @@ try:
         current = (room / "8.json").read_bytes()
         assert client(8, "expired").wait(15) != 0
         assert "Driver marked DNF" in (root / "expired").read_text()
+        assert "Reconnect preparation acknowledged" not in (root / "expired").read_text()
         assert (room / "8.json").read_bytes() == current
     assert server.wait(210) == 0
     result = wait_line("server", "result=")
@@ -147,6 +156,19 @@ try:
         subprocess.check_output([*verify, replay, data], text=True).strip()
         == f"race={initial['race']} {result}"
     )
+    if "--slow-rejoin" in sys.argv:
+        import hashlib
+
+        record = json.loads(replay.read_bytes().split(b"\n", 1)[1])
+        protected = [row for row in record["steps"] if row.get("reloading", 0) & 1]
+        assert protected and all(row["inputs"][0] == "Neutral" for row in protected)
+        print("protected steps", len(protected))
+        del protected[0]["reloading"]
+        body = json.dumps(record, separators=(",", ":")).encode()
+        damaged = root / "missing-grant.okr"
+        damaged.write_bytes(hashlib.sha256(body).hexdigest().encode() + b"\n" + body)
+        rejected = subprocess.run([*verify, damaged, data], check=False, capture_output=True)
+        assert rejected.returncode and b"replay divergence" in rejected.stderr
     if n == 2:
         import hashlib
 

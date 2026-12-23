@@ -303,6 +303,59 @@ const LIMITS: authority::Limits = authority::Limits {
 };
 
 #[test]
+fn reconnect_grace_is_per_seat_and_cannot_override_settlement() -> Result<(), String> {
+    let (_tmp, src) = fixture();
+    let mut race = load(&src);
+    let rules = race
+        .authority(roster(2), POLICY, LIMITS)?
+        .manifest()
+        .rules
+        .clone();
+    let countdown = rules.countdown_ms.div_ceil(rules.tick_ms);
+    let grace = LIMITS.grace_steps;
+    let cap = LIMITS.reconnect_steps();
+    for duration in [cap + 1, grace + 2] {
+        let end = countdown + duration;
+        let limits = authority::Limits {
+            first_finish_steps: (duration < cap).then_some(end),
+            ..LIMITS
+        };
+        let mut a = race.authority(roster(2), POLICY, limits)?;
+        let manifest = a.manifest().clone();
+        a.begin_loading(0)?;
+        for id in [1, 2] {
+            a.loaded(0, RACE, ParticipantId(id), &manifest)?;
+        }
+        assert!(a.advance_reconnecting(RACE, 1, &[], 4).is_err());
+        for step in 0..countdown {
+            let inputs = [1, 2].map(|id| {
+                StepInput::from_edges(
+                    RACE,
+                    ParticipantId(id),
+                    step.into(),
+                    step.into(),
+                    Action::default(),
+                    &[],
+                )
+                .unwrap()
+            });
+            a.advance(RACE, u64::from(step) + 1, &inputs)?;
+        }
+        for missed in 1..=duration {
+            let now = u64::from(countdown + missed);
+            a.advance_reconnecting(RACE, now, &[], 2)?;
+            assert_eq!(a.is_dnf(ParticipantId(1))?, missed > grace);
+            assert_eq!(
+                a.is_dnf(ParticipantId(2))?,
+                missed > cap || missed == duration
+            );
+            assert_eq!(a.pending().is_some(), missed == duration);
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn content_two_driver_settlement() -> Result<(), String> {
     let (tmp, src) = fixture();
     let out = tmp.path().join("packed");

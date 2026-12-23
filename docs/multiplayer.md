@@ -159,11 +159,12 @@ input log and test report.
 
 ### Match agreement
 
-Direct streams and datagrams use `[2,race_id,payload]`. The direct wire
-version, `.okr` recording format and in-memory input log format each have
-their own version constant. All three currently use 2. Old direct clients
-and version 1 recordings lack the required fields. Use the matching older
-build to read those recordings or settlement journals. No migration runs
+Direct streams and datagrams use `[3,race_id,payload]`. Version 3 carries
+the per-step reconnect mask in `Applied`. Older predictors would retire a
+reloading driver early, so all peers must upgrade together. The `.okr`
+recording format and in-memory input log stay at version 2. Use the current
+verifier for recordings containing reconnect masks. Use the matching older
+build to read version 1 recordings or settlement journals. No migration runs
 when opening a file. Local best records and imported ghosts are separate.
 
 The prepared race supplies [MatchRules](../crates/race-host/src/match_rules.rs)
@@ -269,7 +270,7 @@ finish order, zero for DNF. Best rank then lower team ID break ties.
 M6 carries these rules through [direct rooms](../crates/direct/README.md),
 spectating and settlement recovery. Peers compare dynamic and contact flags,
 grid and team assignments, shared kart, character, protective gear, pet,
-seed and ordered box digest. The standalone client uses version 2
+seed and ordered box digest. The standalone client uses version 3
 datagrams, prediction and replay for a default static individual race. Native
 windows request full ordered frames even in a default room. Use matching
 builds for native windows and for optional rules. In these cases drivers
