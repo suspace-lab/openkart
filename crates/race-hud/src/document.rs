@@ -76,7 +76,7 @@ impl VehicleHudArt {
         }
     }
 
-    pub fn p3563(tachometer: Option<&str>, item_slot: &str, _boost_gauge: &str) -> Self {
+    pub fn modern(tachometer: Option<&str>, item_slot: &str, _boost_gauge: &str) -> Self {
         use crate::retained_boost::{
             BASE_SOLO_TEMPLATE, NINE_SOLO_TEMPLATE, TRANSFORMER_SOLO_TEMPLATE,
         };
@@ -1602,14 +1602,14 @@ mod tests {
             (Some("gui_/tachometer/Xun/tacho.bml"), "", "", "v2", None),
             (None, "transformer", "", "transformer", Some(BASE_SOLO_TEMPLATE)),
         ] {
-            let art = VehicleHudArt::p3563(tachometer, item_slot, boost_gauge);
+            let art = VehicleHudArt::modern(tachometer, item_slot, boost_gauge);
             assert_eq!(art.slot_frame, Some(slot), "{tachometer:?}");
             assert_eq!(art.solo_boost_template, boost, "{tachometer:?}");
         }
 
         for folder in ["\u{b514}\u{c149}\u{d2f0}\u{cf58}", "\u{c624}\u{d1a0}\u{bd07}"] {
             let template = crate::tachometer::template("MqTacho", folder, 5).unwrap();
-            let art = VehicleHudArt::p3563(Some(&template), "", "");
+            let art = VehicleHudArt::modern(Some(&template), "", "");
             assert_eq!(art.slot_frame, Some("transformer"));
             assert_eq!(art.solo_boost_template, Some(TRANSFORMER_SOLO_TEMPLATE));
         }

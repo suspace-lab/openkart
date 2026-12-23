@@ -41,7 +41,7 @@ impl FinishOutcome {
             (ResultMusicBank::Classic, Self::MissedTarget) => ResultMusic::Exact {
                 path: "sound_/bgm/main/game_lose.ogg",
             },
-            (ResultMusicBank::P3563, outcome) => ResultMusic::Numbered {
+            (ResultMusicBank::Numbered, outcome) => ResultMusic::Numbered {
                 directory: "sound_/bgm/main",
                 prefix: if outcome == Self::BeatTarget {
                     "008_"
@@ -62,7 +62,8 @@ impl FinishOutcome {
 #[serde(rename_all = "camelCase")]
 pub enum ResultMusicBank {
     Classic,
-    P3563,
+    #[serde(alias = "p3563")]
+    Numbered,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]

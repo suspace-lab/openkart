@@ -202,6 +202,7 @@ impl ItemTable {
 
 pub(crate) struct Client<'a> {
     directory: Cow<'a, Path>,
+    layout: Option<(PackIndex, bool)>,
     declared_mounts: Result<Arc<[MountInfo]>, String>,
     pub(crate) equipment_catalog:
         Option<Arc<openkart_resources::equipment::catalog::EquipmentCatalog>>,
@@ -256,6 +257,7 @@ impl<'a> Client<'a> {
         Ok(Self {
             directory,
             equipment_catalog: None,
+            layout: None,
             declared_mounts: pack_mounts(&manifest)
                 .map(|rows| rows.into_iter().map(MountInfo::from).collect()),
             index: PackIndex::identify(&format!("{:x}", Sha256::digest(&data)), &region),
@@ -282,6 +284,7 @@ impl<'a> Client<'a> {
         self.archives.clear();
         self.release_item_tables();
         self.rho5 = None;
+        self.layout = None;
         self.p2626_toon = None;
     }
 
@@ -318,12 +321,18 @@ impl<'a> Client<'a> {
         &self.pack_region
     }
 
-    pub(crate) fn pause_bitmap_baked_labels(&self) -> bool {
-        self.is_p3563() && self.region() == "cn"
-    }
-
     pub(crate) fn is_p3563(&self) -> bool {
         self.index == PackIndex::P3563Cn
+    }
+
+    // The launcher profile includes external model extents. Neither a
+    // matching HUD layout nor the same vehicle name establishes that data.
+    pub(crate) fn launcher_calibration(&self, mode: crate::RaceMode) -> bool {
+        self.is_p3563()
+            && matches!(
+                mode,
+                crate::RaceMode::TimeAttack | crate::RaceMode::InfiniteBoost
+            )
     }
 
     pub(crate) fn is_p2626(&self) -> bool {
@@ -339,6 +348,17 @@ impl<'a> Client<'a> {
     /// Matching is done on exact top-level mount roots, never with trailing
     /// slashes, and fails closed when neither layout is recognized.
     pub(crate) fn modern_layout(&mut self) -> Result<bool, String> {
+        // A mixed grid asks for the same immutable archive layout at selection
+        // and bootstrap. Cache only successful scans, until archive release.
+        if let Some((_, layout)) = self.layout.filter(|(index, _)| *index == self.index) {
+            return Ok(layout);
+        }
+        let layout = self.detect_layout()?;
+        self.layout = Some((self.index, layout));
+        Ok(layout)
+    }
+
+    fn detect_layout(&mut self) -> Result<bool, String> {
         let mounts = self.mounts()?;
         let mut modern = false;
         let mut classic = false;
@@ -363,6 +383,10 @@ impl<'a> Client<'a> {
         self.ensure_rho5()?;
         for container in self.rho5.iter().flatten() {
             for entry in container.archive.entries() {
+                // Only kart[_] and etc[_] can identify a supplemental root.
+                if !matches!(entry.as_bytes().first(), Some(b'k' | b'K' | b'e' | b'E')) {
+                    continue;
+                }
                 let Some((root, _)) = entry.split_once(['/', '\\']) else {
                     continue;
                 };
@@ -1752,7 +1776,6 @@ mod tests {
         let mut client = Client::open(Path::new(&dir)).unwrap();
         assert!(client.modern_layout().unwrap());
         assert_eq!(client.resource_version().unwrap(), "p2626");
-        assert!(!client.pause_bitmap_baked_labels());
         assert!(client
             .read_kart("kart/cotton_9th")
             .unwrap()

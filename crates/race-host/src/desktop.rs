@@ -868,6 +868,20 @@ impl Desktop {
         drop(_timing);
         self.set_loading_status_with_renderer(crate::loading_text::get("building_scene"), renderer);
         let race = self.race.as_ref().expect("race is loaded");
+        if diagnostics {
+            let launcher = client.launcher_calibration(race.mode);
+            let extents = race
+                .effective_kart_item_id()
+                .filter(|_| launcher)
+                .map(openkart_resources::static_tables::p3563_footprint::extents)
+                .filter(|pair| *pair != [0.; 2]);
+            eprintln!(
+                "capture layout={} stock={} launcherProfile={} footprintOverride={extents:?}",
+                client.resource_version()?,
+                race.stock_source(),
+                if launcher { "p3563" } else { "none" }
+            );
+        }
         let start_slot = race.start_slot();
         #[cfg(feature = "perf-timing")]
         let _timing = crate::perf_timing::Span::start("bootstrap");

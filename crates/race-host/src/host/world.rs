@@ -3037,7 +3037,9 @@ pub(crate) fn track_texture_directories(
 }
 
 fn advertisement_directories(client: &mut Client<'_>, theme: &str) -> Result<Vec<String>, String> {
-    if client.is_p3563() {
+    // Modern CN layouts can split campaign and theme bindings across two
+    // documents. Use the pair only if both have verified ownership.
+    if client.pack_region() == "cn" && client.modern_layout()? && !client.is_p2626() {
         let general = client
             .find_exact(P3563_ADVERTISEMENT_GENERAL)?
             .filter(|file| file.authoritative);

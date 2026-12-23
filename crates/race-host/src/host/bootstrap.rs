@@ -988,9 +988,7 @@ pub(super) fn load_kart_parameter_tree(
     kart_root: &str,
 ) -> Result<Value, String> {
     let Some((path, bytes)) = client.find_parameter(kart_root)? else {
-        if client.is_p3563() {
-            eprintln!("P3563 {kart_root}: no CN or neutral vehicle parameter in Data. Using pack defaults.");
-        }
+        eprintln!("{kart_root}: vehicle parameters unavailable. Using pack defaults.");
         return Ok(json!({
             "body": {"attributes": []},
             "shortTrail": {"attributes": []},
@@ -1725,7 +1723,7 @@ fn configure_race_kart(
     let (baseline_channel, baseline_speed) = speed.baseline_channel_in(client.region());
     let stock = stock_era(era, resource_version, driving_identity)?;
     let solo_speed = matches!(mode, RaceMode::TimeAttack | RaceMode::InfiniteBoost);
-    let p3563_launcher = client.is_p3563() && solo_speed;
+    let p3563_launcher = client.launcher_calibration(mode);
     let resolved = parameters::apply_for_era(
         "staticDriverParameters",
         &json!({

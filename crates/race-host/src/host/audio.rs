@@ -716,11 +716,10 @@ impl EncodedBank {
                 bank.bgm.push((path, BgmTrack::Encoded(bytes)));
             }
         }
-        let music_bank = if client.is_p3563() {
-            ResultMusicBank::P3563
-        } else {
-            ResultMusicBank::Classic
-        };
+        let modern = client.modern_layout().unwrap_or_else(|err| {
+            bank.issues.push(format!("result music layout: {err}"));
+            false
+        });
         let mut clips = Vec::new();
         let mut queue = |kind, path: Option<&str>| {
             if let Some(path) = path {
@@ -768,24 +767,11 @@ impl EncodedBank {
             (FinishOutcome::BeatTarget, ClipKind::Win),
             (FinishOutcome::MissedTarget, ClipKind::Lose),
         ] {
-            let path = match outcome.cue(music_bank).music {
-                ResultMusic::Exact { path } => find_fixed(&entries, &[path]),
-                ResultMusic::Numbered {
-                    directory,
-                    prefix,
-                    extension,
-                } => entries
-                    .iter()
-                    .find(|path| {
-                        canonical_path(path)
-                            .strip_prefix(&format!("{directory}/{prefix}"))
-                            .is_some_and(|name| {
-                                !name.contains('/') && name.ends_with(&format!(".{extension}"))
-                            })
-                    })
-                    .cloned(),
-            };
-            queue(kind, path.as_deref());
+            if let Some(path) = result_music_path(&entries, modern, outcome, &mut bank.issues) {
+                if let Some(bytes) = read_audio(client, &path, &mut bank.issues) {
+                    clips.push((kind, path, bytes));
+                }
+            }
         }
         let mut roads = Vec::new();
         for config in &bank.road_configs {
@@ -1556,6 +1542,59 @@ fn node_attr<'a>(node: &'a Value, key: &str) -> Option<&'a str> {
 
 fn canonical_path(path: &str) -> String {
     path.replace('\\', "/").trim_matches('/').to_owned()
+}
+
+// Resolve each outcome independently. A directory listing is not a
+// preference order, so never pick the first of several numbered cues.
+fn result_music_path(
+    entries: &[String],
+    modern: bool,
+    outcome: FinishOutcome,
+    issues: &mut Vec<String>,
+) -> Option<String> {
+    use ResultMusicBank::{Classic, Numbered};
+    let order = if modern {
+        [Numbered, Classic]
+    } else {
+        [Classic, Numbered]
+    };
+    for (index, bank) in order.into_iter().enumerate() {
+        let music = outcome.cue(bank).music;
+        let mut matches = entries
+            .iter()
+            .map(|p| canonical_path(p))
+            .filter(|path| match music {
+                ResultMusic::Exact { path: expected } => path.eq_ignore_ascii_case(expected),
+                ResultMusic::Numbered {
+                    directory,
+                    prefix,
+                    extension,
+                } => path.rsplit_once('/').is_some_and(|(dir, name)| {
+                    dir.eq_ignore_ascii_case(directory)
+                        && name.starts_with(prefix)
+                        && name
+                            .rsplit_once('.')
+                            .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case(extension))
+                }),
+            });
+        if let Some(path) = matches.next() {
+            if matches.next().is_some() {
+                issues.push(format!("result music {outcome:?}: ambiguous {music:?}"));
+                continue;
+            }
+            if index > 0 {
+                issues.push(format!(
+                    "result music {outcome:?}: {:?} unavailable, using {path}",
+                    order[0]
+                ));
+            }
+            return Some(path);
+        }
+    }
+    issues.push(format!(
+        "result music {outcome:?}: no unique numbered or classic cue in sound_/bgm/main"
+    ));
+    None
 }
 
 fn find_fixed(entries: &[String], candidates: &[&str]) -> Option<String> {
@@ -2923,6 +2962,38 @@ mod tests {
     }
 
     #[test]
+    fn result_music_uses_unique_available_cues_and_reports_fallback() {
+        let win = FinishOutcome::BeatTarget;
+        let exact = "sound_/bgm/main/game_win.ogg".to_string();
+        let numbered = "sound_/bgm/main/008_win.ogg".to_string();
+        let mut paths = vec![exact.clone(), numbered.clone()];
+        let mut issues = Vec::new();
+        assert_eq!(
+            result_music_path(&paths, true, win, &mut issues),
+            Some(numbered.clone())
+        );
+        assert_eq!(
+            result_music_path(&paths, false, win, &mut issues),
+            Some(exact.clone())
+        );
+        assert!(issues.is_empty());
+        paths.push("sound_/bgm/main/008_other.ogg".into());
+        assert_eq!(
+            result_music_path(&paths, true, win, &mut issues),
+            Some(exact.clone())
+        );
+        assert!(issues[0].contains("ambiguous"));
+        assert!(issues[1].contains("using"));
+        issues.clear();
+        assert!(result_music_path(&[exact], true, win, &mut issues).is_some());
+        assert!(issues[0].contains("unavailable"));
+        assert!(
+            result_music_path(&paths, true, FinishOutcome::MissedTarget, &mut issues).is_none()
+        );
+        assert!(issues.last().unwrap().contains("no unique"));
+    }
+
+    #[test]
     fn missing_result_music_stops_the_track_bgm() {
         let (mixer, mut samples) =
             rodio::mixer::mixer(1.try_into().unwrap(), 8000.try_into().unwrap());
@@ -3067,17 +3138,21 @@ mod tests {
         let pack = std::env::var("OPENKART_TEST_PACK").expect("set OPENKART_TEST_PACK");
         let track = std::env::var("OPENKART_TEST_TRACK").unwrap_or_else(|_| "village_R01".into());
         let mut client = Client::open(std::path::Path::new(&pack)).unwrap();
-        let mut bank = EncodedBank::read(&mut client, &track, "", 0).decode();
+        let encoded = EncodedBank::read(&mut client, &track, "", 0);
+        for (kind, path, _) in &encoded.clips {
+            if matches!(kind, ClipKind::Win | ClipKind::Lose) {
+                eprintln!("{kind:?}={path}");
+            }
+        }
+        let mut bank = encoded.decode();
         bank.validate_minimum(&AudioConfig::default(), &track);
         assert!(bank.issues.is_empty(), "{pack}: {:?}", bank.issues);
         assert_eq!(decoded_tracks(&bank), 1);
         if client.is_p3563() {
             assert!(bank.clip(ClipKind::FinishCount).is_some());
         }
-        if client.is_p3563() || client.resource_version().unwrap() == "p872" {
-            for kind in [ClipKind::WrongWay, ClipKind::Win, ClipKind::Lose] {
-                assert!(bank.clip(kind).is_some(), "{pack}: missing {kind:?}");
-            }
+        for kind in [ClipKind::WrongWay, ClipKind::Win, ClipKind::Lose] {
+            assert!(bank.clip(kind).is_some(), "{pack}: missing {kind:?}");
         }
         assert!(!bank.road_configs.is_empty());
         assert!(!bank.road_clips.is_empty());
