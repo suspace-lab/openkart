@@ -101,7 +101,8 @@ impl Race {
         mut source: impl RaceFeed + 'static,
         peers: impl Iterator<Item = Result<crate::PreparedRace, String>>,
     ) -> Result<(), String> {
-        if source.item_boxes().is_some() && self.loadout.kart_item_id.is_none() {
+        let item_race = source.item_boxes().is_some();
+        if item_race && self.loadout.kart_item_id.is_none() {
             return Err("Missing kart item identity and item media".into());
         }
         if !(1..=8).contains(&count)
@@ -181,17 +182,30 @@ impl Race {
         for row in rows {
             grid.push(row)?;
         }
-        if let crate::RaceSource::Content(c) = &mut self.source {
-            if !vehicles.is_empty() {
-                c.projected_grid = Some(c.grid_positions(
-                    &(0..count as u8).collect::<Vec<_>>(),
-                    focus,
-                    &vehicles,
-                )?);
+        if item_race && visuals.iter().any(|peer| peer.kart.is_none()) {
+            return Err("missing peer kart identity".into());
+        }
+        // Shared vehicles have no peer rows, but still occupy every grid slot.
+        // Independent vehicles must be checked in starting order, not focus order.
+        let positions = if let Some(c) = self.content() {
+            let slots = (0..count as u8).collect::<Vec<_>>();
+            if vehicles.is_empty() {
+                c.inputs
+                    .course
+                    .grid(&c.inputs.vehicle, &slots)
+                    .map_err(|e| e.to_string())?;
+                None
+            } else {
+                Some(c.grid_positions(&slots, focus, &vehicles)?)
             }
+        } else {
+            None
+        };
+        source.bind_grid(&grid)?;
+        if let crate::RaceSource::Content(c) = &mut self.source {
+            c.projected_grid = positions;
             c.peers = rigid;
         }
-        source.bind_grid(&grid)?;
         self.refresh_best = false;
         self.origin.input_source = if slot.is_some() {
             "network"

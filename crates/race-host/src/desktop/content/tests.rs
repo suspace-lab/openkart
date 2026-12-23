@@ -115,6 +115,41 @@ fn occluded_capture_wakes_to_fail_but_a_live_race_can_wait() -> Result<(), Strin
 }
 
 #[test]
+fn shared_and_independent_grids_require_every_slot_before_display() -> Result<(), String> {
+    let (_tmp, path) = crate::world_session::content::mixed_fixture();
+    let grid = crate::world_session::content::mixed_grid(&path)?;
+    let feed = || room_pets::Feed {
+        manifest: grid.manifest().clone(),
+        updates: Vec::new().into_iter(),
+    };
+    let mut shared = Race::load_content(&path, "ring", "box", "pilot", None)?;
+    shared.follow_field(2, Some(1), feed())?;
+    assert_eq!(shared.desktop_slots()?, [(1, [0.; 3])]);
+
+    let route = path.join("tracks/ring/route.json");
+    let mut data: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&route).unwrap()).unwrap();
+    data["spawns"].as_array_mut().unwrap().truncate(1);
+    std::fs::write(route, data.to_string()).unwrap();
+    let source = Collection::open(&path).unwrap();
+    for seat in [Some(0), Some(1), None] {
+        let mut race = Race::prepare_content(&source, None, Some("box"), None, None)?
+            .with_content_scene(&source)?;
+        let err = race.follow_field(2, seat, feed()).unwrap_err();
+        assert!(err.contains("Missing grid slot 1"), "{err}");
+        assert!(race.feed.is_none());
+        let peer = PreparedRace::load_static_driver(&path, "ring", "sprint", "pilot", true);
+        let err = race
+            .follow_field_with_peers(2, seat, feed(), std::iter::once(peer))
+            .unwrap_err();
+        assert!(err.contains("Missing grid slot 1"), "{err}");
+        assert!(race.feed.is_none());
+        race.check_content()?;
+    }
+    Ok(())
+}
+
+#[test]
 fn content_same_snapshot_required() {
     let (_tmp, path) = fixture();
     let a = Collection::open(&path).unwrap();

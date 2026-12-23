@@ -147,6 +147,11 @@ pub(super) fn run(
     screenshot: Option<PathBuf>,
     vsync: bool,
 ) -> Result<Summary, String> {
+    // A direct Rust caller can supply a solo race without CLI preflight.
+    // Local and network grids are checked when the other drivers are added.
+    if race.content().is_some() && race.feed.is_none() && race.local_drivers.is_empty() {
+        race.check_content()?;
+    }
     let mut app = Desktop::new(Some(race), options, screenshot, None)?;
     app.vsync = vsync;
     run_app(app)
