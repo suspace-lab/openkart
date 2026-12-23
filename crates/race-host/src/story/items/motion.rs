@@ -5,6 +5,15 @@ use openkart_race_engine::{resources::ResourceAsset, StaticGrid};
 use openkart_simulation::race_driver::{Driver, ItemReaction, WaterEscape};
 use std::sync::Arc;
 
+// The inventory keeps the carrier icon. Its timed payload supplies the
+// actual blast, motion track and escape window for every kart caught in it.
+fn hit_item(name: &str) -> u32 {
+    match name {
+        "waterbombFly" => 121,
+        _ => slot_icon(name) as u32,
+    }
+}
+
 #[derive(Clone)]
 struct Track {
     path: String,
@@ -157,7 +166,7 @@ impl Reactions {
             .get(phase)
             .or_else(|| self.tracks.get("hit"))
             .and_then(|track| Some((track.scene?, track.node)));
-        let id = slot_icon(name) as u32;
+        let id = hit_item(name);
         let escape = WaterEscape::for_item(id).filter(|_| phase != "escape");
         let more_only =
             phase == "hit" && openkart_rules::item_authority::requires_more_recovery(id);
@@ -284,7 +293,7 @@ pub(crate) fn update<E: RaceEngine>(
             && c.end > now
             && c.impact_anchor.is_some()
             && c.phase == "hit"
-            && WaterEscape::for_item(slot_icon(&c.name) as u32).is_some()
+            && WaterEscape::for_item(hit_item(&c.name)).is_some()
     }) {
         if s.engine
             .story_item_reaction(s.session, s.race, ItemReaction::Observe)
@@ -461,6 +470,33 @@ assert list(digest(b'openkart.match/1\0' + encode(rules))) == expected
             }
         }
         Ok(())
+    }
+
+    #[test]
+    fn fly_payload_escape_uses_the_attached_bomb_window() {
+        let bank = Reactions::default();
+        for (name, presses, delay) in [
+            ("waterFly", 7, 500),
+            ("snowWaterFly", 7, 500),
+            ("waterbombFly", 11, 750),
+            ("waterBomb", 11, 500),
+        ] {
+            let ItemReaction::Hit {
+                escape: Some(rule), ..
+            } = bank.command(name, "hit", 0, 1000)
+            else {
+                panic!("missing escape for {name}");
+            };
+            assert_eq!(
+                (rule.presses(), rule.delay_ms(1000)),
+                (presses, delay),
+                "{name}"
+            );
+        }
+        assert!(matches!(
+            bank.command("waterbombFly", "escape", 0, 1000),
+            ItemReaction::Hit { escape: None, .. }
+        ));
     }
 
     #[test]

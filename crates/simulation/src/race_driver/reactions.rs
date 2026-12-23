@@ -17,7 +17,8 @@ impl WaterEscape {
     pub fn for_item(id: u32) -> Option<Self> {
         match id {
             4 | 118..=120 => Some(Self::Fly),
-            20..=22 => Some(Self::Coke),
+            // The fly's timed bomb shares the extra 250 ms escape delay.
+            20..=22 | 121 => Some(Self::Coke),
             9 | 13 | 19 | 27..=29 | 34 | 35 | 37 | 44 | 47 => Some(Self::Bomb),
             _ => None,
         }
