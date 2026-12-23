@@ -58,11 +58,11 @@ fn room_flying_pets_follow_grid_targets_across_device_restore() -> Result<(), St
         gpu = check_pets(gpu, None, Some(1), true, Some(pair))?;
     }
     // This kart replaces the normal rider with a permanently linked character.
-    // The ordinary pet must use that character's animation and head socket.
+    // Both pets must follow the replacement, including the ordinary pet's head socket.
     gpu = check_pets(
         gpu,
         Some(87),
-        None,
+        Some(1),
         true,
         Some(["waveX", "run_zombie_chinese"]),
     )?;
