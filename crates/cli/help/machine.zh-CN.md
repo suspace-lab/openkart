@@ -1,3 +1,12 @@
+单局比赛
+
+check / run / session / share make 使用 --one-shot，另选 --client DIR 或 --content DIR。
+单局跳过配置、档案、记忆选择、幽灵和个人纪录。
+单局不接受 --config。重跑时将建议命令里的 DATA 或 CONTENT 换成相同的资源目录，保留 --one-shot。
+有装备表时用 --kart-item-id ROW 指定车型行，--parts top、--level max 和 --flying-pet ID 只影响本局。满级不自动加点。
+--race-equipment FILE 或 - 接收装备对象，字段见 schema --protocol openkart.race-equipment/1。
+严格桌面启动用 run --plan FILE 或 --plan -，另选 --client DIR 或 --content DIR，传入完整 api race plan 结果。
+
 离线机器接口
 
 用 openkart schema --json 列出命令，用 --command api.profile.patch 查询参数和文档结构。
@@ -12,6 +21,8 @@ api profile read / create / patch 要求 --profile FILE。补丁用 set 赋值�
 
 api catalog 和 api tune compile 需要 --client DIR 或 --content DIR 及明确的 --region。调校要求装备表。
 pack 一次读取能力和数量。list 默认 20 项，最多 100 项。export 必须指定 --kind，可重复，按 nextCursor 续读。
+限定版搜索若仅找到去掉后缀的候选，match 为 null，candidateReason 为 editionSuffixRemoved，须确认版本。
+尾焰可用 --category partsBoosterEffect12 --search 加速器特效 查询。
 equipment 需指定单个 --category。tuning 用 --kart-id、--kart-item-id 和 --section 读取分节。
 compile 用 --input FILE 或 --input - 接收具体选择，只输出补丁。
 profile edit 用 --profile FILE 或 --default-profile 选择已有档案。用 --set PATH=JSON 和 --unset PATH 离线改档。
@@ -22,7 +33,8 @@ config set 支持重复 --set PATH=JSON 和 --unset PATH。api config patch 使�
 先 --dry-run，再用相同输入和预览返回的原 revision 提交。复杂 YAML 会报告行号。
 api race plan 要求精确的赛道、车辆、角色 ID 和显式区服。重名车辆须提供 kartItemId。
 simulate 和 capture 接收完整计划，重新验证后执行，不访问个人纪录。截图仅新建一个绝对路径文件。
-api share encode 从计划生成分享码，decode 返回待本地验证的比赛规格。旧码仍可解码。
+api share encode 从计划生成分享码，decode 返回待本地验证的比赛规格。合法的旧版 openkart.share/1 码仍可解码。
+部件、成长和每个技能须用具名对象，skills 仍是数组。单局 check 的 officialPb 表示规则资格，records=off 表示不读写纪录。
 api replay inspect 和 sample 离线读取 KSV。车手从 0 编号，采样时间单位为毫秒。
 
 api render preview 通过 (--client DIR | --content DIR) --region REGION --kind kart|character|track --id ID

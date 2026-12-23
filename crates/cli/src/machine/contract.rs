@@ -308,7 +308,7 @@ fn pack_command(path: &str, result: &mut Value) {
     let array = json!({"type":"array","items":text});
     let items = json!({"type":"array","items":{"type":"object","required":["id","name","match"],
         "properties":{"id":text,"name":{"type":["string","null"]},"match":{"enum":[null,"exactId","exactName","full","contains","ordered"]},
-        "category":text,"kartItemIds":{"type":"array","items":integer(u16::MAX.into())}}}});
+        "candidateReason":{"const":"editionSuffixRemoved"},"category":text,"kartItemIds":{"type":"array","items":integer(u16::MAX.into())}}}});
     let mut fields = match name {
         "pack" => json!({"speeds":array,"defaultSpeed":{"type":["string","null"]},
             "defaultEra":{"const":"auto"},
@@ -350,6 +350,9 @@ pub(super) fn protocol(p: &str) -> Result<Value, super::Failure> {
     }
     if p == "openkart.preview/1" {
         return Ok(crate::session::preview_contract());
+    }
+    if p == "openkart.race-equipment/1" {
+        return Ok(json!({"schema":"openkart.protocol/1","protocol":p,"definition":equipment()}));
     }
     if p == "openkart.profile/1" {
         return Ok(

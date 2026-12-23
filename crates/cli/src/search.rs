@@ -20,6 +20,7 @@ pub(super) enum Tier {
     Full,
     Contains,
     Ordered,
+    EditionCandidate,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -54,6 +55,56 @@ fn score(value: &str, needle: &str) -> Option<Rank> {
 
 pub(super) fn ranked<'a>(entries: &'a [AssetEntry], query: &str) -> Vec<(Rank, &'a AssetEntry)> {
     let needle = compact(query);
+    let hits = literal_ranks(entries, query, &needle);
+    if !hits.is_empty() {
+        return hits;
+    }
+    // Keep exact pack names first. Only rewrite specific search vocabulary,
+    // never model IDs, equipment categories or unrelated Chinese word order.
+    let alias = if let Some(prefix) = needle
+        .strip_suffix("轮胎印")
+        .or_else(|| needle.strip_suffix("胎印"))
+    {
+        format!("{prefix}印迹")
+    } else if let Some(prefix) = needle.strip_suffix("周年") {
+        let name = prefix.trim_end_matches(|c: char| c.is_ascii_digit());
+        if name.is_empty() || name == prefix {
+            return hits;
+        }
+        format!("{}周年{name}", &prefix[name.len()..])
+    } else {
+        return hits;
+    };
+    literal_ranks(entries, query, &alias)
+}
+
+// A descriptive "limited edition" suffix can help discover candidates.
+// Never drop it when selecting a vehicle for a race or a profile edit.
+pub(super) fn listed<'a>(entries: &'a [AssetEntry], query: &str) -> Vec<(Rank, &'a AssetEntry)> {
+    let hits = ranked(entries, query);
+    if hits.is_empty() {
+        if let Some(short) = query
+            .strip_suffix("限定版")
+            .map(str::trim)
+            .filter(|q| q.contains("周年"))
+        {
+            // Retain the ordering by the shorter query, but never report its
+            // match quality as the quality of the original edition request.
+            let mut candidates = ranked(entries, short);
+            for (rank, _) in &mut candidates {
+                rank.0 = Tier::EditionCandidate;
+            }
+            return candidates;
+        }
+    }
+    hits
+}
+
+fn literal_ranks<'a>(
+    entries: &'a [AssetEntry],
+    query: &str,
+    needle: &str,
+) -> Vec<(Rank, &'a AssetEntry)> {
     let mut hits = Vec::new();
     for entry in entries {
         let rank = if entry.id.eq_ignore_ascii_case(query) {
@@ -69,7 +120,7 @@ pub(super) fn ranked<'a>(entries: &'a [AssetEntry], query: &str) -> Vec<(Rank, &
         } else {
             let Some(best) = std::iter::once(entry.id.as_str())
                 .chain(entry.names())
-                .filter_map(|value| score(value, &needle))
+                .filter_map(|value| score(value, needle))
                 .min()
             else {
                 continue;
@@ -87,7 +138,7 @@ pub(super) fn filter_entries<'a>(
     search: Option<&str>,
 ) -> Vec<&'a AssetEntry> {
     match search.map(str::trim).filter(|q| !q.is_empty()) {
-        Some(query) => ranked(entries, query).into_iter().map(|(_, e)| e).collect(),
+        Some(query) => listed(entries, query).into_iter().map(|(_, e)| e).collect(),
         None => entries.iter().collect(),
     }
 }
@@ -167,6 +218,24 @@ mod tests {
             assert!(filter_entries(&rows, Some(query)).is_empty());
         }
         assert_eq!(filter_entries(&rows, Some("_")).len(), 1);
+    }
+
+    #[test]
+    fn anniversary_and_skid_terms_only_suggest_existing_items() {
+        let rows = [
+            entry("car", "20周年棉花糖 迅"),
+            entry("skid", "彩虹印迹"),
+            entry("wrap", "极光红车膜"),
+        ];
+        for q in ["棉花糖２０周年", "棉花糖 20 周年限定版"] {
+            assert_eq!(filter_entries(&rows, Some(q)), [&rows[0]]);
+        }
+        assert!(keyword_matches(&rows, "棉花糖20周年限定版").is_empty());
+        for q in ["彩虹轮胎印", "彩虹胎印"] {
+            assert_eq!(keyword_matches(&rows, q), [&rows[1]]);
+        }
+        assert!(filter_entries(&rows, Some("车模")).is_empty());
+        assert!(filter_entries(&rows, Some("棉花糖21周年")).is_empty());
     }
 
     #[test]

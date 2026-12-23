@@ -98,7 +98,11 @@ impl Profile {
         // Fail before opening a window when there is no lower layer that
         // could still supply the missing selector.
         if config.loadout.is_none() && args.race_equipment.is_none() {
-            if args.kart.is_none() && config.kart.is_none() && p.equipment.kart_item_id.is_none() {
+            if args.kart.is_none()
+                && args.kart_item_id.is_none()
+                && config.kart.is_none()
+                && p.equipment.kart_item_id.is_none()
+            {
                 return Err("profile missing kart: set kart or pass --kart".into());
             }
             if args.character.is_none()
@@ -165,14 +169,16 @@ impl Share {
         let bytes = URL_SAFE_NO_PAD
             .decode(token)
             .map_err(|e| format!("invalid share: {e}"))?;
-        #[derive(Deserialize)]
+        #[derive(Deserialize, Serialize)]
         #[serde(deny_unknown_fields)]
         struct Envelope {
             schema: String,
             race: Share,
         }
+        // Validate before converting to a spec. Reserializing a positional
+        // struct would otherwise hide the malformed input from the planner.
         let env: Envelope =
-            serde_json::from_slice(&bytes).map_err(|e| format!("invalid share: {e}"))?;
+            machine::typed_object(&bytes, "--share").map_err(|_| "invalid --share object")?;
         if env.schema != "openkart.share/1" {
             return Err("unsupported share".into());
         }
@@ -403,6 +409,20 @@ mod tests {
             era: openkart_runtime::Era::Modern,
             mode: "time-attack".into(),
         };
+        let one_shot = args(&["--one-shot", "--client", "private-dir"]);
+        let template = one_shot.share_command(&share).unwrap();
+        assert!(!template.contains("private-dir"));
+        let cli = Cli::try_parse_from(template.split_whitespace()).unwrap();
+        cli.validate().unwrap();
+        let Some(Command::Run(run)) = cli.command else {
+            panic!("expected run")
+        };
+        assert!(run.one_shot);
+        assert_eq!(run.client.as_deref(), Some(Path::new("DATA")));
+        let encoded = run.share.as_deref().unwrap();
+        let decoded = Share::decode(encoded).unwrap();
+        assert_eq!(decoded.token().unwrap(), share.token().unwrap());
+
         let command = share.command().unwrap();
         let token = command.strip_prefix("openkart run --share ").unwrap();
         assert!(token

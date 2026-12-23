@@ -65,6 +65,9 @@ pub(super) fn load(
         .speed
         .unwrap_or(openkart_runtime::SpeedGrade::Standard);
     let era = args.era.unwrap_or(openkart_runtime::Era::Auto);
+    if args.parts.is_some() || args.level.is_some() {
+        return Err(missing("Missing kart tuning catalog for parts or level"));
+    }
     if args.p872_stock.is_some() || profile.stock_exceed {
         return Err(missing("Missing stock parameter table for override"));
     }

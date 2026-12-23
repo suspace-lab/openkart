@@ -103,6 +103,27 @@ fn stale() -> Failure {
         Some("--input"),
     )
 }
+pub(crate) fn read_equipment(
+    path: &Path,
+    one_shot: bool,
+) -> Result<crate::RaceEquipmentSelection, String> {
+    let stdin = path == Path::new("-");
+    let bytes = if stdin {
+        files::input(path, "--input", None)
+            .map_err(|_| "--race-equipment: pipe one JSON object up to 1 MiB")?
+    } else {
+        std::fs::read(path).map_err(|err| format!("{}: {err}", path.display()))?
+    };
+    if stdin || one_shot {
+        documents::typed_object(&bytes, "--race-equipment")
+            .map_err(|_| "--race-equipment: expected a bare equipment object with named fields (schema --protocol openkart.race-equipment/1)".into())
+    } else {
+        // Legacy files can contain positional structs. Keep that decoder
+        // separate from stdin and the explicitly isolated race protocol.
+        serde_json::from_slice(&bytes).map_err(|err| format!("{}: {err}", path.display()))
+    }
+}
+
 fn read(path: &Path) -> Result<Value, Failure> {
     documents::strict_json(&files::input(path, "--input", None)?, "--input")
 }
@@ -163,25 +184,48 @@ fn spec(v: &Value) -> Result<Spec, Failure> {
     }
     if let Some(p) = &s.profile {
         documents::profile(v["profile"].to_string().as_bytes(), "profile")?;
+        if p.equipment
+            .kart_item_id
+            .zip(s.kart_item_id)
+            .is_some_and(|(a, b)| a != b)
+        {
+            return Err(documents::invalid("profile.equipment.kartItemId"));
+        }
         if !portable(&json!(p.equipment))
             || p.kart.as_ref().is_some_and(|k| k != &s.kart_id)
             || p.character.as_ref().is_some_and(|c| c != &s.character_id)
-            || p.equipment
-                .kart_item_id
-                .zip(s.kart_item_id)
-                .is_some_and(|(a, b)| a != b)
         {
             return Err(invalid());
         }
     }
     Ok(s)
 }
+fn validate_progression(profile: &Profile) -> Result<(), Failure> {
+    let equipment = &profile.equipment;
+    let invalid = |kind: &str, (field, reason): (&str, String)| {
+        let mut failure = Failure::new(4, "invalid_selection", reason, None);
+        failure.field = Some(format!("profile.equipment.{kind}.{field}"));
+        failure
+    };
+    if let Some(prog) = &equipment.xun_progression {
+        prog.validate().map_err(|e| invalid("xunProgression", e))?;
+    }
+    if let Some(prog) = &equipment.classic_progression {
+        prog.validate()
+            .map_err(|e| invalid("classicProgression", e))?;
+    }
+    Ok(())
+}
+
 fn plan(
     binding: Binding,
     region: String,
     requested: Value,
 ) -> Result<(Value, Race, Option<openkart_content::Collection>), Failure> {
     let s = spec(&requested)?;
+    if let Some(profile) = &s.profile {
+        validate_progression(profile)?;
+    }
     let collection = binding
         .content
         .as_ref()
@@ -255,7 +299,7 @@ fn plan(
             content: None,
             region,
         };
-        let (snap, pack, cat) = catalog::load(&pack)?;
+        let (snap, mut pack, cat) = catalog::load(&pack)?;
         for (kind, id, key) in [
             (AssetKind::Track, &s.track_id, "trackId"),
             (AssetKind::Kart, &s.kart_id, "kartId"),
@@ -272,28 +316,28 @@ fn plan(
         }
         let mut profile = s.profile.unwrap_or_default();
         let rows = snap.kart_rows(&s.kart_id);
+        let row_error = |code, message| {
+            let field = if s.kart_item_id.is_none() && profile.equipment.kart_item_id.is_some() {
+                "profile.equipment.kartItemId"
+            } else {
+                "kartItemId"
+            };
+            let mut err = Failure::new(4, code, message, Some(field));
+            err.candidates = rows
+                .iter()
+                .take(5)
+                .map(|id| json!({"kartItemId":id}))
+                .collect();
+            err
+        };
         let row = match s.kart_item_id.or(profile.equipment.kart_item_id) {
             Some(id) if rows.contains(&id) => Some(id),
             None => match rows {
                 [] => None,
                 [id] => Some(*id),
-                _ => {
-                    return Err(Failure::new(
-                        4,
-                        "ambiguous_kart",
-                        "Specify kartItemId",
-                        Some("kartItemId"),
-                    ))
-                }
+                _ => return Err(row_error("ambiguous_kart", "Specify kartItemId")),
             },
-            _ => {
-                return Err(Failure::new(
-                    4,
-                    "invalid_selection",
-                    "Row does not match kart",
-                    Some("kartItemId"),
-                ))
-            }
+            _ => return Err(row_error("invalid_selection", "Row does not match kart")),
         };
         profile.equipment.kart_item_id = row;
         if let Some(item) = profile.equipment.character_id.as_ref() {
@@ -307,6 +351,12 @@ fn plan(
         let laps = s
             .laps
             .map_or_else(|| cat.default_laps(&s.track_id), |n| n.get());
+        // Keep the cached catalog for safe diagnostics only on failure. Do not expose
+        // raw host errors, which may include private paths or untrusted selectors.
+        let equipment = pack.equipment_catalog().map_err(catalog::invalid_pack)?;
+        let registered = pack
+            .registered_kart(&s.kart_id)
+            .map_err(catalog::invalid_pack)?;
         let mut race = Race::load_from_pack(
             pack.with_records(Records::Disabled),
             &s.track_id,
@@ -324,6 +374,40 @@ fn plan(
             &mut |_| {},
         )
         .map_err(|_| {
+            use crate::EquipmentSlot::*;
+            let e = &profile.equipment;
+            for (slot, choice, field) in [
+                (FlyingPet, &e.flying_pet_id, "flyingPetId"),
+                (Pet, &e.pet_id, "petId"),
+                (Color, &e.color_id, "colorId"),
+                (SkidMark, &e.skid_mark_id, "skidMarkId"),
+                (
+                    Exhaust,
+                    &e.parts_booster_effect12_id,
+                    "partsBoosterEffect12Id",
+                ),
+                (Wrap, &e.parts_coating12_id, "partsCoating12Id"),
+                (Wrap, &e.parts_coating_id, "partsCoatingId"),
+                (TailLight, &e.parts_tail_lamp12_id, "partsTailLamp12Id"),
+                (TailLight, &e.parts_tail_lamp_id, "partsTailLampId"),
+            ] {
+                let Some(item) = choice else { continue };
+                if registered.is_none() && slot.categories().iter().any(|(_, _, grade)| *grade != 0)
+                {
+                    continue;
+                }
+                let grade = registered.map_or(0., |(_, grade)| f64::from(grade));
+                if equipment.select(slot, item, grade, &s.kart_id).is_err() {
+                    let mut failure = Failure::new(
+                        4,
+                        "invalid_selection",
+                        "Unknown, ambiguous or incompatible equipment item",
+                        None,
+                    );
+                    failure.field = Some(format!("profile.equipment.{field}"));
+                    return failure;
+                }
+            }
             Failure::new(
                 4,
                 "invalid_selection",
@@ -332,8 +416,11 @@ fn plan(
             )
         })?;
         if let Some(id) = profile.rider_color {
-            race.set_rider_paint(cat.palette_color(id).ok_or_else(invalid)?)
-                .map_err(|_| invalid())?;
+            race.set_rider_paint(
+                cat.palette_color(id)
+                    .ok_or_else(|| documents::invalid("profile.riderColor"))?,
+            )
+            .map_err(|_| invalid())?;
             race.set_rider_color_id(id).map_err(|_| invalid())?;
         }
         (race, profile, row, speed, laps, snap.info, "client")
@@ -558,7 +645,12 @@ pub(crate) fn run(mut args: RunArgs, config: Option<PathBuf>) -> Result<(), Fail
             "Strict run accepts only --plan and one of --client or --content",
         ));
     }
-    emit(consume(binding, plan, None, None)?)
+    emit(consume(binding, plan, None, None).map_err(|mut failure| {
+        if failure.field.as_deref() == Some("--input") {
+            failure.field = Some("--plan".into());
+        }
+        failure
+    })?)
 }
 fn decode(token: &str) -> Result<Value, Failure> {
     let s = Share::decode(token.trim()).map_err(|_| invalid())?;
@@ -592,7 +684,7 @@ pub(super) fn share(cmd: ShareApi) -> Result<Value, Failure> {
             spec(&v["requested"])?;
             let r = &v["resolved"];
             let mut profile: Profile =
-                serde_json::from_value(r["profile"].clone()).map_err(|_| invalid())?;
+                documents::typed_object(r["profile"].to_string().as_bytes(), "resolved.profile")?;
             profile.kart = Some(r["kartId"].as_str().ok_or_else(invalid)?.into());
             profile.character = Some(r["characterId"].as_str().ok_or_else(invalid)?.into());
             let s:Share=serde_json::from_value(json!({"profile":profile,"track":r["trackId"],"region":r["region"],"speed":r["speed"],"mode":r["mode"],"era":r["selectedEra"],"laps":r["laps"]})).map_err(|_|invalid())?;
@@ -613,5 +705,112 @@ pub(crate) fn player(config: Option<&Path>, command: PlayerShare) -> Result<(), 
                 .map_err(Failure::legacy)?;
             Ok(())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn isolated_equipment_checks_nested_containers_without_changing_legacy_files() {
+        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("build.json");
+        let token = |equipment: Value| {
+            URL_SAFE_NO_PAD.encode(json!({"schema":"openkart.share/1","race":{
+                "profile":{"format":"openkart.profile/1","kart":"vehicle","character":"driver","equipment":equipment},
+                "region":"en","track":"course","mode":"time-attack","speed":"standard","laps":1,"era":"auto"
+            }}).to_string())
+        };
+        for invalid in [
+            json!({"xunParts":[30,29,28,27]}),
+            json!({"xunProgression":[5,[[3,5],[4,5],[1,5]],4]}),
+            json!({"xunProgression":{"level":5,"research":4,"skills":[[3,5],[4,5],[1,5]]}}),
+        ] {
+            std::fs::write(&path, invalid.to_string()).unwrap();
+            let legacy = read_equipment(&path, false).unwrap();
+            assert!(read_equipment(&path, true)
+                .unwrap_err()
+                .contains("--race-equipment"));
+            let profile = json!({"format":"openkart.profile/1","equipment":invalid});
+            assert!(documents::profile(profile.to_string().as_bytes(), "profile").is_err());
+            let malformed = token(invalid);
+            assert!(Share::decode(&malformed).is_err());
+            let err = decode(&malformed).unwrap_err();
+            assert_eq!(
+                (err.status, err.code, err.committed),
+                (4, "invalid_document", false)
+            );
+            assert_eq!(err.field.as_deref(), Some("--input"));
+            let mut named = json!(legacy);
+            named["kartId"] = json!(23);
+            let spec = decode(&token(named)).unwrap();
+            assert_eq!(spec["kartItemId"], 23);
+            let mut expected = json!(legacy);
+            expected["kartItemId"] = json!(23);
+            assert_eq!(spec["profile"]["equipment"], expected);
+            std::fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+            assert_eq!(read_equipment(&path, true).unwrap(), legacy);
+        }
+    }
+
+    #[test]
+    fn share_encode_checks_resolved_shape_before_serializing() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("plan.json");
+        let mut plan = json!({
+            "schema":"openkart.race-plan/1",
+            "requested":{"schema":"openkart.race-spec/1","trackId":"course","kartId":"vehicle","characterId":"driver"},
+            "resolved":{"trackId":"course","kartId":"vehicle","characterId":"driver","region":"en",
+                "mode":"time-attack","speed":"standard","selectedEra":"auto","laps":1,
+                "profile":{"format":"openkart.profile/1","equipment":{"xunParts":[30,29,28,27]}}}
+        });
+        plan["planRevision"] = json!(catalog::digest(&plan));
+        std::fs::write(&input, plan.to_string()).unwrap();
+        let err = share(ShareApi::Encode { input }).unwrap_err();
+        assert_eq!((err.status, err.code), (4, "invalid_document"));
+        assert_eq!(err.field.as_deref(), Some("resolved.profile"));
+    }
+
+    #[test]
+    fn progression_errors_use_runtime_rules_and_spec_fields() {
+        let base = json!({"level":5,"research":4,"skills":[
+            {"id":3,"points":5},{"id":4,"points":5},{"id":1,"points":5}
+        ]});
+        let check = |value| {
+            let profile: Profile = serde_json::from_value(json!({
+                "format":"openkart.profile/1","equipment":{"xunProgression":value}
+            }))
+            .unwrap();
+            validate_progression(&profile)
+        };
+        check(base.clone()).unwrap();
+        for (path, value, field, message) in [
+            ("/level", 6, "level", "level"),
+            ("/level", 1, "skills", "budget"),
+            ("/research", 1, "research", "research"),
+            ("/skills/1/id", 3, "skills", "duplicate"),
+        ] {
+            let mut invalid = base.clone();
+            *invalid.pointer_mut(path).unwrap() = json!(value);
+            let err = check(invalid).unwrap_err();
+            assert_eq!(
+                (err.status, err.code, err.committed),
+                (4, "invalid_selection", false)
+            );
+            assert_eq!(
+                err.field.unwrap(),
+                format!("profile.equipment.xunProgression.{field}")
+            );
+            assert!(err.message.contains(message));
+        }
+        let classic = serde_json::from_value(json!({"format":"openkart.profile/1",
+            "equipment":{"classicProgression":{"level":0,"points":[1,0,0,0]}}}))
+        .unwrap();
+        assert_eq!(
+            validate_progression(&classic).unwrap_err().field.as_deref(),
+            Some("profile.equipment.classicProgression.points")
+        );
     }
 }

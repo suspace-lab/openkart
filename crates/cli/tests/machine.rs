@@ -1071,6 +1071,56 @@ fn content_player_uses_the_shared_race_pipeline() {
     .unwrap();
     assert_eq!(checked["race"]["track"], "example.ring/ring");
     assert_eq!(checked["race"]["laps"], 1);
+    // A fully specified query and an isolated race must work without opening YAML.
+    fs::write(root.join("player.yaml"), "[").unwrap();
+    let list = player(
+        &[
+            "list",
+            "tracks",
+            "--content",
+            "example",
+            "--region",
+            "cn",
+            "--json",
+        ],
+        0,
+    );
+    assert_eq!(
+        serde_json::from_str::<Value>(&list).unwrap()[0]["id"],
+        checked["race"]["track"]
+    );
+    let isolated = ["--one-shot", "--content", "example"];
+    let check = |args: &[&str]| -> Value {
+        serde_json::from_str(&player(&[&["check"][..], &isolated, args].concat(), 0)).unwrap()
+    };
+    let single = check(&[]);
+    assert_eq!(single["race"], checked["race"]);
+    assert_eq!(single["records"], "off");
+    let token = player(&[&["share", "make"][..], &isolated].concat(), 0);
+    assert_eq!(
+        single["command"],
+        format!(
+            "openkart run --one-shot --content CONTENT --share {}",
+            token.trim()
+        )
+    );
+    assert_eq!(
+        single["commandPlaceholders"]["CONTENT"],
+        "Use the same --content directory"
+    );
+    assert_eq!(check(&["--share", token.trim()]), single);
+    for flag in [
+        ["--parts", "top"],
+        ["--level", "max"],
+        ["--kart-item-id", "1"],
+        ["--flying-pet", "1"],
+    ] {
+        let error = player(&[&["check"][..], &isolated, &flag].concat(), 1);
+        assert!(error.contains("missing_capability"), "{error}");
+    }
+    assert!(!root.join("records").exists());
+    assert_eq!(fs::read(root.join("player.yaml")).unwrap(), b"[");
+    fs::write(root.join("player.yaml"), "{}").unwrap();
     player(
         &[
             "config",

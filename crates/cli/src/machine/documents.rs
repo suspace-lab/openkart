@@ -4,7 +4,7 @@ use crate::{
     config::{ConfigFile, ResolvedConfig},
     Profile,
 };
-use serde::{de::DeserializeOwned, Deserialize};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -95,12 +95,21 @@ pub(super) fn config(bytes: &[u8], path: &Path, create: bool) -> Result<Value, F
     Ok(value)
 }
 
-pub(super) fn profile(bytes: &[u8], field: &'static str) -> Result<Profile, Failure> {
+/// Check the original JSON before positional structs can be reserialized as objects.
+pub(crate) fn typed_object<T: DeserializeOwned + Serialize>(
+    bytes: &[u8],
+    field: &'static str,
+) -> Result<T, Failure> {
     let raw: Value = strict_json(bytes, field)?;
-    let p: Profile = serde_json::from_value(raw.clone()).map_err(|_| invalid(field))?;
-    if !same_containers(&raw, &json!(p)) {
+    let typed: T = serde_json::from_value(raw.clone()).map_err(|_| invalid(field))?;
+    if !same_containers(&raw, &json!(typed)) {
         return Err(invalid(field));
     }
+    Ok(typed)
+}
+
+pub(super) fn profile(bytes: &[u8], field: &'static str) -> Result<Profile, Failure> {
+    let p = typed_object(bytes, field)?;
     validate(&p, field)?;
     Ok(p)
 }

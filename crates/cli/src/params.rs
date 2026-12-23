@@ -12,7 +12,7 @@ use std::{
 };
 
 fn can_prompt(args: &RunArgs, ci: bool, terminal: bool) -> bool {
-    terminal && !ci && !args.headless && args.screenshot.is_none()
+    terminal && !args.one_shot && !ci && !args.headless && args.screenshot.is_none()
 }
 
 pub(super) enum Prepared {
@@ -66,6 +66,7 @@ pub(super) fn prepare(
         Prepared::Data(Some(pair))
     };
     let mut session = parameter_session(config, client, request.region, args);
+    session.isolated = args.one_shot;
     for (kind, flag, raw, target) in [
         (AssetKind::Track, "track", &args.track, &mut request.track),
         (AssetKind::Kart, "kart", &args.kart, &mut request.kart),
@@ -137,7 +138,10 @@ pub(super) fn prepare(
         let grade = if args.appearance.needs_search()
             && (args.kart.is_some() || args.race_equipment.is_none())
         {
-            let row = default_row.filter(|_| args.kart.is_none());
+            let row = args
+                .kart_item_id
+                .or(default_row)
+                .filter(|_| args.kart.is_none());
             let kart = request
                 .kart
                 .as_deref()
@@ -177,6 +181,7 @@ fn start(
         input: io::stdin().lock(),
         interactive,
         path: path.into(),
+        isolated: false,
         scope: format!(
             "{:?} {:?}",
             client.canonicalize().as_deref().unwrap_or(client),
@@ -232,11 +237,24 @@ impl Appearance {
             decal_id: item(&self.decal),
             ..Default::default()
         };
-        if grade == Some(9) {
+        // Qualified selectors already specify the category. Preserve that
+        // information in the check report and share, even without a grade.
+        let modern = |slot: EquipmentSlot, value: &Option<String>| {
+            grade == Some(9)
+                || (grade.is_none()
+                    && value
+                        .as_deref()
+                        .and_then(|s| s.trim().split_once(':'))
+                        .is_some_and(|(tag, _)| tag.eq_ignore_ascii_case(slot.categories()[1].0)))
+        };
+        if modern(EquipmentSlot::TailLight, &self.tail_light) {
             e.parts_tail_lamp12_id = item(&self.tail_light);
-            e.parts_coating12_id = item(&self.wrap);
         } else {
             e.parts_tail_lamp_id = item(&self.tail_light);
+        }
+        if modern(EquipmentSlot::Wrap, &self.wrap) {
+            e.parts_coating12_id = item(&self.wrap);
+        } else {
             e.parts_coating_id = item(&self.wrap);
         }
         e
@@ -343,6 +361,7 @@ struct Session<R> {
     input: R,
     interactive: bool,
     path: PathBuf,
+    isolated: bool,
     scope: String,
     pending: Mapping,
     resolved: Mapping,
@@ -397,8 +416,11 @@ impl<R: BufRead> Session<R> {
             [one] => *one,
             _ => {
                 let key = format!("{} --{flag} {}", self.scope, query.to_lowercase());
-                let saved =
-                    mappings(&self.path).map_err(|e| format!("{}: {e}", self.path.display()))?;
+                let saved = if self.isolated {
+                    Mapping::new()
+                } else {
+                    mappings(&self.path).map_err(|e| format!("{}: {e}", self.path.display()))?
+                };
                 if let Some(hit) = hits.iter().find(|e| saved.get(&key) == Some(&e.id)) {
                     *hit
                 } else {
@@ -573,6 +595,7 @@ mod tests {
         Session {
             input: input.as_bytes(),
             interactive: true,
+            isolated: false,
             path: std::env::temp_dir().join(format!("openkart-{}-{name}.json", std::process::id())),
             scope: "test".into(),
             pending: Mapping::new(),
@@ -774,6 +797,9 @@ mod tests {
                 .as_deref(),
             Some("sky2")
         );
+        next.isolated = true;
+        assert!(next.resolve("track", "森", &rows(), None).is_err());
+        next.isolated = false;
         assert!(next.resolve("kart", "森", &rows(), None).is_err());
         let mut changed = rows();
         changed[1].id = "other".into();
@@ -799,6 +825,9 @@ mod tests {
             .unwrap()
             .run;
         assert!(can_prompt(&args, false, true));
+        args.one_shot = true;
+        assert!(!can_prompt(&args, false, true));
+        args.one_shot = false;
         assert!(!can_prompt(&args, true, true));
         assert!(!can_prompt(&args, false, false));
         args.headless = true;

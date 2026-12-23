@@ -23,7 +23,12 @@ pub struct TuneArgs {
     #[arg(id = "tune_kart", long = "kart", global = true, value_name = "KART")]
     kart: Option<String>,
     /// Disambiguate models with multiple catalog rows
-    #[arg(long, global = true)]
+    #[arg(
+        id = "tune_kart_item_id",
+        long = "kart-item-id",
+        global = true,
+        value_name = "KART_ITEM_ID"
+    )]
     kart_item_id: Option<u16>,
     #[command(subcommand)]
     command: TuneCommand,
@@ -132,8 +137,17 @@ fn print_summary(kart: &str, t: &Tuning) {
 }
 
 pub fn execute(config: Option<&Path>, args: TuneArgs) -> Result<(), String> {
-    let config = active_config_path(config)?;
-    let cfg = ResolvedConfig::load(&config)?;
+    // Fully specified inspection has no dependencies on ambient player settings.
+    // When a file is explicitly requested, still read and validate it.
+    let cfg = if config.is_none()
+        && args.client.is_some()
+        && args.region.is_some()
+        && (args.kart.is_some() || args.kart_item_id.is_some())
+    {
+        ResolvedConfig::from_file(Path::new(""), None)?
+    } else {
+        ResolvedConfig::load(&active_config_path(config)?)?
+    };
     let client = args.client.or(cfg.client).ok_or_else(no_client_error)?;
     let region = args.region.unwrap_or(cfg.region);
     let (mut pack, catalog) = RacePack::discover(&client, region, &mut |_| {})?;
