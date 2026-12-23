@@ -1,5 +1,18 @@
 //! Shared ranking for list output and explicit run parameters.
 use super::AssetEntry;
+use std::sync::LazyLock;
+
+#[derive(serde::Deserialize)]
+struct SearchTerms {
+    skid_suffixes: Vec<String>,
+    skid_mark: String,
+    anniversary: String,
+    limited_edition: String,
+}
+
+static ZH_CN: LazyLock<SearchTerms> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("search.zh-CN.json")).expect("valid Chinese search terms")
+});
 
 fn compact(text: &str) -> String {
     text.chars()
@@ -61,17 +74,18 @@ pub(super) fn ranked<'a>(entries: &'a [AssetEntry], query: &str) -> Vec<(Rank, &
     }
     // Keep exact pack names first. Only rewrite specific search vocabulary,
     // never model IDs, equipment categories or unrelated Chinese word order.
-    let alias = if let Some(prefix) = needle
-        .strip_suffix("轮胎印")
-        .or_else(|| needle.strip_suffix("胎印"))
+    let alias = if let Some(prefix) = ZH_CN
+        .skid_suffixes
+        .iter()
+        .find_map(|suffix| needle.strip_suffix(suffix))
     {
-        format!("{prefix}印迹")
-    } else if let Some(prefix) = needle.strip_suffix("周年") {
+        format!("{prefix}{}", ZH_CN.skid_mark)
+    } else if let Some(prefix) = needle.strip_suffix(&ZH_CN.anniversary) {
         let name = prefix.trim_end_matches(|c: char| c.is_ascii_digit());
         if name.is_empty() || name == prefix {
             return hits;
         }
-        format!("{}周年{name}", &prefix[name.len()..])
+        format!("{}{}{name}", &prefix[name.len()..], ZH_CN.anniversary)
     } else {
         return hits;
     };
@@ -84,9 +98,9 @@ pub(super) fn listed<'a>(entries: &'a [AssetEntry], query: &str) -> Vec<(Rank, &
     let hits = ranked(entries, query);
     if hits.is_empty() {
         if let Some(short) = query
-            .strip_suffix("限定版")
+            .strip_suffix(&ZH_CN.limited_edition)
             .map(str::trim)
-            .filter(|q| q.contains("周年"))
+            .filter(|q| q.contains(&ZH_CN.anniversary))
         {
             // Retain the ordering by the shorter query, but never report its
             // match quality as the quality of the original edition request.
@@ -223,19 +237,29 @@ mod tests {
     #[test]
     fn anniversary_and_skid_terms_only_suggest_existing_items() {
         let rows = [
-            entry("car", "20周年棉花糖 迅"),
-            entry("skid", "彩虹印迹"),
-            entry("wrap", "极光红车膜"),
+            entry("car", "20周年星纸 迅"),
+            entry("skid", "方格印迹"),
+            entry("wrap", "方格车膜"),
         ];
-        for q in ["棉花糖２０周年", "棉花糖 20 周年限定版"] {
+        for q in ["星纸２０周年", "星纸 20 周年限定版"] {
             assert_eq!(filter_entries(&rows, Some(q)), [&rows[0]]);
         }
-        assert!(keyword_matches(&rows, "棉花糖20周年限定版").is_empty());
-        for q in ["彩虹轮胎印", "彩虹胎印"] {
+        assert!(keyword_matches(&rows, "星纸20周年限定版").is_empty());
+        for q in ["方格轮胎印", "方格胎印"] {
             assert_eq!(keyword_matches(&rows, q), [&rows[1]]);
         }
         assert!(filter_entries(&rows, Some("车模")).is_empty());
-        assert!(filter_entries(&rows, Some("棉花糖21周年")).is_empty());
+        assert!(filter_entries(&rows, Some("星纸21周年")).is_empty());
+    }
+
+    #[test]
+    fn literal_search_precedes_localized_suffix_rewrites() {
+        let rows = [
+            entry("literal", "方格轮胎印"),
+            entry("fallback", "方格印迹"),
+        ];
+        assert_eq!(keyword_matches(&rows, "方格轮胎印"), [&rows[0]]);
+        assert_eq!(filter_entries(&rows, Some("方格轮胎印")), [&rows[0]]);
     }
 
     #[test]
