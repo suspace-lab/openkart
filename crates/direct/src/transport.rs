@@ -213,12 +213,18 @@ impl Ticket {
         disconnected: bool,
         check: impl FnOnce() -> Result<(), String>,
     ) -> Outcome<Token> {
-        let retry = disconnected
+        // Only a current credential may learn that a seat is retired.
+        // A lost-ack retry cannot reclaim a retired seat or reveal its status.
+        let retry = !expired
+            && disconnected
             && self.retry.as_ref().is_some_and(|(old, at)| {
                 at.elapsed() < Duration::from_secs(4) && bool::from(old.ct_eq(token))
             });
-        if expired || seat != self.seat || (!retry && !bool::from(self.secret.ct_eq(token))) {
+        if seat != self.seat || (!retry && !bool::from(self.secret.ct_eq(token))) {
             return Err(invalid_invitation().into());
+        }
+        if expired {
+            return Err("Driver marked DNF, reconnect window closed".into());
         }
         check()?;
         if retry {
@@ -403,8 +409,20 @@ fn m5_ticket_lost_before_save() -> Outcome<()> {
     let old = t.initial();
     let next = t.rotate(2, &old, false)?;
     assert!(t.reclaim(2, &old, false, false).is_err());
-    assert!(t.reclaim(2, &old, true, true).is_err());
-    assert_eq!(next, t.reclaim(2, &old, false, true)?);
+    for (seat, token) in [(2, old), (1, next), (2, [0; 32])] {
+        let error = t
+            .reclaim(seat, &token, true, true)
+            .err()
+            .ok_or("invalid invite admitted")?;
+        assert_eq!(error.to_string(), invalid_invitation());
+    }
+    let error = t
+        .reclaim(2, &next, true, true)
+        .err()
+        .ok_or("retired driver admitted")?;
+    assert!(error.to_string().contains("Driver marked DNF"));
+    // No rejection consumed the current credential or the retry.
+    assert!(next == t.reclaim(2, &old, false, true)?);
     assert!(t.reclaim(2, &old, false, true).is_err());
     t.rotate(2, &next, false)?;
     t.saved();

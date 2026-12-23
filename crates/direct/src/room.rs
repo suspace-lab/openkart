@@ -944,6 +944,8 @@ fn run_client(connection: native::Connection, mode: ClientMode) -> Outcome<()> {
         pin,
         rules,
         mut invite,
+        #[cfg(test)]
+        connect_gate,
     } = connection;
     let race = RaceId(invite.race);
     let (mut p, a) = prepare(&rules, source, &track, invite.count, race)?;
@@ -970,6 +972,11 @@ fn run_client(connection: native::Connection, mode: ClientMode) -> Outcome<()> {
         token: invite.token,
         loaded: Agreement::from(m),
     };
+    #[cfg(test)]
+    if let Some((ready, resume)) = connect_gate {
+        ready.send(())?;
+        resume.recv_timeout(Duration::from_secs(30))?;
+    }
     let (_ep, mut l, token) = rt.block_on(async {
         let connect = transport::connect(addr, &invite.cert, &pin, race, hello);
         if let Some(output) = display.as_ref().and_then(|d| d.output.as_ref()) {

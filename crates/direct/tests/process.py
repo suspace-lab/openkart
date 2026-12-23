@@ -118,7 +118,10 @@ try:
         time.sleep(6)
         slow.kill()
         slow.wait()
+        current = (room / "8.json").read_bytes()
         assert client(8, "expired").wait(15) != 0
+        assert "Driver marked DNF" in (root / "expired").read_text()
+        assert (room / "8.json").read_bytes() == current
     assert server.wait(210) == 0
     result = wait_line("server", "result=")
     finish = json.loads(result[7:])

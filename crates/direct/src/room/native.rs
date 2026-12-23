@@ -35,6 +35,8 @@ pub(super) struct Connection {
     pub pin: String,
     pub rules: Arc<Rules>,
     pub invite: Invite,
+    #[cfg(test)]
+    pub connect_gate: Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>,
 }
 
 impl Connection {
@@ -62,6 +64,8 @@ impl Connection {
             pin: pin.to_owned(),
             rules: Arc::new(rules),
             invite,
+            #[cfg(test)]
+            connect_gate: None,
         })
     }
 }

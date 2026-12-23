@@ -88,7 +88,9 @@ A failed rules check leaves the invitation unchanged.
 Each successful connection rotates the secret in the invitation. Keep the
 file in a writable directory. Reconnect with the same command and updated
 file. A racing driver missing inputs for more than 250 steps (about four
-seconds) can be marked DNF, including the time taken to reload. If a
+seconds) can be marked DNF, including the time taken to reload. If the
+server replies `Driver marked DNF` to the current invitation, that seat
+cannot resume this race. The invitation stays unchanged. If a
 connection failed before the new secret was saved, the server can accept
 the previous one once within a short recovery window. Invitations expire
 when the server exits.

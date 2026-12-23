@@ -525,7 +525,7 @@ fn check_room_on(
     if let Some(config) = &rules {
         std::fs::write(&path, serde_json::to_vec(config)?)?;
     }
-    let join = |name: &str| -> Outcome<NativeClient> {
+    let launch = |name: &str, gate| -> Outcome<NativeClient> {
         let file = root.join(format!("{name}.json"));
         let inv: Invite = serde_json::from_slice(&std::fs::read(&file)?)?;
         if let Some(config) = rules.as_ref().filter(|r| r.riders.is_some()) {
@@ -565,6 +565,7 @@ fn check_room_on(
                 .map(|i| i.boxes.as_slice())
         );
         assert!(client.manifest().is_none());
+        client.connection.as_mut().unwrap().connect_gate = gate;
         client.start()?;
         assert_eq!(
             client.item_teams(),
@@ -577,6 +578,7 @@ fn check_room_on(
         assert!(client.start().is_err());
         Ok(client)
     };
+    let join = |name: &str| launch(name, None);
     let mut spectator = join("watch")?;
     assert_eq!(spectator.seat(), 0);
     // Spectators never affect the input, even if controls are held.
@@ -607,15 +609,27 @@ fn check_room_on(
             .map(|i| join(&i.to_string()))
             .collect::<Outcome<Vec<_>>>()?;
         let mut last = join("8")?;
+        wait(&mut last, 270)?;
+        // Preparing eight distinct vehicles under load can take longer than
+        // the entire input grace period. Stage the replacement locally while
+        // the old driver still sends input, then disconnect before its hello.
+        let file = root.join("8.json");
+        let saved = std::fs::read(&file)?;
+        let (ready, prepared) = mpsc::channel();
+        let (resume, gate) = mpsc::channel();
+        let mut resumed = launch("8", Some((ready, gate)))?;
+        prepared.recv_timeout(Duration::from_secs(60))?;
         let prior = wait(&mut last, 270)?;
         assert!(prior.receipt.is_none());
         drop(last);
-        // Exercise the network client only. Window and GPU startup are not
-        // part of this reconnect test. Only the spectator can confirm that
-        // the server applied the new input, independently of prediction.
-        sleep(Duration::from_millis(120));
-        let mut resumed = join("8")?;
-        let baseline = wait(&mut resumed, prior.step + 1)?;
+        // Let the spectator measure a real gap beyond the last queued input.
+        let drain = u32::try_from(POLICY.ahead)? + 12;
+        let disconnected = wait(&mut spectator, prior.step)?.step;
+        let gap = wait(&mut spectator, disconnected + drain)?;
+        assert!(std::fs::read(&file)? == saved);
+        resume.send(())?;
+        let baseline = wait(&mut resumed, gap.step)?;
+        assert!(std::fs::read(&file)? != saved);
         assert!(baseline.receipt.is_none());
         resumed.drive(
             Action {
@@ -630,7 +644,18 @@ fn check_room_on(
             assert!(frame.frames[7].speed_kmh > baseline.frames[7].speed_kmh + 5.);
             assert!(frame.frames[0].speed_kmh < 5.);
         }
-        drop((resumed, others, one));
+        // A cold restart after the grace period must still be rejected.
+        // Leave the other seven seats active so the room cannot settle.
+        drop(resumed);
+        let saved = std::fs::read(&file)?;
+        let disconnected = wait(&mut spectator, watched.step)?.step;
+        let end = wait(&mut spectator, disconnected + LIMITS.grace_steps + drain)?;
+        assert!(end.receipt.is_none());
+        let mut late = join("8")?;
+        let error = wait(&mut late, 0).err().ok_or("retired seat rejoined")?;
+        assert!(error.to_string().contains("Driver marked DNF"), "{error}");
+        assert!(std::fs::read(&file)? == saved);
+        drop((late, others, one));
         let finish = wait(&mut spectator, u32::MAX)?;
         assert_eq!(finish.receipt.unwrap().dnf.len(), count);
         server.join().unwrap()?;
