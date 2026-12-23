@@ -150,6 +150,8 @@ impl Bonus {
 pub struct Cast {
     pub id: u64,
     pub warned: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub headband_pending: bool,
     pub launched: bool,
     pub impact_anchor: Option<[f64; 16]>,
     pub contacts: u8,
@@ -1116,6 +1118,7 @@ impl ItemState {
                     hit: false,
                     flight,
                     warned: false,
+                    headband_pending: false,
                     // An area effect has one launch shared by all targets.
                     launched: shot != 0 && !double,
                     contacts: 0,
@@ -1219,6 +1222,7 @@ impl ItemState {
                         self.cars[j].emp_until = until;
                         for prev in &mut self.casts {
                             if prev.target == j && prev.name == "ufo" {
+                                prev.headband_pending = false;
                                 prev.end = now;
                                 prev.impact = now;
                                 prev.hit = true;
@@ -1369,10 +1373,13 @@ impl ItemState {
             self.contact(bank, field, c, actions);
         }
         if now >= c.end {
+            if c.headband_pending {
+                c.headband_pending = false;
+                self.phase(c, "headband", d.life("headband"));
+                return;
+            }
             let after = match c.phase {
-                "hit" | "small" | "escape" | "bonus" | "headband" if d.life("post") > 0 => {
-                    Some("post")
-                }
+                "hit" | "small" | "escape" | "bonus" if d.life("post") > 0 => Some("post"),
                 "hit" | "set" | "active" | "explode" if d.life("disappear") > 0 => {
                     Some("disappear")
                 }
@@ -1644,9 +1651,10 @@ impl ItemState {
         let (bonus_roll, gear) = impact_rolls(&mut self.rng);
         if item == Item::Ufo {
             let accessory = &bank.gear[j];
-            if gear < accessory.headband {
-                phase = "headband";
-            } else if bonus_roll < accessory.lucci_ufo {
+            // Headgear shortens both ordinary and bonus UFO drag. It does
+            // not prevent the initial hit or replace the character reward.
+            c.headband_pending = gear < accessory.headband;
+            if bonus_roll < accessory.lucci_ufo {
                 phase = "bonus";
                 self.awards += 1;
             }
@@ -1670,9 +1678,11 @@ impl ItemState {
         let target = &field[j];
         let b = bank.bonuses.get(&bank.karts[j]);
         let life = match phase {
+            // The first update strictly past 1700 ms enters HeadBandAffect.
+            "hit" | "bonus" if c.headband_pending => 1701,
             "small" => d.small_ms.unwrap_or(d.affect_ms),
             "escape" => d.affect_ms.min(600),
-            "sub" | "bonus" | "headband" => d.life(phase),
+            "sub" | "bonus" => d.life(phase),
             _ => d.affect_ms,
         };
         self.phase(c, phase, life);

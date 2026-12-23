@@ -25,6 +25,7 @@ impl ItemState {
             launched: true,
             hit: true,
             warned: false,
+            headband_pending: false,
             contacts: 0,
             flight: None,
             impact_anchor: None,

@@ -1076,6 +1076,7 @@ impl StoryItems {
                 self.game.casts.push(Cast {
                     id: now as u64,
                     warned: false,
+                    headband_pending: false,
                     launched: true,
                     impact_anchor: None,
                     owner_trigger_at: None,

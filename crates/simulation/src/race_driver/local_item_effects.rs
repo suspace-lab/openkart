@@ -437,6 +437,36 @@ mod tests {
         });
     }
 
+    fn check_staggered_ufo_drag(clear: bool) {
+        driver_test(|d| {
+            let drag = RuntimeField::LiveDragFactor.word();
+            for (until, ufo) in [(4000, false), (1701, true), (2101, true)] {
+                d.item_reaction(ItemReaction::Drag { until, ufo }).unwrap();
+            }
+            d.map_handlers(1700., false).unwrap();
+            assert_eq!(d.values(drag, 1).unwrap()[0], 192.);
+            if clear {
+                d.item_reaction(ItemReaction::ClearUfo).unwrap();
+            }
+            d.map_handlers(1701., false).unwrap();
+            assert_eq!(d.values(drag, 1).unwrap()[0], if clear { 12. } else { 48. });
+            d.map_handlers(2101., false).unwrap();
+            assert_eq!(d.values(drag, 1).unwrap()[0], 12.);
+            d.map_handlers(4000., false).unwrap();
+            assert_eq!(d.values(drag, 1).unwrap()[0], 3.);
+        });
+    }
+
+    #[test]
+    fn staggered_ufo_drag_expires_independently() {
+        check_staggered_ufo_drag(false);
+    }
+
+    #[test]
+    fn emp_clears_both_ufos_but_preserves_other_drag() {
+        check_staggered_ufo_drag(true);
+    }
+
     #[test]
     fn drag_and_shrink_have_independent_deadlines() {
         driver_test(|d| {
