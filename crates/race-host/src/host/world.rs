@@ -504,12 +504,89 @@ impl TextureUploader<'_, '_> {
     }
 }
 
-struct WorldGhost {
+/// Both mesh adapters follow the same sampled pose, route and finish clock.
+pub(crate) struct ReplayProgress {
     owner: u32,
     route_owner: u32,
     sampler: GhostSampler,
     recorded_finish_ms: Option<f64>,
     observed_finish_ms: Option<f64>,
+}
+
+impl ReplayProgress {
+    pub(crate) fn new(
+        g: &mut BevyRenderer,
+        session: u32,
+        surfaces: &[String],
+        words: &[f64],
+        playback: &GhostPlayback,
+    ) -> Result<Self, String> {
+        let mut sampler = GhostSampler::new(words, playback.time_offset_ms())?;
+        let initial = sampler.sample(0.)?;
+        let owner = g.ghost_owner_create(words).map_err(msg)?;
+        let route = (|| {
+            g.ghost_owner_sample(owner, sampler.effective_time_ms(0.))?;
+            let id = g.ghost_route_owner_create(session, surfaces)?;
+            let [x, y, z] = initial.position;
+            if let Err(e) = g.ghost_route_owner_seed(id, [x, z, -y], owner) {
+                g.ghost_route_owner_remove(id);
+                return Err(e);
+            }
+            Ok(id)
+        })();
+        let route_owner = route.map_err(|e| {
+            g.ghost_owner_remove(owner);
+            msg(e)
+        })?;
+        let recorded_finish_ms = (playback.drivers().len() == 1 && playback.best_time_ms() > 0)
+            .then_some(playback.best_time_ms() as f64);
+        Ok(Self {
+            owner,
+            route_owner,
+            sampler,
+            recorded_finish_ms,
+            observed_finish_ms: None,
+        })
+    }
+    pub(crate) fn reset(&mut self, g: &mut BevyRenderer) -> Result<(), String> {
+        self.observed_finish_ms = None;
+        self.sampler.reset()?;
+        g.ghost_owner_sample(self.owner, self.sampler.effective_time_ms(0.))
+            .map_err(msg)
+    }
+    pub(crate) fn sample(
+        &mut self,
+        renderer: &mut BevyRenderer,
+        elapsed_ms: f64,
+        total_laps: u32,
+        progress: &mut super::hud::ParticipantProgress,
+    ) -> Result<super::ghost::GhostSample, String> {
+        let sample = self.sampler.sample(elapsed_ms)?;
+        let ghost_time = self.sampler.effective_time_ms(elapsed_ms);
+        renderer
+            .ghost_owner_sample(self.owner, ghost_time)
+            .map_err(msg)?;
+        let route = renderer
+            .ghost_route_owner_sample(self.route_owner, ghost_time)
+            .map_err(msg)?;
+        if self.recorded_finish_ms.is_none() && route[1] > f64::from(total_laps) {
+            self.observed_finish_ms.get_or_insert(elapsed_ms);
+        }
+        let finish = self
+            .recorded_finish_ms
+            .filter(|&time| elapsed_ms >= time)
+            .or(self.observed_finish_ms);
+
+        progress.replay(route[4], finish);
+        Ok(sample)
+    }
+    pub(crate) fn dispose(self, g: &mut BevyRenderer) {
+        g.ghost_route_owner_remove(self.route_owner);
+        g.ghost_owner_remove(self.owner);
+    }
+}
+struct WorldGhost {
+    progress: ReplayProgress,
     name: String,
     tint: Option<u32>,
 }
@@ -517,7 +594,7 @@ struct WorldGhost {
 // Everyone starts on the same race clock. Each driver's elapsed time stops
 // at their own finish, so the latest accepted value follows the field until
 // the last finisher and stays fixed during results, pause and redraw.
-fn replay_elapsed_ms(local_ms: f64, peers: &[crate::RolloutFrame]) -> f64 {
+pub(crate) fn replay_elapsed_ms(local_ms: f64, peers: &[crate::RolloutFrame]) -> f64 {
     peers.iter().fold(local_ms, |ms, f| ms.max(f.elapsed_ms))
 }
 
@@ -1101,11 +1178,7 @@ impl WorldScene {
             .start_race_decorations(self.view, true)
             .map_err(msg)?;
         for ghost in &mut self.ghost {
-            ghost.observed_finish_ms = None;
-            ghost.sampler.reset()?;
-            renderer
-                .ghost_owner_sample(ghost.owner, ghost.sampler.effective_time_ms(0.))
-                .map_err(msg)?;
+            ghost.progress.reset(renderer)?;
         }
         Ok(())
     }
@@ -1806,45 +1879,18 @@ impl WorldScene {
                                 .map_err(msg)?
                         }
                     };
-                    let owner = uploader.renderer.ghost_owner_create(words).map_err(msg)?;
-                    bindings.extend([ghost_actor, owner, 2]);
+                    let progress = ReplayProgress::new(
+                        uploader.renderer,
+                        boot.session,
+                        &boot.section_surfaces,
+                        words,
+                        &playback,
+                    )?;
+                    bindings.extend([ghost_actor, progress.owner, 2]);
                     let name = super::ghost::player_name(player)
                         .unwrap_or_else(|| format!("Ghost {}", index + 1));
-                    let mut sampler = GhostSampler::new(words, playback.time_offset_ms())?;
-                    let initial = sampler.sample(0.)?;
-                    uploader
-                        .renderer
-                        .ghost_owner_sample(owner, sampler.effective_time_ms(0.))
-                        .map_err(msg)?;
-                    let route_owner = uploader
-                        .renderer
-                        .ghost_route_owner_create(boot.session, &boot.section_surfaces)
-                        .map_err(msg)?;
-                    if let Err(error) = uploader.renderer.ghost_route_owner_seed(
-                        route_owner,
-                        [
-                            initial.position[0],
-                            initial.position[2],
-                            -initial.position[1],
-                        ],
-                        owner,
-                    ) {
-                        uploader.renderer.ghost_route_owner_remove(route_owner);
-                        uploader.renderer.ghost_owner_remove(owner);
-                        return Err(msg(error));
-                    }
-                    let recorded_finish_ms =
-                        if playback.drivers().len() == 1 && playback.best_time_ms() > 0 {
-                            Some(playback.best_time_ms() as f64)
-                        } else {
-                            None
-                        };
                     world_ghost.push(WorldGhost {
-                        owner,
-                        route_owner,
-                        sampler,
-                        recorded_finish_ms,
-                        observed_finish_ms: None,
+                        progress,
                         name,
                         tint,
                     });
@@ -2030,7 +2076,7 @@ impl WorldScene {
         hud.set_ghost_markers(
             world_ghost
                 .iter()
-                .map(|ghost| (ghost.owner, ghost.tint))
+                .map(|ghost| (ghost.progress.owner, ghost.tint))
                 .collect(),
         );
         if hud.has_classic_rider() {
@@ -2160,46 +2206,6 @@ impl WorldScene {
         Ok(())
     }
 
-    fn append_display_filter_overlay(
-        &mut self,
-        renderer: &mut BevyRenderer,
-        commands: &mut Vec<u32>,
-        bytes: &mut Vec<u8>,
-    ) -> Result<(), RuntimeError> {
-        use openkart_race_hud::display_filter::DisplayFilter;
-        if !matches!(
-            self.video.display_filter,
-            DisplayFilter::Crt | DisplayFilter::CrtHeavy
-        ) {
-            return Ok(());
-        }
-        let [width, height] = self.size;
-        let image = if let Some(image) = self.crt_overlay {
-            image
-        } else {
-            let pixels =
-                crt_overlay_pixels(self.video.display_filter, width as usize, height as usize);
-            let image =
-                renderer.port_image(width, height, &[1001, 1001, 1003, 1003], &pixels, false)?;
-            self.crt_overlay = Some(image);
-            image
-        };
-        let quad = openkart_native_ui::quads::encode(
-            [0., 0., f64::from(width), f64::from(height)],
-            [1., 0., 0., 1., 0., 0.],
-            [0., 0., 1., 1.],
-            [1., 1., 1., 1.],
-            [0., 0., f64::from(width), f64::from(height)],
-        )
-        .ok_or_else(|| RuntimeError::from("Invalid CRT overlay geometry"))?;
-        let mut row = [0; 40];
-        row[..5].copy_from_slice(&[12, self.target, image, 1, bytes.len() as u32]);
-        row[9] = 1; // Multiply the already composited scene and HUD by the CRT mask.
-        commands.extend_from_slice(&row);
-        bytes.extend_from_slice(&quad);
-        Ok(())
-    }
-
     pub(crate) fn draw(
         &mut self,
         renderer: &mut BevyRenderer,
@@ -2227,6 +2233,20 @@ impl WorldScene {
         result
     }
 
+    pub(crate) fn frame_capabilities(&self) -> FrameCapabilities {
+        let packed = self.split.is_none() && self.hud.frame_white_image().is_some();
+        FrameCapabilities {
+            boost_blur: self.has_blur && self.split.is_none(),
+            race_hud: packed,
+            action_windows: packed,
+            packed_pause_menu: self.split.is_none() && self.hud.has_pause_menu(),
+            warp_bars: packed,
+            finish_bars: packed,
+            native_ui: self.split.is_some() || packed,
+            ..Default::default()
+        }
+    }
+
     fn draw_frame(
         &mut self,
         renderer: &mut BevyRenderer,
@@ -2242,6 +2262,7 @@ impl WorldScene {
             .frame_white_image()
             .filter(|_| self.split.is_none());
         let surface = frame::RaceSurface {
+            crt: frame::crt(renderer, self.video, self.size, &mut self.crt_overlay)?,
             session: self.session,
             race: self.race,
             view: self.view,
@@ -2257,16 +2278,7 @@ impl WorldScene {
         let frame = surface.plan(
             renderer,
             obs,
-            FrameCapabilities {
-                boost_blur: self.has_blur && self.split.is_none(),
-                race_hud: white_image.is_some(),
-                action_windows: white_image.is_some(),
-                packed_pause_menu: self.split.is_none() && self.hud.has_pause_menu(),
-                warp_bars: white_image.is_some(),
-                finish_bars: white_image.is_some(),
-                native_ui: self.split.is_some() || white_image.is_some(),
-                ..Default::default()
-            },
+            self.frame_capabilities(),
             (new_record, best_ms),
         )?;
         for pet in self.pet.iter_mut().chain(&mut self.peer_pets) {
@@ -2324,22 +2336,9 @@ impl WorldScene {
         let peers = drivers.get(1..).unwrap_or_default();
         let elapsed_ms = replay_elapsed_ms(obs.elapsed_ms, peers);
         for ghost in &mut self.ghost {
-            ghost.sampler.sample(elapsed_ms)?;
-            let ghost_time = ghost.sampler.effective_time_ms(elapsed_ms);
-            renderer
-                .ghost_owner_sample(ghost.owner, ghost_time)
-                .map_err(msg)?;
-            let route = renderer
-                .ghost_route_owner_sample(ghost.route_owner, ghost_time)
-                .map_err(msg)?;
-            if ghost.recorded_finish_ms.is_none() && route[1] > f64::from(total_laps) {
-                ghost.observed_finish_ms.get_or_insert(elapsed_ms);
-            }
-            let finish = ghost
-                .recorded_finish_ms
-                .filter(|&time| elapsed_ms >= time)
-                .or(ghost.observed_finish_ms);
-            progress.replay(route[4], finish);
+            ghost
+                .progress
+                .sample(renderer, elapsed_ms, total_laps, &mut progress)?;
         }
         // Item rivals and peer frames both retain grid order without the focus.
         for (index, frame) in peers.iter().enumerate() {
@@ -2447,9 +2446,7 @@ impl WorldScene {
                             sprite.append(self.target, commands, bytes);
                         }
                     }
-                    FramePass::Present => {
-                        self.append_display_filter_overlay(renderer, commands, bytes)?
-                    }
+                    FramePass::Present => {}
                     _ => return Err("Normal-race pass has no desktop encoder".into()),
                 }
                 Ok(())
@@ -2550,8 +2547,7 @@ impl WorldScene {
             hud.dispose(renderer);
         }
         for ghost in self.ghost.drain(..) {
-            renderer.ghost_route_owner_remove(ghost.route_owner);
-            renderer.ghost_owner_remove(ghost.owner);
+            ghost.progress.dispose(renderer);
         }
         let white_image = self.hud.frame_white_image();
         let tree = self.hud.tree_id();

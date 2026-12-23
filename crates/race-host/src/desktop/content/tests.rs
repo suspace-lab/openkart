@@ -94,7 +94,22 @@ fn content_same_snapshot_required() {
     let (_tmp, path) = fixture();
     let a = Collection::open(&path).unwrap();
     let b = Collection::open(&path).unwrap();
-    let race = Race::prepare_content(&a, None, None, None, None).unwrap();
+    let mut race = Race::prepare_content(&a, None, None, None, None).unwrap();
+    assert!(race.set_rider_color_id(1).is_err());
+    assert!(race
+        .set_rider_paint(crate::ActorPaint {
+            primary: 0,
+            highlight: 0,
+            rank: 0
+        })
+        .is_err());
+    assert_eq!(
+        race.competition
+            .record_metadata()
+            .unwrap()
+            .character_color_id,
+        None
+    );
     assert!(race
         .with_content_scene(&b)
         .err()
@@ -271,7 +286,7 @@ fn content_gpu_trace_and_teardown() -> Result<(), String> {
         assert!(s.engine.port_images_released(&retired).unwrap());
         assert_eq!(s.driver_frames()?, frames);
     }
-    world.project_drivers(&mut s.engine, &frames, 1, None)?;
+    world.project_drivers(&mut s.engine, &frames, 1, 0, None)?;
     snapshot(world, s, "projected");
     // The second grid slot is now first on camera. A DNF has no personal
     // clock, even if the field elapsed time changes. Compare actual pixels.
@@ -281,13 +296,14 @@ fn content_gpu_trace_and_teardown() -> Result<(), String> {
         frames[0].elapsed_ms = elapsed;
         frames[0].finish_ms = finish;
         let ranks = [Some(1), rank];
-        world.project_drivers(&mut s.engine, &frames, step, Some((&ranks, 1)))?;
+        world.project_drivers(&mut s.engine, &frames, step, 1, Some(&ranks))?;
         s.last.project(&frames[0], step, true);
         snapshot(world, s, name);
         let Scene::Content(scene) = world else {
             unreachable!()
         };
         assert_eq!(scene.standing, hud::Standing::Projected(rank));
+        assert_eq!(scene.hud.ranks, ranks.map(|v| v.map(u32::from)));
         Ok(s.engine.read_presented_rgba(scene.target).unwrap().1)
     };
     let dnf = result(2, 45678., None, None, "dnf")?;
@@ -557,14 +573,24 @@ mod local;
 
 // Record one lap and render the stored path beside a fresh driver.
 fn replay_view(gpu: Gpu) -> Result<Gpu, String> {
-    let (tmp, path) = fixture();
+    let (tmp, path) = crate::world_session::content::fixture_with(
+        r#"
+second=root/"characters/guest"
+shutil.copytree(root/"characters/pilot",second)
+for path,key,value in [(root/"meta/package.json","characters",["pilot","guest"]),(second/"character.json","id","guest")]:
+    doc=json.loads(path.read_text())
+    doc[key]=value
+    path.write_text(json.dumps(doc))
+glb(second/"model.glb",[("body",box(0.45,0.5,0.4),[0.9,0.1,0.1])])
+"#,
+    );
     let source = Collection::open(&path).unwrap();
-    let load = || {
+    let load = |character| {
         Race::prepare_static(
             &source,
             None,
             None,
-            None,
+            Some(character),
             None,
             crate::RaceOptions {
                 ghost: crate::GhostMode::Best,
@@ -573,12 +599,17 @@ fn replay_view(gpu: Gpu) -> Result<Gpu, String> {
             crate::Records::ReadWrite(Some(tmp.path().join("isolated"))),
         )
     };
-    let mut race = load()?;
+    let mut race = load("pilot")?;
     let mut recorder = race.desktop_recorder(false).unwrap();
     let mut native = race.start_headless(0)?;
     crate::tests::drive_lap(&mut native, Some(&mut recorder))?;
     assert!(recorder.finish_and_save(&mut native)?.unwrap().ghost_saved);
-    let race = load()?.with_content_scene(&source)?;
+    let race = load("guest")?.with_content_scene(&source)?;
+    let selected = race.content().unwrap();
+    let (id, recorded) = selected.ghost_character.as_ref().unwrap();
+    assert_eq!(id, "example.ring/pilot");
+    assert_ne!(&selected.scene.as_ref().unwrap().character, recorded);
+    let file = race.competition.path()?;
     assert_eq!(race.start_slot(), 1);
     let [w, h] = gpu.surface_size();
     let mut app = Desktop::new(Some(race), DesktopOptions::new(w, h), None, None)?;
@@ -595,8 +626,24 @@ fn replay_view(gpu: Gpu) -> Result<Gpu, String> {
     scene
         .draw(&mut s.engine, &s.last, 0., 1, (false, None))
         .unwrap();
+    let previous = scene.hud.room_peers.clone();
+    for tick in 301..=450 {
+        s.advance(f64::from(tick * TICK_MS), &[])?;
+    }
+    scene
+        .draw(&mut s.engine, &s.last, 0., 1, (false, None))
+        .unwrap();
+    assert_ne!(previous, scene.hud.room_peers);
+    assert_eq!(scene.hud.ranks.len(), 2);
+    assert!(scene.hud.replay);
     assert_eq!(scene.hud.room_peers.len(), 1);
     assert_ne!(scene.hud.room_peers[0], s.last.position);
+    if let Some(dir) = std::env::var_os("OPENKART_C2_CAPTURE_DIR") {
+        s.engine
+            .save_presented_png(scene.target, &PathBuf::from(dir).join("ghost.png"))
+            .unwrap();
+    }
+    crate::viewer::tests::recorded_frames(&mut s.engine, s.session, &path, &file)?;
     app.release_candidate();
     Ok(app.entry_renderer.take().unwrap())
 }
@@ -750,6 +797,15 @@ fn room_views(mut gpu: Gpu) -> Result<Gpu, String> {
             let rank = update.receipt.as_ref().and_then(|ranks| ranks[focus]);
             assert_eq!(scene.standing, hud::Standing::Projected(rank));
             assert_eq!(scene.hud.room_peers, [update.frames[1 - focus].position]);
+            assert_eq!(scene.hud.focus_slot, focus);
+            assert_eq!(
+                scene.hud.ranks,
+                if stage == "live" {
+                    [Some(2), Some(1)]
+                } else {
+                    [Some(1), Some(2)]
+                }
+            );
             snapshot(world, session, &format!("room-{name}-{stage}"));
         }
         app.release_candidate();

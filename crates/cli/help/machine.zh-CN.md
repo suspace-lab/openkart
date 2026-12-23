@@ -10,7 +10,7 @@ api profile read / create / patch 要求 --profile FILE。补丁用 set 赋值�
 
 本地目录与改装
 
-api catalog 和 api tune compile 需要 --client DIR 以及明确的 --region，不接受 auto。
+api catalog 和 api tune compile 需要 --client DIR 或 --content DIR 及明确的 --region。调校要求装备表。
 pack 一次读取能力和数量。list 默认 20 项，最多 100 项。export 必须指定 --kind，可重复，按 nextCursor 续读。
 equipment 需指定单个 --category。tuning 用 --kart-id、--kart-item-id 和 --section 读取分节。
 compile 用 --input FILE 或 --input - 接收具体选择，只输出补丁。
@@ -25,6 +25,6 @@ simulate 和 capture 接收完整计划，重新验证后执行，不访问个�
 api share encode 从计划生成分享码，decode 返回待本地验证的比赛规格。旧码仍可解码。
 api replay inspect 和 sample 离线读取 KSV。车手从 0 编号，采样时间单位为毫秒。
 
-api render preview 通过 --client DIR --region REGION --kind kart|character|track --id ID
+api render preview 通过 (--client DIR | --content DIR) --region REGION --kind kart|character|track --id ID
 --size WxH --output ABS.png 生成一张透明 PNG。仅车辆接受 --kart-item-id ROW。
 赛道根据场景绘制俯视图。缺少可用场景时返回 unsupported。输出不覆盖已有文件。

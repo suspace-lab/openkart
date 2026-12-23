@@ -4,6 +4,12 @@
 
 ## Single PNG
 
+For PNGs, showroom and both replay commands, bind exactly one directory with
+`--client DIR` or `--content DIR`. Use qualified IDs for content assets. Content
+replay requires a single recorded driver and matching competition metadata,
+including the track, kart, physics and rules. Chase loads the recorded character.
+Rigid meshes use their authored seat and have no animated effects or paint rows.
+
 ```sh
 openkart api render preview --client "$PACK" --region "$REGION" --kind kart \
   --id "$KART" --size 640x480 --output "$NEW_PNG"
@@ -56,8 +62,8 @@ Keep the hosted options through `--preview-v1`. Replace driving, config and
 race flags with one of the following. Both viewers use episode zero, emit
 `displayReady`, reject driving input and keep personal records closed.
 
-- `--showroom --client DIR --region REGION --kart ID --character ID [--rider-color ROW]`
-- `--replay FILE --client DIR [--region REGION] [--at-ms N] [--rate R] [--view chase|overview]`
+- `--showroom (--client DIR | --content DIR) --region REGION --kart ID --character ID [--rider-color ROW]`
+- `--replay FILE (--client DIR | --content DIR) [--region REGION] [--at-ms N] [--rate R] [--view chase|overview]`
 
 Send viewer operations in the [control envelope](session.md#desktop-control-and-input).
 Omit `args` for heartbeat, exit, leave, pause and resume.

@@ -1779,11 +1779,7 @@ fn configure_race_kart(
         }
         _ => (parameters::RaceStockSource::Stock, None),
     };
-    let equipment_mode = if mode == RaceMode::InfiniteBoost {
-        parameters::EquipmentRaceMode::InfiniteBoost
-    } else {
-        parameters::EquipmentRaceMode::TimeAttack
-    };
+    let equipment_mode = mode.equipment_mode();
     let stock_catalog = if matches!(source, parameters::RaceStockSource::P3563XunBody)
         && equipment.is_none()
         && (stock_exceed == Some(5.)

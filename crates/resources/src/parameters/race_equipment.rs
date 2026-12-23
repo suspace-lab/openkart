@@ -403,6 +403,14 @@ pub enum EquipmentRaceMode {
     TimeAttack,
     InfiniteBoost,
 }
+impl EquipmentRaceMode {
+    pub fn drift_max_gauge_override(self) -> Option<f64> {
+        match self {
+            Self::InfiniteBoost => Some(1.),
+            Self::TimeAttack => None,
+        }
+    }
+}
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -547,8 +555,8 @@ pub fn prepare_speed_equipment_for_kart(
     if let Some(build) = equipment {
         spec = compose_race_equipment(&spec, body_attributes, build)?;
     }
-    if matches!(mode, EquipmentRaceMode::InfiniteBoost) {
-        spec["driftMaxGauge"] = 1.0.into();
+    if let Some(value) = mode.drift_max_gauge_override() {
+        spec["driftMaxGauge"] = value.into();
     }
     Ok(spec)
 }

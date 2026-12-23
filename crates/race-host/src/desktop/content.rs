@@ -28,6 +28,12 @@ pub(super) enum Scene {
 }
 
 impl Scene {
+    pub(super) fn frame_capabilities(&self) -> FrameCapabilities {
+        match self {
+            Self::Legacy(s) => s.frame_capabilities(),
+            Self::Content(s) => s.frame_capabilities(),
+        }
+    }
     pub(super) fn legacy(&mut self) -> Result<&mut WorldScene, String> {
         match self {
             Self::Legacy(s) => Ok(s),
@@ -40,7 +46,7 @@ impl Scene {
             Self::Content(s) => {
                 s.standing = Default::default();
                 for (_, ghost) in &mut s.ghosts {
-                    ghost.reset()?;
+                    ghost.reset(g)?;
                 }
                 if let Some(split) = &mut s.split {
                     split.reset();
@@ -63,6 +69,9 @@ impl Scene {
                     g.resize(size[0], size[1])?;
                     let next = target(g, size)?;
                     let _ = g.port_remove(2, s.target);
+                    if let Some(mask) = s.crt_overlay.take() {
+                        let _ = g.port_remove(2, mask);
+                    }
                     s.target = next;
                     s.size = size;
                 }
@@ -75,22 +84,22 @@ impl Scene {
         g: &mut Gpu,
         frames: &[crate::RolloutFrame],
         step: u32,
-        receipt: Option<(&[Option<u8>], usize)>,
+        focus: usize,
+        receipt: Option<&[Option<u8>]>,
     ) -> Result<(), String> {
         match self {
-            Self::Legacy(s) => s.project_drivers(g, frames, step, receipt.map(|(r, _)| r)),
+            Self::Legacy(s) => s.project_drivers(g, frames, step, receipt),
             Self::Content(s) => {
                 if frames.len() != s.drivers.len() {
                     return Err("Wrong content driver count".into());
                 }
-                // Only the frames follow the camera. Receipts stay in grid order.
-                let rank = match receipt {
-                    Some((ranks, focus)) if ranks.len() == frames.len() && focus < ranks.len() => {
-                        ranks[focus]
-                    }
-                    Some(_) => return Err("Mismatched receipt".into()),
-                    None => None,
-                };
+                if focus >= frames.len() || receipt.is_some_and(|r| r.len() != frames.len()) {
+                    return Err("Mismatched projected grid".into());
+                }
+                let rank = receipt.and_then(|r| r[focus]);
+                s.hud.focus_slot = focus;
+                s.hud.ranks =
+                    crate::host::hud::ParticipantProgress::grid_ranks(frames, focus, receipt);
                 g.map_race_projection(s.view, frames, step)
                     .map_err(|e| e.to_string())?;
                 s.hud.room_peers.clear();
@@ -187,6 +196,7 @@ impl Scene {
 impl Desktop {
     // One Bevy App owns a single numerical world. A resource reload can
     // stage a second view there without restarting or advancing that world.
+    #[cfg(test)]
     pub(super) fn refresh_content_scene(&mut self) -> Result<(), String> {
         let race = self.race.as_ref().ok_or("Missing race")?;
         let c = race.content().ok_or("Missing static selection")?;
@@ -209,6 +219,7 @@ impl Desktop {
         self.install_content_scene(scene);
         Ok(())
     }
+    #[cfg(test)]
     fn install_content_scene(&mut self, mut scene: StaticScene) {
         let session = self.session.as_mut().expect("mounted numerical world");
         if let Some(old) = self.audio.take() {
@@ -281,18 +292,19 @@ pub(super) struct StaticScene {
     drivers: Vec<[u32; 2]>,
     flags: u32,
     video: VideoSettings,
+    crt_overlay: Option<u32>,
     hud: Hud,
     audio: Option<audio::Output>,
     standing: hud::Standing,
     split: Option<SplitScreen>,
-    ghosts: Vec<([u32; 2], crate::host::ghost::GhostSampler)>,
+    ghosts: Vec<([u32; 2], crate::host::world::ReplayProgress)>,
     seat: [[f64; 4]; 4],
 }
 
 fn target(g: &mut Gpu, [w, h]: [u32; 2]) -> ResultGpu<u32> {
     g.port_image(w, h, &[1001, 1001, 1006, 1006], &[], true)
 }
-fn upload(
+pub(crate) fn upload(
     g: &mut Gpu,
     view: u32,
     model: &ModelData,
@@ -333,6 +345,12 @@ fn upload(
 }
 
 impl StaticScene {
+    fn frame_capabilities(&self) -> FrameCapabilities {
+        FrameCapabilities {
+            native_ui: true,
+            ..Default::default()
+        }
+    }
     fn load(
         session: &mut NativeSession<Gpu>,
         c: &crate::content::StaticRace,
@@ -353,6 +371,7 @@ impl StaticScene {
         let view = g.create_view()?;
         let mut output = None;
         let mut split = None;
+        let mut ghosts = Vec::new();
         let result = (|| {
             allocated()?;
             g.map_create(view, session.session, false)?;
@@ -387,18 +406,38 @@ impl StaticScene {
                 allocated()?;
                 drivers.push([k, r]);
             }
-            let mut ghosts = Vec::new();
+
             if let Some(playback) = playback {
+                let metadata = playback
+                    .recorded_metadata()
+                    .ok_or("Missing recorded driver")?;
+                let other;
+                let rider = if metadata.character == data.ids[2] {
+                    &rider
+                } else {
+                    let (_, model) = c
+                        .ghost_character
+                        .as_ref()
+                        .filter(|(id, _)| *id == metadata.character)
+                        .ok_or("Missing recorded character")?;
+                    other = upload(g, view, model, &mut allocated)?;
+                    &other
+                };
                 for (words, _) in playback.drivers() {
-                    let sampler =
-                        crate::host::ghost::GhostSampler::new(words, playback.time_offset_ms())
-                            .map_err(|_| "Invalid replay trajectory")?;
+                    let surfaces = vec![String::new(); c.inputs.course.sections.len()];
                     ghosts.push((
                         [
                             g.content_instance(view, &kart)?,
-                            g.content_instance(view, &rider)?,
+                            g.content_instance(view, rider)?,
                         ],
-                        sampler,
+                        crate::host::world::ReplayProgress::new(
+                            g,
+                            session.session,
+                            &surfaces,
+                            words,
+                            playback,
+                        )
+                        .map_err(|_| "Invalid replay trajectory")?,
                     ));
                 }
             }
@@ -412,10 +451,10 @@ impl StaticScene {
                 split = Some(SplitScreen::new(g, session.session, size, &mut allocated)?);
             }
             let audio = audio::Output::open(data, &mut allocated)?;
-            Ok((id, drivers, audio, ghosts))
+            Ok((id, drivers, audio))
         })();
         match result {
-            Ok((target, drivers, audio, ghosts)) => Ok(Self {
+            Ok((target, drivers, audio)) => Ok(Self {
                 ghosts,
                 seat: data.rider_local(),
                 session: session.session,
@@ -426,6 +465,7 @@ impl StaticScene {
                 drivers,
                 flags: 0,
                 video: VideoSettings::default(),
+                crt_overlay: None,
                 hud,
                 audio,
                 standing: if projected {
@@ -439,6 +479,9 @@ impl StaticScene {
                 if let Some(split) = split {
                     split.dispose(g);
                 }
+                for (_, ghost) in ghosts {
+                    ghost.dispose(g);
+                }
                 hud.dispose(g);
                 if let Some(id) = output {
                     let _ = g.port_remove(2, id);
@@ -450,8 +493,14 @@ impl StaticScene {
     }
     fn dispose(&mut self, g: &mut Gpu) {
         self.audio.take();
+        for (_, ghost) in self.ghosts.drain(..) {
+            ghost.dispose(g);
+        }
         if let Some(split) = self.split.take() {
             split.dispose(g);
+        }
+        if let Some(mask) = self.crt_overlay.take() {
+            let _ = g.port_remove(2, mask);
         }
         self.hud.dispose(g);
         let _ = g.port_remove(2, self.target);
@@ -466,6 +515,7 @@ impl StaticScene {
         record: (bool, Option<u32>),
     ) -> ResultGpu<Option<FinishFrame>> {
         let surface = crate::host::world::frame::RaceSurface {
+            crt: crate::host::world::frame::crt(g, self.video, self.size, &mut self.crt_overlay)?,
             session: self.session,
             race: self.race,
             view: self.view,
@@ -475,15 +525,7 @@ impl StaticScene {
             clear_color: [0., 0., 0., 1.],
             flags: self.flags,
         };
-        let frame = surface.plan(
-            g,
-            obs,
-            FrameCapabilities {
-                native_ui: true,
-                ..Default::default()
-            },
-            record,
-        )?;
+        let frame = surface.plan(g, obs, self.frame_capabilities(), record)?;
         // Read committed poses only. Projected fields already supply a focused
         // observation and must never display this renderer's local simulation.
         let local =
@@ -495,12 +537,11 @@ impl StaticScene {
         let time = frame.world_time_ms(remainder);
         if !self.ghosts.is_empty() {
             self.hud.room_peers.clear();
-            let elapsed = local
-                .iter()
-                .fold(obs.elapsed_ms, |t, f| t.max(f.elapsed_ms));
+            let mut progress = crate::host::hud::ParticipantProgress::new(0, self.ghosts.len());
+            let elapsed = crate::host::world::replay_elapsed_ms(obs.elapsed_ms, &local);
             for (roots, sampler) in &mut self.ghosts {
                 let sample = sampler
-                    .sample(elapsed)
+                    .sample(g, elapsed, laps, &mut progress)
                     .map_err(|_| "Failed to sample replay")?;
                 let pose =
                     openkart_rules::ghost_pose::plain_ghost_matrix(sample.position, sample.basis);
@@ -509,6 +550,8 @@ impl StaticScene {
                     self.hud.room_peers.push([pose[12], pose[13], pose[14]]);
                 }
             }
+            self.hud.ranks = progress.replay_ranks(obs, frame.hud);
+            self.hud.replay = true;
         }
         if let (Some(split), [_, peer]) = (&mut self.split, local.as_slice()) {
             split.draw_pair(

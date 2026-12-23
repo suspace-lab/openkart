@@ -461,16 +461,10 @@ fn schema(name: Option<&str>) -> Result<Value, Failure> {
                 field["maximum"] = json!(8.);
             }
             "showroom" => {
-                field["requires"] = json!([
-                    "--client",
-                    "--kart",
-                    "--character",
-                    "--preview-v1",
-                    "--control-v1"
-                ])
+                field["requiresOneOf"] = json!(["--client", "--content"]);
+                field["requires"] = json!(["--kart", "--character", "--preview-v1", "--control-v1"])
             }
-            "replay" => field["requires"] = json!(["--client"]),
-            "plan" => field["requires"] = json!(["--client"]),
+            "replay" | "plan" => field["requiresOneOf"] = json!(["--client", "--content"]),
             _ => {}
         }
         if path.starts_with("api.catalog.") {
@@ -506,6 +500,18 @@ fn schema(name: Option<&str>) -> Result<Value, Failure> {
     }
     let mut result = json!({"schema":"openkart.cli-command/1","command":path.split('.').collect::<Vec<_>>(),
         "protocol":entry["protocol"],"flags":args});
+    if matches!(
+        path,
+        "api.race.plan"
+            | "api.race.simulate"
+            | "api.race.capture"
+            | "api.tune.compile"
+            | "api.render.preview"
+            | "replay.play"
+    ) || path.starts_with("api.catalog.")
+    {
+        result["exactlyOne"] = json!(["--client", "--content"]);
+    }
     if machine {
         result["interactive"] = json!(false);
         result["needsPack"] = json!(false);
@@ -738,6 +744,7 @@ pub fn run_cli() -> ExitCode {
                 | "--non-interactive"
                 | "--region"
                 | "--client"
+                | "--content"
                 | "--kart"
                 | "--kart-item-id"
         ) && !seen.insert(name)

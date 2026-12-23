@@ -284,7 +284,7 @@ fn check_pets(
                 assert_eq!(counts, if focus == 0 { [3, 2] } else { [2, 3] });
             }
             let g = &mut session.engine;
-            scene.project_drivers(g, &update.frames, step, None)?;
+            scene.project_drivers(g, &update.frames, step, focus, None)?;
             session.last.project(&update.frames[0], step, false);
             let items = feed.items.as_mut().unwrap();
             scene

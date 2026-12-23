@@ -111,6 +111,11 @@ pub struct RacePack {
 }
 
 impl RacePack {
+    /// Verify the versioned opening-item mapping before running pack-specific scenarios.
+    pub fn require_opening_catalog(directory: &Path) -> Result<(), String> {
+        assets::Client::open_race(directory.to_owned(), Region::Cn)?.opening_catalog()
+    }
+
     pub fn with_records(mut self, records: Records) -> Self {
         self.records = records;
         self
@@ -631,14 +636,23 @@ impl Race {
         }
     }
 
-    pub fn set_rider_paint(&mut self, paint: ActorPaint) {
-        if let Some(visuals) = self.legacy_mut().ok().and_then(|l| l.visuals.as_mut()) {
-            visuals.character_paint = Some(paint);
-        }
+    pub fn set_rider_paint(&mut self, paint: ActorPaint) -> Result<(), String> {
+        let visuals = self
+            .legacy_mut()
+            .ok()
+            .and_then(|l| l.visuals.as_mut())
+            .ok_or("Missing rider paint palette and material")?;
+        visuals.character_paint = Some(paint);
+        Ok(())
     }
 
-    pub fn set_rider_color_id(&mut self, color_id: u32) {
+    pub fn set_rider_color_id(&mut self, color_id: u32) -> Result<(), String> {
+        self.legacy()
+            .ok()
+            .and_then(|l| l.visuals.as_ref())
+            .ok_or("Missing rider paint palette and material")?;
         self.competition.set_character_color_id(color_id);
+        Ok(())
     }
     pub fn load(
         directory: &Path,
@@ -1964,6 +1978,17 @@ mod tests {
             .track()
             .starts_with("ok_"));
         assert_eq!(replay.start_slot(), 1);
+        #[cfg(feature = "desktop")]
+        let file = replay.competition.path()?;
+        #[cfg(feature = "desktop")]
+        {
+            let source = openkart_content::Collection::open(&path).map_err(|e| e.to_string())?;
+            let playback = host::ghost::GhostPlayback::from_file(&file)?;
+            assert_eq!(
+                content::replay_inputs(&source, &file, &playback)?.ids,
+                replay.ids
+            );
+        }
         replay.into_headless_session()?;
         let physics = path.join("karts/box/physics.json");
         let data = std::fs::read_to_string(&physics)
@@ -1972,6 +1997,12 @@ mod tests {
         std::fs::write(physics, data).unwrap();
         let changed = load()?;
         assert!(changed.current_best_ms.is_none() && changed.ghost_playback.is_none());
+        #[cfg(feature = "desktop")]
+        {
+            let source = openkart_content::Collection::open(&path).map_err(|e| e.to_string())?;
+            let playback = host::ghost::GhostPlayback::from_file(&file)?;
+            assert!(content::replay_inputs(&source, &file, &playback).is_err());
+        }
         Ok(())
     }
 

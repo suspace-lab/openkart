@@ -53,7 +53,11 @@ fn eligible(c: &mut Client<'_>, model: &str) -> Result<bool, String> {
 }
 
 pub(super) fn load(c: &mut Client<'_>, id: u16) -> Result<Vec<Item>, String> {
-    if pool(id).is_empty() || !c.is_p3563() || c.region() != "cn" {
+    if pool(id).is_empty() {
+        return Ok(Vec::new());
+    }
+    if let Err(reason) = c.opening_catalog() {
+        eprintln!("{reason} for kart {id}");
         return Ok(Vec::new());
     }
     // A shop label alone does not enable the feature on the stock kart.
@@ -133,6 +137,12 @@ mod tests {
     fn opening_catalog_matches_stock_karts() -> Result<(), String> {
         let dir = std::path::PathBuf::from(std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap());
         let mut c = Client::open_with_region(&dir, Region::Cn)?;
+        c.opening_catalog()?;
+        if let Some(other) = std::env::var_os("OPENKART_TEST_OTHER_DATA") {
+            let mut other = Client::open_with_region(std::path::Path::new(&other), Region::Cn)?;
+            assert!(other.opening_catalog().is_err());
+            assert!(load(&mut other, 1555)?.is_empty());
+        }
         use Item::*;
         let bytes = c.find("zeta_/cn/shop/data/item.kml")?.unwrap();
         let shop = openkart_resources::text_shop_xml(&bytes)?;

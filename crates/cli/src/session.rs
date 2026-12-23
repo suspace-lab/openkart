@@ -55,10 +55,10 @@ pub(crate) fn size(value: &str) -> Result<[u32; 2], String> {
 #[derive(Debug, clap::Args)]
 pub struct Channels {
     /// Read-only playback of one local KSV.
-    #[arg(long,requires="client",conflicts_with_all=["showroom","input_v1","headless","record","records","ghost","events_extra"])]
+    #[arg(long,conflicts_with_all=["showroom","input_v1","headless","record","records","ghost","events_extra"])]
     pub replay: Option<std::path::PathBuf>,
     /// Hosted rotating garage with an exact kart and character.
-    #[arg(long,requires_all=["client","kart","character","control_v1","preview_v1"],conflicts_with_all=["input_v1","headless","record","records","ghost","events_extra"])]
+    #[arg(long,requires_all=["kart","character","control_v1","preview_v1"],conflicts_with_all=["input_v1","headless","record","records","ghost","events_extra"])]
     pub showroom: bool,
     #[arg(long, requires = "replay")]
     pub at_ms: Option<u32>,

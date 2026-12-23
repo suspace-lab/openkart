@@ -38,7 +38,7 @@ use winit::{
 };
 
 mod channels;
-mod content;
+pub(crate) mod content;
 pub(crate) mod hud;
 use content::Scene;
 mod sound;
@@ -754,11 +754,6 @@ impl Desktop {
 
     fn open_candidate(&mut self, attempt: u32) {
         let window = self.window.clone();
-        if matches!(self.world, Some(Scene::Content(_))) && self.session.is_some() {
-            let result = self.refresh_content_scene();
-            self.candidate_result(attempt, result);
-            return;
-        }
         if self.entry_renderer.is_none() {
             self.set_loading_status(crate::loading_text::get("preparing_graphics"));
         }
@@ -972,6 +967,11 @@ impl Desktop {
             None => self.stage_rigid(g)?,
         };
         let race = self.race.as_ref().expect("loaded race");
+        if self.video.boost_blur && !mounted.world.frame_capabilities().boost_blur {
+            eprintln!(
+                "Boost blur unavailable: requires a single camera and authored vehicle blur layers"
+            );
+        }
         let recorder = race.desktop_recorder(self.screenshot.is_some());
         mounted.session.local_drivers = race
             .local_drivers
@@ -1682,10 +1682,8 @@ impl Desktop {
                         &mut session.engine,
                         &update.frames,
                         update.step,
-                        update
-                            .receipt
-                            .as_deref()
-                            .map(|r| (r, feed.slot.unwrap_or(0))),
+                        feed.slot.unwrap_or(0),
+                        update.receipt.as_deref(),
                     )?;
                     session
                         .last

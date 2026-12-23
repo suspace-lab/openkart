@@ -622,6 +622,31 @@ pub fn set_actor_inputs(
 ) -> Result<(), RuntimeError> {
     preparation::set_inputs(world, view, inputs, viewport)
 }
+/// Only instance transforms and visibility change after resource sealing.
+pub(crate) fn set_rigid_pose(
+    world: &mut World,
+    view: u32,
+    roots: [u32; 2],
+    [pose, rider]: [[f64; 16]; 2],
+    visible: bool,
+) -> Result<(), RuntimeError> {
+    simulation::validate(world, model(world, view)?.session)?;
+    let model = model_mut(world, view)?;
+
+    if !roots
+        .iter()
+        .all(|id| model.instance.live_sources.contains(&(*id as usize)))
+        || !pose.iter().chain(&rider).all(|x| x.is_finite())
+    {
+        return Err(error("Invalid rigid replay pose"));
+    }
+    for (id, parent) in roots.into_iter().zip([pose, rider]) {
+        let source = &mut model.instance.sources[id as usize];
+        source.parent = parent;
+        source.visible = visible;
+    }
+    Ok(())
+}
 pub fn edit<T>(
     world: &mut World,
     view: u32,

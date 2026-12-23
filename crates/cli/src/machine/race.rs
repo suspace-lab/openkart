@@ -165,22 +165,25 @@ fn plan(
     binding: Binding,
     region: String,
     requested: Value,
-    desktop: bool,
-) -> Result<(Value, Race), Failure> {
+) -> Result<(Value, Race, Option<openkart_content::Collection>), Failure> {
     let s = spec(&requested)?;
+    let collection = binding
+        .content
+        .as_ref()
+        .map(|root| catalog::open_content(root))
+        .transpose()?;
     let era = s.era.unwrap_or(Era::Auto);
     let mode = RaceMode::parse(s.mode.as_deref().unwrap_or("time-attack"))
         .and_then(crate::ensure_supported_mode)
         .map_err(|_| documents::invalid("mode"))?;
-    let (race, profile, row, speed, laps, info, binding_name) = if let Some(root) = binding.content
-    {
+    let (race, profile, row, speed, laps, info, binding_name) = if let Some(source) = &collection {
         // Use the same adapter as interactive play, with no ambient settings.
         let config =
             crate::ResolvedConfig::from_file(Path::new(""), None).map_err(|_| invalid())?;
         let mut profile = s.profile.unwrap_or_default();
         profile.equipment.kart_item_id = s.kart_item_id.or(profile.equipment.kart_item_id);
         let args = RunArgs {
-            headless: !desktop,
+            headless: true,
             era: Some(era),
             rider_color: profile.rider_color,
             ..Default::default()
@@ -198,7 +201,7 @@ fn plan(
             })
             .map_err(|_| invalid())?;
         let (race, share) = crate::content::load(
-            &root,
+            source,
             &request,
             &config,
             &args,
@@ -207,14 +210,7 @@ fn plan(
             mode,
             Records::Disabled,
         )
-        .map_err(|_| {
-            Failure::new(
-                4,
-                "invalid_selection",
-                "Cannot resolve requested assets or driving data",
-                Some("--input"),
-            )
-        })?;
+        .map_err(catalog::content_error)?;
         if share.track != s.track_id
             || share.profile.kart.as_ref() != Some(&s.kart_id)
             || share.profile.character.as_ref() != Some(&s.character_id)
@@ -243,7 +239,8 @@ fn plan(
         )
     } else {
         let pack = catalog::Pack {
-            client: binding.client.ok_or_else(invalid)?,
+            client: binding.client,
+            content: None,
             region,
         };
         let (snap, pack, cat) = catalog::load(&pack)?;
@@ -323,8 +320,9 @@ fn plan(
             )
         })?;
         if let Some(id) = profile.rider_color {
-            race.set_rider_paint(cat.palette_color(id).ok_or_else(invalid)?);
-            race.set_rider_color_id(id)
+            race.set_rider_paint(cat.palette_color(id).ok_or_else(invalid)?)
+                .map_err(|_| invalid())?;
+            race.set_rider_color_id(id).map_err(|_| invalid())?;
         }
         (race, profile, row, speed, laps, snap.info, "client")
     };
@@ -379,7 +377,7 @@ fn plan(
     if doc.to_string().len() > files::LIMIT {
         return Err(invalid());
     }
-    Ok((doc, race))
+    Ok((doc, race, collection))
 }
 fn checked(v: &Value) -> Result<(), Failure> {
     if v["schema"] != "openkart.race-plan/1" {
@@ -426,10 +424,12 @@ fn consume(
     let v = read(&input)?;
     checked(&v)?;
     let region = v["resolved"]["region"].as_str().ok_or_else(stale)?.into();
-    let (fresh, race) =
-        plan(binding, region, v["requested"].clone(), ticks.is_none()).map_err(|_| stale())?;
+    let (fresh, mut race, collection) = plan(binding, region, v["requested"].clone())?;
     if fresh != v {
         return Err(stale());
+    }
+    if let (None, Some(source)) = (ticks, collection) {
+        race = race.bind_scene(&source).map_err(catalog::content_error)?;
     }
     let (observer, events) = openkart_runtime::session::Observer::lifecycle();
     let summary = match ticks {
@@ -490,7 +490,7 @@ pub(super) fn execute(cmd: Api) -> Result<Value, Failure> {
             binding,
             region,
             input,
-        } => plan(binding, region, read(&input)?, false).map(|(v, _)| v),
+        } => plan(binding, region, read(&input)?).map(|(v, _, _)| v),
         Api::Simulate {
             binding,
             input,

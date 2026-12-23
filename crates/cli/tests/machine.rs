@@ -447,20 +447,20 @@ fn catalog_contract_and_bounds_are_offline() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
     for (name, flags) in [
-        ("catalog.pack", "--client --region"),
+        ("catalog.pack", "--client --content --region"),
         (
             "catalog.list",
-            "--client --region --kind --category --search --limit --offset",
+            "--client --content --region --kind --category --search --limit --offset",
         ),
         (
             "catalog.export",
-            "--client --region --kind --category --search --limit --cursor",
+            "--client --content --region --kind --category --search --limit --cursor",
         ),
         (
             "catalog.tuning",
-            "--client --region --kart-id --kart-item-id --section",
+            "--client --content --region --kart-id --kart-item-id --section",
         ),
-        ("tune.compile", "--client --region --input"),
+        ("tune.compile", "--client --content --region --input"),
     ] {
         let path = format!("api.{name}");
         let leaf = invoke(root, &["schema", "--command", &path], 0);
@@ -926,6 +926,9 @@ fn viewer_commands_are_discoverable_and_reject_driving() {
     ])
     .is_ok());
     for args in [
+        "replay play file --content dir --view chase",
+        "session --replay file --content dir --view overview",
+        "session --showroom --content dir --kart k --character c --events-v1 3 --control-v1 4 --preview-v1 6",
         "replay play file --client dir --view overview",
         "replay play file --client dir --view chase",
         "session --replay file --client dir --view overview",
@@ -939,6 +942,25 @@ fn viewer_commands_are_discoverable_and_reject_driving() {
             "{args}"
         );
     }
+    for command in [
+        "api.race.plan",
+        "api.race.simulate",
+        "api.race.capture",
+        "replay.play",
+        "api.render.preview",
+    ] {
+        let desc = invoke(dir.path(), &["schema", "--command", command], 0);
+        assert_eq!(desc["exactlyOne"], json!(["--client", "--content"]));
+    }
+    let run = invoke(dir.path(), &["schema", "--command", "run"], 0);
+    let plan = run["flags"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["name"] == "--plan")
+        .unwrap();
+    assert_eq!(plan["requiresOneOf"], json!(["--client", "--content"]));
+    assert!(plan.get("requires").is_none());
     let path = dir.path().join("keep.png");
     fs::write(&path, b"original").unwrap();
     let err = invoke(
@@ -1080,6 +1102,85 @@ fn content_player_uses_the_shared_race_pipeline() {
         0,
     );
     fs::write(root.join("plan.json"), &plan).unwrap();
+    for (locale, keyword) in [("cn", "环道"), ("en", "Ring")] {
+        let found = invoke(
+            root,
+            &[
+                "api",
+                "catalog",
+                "list",
+                "--content",
+                "example",
+                "--region",
+                locale,
+                "--kind",
+                "tracks",
+                "--search",
+                keyword,
+            ],
+            0,
+        );
+        assert_eq!(found["items"][0]["id"], "example.ring/ring");
+        let check = Command::new(env!("CARGO_BIN_EXE_openkart"))
+            .current_dir(root)
+            .env("OPENKART_CONFIG", root.join("player.yaml"))
+            .env("OPENKART_GHOST_DIR", root.join("records"))
+            .args([
+                "check",
+                "--content",
+                "example",
+                "--region",
+                locale,
+                "--track",
+                keyword,
+            ])
+            .output()
+            .unwrap();
+        assert!(check.status.success());
+        assert_eq!(
+            serde_json::from_slice::<Value>(&check.stdout).unwrap()["race"]["track"],
+            found["items"][0]["id"]
+        );
+    }
+    let missing = invoke(
+        root,
+        &[
+            "api",
+            "race",
+            "plan",
+            "--content",
+            "missing",
+            "--region",
+            "cn",
+            "--input",
+            "spec.json",
+        ],
+        3,
+    );
+    assert_eq!(missing["field"], "--content");
+    assert_eq!(missing["code"], "not_found");
+    let media = src.join("tracks/ring/scene.glb");
+    let bytes = fs::read(&media).unwrap();
+    fs::write(&media, b"bad").unwrap();
+    let target = root.join("rejected.png");
+    let error = invoke(
+        root,
+        &[
+            "api",
+            "race",
+            "capture",
+            "--content",
+            "example",
+            "--input",
+            "plan.json",
+            "--screenshot",
+            target.to_str().unwrap(),
+        ],
+        4,
+    );
+    assert_eq!(error["code"], "invalid_glb");
+    assert_eq!(error["field"], "--content");
+    assert!(!target.exists());
     let receipt: Value = serde_json::from_str(&player(
         &[
             "api",
@@ -1097,6 +1198,7 @@ fn content_player_uses_the_shared_race_pipeline() {
     .unwrap();
     assert_eq!(receipt["episodeAdvances"], 4);
     assert_eq!(receipt["records"], "off");
+    fs::write(media, bytes).unwrap();
     let token = player(&["share", "make", "--content", "example"], 0);
     let shared: Value = serde_json::from_str(&player(
         &["check", "--content", "example", "--share", token.trim()],

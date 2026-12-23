@@ -111,21 +111,7 @@ impl BevyRenderer {
         let world = &mut *self.main_world()?;
         let local = seat.as_flattened().try_into().unwrap();
         let rider = openkart_simulation::app_runtime::matrix_multiply(pose, local);
-        world_scene::edit(world, view, |model| {
-            if !roots
-                .iter()
-                .all(|id| model.instance.live_sources.contains(&(*id as usize)))
-                || !pose.iter().chain(&rider).all(|x| x.is_finite())
-            {
-                return Err("Invalid rigid replay pose");
-            }
-            for (id, parent) in roots.into_iter().zip([pose, rider]) {
-                let source = &mut model.instance.sources[id as usize];
-                source.parent = parent;
-                source.visible = visible;
-            }
-            Ok(())
-        })
+        world_scene::set_rigid_pose(world, view, roots, [pose, rider], visible)
     }
 
     pub fn map_rigid_driver(

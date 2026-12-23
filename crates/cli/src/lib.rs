@@ -149,8 +149,10 @@ pub enum Player {
     #[command(after_help=include_str!("../help/session.zh-CN.md"))]
     Play {
         file: PathBuf,
-        #[arg(long)]
-        client: PathBuf,
+        #[arg(long, required_unless_present = "content", conflicts_with = "content")]
+        client: Option<PathBuf>,
+        #[arg(long, required_unless_present = "client")]
+        content: Option<PathBuf>,
         #[arg(long)]
         region: Option<Region>,
         #[arg(long, default_value_t = 0)]
@@ -559,6 +561,20 @@ pub fn execute(cli: Cli) -> Result<(), String> {
     dispatch(cli).map_err(|e| e.message)
 }
 
+fn viewer_source(
+    client: Option<PathBuf>,
+    content: Option<PathBuf>,
+) -> Result<openkart_runtime::viewer::Source, machine::Failure> {
+    use openkart_runtime::viewer::Source;
+    match (client, content) {
+        (Some(path), None) => Ok(Source::Client(path)),
+        (None, Some(path)) => Ok(Source::Content(path)),
+        _ => Err(machine::Failure::usage(
+            "Viewer requires exactly one of --client or --content",
+        )),
+    }
+}
+
 fn dispatch(cli: Cli) -> Result<(), machine::Failure> {
     cli.validate().map_err(machine::Failure::usage)?;
     let Cli {
@@ -574,6 +590,7 @@ fn dispatch(cli: Cli) -> Result<(), machine::Failure> {
                 Player::Play {
                     file,
                     client,
+                    content,
                     region,
                     at_ms,
                     view,
@@ -581,7 +598,7 @@ fn dispatch(cli: Cli) -> Result<(), machine::Failure> {
                     vsync,
                 },
         }) => openkart_runtime::viewer::run_with_vsync(
-            client,
+            viewer_source(client, content)?,
             region.unwrap_or_default(),
             openkart_runtime::viewer::Mode::Replay {
                 file,
@@ -607,6 +624,7 @@ fn dispatch(cli: Cli) -> Result<(), machine::Failure> {
                 args.character.take(),
                 args.rider_color.take(),
             );
+            let source = viewer_source(client, args.content.take())?;
             let mode = if let Some(file) = channels.replay.clone() {
                 if kart.is_some() || character.is_some() || rider_color.is_some() {
                     return Err(machine::Failure::usage("Playback uses recorded riders"));
@@ -639,7 +657,7 @@ fn dispatch(cli: Cli) -> Result<(), machine::Failure> {
                 false,
                 |outputs| {
                     openkart_runtime::viewer::run_with_vsync(
-                        client.unwrap(),
+                        source,
                         region.unwrap_or_default(),
                         mode,
                         outputs,
@@ -703,7 +721,7 @@ fn dispatch(cli: Cli) -> Result<(), machine::Failure> {
 }
 
 fn no_client_error() -> String {
-    "no client pack configured: pass --client <PATH> or run `openkart config init --client <PATH>`"
+    "no client pack configured: pass --client <PATH> or --content <PATH>, or run `openkart config init --client <PATH>`"
         .to_owned()
 }
 
@@ -999,22 +1017,20 @@ fn launch_race(
         .clone()
         .or_else(|| request.client.clone())
         .ok_or_else(no_client_error)?;
-    let prepared = if args.content.is_some() {
-        None
-    } else {
-        params::prepare(
-            &config_path,
-            &client,
-            &mut request,
-            &mut args,
-            default_kart_row(&resolved, profile.as_ref()),
-        )?
-    };
+    let prepared = params::prepare(
+        &config_path,
+        &client,
+        &mut request,
+        &mut args,
+        default_kart_row(&resolved, profile.as_ref()),
+    )?;
     if args.story.as_deref() == Some("sweep") {
         if !args.headless || outputs.observer.is_some() {
             return Err("story sweep requires headless mode without observers".into());
         }
-        let mut active = prepared;
+        let params::Prepared::Data(mut active) = prepared else {
+            return Err("Missing story catalog".into());
+        };
         for line in std::io::stdin().lines() {
             let id = line.map_err(|e| e.to_string())?;
             if id.is_empty() {
@@ -1026,7 +1042,7 @@ fn launch_race(
                 None => RacePack::discover(&client, request.region, &mut |_| {})?,
             };
             let result = match load_race(
-                Some((pack.for_story_sweep(), catalog.clone())),
+                params::Prepared::Data(Some((pack.for_story_sweep(), catalog.clone()))),
                 &request,
                 &resolved,
                 &args,
@@ -1189,7 +1205,7 @@ fn default_kart_row(config: &ResolvedConfig, profile: Option<&Profile>) -> Optio
 }
 
 fn load_race(
-    prepared: Option<(RacePack, Catalog)>,
+    prepared: params::Prepared,
     request: &config::RunRequest,
     resolved: &ResolvedConfig,
     args: &RunArgs,
@@ -1208,18 +1224,22 @@ fn load_race(
         })
         .transpose()?
         .unwrap_or_default();
-    if let Some(root) = &args.content {
-        return content::load(
-            root,
-            request,
-            resolved,
-            args,
-            profile.unwrap_or_default(),
-            per_race,
-            mode,
-            records,
-        );
-    }
+    let prepared = match prepared {
+        params::Prepared::Data(pack) => pack,
+        params::Prepared::Collection(source) => {
+            return content::load(
+                &source,
+                request,
+                resolved,
+                args,
+                profile.unwrap_or_default(),
+                per_race,
+                mode,
+                records,
+            )
+            .map_err(|e| e.to_string())
+        }
+    };
     let client = request.client.as_deref().ok_or_else(no_client_error)?;
     let (mut pack, catalog) = match prepared {
         Some(pair) => pair,
@@ -1377,8 +1397,8 @@ fn load_race(
         let paint = catalog
             .palette_color(id)
             .ok_or_else(|| format!("rider color {id} is unavailable in this client pack"))?;
-        race.set_rider_paint(paint);
-        race.set_rider_color_id(id);
+        race.set_rider_paint(paint)?;
+        race.set_rider_color_id(id)?;
     }
     let share = Share {
         profile: Profile {

@@ -13,14 +13,18 @@ pub(super) fn list(
         ListKind::Characters(_) => Kind::Character,
         ListKind::Equipment { .. } => return Err("Missing equipment catalog".into()),
     };
+    let source = Collection::open(root).map_err(|e| e.to_string())?;
+    Ok(entries(&source, kind, region))
+}
+
+pub(super) fn entries(source: &Collection, kind: Kind, region: Region) -> Vec<AssetEntry> {
     let locale = match region {
         Region::Cn => "zh-CN",
         Region::Tw => "zh-TW",
         Region::Kr => "ko-KR",
         _ => "en",
     };
-    let source = Collection::open(root).map_err(|e| e.to_string())?;
-    Ok(source
+    source
         .catalog()
         .list(kind, locale)
         .into_iter()
@@ -29,11 +33,26 @@ pub(super) fn list(
             name: Some(entry.name.into()),
             aliases: vec![],
         })
-        .collect())
+        .collect()
+}
+
+fn selection(message: String) -> openkart_content::Error {
+    openkart_content::Error {
+        code: "invalid_selection",
+        field: "--input".into(),
+        message,
+    }
+}
+fn missing(message: &str) -> openkart_content::Error {
+    openkart_content::Error {
+        code: "missing_capability",
+        field: "profile".into(),
+        message: message.into(),
+    }
 }
 
 pub(super) fn load(
-    root: &Path,
+    source: &Collection,
     request: &config::RunRequest,
     resolved: &ResolvedConfig,
     args: &RunArgs,
@@ -41,18 +60,17 @@ pub(super) fn load(
     per_race: RaceEquipmentSelection,
     mode: RaceMode,
     records: openkart_runtime::Records,
-) -> Result<(Race, Share), String> {
-    let source = Collection::open(root).map_err(|e| e.to_string())?;
+) -> Result<(Race, Share), openkart_content::Error> {
     let speed = request
         .speed
         .unwrap_or(openkart_runtime::SpeedGrade::Standard);
     let era = args.era.unwrap_or(openkart_runtime::Era::Auto);
     if args.p872_stock.is_some() || profile.stock_exceed {
-        return Err("Missing stock parameter table for override".into());
+        return Err(missing("Missing stock parameter table for override"));
     }
     #[cfg(feature = "capture-fixtures")]
     if args.fixture_capture.is_some() {
-        return Err("Capture fixture requires animated actor graphs".into());
+        return Err(missing("Capture fixture requires animated actor graphs"));
     }
     let options = RaceOptions {
         laps: request.laps.unwrap_or(1),
@@ -61,8 +79,8 @@ pub(super) fn load(
         mode,
         ghost: request.ghost.clone(),
     };
-    let race = Race::prepare_static(
-        &source,
+    let race = Race::prepare_static_checked(
+        source,
         request.track.as_deref(),
         request.kart.as_deref(),
         request.character.as_deref(),
@@ -71,17 +89,19 @@ pub(super) fn load(
         records,
     )?;
     if args.connect.is_none() {
-        race.check_content()?;
+        race.check_content().map_err(selection)?;
     }
     let (ids, laps) = race.selection();
     let [track, kart, character] = ids.clone();
-    let equipment = race_loadout(resolved, args, &kart, &profile, per_race)?;
+    let equipment = race_loadout(resolved, args, &kart, &profile, per_race).map_err(selection)?;
     if equipment != RaceEquipmentSelection::default() || args.rider_color.is_some() {
-        return Err("Missing equipment catalog or paint palette for requested loadout".into());
+        return Err(missing(
+            "Missing equipment catalog or paint palette for requested loadout",
+        ));
     }
     let share = Share {
         track,
-        laps: laps.try_into().map_err(|_| "zero laps")?,
+        laps: laps.try_into().map_err(|_| selection("zero laps".into()))?,
         region: request.region,
         speed: speed.as_str().into(),
         era,
@@ -95,7 +115,7 @@ pub(super) fn load(
     let race = if args.headless {
         race
     } else {
-        race.with_content_scene(&source)?
+        race.bind_scene(source)?
     };
     Ok((race, share))
 }

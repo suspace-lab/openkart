@@ -1,5 +1,11 @@
 use super::*;
 
+fn require_opening_fixture() -> Outcome<()> {
+    let root = std::env::var("OPENKART_TEST_P3563_DATA")?;
+    openkart_race_host::RacePack::require_opening_catalog(std::path::Path::new(&root))?;
+    Ok(())
+}
+
 #[test]
 fn finish_count_follows_accepted_steps_until_the_room_deadline() {
     assert_eq!(finish_count_second(20, 20), None);
@@ -360,6 +366,7 @@ fn native_drivers_rejoin_and_spectator_receives_the_final_roster() -> Outcome<()
 #[test]
 #[ignore = "P3563 and QUIC loopback"]
 fn opening_slots_survive_native_rejoin_and_recording() -> Outcome<()> {
+    require_opening_fixture()?;
     check_room(
         "desert_I01",
         Some(serde_json::from_str(
@@ -372,6 +379,7 @@ fn opening_slots_survive_native_rejoin_and_recording() -> Outcome<()> {
 #[test]
 #[ignore = "P3563 and QUIC loopback"]
 fn mixed_opening_slots_survive_native_rejoin_and_recording() -> Outcome<()> {
+    require_opening_fixture()?;
     check_room(
         "desert_I01",
         Some(serde_json::from_str(
@@ -384,6 +392,7 @@ fn mixed_opening_slots_survive_native_rejoin_and_recording() -> Outcome<()> {
 #[test]
 #[ignore = "P3563 and QUIC loopback"]
 fn reversed_mixed_opening_slots_survive_native_rejoin_and_recording() -> Outcome<()> {
+    require_opening_fixture()?;
     check_room(
         "desert_I01",
         Some(serde_json::from_str(
@@ -396,6 +405,7 @@ fn reversed_mixed_opening_slots_survive_native_rejoin_and_recording() -> Outcome
 #[test]
 #[ignore = "P3563 and QUIC loopback"]
 fn distinct_opening_slots_survive_native_rejoin_and_recording() -> Outcome<()> {
+    require_opening_fixture()?;
     let mut rules: Rules = serde_json::from_str(
         r#"{"teams":[1,2],"riders":[{"kart":"DolphintubeXUN"},{"kart":"protoXUN_item"}],"items":{"seed":44,"boxes":[[100000,100000,100000]]}}"#,
     )?;
@@ -1037,6 +1047,7 @@ fn smooths_revisions_but_snaps_resets_and_teleports() {
 #[test]
 #[ignore = "requires OPENKART_TEST_P3563_DATA"]
 fn opening_team_slots_travel_in_the_authoritative_baseline() -> Outcome<()> {
+    require_opening_fixture()?;
     let race = RaceId(39);
     let rules: Rules = serde_json::from_str(
         r#"{"teams":[1,2],"rider":{"kart":"DolphintubeXUN"},"items":{"seed":42}}"#,
@@ -1250,6 +1261,7 @@ fn mixed_speed_grid_fits_admission_stream() -> Outcome<()> {
 #[test]
 #[ignore = "requires OPENKART_TEST_P3563_DATA"]
 fn ordered_room_capacities_and_distinct_starting_pools() -> Outcome<()> {
+    require_opening_fixture()?;
     let data = std::env::var("OPENKART_TEST_P3563_DATA")?;
     let race = RaceId(82);
     for (a, b) in [

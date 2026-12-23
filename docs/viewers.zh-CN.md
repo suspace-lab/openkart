@@ -4,6 +4,10 @@
 
 ## 单张 PNG
 
+单图预览、展厅和两种复盘入口均需用 `--client DIR` 或 `--content DIR` 指定一个目录。
+内容包使用限定 ID。内容包复盘需要单车手录像，赛道、车辆、物理和规则须与竞赛元数据一致。
+追车视角使用录像中的角色。刚体模型按座位锚点装配，没有角色动画、车辆特效和涂装表。
+
 ```sh
 openkart api render preview --client "$PACK" --region "$REGION" --kind kart \
   --id "$KART" --size 640x480 --output "$NEW_PNG"
@@ -50,8 +54,8 @@ python3 examples/session_control.py "$OPENKART" --client "$PACK" --replay "$KSV"
 保留上述选项到 `--preview-v1` 为止，用以下任一组替换驾驶、配置与比赛选项。
 两种模式都使用第 0 轮，发送 `displayReady`，禁止驾驶输入且不读写个人纪录。
 
-- `--showroom --client DIR --region REGION --kart ID --character ID [--rider-color ROW]`
-- `--replay FILE --client DIR [--region REGION] [--at-ms N] [--rate R] [--view chase|overview]`
+- `--showroom (--client DIR | --content DIR) --region REGION --kart ID --character ID [--rider-color ROW]`
+- `--replay FILE (--client DIR | --content DIR) [--region REGION] [--at-ms N] [--rate R] [--view chase|overview]`
 
 使用[控制消息](session.zh-CN.md#桌面控制与输入)。心跳、退出、离开、暂停和恢复省略 `args`。
 

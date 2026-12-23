@@ -8,6 +8,8 @@ pub struct Scene {
     pub(crate) target: u32,
     bounds: [[f64; 3]; 2],
     top: bool,
+    rigid: bool,
+    rider: Option<([u32; 2], [[f64; 4]; 4])>,
     look: Option<RaceWorldLook>,
     pub(crate) pitch: f64,
 }
@@ -20,13 +22,32 @@ pub fn render_preview(
     size: [u32; 2],
     output: &Path,
 ) -> Result<String, String> {
+    let mut client = pack.take_client()?;
+    preview(size, output, |gpu, session| {
+        Scene::load(gpu, session, &mut client, catalog, kind, id, None)
+    })
+}
+pub fn render_model_preview(
+    model: &openkart_content::ModelData,
+    top: bool,
+    size: [u32; 2],
+    output: &Path,
+) -> Result<String, String> {
+    preview(size, output, |gpu, session| {
+        Scene::rigid(gpu, session, Some(model), None, top, false)
+    })
+}
+fn preview(
+    size: [u32; 2],
+    output: &Path,
+    load: impl FnOnce(&mut BevyRenderer, u32) -> Result<Scene, String>,
+) -> Result<String, String> {
     if size.iter().any(|n| !(1..=4096).contains(n)) {
         return Err("invalid preview size".into());
     }
-    let mut client = pack.take_client()?;
     let mut gpu = pollster::block_on(BevyRenderer::offscreen(size, false)).map_err(msg)?;
     let session = gpu.simulation_begin().map_err(msg)?;
-    let scene = Scene::load(&mut gpu, session, &mut client, catalog, kind, id, None)?;
+    let scene = load(&mut gpu, session)?;
     scene.draw(&mut gpu, 0., 0.55, 1., true, None, None)?;
     gpu.save_presented_png(scene.target, output).map_err(msg)?;
     Ok(gpu.backend())
@@ -154,9 +175,86 @@ impl Scene {
             target,
             bounds,
             top,
+            rigid: false,
+            rider: None,
             look,
             pitch: 0.29,
         })
+    }
+
+    pub(crate) fn rigid(
+        gpu: &mut BevyRenderer,
+        session: u32,
+        model: Option<&openkart_content::ModelData>,
+        driver: Option<&(
+            openkart_content::ModelData,
+            openkart_content::ModelData,
+            [f64; 3],
+        )>,
+        top: bool,
+        chase: bool,
+    ) -> Result<Self, String> {
+        let [w, h] = gpu.surface_size();
+        let view = gpu.create_view().map_err(msg)?;
+        let result = (|| {
+            gpu.map_create(view, session, false).map_err(msg)?;
+            gpu.map_world_depth16(view).map_err(msg)?;
+            let mut bounds = [[f64::INFINITY; 3], [f64::NEG_INFINITY; 3]];
+            let mut instance =
+                |asset: &openkart_content::ModelData, offset: [f64; 3]| -> Result<u32, String> {
+                    for p in asset
+                        .nodes
+                        .iter()
+                        .flat_map(|n| &n.primitives)
+                        .flat_map(|p| &p.positions)
+                    {
+                        for i in 0..3 {
+                            let v = f64::from(p[i]) + offset[i];
+                            bounds[0][i] = bounds[0][i].min(v);
+                            bounds[1][i] = bounds[1][i].max(v);
+                        }
+                    }
+                    let parts = crate::desktop::content::upload(gpu, view, asset, &mut || Ok(()))
+                        .map_err(msg)?;
+                    gpu.content_instance(view, &parts).map_err(msg)
+                };
+            if let Some(asset) = model {
+                instance(asset, [0.; 3])?;
+            }
+            let rider = if let Some((kart, character, seat)) = driver {
+                let roots = [instance(kart, [0.; 3])?, instance(character, *seat)?];
+                let seat = openkart_content::SceneData::seat_transform(*seat);
+                let identity = openkart_content::SceneData::seat_transform([0.; 3]);
+                gpu.rigid_replay_pose(
+                    view,
+                    roots,
+                    seat,
+                    identity.as_flattened().try_into().unwrap(),
+                    true,
+                )
+                .map_err(msg)?;
+                Some((roots, seat))
+            } else {
+                None
+            };
+            let target = gpu
+                .port_image(w, h, &[1001, 1001, 1006, 1006], &[], true)
+                .map_err(msg)?;
+            Ok(Self {
+                view,
+                target,
+                bounds,
+                top,
+                rigid: true,
+                rider,
+                look: chase.then(|| RaceWorldLook::from_scene(&Default::default())),
+                pitch: 0.29,
+            })
+        })();
+        if result.is_err() {
+            let _ = gpu.remove_view(view);
+        }
+        result
     }
 
     pub fn is_chase(&self) -> bool {
@@ -216,7 +314,15 @@ impl Scene {
                 let mut camera = chase.camera;
                 camera[30] = w / h;
                 camera[31] = look.camera_far;
-                gpu.map_follow_prepare(self.view, time as u32, &camera, &chase.actors, "", &[w, h])
+                let actors = if let Some((roots, seat)) = self.rider {
+                    let (pose, visible) = chase.rigid;
+                    gpu.rigid_replay_pose(self.view, roots, seat, pose, visible)
+                        .map_err(msg)?;
+                    &[][..]
+                } else {
+                    &chase.actors[..]
+                };
+                gpu.map_follow_prepare(self.view, time as u32, &camera, actors, "", &[w, h])
                     .map_err(msg)?;
             }
             None
@@ -226,7 +332,11 @@ impl Scene {
                 self.view,
                 time,
                 &camera,
-                if self.top { &[] } else { &[0.; 64] },
+                if self.top || self.rigid {
+                    &[]
+                } else {
+                    &[0.; 64]
+                },
                 &[w, h],
             )
             .map_err(msg)?;
@@ -382,6 +492,8 @@ impl Scene {
                 target,
                 bounds,
                 top: false,
+                rigid: false,
+                rider: None,
                 look: None,
                 pitch: 0.29,
             })

@@ -76,6 +76,9 @@ pub(crate) struct Hud {
     minimap: Option<u32>,
     preview: Option<u32>,
     pub(crate) focus: Option<PauseIntent>,
+    pub(crate) ranks: Vec<Option<u32>>,
+    pub(crate) focus_slot: usize,
+    pub(crate) replay: bool,
     pub(crate) room_peers: Vec<[f64; 3]>,
 }
 impl Hud {
@@ -104,6 +107,9 @@ impl Hud {
             minimap: None,
             preview: None,
             focus: None,
+            ranks: Vec::new(),
+            focus_slot: 0,
+            replay: false,
             room_peers: Vec::new(),
         })
     }
@@ -299,6 +305,36 @@ impl Hud {
                 if let Some((label, color)) = cue {
                     ui.rect([w / 2. - 120., 94., 240., 48.], INK);
                     ui.center(w / 2., 108., 3., label, color);
+                }
+            }
+        }
+        if !hud.pause_menu_visible && (hud.screen_visible || hud.finish.is_some()) {
+            let split;
+            let ranks = if player.is_some() {
+                split = crate::host::hud::ParticipantProgress::grid_ranks(local, 0, None);
+                &split
+            } else {
+                &self.ranks
+            };
+            if ranks.len() > 1 {
+                let mut order: Vec<_> = ranks.iter().copied().enumerate().collect();
+                order.sort_by_key(|(_, rank)| rank.unwrap_or(u32::MAX));
+                for (index, (slot, rank)) in order.into_iter().enumerate() {
+                    let y = 154. + index as f64 * 36.;
+                    let color = if slot == player.unwrap_or(self.focus_slot) {
+                        GOLD
+                    } else {
+                        WHITE
+                    };
+                    let name = if self.replay && slot > 0 {
+                        format!("G{slot}")
+                    } else {
+                        format!("P{}", slot + 1)
+                    };
+                    let place = rank.map_or_else(|| "DNF".into(), |v| v.to_string());
+                    ui.rect([28., y - 8., 148., 34.], INK);
+                    ui.text(40., y, 3., &name, color);
+                    ui.text(106., y, 3., &place, color);
                 }
             }
         }

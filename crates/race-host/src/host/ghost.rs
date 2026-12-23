@@ -673,6 +673,30 @@ impl GhostPlayback {
         serde_json::from_slice(blob.strip_prefix(COMPETITION_TAG)?).ok()
     }
 
+    #[cfg(feature = "desktop")]
+    pub(crate) fn qualified_selection(&self) -> Result<([String; 3], crate::RaceOptions), String> {
+        let identity = self
+            .competition_identity()
+            .ok_or("KSV lacks a qualified competition identity")?;
+        let rider = identity
+            .record_metadata
+            .ok_or("KSV lacks recorded driver metadata")?;
+        let ids = [identity.track, rider.kart, rider.character];
+        if self.tracks.len() != 1 || !ids.iter().all(|id| openkart_content::qualified_id(id)) {
+            return Err(
+                "Expected one recorded driver with qualified track, kart and character IDs".into(),
+            );
+        }
+        Ok((
+            ids,
+            crate::RaceOptions {
+                speed: identity.speed,
+                mode: identity.mode,
+                ..crate::RaceOptions::new(identity.laps)
+            },
+        ))
+    }
+
     pub fn recorded_metadata(&self) -> Option<RecordMetadata> {
         self.competition_identity()?.record_metadata
     }
