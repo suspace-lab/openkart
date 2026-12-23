@@ -2441,6 +2441,8 @@ fn automatic_rockets_reward_the_actual_recipient() -> Result<(), String> {
             team,
             Purpose::Grid,
         )?;
+        // Supply the visibility fixture from the pack without changing draws.
+        bank.load_items(&mut client, vec![TigerGhost.name().into()])?;
         let rules = &mut bank.rules;
         // Rocket resistance is specific to direct shots. It must not
         // follow the recipient reward alias.
@@ -2452,6 +2454,17 @@ fn automatic_rockets_reward_the_actual_recipient() -> Result<(), String> {
                 rules.draws.choose(&mut rng, &cars, &cars[1]).0 == source
             })
             .ok_or("missing rocket draw")?;
+        if team {
+            // A queued automatic shot must survive use of the shield in front.
+            let mut queued = ItemState::new(3, 1, seed);
+            queued.cars[1].slot = Some(Shield);
+            queued.tick(rules, &cars, 0, 0, 0, fixed_destination)?;
+            assert!(queued.cars[1].names().eq([Shield.name(), shot.name()]));
+            cars[1].pressed = true;
+            queued.tick(rules, &cars, 16, 1, 0, fixed_destination)?;
+            assert!(queued.cars[1].names().eq([shot.name()]));
+            cars[1].pressed = false;
+        }
         let mut state = ItemState::new(3, 1, seed);
         state.tick(rules, &cars, 0, 0, 0, fixed_destination)?;
         cars[1].pressed = true;
@@ -2469,6 +2482,41 @@ fn automatic_rockets_reward_the_actual_recipient() -> Result<(), String> {
             3
         };
         assert_eq!(state.cars[1].slot, Some(shot));
+        // Exercise the room's existing visibility filter with the only
+        // opponent ahead hidden. The same shot works after visibility returns.
+        let mut hidden = state.clone();
+        hidden.ready[0] = u64::MAX; // Keep the respawning box out of both shots.
+        hidden.cars[0].slot = Some(TigerGhost);
+        cars[0].pressed = true;
+        cars[1].pressed = false;
+        cars[2].distance = -5.;
+        hidden.tick(rules, &cars, start * 16, start.into(), 0, fixed_destination)?;
+        cars[0].pressed = false;
+        let hide = start + rules.defs[TigerGhost.name()].use_ms.div_ceil(16);
+        hidden.tick(rules, &cars, hide * 16, hide.into(), 0, fixed_destination)?;
+        assert!(hidden.presentation().hidden(1, 0));
+        let mut visible = hidden.clone();
+        cars[1].pressed = true;
+        hidden.tick(
+            rules,
+            &cars,
+            (hide + 1) * 16,
+            (hide + 1).into(),
+            0,
+            fixed_destination,
+        )?;
+        assert!(hidden.cars[1].slot.is_none());
+        assert!(hidden
+            .events
+            .iter()
+            .any(|e| e.item == shot && e.outcome == Outcome::Miss));
+        visible.tick(rules, &cars, 9008, 563, 0, fixed_destination)?;
+        assert!(!visible.presentation().hidden(1, 0));
+        assert!(visible
+            .events
+            .iter()
+            .any(|e| e.item == shot && e.target == 0 && e.outcome == Outcome::Cast));
+        cars[2].distance = 10.;
         for ally_leads in [false, true] {
             if ally_leads && !team {
                 continue;
