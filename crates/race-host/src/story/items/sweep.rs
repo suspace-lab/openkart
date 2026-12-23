@@ -2248,6 +2248,55 @@ fn flies_arm_the_receivers_timer_after_defenses() -> Result<(), String> {
             };
             contact(&mut state, rules)?;
             assert_eq!(state.cars[0].slot, Some(Shield));
+            if fly == WaterbombFly {
+                let mut blocked = before.clone();
+                blocked.cars[0].shield_until = u64::from(step) + 1;
+                contact(&mut blocked, rules)?;
+                assert_eq!(blocked.events[0].outcome, Outcome::Blocked);
+                assert!(!blocked.casts.iter().any(|c| c.phase == "countdown"));
+                let mut media = RaceItems::field_for_grid(
+                    &mut client,
+                    "village_R01",
+                    vec![receiver, sender, 1],
+                    &[cars[1].pos],
+                    team,
+                    Purpose::Story,
+                )?
+                .media;
+                assert_eq!(
+                    media.sounds["waterbombFly"],
+                    "sound_/fx/item/waterbombFly/firing.ogg"
+                );
+                assert_eq!(
+                    media.sounds["waterbombFly-set"],
+                    "sound_/fx/item/timeFlyBomb/set.ogg"
+                );
+                // The carrier warns during flight. Only the receiving driver
+                // hears the attached payload arm, and only on a real countdown.
+                let key = "waterbombFly-countdown:target";
+                for (candidate, armed) in [(&state, timer.is_none()), (&blocked, false)] {
+                    let view = candidate.presentation();
+                    for focus in 0..3 {
+                        media.focus = focus;
+                        media.last_sound = None;
+                        media.cues.clear();
+                        media.accept_view(view.clone(), view.now);
+                        assert_eq!(
+                            media.cues.iter().filter(|c| c.as_str() == key).count(),
+                            usize::from(armed && focus == 0),
+                        );
+                        if armed {
+                            assert_eq!(media.cues.len(), usize::from(focus == 0));
+                        }
+                        media.cues.clear();
+                        media.accept_view(view.clone(), view.now);
+                        assert!(media.cues.is_empty());
+                    }
+                }
+                if timer.is_none() {
+                    assert_eq!(media.sounds[key], "sound_/fx/item/timeFlyBomb/firing.ogg");
+                }
+            }
             if fly == WaterbombFly && timer.is_none() {
                 let def = &rules.defs[fly.name()];
                 assert_eq!(def.use_ms, 2000);
@@ -2276,11 +2325,6 @@ fn flies_arm_the_receivers_timer_after_defenses() -> Result<(), String> {
                     );
                 }
                 assert_eq!(state, replay);
-                let mut shield = before;
-                shield.cars[0].shield_until = u64::from(step) + 1;
-                contact(&mut shield, rules)?;
-                assert_eq!(shield.events[0].outcome, Outcome::Blocked);
-                assert!(!shield.casts.iter().any(|c| c.phase == "countdown"));
                 continue;
             }
             let Some(timer) = timer else {

@@ -3156,6 +3156,7 @@ mod tests {
             "angel",
             "shield-guard:owner",
             "infectedWaterFly-post:target",
+            "waterbombFly-countdown:target",
             "waterbombFly-set",
             "lockdownRocket-countdown",
             "lockdownRocket-sub:target",
