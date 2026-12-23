@@ -79,13 +79,14 @@ pub(super) fn bind(
             "Warning" | "Alert" => "warn",
             s => &s.to_ascii_lowercase(),
         };
-        // These secondary tables contribute only the payload. Their Use
-        // entries must not replace the launch sound of the carrier.
-        if (root == "block" && phase != "hit")
-            || (root == "timeFlyBomb" && !matches!(phase, "set" | "hit"))
-        {
-            continue;
-        }
+        // A fly's payload starts on the receiving kart. Keep its arming
+        // sound separate from the carrier's launch and approach warning.
+        let (phase, item_role) = match (root, phase) {
+            ("timeFlyBomb", "use") => ("countdown", ":target"),
+            ("timeFlyBomb", _) if !matches!(phase, "set" | "hit") => continue,
+            ("block", _) if phase != "hit" => continue,
+            _ => (phase, ""),
+        };
         let base = key(name, phase);
         // For Eat, the firing kart is the one consuming the obstacle.
         let firing = if matches!(phase, "eat" | "eatBonus") {
@@ -93,7 +94,11 @@ pub(super) fn bind(
         } else {
             ":owner"
         };
-        for (field, role) in [("itemFx", ""), ("firingFx", firing), ("firedFx", ":target")] {
+        for (field, role) in [
+            ("itemFx", item_role),
+            ("firingFx", firing),
+            ("firedFx", ":target"),
+        ] {
             let Some(stem) = attr(row, field).filter(|s| !s.is_empty()) else {
                 continue;
             };
