@@ -57,6 +57,15 @@ fn room_flying_pets_follow_grid_targets_across_device_restore() -> Result<(), St
     ] {
         gpu = check_pets(gpu, None, Some(1), true, Some(pair))?;
     }
+    // This kart replaces the normal rider with a permanently linked character.
+    // The ordinary pet must use that character's animation and head socket.
+    gpu = check_pets(
+        gpu,
+        Some(87),
+        None,
+        true,
+        Some(["waveX", "run_zombie_chinese"]),
+    )?;
     for (ordinary, flying) in [(Some(87), Some(1)), (Some(87), None), (None, Some(1))] {
         gpu = check_pets(gpu, ordinary, flying, false, None)?;
     }
@@ -238,7 +247,9 @@ fn check_pets(
                 display.presentation["fixedPlateModel"]
             );
             match model {
-                "tyranno" => assert!(display.linked.as_ref().unwrap().always),
+                "tyranno" | "run_zombie_chinese" => {
+                    assert!(display.linked.as_ref().unwrap().always)
+                }
                 "protoBikeV1" => assert!(display.options.motorcycle),
                 "mantis2" | "patrolBoat" => assert_eq!(display.driving_grade, 5),
                 "cotton29" => {

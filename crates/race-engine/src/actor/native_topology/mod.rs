@@ -880,6 +880,17 @@ pub(crate) struct DecorationMount<'a> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn pet_rider_model(config: &Value) -> usize {
+    // Driver topology emits kart, normal rider, then optional linked rider.
+    // Only a permanent replacement hides the normal rider from the start.
+    if config["linked"]["alwaysLinked"] == true {
+        2
+    } else {
+        1
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn driver_decoration_mounts<'a>(
     skeleton: &mut Vec<f64>,
     config: &mut Value,
@@ -924,7 +935,10 @@ pub(crate) fn driver_decoration_mounts<'a>(
             FlyingPetLaunch | FlyingPetAlive => {
                 let mut local = identity;
                 local[12..15].copy_from_slice(&crate::actor_model::FLYING_PET_START);
-                builder.node(model(1, character_root)? as i32, true, true, local)?
+                let driver = config["models"][pet_rider_model(config)]["outlineRoot"]
+                    .as_u64()
+                    .ok_or("Missing flying pet effect driver")?;
+                builder.node(driver as i32, true, true, local)?
             }
             OpeningParticle => {
                 let parent = model(0, kart_root)?;
@@ -1005,7 +1019,8 @@ pub(crate) fn append_driver_pets(
     pets: &crate::DriverPets<'_>,
     handles: &mut Vec<u32>,
 ) -> R<()> {
-    let driver = config["models"][1]["outlineRoot"]
+    let rider_model = pet_rider_model(config);
+    let driver = config["models"][rider_model]["outlineRoot"]
         .as_u64()
         .ok_or("Missing driver node")? as u32;
     let seat = skeleton[1 + driver as usize * 19] as u32;
@@ -1016,7 +1031,7 @@ pub(crate) fn append_driver_pets(
     let socket = CharacterNode::read(character, head)?
         .children()?
         .id(5, "Pet head socket unavailable")?;
-    let socket = config["models"][1]["nodes"]
+    let socket = config["models"][rider_model]["nodes"]
         .as_array()
         .and_then(|nodes| {
             nodes
@@ -1714,6 +1729,7 @@ mod driver_topology_tests {
         );
         assert_eq!(config["linked"]["alwaysLinked"], true);
         assert_eq!(config["linked"]["mode"], 3);
+        assert_eq!(pet_rider_model(&config), 2);
         let normal_mount = config["linked"]["normalPrefixNodes"][0].as_u64().unwrap() as usize;
         let parent = 1 + normal_mount * 19;
         let skeleton = _skeleton;

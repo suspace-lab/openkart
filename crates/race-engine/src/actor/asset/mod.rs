@@ -949,7 +949,7 @@ fn compile(
         .filter(|s| s.config["kind"] == "character" || s.config["kind"] == "pet")
         .collect::<Vec<_>>();
     wire.push(characters.len() as f64);
-    for source in characters {
+    for source in &characters {
         pack_character(&mut wire, source, assets)?
     }
     let mut edges = sources
@@ -1080,11 +1080,7 @@ fn compile(
             )?;
         }
     }
-    for (index, source) in sources
-        .iter()
-        .filter(|s| s.config["kind"] == "character" || s.config["kind"] == "pet")
-        .enumerate()
-    {
+    for (index, source) in characters.iter().enumerate() {
         if source.config["kind"] == "pet" {
             let root_id = num(&source.graph.root["root"]["id"])?;
             let binding = arr(&source.config["nodes"])?
@@ -1155,11 +1151,7 @@ fn compile(
         }
     }
 
-    for (rig, source) in sources
-        .iter()
-        .filter(|source| source.config["kind"] == "character" || source.config["kind"] == "pet")
-        .enumerate()
-    {
+    for (rig, source) in characters.iter().enumerate() {
         let binding = &source.config["racePet"];
         if source.config["flyingFollower"] == true {
             if source.config["kind"] != "pet" || !binding.is_null() {
@@ -1180,11 +1172,33 @@ fn compile(
             .as_u64()
             .filter(|handle| *handle > 0 && *handle <= u32::MAX as u64)
             .ok_or("Race Pet head animation identity")? as u32;
+        // A linked kart carries two independent character animations. Resolve
+        // the one owning both attachment nodes in the actor's rig order.
+        let character = index(&binding["character"], count)?;
+        let socket = index(&binding["socket"], count)?;
+        let mut rider = None;
+        for (i, model) in characters.iter().enumerate() {
+            if model.config["kind"] != "character" {
+                continue;
+            }
+            let root = num(&model.graph.root["root"]["id"])?;
+            let nodes = arr(&model.config["nodes"])?;
+            if nodes
+                .iter()
+                .any(|n| n[0].as_f64() == Some(root) && n[1].as_f64() == Some(character as f64))
+            {
+                if rider.is_some() || !nodes.iter().any(|n| n[1].as_f64() == Some(socket as f64)) {
+                    return Err("Ambiguous rider or foreign pet socket".into());
+                }
+                rider = Some(i);
+            }
+        }
         actor.configure_race_pet(
+            rider.ok_or("Pet rider root missing")?,
             rig,
             head,
-            index(&binding["character"], count)?,
-            index(&binding["socket"], count)?,
+            character,
+            socket,
             index(&binding["mount"], count)?,
             if binding["effect"].is_null() {
                 None
