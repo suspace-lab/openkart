@@ -129,42 +129,47 @@ pub(super) fn bind(bank: &mut FontBank, xml: &Value, data: &Path, document: &str
     }
 }
 
-#[test]
-#[ignore = "requires a local TTF-backed HUD"]
-fn authored_vector_face_provides_visible_localized_pause_text() -> Result<(), String> {
-    let root = std::path::PathBuf::from(
-        std::env::var_os("OPENKART_TEST_P1243_DATA").ok_or("missing fixture")?,
-    );
-    let mut client = Client::open_with_region(&root, crate::Region::Cn)?;
-    let bank = super::load_pack_fonts(&mut client, false)?;
-    for name in ["default", "bold"] {
-        let text = "重新挑战";
-        let metrics = bank.text_metrics(name, text).ok_or("missing metrics")?;
-        assert!(metrics["advances"]["重"].as_f64().unwrap() > 0.);
-        let (size, pixels) = bank
-            .rasterize_text(name, text, [20, 50, 100, 200], [0; 4])?
-            .unwrap();
-        assert_eq!(size[1] as f64, metrics["height"].as_f64().unwrap());
-        assert!(pixels
-            .chunks_exact(4)
-            .any(|p| p[..3] == [20, 50, 100] && p[3] > 0 && p[3] <= 200));
-    }
-    Ok(())
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-#[test]
-fn vector_face_cannot_select_an_arbitrary_file() {
-    for name in [
-        "../face.ttf",
-        "x/y.ttf",
-        "x\\y.ttf",
-        "C:face.ttf",
-        "a.bin",
-        "/face.ttf",
-    ] {
-        assert_eq!(
-            external(Path::new("root/Data"), name).unwrap_err(),
-            "expected a local .ttf filename"
+    #[test]
+    #[ignore = "requires a local TTF-backed HUD"]
+    fn authored_vector_face_provides_visible_localized_pause_text() -> Result<(), String> {
+        let root = std::path::PathBuf::from(
+            std::env::var_os("OPENKART_TEST_P1243_DATA").ok_or("missing fixture")?,
         );
+        let mut client = Client::open_with_region(&root, crate::Region::Cn)?;
+        let bank = super::load_pack_fonts(&mut client, false)?;
+        for name in ["default", "bold"] {
+            let text = "重新挑战";
+            let metrics = bank.text_metrics(name, text).ok_or("missing metrics")?;
+            assert!(metrics["advances"]["重"].as_f64().unwrap() > 0.);
+            let (size, pixels) = bank
+                .rasterize_text(name, text, [20, 50, 100, 200], [0; 4])?
+                .unwrap();
+            assert_eq!(size[1] as f64, metrics["height"].as_f64().unwrap());
+            assert!(pixels
+                .chunks_exact(4)
+                .any(|p| p[..3] == [20, 50, 100] && p[3] > 0 && p[3] <= 200));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn vector_face_cannot_select_an_arbitrary_file() {
+        for name in [
+            "../face.ttf",
+            "x/y.ttf",
+            "x\\y.ttf",
+            "C:face.ttf",
+            "a.bin",
+            "/face.ttf",
+        ] {
+            assert_eq!(
+                external(Path::new("root/Data"), name).unwrap_err(),
+                "expected a local .ttf filename"
+            );
+        }
     }
 }

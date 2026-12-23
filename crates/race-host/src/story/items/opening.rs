@@ -116,41 +116,39 @@ fn confirmed_pool(id: u16, effect: &str) -> Result<Vec<Item>, String> {
         .ok_or_else(|| "unsupported opening choices or draw order".into())
 }
 
+// Keep localized shop syntax separate from the allowed per-kart order.
+// The dictionary is part of the reader, never supplied by the selected pack.
+#[derive(serde::Deserialize)]
+struct OpeningText {
+    start: String,
+    optional: String,
+    receive: String,
+    one_of: String,
+    separator: char,
+    labels: BTreeMap<String, Item>,
+}
+
 fn candidates(effect: &str) -> Option<Vec<Item>> {
-    use Item::*;
+    static TEXT: std::sync::OnceLock<OpeningText> = std::sync::OnceLock::new();
+    let text = TEXT.get_or_init(|| {
+        serde_json::from_str(include_str!("opening.cn.json")).expect("valid CN opening item labels")
+    });
     let mut lines = effect.split(['|', '\n']).filter_map(|line| {
-        let (_, list) = line.split_once("比赛开始时")?;
+        let (_, list) = line.split_once(&text.start)?;
         let list = list
-            .strip_prefix('可')
+            .strip_prefix(&text.optional)
             .unwrap_or(list)
-            .strip_prefix("获得")?;
-        list.split_once("中的1种").map(|(list, _)| list)
+            .strip_prefix(&text.receive)?;
+        list.split_once(&text.one_of).map(|(list, _)| list)
     });
     let line = lines.next()?;
     if lines.next().is_some() {
         return None;
     }
     let mut pool = Vec::new();
-    for token in line.split(['，', ',']) {
+    for token in line.split([text.separator, ',']) {
         let label = token.trim().strip_prefix('[')?.strip_suffix(']')?.trim();
-        let item = match label {
-            "加速器" => Booster,
-            "香蕉" | "香蕉皮" => Banana,
-            "导弹" => Rocket,
-            "黄金导弹" => GoldRocket,
-            "乌云" => Cloud2,
-            "大魔王" => Devil,
-            "水炸弹" => WaterBomb,
-            "定时水炸弹" => TimeBomb,
-            "水苍蝇" => WaterFly,
-            "冰冻水苍蝇" => SnowWaterFly,
-            "毒性水苍蝇" => InfectedWaterFly,
-            "水地雷" => WaterMine,
-            "盾牌" => Shield,
-            "黄金磁铁" => SuperMagnet,
-            "符咒" => Talisman,
-            _ => return None,
-        };
+        let item = *text.labels.get(label)?;
         if !pool.contains(&item) {
             pool.push(item);
         }
