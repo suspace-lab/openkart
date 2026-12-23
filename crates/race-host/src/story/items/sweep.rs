@@ -346,6 +346,104 @@ fn unrestricted_conversions_reach_grid_pickups() -> Result<(), String> {
 }
 
 #[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn snowman_shrinks_through_protection_without_spending_it() -> Result<(), String> {
+    use openkart_simulation::race_driver::ItemReaction;
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    let mut client = Client::open_with_region(data.as_ref(), Region::Cn)?;
+    for teams in [false, true] {
+        let mut cars = field();
+        if teams {
+            cars[0].team = Some(1);
+            cars[1].team = Some(2);
+            cars[2].team = Some(2);
+        }
+        cars[0].balloon = Some((100, 1));
+        let mut bank = RaceItems::field_for_grid(
+            &mut client,
+            "village_R01",
+            vec![1, 1592, 1],
+            &[cars[1].pos],
+            teams,
+            Purpose::Grid,
+        )?;
+        bank.rules.gear[0].pet_rocket = Some(100);
+        // This rank draws a water bomb with a successful conversion in both modes.
+        let mut launch = ItemState::new(3, 1, 868);
+        launch.tick(&bank.rules, &cars, 0, 0, 0, fixed_destination)?;
+        assert_eq!(launch.cars[1].slot, Some(Item::Snowman));
+        cars[1].pressed = true;
+        launch.tick(&bank.rules, &cars, 16, 1, 0, fixed_destination)?;
+        cars[1].pressed = false;
+        let step = launch.casts[0].impact.div_ceil(16);
+        let at = step * 16;
+        assert_eq!(launch.casts[0].target, 0);
+        for protection in [Some(Item::Shield), Some(Item::Angel), None] {
+            if protection == Some(Item::Angel) && !teams {
+                continue;
+            }
+            let mut before = launch.clone();
+            before.cars[0].slot = protection;
+            cars[0].pressed = protection.is_some();
+            before.tick(&bank.rules, &cars, 160, 10, 0, fixed_destination)?;
+            cars[0].pressed = false;
+            let shield = before.cars[0].shield_until;
+            assert_eq!(shield > u64::from(step), protection == Some(Item::Shield));
+            if let Some(item) = protection {
+                assert!(before
+                    .casts
+                    .iter()
+                    .any(|c| c.name == item.name() && c.target == 0 && c.end > at));
+            }
+            for (active, stunned) in [(true, false), (false, false), (true, true)] {
+                cars[0].active = active;
+                let eligible = active && !stunned;
+                let mut state = before.clone();
+                if stunned {
+                    state.cars[0].hit_until = 200;
+                }
+                let mut replay = state.clone();
+                let tick = |s: &mut ItemState| {
+                    s.tick(&bank.rules, &cars, at, step.into(), 0, fixed_destination)
+                };
+                let actions = tick(&mut state)?;
+                assert_eq!(actions.len(), tick(&mut replay)?.len());
+                assert_eq!(state, replay);
+                let event = state
+                    .events
+                    .iter()
+                    .rev()
+                    .find(|e| e.item == Item::Snowman)
+                    .unwrap();
+                let expected = if eligible {
+                    Outcome::Hit
+                } else {
+                    Outcome::Miss
+                };
+                assert_eq!((event.owner, event.target, event.outcome), (1, 0, expected));
+                assert!(!state.history.events.iter().any(|e| e.phase == "guard"));
+                assert_eq!(state.cars[0].shield_until, shield);
+                if eligible {
+                    let [Action::Impact(i)] = actions.as_slice() else {
+                        panic!("missing shrink")
+                    };
+                    let c = &state.casts[*i];
+                    assert_eq!((c.phase, c.end - at), ("hit", 2000));
+                    let effect = bank.motion.command(&c.name, c.phase, at, c.end - at);
+                    assert!(matches!(effect, ItemReaction::Shrink { until } if until == c.end));
+                } else {
+                    assert!(actions.is_empty());
+                }
+                assert_eq!(state.cars[0].balloon_ready, 0);
+                assert_eq!(state.rng, before.rng);
+            }
+            cars[0].active = true;
+        }
+    }
+    Ok(())
+}
+
+#[test]
 #[ignore = "requires OPENKART_P3563_DATA"]
 fn teams_equipment_and_late_baseline() -> Result<(), String> {
     let path = std::env::var("OPENKART_P3563_DATA").map_err(|e| e.to_string())?;
