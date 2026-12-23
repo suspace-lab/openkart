@@ -618,6 +618,7 @@ fn water_repaint_follows_caster_across_overlapping_throws() -> Result<(), String
     Ok(())
 }
 
+#[cfg(feature = "desktop")]
 #[test]
 #[ignore = "requires OPENKART_TEST_P3563_DATA"]
 fn super_magnet_scales_only_the_local_impact() -> Result<(), String> {
