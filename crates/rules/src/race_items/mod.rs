@@ -1543,12 +1543,14 @@ impl ItemState {
             let mut hit = c.clone();
             hit.hit = true;
             hit.target = k;
-            if !self.blocked(field, &mut hit, item, bank) {
-                let phase = if item == Item::LockdownRocket && k != c.target {
-                    "sub"
-                } else {
-                    "hit"
-                };
+            let secondary = item == Item::LockdownRocket && k != c.target;
+            if secondary && k == c.owner {
+                // The launcher gets shield feedback once per pulse, before
+                // any defense rolls, shield consumption or impact rewards.
+                self.emit(owner, p, item, Outcome::Blocked, Some(c.id));
+                self.phase(&mut hit, "empIgnore", d.life("empIgnore"));
+            } else if !self.blocked(field, &mut hit, item, bank) {
+                let phase = if secondary { "sub" } else { "hit" };
                 self.hit(bank, field, &mut hit, actions, phase);
                 // Spin suppresses pair responses until recovery. A kart
                 // resistance retains its independent per-cast latch.

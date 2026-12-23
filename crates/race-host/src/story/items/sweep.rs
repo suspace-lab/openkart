@@ -1032,11 +1032,12 @@ fn talisman_releases_hit_then_slot_on_independent_clocks() -> Result<(), String>
 #[test]
 #[ignore = "requires OPENKART_P3563_DATA"]
 fn double_lockdown_timers_survive_display_gaps() -> Result<(), String> {
+    use openkart_simulation::race_driver::ItemReaction;
     let data = std::env::var_os("OPENKART_P3563_DATA").unwrap();
     let mut client = Client::open_with_region(data.as_ref(), Region::Cn)?;
     for (teams, seed) in [(false, 98), (true, 398)] {
         let boxes = [[0.; 3], [0., 0., 8.]];
-        let bank = RaceItems::field_for_grid(
+        let mut bank = RaceItems::field_for_grid(
             &mut client,
             "village_R01",
             vec![1, 843, 1],
@@ -1071,10 +1072,15 @@ fn double_lockdown_timers_survive_display_gaps() -> Result<(), String> {
                 fixed_destination,
             )?;
         }
+        // Move a third driver into both pulses after the shots have locked.
+        // In team mode this driver is on the launcher's team.
+        cars[2] = racer(2, 25.);
+        cars[2].team = cars[1].team;
         let saved = state.clone();
         let mut views = vec![];
+        let mut impacts = vec![];
         for step in 95..=132 {
-            state.tick(
+            let actions = state.tick(
                 &bank.rules,
                 &cars,
                 step * 16,
@@ -1082,8 +1088,21 @@ fn double_lockdown_timers_survive_display_gaps() -> Result<(), String> {
                 0,
                 fixed_destination,
             )?;
+            for action in actions {
+                if let Action::Impact(i) = action {
+                    let c = &state.casts[i];
+                    impacts.push((step, c.target, c.phase));
+                    if c.phase == "sub" {
+                        assert!(matches!(
+                            bank.motion.command(&c.name, c.phase, state.now, c.end - state.now),
+                            ItemReaction::LockdownDrag(Some(end)) if end == state.now + 3000
+                        ));
+                    }
+                }
+            }
             views.push(state.presentation());
         }
+        assert_eq!(impacts, [(127, 0, "hit"), (127, 2, "sub"), (132, 2, "sub")]);
         let timers: Vec<_> = views[5]
             .active
             .iter()
@@ -1094,6 +1113,26 @@ fn double_lockdown_timers_survive_display_gaps() -> Result<(), String> {
         assert_ne!(timers[0].0, timers[1].0);
         assert_eq!((timers[0].1, timers[1].1), (0, 0));
         assert_eq!(timers[1].2 - timers[0].2, 80);
+        let last = views.last().unwrap();
+        let shield = "lockdownRocket-empIgnore";
+        let media = &mut bank.media;
+        media.poses = cars.iter().map(|car| car.anchor).collect();
+        media.accept_view(last.clone(), last.now);
+        assert_eq!(media.models[shield], media.models["lockdownRocket-guard"]);
+        assert_eq!(
+            media.sounds["lockdownRocket-empIgnore:target"],
+            "sound_/fx/item/lockdownRocket/shield.ogg"
+        );
+        assert_eq!(
+            media.sounds["lockdownRocket-sub:target"],
+            "sound_/fx/item/lockdownRocket/shock.ogg"
+        );
+        for (i, at) in [2032, 2112].into_iter().enumerate() {
+            assert_eq!(
+                media.placement(shield, i, last.now),
+                Some((place_world_matrix(cars[1].anchor), Some(at)))
+            );
+        }
 
         let mut replay = saved;
         for (step, view) in (95..=132).zip(&views) {
@@ -1108,7 +1147,7 @@ fn double_lockdown_timers_survive_display_gaps() -> Result<(), String> {
             assert_eq!(&replay.presentation(), view);
         }
         assert_eq!(state, replay);
-        for (focus, expected) in [(0, [2, 2, 0]), (1, [2, 2, 2]), (2, [0, 0, 0])] {
+        for (focus, expected) in [(0, [2, 2, 0, 0]), (1, [2, 2, 0, 2]), (2, [0, 0, 2, 0])] {
             // Compare drained, accumulated and skipped display frames.
             for (skip, drain) in [(false, true), (false, false), (true, true)] {
                 let mut media = ItemMedia {
@@ -1131,6 +1170,7 @@ fn double_lockdown_timers_survive_display_gaps() -> Result<(), String> {
                     "lockdownRocket-countdown",
                     "lockdownRocket-set",
                     "lockdownRocket-sub:target",
+                    "lockdownRocket-empIgnore:target",
                 ]
                 .map(|key| cues.iter().filter(|k| *k == key).count());
                 assert_eq!(counts, expected, "{teams} {focus} {skip} {drain}");
@@ -1141,6 +1181,90 @@ fn double_lockdown_timers_survive_display_gaps() -> Result<(), String> {
                 assert_eq!(media.released, [0; 8]);
             }
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn lockdown_launcher_feedback_precedes_defenses_and_latches_on_entry() -> Result<(), String> {
+    let item = Item::LockdownRocket;
+    let mut rules = test_rules(item);
+    rules.defs.get_mut(item.name()).unwrap().duration.extend([
+        ("set", 1000),
+        ("empIgnore", 1000),
+        ("empShield", 1000),
+        ("empSpecial", 2000),
+    ]);
+    // A recipient reward and a kart roll would both be observable if the
+    // launcher accidentally went through the regular impact path.
+    rules.karts[1] = 1;
+    rules
+        .bonuses
+        .entry(1)
+        .or_default()
+        .fired
+        .insert(item.recipient_key().into(), ("shield".into(), 100));
+    for gear in &mut rules.gear {
+        gear.pet_rocket = Some(100);
+    }
+    let mut cars = field();
+    let mut armed = ItemState::new(3, 0, 42);
+    armed.cars[1].slot = Some(item);
+    cars[1].pressed = true;
+    armed.tick(&rules, &cars, 0, 0, 0, fixed_destination)?;
+    cars[1].pressed = false;
+    armed.tick(&rules, &cars, 1504, 94, 0, fixed_destination)?;
+    let id = armed.casts[0].id;
+    for (shield, special) in [(0, 0), (250, 0), (250, 260)] {
+        let mut state = armed.clone();
+        state.cars[1].shield_until = shield;
+        state.cars[1].special_shield_until = special;
+        state.cars[2].shield_until = 250;
+        cars[1] = racer(1, 17.);
+        // The launcher is outside. The primary is hit and the other driver
+        // spends a shield, despite all three having ordinary rocket pets.
+        state.tick(&rules, &cars, 2016, 126, 0, fixed_destination)?;
+        assert_eq!(
+            state
+                .events
+                .iter()
+                .map(|e| (e.target, e.outcome))
+                .collect::<Vec<_>>(),
+            [(0, Outcome::Hit), (2, Outcome::Blocked)]
+        );
+        assert_eq!(state.cars[2].shield_until, 0);
+        assert!(state
+            .casts
+            .iter()
+            .any(|c| c.target == 2 && c.phase == "empShield"));
+        let rng = state.rng;
+        let inventory = state.cars[1];
+        cars[1] = racer(1, 18.);
+        cars[1].active = false;
+        state.tick(&rules, &cars, 2032, 127, 0, fixed_destination)?;
+        assert!(state.events.is_empty());
+        // At the exact radius, the first active contact shows a shield
+        // regardless of held protection, without a gameplay impact.
+        cars[1].active = true;
+        let actions = state.tick(&rules, &cars, 2048, 128, 0, fixed_destination)?;
+        assert!(actions.is_empty());
+        assert_eq!(state.events.len(), 1);
+        let event = &state.events[0];
+        assert_eq!(
+            (event.owner, event.target, event.cast, event.outcome),
+            (1, 1, Some(id), Outcome::Blocked)
+        );
+        assert!(state
+            .casts
+            .iter()
+            .any(|c| c.target == 1 && c.phase == "empIgnore" && c.end == 3048));
+        for (step, distance) in [(129, 17.), (130, 19.)] {
+            cars[1] = racer(1, distance);
+            state.tick(&rules, &cars, step * 16, step.into(), 0, fixed_destination)?;
+            assert!(state.events.is_empty());
+        }
+        assert_eq!(state.cars[1], inventory);
+        assert_eq!((state.rng, state.awards), (rng, 0));
     }
     Ok(())
 }

@@ -472,6 +472,7 @@ impl ItemMedia {
             // Deduplicate roles within each launch or payload event, even
             // when the display receives several shots before draining audio.
             let independent = (c.phase == "use" && c.cast.is_some())
+                || (item == Item::LockdownRocket && c.phase == "empIgnore" && c.owner == c.target)
                 || matches!(
                     (item, c.phase.as_str()),
                     (Item::WaterbombFly, "countdown")
