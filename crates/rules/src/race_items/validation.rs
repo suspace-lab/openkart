@@ -55,6 +55,7 @@ impl Definition {
             SirenShield => require("siren")?,
             LockdownRocket => {
                 require("sub")?;
+                require("empIgnore")?;
                 require("rocketSpecial")?;
                 require("empSpecial")?;
             }

@@ -174,4 +174,4 @@ case ":${PATH:-}:" in
   *":$install_dir:"*) ;;
   *) printf 'Add %s to PATH to run openkart from any directory.\n' "$install_dir" ;;
 esac
-printf 'Optional: run openkart skills install <dir> to install the agent skill.\n'
+printf 'Optional agent skill: see openkart skills install --help for the options in this build.\n'
