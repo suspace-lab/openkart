@@ -291,6 +291,7 @@ mod tests {
                 (WaterEscape::Fly, 7, 1000, 500),
                 (WaterEscape::Bomb, 11, 2000, 1000),
                 (WaterEscape::Coke, 11, 2000, 1250),
+                (WaterEscape::for_item(121).unwrap(), 11, 1000, 750),
             ] {
                 let command = ItemReaction::Hit {
                     at: 1000,

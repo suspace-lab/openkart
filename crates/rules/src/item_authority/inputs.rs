@@ -236,6 +236,23 @@ mod tests {
         assert!(v.strokes.is_empty());
     }
     #[test]
+    fn fly_payload_escape_is_distinct_from_the_carrier() {
+        for (item, presses, delay) in [(120, 7, 500), (121, 11, 750)] {
+            let mut inputs = Inputs::default();
+            inputs.begin(item, 42, 1000., 1000., None, "");
+            let earliest = 1000. + f64::from(delay);
+            for i in 1..presses {
+                inputs.edge(i % 2, true, 1000. + f64::from(i));
+            }
+            assert!(inputs.candidate(earliest - 1.).is_none());
+            inputs.edge(0, true, earliest - 1.);
+            assert!(inputs.candidate(earliest - 1.).is_none());
+            let candidate = inputs.candidate(earliest).unwrap();
+            assert_eq!((candidate.item, candidate.strokes), (item, presses));
+            assert!(inputs.candidate(2000.).is_none());
+        }
+    }
+    #[test]
     fn recovery_preserves_inclusive_key_window_and_refreshes_until_land_plus_500() {
         let profile = RecoveryProfile::Legacy;
         for (offset, allowed) in [(-251., false), (-250., true), (100., true), (101., false)] {
