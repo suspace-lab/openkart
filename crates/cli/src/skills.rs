@@ -1,7 +1,7 @@
 //! Only the discovery file is installed. The active executable supplies the guide.
-use clap::Subcommand;
+use clap::{Subcommand, ValueEnum};
 use std::{
-    fs,
+    env, fs,
     io::{self, Write},
     path::{Path, PathBuf},
 };
@@ -18,10 +18,85 @@ pub enum Action {
         stub: bool,
     },
     /// Create openkart/SKILL.md without replacing existing files.
+    ///
+    /// With no arguments, install once in ~/.agents/skills (Codex, Pi and
+    /// DeepSeek Harness). No prompts or agent detection.
     Install {
-        /// Agent skills directory, e.g. .agents/skills or .claude/skills.
-        skills_dir: PathBuf,
+        /// Use this skills directory directly, e.g. .claude/skills.
+        #[arg(conflicts_with_all = ["harness", "project"])]
+        skills_dir: Option<PathBuf>,
+        /// Select one agent's skills directory.
+        #[arg(long, value_enum, default_value = "codex")]
+        harness: Harness,
+        /// Use the current directory as project root instead of the user home.
+        #[arg(long)]
+        project: bool,
     },
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+pub enum Harness {
+    /// Codex (shared .agents/skills).
+    Codex,
+    /// Claude Code (.claude/skills).
+    #[value(alias = "claude-code")]
+    Claude,
+    /// Pi (~/.pi/agent/skills or .pi/skills in a project).
+    Pi,
+    /// DeepSeek Harness (.dsh/skills). Run --project at the repository root.
+    #[value(alias = "dsh", alias = "deepseek-harness")]
+    Deepseek,
+    /// WorkBuddy (~/.workbuddy/skills or .codebuddy/skills in a project).
+    Workbuddy,
+}
+
+impl Harness {
+    fn skills_dir(self, project: bool) -> Result<PathBuf, String> {
+        let (user, local, override_var) = match self {
+            Self::Codex => (".agents", ".agents", None),
+            Self::Claude => (".claude", ".claude", Some("CLAUDE_CONFIG_DIR")),
+            Self::Pi => (".pi/agent", ".pi", Some("PI_CODING_AGENT_DIR")),
+            Self::Deepseek => (".dsh", ".dsh", Some("DSH_HOME")),
+            Self::Workbuddy => (".workbuddy", ".codebuddy", None),
+        };
+        let (mut root, subdir) = if project {
+            (
+                env::current_dir().map_err(|e| format!("cannot locate project: {e}"))?,
+                local,
+            )
+        } else if let Some((key, value)) = override_var
+            .and_then(|key| env::var_os(key).map(|value| (key, value)))
+            .filter(|(_, value)| !value.as_encoded_bytes().trim_ascii().is_empty())
+        {
+            let path = PathBuf::from(value);
+            if !path.is_absolute() {
+                return Err(format!(
+                    "{key} must be absolute or pass a skills directory explicitly"
+                ));
+            }
+            (path, "")
+        } else {
+            let home = crate::config::home_dir()
+                .filter(|p| p.is_absolute())
+                .ok_or(
+                    "cannot locate an absolute user home. Use --project or pass a skills directory",
+                )?;
+            (home, user)
+        };
+
+        // A checkout can contain links redirecting a preset outside the project.
+        // Check before create_dir_all can create anything through such a link.
+        for part in Path::new(subdir).join("skills").iter() {
+            root.push(part);
+            match root.symlink_metadata() {
+                Ok(meta) if meta.is_dir() => {}
+                Ok(_) => return Err(format!("{}: expected a real directory", root.display())),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(format!("{}: {e}", root.display())),
+            }
+        }
+        Ok(root)
+    }
 }
 
 pub(super) fn execute(action: Action) -> Result<(), String> {
@@ -31,7 +106,15 @@ pub(super) fn execute(action: Action) -> Result<(), String> {
         Action::Get { stub: false } => {
             write!(out, "# OpenKart {}\n\n{GUIDE}", env!("CARGO_PKG_VERSION"))
         }
-        Action::Install { skills_dir } => {
+        Action::Install {
+            skills_dir,
+            harness,
+            project,
+        } => {
+            let skills_dir = match skills_dir {
+                Some(dir) => dir,
+                None => harness.skills_dir(project)?,
+            };
             let dir = skills_dir.join("openkart");
             let path = dir.join("SKILL.md");
             let status = install(&dir, &path).map_err(|e| format!("{}: {e}", path.display()))?;

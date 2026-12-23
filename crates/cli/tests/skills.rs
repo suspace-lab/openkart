@@ -1,14 +1,22 @@
-//! Exercise the installed file and guide without a home directory or Data pack.
+//! Exercise the installed file and guide with isolated homes and no Data pack.
 use clap::Parser;
 use serde_json::Value;
 use std::{collections::BTreeSet, fs, path::Path, process::Command};
 
 fn invoke(root: &Path, args: &[&str], status: i32) -> String {
+    invoke_with_env(root, args, status, &[])
+}
+
+fn invoke_with_env(root: &Path, args: &[&str], status: i32, vars: &[(&str, &Path)]) -> String {
     let out = Command::new(env!("CARGO_BIN_EXE_openkart"))
         .args(args)
         .current_dir(root)
         .env_remove("HOME")
         .env_remove("USERPROFILE")
+        .env_remove("CLAUDE_CONFIG_DIR")
+        .env_remove("PI_CODING_AGENT_DIR")
+        .env_remove("DSH_HOME")
+        .envs(vars.iter().copied())
         .env("OPENKART_CONFIG", root.join("broken.yaml"))
         .output()
         .unwrap();
@@ -23,11 +31,157 @@ fn invoke(root: &Path, args: &[&str], status: i32) -> String {
 }
 
 #[test]
+fn default_install_writes_only_the_shared_user_skill_and_preserves_edits() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let home = root.join("test home");
+    let vars = [("HOME", home.as_path()), ("USERPROFILE", home.as_path())];
+    let args = ["skills", "install"];
+    let path = home
+        .join(".agents")
+        .join("skills")
+        .join("openkart")
+        .join("SKILL.md");
+    let stub = invoke(root, &["skills", "get", "--stub"], 0);
+    assert_eq!(
+        invoke_with_env(root, &args, 0, &vars).trim_end(),
+        format!("Installed {}", path.display())
+    );
+    assert_eq!(fs::read_dir(root).unwrap().count(), 1);
+    assert_eq!(fs::read_dir(&home).unwrap().count(), 1);
+    assert_eq!(fs::read_to_string(&path).unwrap(), stub);
+    assert!(invoke_with_env(root, &args, 0, &vars).starts_with("Unchanged "));
+    fs::write(&path, "mine").unwrap();
+    assert!(invoke_with_env(root, &args, 1, &vars).contains("skills get --stub"));
+    assert_eq!(fs::read_to_string(path).unwrap(), "mine");
+}
+
+#[test]
+fn active_build_supplies_the_guide_without_rewriting_existing_skills() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let personal = root.join(".dsh/skills/openkart/SKILL.md");
+    fs::create_dir_all(personal.parent().unwrap()).unwrap();
+    let custom = "---\nname: openkart\n---\nLocal instructions\n";
+    fs::write(&personal, custom).unwrap();
+    let vars = [("HOME", root), ("USERPROFILE", root)];
+    invoke_with_env(root, &["skills", "install"], 0, &vars);
+    let shared = root.join(".agents/skills/openkart/SKILL.md");
+    let bundled = include_bytes!("../skills/openkart/SKILL.md");
+    assert_eq!(fs::read(&shared).unwrap(), bundled);
+    // Simulate a previous build on PATH and an older or customized entry.
+    // The selected executable must supply its own guide regardless of either.
+    fs::write(
+        root.join(format!("openkart{}", std::env::consts::EXE_SUFFIX)),
+        "old",
+    )
+    .unwrap();
+    fs::write(&shared, "older entry").unwrap();
+    let guide = invoke_with_env(
+        root,
+        &["skills", "get"],
+        0,
+        &[("PATH", root), ("HOME", root), ("USERPROFILE", root)],
+    );
+    assert_eq!(
+        guide,
+        concat!(
+            "# OpenKart ",
+            env!("CARGO_PKG_VERSION"),
+            "\n\n",
+            include_str!("../skills/guide.md")
+        )
+    );
+    invoke_with_env(root, &["skills", "install"], 1, &vars);
+    invoke_with_env(
+        root,
+        &["skills", "install", "--harness", "deepseek"],
+        1,
+        &vars,
+    );
+    assert_eq!(fs::read_to_string(shared).unwrap(), "older entry");
+    assert_eq!(fs::read_to_string(personal).unwrap(), custom);
+}
+
+#[test]
+fn harness_paths_are_scoped_to_home_or_current_directory() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let home = root.join("home");
+    let home_var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    let stub = invoke(root, &["skills", "get", "--stub"], 0);
+    for (name, user, project) in [
+        ("codex", ".agents", ".agents"),
+        ("claude", ".claude", ".claude"),
+        ("pi", ".pi/agent", ".pi"),
+        ("deepseek", ".dsh", ".dsh"),
+        ("workbuddy", ".workbuddy", ".codebuddy"),
+    ] {
+        let mut args = vec!["skills", "install", "--harness", name];
+        invoke_with_env(root, &args, 0, &[(home_var, &home)]);
+        let skill = "skills/openkart/SKILL.md";
+        assert_eq!(
+            fs::read_to_string(home.join(user).join(skill)).unwrap(),
+            stub
+        );
+        let path = root.join(project).join(skill);
+        assert!(!path.exists());
+        args.push("--project");
+        invoke(root, &args, 0);
+        assert_eq!(fs::read_to_string(path).unwrap(), stub);
+    }
+    assert!(invoke(root, &["skills", "install", "--project"], 0).starts_with("Unchanged "));
+}
+
+#[test]
+fn custom_agent_homes_only_affect_the_selected_user_target() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    for (name, key) in [
+        ("claude", "CLAUDE_CONFIG_DIR"),
+        ("pi", "PI_CODING_AGENT_DIR"),
+        ("deepseek", "DSH_HOME"),
+    ] {
+        let args = ["skills", "install", "--harness", name];
+        let dir = root.join(key);
+        invoke_with_env(root, &args, 0, &[(key, &dir)]);
+        assert!(dir.join("skills/openkart/SKILL.md").is_file());
+        assert!(invoke_with_env(root, &args, 1, &[(key, Path::new("relative"))]).contains(key));
+    }
+    assert!(!root.join("relative").exists());
+}
+
+#[test]
+fn invalid_targets_do_not_write() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    for args in [
+        &["skills", "install", "dir", "--project"][..],
+        &["skills", "install", "--harness", "codex", "dir"],
+        &["skills", "install", "--harness", "unknown"],
+        &[
+            "skills",
+            "install",
+            "--harness",
+            "pi",
+            "--harness",
+            "claude",
+        ],
+    ] {
+        invoke(root, args, 2);
+    }
+    let bad_home = Path::new("relative");
+    let vars = [("HOME", bad_home), ("USERPROFILE", bad_home)];
+    assert!(invoke_with_env(root, &["skills", "install"], 1, &vars).contains("home"));
+    assert_eq!(fs::read_dir(root).unwrap().count(), 0);
+}
+
+#[test]
 fn install_is_explicit_repeatable_and_preserves_edits() {
     let root = tempfile::tempdir().unwrap();
     let root = root.path();
     fs::write(root.join("broken.yaml"), "[").unwrap();
-    invoke(root, &["skills", "install"], 2);
+    assert!(invoke(root, &["skills", "install"], 1).contains("--project"));
     invoke(root, &["--config", "broken.yaml", "skills", "get"], 2);
     invoke(
         root,
@@ -47,7 +201,7 @@ fn install_is_explicit_repeatable_and_preserves_edits() {
     assert_eq!(meta["name"], "openkart");
     assert!(!meta["description"].as_str().unwrap().trim().is_empty());
 
-    for dir in [".agents/skills", "custom agent/skills"] {
+    for dir in [".agents/skills", "custom agent/skills", "codex"] {
         let args = ["skills", "install", dir];
         let path = root.join(dir).join("openkart/SKILL.md");
         invoke(root, &args, 0);
@@ -75,6 +229,9 @@ fn install_does_not_follow_skill_links() {
     let target = root.join("other");
     let args = ["skills", "install", "."];
     fs::create_dir(&target).unwrap();
+    symlink(&target, root.join(".agents")).unwrap();
+    invoke(root, &["skills", "install", "--project"], 1);
+    assert!(!target.join("skills").exists());
     symlink(&target, &dir).unwrap();
     invoke(root, &args, 1);
     assert!(!target.join("SKILL.md").exists());

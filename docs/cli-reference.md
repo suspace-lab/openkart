@@ -20,6 +20,7 @@ openkart [--config <PATH>] config init --client <PATH> [OPTIONS]
 openkart [--config <PATH>] config show
 openkart [--config <PATH>] config path
 openkart skills get [--stub]
+openkart skills install [--harness <NAME>] [--project]
 openkart skills install <SKILLS_DIR>
 openkart schema [--command <DOTTED_PATH> | --protocol <NAME/MAJOR>] [--json]
 openkart api catalog pack --client <DIR> --region <REGION>
@@ -138,18 +139,59 @@ Run `openkart skills get` to print the Markdown guide bundled with this
 executable. It covers race checks, automation, safe file edits and replays.
 The command works offline without a config or resource pack.
 
-To make the skill discoverable, choose the skills directory your agent reads.
-For example, run one of these commands from the project root.
+Run `openkart skills install` to create
+`~/.agents/skills/openkart/SKILL.md` for the current user. This single
+location is shared by Codex, [Pi](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/skills.md)
+and DeepSeek Harness. The command prints the file path, never prompts and
+does not probe for installed agents. To choose a different destination, use
+one of these forms.
 
 ```sh
-openkart skills install .agents/skills
-openkart skills install .claude/skills
+openkart skills install --harness claude
+openkart skills install --project
+openkart skills install --project --harness pi
+openkart skills install "custom directory/skills"
 ```
 
-For a personal installation, pass an absolute skills directory instead.
-The installer creates missing directories and adds only `openkart/SKILL.md`.
-This small file directs the agent to run `openkart skills get`. Keep the
-intended executable on the agent's `PATH`. Upgrading it updates the guide.
+| `--harness` | User directory (default scope) | `--project` under the current directory |
+|---|---|---|
+| [`codex`](https://developers.openai.com/codex/skills/) (default) | `~/.agents/skills` | `.agents/skills` |
+| [`claude`](https://code.claude.com/docs/en/skills) (Claude Code) | `~/.claude/skills` | `.claude/skills` |
+| [`pi`](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/configuration.md) | `~/.pi/agent/skills` | `.pi/skills` |
+| [`deepseek`](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/subsystems/skills.md) (DeepSeek Harness) | `~/.dsh/skills` | `.dsh/skills` |
+| `workbuddy` | [`~/.workbuddy/skills`](https://www.workbuddy.cn/docs/workbuddy/From-Beginner-to-Expert-Guide/FAQ) | [`.codebuddy/skills`](https://www.codebuddy.cn/docs/workbuddy/From-Beginner-to-Expert-Guide/Function-Description/Project) for local code projects |
+
+Run `--project` from the project root. OpenKart does not search parent
+directories. Codex scans up to the repository root, Pi uses the trusted
+working directory for `.pi`, and DeepSeek Harness looks for `.dsh` at the
+nearest Git root (working directory outside Git). DeepSeek prefers a
+same-named user skill in `.dsh` over the shared user copy. If you redirected
+[DeepSeek's shared directory](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/skill/skill-filesystem/src/index.ts)
+with `DSH_AGENTS_HOME`, use `--harness deepseek` or an explicit path.
+Check for existing copies before installing to multiple locations.
+
+User presets use an absolute `HOME` (on Windows, `USERPROFILE` first).
+For Claude, Pi and DeepSeek, an absolute `CLAUDE_CONFIG_DIR`,
+`PI_CODING_AGENT_DIR` or `DSH_HOME` respectively replaces the agent's
+user directory above the `skills` folder. For other layouts pass a literal
+skills directory alone, relative or absolute. This works without a home
+directory, as does `--project`. Missing directories are created. Use the
+explicit path for intentionally linked directories.
+
+### Skill upgrades
+
+Only the discovery file `openkart/SKILL.md` is installed. It directs the
+agent to read `openkart skills get` on each task. Upgrading the executable
+updates the guide on the next read. The installer scripts do not scan for or
+rewrite skills. If several builds are installed, check `openkart --version`
+and invoke the chosen binary by absolute path for the guide and the task.
+Reload the guide when switching builds. A cached guide or a custom skill
+that never calls `skills get` cannot pick up changes automatically.
+
+Check `openkart skills install --help` for older builds. The 5.2.0 release
+requires an explicit directory, and its existing discovery file already
+loads the active guide. If a build lacks `skills get`, use that build's
+help or upgrade before using the skill.
 
 Repeat the install command to check the discovery file. An identical file
 stays untouched. If it differs, installation stops with a nonzero exit.

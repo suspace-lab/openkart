@@ -173,7 +173,7 @@ try {
     if ($pathWasAdded) {
         Write-Output "Added $fullInstallDir to the user PATH. Open a new terminal to use openkart."
     }
-    Write-Output 'Optional: run openkart skills install <dir> to install the agent skill.'
+    Write-Output 'Optional agent skill: see openkart skills install --help for the options in this build.'
 }
 finally {
     if ($stagedPath -and (Test-Path -LiteralPath $stagedPath)) {

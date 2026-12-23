@@ -141,9 +141,13 @@ Download the archive for your platform plus `SHA256SUMS.txt`, verify the
 checksum, extract `openkart` (or `openkart.exe` on Windows), and put it on your
 `PATH`.
 
-For an optional agent skill, run `openkart skills install .agents/skills`
-from the project root or choose [another skills directory](docs/cli-reference.md#agent-skill).
-Use `openkart skills get` to read the guide without installing anything.
+For Codex, Pi or DeepSeek Harness, run `openkart skills install` to add the
+optional skill to `~/.agents/skills`. For Claude Code or WorkBuddy, add
+`--harness claude` or `--harness workbuddy`. See [all targets and project
+installs](docs/cli-reference.md#agent-skill). The skill reads the active
+binary's current guide with `openkart skills get`, which also works without
+installing the skill. On the 5.2.0 release, pass the directory explicitly,
+for example `openkart skills install .agents/skills` from the project root.
 
 Building from source requires Rust 1.95 or newer:
 
