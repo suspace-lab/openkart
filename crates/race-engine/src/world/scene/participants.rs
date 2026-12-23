@@ -748,7 +748,7 @@ pub(crate) fn project(
         .iter()
         .map(|f| super::view_prepare::sample_actor(v, flags, f))
         .collect::<Result<Vec<_>, _>>()?;
-    if let Some(mount) = rigid {
+    if let Some(mount) = &rigid {
         mount.peers(&mut super::model_mut(world, view)?, frames)?;
     }
     let model = super::get_model_mut(world, view).ok_or_else(|| error("Stale projected view"))?;
@@ -777,7 +777,17 @@ pub(crate) fn project(
         landing,
         finish_played,
     });
-    if previous.is_none_or(|p| p.step != step || p.primary != primary) {
+    if previous.is_none_or(|p| {
+        // A rigid DNF can advance the field clock and step on a frozen pose.
+        // Reapplying the follow filter even at zero delta shifts the camera.
+        if rigid.is_some() && primary.phase == 4 && primary.finish_ms.is_none() {
+            let mut prior = p.primary;
+            prior.elapsed_ms = primary.elapsed_ms;
+            prior != primary
+        } else {
+            p.step != step || p.primary != primary
+        }
+    }) {
         model.instance.race_camera_frame.clear();
     }
     Ok(())
