@@ -2578,3 +2578,49 @@ fn ufo_headband_shortens_drag_then_plays_once() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[test]
+fn overlapping_ufos_switch_each_cast_to_headband_once() -> Result<(), String> {
+    let mut rules = test_rules(Item::Ufo);
+    let def = rules.defs.get_mut("ufo").unwrap();
+    def.affect_ms = 3000;
+    def.duration = BTreeMap::from([("bonus", 3000), ("headband", 1500), ("post", 500)]);
+    let mut cars = field();
+    rules.gear[2].headband = 100;
+    rules.gear[2].lucci_ufo = 100;
+    let mut state = ItemState::new(3, 0, 17);
+    for (owner, step) in [(0, 0), (1, 25)] {
+        state.cars[owner].slot = Some(Item::Ufo);
+        cars[owner].pressed = true;
+        state.tick(&rules, &cars, step * 16, step.into(), 0, fixed_destination)?;
+        cars[owner].pressed = false;
+    }
+    for step in [94, 119] {
+        state.tick(&rules, &cars, step * 16, step.into(), 0, fixed_destination)?;
+        assert_eq!(state.events.len(), 1);
+        assert_eq!(state.events[0].target, 2);
+    }
+    let mut replay = state.clone();
+    for run in [&mut state, &mut replay] {
+        for (step, phases) in [
+            (200, vec![(0, "bonus"), (1, "bonus")]),
+            (201, vec![(0, "headband"), (1, "bonus")]),
+            (226, vec![(0, "headband"), (1, "headband")]),
+            (295, vec![(1, "headband")]),
+            (320, vec![]),
+        ] {
+            let actions = run.tick(&rules, &cars, step * 16, step.into(), 0, fixed_destination)?;
+            assert!(actions.is_empty() && run.events.is_empty());
+            assert_eq!(
+                run.casts
+                    .iter()
+                    .map(|c| (c.owner, c.phase))
+                    .collect::<Vec<_>>(),
+                phases
+            );
+            assert_eq!(run.awards, 2);
+        }
+    }
+    assert_eq!(state, replay);
+    Ok(())
+}
