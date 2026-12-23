@@ -79,11 +79,12 @@ pub(super) fn bind(
             "Warning" | "Alert" => "warn",
             s => &s.to_ascii_lowercase(),
         };
-        // A fly's payload starts on the receiving kart. Keep its arming
-        // sound separate from the carrier's launch and approach warning.
+        // The receiving kart carries the payload. Its timer and blast
+        // belong to that listener, even though the fly retains its owner.
         let (phase, item_role) = match (root, phase) {
             ("timeFlyBomb", "use") => ("countdown", ":target"),
-            ("timeFlyBomb", _) if !matches!(phase, "set" | "hit") => continue,
+            ("timeFlyBomb", "set") => ("set", ":target"),
+            ("timeFlyBomb", _) if phase != "hit" => continue,
             ("block", _) if phase != "hit" => continue,
             _ => (phase, ""),
         };
