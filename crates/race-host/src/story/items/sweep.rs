@@ -1,6 +1,7 @@
 //! Discover the union of scenario pools and the closure under both gear
 //! tables from the installed pack. Never copy game data into the fixture.
 use super::*;
+use crate::item_digest::rules_fingerprint;
 use crate::item_tables::{gains, reachable, Rider, RiderTable};
 use game::Outcome;
 use openkart_race_engine::resources::ResourceAsset;
@@ -737,7 +738,7 @@ fn double_launch_and_optional_audio_are_deterministic() -> Result<(), String> {
         assert!(game.history.events.iter().any(|c| c.phase == "warn"));
         Ok((view, game.presentation(), game.checksum(45)?))
     };
-    let fingerprint = bank.rules_fingerprint()?;
+    let fingerprint = rules_fingerprint(&bank.rules, &bank.motion)?;
     let original = run(&bank)?;
     for _ in 0..2 {
         bank.media.accept_view(original.0.clone(), 160);
@@ -745,7 +746,7 @@ fn double_launch_and_optional_audio_are_deterministic() -> Result<(), String> {
     assert_eq!(bank.media.released[1], 2);
     assert_eq!(bank.media.cues.iter().filter(|k| *k == "rocket").count(), 2);
     bank.media.sounds.clear();
-    assert_eq!(bank.rules_fingerprint()?, fingerprint);
+    assert_eq!(rules_fingerprint(&bank.rules, &bank.motion)?, fingerprint);
     assert_eq!(run(&bank)?, original);
     Ok(())
 }
@@ -2041,9 +2042,9 @@ fn magnet_rewards_can_strike_during_launch() -> Result<(), String> {
                         Purpose::Grid,
                     )?;
                     if receiver == 1 && kart == 856 {
-                        let original = bank.rules_fingerprint()?;
+                        let original = rules_fingerprint(&bank.rules, &bank.motion)?;
                         bank.rules.siren_resistance = !bank.rules.siren_resistance;
-                        assert_ne!(original, bank.rules_fingerprint()?);
+                        assert_ne!(original, rules_fingerprint(&bank.rules, &bank.motion)?);
                         bank.rules.siren_resistance = !bank.rules.siren_resistance;
                     }
                     let rules = &bank.rules;

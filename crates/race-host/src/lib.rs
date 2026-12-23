@@ -25,6 +25,8 @@ pub mod controls;
 mod desktop;
 mod discovery;
 pub mod host;
+mod item_digest;
+mod item_motion;
 mod item_tables;
 mod loading_text;
 pub mod match_rules;

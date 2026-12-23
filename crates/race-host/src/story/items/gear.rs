@@ -158,7 +158,12 @@ mod tests {
                 outcomes.push((snapshot, hash));
             }
             Ok((
-                bank.item_digest(parameters, Default::default())?,
+                crate::item_digest::digest(
+                    &bank.rules,
+                    &bank.motion,
+                    parameters,
+                    Default::default(),
+                )?,
                 bank.rules.gear,
                 outcomes,
             ))

@@ -3,7 +3,9 @@ use super::*;
 use crate::assets::read_pack_document;
 #[cfg(test)]
 use crate::item_tables::draw;
-use crate::item_tables::{self, canonical, number, table, variant, ItemTables, UnresolvedRewards};
+use crate::item_tables::{
+    self, canonical, model_path, number, table, variant, ItemTables, UnresolvedRewards,
+};
 use openkart_rules::item_presentation::{
     identity_mat4, place_world_matrix,
     projectile::{item_cube_anchor, mat4_set_position},
@@ -25,7 +27,7 @@ mod icons;
 pub use game::ItemView;
 use game::{diff, slot_icon, validation, Cast, Definition, Draws, ItemRules};
 pub(crate) use openkart_rules::race_items as game;
-pub(crate) mod motion;
+mod motion;
 mod visuals;
 use game::{Action, Item, ItemState, Racer};
 use visuals::Visual;
@@ -152,7 +154,7 @@ pub(crate) struct RaceItems {
     purpose: Purpose,
     pub rules: ItemRules,
     pub media: ItemMedia,
-    pub motion: motion::MotionBank,
+    pub motion: crate::item_motion::MotionBank,
     pool: Vec<String>,
     unresolved_rewards: UnresolvedRewards,
     target_radius: f64,
@@ -201,20 +203,6 @@ pub(crate) struct ItemMedia {
     pub sounds: BTreeMap<String, String>,
     pub cues: Vec<String>,
     cube_ms: u32,
-}
-fn model_path(c: &mut Client<'_>, kind: &str, node: &Value, fields: &[&str]) -> Option<String> {
-    for key in fields {
-        let Some(name) = attr(node, key).filter(|s| !s.contains(['.', '/', '\\'])) else {
-            continue;
-        };
-        for root in [kind, "common"] {
-            let path = format!("item/{root}/{name}.1s");
-            if c.find_exact(&path).ok().flatten().is_some() {
-                return Some(path);
-            }
-        }
-    }
-    None
 }
 fn sound(c: &mut Client<'_>, kind: &str, node: &Value) -> Option<String> {
     ["itemFx", "firedFx", "firingFx"]
@@ -1084,44 +1072,6 @@ impl StoryItems {
         (s.last.slots, s.last.slot_disabled) = self.bank.media.view.slots[0];
         stats.inventory = self.game.cars[0].names().map(str::to_owned).collect();
         Ok(())
-    }
-}
-
-impl RaceItems {
-    pub(crate) fn rules_fingerprint(&self) -> Result<Vec<u8>, String> {
-        let timings = self
-            .rules
-            .defs
-            .iter()
-            .map(|(name, d)| {
-                (
-                    name,
-                    &d.duration,
-                    d.radius,
-                    d.blast,
-                    self.motion.0[name].fingerprint(),
-                )
-            })
-            .collect::<Vec<_>>();
-        let gear = self
-            .rules
-            .karts
-            .iter()
-            .map(|k| (k, self.rules.bonuses.get(k)))
-            .collect::<Vec<_>>();
-        serde_json::to_vec(&(
-            self.rules.mode,
-            self.rules.siren_resistance,
-            &self.rules.draws,
-            timings,
-            gear,
-            &self.rules.gear,
-            self.rules.balloon,
-            self.rules.balloon_lives,
-            self.rules.radius,
-            self.rules.cube_ms,
-        ))
-        .map_err(|e| e.to_string())
     }
 }
 

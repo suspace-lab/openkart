@@ -168,9 +168,10 @@ impl RaceItems {
                     audio::bind(c, &mut self.media.sounds, &name, r, *profile, t);
                 }
                 if *r != "block" && matches!(self.purpose, Purpose::Story | Purpose::Grid) {
-                    self.motion
-                        .0
-                        .insert(name.clone(), motion::Reactions::load(c, r, *profile, t));
+                    self.motion.0.insert(
+                        name.clone(),
+                        crate::item_motion::Reactions::load(c, r, *profile, t),
+                    );
                 }
                 #[cfg(feature = "desktop")]
                 if self.purpose == Purpose::Display && self.media.teams && name == "waterBomb" {

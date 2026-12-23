@@ -1,17 +1,14 @@
 //! The grid adapter translates fixed-step controls and physical reactions.
 //! The item rules and the rendered stages are also used by scenario drivers.
 use super::*;
-use crate::host::session::ItemParameters;
-use crate::story::items::{
-    game::{Action, Racer},
-    kart_pose,
-    motion::MotionBank,
-    RaceItems,
+pub(crate) use crate::item_digest::layout_digest;
+use crate::{
+    item_digest,
+    item_motion::MotionBank,
+    story::items::{kart_pose, RaceItems},
 };
-pub use crate::story::items::{
-    game::{Inventory, Item, ItemEvent, ItemState, Outcome},
-    ItemView,
-};
+use openkart_rules::race_items::{Action, ItemParameters, Racer};
+pub use openkart_rules::race_items::{Inventory, Item, ItemEvent, ItemState, ItemView, Outcome};
 use openkart_simulation::race_driver::ItemReaction;
 
 pub(super) struct Source {
@@ -135,39 +132,6 @@ pub(super) fn pressed(input: &StepInput) -> bool {
         .any(|e| crate::host::session::action::uses_item(e.action as u32) && e.down != 0.)
 }
 
-/// World-space positions in pickup resolution order, shared by physics and display.
-pub(crate) fn layout_digest(points: impl IntoIterator<Item = [f64; 3]>) -> [u8; 32] {
-    use sha2::{Digest, Sha256};
-    let mut hash = Sha256::new();
-    hash.update(b"openkart.layout/1\0");
-    for point in points {
-        for x in point {
-            hash.update(x.to_le_bytes());
-        }
-    }
-    hash.finalize().into()
-}
-
-impl RaceItems {
-    pub(crate) fn item_digest(
-        &self,
-        parameters: ItemParameters,
-        start: openkart_simulation::race_driver::StartBoost,
-    ) -> Result<[u8; 32], String> {
-        use sha2::{Digest, Sha256};
-        // The grid installs these item-specific words after the common speed
-        // vehicle digest was frozen. Hash exactly the values sent to the grid.
-        let mut hash = Sha256::new();
-        hash.update(b"openkart.items/1\0");
-        hash.update(layout_digest(self.rules.cubes.iter().copied()));
-        hash.update(start.duration_ms.to_le_bytes());
-        hash.update(start.forward_accel.to_le_bytes());
-        hash.update(serde_json::to_vec(&parameters).map_err(|e| e.to_string())?);
-        hash.update(Sha256::digest(self.rules_fingerprint()?));
-        Ok(hash.finalize().into())
-    }
-}
-
 impl WorldSession {
     /// Empty placement lists use the course's own item cubes.
     pub fn enable_items(&mut self, seed: u32, boxes: Vec<[f64; 3]>) -> Result<(), String> {
@@ -221,18 +185,10 @@ impl WorldSession {
         for (i, row) in rows.iter().enumerate().skip(1) {
             row.rider.apply_to_slot(&mut bank.rules, i)?;
         }
-        let mut digest = bank.item_digest(parameters[0], source.start)?;
+        let mut digest =
+            item_digest::digest(&bank.rules, &bank.motion, parameters[0], source.start)?;
         if !self.peer_sources.is_empty() {
-            use sha2::{Digest, Sha256};
-            let mut hash = Sha256::new()
-                .chain_update(b"openkart.items.grid/1\0")
-                .chain_update(digest);
-            for (&start, (param, balloon)) in starts.iter().zip(parameters.iter().zip(&balloons)) {
-                hash.update(start.duration_ms.to_le_bytes());
-                hash.update(start.forward_accel.to_le_bytes());
-                hash.update(serde_json::to_vec(&(param, balloon)).map_err(|e| e.to_string())?);
-            }
-            digest = hash.finalize().into();
+            digest = item_digest::grid_digest(digest, &starts, &parameters, &balloons)?;
         }
         let mut motion = bank.motion;
         motion.install(&mut self.grid)?;

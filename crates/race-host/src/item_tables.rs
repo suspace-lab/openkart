@@ -181,6 +181,26 @@ pub(crate) fn balloon_states(table: &Value) -> [Option<&Value>; 2] {
     ["Affect", "Reborn"].map(|state| rows(table, "state").find(|r| attr(r, "name") == Some(state)))
 }
 
+pub(crate) fn model_path(
+    c: &mut Client<'_>,
+    kind: &str,
+    node: &Value,
+    fields: &[&str],
+) -> Option<String> {
+    for key in fields {
+        let Some(name) = attr(node, key).filter(|s| !s.contains(['.', '/', '\\'])) else {
+            continue;
+        };
+        for root in [kind, "common"] {
+            let path = format!("item/{root}/{name}.1s");
+            if c.find_exact(&path).ok().flatten().is_some() {
+                return Some(path);
+            }
+        }
+    }
+    None
+}
+
 pub(crate) fn variant(name: &str) -> (&str, usize) {
     match name {
         "bigBanana" => ("banana", 3),
