@@ -1124,6 +1124,7 @@ fn launch_race(
                 "command":args.share_command(&share)?
             });
             if args.one_shot {
+                report["records"] = serde_json::json!("off");
                 report["commandPlaceholders"] =
                     serde_json::json!({"DATA":"Use the same --client directory"});
             }

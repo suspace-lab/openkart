@@ -32,7 +32,8 @@ config set 支持重复 --set PATH=JSON 和 --unset PATH。api config patch 使�
 先 --dry-run，再用相同输入和预览返回的原 revision 提交。复杂 YAML 会报告行号。
 api race plan 要求精确的赛道、车辆、角色 ID 和显式区服。重名车辆须提供 kartItemId。
 simulate 和 capture 接收完整计划，重新验证后执行，不访问个人纪录。截图仅新建一个绝对路径文件。
-api share encode 从计划生成分享码，decode 返回待本地验证的比赛规格。旧码仍可解码。
+api share encode 从计划生成分享码，decode 返回待本地验证的比赛规格。合法的旧版 openkart.share/1 码仍可解码。
+部件、成长和每个技能须用具名对象，skills 仍是数组。单局 check 的 officialPb 表示规则资格，records=off 表示不读写纪录。
 api replay inspect 和 sample 离线读取 KSV。车手从 0 编号，采样时间单位为毫秒。
 
 api render preview 通过 --client DIR --region REGION --kind kart|character|track --id ID

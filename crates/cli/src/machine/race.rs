@@ -542,7 +542,7 @@ pub(super) fn share(cmd: ShareApi) -> Result<Value, Failure> {
             spec(&v["requested"])?;
             let r = &v["resolved"];
             let mut profile: Profile =
-                serde_json::from_value(r["profile"].clone()).map_err(|_| invalid())?;
+                documents::typed_object(r["profile"].to_string().as_bytes(), "resolved.profile")?;
             profile.kart = Some(r["kartId"].as_str().ok_or_else(invalid)?.into());
             profile.character = Some(r["characterId"].as_str().ok_or_else(invalid)?.into());
             let s:Share=serde_json::from_value(json!({"profile":profile,"track":r["trackId"],"region":r["region"],"speed":r["speed"],"mode":r["mode"],"era":r["selectedEra"],"laps":r["laps"]})).map_err(|_|invalid())?;
@@ -572,8 +572,15 @@ mod tests {
 
     #[test]
     fn isolated_equipment_checks_nested_containers_without_changing_legacy_files() {
+        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("build.json");
+        let token = |equipment: Value| {
+            URL_SAFE_NO_PAD.encode(json!({"schema":"openkart.share/1","race":{
+                "profile":{"format":"openkart.profile/1","kart":"vehicle","character":"driver","equipment":equipment},
+                "region":"en","track":"course","mode":"time-attack","speed":"standard","laps":1,"era":"auto"
+            }}).to_string())
+        };
         for invalid in [
             json!({"xunParts":[30,29,28,27]}),
             json!({"xunProgression":[5,[[3,5],[4,5],[1,5]],4]}),
@@ -586,9 +593,42 @@ mod tests {
                 .contains("--race-equipment"));
             let profile = json!({"format":"openkart.profile/1","equipment":invalid});
             assert!(documents::profile(profile.to_string().as_bytes(), "profile").is_err());
+            let malformed = token(invalid);
+            assert!(Share::decode(&malformed).is_err());
+            let err = decode(&malformed).unwrap_err();
+            assert_eq!(
+                (err.status, err.code, err.committed),
+                (4, "invalid_document", false)
+            );
+            assert_eq!(err.field.as_deref(), Some("--input"));
+            let mut named = json!(legacy);
+            named["kartId"] = json!(23);
+            let spec = decode(&token(named)).unwrap();
+            assert_eq!(spec["kartItemId"], 23);
+            let mut expected = json!(legacy);
+            expected["kartItemId"] = json!(23);
+            assert_eq!(spec["profile"]["equipment"], expected);
             std::fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();
             assert_eq!(read_equipment(&path, true).unwrap(), legacy);
         }
+    }
+
+    #[test]
+    fn share_encode_checks_resolved_shape_before_serializing() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("plan.json");
+        let mut plan = json!({
+            "schema":"openkart.race-plan/1",
+            "requested":{"schema":"openkart.race-spec/1","trackId":"course","kartId":"vehicle","characterId":"driver"},
+            "resolved":{"trackId":"course","kartId":"vehicle","characterId":"driver","region":"en",
+                "mode":"time-attack","speed":"standard","selectedEra":"auto","laps":1,
+                "profile":{"format":"openkart.profile/1","equipment":{"xunParts":[30,29,28,27]}}}
+        });
+        plan["planRevision"] = json!(catalog::digest(&plan));
+        std::fs::write(&input, plan.to_string()).unwrap();
+        let err = share(ShareApi::Encode { input }).unwrap_err();
+        assert_eq!((err.status, err.code), (4, "invalid_document"));
+        assert_eq!(err.field.as_deref(), Some("resolved.profile"));
     }
 
     #[test]

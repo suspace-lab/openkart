@@ -60,7 +60,7 @@ impl Profile {
         config: &mut ResolvedConfig,
     ) -> Result<Option<Self>, String> {
         let selected = if let Some(token) = args.share.as_deref() {
-            let share = Share::decode_for_run(token, args.one_shot)?;
+            let share = Share::decode(token)?;
             config.loadout = None;
             config.track = Some(share.track);
             config.kart = None;
@@ -154,10 +154,6 @@ impl Share {
         Ok(encoded)
     }
     pub(crate) fn decode(token: &str) -> Result<Self, String> {
-        Self::decode_for_run(token, false)
-    }
-
-    fn decode_for_run(token: &str, one_shot: bool) -> Result<Self, String> {
         if token.len() > 65536 {
             return Err("oversized share".into());
         }
@@ -170,11 +166,10 @@ impl Share {
             schema: String,
             race: Share,
         }
-        let env: Envelope = if one_shot {
-            machine::typed_object(&bytes, "--share").map_err(|_| "invalid --share object")?
-        } else {
-            serde_json::from_slice(&bytes).map_err(|e| format!("invalid share: {e}"))?
-        };
+        // Validate before converting to a spec. Reserializing a positional
+        // struct would otherwise hide the malformed input from the planner.
+        let env: Envelope =
+            machine::typed_object(&bytes, "--share").map_err(|_| "invalid --share object")?;
         if env.schema != "openkart.share/1" {
             return Err("unsupported share".into());
         }
@@ -387,7 +382,7 @@ mod tests {
         assert!(run.one_shot);
         assert_eq!(run.client.as_deref(), Some(Path::new("DATA")));
         let encoded = run.share.as_deref().unwrap();
-        let decoded = Share::decode_for_run(encoded, true).unwrap();
+        let decoded = Share::decode(encoded).unwrap();
         assert_eq!(decoded.token().unwrap(), share.token().unwrap());
 
         let command = share.command().unwrap();

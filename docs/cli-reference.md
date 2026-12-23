@@ -37,7 +37,7 @@ openkart api profile patch --profile <FILE> --input <FILE|-> [--if-revision <REV
 openkart config set --config <ABS> [--set PATH=JSON]... [--unset PATH]... [--dry-run] [--if-revision REV] [--json]
 openkart api config patch --config <ABS> --input <FILE|-> [--dry-run] [--if-revision REV]
 openkart check [OPTIONS] [--explain]
-openkart run --plan FILE --client DIR
+openkart run --plan <FILE|-> --client DIR
 openkart share make [OPTIONS]
 openkart share decode TOKEN
 openkart api race plan --client DIR --region REGION --input <FILE|->
@@ -64,6 +64,11 @@ Only `run` and its shorthand accept the direct room options `--connect`,
 `--invite`, `--pin` and `--rules`. Both `check` and `share make` also reject
 `--local-player`, `--headless`, `--ticks`, `--vsync`, `--screenshot` and `--plan`.
 The `check` command predicts PB eligibility without opening local records.
+For an isolated race, pass `--one-shot --client DIR` to `check`, `run`,
+`session` or `share make`. Supply the same race options to each command.
+In a one-shot check, `officialPb` reports rule eligibility and `records: "off"`
+confirms that local PB access is disabled. Replace the `DATA` placeholder
+in the returned command with your client directory.
 
 `session` rejects `--screenshot`, `--plan` and the direct room options.
 Use `session --local-player` only for a live desktop time trial. Replay,
@@ -416,6 +421,9 @@ Its outcome is `captured`. All three consumers return `openkart.race-result/1`.
 
 Share encoding selects portable fields only. Decode accepts the JSON token
 envelope or a bare token. The encoded race requires the versioned share envelope and an explicit era.
+Existing `openkart.share/1` tokens use named JSON objects for parts, progression
+and individual skills. All share readers reject positional arrays in those
+fields. The `skills` list itself remains an array.
 Revalidate the resulting spec locally. Tokens are readable by anyone and
 omit local bindings, records and scripts. Player commands use `share make`
 and `share decode TOKEN`.
@@ -473,6 +481,7 @@ openkart run --headless --ticks 300 --track YOUR_TRACK
 | --- | --- | --- | --- |
 | `--region <REGION>` | Pack resource locale | Config `region`, then `auto` | Selects localized HUD assets, countdown, and display names. Classic speed grades use `kr-retro` for Korean locale and `cn-retro` otherwise. Modern grades use `cn`. |
 | `--client <PATH>` | Local `Data` directory | Config `client` | Directory containing `aaa.pk` and its archives. Reads in place, read-only. |
+| `--one-shot` | flag | off | Requires `--client`. Skips YAML, profile files, saved choices, ghosts and PBs. Excludes recording and screenshots. |
 | `--track <ID_OR_NAME>` | Asset ID (case-insensitive), localized display name or keyword | Config `defaults.track`, else first local track | Track selector. |
 | `--kart <ID_OR_NAME>` | Asset ID, localized display name or keyword | Config `defaults.kart`, else first local kart | Kart selector. |
 | `--character <ID_OR_NAME>` | Asset ID, localized display name or keyword | Config `defaults.character`, else first local character | Character selector. |
@@ -499,7 +508,11 @@ openkart run --headless --ticks 300 --track YOUR_TRACK
 | `--no-profile` | flag | off | Skip the configured profile. |
 | `--no-loadout-defaults` | flag | off | Skip both YAML loadout layers. |
 | `--share <TOKEN>` | URL-safe Base64 JSON | none | Replay shared settings using your own client. Replaces the profile and ignores YAML loadouts. |
-| `--race-equipment <PATH>` | JSON file | none | Selects pack-relative equipment for this race. See the [equipment reference](race-equipment.md) for fields and compatibility. |
+| `--race-equipment` | File or `-` for piped JSON (1 MiB) | none | Supply a bare [equipment object](race-equipment.md). Use named fields for stdin and one-shot files. Avoid repeating fields supplied by shortcuts. |
+| `--kart-item-id <ID>` | Catalog row number | Equipment `kartItemId` | Selects the vehicle row for this race. Supply the row for parts, level and flying pet shortcuts. |
+| `--parts <VALUE>` | `top` or a list such as `engine=30,wheel=30` | none | Replace the entire Xun parts set using local catalog values. |
+| `--level <VALUE>` | Integer or `max` | none | Set Xun level while preserving research and skill allocations. |
+| `--flying-pet <ID>` | Flying pet item ID | none | Look up the ID with `api catalog list --kind equipment --category flyingPet` and the same client and region. |
 | `--skid-mark <ID_OR_NAME>` | Item ID, localized name or keyword | none | Select a drift mark cosmetic. |
 | `--exhaust <ID_OR_NAME>` | Item ID, localized name or keyword | none | Select a boost exhaust cosmetic. |
 | `--tail-light <ID_OR_NAME>` | Item ID, localized name or keyword | none | Select a tail-light cosmetic. |
