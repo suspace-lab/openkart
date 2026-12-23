@@ -235,8 +235,10 @@ python3 tools/audit-cleanliness.py --strict
 
 ### CI (`.github/workflows/ci.yml`)
 
-Triggers: pushes to `main` and all pull requests. Permissions are limited to
-`contents: read`.
+Run CI manually from **Actions → CI → Run workflow** or with
+`gh workflow run ci.yml --ref main`. Branch pushes and pull requests do not
+start CI. Pushing a `v*` tag starts CI and the separate Release workflow
+independently. CI permissions remain limited to `contents: read`.
 
 The test job builds the synthetic preview producer and each platform's
 receiver. Linux uses Xvfb and software Vulkan. Windows checks DX12 texture
@@ -301,7 +303,8 @@ cargo build --release --locked -p openkart-rl-ffi --target x86_64-unknown-linux-
 
 ### Cutting a release
 
-1. Ensure `main` is green on all three CI platforms and the cleanliness job.
+1. Run CI manually on the intended `main` commit and verify that all three
+   platforms and the cleanliness job pass before tagging it.
 2. Check the workspace version and lockfile against the intended release.
 3. Tag the verified commit with the matching `v*` tag and push that tag.
 4. Wait for the release workflow; verify all four archives and
