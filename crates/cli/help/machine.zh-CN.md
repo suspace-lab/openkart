@@ -1,6 +1,7 @@
 单局比赛
 
 check / run / session 使用 --one-shot --client DIR 跳过配置、档案、记忆选择、幽灵和个人纪录。
+单局不接受 --config。重跑时将建议命令里的 DATA 换成相同的客户端目录，保留 --one-shot。
 用 --kart-item-id ROW 指定车型行，--parts top、--level max 和 --flying-pet ID 只影响本局。满级不自动加点。
 --race-equipment FILE 或 - 接收装备对象，字段见 schema --protocol openkart.race-equipment/1。
 严格桌面启动只用 run --client DIR --plan FILE 或 --plan -，传入完整 api race plan 结果。
@@ -19,6 +20,8 @@ api profile read / create / patch 要求 --profile FILE。补丁用 set 赋值�
 
 api catalog 和 api tune compile 需要 --client DIR 以及明确的 --region，不接受 auto。
 pack 一次读取能力和数量。list 默认 20 项，最多 100 项。export 必须指定 --kind，可重复，按 nextCursor 续读。
+限定版搜索若仅找到去掉后缀的候选，match 为 null，candidateReason 为 editionSuffixRemoved，须确认版本。
+尾焰可用 --category partsBoosterEffect12 --search 加速器特效 查询。
 equipment 需指定单个 --category。tuning 用 --kart-id、--kart-item-id 和 --section 读取分节。
 compile 用 --input FILE 或 --input - 接收具体选择，只输出补丁。
 profile edit 用 --profile FILE 或 --default-profile 选择已有档案。用 --set PATH=JSON 和 --unset PATH 离线改档。

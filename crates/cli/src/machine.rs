@@ -9,6 +9,7 @@ mod replay;
 pub(crate) mod settings;
 pub(super) use garage::{edit, race_tuning, EditArgs};
 mod documents;
+pub(super) use documents::typed_object;
 mod files;
 use crate::Cli;
 use clap::{Args, CommandFactory, Parser, Subcommand};

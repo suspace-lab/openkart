@@ -216,7 +216,7 @@ pub struct RunArgs {
     #[arg(long,requires_all=["story","headless"],conflicts_with="story_drive")]
     pub story_idle: bool,
     /// Use built-in settings and explicit race options. Requires --client. Skip YAML, profile, remembered choices, ghosts and PBs. Never record.
-    #[arg(long, requires = "client", conflicts_with_all = ["config_path","profile","record","records_dir","share","story","connect","plan","screenshot"])]
+    #[arg(long, requires = "client", conflicts_with_all = ["config_path","profile","record","records_dir","story","connect","plan","screenshot"])]
     pub one_shot: bool,
     /// Desktop with only --client and --plan FILE (or - for piped JSON, 1 MiB). No config, ghosts or PBs.
     #[arg(long, requires = "client")]
@@ -230,7 +230,7 @@ pub struct RunArgs {
     /// Ignore YAML loadout.default and loadout.byKart
     #[arg(long)]
     pub no_loadout_defaults: bool,
-    /// Launch a shared race using your own client and local settings
+    /// Replay a race selection. Use --one-shot --client DIR to skip local settings and records.
     #[arg(long, value_name = "TOKEN")]
     pub share: Option<String>,
     /// Local Data directory containing aaa.pk and its archives
@@ -501,11 +501,15 @@ impl RunArgs {
     }
 
     fn share_command(&self, share: &Share) -> Result<String, String> {
-        let mut command = share.command()?;
         if self.one_shot {
-            command.push_str(" --ghost off --records off");
+            // A copied command must not publish the player's local client path.
+            Ok(format!(
+                "openkart run --one-shot --client DATA --share {}",
+                share.token()?
+            ))
+        } else {
+            share.command()
         }
-        Ok(command)
     }
 
     fn has_execution_options(&self) -> bool {
@@ -526,6 +530,21 @@ impl Cli {
             Some(Command::Run(args)) => args,
             _ => &self.run,
         };
+        // Clap propagates a global placed before a subcommand only after
+        // checking that subcommand's local conflicts.
+        let one_shot = match &self.command {
+            Some(
+                Command::Check { args, .. }
+                | Command::Session { args, .. }
+                | Command::Share {
+                    command: machine::race::PlayerShare::Make(args),
+                },
+            ) => args.one_shot,
+            _ => run.one_shot,
+        };
+        if one_shot && self.config_path.is_some() {
+            return Err("--config cannot be used with --one-shot");
+        }
         if run.connect.is_some() {
             if run.content.is_some() {
                 if run.kart.is_none() || run.character.is_none() || run.rules.is_some() {
@@ -731,7 +750,8 @@ fn dispatch(cli: Cli) -> Result<(), machine::Failure> {
 }
 
 fn no_client_error() -> String {
-    "no client pack configured: pass --client <PATH> or run `openkart config init --client <PATH>`"
+    "no client pack configured: pass --client <PATH> for this invocation. \
+     Use `openkart config init --client <PATH>` only if the player asks to save defaults."
         .to_owned()
 }
 
@@ -1103,6 +1123,10 @@ fn launch_race(
                 "pbDisabledReason":reason,
                 "command":args.share_command(&share)?
             });
+            if args.one_shot {
+                report["commandPlaceholders"] =
+                    serde_json::json!({"DATA":"Use the same --client directory"});
+            }
             if matches!(preflight, Preflight::Explain) {
                 report["explanation"] = serde_json::json!({"scope":"headlessInitialization","records":"off","effectiveEra":openkart_runtime::SpeedGrade::parse(&share.speed)?.driving_era(share.era),"desktopVerified":false,"omitted":["client","records","externalFiles"]});
             }
@@ -1256,14 +1280,7 @@ fn load_race(
     let mut per_race = args
         .race_equipment
         .as_ref()
-        .map(|path| {
-            if path == Path::new("-") {
-                return machine::race::equipment_stdin();
-            }
-            let bytes = std::fs::read(path).map_err(|err| format!("{}: {err}", path.display()))?;
-            serde_json::from_slice::<RaceEquipmentSelection>(&bytes)
-                .map_err(|err| format!("{}: {err}", path.display()))
-        })
+        .map(|path| machine::race::read_equipment(path, args.one_shot))
         .transpose()?
         .unwrap_or_default();
     if let Some(row) = args.kart_item_id {
@@ -1585,6 +1602,33 @@ mod tests {
                 .validate()
                 .is_ok()
         );
+    }
+
+    #[test]
+    fn one_shot_rejects_global_config_in_every_position_before_dispatch() {
+        for path in [
+            &["check"][..],
+            &["run"],
+            &["session", "--events-v1=3"],
+            &["share", "make"],
+            &[],
+        ] {
+            for at in 0..=path.len() {
+                let mut argv = vec!["openkart"];
+                argv.extend_from_slice(&path[..at]);
+                argv.extend(["--config", "broken.yaml"]);
+                argv.extend_from_slice(&path[at..]);
+                argv.extend(["--one-shot", "--client", "data"]);
+                let error = match Cli::try_parse_from(&argv) {
+                    Ok(cli) => cli.validate().unwrap_err().to_string(),
+                    Err(e) => e.to_string(),
+                };
+                assert!(
+                    error.contains("--config") && error.contains("--one-shot"),
+                    "{argv:?}: {error}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -2183,6 +2227,6 @@ mod tests {
     fn missing_client_error_points_to_both_setup_paths() {
         let error = no_client_error();
         assert!(error.contains("--client <PATH>"));
-        assert!(error.contains("openkart config init --client <PATH>"));
+        assert!(error.contains("only if the player asks to save defaults"));
     }
 }

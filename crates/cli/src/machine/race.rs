@@ -94,11 +94,25 @@ fn stale() -> Failure {
         Some("--input"),
     )
 }
-pub(crate) fn equipment_stdin() -> Result<crate::RaceEquipmentSelection, String> {
-    let bytes = files::input(Path::new("-"), "--input", None)
-        .map_err(|_| "--race-equipment: pipe one JSON object up to 1 MiB")?;
-    documents::strict_json(&bytes, "--race-equipment")
-        .map_err(|_| "--race-equipment: expected a bare equipment object (schema --protocol openkart.race-equipment/1)".into())
+pub(crate) fn read_equipment(
+    path: &Path,
+    one_shot: bool,
+) -> Result<crate::RaceEquipmentSelection, String> {
+    let stdin = path == Path::new("-");
+    let bytes = if stdin {
+        files::input(path, "--input", None)
+            .map_err(|_| "--race-equipment: pipe one JSON object up to 1 MiB")?
+    } else {
+        std::fs::read(path).map_err(|err| format!("{}: {err}", path.display()))?
+    };
+    if stdin || one_shot {
+        documents::typed_object(&bytes, "--race-equipment")
+            .map_err(|_| "--race-equipment: expected a bare equipment object with named fields (schema --protocol openkart.race-equipment/1)".into())
+    } else {
+        // Legacy files can contain positional structs. Keep that decoder
+        // separate from stdin and the explicitly isolated race protocol.
+        serde_json::from_slice(&bytes).map_err(|err| format!("{}: {err}", path.display()))
+    }
 }
 
 fn read(path: &Path) -> Result<Value, Failure> {
@@ -555,6 +569,27 @@ pub(crate) fn player(config: Option<&Path>, command: PlayerShare) -> Result<(), 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn isolated_equipment_checks_nested_containers_without_changing_legacy_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("build.json");
+        for invalid in [
+            json!({"xunParts":[30,29,28,27]}),
+            json!({"xunProgression":[5,[[3,5],[4,5],[1,5]],4]}),
+            json!({"xunProgression":{"level":5,"research":4,"skills":[[3,5],[4,5],[1,5]]}}),
+        ] {
+            std::fs::write(&path, invalid.to_string()).unwrap();
+            let legacy = read_equipment(&path, false).unwrap();
+            assert!(read_equipment(&path, true)
+                .unwrap_err()
+                .contains("--race-equipment"));
+            let profile = json!({"format":"openkart.profile/1","equipment":invalid});
+            assert!(documents::profile(profile.to_string().as_bytes(), "profile").is_err());
+            std::fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+            assert_eq!(read_equipment(&path, true).unwrap(), legacy);
+        }
+    }
 
     #[test]
     fn progression_errors_use_runtime_rules_and_spec_fields() {

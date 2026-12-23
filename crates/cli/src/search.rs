@@ -20,6 +20,7 @@ pub(super) enum Tier {
     Full,
     Contains,
     Ordered,
+    EditionCandidate,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -87,7 +88,13 @@ pub(super) fn listed<'a>(entries: &'a [AssetEntry], query: &str) -> Vec<(Rank, &
             .map(str::trim)
             .filter(|q| q.contains("周年"))
         {
-            return ranked(entries, short);
+            // Retain the ordering by the shorter query, but never report its
+            // match quality as the quality of the original edition request.
+            let mut candidates = ranked(entries, short);
+            for (rank, _) in &mut candidates {
+                rank.0 = Tier::EditionCandidate;
+            }
+            return candidates;
         }
     }
     hits

@@ -266,7 +266,14 @@ impl Rows {
         filter: &Filter,
         (entry, rank): (&AssetEntry, Option<search::Tier>),
     ) -> Value {
-        let mut item = json!({"id":entry.id,"name":entry.name,"match":rank});
+        // Keep the versioned match enum intact. A suggested edition is not a
+        // match for the supplied query, even if the shorter name was exact.
+        let mut item = json!({"id":entry.id,"name":entry.name,"match":null});
+        if rank == Some(search::Tier::EditionCandidate) {
+            item["candidateReason"] = json!("editionSuffixRemoved");
+        } else {
+            item["match"] = json!(rank);
+        }
         match kind {
             Kind::Karts => {
                 let id = entry.id.to_ascii_lowercase();
@@ -544,6 +551,37 @@ mod tests {
             vec!["slow", "swift"],
             "swift",
         )
+    }
+
+    #[test]
+    fn edition_fallback_is_explicit_in_lists_and_exports() {
+        let mut pack = snapshot(1, Region::Cn);
+        let base = "星纸20周年";
+        pack.rows.karts[0].name = Some(base.into());
+        for prefix in [base, "星纸 20 周年"] {
+            let filter = Filter {
+                search: Some(format!("{prefix}限定版")),
+                ..plain()
+            };
+            let list = pack.list(Kind::Karts, &filter, 0, 20).unwrap();
+            let export = pack.export(&[Kind::Karts], &filter, 20, None).unwrap();
+            assert_eq!(list["items"], export["groups"][0]["items"]);
+            let candidate = &list["items"][0];
+            assert_eq!(candidate["match"], Value::Null);
+            assert_eq!(candidate["candidateReason"], "editionSuffixRemoved");
+            assert_eq!(candidate["kartItemIds"], json!([23, 77]));
+        }
+        let filter = Filter {
+            search: Some(format!("{base}限定版")),
+            ..plain()
+        };
+        let mut edition = fake(2);
+        edition.name.clone_from(&filter.search);
+        pack.rows.karts.push(edition);
+        let list = pack.list(Kind::Karts, &filter, 0, 20).unwrap();
+        assert_eq!(list["items"].as_array().unwrap().len(), 1);
+        assert_eq!(list["items"][0]["match"], "exactName");
+        assert!(list["items"][0].get("candidateReason").is_none());
     }
 
     #[test]

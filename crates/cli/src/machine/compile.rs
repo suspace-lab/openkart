@@ -103,6 +103,15 @@ fn allowed(options: &[Ability], id: u16, tier: u16) -> bool {
         .iter()
         .any(|a| a.id == id && a.tiers.contains_key(&tier))
 }
+impl Skill {
+    fn available(&self, tuning: &Tuning) -> bool {
+        // A selected but unallocated skill has no effect tier in the table.
+        tuning.skills.iter().any(|skill| {
+            skill.id == self.id && (self.points == 0 || skill.tiers.contains_key(&self.points))
+        })
+    }
+}
+
 impl Intent {
     pub fn apply(&self, p: &Profile, t: &Tuning, patch: &mut Patch) -> Result<()> {
         if self.reset_performance {
@@ -133,7 +142,7 @@ impl Intent {
             if self
                 .skills
                 .as_ref()
-                .is_some_and(|list| list.iter().any(|s| !allowed(&t.skills, s.id, s.points)))
+                .is_some_and(|list| list.iter().any(|s| !s.available(t)))
             {
                 return Err(invalid());
             }
@@ -204,7 +213,7 @@ pub(super) fn validate(p: &Profile, t: &Tuning) -> Result<()> {
                 if s.id == 0 && s.points == 0 {
                     return false;
                 }
-                !seen.insert(s.id) || !allowed(&t.skills, s.id.into(), s.points.into())
+                !seen.insert(s.id) || !s.available(t)
             })
         {
             return Err(invalid());
@@ -363,6 +372,37 @@ mod tests {
         validate(&after, t)?;
         Ok(doc)
     }
+    #[test]
+    fn zero_point_skill_still_requires_a_known_unique_unlocked_id() {
+        let t = fixture();
+        let skill = json!({"id":5,"points":0});
+        let doc = run(&t, json!({"level":1,"research":2,"skills":[skill]})).unwrap();
+        let selection = &doc["set"]["equipment.xunProgression"];
+        assert_eq!(selection["skills"][0], skill);
+        let mut equipment: crate::RaceEquipmentSelection =
+            serde_json::from_value(json!({"xunProgression":selection})).unwrap();
+        for level in ["1", "max"] {
+            let args = crate::RunArgs {
+                level: Some(level.into()),
+                ..Default::default()
+            };
+            super::super::race_tuning(&args, &t, &mut equipment).unwrap();
+            let after = json!(equipment.xun_progression);
+            assert_eq!(after["level"], if level == "max" { 2 } else { 1 });
+            assert_eq!(after["research"], 2);
+            assert_eq!(after["skills"], selection["skills"]);
+        }
+        for changes in [
+            json!({"level":1,"research":1,"skills":[skill]}),
+            json!({"level":1,"research":2,"skills":[skill,skill]}),
+            json!({"level":1,"research":2,"skills":[{"id":6,"points":0}]}),
+            json!({"level":1,"research":2,"skills":[{"id":5,"points":1}]}),
+            json!({"tunes":[{"id":2,"tier":0}]}),
+        ] {
+            assert!(run(&t, changes).is_err());
+        }
+    }
+
     #[test]
     fn typed_patch_enforces_locks_sockets_and_budget() {
         let mut t = fixture();

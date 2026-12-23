@@ -23,18 +23,20 @@ Launching does not imply automation, control takeover, capture or a finish.
   “车膜” (wrap) before choosing. There is no separate model accessory slot.
   Confirm unresolved variants, ties and subjective choices. For “满级” set
   only the level. Do not unlock research or allocate points on the player's behalf.
-- Resolve names with `openkart list tracks --search QUERY` or
-  `openkart list karts --search QUERY`. For isolated discovery use
+- Start with isolated discovery using
   `openkart api catalog list --client DATA --region cn --kind karts --search QUERY`.
-  Ask about multiple kartItemIds. Search can find 棉花糖20周年 and 彩虹轮胎印.
-  A result for 限定版 may only be an anniversary candidate. Check its actual
-  name and rows. Exact IDs prevent unintended matches or first-asset defaults.
+  Search can find 棉花糖20周年 and 彩虹轮胎印. If dropping 限定版 yields a
+  suggestion, match is null and candidateReason is editionSuffixRemoved.
+  Confirm the variant and any ambiguous kartItemIds before using exact IDs.
+  For player lists use `openkart list tracks --client DATA --region cn --search QUERY`
+  or `openkart list karts --client DATA --region cn --search QUERY`.
 - Look up equipment tags with `openkart schema --command api.catalog.list`.
   Use one exact tag per query, e.g.
   `openkart api catalog list --client DATA --region cn --kind equipment --category flyingPet`.
+  For 尾焰 search 加速器特效 under partsBoosterEffect12.
   For compatible choices inspect
-  `openkart tune show --client DATA --region cn --kart KART --kart-item-id 1603 --section parts`
-  or `openkart api catalog tuning --client DATA --region cn --kart-id KART --kart-item-id 1603 --section appearance`.
+  `openkart api catalog tuning --client DATA --region cn --kart-id KART --kart-item-id 1603 --section appearance`
+  or `openkart tune show --client DATA --region cn --kart KART --kart-item-id 1603 --section parts`.
   Other sections include skills (budgets from level zero). Tune show inspects
   choices, profile show inspects saved data. Never infer rarity or color from IDs.
 - For automation, prefer entries marked `openkart.cli/1`. They never prompt.
@@ -75,12 +77,17 @@ ghosts and personal records. It cannot record. Ordinary desktop defaults can
 update PBs. With requested saved settings pass --ghost off --records off and
 omit --record. The two flags --no-profile and --no-loadout-defaults alone
 still read YAML. Share tokens from `openkart share make` omit local paths
-and record policy. Keep them private and do not blindly run suggested commands.
+and record policy. Keep them private. To repeat a one-shot check, reuse the
+same explicit options or replace DATA in its suggested command with the same
+quoted client directory. Keep --one-shot. Omit --config in every position.
+Never initialize a config just to supply a missing client.
 
 For complex builds pass **only the equipment object** to --race-equipment
 (FILE or piped -, no schema key). See `openkart schema --protocol openkart.race-equipment/1`.
 For example, replace the row and build flags with this input. Pipe the same
-object again for run. A literal file named - can be read as ./-.
+object again for run. Use named fields for parts, progression and each skill.
+Piped input and one-shot files reject positional arrays in place of objects.
+A literal file named - can be read as ./-.
 
 ```sh
 printf '%s\n' '{"kartItemId":1603,"colorId":1,"skidMarkId":3,"flyingPetId":130}' |
