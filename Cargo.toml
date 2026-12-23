@@ -94,3 +94,15 @@ opt-level = 2
 
 [profile.dev.package.openkart-archive]
 opt-level = 2
+
+# A live direct room keeps simulating all seats while a desktop client rejoins.
+# Keep the shared scene compiler, forecasting kernel and host-side generic
+# media decoders on the same real-time path in development builds.
+[profile.dev.package.openkart-simulation]
+opt-level = 2
+
+[profile.dev.package.openkart-race-core]
+opt-level = 2
+
+[profile.dev.package.openkart-race-host]
+opt-level = 2

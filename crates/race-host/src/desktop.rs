@@ -979,9 +979,9 @@ impl Desktop {
         g: BevyRenderer,
         client: Option<Client<'static>>,
     ) -> Result<(), String> {
-        // The room clock is already running for a returning driver. The
-        // normal worker independently validates the frozen grid before hello
-        // and publishes its latest snapshot even during slow GPU uploads.
+        // A returning driver can independently validate the frozen grid
+        // during uploads. The first live poll follows a successful prime
+        // frame and releases the direct worker's handshake.
         if self.screenshot.is_none() {
             if let Some(feed) = self.race.as_mut().and_then(|race| race.feed.as_mut()) {
                 feed.resume_during_mount()?;

@@ -1239,7 +1239,16 @@ fn run_client(connection: native::Connection, mode: ClientMode) -> Outcome<()> {
     let manifest = a.manifest().clone();
     let m = &manifest;
     let published = match &mode {
-        ClientMode::Native(output) => Some(output.manifest.clone()),
+        ClientMode::Native(output) => {
+            // Validate in parallel with graphics, but never let a loading
+            // window renew a seat by sending a stream of released controls.
+            if let Some(ready) = &output.first_poll {
+                ready
+                    .recv()
+                    .map_err(|_| "window closed before first poll")?;
+            }
+            Some(output.manifest.clone())
+        }
         _ => None,
     };
     let render_grid = published.is_some();

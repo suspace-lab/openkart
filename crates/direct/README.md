@@ -102,6 +102,13 @@ The host keeps simulating, releases held controls as
 usual and keeps the race deadlines. The client still needs to pass the
 full agreement check and resume input before the window closes.
 
+A returning native driver prepares the bound grid independently during
+graphics loading. The first live poll after the initial frame allows the
+connection handshake. Closing during preparation leaves the invitation
+unchanged. When testing recovery, count from the last input used by the
+server to the first applied driving command. A released mask alone only
+establishes that the input stream resumed.
+
 Preparation neither takes over the seat nor rotates the invitation.
 Spectator credentials and old secrets cannot request it. If the server
 replies `Driver marked DNF` to the current invitation, that seat cannot

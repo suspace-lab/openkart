@@ -22,6 +22,7 @@ pub struct NativeFrame {
 type Update = Option<Result<NativeFrame, String>>;
 
 pub(super) struct Output {
+    pub first_poll: Option<mpsc::Receiver<()>>,
     pub manifest: Arc<OnceLock<Manifest>>,
     pub keys: mpsc::Receiver<Transition>,
     pub frames: watch::Sender<Update>,
@@ -83,12 +84,16 @@ pub struct NativeClient {
     mask: u8,
     finished: bool,
     worker: Option<std::thread::JoinHandle<()>>,
+    first_poll: Option<mpsc::Sender<()>>,
 }
 
 impl Drop for NativeClient {
     fn drop(&mut self) {
         // Releasing the receiver also cancels a pending QUIC handshake. Join
         // before another window attempts to use the same rotating invite.
+        // A failed or cancelled mount must also release a worker waiting
+        // for the display, without connecting or rotating the invitation.
+        self.first_poll.take();
         self.frames.take();
         self.keys.take();
         if let Some(worker) = self.worker.take() {
@@ -177,6 +182,7 @@ impl NativeClient {
             mask: 0,
             finished: false,
             worker: None,
+            first_poll: None,
         }
     }
     /// True only for a saved driver ticket. First joins must not start
@@ -207,8 +213,17 @@ impl NativeClient {
         self.rules.items.as_ref().map(|i| i.boxes.as_slice())
     }
 
+    /// A returning driver with a bound desktop grid may start local
+    /// preparation early. Its first poll releases the connection handshake.
+    /// Unbound clients, first joins and spectators connect immediately.
     pub fn start(&mut self) -> Result<(), String> {
+        let returning = self.reconnecting();
         let connection = self.connection.take().ok_or("room already started")?;
+        let first_poll = (returning && connection.grid.is_some()).then(|| {
+            let (tx, rx) = mpsc::channel();
+            self.first_poll = Some(tx);
+            rx
+        });
         let (tx, keys) = mpsc::sync_channel(64);
         let (frames, rx) = watch::channel(None);
         // Only the newest display matters. A slow renderer must never block
@@ -219,6 +234,7 @@ impl NativeClient {
             .stack_size(8 * 1024 * 1024)
             .spawn(move || {
                 let output = Output {
+                    first_poll,
                     manifest,
                     keys,
                     frames: frames.clone(),
@@ -267,6 +283,10 @@ impl NativeClient {
     pub fn poll(&mut self) -> Result<Option<NativeFrame>, String> {
         if self.finished {
             return Ok(None);
+        }
+        if let Some(ready) = self.first_poll.take() {
+            // If local validation failed, deliver its actual error below.
+            let _ = ready.send(());
         }
         let rx = self.frames.as_mut().ok_or("room not started")?;
         if matches!(rx.has_changed(), Ok(false)) {

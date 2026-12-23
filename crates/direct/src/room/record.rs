@@ -312,11 +312,16 @@ pub(super) fn check_reloads(path: &Path) -> Outcome<()> {
             )
             .unwrap();
         let missing = (next - last - 1) as u32;
+        // A stream of released controls may end the transport gap while
+        // the driver still cannot move. Require the test's forward press
+        // to reach the same authoritative budget, counting both phases.
+        let drive_gap = forward - last - 1;
         eprintln!(
-            "seat={} last={last} adopted={next} missing={missing} forward={forward}",
+            "seat={} last={last} adopted={next} missing={missing} forward={forward} drive_gap={drive_gap}",
             seat + 1
         );
         assert!((LIMITS.grace_steps + 1..=LIMITS.reconnect_steps()).contains(&missing));
+        assert!(drive_gap <= LIMITS.reconnect_steps() as usize);
         assert_eq!(protected - last - 1, LIMITS.grace_steps as usize);
         assert!(r.steps[protected..next]
             .iter()

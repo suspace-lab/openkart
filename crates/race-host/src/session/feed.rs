@@ -23,8 +23,8 @@ pub trait RaceFeed: Send + Sync {
     fn item_teams(&self) -> bool;
     fn item_boxes(&self) -> Option<&[[f64; 3]]>;
     fn manifest(&self) -> Option<&crate::authority::Manifest>;
-    /// Allow a returning driver to resume the live stream while mounting
-    /// graphics. Fresh rooms and spectators wait for the first live frame.
+    /// Start preparing a returning driver during graphics loading.
+    /// The first poll signals that the display can handle live input.
     fn reconnecting(&self) -> bool {
         false
     }
@@ -146,7 +146,7 @@ impl Race {
             if let Some(focus) = self.legacy()?.visuals.as_ref() {
                 assets.track.graph = focus.track.graph.clone();
             }
-            let display = crate::host::bootstrap::peer_kart(&mut race, assets.kart.root())?;
+            let display = crate::host::bootstrap::peer_kart(&mut race)?;
             let (pet, flying) = race
                 .equipment
                 .map(|e| (e.pet, e.flying_pet))

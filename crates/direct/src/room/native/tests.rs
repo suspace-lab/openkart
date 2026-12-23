@@ -287,6 +287,7 @@ fn presentation_keeps_only_the_latest_frame_but_never_a_predicted_result() -> Ou
         mask: 0,
         finished: false,
         worker: None,
+        first_poll: None,
     };
     assert!(sink.baseline(&snap, 1).is_err());
     sink.teams = Some(vec![1, 2]);
@@ -964,7 +965,17 @@ fn check_room_on(
         let seven = root.join("7.json");
         let inv: Invite = serde_json::from_slice(&std::fs::read(&seven)?)?;
         let reserve = || prepare_reconnect(&addr, &seven, &transport::fingerprint(&inv.cert));
-        reserve()?;
+        // Cancelling the replacement before the first desktop poll must
+        // join the worker without connecting or rotating the ticket.
+        if cfg!(feature = "desktop") && matches!(source, Source::Content { .. }) {
+            let (client, resume, saved, file) = restart("7")?;
+            assert!(client.first_poll.is_some());
+            resume.send(())?;
+            drop(client);
+            assert!(std::fs::read(file)? == saved);
+        } else {
+            reserve()?;
+        }
         let expired = |name: &str| -> Outcome<()> {
             let file = root.join(format!("{name}.json"));
             let saved = std::fs::read(&file)?;

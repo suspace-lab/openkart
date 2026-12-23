@@ -84,6 +84,44 @@ struct MountInfo {
     data_hash: Option<u32>,
 }
 
+// Every texture lookup tries several localized candidates. Index the
+// immutable declaration once, preserving manifest order for equal prefixes.
+struct MountIndex {
+    rows: Arc<[MountInfo]>,
+    prefixes: HashMap<String, Vec<usize>>,
+}
+
+impl MountIndex {
+    fn new(rows: Arc<[MountInfo]>) -> Self {
+        let mut prefixes = HashMap::<String, Vec<usize>>::new();
+        for (i, row) in rows.iter().enumerate() {
+            prefixes
+                .entry(row.mount_path.to_ascii_lowercase())
+                .or_default()
+                .push(i);
+        }
+        Self { rows, prefixes }
+    }
+
+    fn candidates<'a>(&'a self, path: &'a str) -> impl Iterator<Item = (&'a MountInfo, &'a str)> {
+        // Match mount_relative exactly. A directory only matches descendants,
+        // and the empty prefix receives the full path after all deeper owners.
+        path.rmatch_indices('/')
+            .map(|(i, _)| i)
+            .filter(|i| *i != 0)
+            .chain(std::iter::once(0))
+            .flat_map(move |len| {
+                let key = path[..len].to_ascii_lowercase();
+                let relative = if len == 0 { path } else { &path[len + 1..] };
+                self.prefixes
+                    .get(&key)
+                    .into_iter()
+                    .flatten()
+                    .map(move |&index| (&self.rows[index], relative))
+            })
+    }
+}
+
 impl From<PackMount<'_>> for MountInfo {
     fn from(mount: PackMount<'_>) -> Self {
         Self {
@@ -215,7 +253,7 @@ impl ItemTable {
 pub(crate) struct Client<'a> {
     directory: Cow<'a, Path>,
     layout: Option<(PackIndex, bool)>,
-    declared_mounts: Result<Arc<[MountInfo]>, String>,
+    declared_mounts: Result<Arc<MountIndex>, String>,
     pub(crate) equipment_catalog:
         Option<Arc<openkart_resources::equipment::catalog::EquipmentCatalog>>,
     pack_region: String,
@@ -270,8 +308,11 @@ impl<'a> Client<'a> {
             directory,
             equipment_catalog: None,
             layout: None,
-            declared_mounts: pack_mounts(&manifest)
-                .map(|rows| rows.into_iter().map(MountInfo::from).collect()),
+            declared_mounts: pack_mounts(&manifest).map(|rows| {
+                Arc::new(MountIndex::new(
+                    rows.into_iter().map(MountInfo::from).collect(),
+                ))
+            }),
             index: PackIndex::identify(&format!("{:x}", Sha256::digest(&data)), &region),
             pack_region: region,
             region_override,
@@ -834,18 +875,10 @@ impl<'a> Client<'a> {
     }
 
     fn find_in_mounts(&mut self, path: &str) -> Result<Option<Vec<u8>>, String> {
-        let mounts = self.mounts()?;
-        let mut candidates = Vec::new();
-        for mount in mounts.iter() {
-            let Some(relative) = mount_relative(&mount.mount_path, path) else {
-                continue;
-            };
-            candidates.push((mount, relative));
-        }
-        candidates.sort_by_key(|(mount, _)| std::cmp::Reverse(mount.mount_path.len()));
+        let mounts = self.declared_mounts.clone()?;
         let verify_owners = self.is_p2626();
         let mut found = None;
-        for (mount, relative) in candidates {
+        for (mount, relative) in mounts.candidates(path) {
             let archive = self.archive_for(mount)?;
             let Some(bytes) = archive
                 .try_read(relative)
@@ -919,7 +952,7 @@ impl<'a> Client<'a> {
     }
 
     fn mounts(&self) -> Result<Arc<[MountInfo]>, String> {
-        self.declared_mounts.clone()
+        self.declared_mounts.clone().map(|index| index.rows.clone())
     }
 
     fn archive_for(&mut self, mount: &MountInfo) -> Result<&mut RhoArchive, String> {
@@ -1635,6 +1668,53 @@ fn format_missing_asset_error(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn indexed_mounts_keep_all_owners_and_longest_prefix_first() {
+        let rows = [
+            "", "Kart", "kart/a", "KART/A", "kart/ä", "kart_", "kart/", "",
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(key, prefix)| MountInfo {
+            file_name: String::new(),
+            key: key as u32,
+            mount_path: prefix.into(),
+            media_size: None,
+            data_hash: None,
+        })
+        .collect();
+        let index = MountIndex::new(rows);
+        for path in [
+            "kart/a/model.1s",
+            "KART/A",
+            "kart_/a/b",
+            "kart/Ä/a",
+            "kart/ä/b",
+            "kart//x",
+            "/x",
+            "kart",
+            "",
+        ] {
+            let mut expected: Vec<_> = index
+                .rows
+                .iter()
+                .filter_map(|row| mount_relative(&row.mount_path, path).map(|name| (row, name)))
+                .collect();
+            expected.sort_by_key(|(row, _)| std::cmp::Reverse(row.mount_path.len()));
+            assert_eq!(
+                index
+                    .candidates(path)
+                    .map(|(row, name)| (row.key, name))
+                    .collect::<Vec<_>>(),
+                expected
+                    .into_iter()
+                    .map(|(row, name)| (row.key, name))
+                    .collect::<Vec<_>>(),
+                "{path}"
+            );
+        }
+    }
 
     #[test]
     fn item_table_preserves_legacy_bom_and_training_filters() {
