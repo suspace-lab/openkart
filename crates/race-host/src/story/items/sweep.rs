@@ -2812,3 +2812,51 @@ fn recast_protection_survives_earlier_expiry() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn pack_team_angel_filters_converted_devil_at_launch() -> Result<(), String> {
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    let mut client = Client::open_with_region(data.as_ref(), Region::Cn)?;
+    let mut cars = field();
+    for (car, team) in cars.iter_mut().zip([1, 2, 2]) {
+        car.team = Some(team);
+    }
+    // Both pursuers collect boxes. Only the first kart converts its Devil.
+    let bank = RaceItems::field_for_grid(
+        &mut client,
+        "village_R01",
+        vec![1511, 1, 1],
+        &[cars[1].pos, cars[0].pos],
+        true,
+        Purpose::Grid,
+    )?;
+    let mut picked = ItemState::new(3, 2, 1870);
+    picked.tick(&bank.rules, &cars, 0, 0, 0, fixed_destination)?;
+    assert_eq!(picked.cars[0].slot, Some(Item::NewDevil));
+    assert_eq!(picked.cars[1].slot, Some(Item::Angel));
+    for order in [[1, 0], [0, 1]] {
+        let mut game = picked.clone();
+        for (step, owner) in [1, 16].into_iter().zip(order) {
+            cars[owner].pressed = true;
+            game.tick(
+                &bank.rules,
+                &cars,
+                step * 16,
+                step.into(),
+                0,
+                fixed_destination,
+            )?;
+            cars[owner].pressed = false;
+        }
+        let recipients: Vec<_> = game
+            .casts
+            .iter()
+            .filter(|c| c.name == "newDevil" && c.phase == "pre")
+            .map(|c| c.target)
+            .collect();
+        let expected: &[usize] = if order[0] == 1 { &[] } else { &[1, 2] };
+        assert_eq!(recipients, expected);
+    }
+    Ok(())
+}
