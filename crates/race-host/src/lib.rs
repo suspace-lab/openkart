@@ -403,6 +403,7 @@ struct RaceBuild {
     source: RaceSource,
     ids: [String; 3],
     options: RaceOptions,
+    explicit_playback: Option<host::ghost::GhostPlayback>,
     layout: String,
     records: Records,
     record_metadata: host::ghost::RecordMetadata,
@@ -457,6 +458,20 @@ impl RaceOptions {
             mode: RaceMode::TimeAttack,
             ghost: GhostMode::Off,
         }
+    }
+
+    fn explicit_playback(&self) -> Result<Option<host::ghost::GhostPlayback>, String> {
+        let GhostMode::Path(path) = &self.ghost else {
+            return Ok(None);
+        };
+        let playback = host::ghost::GhostPlayback::from_file(path)?;
+        if playback.best_time_ms() <= 0 {
+            return Err(format!(
+                "{}: challenge KSV must contain a positive bestTimeMs",
+                path.display()
+            ));
+        }
+        Ok(Some(playback))
     }
 }
 
@@ -854,6 +869,9 @@ impl Race {
         grid_track: Option<&mut Option<VisualAsset>>,
     ) -> Result<Self, String> {
         ensure_supported_runtime_mode(options.mode)?;
+        // Reject an invalid challenge before opening the pack. Reuse the same
+        // decoded recording for admission once the course identity is known.
+        let explicit_playback = options.explicit_playback()?;
         options.era = options.speed.driving_era(options.era);
         let explicit_build = equipment
             .as_ref()
@@ -1165,6 +1183,7 @@ impl Race {
         }
         Self::assemble(RaceBuild {
             records: pack.records.clone(),
+            explicit_playback,
             layout,
             record_metadata,
             training,
@@ -1214,6 +1233,7 @@ impl Race {
             source,
             ids,
             options,
+            explicit_playback,
             layout,
             records,
             record_metadata,
@@ -1227,18 +1247,6 @@ impl Race {
         } = build;
         let track = ids[0].as_str();
         let laps = options.laps;
-        let explicit_playback = match &options.ghost {
-            GhostMode::Path(path) => Some(host::ghost::GhostPlayback::from_file(path)?),
-            _ => None,
-        };
-        if let (GhostMode::Path(path), Some(playback)) = (&options.ghost, &explicit_playback) {
-            if playback.best_time_ms() <= 0 {
-                return Err(format!(
-                    "{}: challenge KSV must contain a positive bestTimeMs",
-                    path.display()
-                ));
-            }
-        }
         let (can_read, can_write, root) = match &records {
             Records::Disabled => (false, false, None),
             Records::ReadOnly(root) => (true, false, root.clone()),

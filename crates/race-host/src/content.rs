@@ -265,6 +265,7 @@ impl Race {
         let (inputs, road, identity) =
             compile(collection, track, kart, character, laps, &mut options)?;
         let race = Self::assemble(RaceBuild {
+            explicit_playback: options.explicit_playback().map_err(invalid_selection)?,
             ids: inputs.ids.clone(),
             layout: layout(&identity),
             record_metadata: host::ghost::RecordMetadata {
