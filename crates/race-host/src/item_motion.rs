@@ -149,25 +149,16 @@ impl Reactions {
             .and_then(|track| Some((track.scene?, track.node)));
         let id = hit_item(name);
         let escape = WaterEscape::for_item(id).filter(|_| phase != "escape");
-        let more_only =
-            phase == "hit" && openkart_rules::item_authority::requires_more_recovery(id);
-        let after_boost_ms = if more_only {
-            // Some variants have no separate recovery row. Zero keeps the
-            // landing window active without a separate animation deadline.
-            Some(self.after_boost_ms.unwrap_or(0))
-        } else if phase == "hit" && openkart_rules::item_authority::allows_landing_boost(id) {
-            self.after_boost_ms
-        } else {
-            None
-        };
+        let recovery = (phase == "hit")
+            .then(|| openkart_rules::item_authority::landing_boost(id, self.after_boost_ms))
+            .flatten();
         ItemReaction::Hit {
             at,
             life_ms,
             motion,
             spin,
             escape,
-            after_boost_ms,
-            more_only,
+            recovery,
         }
     }
 

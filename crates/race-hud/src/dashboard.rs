@@ -183,6 +183,7 @@ impl ResettingButton {
 
 #[derive(Clone)]
 pub struct Dashboard {
+    item_mode: bool,
     owner: Owner,
     initial_owner: Owner,
     ids: BTreeMap<String, u32>,
@@ -199,6 +200,10 @@ pub struct Dashboard {
     infinite_painted: BTreeMap<u32, bool>,
 }
 impl Dashboard {
+    pub fn set_item_mode(&mut self, enabled: bool) {
+        self.item_mode = enabled;
+    }
+
     pub fn owns_boost(&self) -> bool {
         match &self.owner {
             Owner::X(_) => true,
@@ -358,6 +363,7 @@ impl Dashboard {
             }
         }
         Ok(Some(Self {
+            item_mode: false,
             panels: panel_nodes,
             panel_paint,
             marker_bounds,
@@ -442,7 +448,7 @@ impl Dashboard {
                 });
             }
         };
-        let c = match &mut self.owner {
+        let mut c = match &mut self.owner {
             Owner::Nine {state, themed_face} => {
                 let mut c = state.update(&input)?;
                 c.visibility
@@ -494,6 +500,17 @@ impl Dashboard {
                 c
             }
         };
+        // Some tachometers embed their charge gauges. Keep speed, boost
+        // activation and the instant-acceleration meter independent.
+        if self.item_mode && self.owns_boost() {
+            for key in self.ids.keys().filter(|name| {
+                name.starts_with("indiBoost")
+                    || name.starts_with("teamBoost")
+                    || name.starts_with("boostGauegeBg_")
+            }) {
+                c.visibility.insert(key.clone(), false);
+            }
+        }
         let resetting_visible = c.visibility.get("resetting").copied();
         self.last_tick = Some(now);
         for (name, v) in c.visibility {
@@ -699,6 +716,14 @@ mod tests {
         let alpha = patches.iter().find(|patch| patch.node == 3
             && patch.kind == AttributeKind::Opacity).unwrap().value.parse::<f64>().unwrap();
         assert!(alpha > 0. && alpha < 1.);
+        dashboard.set_item_mode(true);
+        dashboard.reset();
+        let (patches, _) = dashboard.plan(&input, true).unwrap();
+        for id in [2, 3] {
+            assert!(patches
+                .iter()
+                .any(|p| p.node == id && p.kind == AttributeKind::Visible && p.value == "false"));
+        }
     }
 
     #[test]

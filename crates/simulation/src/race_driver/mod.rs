@@ -11,7 +11,7 @@ mod maps;
 mod reactions;
 pub use reactions::{ItemReaction, WaterEscape};
 mod recovery;
-pub use recovery::Recovery;
+pub use recovery::{HitRecoveryProfile, Recovery, RecoveryGrades};
 /// Resolved from the kart's BodyParam row for the selected race mode.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct StartBoost {
@@ -26,6 +26,8 @@ impl StartBoost {
 }
 /// Optional vehicle configuration word. Older packets leave it zero.
 pub const EXTENDED_RECOVERY: usize = 355;
+/// The receiving kart's resolved recovery rules. Zero keeps the prior late rules.
+pub const HIT_RECOVERY_PROFILE: usize = 356;
 #[cfg(test)]
 mod observation_tests;
 mod read_kernel;

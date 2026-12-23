@@ -342,6 +342,14 @@ impl BitmapFont {
 pub trait VectorFace: Send + Sync {
     fn metrics(&self, text: &str) -> Option<Value>;
     fn rasterize(&self, text: &str, fill: [u8; 4]) -> Result<([u32; 2], Vec<u8>), String>;
+    fn rasterize_with_outline(
+        &self,
+        text: &str,
+        fill: [u8; 4],
+        _outline: [u8; 4],
+    ) -> Result<([u32; 2], Vec<u8>), String> {
+        self.rasterize(text, fill)
+    }
 }
 
 /// Registry of authored pack fonts loaded from `font.bml` / `font@*.bml`.
@@ -476,7 +484,9 @@ impl FontBank {
             return Ok(None);
         }
         if let Some(font) = self.vectors.get(font_name) {
-            return font.rasterize(visible, fill).map(Some);
+            return font
+                .rasterize_with_outline(visible, fill, outline)
+                .map(Some);
         }
         let Some(font) = self.bitmap_fonts.get(font_name) else {
             if let Some(reason) = self.unsupported_fonts.get(font_name) {

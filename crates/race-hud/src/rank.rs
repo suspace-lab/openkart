@@ -191,7 +191,7 @@ pub struct Participant {
 
 #[derive(Default)]
 pub struct BoardLayout {
-    sync_numbers: bool,
+    live_order: bool,
     last_tick: Option<u32>,
     finish_only: bool,
     y: Vec<f64>,
@@ -203,7 +203,7 @@ impl BoardLayout {
     /// Ghost playback keeps its independently sampled seat positions.
     pub fn live() -> Self {
         Self {
-            sync_numbers: true,
+            live_order: true,
             ..Self::default()
         }
     }
@@ -314,15 +314,13 @@ impl Board {
             || observation.participants.first().is_some_and(|row| row.finished);
         let finished = observation.participants.iter().filter(|row| row.finished).count();
         if layout.last_tick.is_none_or(|previous| {
-            // Numbered lists must move in the same frame as their digits.
-            // Unnumbered portrait lists keep the regular layout cadence.
+            // A live list changes order even when its rows use icons instead of digits.
             layout.finish_only != finish_only
-                || layout.sync_numbers
-                    && self.rows.iter().zip(&rows).zip(&layout.painted).any(
-                        |((binding, row), old)| {
-                            binding.rank.is_some() && old.rank != row.rank as u32
-                        },
-                    )
+                || layout.live_order
+                    && rows
+                        .iter()
+                        .zip(&layout.painted)
+                        .any(|(row, old)| old.rank != row.rank as u32)
                 || layout_due(
                     layout_time_ms,
                     previous,
@@ -417,7 +415,7 @@ mod board_tests {
     use super::*;
 
     #[test]
-    fn digits_and_rows_swap_together_but_portraits_keep_their_cadence() {
+    fn live_rows_swap_immediately_with_or_without_digits() {
         let mut board: Board = serde_json::from_value(serde_json::json!({
             "rows": [
                 {"id":"local", "row":1, "height":67., "rank":11},
@@ -456,9 +454,9 @@ mod board_tests {
             assert_eq!(start.local_y, 0.);
             let changed = plan(516., 9.);
             assert_eq!(changed.local_rank, 2);
+            assert_eq!(changed.local_y, 28.);
+            assert_eq!(changed.motions, vec![(1, [0., 28.]), (2, [0., 0.])]);
             if numbered {
-                assert_eq!(changed.local_y, 28.);
-                assert_eq!(changed.motions, vec![(1, [0., 28.]), (2, [0., 0.])]);
                 assert!(changed
                     .patches
                     .iter()
@@ -467,9 +465,6 @@ mod board_tests {
                     .patches
                     .iter()
                     .any(|p| p.node == 12 && p.value == "1"));
-            } else {
-                assert_eq!(changed.local_y, 0.);
-                assert!(changed.motions.is_empty());
             }
             assert!(plan(516., 9.).motions.is_empty());
             assert_eq!(plan(1000., 9.).local_y, 28.);

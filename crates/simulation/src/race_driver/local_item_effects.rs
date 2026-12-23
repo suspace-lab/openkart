@@ -230,7 +230,7 @@ mod tests {
     use super::*;
     use crate::{
         app_runtime as core,
-        race_driver::{Driver, ItemReaction, WaterEscape},
+        race_driver::{Driver, HitRecoveryProfile, ItemReaction, RecoveryGrades, WaterEscape},
     };
     #[cfg(any(test, feature = "test-fixtures"))]
     fn driver_test(run: impl FnOnce(&mut DriverKernel<'_, core::LegacyKernel>)) {
@@ -249,8 +249,18 @@ mod tests {
         })
         .unwrap();
     }
-    fn check_bomb_recovery(grade: f64) {
+    fn check_hit_recovery(
+        grade: f64,
+        generation: HitRecoveryProfile,
+        grades: RecoveryGrades,
+        expected: bool,
+    ) {
         driver_test(|d| {
+            d.put(
+                crate::race_driver::HIT_RECOVERY_PROFILE,
+                &[generation as u8 as f64],
+            )
+            .unwrap();
             d.put(crate::race_driver::EXTENDED_RECOVERY, &[grade])
                 .unwrap();
             let hit = ItemReaction::Hit {
@@ -259,8 +269,7 @@ mod tests {
                 motion: None,
                 escape: None,
                 spin: false,
-                after_boost_ms: Some(0),
-                more_only: true,
+                recovery: Some((0, grades)),
             };
             assert!(d.item_reaction(hit).unwrap().is_some());
             d.map_handlers(3000., false).unwrap();
@@ -268,20 +277,73 @@ mod tests {
             d.put(kart_word::THROTTLE, &[1.]).unwrap();
             d.put(kart_word::GROUNDED, &[1.]).unwrap();
             d.map_handlers(3002., false).unwrap();
-            assert_eq!(d.flag(Flag::ItemRecoveryBoost).unwrap(), grade == 2.);
+            assert_eq!(d.flag(Flag::ItemRecoveryBoost).unwrap(), expected);
         });
     }
     #[test]
+    fn rocket_recovery_base() {
+        check_hit_recovery(
+            0.,
+            HitRecoveryProfile::Late,
+            RecoveryGrades::uniform(0),
+            true,
+        );
+    }
+    #[test]
+    fn water_recovery_base() {
+        check_hit_recovery(
+            0.,
+            HitRecoveryProfile::Late,
+            RecoveryGrades::uniform(1),
+            false,
+        );
+    }
+    #[test]
+    fn water_recovery_extended() {
+        check_hit_recovery(
+            1.,
+            HitRecoveryProfile::Late,
+            RecoveryGrades::uniform(1),
+            true,
+        );
+    }
+    #[test]
+    fn water_recovery_more() {
+        check_hit_recovery(
+            2.,
+            HitRecoveryProfile::Late,
+            RecoveryGrades::uniform(1),
+            true,
+        );
+    }
+    const SPECIAL: RecoveryGrades = RecoveryGrades {
+        early: Some(1),
+        mid: None,
+        late: Some(2),
+    };
+    #[test]
+    fn bomb_recovery_early_extended() {
+        check_hit_recovery(1., HitRecoveryProfile::EarlyExtended, SPECIAL, true);
+    }
+    #[test]
+    fn bomb_recovery_early_base() {
+        check_hit_recovery(0., HitRecoveryProfile::Early, SPECIAL, false);
+    }
+    #[test]
+    fn bomb_recovery_mid_without_window() {
+        check_hit_recovery(1., HitRecoveryProfile::MidExtended, SPECIAL, false);
+    }
+    #[test]
     fn bomb_recovery_base() {
-        check_bomb_recovery(0.);
+        check_hit_recovery(0., HitRecoveryProfile::Late, SPECIAL, false);
     }
     #[test]
     fn bomb_recovery_extended() {
-        check_bomb_recovery(1.);
+        check_hit_recovery(1., HitRecoveryProfile::Late, SPECIAL, false);
     }
     #[test]
     fn bomb_recovery_more() {
-        check_bomb_recovery(2.);
+        check_hit_recovery(2., HitRecoveryProfile::Late, SPECIAL, true);
     }
 
     #[test]
@@ -299,8 +361,7 @@ mod tests {
                     motion: None,
                     escape: Some(escape),
                     spin: false,
-                    after_boost_ms: Some(0),
-                    more_only: false,
+                    recovery: Some((0, RecoveryGrades::uniform(0))),
                 };
                 assert!(d.item_reaction(command).unwrap().is_some());
                 assert!(d.item_reaction(command).unwrap().is_none());
@@ -329,8 +390,7 @@ mod tests {
                         motion: None,
                         spin: false,
                         escape: Some(escape),
-                        after_boost_ms: None,
-                        more_only: false,
+                        recovery: None,
                     })
                     .unwrap()
                     .is_some());

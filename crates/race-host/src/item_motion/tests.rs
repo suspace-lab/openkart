@@ -1,4 +1,5 @@
 use super::*;
+use openkart_simulation::race_driver::RecoveryGrades;
 
 #[test]
 #[ignore = "requires P3563 and isolated ghost storage"]
@@ -155,6 +156,80 @@ fn fly_payload_escape_uses_the_attached_bomb_window() {
 }
 
 #[test]
+#[ignore = "requires all six OPENKART_TEST_P*_DATA fixtures"]
+fn pack_hit_recovery_rows() -> Result<(), String> {
+    use crate::item_tables::{table, variant};
+    for version in [872, 1141, 1243, 1616, 2626, 3563] {
+        let data =
+            std::env::var_os(format!("OPENKART_TEST_P{version}_DATA")).ok_or("missing fixture")?;
+        let mut client = Client::open_with_region(data.as_ref(), crate::Region::Cn)?;
+        for name in ["waterMine", "timeBomb", "infectedBomb", "snowBomb"] {
+            let (root, index) = variant(name);
+            let doc = table(&mut client, root)?;
+            let bank = Reactions::load(&mut client, root, index, &doc);
+            assert_eq!(
+                bank.after_boost_ms,
+                (version != 872 && name != "infectedBomb").then_some(0),
+                "{version} {name}"
+            );
+            let ItemReaction::Hit { recovery, .. } = bank.command(name, "hit", 0, 2000) else {
+                panic!("missing hit for {version} {name}");
+            };
+            if name == "waterMine" {
+                assert_eq!(
+                    recovery,
+                    bank.after_boost_ms
+                        .map(|ms| (ms, RecoveryGrades::uniform(1)))
+                );
+            } else if version != 872 {
+                assert_eq!(recovery.unwrap().0, 0, "{version} {name}");
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn water_requires_vehicle_recovery_and_a_full_hit() {
+    let bank = Reactions {
+        after_boost_ms: Some(0),
+        ..Default::default()
+    };
+    for (name, grade) in [
+        ("rocket", 0),
+        ("waterFly", 1),
+        ("waterBomb", 1),
+        ("waterMine", 1),
+    ] {
+        assert!(
+            matches!(bank.command(name, "hit", 0, 1000),
+            ItemReaction::Hit { recovery: Some((0, grades)), .. } if grades == RecoveryGrades::uniform(grade)),
+            "{name}"
+        );
+    }
+    assert!(matches!(
+        Reactions::default().command("waterMine", "hit", 0, 1000),
+        ItemReaction::Hit { recovery: None, .. }
+    ));
+    assert!(matches!(
+        bank.command("waterMine", "escape", 0, 1000),
+        ItemReaction::Hit { recovery: None, .. }
+    ));
+    assert!(matches!(
+        bank.command("rocket", "small", 0, 1000),
+        ItemReaction::Hit { recovery: None, .. }
+    ));
+    assert!(matches!(
+        Reactions::default().command("waterBomb", "hit", 0, 1000),
+        ItemReaction::Hit { recovery: None, .. }
+    ));
+    assert!(matches!(
+        bank.command("waterFly", "escape", 0, 1000),
+        ItemReaction::Hit { recovery: None, .. }
+    ));
+}
+
+#[test]
 fn special_impact_profiles_do_not_inherit_their_base_models_abilities() {
     let bank = Reactions::default();
     let hit = |name, phase| bank.command(name, phase, 100, 400);
@@ -162,17 +237,13 @@ fn special_impact_profiles_do_not_inherit_their_base_models_abilities() {
         assert!(matches!(
             hit(name, "hit"),
             ItemReaction::Hit {
-                more_only: true,
-                after_boost_ms: Some(0),
+                recovery: Some((0, RecoveryGrades { early: Some(1), mid, late: Some(2) })),
                 ..
-            }
+            } if mid == (name == "infectedBomb").then_some(1)
         ));
         assert!(matches!(
             hit(name, "escape"),
-            ItemReaction::Hit {
-                after_boost_ms: None,
-                ..
-            }
+            ItemReaction::Hit { recovery: None, .. }
         ));
     }
     assert!(matches!(

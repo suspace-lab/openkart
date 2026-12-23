@@ -128,6 +128,7 @@ struct UiHud {
     classic_rank_offset: f64,
     classic_rider_y: f64,
     scan_rows: Vec<ui::ScanRow>,
+    rank_sizes: BTreeMap<u32, [f64; 2]>,
     rank_board: Option<openkart_race_hud::rank::Board>,
     rank_layout: openkart_race_hud::rank::BoardLayout,
     logical_size: [f64; 2],
@@ -155,9 +156,11 @@ struct UiHud {
 }
 
 pub(crate) struct VehicleDashboard<'a> {
+    pub item_mode: bool,
     pub animal_icon: Option<u16>,
     pub story: Option<&'a crate::story::Mission>,
     pub driver_name: &'a str,
+    pub rank_colors: &'a [Option<u32>],
     pub opening_tunes: &'a [u16],
     pub path: Option<&'a str>,
     pub nine_faces: Option<[&'static str; 2]>,
@@ -436,7 +439,20 @@ impl HudRenderer {
         }
         rider.rect = ui.classic_rank_list.map(|mut bounds| {
             bounds[1] += ui.classic_rider_y;
-            rider_portrait::bounds_with_offset(bounds, &ui.layout, ui.classic_rank_offset)
+            let mut rect =
+                rider_portrait::bounds_with_offset(bounds, &ui.layout, ui.classic_rank_offset);
+            if ui
+                .rank_board
+                .as_ref()
+                .is_some_and(|b| b.rows[0].height == 62.)
+            {
+                let scale = rect[3] / rider_portrait::SIZE;
+                rect[0] += 2. * scale;
+                rect[1] += 2. * scale;
+                rect[2] = 58. * scale;
+                rect[3] = 58. * scale;
+            }
+            rect
         });
         Ok(())
     }
@@ -544,6 +560,7 @@ impl HudRenderer {
         diagnostics: bool,
         participant_names: &[String],
     ) -> Result<Self, String> {
+        let item_mode = dashboard.item_mode;
         let stay = dashboard.story.is_some_and(|m| m.report.kind == "StayZone");
         let ui = load_ui_hud(
             renderer,
@@ -583,7 +600,8 @@ impl HudRenderer {
                 }
                 None => None,
             };
-            hud.boost = if ui.hud.dashboard_owns_boost() || ui.hud.has_retained_boost() {
+            hud.boost = if item_mode || ui.hud.dashboard_owns_boost() || ui.hud.has_retained_boost()
+            {
                 None
             } else {
                 load_boost_hud(renderer, client, session, modern_layout, diagnostics)

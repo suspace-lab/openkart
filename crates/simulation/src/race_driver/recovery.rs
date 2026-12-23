@@ -1,4 +1,46 @@
 //! Landing window shared by placed mines and item authority.
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum HitRecoveryProfile {
+    Late = 0,
+    Early = 1,
+    Mid = 2,
+    EarlyExtended = 3,
+    MidExtended = 4,
+}
+
+/// A missing grade disables the hit for that generation, even with an extension.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RecoveryGrades {
+    pub early: Option<u8>,
+    pub mid: Option<u8>,
+    pub late: Option<u8>,
+}
+impl RecoveryGrades {
+    pub fn uniform(grade: u8) -> Self {
+        Self {
+            early: Some(grade),
+            mid: Some(grade),
+            late: Some(grade),
+        }
+    }
+
+    pub fn accepts(self, values: &[f64]) -> bool {
+        use HitRecoveryProfile::*;
+        // Early and mid profiles only recognize their original switch. A newer
+        // chassis can carry the independent More flag even on an older ruleset.
+        let (required, grade) = match values[super::HIT_RECOVERY_PROFILE] as u8 {
+            v if v == Early as u8 => (self.early, 0.),
+            v if v == EarlyExtended as u8 => (self.early, 1.),
+            v if v == Mid as u8 => (self.mid, 0.),
+            v if v == MidExtended as u8 => (self.mid, 1.),
+            _ => (self.late, values[super::EXTENDED_RECOVERY]),
+        };
+        required.is_some_and(|min| grade >= f64::from(min))
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct Recovery {
     at: Option<f64>,

@@ -75,8 +75,7 @@ pub enum ItemReaction {
         motion: Option<(u32, u32)>,
         spin: bool,
         escape: Option<WaterEscape>,
-        after_boost_ms: Option<u32>,
-        more_only: bool,
+        recovery: Option<(u32, super::RecoveryGrades)>,
     },
     /// End an existing talisman hit on the EscapeAffect clock.
     EscapeTalisman {
@@ -249,20 +248,18 @@ impl<K: Kernel> DriverKernel<'_, K> {
                 motion,
                 spin,
                 escape,
-                after_boost_ms,
-                more_only,
+                recovery,
             } => {
                 if life_ms == 0 || self.item_contact_state()? != (true, false) {
                     return Ok(None);
                 }
-                let after_boost_ms = if more_only
-                    && !self
-                        .kernel
-                        .physics(|p| Ok(p.values()[super::EXTENDED_RECOVERY] == 2.))?
-                {
-                    None
-                } else {
-                    after_boost_ms
+                let after_boost_ms = match recovery {
+                    Some((ms, grades))
+                        if self.kernel.physics(|p| Ok(grades.accepts(p.values())))? =>
+                    {
+                        Some(ms)
+                    }
+                    _ => None,
                 };
                 let anchor = self.kart_anchor(!spin)?;
                 let hit = Hit {

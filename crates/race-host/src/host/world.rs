@@ -1726,6 +1726,7 @@ impl WorldScene {
 
         let mut driver_name = String::from("Player");
         let mut actor_names = Vec::new();
+        let mut actor_colors = Vec::new();
         let mut world_ghost = Vec::new();
         let mut item_rivals = Vec::new();
         if live_count > 0 || story.is_some_and(|m| !m.actors.is_empty()) || ghost.is_some() {
@@ -1890,7 +1891,9 @@ impl WorldScene {
             }
             if let Some(items) = story.filter(|m| !m.actors.is_empty()) {
                 for (i, player) in items.actors.iter().enumerate() {
-                    let actor = mount_driver(&mut uploader, player, None, true).0?;
+                    let (actor, color) = mount_driver(&mut uploader, player, None, true);
+                    actor_colors.push(color);
+                    let actor = actor?;
                     bindings.extend([actor, 0x80000000 | (i as u32 + 1), 0]);
                     item_rivals.push(ItemRival {
                         slot: i + 1,
@@ -2089,9 +2092,14 @@ impl WorldScene {
             track_root,
             boot.modern_layout,
             super::hud::VehicleDashboard {
+                item_mode: item_media.is_some(),
                 animal_icon: item_media.and_then(|media| media.animal_icon),
                 story,
                 driver_name: &driver_name,
+                rank_colors: &std::iter::once(visuals.kart_paint.map(|p| p.rank))
+                    .chain(world_ghost.iter().map(|ghost| ghost.tint))
+                    .chain(actor_colors)
+                    .collect::<Vec<_>>(),
                 opening_tunes: &boot.opening_tunes,
                 path: boot.tachometer.as_deref(),
                 nine_faces: boot.dashboard_faces,
@@ -2409,7 +2417,8 @@ impl WorldScene {
         let aim = surface
             .prepare(renderer, &frame, obs, time_ms, 0., self.reticle.active())?
             .map_or([None, None], |camera| {
-                self.reticle.project(obs, camera, self.size)
+                self.reticle
+                    .project(obs, camera, self.size, metrics.scale_factor)
             });
         let drivers = self.inset_drivers(obs, peers);
         self.prepare_insets(
