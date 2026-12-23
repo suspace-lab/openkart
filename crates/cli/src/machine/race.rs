@@ -123,6 +123,21 @@ pub(crate) fn portable(v: &Value) -> bool {
 pub(crate) fn portable_id(id: &str) -> bool {
     portable(&json!(id)) || openkart_content::qualified_id(id)
 }
+// Some catalogs have two owners for the same model. Preserve exactly the
+// two kart namespaces accepted by race selection, never arbitrary paths.
+pub(crate) fn portable_kart_id(id: &str) -> bool {
+    portable_id(id)
+        || (id.len() <= 256
+            && id
+                .strip_prefix("kart/")
+                .or_else(|| id.strip_prefix("kart_/"))
+                .is_some_and(|model| {
+                    !model.is_empty()
+                        && model
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+                }))
+}
 fn spec(v: &Value) -> Result<Spec, Failure> {
     for key in ["trackId", "kartId", "characterId"] {
         if !v[key].as_str().is_some_and(|s| !s.trim().is_empty()) {
@@ -131,9 +146,9 @@ fn spec(v: &Value) -> Result<Spec, Failure> {
     }
     let s: Spec = serde_json::from_value(v.clone()).map_err(|_| invalid())?;
     if s.schema != "openkart.race-spec/1"
-        || ![&s.track_id, &s.kart_id, &s.character_id]
-            .iter()
-            .all(|id| portable_id(id))
+        || !portable_id(&s.track_id)
+        || !portable_kart_id(&s.kart_id)
+        || !portable_id(&s.character_id)
         || !portable(&json!([s.mode, s.speed]))
     {
         return Err(invalid());
