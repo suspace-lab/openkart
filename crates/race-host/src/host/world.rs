@@ -1438,11 +1438,14 @@ impl WorldScene {
                 )
             })
             .transpose()?;
+        // Resolve the pack setting once for the whole view, even when only a peer has a pet.
+        let has_flying_pet = (!boot.driver_options.hide_character && boot.flying_pet.is_some())
+            || peers
+                .iter()
+                .any(|p| !p.display.options.hide_character && p.flying.is_some());
+        let show_flying = has_flying_pet && super::race_pet::flying_pet_visible(uploader.client)?;
         let flying = match &boot.flying_pet {
-            Some(pet)
-                if !boot.driver_options.hide_character
-                    && super::race_pet::flying_pet_visible(uploader.client, shared)? =>
-            {
+            Some(pet) if show_flying && !boot.driver_options.hide_character => {
                 Some(super::race_pet::FlyingPetAssets::load(
                     uploader.renderer,
                     view,
@@ -1541,14 +1544,12 @@ impl WorldScene {
                 })
                 .transpose()?;
             let flying = match &peer.flying {
-                Some(p) if show && super::race_pet::flying_pet_visible(uploader.client, true)? => {
-                    Some(super::race_pet::FlyingPetAssets::load(
-                        uploader.renderer,
-                        view,
-                        uploader.client,
-                        p,
-                    )?)
-                }
+                Some(p) if show && show_flying => Some(super::race_pet::FlyingPetAssets::load(
+                    uploader.renderer,
+                    view,
+                    uploader.client,
+                    p,
+                )?),
                 _ => None,
             };
             let decorations = uploader.driver_decorations(

@@ -36,12 +36,18 @@ fn flying_pet_switch(root: &serde_json::Value) -> Option<bool> {
     })
 }
 
-fn missing_switch(shared: bool, preference: Option<&str>) -> bool {
-    // Selecting a shared pet is the room's opt-in. Keep solo defaults intact.
-    preference.map_or(shared, |value| value == "1")
+fn visibility(enabled: Option<bool>, preference: Option<&str>) -> bool {
+    enabled.unwrap_or(preference == Some("1"))
 }
 
-pub(super) fn flying_pet_visible(client: &mut Client<'_>, shared: bool) -> Result<bool, String> {
+pub(super) fn flying_pet_visible(client: &mut Client<'_>) -> Result<bool, String> {
+    Ok(visibility(
+        pack_switch(client)?,
+        std::env::var("OPENKART_SHOW_FLYING_PET").ok().as_deref(),
+    ))
+}
+
+fn pack_switch(client: &mut Client<'_>) -> Result<Option<bool>, String> {
     // Later content entries replace earlier ones. Local preferences only fill a missing key.
     let directory = format!("zeta_/{}/content", client.pack_region());
     for stem in ["content", "config"] {
@@ -49,14 +55,11 @@ pub(super) fn flying_pet_visible(client: &mut Client<'_>, shared: bool) -> Resul
         if let Some((path, bytes)) = client.find_first(&paths)? {
             let root = super::bootstrap::parse_pack_table_root(&path, &bytes)?;
             if let Some(enabled) = flying_pet_switch(&root) {
-                return Ok(enabled);
+                return Ok(Some(enabled));
             }
         }
     }
-    Ok(missing_switch(
-        shared,
-        std::env::var("OPENKART_SHOW_FLYING_PET").ok().as_deref(),
-    ))
+    Ok(None)
 }
 
 fn find(
@@ -358,12 +361,11 @@ impl OrdinaryPet {
 }
 
 #[test]
-fn absent_flying_pet_switch_defaults_to_room_selection() {
-    assert!(missing_switch(true, None));
-    assert!(!missing_switch(false, None));
-    for shared in [true, false] {
-        assert!(!missing_switch(shared, Some("0")));
-        assert!(missing_switch(shared, Some("1")));
+fn flying_pet_visibility_requires_pack_enable_or_missing_key_opt_in() {
+    for preference in [None, Some("0"), Some("1"), Some("true"), Some("")] {
+        assert!(!visibility(Some(false), preference));
+        assert!(visibility(Some(true), preference));
+        assert_eq!(visibility(None, preference), preference == Some("1"));
     }
 }
 
@@ -380,6 +382,10 @@ fn flying_pet_switch_uses_last_enable_and_preserves_absence() {
     );
     assert_eq!(
         switch("<content name='inGameFlyingPetVisible' enable='true'/>"),
+        Some(true)
+    );
+    assert_eq!(
+        switch("<content name='inGameFlyingPetVisible' enable='0'/><content name='inGameFlyingPetVisible' enable='1'/>"),
         Some(true)
     );
     assert_eq!(
