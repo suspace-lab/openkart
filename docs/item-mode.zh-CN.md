@@ -55,4 +55,6 @@ python3 tools/check-item-mode.py /path/to/Data --full --drive
 OPENKART_TEST_P3563_DATA=/path/to/Data cargo test --locked -p openkart-cli --features capture-fixtures --test race_items -- --ignored
 ```
 
+水苍蝇预警用例还会检查已配置的旧版故事资源。可分别设置 `OPENKART_TEST_P872_DATA`、`OPENKART_TEST_P1141_DATA`、`OPENKART_TEST_P1243_DATA` 和 `OPENKART_TEST_P1616_DATA`。未设置的版本跳过。
+
 桌面回归在故事关卡中分配指定道具，验证水苍蝇、水炸弹和导弹的绘制、预警、命中和升空。道具池扫描不能证明每款赛车、每种装备组合和每个视角都与 3563 客户端逐帧一致。其他专用玩法、活动和首领技能不计入这三种赛制的可获得道具。

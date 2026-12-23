@@ -421,12 +421,16 @@ fn build_entries(
     entries
 }
 
-fn read_first_document(client: &mut Client<'_>, candidates: &[String]) -> Option<Value> {
+fn read_first_document(
+    client: &mut Client<'_>,
+    candidates: &[String],
+    parse: fn(&[u8]) -> Option<Value>,
+) -> Option<Value> {
     for candidate in candidates {
         let Ok(Some(bytes)) = client.find(candidate) else {
             continue;
         };
-        if let Some(root) = parse_document(&bytes) {
+        if let Some(root) = parse(&bytes) {
             return Some(root);
         }
     }
@@ -634,7 +638,8 @@ pub(crate) fn collect_item_names(root: &Value, out: &mut HashMap<(String, String
 }
 
 fn load_track_names(client: &mut Client<'_>, locales: &[String]) -> HashMap<String, String> {
-    let Some(root) = read_first_document(client, &track_locale_candidates(locales)) else {
+    let Some(root) = read_first_document(client, &track_locale_candidates(locales), parse_document)
+    else {
         return HashMap::new();
     };
     let mut names = HashMap::new();
@@ -644,13 +649,19 @@ fn load_track_names(client: &mut Client<'_>, locales: &[String]) -> HashMap<Stri
 
 pub(crate) type ItemNames = HashMap<(String, String), String>;
 
+// Older regional item lists can omit the UTF-16 XML declaration.
+fn parse_item_list(bytes: &[u8]) -> Option<Value> {
+    parse_document(bytes).or_else(|| openkart_resources::text_shop_xml(bytes).ok())
+}
+
 pub(crate) fn load_item_names(client: &mut Client<'_>, locales: &[String]) -> Arc<ItemNames> {
     if let Some((order, names)) = &client.item_names {
         if order == locales {
             return Arc::clone(names);
         }
     }
-    let Some(root) = read_first_document(client, &item_list_candidates(locales)) else {
+    let Some(root) = read_first_document(client, &item_list_candidates(locales), parse_item_list)
+    else {
         return Arc::default();
     };
     let mut names = HashMap::new();
@@ -994,6 +1005,17 @@ mod tests {
                 "folder/Shared"
             );
         }
+    }
+
+    #[test]
+    fn item_lists_read_legacy_names_without_an_xml_declaration() {
+        let bytes = "\u{feff}<itemList><item itemCatId='1' itemId='7' itemName='车手'/></itemList>"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect::<Vec<_>>();
+        let mut names = HashMap::new();
+        collect_item_names(&parse_item_list(&bytes).unwrap(), &mut names);
+        assert_eq!(names[&("1".into(), "7".into())], "车手");
     }
 
     #[test]

@@ -145,7 +145,7 @@ impl Cuts {
 #[derive(Default)]
 struct Warning {
     sirens: u8,
-    incoming: bool,
+    fly_remaining: Option<u32>,
 }
 
 impl Warning {
@@ -168,7 +168,10 @@ impl Warning {
                     | Item::WaterbombFly
                     | Item::HoneyBee,
                     "use",
-                ) if row.target == focus => tag.incoming = true,
+                ) if row.target == focus => {
+                    let remaining = row.until - view.now;
+                    tag.fly_remaining = Some(tag.fly_remaining.unwrap_or(0).max(remaining));
+                }
                 _ => {}
             }
         }
@@ -220,7 +223,7 @@ fn rear_target(field: &Field, focus: usize, warning: &Warning) -> Option<(usize,
             // A closer ordinary kart replaces the camera subject but does
             // not cancel a tag already assigned during this traversal.
             tagged |= warning.sirens & (1 << slot) != 0;
-            target = Some((slot, tagged && !warning.incoming));
+            target = Some((slot, tagged && warning.fly_remaining.is_none()));
             best = d2;
         }
     }
@@ -229,12 +232,20 @@ fn rear_target(field: &Field, focus: usize, warning: &Warning) -> Option<(usize,
 
 // The fly warning has its own stage clock. A nearby trailing kart
 // is required for the mirror image, not for this overlay.
-fn fly_warning(state: &mut Option<(u32, Option<u32>)>, now: u32, incoming: bool) -> Option<u32> {
-    if incoming {
-        state.get_or_insert((now, None)).1 = None;
+fn fly_warning(state: &mut Option<(u32, u32)>, now: u32, remaining: Option<u32>) -> Option<u32> {
+    // Carry the expected impact onto the display clock. Skipping the impact
+    // frame must not restart the exit animation on the next draw.
+    if let Some(ms) = remaining {
+        let start = state
+            .filter(|&(_, end)| now.saturating_sub(end) < 500)
+            .map_or(now, |(start, _)| start);
+        *state = Some((start, now.saturating_add(ms)));
     }
-    let (at, exit) = state.as_mut()?;
-    if !incoming && now.saturating_sub(*exit.get_or_insert(now)) >= 500 {
+    let (at, end) = state.as_mut()?;
+    if remaining.is_none() {
+        *end = (*end).min(now);
+    }
+    if now.saturating_sub(*end) >= 500 {
         *state = None;
         return None;
     }
@@ -310,7 +321,7 @@ pub(super) struct Insets {
     cuts: Cuts,
     stress: Stress,
     alert: Alert,
-    fly: Option<(u32, Option<u32>)>,
+    fly: Option<(u32, u32)>,
     warning_panel: render::WarningPanel,
     field: Field,
     identity: Option<(u32, usize)>,
@@ -399,12 +410,17 @@ mod tests {
     #[test]
     fn fly_overlay_retires_after_its_own_exit_without_requiring_a_rear_car() {
         let mut state = None;
-        assert_eq!(fly_warning(&mut state, 110, false), None);
-        assert_eq!(fly_warning(&mut state, 150, true), Some(0));
-        assert_eq!(fly_warning(&mut state, 150, true), Some(0));
-        assert_eq!(fly_warning(&mut state, 250, false), Some(100));
-        assert_eq!(fly_warning(&mut state, 749, false), Some(599));
-        assert_eq!(fly_warning(&mut state, 750, false), None);
+        assert_eq!(fly_warning(&mut state, 110, None), None);
+        assert_eq!(fly_warning(&mut state, 150, Some(100)), Some(0));
+        assert_eq!(fly_warning(&mut state, 150, Some(100)), Some(0));
+        assert_eq!(fly_warning(&mut state, 250, None), Some(100));
+        assert_eq!(fly_warning(&mut state, 749, None), Some(599));
+        assert_eq!(fly_warning(&mut state, 750, None), None);
+        assert_eq!(fly_warning(&mut state, 800, Some(100)), Some(0));
+        assert_eq!(fly_warning(&mut state, 1400, None), None);
+        assert_eq!(fly_warning(&mut state, 1500, Some(300)), Some(0));
+        assert_eq!(fly_warning(&mut state, 1550, None), Some(50));
+        assert_eq!(fly_warning(&mut state, 2050, None), None);
     }
 
     #[test]

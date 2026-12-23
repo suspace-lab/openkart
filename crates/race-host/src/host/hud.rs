@@ -126,6 +126,7 @@ struct UiHud {
     classic_rank_digit: Option<[f64; 4]>,
     classic_rank_group: Option<u32>,
     classic_rank_offset: f64,
+    classic_rider_y: f64,
     scan_rows: Vec<ui::ScanRow>,
     rank_board: Option<openkart_race_hud::rank::Board>,
     rank_layout: openkart_race_hud::rank::BoardLayout,
@@ -417,7 +418,8 @@ impl HudRenderer {
                 .map_err(msg)?;
             rider.frame = Some(stamp);
         }
-        rider.rect = ui.classic_rank_list.map(|bounds| {
+        rider.rect = ui.classic_rank_list.map(|mut bounds| {
+            bounds[1] += ui.classic_rider_y;
             rider_portrait::bounds_with_offset(bounds, &ui.layout, ui.classic_rank_offset)
         });
         Ok(())
@@ -894,7 +896,7 @@ mod item_screens;
 mod panels;
 mod scene;
 pub(crate) use item_screens::ItemScreens;
-pub(crate) use scene::{panel_view, InsetPanel};
+pub(crate) use scene::{timed_panel_view, InsetPanel};
 mod ui;
 mod vector;
 use scene::{load_boost_hud, load_minimap_hud};

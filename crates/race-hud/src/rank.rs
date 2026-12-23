@@ -191,10 +191,22 @@ pub struct Participant {
 
 #[derive(Default)]
 pub struct BoardLayout {
+    sync_numbers: bool,
     last_tick: Option<u32>,
     finish_only: bool,
     y: Vec<f64>,
     painted: Vec<PaintedRow>,
+}
+
+impl BoardLayout {
+    /// Live standings publish the current order with the displayed digits.
+    /// Ghost playback keeps its independently sampled seat positions.
+    pub fn live() -> Self {
+        Self {
+            sync_numbers: true,
+            ..Self::default()
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -207,13 +219,13 @@ struct PaintedRow {
 
 pub struct BoardFrame {
     pub local_rank: u32,
-    pub(crate) local_y: f64,
+    pub local_y: f64,
     pub patches: Vec<NodePatch>,
     pub motions: Vec<(u32, [f64; 2])>,
 }
 
 impl Board {
-    pub(crate) fn is_local_row(&self, node: u32) -> bool {
+    pub fn is_local_row(&self, node: u32) -> bool {
         self.rows.first().is_some_and(|row| row.row == node)
     }
 
@@ -301,19 +313,24 @@ impl Board {
         let finish_only = observation.finish_only
             || observation.participants.first().is_some_and(|row| row.finished);
         let finished = observation.participants.iter().filter(|row| row.finished).count();
-        if layout
-            .last_tick
-            .is_none_or(|previous| {
-                layout.finish_only != finish_only
-                    || layout_due(
-                        layout_time_ms,
-                        previous,
-                        finish_only,
-                        finished,
-                        layout.painted.iter().filter(|row| row.finished).count(),
+        if layout.last_tick.is_none_or(|previous| {
+            // Numbered lists must move in the same frame as their digits.
+            // Unnumbered portrait lists keep the regular layout cadence.
+            layout.finish_only != finish_only
+                || layout.sync_numbers
+                    && self.rows.iter().zip(&rows).zip(&layout.painted).any(
+                        |((binding, row), old)| {
+                            binding.rank.is_some() && old.rank != row.rank as u32
+                        },
                     )
-            })
-        {
+                || layout_due(
+                    layout_time_ms,
+                    previous,
+                    finish_only,
+                    finished,
+                    layout.painted.iter().filter(|row| row.finished).count(),
+                )
+        }) {
             layout.y.resize(rows.len(), 0.);
             for (slot, _, y) in arrange(&rows, finish_only, self.gap, |slot| {
                 Ok::<_, String>(self.rows[slot].height)
@@ -398,6 +415,66 @@ impl Board {
 #[cfg(test)]
 mod board_tests {
     use super::*;
+
+    #[test]
+    fn digits_and_rows_swap_together_but_portraits_keep_their_cadence() {
+        let mut board: Board = serde_json::from_value(serde_json::json!({
+            "rows": [
+                {"id":"local", "row":1, "height":67., "rank":11},
+                {"id":"opponent", "row":2, "height":18., "rank":12}
+            ],
+            "gap":10.
+        }))
+        .unwrap();
+        let sample = |time, distance| Observation {
+            time_ms: time,
+            opponents_win_ties: false,
+            finish_only: false,
+            participants: [("local", distance), ("opponent", 10.)]
+                .into_iter()
+                .map(|(id, distance)| Participant {
+                    id: id.to_owned(),
+                    distance,
+                    finished: false,
+                    out: false,
+                })
+                .collect(),
+        };
+        for numbered in [true, false] {
+            if !numbered {
+                for row in &mut board.rows {
+                    row.rank = None;
+                }
+            }
+            let mut layout = BoardLayout::live();
+            let mut plan = |now, distance| {
+                board
+                    .plan(&mut layout, &sample(now, distance), now, now, false)
+                    .unwrap()
+            };
+            let start = plan(500., 11.);
+            assert_eq!(start.local_y, 0.);
+            let changed = plan(516., 9.);
+            assert_eq!(changed.local_rank, 2);
+            if numbered {
+                assert_eq!(changed.local_y, 28.);
+                assert_eq!(changed.motions, vec![(1, [0., 28.]), (2, [0., 0.])]);
+                assert!(changed
+                    .patches
+                    .iter()
+                    .any(|p| p.node == 11 && p.value == "2"));
+                assert!(changed
+                    .patches
+                    .iter()
+                    .any(|p| p.node == 12 && p.value == "1"));
+            } else {
+                assert_eq!(changed.local_y, 0.);
+                assert!(changed.motions.is_empty());
+            }
+            assert!(plan(516., 9.).motions.is_empty());
+            assert_eq!(plan(1000., 9.).local_y, 28.);
+        }
+    }
 
     #[test]
     fn board_preserves_out_rows_and_can_put_opponents_ahead_on_ties() {

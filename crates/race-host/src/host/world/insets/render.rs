@@ -60,26 +60,35 @@ impl WarningPanel {
         let view = if let Some(view) = self.views[index] {
             view
         } else {
-            let (path, root) = if index == FLY {
+            let (path, roots) = if index == FLY {
                 let path = "item/waterFly/alert.1s";
                 if self.no_fly || f.client.find_exact(path).ok().flatten().is_none() {
                     self.no_fly = true;
                     return Ok(());
                 }
-                (path.to_string(), "item/common")
+                // Some clients keep the warning texture beside the scene,
+                // others share it with the rest of the item effects.
+                (
+                    path.to_string(),
+                    vec!["item/waterFly".into(), "item/common".into()],
+                )
             } else {
-                (format!("item/siren/sirenAlert{index:02}.1s"), "item/siren")
+                (
+                    format!("item/siren/sirenAlert{index:02}.1s"),
+                    vec!["item/siren".into()],
+                )
             };
-            let view =
-                match crate::host::hud::panel_view(f.renderer, f.client, f.session, &path, root) {
-                    Ok(view) => view,
-                    Err(e) if index == FLY => {
-                        eprintln!("Optional fly warning unavailable: {e}");
-                        self.no_fly = true;
-                        return Ok(());
-                    }
-                    Err(e) => return Err(e.into()),
-                };
+            let view = match crate::host::hud::timed_panel_view(
+                f.renderer, f.client, f.session, &path, &roots,
+            ) {
+                Ok((view, _)) => view,
+                Err(e) if index == FLY => {
+                    eprintln!("Optional fly warning unavailable: {e}");
+                    self.no_fly = true;
+                    return Ok(());
+                }
+                Err(e) => return Err(e.into()),
+            };
             self.views[index] = Some(view);
             view
         };
@@ -326,7 +335,7 @@ impl WorldScene {
             pip.fly = None;
         } else {
             let siren = pip.alert.tick(now, stress.stage == 2 && stress.tagged);
-            if let Some(age) = fly_warning(&mut pip.fly, now, stress.warning.incoming) {
+            if let Some(age) = fly_warning(&mut pip.fly, now, stress.warning.fly_remaining) {
                 pip.warning_panel.prepare(&mut f, FLY, age)?;
             } else if let Some((index, age)) = siren {
                 pip.warning_panel.prepare(&mut f, index, age)?;

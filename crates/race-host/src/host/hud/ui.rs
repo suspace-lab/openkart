@@ -474,7 +474,9 @@ fn build_ui_hud(
         opening.bind(&mut doc.source, &fonts)?;
         doc.roots.push("gui_/windowTemplate".into());
     }
-    let show_rows = modern_layout && (roster || pack == "p2626") && !participant_names.is_empty();
+    let show_rows = (modern_layout || doc.classic_rank_list.is_some())
+        && (roster || pack == "p2626")
+        && !participant_names.is_empty();
     if show_rows {
         for row in doc.source["nodes"]
             .as_array_mut()
@@ -493,16 +495,16 @@ fn build_ui_hud(
             } else {
                 continue;
             };
-            if let Some(metrics) = fonts.text_metrics("outline", text) {
+            if let Some((font, metrics)) = ["outline", "default"]
+                .into_iter()
+                .find_map(|font| fonts.text_metrics(font, text).map(|m| (font, m)))
+            {
                 row["meta"]["font"] = metrics;
                 // Board patches provide the displayed value, including rank changes.
                 row["attrs"]
                     .as_array_mut()
                     .ok_or("Missing rider label attributes")?
-                    .extend([
-                        json!(["textRender", "outline"]),
-                        json!(["literalText", "true"]),
-                    ]);
+                    .extend([json!(["textRender", font]), json!(["literalText", "true"])]);
             }
         }
     }
@@ -695,18 +697,30 @@ fn build_ui_hud(
             .chain(participant_names.iter().map(String::as_str))
             .enumerate()
             .map(|(slot, name)| {
+                let portrait = !modern_layout && slot == 0;
                 Ok::<_, String>(Binding {
                     id: slot.to_string(),
-                    height: 18.,
+                    height: if portrait {
+                        openkart_race_hud::rider_portrait::SIZE
+                    } else {
+                        18.
+                    },
                     row: node(&format!("openkartRiderRow{slot}"))?,
-                    rank: Some(node(&format!("openkartRiderRank{slot}"))?),
-                    name: Some(node(&format!("openkartRiderName{slot}"))?),
-                    name_text: Some(name.to_owned()),
+                    rank: modern_layout
+                        .then(|| node(&format!("openkartRiderRank{slot}")))
+                        .transpose()?,
+                    name: (!portrait)
+                        .then(|| node(&format!("openkartRiderName{slot}")))
+                        .transpose()?,
+                    name_text: (!portrait).then(|| name.to_owned()),
                     marker: None,
                 })
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let board = Board { rows, gap: 2. };
+        let board = Board {
+            rows,
+            gap: if modern_layout { 2. } else { 10. },
+        };
         board.validate()?;
         Some(board)
     } else {
@@ -771,9 +785,10 @@ fn build_ui_hud(
         classic_rank_digit,
         classic_rank_group,
         classic_rank_offset: 0.,
+        classic_rider_y: 0.,
         rank_board,
         scan_rows,
-        rank_layout: Default::default(),
+        rank_layout: openkart_race_hud::rank::BoardLayout::live(),
         logical_size: doc.logical_size,
         pack,
         stage_path: doc.stage_path,
@@ -968,7 +983,7 @@ impl UiHud {
             }
             self.panels.reset(renderer, dashboard_clock.tick)?;
             self.hud.reset();
-            self.rank_layout = Default::default();
+            self.rank_layout = openkart_race_hud::rank::BoardLayout::live();
         }
         self.layout = DisplayLayout::from_metrics(
             metrics.physical,
@@ -1039,6 +1054,7 @@ impl UiHud {
             pending.insert((patch.node, patch.attribute_name()), patch.value);
         }
         if let Some(board) = board {
+            self.classic_rider_y = board.local_y;
             for patch in board.patches {
                 if patch.attribute_name() == "text" {
                     pending.insert((patch.node, "displayText"), patch.value.clone());
@@ -1046,6 +1062,14 @@ impl UiHud {
                 pending.insert((patch.node, patch.attribute_name()), patch.value);
             }
             for (node, [_, y]) in board.motions {
+                if self.classic_rank_list.is_some()
+                    && self
+                        .rank_board
+                        .as_ref()
+                        .is_some_and(|b| b.is_local_row(node))
+                {
+                    continue;
+                }
                 pending.insert((node, "windowRect"), format!("0 {y} 204 {}", y + 18.));
             }
         }

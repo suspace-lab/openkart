@@ -445,6 +445,54 @@ fn bind_classic_count(root: &mut Value, ghost_count: usize) {
     }
 }
 
+fn rider_row(slot: usize, numbered: bool) -> Value {
+    // The classic local entry is the existing 3D rider panel.
+    let portrait = !numbered && slot == 0;
+    let mut children = Vec::new();
+    if numbered {
+        children.push(hud_xml_node(
+            "Label",
+            &[
+                ("name", &format!("openkartRiderRank{slot}")),
+                ("windowRect", "4 0 24 18"),
+                ("text", "1"),
+                ("textColor", "white"),
+            ],
+            Vec::new(),
+        ));
+    }
+    if !portrait {
+        children.push(hud_xml_node(
+            "Label",
+            &[
+                ("name", &format!("openkartRiderName{slot}")),
+                (
+                    "windowRect",
+                    if numbered {
+                        "28 0 204 18"
+                    } else {
+                        "27 1 204 18"
+                    },
+                ),
+                ("text", " "),
+                ("textColor", "white"),
+            ],
+            Vec::new(),
+        ));
+    }
+    hud_xml_node(
+        "Container",
+        &[
+            ("name", &format!("openkartRiderRow{slot}")),
+            (
+                "windowRect",
+                if portrait { "0 0 204 67" } else { "0 0 204 18" },
+            ),
+        ],
+        children,
+    )
+}
+
 fn modern_rank_board(
     ghost_count: usize,
     load: impl FnOnce() -> Result<Option<(String, Value)>, String>,
@@ -850,44 +898,7 @@ pub fn build_solo_hud_document_with_ghost_count(
                 .ok_or_else(|| format!("Missing authored solo boost template {template}"))?;
             children.push(boost);
         }
-        let mut board = modern_rank_board(ghost_count, || load(&[RANK_TEMPLATE.into()]))?;
-        if let Some(rank) = board.as_mut().filter(|_| early_monocoque || art.story_roster) {
-            let rows = (0..=ghost_count)
-                .map(|slot| {
-                    hud_xml_node(
-                        "Container",
-                        &[
-                            ("name", &format!("openkartRiderRow{slot}")),
-                            ("windowRect", "0 0 204 18"),
-                        ],
-                        vec![
-                            hud_xml_node(
-                                "Label",
-                                &[
-                                    ("name", &format!("openkartRiderRank{slot}")),
-                                    ("windowRect", "4 0 24 18"),
-                                    ("text", "1"),
-                                    ("textColor", "white"),
-                                ],
-                                Vec::new(),
-                            ),
-                            hud_xml_node(
-                                "Label",
-                                &[
-                                    ("name", &format!("openkartRiderName{slot}")),
-                                    ("windowRect", "28 0 204 18"),
-                                    ("text", " "),
-                                    ("textColor", "white"),
-                                ],
-                                Vec::new(),
-                            ),
-                        ],
-                    )
-                })
-                .collect();
-            let list = find_xml_mut(rank, "ranklist").ok_or("Missing rank list")?;
-            list["children"] = Value::Array(rows);
-        }
+        let board = modern_rank_board(ghost_count, || load(&[RANK_TEMPLATE.into()]))?;
         children.extend(board);
         let timing_paths = [
             "stage_/speedIndiGame/timeInfo@zz.bml".into(),
@@ -969,6 +980,20 @@ pub fn build_solo_hud_document_with_ghost_count(
         }
         load(&include_candidates)
     })?;
+
+    if ghost_count > 0 && (early_monocoque || art.story_roster) {
+        if let Some(list) =
+            find_xml_mut(&mut root, "rankboard").and_then(|board| find_xml_mut(board, "ranklist"))
+        {
+            list["children"] = Value::Array(
+                (0..=ghost_count)
+                    .map(|slot| rider_row(slot, modern_layout))
+                    .collect(),
+            );
+        } else if modern_layout {
+            return Err("Missing rank list".into());
+        }
+    }
 
     if modern_layout {
         reparent_minimap_into_screen(&mut root);

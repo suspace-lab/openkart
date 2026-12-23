@@ -8,7 +8,7 @@ use support::TempDir;
 
 enum Scenario {
     Solo,
-    Cemetery,
+    Cemetery(u16),
     FlyingPet,
     FlyingPetRestore,
     UfoBonus,
@@ -36,6 +36,10 @@ fn capture(
         .unwrap();
     }
     let mut command = Command::new(env!("CARGO_BIN_EXE_openkart"));
+    let pack = match scenario {
+        Scenario::Cemetery(version) => version,
+        _ => 3563,
+    };
     let mission = match scenario {
         Scenario::FlyingPet | Scenario::FlyingPetRestore => {
             if matches!(scenario, Scenario::FlyingPetRestore) {
@@ -49,7 +53,7 @@ fn capture(
                 .env("OPENKART_SHOW_FLYING_PET", "1");
             "Castle_Episode1:5:0"
         }
-        Scenario::Cemetery => "chapter2:19",
+        Scenario::Cemetery(_) => "chapter2:19",
         Scenario::UfoBonus => {
             command.args(["--character", "taki"]);
             "Castle_Episode1:5:0"
@@ -69,7 +73,7 @@ fn capture(
         .arg(temp.path().join("config.yaml"))
         .env("OPENKART_GHOST_DIR", temp.path().join("ghosts"))
         .arg("--client")
-        .arg(std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap())
+        .arg(std::env::var_os(format!("OPENKART_TEST_P{pack}_DATA")).unwrap())
         .args([
             "--story",
             mission,
@@ -168,6 +172,78 @@ fn lift(log: &str, racer: usize, from: u32, to: u32) -> f64 {
 }
 
 #[test]
+#[ignore = "requires desktop GPU and at least one supported story pack"]
+fn cemetery_fly_warning_uses_the_pack_texture_roots() {
+    let mut checked = 0;
+    for version in [872, 1141, 1243, 1616, 3563] {
+        if std::env::var_os(format!("OPENKART_TEST_P{version}_DATA")).is_none() {
+            eprintln!("Skipping P{version} fly warning: data directory not configured");
+            continue;
+        }
+        checked += 1;
+        let log = capture(
+            "438:0:Booster,626:3:WaterFly",
+            802,
+            "438:439",
+            "437",
+            "747:748",
+            ["", ""],
+            Scenario::Cemetery(version),
+        );
+        assert!(
+            log.contains("owner=3 target=0 item=WaterFly outcome=Cast"),
+            "P{version}"
+        );
+        assert!(
+            !log.contains("Optional fly warning unavailable"),
+            "P{version}"
+        );
+        assert_eq!(
+            presentation(&log, 747)["insets"]["waterFly"],
+            true,
+            "P{version}"
+        );
+        assert!(!submission(&log, 747).contains("waterFly:1"));
+        assert_eq!(
+            presentation(&log, 802)["insets"]["waterFly"],
+            false,
+            "P{version}"
+        );
+    }
+    assert!(
+        checked > 0,
+        "Set OPENKART_TEST_P<version>_DATA for a story pack"
+    );
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA and desktop GPU"]
+fn cemetery_personal_angel_protects_only_the_caster() {
+    for (slot, boost, outcome, effect) in [
+        (1, "438:439", "Hit", "waterFly-hit"),
+        (0, "438:439,710:711", "Blocked", "angel-hit"),
+    ] {
+        let log = capture(
+            &format!("438:0:Booster,626:3:WaterFly,710:{slot}:Angel"),
+            751,
+            boost,
+            "437",
+            "710:712,745:751",
+            ["", ""],
+            Scenario::Cemetery(3563),
+        );
+        assert!(log.contains(&format!(
+            "tick=710 owner={slot} target={slot} item=Angel outcome=Cast"
+        )));
+        assert!(log.contains(&format!(
+            "tick=751 owner=3 target=0 item=WaterFly outcome={outcome}"
+        )));
+        assert_eq!(presentation(&log, 747)["insets"]["waterFly"], true);
+        rendered(submission(&log, 751), effect);
+    }
+}
+
+#[test]
 #[ignore = "requires OPENKART_TEST_P3563_DATA and desktop GPU"]
 fn cemetery_incoming_fly_tracks_the_rider_and_releases_above_ground() {
     let log = capture(
@@ -177,7 +253,7 @@ fn cemetery_incoming_fly_tracks_the_rider_and_releases_above_ground() {
         "437",
         "744:752,810:820",
         ["", ""],
-        Scenario::Cemetery,
+        Scenario::Cemetery(3563),
     );
     assert!(log.contains("tick=751 owner=3 target=0 item=WaterFly outcome=Hit"));
     assert!(!log.contains("item=Angel outcome=Cast"));
