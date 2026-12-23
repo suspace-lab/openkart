@@ -126,6 +126,15 @@ from a full network baseline, race phase and event cursor at the same tick,
 then consume newer messages. A reconnecting participant must prove ownership of
 the seat.
 
+In a direct race, the server normally allows 250 consecutive missing inputs.
+An authenticated preparation request can protect a seat for up to 750 steps
+from the first request, with a separate cap of 750 consecutive misses.
+Each step is 16 ms. Loading, validation and transit all use this budget.
+A repeated request cannot extend it. Admission alone does not reset the
+missing count. The server must apply a new input. To check a gap in an
+`.okr` recording, use the step numbers of the last and next `Received`
+entries for that seat and subtract one from their difference.
+
 ## Delivery and acceptance
 
 Run the [compatibility checks](p00-checks.md) throughout, covering offline,
