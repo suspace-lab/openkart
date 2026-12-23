@@ -2009,7 +2009,10 @@ mod tests {
                     .overview_track(tracks.keys().chain(tracks.keys()))
                     .is_err());
                 assert!(sample.overview_track(std::iter::empty()).is_err());
-                assert!(content::replay_inputs(&source, &variant, &sample).is_err());
+                assert!(content::replay_inputs(&source, &variant, &sample)
+                    .err()
+                    .unwrap()
+                    .contains("--view overview"));
                 let check = Race::prepare_static(
                     &source,
                     None,
@@ -2041,7 +2044,10 @@ mod tests {
         {
             let source = openkart_content::Collection::open(&path).map_err(|e| e.to_string())?;
             let playback = host::ghost::GhostPlayback::from_file(&file)?;
-            assert!(content::replay_inputs(&source, &file, &playback).is_err());
+            assert!(content::replay_inputs(&source, &file, &playback)
+                .err()
+                .unwrap()
+                .contains("matching physics"));
             assert_eq!(
                 playback.overview_track(source.catalog().tracks.keys())?,
                 changed.ids[0]

@@ -102,7 +102,16 @@ pub(crate) fn replay_inputs(
     path: &Path,
     replay: &host::ghost::GhostPlayback,
 ) -> Result<RaceInputs, String> {
-    let ([track, kart, character], mut options) = replay.qualified_selection()?;
+    // Read-only chase still requires one verified driver and matching rules.
+    // Only the viewer may suggest a marker-only alternative to the user.
+    let chase_error = |reason: String| {
+        format!(
+            "{reason}. Chase requires one qualified driver and matching physics. \
+             Use --view overview for a track marker"
+        )
+    };
+    let ([track, kart, character], mut options) =
+        replay.qualified_selection().map_err(chase_error)?;
     let (inputs, _, identity) = compile(
         collection,
         Some(&track),
@@ -111,7 +120,7 @@ pub(crate) fn replay_inputs(
         Some(options.laps),
         &mut options,
     )
-    .map_err(|e| e.to_string())?;
+    .map_err(|e| chase_error(e.to_string()))?;
     host::ghost::CompetitionIdentity::new(
         &layout(&identity),
         &track,
@@ -120,7 +129,8 @@ pub(crate) fn replay_inputs(
         options.mode,
     )
     .with_driving_rules(options.era)
-    .admit(path, replay, false)?;
+    .admit(path, replay, false)
+    .map_err(chase_error)?;
     Ok(inputs)
 }
 

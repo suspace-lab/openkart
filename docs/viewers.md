@@ -89,6 +89,10 @@ local pack to assemble every recorded kart and rider. It derives speed and
 steering from successive poses. If a rider or kart is unavailable, use
 `--view overview` to see the selected rider's marker on the whole course.
 
+For content chase, the viewer requires one qualified driver and checks the
+recorded competition identity, including physics, even for read-only playback.
+Use `--view overview` when those checks fail.
+
 For content overview the KSV track key must uniquely match a qualified
 course with a readable scene. The viewer checks any recorded competition
 track against that key. Older recordings without competition metadata and

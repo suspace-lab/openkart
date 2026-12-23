@@ -728,10 +728,7 @@ impl GhostPlayback {
 
     pub(crate) fn qualified_selection(&self) -> Result<([String; 3], crate::RaceOptions), String> {
         if self.tracks.len() != 1 {
-            return Err(
-                "Multi-driver KSV lacks per-driver qualified identities. Use overview for playback"
-                    .into(),
-            );
+            return Err("Multi-driver KSV lacks per-driver qualified identities".into());
         }
         let identity = self
             .competition_identity()
