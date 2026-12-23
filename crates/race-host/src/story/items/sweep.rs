@@ -1,6 +1,7 @@
 //! Discover the union of scenario pools and the closure under both gear
 //! tables from the installed pack. Never copy game data into the fixture.
 use super::*;
+use crate::item_tables::{gains, reachable, Rider, RiderTable};
 use game::Outcome;
 use openkart_race_engine::resources::ResourceAsset;
 
@@ -131,10 +132,10 @@ fn all_item_stages() -> Result<(), String> {
         .map(|d| d.names().cloned().collect::<BTreeSet<_>>());
     assert_eq!([direct[0].len(), direct[1].len()], [14, 19]);
     assert_eq!(levels, 91);
-    let names = RaceItems::reachable(&bank.pool, bank.rules.bonuses.values());
+    let names = reachable(&bank.pool, bank.rules.bonuses.values());
     let supported = direct
         .each_ref()
-        .map(|p| RaceItems::reachable(p, bank.rules.bonuses.values()));
+        .map(|p| reachable(p, bank.rules.bonuses.values()));
     assert_eq!(names.len(), 68, "{names:?}");
     let mut models = BTreeSet::new();
     for path in bank.media.models.values() {
@@ -157,7 +158,7 @@ fn all_item_stages() -> Result<(), String> {
     );
     let mut report = vec![];
     let mut columns = 0;
-    let story_names = RaceItems::reachable(&pool, bank.rules.bonuses.values());
+    let story_names = reachable(&pool, bank.rules.bonuses.values());
     assert_eq!(story_names.len(), 46);
     for timer in ["timeBomb", "timeSnowBomb", "timeInfectedBomb"] {
         assert!(story_names.contains(timer));
@@ -2322,7 +2323,7 @@ fn pack_goggles_and_kart_contact_columns() -> Result<(), String> {
     for key in ["mine", "eatMine", "mineWithEggMine", "mineWithKindOfEgg"] {
         assert!(bonuses[&799].applies(key, 99));
     }
-    let mut gear = gear::Tables::default();
+    let mut gear = RiderTable::default();
     for local in [false, true] {
         gear.merge(&crate::host::race_equipment::item_table(&mut client, local)?.unwrap());
     }
@@ -2876,7 +2877,7 @@ fn banana_resistance_uses_the_receivers_eat_effect_unless_protected() -> Result<
 fn converted_force_zone_respects_protection_and_character_bonus() -> Result<(), String> {
     let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
     let mut client = Client::open_with_region(data.as_ref(), Region::Cn)?;
-    let mut gear = gear::Tables::default();
+    let mut gear = RiderTable::default();
     for local in [false, true] {
         gear.merge(&crate::host::race_equipment::item_table(&mut client, local)?.unwrap());
     }
@@ -3690,7 +3691,7 @@ fn coke_hits_use_the_recipients_rocket_reward() -> Result<(), String> {
             let step = 1 + rules.defs[shot.name()].use_ms.div_ceil(16);
             if let Some(gain) = reward {
                 let pool = [shot.name().to_owned()];
-                assert!(RaceItems::reachable(&pool, rules.bonuses.values()).contains(gain.name()));
+                assert!(reachable(&pool, rules.bonuses.values()).contains(gain.name()));
             }
             let parameters = cars[0].parameters;
             for contact in [Normal, Reduced, Protected, Pet, Full] {

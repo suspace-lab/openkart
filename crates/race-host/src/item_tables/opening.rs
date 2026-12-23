@@ -159,6 +159,7 @@ fn candidates(effect: &str) -> Option<Vec<Item>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Region;
     #[test]
     fn require_exact_pool_order_and_one_listing() {
         let line = "比赛开始时可获得[导弹]，[大魔王]，[乌云]中的1种";

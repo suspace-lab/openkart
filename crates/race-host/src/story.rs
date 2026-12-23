@@ -1,6 +1,6 @@
 //! Local scenario selection. Story records never enter the time-trial leaderboard.
 use crate::{
-    assets::{read_pack_document, table_attr as attr, Client},
+    assets::{document, required, rows, table_attr as attr, token, Client},
     host::ghost::GhostPlayback,
     host::{bootstrap::vec3, ghost::GhostSampler, RaceEngine},
     NativeSession, RacePack, Region,
@@ -59,33 +59,6 @@ fn ai_paths(c: &mut Client<'_>, track: &str) -> Result<Vec<Value>, String> {
     Ok(paths)
 }
 
-fn token(s: &str) -> Result<&str, String> {
-    if s.is_empty()
-        || !s
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
-    {
-        Err("invalid story identifier".into())
-    } else {
-        Ok(s)
-    }
-}
-fn document(client: &mut Client<'_>, path: &str) -> Result<Value, String> {
-    let file = client
-        .find_exact(path)?
-        .ok_or_else(|| format!("missing story resource {path}"))?;
-    read_pack_document(&file.bytes).map_err(|e| format!("{path}: {e}"))
-}
-fn rows<'a>(v: &'a Value, kind: &'a str) -> impl Iterator<Item = &'a Value> {
-    v["children"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(move |r| r["name"] == kind)
-}
-fn required<'a>(node: &'a Value, key: &str) -> Result<&'a str, String> {
-    attr(node, key).ok_or_else(|| format!("story field {key} missing"))
-}
 fn root(client: &Client<'_>) -> String {
     format!("zeta_/{}/scenario", client.region().to_ascii_lowercase())
 }

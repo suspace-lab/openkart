@@ -1367,6 +1367,35 @@ pub(crate) fn read_pack_document(bytes: &[u8]) -> Result<serde_json::Value, Stri
     Ok(root)
 }
 
+// Shared by scenario and item tables. Keep the original pack diagnostics.
+pub(crate) fn token(s: &str) -> Result<&str, String> {
+    if s.is_empty()
+        || !s
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+    {
+        Err("invalid story identifier".into())
+    } else {
+        Ok(s)
+    }
+}
+pub(crate) fn document(client: &mut Client<'_>, path: &str) -> Result<Value, String> {
+    let file = client
+        .find_exact(path)?
+        .ok_or_else(|| format!("missing story resource {path}"))?;
+    read_pack_document(&file.bytes).map_err(|e| format!("{path}: {e}"))
+}
+pub(crate) fn rows<'a>(v: &'a Value, kind: &'a str) -> impl Iterator<Item = &'a Value> {
+    v["children"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(move |r| r["name"] == kind)
+}
+pub(crate) fn required<'a>(node: &'a Value, key: &str) -> Result<&'a str, String> {
+    table_attr(node, key).ok_or_else(|| format!("story field {key} missing"))
+}
+
 pub(crate) fn table_attr<'a>(node: &'a serde_json::Value, key: &str) -> Option<&'a str> {
     node["attributes"]
         .as_array()?

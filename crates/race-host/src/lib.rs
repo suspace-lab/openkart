@@ -25,6 +25,7 @@ pub mod controls;
 mod desktop;
 mod discovery;
 pub mod host;
+mod item_tables;
 mod loading_text;
 pub mod match_rules;
 pub mod options;
@@ -418,7 +419,7 @@ struct RaceBuild {
 
 #[derive(Default)]
 struct ItemLoadout {
-    rider: story::items::Rider,
+    rider: item_tables::Rider,
     kart_item_id: Option<u16>,
     // Preserve the original selectors for the rule digest.
     goggle: Option<EquipmentItem>,

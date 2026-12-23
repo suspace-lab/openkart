@@ -15,7 +15,7 @@ pub use crate::story::items::{
 use openkart_simulation::race_driver::ItemReaction;
 
 pub(super) struct Source {
-    pub rider: crate::story::items::Rider,
+    pub rider: crate::item_tables::Rider,
     pub path: std::path::PathBuf,
     pub region: crate::Region,
     pub track: String,
@@ -219,7 +219,7 @@ impl WorldSession {
         }
         bank.equip(source.rider, 1)?;
         for (i, row) in rows.iter().enumerate().skip(1) {
-            bank.equip_slot(row.rider, i)?;
+            row.rider.apply_to_slot(&mut bank.rules, i)?;
         }
         let mut digest = bank.item_digest(parameters[0], source.start)?;
         if !self.peer_sources.is_empty() {

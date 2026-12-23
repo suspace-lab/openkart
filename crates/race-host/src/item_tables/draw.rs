@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) fn read(c: &mut Client<'_>, table: &str) -> Result<Draws, String> {
+pub(crate) fn read(c: &mut Client<'_>, table: &str) -> Result<Draws, String> {
     // Prefer the explicit leader table, including its shared locale. A
     // malformed selected file is an error, never a reason to switch formats.
     let older = match table {

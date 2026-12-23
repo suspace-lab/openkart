@@ -417,7 +417,7 @@ fn balloon_localized_motion() {
     assert!(balloon_parameters(|_| Some("NaN")).is_err());
 }
 
-use crate::story::items::Rider;
+use crate::item_tables::Rider;
 
 #[cfg(feature = "desktop")]
 pub(crate) fn resolve_decorations(
