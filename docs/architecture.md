@@ -18,7 +18,7 @@ for build isolation and the [roadmap](roadmap.md) for proposed changes.
 cli          -> runtime, direct, content
 content-tools -> content, archive
 content      -> archive
-direct       -> race-host
+direct       -> race-host, content
 rl-ffi       -> rl
 rl           -> race-host
 runtime      -> race-host (desktop)
@@ -53,7 +53,7 @@ archive      -> (none)
 | `crates/race-host` | `openkart-race-host` | Pack loading, race sessions, observations and rollout. Desktop adds windows, audio devices and preview. | Race engine, optional winit and rodio |
 | `crates/renderer` | `openkart-renderer` | Existing renderer API and preview example. | Race engine with desktop enabled |
 | `crates/runtime` | `openkart-runtime` | Existing desktop and headless API. | Race host with desktop enabled |
-| `crates/direct` | `openkart-direct` | QUIC rooms, native client feeds, automated drivers, spectators and durable result receipts. | `openkart-race-host`, Quinn, Tokio |
+| `crates/direct` | `openkart-direct` | QUIC rooms, content loading, native client feeds, automated drivers, spectators and durable result receipts. | `openkart-race-host`, `openkart-content`, Quinn, Tokio |
 | `crates/cli` | `openkart-cli` | The `openkart` binary: argument parsing, YAML config lifecycle, local-pack listing, selector resolution, and starting desktop or headless runs. | `openkart-runtime`, `openkart-direct`, `clap`, `serde_yaml`, `serde_json` |
 | `crates/rl` | `openkart-rl` | Training environments, snapshots and batch stepping. | `openkart-race-host` |
 | `crates/rl-ffi` | `openkart-rl-ffi` | C ABI and Python bindings for training. | `openkart-rl` |
@@ -73,6 +73,22 @@ The crates form four layers:
 4. **Orchestration and front ends** — `race-host` loads races and manages
    sessions. Training uses it directly. The CLI uses `runtime`, which enables
    desktop support. The FFI exposes training to C and Python.
+
+### Race preparation and authority
+
+For a desktop race, the CLI resolves the drivers and grid before opening
+the window. For example, `--local-player` needs a second starting slot.
+On reconnect, the CLI checks the roster and invitation seat before asking
+the room to hold that seat during loading. The host uses `RaceBuild`
+internally to assemble a race. A `PreparedRace` pairs the loaded race with
+its shared course.
+
+In a room, `Roster` fixes participant order and teams. Per-seat selections
+remain independent even when all drivers choose the same kart. Without
+per-seat rows the room uses one shared selection. `MatchRules` describes the
+effective rules, including the item seed when items are enabled. Admission
+checks the `Manifest` against the loaded course, vehicles, roster, rules and
+limits. A successful selector check alone cannot establish agreement.
 
 [Direct rooms](../crates/direct/README.md) load a `PreparedRace` and drive an
 `Authority` over a `WorldSession` backed by the engine's `StaticGrid`. The
@@ -109,6 +125,25 @@ may change the displayed pose. Only an authoritative receipt settles the
 race. The optional [SDL client](../examples/direct_desktop.py) displays
 protocol diagnostics. See the [acceptance criteria](roadmap.md#architecture-convergence).
 
+### Shared items and story missions
+
+Inside `race-host`, `item_tables` loads equipment and kart properties,
+`item_motion` adapts hit reactions, `item_digest` fingerprints gameplay inputs
+and `item_media` binds models, effects and sounds. Room simulation, network
+display and shared audio use these modules independently of `story::items`.
+Story missions consume the same adapters and own their objectives, scripts,
+special attack slots and progress. The `rules` crate decides draws, hits and
+resistance in `race_items`.
+
+### Restart and reconnect
+
+| Operation | What carries over | What changes |
+| --- | --- | --- |
+| Room rematch | Seats, teams and rules | A new race ID starts a fresh world. `Authority::rematch` handles a shared kart. Independent selections require the full lineup via `PreparedRace::authority_with_peers`. A rejected rematch preserves the settled result. |
+| Story retry | Mission definition and race selection | Restart the session and reset objectives, timers and rival state. |
+| Training reset | Course and environment settings | Reset the selected episode, clear held controls and rebuild its initial observation. |
+| Driver reconnect | The same race, seat, simulation clock and deadlines | The driver resumes from an authoritative snapshot while the room keeps advancing. |
+
 ### Feature flags
 
 - `openkart-simulation` exposes `bevy-ecs`, `app-world`, and `test-fixtures`
@@ -134,9 +169,9 @@ openkart process
                                 └── desktop  → NativeSession<BevyRenderer>
 ```
 
-Both paths return a Summary. Training enters through PreparedRace and
-RolloutSession without invoking the CLI.
-
+Both paths return a `Summary`. Training enters through `PreparedRace` and
+`RolloutSession` without invoking the CLI. The host manages personal records
+and ghosts separately. The CLI disables both when joining a direct room.
 
 - **Discovery reads the local pack.** There is no bundled complete static asset
   catalog. For a confirmed exact P3563 track, kart, and character ID triple,

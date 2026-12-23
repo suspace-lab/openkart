@@ -24,7 +24,7 @@ OpenKart 是用 Rust 编写的开源卡丁车竞速引擎和命令行工具，�
 
 ## 本轮架构收敛
 
-另见 [race-host 架构收敛计划（S0–S4）](architecture-stabilization.zh-CN.md)，其中列出宿主职责、分阶段验收和停止条件。
+[race-host 架构收敛计划（S0–S4）](architecture-stabilization.zh-CN.md)列出宿主职责、分阶段验收和停止条件，与下方多人路线图分开编号。
 
 M0–M7 记录已有实现和实验。下表按顺序列出尚需验证的交付条件。每阶段保留可复现命令、版本、环境和结果，并运行[兼容检查](p00-checks.md)。
 
@@ -53,7 +53,9 @@ M0–M7 记录已有实现和实验。下表按顺序列出尚需验证的交付
 - **R1** 普通竞速、故事任务、训练和房间权威共用原生 `RaceField`。影子随比赛时钟播放，保留录像出发位。改动这条链路时，复验[单人整局](development.md#before-pushing)、[混合名单、独立复位、任务重开](development.md#race-regressions)和交付重试。
 - **R2** 直连房间导出 `race.okr`。独立进程已核对双车和八车重演、资源不匹配、记录截断及摘要篡改。见[记录格式](../crates/direct/README.zh-CN.md#比赛记录与重演)。
 - **R3** 本地双车（`--local-player`）、联机驾驶和观战（[`--connect`](../crates/direct/README.zh-CN.md)）共用原生窗口。窗口验收覆盖驾驶和最终名次。独立的 SDL 客户端用于诊断。**跨机真人比赛仍未验证**。回环测量无法证明声音一致或八个原生窗口的承载能力。
-- **R4** 默认 CI 运行合成测试。连续 100 局回收通过，八车物理步 P99 为 0.178 ms。当前 release 两组容量测试共 12 轮，静态最低 2 房，动态最低 2 房，**本机回环按 2 间八车房估算**。动态双车完整局曾超预算，独立复验双车和八车均通过。见[发布前回归](multiplayer.zh-CN.md#发布前回归)。
+- **R4** 手动触发或推送 `v*` 标签时，[CI](development.md#ci-githubworkflowsciyml) 会运行合成房间和录像测试。[双车和八车独立进程测试](development.md#race-regressions)需另行运行。
+
+  此前连续 100 局回收通过，八车物理步 P99 为 0.178 ms。两组 release 容量测试共 12 轮，静态最低 2 房，动态最低 2 房，**本机回环按 2 间八车房估算**。动态双车完整局曾超预算，独立复验双车和八车均通过。见[发布前回归](multiplayer.zh-CN.md#发布前回归)。
 
 ## R5 过载保护与稳定性验收
 

@@ -130,6 +130,13 @@ with the report environment variables documented in the scan guides.
    skipped or unverified scenarios separately. Before a push, check the
    staged files, commit identities, remote and destination branch.
 
+When the [workspace graph](architecture.md#workspace-layering) changes, compare
+its edges with `cargo metadata --locked --no-deps --format-version 1`.
+Count direct workspace dependencies, excluding dev dependencies.
+`tools/check-docs.py` checks the package list but cannot detect a missing
+edge. Follow the [compatibility checks](p00-checks.md) for downstream callers
+and inspect CPU packages separately before combining desktop features.
+
 The solo comparison runs one headless lap in the CN region. Choose a course
 the test driver can finish using throttle and steering. Supply exact selectors
 for a local pack and a trusted baseline revision. The script builds both
@@ -154,13 +161,59 @@ use Ruff with Python 3.11, sorted imports and a line length of 100.
 
 ### Race regressions
 
-Use an isolated records directory. The story tests and field tests use
-different environment variables for the same local data directory.
+**Shared items.** Review [the direction of calls](architecture.md#shared-items-and-story-missions)
+inside `race-host`. Cargo's package graph cannot show these imports.
+
+```sh
+git grep -n -w story -- 'crates/race-host/src/item_*' \
+  crates/race-host/src/world_session crates/race-host/src/session/feed.rs \
+  crates/race-host/src/host/audio.rs
+```
+
+Trace aliases, re-exports and parent `#[cfg(test)]` guards. Room items, feed
+projection and `load_item_cues` must work without `story::items`. Tests can
+compare both paths. The feed may reject an active mission, and
+`load_story_cues` may call the shared audio loader.
+
+**Rules and replay.** These default library tests need no game pack. Check
+that each named test runs. They cover seat order, missing presentation
+assets, the rule digest and rejection of an inconsistent recording even
+when the file checksum matches.
+
+```sh
+cargo test --locked -p openkart-race-host --lib -- \
+  independent_grid_digest_includes_the_driver_and_preserves_seat_order \
+  rider_model_absence_preserves_defenses_hits_and_digest
+cargo test --locked -p openkart-direct --lib -- \
+  direct_rule_vector_and_admission_errors \
+  recording_checks_rules_independently_of_file_checksum
+```
+
+On Unix, run the [synthetic room test](../crates/direct/tests/content_process.py)
+separately from CI. It starts local processes for two and eight drivers.
+
+```sh
+cargo build --locked -p openkart-direct -p openkart-content-tools --bins
+python3 crates/direct/tests/content_process.py
+```
+
+In both races the disconnected driver must rejoin and all drivers must finish.
+Each remaining client, including the returning driver and spectator, must
+receive the same result once. New processes replay `race.okr` with loose
+and packed content. Recovering `results.wal` checks the stored settlement
+separately. All results must agree.
+
+**Pack and desktop checks.** Use an isolated records directory. The story
+and field tests use different environment variables for the same local data
+directory. The ignored motion test checks that gameplay timing affects
+admission while scene IDs do not.
 
 ```sh
 export OPENKART_GHOST_DIR="$(mktemp -d)"
 export OPENKART_TEST_P3563_DATA=/path/to/Data
 export OPENKART_P3563_DATA="$OPENKART_TEST_P3563_DATA"
+cargo test --locked -p openkart-race-host --lib -- \
+  --ignored motion_changes_reject_admission_but_scene_ids_do_not
 cargo test --locked -p openkart-race-engine --features desktop --lib -- projected_ selected_minimap_pose roster
 cargo test --locked -p openkart-race-host --features desktop --lib -- projected_ session::feed::
 cargo test --locked -p openkart-race-host --features desktop --lib -- \
@@ -176,10 +229,16 @@ Run both courses three times with the default host settings. Report the
 lowest qualifying tier for each course, peak RSS and worst room counts.
 Keep tuned results separate. For full races use `--check-deadlines` with
 the release process tests to enforce the same deadline budget.
-In the [native window](../crates/direct/README.md#quick-start), check seat order,
-camera, map markers, focus loss and resets. Compare the final ranks, DNF
-entries and team scores with the server and replay. Record two-machine
-human tests separately from local automation.
+
+**Two human drivers.** Record the [two-machine checklist (Chinese)](../crates/direct/README.zh-CN.md#双机真人验收未验证)
+separately from local automation. Use the same build, rules and content on
+both machines. In each [native window](../crates/direct/README.md#quick-start),
+check the selected kart, grid slot, countdown, camera, map markers, focus
+loss and resets. Have one driver [reconnect](../crates/direct/README.md#invitations-and-reconnects)
+while the other keeps driving. Confirm that input resumes in the same seat.
+After both finish, compare ranks, DNF entries and team scores on both
+screens with the server result. [Replay the recording](../crates/direct/README.md#recording-and-replay)
+in a fresh process and compare the result again.
 
 ## Source cleanliness gate
 

@@ -27,6 +27,10 @@ and interfaces for external programs.
 
 ## Architecture convergence
 
+The [race-host stabilization plan (S0–S4, in Chinese)](architecture-stabilization.zh-CN.md)
+defines host responsibilities, acceptance criteria and stopping points.
+Its stages are independent of the multiplayer milestones below.
+
 M0–M7 document existing implementations and experiments. The following stages are ordered by dependency. Record the commands, revision, environment and results for each stage and run the [compatibility checks](p00-checks.md).
 
 | Stage | Starting gap | Acceptance criteria |
@@ -54,7 +58,9 @@ Extend the native solo lifecycle across all modes. Specify control or trajectory
 - **R1** uses the native `RaceField` for ordinary driving, scripted missions, training and room authority. A replay follows the race clock. The starting grid still reserves recorded slots. Test a [complete solo race](development.md#before-pushing), [mixed rosters, independent resets and story restarts](development.md#race-regressions), and delivery retries whenever this path changes.
 - **R2** exports `race.okr` in direct rooms. Fresh processes verified two- and eight-car recordings and rejected mismatched resources, truncation and changed digests. See [recording details](../crates/direct/README.md#recording-and-replay).
 - **R3** uses the native window for local drivers (`--local-player`), QUIC drivers and spectators ([`--connect`](../crates/direct/README.md)). Test local driving and final ranks in the window. Use the separate SDL client for diagnostics. **Human racing on two machines remains unverified.** Loopback measurements do not establish audio fidelity or capacity with eight native windows.
-- **R4** runs synthetic checks in default CI. The 100-race cleanup test passed with an eight-car physics P99 of 0.178 ms. Across 12 release trials on Linux, the minima were 2 static and 2 dynamic rooms. **Plan for 2 eight-driver rooms on this loopback host.** A full two-driver race missed its work budget. A separate check passed both full races. See [pre-release regression checks](multiplayer.md#pre-release-regression-checks).
+- **R4** includes synthetic room and recording tests in [CI](development.md#ci-githubworkflowsciyml), triggered manually or by a `v*` tag. Run the [two- and eight-driver process tests](development.md#race-regressions) separately.
+
+  In earlier measurements, the 100-race cleanup test passed with an eight-car physics P99 of 0.178 ms. Across 12 release trials on Linux, the minima were 2 static and 2 dynamic rooms. **Plan for 2 eight-driver rooms on this loopback host.** A full two-driver race missed its work budget. A separate check passed both full races. See [pre-release regression checks](multiplayer.md#pre-release-regression-checks).
 
 ## R5 Overload protection and stability tests
 
