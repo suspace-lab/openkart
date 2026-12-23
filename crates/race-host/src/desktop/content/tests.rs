@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
-    session::{Action, Observation},
-    world_session::content::{fixture, trace_action},
+    session::{trace_action, Action, Observation},
+    world_session::content::fixture,
     InputEdge, PreparedRace, TICK_MS,
 };
 use openkart_content::Collection;

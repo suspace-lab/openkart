@@ -3,7 +3,7 @@ use super::{
     *,
 };
 use crate::{
-    session::{Action, Observation},
+    session::{trace_action, Action, Observation},
     InputEdge, TICK_MS,
 };
 use openkart_content::storage::hex;
@@ -148,19 +148,6 @@ fn content_vectors() {
         ),
     ] {
         assert_eq!(hex(&actual), expected, "{key}");
-    }
-}
-
-pub(crate) fn trace_action(obs: Observation, tick: u32) -> Action {
-    let x = obs.ahead[1]
-        .or(obs.ahead[0])
-        .or(obs.ahead[2])
-        .unwrap_or_default()[0];
-    Action {
-        forward: tick > 0,
-        left: x > 2.,
-        right: x < -2.,
-        ..Default::default()
     }
 }
 

@@ -1,7 +1,6 @@
 use super::*;
 use crate::{
-    session::{Action, Observation, DISTANCES},
-    world_session::content::trace_action,
+    session::{trace_action, Action, Observation, DISTANCES},
     ControlBindings, InputEdge, RaceOptions, RacePack, Records, Region, TICK_MS,
 };
 

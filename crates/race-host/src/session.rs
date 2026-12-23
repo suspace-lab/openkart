@@ -318,6 +318,20 @@ pub struct Step {
 }
 
 #[cfg(test)]
+pub(crate) fn trace_action(obs: Observation, tick: u32) -> Action {
+    let x = obs.ahead[1]
+        .or(obs.ahead[0])
+        .or(obs.ahead[2])
+        .unwrap_or_default()[0];
+    Action {
+        forward: tick > 0,
+        left: x > 2.,
+        right: x < -2.,
+        ..Default::default()
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

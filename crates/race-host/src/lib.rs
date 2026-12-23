@@ -1847,7 +1847,7 @@ mod tests {
     #[ignore = "requires a local pack and isolated record storage"]
     fn performance_build_completes_a_lap_and_reloads_its_record_and_ghost() -> Result<(), String> {
         use host::ghost::BestRecorder;
-        use session::{Action, Observation, DISTANCES};
+        use session::{trace_action, Action, Observation, DISTANCES};
         let data = PathBuf::from(std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap());
         let root = PathBuf::from(std::env::var_os("OPENKART_GHOST_DIR").unwrap())
             .join(format!("equipped-test-{}", std::process::id()));
@@ -1894,16 +1894,7 @@ mod tests {
                     .sample_ahead(session.session, DISTANCES)
                     .map_err(|e| e.to_string())?;
                 let obs = Observation::project(&session.last.driving_frame(false, 0), points);
-                let x = obs.ahead[1]
-                    .or(obs.ahead[0])
-                    .or(obs.ahead[2])
-                    .unwrap_or_default()[0];
-                let next = Action {
-                    forward: tick > 0,
-                    left: x > 2.,
-                    right: x < -2.,
-                    ..Default::default()
-                };
+                let next = trace_action(obs, tick);
                 let mut edges = [InputEdge::default(); 8];
                 let obs = session
                     .advance(f64::from(tick * TICK_MS), next.edges(held, &mut edges))?
