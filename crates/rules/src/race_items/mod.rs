@@ -1643,9 +1643,10 @@ impl ItemState {
             let award = bonus.is_some_and(|b| b.applies("eatForceZone", roll(&mut self.rng, 100)))
                 && roll(&mut self.rng, 100) < gear.lucci_force_zone;
             let eats = award || kart_resists(&mut self.rng);
+            // Protection replaces the eating effect but preserves the character reward.
+            self.awards += u32::from(award);
             if eats && !protected {
                 self.emit(&field[c.owner], target, item, Outcome::Blocked, Some(c.id));
-                self.awards += u32::from(award);
                 let phase = if award { "eatBonus" } else { "eat" };
                 self.phase(c, phase, bank.defs[&c.name].life(phase));
                 return true;

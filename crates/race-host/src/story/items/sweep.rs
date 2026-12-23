@@ -1837,6 +1837,7 @@ fn converted_force_zone_respects_protection_and_character_bonus() -> Result<(), 
         cars[2].pressed = false;
         for (character, shield, phase) in [
             (1, false, "eat"),
+            (1, true, "guard"),
             (16, false, "eatBonus"),
             (16, true, "guard"),
         ] {
@@ -1853,7 +1854,7 @@ fn converted_force_zone_respects_protection_and_character_bonus() -> Result<(), 
             assert_eq!(contact.casts[0].target, 0);
             assert_eq!(contact.casts[0].phase, phase);
             assert_eq!(contact.cars[0].shield_expiry(), 0);
-            assert_eq!(contact.awards, u32::from(phase == "eatBonus"));
+            assert_eq!(contact.awards, u32::from(character == 16));
         }
     }
     Ok(())
@@ -1861,20 +1862,23 @@ fn converted_force_zone_respects_protection_and_character_bonus() -> Result<(), 
 
 #[test]
 fn force_zone_resistance_and_bonus_are_separate_checks() -> Result<(), String> {
-    for (eat, character, resist, shield, phase) in [
+    for (eat, character, resist, shield, phase, awards, draws) in [
         // After launch, seed 42 rolls 8, 57, 22. A failed first check
         // skips the character roll, leaving 57 for ordinary resistance.
-        (8, 100, 57, false, "hit"),
-        (8, 100, 58, false, "eat"),
-        (9, 57, 22, false, "hit"),
-        (9, 57, 23, false, "eat"),
-        (9, 58, 0, false, "eatBonus"),
-        (0, 100, 100, false, "eat"),
-        (100, 0, 0, false, "hit"),
-        (100, 0, 100, false, "eat"),
-        (100, 100, 0, false, "eatBonus"),
-        (100, 100, 100, true, "guard"),
-        (0, 0, 100, true, "guard"),
+        // Unblocked hits also take two impact rolls.
+        (8, 100, 57, false, "hit", 0, 4),
+        (8, 100, 58, false, "eat", 0, 2),
+        (9, 57, 22, false, "hit", 0, 5),
+        (9, 57, 23, false, "eat", 0, 3),
+        (9, 58, 0, false, "eatBonus", 1, 2),
+        (9, 57, 23, true, "guard", 0, 3),
+        (9, 58, 0, true, "guard", 1, 2),
+        (0, 100, 100, false, "eat", 0, 2),
+        (100, 0, 0, false, "hit", 0, 5),
+        (100, 0, 100, false, "eat", 0, 3),
+        (100, 100, 0, false, "eatBonus", 1, 2),
+        (100, 100, 100, true, "guard", 1, 2),
+        (0, 0, 100, true, "guard", 0, 2),
     ] {
         let mut rules = test_rules(Item::ForceZone);
         rules
@@ -1901,10 +1905,17 @@ fn force_zone_resistance_and_bonus_are_separate_checks() -> Result<(), String> {
         if shield {
             game.cars[0].shield_until = 200;
         }
+        let expected_rng = (0..draws).fold(game.rng, |seed, _| {
+            seed.wrapping_mul(1664525).wrapping_add(1013904223)
+        });
         let actions = game.tick(&rules, &cars, 1504, 94, 0, fixed_destination)?;
         assert_eq!(game.casts[0].phase, phase);
         assert_eq!(actions.is_empty(), phase != "hit");
-        assert_eq!(game.awards, u32::from(phase == "eatBonus"));
+        assert_eq!(
+            game.rng, expected_rng,
+            "{eat} {character} {resist} {shield}"
+        );
+        assert_eq!(game.awards, awards);
         assert_eq!(game.cars[0].shield_expiry(), 0);
     }
     Ok(())

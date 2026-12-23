@@ -293,7 +293,7 @@ fn m4c_eight_combined_branches() -> Result<(), String> {
     let mut world = a.world;
     for (start, saved) in branches {
         let original = world.checkpoint()?;
-        for field in 0..6 {
+        for field in 0..7 {
             let mut bad = saved.clone();
             let state = bad.items.as_mut().unwrap();
             match field {
@@ -302,6 +302,7 @@ fn m4c_eight_combined_branches() -> Result<(), String> {
                 2 => state.cars[0].shield_until = u64::MAX,
                 3 => state.last_resolved = Some(u64::MAX),
                 4 => bad.teams[0].points += 1,
+                5 => state.awards ^= 1,
                 _ => {
                     if let Some(event) = state.events.first_mut() {
                         event.id ^= 1
@@ -1254,6 +1255,12 @@ fn resistant_traps_replay_the_same_shield_contact_in_mixed_rooms() -> Result<(),
                         }
                         a.advance(RACE, t + 3, &inputs)?;
                         let state = a.items().unwrap();
+                        let earns_reward = trap == Item::Banana || rider == "brodi";
+                        assert_eq!(
+                            state.awards,
+                            u32::from(t >= 332 && earns_reward),
+                            "{sender} {rider} {teams} {trigger:?} {t}"
+                        );
                         let contacts: Vec<_> = state
                             .events
                             .iter()
@@ -1272,10 +1279,6 @@ fn resistant_traps_replay_the_same_shield_contact_in_mixed_rooms() -> Result<(),
                             let phase = if trigger.is_some() { "guard" } else { effect };
                             check_trap_audio(&mut media, state.presentation(), trap, phase);
                             assert_eq!(state.cars[1].shield_expiry(), 0);
-                            assert_eq!(
-                                state.awards,
-                                u32::from(trap == Item::Banana || phase == "eatBonus")
-                            );
                             assert_eq!(
                                 state.cars[1].names().collect::<Vec<_>>(),
                                 [
