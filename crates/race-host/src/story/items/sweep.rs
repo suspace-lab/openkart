@@ -708,6 +708,98 @@ fn simultaneous_bomb_blasts_share_a_sample_but_not_a_sound_event() {
 
 #[test]
 #[ignore = "requires OPENKART_P3563_DATA"]
+fn prison_bomb_checks_water_angel_per_receiver_after_shields() -> Result<(), String> {
+    let data = std::env::var_os("OPENKART_P3563_DATA").unwrap();
+    let mut client = Client::open_with_region(data.as_ref(), Region::Cn)?;
+    for (teams, seed) in [(false, 698), (true, 671)] {
+        let bank = RaceItems::field_for_grid(
+            &mut client,
+            "village_R01",
+            vec![64, 341, 1],
+            &[[0.; 3]],
+            teams,
+            Purpose::Story,
+        )?;
+        let mut cars = field();
+        if teams {
+            cars[0].team = Some(1);
+            cars[1].team = Some(2);
+            cars[2].team = Some(1);
+        }
+        let mut game = ItemState::new(3, 1, seed);
+        for step in 0..64 {
+            cars[1].pressed = step == 1;
+            if cars[1].pressed {
+                assert_eq!(game.cars[1].slot, Some(Item::PrisonBomb));
+            }
+            game.tick(
+                &bank.rules,
+                &cars,
+                step * 16,
+                step.into(),
+                0,
+                fixed_destination,
+            )?;
+        }
+        for shield in [false, true] {
+            let mut state = game.clone();
+            if shield {
+                state.cars[0].shield_until = 200;
+            }
+            let mut replay = state.clone();
+            let tick =
+                |s: &mut ItemState| s.tick(&bank.rules, &cars, 1024, 64, 0, fixed_destination);
+            let actions = tick(&mut state)?;
+            assert_eq!(actions.len(), tick(&mut replay)?.len());
+            assert_eq!(state, replay);
+            // Two impact draws per unprotected receiver, without the
+            // ordinary water bomb resistance roll.
+            let draws = if shield { 2 } else { 4 };
+            let expected = (0..draws).fold(game.rng, |seed, _| {
+                seed.wrapping_mul(1664525).wrapping_add(1013904223)
+            });
+            assert_eq!(state.rng, expected);
+            assert_eq!(actions.len(), if shield { 1 } else { 2 });
+            let mut media = ItemMedia {
+                focus: 0,
+                sounds: bank.media.sounds.clone(),
+                ..Default::default()
+            };
+            media.accept_view(state.presentation(), state.now);
+            media.accept_view(replay.presentation(), state.now);
+            let key = "prisonBomb-escape:target";
+            assert!(media.sounds[key].ends_with("/trapped.ogg"));
+            assert_eq!(
+                media.cues.iter().filter(|k| *k == key).count(),
+                usize::from(!shield)
+            );
+            let phase = if shield { "special" } else { "escape" };
+            let contact = state.casts.iter().find(|c| c.target == 0).unwrap();
+            assert_eq!(contact.phase, phase);
+            if !shield {
+                assert!(matches!(
+                    bank.motion
+                        .command(&contact.name, phase, state.now, contact.end - state.now),
+                    openkart_simulation::race_driver::ItemReaction::Hit {
+                        escape: None,
+                        life_ms: 600,
+                        ..
+                    }
+                ));
+            }
+            assert!(state
+                .casts
+                .iter()
+                .any(|c| c.target == 2 && c.phase == "hit"));
+            assert_eq!(state.cars[0].shield_until, 0);
+            assert_eq!(state.cars[0].hit_until == 0, shield);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires OPENKART_P3563_DATA"]
 fn paired_bomb_blasts_survive_display_gaps() -> Result<(), String> {
     use Item::*;
     let data = std::env::var_os("OPENKART_P3563_DATA").unwrap();
@@ -716,13 +808,21 @@ fn paired_bomb_blasts_survive_display_gaps() -> Result<(), String> {
     for (teams, water, fly) in [(false, 698, 1217), (true, 671, 1053)] {
         // The two boxes give the same item. A receiver can convert incoming
         // flies to self-cast timers, or carry the fly's own payload.
-        for (karts, seed, pickup, bomb, first) in [
-            ([1, 1], water, WaterBomb, WaterBomb, 64),
-            ([1, 1173], fly, WaterbombFly, WaterbombFly, 220),
-            ([1174, 1], fly, WaterFly, TimeBomb, 314),
-            ([1424, 1149], fly, InfectedWaterFly, TimeInfectedBomb, 314),
-            ([1627, 1089], fly, SnowWaterFly, TimeSnowBomb, 314),
-            ([1, 1], 1900, TimeBomb, TimeBomb, 189),
+        for (karts, seed, pickup, bomb, first, sender) in [
+            ([1, 1], water, WaterBomb, WaterBomb, 64, 1),
+            ([1, 1173], fly, WaterbombFly, WaterbombFly, 220, 1),
+            ([1173, 1], fly, WaterbombFly, WaterbombFly, 220, 0),
+            ([1174, 1], fly, WaterFly, TimeBomb, 314, 1),
+            (
+                [1424, 1149],
+                fly,
+                InfectedWaterFly,
+                TimeInfectedBomb,
+                314,
+                1,
+            ),
+            ([1627, 1089], fly, SnowWaterFly, TimeSnowBomb, 314, 1),
+            ([1, 1], 1900, TimeBomb, TimeBomb, 189, 1),
         ] {
             if pickup == TimeBomb && !teams {
                 continue;
@@ -736,10 +836,12 @@ fn paired_bomb_blasts_survive_display_gaps() -> Result<(), String> {
                 Purpose::Story,
             )?;
             let mut state = ItemState::new(3, boxes.len(), seed);
-            let mut cars = [racer(0, 20.), racer(1, 0.), racer(2, -15.)];
+            let receiver = 1 - sender;
+            let mut cars = [racer(0, 0.), racer(1, 0.), racer(2, -15.)];
+            cars[receiver] = racer(receiver as u8, 20.);
             if teams {
-                cars[0].team = Some(1);
-                cars[1].team = Some(2);
+                cars[receiver].team = Some(1);
+                cars[sender].team = Some(2);
                 cars[2].team = Some(2);
             }
             let tick = |s: &mut ItemState, cars: &[Racer], step: u32| {
@@ -754,13 +856,13 @@ fn paired_bomb_blasts_survive_display_gaps() -> Result<(), String> {
             };
             for step in 0..first {
                 if step == 5 {
-                    let team = cars[1].team;
-                    cars[1] = racer(1, 8.);
-                    cars[1].team = team;
+                    let team = cars[sender].team;
+                    cars[sender] = racer(sender as u8, 8.);
+                    cars[sender].team = team;
                 }
-                cars[1].pressed = matches!(step, 1 | 6);
-                if cars[1].pressed {
-                    assert_eq!(state.cars[1].slot, Some(pickup));
+                cars[sender].pressed = matches!(step, 1 | 6);
+                if cars[sender].pressed {
+                    assert_eq!(state.cars[sender].slot, Some(pickup));
                 }
                 tick(&mut state, &cars, step)?;
             }
@@ -782,10 +884,17 @@ fn paired_bomb_blasts_survive_display_gaps() -> Result<(), String> {
                 .map(|c| c.time)
                 .collect::<Vec<_>>();
             assert_eq!(times, [first * 16, (first + 5) * 16]);
-            let key = format!("{}-set", bomb.name());
+            let (key, listener) = if bomb == WaterbombFly {
+                assert!(!bank.media.sounds.contains_key("waterbombFly-set"));
+                ("waterbombFly-set:target".to_owned(), receiver)
+            } else {
+                (
+                    format!("{}-set", bomb.name()),
+                    if pickup == bomb { sender } else { receiver },
+                )
+            };
             assert!(bank.media.sounds[&key].ends_with("/set.ogg"));
-            let listener = usize::from(pickup == bomb && bomb != WaterbombFly);
-            for focus in [listener, 2] {
+            for focus in 0..3 {
                 let fresh = || ItemMedia {
                     focus,
                     sounds: bank.media.sounds.clone(),
@@ -1867,8 +1976,9 @@ fn mines_share_egg_defenses_but_only_plain_mines_can_award_lucci() -> Result<(),
             if shield {
                 game.cars[0].shield_until = 200;
             }
+            let before = game.rng;
             let actions = game.tick(&rules, &cars, 1504, 94, 0, fixed_destination)?;
-            let award = item == Item::Mine && lucci == 100 && !shield;
+            let award = item == Item::Mine && lucci == 100;
             let eat = (item == Item::Mine && keys.contains(&"mine"))
                 || (item != Item::WaterMine && keys.iter().any(|s| s.starts_with("mineWith")));
             let blocked = shield || eat || (item == Item::WaterMine && keys.contains(&"waterMine"));
@@ -1882,6 +1992,14 @@ fn mines_share_egg_defenses_but_only_plain_mines_can_award_lucci() -> Result<(),
                 "{item:?} {keys:?}"
             );
             assert_eq!(game.awards, u32::from(award));
+            if award {
+                // A qualifying mine rolls once for the kart and once for
+                // the character, including when protection hides the effect.
+                let expected = (0..2).fold(before, |seed, _| {
+                    seed.wrapping_mul(1664525).wrapping_add(1013904223)
+                });
+                assert_eq!(game.rng, expected);
+            }
             assert_eq!(game.cars[0].shield_until, 0);
             assert_eq!(game.cars[0].slot, None);
             assert_eq!(actions.is_empty(), blocked);
@@ -2859,7 +2977,7 @@ fn flies_arm_the_receivers_timer_after_defenses() -> Result<(), String> {
                     "sound_/fx/item/waterbombFly/firing.ogg"
                 );
                 assert_eq!(
-                    media.sounds["waterbombFly-set"],
+                    media.sounds["waterbombFly-set:target"],
                     "sound_/fx/item/timeFlyBomb/set.ogg"
                 );
                 // The carrier warns during flight. Only the receiving driver
@@ -2883,6 +3001,19 @@ fn flies_arm_the_receivers_timer_after_defenses() -> Result<(), String> {
                         media.accept_view(view.clone(), view.now);
                         assert!(media.cues.is_empty());
                     }
+                }
+                // A blocked or converted fly never reaches its own payload blast.
+                for mut candidate in [Some(blocked), timer.map(|_| state.clone())]
+                    .into_iter()
+                    .flatten()
+                {
+                    let end = step + 1500u32.div_ceil(16);
+                    candidate.tick(rules, &cars, end * 16, end.into(), 0, fixed_destination)?;
+                    assert!(!candidate
+                        .presentation()
+                        .cues
+                        .iter()
+                        .any(|c| { c.item == Some(WaterbombFly) && c.phase == "set" }));
                 }
                 if timer.is_none() {
                     assert_eq!(media.sounds[key], "sound_/fx/item/timeFlyBomb/firing.ogg");

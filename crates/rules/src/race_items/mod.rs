@@ -413,7 +413,10 @@ impl Item {
         )
     }
     fn allows_water_angel(self) -> bool {
-        matches!(self, Self::WaterBomb | Self::WaterFly | Self::WaterMine)
+        matches!(
+            self,
+            Self::WaterBomb | Self::PrisonBomb | Self::WaterFly | Self::WaterMine
+        )
     }
     fn placed_mine(self) -> bool {
         matches!(
@@ -1629,9 +1632,10 @@ impl ItemState {
         };
         let kart_resists =
             |rng: &mut u32| bonus.is_some_and(|b| b.resists(&c.name, roll(rng, 100)));
-        // Ordinary water attacks skip the draws behind a shield. Rockets
-        // and snow bombs still roll, but cannot undo a shield contact.
-        let resist = if protected && item.allows_water_angel() {
+        // Prison bombs bypass ordinary water bomb resistance, but still
+        // check water angel on a hit. Protected water attacks skip draws.
+        // Rockets and snow bombs still roll behind a shield.
+        let resist = if item == Item::PrisonBomb || (protected && item.allows_water_angel()) {
             false
         } else if let Some((chance, guard)) = defense {
             if target.active && chance.is_some_and(|p| roll(&mut self.rng, 100) < p) {
@@ -1674,10 +1678,12 @@ impl ItemState {
                 bonus.and_then(|b| b.eat_mine(item, bank.gear[c.target], &mut self.rng))
             {
                 self.emit(&field[c.owner], target, item, Outcome::Blocked, Some(c.id));
+                // Protection retires the mine without showing the eating
+                // effect. The character reward still counts on this contact.
+                self.awards += u32::from(phase == "eatBonus");
                 if protected {
                     c.end = self.now;
                 } else {
-                    self.awards += u32::from(phase == "eatBonus");
                     self.phase(c, phase, bank.defs[&c.name].life(phase));
                 }
                 return true;
