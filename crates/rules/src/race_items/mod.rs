@@ -1150,7 +1150,7 @@ impl ItemState {
                 let from = dest
                     .filter(|_| item.bomb() || item.ground())
                     .map_or(car.pos, |[x, y, z]| [x, z, -y]);
-                self.casts.push(Cast {
+                let mut cast = Cast {
                     id,
                     owner: i,
                     target: k,
@@ -1185,7 +1185,24 @@ impl ItemState {
                     contacts: 0,
                     siren_guarded: 0,
                     impact_anchor: None,
-                });
+                };
+                if item.persistent() {
+                    // The caster's Use runs alongside each recipient's protection.
+                    // Keep a single launch even when an ally precedes the caster.
+                    cast.launched = true;
+                    cast.impact = start;
+                    if shot == 0 {
+                        self.casts.push(Cast {
+                            target: i,
+                            phase: "use",
+                            launched: false,
+                            hit: true,
+                            end: impact,
+                            ..cast.clone()
+                        });
+                    }
+                }
+                self.casts.push(cast);
                 if item.magnet() {
                     self.reward(
                         k,
@@ -1242,11 +1259,11 @@ impl ItemState {
             }
             return;
         }
+        if !c.launched {
+            self.signal_at(item, "use", i, j, c.start, Some(c.id));
+            c.launched = true;
+        }
         if !c.hit {
-            if !c.launched {
-                self.signal_at(item, "use", i, j, c.start, Some(c.id));
-                c.launched = true;
-            }
             if should_warn(c, now) {
                 c.warned = true;
                 self.signal(item, "warn", i, j);
@@ -1299,12 +1316,7 @@ impl ItemState {
                 return;
             }
             if item.defense() {
-                let life = if item.persistent() {
-                    d.affect_ms.saturating_sub(now - c.start)
-                } else {
-                    d.affect_ms
-                };
-                self.phase(c, "hit", life);
+                self.phase(c, "hit", d.affect_ms);
                 return;
             }
             if matches!(item, Item::Magnet | Item::Siren) {
