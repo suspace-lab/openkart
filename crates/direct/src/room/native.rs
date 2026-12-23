@@ -31,6 +31,7 @@ pub(super) struct Connection {
     pub addr: SocketAddr,
     pub track: String,
     pub source: Source,
+    pub grid: Option<openkart_race_host::authority::GridBinding>,
     pub file: PathBuf,
     pub pin: String,
     pub rules: Arc<Rules>,
@@ -59,6 +60,7 @@ impl Connection {
         Ok(Self {
             addr: addr.parse()?,
             track: track.to_owned(),
+            grid: None,
             source,
             file: file.to_owned(),
             pin: pin.to_owned(),
@@ -134,17 +136,12 @@ impl NativeClient {
         Ok(Self::from_connection(connection))
     }
 
-    /// Freeze the focus seat before the worker opens its local data.
-    pub fn bind_display(&mut self, race: &openkart_race_host::Race) -> Result<(), String> {
-        let connection = self.connection.as_mut().ok_or("Already connected")?;
-        if let Source::Content { presentation, .. } = &mut connection.source {
-            let (_, id) = race.content_identity().ok_or("missing content identity")?;
-            *presentation = Some((
-                usize::from(connection.invite.seat.saturating_sub(1)),
-                id.resources,
-                id.room_rules,
-            ));
-        }
+    /// Freeze the renderer's complete starting order before the worker opens its local data.
+    pub fn bind_grid(
+        &mut self,
+        grid: &openkart_race_host::authority::GridBinding,
+    ) -> Result<(), String> {
+        self.connection.as_mut().ok_or("Already connected")?.grid = Some(grid.clone());
         Ok(())
     }
 
@@ -162,10 +159,9 @@ impl NativeClient {
             root: root.into(),
             kart: kart.clone(),
             character: character.clone(),
-            presentation: None,
         };
         let mut client = Self::with_source(addr, track, source, file, pin, Rules::default())?;
-        client.bind_display(race)?;
+        client.bind_grid(&race.frozen_grid()?)?;
         Ok(client)
     }
 

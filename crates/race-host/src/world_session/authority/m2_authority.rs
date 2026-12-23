@@ -532,6 +532,15 @@ fn mixed_grid_matches_each_vehicle_and_restores() -> Result<(), String> {
         let mut first = primary.authority(roster(2), POLICY, LIMITS)?;
         let mut second = secondary.authority(roster(2), POLICY, LIMITS)?;
         let mut plain = load_peer(false)?.authority(roster(2), POLICY, LIMITS)?;
+        let mut binding = primary.0.frozen_grid()?;
+        binding.push(secondary.0.frozen_grid()?)?;
+        binding.validate(mixed.manifest())?;
+        let mut drift = mixed.manifest().clone();
+        drift.rules.peers[0].vehicle[0] ^= 1;
+        assert!(binding.validate(&drift).is_err());
+        let mut drift = mixed.manifest().clone();
+        drift.checkpoints[0] ^= 1;
+        assert!(binding.validate(&drift).is_err());
         for a in [&mut mixed, &mut first, &mut second, &mut plain] {
             if items {
                 a.enable_items(938, vec![[1e5; 3]])?;

@@ -322,8 +322,6 @@ pub enum Source {
         root: PathBuf,
         kart: String,
         character: String,
-        // Bind the desktop snapshot to the worker before it consumes an invite.
-        presentation: Option<(usize, [u8; 32], [u8; 32])>,
     },
 }
 
@@ -349,7 +347,6 @@ impl Source {
             root: root.into(),
             kart: kart.clone(),
             character: character.clone(),
-            presentation: None,
         })
     }
 }
@@ -373,24 +370,7 @@ fn prepare(
     race: RaceId,
 ) -> Outcome<(PreparedRace, Authority)> {
     rules.validate_grid(count)?;
-    let load = |slot| {
-        let driver = rules.at(slot).load_driver(&source, track, false)?;
-        if let Source::Content {
-            presentation: Some((focus, resources, rules_id)),
-            ..
-        } = &source
-        {
-            if slot == *focus || rules.riders.is_none() {
-                let (_, id) = driver
-                    .content_identity()
-                    .ok_or("missing content identity")?;
-                if (*resources, *rules_id) != (id.resources, id.room_rules) {
-                    return Err("content changed since desktop preparation".into());
-                }
-            }
-        }
-        Ok::<_, String>(driver)
-    };
+    let load = |slot| rules.at(slot).load_driver(&source, track, false);
     let mut p = load(0)?;
     let peers = (1..rules.riders.as_ref().map_or(0, Vec::len)).map(load);
     let a = configure_grid(&mut p, count, race, rules, peers)?;
@@ -1078,6 +1058,7 @@ fn run_client(connection: native::Connection, mode: ClientMode) -> Outcome<()> {
         pin,
         rules,
         mut invite,
+        grid,
         #[cfg(test)]
         connect_gate,
     } = connection;
@@ -1089,6 +1070,9 @@ fn run_client(connection: native::Connection, mode: ClientMode) -> Outcome<()> {
         resume.recv_timeout(Duration::from_secs(30))?;
     }
     let (mut p, a) = prepare(&rules, source, &track, invite.count, race)?;
+    if let Some(grid) = grid {
+        grid.validate(a.manifest())?;
+    }
     let manifest = a.manifest().clone();
     let m = &manifest;
     let published = match &mode {

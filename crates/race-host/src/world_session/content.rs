@@ -26,6 +26,16 @@ pub(crate) fn mixed_grid(path: &Path) -> Result<authority::Authority, String> {
         )),
     )?;
     grid.enable_car_contact()?;
+    let mut binding = load(path).0.frozen_grid()?;
+    binding.push(
+        PreparedRace::load_content(path, "ring", "sprint", "pilot", None)?
+            .0
+            .frozen_grid()?,
+    )?;
+    binding.validate(grid.manifest())?;
+    let mut changed = grid.manifest().clone();
+    changed.rules.peers[0].vehicle[0] ^= 1;
+    assert!(binding.validate(&changed).is_err());
     let manifest = grid.manifest().clone();
     grid.begin_loading(0)?;
     for id in [1, 2] {

@@ -39,7 +39,6 @@ pub(super) fn configure(
             root: root.clone(),
             kart,
             character,
-            presentation: None,
         };
         let (kart, character) = focus.selectors(&source);
         args.kart = Some(kart.into());
@@ -70,7 +69,7 @@ pub(super) fn attach(
     track: &str,
     rules: room::Rules,
 ) -> Result<(), String> {
-    let mut client = NativeClient::with_source(
+    let client = NativeClient::with_source(
         args.connect.as_deref().ok_or("missing address")?,
         track,
         source.clone(),
@@ -78,7 +77,6 @@ pub(super) fn attach(
         args.pin.as_deref().ok_or("missing server fingerprint")?,
         rules.clone(),
     )?;
-    client.bind_display(race)?;
     let slot = client.seat().checked_sub(1).map(usize::from);
     race.follow_field_with_peers(
         client.count().into(),
@@ -89,6 +87,9 @@ pub(super) fn attach(
 }
 
 impl RaceFeed for Connection {
+    fn bind_grid(&mut self, grid: &openkart_runtime::authority::GridBinding) -> Result<(), String> {
+        self.0.bind_grid(grid)
+    }
     fn manifest(&self) -> Option<&openkart_runtime::authority::Manifest> {
         self.0.manifest()
     }

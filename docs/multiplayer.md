@@ -242,8 +242,16 @@ generic rejection. A rejected agreement does not rotate the token.
 Native feeds expose the admitted manifest before delivering frames. The
 renderer checks the track, loadout, team assignments and resolved box
 coordinates. Solo input logs bind to a freshly prepared session even when
-empty. Open content supports local play and in-process authority checks.
-Direct QUIC rooms currently load P3563 data only.
+empty. Direct QUIC rooms support both local client data and open content.
+Before connecting, the desktop checks each vehicle, course and rules against
+the worker's local preparation in starting order, including spectator mode.
+
+Item rooms require item tables. For karts with a supported starting skill,
+the CN shop must declare the verified choices in order, the kart table must
+identify one model, and its body must declare `defaultExceedType=1`.
+Missing or inconsistent data fails preparation with the kart ID. A different
+archive index by itself does not disable a verified opening skill. The v1
+content format has no item tables.
 
 ### Implementation through M6
 

@@ -24,6 +24,27 @@ pub(super) struct StaticRace {
     pub(super) identity: RaceIdentity,
 }
 
+impl StaticRace {
+    /// Peer rows omit the focus car. Reconstruct starting order before
+    /// checking slot availability and clearance for each actual footprint.
+    pub(crate) fn grid_positions(
+        &self,
+        slots: &[u8],
+        focus: usize,
+        peers: &[openkart_content::VehicleData],
+    ) -> Result<Vec<[f64; 3]>, String> {
+        if focus > peers.len() || peers.len() + 1 != slots.len() {
+            return Err("Incomplete grid vehicles".into());
+        }
+        let mut rows = peers.iter().collect::<Vec<_>>();
+        rows.insert(focus, &self.inputs.vehicle);
+        self.inputs
+            .course
+            .grid_for(slots, &rows)
+            .map_err(|e| e.to_string())
+    }
+}
+
 fn layout(identity: &RaceIdentity) -> String {
     format!(
         "static-{}-{}",

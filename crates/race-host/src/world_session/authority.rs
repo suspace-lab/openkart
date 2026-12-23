@@ -48,7 +48,6 @@ impl Manifest {
     }
     /// A renderer independently loads the track, vehicle and pickup positions.
     /// The feed owns the input policy and interaction simulation.
-    #[cfg(any(feature = "desktop", test))]
     pub(crate) fn validate_presentation(
         &self,
         track: &str,
@@ -155,24 +154,108 @@ pub struct Authority {
     fault: Option<String>,
 }
 
-impl PreparedRace {
-    pub(super) fn request_digests(&mut self) -> Result<(), String> {
-        if let Ok(l) = self.0.legacy_mut() {
+/// Immutable starting order resolved locally. Shared-vehicle rooms carry a
+/// single row. Neither the renderer nor the worker supplies missing rows
+/// from the remote manifest.
+#[derive(Clone)]
+pub struct GridBinding {
+    track: String,
+    region: Option<crate::Region>,
+    pub(super) rules: MatchRules,
+    digests: ([[u8; 32]; 3], bool),
+}
+
+impl GridBinding {
+    /// Append one independently resolved seat before attaching the room.
+    pub fn push(&mut self, peer: Self) -> Result<(), String> {
+        let ([collision, route, vehicle], dynamic) = peer.digests;
+        let ([primary_collision, primary_route, _], primary_dynamic) = self.digests;
+        if (collision, route, dynamic) != (primary_collision, primary_route, primary_dynamic)
+            || self.region != peer.region
+            || self.track != peer.track
+        {
+            return Err("Mismatched peer course".into());
+        }
+        if self.rules.speed != peer.rules.speed
+            || self.rules.laps != peer.rules.laps
+            || self.rules.mode != peer.rules.mode
+            || !peer.rules.peers.is_empty()
+        {
+            return Err("Incompatible grid vehicle".into());
+        }
+        self.rules.peers.push(crate::match_rules::PeerRules {
+            kart: peer.rules.kart,
+            source: peer.rules.source,
+            era: peer.rules.era,
+            vehicle,
+        });
+        Ok(())
+    }
+
+    /// Validate before using an invitation, and again at the display boundary.
+    pub fn validate(&self, manifest: &Manifest) -> Result<(), String> {
+        self.validate_display(manifest, manifest.rules.items.as_ref().map(|i| i.layout))
+    }
+
+    pub(crate) fn validate_display(
+        &self,
+        manifest: &Manifest,
+        layout: Option<[u8; 32]>,
+    ) -> Result<(), String> {
+        let expected = (
+            [manifest.collision, manifest.checkpoints, manifest.vehicle],
+            manifest.dynamic,
+        );
+        if self.digests != expected
+            || self.rules.peers.len() != manifest.rules.peers.len()
+            || self
+                .rules
+                .peers
+                .iter()
+                .zip(&manifest.rules.peers)
+                .any(|(a, b)| a.vehicle != b.vehicle)
+        {
+            return Err("Driver or course changed since desktop preparation".into());
+        }
+        manifest.validate_presentation(&self.track, &self.rules, layout)
+    }
+}
+
+impl crate::Race {
+    pub fn frozen_grid(&self) -> Result<GridBinding, String> {
+        Ok(GridBinding {
+            track: self.ids[0].clone(),
+            region: self.legacy().ok().map(|l| l.pack.region),
+            rules: MatchRules::solo(self),
+            digests: self.digests()?,
+        })
+    }
+
+    pub(super) fn request_digests(&mut self) {
+        if let Ok(l) = self.legacy_mut() {
             l.preparation
-                .as_mut()
-                .ok_or("Missing preparation")?
+                .get_or_insert_default()
                 .authority
                 .get_or_insert_default();
         }
-        Ok(())
     }
+
+    /// Resolve the same numeric inputs used for room admission before the
+    /// renderer consumes any models. The digests exclude the starting pose.
+    pub fn gameplay_digests(&mut self) -> Result<([[u8; 32]; 3], bool), String> {
+        if self.digests().is_err() {
+            self.request_digests();
+            self.headless_grid(0, &mut [], true)?;
+        }
+        self.digests()
+    }
+
     pub(super) fn digests(&self) -> Result<([[u8; 32]; 3], bool), String> {
-        Ok(if let Some(c) = self.0.content() {
+        Ok(if let Some(c) = self.content() {
             let id = c.identity;
             ([id.collision, id.checkpoints, id.vehicle], false)
         } else {
-            self.0
-                .legacy()?
+            self.legacy()?
                 .preparation
                 .as_ref()
                 .and_then(|p| p.authority.as_ref()?.get())
@@ -180,7 +263,8 @@ impl PreparedRace {
                 .ok_or("Missing course digests")?
         })
     }
-
+}
+impl PreparedRace {
     pub fn authority(
         &mut self,
         roster: Roster,
@@ -205,9 +289,9 @@ impl PreparedRace {
         if limits.first_finish_steps == Some(0) {
             return Err("Invalid first_finish_steps".into());
         }
-        self.request_digests()?;
+        self.0.request_digests();
         let world = self.world_with_peers(roster.clone(), policy, None, peers)?;
-        let ([collision, checkpoints, vehicle], dynamic) = self.digests()?;
+        let ([collision, checkpoints, vehicle], dynamic) = self.0.digests()?;
         let manifest = Manifest {
             roster,
             rules: world.header.rules.clone(),

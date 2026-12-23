@@ -469,17 +469,19 @@ fn content_prediction_and_native_rejoin() -> Outcome<()> {
         root,
         kart: "box".into(),
         character: "pilot".into(),
-        presentation: None,
     };
-    let mut changed = source.clone();
-    if let Source::Content { presentation, .. } = &mut changed {
-        *presentation = Some((0, [0; 32], [0; 32]));
-    }
-    let error = prepare(&Rules::default(), changed, "ring", 2, RaceId(42))
-        .err()
-        .unwrap();
-    assert!(error
-        .to_string()
+    let Source::Content { root, .. } = &source else {
+        unreachable!()
+    };
+    let frozen = openkart_race_host::Race::load_content(root, "ring", "box", "pilot", None)?
+        .frozen_grid()?;
+    let (_, authority) = prepare(&Rules::default(), source.clone(), "ring", 2, RaceId(42))?;
+    let mut changed = authority.manifest().clone();
+    frozen.validate(&changed)?;
+    changed.vehicle[0] ^= 1;
+    assert!(frozen
+        .validate(&changed)
+        .unwrap_err()
         .contains("changed since desktop preparation"));
     for json in [
         r#"{"contact":true}"#,
@@ -537,6 +539,53 @@ fn content_prediction_and_native_rejoin() -> Outcome<()> {
     assert!(requires_baselines(m));
     assert!(m.rules.contact.is_some() && m.rules.teams.is_some());
     assert_ne!(m.vehicle, m.rules.peers[0].vehicle);
+
+    // Only the non-focus kart changes between desktop and worker reads.
+    // Both a driver and a spectator must fail before dialing or rotating a ticket.
+    let mut binding = frozen;
+    binding.push(
+        openkart_race_host::Race::load_content(root, "ring", "sprint", "pilot", None)?
+            .frozen_grid()?,
+    )?;
+    binding.validate(m)?;
+    let physics = second.join("physics.json");
+    let original = std::fs::read_to_string(&physics)?;
+    std::fs::write(&physics, original.replace("7200", "7100"))?;
+    let scratch = std::env::temp_dir().join(transport::fingerprint(&transport::random()?));
+    std::fs::create_dir(&scratch)?;
+    let _tickets = Scratch(scratch.clone());
+    let file = scratch.join("invite");
+    for seat in [0, 1] {
+        let invite = Invite {
+            race: 42,
+            count: 2,
+            seat,
+            cert: vec![1],
+            token: [1; 32],
+            reconnect: false,
+        };
+        let bytes = serde_json::to_vec(&invite)?;
+        std::fs::write(&file, &bytes)?;
+        let mut client = NativeClient::with_source(
+            "127.0.0.1:0",
+            "ring",
+            source.clone(),
+            &file,
+            &transport::fingerprint(&invite.cert),
+            rules.clone(),
+        )?;
+        client.bind_grid(&binding)?;
+        let error =
+            run_client(client.connection.take().unwrap(), ClientMode::Automatic).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("changed since desktop preparation"),
+            "{error}"
+        );
+        assert_eq!(std::fs::read(&file)?, bytes);
+    }
+    std::fs::write(&physics, original)?;
     check_room_on("ring", Some(rules), false, source)
 }
 
@@ -1325,7 +1374,6 @@ fn content_mini_boost_prediction_and_cold_baseline() -> Outcome<()> {
         root,
         kart: "pebble".into(),
         character: "mochi".into(),
-        presentation: None,
     };
     let (_, mut grid) = prepare(&Rules::default(), source, "suncoast", 2, race)?;
     let manifest = grid.manifest().clone();

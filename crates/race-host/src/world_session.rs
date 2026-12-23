@@ -136,6 +136,11 @@ impl PreparedRace {
         }
         let mut header = self.input_header(roster.clone(), policy, build)?;
         let mut vehicles = Vec::new();
+        let mut binding = peers
+            .peek()
+            .is_some()
+            .then(|| self.0.frozen_grid())
+            .transpose()?;
         let mut peer_sources = Vec::new();
         for peer in peers {
             let mut peer = peer?;
@@ -148,23 +153,12 @@ impl PreparedRace {
             {
                 return Err("Incompatible grid vehicle".into());
             }
-            peer.request_digests()?;
+            peer.0.request_digests();
             let other = peer.session_for_grid(entries[vehicles.len() + 1].slot, &mut [])?;
-            let ([collision, route, vehicle], dynamic) = peer.digests()?;
-            let ([host_collision, host_route, _], host_dynamic) = self.digests()?;
-            if (collision, route, dynamic) != (host_collision, host_route, host_dynamic)
-                || peer.0.legacy().ok().map(|l| l.pack.region)
-                    != self.0.legacy().ok().map(|l| l.pack.region)
-            {
-                return Err("Mismatched peer course".into());
-            }
-            let rules = crate::match_rules::MatchRules::solo(&peer.0);
-            header.rules.peers.push(crate::match_rules::PeerRules {
-                kart: rules.kart,
-                source: rules.source,
-                era: rules.era,
-                vehicle,
-            });
+            binding
+                .as_mut()
+                .ok_or("Missing grid binding")?
+                .push(peer.0.frozen_grid()?)?;
             if let Some(source) = peer.0.item_source(&other) {
                 peer_sources.push(source);
             }
@@ -181,16 +175,13 @@ impl PreparedRace {
         if !vehicles.is_empty() && vehicles.len() + 1 != entries.len() {
             return Err("Incomplete grid vehicles".into());
         }
+        if let Some(binding) = binding {
+            header.rules.peers = binding.rules.peers;
+        }
         let slots: Vec<_> = entries.iter().map(|e| e.slot).collect();
         let positions = if let Some(course) = self.0.content().filter(|_| mixed_slots) {
-            let rows = std::iter::once(&course.inputs.vehicle)
-                .chain(&footprints)
-                .collect::<Vec<_>>();
             course
-                .inputs
-                .course
-                .grid_for(&slots, &rows)
-                .map_err(|e| e.to_string())?
+                .grid_positions(&slots, 0, &footprints)?
                 .into_iter()
                 .skip(1)
                 .collect::<Vec<_>>()
