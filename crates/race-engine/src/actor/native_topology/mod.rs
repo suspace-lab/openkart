@@ -293,7 +293,7 @@ struct Builder<'a> {
     face_nodes: Vec<u16>,
 }
 
-impl Builder<'_> {
+impl<'a> Builder<'a> {
     fn node(&mut self, parent: i32, visible: bool, client: bool, local: [f64; 16]) -> R<u32> {
         let index = (self.skeleton.len() - 1) / 19;
         if index >= MAX_NODES {
@@ -309,7 +309,12 @@ impl Builder<'_> {
         Ok(index as u32)
     }
 
-    fn authored(&mut self, id: u16, parent: u32, parent_face: bool, depth: usize) -> R<()> {
+    fn authored_node(
+        &mut self,
+        id: u16,
+        parent: u32,
+        parent_face: bool,
+    ) -> R<(u32, bool, Children<'a>)> {
         let source = CharacterNode::read(self.graph, id)?;
         if self.objects.contains_key(&id) {
             return Err("Shared native character scene node".into());
@@ -340,7 +345,11 @@ impl Builder<'_> {
             (-1, -1)
         };
         self.bindings.push(json!([id, owner, body, outline]));
-        let children = source.children()?;
+        Ok((owner, face, source.children()?))
+    }
+
+    fn authored(&mut self, id: u16, parent: u32, parent_face: bool, depth: usize) -> R<()> {
+        let (owner, face, children) = self.authored_node(id, parent, parent_face)?;
         for index in 0..children.len() {
             if depth + 1 >= MAX_DEPTH {
                 return Err("Native character hierarchy depth".into());
@@ -552,13 +561,36 @@ pub(crate) fn driver_topology(
     let outer = builder.node(placement as i32, true, true, client_to_world)?;
     let culling = builder.node(outer as i32, true, false, identity)?;
     let root_id = object_id(&kart.root["root"])?;
-    builder.authored(root_id, culling, false, 0)?;
     let root = CharacterNode::read(kart, root_id)?;
     if root.class() != Some("ReKart") {
         return Err("Kart root is not ReKart".into());
     }
     let children = root.children()?;
     let seat_id = children.id(6, "Kart has no rider mount")?;
+    // During transformation the kart hides its children up to the balloon
+    // marker, except for the seat that carries both riders. Gate that prefix
+    // as a group so sampled part visibility survives both transitions.
+    let body_gate = if linked.as_ref().is_some_and(|link| !link.always) {
+        let (owner, face, _) = builder.authored_node(root_id, culling, false)?;
+        let gate = builder.node(owner as i32, true, false, identity)?;
+        let mut prefix = true;
+        for index in 0..children.len() {
+            let child = children.id(index, "Missing kart child")?;
+            if CharacterNode::read(kart, child)?.name() == Some("balloon") {
+                prefix = false;
+            }
+            let parent = if prefix && child != seat_id {
+                gate
+            } else {
+                owner
+            };
+            builder.authored(child, parent, face, 1)?;
+        }
+        Some(gate)
+    } else {
+        builder.authored(root_id, culling, false, 0)?;
+        None
+    };
     let seat = *builder
         .objects
         .get(&seat_id)
@@ -756,8 +788,10 @@ pub(crate) fn driver_topology(
             .as_array_mut()
             .expect("driver models")
             .push(linked_model);
+        let mut normal = vec![character_mount];
+        normal.extend(body_gate);
         config["linked"] = json!({
-            "normalPrefixNodes": [character_mount],
+            "normalPrefixNodes": normal,
             "linkedMountNode": linked_mount,
             "linkedCharacterNode": linked_driver,
             "alwaysLinked": linked.always,
@@ -1432,7 +1466,7 @@ mod driver_topology_tests {
                     "kart",
                     [0.0, 0.0, 0.0],
                     [1.0, 1.0, 1.0],
-                    vec![2, 3, 4, 5, 6, 7, 8, 9],
+                    vec![2, 3, 4, 5, 6, 7, 8, 9, 16, 17],
                 ),
             ),
             (
@@ -1575,6 +1609,8 @@ mod driver_topology_tests {
                     vec![],
                 ),
             ),
+            (16, node("Relement", "balloon", [0.; 3], [1.; 3], vec![])),
+            (17, node("Relement", "after", [0.; 3], [1.; 3], vec![])),
         ]);
         AssetGraph {
             root: json!({"root": {"$object": 1}}),
@@ -1663,6 +1699,73 @@ mod driver_topology_tests {
             let seat = parent(scale);
             assert_eq!(local(seat, 14) + local(scale, 10) * local(node, 14), 1.25);
             assert_eq!(local(node, 13), -0.75);
+        }
+    }
+
+    #[test]
+    fn conditional_link_switches_body_and_rider_together_without_hiding_the_seat() {
+        let kart = minimal_kart("Relement", "ReToonRigid");
+        let character = minimal_character();
+        let (skeleton, config, _) = driver_topology(
+            &kart,
+            &character,
+            [1, 2, 3, 4],
+            &Default::default(),
+            1,
+            &[],
+            Some(LinkedCharacterTopology {
+                graph: &character,
+                body_texture: 5,
+                face_texture: 6,
+                face_textures: &[],
+                clip_count: 1,
+                motions: &[],
+                always: false,
+            }),
+        )
+        .unwrap();
+        let node = |id: u64| {
+            config["models"][0]["nodes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row[0] == id)
+                .unwrap()[1]
+                .as_u64()
+                .unwrap() as usize
+        };
+        let parent = |index: usize| skeleton[1 + 19 * index] as usize;
+        let gate = parent(node(2));
+        for id in [3, 4, 5, 6, 7, 9] {
+            assert_eq!(parent(node(id)), gate);
+        }
+        assert_eq!(parent(gate), node(1));
+        for id in [8, 16, 17] {
+            assert_eq!(parent(node(id)), node(1));
+        }
+        let mut link =
+            crate::actor_model::linked::Linked::read(&config["linked"], skeleton[0] as usize)
+                .unwrap();
+        assert_eq!(
+            link.normal,
+            [
+                parent(config["models"][1]["outlineRoot"].as_u64().unwrap() as usize),
+                gate
+            ]
+        );
+        assert_eq!(parent(link.mount), node(8));
+        for start in [0, 1000] {
+            link.frame(3, start);
+            link.frame(3, start + 100);
+            assert!(link.updates().is_none());
+            link.frame(3, start + 101);
+            let hide = link.updates().unwrap();
+            assert!(hide.contains(&(gate, false)));
+            assert!(hide.contains(&(link.character, true)));
+            link.frame(0, start + 400);
+            let show = link.updates().unwrap();
+            assert!(show.contains(&(gate, true)));
+            assert!(show.contains(&(link.character, false)));
         }
     }
 
