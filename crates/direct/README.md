@@ -15,6 +15,12 @@ Use explicit track, kart and character IDs. The track supplies laps and
 starting slots. All seats share one kart with no contact, teams or items.
 The private invitations and server fingerprint below work the same way.
 
+After a drift, `MINI READY` signals that you can release and press the
+throttle again for a small boost. The native window predicts this cue
+for your kart during live play. A rejoining driver and a spectator see
+the latest authoritative cue for the car they follow. Use the same build
+on each machine. Older servers omit this cue.
+
 ## Quick start
 
 Use the same build, track and locally installed P3563 data on every machine.

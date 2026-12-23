@@ -486,6 +486,7 @@ impl FrameSink {
                 owner.motion = guess.motion;
                 owner.rider = guess.rider;
                 owner.booster_state = guess.booster_state;
+                owner.small_boost_ready = guess.small_boost_ready;
                 owner.camera_mode = guess.camera_mode;
                 owner.pose_clock = guess.pose_clock;
                 owner.drift_surface = guess.drift_surface;

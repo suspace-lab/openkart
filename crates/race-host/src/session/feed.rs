@@ -347,6 +347,7 @@ impl FrameObservation {
         self.gauge_ratio = frame.gauge_ratio;
         self.slots = frame.slots;
         self.booster_state = frame.booster_state;
+        self.small_boost_ready = Some(frame.small_boost_ready);
         self.wheel_contact = frame.wheel_contact;
         self.reset_kart_action = frame.reset_kart_action;
         self.dashboard.frame_tick_ms = frame.time_ms as u32;
@@ -373,6 +374,22 @@ impl FrameObservation {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn content_projection_replaces_mini_boost_feedback_even_at_the_same_step() {
+        let mut obs = FrameObservation::default();
+        // A local forecast can change between two authoritative steps.
+        for (ready, booster_state) in [(true, 0), (false, 2), (true, 0), (false, 0)] {
+            let frame = RolloutFrame {
+                small_boost_ready: ready,
+                booster_state,
+                ..Default::default()
+            };
+            obs.project(&frame, 310, false);
+            assert_eq!(obs.small_boost_ready, Some(ready));
+            assert_eq!(obs.booster_state, booster_state);
+        }
+    }
 
     #[test]
     fn a_receipt_covers_each_slot_once_and_preserves_dnf() {

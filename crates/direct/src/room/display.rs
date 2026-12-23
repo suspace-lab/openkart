@@ -193,6 +193,9 @@ impl Display {
         if let Some(a) = &self.grid {
             if a.steps() != s.end
                 || State::from(&a.frames()[i]) != s.state
+                || s.frames
+                    .get(i)
+                    .is_some_and(|frame| frame.small_boost_ready != a.frames()[i].small_boost_ready)
                 || s.world.as_ref() != Some(&World::capture(a))
             {
                 self.disable("baseline mismatch or late join");

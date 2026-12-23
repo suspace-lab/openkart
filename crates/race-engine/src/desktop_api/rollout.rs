@@ -63,7 +63,9 @@ pub struct RolloutFrame {
     /// Local presentation only. Never changes a replay or network payload.
     #[serde(skip)]
     pub pose_clock: Option<(u32, f64)>,
-    #[serde(skip)]
+    /// Discrete driving feedback for projected HUDs. Older presentation
+    /// frames omit the flag, as do new frames when the cue is inactive.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub small_boost_ready: bool,
     #[serde(skip)]
     pub drift_surface: Option<DriftSurface>,
@@ -320,7 +322,6 @@ mod tests {
         let mut legacy = serde_json::to_value(frame).unwrap();
         let local = RolloutFrame {
             pose_clock: Some((7, 112.)),
-            small_boost_ready: true,
             drift_surface: Some(DriftSurface {
                 blocked: [true, false],
                 slip: false,
@@ -331,6 +332,14 @@ mod tests {
             ..frame
         };
         assert_eq!(serde_json::to_value(local).unwrap(), legacy);
+        assert!(legacy.get("small_boost_ready").is_none());
+        let ready = RolloutFrame {
+            small_boost_ready: true,
+            ..frame
+        };
+        let wire = serde_json::to_value(ready).unwrap();
+        assert_eq!(wire["small_boost_ready"], true);
+        assert_eq!(serde_json::from_value::<RolloutFrame>(wire).unwrap(), ready);
         let mut flags = [0; 36];
         flags[6] = 1;
         let mut v = [0.; 512];

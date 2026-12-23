@@ -1177,3 +1177,98 @@ fn ordered_room_capacities_and_distinct_starting_pools() -> Outcome<()> {
     }
     Ok(())
 }
+
+// Use the same Suncoast drift as the solo HUD. Forecast a throttle tap,
+// then let the authority miss it. No provisional cue may survive a rebase.
+#[cfg(unix)]
+#[test]
+fn content_mini_boost_prediction_and_cold_baseline() -> Outcome<()> {
+    let root = std::env::temp_dir().join(transport::fingerprint(&transport::random()?));
+    let _scratch = Scratch(root.clone());
+    assert!(std::process::Command::new("python3")
+        .args(["-B", "tools/content-demo/generate.py"])
+        .arg(&root)
+        .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
+        .output()?
+        .status
+        .success());
+    let race = RaceId(17);
+    let source = Source::Content {
+        root,
+        kart: "pebble".into(),
+        character: "mochi".into(),
+        presentation: None,
+    };
+    let (_, mut grid) = prepare(&Rules::default(), source, "suncoast", 2, race)?;
+    let manifest = grid.manifest().clone();
+    grid.begin_loading(0)?;
+    let mut seats = vec![];
+    for entry in manifest.roster.entries() {
+        grid.loaded(0, race, entry.participant, &manifest)?;
+        seats.push(Seat::new(&manifest.roster, entry.participant, POLICY)?);
+    }
+    let id = seats[0].id;
+    let batch = |t: u32, press: u32| -> Result<Vec<StepInput>, String> {
+        let mask = |tick| {
+            Action {
+                forward: tick > 0 && (tick < 309 || tick >= press),
+                left: (250..290).contains(&tick),
+                drift: (250..275).contains(&tick),
+                right: (290..314).contains(&tick),
+                ..Default::default()
+            }
+            .mask()
+        };
+        Ok(vec![
+            Controls(mask(t), vec![]).input(race, id, t, mask(t.saturating_sub(1)))?,
+            Controls::default().input(race, seats[1].id, t, 0)?,
+        ])
+    };
+    let baseline = |grid: &Authority, driver| -> Outcome<NetworkSnapshot> {
+        let broadcast = Broadcast::new(grid, &seats, 0, World::capture(grid));
+        let mut s = broadcast.snapshot(grid, driver, true, true);
+        s.frames.extend_from_slice(grid.frames());
+        Ok(decode(race, &encode(race, &s)?)?)
+    };
+    let (tx, rx) = watch::channel(None);
+    let mut driver = FrameSink::new(tx, 2, None, None);
+    let shown = || rx.borrow().as_ref().unwrap().as_ref().unwrap().frames[0];
+    for t in 0..320 {
+        if t == 300 || t == 310 {
+            driver.baseline(&baseline(&grid, Some(0))?, 1)?;
+            let end = if t == 300 { 310 } else { 315 };
+            let inputs = (t..end)
+                .map(|step| batch(step, 310))
+                .collect::<Result<Vec<_>, _>>()?;
+            let before = grid.frames().to_vec();
+            let (forecast, _) = grid.forecast(&inputs, id)?;
+            assert_eq!(grid.frames(), before);
+            driver.forecast(1, end, &forecast);
+            driver.flush()?;
+            assert_eq!(shown().small_boost_ready, t == 300);
+            assert_eq!(shown().booster_state, if t == 300 { 0 } else { 2 });
+            assert_ne!(shown().small_boost_ready, before[0].small_boost_ready);
+        }
+        grid.advance(race, u64::from(t) + 1, &batch(t, 315)?)?;
+        if t == 314 || t == 319 {
+            let expected = t == 314;
+            let snapshot = baseline(&grid, Some(0))?;
+            driver.baseline(&snapshot, 1)?;
+            driver.flush()?;
+            assert_eq!(shown().small_boost_ready, expected);
+            assert!(shown().pose_clock.is_none());
+            for seat in [0, 1] {
+                let (tx, rx) = watch::channel(None);
+                let mut cold = FrameSink::new(tx, 2, None, None);
+                cold.baseline(&baseline(&grid, (seat == 1).then_some(0))?, seat)?;
+                cold.flush()?;
+                let frame = rx.borrow();
+                let cars = &frame.as_ref().unwrap().as_ref().unwrap().frames;
+                assert_eq!(cars[0].small_boost_ready, expected);
+                assert_eq!(cars[0].booster_state, if expected { 0 } else { 2 });
+                assert!(!cars[1].small_boost_ready);
+            }
+        }
+    }
+    Ok(())
+}

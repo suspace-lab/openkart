@@ -472,7 +472,6 @@ impl StaticScene {
         if let (Some(split), [_, peer]) = (&mut self.split, local.as_slice()) {
             let mut second = FrameObservation::default();
             second.project(peer, obs.revision.simulation, peer.phase == 4);
-            second.small_boost_ready = Some(peer.small_boost_ready);
             let peer_hud =
                 openkart_race_engine::race_frame_presentation::NormalRaceFrame::driver_hud(peer)?;
             let shared =
