@@ -156,6 +156,7 @@ struct UiHud {
 pub(crate) struct VehicleDashboard<'a> {
     pub animal_icon: Option<u16>,
     pub story: Option<&'a crate::story::Mission>,
+    pub driver_name: &'a str,
     pub opening_tunes: &'a [u16],
     pub path: Option<&'a str>,
     pub nine_faces: Option<[&'static str; 2]>,
@@ -237,6 +238,15 @@ impl ParticipantProgress {
             finish,
             out: false,
         });
+    }
+    pub(crate) fn story_driver(&mut self, distance: f64) {
+        // Fleet drivers break ties in grid order, unlike recorded ghosts.
+        self.rows.push(ProgressRow {
+            distance,
+            finish: None,
+            out: false,
+        });
+        self.markers.push(None);
     }
     pub(crate) fn driver(&mut self, f: &crate::RolloutFrame, hidden: bool) {
         self.rows.push(ProgressRow {

@@ -363,7 +363,12 @@ impl<K: Kernel> DriverKernel<'_, K> {
             let escaped = hit.escape.is_some_and(|rule| {
                 hit.strokes >= rule.presses() && age >= f64::from(rule.delay_ms(hit.life_ms))
             });
-            if let Some((scene, node)) = hit.motion {
+            // The endpoint of a looping water track is its first (ground)
+            // pose. Release the last lifted sample to gravity, as for NPCs.
+            if let Some((scene, node)) = hit
+                .motion
+                .filter(|_| hit.escape.is_none() || age < f64::from(hit.life_ms))
+            {
                 let sample = self.kernel.scene_sample_authored_motion(
                     scene,
                     node,

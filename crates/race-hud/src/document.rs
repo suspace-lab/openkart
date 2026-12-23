@@ -55,11 +55,16 @@ pub struct HudUiDocument {
 
 #[derive(Clone, Copy, Default)]
 pub struct VehicleHudArt {
+    story_roster: bool,
     slot_frame: Option<&'static str>,
     solo_boost_template: Option<&'static str>,
 }
 
 impl VehicleHudArt {
+    pub fn with_story_roster(mut self, enabled: bool) -> Self {
+        self.story_roster = enabled;
+        self
+    }
     pub fn p2626(tachometer: Option<&str>) -> Self {
         use crate::retained_boost::{BASE_SOLO_TEMPLATE, NINE_SOLO_TEMPLATE};
         let template = tachometer.unwrap_or_default().to_ascii_lowercase();
@@ -67,6 +72,7 @@ impl VehicleHudArt {
             .strip_prefix("gui_/tachometer/")
             .and_then(|path| path.strip_suffix("/tacho.bml"));
         Self {
+            story_roster: false,
             slot_frame: None,
             solo_boost_template: Some(if matches!(folder, Some("nine" | "nine_lodi")) {
                 NINE_SOLO_TEMPLATE
@@ -105,6 +111,7 @@ impl VehicleHudArt {
             _ => Some(BASE_SOLO_TEMPLATE),
         };
         Self {
+            story_roster: false,
             slot_frame: Some(slot_frame),
             solo_boost_template,
         }
@@ -844,7 +851,7 @@ pub fn build_solo_hud_document_with_ghost_count(
             children.push(boost);
         }
         let mut board = modern_rank_board(ghost_count, || load(&[RANK_TEMPLATE.into()]))?;
-        if let Some(rank) = board.as_mut().filter(|_| early_monocoque) {
+        if let Some(rank) = board.as_mut().filter(|_| early_monocoque || art.story_roster) {
             let rows = (0..=ghost_count)
                 .map(|slot| {
                     hud_xml_node(

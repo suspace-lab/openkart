@@ -181,6 +181,16 @@ impl ItemFlightState {
 
     /// Core trajectory update for the current race-clock sample.
     pub fn update(&mut self, now: f64, source: &Mat4, target: Option<&Mat4>) -> Mat4 {
+        self.update_with_launch(now, source, target, false)
+    }
+
+    pub(crate) fn update_with_launch(
+        &mut self,
+        now: f64,
+        source: &Mat4,
+        target: Option<&Mat4>,
+        raised_fly_launch: bool,
+    ) -> Mat4 {
         if !now.is_finite() || now < self.at {
             return self.matrix;
         }
@@ -237,9 +247,16 @@ impl ItemFlightState {
             }
             FlightKind::WaterFly => {
                 if elapsed < 400.0 {
-                    let raw = (400.0 - elapsed) * fround(0.0025);
-                    let q = fround(raw);
-                    let height = fround(2.0 * (1.0 - raw * q * q * q));
+                    // Both launches join the same path at 400 ms. The raised
+                    // one uses a 500 ms divisor and single-precision products.
+                    let height = if raised_fly_launch {
+                        let q = (400.0 - elapsed) as f32 * 0.002;
+                        f64::from(2.0 * (1.0 - q * q * q * q))
+                    } else {
+                        let raw = (400.0 - elapsed) * fround(0.0025);
+                        let q = fround(raw);
+                        fround(2.0 * (1.0 - raw * q * q * q))
+                    };
                     mat4_set_position(
                         &mut self.matrix,
                         add(mat4_position(source), [0.0, 0.0, height]),

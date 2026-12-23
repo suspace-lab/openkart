@@ -399,6 +399,7 @@ fn build_ui_hud(
 ) -> Result<UiHud, String> {
     let pack = client.resource_version()?.to_owned();
     let tachometer = vehicle.path;
+    let roster = vehicle.story.is_some_and(|m| !m.actors.is_empty());
     let art = if pack == "p2626" {
         VehicleHudArt::p2626(tachometer)
     } else if modern_layout {
@@ -406,6 +407,7 @@ fn build_ui_hud(
     } else {
         VehicleHudArt::default()
     };
+    let art = art.with_story_roster(roster);
     let mut slot_item_ids = available_slot_items(client)?;
     if vehicle.animal_icon.is_some() && !slot_item_ids.contains(&31) {
         slot_item_ids.push(31);
@@ -471,6 +473,38 @@ fn build_ui_hud(
     if !windows.is_empty() {
         opening.bind(&mut doc.source, &fonts)?;
         doc.roots.push("gui_/windowTemplate".into());
+    }
+    let show_rows = modern_layout && (roster || pack == "p2626") && !participant_names.is_empty();
+    if show_rows {
+        for row in doc.source["nodes"]
+            .as_array_mut()
+            .ok_or("Missing HUD nodes")?
+        {
+            let Some(key) = openkart_race_hud::document::row_attr(row, "name") else {
+                continue;
+            };
+            let text = if let Some(slot) = key.strip_prefix("openkartRiderName") {
+                std::iter::once(vehicle.driver_name)
+                    .chain(participant_names.iter().map(String::as_str))
+                    .nth(slot.parse().map_err(|_| "Invalid rider slot")?)
+                    .unwrap_or_default()
+            } else if key.starts_with("openkartRiderRank") {
+                "12345678"
+            } else {
+                continue;
+            };
+            if let Some(metrics) = fonts.text_metrics("outline", text) {
+                row["meta"]["font"] = metrics;
+                // Board patches provide the displayed value, including rank changes.
+                row["attrs"]
+                    .as_array_mut()
+                    .ok_or("Missing rider label attributes")?
+                    .extend([
+                        json!(["textRender", "outline"]),
+                        json!(["literalText", "true"]),
+                    ]);
+            }
+        }
     }
     let story = crate::story::hud::Panels::bind(&mut doc.source, &fonts)?;
     let scan_rows = scanner::bind(&doc.source)?;
@@ -644,7 +678,7 @@ fn build_ui_hud(
     } else {
         None
     };
-    let rank_board = if pack == "p2626" && modern_layout && !participant_names.is_empty() {
+    let rank_board = if show_rows {
         let nodes = doc.source["nodes"]
             .as_array()
             .ok_or("Missing rank board nodes")?;
@@ -657,7 +691,7 @@ fn build_ui_hud(
                 .ok_or_else(|| format!("Missing rank board node {name}"))
         };
         use openkart_race_hud::rank::{Binding, Board};
-        let rows = std::iter::once("Player")
+        let rows = std::iter::once(vehicle.driver_name)
             .chain(participant_names.iter().map(String::as_str))
             .enumerate()
             .map(|(slot, name)| {
@@ -850,11 +884,15 @@ impl HudNodeValues {
         let mut rows = BTreeMap::<u32, Value>::new();
         for (&(id, key), value) in &self.pending_attrs {
             let row = rows.entry(id).or_insert_with(|| json!({"id": id}));
-            row["attrsPatch"][key] = json!(value);
+            if key == "displayText" {
+                row["metaPatch"][key] = json!(value);
+            } else {
+                row["attrsPatch"][key] = json!(value);
+            }
         }
         for (&id, &offset) in &horizontal {
             let row = rows.entry(id).or_insert_with(|| json!({"id": id}));
-            row["metaPatch"] = json!({"horizontal": offset});
+            row["metaPatch"]["horizontal"] = json!(offset);
         }
         let rows: Vec<_> = rows.into_values().collect();
         commit(&json!({"nodes": rows}).to_string())?;
@@ -1002,6 +1040,9 @@ impl UiHud {
         }
         if let Some(board) = board {
             for patch in board.patches {
+                if patch.attribute_name() == "text" {
+                    pending.insert((patch.node, "displayText"), patch.value.clone());
+                }
                 pending.insert((patch.node, patch.attribute_name()), patch.value);
             }
             for (node, [_, y]) in board.motions {
@@ -1239,6 +1280,24 @@ fn resolve_hud_node_bounds(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hud_node_values_keep_rank_text_and_offsets_together() {
+        let mut values = HudNodeValues::default();
+        values.pending_attrs.insert((4, "displayText"), "2".into());
+        values.pending_attrs.insert((4, "text"), "2".into());
+        values
+            .submit(BTreeMap::from([(4, 12.)]), |patch| {
+                let v: Value = serde_json::from_str(patch).unwrap();
+                assert_eq!(
+                    v["nodes"][0]["metaPatch"],
+                    json!({"horizontal":12.,"displayText":"2"})
+                );
+                assert_eq!(v["nodes"][0]["attrsPatch"]["text"], "2");
+                Ok(())
+            })
+            .unwrap();
+    }
 
     #[test]
     fn hud_node_values_only_submit_effective_changes_and_resend_after_reset() {

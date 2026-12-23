@@ -9,7 +9,7 @@ pub(super) struct Reticle {
     aiming: bool,
     threatened: bool,
     target: Option<(usize, [f64; 3])>,
-    changed: u32,
+    score: Option<f32>,
     now: u32,
 }
 
@@ -22,8 +22,10 @@ pub(super) struct Sprite {
 }
 
 fn rocket_lock(view: &openkart_rules::race_items::ItemView, focus: usize) -> bool {
-    view.slots.iter().enumerate().any(|(owner, (slots, _))| {
-        owner != focus && slots[0] == 7. && view.aim(owner) == Some(Some(focus))
+    view.aims.iter().enumerate().any(|(owner, _)| {
+        owner != focus
+            && view.aiming_rockets & (1 << owner) != 0
+            && view.aim(owner) == Some(Some(focus))
     })
 }
 
@@ -60,14 +62,16 @@ impl Reticle {
     pub(super) fn update(&mut self, items: &crate::item_media::ItemMedia, now: u32) {
         self.threatened = rocket_lock(&items.view, items.focus);
         let aim = items.view.aim(items.focus);
-        let target = aim
-            .flatten()
-            .filter(|&i| !items.view.hidden(items.focus, i))
+        let (index, score) = match items.view.aims.get(items.focus) {
+            Some(openkart_rules::race_items::Aim::Tracking(i, bits)) => {
+                (Some(*i), Some(f32::from_bits(*bits)))
+            }
+            _ => (aim.flatten(), None),
+        };
+        self.score = score;
+        self.target = index
+            .filter(|&i| i != items.focus && !items.view.hidden(items.focus, i))
             .and_then(|i| items.positions.get(i).map(|&p| (i, p)));
-        if target.map(|(i, _)| i) != self.target.map(|(i, _)| i) || now < self.now {
-            self.changed = now;
-        }
-        self.target = target;
         self.aiming = aim.is_some();
         self.now = now;
     }
@@ -129,14 +133,11 @@ impl Reticle {
                 .then_some([width * 0.5 + q.position[0], height * 0.5 - q.position[1]])
         };
         let start = point(origin, 0)?;
-        // Seeking and locked are the two authoritative states. Ease the
-        // intermediate ring onto a new lock without delaying the actual shot.
-        let elapsed = self.now.saturating_sub(self.changed);
         let (index, center, size) = match target {
             None => (0, start, 256.),
-            Some(p) if elapsed < 100 => {
+            Some(p) if self.score.is_some() => {
                 let end = point(p, 1)?;
-                let blend = 1. - f64::from(elapsed) / 100.;
+                let blend = f64::from((self.score? - 0.1) / 0.9);
                 (
                     1,
                     std::array::from_fn(|i| end[i] + (start[i] - end[i]) * blend),
@@ -190,9 +191,12 @@ mod tests {
         let mut view = ItemView::default();
         view.slots = vec![([7., -1., -1.], [false; 3]); 3];
         view.aims[0] = Aim::Locked(2);
+        view.aiming_rockets = 1;
+        view.slots[0].0[0] = 5.;
         assert!(rocket_lock(&view, 2));
         assert!(!rocket_lock(&view, 1));
-        for item in [5., 32.] {
+        view.aiming_rockets = 0;
+        for item in [5., 7., 32.] {
             view.slots[0].0[0] = item;
             assert!(!rocket_lock(&view, 2));
         }
@@ -223,9 +227,13 @@ mod tests {
         let aim = project(&reticle, None).unwrap();
         assert_eq!((aim.image, aim.center, aim.size), (7, [400., 300.], 256.));
         let target = Some([0.5, 0.25, 0.]);
-        reticle.now = 50;
+        reticle.score = Some(0.55);
         let moving = project(&reticle, target).unwrap();
-        assert_eq!((moving.image, moving.center), (8, [500., 262.5]));
+        assert_eq!(moving.image, 8);
+        assert!(
+            (moving.center[0] - 500.).abs() < 0.001 && (moving.center[1] - 262.5).abs() < 0.001
+        );
+        reticle.score = None;
         reticle.now = 100;
         let locked = project(&reticle, target).unwrap();
         assert_eq!(

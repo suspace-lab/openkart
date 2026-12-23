@@ -73,6 +73,7 @@ impl ItemParameters {
 
 #[derive(Default)]
 pub struct Definition {
+    pub raised_fly_launch: bool,
     pub use_ms: u32,
     pub affect_ms: u32,
     pub small_ms: Option<u32>,
@@ -513,6 +514,9 @@ pub struct ItemEvent {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize)]
 pub struct Inventory {
     pub aim: Aim,
+    // Held separately so pickups and the next slot survive release.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    held_item: Option<Item>,
     pub slot: Option<Item>,
     reserve: [Option<Item>; 2],
     pub shield_until: u64,
@@ -634,6 +638,8 @@ pub enum Aim {
     #[default]
     Idle,
     Seeking,
+    /// Candidate and its score (IEEE bits) outside the firing cone.
+    Tracking(usize, u32),
     Locked(usize),
 }
 
@@ -771,6 +777,13 @@ fn target(item: Item, i: usize, field: &[Racer], state: &mut ItemState) -> Optio
             .min_by(|(_, a), (_, b)| a.distance.total_cmp(&b.distance).then(a.slot.cmp(&b.slot)))
             .map(|(j, _)| j);
     }
+    match aim_at(car, field, state) {
+        Aim::Locked(j) => Some(j),
+        _ => None,
+    }
+}
+
+fn aim_at(car: &Racer, field: &[Racer], state: &ItemState) -> Aim {
     let mut body = [0.; 15];
     body[0..3].copy_from_slice(&car.pos);
     let m = place_world_matrix(car.anchor);
@@ -779,11 +792,20 @@ fn target(item: Item, i: usize, field: &[Racer], state: &mut ItemState) -> Optio
         body[12 + a] = -m[4 + a];
     }
     let aim = crate::magnet::MagnetBody::from_words(&body);
-    others
+    field
+        .iter()
+        .enumerate()
+        .filter(|(j, p)| car.opponent(p) && state.cars[*j].invisible_until <= state.step)
         .map(|(j, p)| (j, aim.aim(p.pos), diff(p.pos, car.pos)))
         .filter(|(_, score, _)| *score < 1.)
         .min_by(|a, b| a.1.total_cmp(&b.1).then(a.2.total_cmp(&b.2)))
-        .map(|r| r.0)
+        .map_or(Aim::Seeking, |(j, score, _)| {
+            if score < 0.5 {
+                Aim::Locked(j)
+            } else {
+                Aim::Tracking(j, score.to_bits())
+            }
+        })
 }
 
 impl ItemState {
@@ -1004,25 +1026,29 @@ impl ItemState {
             }
         }
         for (i, car) in field.iter().enumerate() {
-            let Some(item) = self.cars[i].slot else {
+            let previous = std::mem::take(&mut self.cars[i].aim);
+            let held = self.cars[i].held_item.take();
+            let Some(item) = held.or(self.cars[i].slot) else {
                 continue;
             };
-            let previous = std::mem::take(&mut self.cars[i].aim);
             if !car.active || car.cancel || self.cars[i].locked(step) {
                 continue;
             }
-            if previous == Aim::Idle && (!car.pressed || picked[i]) {
+            if held.is_none() && (!car.pressed || picked[i]) {
                 continue;
             }
             if item.aimed() && car.held {
-                let lock = target(item, i, field, self);
-                let aim = lock.map_or(Aim::Seeking, Aim::Locked);
-                if previous == Aim::Idle {
+                let aim = aim_at(car, field, self);
+                if held.is_none() {
+                    self.cars[i].pop();
                     self.signal(item, "aiming", i, i);
                 }
-                if previous != aim && lock.is_some() {
-                    self.signal(item, "inrange", i, i);
+                if let Aim::Locked(j) | Aim::Tracking(j, _) = aim {
+                    if !matches!(previous,Aim::Locked(k) | Aim::Tracking(k,_) if j==k) {
+                        self.signal(item, "inrange", i, i);
+                    }
                 }
+                self.cars[i].held_item = Some(item);
                 self.cars[i].aim = aim;
                 continue;
             }
@@ -1043,8 +1069,14 @@ impl ItemState {
                 {
                     self.signal(item, "misfire", i, i);
                 }
-                // Leave the aimed item available and bring the next slot forward.
-                if self.cars[i].count() > 1 {
+                if item.aimed() {
+                    if held.is_none() {
+                        self.cars[i].pop();
+                    }
+                    let bonus = bank.bonuses.get(&bank.karts[i]);
+                    self.reward(i, car, bonus.and_then(|b| b.firing.get(item.name())));
+                    self.emit(car, car, item, Outcome::Miss, None);
+                } else if self.cars[i].count() > 1 {
                     self.cars[i].pop();
                     self.cars[i].add(item, car.parameters.capacity);
                 }
@@ -1057,7 +1089,9 @@ impl ItemState {
             if item.aimed() {
                 self.signal(item, "ontarget", i, i);
             }
-            self.cars[i].pop();
+            if held.is_none() {
+                self.cars[i].pop();
+            }
             let bonus = bank.bonuses.get(&bank.karts[i]);
             let chance = roll(&mut self.rng, 100);
             let double = bonus.is_some_and(|b| match item {
@@ -1311,7 +1345,12 @@ impl ItemState {
                 self.signal(item, "warn", i, j);
             }
             if let Some(f) = &mut c.flight {
-                f.update(now.into(), &field[i].anchor, Some(&field[j].anchor));
+                f.update_with_launch(
+                    now.into(),
+                    &field[i].anchor,
+                    Some(&field[j].anchor),
+                    d.raised_fly_launch,
+                );
             }
             if item.magnet() && now < c.impact {
                 if !field[i].active || !field[j].active {

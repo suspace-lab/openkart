@@ -227,6 +227,20 @@ fn rear_target(field: &Field, focus: usize, warning: &Warning) -> Option<(usize,
     target
 }
 
+// The fly warning has its own stage clock. A nearby trailing kart
+// is required for the mirror image, not for this overlay.
+fn fly_warning(state: &mut Option<(u32, Option<u32>)>, now: u32, incoming: bool) -> Option<u32> {
+    if incoming {
+        state.get_or_insert((now, None)).1 = None;
+    }
+    let (at, exit) = state.as_mut()?;
+    if !incoming && now.saturating_sub(*exit.get_or_insert(now)) >= 500 {
+        *state = None;
+        return None;
+    }
+    Some(now.saturating_sub(*at))
+}
+
 #[derive(Default)]
 struct Stress {
     warning: Warning,
@@ -296,7 +310,8 @@ pub(super) struct Insets {
     cuts: Cuts,
     stress: Stress,
     alert: Alert,
-    siren: render::Siren,
+    fly: Option<(u32, Option<u32>)>,
+    warning_panel: render::WarningPanel,
     field: Field,
     identity: Option<(u32, usize)>,
     clock: u32,
@@ -350,14 +365,14 @@ impl Insets {
         }
     }
     pub(super) fn dispose(&mut self, renderer: &mut BevyRenderer) {
-        self.siren.dispose(renderer);
+        self.warning_panel.dispose(renderer);
         for w in &mut self.windows {
             w.dispose(renderer)
         }
         *self = Self::default();
     }
     pub(super) fn resize(&mut self, renderer: &mut BevyRenderer) {
-        self.siren.dispose(renderer);
+        self.warning_panel.dispose(renderer);
         for w in &mut self.windows {
             w.dispose(renderer)
         }
@@ -379,6 +394,17 @@ mod tests {
 
     fn trailing(field: &Field, focus: usize) -> Option<usize> {
         rear_target(field, focus, &Warning::default()).map(|(slot, _)| slot)
+    }
+
+    #[test]
+    fn fly_overlay_retires_after_its_own_exit_without_requiring_a_rear_car() {
+        let mut state = None;
+        assert_eq!(fly_warning(&mut state, 110, false), None);
+        assert_eq!(fly_warning(&mut state, 150, true), Some(0));
+        assert_eq!(fly_warning(&mut state, 150, true), Some(0));
+        assert_eq!(fly_warning(&mut state, 250, false), Some(100));
+        assert_eq!(fly_warning(&mut state, 749, false), Some(599));
+        assert_eq!(fly_warning(&mut state, 750, false), None);
     }
 
     #[test]

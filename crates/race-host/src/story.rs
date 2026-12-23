@@ -131,6 +131,7 @@ pub struct Mission {
     knockout: Option<Knockout>,
     rivals: Vec<GhostSampler>,
     pub(crate) actors: Vec<Value>,
+    pub(crate) distances: Vec<f64>,
     pub speed: Option<crate::SpeedGrade>,
     last_tick: Option<(u32, u32)>,
     pub report: Report,
@@ -183,6 +184,7 @@ impl Mission {
     #[cfg(feature = "desktop")]
     pub(crate) fn restart(&mut self) -> Result<(), String> {
         self.last_tick = None;
+        self.distances.fill(0.);
         self.bound = false;
         self.was_behind = false;
         if let Some(z) = &mut self.zone {
@@ -300,6 +302,11 @@ impl Mission {
 
                 let response: Value = serde_json::from_str(&reply).map_err(|e| e.to_string())?;
                 let opponents = response["result"].as_array().ok_or("invalid fleet reply")?;
+                for (distance, o) in self.distances.iter_mut().zip(opponents) {
+                    if let Some(d) = o["route"]["distance"].as_f64() {
+                        *distance = d;
+                    }
+                }
                 for o in opponents {
                     if o["route"]["lap"]
                         .as_f64()
@@ -768,10 +775,10 @@ impl RacePack {
                     .into_iter()
                     .find(|g| g.speed_type() == id)
             });
-        let actors = rows(row, "AiKart")
+        let actors: Vec<_> = rows(row, "AiKart")
             .map(|r| {
                 let field = |key: &str| attr(r, key).and_then(|s| s.parse::<u32>().ok());
-                json!({"equipment":{
+                json!({"name":attr(r,"characterName"),"equipment":{
                     "kart":field("kartId"),
                     "character":field("characterId"),
                     "kartPaint":field("colorId"),
@@ -814,6 +821,7 @@ impl RacePack {
             initial_limit: limit_ms,
             knockout,
             rivals,
+            distances: vec![0.; actors.len()],
             actors,
             last_tick: None,
             speed,

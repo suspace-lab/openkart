@@ -8,6 +8,7 @@ use support::TempDir;
 
 enum Scenario {
     Solo,
+    Cemetery,
     FlyingPet,
     FlyingPetRestore,
     UfoBonus,
@@ -48,6 +49,7 @@ fn capture(
                 .env("OPENKART_SHOW_FLYING_PET", "1");
             "Castle_Episode1:5:0"
         }
+        Scenario::Cemetery => "chapter2:19",
         Scenario::UfoBonus => {
             command.args(["--character", "taki"]);
             "Castle_Episode1:5:0"
@@ -139,9 +141,8 @@ fn rendered(log: &str, name: &str) -> Vec<Value> {
     result
 }
 
-fn lift(log: &str, racer: usize, from: u32, to: u32) -> f64 {
-    let heights = log
-        .lines()
+fn heights(log: &str, racer: usize, from: u32, to: u32) -> Vec<f64> {
+    log.lines()
         .filter_map(|line| {
             let (tick, values) = line
                 .strip_prefix("capture item heights tick=")?
@@ -151,8 +152,44 @@ fn lift(log: &str, racer: usize, from: u32, to: u32) -> f64 {
                 .contains(&tick)
                 .then(|| serde_json::from_str::<Vec<f64>>(values).unwrap()[racer])
         })
-        .collect::<Vec<_>>();
+        .collect()
+}
+
+fn assert_water_release(log: &str, last: u32) {
+    let y = heights(log, 0, last, last + 3);
+    assert_eq!(y.len(), 4);
+    assert!(y.windows(2).all(|w| (w[0] - w[1]).abs() < 0.1), "{y:?}");
+    assert!(y[3] < y[1], "gravity must resume: {y:?}");
+}
+
+fn lift(log: &str, racer: usize, from: u32, to: u32) -> f64 {
+    let heights = heights(log, racer, from, to);
     heights.iter().copied().fold(f64::NEG_INFINITY, f64::max) - heights[0]
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA and desktop GPU"]
+fn cemetery_incoming_fly_tracks_the_rider_and_releases_above_ground() {
+    let log = capture(
+        "438:0:Booster,626:3:WaterFly",
+        821,
+        "438:439",
+        "437",
+        "744:752,810:820",
+        ["", ""],
+        Scenario::Cemetery,
+    );
+    assert!(log.contains("tick=751 owner=3 target=0 item=WaterFly outcome=Hit"));
+    assert!(!log.contains("item=Angel outcome=Cast"));
+    let first = rendered(submission(&log, 744), "waterFly");
+    let second = rendered(submission(&log, 747), "waterFly");
+    assert_ne!(first[0]["position"], second[0]["position"]);
+    assert!(!submission(&log, 747).contains("waterFly:1"));
+    assert_eq!(presentation(&log, 747)["insets"]["waterFly"], true);
+    assert_eq!(presentation(&log, 813)["insets"]["waterFly"], false);
+    rendered(submission(&log, 751), "waterFly-hit");
+    assert!(lift(&log, 0, 751, 813) > 2.);
+    assert_water_release(&log, 813);
 }
 
 #[test]
@@ -460,7 +497,7 @@ fn flying_pet_survives_water_bomb_flight_then_switches_inside_the_bubble() {
         951,
         "448:450,491:493",
         "437",
-        "705:706,718:720,735:736,780:781,850:851,900:901,950:951",
+        "705:706,718:720,735:736,780:781,843:847,850:851,900:901,950:951",
         ["869:950", ""],
         Scenario::FlyingPet,
     );
@@ -468,6 +505,7 @@ fn flying_pet_survives_water_bomb_flight_then_switches_inside_the_bubble() {
     rendered(submission(&log, 705), "waterBomb-set");
     rendered(submission(&log, 735), "waterBomb-hit");
     assert!(lift(&log, 0, 719, 780) > 2.);
+    assert_water_release(&log, 843);
     assert_flying_pet(
         &log,
         &[
