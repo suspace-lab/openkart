@@ -85,3 +85,25 @@ pub(crate) fn grid_digest(
     }
     Ok(hash.finalize().into())
 }
+
+#[test]
+fn independent_grid_digest_includes_the_driver_and_preserves_seat_order() {
+    let starts = [
+        StartBoost::default(),
+        StartBoost {
+            duration_ms: 120.5,
+            forward_accel: 1.2,
+        },
+    ];
+    let parameters = [
+        ItemParameters::new(2., 3000., 3000.).unwrap(),
+        ItemParameters::new(3., 2000., 3300.).unwrap(),
+    ];
+    let balloons = [None, Some((40, 1))];
+    // Independently encoded with little-endian doubles and compact JSON.
+    let actual = grid_digest([7; 32], &starts, &parameters, &balloons).unwrap();
+    assert_eq!(
+        actual.map(|b| format!("{b:02x}")).concat(),
+        "894042e5f450113ef7f88f0d4b6c318c658299131fe2975227e6dbcfcf2ea063"
+    );
+}

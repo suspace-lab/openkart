@@ -251,3 +251,36 @@ fn special_impact_profiles_do_not_inherit_their_base_models_abilities() {
         }
     ));
 }
+
+#[test]
+fn phase_install_falls_back_to_hit_and_preserves_the_scene_on_error() -> Result<(), String> {
+    let mut reactions = Reactions::default();
+    let track = |path: &str, node| Track {
+        path: path.into(),
+        bytes: Arc::from(path.as_bytes()),
+        node,
+        scene: None,
+    };
+    reactions.tracks.insert("hit", track("main", 4));
+    reactions.tracks.insert("small", track("reduced", 5));
+    let fingerprint = reactions.fingerprint();
+    reactions.install_phase("escape", |path, bytes| {
+        assert_eq!((path, bytes), ("main", &b"main"[..]));
+        Ok(11)
+    })?;
+    reactions.install_phase("small", |path, _| {
+        assert_eq!(path, "reduced");
+        Ok(12)
+    })?;
+    assert!(reactions
+        .install_phase("small", |_, _| Err("unavailable".into()))
+        .is_err());
+    for (phase, expected) in [("escape", (11, 4)), ("small", (12, 5))] {
+        let ItemReaction::Hit { motion, .. } = reactions.command("rocket", phase, 10, 20) else {
+            panic!("missing {phase} hit")
+        };
+        assert_eq!(motion, Some(expected));
+    }
+    assert_eq!(reactions.fingerprint(), fingerprint);
+    Ok(())
+}
