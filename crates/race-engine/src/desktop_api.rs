@@ -372,6 +372,13 @@ impl HeadlessRaceHost {
         Self { world, solo: None }
     }
 
+    /// Seed just the first road seal with this grid's immutable geometry.
+    pub fn for_grid(road: &SharedRoad) -> Self {
+        let mut host = Self::new();
+        host.world.insert_resource(road.clone());
+        host
+    }
+
     pub fn simulation_begin(&mut self) -> Result<u32, RuntimeError> {
         simulation::begin(&mut self.world)
     }
@@ -737,4 +744,4 @@ mod tests {
 mod rollout;
 pub use rollout::{KartMotion, RiderPose, RolloutCheckpoint, RolloutFrame};
 
-pub use openkart_simulation::app_runtime::SharedCourse;
+pub use openkart_simulation::app_runtime::{SharedCourse, SharedRoad};

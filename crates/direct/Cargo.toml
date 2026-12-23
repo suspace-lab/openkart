@@ -6,7 +6,11 @@ license.workspace = true
 rust-version.workspace = true
 publish = false
 
+[features]
+desktop = ["openkart-race-host/desktop"]
+
 [dependencies]
+openkart-content = { path = "../content" }
 openkart-race-host = { path = "../race-host" }
 serde.workspace = true
 serde_json.workspace = true

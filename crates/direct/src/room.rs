@@ -7,7 +7,7 @@ use super::*;
 use display::Display;
 use openkart_race_host::{
     authority::{Limits, Phase},
-    EquipmentItem, PreparedRace, RaceEquipmentSelection, RaceOptions, Region,
+    EquipmentItem, GridPack, PreparedRace, RaceEquipmentSelection, RaceOptions, Region,
 };
 use prediction::{Correction, Prediction};
 use std::{
@@ -234,41 +234,54 @@ impl Rules {
                 .unwrap_or(character),
         )
     }
-    fn load_driver(
+    pub fn other_drivers(
         &self,
         source: &Source,
         track: &str,
-        display: bool,
-    ) -> Result<PreparedRace, String> {
-        let (kart, character) = self.selectors(source);
-        match source {
-            Source::Legacy(data) => PreparedRace::load_with_equipment(
-                data,
-                track,
-                kart,
-                character,
-                RaceOptions::new(LAPS),
-                REGION,
-                self.equipment(),
-            ),
-            Source::Content { root, .. } => {
-                if self.equipment().is_some() {
-                    return Err("Missing equipment catalog for requested rider item IDs".into());
-                }
-                PreparedRace::load_static_driver(root, track, kart, character, display)
-            }
-        }
-    }
-    pub fn other_drivers<'a>(
-        &'a self,
-        source: &'a Source,
-        track: &'a str,
         focus: usize,
         display: bool,
-    ) -> impl Iterator<Item = Result<PreparedRace, String>> + 'a {
-        (0..self.riders.as_ref().map_or(0, Vec::len))
-            .filter(move |i| *i != focus)
-            .map(move |i| self.at(i).load_driver(source, track, display))
+    ) -> impl Iterator<Item = Result<PreparedRace, String>> {
+        self.drivers(source, track, Some(focus), display)
+    }
+
+    // Both the desktop and the independent admission pass consume the same
+    // bounded reader. Never carry a reader or an admitted grid across passes.
+    fn drivers(&self, source: &Source, track: &str, omit: Option<usize>, display: bool) -> Drivers {
+        // A homogeneous room has one selection regardless of the focus
+        // slot. It only needs the authority's primary, never a display peer.
+        let seats = self
+            .riders
+            .as_ref()
+            .map_or(usize::from(omit.is_none()), Vec::len);
+        let slots = (0..seats).filter(move |i| Some(*i) != omit);
+        let remaining = slots.clone().count();
+        let (send, recv) = std::sync::mpsc::sync_channel(0);
+        let mut reader = Drivers {
+            recv: Some(recv),
+            worker: None,
+            remaining,
+            error: None,
+        };
+        if remaining == 0 {
+            return reader;
+        }
+        let (rules, source, track) = (self.clone(), source.clone(), track.to_owned());
+        match std::thread::Builder::new()
+            .name("grid-reader".into())
+            .spawn(move || {
+                let mut grid = GridReader::new(&source, &track, remaining);
+                for slot in slots {
+                    let peer = grid.load(&rules.at(slot), &source, &track, display);
+                    let stop = peer.is_err();
+                    if send.send(peer).is_err() || stop {
+                        break;
+                    }
+                }
+            }) {
+            Ok(worker) => reader.worker = Some(worker),
+            Err(e) => reader.error = Some(e.to_string()),
+        }
+        reader
     }
 
     pub fn kart(&self) -> &str {
@@ -362,6 +375,105 @@ fn arguments() -> Outcome<(Rules, Vec<String>)> {
     };
     Ok((rules, args))
 }
+// Local adapters live for exactly one ordered read. No mutable simulation
+// or network identity is shared between selections.
+enum GridReader<'a> {
+    Single(&'a Path),
+    Pack(Box<GridPack>),
+    Content(Result<openkart_content::Collection, String>),
+}
+
+impl<'a> GridReader<'a> {
+    fn new(source: &'a Source, track: &str, seats: usize) -> Self {
+        match source {
+            Source::Legacy(data) if seats == 1 => Self::Single(data),
+            Source::Legacy(data) => Self::Pack(Box::new(GridPack::new(
+                data,
+                REGION,
+                track,
+                RaceOptions::new(LAPS),
+            ))),
+            Source::Content { root, .. } => {
+                Self::Content(openkart_content::Collection::open(root).map_err(|e| e.to_string()))
+            }
+        }
+    }
+
+    fn load(
+        &mut self,
+        rider: &Rules,
+        source: &Source,
+        track: &str,
+        display: bool,
+    ) -> Result<PreparedRace, String> {
+        let (kart, character) = rider.selectors(source);
+        match self {
+            Self::Single(data) => PreparedRace::load_with_equipment(
+                data,
+                track,
+                kart,
+                character,
+                RaceOptions::new(LAPS),
+                REGION,
+                rider.equipment(),
+            ),
+            Self::Pack(grid) => grid.driver(kart, character, rider.equipment()),
+            Self::Content(collection) => {
+                if rider.equipment().is_some() {
+                    return Err("Missing equipment catalog for requested rider item IDs".into());
+                }
+                PreparedRace::static_driver(
+                    collection.as_ref().map_err(Clone::clone)?,
+                    track,
+                    kart,
+                    character,
+                    display,
+                )
+            }
+        }
+    }
+}
+
+struct Drivers {
+    recv: Option<std::sync::mpsc::Receiver<Result<PreparedRace, String>>>,
+    worker: Option<std::thread::JoinHandle<()>>,
+    remaining: usize,
+    error: Option<String>,
+}
+
+impl Iterator for Drivers {
+    type Item = Result<PreparedRace, String>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.remaining == 0 {
+            return None;
+        }
+        self.remaining -= 1;
+        let result = if let Some(error) = self.error.take() {
+            Err(error)
+        } else {
+            self.recv
+                .as_ref()?
+                .recv()
+                .unwrap_or_else(|_| Err("Grid reader stopped before all seats loaded".into()))
+        };
+        if result.is_err() {
+            self.remaining = 0;
+        }
+        Some(result)
+    }
+}
+
+impl Drop for Drivers {
+    fn drop(&mut self) {
+        // A rejected seat must release a producer blocked on its next send.
+        self.recv.take();
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
 fn prepare(
     rules: &Rules,
     source: Source,
@@ -370,31 +482,9 @@ fn prepare(
     race: RaceId,
 ) -> Outcome<(PreparedRace, Authority)> {
     rules.validate_grid(count)?;
-    let load = |slot| rules.at(slot).load_driver(&source, track, false);
-    let mut p = load(0)?;
-    let seats = rules.riders.as_ref().map_or(0, Vec::len);
-    let a = if seats <= 1 {
-        configure_grid(&mut p, count, race, rules, std::iter::empty())?
-    } else {
-        // Overlap the next cold read with the current seat's bootstrap.
-        // A rendezvous bounds read-ahead to one selection. Keep admission,
-        // digest checks and error order on the same ordered grid iterator.
-        std::thread::scope(|scope| -> Outcome<_> {
-            let (tx, rx) = std::sync::mpsc::sync_channel(0);
-            std::thread::Builder::new()
-                .name("grid-reader".into())
-                .spawn_scoped(scope, move || {
-                    for slot in 1..seats {
-                        let peer = load(slot);
-                        let stop = peer.is_err();
-                        if tx.send(peer).is_err() || stop {
-                            break;
-                        }
-                    }
-                })?;
-            configure_grid(&mut p, count, race, rules, rx.into_iter())
-        })?
-    };
+    let mut drivers = rules.drivers(&source, track, None, false);
+    let mut p = drivers.next().ok_or("Missing primary driver")??;
+    let a = configure_grid(&mut p, count, race, rules, drivers)?;
     Ok((p, a))
 }
 #[cfg(test)]

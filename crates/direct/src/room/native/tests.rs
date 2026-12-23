@@ -16,6 +16,12 @@ fn shared_rider_defaults_and_recording_round_trip() -> Outcome<()> {
     for spec in ["{}", r#"{"rider":{}}"#, r#"{"rider":{"balloonId":1}}"#] {
         let rules: Rules = serde_json::from_str(spec)?;
         assert_eq!((rules.kart(), rules.character()), (KART, CHARACTER));
+        for focus in [0, 1, 7] {
+            assert!(rules
+                .other_drivers(&Source::legacy("unused"), "course", focus, true)
+                .next()
+                .is_none());
+        }
     }
     let rules: Rules = serde_json::from_str(
         r#"{"rider":{"kart":"waveX","character":"brodi","headBandId":55,"balloonId":1}}"#,
@@ -535,9 +541,8 @@ fn grid_reader_returns_the_first_failed_selection_in_seat_order() -> Outcome<()>
     let (_scratch, source) = ring_fixture()?;
     let rules: Rules =
         serde_json::from_str(r#"{"riders":[{},{"kart":"missing"},{"character":"missing"}]}"#)?;
-    let expected = rules
-        .at(1)
-        .load_driver(&source, "ring", false)
+    let expected = GridReader::new(&source, "ring", 1)
+        .load(&rules.at(1), &source, "ring", false)
         .err()
         .unwrap();
     let err = prepare(&rules, source, "ring", 3, RaceId(42))
@@ -678,6 +683,97 @@ fn content_prediction_and_native_rejoin() -> Outcome<()> {
     check_room_on("ring", Some(rules), false, source)
 }
 
+// Include discovery and desktop media admission in the live reconnect budget.
+// Retain the real binding but leave GPU presentation to desktop integration.
+#[cfg(feature = "desktop")]
+fn bind_desktop(client: &mut NativeClient) -> Outcome<()> {
+    use openkart_race_host::{
+        authority::GridBinding,
+        session::{
+            feed::{FieldUpdate, RaceFeed},
+            Action,
+        },
+        Race, RacePack, Records,
+    };
+    struct Capture(Arc<OnceLock<GridBinding>>, Arc<Rules>);
+    impl RaceFeed for Capture {
+        fn bind_grid(&mut self, grid: &GridBinding) -> Result<(), String> {
+            self.0
+                .set(grid.clone())
+                .map_err(|_| "Duplicate binding".into())
+        }
+        fn item_teams(&self) -> bool {
+            self.1.teams.is_some()
+        }
+        fn item_boxes(&self) -> Option<&[[f64; 3]]> {
+            self.1.items.as_ref().map(|i| i.boxes.as_slice())
+        }
+        fn manifest(&self) -> Option<&Manifest> {
+            None
+        }
+        fn start(&mut self) -> Result<(), String> {
+            unreachable!()
+        }
+        fn drive(&mut self, _: Action) -> Result<(), String> {
+            unreachable!()
+        }
+        fn reset(&mut self) -> Result<(), String> {
+            unreachable!()
+        }
+        fn poll(&mut self) -> Result<Option<FieldUpdate>, String> {
+            unreachable!()
+        }
+    }
+    let now = Instant::now();
+    let connection = client.connection.as_ref().unwrap();
+    let slot = usize::from(client.seat() - 1);
+    let source = &connection.source;
+    let track = &connection.track;
+    let rules = &connection.rules;
+    let focus = rules.display_rider(&connection.file)?;
+    let (kart, character) = focus.selectors(source);
+    let mut race = match source {
+        Source::Legacy(data) => {
+            let (pack, _) = RacePack::discover_for_race(
+                data,
+                REGION,
+                Some([track, kart, character]),
+                &mut |_| {},
+            )?;
+            Race::load_from_pack(
+                pack.with_records(Records::Disabled),
+                track,
+                kart,
+                character,
+                RaceOptions::new(LAPS),
+                Some(focus.equipment().unwrap_or_default()),
+                None,
+                &mut |_| {},
+            )?
+        }
+        Source::Content { root, .. } => {
+            let collection = openkart_content::Collection::open(root).map_err(|e| e.to_string())?;
+            Race::prepare_content(&collection, Some(track), Some(kart), Some(character), None)?
+                .with_content_scene(&collection)?
+        }
+    };
+    let loaded = now.elapsed();
+    let grid = Arc::new(OnceLock::new());
+    race.follow_field_with_peers(
+        client.count().into(),
+        Some(slot),
+        Capture(grid.clone(), rules.clone()),
+        rules.other_drivers(source, track, slot, true),
+    )?;
+    client.bind_grid(grid.get().ok_or("Desktop grid not bound")?)?;
+    eprintln!(
+        "seat={} focus={loaded:?} desktop={:?}",
+        client.seat(),
+        now.elapsed()
+    );
+    Ok(())
+}
+
 fn check_room_on(
     track: &'static str,
     rules: Option<Rules>,
@@ -707,7 +803,9 @@ fn check_room_on(
     if let Some(config) = &rules {
         std::fs::write(&path, serde_json::to_vec(config)?)?;
     }
-    let launch = |name: &str, gate| -> Outcome<NativeClient> {
+    let launch = |name: &str,
+                  gate: Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>|
+     -> Outcome<NativeClient> {
         let file = root.join(format!("{name}.json"));
         let inv: Invite = serde_json::from_slice(&std::fs::read(&file)?)?;
         if let Some(config) = rules.as_ref().filter(|r| r.riders.is_some()) {
@@ -755,6 +853,12 @@ fn check_room_on(
                 .map(|i| i.boxes.as_slice())
         );
         assert!(client.manifest().is_none());
+        #[cfg(feature = "desktop")]
+        if count == 8 && gate.is_some() {
+            assert!(client.reconnecting());
+            prepare_reconnect(&addr, &file, &pin)?;
+            bind_desktop(&mut client)?;
+        }
         client.connection.as_mut().unwrap().connect_gate = gate;
         client.start()?;
         assert_eq!(
@@ -818,7 +922,11 @@ fn check_room_on(
             notified.recv_timeout(Duration::from_secs(5))?;
             Ok((client, resume, saved, file))
         };
-        let mut drivers = [restart("7")?, restart("8")?];
+        let mut drivers = std::thread::scope(|scope| -> Outcome<_> {
+            let seven = scope.spawn(|| restart("7"));
+            let eight = restart("8")?;
+            Ok([seven.join().unwrap()?, eight])
+        })?;
         let drain = u32::try_from(POLICY.ahead)? + 12;
         let gap = wait(&mut spectator, disconnected + LIMITS.grace_steps + drain)?;
         assert!(gap.receipt.is_none());

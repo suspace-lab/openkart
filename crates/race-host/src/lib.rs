@@ -199,6 +199,69 @@ impl RacePack {
     }
 }
 
+/// One ordered grid read of a fixed course. A new reader is required for
+/// each admission pass, so edits after desktop binding are still detected.
+pub struct GridPack {
+    directory: PathBuf,
+    region: Region,
+    track: String,
+    options: RaceOptions,
+    client: Option<assets::Client<'static>>,
+    course: Option<VisualAsset>,
+    tables: host::bootstrap::TrainingPreparation,
+}
+
+impl GridPack {
+    pub fn new(directory: &Path, region: Region, track: &str, options: RaceOptions) -> Self {
+        Self {
+            directory: directory.into(),
+            region,
+            track: track.into(),
+            options,
+            client: None,
+            course: None,
+            tables: Default::default(),
+        }
+    }
+
+    pub fn driver(
+        &mut self,
+        kart: &str,
+        character: &str,
+        equipment: Option<RaceEquipmentSelection>,
+    ) -> Result<PreparedRace, String> {
+        if self.options.ghost != GhostMode::Off {
+            return Err("training requires ghost mode off".into());
+        }
+        let pack = RacePack {
+            records: Records::Disabled,
+            directory: Some(self.directory.clone()),
+            region: self.region,
+            prepared: self.client.take(),
+        };
+        let mut race = Race::load_selection(
+            pack,
+            &self.track,
+            kart,
+            character,
+            self.options.clone(),
+            equipment,
+            None,
+            &mut |_| {},
+            true,
+            Some(&mut self.course),
+        )?;
+        let legacy = race.legacy_mut()?;
+        legacy.preparation = Some(Box::new(self.tables.next_driver()));
+        self.client = legacy
+            .pack
+            .prepared
+            .as_ref()
+            .map(assets::Client::grid_reader);
+        Ok(PreparedRace(race, Default::default()))
+    }
+}
+
 /// Training-only selection. Reuse the parsed assets and archive index during
 /// batch construction. Every session owns its world and outlives this loader.
 pub struct PreparedRace(Race, openkart_race_engine::SharedCourse);
@@ -252,6 +315,7 @@ impl PreparedRace {
             None,
             &mut |_| {},
             true,
+            None,
         )
         .map(|race| Self(race, Default::default()))
     }
@@ -273,7 +337,8 @@ impl PreparedRace {
         slot: u8,
         extra: &mut [(u8, [f64; 3])],
     ) -> Result<HeadlessSession, String> {
-        self.0.headless_grid(slot, extra, true)
+        self.0
+            .headless_grid(slot, extra, true, HeadlessRaceHost::new())
     }
 
     pub fn into_headless_session(mut self) -> Result<HeadlessSession, String> {
@@ -429,6 +494,7 @@ impl DesktopOptions {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct VisualAsset {
     pub(crate) graph: std::sync::Arc<AssetGraph>,
     pub(crate) path: String,
@@ -769,6 +835,7 @@ impl Race {
             p872_stock_path,
             progress,
             false,
+            None,
         )
     }
 
@@ -782,6 +849,7 @@ impl Race {
         p872_stock_path: Option<&Path>,
         progress: &mut dyn FnMut(&str),
         training: bool,
+        grid_track: Option<&mut Option<VisualAsset>>,
     ) -> Result<Self, String> {
         ensure_supported_runtime_mode(options.mode)?;
         options.era = options.speed.driving_era(options.era);
@@ -811,7 +879,7 @@ impl Race {
         progress(crate::loading_text::get("opening_race_pack"));
         let reuse = training || pack.prepared.is_some();
         let mut client = pack.take_client()?;
-        if training && equipment.is_none() {
+        if training && grid_track.is_none() && equipment.is_none() {
             client.select_training_kart(kart_id);
         }
         if kart_id != kart && !client.is_p2626() {
@@ -1000,15 +1068,30 @@ impl Race {
                 .unwrap_or_default(),
             ..Default::default()
         };
-        progress(&crate::loading_text::get("reading_track").replace("{track_id}", track_id));
-        let track_read = client.read_track(track)?;
-        progress(&crate::loading_text::get("parsing_track").replace("{track_id}", track_id));
-        #[cfg(feature = "perf-timing")]
-        let _timing = crate::perf_timing::Span::start("parse_track");
-        let track_asset =
-            parse_track(&track_read.bytes).map_err(|err| format!("{}: {err}", track_read.path))?;
-        #[cfg(feature = "perf-timing")]
-        drop(_timing);
+        let mut read_track = || -> Result<VisualAsset, String> {
+            progress(&crate::loading_text::get("reading_track").replace("{track_id}", track_id));
+            let track_read = client.read_track(track)?;
+            progress(&crate::loading_text::get("parsing_track").replace("{track_id}", track_id));
+            #[cfg(feature = "perf-timing")]
+            let _timing = crate::perf_timing::Span::start("parse_track");
+            let track_asset = parse_track(&track_read.bytes)
+                .map_err(|err| format!("{}: {err}", track_read.path))?;
+            #[cfg(feature = "perf-timing")]
+            drop(_timing);
+            Ok(VisualAsset::new(
+                track_asset,
+                track_read.path,
+                &track_read.bytes,
+                track_read.absence_authoritative,
+            ))
+        };
+        let track_asset = match grid_track {
+            Some(cache) => match cache {
+                Some(track) => track.clone(),
+                None => cache.insert(read_track()?).clone(),
+            },
+            None => read_track()?,
+        };
         progress(&crate::loading_text::get("reading_character").replace("{character}", character));
         let (mut character_path, mut character_bytes) = client.read_character(character)?;
         let character_root = character_path
@@ -1056,12 +1139,7 @@ impl Race {
 
                 preparation: training.then(Default::default),
                 visuals: Some(VisualAssets {
-                    track: VisualAsset::new(
-                        track_asset,
-                        track_read.path,
-                        &track_read.bytes,
-                        track_read.absence_authoritative,
-                    ),
+                    track: track_asset,
                     kart: VisualAsset::new(kart_asset, kart_path, &kart_bytes, false),
                     character: VisualAsset::new(
                         character_asset,
@@ -1388,7 +1466,7 @@ impl Race {
         &mut self,
         start_slot: u8,
     ) -> Result<NativeSession<HeadlessRaceHost>, String> {
-        self.headless_grid(start_slot, &mut [], false)
+        self.headless_grid(start_slot, &mut [], false, HeadlessRaceHost::new())
     }
 
     fn headless_grid(
@@ -1396,10 +1474,11 @@ impl Race {
         slot: u8,
         extra: &mut [(u8, [f64; 3])],
         reuse: bool,
+        host: HeadlessRaceHost,
     ) -> Result<HeadlessSession, String> {
         let race = self;
         if let Some(c) = race.content() {
-            return c.start_on(HeadlessRaceHost::new(), race, slot, extra);
+            return c.start_on(host, race, slot, extra);
         }
         let legacy = race.legacy_mut()?;
         if legacy.visuals.is_none() {
@@ -1408,7 +1487,7 @@ impl Race {
         let mut client = legacy.pack.take_client()?;
         // Reborrow after taking the client, keeping the prepared assets pinned.
         let visuals = race.legacy()?.visuals.as_ref().expect("checked above");
-        let session = race.bootstrap_headless(slot, visuals, &mut client, extra);
+        let session = race.bootstrap_headless(slot, visuals, &mut client, extra, host);
         if client.story_sweep {
             client.finish_discovery();
         }
@@ -1424,8 +1503,8 @@ impl Race {
         visuals: &VisualAssets,
         client: &mut assets::Client<'_>,
         extra: &mut [(u8, [f64; 3])],
+        mut host: HeadlessRaceHost,
     ) -> Result<HeadlessSession, String> {
-        let mut host = HeadlessRaceHost::new();
         let boot = self.bootstrap(&mut host, client, visuals, start_slot, true, None, extra)?;
         client.release_item_tables();
         let mut session = NativeSession::new(
@@ -2147,6 +2226,7 @@ mod tests {
                 local.legacy().unwrap().visuals.as_ref().unwrap(),
                 &mut client,
                 &mut extra,
+                HeadlessRaceHost::new(),
             )?;
             local.attach_desktop_drivers(
                 &mut field.engine,

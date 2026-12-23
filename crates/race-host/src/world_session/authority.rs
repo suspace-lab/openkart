@@ -243,9 +243,16 @@ impl crate::Race {
     /// Resolve the same numeric inputs used for room admission before the
     /// renderer consumes any models. The digests exclude the starting pose.
     pub fn gameplay_digests(&mut self) -> Result<([[u8; 32]; 3], bool), String> {
+        self.grid_digests(&Default::default())
+    }
+
+    pub(crate) fn grid_digests(
+        &mut self,
+        road: &openkart_race_engine::SharedRoad,
+    ) -> Result<([[u8; 32]; 3], bool), String> {
         if self.digests().is_err() {
             self.request_digests();
-            self.headless_grid(0, &mut [], true)?;
+            self.headless_grid(0, &mut [], true, crate::HeadlessRaceHost::for_grid(road))?;
         }
         self.digests()
     }

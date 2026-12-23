@@ -90,6 +90,31 @@ fn snapshot(world: &mut Scene, s: &mut NativeSession<Gpu>, name: &str) {
 }
 
 #[test]
+fn occluded_capture_wakes_to_fail_but_a_live_race_can_wait() -> Result<(), String> {
+    let (_tmp, path) = fixture();
+    let mut app = Desktop::new(
+        None,
+        DesktopOptions::new(640, 360),
+        Some(path.join("capture.png")),
+        None,
+    )?;
+    let start = Instant::now();
+    app.occluded = true;
+    assert_eq!(app.capture_wait(start)?, None);
+    app.race = Some(prepare(&path));
+    let deadline = app.capture_wait(start)?.unwrap();
+    assert!(deadline > start);
+    assert_eq!(
+        app.capture_wait(deadline - Duration::from_millis(1))?,
+        Some(deadline)
+    );
+    assert!(app.capture_wait(deadline).unwrap_err().contains("occluded"));
+    app.screenshot = None;
+    assert_eq!(app.capture_wait(deadline)?, None);
+    Ok(())
+}
+
+#[test]
 fn content_same_snapshot_required() {
     let (_tmp, path) = fixture();
     let a = Collection::open(&path).unwrap();

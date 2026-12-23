@@ -246,6 +246,7 @@ struct Desktop {
     audio: Option<Sound>,
     audio_reset_pending: bool,
     screenshot: Option<PathBuf>,
+    capture_deadline: Option<Instant>,
     pacing: FramePacing,
     display: NormalRaceDisplay,
     loading_status_text: Option<String>,
@@ -420,6 +421,7 @@ impl Desktop {
             audio: None,
             audio_reset_pending: false,
             screenshot,
+            capture_deadline: None,
             pacing: FramePacing::new(Instant::now()),
             display,
             loading_status_text: None,
@@ -816,6 +818,7 @@ impl Desktop {
         match result {
             Ok(()) => {
                 self.failure = None;
+                self.capture_deadline = None;
                 self.send_display(RaceDisplayEvent::ResourcesReady { attempt });
                 if let Some(window) = &self.window {
                     window.request_redraw();
@@ -976,6 +979,14 @@ impl Desktop {
         g: BevyRenderer,
         client: Option<Client<'static>>,
     ) -> Result<(), String> {
+        // The room clock is already running for a returning driver. The
+        // normal worker independently validates the frozen grid before hello
+        // and publishes its latest snapshot even during slow GPU uploads.
+        if self.screenshot.is_none() {
+            if let Some(feed) = self.race.as_mut().and_then(|race| race.feed.as_mut()) {
+                feed.resume_during_mount()?;
+            }
+        }
         let mut mounted = match client {
             Some(c) => self.stage_animated(g, c)?,
             None => self.stage_rigid(g)?,
@@ -1496,6 +1507,26 @@ impl Desktop {
 
     fn viewport_metrics(&self) -> ViewportMetrics {
         ViewportMetrics::from_physical(self.physical_size, self.scale_factor)
+    }
+
+    // A one-shot capture cannot rely on an unocclusion/redraw event. Start
+    // the watchdog only when the loader has delivered the selected race.
+    fn capture_wait(&mut self, now: Instant) -> Result<Option<Instant>, String> {
+        if self.screenshot.is_none() || self.race.is_none() {
+            return Ok(None);
+        }
+        let deadline = *self
+            .capture_deadline
+            .get_or_insert_with(|| now + Duration::from_secs(15));
+        if now >= deadline {
+            let reason = if self.occluded || self.physical_size.contains(&0) {
+                "window is occluded or minimized"
+            } else {
+                "no frame became available"
+            };
+            return Err(format!("Screenshot timed out: {reason}"));
+        }
+        Ok(Some(deadline))
     }
 
     fn update_surface_availability(&mut self) {
@@ -2368,8 +2399,11 @@ impl ApplicationHandler for Desktop {
                 Ok(None) => {}
             }
         }
-        // No candidate exists to retry after the asset loader has failed.
-        if self.screenshot.is_some() || (self.race.is_none() && self.loading_events.is_none()) {
+        // Do not leave a live room driving idle on a failed mount prompt.
+        if self.screenshot.is_some()
+            || self.race.as_ref().is_some_and(|r| r.feed.is_some())
+            || (self.race.is_none() && self.loading_events.is_none())
+        {
             if let Some(error) = self.failure.take() {
                 self.stop(event_loop, Err(error));
                 return;
@@ -2382,7 +2416,18 @@ impl ApplicationHandler for Desktop {
             ));
             return;
         }
+        let capture = match self.capture_wait(Instant::now()) {
+            Ok(deadline) => deadline,
+            Err(error) => {
+                self.stop(event_loop, Err(error));
+                return;
+            }
+        };
         if self.display.plan().prompt.is_some() {
+            if capture.is_some() {
+                self.stop(event_loop, Err("Cannot capture the race frame".into()));
+                return;
+            }
             event_loop.set_control_flow(if self.remote.is_some() {
                 ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(20))
             } else {
@@ -2427,6 +2472,8 @@ impl ApplicationHandler for Desktop {
         } else {
             event_loop.set_control_flow(if self.remote.is_some() {
                 ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(20))
+            } else if let Some(deadline) = capture {
+                ControlFlow::WaitUntil(deadline)
             } else {
                 ControlFlow::Wait
             });

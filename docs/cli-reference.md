@@ -579,7 +579,10 @@ Behaviour notes:
   restart, or leave to exit. Escape is ignored during countdown. At the results
   screen, wait for the finish animation and result music to complete. Press
   `C` to copy a shared launch command, `Enter` or `Space` to race again with the same setup, or `Escape` to exit.
-  `--screenshot` exits after the captured frame.
+  `--screenshot` exits after the captured frame. If the window stays hidden
+  or stops redrawing, the desktop fails the capture after 15 seconds of waiting.
+  This limit applies to the wait for a frame after loading, including a new
+  wait after mounting the scene. It does not interrupt loading or GPU calls.
 - Desktop runs load the track's authored BGM and race cues from the local pack
   and play them through the system default output device according to the
   `audio.*` settings; `--headless` and `--screenshot` never open an audio

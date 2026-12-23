@@ -175,7 +175,15 @@ impl HudUiDocument {
         Ok(sources)
     }
 
+    /// Compatibility entry point for hosts that only supply bitmaps.
     pub fn bind_pause_text_bitmap_fonts(
+        &mut self,
+        fonts: &openkart_native_ui::raster::FontBank,
+    ) -> Result<(), String> {
+        self.bind_pause_text_fonts(fonts)
+    }
+
+    pub fn bind_pause_text_fonts(
         &mut self,
         fonts: &openkart_native_ui::raster::FontBank,
     ) -> Result<(), String> {
@@ -193,7 +201,7 @@ impl HudUiDocument {
                 }
             }
         }
-        if missing.is_empty() { Ok(()) } else { Err(format!("Missing authored pause bitmap fonts {missing:?}")) }
+        if missing.is_empty() { Ok(()) } else { Err(format!("Missing pause fonts or glyphs {missing:?}")) }
     }
 }
 

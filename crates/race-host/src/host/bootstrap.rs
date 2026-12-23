@@ -1617,12 +1617,22 @@ pub(crate) struct TrainingPreparation {
     // Opt in only for authority admission. Reuse immutable resolved tables
     // across rematches, independent of renderer, sound and texture choices.
     pub(crate) authority: Option<std::sync::OnceLock<([[u8; 32]; 3], bool)>>,
-    summary: std::sync::OnceLock<Value>,
-    features: std::sync::OnceLock<Value>,
+    summary: std::sync::Arc<std::sync::OnceLock<Value>>,
+    features: std::sync::Arc<std::sync::OnceLock<Value>>,
     kart: std::sync::OnceLock<KartConfiguration>,
 }
 
 impl TrainingPreparation {
+    // Only the fixed track graph, mode and root feed these two tables.
+    // Driver configuration, starting pose and all digests stay seat-local.
+    pub(crate) fn next_driver(&self) -> Self {
+        Self {
+            summary: self.summary.clone(),
+            features: self.features.clone(),
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn course_lines(&self) -> Option<Vec<Vec<[f64; 3]>>> {
         Some(
             self.summary.get()?["route"]["sections"]
@@ -1642,7 +1652,9 @@ impl TrainingPreparation {
 
     #[cfg(test)]
     pub(crate) fn map_fixture(&mut self) -> &mut Vec<Value> {
-        self.features.get_mut().unwrap()["mapItemDescriptors"]
+        std::sync::Arc::make_mut(&mut self.features)
+            .get_mut()
+            .unwrap()["mapItemDescriptors"]
             .as_array_mut()
             .unwrap()
     }

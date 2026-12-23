@@ -99,6 +99,9 @@ impl RaceFeed for Connection {
     fn item_boxes(&self) -> Option<&[[f64; 3]]> {
         self.0.item_boxes()
     }
+    fn reconnecting(&self) -> bool {
+        self.0.reconnecting()
+    }
     fn start(&mut self) -> Result<(), String> {
         self.0.start()
     }

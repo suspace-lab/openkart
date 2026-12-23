@@ -482,7 +482,18 @@ fn consume(
             },
         ),
     }
-    .map_err(|_| Failure::new(6, "execution_failed", "Race execution failed", None))?;
+    .map_err(|_| {
+        if target.is_some() {
+            Failure::new(
+                6,
+                "capture_failed",
+                "Unable to capture the race frame",
+                Some("--screenshot"),
+            )
+        } else {
+            Failure::new(6, "execution_failed", "Race execution failed", None)
+        }
+    })?;
     if target.as_ref().is_some_and(|p| !p.is_file()) {
         return Err(Failure::new(
             6,

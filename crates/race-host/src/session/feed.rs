@@ -23,6 +23,11 @@ pub trait RaceFeed: Send + Sync {
     fn item_teams(&self) -> bool;
     fn item_boxes(&self) -> Option<&[[f64; 3]]>;
     fn manifest(&self) -> Option<&crate::authority::Manifest>;
+    /// Allow a returning driver to resume the live stream while mounting
+    /// graphics. Fresh rooms and spectators wait for the first live frame.
+    fn reconnecting(&self) -> bool {
+        false
+    }
     fn start(&mut self) -> Result<(), String>;
     fn drive(&mut self, action: Action) -> Result<(), String>;
     fn reset(&mut self) -> Result<(), String>;
@@ -116,12 +121,13 @@ impl Race {
         let mut selections = Vec::new();
         let mut rigid = Vec::new();
         let mut vehicles = Vec::new();
+        let road = openkart_race_engine::SharedRoad::default();
         for peer in peers {
             let mut race = peer?.0;
             if race.ids[0] != self.ids[0] || selections.len() >= count - 1 {
                 return Err("Invalid display peer".into());
             }
-            race.gameplay_digests()?;
+            race.grid_digests(&road)?;
             selections.push(race.frozen_grid()?);
             if let crate::RaceSource::Content(c) = race.source {
                 let data = c.scene.ok_or("Missing peer scene")?;
@@ -168,7 +174,7 @@ impl Race {
         } else {
             slot.unwrap_or(0)
         };
-        self.gameplay_digests()?;
+        self.grid_digests(&road)?;
         selections.insert(focus, self.frozen_grid()?);
         let mut rows = selections.into_iter();
         let mut grid = rows.next().unwrap();
@@ -220,6 +226,13 @@ impl Race {
 }
 
 impl Subscription {
+    pub fn resume_during_mount(&mut self) -> Result<(), String> {
+        if self.slot.is_some() && self.source.reconnecting() {
+            self.start()?;
+        }
+        Ok(())
+    }
+
     pub fn start(&mut self) -> Result<(), String> {
         if !self.started {
             self.source.start()?;

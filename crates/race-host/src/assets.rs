@@ -110,10 +110,21 @@ pub(crate) struct ExactPackFile {
     pub authoritative: bool,
 }
 
+#[derive(Clone)]
 struct Rho5Container {
     name: String,
-    archive: Rho5Archive,
+    archive: Arc<std::sync::Mutex<Rho5Archive>>,
     absence_authoritative: bool,
+}
+
+impl Rho5Container {
+    // Per-grid readers share the immutable index. Only file cursor access
+    // and actual reads need serialization, never a whole seat bootstrap.
+    fn reader(&self) -> Result<std::sync::MutexGuard<'_, Rho5Archive>, String> {
+        self.archive
+            .lock()
+            .map_err(|_| "Archive reader failed".into())
+    }
 }
 
 /// Complete DataPack provenance matching `engine/archive/src/command.rs`:
@@ -165,6 +176,7 @@ impl PackIndex {
 // base/overlay selector. A Client pins the mount order, pack and region.
 // Keep errors from parsing distinct from I/O errors: discovery ignores the
 // former while equipment reports them with the selected path.
+#[derive(Clone)]
 struct ItemTable {
     raw: Result<Arc<Value>, String>,
     equipment: Result<Arc<Value>, String>,
@@ -278,6 +290,33 @@ impl<'a> Client<'a> {
         })
     }
 
+    /// Fork only complete, unfiltered tables from this grid. Individual RHO
+    /// handles, chosen kart, mutations and world state belong to each seat.
+    pub(crate) fn grid_reader(&self) -> Self {
+        assert!(self.training_kart.is_none());
+        Self {
+            directory: self.directory.clone(),
+            layout: self.layout,
+            declared_mounts: self.declared_mounts.clone(),
+            pack_region: self.pack_region.clone(),
+            index: self.index,
+            region_override: self.region_override,
+            archives: HashMap::new(),
+            rho5: self.rho5.clone(),
+            p2626_toon: self.p2626_toon.clone(),
+            item_tables: self.item_tables.clone(),
+            equipment_catalog: self.equipment_catalog.clone(),
+            paints: self.paints.clone(),
+            item_names: self.item_names.clone(),
+            story_sweep: false,
+            training_kart: None,
+            #[cfg(test)]
+            equipment_reads: None,
+            #[cfg(test)]
+            omit_asset_suggestions: self.omit_asset_suggestions,
+        }
+    }
+
     /// Keep the pack identity and mount table while releasing archive indexes
     /// and open files used by the completed loading or drawing batch.
     pub(crate) fn release_archives(&mut self) {
@@ -311,6 +350,11 @@ impl<'a> Client<'a> {
         if self.training_kart.is_none() && !self.story_sweep {
             self.clear_tables();
         }
+    }
+
+    #[cfg(feature = "desktop")]
+    pub(crate) fn directory(&self) -> &Path {
+        self.directory.as_ref()
     }
 
     pub(crate) fn region(&self) -> &str {
@@ -382,7 +426,7 @@ impl<'a> Client<'a> {
         }
         self.ensure_rho5()?;
         for container in self.rho5.iter().flatten() {
-            for entry in container.archive.entries() {
+            for entry in container.reader()?.entries() {
                 // Only kart[_] and etc[_] can identify a supplemental root.
                 if !matches!(entry.as_bytes().first(), Some(b'k' | b'K' | b'e' | b'E')) {
                     continue;
@@ -546,9 +590,9 @@ impl<'a> Client<'a> {
         }
         self.ensure_rho5()?;
         for container in self.rho5.iter_mut().flatten() {
-            if let Some(source_name) = container.archive.source_name(path).map(str::to_owned) {
-                let bytes = container
-                    .archive
+            let mut archive = container.reader()?;
+            if let Some(source_name) = archive.source_name(path).map(str::to_owned) {
+                let bytes = archive
                     .read(path)
                     .map_err(|error| format!("{path}: {error}"))?;
                 insert(ExactPackFile {
@@ -633,7 +677,7 @@ impl<'a> Client<'a> {
             self.ensure_rho5()?;
             if let Some(archives) = &self.rho5 {
                 for container in archives {
-                    for entry in container.archive.entries() {
+                    for entry in container.reader()?.entries() {
                         let normalized = normalized_path(entry);
                         if matches(&normalized) {
                             out.push(normalized.into_owned());
@@ -863,9 +907,9 @@ impl<'a> Client<'a> {
             return Ok(None);
         };
         for container in archives {
-            if container.archive.contains(path) {
-                return container
-                    .archive
+            let mut archive = container.reader()?;
+            if archive.contains(path) {
+                return archive
                     .read(path)
                     .map(|bytes| Some((bytes, container.absence_authoritative)))
                     .map_err(|err| format!("{path}: {err}"));
@@ -930,7 +974,7 @@ impl<'a> Client<'a> {
             let files: Vec<PathBuf> = parts.into_iter().map(|(_, path)| path).collect();
             archives.push(Rho5Container {
                 name: group,
-                archive: Rho5Archive::open(&files, region)?,
+                archive: Arc::new(std::sync::Mutex::new(Rho5Archive::open(&files, region)?)),
                 absence_authoritative,
             });
         }
@@ -965,7 +1009,7 @@ impl<'a> Client<'a> {
         }
         self.ensure_rho5()?;
         for container in self.rho5.iter().flatten() {
-            for entry in container.archive.entries() {
+            for entry in container.reader()?.entries() {
                 let path = normalized_path(entry);
                 if dirs.iter().any(|dir| matches(dir, &path)) {
                     names.push(path.into_owned());
@@ -1051,7 +1095,7 @@ impl<'a> Client<'a> {
         }
         self.ensure_rho5()?;
         for container in self.rho5.iter().flatten() {
-            for entry in container.archive.entries() {
+            for entry in container.reader()?.entries() {
                 let mut parts = path_parts(entry);
                 let Some(root) = parts.next().filter(|root| kind.matches_root(root)) else {
                     continue;

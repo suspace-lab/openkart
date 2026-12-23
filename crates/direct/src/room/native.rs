@@ -179,6 +179,12 @@ impl NativeClient {
             worker: None,
         }
     }
+    /// True only for a saved driver ticket. First joins must not start
+    /// countdown while the desktop is still loading graphics.
+    pub fn reconnecting(&self) -> bool {
+        self.seat != 0 && self.connection.as_ref().is_some_and(|c| c.invite.reconnect)
+    }
+
     pub fn seat(&self) -> u8 {
         self.seat
     }

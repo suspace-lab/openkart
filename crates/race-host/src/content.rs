@@ -144,11 +144,22 @@ impl PreparedRace {
         display: bool,
     ) -> Result<Self, String> {
         let collection = Collection::open(root).map_err(|e| e.to_string())?;
+        Self::static_driver(&collection, track, kart, character, display)
+    }
+
+    /// Keep all selections in one admission pass on the same catalog.
+    pub fn static_driver(
+        collection: &Collection,
+        track: &str,
+        kart: &str,
+        character: &str,
+        display: bool,
+    ) -> Result<Self, String> {
         let race =
-            Race::prepare_content(&collection, Some(track), Some(kart), Some(character), None)?;
+            Race::prepare_content(collection, Some(track), Some(kart), Some(character), None)?;
         #[cfg(feature = "desktop")]
         let race = if display {
-            race.with_content_scene(&collection)?
+            race.with_content_scene(collection)?
         } else {
             race
         };

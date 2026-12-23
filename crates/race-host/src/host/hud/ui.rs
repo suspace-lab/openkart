@@ -143,7 +143,7 @@ pub(crate) fn load_pack_fonts(
         "gui_".into(),
         "gui".into(),
     ];
-    FontBank::load_from_xml(&xml, |file| {
+    let mut fonts = FontBank::load_from_xml(&xml, |file| {
         let normalized = file.trim().replace('\\', "/");
         let trimmed = normalized.trim_start_matches('/');
         let mut candidates = Vec::new();
@@ -157,7 +157,9 @@ pub(crate) fn load_pack_fonts(
         }
         Ok(client.find_ui(&candidates)?.map(|(_, bytes)| bytes))
     })
-    .map_err(|err| format!("{font_path}: {err}"))
+    .map_err(|err| format!("{font_path}: {err}"))?;
+    vector::bind(&mut fonts, &xml, client.directory(), &font_path);
+    Ok(fonts)
 }
 
 fn resolve_explicit_image_into(
@@ -458,9 +460,12 @@ fn build_ui_hud(
         eprintln!("capture pause text region={region} sources={pause_text_sources:?}");
     }
     let fonts = load_pack_fonts(client, modern_layout)
-        .map_err(|err| format!("{pack} HUD bitmap fonts: {err}"))?;
-    if let Err(error) = doc.bind_pause_text_bitmap_fonts(&fonts) {
-        eprintln!("{pack}: {error}");
+        .map_err(|err| format!("HUD fonts in {}: {err}", client.directory().display()))?;
+    if let Err(error) = doc.bind_pause_text_fonts(&fonts) {
+        eprintln!(
+            "{}: {error}. Use arrow keys and Enter to choose a pause action.",
+            client.directory().display()
+        );
     }
 
     if !windows.is_empty() {

@@ -135,6 +135,12 @@ missing count. The server must apply a new input. To check a gap in an
 `.okr` recording, use the step numbers of the last and next `Received`
 entries for that seat and subtract one from their difference.
 
+A returning desktop driver starts the connection after binding the grid,
+while the GPU loads the scene. The client checks the grid again before joining.
+It sends the current controls, initially all released. The server can therefore
+record a new `Received` before the first playable frame. To measure when driving
+resumes, also check the first input with the accelerator pressed.
+
 ## Delivery and acceptance
 
 Run the [compatibility checks](p00-checks.md) throughout, covering offline,

@@ -886,6 +886,7 @@ mod scene;
 pub(crate) use item_screens::ItemScreens;
 pub(crate) use scene::{panel_view, InsetPanel};
 mod ui;
+mod vector;
 use scene::{load_boost_hud, load_minimap_hud};
 #[cfg(test)]
 pub(crate) use ui::load_pack_fonts;

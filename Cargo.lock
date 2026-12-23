@@ -3462,6 +3462,7 @@ name = "openkart-direct"
 version = "5.2.0"
 dependencies = [
  "mimalloc",
+ "openkart-content",
  "openkart-race-host",
  "quinn",
  "rcgen",

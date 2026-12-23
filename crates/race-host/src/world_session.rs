@@ -142,6 +142,7 @@ impl PreparedRace {
             .then(|| self.0.frozen_grid())
             .transpose()?;
         let mut peer_sources = Vec::new();
+        let road = openkart_race_engine::SharedRoad::default();
         for peer in peers {
             let mut peer = peer?;
             if vehicles.len() >= entries.len() - 1
@@ -154,7 +155,12 @@ impl PreparedRace {
                 return Err("Incompatible grid vehicle".into());
             }
             peer.0.request_digests();
-            let other = peer.session_for_grid(entries[vehicles.len() + 1].slot, &mut [])?;
+            let other = peer.0.headless_grid(
+                entries[vehicles.len() + 1].slot,
+                &mut [],
+                true,
+                crate::HeadlessRaceHost::for_grid(&road),
+            )?;
             binding
                 .as_mut()
                 .ok_or("Missing grid binding")?
