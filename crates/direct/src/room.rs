@@ -372,8 +372,29 @@ fn prepare(
     rules.validate_grid(count)?;
     let load = |slot| rules.at(slot).load_driver(&source, track, false);
     let mut p = load(0)?;
-    let peers = (1..rules.riders.as_ref().map_or(0, Vec::len)).map(load);
-    let a = configure_grid(&mut p, count, race, rules, peers)?;
+    let seats = rules.riders.as_ref().map_or(0, Vec::len);
+    let a = if seats <= 1 {
+        configure_grid(&mut p, count, race, rules, std::iter::empty())?
+    } else {
+        // Overlap the next cold read with the current seat's bootstrap.
+        // A rendezvous bounds read-ahead to one selection. Keep admission,
+        // digest checks and error order on the same ordered grid iterator.
+        std::thread::scope(|scope| -> Outcome<_> {
+            let (tx, rx) = std::sync::mpsc::sync_channel(0);
+            std::thread::Builder::new()
+                .name("grid-reader".into())
+                .spawn_scoped(scope, move || {
+                    for slot in 1..seats {
+                        let peer = load(slot);
+                        let stop = peer.is_err();
+                        if tx.send(peer).is_err() || stop {
+                            break;
+                        }
+                    }
+                })?;
+            configure_grid(&mut p, count, race, rules, rx.into_iter())
+        })?
+    };
     Ok((p, a))
 }
 #[cfg(test)]

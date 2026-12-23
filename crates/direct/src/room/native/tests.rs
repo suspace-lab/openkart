@@ -531,6 +531,24 @@ fn ring_fixture() -> Outcome<(Scratch, Source)> {
 
 #[cfg(unix)]
 #[test]
+fn grid_reader_returns_the_first_failed_selection_in_seat_order() -> Outcome<()> {
+    let (_scratch, source) = ring_fixture()?;
+    let rules: Rules =
+        serde_json::from_str(r#"{"riders":[{},{"kart":"missing"},{"character":"missing"}]}"#)?;
+    let expected = rules
+        .at(1)
+        .load_driver(&source, "ring", false)
+        .err()
+        .unwrap();
+    let err = prepare(&rules, source, "ring", 3, RaceId(42))
+        .err()
+        .unwrap();
+    assert_eq!(err.to_string(), expected);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
 fn content_eight_drivers_share_the_reload_budget_and_replay() -> Outcome<()> {
     let (_scratch, source) = ring_fixture()?;
     let rules = serde_json::from_str(r#"{"riders":[{},{},{},{},{},{},{},{}]}"#)?;
