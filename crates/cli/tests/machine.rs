@@ -1102,6 +1102,94 @@ fn content_player_uses_the_shared_race_pipeline() {
         0,
     );
     fs::write(root.join("plan.json"), &plan).unwrap();
+    let planned: Value = serde_json::from_str(&plan).unwrap();
+    let catalog: Value = serde_json::from_str(&player(
+        &[
+            "api",
+            "catalog",
+            "pack",
+            "--content",
+            "example",
+            "--region",
+            "cn",
+        ],
+        0,
+    ))
+    .unwrap();
+    let mut other = spec.clone();
+    other["laps"] = json!(2);
+    fs::write(root.join("other.json"), other.to_string()).unwrap();
+    let changed: Value = serde_json::from_str(&player(
+        &[
+            "api",
+            "race",
+            "plan",
+            "--content",
+            "example",
+            "--region",
+            "cn",
+            "--input",
+            "other.json",
+        ],
+        0,
+    ))
+    .unwrap();
+    assert_eq!(planned["catalogRevision"], catalog["catalogRevision"]);
+    assert_eq!(changed["catalogRevision"], catalog["catalogRevision"]);
+    assert_ne!(planned["selectionRevision"], changed["selectionRevision"]);
+    let target = root.join("missing.png");
+    for kind in ["track", "kart", "character"] {
+        let missing: Value = serde_json::from_str(&player(
+            &[
+                "api",
+                "render",
+                "preview",
+                "--content",
+                "example",
+                "--region",
+                "cn",
+                "--kind",
+                kind,
+                "--id",
+                "example.ring/missing",
+                "--size",
+                "96x96",
+                "--output",
+                target.to_str().unwrap(),
+            ],
+            3,
+        ))
+        .unwrap();
+        assert_eq!(missing["code"], "not_found");
+        assert_eq!(missing["field"], "--id");
+    }
+    assert!(!target.exists());
+    for (dir, exit, code) in [
+        ("missing", 3, "not_found"),
+        ("example", 4, "missing_capability"),
+    ] {
+        let tuning: Value = serde_json::from_str(&player(
+            &[
+                "api",
+                "catalog",
+                "tuning",
+                "--content",
+                dir,
+                "--region",
+                "cn",
+                "--kart-id",
+                "example.ring/box",
+                "--kart-item-id",
+                "1",
+                "--section",
+                "tunes",
+            ],
+            exit,
+        ))
+        .unwrap();
+        assert_eq!(tuning["code"], code);
+        assert_eq!(tuning["field"], "--content");
+    }
     for (locale, keyword) in [("cn", "环道"), ("en", "Ring")] {
         let found = invoke(
             root,

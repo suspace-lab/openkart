@@ -36,7 +36,7 @@ openkart api profile patch --profile <FILE> --input <FILE|-> [--if-revision <REV
 openkart config set --config <ABS> [--set PATH=JSON]... [--unset PATH]... [--dry-run] [--if-revision REV] [--json]
 openkart api config patch --config <ABS> --input <FILE|-> [--dry-run] [--if-revision REV]
 openkart check [OPTIONS] [--explain]
-openkart run --plan FILE --client DIR
+openkart run --plan FILE (--client DIR | --content DIR)
 openkart share make [OPTIONS]
 openkart share decode TOKEN
 openkart api race plan (--client DIR | --content DIR) --region REGION --input <FILE|->
@@ -44,9 +44,9 @@ openkart api race simulate (--client DIR | --content DIR) --input <FILE|-> --tic
 openkart api race capture (--client DIR | --content DIR) --input <FILE|-> --screenshot ABS
 openkart api share encode --input <FILE|->
 openkart api share decode --input <FILE|->
-openkart api render preview --client DIR --region REGION --kind kart|character|track --id ID [--kart-item-id ROW] --size WxH --output ABS.png
-openkart replay play FILE --client DIR [--region REGION] [--at-ms N] [--rate R] [--view chase|overview] [--vsync on|off]
-openkart session --replay FILE --client DIR [--region REGION] [--at-ms N] [--rate R] [--view chase|overview]
+openkart api render preview (--client DIR | --content DIR) --region REGION --kind kart|character|track --id ID [--kart-item-id ROW] --size WxH --output ABS.png
+openkart replay play FILE (--client DIR | --content DIR) [--region REGION] [--at-ms N] [--rate R] [--view chase|overview] [--vsync on|off]
+openkart session --replay FILE (--client DIR | --content DIR) [--region REGION] [--at-ms N] [--rate R] [--view chase|overview]
 openkart api replay inspect --file FILE
 openkart api replay sample --file FILE --at-ms N [--rider INDEX]
 openkart --help
@@ -339,8 +339,13 @@ openkart api share encode --input "$PLAN" | openkart api share decode --input -
 
 Keep the entire `openkart.race-plan/1` document. Consumers recompute the
 selection and revisions and reject drift with exit 5. A revision provides
-no authority to open files. Strict desktop runs accept only `--plan` and
-`--client`. Results distinguish host calls from episode advances. A capture
+no authority to open files. Strict desktop runs require `--plan` and exactly
+one binding, `--client` or `--content`. For both bindings `catalogRevision`
+matches `api catalog pack` for the same region. It covers catalog rows and
+capabilities, independent of the chosen race. `selectionRevision` binds
+resolved options, compiled course and vehicle inputs and any selected
+package pins. Regenerate old plans or plans with either revision changed.
+Presentation media is loaded only when needed for display. Results distinguish host calls from episode advances. A capture
 needs a desktop GPU and one new absolute target in an existing directory.
 Its outcome is `captured`. All three consumers return `openkart.race-result/1`.
 

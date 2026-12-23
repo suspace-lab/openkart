@@ -176,7 +176,9 @@ fn plan(
     let mode = RaceMode::parse(s.mode.as_deref().unwrap_or("time-attack"))
         .and_then(crate::ensure_supported_mode)
         .map_err(|_| documents::invalid("mode"))?;
-    let (race, profile, row, speed, laps, info, binding_name) = if let Some(source) = &collection {
+    let (mut race, profile, row, speed, laps, info, binding_name) = if let Some(source) =
+        &collection
+    {
         // Use the same adapter as interactive play, with no ambient settings.
         let config =
             crate::ResolvedConfig::from_file(Path::new(""), None).map_err(|_| invalid())?;
@@ -222,12 +224,7 @@ fn plan(
                 Some("--input"),
             ));
         }
-        let (pins, id) = race.content_identity().ok_or_else(invalid)?;
-        let pins = pins
-            .iter()
-            .map(|p| (&p.id, &p.version, &p.sha256))
-            .collect::<Vec<_>>();
-        let info = json!({"region":region,"catalogRevision":catalog::digest(&(pins,id.resources,id.room_rules)),"eraBySpeed":{"standard":"modern"}});
+        let info = catalog::content_snapshot(source, region.parse().map_err(|_| invalid())?).info;
         (
             race,
             profile,
@@ -373,6 +370,27 @@ fn plan(
             "requested"
         })
     }
+    let gameplay = race.gameplay_digests().map_err(|_| {
+        Failure::new(
+            4,
+            "invalid_selection",
+            "Cannot resolve race inputs",
+            Some("--input"),
+        )
+    })?;
+    let resources = race.content_identity().map(|(pins, id)| {
+        let leaves = pins
+            .iter()
+            .map(|p| (&p.id, &p.version, &p.sha256))
+            .collect::<Vec<_>>();
+        (leaves, id.resources, id.room_rules)
+    });
+    doc["selectionRevision"] = json!(catalog::digest(&(
+        "race-selection/1",
+        &doc["resolved"],
+        gameplay,
+        resources
+    )));
     doc["planRevision"] = json!(catalog::digest(&doc));
     if doc.to_string().len() > files::LIMIT {
         return Err(invalid());

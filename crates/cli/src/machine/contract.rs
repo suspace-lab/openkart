@@ -452,11 +452,12 @@ fn operation(path: &str, result: &mut Value) {
             "warnings",
             "eligibility",
             "catalogRevision",
+            "selectionRevision",
             "rulesRevision",
             "planRevision",
             "scope",
         ],
-        json!({"requested":spec,"resolved":{"type":"object","required":["trackId","kartId","characterId","region","laps","speed","selectedEra","effectiveEra","stockSource"]},"sources":{"type":"object"},"dependencies":{"type":"array"},"warnings":{"type":"array"},"eligibility":{"type":"object"},"catalogRevision":text,"rulesRevision":text,"planRevision":text,"scope":text}),
+        json!({"requested":spec,"resolved":{"type":"object","required":["trackId","kartId","characterId","region","laps","speed","selectedEra","effectiveEra","stockSource"]},"sources":{"type":"object"},"dependencies":{"type":"array"},"warnings":{"type":"array"},"eligibility":{"type":"object"},"catalogRevision":text,"selectionRevision":text,"rulesRevision":text,"planRevision":text,"scope":text}),
     );
     let share = shape(
         "share",

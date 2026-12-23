@@ -112,6 +112,9 @@ pub(super) fn invalid_pack(_: String) -> Failure {
 
 impl Pack {
     pub(super) fn open(&self) -> Result<(RacePack, Catalog)> {
+        if let Some(root) = &self.content {
+            open_content(root)?;
+        }
         open(
             self.client.as_deref().ok_or_else(|| {
                 Failure::new(
@@ -540,29 +543,36 @@ pub(super) fn open_content(root: &std::path::Path) -> Result<openkart_content::C
     openkart_content::Collection::open(root).map_err(content_error)
 }
 
+pub(super) fn content_snapshot(
+    collection: &openkart_content::Collection,
+    region: Region,
+) -> Snapshot {
+    use openkart_content::Kind;
+    let entries = |kind| crate::content::entries(collection, kind, region);
+    let rows = Rows {
+        tracks: entries(Kind::Track),
+        karts: entries(Kind::Kart),
+        characters: entries(Kind::Character),
+        ..Default::default()
+    };
+    Snapshot::with_eras(
+        rows,
+        region,
+        vec!["standard"],
+        "standard",
+        &[Era::Auto, Era::Modern],
+    )
+}
+
 pub(super) fn execute(command: CatalogApi) -> Result<Value> {
     query(command, |source| {
         if let Some(root) = &source.content {
-            use openkart_content::Kind;
             let collection = open_content(root)?;
             let region = source
                 .region
                 .parse()
                 .map_err(|_| Failure::usage("Invalid region"))?;
-            let entries = |kind| crate::content::entries(&collection, kind, region);
-            let rows = Rows {
-                tracks: entries(Kind::Track),
-                karts: entries(Kind::Kart),
-                characters: entries(Kind::Character),
-                ..Default::default()
-            };
-            return Ok(Snapshot::with_eras(
-                rows,
-                region,
-                vec!["standard"],
-                "standard",
-                &[Era::Auto, Era::Modern],
-            ));
+            return Ok(content_snapshot(&collection, region));
         }
         load(source).map(|(snapshot, _, _)| snapshot)
     })

@@ -62,7 +62,18 @@ pub(super) fn execute(
         "character" => AssetKind::Character,
         _ => AssetKind::Track,
     };
+    let unknown = || Failure::new(3, "not_found", "Unknown asset or kart row", Some("--id"));
     let backend = if let Some(root) = &pack.content {
+        let source = catalog::open_content(root)?;
+        let rows = source.catalog();
+        let found = match asset {
+            AssetKind::Kart => rows.karts.contains_key(&id),
+            AssetKind::Character => rows.characters.contains_key(&id),
+            AssetKind::Track => rows.tracks.contains_key(&id),
+        };
+        if !found {
+            return Err(unknown());
+        }
         if kart_item_id.is_some() {
             return Err(Failure::new(
                 4,
@@ -71,7 +82,6 @@ pub(super) fn execute(
                 Some("--kart-item-id"),
             ));
         }
-        let source = catalog::open_content(root)?;
         let model = source
             .model(
                 match asset {
@@ -93,12 +103,7 @@ pub(super) fn execute(
         if !catalog.entries(asset).iter().any(|e| e.id == id)
             || kart_item_id.is_some_and(|row| !snapshot.kart_rows(&id).contains(&row))
         {
-            return Err(Failure::new(
-                3,
-                "not_found",
-                "Unknown asset or kart row",
-                Some("--id"),
-            ));
+            return Err(unknown());
         }
         openkart_runtime::render_preview(client, &catalog, asset, &id, size, &output)
     }
