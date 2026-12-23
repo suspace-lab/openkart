@@ -1012,6 +1012,13 @@ impl ItemState {
                 continue;
             }
             let Some(j) = target(item, i, field, self) else {
+                // Automatic rockets spend the slot even when target selection
+                // fails. There is no projectile or firing bonus on this path.
+                if matches!(item, Item::GuideRocket | Item::RandomRocket) {
+                    self.cars[i].pop();
+                    self.emit(car, car, item, Outcome::Miss, None);
+                    continue;
+                }
                 if item.aimed()
                     && !self
                         .history

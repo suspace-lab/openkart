@@ -2469,14 +2469,54 @@ fn automatic_rockets_reward_the_actual_recipient() -> Result<(), String> {
             3
         };
         assert_eq!(state.cars[1].slot, Some(shot));
-        if team {
-            // With only an ally ahead, neither automatic shot may launch.
-            let mut no_target = state.clone();
-            cars[0].active = false;
-            no_target.tick(rules, &cars, 16, 1, 0, fixed_destination)?;
-            assert_eq!(no_target.cars[1].slot, Some(shot));
-            assert!(no_target.casts.is_empty());
-            cars[0].active = true;
+        for ally_leads in [false, true] {
+            if ally_leads && !team {
+                continue;
+            }
+            let mut field = cars.each_ref().map(|c| Racer {
+                team: c.team,
+                pressed: c.pressed,
+                ..racer(c.slot, c.distance)
+            });
+            if ally_leads {
+                field[2].distance = 50.;
+                // Guided shots cannot substitute the runner-up. Random
+                // shots need every opponent behind the shooter to miss.
+                if shot == RandomRocket {
+                    field[0].distance = -5.;
+                }
+            } else {
+                field[1].distance = 50.;
+            }
+            let mut miss = state.clone();
+            miss.cars[0].shield_until = 100;
+            let mut fire = start;
+            if ally_leads {
+                // Collect a reserve item before firing to check slot order.
+                field[1].pressed = false;
+                miss.ready[0] = 0;
+                miss.tick(
+                    rules,
+                    &field,
+                    start * 16,
+                    start.into(),
+                    0,
+                    fixed_destination,
+                )?;
+                field[1].pressed = true;
+                fire += 1;
+            }
+            let reserve = miss.cars[1].names().nth(1);
+            assert_eq!(reserve.is_some(), ally_leads);
+            let before = (miss.casts.len(), miss.awards, miss.rng);
+            miss.tick(rules, &field, fire * 16, fire.into(), 0, fixed_destination)?;
+            assert!(miss.cars[1].names().eq(reserve));
+            assert_eq!(miss.cars[0].shield_until, 100);
+            assert_eq!((miss.casts.len(), miss.awards, miss.rng), before);
+            assert_eq!(miss.events.len(), 1);
+            let e = &miss.events[0];
+            assert_eq!((e.item, e.outcome, e.cast), (shot, Outcome::Miss, None));
+            assert_eq!((e.owner, e.target), (1, 1));
         }
         state.tick(rules, &cars, start * 16, start.into(), 0, fixed_destination)?;
         cars[1].pressed = false;
