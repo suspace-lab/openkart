@@ -1339,3 +1339,144 @@ fn check_trap_audio(
     media.accept_view(view, now + 16);
     assert!(media.cues.is_empty());
 }
+
+#[cfg(feature = "desktop")]
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn team_protection_on_fresh_and_late_display_snapshots() -> Result<(), String> {
+    use crate::story::items::{kart_pose, Purpose, RaceItems};
+    use openkart_rules::{item_presentation::place_world_matrix, race_items::ItemView};
+
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    let mut client = crate::assets::Client::open_with_region(data.as_ref(), crate::Region::Cn)?;
+    let track = "village_R01";
+    let boxes = [[145., 27., -557.]];
+    // Each seed selects a real team pickup for the trailing car, including
+    // the kart's conversion. The teammate precedes the caster in slot order.
+    for (kart, seed, item, life) in [
+        ("dragonSaberX", 3_541_994_911, Item::Angel, 4000),
+        ("saintV1", 1_788_458_060, Item::GoldShield, 2500),
+        ("bear1", 147_926_525, Item::ProtectShield, 4000),
+    ] {
+        let mut race = PreparedRace::load(
+            data.as_ref(),
+            track,
+            kart,
+            "bazzi",
+            crate::RaceOptions::new(1),
+            crate::Region::Cn,
+        )?;
+        let id = race.0.loadout.kart_item_id.unwrap();
+        let mut w = race.world_session(roster(3).with_teams(vec![1, 2, 1])?, POLICY, None)?;
+        w.enable_items(seed, boxes.to_vec())?;
+        for t in 0..300 {
+            if t == 299 {
+                w.grid.contact_fixture(2, boxes[0], [0.; 3])?;
+            }
+            let drive = |step| Action {
+                forward: step >= 210,
+                ..Default::default()
+            };
+            let mut edges = [InputEdge::default(); 8];
+            let input = StepInput::from_edges(
+                RACE,
+                ParticipantId(1),
+                t,
+                t,
+                drive(t),
+                drive(t).edges(drive(t.saturating_sub(1)), &mut edges),
+            )?;
+            w.advance(&[input])?;
+        }
+        assert_eq!(w.items().unwrap().cars[2].slot, Some(item), "{kart}");
+        w.advance(&[tap(300, 3)])?;
+        let launched = w.checkpoint()?;
+        let targets: &[usize] = if item == Item::Angel { &[0, 2] } else { &[2] };
+        let name = item.name();
+        let key = format!("{name}-hit");
+        let mut displays = Vec::new();
+        let mut history = vec![];
+        for step in 0..=250 {
+            if step > 0 {
+                w.advance(&[])?;
+            }
+            if ![0, 15, 16, 31, 32, 156, 157, 249, 250].contains(&step) {
+                continue;
+            }
+            let state = w.items().unwrap();
+            history.push((step, state.clone()));
+            let wire = serde_json::to_vec(&state.presentation()).unwrap();
+            let view: ItemView = serde_json::from_slice(&wire).unwrap();
+            assert!(view.validate(3, 301 + step, boxes.len()));
+            let age = view.now - 4800;
+            assert_eq!(age, step as u32 * 16);
+            let launches: Vec<_> = view
+                .active
+                .iter()
+                .filter(|row| row.phase == "use")
+                .map(|row| (row.owner, row.target, row.at))
+                .collect();
+            assert_eq!(launches, (age < 500).then_some((2, 2, 4800)).as_slice());
+            // Rebuild on both sides of the 250 ms audio window, then keep
+            // the last displays alive across Use and Affect expiry.
+            if step <= 16 {
+                displays.clear();
+                for focus in 0..3 {
+                    let mut media = RaceItems::field_for_kart(
+                        &mut client,
+                        track,
+                        id,
+                        3,
+                        &boxes,
+                        true,
+                        Purpose::Display,
+                    )?
+                    .media;
+                    media.focus = focus;
+                    displays.push(media);
+                }
+            }
+            for media in &mut displays {
+                for (pose, f) in media.poses.iter_mut().zip(w.grid.frames()) {
+                    *pose = kart_pose(f.position, f.right, f.forward, f.up);
+                }
+                media.accept_view(view.clone(), view.now);
+                let mut expected = Vec::new();
+                if age <= 250 {
+                    if media.focus == 2 {
+                        expected.push(name.to_owned());
+                    }
+                    if targets.contains(&media.focus) {
+                        expected.push(format!("{key}:target"));
+                    }
+                }
+                media.cues.retain(|cue| cue != "eaten");
+                assert_eq!(media.cues, expected, "{kart} {age} {}", media.focus);
+                assert_eq!(media.take_released(2), usize::from(age <= 250));
+                media.cues.clear();
+                media.accept_view(view.clone(), view.now);
+                assert!(media.cues.is_empty());
+                assert_eq!(media.take_released(2), 0);
+                assert_ne!(media.poses[0], media.poses[2]);
+                for (i, &target) in targets.iter().enumerate() {
+                    assert_eq!(
+                        media.placement(&key, i, view.now),
+                        (age < life)
+                            .then_some((place_world_matrix(media.poses[target]), Some(4800))),
+                    );
+                }
+                assert!(media.placement(&key, targets.len(), view.now).is_none());
+            }
+        }
+        w.restore(&launched)?;
+        let mut elapsed = 0;
+        for (step, state) in history {
+            while elapsed < step {
+                w.advance(&[])?;
+                elapsed += 1;
+            }
+            assert_eq!(w.items().unwrap(), &state);
+        }
+    }
+    Ok(())
+}
