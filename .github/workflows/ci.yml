@@ -19,6 +19,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Check installer release discovery against local responses
+        run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} tools/test_installers.py
+
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 

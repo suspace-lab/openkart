@@ -81,15 +81,32 @@ case "$os:$arch" in
 esac
 
 if [ -z "$version" ]; then
-  latest_json=$(curl -fsSL -H 'Accept: application/vnd.github+json' \
-    'https://api.github.com/repos/suspace-lab/openkart/releases/latest') ||
-    fail 'could not find the latest GitHub release'
-  version=$(printf '%s\n' "$latest_json" | sed -n \
-    's/^[[:space:]]*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | sed -n '1p')
+  if latest_json=$(curl -fsL --max-time 15 -H 'Accept: application/vnd.github+json' \
+    'https://api.github.com/repos/suspace-lab/openkart/releases/latest'); then
+    version=$(printf '%s\n' "$latest_json" | sed -n \
+      's/^[[:space:]]*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | sed -n '1p')
+  fi
+  if [ -z "$version" ]; then
+    # The web redirect is independent of the anonymous API quota. Inspect
+    # the first hop only. With no stable release GitHub can point to /releases.
+    releases=https://github.com/suspace-lab/openkart/releases
+    hint='set OPENKART_VERSION or pass --version'
+    redirect=$(curl -sS --no-location --max-time 15 -o /dev/null -w '%{http_code} %{redirect_url}' \
+      "$releases/latest") || fail "GitHub API and release page unavailable; $hint"
+    case $redirect in
+      301\ *|302\ *|303\ *|307\ *|308\ *) location=${redirect#* } ;;
+      *) fail "GitHub API returned no tag and releases/latest returned HTTP ${redirect%% *}; $hint" ;;
+    esac
+    case $location in
+      "$releases"/tag/?*) version=${location#"$releases"/tag/} ;;
+      "$releases"|"$releases"/) fail "no stable GitHub release found; $hint" ;;
+      *) fail "unexpected GitHub releases/latest redirect; $hint" ;;
+    esac
+  fi
 fi
 [ -n "$version" ] || fail 'release tag is empty; set OPENKART_VERSION or pass --version'
 case $version in
-  *[!A-Za-z0-9._-]*) fail "invalid release tag: $version" ;;
+  .|..|*[!A-Za-z0-9._-]*) fail "invalid release tag: $version" ;;
 esac
 
 archive="openkart-$version-$target.tar.gz"

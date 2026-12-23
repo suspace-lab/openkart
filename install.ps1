@@ -29,18 +29,56 @@ if ([string]::IsNullOrWhiteSpace($InstallDir)) {
     $InstallDir = Join-Path $env:LOCALAPPDATA 'OpenKart\bin'
 }
 
-if ([string]::IsNullOrWhiteSpace($Version)) {
+function Get-LatestReleaseTag {
+    $releases = 'https://github.com/suspace-lab/openkart/releases'
+    $hint = 'set OPENKART_VERSION or pass -Version.'
     try {
-        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-        $latest = Invoke-RestMethod -Uri 'https://api.github.com/repos/suspace-lab/openkart/releases/latest' `
-            -Headers @{ 'Accept' = 'application/vnd.github+json'; 'User-Agent' = 'OpenKart installer' }
-        $Version = [string]$latest.tag_name
+        $latest = Invoke-RestMethod -UseBasicParsing -TimeoutSec 15 -UserAgent 'OpenKart installer' `
+            -Uri 'https://api.github.com/repos/suspace-lab/openkart/releases/latest' `
+            -Headers @{ 'Accept' = 'application/vnd.github+json' }
+        if ($latest.tag_name) {
+            return [string]$latest.tag_name
+        }
     }
     catch {
-        Stop-Installer "could not find the latest GitHub release: $($_.Exception.Message)"
+        Write-Verbose "GitHub API unavailable: $($_.Exception.Message)"
     }
+
+    # Inspect just the first redirect, including on Windows PowerShell 5.1.
+    $request = [Net.WebRequest]::Create("$releases/latest")
+    $request.AllowAutoRedirect = $false
+    $request.Timeout = 15000
+    try {
+        $response = $request.GetResponse()
+    }
+    catch {
+        Stop-Installer "GitHub API and release page unavailable: $($_.Exception.Message) $hint"
+    }
+    try {
+        $status = [int]$response.StatusCode
+        $location = [string]$response.Headers['Location']
+    }
+    finally {
+        $response.Close()
+    }
+    if ($status -notin 301, 302, 303, 307, 308) {
+        Stop-Installer "GitHub API returned no tag and releases/latest returned HTTP $status; $hint"
+    }
+    if ($location -in $releases, "$releases/") {
+        Stop-Installer "no stable GitHub release found; $hint"
+    }
+    $prefix = "$releases/tag/"
+    if (-not $location.StartsWith($prefix, [StringComparison]::Ordinal) -or $location.Length -eq $prefix.Length) {
+        Stop-Installer "unexpected GitHub releases/latest redirect; $hint"
+    }
+    return $location.Substring($prefix.Length)
 }
-if ($Version -notmatch '^[A-Za-z0-9._-]+$') {
+
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+if ([string]::IsNullOrWhiteSpace($Version)) {
+    $Version = Get-LatestReleaseTag
+}
+if ($Version -in '.', '..' -or $Version -cnotmatch '\A[A-Za-z0-9._-]+\z') {
     Stop-Installer "invalid release tag: $Version"
 }
 
@@ -55,7 +93,6 @@ $extractDir = Join-Path ([IO.Path]::GetTempPath()) ("openkart-extract-" + [guid]
 $stagedPath = $null
 
 try {
-    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
     try {
         Invoke-WebRequest -Uri "$BaseUrl/SHA256SUMS.txt" -OutFile $manifestPath -UseBasicParsing
         Invoke-WebRequest -Uri "$BaseUrl/$archiveName" -OutFile $archivePath -UseBasicParsing
