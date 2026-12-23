@@ -111,11 +111,6 @@ pub struct RacePack {
 }
 
 impl RacePack {
-    /// Verify the versioned opening-item mapping before running pack-specific scenarios.
-    pub fn require_opening_catalog(directory: &Path) -> Result<(), String> {
-        assets::Client::open_race(directory.to_owned(), Region::Cn)?.opening_catalog()
-    }
-
     pub fn with_records(mut self, records: Records) -> Self {
         self.records = records;
         self
@@ -2003,6 +1998,38 @@ mod tests {
             let playback = host::ghost::GhostPlayback::from_file(&file)?;
             assert!(content::replay_inputs(&source, &file, &playback).is_err());
         }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires OPENKART_TEST_P3563_DATA with CN tuning row 1170"]
+    fn selected_socket_reaches_the_countdown() -> Result<(), String> {
+        let data = PathBuf::from(std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap());
+        let mut race = PreparedRace::load_with_equipment(
+            &data,
+            "village_R01",
+            "dragonSaberX",
+            "bazzi",
+            RaceOptions::new(1),
+            Region::Cn,
+            Some(RaceEquipmentSelection {
+                kart_item_id: Some(1170),
+                factory_abilities: Some(vec![101]),
+                ..Default::default()
+            }),
+        )?
+        .0;
+        let mut client = race.legacy_mut()?.pack.take_client()?;
+        let boot = race.bootstrap(
+            &mut HeadlessRaceHost::new(),
+            &mut client,
+            race.legacy()?.visuals.as_ref().unwrap(),
+            0,
+            true,
+            None,
+            &mut [],
+        )?;
+        assert_eq!(boot.opening_tunes, [101]);
         Ok(())
     }
 

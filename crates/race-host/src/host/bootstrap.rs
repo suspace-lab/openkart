@@ -3572,14 +3572,15 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
     let (pet, flying_pet) = race_pet_models(equipment);
 
     // Stock abilities affect physics but do not establish a player socket.
-    let selected = equipment.filter(|_| client.is_p3563());
-    let opening_tunes = selected
+    // Resolution already validated the player's sockets against this kart.
+    // The HUD loads the localized descriptions and the actual effect scenes.
+    let opening_tunes = equipment
         .map(|row| row.build.opening_tunes(row.player_enchant))
         .transpose()?
         .unwrap_or_default();
     let opening_particle = match grade as u16 {
         9 => {
-            let tier = selected
+            let tier = equipment
                 .and_then(|row| row.build.xun_progression.as_ref())
                 .and_then(|p| match p.selection.level {
                     1..=2 => Some("1~2"),
@@ -3609,7 +3610,7 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
             })
             .transpose()?
         }
-        0..=8 if selected.is_some_and(|row| row.player_enchant) => {
+        0..=8 if equipment.is_some_and(|row| row.player_enchant) => {
             Some("effect/enchant/enchant.1s".into())
         }
         _ => None,

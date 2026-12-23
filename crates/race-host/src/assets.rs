@@ -238,14 +238,6 @@ impl<'a> Client<'a> {
     /// Bind one candidate to this directory, parsed index and region. In-place
     /// replays use the same pack as the already-loaded world. A new candidate
     /// reads a fresh index even when the path and region are the same.
-    pub(crate) fn opening_catalog(&self) -> Result<(), String> {
-        if self.is_p3563() && self.region() == "cn" {
-            Ok(())
-        } else {
-            Err("Opening item skills unavailable: expected the verified P3563 CN catalog (check aaa.pk and region)".into())
-        }
-    }
-
     pub(crate) fn open_race(directory: PathBuf, region: Region) -> Result<Client<'static>, String> {
         Client::open_index(Cow::Owned(directory), region)
     }
