@@ -208,9 +208,26 @@ mod tests {
             let mut calls = 0;
             resolve(&mut cache, IDENTITY, &mut calls);
             for _ in 0..2 {
-                let (value, hit) = resolve(&mut cache, parent, &mut calls);
+                let mut computed = None;
+                let (value, hit) = cache.resolve(parent, |matrix| {
+                    calls += 1;
+                    let inverse = core::matrix_inverse(matrix);
+                    computed = Some(inverse);
+                    inverse
+                });
                 assert!(!hit);
-                exact(value, old_inverse(parent));
+                assert!(cache.last.is_none());
+                // The cache must preserve even NaN bits from this exact call.
+                exact(value, computed.unwrap());
+                // Independent floating-point calculations can produce different
+                // NaN signs or payloads. Keep every other word bit-exact.
+                for (actual, expected) in value.into_iter().zip(old_inverse(parent)) {
+                    if expected.is_nan() {
+                        assert!(actual.is_nan());
+                    } else {
+                        assert_eq!(actual.to_bits(), expected.to_bits());
+                    }
+                }
             }
             assert_eq!(calls, 3);
             assert!(!resolve(&mut cache, IDENTITY, &mut calls).1);
