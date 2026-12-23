@@ -2151,7 +2151,7 @@ fn magnet_recipient_gets_one_reward_per_attack() -> Result<(), String> {
     let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
     let mut client = Client::open_with_region(data.as_ref(), Region::Cn)?;
     for team in [false, true] {
-        for (sender, item) in [(799, SuperMagnet), (1, Magnet)] {
+        for (sender, item) in [(799, SuperMagnet), (1, Magnet), (856, Magnet)] {
             let mut cars = [racer(0, 10.), racer(1, 0.), racer(2, 15.)];
             if team {
                 cars[0].team = Some(1);
@@ -2180,13 +2180,28 @@ fn magnet_recipient_gets_one_reward_per_attack() -> Result<(), String> {
             cars[1].pressed = true;
             state.tick(rules, &cars, 16, 1, 0, fixed_destination)?;
             cars[1].pressed = false;
-            assert_eq!(state.cars[1].slot, None);
+            // Kart 856 gains a siren shield for firing a magnet. This is
+            // separate from the ordinary siren awarded to the target.
+            let reward = (sender == 856).then_some(SirenShield);
+            if reward.is_some() {
+                // Leave the cube before it respawns during the magnet pull.
+                cars[1].pos = racer(1, -10.).pos;
+            }
+            assert_eq!(state.cars[1].slot, reward);
             assert_eq!(state.cars[0].slot, Some(Siren));
             assert_eq!(state.cars[2].slot, None);
             let def = &rules.defs[item.name()];
             let set = 1 + def.use_ms.div_ceil(16);
             state.tick(rules, &cars, set * 16, set.into(), 0, fixed_destination)?;
-            assert_eq!(state.awards, 1);
+            assert_eq!(state.awards, if reward.is_some() { 2 } else { 1 });
+            if reward.is_some() {
+                cars[1].pressed = true;
+                let next = set + 1;
+                state.tick(rules, &cars, next * 16, next.into(), 0, fixed_destination)?;
+                assert_eq!(state.cars[1].slot, None);
+                assert!(state.cars[1].shield_expiry() > u64::from(next));
+                assert_eq!(state.cars[0].slot, Some(Siren));
+            }
             if item == Magnet {
                 continue;
             }
