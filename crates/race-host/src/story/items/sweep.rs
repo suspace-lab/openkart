@@ -1862,6 +1862,13 @@ fn converted_force_zone_respects_protection_and_character_bonus() -> Result<(), 
 #[test]
 fn force_zone_resistance_and_bonus_are_separate_checks() -> Result<(), String> {
     for (eat, character, resist, shield, phase) in [
+        // After launch, seed 42 rolls 8, 57, 22. A failed first check
+        // skips the character roll, leaving 57 for ordinary resistance.
+        (8, 100, 57, false, "hit"),
+        (8, 100, 58, false, "eat"),
+        (9, 57, 22, false, "hit"),
+        (9, 57, 23, false, "eat"),
+        (9, 58, 0, false, "eatBonus"),
         (0, 100, 100, false, "eat"),
         (100, 0, 0, false, "hit"),
         (100, 0, 100, false, "eat"),

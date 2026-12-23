@@ -1148,3 +1148,191 @@ fn siren_uses_grid_contacts_in_mixed_rooms() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn resistant_traps_replay_the_same_shield_contact_in_mixed_rooms() -> Result<(), String> {
+    use crate::story::items::RaceItems;
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    let mut client = crate::assets::Client::open_with_region(data.as_ref(), crate::Region::Cn)?;
+    let load = |kart: &str, rider: &str| {
+        PreparedRace::load(
+            data.as_ref(),
+            "village_R01",
+            kart,
+            rider,
+            crate::RaceOptions::new(1),
+            crate::Region::Cn,
+        )
+    };
+    for (sender, receiver, rider, trap, effect) in [
+        ("dragonSaberX", "spinteacupV1", "bazzi", Item::Banana, "eat"),
+        ("zongziV1", "indust2", "brodi", Item::ForceZone, "eatBonus"),
+        ("zongziV1", "indust2", "bazzi", Item::ForceZone, "eat"),
+    ] {
+        let mut owner = load(sender, "bazzi")?;
+        for teams in [false, true] {
+            let mut r = roster(2);
+            if teams {
+                r = r.with_teams(vec![1, 2])?;
+            }
+            let mut a = owner.authority_with_peers(
+                r,
+                POLICY,
+                Limits {
+                    loading_steps: 20,
+                    first_finish_steps: None,
+                    grace_steps: 4,
+                    finish_steps: 50,
+                },
+                std::iter::once(load(receiver, rider)),
+            )?;
+            // Seed 2 draws a leader banana, then a pursuer shield. Only the
+            // sender's actual kart can convert that banana to a force zone.
+            let second = [150., 27., -525.];
+            let boxes = [[144.65, 27., -539.], second];
+            a.enable_items(2, boxes.to_vec())?;
+            super::m2_authority::start(&mut a)?;
+            let neutral = |t, id| super::m2_authority::neutral(RACE, t, id);
+            let drive = |t: u64| {
+                let buttons = |step| Action {
+                    forward: (210..300).contains(&step),
+                    swap: step == 300,
+                    ..Default::default()
+                };
+                let mut edges = [InputEdge::default(); 8];
+                StepInput::from_edges(
+                    RACE,
+                    ParticipantId(1),
+                    t,
+                    t,
+                    buttons(t),
+                    buttons(t).edges(buttons(t.saturating_sub(1)), &mut edges),
+                )
+                .unwrap()
+            };
+            for t in 0..300 {
+                if t == 298 {
+                    a.world.grid.contact_fixture(1, second, [0.; 3])?;
+                }
+                a.advance(RACE, t + 3, &[drive(t), neutral(t, 2)])?;
+            }
+            assert_eq!(
+                a.items().unwrap().cars[0].slot,
+                Some(trap),
+                "{sender} {teams}"
+            );
+            assert_eq!(a.items().unwrap().cars[1].slot, Some(Item::Shield));
+            a.advance(RACE, 303, &[drive(300), neutral(300, 2)])?;
+            let site = a.items().unwrap().casts[0].from;
+            for t in 301..331 {
+                a.advance(RACE, t + 3, &[drive(t), neutral(t, 2)])?;
+            }
+            let before = a.checkpoint()?;
+            // Use the stock shield just before arming, on the contact tick,
+            // or keep it in the inventory to exercise kart resistance alone.
+            for trigger in [Some(331), Some(332), None] {
+                let mut history = vec![];
+                for replay in [false, true] {
+                    let mut media =
+                        RaceItems::field(&mut client, "village_R01", sender, 2, &boxes, teams)?
+                            .media;
+                    media.focus = usize::from(!replay);
+                    a.restore(&before)?;
+                    a.world.grid.contact_fixture(1, site, [0.; 3])?;
+                    for t in 331..=335 {
+                        let mut inputs = [
+                            neutral(t, 1),
+                            if trigger == Some(t) {
+                                tap(t, 2)
+                            } else {
+                                neutral(t, 2)
+                            },
+                        ];
+                        if replay {
+                            inputs.reverse();
+                        }
+                        a.advance(RACE, t + 3, &inputs)?;
+                        let state = a.items().unwrap();
+                        let contacts: Vec<_> = state
+                            .events
+                            .iter()
+                            .filter(|e| e.item == trap)
+                            .map(|e| (e.owner, e.target, e.outcome))
+                            .collect();
+                        if t == 331 {
+                            assert_eq!(state.cars[1].shield_expiry() > t, trigger == Some(t));
+                        }
+                        if t == 332 {
+                            assert_eq!(
+                                contacts,
+                                [(0, 1, Outcome::Blocked)],
+                                "{sender} {teams} {trigger:?}"
+                            );
+                            let phase = if trigger.is_some() { "guard" } else { effect };
+                            check_trap_audio(&mut media, state.presentation(), trap, phase);
+                            assert_eq!(state.cars[1].shield_expiry(), 0);
+                            assert_eq!(
+                                state.awards,
+                                u32::from(trap == Item::Banana || phase == "eatBonus")
+                            );
+                            assert_eq!(
+                                state.cars[1].names().collect::<Vec<_>>(),
+                                [
+                                    trigger.is_none().then_some("shield"),
+                                    (trap == Item::Banana).then_some("guideRocket")
+                                ]
+                                .into_iter()
+                                .flatten()
+                                .collect::<Vec<_>>()
+                            );
+                        } else {
+                            assert!(contacts.is_empty());
+                        }
+                        if replay {
+                            assert_eq!(state, &history[(t - 331) as usize]);
+                        } else {
+                            history.push(state.clone());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn check_trap_audio(
+    media: &mut crate::story::items::ItemMedia,
+    view: openkart_rules::race_items::ItemView,
+    trap: Item,
+    phase: &str,
+) {
+    let cues: Vec<_> = view
+        .cues
+        .iter()
+        .filter(|e| e.item == Some(trap) && e.target == 1)
+        .map(|e| e.phase.as_str())
+        .collect();
+    assert_eq!(cues, [phase]);
+    let now = view.now;
+    media.accept_view(view.clone(), now);
+    if media.focus == 0 {
+        // The sender never hears the receiver's local feedback.
+        assert!(media.cues.is_empty(), "{:?}", media.cues);
+    } else {
+        let key = format!("{}-{phase}:target", trap.name());
+        assert_eq!(media.cues, [key.as_str()]);
+        let sample = if phase == "guard" {
+            "shield/shield"
+        } else if trap == Item::Banana {
+            "banana/eat"
+        } else {
+            "forceZone/eat"
+        };
+        assert_eq!(media.sounds[&key], format!("sound_/fx/item/{sample}.ogg"));
+    }
+    media.cues.clear();
+    media.accept_view(view, now + 16);
+    assert!(media.cues.is_empty());
+}
