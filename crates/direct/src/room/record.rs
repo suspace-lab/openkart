@@ -294,6 +294,34 @@ fn repairs_all_held_buttons_after_a_full_packet() -> Outcome<()> {
 pub(super) fn check_reloads(path: &Path) -> Outcome<()> {
     let r = decode_record(&std::fs::read(path)?)?;
     assert!(r.steps.iter().any(|s| s.reloading == 0xc0));
+    // Count from the last input the authority actually consumed, including
+    // in-flight rows. A preparation ACK or a successful hello is not input.
+    for seat in [6, 7] {
+        let received = |s: &Step| matches!(s.inputs[seat], Input::Received(..));
+        let protected = r
+            .steps
+            .iter()
+            .position(|s| s.reloading & (1 << seat) != 0)
+            .unwrap();
+        let last = r.steps[..protected].iter().rposition(received).unwrap();
+        let next = protected + r.steps[protected..].iter().position(received).unwrap();
+        let forward = next + r.steps[next..]
+            .iter()
+            .position(
+                |s| matches!(&s.inputs[seat], Input::Received(_, controls) if controls.0 & 1 != 0),
+            )
+            .unwrap();
+        let missing = (next - last - 1) as u32;
+        eprintln!(
+            "seat={} last={last} adopted={next} missing={missing} forward={forward}",
+            seat + 1
+        );
+        assert!((LIMITS.grace_steps + 1..=LIMITS.reconnect_steps()).contains(&missing));
+        assert_eq!(protected - last - 1, LIMITS.grace_steps as usize);
+        assert!(r.steps[protected..next]
+            .iter()
+            .all(|s| s.reloading & (1 << seat) != 0));
+    }
     // Seat 7 received the extension on the second gap. Inputs already in
     // flight can consume part of the fixed window before the first miss.
     let held = r

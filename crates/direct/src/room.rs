@@ -735,6 +735,15 @@ fn serve(
                 && a.frames()[i].finish_ms.is_none()
             {
                 p.preparation(reloads[i].request(t, seats[i].missing));
+                #[cfg(test)]
+                if n == 8 {
+                    eprintln!(
+                        "seat={} request step={t} missing={} deadline={}",
+                        i + 1,
+                        seats[i].missing,
+                        reloads[i].until
+                    );
+                }
             } else {
                 p.reject(&transport::invalid_invitation());
             }
@@ -751,6 +760,15 @@ fn serve(
                     p.reject(&transport::invalid_invitation());
                     continue;
                 };
+                #[cfg(test)]
+                if n == 8 && t > 0 {
+                    eprintln!(
+                        "seat={} hello step={t} missing={} dnf={}",
+                        i + 1,
+                        seats[i].missing,
+                        a.is_dnf(seats[i].id)?
+                    );
+                }
                 ticket.admit(&h, a.is_dnf(seats[i].id)?, closed(&links[i]), &m)
             };
             let token = match admission {
@@ -854,6 +872,22 @@ fn serve(
         let received = Instant::now();
         let batch =
             a.advance_reconnecting(race, start.unwrap().0 + u64::from(t), &inputs, reloading)?;
+        #[cfg(test)]
+        if n == 8 {
+            for (i, input) in batch.iter().enumerate() {
+                if seats[i].missing >= u64::from(LIMITS.grace_steps)
+                    && (matches!(input.decision, Decision::Received(_))
+                        || seats[i].missing == u64::from(LIMITS.reconnect_steps()))
+                {
+                    eprintln!(
+                        "seat={} decision step={t} missing={} received={}",
+                        i + 1,
+                        seats[i].missing,
+                        matches!(input.decision, Decision::Received(_))
+                    );
+                }
+            }
+        }
         let advanced = Instant::now();
         let world = World::capture(&a);
         log.push(record::Step::capture(
@@ -1063,15 +1097,33 @@ fn run_client(connection: native::Connection, mode: ClientMode) -> Outcome<()> {
         connect_gate,
     } = connection;
     let race = RaceId(invite.race);
+    #[cfg(test)]
+    let began = Instant::now();
     invite.prepare(addr, &pin);
     #[cfg(test)]
-    if let Some((ready, resume)) = connect_gate {
+    let prepared = began.elapsed();
+    #[cfg(test)]
+    if let Some((ready, _)) = &connect_gate {
         ready.send(())?;
-        resume.recv_timeout(Duration::from_secs(30))?;
     }
+    #[cfg(test)]
+    let loading = Instant::now();
     let (mut p, a) = prepare(&rules, source, &track, invite.count, race)?;
+    #[cfg(test)]
+    let loaded = loading.elapsed();
     if let Some(grid) = grid {
         grid.validate(a.manifest())?;
+    }
+    #[cfg(test)]
+    if let Some((_, resume)) = connect_gate {
+        let validated = loading.elapsed();
+        resume.recv_timeout(Duration::from_secs(30))?;
+        eprintln!(
+            "seat={} prepare={prepared:?} load={loaded:?} validate={:?} gate={:?}",
+            invite.seat,
+            validated - loaded,
+            loading.elapsed() - validated
+        );
     }
     let manifest = a.manifest().clone();
     let m = &manifest;

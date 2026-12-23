@@ -29,6 +29,13 @@ pub fn list_equipment(
 }
 
 pub(crate) fn equipment_catalog(client: &mut Client<'_>) -> Result<Arc<EquipmentCatalog>, String> {
+    catalog_for_selection(client, true)
+}
+
+fn catalog_for_selection(
+    client: &mut Client<'_>,
+    titles: bool,
+) -> Result<Arc<EquipmentCatalog>, String> {
     if let Some(catalog) = &client.equipment_catalog {
         return Ok(Arc::clone(catalog));
     }
@@ -36,9 +43,15 @@ pub(crate) fn equipment_catalog(client: &mut Client<'_>) -> Result<Arc<Equipment
     let catalog = Arc::new(EquipmentCatalog::from_shared_titles(
         item_table(client, false)?.ok_or("pack has no ItemTable for equipment")?,
         item_table(client, true)?.unwrap_or_default(),
-        discovery::load_item_names(client, &locales),
+        if titles {
+            discovery::load_item_names(client, &locales)
+        } else {
+            Arc::default()
+        },
     ));
-    client.equipment_catalog = Some(Arc::clone(&catalog));
+    if titles {
+        client.equipment_catalog = Some(Arc::clone(&catalog));
+    }
     Ok(catalog)
 }
 
@@ -432,7 +445,11 @@ pub(crate) fn resolve_rider(
     {
         return Ok((Rider::default(), vec![]));
     }
-    let catalog = equipment_catalog(client)?;
+    // An implicit character is already an exact numeric selector. Keep the
+    // same localized rows, ambiguity and accessory checks, but avoid parsing
+    // the entire display-name dictionary for every stock seat on a cold grid.
+    // Never cache a titleless catalog for later name-based selectors.
+    let catalog = catalog_for_selection(client, selection != &RaceEquipmentSelection::default())?;
     resolve_rows(&catalog, character, selection, character_id, |path| {
         Ok(client.find_exact(path)?.is_some())
     })

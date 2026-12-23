@@ -446,9 +446,65 @@ fn check_room(track: &'static str, rules: Option<Rules>, automatic: bool) -> Out
     check_room_on(track, rules, automatic, source)
 }
 
+// Delay *consumption*, independently of the clock, filesystem and QUIC.
+// An admitted replacement can still retire before its first valid input.
 #[cfg(unix)]
 #[test]
-fn content_prediction_and_native_rejoin() -> Outcome<()> {
+fn authority_accepts_input_after_750_misses_and_retires_on_the_next_miss() -> Outcome<()> {
+    let (_scratch, source) = ring_fixture()?;
+    let race = RaceId(42);
+    let cap = LIMITS.reconnect_steps();
+    assert_eq!(cap, 750);
+    for misses in [cap, cap + 1] {
+        let (_, mut authority) = prepare(&Rules::default(), source.clone(), "ring", 2, race)?;
+        let manifest = authority.manifest().clone();
+        authority.begin_loading(0)?;
+        authority.loaded(1, race, ParticipantId(1), &manifest)?;
+        let go = authority
+            .loaded(2, race, ParticipantId(2), &manifest)?
+            .unwrap();
+        let mut reload = Reload::default();
+        let last = u32::try_from(go - 3)? + LIMITS.grace_steps + 1;
+        let mut seat = Seat::new(&manifest.roster, ParticipantId(2), POLICY)?;
+        for t in 0..=last + misses + 1 {
+            if t == last + 1 || t == last + cap {
+                assert!(reload.request(t, seat.missing));
+                assert_eq!(reload.until, last + 1 + cap);
+                reload.admitted = true;
+            }
+            let mut inputs = vec![Controls(0, vec![]).input(race, ParticipantId(1), t, 0)?];
+            if t <= last || t == last + misses + 1 {
+                seat.future.insert(t, Controls(u8::from(t > last), vec![]));
+            }
+            let due = seat.due()?;
+            let protected = reload.active(t, seat.missing, due.is_some());
+            inputs.extend(due);
+            let batch = authority.advance_reconnecting(
+                race,
+                3 + u64::from(t),
+                &inputs,
+                if protected { 2 } else { 0 },
+            );
+            if t == last + misses + 1 && misses > cap {
+                assert!(batch.unwrap_err().contains("Retired participant"));
+                break;
+            }
+            let batch = batch?;
+            seat.commit();
+            if t == last + cap + 1 {
+                assert_eq!(authority.is_dnf(seat.id)?, misses > cap);
+                assert_eq!(
+                    matches!(batch[1].decision, Decision::Received(_)),
+                    misses == cap
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn ring_fixture() -> Outcome<(Scratch, Source)> {
     let root = std::env::temp_dir().join(transport::fingerprint(&transport::random()?));
     let _scratch = Scratch(root.clone());
     let script = include_str!("../../../../../docs/content-v1/example.md")
@@ -470,6 +526,21 @@ fn content_prediction_and_native_rejoin() -> Outcome<()> {
         kart: "box".into(),
         character: "pilot".into(),
     };
+    Ok((_scratch, source))
+}
+
+#[cfg(unix)]
+#[test]
+fn content_eight_drivers_share_the_reload_budget_and_replay() -> Outcome<()> {
+    let (_scratch, source) = ring_fixture()?;
+    let rules = serde_json::from_str(r#"{"riders":[{},{},{},{},{},{},{},{}]}"#)?;
+    check_room_on("ring", Some(rules), false, source)
+}
+
+#[cfg(unix)]
+#[test]
+fn content_prediction_and_native_rejoin() -> Outcome<()> {
+    let (_scratch, source) = ring_fixture()?;
     let Source::Content { root, .. } = &source else {
         unreachable!()
     };
@@ -716,8 +787,9 @@ fn check_room_on(
         assert!(prior.receipt.is_none());
         drop((seven, eight));
 
-        // Two simultaneous cold restarts. Stall *after* the preparation
-        // request but *before* loading any vehicles for longer than grace.
+        // Two simultaneous cold restarts. Gate hello past grace even on a
+        // fast machine. Real loading consumes the same fixed budget as the
+        // delay, so slow machines still have to deliver input before expiry.
         let disconnected = wait(&mut spectator, prior.step)?.step;
         let restart = |name: &str| -> Outcome<_> {
             let file = root.join(format!("{name}.json"));
