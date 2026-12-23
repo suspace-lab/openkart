@@ -18,7 +18,7 @@ pub(super) enum RecoveryProfile {
 
 impl RecoveryProfile {
     /// Decode semantic, parameter-mapping, and era-compatible recovery profile labels.
-    fn from_label(value: &str) -> Option<Self> {
+    pub(super) fn from_label(value: &str) -> Option<Self> {
         match value {
             "legacy" => Some(Self::Legacy),
             "classic" | "p872" => Some(Self::Classic),
@@ -44,7 +44,7 @@ impl RecoveryProfile {
     }
 
     pub(super) fn accepts_hit(self, item: u32, on_map: bool) -> bool {
-        if !on_map && matches!(item, 4 | 9) {
+        if !on_map && matches!(item, 4 | 9 | 37) {
             return self.extension_ms() > 0.;
         }
         if matches!(self, Self::RecoveryV1 | Self::RecoveryV1Extended) {
@@ -55,7 +55,7 @@ impl RecoveryProfile {
                 [17, 45].contains(&item) || (extended && item == 37)
             } else {
                 [7, 17, 32, 33, 45].contains(&item)
-                    || (extended && [13, 19, 21, 22, 27, 28, 29, 34, 35, 37].contains(&item))
+                    || (extended && [13, 19, 21, 22, 27, 28, 29, 34, 35].contains(&item))
             };
         }
         let later_recovery = matches!(
@@ -66,7 +66,8 @@ impl RecoveryProfile {
             [17, 45].contains(&item) || (later_recovery && item == 37)
         } else {
             [7, 17, 32, 33, 45].contains(&item)
-                || (later_recovery && [29, 37].contains(&item))
+                || (later_recovery && item == 29)
+                || (self == Self::RecoveryV2Extended && item == 27)
                 || (self == Self::RecoveryV3More && [13, 27, 34].contains(&item))
         }
     }
@@ -327,6 +328,7 @@ mod tests {
             (RecoveryV3More, true),
         ] {
             assert!(profile.accepts_hit(7, false));
+            assert_eq!(profile.accepts_hit(37, false), enabled);
             for id in [4, 9] {
                 assert_eq!(profile.accepts_hit(id, false), enabled);
                 assert!(!profile.accepts_hit(id, true));

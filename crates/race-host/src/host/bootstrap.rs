@@ -1924,6 +1924,14 @@ fn kart_configuration_words(
     }
     write_kart_driving_parameters(&mut a, KartRuntimeParameters::from_spec(spec), items);
     write_kart_mapped_driving_parameters(&mut a, KartMappedDrivingParameters::from_mapped(mapped));
+    if items {
+        let profile = openkart_rules::item_authority::hit_recovery_profile(
+            mapped["itemRecoveryProfile"].as_str(),
+            mapped["p872Physics"].as_bool().unwrap_or(false),
+            json_switch(&spec["useExtendedAfterBooster"], 0.) != 0.,
+        );
+        a[openkart_simulation::race_driver::HIT_RECOVERY_PROFILE] = profile as u8 as f64;
+    }
 
     // Runtime slots (base = 32)
     a[32 + 5] = -1.0; // teamGaugeTickMs
@@ -4559,6 +4567,48 @@ mod tests {
             } else {
                 json!(1.1)
             };
+        }
+    }
+
+    #[test]
+    fn hit_recovery_uses_the_receiving_kart_for_each_item_mode() {
+        use openkart_rules::item_authority::landing_boost;
+        for team in [false, true] {
+            for (grade, extended, more, mine, special, infected) in [
+                (3, 1, 0, true, true, true),
+                (5, 0, 0, false, false, false),
+                (5, 1, 0, true, true, true),
+                (5, 0, 1, false, false, false),
+                (5, 1, 1, true, true, true),
+                (7, 1, 0, true, false, true),
+                (9, 0, 0, false, false, false),
+                (9, 1, 0, true, false, false),
+                (9, 0, 1, true, true, true),
+            ] {
+                let spec = json!({"mass":100., "useTransformBooster":0., "motorcycleType":0.,
+                    "useExtendedAfterBooster":extended,"useExtendedAfterBoosterMore":more});
+                let mapped = parameters::apply_for_era("kartMapping", &json!({
+                    "parameters":spec, "engineGrade":grade, "drivingGrade":grade,
+                    "presentation":{"autoChargeLowSpeed":0., "driftGaugeReset":false, "wheelPosition":0.8},
+                }), Era::Peak).unwrap();
+                let (words, _) = kart_configuration_words(
+                    &spec, true, &mapped, false, team, 2, 0.5, 1., 0., 0., 0.,
+                );
+                for (id, expected) in [
+                    (37, mine),
+                    (13, special),
+                    (27, infected),
+                    (34, special),
+                    (7, true),
+                ] {
+                    let (_, grades) = landing_boost(id, (id != 27).then_some(0)).unwrap();
+                    assert_eq!(
+                        grades.accepts(&words),
+                        expected,
+                        "grade={grade} team={team} item={id} extended={extended} more={more}"
+                    );
+                }
+            }
         }
     }
 

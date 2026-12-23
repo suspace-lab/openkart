@@ -17,30 +17,54 @@ mod wire;
 use inputs::RecoveryProfile;
 use openkart_simulation::{
     app_runtime as core,
-    race_driver::{Driver, DriverKernel},
+    race_driver::{Driver, DriverKernel, HitRecoveryProfile, RecoveryGrades},
 };
 use wire::{AcceptedEvent, ItemAction, ItemCommand, MapSource};
 
 const GROUNDED_SLOT: usize = 222;
 
-/// Additional hit types enabled only by the highest recovery grade.
-pub fn requires_more_recovery(item: u32) -> bool {
-    RecoveryProfile::RecoveryV3More.accepts_hit(item, false) && !allows_landing_boost(item)
+/// Resolve the target once during vehicle assembly. Classic mappings predate
+/// profile labels but already use the single extension switch.
+pub fn hit_recovery_profile(
+    label: Option<&str>,
+    classic: bool,
+    extended: bool,
+) -> HitRecoveryProfile {
+    use RecoveryProfile::*;
+    match label.and_then(RecoveryProfile::from_label) {
+        Some(RecoveryV1) => HitRecoveryProfile::Early,
+        Some(RecoveryV1Extended) => HitRecoveryProfile::EarlyExtended,
+        Some(RecoveryV2) => HitRecoveryProfile::Mid,
+        Some(RecoveryV2Extended) => HitRecoveryProfile::MidExtended,
+        None if classic && extended => HitRecoveryProfile::EarlyExtended,
+        None if classic => HitRecoveryProfile::Early,
+        _ => HitRecoveryProfile::Late,
+    }
 }
 
-/// Hits with an authored recovery row. Vehicle eligibility is checked at contact.
-pub fn allows_landing_boost(item: u32) -> bool {
-    RecoveryProfile::RecoveryV3Extended.accepts_hit(item, false)
-}
-
-/// Minimum vehicle recovery grade, independent of the authored animation length.
-pub fn landing_boost_grade(item: u32) -> u8 {
-    if requires_more_recovery(item) {
-        2
-    } else if !RecoveryProfile::RecoveryV3.accepts_hit(item, false) && allows_landing_boost(item) {
-        1
+/// A shared hit command can reach vehicles of different driving generations.
+/// Only the special bombs have a separate late-generation gate. Their recovery
+/// may be implicit (no independent duration row).
+pub fn landing_boost(item: u32, authored_ms: Option<u32>) -> Option<(u32, RecoveryGrades)> {
+    use RecoveryProfile::*;
+    let threshold = |profiles: &[RecoveryProfile]| {
+        profiles
+            .iter()
+            .position(|p| p.accepts_hit(item, false))
+            .map(|i| i as u8)
+    };
+    let late = threshold(&[RecoveryV3, RecoveryV3Extended, RecoveryV3More])?;
+    if matches!(item, 13 | 27 | 34) {
+        Some((
+            authored_ms.unwrap_or(0),
+            RecoveryGrades {
+                early: threshold(&[RecoveryV1, RecoveryV1Extended]),
+                mid: threshold(&[RecoveryV2, RecoveryV2Extended]),
+                late: Some(late),
+            },
+        ))
     } else {
-        0
+        Some((authored_ms?, RecoveryGrades::uniform(late)))
     }
 }
 
