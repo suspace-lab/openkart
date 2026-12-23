@@ -91,7 +91,7 @@ fn guide_routes_public_families_and_examples_parse() {
     let root = tempfile::tempdir().unwrap();
     let root = root.path();
     let stub = invoke(root, &["skills", "get", "--stub"], 0);
-    let guide = invoke(root, &["skills", "get"], 0);
+    let guide = invoke(root, &["skills", "get"], 0).replace("\r\n", "\n");
     assert!(guide.starts_with(concat!("# OpenKart ", env!("CARGO_PKG_VERSION"), "\n")));
     assert!(stub.contains("`openkart skills get`"));
     for hint in [
