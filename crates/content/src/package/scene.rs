@@ -33,7 +33,9 @@ impl SceneData {
 
     /// Column-major kart-local transform. Multiply on the left by the committed body pose.
     pub fn rider_local(&self) -> [[f64; 4]; 4] {
-        let [x, y, z] = self.anchors.seat;
+        Self::seat_transform(self.anchors.seat)
+    }
+    pub fn seat_transform([x, y, z]: [f64; 3]) -> [[f64; 4]; 4] {
         [
             [1., 0., 0., 0.],
             [0., 1., 0., 0.],
@@ -112,6 +114,63 @@ impl Reader<'_> {
 }
 
 impl Collection {
+    /// An isolated preview needs only the requested asset, even in a partial pack.
+    pub fn model(&self, kind: Kind, id: &str) -> Result<ModelData> {
+        let c = &self.catalog;
+        check(
+            qualified_id(id),
+            "missing_asset",
+            "Expected a qualified model ID",
+        )?;
+        let prefix = c.prefix(id);
+        let path = match kind {
+            Kind::Track => c
+                .tracks
+                .get(id)
+                .map(|a| format!("{prefix}tracks/{}/{}", a.id, a.scene)),
+            Kind::Kart => c
+                .karts
+                .get(id)
+                .map(|a| format!("{prefix}karts/{}/{}", a.id, a.model)),
+            Kind::Character => c
+                .characters
+                .get(id)
+                .map(|a| format!("{prefix}characters/{}/{}", a.id, a.model)),
+        }
+        .ok_or_else(|| err("missing_asset", "Unknown qualified model ID"))?;
+        self.verify_dependencies(None)?;
+        let mut r = Reader {
+            source: &self.source,
+            files: self.descriptors.clone(),
+        };
+        let model = r.visual(path, &mut glb::Budget::default())?;
+        self.unchanged()?;
+        Ok(model)
+    }
+    /// Resolve the two meshes and their seat without requiring a track or its audio.
+    pub fn driver_models(
+        &self,
+        kart: &str,
+        character: &str,
+    ) -> Result<(ModelData, ModelData, [f64; 3])> {
+        let k = self
+            .catalog
+            .karts
+            .get(kart)
+            .ok_or_else(|| err("missing_asset", "Missing recorded kart model"))?;
+        let dir = format!("{}karts/{}", self.catalog.prefix(kart), k.id);
+        let mut r = Reader {
+            source: &self.source,
+            files: self.descriptors.clone(),
+        };
+        let seat = r.anchors(&dir, k)?.seat;
+        Ok((
+            self.model(Kind::Kart, kart)?,
+            self.model(Kind::Character, character)?,
+            seat,
+        ))
+    }
+
     pub fn presentation(&self, race: &RaceInputs) -> Result<SceneData> {
         check(
             Arc::ptr_eq(&self.generation, &race.generation)

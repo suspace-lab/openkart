@@ -4,7 +4,7 @@ use super::*;
 
 // The stock CN catalog lists the candidates in draw order. Keep only the
 // gameplay mapping here. A pack test verifies the complete list against
-// the shop text, without parsing localized descriptions on every room join.
+// the shop text. Unsupported rows never supply guessed choices.
 fn pool(id: u16) -> &'static [Item] {
     use Item::*;
     match id {
@@ -52,65 +52,125 @@ fn eligible(c: &mut Client<'_>, model: &str) -> Result<bool, String> {
     Ok(number(body, "defaultExceedType") == Some(1))
 }
 
-pub(super) fn load(c: &mut Client<'_>, id: u16) -> Result<Vec<Item>, String> {
-    if pool(id).is_empty() || !c.is_p3563() || c.region() != "cn" {
-        return Ok(Vec::new());
+// Validate only the selected skills, once per grid. An index identifies a
+// distribution, not the winning shop, model and parameter rows after mounts.
+pub(super) fn load(c: &mut Client<'_>, ids: &[u16]) -> Result<BTreeMap<u16, Vec<Item>>, String> {
+    let mut selected = ids
+        .iter()
+        .copied()
+        .filter(|&id| !pool(id).is_empty())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .peekable();
+    let Some(&first) = selected.peek() else {
+        return Ok(BTreeMap::new());
+    };
+    let unavailable = |reason: &str| format!("Opening item unavailable for kart {first}: {reason}");
+    if c.region() != "cn" || c.pack_region() != "cn" {
+        return Err(unavailable("requires CN opening item definitions"));
     }
-    // A shop label alone does not enable the feature on the stock kart.
-    let Some(table) = crate::host::race_equipment::item_table(c, false)? else {
-        return Ok(Vec::new());
-    };
-    let Some(model) = rows(&table, "kart")
-        .find(|row| number(row, "id") == Some(id.into()))
-        .and_then(|row| attr(row, "name"))
-    else {
-        return Ok(Vec::new());
-    };
+    let bytes = c
+        .find("zeta_/cn/shop/data/item.kml")
+        .map_err(|e| unavailable(&e))?
+        .ok_or_else(|| unavailable("missing CN shop definitions"))?;
+    let shop = openkart_resources::text_shop_xml(&bytes).map_err(|e| unavailable(&e))?;
+    let table = crate::host::race_equipment::item_table(c, false)
+        .map_err(|e| unavailable(&e))?
+        .ok_or_else(|| unavailable("missing kart table"))?;
+    selected
+        .map(|id| {
+            let items = verify(c, id, &shop, &table)
+                .map_err(|reason| format!("Opening item unavailable for kart {id}: {reason}"))?;
+            Ok((id, items))
+        })
+        .collect()
+}
+
+fn verify(c: &mut Client<'_>, id: u16, shop: &Value, table: &Value) -> Result<Vec<Item>, String> {
+    let mut models = rows(table, "kart").filter(|r| number(r, "id") == Some(id.into()));
+    let model = models
+        .next()
+        .and_then(|r| attr(r, "name"))
+        .ok_or("missing kart model")?;
+    if models.next().is_some() {
+        return Err("ambiguous kart model".into());
+    }
     if !eligible(c, model)? {
-        return Ok(Vec::new());
+        return Err("missing eligible BodyParam (defaultExceedType=1)".into());
     }
-    Ok(pool(id).to_vec())
+    let mut listings = rows(shop, "item")
+        .filter(|r| number(r, "itemCatId") == Some(3) && number(r, "itemId") == Some(id.into()));
+    let effect = listings
+        .next()
+        .and_then(|r| attr(r, "itemEffect"))
+        .ok_or("missing shop effect")?;
+    if listings.next().is_some() {
+        return Err("ambiguous shop effect".into());
+    }
+    confirmed_pool(id, effect)
+}
+
+fn confirmed_pool(id: u16, effect: &str) -> Result<Vec<Item>, String> {
+    candidates(effect)
+        .filter(|items| !items.is_empty() && items == pool(id))
+        .ok_or_else(|| "unsupported opening choices or draw order".into())
+}
+
+// Keep localized shop syntax separate from the allowed per-kart order.
+// The dictionary is part of the reader, never supplied by the selected pack.
+#[derive(serde::Deserialize)]
+struct OpeningText {
+    start: String,
+    optional: String,
+    receive: String,
+    one_of: String,
+    separator: char,
+    labels: BTreeMap<String, Item>,
+}
+
+fn candidates(effect: &str) -> Option<Vec<Item>> {
+    static TEXT: std::sync::OnceLock<OpeningText> = std::sync::OnceLock::new();
+    let text = TEXT.get_or_init(|| {
+        serde_json::from_str(include_str!("opening.cn.json")).expect("valid CN opening item labels")
+    });
+    let mut lines = effect.split(['|', '\n']).filter_map(|line| {
+        let (_, list) = line.split_once(&text.start)?;
+        let list = list
+            .strip_prefix(&text.optional)
+            .unwrap_or(list)
+            .strip_prefix(&text.receive)?;
+        list.split_once(&text.one_of).map(|(list, _)| list)
+    });
+    let line = lines.next()?;
+    if lines.next().is_some() {
+        return None;
+    }
+    let mut pool = Vec::new();
+    for token in line.split([text.separator, ',']) {
+        let label = token.trim().strip_prefix('[')?.strip_suffix(']')?.trim();
+        let item = *text.labels.get(label)?;
+        if !pool.contains(&item) {
+            pool.push(item);
+        }
+    }
+    Some(pool)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn candidates(effect: &str) -> Option<Vec<Item>> {
-        use Item::*;
-        let line = effect.split(['|', '\n']).find_map(|line| {
-            let (_, list) = line.split_once("比赛开始时")?;
-            let list = list
-                .strip_prefix('可')
-                .unwrap_or(list)
-                .strip_prefix("获得")?;
-            list.split_once("中的1种").map(|(list, _)| list)
-        })?;
-        let mut pool = Vec::new();
-        for token in line.split(['，', ',']) {
-            let label = token.trim().strip_prefix('[')?.strip_suffix(']')?.trim();
-            let item = match label {
-                "加速器" => Booster,
-                "香蕉" | "香蕉皮" => Banana,
-                "导弹" => Rocket,
-                "黄金导弹" => GoldRocket,
-                "乌云" => Cloud2,
-                "大魔王" => Devil,
-                "水炸弹" => WaterBomb,
-                "定时水炸弹" => TimeBomb,
-                "水苍蝇" => WaterFly,
-                "冰冻水苍蝇" => SnowWaterFly,
-                "毒性水苍蝇" => InfectedWaterFly,
-                "水地雷" => WaterMine,
-                "盾牌" => Shield,
-                "黄金磁铁" => SuperMagnet,
-                "符咒" => Talisman,
-                _ => return None,
-            };
-            if !pool.contains(&item) {
-                pool.push(item);
-            }
+    #[test]
+    fn require_exact_pool_order_and_one_listing() {
+        let line = "比赛开始时可获得[导弹]，[大魔王]，[乌云]中的1种";
+        assert_eq!(confirmed_pool(1513, line).unwrap(), pool(1513));
+        for invalid in [
+            format!("{line}|{line}"),
+            "比赛开始时可获得[大魔王]，[导弹]，[乌云]中的1种".into(),
+            line.replace("导弹", "未知"),
+        ] {
+            assert!(confirmed_pool(1513, &invalid).is_err());
         }
-        Some(pool)
+        assert!(confirmed_pool(1555, line).is_err());
     }
 
     #[test]
@@ -133,6 +193,19 @@ mod tests {
     fn opening_catalog_matches_stock_karts() -> Result<(), String> {
         let dir = std::path::PathBuf::from(std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap());
         let mut c = Client::open_with_region(&dir, Region::Cn)?;
+        if let Some(other) = std::env::var_os("OPENKART_TEST_OTHER_DATA") {
+            let mut other = Client::open_with_region(std::path::Path::new(&other), Region::Cn)?;
+            let common = (0..=1631)
+                .filter(|&id| !pool(id).is_empty())
+                .collect::<Vec<_>>();
+            assert_eq!(common.len(), 42);
+            assert_eq!(load(&mut other, &common)?, load(&mut c, &common)?);
+            for id in [1633, 1635, 1637, 1638, 1639] {
+                assert!(load(&mut other, &[id])
+                    .unwrap_err()
+                    .contains(&id.to_string()));
+            }
+        }
         use Item::*;
         let bytes = c.find("zeta_/cn/shop/data/item.kml")?.unwrap();
         let shop = openkart_resources::text_shop_xml(&bytes)?;
@@ -147,7 +220,7 @@ mod tests {
                 .find(|r| number(r, "id") == Some(id.into()))
                 .unwrap();
             if eligible(&mut c, required(kart, "name")?)? {
-                assert_eq!(load(&mut c, id)?, expected, "kart {id}");
+                assert_eq!(verify(&mut c, id, &shop, &table)?, expected, "kart {id}");
                 count += 1;
             } else {
                 assert!(pool(id).is_empty());
@@ -158,11 +231,11 @@ mod tests {
             (0..=u16::MAX).filter(|&id| !pool(id).is_empty()).count(),
             count
         );
-        assert_eq!(load(&mut c, 1555)?, [Booster, Banana, Cloud2, WaterBomb]);
-        assert_eq!(load(&mut c, 1513)?, [Rocket, Devil, Cloud2]);
-        assert_eq!(load(&mut c, 1639)?, [Cloud2, Devil, Banana, WaterFly]);
-        assert!(load(&mut c, 1605)?.is_empty());
-        assert!(load(&mut c, 19)?.is_empty());
+        let loaded = load(&mut c, &[1555, 1513, 1639, 1605, 19])?;
+        assert_eq!(loaded[&1555], [Booster, Banana, Cloud2, WaterBomb]);
+        assert_eq!(loaded[&1513], [Rocket, Devil, Cloud2]);
+        assert_eq!(loaded[&1639], [Cloud2, Devil, Banana, WaterFly]);
+        assert_eq!(loaded.len(), 3);
         Ok(())
     }
 }

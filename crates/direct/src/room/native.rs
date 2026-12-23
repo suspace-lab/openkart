@@ -22,6 +22,7 @@ pub struct NativeFrame {
 type Update = Option<Result<NativeFrame, String>>;
 
 pub(super) struct Output {
+    pub first_poll: Option<mpsc::Receiver<()>>,
     pub manifest: Arc<OnceLock<Manifest>>,
     pub keys: mpsc::Receiver<Transition>,
     pub frames: watch::Sender<Update>,
@@ -31,6 +32,7 @@ pub(super) struct Connection {
     pub addr: SocketAddr,
     pub track: String,
     pub source: Source,
+    pub grid: Option<openkart_race_host::authority::GridBinding>,
     pub file: PathBuf,
     pub pin: String,
     pub rules: Arc<Rules>,
@@ -59,6 +61,7 @@ impl Connection {
         Ok(Self {
             addr: addr.parse()?,
             track: track.to_owned(),
+            grid: None,
             source,
             file: file.to_owned(),
             pin: pin.to_owned(),
@@ -81,12 +84,16 @@ pub struct NativeClient {
     mask: u8,
     finished: bool,
     worker: Option<std::thread::JoinHandle<()>>,
+    first_poll: Option<mpsc::Sender<()>>,
 }
 
 impl Drop for NativeClient {
     fn drop(&mut self) {
         // Releasing the receiver also cancels a pending QUIC handshake. Join
         // before another window attempts to use the same rotating invite.
+        // A failed or cancelled mount must also release a worker waiting
+        // for the display, without connecting or rotating the invitation.
+        self.first_poll.take();
         self.frames.take();
         self.keys.take();
         if let Some(worker) = self.worker.take() {
@@ -119,9 +126,28 @@ impl NativeClient {
         pin: &str,
         rules: Rules,
     ) -> Result<Self, String> {
-        let connection = Connection::load(addr, track, Source::legacy(data), file, pin, rules)
-            .map_err(|e| e.to_string())?;
+        Self::with_source(addr, track, Source::legacy(data), file, pin, rules)
+    }
+    pub fn with_source(
+        addr: &str,
+        track: &str,
+        source: Source,
+        file: &Path,
+        pin: &str,
+        rules: Rules,
+    ) -> Result<Self, String> {
+        let connection =
+            Connection::load(addr, track, source, file, pin, rules).map_err(|e| e.to_string())?;
         Ok(Self::from_connection(connection))
+    }
+
+    /// Freeze the renderer's complete starting order before the worker opens its local data.
+    pub fn bind_grid(
+        &mut self,
+        grid: &openkart_race_host::authority::GridBinding,
+    ) -> Result<(), String> {
+        self.connection.as_mut().ok_or("Already connected")?.grid = Some(grid.clone());
+        Ok(())
     }
 
     /// Use the qualified selectors resolved by the desktop. Only gameplay
@@ -134,16 +160,14 @@ impl NativeClient {
         pin: &str,
     ) -> Result<Self, String> {
         let ([track, kart, character], _) = race.check_content()?;
-        let (_, id) = race.content_identity().ok_or("missing content identity")?;
         let source = Source::Content {
             root: root.into(),
             kart: kart.clone(),
             character: character.clone(),
-            presentation: Some((id.resources, id.room_rules)),
         };
-        let connection = Connection::load(addr, track, source, file, pin, Rules::default())
-            .map_err(|e| e.to_string())?;
-        Ok(Self::from_connection(connection))
+        let mut client = Self::with_source(addr, track, source, file, pin, Rules::default())?;
+        client.bind_grid(&race.frozen_grid()?)?;
+        Ok(client)
     }
 
     fn from_connection(connection: Connection) -> Self {
@@ -158,8 +182,15 @@ impl NativeClient {
             mask: 0,
             finished: false,
             worker: None,
+            first_poll: None,
         }
     }
+    /// True only for a saved driver ticket. First joins must not start
+    /// countdown while the desktop is still loading graphics.
+    pub fn reconnecting(&self) -> bool {
+        self.seat != 0 && self.connection.as_ref().is_some_and(|c| c.invite.reconnect)
+    }
+
     pub fn seat(&self) -> u8 {
         self.seat
     }
@@ -182,8 +213,17 @@ impl NativeClient {
         self.rules.items.as_ref().map(|i| i.boxes.as_slice())
     }
 
+    /// A returning driver with a bound desktop grid may start local
+    /// preparation early. Its first poll releases the connection handshake.
+    /// Unbound clients, first joins and spectators connect immediately.
     pub fn start(&mut self) -> Result<(), String> {
+        let returning = self.reconnecting();
         let connection = self.connection.take().ok_or("room already started")?;
+        let first_poll = (returning && connection.grid.is_some()).then(|| {
+            let (tx, rx) = mpsc::channel();
+            self.first_poll = Some(tx);
+            rx
+        });
         let (tx, keys) = mpsc::sync_channel(64);
         let (frames, rx) = watch::channel(None);
         // Only the newest display matters. A slow renderer must never block
@@ -194,6 +234,7 @@ impl NativeClient {
             .stack_size(8 * 1024 * 1024)
             .spawn(move || {
                 let output = Output {
+                    first_poll,
                     manifest,
                     keys,
                     frames: frames.clone(),
@@ -242,6 +283,10 @@ impl NativeClient {
     pub fn poll(&mut self) -> Result<Option<NativeFrame>, String> {
         if self.finished {
             return Ok(None);
+        }
+        if let Some(ready) = self.first_poll.take() {
+            // If local validation failed, deliver its actual error below.
+            let _ = ready.send(());
         }
         let rx = self.frames.as_mut().ok_or("room not started")?;
         if matches!(rx.has_changed(), Ok(false)) {

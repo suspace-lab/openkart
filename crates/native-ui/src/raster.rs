@@ -1,6 +1,6 @@
 //! Authored bitmap font loading and NativeUI text rasterization.
 //!
-//! Renders `"text"` raster requests strictly from authored pack bitmap fonts
+//! Renders `"text"` raster requests from registered host faces or authored bitmap fonts
 //! (`.bmh` / `.bmx` and `BoldFilterFont` / `OutlineFilterFont` derivations).
 //! Missing or unsupported fonts return an explicit error rather than
 //! fabricating synthetic glyphs.
@@ -337,10 +337,18 @@ impl BitmapFont {
     }
 }
 
+/// A host can supply a face for a declared vector font. Layout and paint
+/// must use the same scale and glyph coverage.
+pub trait VectorFace: Send + Sync {
+    fn metrics(&self, text: &str) -> Option<Value>;
+    fn rasterize(&self, text: &str, fill: [u8; 4]) -> Result<([u32; 2], Vec<u8>), String>;
+}
+
 /// Registry of authored pack fonts loaded from `font.bml` / `font@*.bml`.
 #[derive(Clone, Default)]
 pub struct FontBank {
     bitmap_fonts: BTreeMap<String, BitmapFont>,
+    vectors: BTreeMap<String, std::sync::Arc<dyn VectorFace>>,
     unsupported_fonts: BTreeMap<String, String>,
 }
 
@@ -349,9 +357,16 @@ impl FontBank {
         Self::default()
     }
 
+    pub fn insert_vector(&mut self, name: String, face: impl VectorFace + 'static) {
+        self.bitmap_fonts.remove(&name);
+        self.unsupported_fonts.remove(&name);
+        self.vectors.insert(name, std::sync::Arc::new(face));
+    }
+
     pub fn insert_bitmap(&mut self, name: impl Into<String>, font: BitmapFont) {
         let name = name.into();
         self.unsupported_fonts.remove(&name);
+        self.vectors.remove(&name);
         self.bitmap_fonts.insert(name, font);
     }
 
@@ -434,11 +449,14 @@ impl FontBank {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.bitmap_fonts.is_empty()
+        self.bitmap_fonts.is_empty() && self.vectors.is_empty()
     }
 
     /// Retained-tree metrics for the same authored font used by the raster host.
     pub fn text_metrics(&self, font_name: &str, text: &str) -> Option<Value> {
+        if let Some(font) = self.vectors.get(font_name) {
+            return font.metrics(text);
+        }
         let font = self.bitmap_fonts.get(font_name)?;
         let advances: BTreeMap<_, _> = text.chars()
             .map(|glyph| (glyph, font.advance(u32::from(glyph))))
@@ -456,6 +474,9 @@ impl FontBank {
         let visible = text.split('\0').next().unwrap_or_default();
         if visible.is_empty() {
             return Ok(None);
+        }
+        if let Some(font) = self.vectors.get(font_name) {
+            return font.rasterize(visible, fill).map(Some);
         }
         let Some(font) = self.bitmap_fonts.get(font_name) else {
             if let Some(reason) = self.unsupported_fonts.get(font_name) {

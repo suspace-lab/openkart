@@ -5,7 +5,7 @@ pub type Result<T> = std::result::Result<T, &'static str>;
 mod course;
 mod native_kernel;
 pub use crate::kart::substep::outer_frame::FrameOutput;
-pub use course::SharedCourse;
+pub use course::{SharedCourse, SharedRoad};
 #[cfg(any(test, feature = "test-fixtures"))]
 pub use native_kernel::LegacyKernel;
 pub use native_kernel::{fork_vehicle, release_vehicle, Kernel, KernelParams, VehicleBinding};
@@ -1067,6 +1067,11 @@ pub fn with_kernel<R>(
 }
 
 fn road_command(world: &mut World, op: u32, args: &[f64]) -> i32 {
+    let grid = if op == 43 {
+        world.remove_resource::<SharedRoad>()
+    } else {
+        None
+    };
     access_primary::<RoadColumns, _>(world, |road| {
         let status = match op {
             1 => super::World::configure(road, args[0] as u32, args[1] as u32),
@@ -1078,7 +1083,10 @@ fn road_command(world: &mut World, op: u32, args: &[f64]) -> i32 {
                 20 => road.index_stats(),
                 27 => road.obb(),
                 33 => road.rays(args[0] as usize),
-                43 => road.build_index(),
+                43 => match grid {
+                    Some(ref grid) => grid.seal(road),
+                    None => road.build_index(),
+                },
                 62 => road.wheel_rays(),
                 _ => unreachable!(),
             }),

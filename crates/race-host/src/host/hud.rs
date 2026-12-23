@@ -252,6 +252,44 @@ impl ParticipantProgress {
         }));
     }
 
+    /// Return driver ranks in grid order. Projected frames arrive camera-first.
+    pub(crate) fn grid_ranks(
+        frames: &[crate::RolloutFrame],
+        focus: usize,
+        receipt: Option<&[Option<u8>]>,
+    ) -> Vec<Option<u32>> {
+        let mut progress = Self::new(focus, frames.len());
+        if let Some(ranks) = receipt {
+            let mut official = [None; 8];
+            official[..ranks.len()].copy_from_slice(ranks);
+            progress.receipt = Some(official);
+        }
+        for f in &frames[1..] {
+            progress.driver(f, false);
+        }
+        let f = &frames[0];
+        let mut places = progress.places(ProgressRow {
+            distance: f.continuous_distance,
+            finish: f.finish_ms,
+            out: f.phase == 4 && f.finish_ms.is_none(),
+        });
+        places[..=focus].rotate_left(1);
+        places
+    }
+    pub(crate) fn replay_ranks(
+        &self,
+        obs: &FrameObservation,
+        hud: HudPresentation,
+    ) -> Vec<Option<u32>> {
+        self.places(ProgressRow::primary(obs, hud))
+    }
+    fn places(&self, local: ProgressRow) -> Vec<Option<u32>> {
+        self.standings(local)
+            .into_iter()
+            .map(|(row, rank)| (!row.out).then_some(rank))
+            .collect()
+    }
+
     fn standings(&self, local: ProgressRow) -> Vec<(ProgressRow, u32)> {
         // Stable ranking gives recordings their historic advantage on a tie.
         // Real drivers break ties in grid order, including when the selected
@@ -848,6 +886,7 @@ mod scene;
 pub(crate) use item_screens::ItemScreens;
 pub(crate) use scene::{panel_view, InsetPanel};
 mod ui;
+mod vector;
 use scene::{load_boost_hud, load_minimap_hud};
 #[cfg(test)]
 pub(crate) use ui::load_pack_fonts;

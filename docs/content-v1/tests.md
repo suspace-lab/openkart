@@ -119,8 +119,8 @@ precision. Also perform isolated tests of the route kernel.
 6. Project synthetic results with the second grid slot on camera. Changing
    elapsed time must leave a DNF frame unchanged. A finisher gets the
    personal time and the rank from the original grid slot. This exercises
-   rendering only. Desktop content races still reject `follow_field` and
-   `add_local_driver`.
+   rendering. Exercise `follow_field` for driver and spectator snapshots
+   and `add_local_driver` for a local pair.
 
 ```sh
 cargo test --locked -p openkart-race-engine --features desktop --lib -- content_

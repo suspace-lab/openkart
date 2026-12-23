@@ -66,6 +66,7 @@ pub(super) fn config(bytes: &[u8], path: &Path, create: bool) -> Result<Value, F
         if file
             .client
             .as_ref()
+            .xor(file.content.as_ref())
             .is_none_or(|p| p.as_os_str().is_empty())
             || !value["region"].is_string()
         {

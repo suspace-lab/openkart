@@ -36,6 +36,8 @@ pub struct MinimapProjection {
 }
 
 pub struct BootstrappedRace {
+    #[cfg(feature = "desktop")]
+    pub(crate) grid_lines: Vec<Vec<[f64; 3]>>,
     pub(crate) item_start: StartBoost,
     pub(crate) item_parameters: Result<super::session::ItemParameters, &'static str>,
     pub(crate) scenario_config: Value,
@@ -914,40 +916,23 @@ pub(crate) struct PeerKart {
     pub linked: Option<crate::assets::KartLinkedCharacter>,
 }
 
-// Resolve against the peer's own pack and equipment before discarding the
-// prepared session. Device restoration reuses these immutable display values.
+// The grid digest already bootstrapped this exact seat. Move its immutable
+// display values out before dropping the session. Reopening its tables here
+// could pair the admitted vehicle with a different presentation.
 #[cfg(feature = "desktop")]
-pub(crate) fn peer_kart(race: &mut crate::Race, root: &str) -> Result<PeerKart, String> {
-    let mut client = race.legacy_mut()?.pack.take_client()?;
-    let version = client.resource_version()?;
-    let modern = client.modern_layout()?;
-    let equipment = race.equipment.as_ref();
-    let id = root.rsplit('/').next().unwrap_or(root);
-    let (meta, identity, grade, driving) = race_kart_identity(&mut client, id, version, equipment)?;
-    let config = configure_race_kart(
-        &mut client,
-        root,
-        race.speed,
-        race.era,
-        race.mode,
-        version,
-        modern,
-        grade,
-        &driving,
-        identity.as_ref(),
-        race.p872_stock.as_ref(),
-        equipment,
-        &race.cosmetics,
-        meta.animation_type,
-        meta.hide_character,
-        meta.fixed_plate_id,
-    )?;
+pub(crate) fn peer_kart(race: &mut crate::Race) -> Result<PeerKart, String> {
+    let config = race
+        .legacy_mut()?
+        .preparation
+        .as_mut()
+        .and_then(|p| p.kart.take())
+        .ok_or("Missing prepared peer kart")?;
     Ok(PeerKart {
         single_rear_wheel: single_rear_wheel(&config.driver_options, &config.mapped),
         options: config.driver_options,
         presentation: config.presentation,
-        driving_grade: driving.driving_grade as u16,
-        linked: meta.linked_character,
+        driving_grade: config.driving_grade,
+        linked: config.linked,
     })
 }
 
@@ -986,9 +971,7 @@ pub(super) fn load_kart_parameter_tree(
     kart_root: &str,
 ) -> Result<Value, String> {
     let Some((path, bytes)) = client.find_parameter(kart_root)? else {
-        if client.is_p3563() {
-            eprintln!("P3563 {kart_root}: no CN or neutral vehicle parameter in Data. Using pack defaults.");
-        }
+        eprintln!("{kart_root}: vehicle parameters unavailable. Using pack defaults.");
         return Ok(json!({
             "body": {"attributes": []},
             "shortTrail": {"attributes": []},
@@ -1617,12 +1600,22 @@ pub(crate) struct TrainingPreparation {
     // Opt in only for authority admission. Reuse immutable resolved tables
     // across rematches, independent of renderer, sound and texture choices.
     pub(crate) authority: Option<std::sync::OnceLock<([[u8; 32]; 3], bool)>>,
-    summary: std::sync::OnceLock<Value>,
-    features: std::sync::OnceLock<Value>,
+    summary: std::sync::Arc<std::sync::OnceLock<Value>>,
+    features: std::sync::Arc<std::sync::OnceLock<Value>>,
     kart: std::sync::OnceLock<KartConfiguration>,
 }
 
 impl TrainingPreparation {
+    // Only the fixed track graph, mode and root feed these two tables.
+    // Driver configuration, starting pose and all digests stay seat-local.
+    pub(crate) fn next_driver(&self) -> Self {
+        Self {
+            summary: self.summary.clone(),
+            features: self.features.clone(),
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn course_lines(&self) -> Option<Vec<Vec<[f64; 3]>>> {
         Some(
             self.summary.get()?["route"]["sections"]
@@ -1642,7 +1635,9 @@ impl TrainingPreparation {
 
     #[cfg(test)]
     pub(crate) fn map_fixture(&mut self) -> &mut Vec<Value> {
-        self.features.get_mut().unwrap()["mapItemDescriptors"]
+        std::sync::Arc::make_mut(&mut self.features)
+            .get_mut()
+            .unwrap()["mapItemDescriptors"]
             .as_array_mut()
             .unwrap()
     }
@@ -1664,6 +1659,10 @@ fn prepared<T>(
 
 #[derive(Clone)]
 struct KartConfiguration {
+    #[cfg(feature = "desktop")]
+    driving_grade: u16,
+    #[cfg(feature = "desktop")]
+    linked: Option<crate::assets::KartLinkedCharacter>,
     spec: Value,
     mapped: Value,
     presentation: Value,
@@ -1689,16 +1688,14 @@ fn configure_race_kart(
     p872_stock: Option<&serde_json::Map<String, Value>>,
     equipment: Option<&super::race_equipment::ResolvedRaceEquipment>,
     cosmetics: &super::cosmetics::RaceCosmetics,
-    character_animation_type: u8,
-    hide_character: bool,
-    fixed_plate_id: Option<u16>,
+    meta: &crate::assets::KartPresentationMetadata,
 ) -> Result<KartConfiguration, String> {
     let param_tree = load_kart_parameter_tree(client, kart_root)?;
     let driving_grade = driving_identity.driving_grade;
     let kart_id = kart_root.rsplit('/').next().unwrap_or(kart_root);
     let mut presentation = vehicle::presentation(&param_tree)?;
     if matches!(mode, RaceMode::TimeAttack | RaceMode::InfiniteBoost) {
-        let fixed_plate_id = equipment.map_or(fixed_plate_id, |row| row.fixed_plate_id);
+        let fixed_plate_id = equipment.map_or(meta.fixed_plate_id, |row| row.fixed_plate_id);
         if let Some(id) = fixed_plate_id.filter(|id| *id != 0) {
             presentation["fixedPlateModel"] =
                 super::race_equipment::fixed_plate_model(client, id)?.into();
@@ -1723,7 +1720,7 @@ fn configure_race_kart(
     let (baseline_channel, baseline_speed) = speed.baseline_channel_in(client.region());
     let stock = stock_era(era, resource_version, driving_identity)?;
     let solo_speed = matches!(mode, RaceMode::TimeAttack | RaceMode::InfiniteBoost);
-    let p3563_launcher = client.is_p3563() && solo_speed;
+    let p3563_launcher = client.launcher_calibration(mode);
     let resolved = parameters::apply_for_era(
         "staticDriverParameters",
         &json!({
@@ -1777,11 +1774,7 @@ fn configure_race_kart(
         }
         _ => (parameters::RaceStockSource::Stock, None),
     };
-    let equipment_mode = if mode == RaceMode::InfiniteBoost {
-        parameters::EquipmentRaceMode::InfiniteBoost
-    } else {
-        parameters::EquipmentRaceMode::TimeAttack
-    };
+    let equipment_mode = mode.equipment_mode();
     let stock_catalog = if matches!(source, parameters::RaceStockSource::P3563XunBody)
         && equipment.is_none()
         && (stock_exceed == Some(5.)
@@ -1886,12 +1879,16 @@ fn configure_race_kart(
     let driver_options = driver_actor_options(
         &presentation,
         modern_layout,
-        character_animation_type,
-        hide_character,
+        meta.animation_type,
+        meta.hide_character,
         mapped["motorcycleType"].as_bool().unwrap_or(false),
     );
 
     Ok(KartConfiguration {
+        #[cfg(feature = "desktop")]
+        driving_grade: driving_grade as u16,
+        #[cfg(feature = "desktop")]
+        linked: meta.linked_character.clone(),
         spec,
         mapped,
         presentation,
@@ -2545,7 +2542,6 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
     let kart_id = kart_root.rsplit('/').next().unwrap_or(kart_root);
     let (kart_presentation, kart_identity, engine_grade, driving_identity) =
         race_kart_identity(client, kart_id, resource_version, equipment)?;
-    let character_animation_type = kart_presentation.animation_type;
     let driving_grade = driving_identity.driving_grade;
     let classic_physics = era.resolve(driving_grade)?.classic_physics();
     let route_start = if route["start"].is_object() {
@@ -2615,6 +2611,22 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
         spawn_position
     };
     let spawn_position = grid_position(start_slot);
+    #[cfg(feature = "desktop")]
+    let grid_lines = if extra_grid.len() == 1 {
+        sections_json
+            .iter()
+            .map(|s| {
+                s["frames"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|f| vec3(&f["position"]))
+                    .collect()
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     for (slot, position) in extra_grid {
         *position = grid_position(*slot);
     }
@@ -2654,9 +2666,7 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
             p872_stock,
             equipment,
             cosmetics,
-            character_animation_type,
-            kart_presentation.hide_character,
-            kart_presentation.fixed_plate_id,
+            &kart_presentation,
         )
     };
     let KartConfiguration {
@@ -2669,6 +2679,7 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
         neg_damp,
         wheel_position,
         slot_count,
+        ..
     } = if preparation.is_some() {
         prepared(&cache.kart, configure)?.clone()
     } else {
@@ -3558,14 +3569,15 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
     let (pet, flying_pet) = race_pet_models(equipment);
 
     // Stock abilities affect physics but do not establish a player socket.
-    let selected = equipment.filter(|_| client.is_p3563());
-    let opening_tunes = selected
+    // Resolution already validated the player's sockets against this kart.
+    // The HUD loads the localized descriptions and the actual effect scenes.
+    let opening_tunes = equipment
         .map(|row| row.build.opening_tunes(row.player_enchant))
         .transpose()?
         .unwrap_or_default();
     let opening_particle = match grade as u16 {
         9 => {
-            let tier = selected
+            let tier = equipment
                 .and_then(|row| row.build.xun_progression.as_ref())
                 .and_then(|p| match p.selection.level {
                     1..=2 => Some("1~2"),
@@ -3595,13 +3607,15 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
             })
             .transpose()?
         }
-        0..=8 if selected.is_some_and(|row| row.player_enchant) => {
+        0..=8 if equipment.is_some_and(|row| row.player_enchant) => {
             Some("effect/enchant/enchant.1s".into())
         }
         _ => None,
     };
     let p = KartRuntimeParameters::from_spec(&spec);
     Ok(BootstrappedRace {
+        #[cfg(feature = "desktop")]
+        grid_lines,
         item_start: p.item_start,
         item_parameters: {
             super::session::ItemParameters::new(
@@ -3745,9 +3759,7 @@ pub(super) fn equipment_configuration(
         None,
         equipment,
         cosmetics,
-        meta.animation_type,
-        meta.hide_character,
-        meta.fixed_plate_id,
+        &meta,
     )?;
     let ([half_width, half_length], _) = kart_graph_footprint(graph, &config.spec);
     let (words, flags) = kart_configuration_words(

@@ -16,6 +16,12 @@ fn shared_rider_defaults_and_recording_round_trip() -> Outcome<()> {
     for spec in ["{}", r#"{"rider":{}}"#, r#"{"rider":{"balloonId":1}}"#] {
         let rules: Rules = serde_json::from_str(spec)?;
         assert_eq!((rules.kart(), rules.character()), (KART, CHARACTER));
+        for focus in [0, 1, 7] {
+            assert!(rules
+                .other_drivers(&Source::legacy("unused"), "course", focus, true)
+                .next()
+                .is_none());
+        }
     }
     let rules: Rules = serde_json::from_str(
         r#"{"rider":{"kart":"waveX","character":"brodi","headBandId":55,"balloonId":1}}"#,
@@ -281,6 +287,7 @@ fn presentation_keeps_only_the_latest_frame_but_never_a_predicted_result() -> Ou
         mask: 0,
         finished: false,
         worker: None,
+        first_poll: None,
     };
     assert!(sink.baseline(&snap, 1).is_err());
     sink.teams = Some(vec![1, 2]);
@@ -446,9 +453,65 @@ fn check_room(track: &'static str, rules: Option<Rules>, automatic: bool) -> Out
     check_room_on(track, rules, automatic, source)
 }
 
+// Delay *consumption*, independently of the clock, filesystem and QUIC.
+// An admitted replacement can still retire before its first valid input.
 #[cfg(unix)]
 #[test]
-fn content_prediction_and_native_rejoin() -> Outcome<()> {
+fn authority_accepts_input_after_750_misses_and_retires_on_the_next_miss() -> Outcome<()> {
+    let (_scratch, source) = ring_fixture()?;
+    let race = RaceId(42);
+    let cap = LIMITS.reconnect_steps();
+    assert_eq!(cap, 750);
+    for misses in [cap, cap + 1] {
+        let (_, mut authority) = prepare(&Rules::default(), source.clone(), "ring", 2, race)?;
+        let manifest = authority.manifest().clone();
+        authority.begin_loading(0)?;
+        authority.loaded(1, race, ParticipantId(1), &manifest)?;
+        let go = authority
+            .loaded(2, race, ParticipantId(2), &manifest)?
+            .unwrap();
+        let mut reload = Reload::default();
+        let last = u32::try_from(go - 3)? + LIMITS.grace_steps + 1;
+        let mut seat = Seat::new(&manifest.roster, ParticipantId(2), POLICY)?;
+        for t in 0..=last + misses + 1 {
+            if t == last + 1 || t == last + cap {
+                assert!(reload.request(t, seat.missing));
+                assert_eq!(reload.until, last + 1 + cap);
+                reload.admitted = true;
+            }
+            let mut inputs = vec![Controls(0, vec![]).input(race, ParticipantId(1), t, 0)?];
+            if t <= last || t == last + misses + 1 {
+                seat.future.insert(t, Controls(u8::from(t > last), vec![]));
+            }
+            let due = seat.due()?;
+            let protected = reload.active(t, seat.missing, due.is_some());
+            inputs.extend(due);
+            let batch = authority.advance_reconnecting(
+                race,
+                3 + u64::from(t),
+                &inputs,
+                if protected { 2 } else { 0 },
+            );
+            if t == last + misses + 1 && misses > cap {
+                assert!(batch.unwrap_err().contains("Retired participant"));
+                break;
+            }
+            let batch = batch?;
+            seat.commit();
+            if t == last + cap + 1 {
+                assert_eq!(authority.is_dnf(seat.id)?, misses > cap);
+                assert_eq!(
+                    matches!(batch[1].decision, Decision::Received(_)),
+                    misses == cap
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn ring_fixture() -> Outcome<(Scratch, Source)> {
     let root = std::env::temp_dir().join(transport::fingerprint(&transport::random()?));
     let _scratch = Scratch(root.clone());
     let script = include_str!("../../../../../docs/content-v1/example.md")
@@ -469,31 +532,247 @@ fn content_prediction_and_native_rejoin() -> Outcome<()> {
         root,
         kart: "box".into(),
         character: "pilot".into(),
-        presentation: None,
     };
-    let mut changed = source.clone();
-    if let Source::Content { presentation, .. } = &mut changed {
-        *presentation = Some(([0; 32], [0; 32]));
-    }
-    let error = prepare(&Rules::default(), changed, "ring", 2, RaceId(42))
+    Ok((_scratch, source))
+}
+
+#[cfg(unix)]
+#[test]
+fn grid_reader_returns_the_first_failed_selection_in_seat_order() -> Outcome<()> {
+    let (_scratch, source) = ring_fixture()?;
+    let rules: Rules =
+        serde_json::from_str(r#"{"riders":[{},{"kart":"missing"},{"character":"missing"}]}"#)?;
+    let expected = GridReader::new(&source, "ring", 1)
+        .load(&rules.at(1), &source, "ring", false)
         .err()
         .unwrap();
-    assert!(error
-        .to_string()
+    let err = prepare(&rules, source, "ring", 3, RaceId(42))
+        .err()
+        .unwrap();
+    assert_eq!(err.to_string(), expected);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn content_eight_drivers_share_the_reload_budget_and_replay() -> Outcome<()> {
+    let (_scratch, source) = ring_fixture()?;
+    let rules = serde_json::from_str(r#"{"riders":[{},{},{},{},{},{},{},{}]}"#)?;
+    check_room_on("ring", Some(rules), false, source)
+}
+
+#[cfg(unix)]
+#[test]
+fn content_prediction_and_native_rejoin() -> Outcome<()> {
+    let (_scratch, source) = ring_fixture()?;
+    let Source::Content { root, .. } = &source else {
+        unreachable!()
+    };
+    let frozen = openkart_race_host::Race::load_content(root, "ring", "box", "pilot", None)?
+        .frozen_grid()?;
+    let (_, authority) = prepare(&Rules::default(), source.clone(), "ring", 2, RaceId(42))?;
+    let mut changed = authority.manifest().clone();
+    frozen.validate(&changed)?;
+    changed.vehicle[0] ^= 1;
+    assert!(frozen
+        .validate(&changed)
+        .unwrap_err()
         .contains("changed since desktop preparation"));
     for json in [
         r#"{"contact":true}"#,
         r#"{"riders":[{},{}]}"#,
         r#"{"teams":[1,2]}"#,
-        r#"{"items":{"seed":1}}"#,
     ] {
         let rules = serde_json::from_str(json)?;
-        assert!(prepare(&rules, source.clone(), "ring", 2, RaceId(42)).is_err());
+        prepare(&rules, source.clone(), "ring", 2, RaceId(42))?;
+    }
+    for (json, capability) in [
+        (r#"{"items":{"seed":1}}"#, "item tables"),
+        (r#"{"rider":{"petId":1}}"#, "equipment catalog"),
+    ] {
+        let rules = serde_json::from_str(json)?;
+        let error = prepare(&rules, source.clone(), "ring", 2, RaceId(42))
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains(capability), "{error}");
     }
     let (p, a) = prepare(&Rules::default(), source.clone(), "ring", 2, RaceId(42))?;
     assert!(!requires_baselines(a.manifest()));
     crate::m3::prediction_recovery(p)?;
-    check_room_on("ring", None, false, source)
+    check_room_on("ring", None, false, source.clone())?;
+    let Source::Content { root, .. } = &source else {
+        unreachable!()
+    };
+    let second = root.join("karts/sprint");
+    std::fs::create_dir(&second)?;
+    for file in std::fs::read_dir(root.join("karts/box"))? {
+        let file = file?;
+        std::fs::copy(file.path(), second.join(file.file_name()))?;
+    }
+    for (name, key, value) in [
+        (
+            "meta/package.json",
+            "karts",
+            serde_json::json!(["box", "sprint"]),
+        ),
+        ("karts/sprint/kart.json", "id", serde_json::json!("sprint")),
+        (
+            "karts/sprint/physics.json",
+            "forwardForceN",
+            serde_json::json!(7200),
+        ),
+    ] {
+        let path = root.join(name);
+        let mut doc: serde_json::Value = serde_json::from_slice(&std::fs::read(&path)?)?;
+        doc[key] = value;
+        std::fs::write(path, serde_json::to_vec(&doc)?)?;
+    }
+    let rules =
+        serde_json::from_str(r#"{"riders":[{},{"kart":"sprint"}],"teams":[1,2],"contact":true}"#)?;
+    let (_, grid) = prepare(&rules, source.clone(), "ring", 2, RaceId(42))?;
+    let m = grid.manifest();
+    assert!(requires_baselines(m));
+    assert!(m.rules.contact.is_some() && m.rules.teams.is_some());
+    assert_ne!(m.vehicle, m.rules.peers[0].vehicle);
+
+    // Only the non-focus kart changes between desktop and worker reads.
+    // Both a driver and a spectator must fail before dialing or rotating a ticket.
+    let mut binding = frozen;
+    binding.push(
+        openkart_race_host::Race::load_content(root, "ring", "sprint", "pilot", None)?
+            .frozen_grid()?,
+    )?;
+    binding.validate(m)?;
+    let physics = second.join("physics.json");
+    let original = std::fs::read_to_string(&physics)?;
+    std::fs::write(&physics, original.replace("7200", "7100"))?;
+    let scratch = std::env::temp_dir().join(transport::fingerprint(&transport::random()?));
+    std::fs::create_dir(&scratch)?;
+    let _tickets = Scratch(scratch.clone());
+    let file = scratch.join("invite");
+    for seat in [0, 1] {
+        let invite = Invite {
+            race: 42,
+            count: 2,
+            seat,
+            cert: vec![1],
+            token: [1; 32],
+            reconnect: false,
+        };
+        let bytes = serde_json::to_vec(&invite)?;
+        std::fs::write(&file, &bytes)?;
+        let mut client = NativeClient::with_source(
+            "127.0.0.1:0",
+            "ring",
+            source.clone(),
+            &file,
+            &transport::fingerprint(&invite.cert),
+            rules.clone(),
+        )?;
+        client.bind_grid(&binding)?;
+        let error =
+            run_client(client.connection.take().unwrap(), ClientMode::Automatic).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("changed since desktop preparation"),
+            "{error}"
+        );
+        assert_eq!(std::fs::read(&file)?, bytes);
+    }
+    std::fs::write(&physics, original)?;
+    check_room_on("ring", Some(rules), false, source)
+}
+
+// Include discovery and desktop media admission in the live reconnect budget.
+// Retain the real binding but leave GPU presentation to desktop integration.
+#[cfg(feature = "desktop")]
+fn bind_desktop(client: &mut NativeClient) -> Outcome<()> {
+    use openkart_race_host::{
+        authority::GridBinding,
+        session::{
+            feed::{FieldUpdate, RaceFeed},
+            Action,
+        },
+        Race, RacePack, Records,
+    };
+    struct Capture(Arc<OnceLock<GridBinding>>, Arc<Rules>);
+    impl RaceFeed for Capture {
+        fn bind_grid(&mut self, grid: &GridBinding) -> Result<(), String> {
+            self.0
+                .set(grid.clone())
+                .map_err(|_| "Duplicate binding".into())
+        }
+        fn item_teams(&self) -> bool {
+            self.1.teams.is_some()
+        }
+        fn item_boxes(&self) -> Option<&[[f64; 3]]> {
+            self.1.items.as_ref().map(|i| i.boxes.as_slice())
+        }
+        fn manifest(&self) -> Option<&Manifest> {
+            None
+        }
+        fn start(&mut self) -> Result<(), String> {
+            unreachable!()
+        }
+        fn drive(&mut self, _: Action) -> Result<(), String> {
+            unreachable!()
+        }
+        fn reset(&mut self) -> Result<(), String> {
+            unreachable!()
+        }
+        fn poll(&mut self) -> Result<Option<FieldUpdate>, String> {
+            unreachable!()
+        }
+    }
+    let now = Instant::now();
+    let connection = client.connection.as_ref().unwrap();
+    let slot = usize::from(client.seat() - 1);
+    let source = &connection.source;
+    let track = &connection.track;
+    let rules = &connection.rules;
+    let focus = rules.display_rider(&connection.file)?;
+    let (kart, character) = focus.selectors(source);
+    let mut race = match source {
+        Source::Legacy(data) => {
+            let (pack, _) = RacePack::discover_for_race(
+                data,
+                REGION,
+                Some([track, kart, character]),
+                &mut |_| {},
+            )?;
+            Race::load_from_pack(
+                pack.with_records(Records::Disabled),
+                track,
+                kart,
+                character,
+                RaceOptions::new(LAPS),
+                Some(focus.equipment().unwrap_or_default()),
+                None,
+                &mut |_| {},
+            )?
+        }
+        Source::Content { root, .. } => {
+            let collection = openkart_content::Collection::open(root).map_err(|e| e.to_string())?;
+            Race::prepare_content(&collection, Some(track), Some(kart), Some(character), None)?
+                .with_content_scene(&collection)?
+        }
+    };
+    let loaded = now.elapsed();
+    let grid = Arc::new(OnceLock::new());
+    race.follow_field_with_peers(
+        client.count().into(),
+        Some(slot),
+        Capture(grid.clone(), rules.clone()),
+        rules.other_drivers(source, track, slot, true),
+    )?;
+    client.bind_grid(grid.get().ok_or("Desktop grid not bound")?)?;
+    eprintln!(
+        "seat={} focus={loaded:?} desktop={:?}",
+        client.seat(),
+        now.elapsed()
+    );
+    Ok(())
 }
 
 fn check_room_on(
@@ -525,7 +804,9 @@ fn check_room_on(
     if let Some(config) = &rules {
         std::fs::write(&path, serde_json::to_vec(config)?)?;
     }
-    let launch = |name: &str, gate| -> Outcome<NativeClient> {
+    let launch = |name: &str,
+                  gate: Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>|
+     -> Outcome<NativeClient> {
         let file = root.join(format!("{name}.json"));
         let inv: Invite = serde_json::from_slice(&std::fs::read(&file)?)?;
         if let Some(config) = rules.as_ref().filter(|r| r.riders.is_some()) {
@@ -544,6 +825,14 @@ fn check_room_on(
                 &file,
                 &pin,
                 rules.as_ref().map(|_| path.as_path()),
+            )?,
+            Source::Content { .. } if rules.is_some() => NativeClient::with_source(
+                &addr,
+                track,
+                source.clone(),
+                &file,
+                &pin,
+                rules.clone().unwrap(),
             )?,
             Source::Content {
                 root,
@@ -565,6 +854,12 @@ fn check_room_on(
                 .map(|i| i.boxes.as_slice())
         );
         assert!(client.manifest().is_none());
+        #[cfg(feature = "desktop")]
+        if count == 8 && gate.is_some() {
+            assert!(client.reconnecting());
+            prepare_reconnect(&addr, &file, &pin)?;
+            bind_desktop(&mut client)?;
+        }
         client.connection.as_mut().unwrap().connect_gate = gate;
         client.start()?;
         assert_eq!(
@@ -615,8 +910,9 @@ fn check_room_on(
         assert!(prior.receipt.is_none());
         drop((seven, eight));
 
-        // Two simultaneous cold restarts. Stall *after* the preparation
-        // request but *before* loading any vehicles for longer than grace.
+        // Two simultaneous cold restarts. Gate hello past grace even on a
+        // fast machine. Real loading consumes the same fixed budget as the
+        // delay, so slow machines still have to deliver input before expiry.
         let disconnected = wait(&mut spectator, prior.step)?.step;
         let restart = |name: &str| -> Outcome<_> {
             let file = root.join(format!("{name}.json"));
@@ -627,7 +923,11 @@ fn check_room_on(
             notified.recv_timeout(Duration::from_secs(5))?;
             Ok((client, resume, saved, file))
         };
-        let mut drivers = [restart("7")?, restart("8")?];
+        let mut drivers = std::thread::scope(|scope| -> Outcome<_> {
+            let seven = scope.spawn(|| restart("7"));
+            let eight = restart("8")?;
+            Ok([seven.join().unwrap()?, eight])
+        })?;
         let drain = u32::try_from(POLICY.ahead)? + 12;
         let gap = wait(&mut spectator, disconnected + LIMITS.grace_steps + drain)?;
         assert!(gap.receipt.is_none());
@@ -665,7 +965,17 @@ fn check_room_on(
         let seven = root.join("7.json");
         let inv: Invite = serde_json::from_slice(&std::fs::read(&seven)?)?;
         let reserve = || prepare_reconnect(&addr, &seven, &transport::fingerprint(&inv.cert));
-        reserve()?;
+        // Cancelling the replacement before the first desktop poll must
+        // join the worker without connecting or rotating the ticket.
+        if cfg!(feature = "desktop") && matches!(source, Source::Content { .. }) {
+            let (client, resume, saved, file) = restart("7")?;
+            assert!(client.first_poll.is_some());
+            resume.send(())?;
+            drop(client);
+            assert!(std::fs::read(file)? == saved);
+        } else {
+            reserve()?;
+        }
         let expired = |name: &str| -> Outcome<()> {
             let file = root.join(format!("{name}.json"));
             let saved = std::fs::read(&file)?;
@@ -796,8 +1106,9 @@ fn check_room_on(
         Some("protoXUN_item") => 7.,
         _ => 6.,
     };
+    let has_items = rules.as_ref().is_some_and(|r| r.items.is_some());
     let check_slots = |frame: &NativeFrame| {
-        if rules.is_some() {
+        if has_items {
             let slots = &frame.status.item_view.as_ref().unwrap().slots;
             assert_eq!((slots[grant].0[0], slots[1 - grant].0[0]), (8., other_slot));
         } else {
@@ -838,7 +1149,7 @@ fn check_room_on(
     // Wait through the input horizon before disconnecting either driver.
     let prior = wait(&mut one, racing.step + 40)?;
     check_slots(&prior);
-    let prior = if rules.is_some() {
+    let prior = if has_items {
         assert_eq!(prior.status.item, Some(Prize::Banana));
         one.drive(
             Action {
@@ -871,7 +1182,7 @@ fn check_room_on(
     }
     let mut retry = join(if reversed { "2" } else { "1" })?;
     let resumed = wait(&mut retry, prior.step + 1)?;
-    if rules.is_some() {
+    if has_items {
         // Rejoining must neither refill a spent slot nor grant the other
         // driver an opening item their own vehicle never received.
         let slots = &resumed.status.item_view.as_ref().unwrap().slots;
@@ -1272,7 +1583,6 @@ fn content_mini_boost_prediction_and_cold_baseline() -> Outcome<()> {
         root,
         kart: "pebble".into(),
         character: "mochi".into(),
-        presentation: None,
     };
     let (_, mut grid) = prepare(&Rules::default(), source, "suncoast", 2, race)?;
     let manifest = grid.manifest().clone();

@@ -1,8 +1,12 @@
 //! NativeUI quads with a procedural bitmap alphabet and a cached route.
 use super::*;
+use crate::host::FrameObservation;
+use openkart_race_engine::RuntimeError;
+type Gpu = BevyRenderer;
+type ResultGpu<T> = Result<T, RuntimeError>;
 use openkart_content::SceneData;
 use openkart_native_ui::quads;
-pub(super) const MENU: [PauseIntent; 3] =
+pub(crate) const MENU: [PauseIntent; 3] =
     [PauseIntent::Resume, PauseIntent::Retry, PauseIntent::Leave];
 const INK: [f64; 4] = [0.035, 0.08, 0.16, 0.91];
 const GOLD: [f64; 4] = [1., 0.83, 0.16, 1.];
@@ -57,27 +61,44 @@ impl Projection {
 }
 
 #[derive(Debug, PartialEq, Default)]
-pub(super) enum Standing {
+pub(crate) enum Standing {
     #[default]
     Pending,
     Local(Vec<Option<u8>>),
     Projected(Option<u8>),
 }
 
-pub(super) struct Hud {
+pub(crate) struct Hud {
     map: Projection,
     route: Vec<u8>,
     atlas: Option<u32>,
     line: Option<u32>,
     minimap: Option<u32>,
     preview: Option<u32>,
-    pub(super) focus: Option<PauseIntent>,
-    pub(super) room_peers: Vec<[f64; 3]>,
+    pub(crate) focus: Option<PauseIntent>,
+    pub(crate) ranks: Vec<Option<u32>>,
+    pub(crate) focus_slot: usize,
+    pub(crate) replay: bool,
+    pub(crate) room_peers: Vec<[f64; 3]>,
 }
 impl Hud {
-    pub(super) fn new(c: &crate::content::StaticRace) -> ResultGpu<Self> {
+    pub(crate) fn new(c: &crate::content::StaticRace) -> ResultGpu<Self> {
         let map = Projection::new(c.inputs.course.road_bounds_xz())?;
-        let route = map.route(c.lines());
+        Self::with_map(map, c.lines())
+    }
+    pub(crate) fn from_lines(lines: Vec<Vec<[f64; 3]>>) -> ResultGpu<Self> {
+        let bounds = [0, 2].map(|i| {
+            lines
+                .iter()
+                .flatten()
+                .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| {
+                    (lo.min(v[i]), hi.max(v[i]))
+                })
+        });
+        Self::with_map(Projection::new(bounds)?, lines)
+    }
+    fn with_map(map: Projection, lines: Vec<Vec<[f64; 3]>>) -> ResultGpu<Self> {
+        let route = map.route(lines);
         Ok(Self {
             map,
             route,
@@ -86,13 +107,16 @@ impl Hud {
             minimap: None,
             preview: None,
             focus: None,
+            ranks: Vec::new(),
+            focus_slot: 0,
+            replay: false,
             room_peers: Vec::new(),
         })
     }
-    pub(super) fn upload(
+    pub(crate) fn upload(
         &mut self,
         g: &mut Gpu,
-        data: &SceneData,
+        data: Option<&SceneData>,
         allocated: &mut impl FnMut() -> ResultGpu<()>,
     ) -> ResultGpu<()> {
         let mut image = |slot: &mut Option<u32>, w, h, bytes: &[u8]| {
@@ -101,6 +125,7 @@ impl Hud {
         };
         image(&mut self.atlas, 128, 64, &alphabet())?;
         image(&mut self.line, MAP as u32, MAP as u32, &self.route)?;
+        let Some(data) = data else { return Ok(()) };
         for (slot, img) in [
             (&mut self.minimap, &data.minimap),
             (&mut self.preview, &data.preview),
@@ -111,7 +136,7 @@ impl Hud {
         }
         Ok(())
     }
-    pub(super) fn dispose(&mut self, g: &mut Gpu) {
+    pub(crate) fn dispose(&mut self, g: &mut Gpu) {
         for slot in [
             &mut self.atlas,
             &mut self.line,
@@ -123,7 +148,7 @@ impl Hud {
             }
         }
     }
-    pub(super) fn hit(&self, size: [u32; 2], [x, y]: [f64; 2]) -> Option<PauseIntent> {
+    pub(crate) fn hit(&self, size: [u32; 2], [x, y]: [f64; 2]) -> Option<PauseIntent> {
         let [w, h, s] = layout(size);
         let x = x / s - w / 2.;
         let y = y / s - h / 2.;
@@ -131,7 +156,7 @@ impl Hud {
             (x.abs() <= 126. && (y - i as f64 * 58. + 20.).abs() <= 24.).then_some(m)
         })
     }
-    pub(super) fn draw(
+    pub(crate) fn draw(
         &self,
         size: [u32; 2],
         target: u32,
@@ -283,6 +308,36 @@ impl Hud {
                 }
             }
         }
+        if !hud.pause_menu_visible && (hud.screen_visible || hud.finish.is_some()) {
+            let split;
+            let ranks = if player.is_some() {
+                split = crate::host::hud::ParticipantProgress::grid_ranks(local, 0, None);
+                &split
+            } else {
+                &self.ranks
+            };
+            if ranks.len() > 1 {
+                let mut order: Vec<_> = ranks.iter().copied().enumerate().collect();
+                order.sort_by_key(|(_, rank)| rank.unwrap_or(u32::MAX));
+                for (index, (slot, rank)) in order.into_iter().enumerate() {
+                    let y = 154. + index as f64 * 36.;
+                    let color = if slot == player.unwrap_or(self.focus_slot) {
+                        GOLD
+                    } else {
+                        WHITE
+                    };
+                    let name = if self.replay && slot > 0 {
+                        format!("G{slot}")
+                    } else {
+                        format!("P{}", slot + 1)
+                    };
+                    let place = rank.map_or_else(|| "DNF".into(), |v| v.to_string());
+                    ui.rect([28., y - 8., 148., 34.], INK);
+                    ui.text(40., y, 3., &name, color);
+                    ui.text(106., y, 3., &place, color);
+                }
+            }
+        }
         let x = w / 2.;
         let y = h / 2.;
         if hud.pause_menu_visible {
@@ -335,6 +390,19 @@ impl Hud {
                 ui.center(x, y - 27., 7., &time, WHITE);
                 if let Standing::Projected(Some(rank)) = standing {
                     ui.center(x, y + 51., 3., &format!("RANK {rank}"), CYAN);
+                } else if let Some(result) = finish.results.filter(|r| r.whole_race_best_ms > 0.) {
+                    let label = if finish.record_at_ms.is_some() {
+                        "NEW BEST"
+                    } else {
+                        "BEST"
+                    };
+                    ui.center(
+                        x,
+                        y + 51.,
+                        3.,
+                        &format!("{label} {}", clock(result.whole_race_best_ms)),
+                        CYAN,
+                    );
                 }
             }
             if finish.lifecycle_complete {
@@ -482,7 +550,7 @@ fn alphabet() -> Vec<u8> {
 
 #[cfg(test)]
 impl Hud {
-    pub(super) fn handles(&self, target: u32) -> Vec<u32> {
+    pub(crate) fn handles(&self, target: u32) -> Vec<u32> {
         [
             Some(target),
             self.line,
@@ -498,7 +566,7 @@ impl Hud {
 #[test]
 #[cfg(unix)]
 fn content_projection_admits_boundary_ramp() {
-    use super::tests::{ramps, EDGE, STEEP};
+    use super::content::tests::{ramps, EDGE, STEEP};
     let (_tmp, path) = ramps(EDGE, STEEP);
     let race = Race::load_content(&path, "ring", "box", "pilot", None).unwrap();
     let course = &race.content().unwrap().inputs.course;

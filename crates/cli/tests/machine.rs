@@ -447,20 +447,20 @@ fn catalog_contract_and_bounds_are_offline() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
     for (name, flags) in [
-        ("catalog.pack", "--client --region"),
+        ("catalog.pack", "--client --content --region"),
         (
             "catalog.list",
-            "--client --region --kind --category --search --limit --offset",
+            "--client --content --region --kind --category --search --limit --offset",
         ),
         (
             "catalog.export",
-            "--client --region --kind --category --search --limit --cursor",
+            "--client --content --region --kind --category --search --limit --cursor",
         ),
         (
             "catalog.tuning",
-            "--client --region --kart-id --kart-item-id --section",
+            "--client --content --region --kart-id --kart-item-id --section",
         ),
-        ("tune.compile", "--client --region --input"),
+        ("tune.compile", "--client --content --region --input"),
     ] {
         let path = format!("api.{name}");
         let leaf = invoke(root, &["schema", "--command", &path], 0);
@@ -869,7 +869,11 @@ fn discovery_separates_read_create_and_exclusive_reset() {
     let leaf = |name| invoke(d.path(), &["schema", "--command", name], 0);
     assert_eq!(
         leaf("api.config.create")["input"]["required"],
-        json!(["client", "region"])
+        json!(["region"])
+    );
+    assert_eq!(
+        leaf("api.config.create")["input"]["oneOf"],
+        json!([{"required":["client"]},{"required":["content"]}])
     );
     assert!(leaf("api.config.read")["output"]["properties"]["config"]
         .get("required")
@@ -922,6 +926,9 @@ fn viewer_commands_are_discoverable_and_reject_driving() {
     ])
     .is_ok());
     for args in [
+        "replay play file --content dir --view chase",
+        "session --replay file --content dir --view overview",
+        "session --showroom --content dir --kart k --character c --events-v1 3 --control-v1 4 --preview-v1 6",
         "replay play file --client dir --view overview",
         "replay play file --client dir --view chase",
         "session --replay file --client dir --view overview",
@@ -935,6 +942,25 @@ fn viewer_commands_are_discoverable_and_reject_driving() {
             "{args}"
         );
     }
+    for command in [
+        "api.race.plan",
+        "api.race.simulate",
+        "api.race.capture",
+        "replay.play",
+        "api.render.preview",
+    ] {
+        let desc = invoke(dir.path(), &["schema", "--command", command], 0);
+        assert_eq!(desc["exactlyOne"], json!(["--client", "--content"]));
+    }
+    let run = invoke(dir.path(), &["schema", "--command", "run"], 0);
+    let plan = run["flags"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["name"] == "--plan")
+        .unwrap();
+    assert_eq!(plan["requiresOneOf"], json!(["--client", "--content"]));
+    assert!(plan.get("requires").is_none());
     let path = dir.path().join("keep.png");
     fs::write(&path, b"original").unwrap();
     let err = invoke(
@@ -964,7 +990,7 @@ fn viewer_commands_are_discoverable_and_reject_driving() {
 
 #[cfg(unix)]
 #[test]
-fn content_player_uses_only_the_explicit_source() {
+fn content_player_uses_the_shared_race_pipeline() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     let src = root.join("example");
@@ -983,11 +1009,11 @@ fn content_player_uses_only_the_explicit_source() {
         .unwrap()
         .status
         .success());
-    fs::write(root.join("broken.yaml"), "[").unwrap();
+    fs::write(root.join("player.yaml"), "{}").unwrap();
     let player = |args: &[&str], code| {
         let out = Command::new(env!("CARGO_BIN_EXE_openkart"))
             .current_dir(root)
-            .env("OPENKART_CONFIG", root.join("broken.yaml"))
+            .env("OPENKART_CONFIG", root.join("player.yaml"))
             .env("OPENKART_GHOST_DIR", root.join("records"))
             .args(args)
             .output()
@@ -1038,7 +1064,304 @@ fn content_player_uses_only_the_explicit_source() {
         player(&["list", "tracks", "--content", "example", "--json"], 0),
         "[{\"id\":\"example.ring/ring\",\"name\":\"Ring\"}]\n"
     );
-    assert_eq!(player(&["check","--content","example","--track","ring"],0),"track=example.ring/ring kart=example.ring/box character=example.ring/pilot laps=1 records=off\n");
+    let checked: Value = serde_json::from_str(&player(
+        &["check", "--content", "example", "--track", "ring"],
+        0,
+    ))
+    .unwrap();
+    assert_eq!(checked["race"]["track"], "example.ring/ring");
+    assert_eq!(checked["race"]["laps"], 1);
+    // A fully specified query and an isolated race must work without opening YAML.
+    fs::write(root.join("player.yaml"), "[").unwrap();
+    let list = player(
+        &[
+            "list",
+            "tracks",
+            "--content",
+            "example",
+            "--region",
+            "cn",
+            "--json",
+        ],
+        0,
+    );
+    assert_eq!(
+        serde_json::from_str::<Value>(&list).unwrap()[0]["id"],
+        checked["race"]["track"]
+    );
+    let isolated = ["--one-shot", "--content", "example"];
+    let check = |args: &[&str]| -> Value {
+        serde_json::from_str(&player(&[&["check"][..], &isolated, args].concat(), 0)).unwrap()
+    };
+    let single = check(&[]);
+    assert_eq!(single["race"], checked["race"]);
+    assert_eq!(single["records"], "off");
+    let token = player(&[&["share", "make"][..], &isolated].concat(), 0);
+    assert_eq!(
+        single["command"],
+        format!(
+            "openkart run --one-shot --content CONTENT --share {}",
+            token.trim()
+        )
+    );
+    assert_eq!(
+        single["commandPlaceholders"]["CONTENT"],
+        "Use the same --content directory"
+    );
+    assert_eq!(check(&["--share", token.trim()]), single);
+    for flag in [
+        ["--parts", "top"],
+        ["--level", "max"],
+        ["--kart-item-id", "1"],
+        ["--flying-pet", "1"],
+    ] {
+        let error = player(&[&["check"][..], &isolated, &flag].concat(), 1);
+        assert!(error.contains("missing_capability"), "{error}");
+    }
+    assert!(!root.join("records").exists());
+    assert_eq!(fs::read(root.join("player.yaml")).unwrap(), b"[");
+    fs::write(root.join("player.yaml"), "{}").unwrap();
+    player(
+        &[
+            "config",
+            "init",
+            "--config",
+            "init.yaml",
+            "--content",
+            "example",
+        ],
+        0,
+    );
+    let from_config: Value =
+        serde_json::from_str(&player(&["check", "--config", "init.yaml"], 0)).unwrap();
+    assert_eq!(from_config, checked);
+    let spec = json!({"schema":"openkart.race-spec/1","trackId":"example.ring/ring","kartId":"example.ring/box","characterId":"example.ring/pilot"});
+    fs::write(root.join("spec.json"), spec.to_string()).unwrap();
+    let plan = player(
+        &[
+            "api",
+            "race",
+            "plan",
+            "--content",
+            "example",
+            "--input",
+            "spec.json",
+            "--region",
+            "cn",
+        ],
+        0,
+    );
+    fs::write(root.join("plan.json"), &plan).unwrap();
+    let planned: Value = serde_json::from_str(&plan).unwrap();
+    let catalog: Value = serde_json::from_str(&player(
+        &[
+            "api",
+            "catalog",
+            "pack",
+            "--content",
+            "example",
+            "--region",
+            "cn",
+        ],
+        0,
+    ))
+    .unwrap();
+    let mut other = spec.clone();
+    other["laps"] = json!(2);
+    fs::write(root.join("other.json"), other.to_string()).unwrap();
+    let changed: Value = serde_json::from_str(&player(
+        &[
+            "api",
+            "race",
+            "plan",
+            "--content",
+            "example",
+            "--region",
+            "cn",
+            "--input",
+            "other.json",
+        ],
+        0,
+    ))
+    .unwrap();
+    assert_eq!(planned["catalogRevision"], catalog["catalogRevision"]);
+    assert_eq!(changed["catalogRevision"], catalog["catalogRevision"]);
+    assert_ne!(planned["selectionRevision"], changed["selectionRevision"]);
+    let target = root.join("missing.png");
+    for kind in ["track", "kart", "character"] {
+        let missing: Value = serde_json::from_str(&player(
+            &[
+                "api",
+                "render",
+                "preview",
+                "--content",
+                "example",
+                "--region",
+                "cn",
+                "--kind",
+                kind,
+                "--id",
+                "example.ring/missing",
+                "--size",
+                "96x96",
+                "--output",
+                target.to_str().unwrap(),
+            ],
+            3,
+        ))
+        .unwrap();
+        assert_eq!(missing["code"], "not_found");
+        assert_eq!(missing["field"], "--id");
+    }
+    assert!(!target.exists());
+    for (dir, exit, code) in [
+        ("missing", 3, "not_found"),
+        ("example", 4, "missing_capability"),
+    ] {
+        let tuning: Value = serde_json::from_str(&player(
+            &[
+                "api",
+                "catalog",
+                "tuning",
+                "--content",
+                dir,
+                "--region",
+                "cn",
+                "--kart-id",
+                "example.ring/box",
+                "--kart-item-id",
+                "1",
+                "--section",
+                "tunes",
+            ],
+            exit,
+        ))
+        .unwrap();
+        assert_eq!(tuning["code"], code);
+        assert_eq!(tuning["field"], "--content");
+    }
+    for (locale, keyword) in [("cn", "环道"), ("en", "Ring")] {
+        let found = invoke(
+            root,
+            &[
+                "api",
+                "catalog",
+                "list",
+                "--content",
+                "example",
+                "--region",
+                locale,
+                "--kind",
+                "tracks",
+                "--search",
+                keyword,
+            ],
+            0,
+        );
+        assert_eq!(found["items"][0]["id"], "example.ring/ring");
+        let check = Command::new(env!("CARGO_BIN_EXE_openkart"))
+            .current_dir(root)
+            .env("OPENKART_CONFIG", root.join("player.yaml"))
+            .env("OPENKART_GHOST_DIR", root.join("records"))
+            .args([
+                "check",
+                "--content",
+                "example",
+                "--region",
+                locale,
+                "--track",
+                keyword,
+            ])
+            .output()
+            .unwrap();
+        assert!(check.status.success());
+        assert_eq!(
+            serde_json::from_slice::<Value>(&check.stdout).unwrap()["race"]["track"],
+            found["items"][0]["id"]
+        );
+    }
+    let missing = invoke(
+        root,
+        &[
+            "api",
+            "race",
+            "plan",
+            "--content",
+            "missing",
+            "--region",
+            "cn",
+            "--input",
+            "spec.json",
+        ],
+        3,
+    );
+    assert_eq!(missing["field"], "--content");
+    assert_eq!(missing["code"], "not_found");
+    let media = src.join("tracks/ring/scene.glb");
+    let bytes = fs::read(&media).unwrap();
+    fs::write(&media, b"bad").unwrap();
+    let target = root.join("rejected.png");
+    let error = invoke(
+        root,
+        &[
+            "api",
+            "race",
+            "capture",
+            "--content",
+            "example",
+            "--input",
+            "plan.json",
+            "--screenshot",
+            target.to_str().unwrap(),
+        ],
+        4,
+    );
+    assert_eq!(error["code"], "invalid_glb");
+    assert_eq!(error["field"], "--content");
+    assert!(!target.exists());
+    let receipt: Value = serde_json::from_str(&player(
+        &[
+            "api",
+            "race",
+            "simulate",
+            "--content",
+            "example",
+            "--input",
+            "plan.json",
+            "--ticks",
+            "5",
+        ],
+        0,
+    ))
+    .unwrap();
+    assert_eq!(receipt["episodeAdvances"], 4);
+    assert_eq!(receipt["records"], "off");
+    fs::write(media, bytes).unwrap();
+    let token = player(&["share", "make", "--content", "example"], 0);
+    let shared: Value = serde_json::from_str(&player(
+        &["check", "--content", "example", "--share", token.trim()],
+        0,
+    ))
+    .unwrap();
+    assert_eq!(shared, checked);
+    fs::write(
+        root.join("race.yaml"),
+        "content: example\ndefaults:\n  mode: infinite-boost\n",
+    )
+    .unwrap();
+    let practice: Value = serde_json::from_str(&player(
+        &[
+            "--config",
+            "race.yaml",
+            "run",
+            "--headless",
+            "--ticks",
+            "10",
+        ],
+        0,
+    ))
+    .unwrap();
+    assert_eq!(practice["mode"], "infinite-boost");
     let summary = player(
         &[
             "run",
@@ -1090,19 +1413,30 @@ fn content_player_uses_only_the_explicit_source() {
         assert!(e.contains("missing_asset") && e.contains(kind), "{e}");
     }
     assert!(player(&["run", "--content", "missing"], 1).contains("not_found"));
-    for flags in [
-        vec!["--local-player", "--records", "local"],
-        vec!["--local-player", "--ghost", "best"],
-        vec!["--local-player", "--record", "export.ksv"],
-        vec!["--headless", "--records", "local"],
-        vec!["--headless", "--ghost", "best"],
-        vec!["--headless", "--profile", "bad"],
-        vec!["--headless", "--legacy-stock", "missing"],
+    for (flags, reason) in [
+        (["--speed", "s1"], "vehicle parameters"),
+        (["--legacy-stock", "missing"], "stock parameter"),
+        (["--rider-color", "1"], "equipment catalog"),
     ] {
-        let mut args = vec!["run", "--content", "missing"];
+        let mut args = vec!["run", "--content", "example", "--headless"];
         args.extend(flags);
-        assert!(player(&args, 1).contains("unsupported_feature"));
+        assert!(player(&args, 1).contains(reason));
     }
+    let best: Value = serde_json::from_str(&player(
+        &[
+            "run",
+            "--content",
+            "example",
+            "--headless",
+            "--records",
+            "local",
+            "--ghost",
+            "best",
+        ],
+        0,
+    ))
+    .unwrap();
+    assert_eq!(best["new_record"], false);
     assert!(Command::new("python3")
         .arg(concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -1124,7 +1458,18 @@ fn content_player_uses_only_the_explicit_source() {
         )[0]["id"],
         "example.vehicle/box"
     );
-    assert_eq!(player(&["check","--content","example","--kart","example.vehicle/box"],0),"track=example.ring/ring kart=example.vehicle/box character=example.rider/pilot laps=1 records=off\n");
+    let leaves: Value = serde_json::from_str(&player(
+        &[
+            "check",
+            "--content",
+            "example",
+            "--kart",
+            "example.vehicle/box",
+        ],
+        0,
+    ))
+    .unwrap();
+    assert_eq!(leaves["race"]["profile"]["kart"], "example.vehicle/box");
     let multi = invoke(
         root,
         &["run", "--content", "example", "--headless", "--ticks", "1"],
@@ -1144,7 +1489,7 @@ fn content_player_uses_only_the_explicit_source() {
         error.contains("--local-player") && error.contains("Missing grid slot 1"),
         "{error}"
     );
-    assert!(player(&["check", "--content", "example"], 0).contains("records=off"));
+    assert!(player(&["check", "--content", "example"], 0).contains("officialPb"));
     assert!(player(
         &[
             "run",

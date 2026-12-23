@@ -7,7 +7,7 @@ use super::*;
 use display::Display;
 use openkart_race_host::{
     authority::{Limits, Phase},
-    EquipmentItem, PreparedRace, RaceEquipmentSelection, RaceOptions, Region,
+    EquipmentItem, GridPack, PreparedRace, RaceEquipmentSelection, RaceOptions, Region,
 };
 use prediction::{Correction, Prediction};
 use std::{
@@ -144,7 +144,7 @@ pub struct Rules {
     items: Option<ItemRules>,
 }
 /// Room selectors refer only to pack entries, never local profiles or tuning.
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Default, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Rider {
     kart: Option<String>,
@@ -165,6 +165,20 @@ impl Rules {
             Some(path) => read_rules(path).map_err(|e| format!("{}: {e}", path.display())),
             None => Ok(Self::default()),
         }
+    }
+
+    /// Explicit defaults fill omitted entries. Individual room rows always win.
+    pub fn with_defaults(mut self, kart: &str, character: &str) -> Self {
+        let fill = |r: &mut Rider| {
+            r.kart.get_or_insert_with(|| kart.into());
+            r.character.get_or_insert_with(|| character.into());
+        };
+        if let Some(rows) = &mut self.riders {
+            rows.iter_mut().for_each(fill);
+        } else {
+            fill(self.rider.get_or_insert_with(Default::default));
+        }
+        self
     }
 
     fn validate_grid(&self, count: u8) -> Result<(), String> {
@@ -202,27 +216,72 @@ impl Rules {
         Ok(self.at(usize::from(invite.seat.saturating_sub(1))))
     }
 
-    fn load_driver(&self, data: &Path, track: &str) -> Result<PreparedRace, String> {
-        PreparedRace::load_with_equipment(
-            data,
-            track,
-            self.kart(),
-            self.character(),
-            RaceOptions::new(LAPS),
-            REGION,
-            self.equipment(),
+    pub fn selectors<'a>(&'a self, source: &'a Source) -> (&'a str, &'a str) {
+        let (kart, character) = match source {
+            Source::Legacy(_) => (KART, CHARACTER),
+            Source::Content {
+                kart, character, ..
+            } => (kart.as_str(), character.as_str()),
+        };
+        (
+            self.rider
+                .as_ref()
+                .and_then(|r| r.kart.as_deref())
+                .unwrap_or(kart),
+            self.rider
+                .as_ref()
+                .and_then(|r| r.character.as_deref())
+                .unwrap_or(character),
         )
     }
-
-    pub fn other_drivers<'a>(
-        &'a self,
-        data: &'a Path,
-        track: &'a str,
+    pub fn other_drivers(
+        &self,
+        source: &Source,
+        track: &str,
         focus: usize,
-    ) -> impl Iterator<Item = Result<PreparedRace, String>> + 'a {
-        (0..self.riders.as_ref().map_or(0, Vec::len))
-            .filter(move |i| *i != focus)
-            .map(move |i| self.at(i).load_driver(data, track))
+        display: bool,
+    ) -> impl Iterator<Item = Result<PreparedRace, String>> {
+        self.drivers(source, track, Some(focus), display)
+    }
+
+    // Both the desktop and the independent admission pass consume the same
+    // bounded reader. Never carry a reader or an admitted grid across passes.
+    fn drivers(&self, source: &Source, track: &str, omit: Option<usize>, display: bool) -> Drivers {
+        // A homogeneous room has one selection regardless of the focus
+        // slot. It only needs the authority's primary, never a display peer.
+        let seats = self
+            .riders
+            .as_ref()
+            .map_or(usize::from(omit.is_none()), Vec::len);
+        let slots = (0..seats).filter(move |i| Some(*i) != omit);
+        let remaining = slots.clone().count();
+        let (send, recv) = std::sync::mpsc::sync_channel(0);
+        let mut reader = Drivers {
+            recv: Some(recv),
+            worker: None,
+            remaining,
+            error: None,
+        };
+        if remaining == 0 {
+            return reader;
+        }
+        let (rules, source, track) = (self.clone(), source.clone(), track.to_owned());
+        match std::thread::Builder::new()
+            .name("grid-reader".into())
+            .spawn(move || {
+                let mut grid = GridReader::new(&source, &track, remaining);
+                for slot in slots {
+                    let peer = grid.load(&rules.at(slot), &source, &track, display);
+                    let stop = peer.is_err();
+                    if send.send(peer).is_err() || stop {
+                        break;
+                    }
+                }
+            }) {
+            Ok(worker) => reader.worker = Some(worker),
+            Err(e) => reader.error = Some(e.to_string()),
+        }
+        reader
     }
 
     pub fn kart(&self) -> &str {
@@ -270,19 +329,17 @@ fn read_rules(path: &Path) -> Outcome<Rules> {
 }
 // The source is local only. Never serialize paths or trust selectors from a peer.
 #[derive(Clone)]
-enum Source {
+pub enum Source {
     Legacy(PathBuf),
     Content {
         root: PathBuf,
         kart: String,
         character: String,
-        // Bind the desktop snapshot to the worker before it consumes an invite.
-        presentation: Option<([u8; 32], [u8; 32])>,
     },
 }
 
 impl Source {
-    fn legacy(path: impl Into<PathBuf>) -> Self {
+    pub fn legacy(path: impl Into<PathBuf>) -> Self {
         Self::Legacy(path.into())
     }
 
@@ -303,7 +360,6 @@ impl Source {
             root: root.into(),
             kart: kart.clone(),
             character: character.clone(),
-            presentation: None,
         })
     }
 }
@@ -311,9 +367,6 @@ impl Source {
 fn arguments() -> Outcome<(Rules, Vec<String>)> {
     let mut args = std::env::args().skip(1).collect::<Vec<_>>();
     let rules = if args.first().is_some_and(|s| s == "--rules") {
-        if args.iter().any(|arg| arg == "--content") {
-            return Err("--rules conflicts with --content".into());
-        }
         let rules = read_rules(Path::new(args.get(1).ok_or("missing rules path")?))?;
         args.drain(..2);
         rules
@@ -322,6 +375,105 @@ fn arguments() -> Outcome<(Rules, Vec<String>)> {
     };
     Ok((rules, args))
 }
+// Local adapters live for exactly one ordered read. No mutable simulation
+// or network identity is shared between selections.
+enum GridReader<'a> {
+    Single(&'a Path),
+    Pack(Box<GridPack>),
+    Content(Result<openkart_content::Collection, String>),
+}
+
+impl<'a> GridReader<'a> {
+    fn new(source: &'a Source, track: &str, seats: usize) -> Self {
+        match source {
+            Source::Legacy(data) if seats == 1 => Self::Single(data),
+            Source::Legacy(data) => Self::Pack(Box::new(GridPack::new(
+                data,
+                REGION,
+                track,
+                RaceOptions::new(LAPS),
+            ))),
+            Source::Content { root, .. } => {
+                Self::Content(openkart_content::Collection::open(root).map_err(|e| e.to_string()))
+            }
+        }
+    }
+
+    fn load(
+        &mut self,
+        rider: &Rules,
+        source: &Source,
+        track: &str,
+        display: bool,
+    ) -> Result<PreparedRace, String> {
+        let (kart, character) = rider.selectors(source);
+        match self {
+            Self::Single(data) => PreparedRace::load_with_equipment(
+                data,
+                track,
+                kart,
+                character,
+                RaceOptions::new(LAPS),
+                REGION,
+                rider.equipment(),
+            ),
+            Self::Pack(grid) => grid.driver(kart, character, rider.equipment()),
+            Self::Content(collection) => {
+                if rider.equipment().is_some() {
+                    return Err("Missing equipment catalog for requested rider item IDs".into());
+                }
+                PreparedRace::static_driver(
+                    collection.as_ref().map_err(Clone::clone)?,
+                    track,
+                    kart,
+                    character,
+                    display,
+                )
+            }
+        }
+    }
+}
+
+struct Drivers {
+    recv: Option<std::sync::mpsc::Receiver<Result<PreparedRace, String>>>,
+    worker: Option<std::thread::JoinHandle<()>>,
+    remaining: usize,
+    error: Option<String>,
+}
+
+impl Iterator for Drivers {
+    type Item = Result<PreparedRace, String>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.remaining == 0 {
+            return None;
+        }
+        self.remaining -= 1;
+        let result = if let Some(error) = self.error.take() {
+            Err(error)
+        } else {
+            self.recv
+                .as_ref()?
+                .recv()
+                .unwrap_or_else(|_| Err("Grid reader stopped before all seats loaded".into()))
+        };
+        if result.is_err() {
+            self.remaining = 0;
+        }
+        Some(result)
+    }
+}
+
+impl Drop for Drivers {
+    fn drop(&mut self) {
+        // A rejected seat must release a producer blocked on its next send.
+        self.recv.take();
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
 fn prepare(
     rules: &Rules,
     source: Source,
@@ -330,41 +482,9 @@ fn prepare(
     race: RaceId,
 ) -> Outcome<(PreparedRace, Authority)> {
     rules.validate_grid(count)?;
-    let data = match source {
-        Source::Content {
-            root,
-            kart,
-            character,
-            presentation,
-        } => {
-            if rules.contact
-                || rules.items.is_some()
-                || rules.teams.is_some()
-                || rules.rider.is_some()
-                || rules.riders.is_some()
-            {
-                return Err("content rooms require a shared kart and no additional rules".into());
-            }
-            let mut p = PreparedRace::load_content(&root, track, &kart, &character, None)?;
-            if let Some(expected) = presentation {
-                let (_, id) = p.content_identity().ok_or("missing content identity")?;
-                if expected != (id.resources, id.room_rules) {
-                    return Err("content changed since desktop preparation".into());
-                }
-            }
-            let a = configure_grid(&mut p, count, race, rules, std::iter::empty())?;
-            return Ok((p, a));
-        }
-        Source::Legacy(data) => data,
-    };
-    let mut p = rules.at(0).load_driver(&data, track)?;
-    let a = configure_grid(
-        &mut p,
-        count,
-        race,
-        rules,
-        rules.other_drivers(&data, track, 0),
-    )?;
+    let mut drivers = rules.drivers(&source, track, None, false);
+    let mut p = drivers.next().ok_or("Missing primary driver")??;
+    let a = configure_grid(&mut p, count, race, rules, drivers)?;
     Ok((p, a))
 }
 #[cfg(test)]
@@ -519,13 +639,6 @@ pub fn server() -> Outcome<()> {
             return record::verify(path, source);
         }
     }
-    if args.first().is_some_and(|s| s == "--content") {
-        let [selectors @ .., bind, n, track, dir] = args.as_slice() else {
-            return Err("expected content selectors and IP:PORT COUNT TRACK NEW_INVITE_DIR".into());
-        };
-        let source = Source::content(selectors)?;
-        return serve(&rules, bind, n.parse()?, track, source, dir, &|_| {}).map(drop);
-    }
     if let [flag, path] = args.as_slice() {
         if flag == "--recover" && Path::new(path).is_file() {
             for (race, r) in wal::Wal::open(Path::new(path))?.receipts() {
@@ -534,26 +647,33 @@ pub fn server() -> Outcome<()> {
             return Ok(());
         }
     }
-    if args.is_empty() || args.len() % 5 != 0 {
-        return Err(
-            "direct-server [--rules FILE] (IP:PORT COUNT TRACK DATA NEW_INVITE_DIR)... or \
-             direct-server --content DIR --kart ID --character ID IP:PORT COUNT TRACK NEW_INVITE_DIR".into(),
-        );
-    }
-    run_rooms(args.chunks_exact(5), |args| {
-        let [bind, n, track, data, dir] = args else {
-            unreachable!()
+    let mut rooms = Vec::new();
+    let mut remaining = args.as_slice();
+    while !remaining.is_empty() {
+        let (source, bind, n, track, dir, next) = match remaining {
+            [flag, ..] if flag == "--content" => {
+                if remaining.len() < 10 {
+                    return Err("expected --content DIR --kart ID --character ID IP:PORT COUNT TRACK NEW_INVITE_DIR".into());
+                }
+                let (selectors, room) = remaining.split_at(6);
+                let [bind, n, track, dir, next @ ..] = room else {
+                    unreachable!()
+                };
+                (Source::content(selectors)?, bind, n, track, dir, next)
+            }
+            [bind, n, track, data, dir, next @ ..] => {
+                (Source::legacy(data), bind, n, track, dir, next)
+            }
+            _ => return Err("expected IP:PORT COUNT TRACK DATA NEW_INVITE_DIR".into()),
         };
-        serve(
-            &rules,
-            bind,
-            n.parse()?,
-            track,
-            Source::legacy(data),
-            dir,
-            &|_| {},
-        )
-        .map(drop)
+        rooms.push((source, bind, n.parse()?, track, dir));
+        remaining = next;
+    }
+    if rooms.is_empty() {
+        return Err("direct-server [--rules FILE] (IP:PORT COUNT TRACK DATA NEW_INVITE_DIR | --content DIR --kart ID --character ID IP:PORT COUNT TRACK NEW_INVITE_DIR)...".into());
+    }
+    run_rooms(rooms.into_iter(), |(source, bind, n, track, dir)| {
+        serve(&rules, bind, n, track, source, dir, &|_| {}).map(drop)
     })
 }
 
@@ -726,6 +846,15 @@ fn serve(
                 && a.frames()[i].finish_ms.is_none()
             {
                 p.preparation(reloads[i].request(t, seats[i].missing));
+                #[cfg(test)]
+                if n == 8 {
+                    eprintln!(
+                        "seat={} request step={t} missing={} deadline={}",
+                        i + 1,
+                        seats[i].missing,
+                        reloads[i].until
+                    );
+                }
             } else {
                 p.reject(&transport::invalid_invitation());
             }
@@ -742,6 +871,15 @@ fn serve(
                     p.reject(&transport::invalid_invitation());
                     continue;
                 };
+                #[cfg(test)]
+                if n == 8 && t > 0 {
+                    eprintln!(
+                        "seat={} hello step={t} missing={} dnf={}",
+                        i + 1,
+                        seats[i].missing,
+                        a.is_dnf(seats[i].id)?
+                    );
+                }
                 ticket.admit(&h, a.is_dnf(seats[i].id)?, closed(&links[i]), &m)
             };
             let token = match admission {
@@ -845,6 +983,22 @@ fn serve(
         let received = Instant::now();
         let batch =
             a.advance_reconnecting(race, start.unwrap().0 + u64::from(t), &inputs, reloading)?;
+        #[cfg(test)]
+        if n == 8 {
+            for (i, input) in batch.iter().enumerate() {
+                if seats[i].missing >= u64::from(LIMITS.grace_steps)
+                    && (matches!(input.decision, Decision::Received(_))
+                        || seats[i].missing == u64::from(LIMITS.reconnect_steps()))
+                {
+                    eprintln!(
+                        "seat={} decision step={t} missing={} received={}",
+                        i + 1,
+                        seats[i].missing,
+                        matches!(input.decision, Decision::Received(_))
+                    );
+                }
+            }
+        }
         let advanced = Instant::now();
         let world = World::capture(&a);
         log.push(record::Step::capture(
@@ -1049,21 +1203,52 @@ fn run_client(connection: native::Connection, mode: ClientMode) -> Outcome<()> {
         pin,
         rules,
         mut invite,
+        grid,
         #[cfg(test)]
         connect_gate,
     } = connection;
     let race = RaceId(invite.race);
+    #[cfg(test)]
+    let began = Instant::now();
     invite.prepare(addr, &pin);
     #[cfg(test)]
-    if let Some((ready, resume)) = connect_gate {
+    let prepared = began.elapsed();
+    #[cfg(test)]
+    if let Some((ready, _)) = &connect_gate {
         ready.send(())?;
-        resume.recv_timeout(Duration::from_secs(30))?;
     }
+    #[cfg(test)]
+    let loading = Instant::now();
     let (mut p, a) = prepare(&rules, source, &track, invite.count, race)?;
+    #[cfg(test)]
+    let loaded = loading.elapsed();
+    if let Some(grid) = grid {
+        grid.validate(a.manifest())?;
+    }
+    #[cfg(test)]
+    if let Some((_, resume)) = connect_gate {
+        let validated = loading.elapsed();
+        resume.recv_timeout(Duration::from_secs(30))?;
+        eprintln!(
+            "seat={} prepare={prepared:?} load={loaded:?} validate={:?} gate={:?}",
+            invite.seat,
+            validated - loaded,
+            loading.elapsed() - validated
+        );
+    }
     let manifest = a.manifest().clone();
     let m = &manifest;
     let published = match &mode {
-        ClientMode::Native(output) => Some(output.manifest.clone()),
+        ClientMode::Native(output) => {
+            // Validate in parallel with graphics, but never let a loading
+            // window renew a seat by sending a stream of released controls.
+            if let Some(ready) = &output.first_poll {
+                ready
+                    .recv()
+                    .map_err(|_| "window closed before first poll")?;
+            }
+            Some(output.manifest.clone())
+        }
         _ => None,
     };
     let render_grid = published.is_some();

@@ -1,4 +1,4 @@
-//! Replay real room snapshots for both drivers and a spectator.
+//! Render a solo race and replay real room snapshots for both drivers and a spectator.
 //! Only the shared pickup placement, seed and driver inputs are scripted.
 use super::*;
 use crate::{
@@ -21,7 +21,7 @@ pub(super) struct Feed {
 
 impl RaceFeed for Feed {
     fn item_teams(&self) -> bool {
-        false
+        self.manifest.rules.teams.is_some()
     }
     fn item_boxes(&self) -> Option<&[[f64; 3]]> {
         self.manifest.rules.items.as_ref().map(|_| BOXES.as_slice())
@@ -43,19 +43,158 @@ impl RaceFeed for Feed {
     }
 }
 
+fn visibility_cases(check: fn(&str) -> Result<(), String>) -> Result<(), String> {
+    // Keep the renderer and the process-wide debug setting isolated per case.
+    const CASE: &str = "OPENKART_TEST_PET_CASE";
+    let Ok(case) = std::env::var(CASE) else {
+        for case in ["default", "0", "1"] {
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            child
+                .args(["--ignored", "--exact", thread::current().name().unwrap()])
+                .env(CASE, case)
+                .env_remove("OPENKART_SHOW_FLYING_PET");
+            if case != "default" {
+                child.env("OPENKART_SHOW_FLYING_PET", case);
+            }
+            if let Some(dir) = std::env::var_os("OPENKART_ROOM_PET_CAPTURE_DIR") {
+                let dir = PathBuf::from(dir).join(case);
+                std::fs::create_dir_all(&dir).unwrap();
+                child.env("OPENKART_ROOM_PET_CAPTURE_DIR", dir);
+            }
+            let result = child.output().unwrap();
+            assert!(
+                result.status.success()
+                    && String::from_utf8_lossy(&result.stdout).contains("1 passed"),
+                "visibility={case} {result:?}"
+            );
+        }
+        return Ok(());
+    };
+    check(&case)
+}
+
 #[test]
-#[ignore = "requires desktop GPU, OPENKART_TEST_P3563_DATA with default pet visibility"]
+#[ignore = "requires desktop GPU and OPENKART_TEST_P3563_DATA"]
+fn solo_flying_pet_visibility() -> Result<(), String> {
+    visibility_cases(|case| {
+        let data = PathBuf::from(std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap());
+        let (track, kart, character) = ("village_R01", "dragonSaberX", "bazzi");
+        let (mut pack, _) = RacePack::discover_for_race(
+            &data,
+            Region::Cn,
+            Some([track, kart, character]),
+            &mut |_| {},
+        )?;
+        let gear = RaceEquipmentSelection {
+            kart_item_id: Some(pack.registered_kart(kart)?.unwrap().0),
+            flying_pet_id: Some(EquipmentItem::Id(1)),
+            ..Default::default()
+        };
+        let race = Race::load_from_pack(
+            pack.with_records(Records::Disabled),
+            track,
+            kart,
+            character,
+            RaceOptions::new(1),
+            Some(gear),
+            None,
+            &mut |_| {},
+        )?;
+        let equipment = race.equipment.as_ref().unwrap();
+        assert_eq!(equipment.flying_pet.as_ref().unwrap().id, 1);
+        assert!(!equipment
+            .build
+            .flying_pet_stats
+            .as_ref()
+            .unwrap()
+            .is_empty());
+        let laps = race.laps;
+        let mut app = Desktop::new(
+            Some(race),
+            DesktopOptions::new(SIZE[0], SIZE[1]),
+            None,
+            None,
+        )?;
+        app.send_display(RaceDisplayEvent::BeginEntry {
+            previous_owns_simulation: false,
+        });
+        app.open_candidate(1);
+        if let Some(error) = app.failure.take() {
+            return Err(error);
+        }
+        let scene = app.world.as_mut().unwrap();
+        scene.legacy()?.offscreen = true;
+        let s = app.session.as_mut().unwrap();
+        let forward = [InputEdge {
+            action: action::FORWARD,
+            down: true,
+        }];
+        for tick in 1..=570 {
+            s.advance(
+                app.clock.step_fixed(f64::from(crate::TICK_MS)),
+                if tick == 437 { &forward } else { &[] },
+            )?;
+            // Draw every driving frame so the follower sees the same clock as the kart.
+            if tick < 430 && tick % 30 != 0 {
+                continue;
+            }
+            scene
+                .draw(
+                    &mut s.engine,
+                    app.client.as_mut(),
+                    &s.last,
+                    0.,
+                    laps,
+                    ViewportMetrics::from_physical(SIZE, 1.),
+                    (false, None),
+                )
+                .map_err(|e| e.to_string())?;
+            let nodes = scene.legacy()?.pet_nodes(&mut s.engine)?;
+            assert_eq!(nodes.len(), 1);
+            let pose = &nodes[0].1;
+            if case == "1" {
+                assert_eq!([pose[0], pose[7]], [52., 52.]);
+                if tick == 570 {
+                    assert_eq!(pose[9], 1.);
+                }
+            } else {
+                assert!(pose.is_empty());
+            }
+        }
+        assert!(s.last.speed_kmh > 0.);
+        if let Some(dir) = std::env::var_os("OPENKART_ROOM_PET_CAPTURE_DIR") {
+            scene
+                .save_png(&mut s.engine, &PathBuf::from(dir).join("solo.png"))
+                .map_err(|e| e.to_string())?;
+        }
+        app.release_candidate();
+        Ok(())
+    })
+}
+
+#[test]
+#[ignore = "requires desktop GPU and OPENKART_TEST_P3563_DATA"]
 fn room_flying_pets_follow_grid_targets_across_device_restore() -> Result<(), String> {
+    visibility_cases(check_room)
+}
+
+fn check_room(case: &str) -> Result<(), String> {
     // A disposed renderer cannot be reopened in the same process.
     let mut gpu =
         pollster::block_on(BevyRenderer::offscreen(SIZE, true)).map_err(|e| e.to_string())?;
+    if case != "1" {
+        // Same gear, then only seat 1 equipped. Ordinary pets stay visible.
+        gpu = check_pets(gpu, Some(87), Some(1), false, None, false)?;
+        check_pets(gpu, Some(87), Some(1), true, None, false)?;
+        return Ok(());
+    }
     // Each side is mounted both as focus and as a remote driver.
     for pair in [
         ["protoBikeV1", "cotton29"],
         ["mantis2", "patrolBoat"],
         ["tyranno", "dragonSaberX"],
     ] {
-        gpu = check_pets(gpu, None, Some(1), true, Some(pair))?;
+        gpu = check_pets(gpu, None, Some(1), true, Some(pair), true)?;
     }
     // This kart replaces the normal rider with a permanently linked character.
     // Both pets must follow the replacement, including the ordinary pet's head socket.
@@ -65,11 +204,12 @@ fn room_flying_pets_follow_grid_targets_across_device_restore() -> Result<(), St
         Some(1),
         true,
         Some(["waveX", "run_zombie_chinese"]),
+        true,
     )?;
     for (ordinary, flying) in [(Some(87), Some(1)), (Some(87), None), (None, Some(1))] {
-        gpu = check_pets(gpu, ordinary, flying, false, None)?;
+        gpu = check_pets(gpu, ordinary, flying, false, None, true)?;
     }
-    check_pets(gpu, Some(87), Some(1), true, None)?;
+    check_pets(gpu, Some(87), Some(1), true, None, true)?;
     Ok(())
 }
 
@@ -81,6 +221,7 @@ fn check_pets(
     flying: Option<u16>,
     mixed: bool,
     pair: Option<[&str; 2]>,
+    expect_flying: bool,
 ) -> Result<BevyRenderer, String> {
     let data = PathBuf::from(std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap());
     let (track, kart, character) = ("village_R01", "dragonSaberX", "bazzi");
@@ -266,7 +407,7 @@ fn check_pets(
             Some("room.png".into()),
             None,
         )?;
-        app.load_candidate(gpu, client)?;
+        app.mount_candidate(gpu, Some(client))?;
         let scene = app.world.as_mut().unwrap();
         scene.legacy()?.offscreen = true;
         let session = app.session.as_mut().unwrap();
@@ -284,7 +425,7 @@ fn check_pets(
                 assert_eq!(counts, if focus == 0 { [3, 2] } else { [2, 3] });
             }
             let g = &mut session.engine;
-            scene.project_drivers(g, &update.frames, step, None)?;
+            scene.project_drivers(g, &update.frames, step, focus, None)?;
             session.last.project(&update.frames[0], step, false);
             let items = feed.items.as_mut().unwrap();
             scene
@@ -342,7 +483,7 @@ fn check_pets(
                         }
                         assert!((pet[10] - driver.position[0]).abs() < 1.5);
                     }
-                    if flying.is_none() || (mixed && slot == 0) {
+                    if !expect_flying || flying.is_none() || (mixed && slot == 0) {
                         assert!(pose.is_empty());
                         continue;
                     }

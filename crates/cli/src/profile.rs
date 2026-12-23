@@ -134,14 +134,23 @@ impl Share {
     }
 
     pub(crate) fn token(&self) -> Result<String, String> {
-        if !machine::race::portable(&serde_json::json!([
-            self.track,
-            self.profile.kart,
-            self.profile.character,
-            self.profile.equipment,
-            self.mode,
-            self.speed
-        ])) {
+        if !machine::race::portable_id(&self.track)
+            || self
+                .profile
+                .kart
+                .as_deref()
+                .is_some_and(|id| !machine::race::portable_kart_id(id))
+            || self
+                .profile
+                .character
+                .as_deref()
+                .is_some_and(|id| !machine::race::portable_id(id))
+            || !machine::race::portable(&serde_json::json!([
+                self.profile.equipment,
+                self.mode,
+                self.speed
+            ]))
+        {
             return Err("Share contains a nonportable identifier".into());
         }
         let encoded = URL_SAFE_NO_PAD.encode(
@@ -307,6 +316,35 @@ mod tests {
         assert!(Profile::prepare(&mut args(&["--no-profile"]), &mut cfg)
             .unwrap()
             .is_none());
+    }
+
+    #[test]
+    fn shares_preserve_catalog_kart_owners_without_accepting_paths() {
+        let mut share: Share = serde_json::from_value(serde_json::json!({
+            "profile": {"format": "openkart.profile/1", "character": "driver"},
+            "region": "cn", "track": "track", "laps": 1, "speed": "standard",
+            "mode": "time-attack", "era":"auto"
+        }))
+        .unwrap();
+        for model in ["kart/cotton_9th", "kart_/modelV1"] {
+            share.profile.kart = Some(model.into());
+            let decoded = Share::decode(&share.token().unwrap()).unwrap();
+            assert_eq!(decoded.profile.kart.as_deref(), Some(model));
+        }
+        for model in [
+            "kart/",
+            "kart/../model",
+            "kart_/a/b",
+            "kart_/a\\b",
+            "/kart/model",
+            "home/model_1",
+        ] {
+            share.profile.kart = Some(model.into());
+            assert!(share.token().is_err(), "{model}");
+        }
+        share.profile.kart = None;
+        share.track = "kart/cotton_9th".into();
+        assert!(share.token().is_err());
     }
 
     #[test]

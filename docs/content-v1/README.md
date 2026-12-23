@@ -49,7 +49,7 @@ PackedSource ┘                                      │   race-host → RaceFi
    `aaa.pk`, creates a synthetic legacy client or loads a fallback driver.
 3. v1 admits static, closed, forward courses, ordinary roads, fixed
    checkpoints, rigid actors and [versioned time-attack driving profiles](assets.md#driving-profile).
-   One grid shares a vehicle definition. All slots use gate 0's orientation.
+   Direct rooms can resolve a vehicle per seat. All slots use gate 0's orientation.
    Geometry uses metres and +Y up. Static physics is independent of visuals.
 4. Preserve logical file bytes through packing. Compare file inventory,
    wire bytes and gameplay inputs with distinct [digests](runtime.md#race-identity).

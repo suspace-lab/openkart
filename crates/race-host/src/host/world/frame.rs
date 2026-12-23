@@ -13,6 +13,7 @@ pub(crate) struct RaceSurface {
     pub video: VideoSettings,
     pub clear_color: [f32; 4],
     pub flags: u32,
+    pub crt: Option<u32>,
 }
 impl RaceSurface {
     pub fn plan(
@@ -104,7 +105,7 @@ impl RaceSurface {
             &mut Vec<u8>,
         ) -> Result<(), RuntimeError>,
     ) -> Result<Vec<u32>, RuntimeError> {
-        self.submit_to(renderer, frame, time_ms, white_image, self.target, overlay)
+        self.submit_to(renderer, frame, time_ms, white_image, self, overlay)
     }
     fn submit_to(
         &self,
@@ -112,7 +113,7 @@ impl RaceSurface {
         frame: &NormalRaceFrame,
         time_ms: f64,
         white_image: Option<u32>,
-        present: u32,
+        present: &Self,
         mut overlay: impl FnMut(
             &mut BevyRenderer,
             FramePass,
@@ -153,12 +154,15 @@ impl RaceSurface {
                         &mut semantics,
                     )?;
                     if pass == FramePass::Present {
+                        if let Some(image) = present.crt {
+                            append_crt(present, image, &mut commands, &mut bytes)?;
+                        }
                         renderer.port_frame(
                             time_ms.max(0.),
                             &commands,
                             &floats,
                             &bytes,
-                            present,
+                            present.target,
                             &semantics,
                             self.flags,
                         )?;
@@ -249,7 +253,60 @@ impl SplitScreen {
         }
     }
 
-    pub fn draw(
+    pub(crate) fn draw_pair(
+        &mut self,
+        g: &mut BevyRenderer,
+        surface: &RaceSurface,
+        frame: &NormalRaceFrame,
+        obs: &FrameObservation,
+        peer: &crate::RolloutFrame,
+        time: f64,
+        far: f64,
+        instruments: &crate::desktop::hud::Hud,
+        laps: u32,
+        standing: &crate::desktop::hud::Standing,
+        local: &[crate::RolloutFrame],
+    ) -> Result<(), RuntimeError> {
+        use crate::desktop::hud;
+        let mut second = FrameObservation::default();
+        second.project(peer, obs.revision.simulation, peer.phase == 4);
+        let peer_hud =
+            openkart_race_engine::race_frame_presentation::NormalRaceFrame::driver_hud(peer)?;
+        let shared = frame.hud.pause_menu_visible || matches!(standing, hud::Standing::Local(_));
+        self.draw(
+            g,
+            surface,
+            frame,
+            obs,
+            peer,
+            time,
+            far,
+            |slot, pane, commands, bytes| {
+                if shared != slot.is_none() {
+                    return Ok(());
+                }
+                let (driver, hud) = if slot == Some(1) {
+                    (&second, peer_hud)
+                } else {
+                    (obs, frame.hud)
+                };
+                instruments.draw(
+                    pane.size,
+                    pane.target,
+                    driver,
+                    hud,
+                    laps,
+                    standing,
+                    local,
+                    slot,
+                    commands,
+                    bytes,
+                )
+            },
+        )?;
+        Ok(())
+    }
+    fn draw(
         &mut self,
         g: &mut BevyRenderer,
         dest: &RaceSurface,
@@ -294,6 +351,7 @@ impl SplitScreen {
         // window presentation. Neither submission advances the race.
         let child = RaceSurface {
             flags: 2,
+            crt: None,
             ..panes[1]
         };
         child.submit(g, frame, time, None, |_, pass, commands, _, bytes, _| {
@@ -307,7 +365,7 @@ impl SplitScreen {
             frame,
             time,
             None,
-            dest.target,
+            dest,
             |_, pass, commands, _, bytes, _| {
                 match pass {
                     FramePass::NativeUi { .. } => hud(Some(0), &panes[0], commands, bytes)?,
@@ -338,4 +396,47 @@ impl SplitScreen {
         )?;
         Ok(())
     }
+}
+
+pub(crate) fn crt(
+    renderer: &mut BevyRenderer,
+    video: VideoSettings,
+    [width, height]: [u32; 2],
+    cache: &mut Option<u32>,
+) -> Result<Option<u32>, RuntimeError> {
+    use openkart_race_hud::display_filter::DisplayFilter;
+    if !matches!(
+        video.display_filter,
+        DisplayFilter::Crt | DisplayFilter::CrtHeavy
+    ) {
+        return Ok(None);
+    }
+    if cache.is_none() {
+        let pixels = crt_overlay_pixels(video.display_filter, width as usize, height as usize);
+        *cache =
+            Some(renderer.port_image(width, height, &[1001, 1001, 1003, 1003], &pixels, false)?);
+    }
+    Ok(*cache)
+}
+fn append_crt(
+    present: &RaceSurface,
+    image: u32,
+    commands: &mut Vec<u32>,
+    bytes: &mut Vec<u8>,
+) -> Result<(), RuntimeError> {
+    let [width, height] = present.size;
+    let quad = openkart_native_ui::quads::encode(
+        [0., 0., f64::from(width), f64::from(height)],
+        [1., 0., 0., 1., 0., 0.],
+        [0., 0., 1., 1.],
+        [1., 1., 1., 1.],
+        [0., 0., f64::from(width), f64::from(height)],
+    )
+    .ok_or_else(|| RuntimeError::from("Invalid CRT overlay geometry"))?;
+    let mut row = [0; 40];
+    row[..5].copy_from_slice(&[12, present.target, image, 1, bytes.len() as u32]);
+    row[9] = 1; // Multiply the already composited scene and HUD by the CRT mask.
+    commands.extend_from_slice(&row);
+    bytes.extend_from_slice(&quad);
+    Ok(())
 }

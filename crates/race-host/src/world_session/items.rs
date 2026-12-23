@@ -182,9 +182,12 @@ impl WorldSession {
         let source = self
             .item_source
             .as_ref()
-            .ok_or("unsupported_feature: content items")?;
+            .ok_or("Missing item tables, kart item identities and motion rules")?;
 
         let n = self.roster().entries().len();
+        if !self.peer_sources.is_empty() && self.peer_sources.len() + 1 != n {
+            return Err("Missing peer item parameters".into());
+        }
         let mut client = crate::assets::Client::open_with_region(&source.path, source.region)?;
         let rows: Vec<_> = (0..n)
             .map(|i| {

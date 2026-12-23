@@ -16,7 +16,7 @@ openkart [--config <PATH>] profile <init|show> [OPTIONS]
 openkart [--config <PATH>] profile edit (--profile <FILE> | --default-profile) [OPTIONS]
 openkart [--config <PATH>] profile use (--profile <FILE> | --clear) [--dry-run]
 openkart [--config <PATH>] tune show [OPTIONS]
-openkart [--config <PATH>] config init --client <PATH> [OPTIONS]
+openkart [--config <PATH>] config init (--client <PATH> | --content <PATH>) [OPTIONS]
 openkart [--config <PATH>] config show
 openkart [--config <PATH>] config path
 openkart skills get [--stub]
@@ -37,17 +37,17 @@ openkart api profile patch --profile <FILE> --input <FILE|-> [--if-revision <REV
 openkart config set --config <ABS> [--set PATH=JSON]... [--unset PATH]... [--dry-run] [--if-revision REV] [--json]
 openkart api config patch --config <ABS> --input <FILE|-> [--dry-run] [--if-revision REV]
 openkart check [OPTIONS] [--explain]
-openkart run --plan <FILE|-> --client DIR
+openkart run --plan <FILE|-> (--client DIR | --content DIR)
 openkart share make [OPTIONS]
 openkart share decode TOKEN
-openkart api race plan --client DIR --region REGION --input <FILE|->
-openkart api race simulate --client DIR --input <FILE|-> --ticks N
-openkart api race capture --client DIR --input <FILE|-> --screenshot ABS
+openkart api race plan (--client DIR | --content DIR) --region REGION --input <FILE|->
+openkart api race simulate (--client DIR | --content DIR) --input <FILE|-> --ticks N
+openkart api race capture (--client DIR | --content DIR) --input <FILE|-> --screenshot ABS
 openkart api share encode --input <FILE|->
 openkart api share decode --input <FILE|->
-openkart api render preview --client DIR --region REGION --kind kart|character|track --id ID [--kart-item-id ROW] --size WxH --output ABS.png
-openkart replay play FILE --client DIR [--region REGION] [--at-ms N] [--rate R] [--view chase|overview] [--vsync on|off]
-openkart session --replay FILE --client DIR [--region REGION] [--at-ms N] [--rate R] [--view chase|overview]
+openkart api render preview (--client DIR | --content DIR) --region REGION --kind kart|character|track --id ID [--kart-item-id ROW] --size WxH --output ABS.png
+openkart replay play FILE (--client DIR | --content DIR) [--region REGION] [--at-ms N] [--rate R] [--view chase|overview] [--vsync on|off]
+openkart session --replay FILE (--client DIR | --content DIR) [--region REGION] [--at-ms N] [--rate R] [--view chase|overview]
 openkart api replay inspect --file FILE
 openkart api replay sample --file FILE --at-ms N [--rider INDEX]
 openkart --help
@@ -64,11 +64,12 @@ Only `run` and its shorthand accept the direct room options `--connect`,
 `--invite`, `--pin` and `--rules`. Both `check` and `share make` also reject
 `--local-player`, `--headless`, `--ticks`, `--vsync`, `--screenshot` and `--plan`.
 The `check` command predicts PB eligibility without opening local records.
-For an isolated race, pass `--one-shot --client DIR` to `check`, `run`,
-`session` or `share make`. Supply the same race options to each command.
+For an isolated race, use `--one-shot` with `check`, `run`, `session` or
+`share make`. Supply exactly one of `--client DIR` and `--content DIR` and
+the same race options to each command. Omit `--config` in every position.
 In a one-shot check, `officialPb` reports rule eligibility and `records: "off"`
-confirms that local PB access is disabled. Replace the `DATA` placeholder
-in the returned command with your client directory.
+confirms that local PB access is disabled. Replace the `DATA` or `CONTENT`
+placeholder in the returned command with the same resource directory.
 
 `session` rejects `--screenshot`, `--plan` and the direct room options.
 Use `session --local-player` only for a live desktop time trial. Replay,
@@ -89,8 +90,8 @@ mappings or multi-document YAML.
 ## Static content v1
 
 On Unix, select a [loose package or an OKRM/OKPK release](content-v1/README.md)
-explicitly. These commands skip YAML, profiles, client discovery, records
-and ghost playback. Combining `--client` with `--content` is an argument error.
+with `--content DIR` or the YAML key `content`. The player uses the same
+configuration, profiles and record policy for both resource providers. Combining `--client` with `--content` is an argument error.
 
 ```text
 openkart content validate DIR
@@ -112,21 +113,23 @@ Use qualified IDs or short IDs unique within the kind. Each omitted selector cho
 qualified ID in byte order. Laps default to the selected track. `check`
 validates the gameplay inputs and slot 0. It skips media decoding and verifies all leaf pins.
 The headless script applies fixed throttle for up to 300 ticks by default.
-The only supported run settings are `--speed standard --mode time-attack
---era auto --records off --ghost off`. The summary reports the effective
+Use standard speed and the modern era (auto by default). Both time attack
+and infinite boost are available. Solo desktop races support personal
+bests, ghosts and KSV export. Use `--records off` for a disposable run.
+Plans require qualified IDs and an explicit resource binding. The v1 schema
+has no equipment, tuning, story or item tables. The summary reports the effective
 modern era and qualified IDs. The desktop race loads the selected scenery,
 vehicle, rider and optional media from the same collection snapshot. It
 uses a procedural HUD. Use `--screenshot` to save the first frame to a new PNG file and exit.
 
 For a [direct room](content-v1/interfaces.md#direct-rooms-and-recording),
-supply all three IDs explicitly. Use the authored lap count and the same
-kart on every seat. Omit `--rules`, `--laps`, `--screenshot`, `--local-player`
+use the authored lap count. Use `--rules FILE` on all peers to select
+per-seat karts, characters, contact or teams. Omit `--laps`, `--screenshot`, `--local-player`
 and `--headless`. The host and clients may mix loose and packed collections.
 
 For two local drivers, run `openkart run --content DIR --local-player`.
-Both drivers use the selected kart and character. Slots 0 and 1 must fit
-the kart with clearance on the road. The desktop checks both before
-opening the window. The karts can collide. P1 uses the default controls
+Both drivers use the selected kart and character. Two free slots must fit
+the kart with clearance on the road. The desktop checks both before racing. The karts can collide. P1 uses the default controls
 on the left and P2 uses the [numeric keypad](../README.md) on the right.
 Each half has its own chase camera, lap timer, speed, boost gauge and
 driving cues. Your minimap shows you in gold and the other kart in white.
@@ -309,7 +312,7 @@ config, saved choices, capture settings, a local pack or personal records.
   settings in `config` and a `revision`. References remain literal. Missing
   files fail. No settings are merged in.
 - `config create` accepts a [settings mapping](../tutorial/configuration.md#complete-config-schema)
-  in YAML or JSON. Supply a nonempty `client` path and a `region`, including
+  in YAML or JSON. Supply one nonempty path (`client` or `content`) and a `region`, including
   `auto` if desired. Other sections are optional. The file contains only the
   supplied settings. Referenced paths are never opened.
 - `config set-profile` validates the selected profile and writes an absolute
@@ -414,8 +417,13 @@ openkart api share encode --input "$PLAN" | openkart api share decode --input -
 
 Keep the entire `openkart.race-plan/1` document. Consumers recompute the
 selection and revisions and reject drift with exit 5. A revision provides
-no authority to open files. Strict desktop runs accept only `--plan` and
-`--client`. Results distinguish host calls from episode advances. A capture
+no authority to open files. Strict desktop runs require `--plan` and exactly
+one binding, `--client` or `--content`. For both bindings `catalogRevision`
+matches `api catalog pack` for the same region. It covers catalog rows and
+capabilities, independent of the chosen race. `selectionRevision` binds
+resolved options, compiled course and vehicle inputs and any selected
+package pins. Regenerate old plans or plans with either revision changed.
+Presentation media is loaded only when needed for display. Results distinguish host calls from episode advances. A capture
 needs a desktop GPU and one new absolute target in an existing directory.
 Its outcome is `captured`. All three consumers return `openkart.race-result/1`.
 
@@ -481,13 +489,13 @@ openkart run --headless --ticks 300 --track YOUR_TRACK
 | --- | --- | --- | --- |
 | `--region <REGION>` | Pack resource locale | Config `region`, then `auto` | Selects localized HUD assets, countdown, and display names. Classic speed grades use `kr-retro` for Korean locale and `cn-retro` otherwise. Modern grades use `cn`. |
 | `--client <PATH>` | Local `Data` directory | Config `client` | Directory containing `aaa.pk` and its archives. Reads in place, read-only. |
-| `--one-shot` | flag | off | Requires `--client`. Skips YAML, profile files, saved choices, ghosts and PBs. Excludes recording and screenshots. |
+| `--one-shot` | flag | off | Requires `--client` or `--content`. Skips YAML, profile files, saved choices, ghosts and PBs. Excludes recording and screenshots. |
 | `--track <ID_OR_NAME>` | Asset ID (case-insensitive), localized display name or keyword | Config `defaults.track`, else first local track | Track selector. |
 | `--kart <ID_OR_NAME>` | Asset ID, localized display name or keyword | Config `defaults.kart`, else first local kart | Kart selector. |
 | `--character <ID_OR_NAME>` | Asset ID, localized display name or keyword | Config `defaults.character`, else first local character | Character selector. |
 | `--speed <GRADE>` | `auto`, `standard`, `s0`, `s1`, `s2`, `s3`, `s4`, `s5`, `infinite`, `s8`, `rookie`, `beginner`, `l3`, `l2`, `l1`, `pro` (case-insensitive) | Config `defaults.speed`, else `standard` for modern packs or `l1` for classic packs | Speed grade. Modern packs expose `standard`, `s0`–`s5`, `infinite`, `s8` (`cn` channel); classic packs expose `rookie`, `beginner`, `l3`, `l2`, `l1`, `pro` (region-aware: `kr-retro` for Korean packs, `cn-retro` otherwise; P872 selectors `beginner`, `l3`, `l2`, `l1` can use a local stock table). |
 | `--mode <MODE>` | `time-attack`, `infinite-boost` (case-insensitive; `speed-solo`, `speed-team`, `item-solo`, `item-team`, RP, and item/bokbulbok modes are currently rejected as unimplemented) | Config `defaults.mode`, else `time-attack` | Race mode. |
-| `--local-player` | flag | off | Add a second local keyboard driver in a desktop time trial with a free grid slot. Use the [numeric keypad controls](../README.md). The client race shares the primary camera. Content races use split screen. Local karts collide. Solo records and best ghosts are read-only. |
+| `--local-player` | flag | off | Add a second local keyboard driver in a desktop time trial with a free grid slot. Use the [numeric keypad controls](../README.md). Each half of the screen follows its driver. Local karts collide. Solo records and best ghosts are read-only. |
 | `--connect HOST:PORT` | numeric IP and port | off | Drive or spectate in the native window. Requires an exact `--track`, a writable invitation and a server fingerprint. |
 | `--invite FILE` | private invitation | none | Use the seat in this file. Successful connections update the file for reconnects. |
 | `--pin HEX` | certificate fingerprint | none | Verify this value with the host over a trusted channel. |
@@ -509,7 +517,7 @@ openkart run --headless --ticks 300 --track YOUR_TRACK
 | `--no-loadout-defaults` | flag | off | Skip both YAML loadout layers. |
 | `--share <TOKEN>` | URL-safe Base64 JSON | none | Replay shared settings using your own client. Replaces the profile and ignores YAML loadouts. |
 | `--race-equipment` | File or `-` for piped JSON (1 MiB) | none | Supply a bare [equipment object](race-equipment.md). Use named fields for stdin and one-shot files. Avoid repeating fields supplied by shortcuts. |
-| `--kart-item-id <ID>` | Catalog row number | Equipment `kartItemId` | Selects the vehicle row for this race. Supply the row for parts, level and flying pet shortcuts. |
+| `--kart-item-id <ID>` | Catalog row number | Equipment `kartItemId` | Selects the vehicle row for this race. Requires a kart equipment catalog. Supply the row for parts, level and flying pet shortcuts. |
 | `--parts <VALUE>` | `top` or a list such as `engine=30,wheel=30` | none | Replace the entire Xun parts set using local catalog values. |
 | `--level <VALUE>` | Integer or `max` | none | Set Xun level while preserving research and skill allocations. |
 | `--flying-pet <ID>` | Flying pet item ID | none | Look up the ID with `api catalog list --kind equipment --category flyingPet` and the same client and region. |
@@ -585,7 +593,10 @@ Behaviour notes:
   restart, or leave to exit. Escape is ignored during countdown. At the results
   screen, wait for the finish animation and result music to complete. Press
   `C` to copy a shared launch command, `Enter` or `Space` to race again with the same setup, or `Escape` to exit.
-  `--screenshot` exits after the captured frame.
+  `--screenshot` exits after the captured frame. If the window stays hidden
+  or stops redrawing, the desktop fails the capture after 15 seconds of waiting.
+  This limit applies to the wait for a frame after loading, including a new
+  wait after mounting the scene. It does not interrupt loading or GPU calls.
 - Desktop runs load the track's authored BGM and race cues from the local pack
   and play them through the system default output device according to the
   `audio.*` settings; `--headless` and `--screenshot` never open an audio
@@ -615,19 +626,20 @@ Behaviour notes:
 ## `openkart list`
 
 ```sh
-openkart list tracks     [--client <PATH>] [--region <REGION>] [--search <QUERY>] [--json]
-openkart list karts      [--client <PATH>] [--region <REGION>] [--search <QUERY>] [--json]
-openkart list characters [--client <PATH>] [--region <REGION>] [--search <QUERY>] [--json]
+openkart list tracks     [--client <PATH> | --content <PATH>] [--region <REGION>] [--search <QUERY>] [--json]
+openkart list karts      [--client <PATH> | --content <PATH>] [--region <REGION>] [--search <QUERY>] [--json]
+openkart list characters [--client <PATH> | --content <PATH>] [--region <REGION>] [--search <QUERY>] [--json]
 openkart list equipment --category <CATEGORY> [--client <PATH>] [--region <REGION>] [--search <QUERY>] [--json]
 ```
 
-Lists every asset discovered in the local pack. Nothing is hardcoded in the
-binary: IDs are scanned from the `Data` directory and localized names are read
-from the string and item tables inside that pack when available.
+Lists assets discovered in the selected catalog. With an explicit directory
+and region, the command skips ambient YAML. An explicit `--config` is still
+read and validated. Static v1 collections have no equipment catalog.
 
 | Option | Meaning |
 | --- | --- |
 | `--client <PATH>` | Local `Data` directory. Falls back to config `client`. |
+| `--content <PATH>` | Static content directory. Falls back to config `content`. |
 | `--region <REGION>` | Locale for display names. Falls back to config `region`, then `auto`. |
 | `--search <QUERY>` | Search IDs and localized names in character order. Exact IDs rank first, then full names, compact matches, substrings and skipped characters. |
 | `--json` | Print a machine-readable JSON array instead of aligned text rows. |

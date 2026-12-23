@@ -99,8 +99,8 @@ pub(super) fn config() -> Value {
     for key in openkart_runtime::controls::ACTIONS {
         actions[key] = binding.clone();
     }
-    json!({"type":"object","required":["client","region"],"additionalProperties":false,"properties":{
-        "client":{"type":"string","minLength":1},"region":{"type":"string","enum":["auto","cn","kr","tw","en","zz"]},
+    json!({"type":"object","required":["region"],"oneOf":[{"required":["client"]},{"required":["content"]}],"additionalProperties":false,"properties":{
+        "content":{"type":"string","minLength":1},"client":{"type":"string","minLength":1},"region":{"type":"string","enum":["auto","cn","kr","tw","en","zz"]},
         "profile":{"type":["string","null"]},
         "defaults":{"type":"object","additionalProperties":false,"properties":{
             "track":text,"kart":text,"character":text,"speed":text,"mode":text,"ghost":text}},
@@ -245,7 +245,7 @@ pub(super) fn describe(path: &str, result: &mut Value) {
         result["outputSchemas"] = json!([schema]);
         result["output"] = json!({"type":"object","required":["schema",resource,"revision"],
             "properties":{"schema":{"const":schema},"revision":{"type":"string"},
-                (resource):if config_file {let mut c=config();c.as_object_mut().unwrap().remove("required");c["additionalProperties"]=json!(true);for k in ["defaults","video","window","audio","controls"]{c["properties"][k]["additionalProperties"]=json!(true)}c} else {profile(true)}}});
+                (resource):if config_file {let mut c=config();c.as_object_mut().unwrap().remove("required");c.as_object_mut().unwrap().remove("oneOf");c["additionalProperties"]=json!(true);for k in ["defaults","video","window","audio","controls"]{c["properties"][k]["additionalProperties"]=json!(true)}c} else {profile(true)}}});
     } else {
         result["absoluteTarget"] = json!(format!("--{resource}"));
         result["outputSchemas"] = json!(["openkart.file-change/1"]);
@@ -455,11 +455,12 @@ fn operation(path: &str, result: &mut Value) {
             "warnings",
             "eligibility",
             "catalogRevision",
+            "selectionRevision",
             "rulesRevision",
             "planRevision",
             "scope",
         ],
-        json!({"requested":spec,"resolved":{"type":"object","required":["trackId","kartId","characterId","region","laps","speed","selectedEra","effectiveEra","stockSource"]},"sources":{"type":"object"},"dependencies":{"type":"array"},"warnings":{"type":"array"},"eligibility":{"type":"object"},"catalogRevision":text,"rulesRevision":text,"planRevision":text,"scope":text}),
+        json!({"requested":spec,"resolved":{"type":"object","required":["trackId","kartId","characterId","region","laps","speed","selectedEra","effectiveEra","stockSource"]},"sources":{"type":"object"},"dependencies":{"type":"array"},"warnings":{"type":"array"},"eligibility":{"type":"object"},"catalogRevision":text,"selectionRevision":text,"rulesRevision":text,"planRevision":text,"scope":text}),
     );
     let share = shape(
         "share",

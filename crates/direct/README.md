@@ -12,7 +12,9 @@ a two-car room on one machine.
 On Unix, host 2–8 drivers and one spectator using local loose or packed
 collections. See the [content room commands](../../docs/content-v1/interfaces.md#direct-rooms-and-recording).
 Use explicit track, kart and character IDs. The track supplies laps and
-starting slots. All seats share one kart with no contact, teams or items.
+starting slots. Put `--rules FILE` before the source arguments on each
+machine to choose per-seat karts and characters, contact or teams. The v1
+schema has no item tables or equipment catalog.
 The private invitations and server fingerprint below work the same way.
 
 After a drift, `MINI READY` signals that you can release and press the
@@ -100,6 +102,13 @@ The host keeps simulating, releases held controls as
 usual and keeps the race deadlines. The client still needs to pass the
 full agreement check and resume input before the window closes.
 
+A returning native driver prepares the bound grid independently during
+graphics loading. The first live poll after the initial frame allows the
+connection handshake. Closing during preparation leaves the invitation
+unchanged. When testing recovery, count from the last input used by the
+server to the first applied driving command. A released mask alone only
+establishes that the input stream resumed.
+
 Preparation neither takes over the seat nor rotates the invitation.
 Spectator credentials and old secrets cannot request it. If the server
 replies `Driver marked DNF` to the current invitation, that seat cannot
@@ -165,8 +174,10 @@ the focused rider’s sound only.
 performance adjustments from the pack. All participants, including spectators,
 must agree on the pet ID and the resulting vehicle parameters. Update all
 participants together. The pack's `inGameFlyingPetVisible` switch controls
-rendering. If absent, rooms show equipped flying pets by default. Set
-`OPENKART_SHOW_FLYING_PET=0` to hide them locally in that case. Display settings do not change vehicle performance.
+rendering for every driver in solo races, rooms and spectator views. If the entry
+is absent, flying pets are hidden by default. Only in that case, set
+`OPENKART_SHOW_FLYING_PET=1` to show them locally or `0` to hide them.
+Visibility has no effect on equipment or vehicle performance.
 
 ## Keyboard and prediction
 

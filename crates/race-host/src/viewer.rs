@@ -1,4 +1,5 @@
 //! A viewer owns only an asset session and a wall clock. It never constructs a Race.
+pub use crate::host::world::studio::render_model_preview;
 mod chase;
 mod panel;
 use crate::{
@@ -169,14 +170,106 @@ impl Clock {
     }
 }
 
+pub enum Source {
+    Client(PathBuf),
+    Content(PathBuf),
+}
+impl From<PathBuf> for Source {
+    fn from(path: PathBuf) -> Self {
+        Self::Client(path)
+    }
+}
+
+enum Assets {
+    Animated(Client<'static>, Catalog),
+    Rigid(openkart_content::Collection),
+}
+impl Assets {
+    fn open(source: Source, region: Region) -> Result<Self, String> {
+        match source {
+            Source::Client(path) => {
+                let (mut pack, catalog) = RacePack::discover(&path, region, &mut |_| {})?;
+                Ok(Self::Animated(pack.take_client()?, catalog))
+            }
+            Source::Content(path) => Ok(Self::Rigid(
+                openkart_content::Collection::open(path).map_err(|e| e.to_string())?,
+            )),
+        }
+    }
+    fn garage(
+        &mut self,
+        gpu: &mut BevyRenderer,
+        session: u32,
+        display: Display,
+    ) -> Result<Scene, String> {
+        match self {
+            Self::Animated(client, catalog) => {
+                let result = Scene::garage(gpu, session, client, catalog, display);
+                client.release_archives();
+                result
+            }
+            Self::Rigid(c) => {
+                if display.color.is_some()
+                    || display.uniform_id.is_some()
+                    || display.plate_id.is_some()
+                    || display.decal_id.is_some()
+                {
+                    return Err("Missing paint palette or equipment catalog".into());
+                }
+                let driver = c
+                    .driver_models(&display.kart, &display.character)
+                    .map_err(|e| e.to_string())?;
+                Scene::rigid(gpu, session, None, Some(&driver), false, false)
+            }
+        }
+    }
+    fn replay(
+        &mut self,
+        gpu: &mut BevyRenderer,
+        session: u32,
+        file: &std::path::Path,
+        replay: &GhostPlayback,
+        chase: bool,
+    ) -> Result<Scene, String> {
+        match self {
+            Self::Animated(client, catalog) => {
+                let result = Scene::load(
+                    gpu,
+                    session,
+                    client,
+                    catalog,
+                    AssetKind::Track,
+                    replay.track(),
+                    chase.then_some(replay),
+                );
+                client.release_archives();
+                result
+            }
+            Self::Rigid(c) => {
+                let track = replay.overview_track(c.catalog().tracks.keys())?;
+                let driver = if chase {
+                    let inputs = crate::content::replay_inputs(c, file, replay)?;
+                    let [_, kart, rider] = &inputs.ids;
+                    Some(c.driver_models(kart, rider).map_err(|e| e.to_string())?)
+                } else {
+                    None
+                };
+                let model = c
+                    .model(openkart_content::Kind::Track, track)
+                    .map_err(|e| e.to_string())?;
+                Scene::rigid(gpu, session, Some(&model), driver.as_ref(), true, chase)
+            }
+        }
+    }
+}
+
 struct Viewer {
     vsync: bool,
     gpu: BevyRenderer,
     session: u32,
     scene: Scene,
     outputs: Outputs,
-    client: Client<'static>,
-    catalog: Catalog,
+    assets: Assets,
     clock: Option<Clock>,
     panel: Option<Panel>,
     prepared: Option<(f64, GhostSample)>,
@@ -192,14 +285,13 @@ struct Viewer {
 impl Viewer {
     fn new(
         mut gpu: BevyRenderer,
-        path: PathBuf,
+        path: Source,
         region: Region,
         mode: Mode,
         mut outputs: Outputs,
         vsync: bool,
     ) -> Result<Self, String> {
-        let (mut pack, catalog) = RacePack::discover(&path, region, &mut |_| {})?;
-        let mut client = pack.take_client()?;
+        let mut assets = Assets::open(path, region)?;
         let session = gpu.simulation_begin().map_err(|e| e.to_string())?;
         let (scene, clock, panel, name) = match mode {
             Mode::Replay {
@@ -210,15 +302,8 @@ impl Viewer {
             } => {
                 let replay = GhostPlayback::from_file(&file)?;
                 let clock = Clock::new(&replay, at_ms, rate)?;
-                let scene = Scene::load(
-                    &mut gpu,
-                    session,
-                    &mut client,
-                    &catalog,
-                    AssetKind::Track,
-                    replay.track(),
-                    (view == ReplayView::Chase).then_some(&replay),
-                )?;
+                let scene =
+                    assets.replay(&mut gpu, session, &file, &replay, view == ReplayView::Chase)?;
                 let panel = Panel::new(&mut gpu)?;
                 (scene, Some(clock), Some(panel), "replay")
             }
@@ -227,11 +312,9 @@ impl Viewer {
                 character,
                 color,
             } => {
-                let scene = Scene::garage(
+                let scene = assets.garage(
                     &mut gpu,
                     session,
-                    &mut client,
-                    &catalog,
                     Display {
                         kart,
                         character,
@@ -244,7 +327,6 @@ impl Viewer {
                 (scene, None, None, "showroom")
             }
         };
-        client.release_archives();
         if let Some(o) = outputs.observer.as_mut() {
             o.emit(Event::DisplayReady { mode: name });
         }
@@ -256,8 +338,7 @@ impl Viewer {
             clock,
             panel,
             prepared: None,
-            client,
-            catalog,
+            assets,
             outputs,
             yaw: 0.55,
             zoom: 1.,
@@ -302,14 +383,7 @@ impl Viewer {
             match op {
                 Op::SetDisplay => {
                     let display = serde_json::from_value(args).map_err(|_| "invalid")?;
-                    let next = Scene::garage(
-                        &mut self.gpu,
-                        self.session,
-                        &mut self.client,
-                        &self.catalog,
-                        display,
-                    );
-                    self.client.release_archives();
+                    let next = self.assets.garage(&mut self.gpu, self.session, display);
                     std::mem::replace(&mut self.scene, next?).dispose(&mut self.gpu);
                     self.time = 0.;
                 }
@@ -497,12 +571,13 @@ pub fn run(path: PathBuf, region: Region, mode: Mode, outputs: Outputs) -> Resul
 }
 
 pub fn run_with_vsync(
-    path: PathBuf,
+    path: impl Into<Source>,
     region: Region,
     mode: Mode,
     outputs: Outputs,
     vsync: bool,
 ) -> Result<(), String> {
+    let path = path.into();
     if let Some((size, fps)) = outputs.hosted {
         let gpu =
             pollster::block_on(BevyRenderer::offscreen(size, true)).map_err(|e| e.to_string())?;
@@ -531,7 +606,7 @@ pub fn run_with_vsync(
 
 struct Player {
     vsync: bool,
-    request: Option<(PathBuf, Region, Mode, Outputs)>,
+    request: Option<(Source, Region, Mode, Outputs)>,
     window: Option<Arc<Window>>,
     viewer: Option<Viewer>,
     error: Option<String>,
@@ -655,8 +730,43 @@ impl ApplicationHandler for Player {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    #[cfg(unix)]
+    pub(crate) fn recorded_frames(
+        gpu: &mut BevyRenderer,
+        session: u32,
+        path: &std::path::Path,
+        file: &std::path::Path,
+    ) -> Result<(), String> {
+        let replay = GhostPlayback::from_file(file)?;
+        let mut assets = Assets::open(Source::Content(path.to_owned()), Region::Cn)?;
+        let mut clock = Clock::new(&replay, 400, 1.5)?;
+        let mut panel = Panel::new(gpu)?;
+        for chase in [true, false] {
+            let scene = assets.replay(gpu, session, file, &replay, chase)?;
+            let mut previous = None;
+            for at in [400., 1600.] {
+                clock.change(Op::Seek, json!({"positionMs":at}))?;
+                let (sample, frame) = clock.frame(chase)?;
+                panel.update(gpu, &clock, &sample, None)?;
+                scene.draw(gpu, at, 0., 1., true, Some(&panel), frame.as_ref())?;
+                let ([width, height], mut pixels) = gpu.read_presented_rgba(scene.target).unwrap();
+                // Exclude the changing time label and scrubber. In overview
+                // the only moving element on the course is the rider marker.
+                pixels.truncate(((height - 54) * width * 4) as usize);
+                if let Some(last) = previous.replace(pixels) {
+                    assert!(
+                        previous.as_ref().unwrap() != &last,
+                        "stationary replay (chase={chase})"
+                    );
+                }
+            }
+            scene.dispose(gpu);
+        }
+        Ok(())
+    }
+
     #[test]
     fn switching_riders_invalidates_the_frame_at_the_same_time() {
         use crate::host::ghost::{encode_ksv_bytes, synthetic_ksv};

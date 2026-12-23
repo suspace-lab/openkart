@@ -19,8 +19,15 @@ type Result<T> = std::result::Result<T, Failure>;
 #[derive(Debug, Args)]
 pub struct Pack {
     /// Local Data directory.
-    #[arg(long, value_name = "DIR")]
-    pub(super) client: PathBuf,
+    #[arg(
+        long,
+        value_name = "DIR",
+        required_unless_present = "content",
+        conflicts_with = "content"
+    )]
+    pub(super) client: Option<PathBuf>,
+    #[arg(long, value_name = "DIR", required_unless_present = "client")]
+    pub(super) content: Option<PathBuf>,
     /// Explicit resource locale.
     #[arg(long, value_parser=["cn","kr","tw","en","zz"])]
     pub(super) region: String,
@@ -105,8 +112,18 @@ pub(super) fn invalid_pack(_: String) -> Failure {
 
 impl Pack {
     pub(super) fn open(&self) -> Result<(RacePack, Catalog)> {
+        if let Some(root) = &self.content {
+            open_content(root)?;
+        }
         open(
-            &self.client,
+            self.client.as_deref().ok_or_else(|| {
+                Failure::new(
+                    4,
+                    "missing_capability",
+                    "Missing equipment tuning catalog",
+                    Some("--content"),
+                )
+            })?,
             self.region
                 .parse()
                 .map_err(|_| Failure::usage("Invalid region"))?,
@@ -238,6 +255,14 @@ impl Rows {
             Kind::Tracks => &self.tracks,
             Kind::Karts => &self.karts,
             Kind::Characters => &self.characters,
+            Kind::Equipment if self.equipment.is_empty() => {
+                return Err(Failure::new(
+                    4,
+                    "missing_capability",
+                    "Missing equipment catalog",
+                    Some("--kind"),
+                ))
+            }
             Kind::Equipment => self
                 .equipment
                 .get(filter.category.as_deref().unwrap_or_default())
@@ -310,6 +335,15 @@ impl Snapshot {
             .unwrap_or_default()
     }
     fn new(rows: Rows, region: Region, speeds: Vec<&str>, default: &str) -> Self {
+        Self::with_eras(rows, region, speeds, default, &Era::ALL)
+    }
+    fn with_eras(
+        rows: Rows,
+        region: Region,
+        speeds: Vec<&str>,
+        default: &str,
+        eras: &[Era],
+    ) -> Self {
         let default = speeds
             .iter()
             .copied()
@@ -332,7 +366,7 @@ impl Snapshot {
             .collect::<BTreeMap<_, _>>();
         let mut info = json!({"schema":"openkart.catalog-pack/1","region":region,
             "defaultEra":Era::Auto, "eraBySpeed":era_by_speed,
-            "speeds":speeds,"defaultSpeed":default,"eras":Era::ALL,"modes":RaceMode::SUPPORTED,
+            "speeds":speeds,"defaultSpeed":default,"eras":eras,"modes":RaceMode::SUPPORTED,
             "counts":{"tracks":rows.tracks.len(),"karts":rows.karts.len(),"characters":rows.characters.len(),"equipment":counts}});
         info["warnings"]=json!(rows.ambiguous.iter().map(|(tag,count)|json!({"code":"ambiguous_items_omitted","category":tag,"count":count})).collect::<Vec<_>>());
         let revision = digest(&("catalog/1", env!("CARGO_PKG_VERSION"), &info, &rows));
@@ -474,8 +508,79 @@ pub(super) fn load(source: &Pack) -> Result<(Snapshot, RacePack, Catalog)> {
     Ok((snap, pack, catalog))
 }
 
+pub(super) fn content_error(e: openkart_content::Error) -> Failure {
+    // A malformed document may contain arbitrary paths. Expose only a logical media path.
+    let status = e.exit_code();
+    let field = match e.field.as_str() {
+        "--track" => "trackId",
+        "--kart" => "kartId",
+        "--character" => "characterId",
+        "profile" => "profile",
+        "speed" => "speed",
+        "era" => "era",
+        "--input" => "--input",
+        _ => "--content",
+    };
+    let message = if e.code == "missing_capability" {
+        e.message
+    } else if e.code == "invalid_glb"
+        && (e.field.starts_with("tracks/")
+            || e.field.starts_with("karts/")
+            || e.field.starts_with("characters/")
+            || e.field.starts_with("deps/"))
+        && !e.field.contains(['\\', ':'])
+        && !e.field.contains("..")
+        && e.field.ends_with(".glb")
+    {
+        format!("Invalid scene model {}", e.field)
+    } else {
+        "Cannot load the requested content".into()
+    };
+    Failure::new(status, e.code, message, Some(field))
+}
+pub(super) fn open_content(root: &std::path::Path) -> Result<openkart_content::Collection> {
+    if !root.is_dir() {
+        return Err(Failure::new(
+            3,
+            "not_found",
+            "Content directory not found",
+            Some("--content"),
+        ));
+    }
+    openkart_content::Collection::open(root).map_err(content_error)
+}
+
+pub(super) fn content_snapshot(
+    collection: &openkart_content::Collection,
+    region: Region,
+) -> Snapshot {
+    use openkart_content::Kind;
+    let entries = |kind| crate::content::entries(collection, kind, region);
+    let rows = Rows {
+        tracks: entries(Kind::Track),
+        karts: entries(Kind::Kart),
+        characters: entries(Kind::Character),
+        ..Default::default()
+    };
+    Snapshot::with_eras(
+        rows,
+        region,
+        vec!["standard"],
+        "standard",
+        &[Era::Auto, Era::Modern],
+    )
+}
+
 pub(super) fn execute(command: CatalogApi) -> Result<Value> {
     query(command, |source| {
+        if let Some(root) = &source.content {
+            let collection = open_content(root)?;
+            let region = source
+                .region
+                .parse()
+                .map_err(|_| Failure::usage("Invalid region"))?;
+            return Ok(content_snapshot(&collection, region));
+        }
         load(source).map(|(snapshot, _, _)| snapshot)
     })
 }
@@ -606,7 +711,8 @@ mod tests {
         let mut calls = 0;
         let info = query(
             CatalogApi::Pack(Pack {
-                client: "fixture".into(),
+                client: Some("fixture".into()),
+                content: None,
                 region: "en".into(),
             }),
             |_| {

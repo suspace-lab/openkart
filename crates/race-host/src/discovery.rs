@@ -99,9 +99,11 @@ impl Catalog {
     }
 
     pub(crate) fn exact(client: &mut Client<'_>, ids: [&str; 3]) -> Option<Self> {
-        // Other layouts can have qualified IDs, aliases or multiple owners.
-        // Keep ambiguous or malformed selectors on the normal diagnostic path.
-        if !client.is_p3563()
+        // A canonical ID outranks any localized alias. Qualified owners
+        // and classic selectors still use full discovery. matching_ids also
+        // checks sibling mounts, falling back on any unverified archive.
+        if client.is_p2626()
+            || !client.modern_layout().ok()?
             || ids.iter().any(|id| {
                 id.is_empty()
                     || !id

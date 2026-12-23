@@ -277,7 +277,7 @@ fn ordinary_finish_cue_uses_one_native_edge_and_preserves_record_eligibility() {
             let plan = life
                 .ordinary_finish_outcome()
                 .unwrap()
-                .cue(ResultMusicBank::P3563);
+                .cue(ResultMusicBank::Numbered);
             assert_eq!(plan.rider_motion, motion);
             assert_eq!(
                 plan.music,
@@ -308,7 +308,7 @@ fn ordinary_finish_cue_uses_one_native_edge_and_preserves_record_eligibility() {
             assert_eq!(
                 life.ordinary_finish_outcome()
                     .unwrap()
-                    .cue(ResultMusicBank::P3563),
+                    .cue(ResultMusicBank::Numbered),
                 plan
             );
             life.command(2, &[25_001., 4., 4., 3., 3.]).unwrap();

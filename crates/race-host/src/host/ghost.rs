@@ -124,6 +124,23 @@ pub struct StoredRecord {
     pub metadata: RecordMetadata,
 }
 
+// The KSV track field only permits short ASCII identifiers. The opaque
+// competition metadata retains the complete logical ID and physics binding.
+fn ksv_track_id(track: &str) -> String {
+    if track.contains('/') {
+        use sha2::{Digest, Sha256};
+        format!(
+            "ok_{:x}",
+            Sha256::digest(track.to_ascii_lowercase().as_bytes())
+        )
+    } else {
+        track
+            .split_once(':')
+            .map_or(track, |(name, _)| name)
+            .to_owned()
+    }
+}
+
 impl CompetitionIdentity {
     pub fn new(layout: &str, track: &str, speed: SpeedGrade, laps: u32, mode: RaceMode) -> Self {
         Self {
@@ -179,7 +196,10 @@ impl CompetitionIdentity {
 
     pub fn path_in(&self, root: &Path) -> Result<PathBuf, String> {
         safe_segment("pack-layout", &self.pack_layout)?;
-        let track_dir = if let Some((track, variant)) = self.track.split_once(':') {
+        let track_dir = if openkart_content::qualified_id(&self.track) {
+            // Qualified package IDs are logical names, never paths.
+            ksv_track_id(&self.track)
+        } else if let Some((track, variant)) = self.track.split_once(':') {
             safe_segment("track", track)?;
             safe_segment("track variant", variant)?;
             format!("{track}@{variant}")
@@ -228,11 +248,8 @@ impl CompetitionIdentity {
         stored: bool,
     ) -> Result<(), String> {
         let error = |reason: String| format!("{}: incompatible KSV: {reason}", path.display());
-        let expected_track = self
-            .track
-            .split_once(':')
-            .map_or(self.track.as_str(), |(track, _)| track);
-        if !playback.track().eq_ignore_ascii_case(expected_track) {
+        let expected_track = ksv_track_id(&self.track);
+        if !playback.track().eq_ignore_ascii_case(&expected_track) {
             return Err(error(format!(
                 "track {:?} differs from {}",
                 playback.track(),
@@ -253,6 +270,19 @@ impl CompetitionIdentity {
         if let Some(bytes) = blob.strip_prefix(COMPETITION_TAG) {
             let actual: Self = serde_json::from_slice(bytes)
                 .map_err(|err| error(format!("invalid competition identity: {err}")))?;
+            if self.track.contains('/') {
+                let ([track, kart, _], _) = playback.qualified_selection().map_err(error)?;
+                if !self.track.eq_ignore_ascii_case(&track)
+                    || self
+                        .record_metadata
+                        .as_ref()
+                        .is_some_and(|m| m.kart != kart)
+                {
+                    return Err(error(
+                        "Recorded driver does not match the selected competition".into(),
+                    ));
+                }
+            }
             if actual.physics != self.physics {
                 return Err(error(format!(
                     "competition physics version {:?} differs from {:?}",
@@ -274,8 +304,15 @@ impl CompetitionIdentity {
                     self.mode.as_str(),
                 )));
             }
-        } else if stored {
-            return Err(error("saved best is missing competition identity".into()));
+        } else if stored || self.track.contains('/') {
+            return Err(error(
+                if stored {
+                    "saved best is missing competition identity"
+                } else {
+                    "challenge requires a qualified competition identity"
+                }
+                .into(),
+            ));
         }
         if self.physics.is_some() && !stored && !blob.starts_with(COMPETITION_TAG) {
             eprintln!(
@@ -654,6 +691,65 @@ impl GhostPlayback {
     fn competition_identity(&self) -> Option<CompetitionIdentity> {
         let blob: Vec<u8> = serde_json::from_value(self.info["opaqueBlob"].clone()).ok()?;
         serde_json::from_slice(blob.strip_prefix(COMPETITION_TAG)?).ok()
+    }
+
+    /// Overview renders positions only. Older files can still identify a
+    /// course by its short KSV key, provided exactly one local ID matches.
+    #[cfg(feature = "desktop")]
+    pub(crate) fn overview_track<'a>(
+        &self,
+        tracks: impl IntoIterator<Item = &'a String>,
+    ) -> Result<&'a str, String> {
+        let mut matches = tracks.into_iter().filter(|id| {
+            openkart_content::qualified_id(id)
+                && ksv_track_id(id).eq_ignore_ascii_case(self.track())
+        });
+        let track = matches
+            .next()
+            .ok_or("No local course matches the recorded KSV track")?;
+        if matches.next().is_some() {
+            return Err("Ambiguous recorded KSV track".into());
+        }
+        let blob: Vec<u8> = serde_json::from_value(self.info["opaqueBlob"].clone())
+            .map_err(|_| "Invalid KSV metadata")?;
+        if let Some(bytes) = blob.strip_prefix(COMPETITION_TAG) {
+            #[derive(serde::Deserialize)]
+            struct Course {
+                track: String,
+            }
+            let course: Course =
+                serde_json::from_slice(bytes).map_err(|_| "Invalid KSV competition track")?;
+            if !track.eq_ignore_ascii_case(&course.track) {
+                return Err("KSV track conflicts with competition metadata".into());
+            }
+        }
+        Ok(track)
+    }
+
+    pub(crate) fn qualified_selection(&self) -> Result<([String; 3], crate::RaceOptions), String> {
+        if self.tracks.len() != 1 {
+            return Err("Multi-driver KSV lacks per-driver qualified identities".into());
+        }
+        let identity = self
+            .competition_identity()
+            .ok_or("KSV lacks a qualified competition identity")?;
+        let rider = identity
+            .record_metadata
+            .ok_or("KSV lacks recorded driver metadata")?;
+        let ids = [identity.track, rider.kart, rider.character];
+        if !ids.iter().all(|id| openkart_content::qualified_id(id)) {
+            return Err(
+                "Expected one recorded driver with qualified track, kart and character IDs".into(),
+            );
+        }
+        Ok((
+            ids,
+            crate::RaceOptions {
+                speed: identity.speed,
+                mode: identity.mode,
+                ..crate::RaceOptions::new(identity.laps)
+            },
+        ))
     }
 
     pub fn recorded_metadata(&self) -> Option<RecordMetadata> {
@@ -1398,9 +1494,7 @@ impl BestRecorder {
 
     fn encoded(&self, best_time_ms: i64, stamps: &[f64]) -> Result<Vec<u8>, String> {
         let mut info = build_ksv_info_with_metadata(
-            self.track
-                .split_once(':')
-                .map_or(self.track.as_str(), |(track, _)| track),
+            &ksv_track_id(&self.track),
             self.competition.speed.speed_type(),
             best_time_ms,
             stamps,
@@ -1615,24 +1709,20 @@ mod tests {
         let mut race = load(GhostMode::Best);
         assert!(race.ghost_playback.is_none());
         assert_eq!(race.start_slot(), 0);
-        let path = race.legacy().unwrap().competition.path().unwrap();
+        let path = race.competition.path().unwrap();
         for (time, changed, target, slot) in [
             (2500, true, 2500, 1),
             (1800, true, 1800, 0),
             (2200, false, 1800, 0),
         ] {
-            let words = GhostPlayback::from_ksv_bytes(&candidate(
-                &race.legacy().unwrap().competition,
-                time,
-            ))
-            .unwrap()
-            .flat_words()
-            .to_vec();
-            let saved =
-                BestRecorder::new(race.legacy().unwrap().competition.clone(), "village_R01")
-                    .with_start_slot(race.start_slot())
-                    .save_in(Path::new(&root), time, Ok(words))
-                    .unwrap();
+            let words = GhostPlayback::from_ksv_bytes(&candidate(&race.competition, time))
+                .unwrap()
+                .flat_words()
+                .to_vec();
+            let saved = BestRecorder::new(race.competition.clone(), "village_R01")
+                .with_start_slot(race.start_slot())
+                .save_in(Path::new(&root), time, Ok(words))
+                .unwrap();
             assert_eq!(saved.ghost_saved, changed);
             race.apply_save_result(Ok(Some(saved)));
             assert_eq!(race.refresh_best_for_retry(), changed);

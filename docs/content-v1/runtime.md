@@ -85,39 +85,21 @@ impl Collection {
   time. A race also enforces the combined selection budgets.
   No visual resource is required to advance a prepared CPU world.
 
-## Host refactor order
+## Host assembly
 
-1. In [race-host/src/lib.rs](../../crates/race-host/src/lib.rs) keep
-   `RacePack::discover`, `Race::load_selection` and `PreparedRace::load`
-   as legacy entry points. Add `Race::load_content` and
-   `PreparedRace::load_content`, both calling one `prepare_content`
-   function. Branch before `Client::open_index`, colon variant parsing,
-   region layout detection, table lookup and `CompetitionIdentity`
-   admission. Never construct an empty `Client` or fabricate `.1s` files.
-2. Move private source-specific state behind `RaceSource::Legacy`
-   (pack, retained `VisualAssets`, client and stock preparation) or
-   `RaceSource::Content` (collection, `Arc<RaceInputs>`, optional CPU
-   scene and frozen simulation rows). Match this enum in
-   `session_for_grid`, `start_headless` and desktop candidate preparation,
-   including in-place retry, resource release and device recovery.
-   Keep legacy competition and ghost state in the legacy variant. Content
-   starts with `Records::Disabled`, no saved times, no recorder, no
-   equipment and no story. Reject late attempts to attach unsupported state.
-3. Extract `StaticCourseUpload`, `VehicleUpload` and common lifecycle
-   setup from [host/bootstrap.rs](../../crates/race-host/src/host/bootstrap.rs).
-   Extract **after** the legacy summary, admission and parameter calculations.
-   Preserve legacy order, signed zero, rounding and errors. Keep legacy
-   dynamic hooks in their existing order. Compare the exact upload calls
-   on synthetic legacy tests before adding content conversion.
-4. Split the internal bootstrap result into common session data and a
-   source-specific presentation payload. The existing `BootstrappedRace`
-   requires a `track_variant: ResourceAsset`. Keep that legacy constructor
-   intact and project its common fields. Add a private `StaticContentBoot`
-   with no `ResourceAsset`. Store an optional simulation scene binding
-   internally. Static content skips `install_authored_track_scene`,
-   `simulation_raw_scene` and scene stepping. At the current scalar
-   `NativeSession::new` boundary pass zero nodes, scene 0 and
-   `has_dynamic_track=false`. Guard every update and drop by presence.
+1. The resource adapters resolve catalog IDs and compile driving inputs.
+   [Race::assemble](../../crates/race-host/src/lib.rs) applies one competition,
+   eligibility and replay policy. Static competition directories bind the
+   numerical resource and rule digests. The KSV track field uses an ASCII
+   digest alias while competition metadata retains the qualified name.
+2. Keep client tables and immutable static selections in `RaceSource`. Resolve
+   positions for each selected vehicle before attaching the shared roster.
+3. [The numerical upload functions](../../crates/race-host/src/host/bootstrap.rs)
+   accept resolved collision, route, driver and lifecycle data. Preserve
+   the order and rounding of vehicle calculations and dynamic hooks.
+4. The animated adapter binds a track graph. The rigid adapter has no
+   dynamic scene nodes or authored introduction. Both construct a
+   `NativeSession` and provide the same roster and delivery contract.
 5. Reuse `NativeSession::begin`, `RaceField::advance`, `WorldStep` and
    `Frame::seal_step`. Preserve one accepted 16 ms driving tick and the
    existing 2 ms substeps, countdown, ordering and delivery retry. Exercise
@@ -138,26 +120,23 @@ operations in [host/engine.rs](../../crates/race-host/src/host/engine.rs).
 | 2 | `simulation_configure`, `simulation_write` | Triangle count, one surface, zero obstacles. `initial_step_io`, descriptors and road record |
 | 3 | `track_configure`, `simulation_write`, `track_prepare_prefixes` | Section, frame, gate and edge counts, zero events and map items. [Course tables](track.md#upload-and-lap-semantics) |
 | 4 | `simulation_write` to 1/0 and 1/1 | [Vehicle words and flags](assets.md#driving-profile), position at 0..3, basis at 9..18 |
-| 5 | `race_lifecycle_create`, `race_input_command`, `RESTRICT_RACE_RECORDS` | Empty best time, skip intro, opposite-input restore enabled only for `standard/2`, records disabled |
+| 5 | `race_lifecycle_create`, `race_input_command`, `RESTRICT_RACE_RECORDS` | Previous best and restrictions from race policy, skip missing intro, opposite-input restore enabled for `standard/2` |
 | 6 | `race_native_configure` | Ordinary static packet. Obstacle handle −1, no dynamic rows, no rails, trailing map item count zero |
 | 7 | `race_capabilities_configure`, `race_frame_configure` | One empty surface label, no moving road, no rail distance, no events. One empty label per section, body scale 1, auxiliary +Y, resolved boost slots |
-| 8 | Attach roster, initialize session and begin | Resolve all slot positions before mutation. One vehicle definition shared by the roster. Use existing native or grid binding exactly once |
+| 8 | Attach roster, initialize session and begin | Resolve all slot positions before mutation. Resolve the driving rows for each slot. Use existing native or grid binding exactly once |
 
-For [desktop.rs](../../crates/race-host/src/desktop.rs) branch before
-`take_client` and `track_texture_directories`. Add a content candidate to
-`build_candidate` and `load_candidate`. Keep the existing presentation
-methods behind an internal enum over [WorldScene](../../crates/race-host/src/host/world.rs)
-and a static content scene. Route draw, resize, pause, receipt, retry and
-disposal through it. Perform the same dispatch for HUD and audio. Skip
-legacy loading artwork, font tables, equipment and music lookup on this
-branch. Use the [content projection](assets.md#desktop-composition).
+[Desktop::mount_candidate](../../crates/race-host/src/desktop.rs) accepts a
+staged scene with its numerical session, audio, clock and any client handle.
+Only a successful stage installs controls, output retry, recorder and observer.
+The animated and rigid adapters upload their own scene resources and use the
+same frame plan, pause actions, settlement and [split screen](../../crates/race-host/src/host/world/frame.rs).
+See [desktop composition](assets.md#desktop-composition) for rigid media.
 
 Pass the remaining slot indices and authored positions to
 `Race::attach_desktop_drivers` with `has_scene=false`. For the local pair,
 use `add_local_driver` so the existing helper enables contact once after
 attachment and before the first advance. Keep `local_drivers` empty on
-connected runs. Disable `desktop_recorder` for all content selections.
-Do not use the legacy solo record lookup on either path.
+connected runs. Use `Race::desktop_recorder` for eligible solo runs and explicit exports.
 
 ## Race identity
 
@@ -191,8 +170,8 @@ Set `rules.source.content_v1` to the driving profile number and `room_rules`
 digest, and keep the qualified kart and track keys. Compare collision,
 checkpoints and vehicle independently. Changing the contact revision changes
 the match digest even when all four content table hashes agree. A local CPU
-comparison can enable contact before advancing. Content teams and item play
-remain unsupported.
+comparison can enable contact before advancing. Teams use the same ordered roster. Items require authored item tables, vehicle
+identities and motion rules absent from v1.
 
 The static scene, rider ID, anchors, names, license, preview, audio and
 compression settings never enter these digests. Do not reuse the legacy

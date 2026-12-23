@@ -15,6 +15,42 @@ use std::{
     process::Command,
 };
 
+#[cfg(feature = "desktop")]
+pub(crate) fn mixed_grid(path: &Path) -> Result<authority::Authority, String> {
+    let mut grid = load(path).authority_with_peers(
+        roster(2).with_teams(vec![1, 2])?,
+        POLICY,
+        LIMITS,
+        std::iter::once(PreparedRace::load_content(
+            path, "ring", "sprint", "pilot", None,
+        )),
+    )?;
+    grid.enable_car_contact()?;
+    let mut binding = load(path).0.frozen_grid()?;
+    binding.push(
+        PreparedRace::load_content(path, "ring", "sprint", "pilot", None)?
+            .0
+            .frozen_grid()?,
+    )?;
+    binding.validate(grid.manifest())?;
+    let mut changed = grid.manifest().clone();
+    changed.rules.peers[0].vehicle[0] ^= 1;
+    assert!(binding.validate(&changed).is_err());
+    let manifest = grid.manifest().clone();
+    grid.begin_loading(0)?;
+    for id in [1, 2] {
+        grid.loaded(0, RACE, ParticipantId(id), &manifest)?;
+    }
+    for step in 0..300u64 {
+        let inputs = [1, 2].map(|id| {
+            StepInput::from_edges(RACE, ParticipantId(id), step, step, Action::default(), &[])
+                .unwrap()
+        });
+        grid.advance(RACE, step + 1, &inputs)?;
+    }
+    Ok(grid)
+}
+
 pub(crate) fn fixture() -> (tempfile::TempDir, PathBuf) {
     fixture_with("")
 }
@@ -922,5 +958,41 @@ fn check_suncoast_boosts(race: &mut PreparedRace) -> Result<(), String> {
         }
     }
     assert!(speeds[1] > speeds[0] + 1., "{speeds:?}");
+    Ok(())
+}
+
+#[test]
+fn infinite_boost_changes_the_earned_slot_on_the_same_drift() -> Result<(), String> {
+    let (_tmp, src) = suncoast();
+    let data = openkart_content::Collection::open(&src).unwrap();
+    for (mode, expected) in [(RaceMode::TimeAttack, -1.), (RaceMode::InfiniteBoost, 6.)] {
+        let mut session = crate::Race::prepare_static(
+            &data,
+            None,
+            None,
+            None,
+            None,
+            crate::RaceOptions {
+                mode,
+                ..crate::RaceOptions::new(1)
+            },
+            crate::Records::Disabled,
+        )?
+        .into_headless_session()?;
+        let mut held = Action::default();
+        let mut edges = [InputEdge::default(); 8];
+        for tick in 0..=314 {
+            let next = Action {
+                forward: tick > 0,
+                left: (250..290).contains(&tick),
+                drift: (250..275).contains(&tick),
+                right: (290..314).contains(&tick),
+                ..Default::default()
+            };
+            session.advance(f64::from(tick * TICK_MS), next.edges(held, &mut edges))?;
+            held = next;
+        }
+        assert_eq!(session.last.slots[0], expected, "{mode:?}");
+    }
     Ok(())
 }

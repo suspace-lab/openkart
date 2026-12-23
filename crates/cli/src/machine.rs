@@ -467,16 +467,12 @@ fn schema(name: Option<&str>) -> Result<Value, Failure> {
                 field["maximum"] = json!(8.);
             }
             "showroom" => {
-                field["requires"] = json!([
-                    "--client",
-                    "--kart",
-                    "--character",
-                    "--preview-v1",
-                    "--control-v1"
-                ])
+                field["requiresOneOf"] = json!(["--client", "--content"]);
+                field["requires"] = json!(["--kart", "--character", "--preview-v1", "--control-v1"])
             }
-            "replay" => field["requires"] = json!(["--client"]),
-            "plan" | "one_shot" => field["requires"] = json!(["--client"]),
+            "replay" | "plan" | "one_shot" => {
+                field["requiresOneOf"] = json!(["--client", "--content"])
+            }
             "race_equipment" if equipment_input => {
                 field["protocol"] = json!("openkart.race-equipment/1");
                 field["stdin"] = json!({"value":"-","maxBytes":files::LIMIT,"terminal":false});
@@ -523,11 +519,23 @@ fn schema(name: Option<&str>) -> Result<Value, Failure> {
             "rowRequiredFor":["--parts","--level","--flying-pet"],"parts":"top or SLOT=ID,...","level":"max or number"});
     }
     if path == "run" {
-        result["strictPlan"] = json!({"protocol":"openkart.cli/1","onlyFlags":["--client","--plan"],
-            "required":["--client","--plan"],"inputSchema":"openkart.race-plan/1",
+        result["strictPlan"] = json!({"protocol":"openkart.cli/1","onlyFlags":["--client","--content","--plan"],
+            "required":["--plan"],"exactlyOne":["--client","--content"],"inputSchema":"openkart.race-plan/1",
             "stdin":{"flag":"--plan","value":"-","maxBytes":files::LIMIT,"terminal":false},
             "outputSchema":"openkart.race-result/1","errorSchema":"openkart.error/1",
             "effects":{"reads":["pack","plan"],"writes":[],"records":"off","ghost":"off"}});
+    }
+    if matches!(
+        path,
+        "api.race.plan"
+            | "api.race.simulate"
+            | "api.race.capture"
+            | "api.tune.compile"
+            | "api.render.preview"
+            | "replay.play"
+    ) || path.starts_with("api.catalog.")
+    {
+        result["exactlyOne"] = json!(["--client", "--content"]);
     }
     if machine {
         result["interactive"] = json!(false);
@@ -761,6 +769,7 @@ pub fn run_cli() -> ExitCode {
                 | "--non-interactive"
                 | "--region"
                 | "--client"
+                | "--content"
                 | "--kart"
                 | "--kart-item-id"
         ) && !seen.insert(name)
@@ -828,7 +837,7 @@ mod race_discovery {
         assert_eq!(run["protocol"], "legacy");
         assert_eq!(
             run["strictPlan"]["onlyFlags"],
-            json!(["--client", "--plan"])
+            json!(["--client", "--content", "--plan"])
         );
         assert_eq!(run["strictPlan"]["stdin"]["maxBytes"], files::LIMIT);
         for path in ["run", "check", "session", "tune.show", "profile.init"] {
@@ -848,7 +857,10 @@ mod race_discovery {
             assert_eq!(flag("--kart-item-id")["type"], "integer");
             if path != "tune.show" {
                 assert_eq!(flag("--race-equipment")["protocol"], eq["protocol"]);
-                assert_eq!(flag("--one-shot")["requires"], json!(["--client"]));
+                assert_eq!(
+                    flag("--one-shot")["requiresOneOf"],
+                    json!(["--client", "--content"])
+                );
                 assert_eq!(doc["oneShot"]["records"], "off");
             }
         }

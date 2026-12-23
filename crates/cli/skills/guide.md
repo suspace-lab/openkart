@@ -73,15 +73,22 @@ openkart check --explain "$@" && openkart run "$@"
 
 Use the block in a fresh shell. For a windowless smoke test append
 `--headless --ticks 400` to the run command. Ticks include countdown.
-One-shot requires --client and skips YAML, profiles, remembered choices,
+One-shot requires either --client or --content and skips YAML, profiles, remembered choices,
 ghosts and personal records. It cannot record. Ordinary desktop defaults can
 update PBs. With requested saved settings pass --ghost off --records off and
 omit --record. The two flags --no-profile and --no-loadout-defaults alone
 still read YAML. Share tokens from `openkart share make` omit local paths
 and record policy. Keep them private. To repeat a one-shot check, reuse the
-same explicit options or replace DATA in its suggested command with the same
-quoted client directory. Keep --one-shot. Omit --config in every position.
+same explicit options or replace DATA or CONTENT in its suggested command
+with the same quoted directory. Keep --one-shot. Omit --config in every position.
 Never initialize a config just to supply a missing client.
+
+For a static content v1 collection, use the same source for discovery and play.
+Use `openkart list tracks --content CONTENT --region cn --json` and the
+corresponding kart and character lists. Then use
+`openkart check --one-shot --content CONTENT --region cn --track TRACK --kart KART --character CHARACTER`.
+Use qualified IDs for a plan. These collections have no equipment or tuning
+tables. Omit the row, parts, level and pet options.
 
 For complex builds pass **only the equipment object** to --race-equipment
 (FILE or piped -, no schema key). See `openkart schema --protocol openkart.race-equipment/1`.
@@ -135,7 +142,7 @@ After both commands succeed, launch in the same shell.
 printf '%s\n' "$plan" | openkart run --client "$DATA" --plan -
 ```
 
-Strict desktop launch accepts only --client and --plan. It ignores player
+Strict desktop launch accepts --plan and exactly one source (--client or --content). It ignores player
 settings and disables records and ghosts. Use the returned JSON outcome.
 For a file-based caller follow these steps.
 

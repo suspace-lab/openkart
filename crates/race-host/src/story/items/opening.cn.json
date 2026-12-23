@@ -1,0 +1,25 @@
+{
+  "start": "比赛开始时",
+  "optional": "可",
+  "receive": "获得",
+  "one_of": "中的1种",
+  "separator": "，",
+  "labels": {
+    "加速器": "Booster",
+    "香蕉": "Banana",
+    "香蕉皮": "Banana",
+    "导弹": "Rocket",
+    "黄金导弹": "GoldRocket",
+    "乌云": "Cloud2",
+    "大魔王": "Devil",
+    "水炸弹": "WaterBomb",
+    "定时水炸弹": "TimeBomb",
+    "水苍蝇": "WaterFly",
+    "冰冻水苍蝇": "SnowWaterFly",
+    "毒性水苍蝇": "InfectedWaterFly",
+    "水地雷": "WaterMine",
+    "盾牌": "Shield",
+    "黄金磁铁": "SuperMagnet",
+    "符咒": "Talisman"
+  }
+}

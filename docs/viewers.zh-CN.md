@@ -4,6 +4,10 @@
 
 ## 单张 PNG
 
+单图预览、展厅和两种复盘入口均需用 `--client DIR` 或 `--content DIR` 指定一个目录。
+内容包使用限定 ID。内容包追车复盘需要单车手录像，赛道、车辆、物理和规则须与竞赛元数据一致。
+追车视角使用录像中的角色。刚体模型按座位锚点装配，没有角色动画、车辆特效和涂装表。
+
 ```sh
 openkart api render preview --client "$PACK" --region "$REGION" --kind kart \
   --id "$KART" --size 640x480 --output "$NEW_PNG"
@@ -50,8 +54,8 @@ python3 examples/session_control.py "$OPENKART" --client "$PACK" --replay "$KSV"
 保留上述选项到 `--preview-v1` 为止，用以下任一组替换驾驶、配置与比赛选项。
 两种模式都使用第 0 轮，发送 `displayReady`，禁止驾驶输入且不读写个人纪录。
 
-- `--showroom --client DIR --region REGION --kart ID --character ID [--rider-color ROW]`
-- `--replay FILE --client DIR [--region REGION] [--at-ms N] [--rate R] [--view chase|overview]`
+- `--showroom (--client DIR | --content DIR) --region REGION --kart ID --character ID [--rider-color ROW]`
+- `--replay FILE (--client DIR | --content DIR) [--region REGION] [--at-ms N] [--rate R] [--view chase|overview]`
 
 使用[控制消息](session.zh-CN.md#桌面控制与输入)。心跳、退出、离开、暂停和恢复省略 `args`。
 
@@ -74,7 +78,15 @@ python3 examples/session_control.py "$OPENKART" --client "$PACK" --replay "$KSV"
 根据相邻位姿推算速度和转向。若缺少车辆或角色，可改用 `--view overview`
 查看全赛道和所选车手的位置标记。
 
-追尾回放按录像中的加速和漂移标记触发本地车辆特效。播放器每隔 25 毫秒采样一次，
+只读追车也会核对竞赛身份和物理版本。旧录像缺少身份、多车录像缺少逐车映射，
+或本地车辆物理已改变时，可用 `--view overview` 查看位置。
+
+使用内容包俯视时，KSV 赛道键必须唯一匹配本地限定 ID，且场景可读。
+若录像带竞赛赛道信息，两者还须一致。缺少竞赛元数据的旧录像及多车录像也能
+查看所选车手的位置，无需车手模型或相同物理版本。若赛道几何已改变，标记可能偏离路面。
+俯视不能用于认定个人最佳或挑战资格。
+
+追尾回放按录像中的加速和漂移标记触发有对应动画资源的车辆特效。播放器每隔 25 毫秒采样一次，
 重建最近 1.5 秒的胎印和漂移粒子。轨迹没有车轮接地数据，胎印位置按车身姿态估算。
 回放省略刹车和碰撞特效。气球取自车手装备栏。若录像包含 OpenKart 扩展信息，
 还能读取首位车手的炫光、胎印贴图和尾焰装备。

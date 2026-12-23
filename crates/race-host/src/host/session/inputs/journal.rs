@@ -79,7 +79,7 @@ impl crate::PreparedRace {
             }
             // Local recording inputs only. Never send private metadata to peers.
             resources.update(
-                serde_json::to_vec(&(&legacy.competition, &race.ids, parameters))
+                serde_json::to_vec(&(&race.competition, &race.ids, parameters))
                     .map_err(|error| error.to_string())?,
             );
             *cache

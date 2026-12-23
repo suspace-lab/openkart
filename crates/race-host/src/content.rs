@@ -14,11 +14,162 @@ pub(super) struct StaticRace {
     pub(super) inputs: RaceInputs,
     #[cfg(feature = "desktop")]
     pub(super) scene: Option<openkart_content::SceneData>,
+    #[cfg(feature = "desktop")]
+    pub(super) ghost_character: Option<(String, openkart_content::ModelData)>,
+    #[cfg(feature = "desktop")]
+    pub(super) peers: Vec<openkart_content::SceneData>,
+    #[cfg(feature = "desktop")]
+    pub(super) projected_grid: Option<Vec<[f64; 3]>>,
     road: [f64; 12],
     pub(super) identity: RaceIdentity,
 }
 
+impl StaticRace {
+    /// Peer rows omit the focus car. Reconstruct starting order before
+    /// checking slot availability and clearance for each actual footprint.
+    pub(crate) fn grid_positions(
+        &self,
+        slots: &[u8],
+        focus: usize,
+        peers: &[openkart_content::VehicleData],
+    ) -> Result<Vec<[f64; 3]>, String> {
+        if focus > peers.len() || peers.len() + 1 != slots.len() {
+            return Err("Incomplete grid vehicles".into());
+        }
+        let mut rows = peers.iter().collect::<Vec<_>>();
+        rows.insert(focus, &self.inputs.vehicle);
+        self.inputs
+            .course
+            .grid_for(slots, &rows)
+            .map_err(|e| e.to_string())
+    }
+}
+
+fn layout(identity: &RaceIdentity) -> String {
+    format!(
+        "static-{}-{}",
+        openkart_content::storage::hex(&identity.resources),
+        openkart_content::storage::hex(&identity.room_rules)
+    )
+}
+
+fn invalid_selection(message: String) -> openkart_content::Error {
+    openkart_content::Error {
+        code: "invalid_selection",
+        field: "--input".into(),
+        message,
+    }
+}
+
+fn compile(
+    collection: &Collection,
+    track: Option<&str>,
+    kart: Option<&str>,
+    character: Option<&str>,
+    laps: Option<u32>,
+    options: &mut RaceOptions,
+) -> Result<(RaceInputs, [f64; 12], RaceIdentity), openkart_content::Error> {
+    ensure_supported_runtime_mode(options.mode).map_err(invalid_selection)?;
+    options.era = options.speed.driving_era(options.era);
+    if options.speed != SpeedGrade::Standard
+        || options.era != SpeedGrade::Standard.driving_era(Era::Auto)
+    {
+        let field = if options.speed != SpeedGrade::Standard {
+            "speed"
+        } else {
+            "era"
+        };
+        return Err(openkart_content::Error{
+            code:"missing_capability",field:field.into(),
+            message:"Missing vehicle parameters for requested speed or driving era (available: standard, modern)".into(),
+        });
+    }
+    let mut inputs = collection.prepare(track, kart, character, laps)?;
+    options.laps = inputs.laps;
+    if let Some(value) = options.mode.equipment_mode().drift_max_gauge_override() {
+        inputs.vehicle.values[292] = value;
+    }
+    let road = RoadKey::default().encode().map_err(invalid_selection)?;
+    const { assert!(openkart_content::RaceInputs::TICK_MS == crate::TICK_MS) };
+    let identity = inputs.identity(&road, openkart_race_engine::GRID_COUNTDOWN_MS)?;
+
+    Ok((inputs, road, identity))
+}
+
+#[cfg(feature = "desktop")]
+pub(crate) fn replay_inputs(
+    collection: &Collection,
+    path: &Path,
+    replay: &host::ghost::GhostPlayback,
+) -> Result<RaceInputs, String> {
+    // Read-only chase still requires one verified driver and matching rules.
+    // Only the viewer may suggest a marker-only alternative to the user.
+    let chase_error = |reason: String| {
+        format!(
+            "{reason}. Chase requires one qualified driver and matching physics. \
+             Use --view overview for a track marker"
+        )
+    };
+    let ([track, kart, character], mut options) =
+        replay.qualified_selection().map_err(chase_error)?;
+    let (inputs, _, identity) = compile(
+        collection,
+        Some(&track),
+        Some(&kart),
+        Some(&character),
+        Some(options.laps),
+        &mut options,
+    )
+    .map_err(|e| chase_error(e.to_string()))?;
+    host::ghost::CompetitionIdentity::new(
+        &layout(&identity),
+        &track,
+        options.speed,
+        options.laps,
+        options.mode,
+    )
+    .with_driving_rules(options.era)
+    .admit(path, replay, false)
+    .map_err(chase_error)?;
+    Ok(inputs)
+}
+
 impl PreparedRace {
+    /// Resolve presentation only for a desktop peer, using the same snapshot as its physics.
+    pub fn load_static_driver(
+        root: &Path,
+        track: &str,
+        kart: &str,
+        character: &str,
+        display: bool,
+    ) -> Result<Self, String> {
+        let collection = Collection::open(root).map_err(|e| e.to_string())?;
+        Self::static_driver(&collection, track, kart, character, display)
+    }
+
+    /// Keep all selections in one admission pass on the same catalog.
+    pub fn static_driver(
+        collection: &Collection,
+        track: &str,
+        kart: &str,
+        character: &str,
+        display: bool,
+    ) -> Result<Self, String> {
+        let race =
+            Race::prepare_content(collection, Some(track), Some(kart), Some(character), None)?;
+        #[cfg(feature = "desktop")]
+        let race = if display {
+            race.with_content_scene(collection)?
+        } else {
+            race
+        };
+        #[cfg(not(feature = "desktop"))]
+        if display {
+            return Err("Desktop scene support required".into());
+        }
+        Ok(Self(race, Default::default()))
+    }
+
     /// Verified leaf pins and compiled identity frozen at selection time.
     pub fn content_identity(&self) -> Option<(&[openkart_content::Dependency], RaceIdentity)> {
         let race = self.0.content()?;
@@ -77,79 +228,109 @@ impl Race {
         character: Option<&str>,
         laps: Option<u32>,
     ) -> Result<Self, String> {
-        let inputs = collection
-            .prepare(track, kart, character, laps)
-            .map_err(|e| e.to_string())?;
-        let road = RoadKey::default().encode()?;
-        const { assert!(openkart_content::RaceInputs::TICK_MS == crate::TICK_MS) };
-        let identity = inputs
-            .identity(&road, openkart_race_engine::GRID_COUNTDOWN_MS)
-            .map_err(|e| e.to_string())?;
-        Ok(Self {
+        Self::prepare_static(
+            collection,
+            track,
+            kart,
+            character,
+            laps,
+            RaceOptions::new(1),
+            Records::Disabled,
+        )
+    }
+
+    /// A missing lap override uses the selected course default.
+    pub fn prepare_static(
+        collection: &Collection,
+        track: Option<&str>,
+        kart: Option<&str>,
+        character: Option<&str>,
+        laps: Option<u32>,
+        options: RaceOptions,
+        records: Records,
+    ) -> Result<Self, String> {
+        Self::prepare_static_checked(collection, track, kart, character, laps, options, records)
+            .map_err(|e| e.to_string())
+    }
+
+    pub fn prepare_static_checked(
+        collection: &Collection,
+        track: Option<&str>,
+        kart: Option<&str>,
+        character: Option<&str>,
+        laps: Option<u32>,
+        mut options: RaceOptions,
+        records: Records,
+    ) -> Result<Self, openkart_content::Error> {
+        let (inputs, road, identity) =
+            compile(collection, track, kart, character, laps, &mut options)?;
+        let race = Self::assemble(RaceBuild {
             ids: inputs.ids.clone(),
-            laps: inputs.laps,
+            layout: layout(&identity),
+            record_metadata: host::ghost::RecordMetadata {
+                kart: inputs.ids[1].clone(),
+                character: inputs.ids[2].clone(),
+                ..Default::default()
+            },
+            options,
+            records,
+            training: false,
+            external_route: false,
+            p872_stock: None,
+            p872_baseline: false,
+            equipment: None,
+            cosmetics: Default::default(),
+            loadout: Default::default(),
             source: RaceSource::Content(Box::new(StaticRace {
                 inputs,
                 #[cfg(feature = "desktop")]
                 scene: None,
+                #[cfg(feature = "desktop")]
+                ghost_character: None,
+                #[cfg(feature = "desktop")]
+                peers: Vec::new(),
+                #[cfg(feature = "desktop")]
+                projected_grid: None,
                 road,
                 identity,
             })),
-            speed: SpeedGrade::Standard,
-            era: SpeedGrade::Standard.driving_era(Era::Auto),
-            mode: RaceMode::TimeAttack,
-            ghost: GhostStatus {
-                mode: "off".into(),
-                status: "off".into(),
-                track: None,
-                best_time_ms: None,
-                samples: None,
-            },
-            refresh_best: false,
-            previous_best_ms: None,
-            current_best_ms: None,
-            current_best_metadata: None,
-            export_path: None,
-            export_status: None,
-            new_record: false,
-            record_notice: None,
-            eligible_by_rules: false,
-            recording_allowed: false,
-            ghost_playback: None,
-            equipment: None,
-            story: None,
-            ranks: None,
-            origin: Default::default(),
-            share_command: None,
-            p872_stock: None,
-            p872_baseline: false,
-            cosmetics: Default::default(),
-            loadout: ItemLoadout {
-                rider: Default::default(),
-                kart_item_id: None,
-                goggle: None,
-                head_band: None,
-                balloon: None,
-            },
-            #[cfg(feature = "capture-fixtures")]
-            fixture: false,
-            #[cfg(feature = "desktop")]
-            local_drivers: vec![],
-            #[cfg(feature = "desktop")]
-            feed: None,
         })
+        .map_err(invalid_selection)?;
+        if let Some(replay) = &race.ghost_playback {
+            let ([_, _, character], _) = replay.qualified_selection().map_err(invalid_selection)?;
+            if !collection.catalog().characters.contains_key(&character) {
+                return Err(invalid_selection(
+                    "Missing recorded character in the local catalog".into(),
+                ));
+            }
+        }
+        Ok(race)
     }
 
     /// Bind presentation while the caller still owns the preparation snapshot.
     #[cfg(feature = "desktop")]
-    pub fn with_content_scene(mut self, collection: &Collection) -> Result<Self, String> {
-        let scene = self.content_scene(collection)?;
+    pub fn with_content_scene(self, collection: &Collection) -> Result<Self, String> {
+        self.bind_scene(collection).map_err(|e| e.to_string())
+    }
+
+    #[cfg(feature = "desktop")]
+    pub fn bind_scene(mut self, collection: &Collection) -> Result<Self, openkart_content::Error> {
         let RaceSource::Content(c) = &mut self.source else {
-            return Err("Expected content race".into());
+            return Err(openkart_content::Error {
+                code: "invalid_selection",
+                field: "--content".into(),
+                message: "Expected content race".into(),
+            });
         };
-        scene
-            .check_generation(&c.inputs)
-            .map_err(|e| e.to_string())?;
+        let scene = collection.presentation(&c.inputs)?;
+        scene.check_generation(&c.inputs)?;
+        if let Some(replay) = &self.ghost_playback {
+            let ([_, _, character], _) = replay.qualified_selection().map_err(invalid_selection)?;
+            if character != c.inputs.ids[2] {
+                let model = collection.model(openkart_content::Kind::Character, &character)?;
+                c.ghost_character = Some((character, model));
+            }
+        }
         c.scene = Some(scene);
         Ok(self)
     }
@@ -158,7 +339,7 @@ impl Race {
         let c = self.content().ok_or("Expected content race")?;
         c.inputs
             .course
-            .grid(&c.inputs.vehicle, &[0])
+            .grid(&c.inputs.vehicle, &[self.start_slot()])
             .map_err(|e| e.to_string())?;
         Ok((&self.ids, self.laps))
     }
@@ -179,31 +360,33 @@ impl StaticRace {
             .collect()
     }
 
-    pub(super) fn start(
-        &self,
-        slot: u8,
-        extra: &mut [(u8, [f64; 3])],
-    ) -> Result<HeadlessSession, String> {
-        self.start_on(HeadlessRaceHost::new(), slot, extra)
-    }
-
     pub(super) fn start_on<E: RaceEngine>(
         &self,
         mut host: E,
+        lifecycle: &Race,
         slot: u8,
         extra: &mut [(u8, [f64; 3])],
     ) -> Result<NativeSession<E>, String> {
         let slots = std::iter::once(slot)
             .chain(extra.iter().map(|x| x.0))
             .collect::<Vec<_>>();
-        let positions = self
-            .inputs
-            .course
-            .grid(&self.inputs.vehicle, &slots)
-            .map_err(|e| e.to_string())?;
+        let grid = || {
+            self.inputs
+                .course
+                .grid(&self.inputs.vehicle, &slots)
+                .map_err(|e| e.to_string())
+        };
+        #[cfg(feature = "desktop")]
+        let positions = match &self.projected_grid {
+            Some(positions) if positions.len() == slots.len() => positions.clone(),
+            Some(_) => return Err("Mismatched projected grid".into()),
+            None => grid()?,
+        };
+        #[cfg(not(feature = "desktop"))]
+        let positions = grid()?;
 
         let session = host.simulation_begin().map_err(|e| e.to_string())?;
-        let race = match self.upload(&mut host, session, positions[0]) {
+        let race = match self.upload(&mut host, session, positions[0], lifecycle) {
             Ok(race) => race,
             Err(e) => {
                 let _ = host.simulation_end(session);
@@ -236,6 +419,7 @@ impl StaticRace {
         engine: &mut impl RaceEngine,
         session: u32,
         position: [f64; 3],
+        lifecycle: &Race,
     ) -> Result<u32, String> {
         let c = &self.inputs.course;
         let v = &self.inputs.vehicle;
@@ -284,10 +468,10 @@ impl StaticRace {
             session,
             &values,
             &v.flags,
-            &[],
-            true,
+            lifecycle.previous_best_ms.as_slice(),
+            true, // no authored introduction
             restore_opposite,
-            true,
+            !lifecycle.recording_allowed,
         )?;
         configure_native_race(
             engine,

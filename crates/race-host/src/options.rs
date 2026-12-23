@@ -423,6 +423,14 @@ pub enum RaceMode {
 }
 
 impl RaceMode {
+    pub(crate) fn equipment_mode(self) -> openkart_resources::parameters::EquipmentRaceMode {
+        use openkart_resources::parameters::EquipmentRaceMode;
+        if self == Self::InfiniteBoost {
+            EquipmentRaceMode::InfiniteBoost
+        } else {
+            EquipmentRaceMode::TimeAttack
+        }
+    }
     pub const ALL: [RaceMode; 6] = [
         RaceMode::TimeAttack,
         RaceMode::SpeedSolo,

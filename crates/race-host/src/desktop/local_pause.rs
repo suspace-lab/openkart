@@ -39,7 +39,7 @@ fn local_pause_after_primary_finish() -> Result<(), String> {
     app.send_display(RaceDisplayEvent::BeginEntry {
         previous_owns_simulation: false,
     });
-    app.load_candidate(gpu, client)?;
+    app.mount_candidate(gpu, Some(client))?;
     app.audio = None;
     app.send_display(RaceDisplayEvent::ResourcesReady { attempt: 1 });
     app.world.as_mut().unwrap().legacy()?.offscreen = true;
@@ -61,6 +61,42 @@ fn local_pause_after_primary_finish() -> Result<(), String> {
             next.edges(held, &mut edges),
         )?;
         held = next;
+        if tick == 360 {
+            let scene = app.world.as_mut().unwrap();
+            scene
+                .draw(
+                    &mut s.engine,
+                    app.client.as_mut(),
+                    &s.last,
+                    0.,
+                    1,
+                    ViewportMetrics::from_physical(size, 1.),
+                    (false, None),
+                )
+                .map_err(|e| e.to_string())?;
+            let target = scene.notice_backdrop(size).unwrap();
+            let ([width, height], pixels) = s
+                .engine
+                .read_presented_rgba(target)
+                .map_err(|e| e.to_string())?;
+            let mut different = 0;
+            for y in height / 3..2 * height / 3 {
+                for x in width / 8..3 * width / 8 {
+                    let a = ((y * width + x) * 4) as usize;
+                    let b = a + 2 * width as usize;
+                    different += usize::from(pixels[a..a + 3] != pixels[b..b + 3]);
+                }
+            }
+            assert!(
+                different > 1000,
+                "identical chase views after P1 moved away"
+            );
+            if let Some(dir) = std::env::var_os("OPENKART_C2_CAPTURE_DIR") {
+                scene
+                    .save_png(&mut s.engine, &PathBuf::from(dir).join("pair-moving.png"))
+                    .map_err(|e| e.to_string())?;
+            }
+        }
         if s.last.finished {
             break;
         }

@@ -56,31 +56,65 @@ pub(super) fn execute(
             Some("--output"),
         ));
     }
-    let (snapshot, client, catalog) = catalog::load(&pack)?;
+
     let asset = match kind.as_str() {
         "kart" => AssetKind::Kart,
         "character" => AssetKind::Character,
         _ => AssetKind::Track,
     };
-    if !catalog.entries(asset).iter().any(|e| e.id == id)
-        || kart_item_id.is_some_and(|row| !snapshot.kart_rows(&id).contains(&row))
-    {
-        return Err(Failure::new(
-            3,
-            "not_found",
-            "Unknown asset or kart row",
-            Some("--id"),
-        ));
-    }
-    let backend = openkart_runtime::render_preview(client, &catalog, asset, &id, size, &output)
-        .map_err(|_| {
-            Failure::new(
-                6,
-                "unsupported",
-                "Cannot render this scene or commit the PNG",
-                None,
+    let unknown = || Failure::new(3, "not_found", "Unknown asset or kart row", Some("--id"));
+    let backend = if let Some(root) = &pack.content {
+        let source = catalog::open_content(root)?;
+        let rows = source.catalog();
+        let found = match asset {
+            AssetKind::Kart => rows.karts.contains_key(&id),
+            AssetKind::Character => rows.characters.contains_key(&id),
+            AssetKind::Track => rows.tracks.contains_key(&id),
+        };
+        if !found {
+            return Err(unknown());
+        }
+        if kart_item_id.is_some() {
+            return Err(Failure::new(
+                4,
+                "missing_capability",
+                "Missing equipment catalog",
+                Some("--kart-item-id"),
+            ));
+        }
+        let model = source
+            .model(
+                match asset {
+                    AssetKind::Kart => openkart_content::Kind::Kart,
+                    AssetKind::Character => openkart_content::Kind::Character,
+                    AssetKind::Track => openkart_content::Kind::Track,
+                },
+                &id,
             )
-        })?;
+            .map_err(catalog::content_error)?;
+        openkart_runtime::viewer::render_model_preview(
+            &model,
+            asset == AssetKind::Track,
+            size,
+            &output,
+        )
+    } else {
+        let (snapshot, client, catalog) = catalog::load(&pack)?;
+        if !catalog.entries(asset).iter().any(|e| e.id == id)
+            || kart_item_id.is_some_and(|row| !snapshot.kart_rows(&id).contains(&row))
+        {
+            return Err(unknown());
+        }
+        openkart_runtime::render_preview(client, &catalog, asset, &id, size, &output)
+    }
+    .map_err(|_| {
+        Failure::new(
+            6,
+            "unsupported",
+            "Cannot render this scene or commit the PNG",
+            None,
+        )
+    })?;
     Ok(
         json!({"schema":"openkart.render-result/1","kind":kind,"id":id,"width":size[0],"height":size[1],"view":if kind=="track"{"topDown"}else{"threeQuarter"},"rendererRevision":1,"backend":backend,"warnings":[],"artifact":{"format":"png","alpha":true,"path":output}}),
     )

@@ -1,10 +1,11 @@
 单局比赛
 
-check / run / session 使用 --one-shot --client DIR 跳过配置、档案、记忆选择、幽灵和个人纪录。
-单局不接受 --config。重跑时将建议命令里的 DATA 换成相同的客户端目录，保留 --one-shot。
-用 --kart-item-id ROW 指定车型行，--parts top、--level max 和 --flying-pet ID 只影响本局。满级不自动加点。
+check / run / session / share make 使用 --one-shot，另选 --client DIR 或 --content DIR。
+单局跳过配置、档案、记忆选择、幽灵和个人纪录。
+单局不接受 --config。重跑时将建议命令里的 DATA 或 CONTENT 换成相同的资源目录，保留 --one-shot。
+有装备表时用 --kart-item-id ROW 指定车型行，--parts top、--level max 和 --flying-pet ID 只影响本局。满级不自动加点。
 --race-equipment FILE 或 - 接收装备对象，字段见 schema --protocol openkart.race-equipment/1。
-严格桌面启动只用 run --client DIR --plan FILE 或 --plan -，传入完整 api race plan 结果。
+严格桌面启动用 run --plan FILE 或 --plan -，另选 --client DIR 或 --content DIR，传入完整 api race plan 结果。
 
 离线机器接口
 
@@ -18,7 +19,7 @@ api profile read / create / patch 要求 --profile FILE。补丁用 set 赋值�
 
 本地目录与改装
 
-api catalog 和 api tune compile 需要 --client DIR 以及明确的 --region，不接受 auto。
+api catalog 和 api tune compile 需要 --client DIR 或 --content DIR 及明确的 --region。调校要求装备表。
 pack 一次读取能力和数量。list 默认 20 项，最多 100 项。export 必须指定 --kind，可重复，按 nextCursor 续读。
 限定版搜索若仅找到去掉后缀的候选，match 为 null，candidateReason 为 editionSuffixRemoved，须确认版本。
 尾焰可用 --category partsBoosterEffect12 --search 加速器特效 查询。
@@ -36,6 +37,6 @@ api share encode 从计划生成分享码，decode 返回待本地验证的比�
 部件、成长和每个技能须用具名对象，skills 仍是数组。单局 check 的 officialPb 表示规则资格，records=off 表示不读写纪录。
 api replay inspect 和 sample 离线读取 KSV。车手从 0 编号，采样时间单位为毫秒。
 
-api render preview 通过 --client DIR --region REGION --kind kart|character|track --id ID
+api render preview 通过 (--client DIR | --content DIR) --region REGION --kind kart|character|track --id ID
 --size WxH --output ABS.png 生成一张透明 PNG。仅车辆接受 --kart-item-id ROW。
 赛道根据场景绘制俯视图。缺少可用场景时返回 unsupported。输出不覆盖已有文件。

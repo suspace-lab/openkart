@@ -143,7 +143,7 @@ pub(crate) fn load_pack_fonts(
         "gui_".into(),
         "gui".into(),
     ];
-    FontBank::load_from_xml(&xml, |file| {
+    let mut fonts = FontBank::load_from_xml(&xml, |file| {
         let normalized = file.trim().replace('\\', "/");
         let trimmed = normalized.trim_start_matches('/');
         let mut candidates = Vec::new();
@@ -157,7 +157,9 @@ pub(crate) fn load_pack_fonts(
         }
         Ok(client.find_ui(&candidates)?.map(|(_, bytes)| bytes))
     })
-    .map_err(|err| format!("{font_path}: {err}"))
+    .map_err(|err| format!("{font_path}: {err}"))?;
+    vector::bind(&mut fonts, &xml, client.directory(), &font_path);
+    Ok(fonts)
 }
 
 fn resolve_explicit_image_into(
@@ -239,8 +241,7 @@ fn vehicle_document(
     art: VehicleHudArt,
     slot_item_ids: &[u32],
 ) -> Result<openkart_race_hud::document::HudUiDocument, String> {
-    let bitmap_baked_labels = client.pause_bitmap_baked_labels();
-    build_solo_hud_document_with_ghost_count(
+    let mut doc = build_solo_hud_document_with_ghost_count(
         pack,
         |paths| {
             let mut loaded = load_bml_xml(client, paths)?;
@@ -281,13 +282,65 @@ fn vehicle_document(
             Ok(loaded)
         },
         modern_layout,
-        bitmap_baked_labels,
+        false, // Resolve each button after template and image selection.
         ghost_count,
         tachometer,
         art,
         slot_item_ids,
     )
-    .map_err(|err| format!("{pack} HUD template: {err}"))
+    .map_err(|err| format!("{pack} HUD template: {err}"))?;
+    if modern_layout && client.region() == "cn" {
+        for row in doc.source["nodes"]
+            .as_array_mut()
+            .ok_or("Missing HUD rows")?
+        {
+            bind_button_art(row, |token| {
+                let candidates = pack_image_candidates(&doc.roots, token);
+                Ok(client.find_ui(&candidates)?.map(|(_, bytes)| bytes))
+            })?;
+        }
+    }
+    Ok(doc)
+}
+
+// Match the selected button's four state images, not the directory index.
+// Hash the ordered, fixed-width SHA-256 digests. Unknown or incomplete sets
+// retain their authored text. Never suppress the accessible string binding.
+fn bind_button_art(
+    row: &mut Value,
+    mut read: impl FnMut(&str) -> Result<Option<Vec<u8>>, String>,
+) -> Result<(), String> {
+    use openkart_race_hud::document::row_attr;
+    use sha2::{Digest, Sha256};
+    let expected = match (row_attr(row, "name"), row_attr(row, "text")) {
+        (Some("pauseRetry"), Some("#sb(retry)")) => {
+            "24ac474eac85815c3cf96a0e1938e1607b2b7dc04a1a3da4c4c4b8560976396a"
+        }
+        (Some("pauseLeave"), Some("#sb(goToMenu)")) => {
+            "42435f797233befeec8b4162bc1aa706a4a70e0676d354e678d76ffc6464c2a5"
+        }
+        _ => return Ok(()),
+    };
+    let mut hash = Sha256::new();
+    for token in openkart_native_ui::tree_source::state_icon_tokens(row) {
+        let Some(token) = token else { return Ok(()) };
+        let Some(bytes) = read(&token)? else {
+            return Ok(());
+        };
+        hash.update(Sha256::digest(bytes));
+    }
+    if format!("{:x}", hash.finalize()) == expected {
+        for attr in row["attrs"]
+            .as_array_mut()
+            .ok_or("Missing button attributes")?
+        {
+            if attr[0] == "text" {
+                attr[1] = "".into();
+            }
+        }
+        row["meta"]["displayText"] = "".into();
+    }
+    Ok(())
 }
 
 #[derive(Default)]
@@ -346,10 +399,10 @@ fn build_ui_hud(
 ) -> Result<UiHud, String> {
     let pack = client.resource_version()?.to_owned();
     let tachometer = vehicle.path;
-    let art = if client.resource_version()? == "p2626" {
+    let art = if pack == "p2626" {
         VehicleHudArt::p2626(tachometer)
-    } else if client.is_p3563() {
-        VehicleHudArt::p3563(tachometer, vehicle.item_slot, vehicle.boost_gauge)
+    } else if modern_layout {
+        VehicleHudArt::modern(tachometer, vehicle.item_slot, vehicle.boost_gauge)
     } else {
         VehicleHudArt::default()
     };
@@ -381,9 +434,9 @@ fn build_ui_hud(
     {
         doc.roots.push("stage_/snItemAttackGame".into());
     }
-    if diagnostics && client.is_p3563() {
+    if diagnostics {
         eprintln!(
-            "capture P3563 HUD tachometer={} slot={} boost={}",
+            "capture {pack} HUD tachometer={} slot={} boost={}",
             tachometer.unwrap_or("stage_/speedIndiGame/tachometer.bml"),
             doc.images
                 .iter()
@@ -407,9 +460,12 @@ fn build_ui_hud(
         eprintln!("capture pause text region={region} sources={pause_text_sources:?}");
     }
     let fonts = load_pack_fonts(client, modern_layout)
-        .map_err(|err| format!("{pack} HUD bitmap fonts: {err}"))?;
-    if let Err(error) = doc.bind_pause_text_bitmap_fonts(&fonts) {
-        eprintln!("{pack}: {error}");
+        .map_err(|err| format!("HUD fonts in {}: {err}", client.directory().display()))?;
+    if let Err(error) = doc.bind_pause_text_fonts(&fonts) {
+        eprintln!(
+            "{}: {error}. Use arrow keys and Enter to choose a pause action.",
+            client.directory().display()
+        );
     }
 
     if !windows.is_empty() {
@@ -1109,20 +1165,7 @@ fn pack_image_key(token: &str) -> String {
     token.trim().replace('\\', "/").to_ascii_lowercase()
 }
 
-fn resolve_pack_image_into(
-    renderer: &mut BevyRenderer,
-    client: &mut Client<'_>,
-    roots: &[String],
-    uploaded_images: &mut HashMap<String, (u32, [u32; 2])>,
-    token: &str,
-) -> Result<Option<(u32, [u32; 2])>, String> {
-    let cache_key = pack_image_key(token);
-    if cache_key.is_empty() {
-        return Ok(None);
-    }
-    if let Some(&hit) = uploaded_images.get(&cache_key) {
-        return Ok(Some(hit));
-    }
+fn pack_image_candidates(roots: &[String], token: &str) -> Vec<String> {
     let normalized = token.trim().replace('\\', "/");
     let mut candidates = Vec::new();
     let trimmed = normalized.trim_start_matches('/');
@@ -1144,6 +1187,24 @@ fn resolve_pack_image_into(
             }
         }
     }
+    candidates
+}
+
+fn resolve_pack_image_into(
+    renderer: &mut BevyRenderer,
+    client: &mut Client<'_>,
+    roots: &[String],
+    uploaded_images: &mut HashMap<String, (u32, [u32; 2])>,
+    token: &str,
+) -> Result<Option<(u32, [u32; 2])>, String> {
+    let cache_key = pack_image_key(token);
+    if cache_key.is_empty() {
+        return Ok(None);
+    }
+    if let Some(&hit) = uploaded_images.get(&cache_key) {
+        return Ok(Some(hit));
+    }
+    let candidates = pack_image_candidates(roots, token);
     let Some((path, bytes)) = client.find_ui(&candidates)? else {
         return Ok(None);
     };
@@ -1923,6 +1984,62 @@ mod tests {
             .unwrap_or_else(|e| panic!("{capture_env} ({capture_path}): {e}"));
         }
     }
+}
+
+#[test]
+fn unknown_button_art_keeps_the_authored_label() {
+    use openkart_race_hud::document::row_attr;
+    for available in [true, false] {
+        let mut row = json!({"attrs":[["name","pauseRetry"],["text","#sb(retry)"],
+            ["iconSet","btn_singleAgain@zz"],["ariaLabel","#sb(retry)"]]});
+        bind_button_art(&mut row, |_| Ok(available.then(|| vec![0; 16]))).unwrap();
+        assert_eq!(row_attr(&row, "text"), Some("#sb(retry)"));
+        assert_eq!(row_attr(&row, "ariaLabel"), Some("#sb(retry)"));
+    }
+}
+
+#[test]
+#[ignore = "requires a modern CN Data directory with localized pause art"]
+fn selected_cn_pause_and_slot_art() -> Result<(), String> {
+    use openkart_race_hud::document::row_attr;
+    let path = std::env::var("OPENKART_TEST_PACK").unwrap();
+    let mut client = Client::open_with_region(std::path::Path::new(&path), crate::Region::Cn)?;
+    let pack = client.resource_version()?;
+    let tacho = Some("gui_/tachometer/v1/tacho.bml");
+    let mut doc = vehicle_document(
+        &[],
+        &mut client,
+        pack,
+        true,
+        tacho,
+        0,
+        None,
+        VehicleHudArt::modern(tacho, "", ""),
+        &[],
+    )?;
+    doc.bind_pause_text("cn", "cn", |paths| load_bml_xml(&mut client, paths))?;
+    for name in ["pauseRetry", "pauseLeave"] {
+        let row = doc.source["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row_attr(row, "name") == Some(name))
+            .unwrap();
+        assert_eq!(row_attr(row, "text"), Some(""));
+        let label = row_attr(row, "ariaLabel").unwrap();
+        assert!(!label.is_empty() && !label.starts_with("#sb("));
+        eprintln!("{name}: {label}");
+    }
+    let slot = doc
+        .images
+        .iter()
+        .find(|image| image.token == "openkart_slot_frame")
+        .unwrap();
+    let (file, bytes) = client.find_ui(&slot.candidates)?.unwrap();
+    eprintln!("slot={file}");
+    assert!(file.ends_with("/slot_v1.png"));
+    decode_image(&file, &bytes).map_err(|err| err.to_string())?;
+    Ok(())
 }
 
 #[test]

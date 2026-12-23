@@ -17,9 +17,17 @@ pub struct FieldUpdate {
 pub trait RaceFeed: Send + Sync {
     /// Required even for clients without item play. Resolve media before
     /// start, then expose the admitted manifest before the first frame.
+    fn bind_grid(&mut self, _grid: &crate::authority::GridBinding) -> Result<(), String> {
+        Ok(())
+    }
     fn item_teams(&self) -> bool;
     fn item_boxes(&self) -> Option<&[[f64; 3]]>;
     fn manifest(&self) -> Option<&crate::authority::Manifest>;
+    /// Start preparing a returning driver during graphics loading.
+    /// The first poll signals that the display can handle live input.
+    fn reconnecting(&self) -> bool {
+        false
+    }
     fn start(&mut self) -> Result<(), String>;
     fn drive(&mut self, action: Action) -> Result<(), String>;
     fn reset(&mut self) -> Result<(), String>;
@@ -54,15 +62,13 @@ pub(crate) struct PeerVisual {
     pub pet: Option<crate::host::race_equipment::RacePetModel>,
     pub flying: Option<crate::host::race_equipment::RacePetModel>,
     pub kart: Option<u16>,
-    selection: crate::match_rules::MatchRules,
 }
 
 pub(crate) struct Subscription {
     pub peers: Vec<PeerVisual>,
     pub opening_cue: OpeningCue,
     source: Box<dyn RaceFeed>,
-    track: String,
-    selection: crate::match_rules::MatchRules,
+    grid: crate::authority::GridBinding,
     admitted: Option<crate::authority::Manifest>,
     pub item_teams: bool,
     pub boxes: Option<Vec<[f64; 3]>>,
@@ -92,13 +98,11 @@ impl Race {
         &mut self,
         count: usize,
         slot: Option<usize>,
-        source: impl RaceFeed + 'static,
+        mut source: impl RaceFeed + 'static,
         peers: impl Iterator<Item = Result<crate::PreparedRace, String>>,
     ) -> Result<(), String> {
-        if self.content().is_some()
-            && (count < 2 || source.item_teams() || source.item_boxes().is_some())
-        {
-            return Err("Content rooms require 2–8 slots without items or teams".into());
+        if source.item_boxes().is_some() && self.loadout.kart_item_id.is_none() {
+            return Err("Missing kart item identity and item media".into());
         }
         if !(1..=8).contains(&count)
             || slot.is_some_and(|i| i >= count)
@@ -114,13 +118,25 @@ impl Race {
             );
         }
         let mut visuals = Vec::new();
+        let mut selections = Vec::new();
+        let mut rigid = Vec::new();
+        let mut vehicles = Vec::new();
+        let road = openkart_race_engine::SharedRoad::default();
         for peer in peers {
-            self.legacy()?;
             let mut race = peer?.0;
-            if race.ids[0] != self.ids[0] || visuals.len() >= count - 1 {
+            if race.ids[0] != self.ids[0] || selections.len() >= count - 1 {
                 return Err("Invalid display peer".into());
             }
-            let selection = crate::match_rules::MatchRules::solo(&race);
+            race.grid_digests(&road)?;
+            selections.push(race.frozen_grid()?);
+            if let crate::RaceSource::Content(c) = race.source {
+                let data = c.scene.ok_or("Missing peer scene")?;
+                data.check_generation(&c.inputs)
+                    .map_err(|e| e.to_string())?;
+                vehicles.push(c.inputs.vehicle);
+                rigid.push(data);
+                continue;
+            }
             let mut assets = race
                 .legacy_mut()?
                 .visuals
@@ -130,7 +146,7 @@ impl Race {
             if let Some(focus) = self.legacy()?.visuals.as_ref() {
                 assets.track.graph = focus.track.graph.clone();
             }
-            let display = crate::host::bootstrap::peer_kart(&mut race, assets.kart.root())?;
+            let display = crate::host::bootstrap::peer_kart(&mut race)?;
             let (pet, flying) = race
                 .equipment
                 .map(|e| (e.pet, e.flying_pet))
@@ -141,12 +157,41 @@ impl Race {
                 pet,
                 flying,
                 kart: race.loadout.kart_item_id,
-                selection,
             });
         }
-        if !visuals.is_empty() && visuals.len() + 1 != count {
+        if !selections.is_empty()
+            && (selections.len() + 1 != count
+                || (if self.content().is_some() {
+                    rigid.len()
+                } else {
+                    visuals.len()
+                }) != selections.len())
+        {
             return Err("Incomplete display grid".into());
         }
+        let focus = if selections.is_empty() {
+            0
+        } else {
+            slot.unwrap_or(0)
+        };
+        self.grid_digests(&road)?;
+        selections.insert(focus, self.frozen_grid()?);
+        let mut rows = selections.into_iter();
+        let mut grid = rows.next().unwrap();
+        for row in rows {
+            grid.push(row)?;
+        }
+        if let crate::RaceSource::Content(c) = &mut self.source {
+            if !vehicles.is_empty() {
+                c.projected_grid = Some(c.grid_positions(
+                    &(0..count as u8).collect::<Vec<_>>(),
+                    focus,
+                    &vehicles,
+                )?);
+            }
+            c.peers = rigid;
+        }
+        source.bind_grid(&grid)?;
         self.refresh_best = false;
         self.origin.input_source = if slot.is_some() {
             "network"
@@ -156,8 +201,7 @@ impl Race {
         self.feed = Some(Subscription {
             peers: visuals,
             opening_cue: OpeningCue::default(),
-            track: self.ids[0].clone(),
-            selection: crate::match_rules::MatchRules::solo(self),
+            grid,
             admitted: None,
             item_teams: source.item_teams(),
             boxes: source.item_boxes().map(<[_]>::to_vec),
@@ -182,6 +226,13 @@ impl Race {
 }
 
 impl Subscription {
+    pub fn resume_during_mount(&mut self) -> Result<(), String> {
+        if self.slot.is_some() && self.source.reconnecting() {
+            self.start()?;
+        }
+        Ok(())
+    }
+
     pub fn start(&mut self) -> Result<(), String> {
         if !self.started {
             self.source.start()?;
@@ -244,22 +295,7 @@ impl Subscription {
                 .items
                 .as_ref()
                 .map(|media| crate::items::layout_digest(media.cubes.iter().map(|cube| cube.pos)));
-            if self.peers.len() != manifest.rules.peers.len() {
-                return Err("Display roster differs from admission".into());
-            }
-            let mut ordered = self.peers.iter().map(|p| &p.selection).collect::<Vec<_>>();
-            // A shared loadout has one selection regardless of camera seat.
-            ordered.insert(if ordered.is_empty() { 0 } else { focus }, &self.selection);
-            let mut selection = ordered[0].clone();
-            for (row, admitted) in ordered[1..].iter().zip(&manifest.rules.peers) {
-                selection.peers.push(crate::match_rules::PeerRules {
-                    kart: row.kart.clone(),
-                    source: row.source.clone(),
-                    era: row.era,
-                    vehicle: admitted.vehicle,
-                });
-            }
-            manifest.validate_presentation(&self.track, &selection, layout)?;
+            self.grid.validate_display(manifest, layout)?;
             self.admitted = Some(manifest.clone());
         }
         let team = manifest

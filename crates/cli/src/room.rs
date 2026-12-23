@@ -8,54 +8,71 @@ use openkart_runtime::{
     },
     Race,
 };
-use std::path::Path;
 
-pub(super) fn configure(args: &mut RunArgs) -> Result<(room::Rules, room::Rules), String> {
+pub(super) fn configure(
+    args: &mut RunArgs,
+) -> Result<(room::Rules, room::Rules, Option<room::Source>), String> {
     room::prepare_reconnect(
         args.connect.as_deref().ok_or("missing address")?,
         args.invite.as_deref().ok_or("missing invitation")?,
         args.pin.as_deref().ok_or("missing server fingerprint")?,
     )?;
     let rules = room::Rules::load(args.rules.as_deref())?;
+    let rules = match (&args.kart, &args.character) {
+        (Some(k), Some(c)) => rules.with_defaults(k, c),
+        _ => rules,
+    };
     let focus = rules.display_rider(args.invite.as_deref().ok_or("missing invitation")?)?;
-    args.region = Some(room::REGION);
-    args.kart = Some(focus.kart().into());
-    args.character = Some(focus.character().into());
-    args.laps = Some(room::LAPS);
+    let source = if let Some(root) = &args.content {
+        let (kart, character) = if let (Some(k), Some(c)) = (&args.kart, &args.character) {
+            (k.clone(), c.clone())
+        } else {
+            let data = openkart_content::Collection::open(root).map_err(|e| e.to_string())?;
+            let [_, k, c] = data
+                .catalog()
+                .select(args.track.as_deref(), None, None)
+                .map_err(|e| e.to_string())?
+                .ids;
+            (k.into(), c.into())
+        };
+        let source = room::Source::Content {
+            root: root.clone(),
+            kart,
+            character,
+        };
+        let (kart, character) = focus.selectors(&source);
+        args.kart = Some(kart.into());
+        args.character = Some(character.into());
+        Some(source)
+    } else {
+        args.region = Some(room::REGION);
+        args.kart = Some(focus.kart().into());
+        args.character = Some(focus.character().into());
+        args.laps = Some(room::LAPS);
+        None
+    };
     args.mode = Some("time-attack".into());
     args.speed = Some("standard".into());
     args.ghost = Some("off".into());
     args.records = Some(super::RecordMode::Off);
     args.no_loadout_defaults = true;
     args.no_profile = true;
-    Ok((rules, focus))
+    Ok((rules, focus, source))
 }
 
 struct Connection(NativeClient);
 
-pub(super) fn attach_content(
-    race: &mut Race,
-    root: &Path,
-    addr: &str,
-    file: &Path,
-    pin: &str,
-) -> Result<(), String> {
-    let client = NativeClient::with_content(addr, root, race, file, pin)?;
-    let slot = client.seat().checked_sub(1).map(usize::from);
-    race.follow_field(client.count().into(), slot, Connection(client))
-}
-
 pub(super) fn attach(
     race: &mut Race,
     args: &RunArgs,
-    data: &Path,
+    source: room::Source,
     track: &str,
     rules: room::Rules,
 ) -> Result<(), String> {
-    let client = NativeClient::with_rules(
+    let client = NativeClient::with_source(
         args.connect.as_deref().ok_or("missing address")?,
         track,
-        data,
+        source.clone(),
         args.invite.as_deref().ok_or("missing invitation")?,
         args.pin.as_deref().ok_or("missing server fingerprint")?,
         rules.clone(),
@@ -65,11 +82,14 @@ pub(super) fn attach(
         client.count().into(),
         slot,
         Connection(client),
-        rules.other_drivers(data, track, slot.unwrap_or(0)),
+        rules.other_drivers(&source, track, slot.unwrap_or(0), true),
     )
 }
 
 impl RaceFeed for Connection {
+    fn bind_grid(&mut self, grid: &openkart_runtime::authority::GridBinding) -> Result<(), String> {
+        self.0.bind_grid(grid)
+    }
     fn manifest(&self) -> Option<&openkart_runtime::authority::Manifest> {
         self.0.manifest()
     }
@@ -78,6 +98,9 @@ impl RaceFeed for Connection {
     }
     fn item_boxes(&self) -> Option<&[[f64; 3]]> {
         self.0.item_boxes()
+    }
+    fn reconnecting(&self) -> bool {
+        self.0.reconnecting()
     }
     fn start(&mut self) -> Result<(), String> {
         self.0.start()

@@ -35,7 +35,7 @@ pub use desktop_api::{driver_assembly_snapshot, driver_vehicle_snapshot};
 pub use desktop_api::{
     DriverActorOptions, DriverCoating, DriverDecoration, DriverDecorationScene,
     DriverDecorationSlot, DriverLinkedCharacter, DriverPetModel, DriverPets, HeadlessRaceHost,
-    KartMotion, RiderPose, RolloutCheckpoint, RolloutFrame, SharedCourse,
+    KartMotion, RiderPose, RolloutCheckpoint, RolloutFrame, SharedCourse, SharedRoad,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use race_lifecycle::orchestrator::grid::{

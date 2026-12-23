@@ -5,6 +5,7 @@ use crate::host::ghost::GhostSample;
 pub(crate) struct ChaseFrame {
     pub camera: [f64; 36],
     pub actors: Vec<f64>,
+    pub rigid: ([f64; 16], bool),
 }
 
 // KSV columns are right, back, up in client Z-up space. GhostSampler already
@@ -30,6 +31,10 @@ impl ChaseFrame {
         camera[33] = 1.; // Race lens and viewport fit.
         Self {
             camera,
+            rigid: (
+                openkart_rules::ghost_pose::plain_ghost_matrix(target.position, target.basis),
+                target.visible,
+            ),
             actors: Vec::with_capacity(count * 64),
         }
     }

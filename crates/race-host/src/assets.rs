@@ -84,6 +84,44 @@ struct MountInfo {
     data_hash: Option<u32>,
 }
 
+// Every texture lookup tries several localized candidates. Index the
+// immutable declaration once, preserving manifest order for equal prefixes.
+struct MountIndex {
+    rows: Arc<[MountInfo]>,
+    prefixes: HashMap<String, Vec<usize>>,
+}
+
+impl MountIndex {
+    fn new(rows: Arc<[MountInfo]>) -> Self {
+        let mut prefixes = HashMap::<String, Vec<usize>>::new();
+        for (i, row) in rows.iter().enumerate() {
+            prefixes
+                .entry(row.mount_path.to_ascii_lowercase())
+                .or_default()
+                .push(i);
+        }
+        Self { rows, prefixes }
+    }
+
+    fn candidates<'a>(&'a self, path: &'a str) -> impl Iterator<Item = (&'a MountInfo, &'a str)> {
+        // Match mount_relative exactly. A directory only matches descendants,
+        // and the empty prefix receives the full path after all deeper owners.
+        path.rmatch_indices('/')
+            .map(|(i, _)| i)
+            .filter(|i| *i != 0)
+            .chain(std::iter::once(0))
+            .flat_map(move |len| {
+                let key = path[..len].to_ascii_lowercase();
+                let relative = if len == 0 { path } else { &path[len + 1..] };
+                self.prefixes
+                    .get(&key)
+                    .into_iter()
+                    .flatten()
+                    .map(move |&index| (&self.rows[index], relative))
+            })
+    }
+}
+
 impl From<PackMount<'_>> for MountInfo {
     fn from(mount: PackMount<'_>) -> Self {
         Self {
@@ -110,10 +148,21 @@ pub(crate) struct ExactPackFile {
     pub authoritative: bool,
 }
 
+#[derive(Clone)]
 struct Rho5Container {
     name: String,
-    archive: Rho5Archive,
+    archive: Arc<std::sync::Mutex<Rho5Archive>>,
     absence_authoritative: bool,
+}
+
+impl Rho5Container {
+    // Per-grid readers share the immutable index. Only file cursor access
+    // and actual reads need serialization, never a whole seat bootstrap.
+    fn reader(&self) -> Result<std::sync::MutexGuard<'_, Rho5Archive>, String> {
+        self.archive
+            .lock()
+            .map_err(|_| "Archive reader failed".into())
+    }
 }
 
 /// Complete DataPack provenance matching `engine/archive/src/command.rs`:
@@ -165,6 +214,7 @@ impl PackIndex {
 // base/overlay selector. A Client pins the mount order, pack and region.
 // Keep errors from parsing distinct from I/O errors: discovery ignores the
 // former while equipment reports them with the selected path.
+#[derive(Clone)]
 struct ItemTable {
     raw: Result<Arc<Value>, String>,
     equipment: Result<Arc<Value>, String>,
@@ -202,7 +252,8 @@ impl ItemTable {
 
 pub(crate) struct Client<'a> {
     directory: Cow<'a, Path>,
-    declared_mounts: Result<Arc<[MountInfo]>, String>,
+    layout: Option<(PackIndex, bool)>,
+    declared_mounts: Result<Arc<MountIndex>, String>,
     pub(crate) equipment_catalog:
         Option<Arc<openkart_resources::equipment::catalog::EquipmentCatalog>>,
     pack_region: String,
@@ -256,8 +307,12 @@ impl<'a> Client<'a> {
         Ok(Self {
             directory,
             equipment_catalog: None,
-            declared_mounts: pack_mounts(&manifest)
-                .map(|rows| rows.into_iter().map(MountInfo::from).collect()),
+            layout: None,
+            declared_mounts: pack_mounts(&manifest).map(|rows| {
+                Arc::new(MountIndex::new(
+                    rows.into_iter().map(MountInfo::from).collect(),
+                ))
+            }),
             index: PackIndex::identify(&format!("{:x}", Sha256::digest(&data)), &region),
             pack_region: region,
             region_override,
@@ -276,12 +331,40 @@ impl<'a> Client<'a> {
         })
     }
 
+    /// Fork only complete, unfiltered tables from this grid. Individual RHO
+    /// handles, chosen kart, mutations and world state belong to each seat.
+    pub(crate) fn grid_reader(&self) -> Self {
+        assert!(self.training_kart.is_none());
+        Self {
+            directory: self.directory.clone(),
+            layout: self.layout,
+            declared_mounts: self.declared_mounts.clone(),
+            pack_region: self.pack_region.clone(),
+            index: self.index,
+            region_override: self.region_override,
+            archives: HashMap::new(),
+            rho5: self.rho5.clone(),
+            p2626_toon: self.p2626_toon.clone(),
+            item_tables: self.item_tables.clone(),
+            equipment_catalog: self.equipment_catalog.clone(),
+            paints: self.paints.clone(),
+            item_names: self.item_names.clone(),
+            story_sweep: false,
+            training_kart: None,
+            #[cfg(test)]
+            equipment_reads: None,
+            #[cfg(test)]
+            omit_asset_suggestions: self.omit_asset_suggestions,
+        }
+    }
+
     /// Keep the pack identity and mount table while releasing archive indexes
     /// and open files used by the completed loading or drawing batch.
     pub(crate) fn release_archives(&mut self) {
         self.archives.clear();
         self.release_item_tables();
         self.rho5 = None;
+        self.layout = None;
         self.p2626_toon = None;
     }
 
@@ -310,6 +393,11 @@ impl<'a> Client<'a> {
         }
     }
 
+    #[cfg(feature = "desktop")]
+    pub(crate) fn directory(&self) -> &Path {
+        self.directory.as_ref()
+    }
+
     pub(crate) fn region(&self) -> &str {
         self.region_override.locale().unwrap_or(&self.pack_region)
     }
@@ -318,12 +406,18 @@ impl<'a> Client<'a> {
         &self.pack_region
     }
 
-    pub(crate) fn pause_bitmap_baked_labels(&self) -> bool {
-        self.is_p3563() && self.region() == "cn"
-    }
-
     pub(crate) fn is_p3563(&self) -> bool {
         self.index == PackIndex::P3563Cn
+    }
+
+    // The launcher profile includes external model extents. Neither a
+    // matching HUD layout nor the same vehicle name establishes that data.
+    pub(crate) fn launcher_calibration(&self, mode: crate::RaceMode) -> bool {
+        self.is_p3563()
+            && matches!(
+                mode,
+                crate::RaceMode::TimeAttack | crate::RaceMode::InfiniteBoost
+            )
     }
 
     pub(crate) fn is_p2626(&self) -> bool {
@@ -339,6 +433,17 @@ impl<'a> Client<'a> {
     /// Matching is done on exact top-level mount roots, never with trailing
     /// slashes, and fails closed when neither layout is recognized.
     pub(crate) fn modern_layout(&mut self) -> Result<bool, String> {
+        // A mixed grid asks for the same immutable archive layout at selection
+        // and bootstrap. Cache only successful scans, until archive release.
+        if let Some((_, layout)) = self.layout.filter(|(index, _)| *index == self.index) {
+            return Ok(layout);
+        }
+        let layout = self.detect_layout()?;
+        self.layout = Some((self.index, layout));
+        Ok(layout)
+    }
+
+    fn detect_layout(&mut self) -> Result<bool, String> {
         let mounts = self.mounts()?;
         let mut modern = false;
         let mut classic = false;
@@ -362,7 +467,11 @@ impl<'a> Client<'a> {
         }
         self.ensure_rho5()?;
         for container in self.rho5.iter().flatten() {
-            for entry in container.archive.entries() {
+            for entry in container.reader()?.entries() {
+                // Only kart[_] and etc[_] can identify a supplemental root.
+                if !matches!(entry.as_bytes().first(), Some(b'k' | b'K' | b'e' | b'E')) {
+                    continue;
+                }
                 let Some((root, _)) = entry.split_once(['/', '\\']) else {
                     continue;
                 };
@@ -522,9 +631,9 @@ impl<'a> Client<'a> {
         }
         self.ensure_rho5()?;
         for container in self.rho5.iter_mut().flatten() {
-            if let Some(source_name) = container.archive.source_name(path).map(str::to_owned) {
-                let bytes = container
-                    .archive
+            let mut archive = container.reader()?;
+            if let Some(source_name) = archive.source_name(path).map(str::to_owned) {
+                let bytes = archive
                     .read(path)
                     .map_err(|error| format!("{path}: {error}"))?;
                 insert(ExactPackFile {
@@ -609,7 +718,7 @@ impl<'a> Client<'a> {
             self.ensure_rho5()?;
             if let Some(archives) = &self.rho5 {
                 for container in archives {
-                    for entry in container.archive.entries() {
+                    for entry in container.reader()?.entries() {
                         let normalized = normalized_path(entry);
                         if matches(&normalized) {
                             out.push(normalized.into_owned());
@@ -766,18 +875,10 @@ impl<'a> Client<'a> {
     }
 
     fn find_in_mounts(&mut self, path: &str) -> Result<Option<Vec<u8>>, String> {
-        let mounts = self.mounts()?;
-        let mut candidates = Vec::new();
-        for mount in mounts.iter() {
-            let Some(relative) = mount_relative(&mount.mount_path, path) else {
-                continue;
-            };
-            candidates.push((mount, relative));
-        }
-        candidates.sort_by_key(|(mount, _)| std::cmp::Reverse(mount.mount_path.len()));
+        let mounts = self.declared_mounts.clone()?;
         let verify_owners = self.is_p2626();
         let mut found = None;
-        for (mount, relative) in candidates {
+        for (mount, relative) in mounts.candidates(path) {
             let archive = self.archive_for(mount)?;
             let Some(bytes) = archive
                 .try_read(relative)
@@ -839,9 +940,9 @@ impl<'a> Client<'a> {
             return Ok(None);
         };
         for container in archives {
-            if container.archive.contains(path) {
-                return container
-                    .archive
+            let mut archive = container.reader()?;
+            if archive.contains(path) {
+                return archive
                     .read(path)
                     .map(|bytes| Some((bytes, container.absence_authoritative)))
                     .map_err(|err| format!("{path}: {err}"));
@@ -851,7 +952,7 @@ impl<'a> Client<'a> {
     }
 
     fn mounts(&self) -> Result<Arc<[MountInfo]>, String> {
-        self.declared_mounts.clone()
+        self.declared_mounts.clone().map(|index| index.rows.clone())
     }
 
     fn archive_for(&mut self, mount: &MountInfo) -> Result<&mut RhoArchive, String> {
@@ -906,7 +1007,7 @@ impl<'a> Client<'a> {
             let files: Vec<PathBuf> = parts.into_iter().map(|(_, path)| path).collect();
             archives.push(Rho5Container {
                 name: group,
-                archive: Rho5Archive::open(&files, region)?,
+                archive: Arc::new(std::sync::Mutex::new(Rho5Archive::open(&files, region)?)),
                 absence_authoritative,
             });
         }
@@ -941,7 +1042,7 @@ impl<'a> Client<'a> {
         }
         self.ensure_rho5()?;
         for container in self.rho5.iter().flatten() {
-            for entry in container.archive.entries() {
+            for entry in container.reader()?.entries() {
                 let path = normalized_path(entry);
                 if dirs.iter().any(|dir| matches(dir, &path)) {
                     names.push(path.into_owned());
@@ -1027,7 +1128,7 @@ impl<'a> Client<'a> {
         }
         self.ensure_rho5()?;
         for container in self.rho5.iter().flatten() {
-            for entry in container.archive.entries() {
+            for entry in container.reader()?.entries() {
                 let mut parts = path_parts(entry);
                 let Some(root) = parts.next().filter(|root| kind.matches_root(root)) else {
                     continue;
@@ -1286,6 +1387,13 @@ pub(crate) fn kart_presentation_from_tables<T: std::borrow::Borrow<serde_json::V
         fixed_plate_id,
         linked_character,
     })
+}
+
+/// A catalog namespace selects the model file. Item tables use the bare name.
+pub(crate) fn kart_model_id(kart: &str) -> &str {
+    kart.strip_prefix("kart/")
+        .or_else(|| kart.strip_prefix("kart_/"))
+        .unwrap_or(kart)
 }
 
 /// Keep the numeric identity and generation from one registration. An
@@ -1562,6 +1670,53 @@ mod tests {
     use super::*;
 
     #[test]
+    fn indexed_mounts_keep_all_owners_and_longest_prefix_first() {
+        let rows = [
+            "", "Kart", "kart/a", "KART/A", "kart/ä", "kart_", "kart/", "",
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(key, prefix)| MountInfo {
+            file_name: String::new(),
+            key: key as u32,
+            mount_path: prefix.into(),
+            media_size: None,
+            data_hash: None,
+        })
+        .collect();
+        let index = MountIndex::new(rows);
+        for path in [
+            "kart/a/model.1s",
+            "KART/A",
+            "kart_/a/b",
+            "kart/Ä/a",
+            "kart/ä/b",
+            "kart//x",
+            "/x",
+            "kart",
+            "",
+        ] {
+            let mut expected: Vec<_> = index
+                .rows
+                .iter()
+                .filter_map(|row| mount_relative(&row.mount_path, path).map(|name| (row, name)))
+                .collect();
+            expected.sort_by_key(|(row, _)| std::cmp::Reverse(row.mount_path.len()));
+            assert_eq!(
+                index
+                    .candidates(path)
+                    .map(|(row, name)| (row.key, name))
+                    .collect::<Vec<_>>(),
+                expected
+                    .into_iter()
+                    .map(|(row, name)| (row.key, name))
+                    .collect::<Vec<_>>(),
+                "{path}"
+            );
+        }
+    }
+
+    #[test]
     fn item_table_preserves_legacy_bom_and_training_filters() {
         let xml = r#"<?xml version="1.0" encoding="UTF-16"?><items><kart name="one"/><kart name="two"/><color/><character/><plate id="7"/></items>"#;
         let bytes: Vec<_> = [0xff, 0xfe]
@@ -1752,7 +1907,6 @@ mod tests {
         let mut client = Client::open(Path::new(&dir)).unwrap();
         assert!(client.modern_layout().unwrap());
         assert_eq!(client.resource_version().unwrap(), "p2626");
-        assert!(!client.pause_bitmap_baked_labels());
         assert!(client
             .read_kart("kart/cotton_9th")
             .unwrap()

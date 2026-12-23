@@ -149,8 +149,10 @@ pub enum Player {
     #[command(after_help=include_str!("../help/session.zh-CN.md"))]
     Play {
         file: PathBuf,
-        #[arg(long)]
-        client: PathBuf,
+        #[arg(long, required_unless_present = "content", conflicts_with = "content")]
+        client: Option<PathBuf>,
+        #[arg(long, required_unless_present = "client")]
+        content: Option<PathBuf>,
         #[arg(long)]
         region: Option<Region>,
         #[arg(long, default_value_t = 0)]
@@ -181,7 +183,12 @@ pub enum Vsync {
 #[derive(Debug, Default, PartialEq, Args)]
 pub struct RunArgs {
     /// Static content v1 directory (loose or packed). Use check, run or run --headless.
-    #[arg(long, value_name = "DIR", conflicts_with = "client")]
+    #[arg(
+        long,
+        value_name = "DIR",
+        conflicts_with = "client",
+        group = "race_source"
+    )]
     pub content: Option<PathBuf>,
     /// Join a direct room in the native window. The invitation fixes the starting slot.
     #[arg(
@@ -215,11 +222,11 @@ pub struct RunArgs {
     /// Observe a natural story result with no input.
     #[arg(long,requires_all=["story","headless"],conflicts_with="story_drive")]
     pub story_idle: bool,
-    /// Use built-in settings and explicit race options. Requires --client. Skip YAML, profile, remembered choices, ghosts and PBs. Never record.
-    #[arg(long, requires = "client", conflicts_with_all = ["config_path","profile","record","records_dir","story","connect","plan","screenshot"])]
+    /// Use built-in settings and explicit race options. Requires --client or --content. Skip YAML, profile, remembered choices, ghosts and PBs. Never record.
+    #[arg(long, requires = "race_source", conflicts_with_all = ["config_path","profile","record","records_dir","story","connect","plan","screenshot"])]
     pub one_shot: bool,
-    /// Desktop with only --client and --plan FILE (or - for piped JSON, 1 MiB). No config, ghosts or PBs.
-    #[arg(long, requires = "client")]
+    /// Use --plan FILE (or - for piped JSON, 1 MiB) with --client or --content. No config, ghosts or PBs.
+    #[arg(long)]
     pub plan: Option<PathBuf>,
     /// Use this player profile instead of the configured profile
     #[arg(long, conflicts_with_all=["share","no_profile"])]
@@ -230,11 +237,11 @@ pub struct RunArgs {
     /// Ignore YAML loadout.default and loadout.byKart
     #[arg(long)]
     pub no_loadout_defaults: bool,
-    /// Replay a race selection. Use --one-shot --client DIR to skip local settings and records.
+    /// Replay a race selection. Use --one-shot with the same --client or --content directory to skip local settings and records.
     #[arg(long, value_name = "TOKEN")]
     pub share: Option<String>,
     /// Local Data directory containing aaa.pk and its archives
-    #[arg(long, value_name = "PATH")]
+    #[arg(long, value_name = "PATH", group = "race_source")]
     pub client: Option<PathBuf>,
     /// Pack resource locale (auto, cn, kr, tw, en, zz)
     #[arg(long, value_name = "REGION")]
@@ -375,7 +382,6 @@ pub enum ListKind {
     /// List available characters
     Characters(ListArgs),
     /// List records in an original ItemTable equipment category
-    #[command(mut_arg("content", |a|a.hide(true)))]
     Equipment {
         /// ItemTable tag such as plate, pet, goggle or partsEngine12
         #[arg(long)]
@@ -441,8 +447,16 @@ pub struct ConfigInitArgs {
     #[arg(long)]
     pub profile: Option<PathBuf>,
     /// Local Data directory containing aaa.pk and its archives
-    #[arg(long, value_name = "PATH")]
-    pub client: PathBuf,
+    #[arg(
+        long,
+        value_name = "PATH",
+        required_unless_present = "content",
+        conflicts_with = "content"
+    )]
+    pub client: Option<PathBuf>,
+    /// Loose or packed content v1 collection
+    #[arg(long, value_name = "PATH", required_unless_present = "client")]
+    pub content: Option<PathBuf>,
     /// Pack resource locale (auto, cn, kr, tw, en, zz)
     #[arg(long, value_name = "REGION")]
     pub region: Option<Region>,
@@ -485,9 +499,7 @@ pub struct ConfigInitArgs {
 impl RunArgs {
     fn session_help(arg: clap::Arg) -> clap::Arg {
         match arg.get_id().as_str() {
-            "content" | "plan" | "screenshot" | "connect" | "invite" | "pin" | "rules" => {
-                arg.hide(true)
-            }
+            "plan" | "screenshot" | "connect" | "invite" | "pin" | "rules" => arg.hide(true),
             _ => arg,
         }
     }
@@ -500,11 +512,20 @@ impl RunArgs {
         }
     }
 
+    fn source_placeholder(&self) -> (&'static str, &'static str) {
+        if self.content.is_some() {
+            ("--content", "CONTENT")
+        } else {
+            ("--client", "DATA")
+        }
+    }
+
     fn share_command(&self, share: &Share) -> Result<String, String> {
         if self.one_shot {
             // A copied command must not publish the player's local client path.
+            let (source, placeholder) = self.source_placeholder();
             Ok(format!(
-                "openkart run --one-shot --client DATA --share {}",
+                "openkart run --one-shot {source} {placeholder} --share {}",
                 share.token()?
             ))
         } else {
@@ -545,14 +566,11 @@ impl Cli {
         if one_shot && self.config_path.is_some() {
             return Err("--config cannot be used with --one-shot");
         }
-        if run.connect.is_some() {
-            if run.content.is_some() {
-                if run.kart.is_none() || run.character.is_none() || run.rules.is_some() {
-                    return Err("Content rooms require --kart and --character and exclude --rules");
-                }
-            } else if run.kart.is_some() || run.character.is_some() {
-                return Err("Use room rules to select a kart or character for --connect");
-            }
+        if run.connect.is_some() && run.kart.is_some() != run.character.is_some() {
+            return Err("Specify both room selectors or neither");
+        }
+        if run.plan.is_some() && run.content.is_none() && run.client.is_none() {
+            return Err("--plan requires --client or --content");
         }
         if self.run.plan.is_some()
             || matches!(&self.command,Some(Command::Session{args,..}|Command::Check{args,..}) if args.plan.is_some())
@@ -560,13 +578,6 @@ impl Cli {
             return Err("--plan requires run");
         }
         match &self.command {
-            Some(Command::Session { args, .. }) if args.content.is_some() => {
-                return Err("--content is unavailable for session")
-            }
-            Some(Command::List {
-                kind: ListKind::Equipment { args, .. },
-                ..
-            }) if args.content.is_some() => return Err("--content is unavailable for equipment"),
             Some(Command::Check { args, .. }) if args.vsync.is_some() => {
                 return Err("--vsync requires a desktop window")
             }
@@ -606,6 +617,20 @@ pub fn execute(cli: Cli) -> Result<(), String> {
     dispatch(cli).map_err(|e| e.message)
 }
 
+fn viewer_source(
+    client: Option<PathBuf>,
+    content: Option<PathBuf>,
+) -> Result<openkart_runtime::viewer::Source, machine::Failure> {
+    use openkart_runtime::viewer::Source;
+    match (client, content) {
+        (Some(path), None) => Ok(Source::Client(path)),
+        (None, Some(path)) => Ok(Source::Content(path)),
+        _ => Err(machine::Failure::usage(
+            "Viewer requires exactly one of --client or --content",
+        )),
+    }
+}
+
 fn dispatch(cli: Cli) -> Result<(), machine::Failure> {
     cli.validate().map_err(machine::Failure::usage)?;
     let Cli {
@@ -621,6 +646,7 @@ fn dispatch(cli: Cli) -> Result<(), machine::Failure> {
                 Player::Play {
                     file,
                     client,
+                    content,
                     region,
                     at_ms,
                     view,
@@ -628,7 +654,7 @@ fn dispatch(cli: Cli) -> Result<(), machine::Failure> {
                     vsync,
                 },
         }) => openkart_runtime::viewer::run_with_vsync(
-            client,
+            viewer_source(client, content)?,
             region.unwrap_or_default(),
             openkart_runtime::viewer::Mode::Replay {
                 file,
@@ -654,6 +680,7 @@ fn dispatch(cli: Cli) -> Result<(), machine::Failure> {
                 args.character.take(),
                 args.rider_color.take(),
             );
+            let source = viewer_source(client, args.content.take())?;
             let mode = if let Some(file) = channels.replay.clone() {
                 if kart.is_some() || character.is_some() || rider_color.is_some() {
                     return Err(machine::Failure::usage("Playback uses recorded riders"));
@@ -686,7 +713,7 @@ fn dispatch(cli: Cli) -> Result<(), machine::Failure> {
                 false,
                 |outputs| {
                     openkart_runtime::viewer::run_with_vsync(
-                        client.unwrap(),
+                        source,
                         region.unwrap_or_default(),
                         mode,
                         outputs,
@@ -750,8 +777,9 @@ fn dispatch(cli: Cli) -> Result<(), machine::Failure> {
 }
 
 fn no_client_error() -> String {
-    "no client pack configured: pass --client <PATH> for this invocation. \
-     Use `openkart config init --client <PATH>` only if the player asks to save defaults."
+    "no client pack configured: pass --client <PATH> or --content <PATH> for this invocation. \
+     Use `openkart config init --client <PATH>` or `openkart config init --content <PATH>` \
+     only if the player asks to save defaults."
         .to_owned()
 }
 
@@ -771,7 +799,8 @@ fn run_config(config_flag: Option<&Path>, command: ConfigCommand) -> Result<(), 
         ConfigCommand::Init(args) => {
             let options = InitOptions {
                 profile: args.profile,
-                client: args.client,
+                client: args.client.unwrap_or_default(),
+                content: args.content,
                 region: args.region,
                 track: args.track,
                 kart: args.kart,
@@ -798,26 +827,28 @@ fn run_list(
     region: Option<Region>,
 ) -> Result<(), String> {
     let args = kind.args();
-    if let Some(root) = &args.content {
-        if config_flag.is_some() || args.client.is_some() {
-            return Err("--content conflicts with --client and --config".into());
-        }
-        let rows = content::list(root, kind, region.unwrap_or_default())?;
-        return print_entries(args, &rows);
-    }
-    let (client, region) = match (&args.client, region) {
-        (Some(client), Some(region)) => (client.clone(), region),
-        _ => {
-            let path = active_config_path(config_flag)?;
-            let resolved = ResolvedConfig::load(&path)?;
-            let client = args
-                .client
-                .clone()
-                .or(resolved.client)
-                .ok_or_else(no_client_error)?;
-            (client, region.unwrap_or(resolved.region))
-        }
+    // With both selectors supplied, inspection needs no ambient player settings.
+    let resolved = if config_flag.is_none()
+        && region.is_some()
+        && (args.client.is_some() || args.content.is_some())
+    {
+        ResolvedConfig::from_file(Path::new(""), None)?
+    } else {
+        ResolvedConfig::load(&active_config_path(config_flag)?)?
     };
+    let region = region.unwrap_or(resolved.region);
+    if let Some(root) = args
+        .content
+        .as_ref()
+        .or(resolved.content.as_ref().filter(|_| args.client.is_none()))
+    {
+        return print_entries(args, &content::list(root, kind, region)?);
+    }
+    let client = args
+        .client
+        .clone()
+        .or(resolved.client)
+        .ok_or_else(no_client_error)?;
     let pack_error = |err| format!("cannot read local pack {}: {err}", client.display());
     let rows = if let ListKind::Equipment { category, .. } = kind {
         list_equipment(&client, region, *category).map_err(pack_error)?
@@ -916,11 +947,27 @@ fn launch_race(
     outputs: openkart_runtime::session::Outputs,
     preflight: Option<Preflight>,
 ) -> Result<Option<session::Receipt>, String> {
-    if let Some(root) = args.content.take() {
-        if config_flag.is_some() {
-            return Err("--content conflicts with --config".into());
+    let mut resolved = if args.one_shot {
+        #[cfg(feature = "capture-fixtures")]
+        if args.fixture_capture.is_some() {
+            return Err("--one-shot cannot capture fixtures".into());
         }
-        return content::launch(&root, args, preflight);
+        if args.records.is_some_and(|r| r != RecordMode::Off)
+            || args.ghost.as_deref().is_some_and(|g| g != "off")
+        {
+            return Err("--one-shot requires records and ghosts off".into());
+        }
+        args.records = Some(RecordMode::Off);
+        args.ghost = Some("off".into());
+        ResolvedConfig::from_file(Path::new(""), None)?
+    } else {
+        ResolvedConfig::load(&active_config_path(config_flag)?)?
+    };
+    if args.client.is_none() && args.content.is_none() {
+        args.content = resolved.content.clone();
+    }
+    if args.ticks == Some(0) {
+        return Err("--ticks must be positive".into());
     }
     let check = preflight.is_some();
     let room_rules = if args.connect.is_some() {
@@ -955,23 +1002,8 @@ fn launch_race(
     if args.ticks.is_some() && !args.headless {
         return Err("--ticks requires --headless".into());
     }
-    let mut resolved = if args.one_shot {
-        #[cfg(feature = "capture-fixtures")]
-        if args.fixture_capture.is_some() {
-            return Err("--one-shot cannot capture fixtures".into());
-        }
-        if args.records.is_some_and(|r| r != RecordMode::Off)
-            || args.ghost.as_deref().is_some_and(|g| g != "off")
-        {
-            return Err("--one-shot requires records and ghosts off".into());
-        }
-        args.records = Some(RecordMode::Off);
-        args.ghost = Some("off".into());
-        ResolvedConfig::from_file(Path::new(""), None)?
-    } else {
-        ResolvedConfig::load(&active_config_path(config_flag)?)?
-    };
-    let profile = if let Some((_, rules)) = &room_rules {
+
+    let profile = if let Some((_, rules, _)) = &room_rules {
         // Only the room supplies equipment. Keep local profiles and stored
         // loadouts out of both the renderer and the network worker.
         resolved.loadout = None;
@@ -1004,8 +1036,18 @@ fn launch_race(
         height: args.height,
         fullscreen,
     })?;
+    // Only the bound resource provider may supply mission scripts or room defaults.
+    if args.content.is_some() {
+        request.client = None;
+    }
+    if args.connect.is_some() {
+        request.laps = args.laps;
+    }
     if let Some(id) = &args.story {
-        let data = request.client.as_deref().ok_or_else(no_client_error)?;
+        let data = request
+            .client
+            .as_deref()
+            .ok_or("Missing mission catalog and scenario actors")?;
         if id == "audit" {
             let audit = openkart_runtime::story::audit(data, request.region)?;
             write_summary(std::io::stdout().lock(), &audit)?;
@@ -1050,7 +1092,11 @@ fn launch_race(
     }
     let antialiasing = request.video.antialiasing.ensure_supported()?;
     request.audio.ensure_supported()?;
-    let client = request.client.clone().ok_or_else(no_client_error)?;
+    let client = args
+        .content
+        .clone()
+        .or_else(|| request.client.clone())
+        .ok_or_else(no_client_error)?;
     let prepared = params::prepare(
         &resolved.config_path,
         &client,
@@ -1062,7 +1108,9 @@ fn launch_race(
         if !args.headless || outputs.observer.is_some() {
             return Err("story sweep requires headless mode without observers".into());
         }
-        let mut active = prepared;
+        let params::Prepared::Data(mut active) = prepared else {
+            return Err("Missing story catalog".into());
+        };
         for line in std::io::stdin().lines() {
             let id = line.map_err(|e| e.to_string())?;
             if id.is_empty() {
@@ -1074,7 +1122,7 @@ fn launch_race(
                 None => RacePack::discover(&client, request.region, &mut |_| {})?,
             };
             let result = match load_race(
-                Some((pack.for_story_sweep(), catalog.clone())),
+                params::Prepared::Data(Some((pack.for_story_sweep(), catalog.clone()))),
                 &request,
                 &resolved,
                 &args,
@@ -1125,8 +1173,9 @@ fn launch_race(
             });
             if args.one_shot {
                 report["records"] = serde_json::json!("off");
+                let (source, placeholder) = args.source_placeholder();
                 report["commandPlaceholders"] =
-                    serde_json::json!({"DATA":"Use the same --client directory"});
+                    serde_json::json!({(placeholder):format!("Use the same {source} directory")});
             }
             if matches!(preflight, Preflight::Explain) {
                 report["explanation"] = serde_json::json!({"scope":"headlessInitialization","records":"off","effectiveEra":openkart_runtime::SpeedGrade::parse(&share.speed)?.driving_era(share.era),"desktopVerified":false,"omitted":["client","records","externalFiles"]});
@@ -1167,10 +1216,17 @@ fn launch_race(
             }
             race.record_to(args.record.clone());
             if args.local_player {
-                race.add_local_driver(openkart_runtime::ControlBindings::numeric_keypad())?;
+                race.add_local_driver(openkart_runtime::ControlBindings::numeric_keypad())
+                    .map_err(|e| format!("--local-player: {e}"))?;
             }
-            if let Some((rules, _)) = room_rules {
-                room::attach(&mut race, &args, &client, &share.track, rules)?;
+            if let Some((rules, _, source)) = room_rules {
+                room::attach(
+                    &mut race,
+                    &args,
+                    source.unwrap_or_else(|| openkart_direct::room::Source::legacy(client)),
+                    &share.track,
+                    rules,
+                )?;
             } else if args.story.is_none() {
                 race.set_share_command(args.share_command(&share)?);
             }
@@ -1235,7 +1291,7 @@ fn default_kart_row(config: &ResolvedConfig, profile: Option<&Profile>) -> Optio
 }
 
 fn load_race(
-    prepared: Option<(RacePack, Catalog)>,
+    prepared: params::Prepared,
     request: &config::RunRequest,
     resolved: &ResolvedConfig,
     args: &RunArgs,
@@ -1244,6 +1300,49 @@ fn load_race(
     records: openkart_runtime::Records,
     progress: &mut dyn FnMut(&str),
 ) -> Result<(Race, Share), String> {
+    let mut per_race = args
+        .race_equipment
+        .as_ref()
+        .map(|path| machine::race::read_equipment(path, args.one_shot))
+        .transpose()?
+        .unwrap_or_default();
+    if let Some(row) = args.kart_item_id {
+        if per_race.kart_item_id.replace(row).is_some() {
+            return Err("--kart-item-id duplicates --race-equipment kartItemId".into());
+        }
+    }
+    if let Some(id) = args.flying_pet {
+        if per_race
+            .flying_pet_id
+            .replace(EquipmentItem::Id(id))
+            .is_some()
+        {
+            return Err("--flying-pet duplicates --race-equipment flyingPetId".into());
+        }
+    }
+    if args.parts.is_some() && per_race.xun_parts.is_some()
+        || args.level.is_some() && per_race.xun_progression.is_some()
+    {
+        return Err(
+            "--parts or --level duplicates the corresponding --race-equipment field".into(),
+        );
+    }
+    let prepared = match prepared {
+        params::Prepared::Data(pack) => pack,
+        params::Prepared::Collection(source) => {
+            return content::load(
+                &source,
+                request,
+                resolved,
+                args,
+                profile.unwrap_or_default(),
+                per_race,
+                mode,
+                records,
+            )
+            .map_err(|e| e.to_string());
+        }
+    };
     let client = request.client.as_deref().ok_or_else(no_client_error)?;
     let (mut pack, catalog) = match prepared {
         Some(pair) => pair,
@@ -1278,33 +1377,6 @@ fn load_race(
         Some(m) => m.resolve_track(&catalog)?,
         None => select_asset(&catalog, AssetKind::Track, request.track.as_deref(), client)?,
     };
-    let mut per_race = args
-        .race_equipment
-        .as_ref()
-        .map(|path| machine::race::read_equipment(path, args.one_shot))
-        .transpose()?
-        .unwrap_or_default();
-    if let Some(row) = args.kart_item_id {
-        if per_race.kart_item_id.replace(row).is_some() {
-            return Err("--kart-item-id duplicates --race-equipment kartItemId".into());
-        }
-    }
-    if let Some(id) = args.flying_pet {
-        if per_race
-            .flying_pet_id
-            .replace(EquipmentItem::Id(id))
-            .is_some()
-        {
-            return Err("--flying-pet duplicates --race-equipment flyingPetId".into());
-        }
-    }
-    if args.parts.is_some() && per_race.xun_parts.is_some()
-        || args.level.is_some() && per_race.xun_progression.is_some()
-    {
-        return Err(
-            "--parts or --level duplicates the corresponding --race-equipment field".into(),
-        );
-    }
     if let Some(m) = &mission {
         if !args.headless {
             eprintln!("{} — {}", m.report.title, m.report.goal);
@@ -1437,8 +1509,8 @@ fn load_race(
         let paint = catalog
             .palette_color(id)
             .ok_or_else(|| format!("rider color {id} is unavailable in this client pack"))?;
-        race.set_rider_paint(paint);
-        race.set_rider_color_id(id);
+        race.set_rider_paint(paint)?;
+        race.set_rider_color_id(id)?;
     }
     let share = Share {
         profile: Profile {
@@ -1592,6 +1664,17 @@ mod tests {
                 );
             }
         }
+        assert!(Cli::try_parse_from(["openkart", "check", "--one-shot"]).is_err());
+        assert!(Cli::try_parse_from([
+            "openkart",
+            "check",
+            "--one-shot",
+            "--client",
+            "data",
+            "--content",
+            "content"
+        ])
+        .is_err());
         for bad in [["--records", "local"], ["--ghost", "best"]] {
             let cli =
                 Cli::try_parse_from(["openkart", "check"].into_iter().chain(flags).chain(bad))
@@ -1860,16 +1943,6 @@ mod tests {
             &["--character", "pilot"],
             &["--content", "root", "--kart", "box"],
             &["--content", "root", "--character", "pilot"],
-            &[
-                "--content",
-                "root",
-                "--kart",
-                "box",
-                "--character",
-                "pilot",
-                "--rules",
-                "file",
-            ],
         ] {
             let args = ["openkart", "run"]
                 .into_iter()
@@ -2142,7 +2215,7 @@ mod tests {
             Some(Command::Config {
                 command: ConfigCommand::Init(args),
             }) => {
-                assert_eq!(args.client, PathBuf::from("/packs/Data"));
+                assert_eq!(args.client, Some(PathBuf::from("/packs/Data")));
                 assert_eq!(args.track.as_deref(), Some("myTrack"));
                 assert_eq!(args.kart.as_deref(), Some("myKart"));
                 assert_eq!(args.character.as_deref(), Some("myDriver"));

@@ -1,4 +1,4 @@
-//! Content commands bypass ambient player profiles, records and legacy discovery.
+//! Adapt static catalogs and numerical data to the player race loader.
 use super::*;
 use openkart_content::{Collection, Kind};
 
@@ -11,16 +11,20 @@ pub(super) fn list(
         ListKind::Tracks(_) => Kind::Track,
         ListKind::Karts(_) => Kind::Kart,
         ListKind::Characters(_) => Kind::Character,
-        ListKind::Equipment { .. } => return Err("unsupported_feature: content equipment".into()),
+        ListKind::Equipment { .. } => return Err("Missing equipment catalog".into()),
     };
+    let source = Collection::open(root).map_err(|e| e.to_string())?;
+    Ok(entries(&source, kind, region))
+}
+
+pub(super) fn entries(source: &Collection, kind: Kind, region: Region) -> Vec<AssetEntry> {
     let locale = match region {
         Region::Cn => "zh-CN",
         Region::Tw => "zh-TW",
         Region::Kr => "ko-KR",
         _ => "en",
     };
-    let source = Collection::open(root).map_err(|e| e.to_string())?;
-    Ok(source
+    source
         .catalog()
         .list(kind, locale)
         .into_iter()
@@ -29,126 +33,94 @@ pub(super) fn list(
             name: Some(entry.name.into()),
             aliases: vec![],
         })
-        .collect())
+        .collect()
 }
 
-pub(super) fn launch(
-    root: &Path,
-    mut args: RunArgs,
-    preflight: Option<Preflight>,
-) -> Result<Option<session::Receipt>, String> {
-    let (track, kart, character, laps) = (
-        args.track.take(),
-        args.kart.take(),
-        args.character.take(),
-        args.laps.take(),
-    );
-    if laps.is_some_and(|n| !(1..=99).contains(&n)) {
-        return Err("--content requires 1–99 laps".into());
+fn selection(message: String) -> openkart_content::Error {
+    openkart_content::Error {
+        code: "invalid_selection",
+        field: "--input".into(),
+        message,
     }
-    let check = match preflight {
-        Some(Preflight::Summary) => true,
-        Some(_) => return Err("unsupported_feature: content supports plain check only".into()),
-        None => false,
+}
+fn missing(message: &str) -> openkart_content::Error {
+    openkart_content::Error {
+        code: "missing_capability",
+        field: "profile".into(),
+        message: message.into(),
+    }
+}
+
+pub(super) fn load(
+    source: &Collection,
+    request: &config::RunRequest,
+    resolved: &ResolvedConfig,
+    args: &RunArgs,
+    profile: Profile,
+    per_race: RaceEquipmentSelection,
+    mode: RaceMode,
+    records: openkart_runtime::Records,
+) -> Result<(Race, Share), openkart_content::Error> {
+    let speed = request
+        .speed
+        .unwrap_or(openkart_runtime::SpeedGrade::Standard);
+    let era = args.era.unwrap_or(openkart_runtime::Era::Auto);
+    if args.parts.is_some() || args.level.is_some() {
+        return Err(missing("Missing kart tuning catalog for parts or level"));
+    }
+    if args.p872_stock.is_some() || profile.stock_exceed {
+        return Err(missing("Missing stock parameter table for override"));
+    }
+    #[cfg(feature = "capture-fixtures")]
+    if args.fixture_capture.is_some() {
+        return Err(missing("Capture fixture requires animated actor graphs"));
+    }
+    let options = RaceOptions {
+        laps: request.laps.unwrap_or(1),
+        speed,
+        era,
+        mode,
+        ghost: request.ghost.clone(),
     };
-    let desktop = !check && !args.headless;
-    let local_player = std::mem::take(&mut args.local_player);
-    if local_player && !desktop {
-        return Err("--local-player requires a desktop time trial".into());
-    }
-    let connection = if let Some(addr) = args.connect.take() {
-        if !desktop
-            || local_player
-            || laps.is_some()
-            || args.rules.is_some()
-            || track.is_none()
-            || kart.is_none()
-            || character.is_none()
-            || args.screenshot.is_some()
-        {
-            return Err(
-                "Content rooms require explicit selectors, authored laps and one desktop window"
-                    .into(),
-            );
-        }
-        Some((
-            addr,
-            args.invite.take().ok_or("missing invitation")?,
-            args.pin.take().ok_or("missing server fingerprint")?,
-        ))
-    } else {
-        None
-    };
-    let mut options = DesktopOptions::new(1280, 720);
-    let mut screenshot = None;
-    let vsync = !desktop || args.vsync.take() != Some(Vsync::Off);
-    if desktop {
-        validate_capture(&args)?;
-        if args.ticks.is_some() {
-            return Err("--ticks requires --headless".into());
-        }
-        screenshot = args.screenshot.take();
-        options.width = args.width.take().unwrap_or(options.width);
-        options.height = args.height.take().unwrap_or(options.height);
-        options.fullscreen = std::mem::take(&mut args.fullscreen);
-        args.windowed = false;
-    }
-    let mut ticks = 300;
-    if !check {
-        args.headless = false;
-        ticks = args.ticks.take().unwrap_or(300);
-        if ticks == 0 {
-            return Err("--ticks must be positive".into());
-        }
-        if args.speed.take().is_some_and(|s| s != "standard")
-            || args.mode.take().is_some_and(|s| s != "time-attack")
-            || args
-                .era
-                .take()
-                .is_some_and(|e| e != openkart_runtime::Era::Auto)
-            || args.records.take().is_some_and(|r| r != RecordMode::Off)
-            || args.ghost.take().is_some_and(|g| g != "off")
-        {
-            return Err("unsupported_feature: --content requires standard speed, time-attack, auto era, records off and ghost off".into());
-        }
-    }
-    // Any new legacy option stays unavailable until explicitly supported here.
-    if args != RunArgs::default() {
-        return Err("unsupported_feature: incompatible options for --content".into());
-    }
-    if let Some((addr, file, pin)) = &connection {
-        openkart_direct::room::prepare_reconnect(addr, file, pin)?;
-    }
-    let source = Collection::open(root).map_err(|e| e.to_string())?;
-    let mut race = Race::prepare_content(
-        &source,
-        track.as_deref(),
-        kart.as_deref(),
-        character.as_deref(),
-        laps,
+    let race = Race::prepare_static_checked(
+        source,
+        request.track.as_deref(),
+        request.kart.as_deref(),
+        request.character.as_deref(),
+        request.laps,
+        options,
+        records,
     )?;
-    if check {
-        let ([track, kart, character], laps) = race.check_content()?;
-        println!("track={track} kart={kart} character={character} laps={laps} records=off");
-        return Ok(None);
+    if args.connect.is_none() {
+        race.check_content().map_err(selection)?;
     }
-    if let Some((addr, file, pin)) = connection {
-        room::attach_content(&mut race, root, &addr, &file, &pin)?;
+    let (ids, laps) = race.selection();
+    let [track, kart, character] = ids.clone();
+    let equipment = race_loadout(resolved, args, &kart, &profile, per_race).map_err(selection)?;
+    if equipment != RaceEquipmentSelection::default() || args.rider_color.is_some() {
+        return Err(missing(
+            "Missing equipment catalog or paint palette for requested loadout",
+        ));
     }
-    if local_player {
-        race.add_local_driver(openkart_runtime::ControlBindings::numeric_keypad())
-            .map_err(|e| format!("--local-player requires two usable starting slots: {e}"))?;
-    }
-    let summary = if desktop {
-        race.with_content_scene(&source)?
-            .run_desktop_with_vsync(options, screenshot, vsync)?
-    } else {
-        race.run_headless(ticks)?
+    let share = Share {
+        track,
+        laps: laps.try_into().map_err(|_| selection("zero laps".into()))?,
+        region: request.region,
+        speed: speed.as_str().into(),
+        era,
+        mode: mode.as_str().into(),
+        profile: Profile {
+            kart: Some(kart),
+            character: Some(character),
+            ..Default::default()
+        },
     };
-    Ok(Some(session::Receipt {
-        outcome: summary.outcome,
-        written: write_summary(std::io::stdout().lock(), &summary),
-    }))
+    let race = if args.headless {
+        race
+    } else {
+        race.bind_scene(source)?
+    };
+    Ok((race, share))
 }
 
 #[cfg(test)]

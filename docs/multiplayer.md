@@ -126,6 +126,22 @@ from a full network baseline, race phase and event cursor at the same tick,
 then consume newer messages. A reconnecting participant must prove ownership of
 the seat.
 
+In a direct race, the server normally allows 250 consecutive missing inputs.
+An authenticated preparation request can protect a seat for up to 750 steps
+from the first request, with a separate cap of 750 consecutive misses.
+Each step is 16 ms. Loading, validation and transit all use this budget.
+A repeated request cannot extend it. Admission alone does not reset the
+missing count. The server must apply a new input. To check a gap in an
+`.okr` recording, use the step numbers of the last and next `Received`
+entries for that seat and subtract one from their difference.
+
+A returning desktop driver validates the bound grid again while the GPU
+loads the scene. The first live poll after the initial frame lets the client
+connect. It can still send released controls before the driver accelerates.
+For a recovery test, measure from the same last pre-disconnect input to
+the first applied accelerator input, again subtracting one. Check movement
+in the following frames.
+
 ## Delivery and acceptance
 
 Run the [compatibility checks](p00-checks.md) throughout, covering offline,
@@ -242,8 +258,16 @@ generic rejection. A rejected agreement does not rotate the token.
 Native feeds expose the admitted manifest before delivering frames. The
 renderer checks the track, loadout, team assignments and resolved box
 coordinates. Solo input logs bind to a freshly prepared session even when
-empty. Open content supports local play and in-process authority checks.
-Direct QUIC rooms currently load P3563 data only.
+empty. Direct QUIC rooms support both local client data and open content.
+Before connecting, the desktop checks each vehicle, course and rules against
+the worker's local preparation in starting order, including spectator mode.
+
+Item rooms require item tables. For karts with a supported starting skill,
+the CN shop must declare the verified choices in order, the kart table must
+identify one model, and its body must declare `defaultExceedType=1`.
+Missing or inconsistent data fails preparation with the kart ID. A different
+archive index by itself does not disable a verified opening skill. The v1
+content format has no item tables.
 
 ### Implementation through M6
 

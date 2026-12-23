@@ -37,7 +37,9 @@ profile, change defaults, remember choices, save records or request a replay
 unless the player explicitly asks for that effect. Do not automate driving
 or claim a finish from startup.
 
-Use a local Data directory containing aaa.pk. Resolve exact IDs, vehicle rows
+Use --client for a local Data directory containing aaa.pk or --content for a
+static content v1 collection. Keep the same source for discovery and play.
+Static v1 has no equipment or tuning tables. Resolve exact IDs, vehicle rows
 and compatible slots through the pack catalog. Ask about ambiguous choices,
 especially 车模 (model) versus 车膜 (wrap). Level alone spends no skill points.
 Check the active run help before using --one-shot or --kart-item-id. On older

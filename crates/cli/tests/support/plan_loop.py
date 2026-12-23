@@ -59,6 +59,13 @@ def run(executable, client, region, capture):
         assert invoke("share decode", [made.stdout.strip()])["kartId"] == kart
         plan = invoke("api race plan", pack, spec)
         assert client not in json.dumps(plan)
+        changed = invoke("api race plan", pack, dict(spec, laps=1 if plan["resolved"]["laps"] != 1 else 2))
+        catalog = invoke("api catalog pack", pack)
+        assert plan["catalogRevision"] == changed["catalogRevision"] == catalog["catalogRevision"]
+        assert plan["selectionRevision"] != changed["selectionRevision"]
+        missing = invoke("api render preview", pack + ["--kind", "kart", "--id", "missing",
+                         "--size", "96x96", "--output", str(root / "missing.png")], expected=3)
+        assert missing["field"] == "--id" and missing["code"] == "not_found"
         token = invoke("api share encode", [], plan)
         decoded = invoke("api share decode", [], token)
         assert client not in json.dumps(decoded)

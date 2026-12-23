@@ -15,7 +15,8 @@ pub mod storage;
 pub use packed::PackedSource;
 mod source;
 pub use document::{
-    Attachments, Character, Dependency, Frame, Kart, Package, Physics, Route, Section, Track,
+    qualified_id, Attachments, Character, Dependency, Frame, Kart, Package, Physics, Route,
+    Section, Track,
 };
 pub use package::*;
 pub use source::LooseSource;

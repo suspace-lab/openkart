@@ -530,11 +530,25 @@ impl Report {
 impl RacePack {
     pub fn prepare_story_kart(&mut self, m: &mut Mission, kart: &str) -> Result<(), String> {
         if let Some(items) = &mut m.items {
-            let id = self.registered_kart(kart)?.ok_or("unknown story kart")?.0;
-            items.bank.select_kart(
-                self.prepared.as_mut().ok_or("race pack already consumed")?,
-                id,
-            )?;
+            let model = crate::assets::kart_model_id(kart);
+            let registered = self.registered_kart(model)?;
+            let client = self.prepared.as_mut().ok_or("race pack already consumed")?;
+            // As in equipment resolution, prefer the graded registration.
+            // Several ungraded items can share one model. A fixed story row
+            // must survive that aliasing and still prove ownership.
+            let id = match (registered, m.kart) {
+                (Some((id, _)), _) => id,
+                (None, Some(fixed)) => {
+                    crate::host::race_equipment::validate_kart_id(client, model, fixed)?;
+                    fixed
+                }
+                (None, None) => {
+                    crate::host::bootstrap::kart_item_identity(client, model)?
+                        .ok_or_else(|| format!("unknown story kart {kart}"))?
+                        .0
+                }
+            };
+            items.bank.select_kart(client, id)?;
         }
         Ok(())
     }

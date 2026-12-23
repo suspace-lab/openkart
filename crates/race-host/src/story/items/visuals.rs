@@ -171,15 +171,14 @@ impl RaceItems {
                         .insert(name.clone(), motion::Reactions::load(c, r, *profile, t));
                 }
                 #[cfg(feature = "desktop")]
-                if self.purpose == Purpose::Display
-                    && self.media.teams
-                    && c.is_p3563()
-                    && name == "waterBomb"
-                {
+                if self.purpose == Purpose::Display && self.media.teams && name == "waterBomb" {
+                    // Only declared team textures bound by the scene can be repainted.
                     self.media.water_textures.extend(
                         rows(t, "repaint")
                             .filter(|row| attr(row, "color").is_none())
-                            .filter_map(|row| attr(row, "texture").map(str::to_owned)),
+                            .filter_map(|row| attr(row, "texture"))
+                            .filter(|name| !name.is_empty())
+                            .map(str::to_owned),
                     );
                 }
                 let mut seen = BTreeMap::new();

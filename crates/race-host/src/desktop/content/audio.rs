@@ -84,6 +84,7 @@ impl Output {
             return Ok(None);
         }
         let Some(mut device) = open() else {
+            eprintln!("audio output unavailable: could not open device for supplied PCM");
             return Ok(None);
         };
         device.log_on_drop(false);

@@ -15,39 +15,57 @@ fn can_prompt(args: &RunArgs, ci: bool, terminal: bool) -> bool {
     terminal && !args.one_shot && !ci && !args.headless && args.screenshot.is_none()
 }
 
+pub(super) enum Prepared {
+    Data(Option<(RacePack, Catalog)>),
+    Collection(openkart_content::Collection),
+}
+
+fn parameter_session(
+    config: &Path,
+    root: &Path,
+    region: Region,
+    args: &RunArgs,
+) -> Session<io::StdinLock<'static>> {
+    let interactive = can_prompt(
+        args,
+        std::env::var_os("CI").is_some(),
+        io::stdin().is_terminal() && io::stdout().is_terminal() && io::stderr().is_terminal(),
+    );
+    start(config, root, region, interactive)
+}
+
 pub(super) fn prepare(
     config: &Path,
     client: &Path,
     request: &mut RunRequest,
     args: &mut RunArgs,
     default_row: Option<u16>,
-) -> Result<Option<(RacePack, Catalog)>, String> {
-    if args.track.is_none()
-        && args.kart.is_none()
-        && args.character.is_none()
-        && !args.appearance.needs_search()
-    {
-        return Ok(None);
-    }
-    let selectors = match (
-        args.track.as_deref(),
-        args.kart.as_deref(),
-        args.character.as_deref(),
-    ) {
-        (Some(track), Some(kart), Some(character)) if !args.appearance.needs_search() => {
-            Some([track, kart, character])
+) -> Result<Prepared, String> {
+    let mut prepared = if let Some(root) = &args.content {
+        Prepared::Collection(openkart_content::Collection::open(root).map_err(|e| e.to_string())?)
+    } else {
+        if args.track.is_none()
+            && args.kart.is_none()
+            && args.character.is_none()
+            && !args.appearance.needs_search()
+        {
+            return Ok(Prepared::Data(None));
         }
-        _ => None,
-    };
-    let (mut pack, catalog) =
-        RacePack::discover_for_race(client, request.region, selectors, &mut |_| {})
+        let selectors = match (
+            args.track.as_deref(),
+            args.kart.as_deref(),
+            args.character.as_deref(),
+        ) {
+            (Some(track), Some(kart), Some(character)) if !args.appearance.needs_search() => {
+                Some([track, kart, character])
+            }
+            _ => None,
+        };
+        let pair = RacePack::discover_for_race(client, request.region, selectors, &mut |_| {})
             .map_err(|err| format!("cannot read local pack {}: {err}", client.display()))?;
-    let interactive = can_prompt(
-        args,
-        std::env::var_os("CI").is_some(),
-        io::stdin().is_terminal() && io::stdout().is_terminal() && io::stderr().is_terminal(),
-    );
-    let mut session = start(config, client, request.region, interactive);
+        Prepared::Data(Some(pair))
+    };
+    let mut session = parameter_session(config, client, request.region, args);
     session.isolated = args.one_shot;
     for (kind, flag, raw, target) in [
         (AssetKind::Track, "track", &args.track, &mut request.track),
@@ -60,6 +78,37 @@ pub(super) fn prepare(
         ),
     ] {
         let Some(raw) = raw else { continue };
+        let catalog = match &prepared {
+            Prepared::Collection(source) => {
+                use openkart_content::Kind;
+                let kind = match kind {
+                    AssetKind::Track => Kind::Track,
+                    AssetKind::Kart => Kind::Kart,
+                    AssetKind::Character => Kind::Character,
+                };
+                let entries = super::content::entries(source, kind, request.region);
+                let mut exact = entries.iter().filter(|e| {
+                    e.id.eq_ignore_ascii_case(raw)
+                        || e.id.split_once('/').is_some_and(|(_, short)| short == raw)
+                });
+                // Literal short IDs stay non-interactive when unique. Resolve
+                // ambiguous short IDs against only those candidates.
+                if let Some(first) = exact.next() {
+                    let mut hits = vec![first.clone()];
+                    hits.extend(exact.cloned());
+                    *target = if hits.len() == 1 {
+                        Some(first.id.clone())
+                    } else {
+                        session.resolve(flag, raw, &hits, None)?
+                    };
+                } else if let Some(id) = session.resolve(flag, raw, &entries, None)? {
+                    *target = Some(id);
+                }
+                continue;
+            }
+            Prepared::Data(Some((_, catalog))) => catalog,
+            Prepared::Data(None) => unreachable!(),
+        };
         let (query, suffix) = if kind == AssetKind::Track {
             raw.trim()
                 .split_once(':')
@@ -83,39 +132,41 @@ pub(super) fn prepare(
             catalog.resolve(kind, raw)?;
         }
     }
-    // Only narrow multi-category searches when the vehicle is known here.
-    // Legacy equipment can still override the profile during race loading.
-    let grade = if args.appearance.needs_search()
-        && (args.kart.is_some() || args.race_equipment.is_none())
-    {
-        let row = args
-            .kart_item_id
-            .or(default_row)
-            .filter(|_| args.kart.is_none());
-        let kart = request
-            .kart
-            .as_deref()
-            .and_then(|q| catalog.resolve(AssetKind::Kart, q).ok());
-        let items = pack.equipment_catalog()?;
-        let mut grades = items
-            .items(EquipmentSlot::Kart)?
-            .into_iter()
-            .filter(|r| match row {
-                Some(id) => r.id == id,
-                None => kart
-                    .as_ref()
-                    .is_some_and(|k| r.internal.as_ref() == Some(k)),
-            })
-            .filter_map(|r| r.row.attr("engineGrade")?.parse::<u16>().ok());
-        grades.next().filter(|g| grades.all(|other| other == *g))
-    } else {
-        None
-    };
-    session.resolve_appearance(&mut pack, &mut args.appearance, grade)?;
+    if let Prepared::Data(Some((pack, catalog))) = &mut prepared {
+        // Only narrow multi-category searches when the vehicle is known here.
+        // Legacy equipment can still override the profile during race loading.
+        let grade = if args.appearance.needs_search()
+            && (args.kart.is_some() || args.race_equipment.is_none())
+        {
+            let row = args
+                .kart_item_id
+                .or(default_row)
+                .filter(|_| args.kart.is_none());
+            let kart = request
+                .kart
+                .as_deref()
+                .and_then(|q| catalog.resolve(AssetKind::Kart, q).ok());
+            let items = pack.equipment_catalog()?;
+            let mut grades = items
+                .items(EquipmentSlot::Kart)?
+                .into_iter()
+                .filter(|r| match row {
+                    Some(id) => r.id == id,
+                    None => kart
+                        .as_ref()
+                        .is_some_and(|k| r.internal.as_ref() == Some(k)),
+                })
+                .filter_map(|r| r.row.attr("engineGrade")?.parse::<u16>().ok());
+            grades.next().filter(|g| grades.all(|other| other == *g))
+        } else {
+            None
+        };
+        session.resolve_appearance(pack, &mut args.appearance, grade)?;
+    }
     if args.screenshot.is_none() {
         session.finish_and_print(args.bypass_param_confirm, std::env::args_os(), io::stderr())?;
     }
-    Ok(Some((pack, catalog)))
+    Ok(prepared)
 }
 
 fn start(

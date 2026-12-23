@@ -50,50 +50,27 @@ openkart run --content DIR [SELECTION] [--local-player | --headless --ticks N]
 SELECTION = [--track ID] [--kart ID] [--character ID] [--laps N]
 ```
 
-Route `run` and its existing top-level shorthand through the same
-`RunArgs` parser. Add `content: Option<PathBuf>` to `RunArgs` and
-`ListArgs`. Update all struct literals, preflight filters, flattened
-arguments and help. Keep default construction working. Callers explicitly
-constructing every field must add `content: None`. Dispatch in
-[run_list and launch_race](../../crates/cli/src/lib.rs) before existing
-YAML, room overrides and legacy selection code. With no `--content` use
-the current path unchanged. Never infer a new source from `--client`.
+Choose exactly one local resource directory with `--content`, `--client` or
+the corresponding YAML key. An explicit binding overrides the configured
+directory. Player commands share profile resolution, video, audio, controls,
+record policy, telemetry, share tokens and the [race launcher](../../crates/cli/src/lib.rs).
 
-- The explicit `--content` and `--client` flags conflict, even if the
-  paths coincide. Ignore implicit YAML and profiles in content mode.
-  Reject an explicit `--config`, profile, equipment or legacy stock file.
-  Use built-in controls, audio and video defaults. No persistent
-  configuration changes. Display locale mapping is `cn → zh-CN`,
-  `tw → zh-TW`, `kr → ko-KR` and `auto/en/zz → en`.
-- Reuse the current list text renderer, search filter and JSON array
-  of `{id,name}`. Emit qualified IDs. Selection accepts exact keys from
-  [the resolver](package.md#resolve-a-collection), never keywords or
-  remembered aliases. If a selector is absent choose the first qualified
-  ID of that kind in byte order. An empty kind is `missing_asset`.
-- `check` runs gameplay preparation and checks slot 0, without starting a
-  clock, opening a window or reading records. Print one text line
-  `track=ID kart=ID character=ID laps=N records=off` with resolved IDs.
-  Refuse execution options. `check` does not replace full validation.
-- `run` accepts `--speed standard`, `--mode time-attack`, `--era auto`,
-  `--records off` and `--ghost off` as the only supported values and
-  defaults. No PB reads, writes, ghost playback or KSV recording.
-  Use track laps unless overridden. Headless runs use the existing fixed
-  throttle and 300-tick default. `--ticks` must be positive and requires
-  `--headless`. Use the existing [summary](../cli-reference.md#headless-json-output-schema)
-  with qualified IDs, no PB and `new_record=false`. Reaching the tick cap
-  is a successful run, independent of lap completion.
-- Desktop `run` accepts the existing window size, fullscreen,
-  windowed and vsync options and `--local-player` for a second keyboard
-  driver. See [direct rooms](#direct-rooms-and-recording) for online play. Reject unlisted content flags,
-  including `--story`, `--record`, `--records-dir` and `--rules`.
-  Refuse content on `session`, `share`, `replay`, `list equipment`,
-  `tune` and existing `api` commands even when a struct is shared.
-  Hide unsupported flags on those leaves. No change to share tokens.
-- Before its enablement, return `unsupported_feature` for a recognized
-  yet unavailable execution path. Reject use of unsupported option
-  combinations before opening the source. Player commands retain exit 2
-  for argument parsing and exit 1 for load or runtime failure. Prefix
-  runtime diagnostics with `openkart: `. Success exits 0.
+- List and select by qualified ID or a unique short name. Unset selectors
+  use the first qualified ID in byte order. Laps default to the track.
+- `check` prints the race, record eligibility and share command as JSON.
+  It admits the numerical grid without requiring a GPU. Use `content validate`
+  to inspect the whole tree.
+- Standard speed uses modern parameters. Time attack and infinite boost
+  use the shared lifecycle. A solo desktop race can export a KSV and save
+  or load a best ghost. Multiplayer results never replace solo bests.
+- `session`, `share make` and `run --share` use the same selection.
+  `api race plan` requires exact qualified IDs. Bind the same local data
+  at `simulate`, `capture` and `run --plan`. Plans omit local paths.
+- Equipment, tuning, paint palettes, story scripts, animated actors and
+  item tables require data absent from v1. Requests for them fail during
+  preparation. Both [replay viewers](../viewers.md) accept content scenes.
+  Overview needs a unique track match. Chase also requires the recorded
+  driver and matching competition metadata.
 
 ## Worked CLI sequence
 
@@ -107,17 +84,13 @@ openkart content validate target/content-example
 openkart list tracks --content target/content-example --json
 openkart check --content target/content-example --track ring
 openkart run --content target/content-example --headless --ticks 300
-openkart content pack target/content-example --output target/content-release
-openkart content verify target/content-release
+openkart-content-tools pack target/content-example --output target/content-release
+openkart-content-tools verify target/content-release
 openkart run --content target/content-release --track example.ring/ring --kart box --character pilot
 ```
 
-Expected list and check output, one line per command in that order.
-
-```text
-[{"id":"example.ring/ring","name":"Ring"}]
-track=example.ring/ring kart=example.ring/box character=example.ring/pilot laps=1 records=off
-```
+The list contains `[{"id":"example.ring/ring","name":"Ring"}]`.
+Check that `race.track` equals `example.ring/ring` and `race.laps` equals 1.
 
 ## Rust and training
 
@@ -149,28 +122,30 @@ Typed errors convert to strings only at the public boundary.
 
 ## Direct rooms and recording
 
-Use one content room per invocation. Build the matching binaries with
+Each room has its own invitation directory. Build the matching binaries with
 `cargo build --locked -p openkart-cli -p openkart-direct -p openkart-content-tools --bins`.
 The [direct guide](../../crates/direct/README.md) covers private invitations,
 fingerprint verification, reconnects and settlement recovery.
 
 ```text
-direct-server --content DIR --kart ID --character ID IP:PORT COUNT TRACK NEW_INVITE_DIR
-direct-client [--drive|--display] --content DIR --kart ID --character ID IP:PORT TRACK INVITE_JSON SHA256
+direct-server [--rules FILE] --content DIR --kart ID --character ID IP:PORT COUNT TRACK NEW_INVITE_DIR
+direct-client [--rules FILE] [--drive|--display] --content DIR --kart ID --character ID IP:PORT TRACK INVITE_JSON SHA256
 direct-server --verify FILE --content DIR --kart ID --character ID
-openkart run --content DIR --track ID --kart ID --character ID --connect IP:PORT --invite FILE --pin HEX
+openkart run --content DIR --track ID [--kart ID --character ID] [--rules FILE] --connect IP:PORT --invite FILE --pin HEX
 ```
 
-Use authored laps and require explicit selectors. The server and all
-clients resolve local packages independently. Require a room count of
-2–8, at least that many slots, one shared kart and no contact, teams or
-items. Forbid lap overrides, headless execution and a second local driver
-on connected runs. Standalone `--local-player` uses slots 0 and 1, one
+The direct tools require explicit selectors. The native window also accepts
+catalog defaults when they match the host. Each machine resolves local
+packages independently and uses the authored lap count. Require a room count of
+2–8 with enough non-overlapping grid slots for the selected vehicles.
+Use identical rules files to specify `rider` or `riders`, `contact` and
+`teams`. Explicit per-seat selections override the default pair. Item play
+requires pickup, effect and vehicle item data. Forbid lap overrides, headless execution and a second local driver
+on connected runs. Standalone `--local-player` uses two free slots, one
 desktop window with two chase views and the existing local kart contact
 policy. Both views project the same committed race step. Each has its
 own driving instruments and finish time. Show ranks once both finish.
-Local play takes no invitation. Content mode keeps solo records and
-ghosts disabled in both cases. Keep the existing invitation,
+Local play takes no invitation. Neither multiplayer mode writes solo records. Keep the existing invitation,
 authentication, receipt and WAL behavior.
 No client-supplied file, asset path or model bytes cross the network.
 
@@ -180,9 +155,8 @@ music can pass. A missing dependency, invalid pin or different gameplay
 digest prevents admission and leaves the invitation usable.
 
 [Room preparation](../../crates/direct/src/room.rs) and
-[record verification](../../crates/direct/src/room/record.rs) use
-`PreparedRace::load_content` and the [same agreement](runtime.md#race-identity).
-[NativeClient::with_content](../../crates/direct/src/room/native.rs)
+[record verification](../../crates/direct/src/room/record.rs) use the same per-seat driver loader and the [same agreement](runtime.md#race-identity).
+[NativeClient::bind_display](../../crates/direct/src/room/native.rs)
 checks the desktop selection against the worker before authentication.
 The existing `race.okr` version 2 envelope carries the qualified track.
 Supply the kart and rider locally. Verification checks agreement before
