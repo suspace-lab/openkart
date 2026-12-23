@@ -948,12 +948,7 @@ fn siren_uses_grid_contacts_in_mixed_rooms() -> Result<(), String> {
         )
     };
     let mut owner = load("gorillaV1", 87)?;
-    for (team, kart) in [
-        (None, "waveX"),
-        (Some(2), "waveX"),
-        (Some(1), "waveX"),
-        (Some(2), "spinteacupV1"),
-    ] {
+    let mut room = |team: Option<u8>, kart: &str, contact: bool| -> Result<Authority, String> {
         let mut r = roster(3);
         if let Some(id) = team {
             r = r.with_teams(vec![1, id, 2])?;
@@ -969,7 +964,9 @@ fn siren_uses_grid_contacts_in_mixed_rooms() -> Result<(), String> {
             },
             [load(kart, 178), load("chariotX", 87)].into_iter(),
         )?;
-        a.enable_car_contact()?;
+        if contact {
+            a.enable_car_contact()?;
+        }
         a.enable_items(42, vec![[1e5; 3]])?;
         let manifest = a.manifest().clone();
         a.begin_loading(0)?;
@@ -980,6 +977,16 @@ fn siren_uses_grid_contacts_in_mixed_rooms() -> Result<(), String> {
         for t in 0..210 {
             a.advance(RACE, t + 3, &[input(t, 1), input(t, 2), input(t, 3)])?;
         }
+        Ok(a)
+    };
+    for (team, kart) in [
+        (None, "waveX"),
+        (Some(2), "waveX"),
+        (Some(1), "waveX"),
+        (Some(2), "spinteacupV1"),
+    ] {
+        let mut a = room(team, kart, true)?;
+        let input = |t, id| super::m2_authority::neutral(RACE, t, id);
         let origin = a.frames()[0].position;
         let axis = a.frames()[0].right;
         let place = |a: &mut Authority, gap, speed| {
@@ -1083,6 +1090,54 @@ fn siren_uses_grid_contacts_in_mixed_rooms() -> Result<(), String> {
                 }
             }
         }
+    }
+
+    // At the same longitudinal gap the boat touches and the smaller kart
+    // misses. A proximity-only room keeps its legacy radius for both.
+    for (kart, gap, contact, hit) in [
+        ("patrolBoat", 2.60, true, true),
+        ("waveX", 2.60, true, false),
+        ("patrolBoat", 2.60, false, false),
+        ("waveX", 2.51, false, true),
+        ("waveX", 2.51, true, false),
+    ] {
+        let mut a = room(None, kart, contact)?;
+        let f = a.frames()[0];
+        a.world.grid.contact_fixture(0, f.position, f.forward)?;
+        a.world.grid.contact_fixture(
+            1,
+            std::array::from_fn(|k| f.position[k] + f.forward[k] * gap),
+            [0.; 3],
+        )?;
+        a.world.items.as_mut().unwrap().cars[0].slot = Some(Item::Siren);
+        a.advance(
+            RACE,
+            213,
+            &[
+                tap(210, 1),
+                super::m2_authority::neutral(RACE, 210, 2),
+                super::m2_authority::neutral(RACE, 210, 3),
+            ],
+        )?;
+        let cars = a.frames();
+        let distance = (0..3)
+            .map(|k| (cars[0].position[k] - cars[1].position[k]).powi(2))
+            .sum::<f64>()
+            .sqrt();
+        assert_eq!(distance > 2.5, gap == 2.60);
+        assert_eq!(
+            a.contact_events().iter().any(|e| e.slots == [0, 1]),
+            contact && hit
+        );
+        assert_eq!(
+            a.items()
+                .unwrap()
+                .events
+                .iter()
+                .any(|e| e.item == Item::Siren && e.target == 1 && e.outcome == Outcome::Hit),
+            hit,
+            "{kart} {contact} {distance}"
+        );
     }
     Ok(())
 }
