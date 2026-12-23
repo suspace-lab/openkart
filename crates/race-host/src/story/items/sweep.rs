@@ -2624,3 +2624,63 @@ fn overlapping_ufos_switch_each_cast_to_headband_once() -> Result<(), String> {
     assert_eq!(state, replay);
     Ok(())
 }
+
+#[test]
+fn overlapping_shields_keep_cast_order_owner_and_expiry() -> Result<(), String> {
+    use Item::*;
+    let mut rules = test_rules(WaterFly);
+    for (item, use_ms) in [(Shield, 2000), (SuperShield, 3000)] {
+        rules.defs.insert(
+            item.name().into(),
+            Definition {
+                use_ms,
+                ..Default::default()
+            },
+        );
+    }
+    // A nearer teammate is not the target. Its own shield must stay registered.
+    let mut cars = [racer(0, 0.), racer(1, 10.), racer(2, 20.)];
+    for car in &mut cars {
+        car.team = Some(if car.slot == 2 { 2 } else { 1 });
+    }
+    rules.gear[2].pet_water_fly = Some(100);
+    for (first, second) in [(SuperShield, Shield), (Shield, SuperShield)] {
+        let mut game = ItemState::new(3, 0, 17);
+        for (step, owner, item) in [
+            (0, 2, first),
+            (1, 1, SuperShield),
+            (2, 2, second),
+            (3, 0, WaterFly),
+        ] {
+            game.cars[owner].slot = Some(item);
+            cars[owner].pressed = true;
+            game.tick(&rules, &cars, step * 16, step.into(), 0, fixed_destination)?;
+            cars[owner].pressed = false;
+        }
+        let second_until = 2 + game::steps(rules.defs[second.name()].use_ms);
+        assert_eq!(
+            game.cars[2].shield_expiry(),
+            second_until.max(game::steps(rules.defs[first.name()].use_ms))
+        );
+        game.tick(&rules, &cars, 97 * 16, 97, 0, fixed_destination)?;
+        assert_eq!(
+            (game.events[0].target, game.events[0].outcome),
+            (2, Outcome::Blocked)
+        );
+        assert_eq!(game.cars[2].shield_expiry(), second_until);
+        assert_eq!(game.cars[1].shield_expiry(), 189);
+        let view = game.presentation();
+        assert!(view.active.iter().any(|c| c.owner == 2 && c.item == second));
+        assert!(!view.active.iter().any(|c| c.owner == 2 && c.item == first));
+        game.tick(
+            &rules,
+            &cars,
+            second_until as u32 * 16,
+            second_until,
+            0,
+            fixed_destination,
+        )?;
+        assert_eq!(game.cars[2].shield_expiry(), 0);
+    }
+    Ok(())
+}

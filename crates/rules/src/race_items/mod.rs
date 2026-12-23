@@ -521,14 +521,6 @@ impl Inventory {
             .max(self.siren_shield_until.unwrap_or_default())
     }
 
-    fn consume_shield(&mut self) {
-        if self.shield_until != 0 {
-            self.shield_until = 0;
-        } else {
-            self.siren_shield_until = None;
-        }
-    }
-
     fn count(&self) -> usize {
         usize::from(self.slot.is_some()) + self.reserve.iter().flatten().count()
     }
@@ -566,8 +558,18 @@ impl Inventory {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize)]
+struct ShieldCharge {
+    owner: usize,
+    cast: u64,
+    until: u64,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct ItemState {
+    // Keep registration order across the cast queue drain and checkpoint restore.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    shields: Vec<ShieldCharge>,
     pub cars: Vec<Inventory>,
     pub ready: Vec<u64>,
     pub rng: u32,
@@ -754,6 +756,25 @@ fn target(item: Item, i: usize, field: &[Racer], state: &mut ItemState) -> Optio
 }
 
 impl ItemState {
+    fn consume_shield(&mut self, owner: usize) {
+        if self.cars[owner].shield_until == 0 {
+            self.cars[owner].siren_shield_until = None;
+            return;
+        }
+        if let Some(index) = self.shields.iter().position(|s| s.owner == owner) {
+            self.shields.remove(index);
+        }
+        // The room snapshot exposes the last expiry, even when a shorter
+        // shield was added after a longer one.
+        self.cars[owner].shield_until = self
+            .shields
+            .iter()
+            .filter(|s| s.owner == owner)
+            .map(|s| s.until)
+            .max()
+            .unwrap_or_default();
+    }
+
     pub fn new(n: usize, boxes: usize, seed: u32) -> Self {
         Self {
             cars: vec![Inventory::default(); n],
@@ -894,6 +915,7 @@ impl ItemState {
             cue.recent(now) && (cue.phase != "cloudScreen" || field[cue.target].active)
         });
         let mut actions = Vec::new();
+        self.shields.retain(|s| s.until > step);
         let mut picked = [false; 8];
         for (i, c) in self.cars.iter_mut().enumerate() {
             self.capacity[i] = field[i].parameters.capacity.clamp(1, 3) as u8;
@@ -1075,7 +1097,12 @@ impl ItemState {
                     if item == Item::SirenShield {
                         self.cars[i].siren_shield_until = Some(until);
                     } else if matches!(item, Item::Shield | Item::SuperShield | Item::SuperMagnet) {
-                        self.cars[i].shield_until = until;
+                        self.shields.push(ShieldCharge {
+                            owner: i,
+                            cast: id,
+                            until,
+                        });
+                        self.cars[i].shield_until = self.cars[i].shield_until.max(until);
                     } else {
                         self.cars[k].immune_until = self.cars[k].immune_until.max(until);
                     }
@@ -1146,7 +1173,7 @@ impl ItemState {
             // Impact indices refer to this frame's append order. Expire the
             // graphic in place even if the shield followed its attacker.
             if matches!(c.name.as_str(), "shield" | "superShield")
-                && self.cars[c.owner].shield_until == 0
+                && !self.shields.iter().any(|s| s.cast == c.id)
             {
                 c.impact = now;
                 c.end = now;
@@ -1534,7 +1561,7 @@ impl ItemState {
             }
         } else if item.placed_mine() {
             if shield && !immune {
-                self.cars[c.target].consume_shield();
+                self.consume_shield(c.target);
             }
             if let Some(phase) =
                 bonus.and_then(|b| b.eat_mine(item, bank.gear[c.target], &mut self.rng))
@@ -1582,7 +1609,7 @@ impl ItemState {
                 self.reward(c.target, target, bonus.and_then(|b| b.fired.get(&c.name)));
             }
             if shield && !immune && !resist && !item.siren() && !item.placed_mine() {
-                self.cars[c.target].consume_shield();
+                self.consume_shield(c.target);
             }
             let d = &bank.defs[&c.name];
             let phase = if item == Item::LockdownRocket && c.phase == "set" {
