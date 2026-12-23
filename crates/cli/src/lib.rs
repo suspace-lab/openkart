@@ -9,11 +9,13 @@ mod profile;
 mod profile_use;
 mod room;
 mod search;
+mod selection;
 mod session;
 mod skills;
 mod tune;
 
 use profile::{Profile, Share};
+use selection::{race_loadout, KartChoice};
 
 use clap::{builder::TypedValueParser, Args, Parser, Subcommand};
 use config::{
@@ -1293,13 +1295,9 @@ fn write_summary(
     result().map_err(|e| format!("Operation completed but stdout summary delivery failed: {e}"))
 }
 
+// Parameter search and garage edits need the inherited row before a race exists.
 fn default_kart_row(config: &ResolvedConfig, profile: Option<&Profile>) -> Option<u16> {
-    match profile {
-        Some(p) if p.kart.is_some() || p.equipment.kart_item_id.is_some() => {
-            p.equipment.kart_item_id
-        }
-        _ => config.loadout.as_ref()?.default.kart_item_id,
-    }
+    KartChoice::inherited(config, profile).row()
 }
 
 fn load_race(
@@ -1312,33 +1310,7 @@ fn load_race(
     records: openkart_runtime::Records,
     progress: &mut dyn FnMut(&str),
 ) -> Result<(Race, Share), String> {
-    let mut per_race = args
-        .race_equipment
-        .as_ref()
-        .map(|path| machine::race::read_equipment(path, args.one_shot))
-        .transpose()?
-        .unwrap_or_default();
-    if let Some(row) = args.kart_item_id {
-        if per_race.kart_item_id.replace(row).is_some() {
-            return Err("--kart-item-id duplicates --race-equipment kartItemId".into());
-        }
-    }
-    if let Some(id) = args.flying_pet {
-        if per_race
-            .flying_pet_id
-            .replace(EquipmentItem::Id(id))
-            .is_some()
-        {
-            return Err("--flying-pet duplicates --race-equipment flyingPetId".into());
-        }
-    }
-    if args.parts.is_some() && per_race.xun_parts.is_some()
-        || args.level.is_some() && per_race.xun_progression.is_some()
-    {
-        return Err(
-            "--parts or --level duplicates the corresponding --race-equipment field".into(),
-        );
-    }
+    let mut per_race = selection::per_race(args)?;
     let prepared = match prepared {
         params::Prepared::Data(pack) => pack,
         params::Prepared::Collection(source) => {
@@ -1393,27 +1365,14 @@ fn load_race(
         if !args.headless {
             eprintln!("{} — {}", m.report.title, m.report.goal);
         }
-        if let Some(id) = m.kart {
-            if args.kart.is_some() {
-                return Err("this story mission has a fixed kart".into());
-            }
-            per_race.kart_item_id = Some(id);
-        }
-        if let Some(id) = m.character {
-            if args.character.is_some() {
-                return Err("this story mission has a fixed character".into());
-            }
-            per_race.character_id = Some(EquipmentItem::Id(id));
-        }
+        selection::apply_mission(args, &mut per_race, m.kart, m.character)?;
     }
     let strict = profile.is_some();
     let empty = Profile::default();
     let player = profile.as_ref().unwrap_or(&empty);
-    let row = per_race
-        .kart_item_id
-        .or_else(|| default_kart_row(resolved, profile.as_ref()));
-    let kart = match (args.kart.as_ref(), row) {
-        (None, Some(id)) => catalog.resolve_item(AssetKind::Kart, &EquipmentItem::Id(id))?,
+    let choice = KartChoice::resolve(resolved, profile.as_ref(), args, &per_race);
+    let kart = match choice.row() {
+        Some(id) => catalog.resolve_item(AssetKind::Kart, &EquipmentItem::Id(id))?,
         _ => select_required(
             &catalog,
             AssetKind::Kart,
@@ -1422,22 +1381,19 @@ fn load_race(
             strict,
         )?,
     };
-    if args.kart.is_none()
-        && per_race.kart_item_id.is_none()
-        && player.equipment.kart_item_id.is_some()
-    {
+    if matches!(choice, KartChoice::Profile(_)) {
         if let Some(model) = &player.kart {
             if catalog.resolve(AssetKind::Kart, model)? != kart {
                 return Err("profile kart and equipment.kartItemId disagree".into());
             }
         }
     }
-    let legacy_character = per_race.character_id.is_some();
-    let legacy_row = per_race.kart_item_id.is_some();
+    let single_race_character = per_race.character_id.is_some();
+    let single_race_kart = per_race.kart_item_id.is_some();
     let mut equipment = race_loadout(resolved, args, &kart, player, per_race)?;
     if strict
         && args.kart.is_some()
-        && !legacy_row
+        && !single_race_kart
         && equipment.kart_item_id.is_some_and(|id| {
             catalog
                 .resolve_item(AssetKind::Kart, &EquipmentItem::Id(id))
@@ -1459,21 +1415,17 @@ fn load_race(
     if strict && equipment.uses_explicit_build() && equipment.kart_item_id.is_none() {
         equipment.kart_item_id = Some(kart_row(&mut pack, &kart)?);
     }
-    let character = match (args.character.as_ref(), equipment.character_id.as_ref()) {
-        (None, Some(item)) if legacy_character || player.character.is_none() => {
-            catalog.resolve_item(AssetKind::Character, item)?
-        }
-        _ => {
-            equipment.character_id = None;
-            select_required(
+    let character =
+        match selection::character_item(args, player, single_race_character, &mut equipment) {
+            Some(item) => catalog.resolve_item(AssetKind::Character, item)?,
+            None => select_required(
                 &catalog,
                 AssetKind::Character,
                 request.character.as_deref(),
                 client,
                 strict,
-            )?
-        }
-    };
+            )?,
+        };
     if let Some(m) = &mut mission {
         m.test_drive = args.story_drive;
         m.test_idle = args.story_idle;
@@ -1582,31 +1534,6 @@ fn kart_row(pack: &mut RacePack, kart: &str) -> Result<u16, String> {
             "set equipment.kartItemId for {kart}, matching rows: {rows:?}"
         )),
     }
-}
-
-fn race_loadout(
-    resolved: &ResolvedConfig,
-    args: &RunArgs,
-    kart: &str,
-    profile: &Profile,
-    per_race: RaceEquipmentSelection,
-) -> Result<RaceEquipmentSelection, String> {
-    let persistent = resolved
-        .loadout
-        .as_ref()
-        .map(|loadout| loadout.for_kart(kart))
-        .transpose()?
-        .unwrap_or_default();
-    let mut base = persistent.overlay(profile.equipment.clone());
-    if profile.stock_exceed {
-        base.exceed = None;
-    }
-    if profile.kart.is_some() && profile.equipment.kart_item_id.is_none() {
-        base.kart_item_id = None;
-    }
-    Ok(base
-        .overlay(per_race)
-        .overlay(args.appearance.selection(None)))
 }
 
 fn select_asset(
