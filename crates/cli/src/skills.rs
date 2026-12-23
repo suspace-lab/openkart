@@ -2,7 +2,7 @@
 use clap::{Subcommand, ValueEnum};
 use std::{
     env, fs,
-    io::{self, Write},
+    io::{self, IsTerminal, Write},
     path::{Path, PathBuf},
 };
 
@@ -19,22 +19,23 @@ pub enum Action {
     },
     /// Create openkart/SKILL.md without replacing existing files.
     ///
-    /// With no arguments, install once in ~/.agents/skills (Codex, Pi and
-    /// DeepSeek Harness). No prompts or agent detection.
+    /// In a terminal, select one or more agents by number. With redirected
+    /// streams or CI set, default to Codex (.agents/skills) only. Pass
+    /// --harness or a directory to skip the menu and choose one destination.
     Install {
         /// Use this skills directory directly, e.g. .claude/skills.
         #[arg(conflicts_with_all = ["harness", "project"])]
         skills_dir: Option<PathBuf>,
         /// Select one agent's skills directory.
-        #[arg(long, value_enum, default_value = "codex")]
-        harness: Harness,
+        #[arg(long, value_enum)]
+        harness: Option<Harness>,
         /// Use the current directory as project root instead of the user home.
         #[arg(long)]
         project: bool,
     },
 }
 
-#[derive(Clone, Copy, Debug, ValueEnum)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub enum Harness {
     /// Codex (shared .agents/skills).
     Codex,
@@ -46,7 +47,7 @@ pub enum Harness {
     /// DeepSeek Harness (.dsh/skills). Run --project at the repository root.
     #[value(alias = "dsh", alias = "deepseek-harness")]
     Deepseek,
-    /// WorkBuddy (~/.workbuddy/skills or .codebuddy/skills in a project).
+    /// WorkBuddy (~/.workbuddy/skills or .codebuddy/skills). Check activation in the app.
     Workbuddy,
 }
 
@@ -60,10 +61,26 @@ impl Harness {
             Self::Workbuddy => (".workbuddy", ".codebuddy", None),
         };
         let (mut root, subdir) = if project {
-            (
-                env::current_dir().map_err(|e| format!("cannot locate project: {e}"))?,
-                local,
-            )
+            let cwd = env::current_dir().map_err(|e| format!("cannot locate project: {e}"))?;
+            if self == Self::Deepseek {
+                // DSH only reads the nearest Git root. Never silently write above cwd.
+                for parent in cwd.ancestors() {
+                    if parent
+                        .join(".git")
+                        .try_exists()
+                        .map_err(|e| format!("{}: {e}", parent.display()))?
+                    {
+                        if parent != cwd {
+                            return Err(format!(
+                                "run --project for DeepSeek Harness from {}",
+                                parent.display()
+                            ));
+                        }
+                        break;
+                    }
+                }
+            }
+            (cwd, local)
         } else if let Some((key, value)) = override_var
             .and_then(|key| env::var_os(key).map(|value| (key, value)))
             .filter(|(_, value)| !value.as_encoded_bytes().trim_ascii().is_empty())
@@ -76,11 +93,11 @@ impl Harness {
             }
             (path, "")
         } else {
-            let home = crate::config::home_dir()
+            // On Windows a shell's HOME can differ from the profile used by agents.
+            let key = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+            let home = env::var_os(key).map(PathBuf::from)
                 .filter(|p| p.is_absolute())
-                .ok_or(
-                    "cannot locate an absolute user home. Use --project or pass a skills directory",
-                )?;
+                .ok_or_else(|| format!("set {key} to an absolute user home, use --project or pass a skills directory"))?;
             (home, user)
         };
 
@@ -99,27 +116,116 @@ impl Harness {
     }
 }
 
+fn choose(project: bool) -> io::Result<Vec<Harness>> {
+    let mut prompt = io::stderr().lock();
+    writeln!(prompt, "Choose where to install the OpenKart skill:")?;
+    let options = Harness::value_variants();
+    for (i, &agent) in options.iter().enumerate() {
+        let label = match agent {
+            Harness::Codex => "Codex (shared with Pi and DeepSeek by default)",
+            Harness::Claude => "Claude Code",
+            Harness::Pi => "Pi",
+            Harness::Deepseek => "DeepSeek Harness",
+            Harness::Workbuddy => "WorkBuddy (check activation in the app)",
+        };
+        let path = match agent.skills_dir(project) {
+            Ok(path) => path.display().to_string(),
+            Err(e) => format!("unavailable: {e}"),
+        };
+        writeln!(prompt, "  {}. {label}  {path}", i + 1)?;
+    }
+    write!(
+        prompt,
+        "Enter numbers separated by commas (e.g. 1,2), or press Enter to cancel: "
+    )?;
+    prompt.flush()?;
+    let mut line = String::new();
+    io::stdin().read_line(&mut line)?;
+    let mut selected = Vec::new();
+    if line.trim().is_empty() {
+        return Ok(selected);
+    }
+    for part in line.split(',') {
+        let agent = part
+            .trim()
+            .parse::<usize>()
+            .ok()
+            .and_then(|n| n.checked_sub(1))
+            .and_then(|i| options.get(i))
+            .ok_or_else(|| {
+                io::Error::other("invalid selection. Enter menu numbers separated by commas")
+            })?;
+        if !selected.contains(agent) {
+            selected.push(*agent);
+        }
+    }
+    Ok(selected)
+}
+
+fn install_selected(
+    skills_dir: Option<PathBuf>,
+    harness: Option<Harness>,
+    project: bool,
+) -> Result<(), String> {
+    if let Some(path) = skills_dir {
+        return install_one(path, "");
+    }
+    let interactive = env::var_os("CI").is_none()
+        && io::stdin().is_terminal()
+        && io::stdout().is_terminal()
+        && io::stderr().is_terminal();
+    let agents = if let Some(agent) = harness {
+        vec![agent]
+    } else if interactive {
+        choose(project).map_err(|e| format!("cannot select agents: {e}"))?
+    } else {
+        vec![Harness::Codex]
+    };
+    let mut failures = Vec::new();
+    for agent in agents {
+        let note = match agent {
+            Harness::Workbuddy => "\nCheck WorkBuddy's installed skills. Upload and enable the skill if needed.",
+            Harness::Codex if !interactive && harness.is_none() =>
+                "\nShared directory only. For Claude Code or WorkBuddy use --harness claude or --harness workbuddy.",
+            _ => "",
+        };
+        if let Err(e) = agent
+            .skills_dir(project)
+            .and_then(|dir| install_one(dir, note))
+        {
+            failures.push(e);
+        }
+    }
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(failures.join("\n"))
+    }
+}
+
+fn install_one(skills_dir: PathBuf, note: &str) -> Result<(), String> {
+    let dir = skills_dir.join("openkart");
+    let path = dir.join("SKILL.md");
+    let status = install(&dir, &path).map_err(|e| format!("{}: {e}", path.display()))?;
+    writeln!(io::stdout(), "{status} {}{note}", path.display())
+        .map_err(|e| format!("cannot write stdout: {e}"))
+}
+
 pub(super) fn execute(action: Action) -> Result<(), String> {
-    let mut out = io::stdout().lock();
     match action {
-        Action::Get { stub: true } => out.write_all(STUB.as_bytes()),
+        Action::Get { stub: true } => io::stdout().write_all(STUB.as_bytes()),
         Action::Get { stub: false } => {
-            write!(out, "# OpenKart {}\n\n{GUIDE}", env!("CARGO_PKG_VERSION"))
+            write!(
+                io::stdout(),
+                "# OpenKart {}\n\n{GUIDE}",
+                env!("CARGO_PKG_VERSION")
+            )
         }
         Action::Install {
             skills_dir,
             harness,
             project,
-        } => {
-            let skills_dir = match skills_dir {
-                Some(dir) => dir,
-                None => harness.skills_dir(project)?,
-            };
-            let dir = skills_dir.join("openkart");
-            let path = dir.join("SKILL.md");
-            let status = install(&dir, &path).map_err(|e| format!("{}: {e}", path.display()))?;
-            writeln!(out, "{status} {}", path.display())
-        }
+        } => return install_selected(skills_dir, harness, project),
     }
     .map_err(|e| format!("cannot write stdout: {e}"))
 }

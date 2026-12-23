@@ -43,10 +43,12 @@ fn default_install_writes_only_the_shared_user_skill_and_preserves_edits() {
         .join("openkart")
         .join("SKILL.md");
     let stub = invoke(root, &["skills", "get", "--stub"], 0);
+    let output = invoke_with_env(root, &args, 0, &vars);
     assert_eq!(
-        invoke_with_env(root, &args, 0, &vars).trim_end(),
+        output.lines().next().unwrap(),
         format!("Installed {}", path.display())
     );
+    assert!(output.contains("--harness claude") && output.contains("--harness workbuddy"));
     assert_eq!(fs::read_dir(root).unwrap().count(), 1);
     assert_eq!(fs::read_dir(&home).unwrap().count(), 1);
     assert_eq!(fs::read_to_string(&path).unwrap(), stub);
@@ -54,6 +56,61 @@ fn default_install_writes_only_the_shared_user_skill_and_preserves_edits() {
     fs::write(&path, "mine").unwrap();
     assert!(invoke_with_env(root, &args, 1, &vars).contains("skills get --stub"));
     assert_eq!(fs::read_to_string(path).unwrap(), "mine");
+}
+
+#[cfg(unix)]
+#[test]
+fn terminal_menu_selects_only_requested_agents() {
+    let tmp = tempfile::tempdir().unwrap();
+    let out = Command::new("python3")
+        .current_dir(tmp.path())
+        .env("HOME", tmp.path())
+        .args([
+            "-c",
+            include_str!("support/skills_menu.py"),
+            env!("CARGO_BIN_EXE_openkart"),
+        ])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+}
+
+#[test]
+fn user_presets_require_the_platform_home_even_when_the_other_is_set() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let (key, other) = if cfg!(windows) {
+        ("USERPROFILE", "HOME")
+    } else {
+        ("HOME", "USERPROFILE")
+    };
+    let args = ["skills", "install", "--harness", "pi"];
+    let home = root.join("chosen profile");
+    let wrong = root.join("other");
+    assert!(invoke_with_env(root, &args, 1, &[(other, &wrong)]).contains(key));
+    for value in ["", "relative"] {
+        assert!(
+            invoke_with_env(root, &args, 1, &[(key, Path::new(value)), (other, &wrong)])
+                .contains(key)
+        );
+    }
+    invoke_with_env(root, &args, 0, &[(key, &home), (other, &wrong)]);
+    assert!(home.join(".pi/agent/skills/openkart/SKILL.md").is_file());
+    assert!(!wrong.exists());
+}
+
+#[test]
+fn deepseek_project_requires_the_actual_git_root() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let sub = root.join("nested");
+    fs::create_dir(&sub).unwrap();
+    fs::write(root.join(".git"), "gitdir: elsewhere").unwrap();
+    let args = ["skills", "install", "--project", "--harness", "deepseek"];
+    assert!(invoke(&sub, &args, 1).contains("run --project"));
+    assert!(!sub.join(".dsh").exists() && !root.join(".dsh").exists());
+    invoke(root, &args, 0);
+    assert!(root.join(".dsh/skills/openkart/SKILL.md").is_file());
 }
 
 #[test]

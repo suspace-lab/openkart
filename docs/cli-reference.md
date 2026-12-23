@@ -139,12 +139,18 @@ Run `openkart skills get` to print the Markdown guide bundled with this
 executable. It covers race checks, automation, safe file edits and replays.
 The command works offline without a config or resource pack.
 
-Run `openkart skills install` to create
-`~/.agents/skills/openkart/SKILL.md` for the current user. This single
-location is shared by Codex, [Pi](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/skills.md)
-and DeepSeek Harness. The command prints the file path, never prompts and
-does not probe for installed agents. To choose a different destination, use
-one of these forms.
+Run `openkart skills install` in a terminal. Choose one or more numbered
+destinations, e.g. `1,2` for the shared directory and Claude Code. Press
+Enter without a selection to cancel. The menu shows preset paths even for
+agents you haven't installed. OpenKart prints each successful file path.
+Invalid input writes nothing. Installations are independent, so a conflict
+leaves other successful selections in place and the command exits nonzero.
+
+For scripts, pass one `--harness` or a literal directory to bypass the menu.
+When any standard stream is redirected or `CI` is set, omitting both selects
+only `codex`. This writes to the shared directory, which Pi and DeepSeek
+Harness also read by default. Choose Claude Code and WorkBuddy separately.
+Use `--project` for project scope with either the menu or a named agent.
 
 ```sh
 openkart skills install --harness claude
@@ -155,28 +161,49 @@ openkart skills install "custom directory/skills"
 
 | `--harness` | User directory (default scope) | `--project` under the current directory |
 |---|---|---|
-| [`codex`](https://developers.openai.com/codex/skills/) (default) | `~/.agents/skills` | `.agents/skills` |
+| [`codex`](https://developers.openai.com/codex/skills/) (noninteractive default) | `~/.agents/skills` | `.agents/skills` |
 | [`claude`](https://code.claude.com/docs/en/skills) (Claude Code) | `~/.claude/skills` | `.claude/skills` |
 | [`pi`](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/configuration.md) | `~/.pi/agent/skills` | `.pi/skills` |
 | [`deepseek`](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/subsystems/skills.md) (DeepSeek Harness) | `~/.dsh/skills` | `.dsh/skills` |
 | `workbuddy` | [`~/.workbuddy/skills`](https://www.workbuddy.cn/docs/workbuddy/From-Beginner-to-Expert-Guide/FAQ) | [`.codebuddy/skills`](https://www.codebuddy.cn/docs/workbuddy/From-Beginner-to-Expert-Guide/Function-Description/Project) for local code projects |
 
-Run `--project` from the project root. OpenKart does not search parent
-directories. Codex scans up to the repository root, Pi uses the trusted
-working directory for `.pi`, and DeepSeek Harness looks for `.dsh` at the
-nearest Git root (working directory outside Git). DeepSeek prefers a
-same-named user skill in `.dsh` over the shared user copy. If you redirected
-[DeepSeek's shared directory](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/skill/skill-filesystem/src/index.ts)
-with `DSH_AGENTS_HOME`, use `--harness deepseek` or an explicit path.
-Check for existing copies before installing to multiple locations.
+Run `--project` from the project root. OpenKart never installs above the
+current directory for a project preset. For DeepSeek, it rejects installs
+below the nearest Git root and reports that root. Outside Git, use the working
+directory where you start the harness.
 
-User presets use an absolute `HOME` (on Windows, `USERPROFILE` first).
+User presets require an absolute `HOME` on Unix or `USERPROFILE` on Windows.
+If the latter is missing or empty, OpenKart will not guess from `HOME`.
 For Claude, Pi and DeepSeek, an absolute `CLAUDE_CONFIG_DIR`,
 `PI_CODING_AGENT_DIR` or `DSH_HOME` respectively replaces the agent's
 user directory above the `skills` folder. For other layouts pass a literal
 skills directory alone, relative or absolute. This works without a home
 directory, as does `--project`. Missing directories are created. Use the
 explicit path for intentionally linked directories.
+
+### Check which skill loads
+
+Reload skills or start a new session and check which `openkart` the agent
+lists. An existing copy may take priority even after a successful install.
+
+- Codex scans `.agents/skills` up to the repository root. Several copies
+  can appear together, including older skills under `~/.codex/skills`.
+- Claude Code uses enterprise, then personal, then project skills. Select
+  Claude Code explicitly in the menu to install under `.claude`.
+- [Pi](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/skills.md)
+  keeps the first copy found. In Pi 1.11, a trusted working directory's
+  `.pi` skill won over the user copies, and the user's Pi directory won
+  over the shared user directory. Project skills require trust. Pi can also
+  find ancestor `.agents/skills` directories up to the repository root.
+- DeepSeek Harness checks project `.dsh`, project `.agents`, custom paths,
+  user `.dsh`, then user `.agents`. If you redirected
+  [the shared user directory](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/skill/skill-filesystem/src/index.ts)
+  with `DSH_AGENTS_HOME`, choose DeepSeek Harness or use an explicit path.
+- WorkBuddy gives local code project skills priority over user skills.
+  The user preset writes to the documented storage directory. Automatic
+  activation of a manually copied skill is unverified. Check installed
+  skills, [upload the skill](https://www.codebuddy.cn/docs/workbuddy/From-Beginner-to-Expert-Guide/Function-Description/Skills-Market)
+  if missing, and enable it.
 
 ### Skill upgrades
 

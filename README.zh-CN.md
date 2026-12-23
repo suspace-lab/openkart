@@ -107,7 +107,9 @@ openkart run --headless --ticks 300
 
 下载对应平台的归档以及 `SHA256SUMS.txt`，校验校验和，解压出 `openkart`（Windows 上是 `openkart.exe`），然后放入 `PATH`。
 
-使用 Codex、Pi 或 DeepSeek Harness 时，可运行 `openkart skills install` 将技能安装到用户目录 `~/.agents/skills`。Claude Code 和 WorkBuddy 用户分别加上 `--harness claude` 或 `--harness workbuddy`。如需仅在当前项目使用，可在项目根目录加上 `--project`，详见[安装目标与目录](docs/cli-reference.md#agent-skill)。
+在终端运行 `openkart skills install`，按编号选择一个或多个工具即可安装技能。仅在当前项目使用时，可在项目根目录加上 `--project`。WorkBuddy 用户请检查「已安装」列表，必要时上传并启用技能。
+
+脚本中建议明确指定目标，例如 `openkart skills install --harness claude`。设置了 `CI` 或重定向标准流时，无参数命令仅写入 `~/.agents/skills`，默认配置的 Codex、Pi 和 DeepSeek Harness 可读取该目录。详见[安装目标与目录](docs/cli-reference.md#agent-skill)。
 
 技能通过 `openkart skills get` 读取所选二进制内置的同版指南，升级后无需重装技能。未安装技能也可以直接运行该命令。5.2.0 发布版仍需指定目录，例如在项目根目录运行 `openkart skills install .agents/skills`。
 
