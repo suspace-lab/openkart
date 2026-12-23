@@ -357,7 +357,23 @@ struct ClassicRider {
     rect: Option<[f64; 4]>,
 }
 
+// The rear mirror starts at the lower third of the race viewport.
+pub(crate) const MIRROR_TOP: f64 = 2. / 3.;
+
 impl HudRenderer {
+    pub(crate) fn classic_roster_bottom(&self, size: [u32; 2]) -> u32 {
+        let Some(ui) = &self.ui else { return 0 };
+        let (Some(list), Some(board)) = (ui.classic_rank_list, &ui.rank_board) else {
+            return 0;
+        };
+        // Reserve the full roster regardless of current order. Insets are
+        // prepared before the HUD, so project with this frame's dimensions.
+        let layout = DisplayLayout::from_metrics(size, 1., ui.logical_size, true);
+        let height = board.rows.iter().map(|row| row.height).sum::<f64>()
+            + board.gap * board.rows.len().saturating_sub(1) as f64;
+        ((layout.origin_y + list[1] + height) * layout.ratio).ceil() as u32
+    }
+
     pub(crate) fn update_story(&mut self, mission: &crate::story::Mission, now: u32) {
         if let Some(ui) = &mut self.ui {
             ui.story.update(mission, now);
@@ -437,6 +453,7 @@ impl HudRenderer {
             .map(|[x, y, w, h]| ui.layout.project_rect(Rect::new(x, y, w, h), 0.));
         Ok(
             json!({"rankList": ui.classic_rank_list, "myRank": digit, "portrait": rider.rect,
+            "rowGap": ui.rank_board.as_ref().map(|board|board.gap),
             "frame": rider.frame, "motion": renderer.map_actor_state(rider.view, 0, 5).map_err(msg)?}),
         )
     }

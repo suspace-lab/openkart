@@ -8,7 +8,7 @@ use support::TempDir;
 
 enum Scenario {
     Solo,
-    Cemetery(u16),
+    Story(u16, &'static str),
     FlyingPet,
     FlyingPetRestore,
     UfoBonus,
@@ -37,7 +37,7 @@ fn capture(
     }
     let mut command = Command::new(env!("CARGO_BIN_EXE_openkart"));
     let pack = match scenario {
-        Scenario::Cemetery(version) => version,
+        Scenario::Story(version, _) => version,
         _ => 3563,
     };
     let mission = match scenario {
@@ -53,7 +53,7 @@ fn capture(
                 .env("OPENKART_SHOW_FLYING_PET", "1");
             "Castle_Episode1:5:0"
         }
-        Scenario::Cemetery(_) => "chapter2:19",
+        Scenario::Story(_, mission) => mission,
         Scenario::UfoBonus => {
             command.args(["--character", "taki"]);
             "Castle_Episode1:5:0"
@@ -181,6 +181,9 @@ fn cemetery_fly_warning_uses_the_pack_texture_roots() {
             continue;
         }
         checked += 1;
+        if version == 1616 {
+            assert_six_rider_warning_clearance();
+        }
         let log = capture(
             "438:0:Booster,626:3:WaterFly",
             802,
@@ -188,7 +191,7 @@ fn cemetery_fly_warning_uses_the_pack_texture_roots() {
             "437",
             "747:748",
             ["", ""],
-            Scenario::Cemetery(version),
+            Scenario::Story(version, "chapter2:19"),
         );
         assert!(
             log.contains("owner=3 target=0 item=WaterFly outcome=Cast"),
@@ -216,6 +219,37 @@ fn cemetery_fly_warning_uses_the_pack_texture_roots() {
     );
 }
 
+fn assert_six_rider_warning_clearance() {
+    let log = capture(
+        "438:0:Booster,626:5:WaterFly",
+        694,
+        "438:439",
+        "437",
+        "",
+        ["", ""],
+        Scenario::Story(1616, "extra1:2:0"),
+    );
+    assert!(log.contains("owner=5 target=0 item=WaterFly outcome=Cast"));
+    let frame = presentation(&log, 694);
+    let rider = &frame["classicRider"];
+    let insets = &frame["insets"];
+    assert_eq!(insets["waterFly"], true);
+    // Player leads. The five 18-unit names follow the portrait.
+    let portrait = &rider["portrait"];
+    let scale = portrait[3].as_f64().unwrap() / 67.;
+    let last = portrait[1].as_f64().unwrap()
+        + portrait[3].as_f64().unwrap()
+        + 5. * (18. + rider["rowGap"].as_f64().unwrap()) * scale;
+    let screen = insets["viewports"][2][3].as_f64().unwrap();
+    let alert = &insets["warningViewport"];
+    let bottom = screen - alert[1].as_f64().unwrap();
+    let top = bottom - alert[3].as_f64().unwrap();
+    assert!(
+        last <= top && top < bottom && bottom <= screen * 2. / 3.,
+        "last row {last}, warning {top}..{bottom}, screen {screen}"
+    );
+}
+
 #[test]
 #[ignore = "requires OPENKART_TEST_P3563_DATA and desktop GPU"]
 fn cemetery_personal_angel_protects_only_the_caster() {
@@ -230,7 +264,7 @@ fn cemetery_personal_angel_protects_only_the_caster() {
             "437",
             "710:712,745:751",
             ["", ""],
-            Scenario::Cemetery(3563),
+            Scenario::Story(3563, "chapter2:19"),
         );
         assert!(log.contains(&format!(
             "tick=710 owner={slot} target={slot} item=Angel outcome=Cast"
@@ -253,7 +287,7 @@ fn cemetery_incoming_fly_tracks_the_rider_and_releases_above_ground() {
         "437",
         "744:752,810:820",
         ["", ""],
-        Scenario::Cemetery(3563),
+        Scenario::Story(3563, "chapter2:19"),
     );
     assert!(log.contains("tick=751 owner=3 target=0 item=WaterFly outcome=Hit"));
     assert!(!log.contains("item=Angel outcome=Cast"));

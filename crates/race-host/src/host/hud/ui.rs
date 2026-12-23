@@ -717,10 +717,20 @@ fn build_ui_hud(
                 })
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let board = Board {
-            rows,
-            gap: if modern_layout { 2. } else { 10. },
+        let gap = if let Some(list) = classic_rank_list {
+            // Keep the normal spacing when possible. Reserve one portrait
+            // height for warnings so even a long list stays above the mirror.
+            let available = doc.logical_size[1] * MIRROR_TOP
+                - list[1]
+                - openkart_race_hud::rider_portrait::SIZE;
+            let free = available - rows.iter().map(|row| row.height).sum::<f64>();
+            (free / participant_names.len() as f64)
+                .floor()
+                .clamp(0., 10.)
+        } else {
+            2.
         };
+        let board = Board { rows, gap };
         board.validate()?;
         Some(board)
     } else {

@@ -31,6 +31,7 @@ struct Frame<'a, 'b> {
     time: f64,
     now: u32,
     size: [u32; 2],
+    roster_bottom: u32,
     clear: [f32; 4],
 }
 
@@ -93,14 +94,19 @@ impl WarningPanel {
             view
         };
         let [width, height] = f.size;
-        let w = ((width as f32 / 5.12) as u32).max(1);
-        let top = (height as f32 / 2. - 30.).max(0.);
-        let bottom = (top + height as f32 / 6.5) as u32;
-        let h = (bottom - top as u32).max(1);
+        let full_width = ((width as f32 / 5.12) as u32).max(1);
+        let top = (height as f32 / 2. - 30.).max(f.roster_bottom as f32);
+        let mirror_top = (f64::from(height) * crate::host::hud::MIRROR_TOP) as u32;
+        let full_height = ((top + height as f32 / 6.5) as u32 - top as u32).max(1);
+        let h = full_height.min(mirror_top.saturating_sub(top as u32).max(1));
+        // Fit the alert uniformly into the remaining space above the mirror.
+        let w = (full_width * h / full_height).max(1);
+        let x = (full_width - w) / 2;
+        let bottom = top as u32 + h;
         f.renderer
             .prepare_siren_alert(view, age, f64::from(w) / f64::from(h))?;
         let mut row = [0; 40];
-        row[..7].copy_from_slice(&[11, f.target, view, 0, height.saturating_sub(bottom), w, h]);
+        row[..7].copy_from_slice(&[11, f.target, view, x, height.saturating_sub(bottom), w, h]);
         self.draw = Some(row);
         Ok(())
     }
@@ -273,6 +279,7 @@ impl WorldScene {
             time: time.max(0.),
             now,
             size: self.size,
+            roster_bottom: self.hud.classic_roster_bottom(self.size),
             clear: self.clear_color,
         };
         for index in [LEFT, RIGHT] {
@@ -349,6 +356,7 @@ impl Insets {
     pub(in crate::host::world) fn evidence(&self) -> serde_json::Value {
         serde_json::json!({
             "stage":self.stress.stage,
+            "warningViewport": self.warning_panel.draw.map(|r|[r[3],r[4],r[5],r[6]]),
             "waterFly": self.warning_panel.draw.is_some_and(|r| self.warning_panel.views[FLY]==Some(r[2])),
             "siren":self.warning_panel.draw.and_then(|r| self.warning_panel.views[..FLY].iter().position(|v| *v == Some(r[2]))),
             "subjects":self.cuts.windows.map(|e|e.map(|(shot,_)|shot.slot)),
