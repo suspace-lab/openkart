@@ -860,10 +860,7 @@ impl Race {
         let (track_id, variant) = track
             .split_once(':')
             .map_or((track, None), |(id, variant)| (id, Some(variant)));
-        let kart_id = kart
-            .strip_prefix("kart/")
-            .or_else(|| kart.strip_prefix("kart_/"))
-            .unwrap_or(kart);
+        let kart_id = assets::kart_model_id(kart);
         for id in [Some(track_id), variant, Some(kart_id), Some(character)]
             .into_iter()
             .flatten()

@@ -289,6 +289,7 @@ mod tests {
                 },
                 purpose: Purpose::Grid,
                 pool: vec![],
+                unresolved_rewards: Default::default(),
                 target_radius: 0.,
                 media: Default::default(),
                 motion: Default::default(),

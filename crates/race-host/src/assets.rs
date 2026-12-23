@@ -1356,6 +1356,13 @@ pub(crate) fn kart_presentation_from_tables<T: std::borrow::Borrow<serde_json::V
     })
 }
 
+/// A catalog namespace selects the model file. Item tables use the bare name.
+pub(crate) fn kart_model_id(kart: &str) -> &str {
+    kart.strip_prefix("kart/")
+        .or_else(|| kart.strip_prefix("kart_/"))
+        .unwrap_or(kart)
+}
+
 /// Keep the numeric identity and generation from one registration. An
 /// overlay can bind the same name to another id or reuse a base id.
 pub(crate) fn registered_kart<'a>(

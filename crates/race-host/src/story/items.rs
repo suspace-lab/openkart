@@ -188,6 +188,7 @@ pub(crate) struct RaceItems {
     pub media: ItemMedia,
     pub motion: motion::MotionBank,
     pool: Vec<String>,
+    unresolved_rewards: UnresolvedRewards,
     target_radius: f64,
 }
 
@@ -435,7 +436,7 @@ impl RaceItems {
                 conversions(&read_pack_document(&f.bytes)?, &mut bonuses)?;
             }
         }
-        gains(&rewards, game_type, &mut bonuses)?;
+        let unresolved_rewards = gains(&rewards, game_type, &mut bonuses)?;
         let mut accessories = gear::Tables::default();
         for local in [false, true] {
             if let Some(t) = crate::host::race_equipment::item_table(c, local)? {
@@ -617,6 +618,7 @@ impl RaceItems {
         let mut result = Self {
             purpose,
             pool,
+            unresolved_rewards,
             target_radius,
             motion: Default::default(),
             rules: ItemRules {
@@ -746,6 +748,7 @@ impl RaceItems {
             }
             needed
         };
+        self.unresolved_rewards.check(&self.rules.karts, &needed)?;
         self.load_items(c, needed.into_iter().collect())
     }
     pub fn select_kart(&mut self, c: &mut Client<'_>, id: u16) -> Result<(), String> {
@@ -783,11 +786,36 @@ impl StoryItems {
     }
 }
 
+// A mission selects its driver after loading the opponents. Retain ambiguous
+// legacy rows until a regional or mode override replaces them, then validate
+// every selected vehicle, including a subsequently bound driver.
+#[derive(Default)]
+struct UnresolvedRewards(BTreeMap<(u16, String), String>);
+
+impl UnresolvedRewards {
+    fn check(&self, karts: &[u16], needed: &BTreeSet<String>) -> Result<(), String> {
+        for ((id, src), value) in &self.0 {
+            if karts.contains(id)
+                && needed
+                    .iter()
+                    .filter_map(|s| Item::parse(s))
+                    .any(|item| item.recipient_key() == src)
+            {
+                return Err(format!(
+                    "fired2Gain: kart {id} hit by {src} has no probability (ambiguous probabiliity={value:?})"
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
 fn gains(
     docs: &[(&str, Value)],
     game_type: &str,
     bonuses: &mut BTreeMap<u16, Bonus>,
-) -> Result<(), String> {
+) -> Result<UnresolvedRewards, String> {
+    let mut unresolved = UnresolvedRewards::default();
     // Overlay regional rows within each scope. An explicit mode override
     // wins even when a regional default or a later row names the same kart.
     for scope in [None, Some(game_type)] {
@@ -804,7 +832,26 @@ fn gains(
                 };
                 let src = required(row, &format!("{kind}ItemIdx"))?;
                 let dst = token(required(row, "gainItemIdx")?)?;
-                match probability(required(row, "probability")?) {
+                let mut raw = attr(row, "probability");
+                if kind == "fired" {
+                    let key = (id, src.to_owned());
+                    unresolved.0.remove(&key);
+                    if let (None, Some(legacy)) = (raw, attr(row, "probabiliity")) {
+                        // Only accept the legacy spelling where the stored
+                        // value and the original missing-key default agree.
+                        // Other interpretations can change an actual roll.
+                        if legacy != "100" {
+                            unresolved.0.insert(key, legacy.to_owned());
+                            m.remove(src);
+                            continue;
+                        }
+                        raw = Some(legacy);
+                    }
+                }
+                let raw = raw.ok_or_else(|| {
+                    format!("{kind}2Gain: kart {id} missing probability for {src}")
+                })?;
+                match probability(raw) {
                     Some(p @ 1..=100) => {
                         m.insert(src.into(), (dst.into(), p));
                     }
@@ -814,6 +861,98 @@ fn gains(
                 }
             }
         }
+    }
+    Ok(unresolved)
+}
+
+#[test]
+fn effective_reward_rows_preserve_regional_zero_and_reject_ambiguous_rolls() {
+    let row = |id: &str, key: &str, value: &str, mode: Option<&str>| {
+        let mut attrs = vec![
+            ("kartId", id),
+            ("firedItemIdx", "banana"),
+            ("gainItemIdx", "booster"),
+            (key, value),
+        ];
+        if let Some(mode) = mode {
+            attrs.push(("gameType", mode));
+        }
+        json!({"name":"item", "attributes": attrs.into_iter().map(|(name,value)|
+            json!({"name":name, "value":value})).collect::<Vec<_>>()})
+    };
+    let base = json!({"children":[
+        row("1", "probabiliity", "100", None),
+        row("2", "probabiliity", "50", None),
+        row("3", "probability", "33", None),
+        row("4", "probabiliity", "50", None),
+        row("2", "probability", "25", Some("ItemTeam"))
+    ]});
+    let region = json!({"children":[
+        row("3", "probability", "0", None),
+        row("4", "probability", "0", None)
+    ]});
+    let docs = [("fired", base), ("fired", region)];
+    let mut table = BTreeMap::new();
+    let needed = BTreeSet::from(["banana".to_string()]);
+    let issues = gains(&docs, "ItemIndi", &mut table).unwrap();
+    issues.check(&[1, 3, 4], &needed).unwrap();
+    issues
+        .check(&[2], &BTreeSet::from(["rocket".to_string()]))
+        .unwrap();
+    assert!(issues
+        .check(&[1, 2], &needed)
+        .unwrap_err()
+        .contains("kart 2"));
+    assert_eq!(table[&1].fired["banana"], ("booster".into(), 100));
+    for id in 2..=4 {
+        assert!(table[&id].fired.is_empty());
+    }
+    let issues = gains(&docs, "ItemTeam", &mut table).unwrap();
+    issues.check(&[2], &needed).unwrap();
+    assert_eq!(table[&2].fired["banana"], ("booster".into(), 25));
+    let mut wrong = row("1", "probabiliity", "100", None);
+    wrong["attributes"][1]["name"] = json!("firingItemIdx");
+    assert!(gains(
+        &[("firing", json!({"children":[wrong]}))],
+        "ItemIndi",
+        &mut table
+    )
+    .is_err());
+    let missing = row("1", "unrelated", "100", None);
+    assert!(gains(
+        &[("fired", json!({"children":[missing]}))],
+        "ItemIndi",
+        &mut table
+    )
+    .is_err());
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P872_DATA, OPENKART_TEST_P1141_DATA, OPENKART_TEST_P1243_DATA and OPENKART_TEST_P1616_DATA"]
+fn story_item_identity_does_not_require_an_engine_grade() -> Result<(), String> {
+    for (v, level) in [
+        (872, "Castle_Episode1:5:0"),
+        (1141, "chapter4:3:0"),
+        (1243, "chapter4:3:0"),
+        (1616, "chapter_flowerBazzi:6:0"),
+    ] {
+        let dir = std::env::var_os(format!("OPENKART_TEST_P{v}_DATA")).ok_or("missing fixture")?;
+        let (mut pack, catalog) = RacePack::discover(Path::new(&dir), Region::Cn, &mut |_| {})?;
+        let mut mission = pack.story_mission(level)?;
+        let id = mission.kart.ok_or("expected fixed kart")?;
+        let model = catalog.resolve_item(crate::AssetKind::Kart, &crate::EquipmentItem::Id(id))?;
+        assert_eq!(pack.registered_kart(&model)?, None);
+        pack.prepare_story_kart(&mut mission, &model)?;
+        let bank = &mission.items.as_ref().ok_or("expected item mission")?.bank;
+        assert_eq!(bank.rules.karts[0], id);
+        assert_eq!(
+            bank.rules.bonuses[&388].fired["banana"],
+            ("booster".into(), 100)
+        );
+        assert!(!bank.rules.bonuses[&113].fired.contains_key("banana"));
+        assert!(pack
+            .prepare_story_kart(&mut mission, "missing-story-model")
+            .is_err());
     }
     Ok(())
 }
