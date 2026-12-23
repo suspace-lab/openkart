@@ -2558,6 +2558,98 @@ fn banana_contact_reward_is_not_a_generic_shield_bonus() -> Result<(), String> {
 }
 
 #[test]
+fn ground_traps_only_roll_a_configured_hit_reward() -> Result<(), String> {
+    for item in [Item::BigBanana, Item::Oil] {
+        let mut rules = test_rules(item);
+        let bonus = rules.bonuses.entry(0).or_default();
+        bonus.chance.insert("banana".into(), 100);
+        bonus
+            .fired
+            .insert(item.name().into(), ("booster".into(), 100));
+        let mut cars = field();
+        let mut game = ItemState::new(3, 0, 42);
+        cars[1].pressed = true;
+        game.cars[1].slot = Some(item);
+        game.tick(&rules, &cars, 0, 0, 0, fixed_destination)?;
+        cars[1].pressed = false;
+        cars[0] = racer(0, -2.);
+        let next = game.rng.wrapping_mul(1664525).wrapping_add(1013904223);
+        game.tick(&rules, &cars, 1504, 94, 0, fixed_destination)?;
+        assert_eq!(game.cars[0].slot, Some(Item::Booster));
+        assert_eq!(game.awards, 1);
+        assert_eq!(game.rng, next);
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn converted_ground_traps_skip_unrelated_defense_rolls() -> Result<(), String> {
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    let mut client = Client::open_with_region(data.as_ref(), Region::Cn)?;
+    for teams in [false, true] {
+        for (kart, item) in [(548, Item::BigBanana), (336, Item::Oil)] {
+            let mut cars = field();
+            cars[1].distance = 24.;
+            if teams {
+                cars[0].team = Some(1);
+                cars[1].team = Some(2);
+                cars[2].team = Some(2);
+            }
+            let bank = RaceItems::field_for_grid(
+                &mut client,
+                "village_R01",
+                vec![1457, kart, 1],
+                &[cars[1].pos],
+                teams,
+                Purpose::Grid,
+            )?;
+            let rules = &bank.rules;
+            assert_eq!(rules.bonuses[&1457].chance["banana"], 100);
+            let mut start = ItemState::new(3, 1, 8);
+            start.tick(rules, &cars, 0, 0, 0, fixed_destination)?;
+            assert_eq!(start.cars[1].slot, Some(item));
+            for shield in [false, true] {
+                let mut game = start.clone();
+                cars[0] = racer(0, 20.);
+                cars[0].team = teams.then_some(1);
+                if shield {
+                    game.cars[0].slot = Some(Item::Shield);
+                    cars[0].pressed = true;
+                }
+                cars[1].pressed = true;
+                game.tick(rules, &cars, 16, 1, 0, fixed_destination)?;
+                assert_eq!(game.cars[0].shield_expiry() > 1, shield);
+                cars[1].pressed = false;
+                cars[0] = racer(0, -2.);
+                cars[0].team = teams.then_some(1);
+                game.tick(rules, &cars, 512, 32, 0, fixed_destination)?;
+                let mut replay = game.clone();
+                let rng = game.rng;
+                for state in [&mut game, &mut replay] {
+                    let actions = state.tick(rules, &cars, 528, 33, 0, fixed_destination)?;
+                    assert_eq!(actions.len(), usize::from(!shield));
+                }
+                assert_eq!(game, replay);
+                let expected = if shield {
+                    Outcome::Blocked
+                } else {
+                    Outcome::Hit
+                };
+                assert_eq!(game.events.len(), 1);
+                let e = &game.events[0];
+                assert_eq!((e.item, e.target, e.outcome), (item, 0, expected));
+                assert_eq!(game.cars[0].shield_expiry(), 0);
+                assert_eq!(game.cars[0].slot, None);
+                assert_eq!(game.awards, 0);
+                assert_eq!(game.rng, rng, "{item:?} {teams} {shield}");
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
 #[ignore = "requires OPENKART_TEST_P3563_DATA"]
 fn banana_resistance_uses_the_receivers_eat_effect_unless_protected() -> Result<(), String> {
     let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();

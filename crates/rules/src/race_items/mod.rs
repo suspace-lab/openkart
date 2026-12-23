@@ -418,6 +418,11 @@ impl Item {
             Self::WaterBomb | Self::PrisonBomb | Self::WaterFly | Self::WaterMine
         )
     }
+    // These traps still check active shields and configured hit rewards.
+    // Neither uses ordinary banana resistance or a rolled impact modifier.
+    fn skips_defense_rolls(self) -> bool {
+        matches!(self, Self::BigBanana | Self::Oil)
+    }
     fn placed_mine(self) -> bool {
         matches!(
             self,
@@ -1644,7 +1649,10 @@ impl ItemState {
         // Prison bombs bypass ordinary water bomb resistance, but still
         // check water angel on a hit. Protected water attacks skip draws.
         // Rockets and snow bombs still roll behind a shield.
-        let resist = if item == Item::PrisonBomb || (protected && item.allows_water_angel()) {
+        let resist = if item.skips_defense_rolls()
+            || item == Item::PrisonBomb
+            || (protected && item.allows_water_angel())
+        {
             false
         } else if let Some((chance, guard)) = defense {
             if target.active && chance.is_some_and(|p| roll(&mut self.rng, 100) < p) {
@@ -1791,6 +1799,9 @@ impl ItemState {
         mut phase: &'static str,
     ) {
         let item = Item::parse(&c.name).unwrap();
+        if item.skips_defense_rolls() {
+            return self.apply_hit(bank, field, c, actions, phase);
+        }
         let j = c.target;
         let b = bank.bonuses.get(&bank.karts[j]);
         let (bonus_roll, gear) = impact_rolls(&mut self.rng);
