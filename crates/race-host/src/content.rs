@@ -276,7 +276,7 @@ impl Race {
             records,
             training: false,
             external_route: false,
-            p872_stock: None,
+            legacy_stock: None,
             p872_baseline: false,
             equipment: None,
             cosmetics: Default::default(),

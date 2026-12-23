@@ -206,7 +206,7 @@ fn era_pack_stock_rows_are_scoped_to_the_selected_channels() -> Result<(), Strin
     let version = client.resource_version()?;
     let mut configure = |kart: &str, speed, era, mode| {
         let (meta, identity, grade, driving) =
-            race_kart_identity(&mut client, kart, version, None)?;
+            race_kart_identity(&mut client, kart, version, None, None)?;
         let config = configure_race_kart(
             &mut client,
             &format!("kart_/{kart}"),
@@ -283,6 +283,233 @@ fn pack_recovery_grade_reaches_driver() -> Result<(), String> {
             grade,
             "{kart}"
         );
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P1141_DATA and OPENKART_TEST_P1616_DATA"]
+fn legacy_series_stock_controls_camera_and_record_binding() -> Result<(), String> {
+    for (version, model, id, policy, controller, lens, fields) in [
+        ("1141", "monster10", 544, Era::Classic, "p1141", 0., 30),
+        ("1616", "r8_3", 758, Era::Wide, "p1141-later", 1., 32),
+    ] {
+        let dir =
+            PathBuf::from(std::env::var_os(format!("OPENKART_TEST_P{version}_DATA")).unwrap());
+        let catalog = crate::Catalog::load(&dir)?;
+        assert!(!catalog.modern_pack());
+        assert_eq!(catalog.default_speed(), SpeedGrade::L1);
+        let other = crate::Catalog::load_with_region(&dir, Region::Kr)?;
+        assert!(other.resolve_speed(Some("s1")).is_err());
+        let mut peak = None;
+        for (channel, speed, era) in [
+            (0, "s1", Era::Auto),
+            (0, "s1", Era::Peak),
+            (0, "s1", policy),
+            (1, "s2", Era::Auto),
+            (2, "s3", Era::Auto),
+        ] {
+            let mut options = RaceOptions::new(1);
+            options.speed = catalog.resolve_speed(Some(speed))?;
+            options.era = era;
+            let selection = (era != Era::Auto).then_some(RaceEquipmentSelection {
+                kart_item_id: Some(id),
+                ..Default::default()
+            });
+            let mut prepared = crate::PreparedRace::load_with_equipment(
+                &dir,
+                "village_R01",
+                model,
+                "dao",
+                options,
+                Region::Auto,
+                selection,
+            )?;
+            drop(prepared.rollout()?);
+            let race = &prepared.0;
+            assert_eq!(race.effective_kart_item_id(), Some(id));
+            assert_eq!(
+                race.competition.record_metadata().unwrap().kart_item_id,
+                Some(id)
+            );
+            assert_eq!(race.stock_source(), "legacy");
+            let path = race.competition.path_in(std::path::Path::new("records"))?;
+            assert!(path.to_string_lossy().contains(&format!("p{version}-cn")));
+            let legacy = race.legacy()?;
+            assert_eq!(legacy.driving_era, policy);
+            let (spec, mapped) = legacy
+                .preparation
+                .as_ref()
+                .unwrap()
+                .driving_parameters()
+                .unwrap();
+            let expected =
+                parameters::legacy_stock::stock_fields(policy, id, model, channel)?.unwrap();
+            assert_eq!(expected.len(), fields);
+            for (key, value) in expected {
+                assert_eq!(
+                    spec[&key].as_f64().unwrap() as f32,
+                    value.as_f64().unwrap() as f32,
+                    "P{version} {model} {speed} {key}"
+                );
+            }
+            assert_eq!(mapped["inputProfile"], controller);
+            assert_eq!(mapped["drivingCameraProfile"], lens);
+            if version == "1616" {
+                assert_eq!(
+                    spec["antiCollideBalance"].as_f64().unwrap() as f32,
+                    0.87_f32
+                );
+            }
+            if channel == 0 && era == Era::Auto {
+                peak = Some((path, spec.clone(), mapped.clone()));
+            } else if let Some((auto_path, auto_spec, auto_mapped)) = &peak {
+                assert_eq!(auto_path == &path, era == Era::Peak);
+                if channel == 0 {
+                    assert_eq!(spec, auto_spec);
+                    assert_eq!(mapped, auto_mapped);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P1141_DATA"]
+fn legacy_series_early_karts_keep_controls_and_pack_stock() -> Result<(), String> {
+    let dir = PathBuf::from(std::env::var_os("OPENKART_TEST_P1141_DATA").unwrap());
+    let catalog = crate::Catalog::load(&dir)?;
+    for (id, model, track) in [
+        (5, "burst5", "forest_S03"),
+        (15, "cotton5", "village_R03"),
+        (20, "solid5", "village_I04"),
+    ] {
+        for (channel, speed, era) in [
+            (0, "s1", Era::Auto),
+            (1, "s2", Era::Auto),
+            (2, "s3", Era::Peak),
+            (1, "s2", Era::Classic),
+        ] {
+            let mut options = RaceOptions::new(1);
+            options.speed = catalog.resolve_speed(Some(speed))?;
+            options.era = era;
+            let mut prepared = crate::PreparedRace::load_with_equipment(
+                &dir,
+                track,
+                model,
+                "dao",
+                options,
+                Region::Cn,
+                Some(RaceEquipmentSelection {
+                    kart_item_id: Some(id),
+                    ..Default::default()
+                }),
+            )?;
+            drop(prepared.rollout()?);
+            let race = &prepared.0;
+            assert_eq!(race.effective_kart_item_id(), Some(id));
+            assert_eq!(race.stock_source(), "legacy");
+            let legacy = race.legacy()?;
+            let (spec, mapped) = legacy
+                .preparation
+                .as_ref()
+                .unwrap()
+                .driving_parameters()
+                .unwrap();
+            let expected =
+                parameters::legacy_stock::legacy_time_attack_fields("p1141", id, model, channel)?
+                    .unwrap();
+            for (key, value) in expected {
+                assert_eq!(
+                    spec[&key].as_f64().unwrap() as f32,
+                    value.as_f64().unwrap() as f32,
+                    "{model} {speed} {key}"
+                );
+            }
+            assert_eq!(mapped["drivingCameraProfile"], 0.);
+            assert_eq!(
+                mapped["inputProfile"],
+                if era == Era::Classic {
+                    "p1141"
+                } else {
+                    "default"
+                }
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P1616_DATA"]
+fn legacy_series_requires_an_exact_ungraded_registration() -> Result<(), String> {
+    let dir = PathBuf::from(std::env::var_os("OPENKART_TEST_P1616_DATA").unwrap());
+    let mut options = RaceOptions::new(1);
+    options.speed = SpeedGrade::S1;
+    let load = |model, id, color_id| {
+        crate::PreparedRace::load_with_equipment(
+            &dir,
+            "village_R01",
+            model,
+            "dao",
+            options.clone(),
+            Region::Cn,
+            Some(RaceEquipmentSelection {
+                kart_item_id: id,
+                color_id,
+                ..Default::default()
+            }),
+        )
+    };
+    let error = load("cotton15", None, None).err().unwrap();
+    assert!(error.contains("473") && error.contains("496"), "{error}");
+    assert!(load("r8_3", Some(473), None).is_err());
+    assert!(load("monster10", Some(544), None)
+        .err()
+        .unwrap()
+        .contains("no p1616-cn"));
+    for model in ["r8_3 S", "r8_3  S", "r8_3/S", "r8_3 .."] {
+        assert!(load(model, Some(758), None).is_err());
+    }
+    for (id, model) in [
+        (759, "r8_3 S"),
+        (760, "r8_3 B"),
+        (761, "r8_3 H"),
+        (762, "r8_3 C"),
+    ] {
+        let mut prepared = load(model, Some(id), None)?;
+        drop(prepared.rollout()?);
+        assert_eq!(prepared.0.effective_kart_item_id(), Some(id));
+    }
+    for id in [473, 496] {
+        for color in [None, Some(EquipmentItem::Id(4))] {
+            let mut prepared = load("cotton15", Some(id), color)?;
+            drop(prepared.rollout()?);
+            let race = &prepared.0;
+            assert_eq!(race.effective_kart_item_id(), Some(id));
+            assert_eq!(
+                race.competition.record_metadata().unwrap().kart_item_id,
+                Some(id)
+            );
+            let legacy = race.legacy()?;
+            assert_eq!(legacy.kart_identity, Some((id, "cotton15".into())));
+            let (spec, _) = legacy
+                .preparation
+                .as_ref()
+                .unwrap()
+                .driving_parameters()
+                .unwrap();
+            let expected =
+                parameters::legacy_stock::stock_fields(Era::Wide, id, "cotton15", 0)?.unwrap();
+            for (key, value) in expected {
+                assert_eq!(
+                    spec[&key].as_f64().unwrap() as f32,
+                    value.as_f64().unwrap() as f32,
+                    "{id} {key}"
+                );
+            }
+        }
     }
     Ok(())
 }

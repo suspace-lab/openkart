@@ -17,6 +17,15 @@ The pack determines which speeds are available. Only S1–S3 have matching
 historical S-series stock rows. S0 is a slow modern channel. Only the speed grade
 affects automatic era selection.
 
+Recognized P1141 and P1616 CN packs also offer S1–S3 in time attack.
+L1 remains the default. Each S grade requires a stock row matching both the kart
+item number and the model in that pack. For a shared model name, specify the
+registration, for example `--kart cotton15 --kart-item-id 473 --speed s1`.
+With `auto` or `peak`, P1141 karts #5, #15 and #20 retain `origin` handling with
+P1141 S-series stock. The other supported P1141 rows use `classic` handling.
+P1616 rows use `wide` handling. Explicit era choices still take precedence.
+Each pack keeps its own S-series records and ghosts.
+
 For regular infinite boost on modern packs, use `--speed standard --mode infinite-boost`.
 This keeps the standard boost duration. Reserve `--speed infinite` for extra-long boosts.
 
@@ -37,7 +46,7 @@ table above. You can also use `--era` after `session` or `check` or in the short
 | `dual` | Later steering and dual boost on supported karts, adaptive camera | Matching S1–S3 rows |
 | `modern` | Later steering, supported dual boost and instant gauge features, extended camera | Current pack body and speed baseline |
 
-If a historical row is missing, the pack body and speed baseline apply.
+For other packs, missing historical rows use the pack body and speed baseline.
 Where classic stock requires an exact row, the fallback disables PBs and
 ghosts. Era selection leaves equipment and kart hardware capabilities intact.
 
@@ -45,7 +54,7 @@ ghosts. Era selection leaves equipment and kart hardware capabilities intact.
 
 PBs and best ghosts use the **effective era**. At the same speed and otherwise
 identical race settings, `auto` shares records with its explicit equivalent.
-S1–S3 keep the existing `peak` directory. Other speeds use the `modern` or
+S1–S3 default to the pack’s `peak` directory. Other speeds use the `modern` or
 `origin` directory because the rules can differ from `peak`. Use `--era peak`
 to revisit those earlier records. V5 uses the public era names for directory suffixes. Older experimental directories are not migrated.
 Distinct policies stay separate even if one kart happens to drive identically.

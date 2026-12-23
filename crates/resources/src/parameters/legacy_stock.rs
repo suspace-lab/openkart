@@ -212,6 +212,35 @@ fn legacy_stock() -> Result<&'static LegacyStockFile> {
         .map_err(Clone::clone)
 }
 
+/// The P1141 CN pack includes older karts with its own S-series stock.
+/// Keep these rows out of the general Classic lookup used by other packs.
+pub fn p1141_stock(
+    id: u16,
+    model: &str,
+    selector: u8,
+) -> Result<Option<(super::Era, Map<String, Value>)>> {
+    use super::Era;
+    let tables = legacy_stock()?;
+    let index = usize::from(selector);
+    if let Some(fields) = tables.p1141.fields_for(id, model, index) {
+        return Ok(Some((Era::Classic, fields)));
+    }
+    static EARLY: OnceLock<Result<LegacyStockTable>> = OnceLock::new();
+    let early = EARLY
+        .get_or_init(|| {
+            let table: LegacyStockTable =
+                serde_json::from_str(include_str!("p1141_early_stock.json"))
+                    .map_err(|error| error.to_string())?;
+            table.validate()?;
+            Ok(table)
+        })
+        .as_ref()
+        .map_err(Clone::clone)?;
+    Ok(early
+        .fields_for(id, model, index)
+        .map(|fields| (Era::Origin, fields)))
+}
+
 fn p2626_stock() -> Result<&'static LegacyStockTable> {
     // Values follow the stock configuration for this release.
     P2626_STOCK
@@ -236,7 +265,7 @@ pub fn legacy_time_attack_fields(
     use super::Era;
     let era = match profile {
         "p872" => Era::Origin,
-        "p1141" => Era::Classic,
+        "p1141" => return Ok(p1141_stock(id, internal_id, selector)?.map(|(_, fields)| fields)),
         "p1616" => Era::Wide,
         "p2626" => Era::Dual,
         _ => return Err(format!("unknown legacy stock profile {profile:?}")),
@@ -308,6 +337,27 @@ mod tests {
         assert!(parse(&data).is_err());
         data["vehicles"][0][2][0].as_array_mut().unwrap().pop();
         assert!(parse(&data).is_err());
+    }
+
+    #[test]
+    fn early_s_series_rows_are_pack_specific() {
+        use super::super::Era;
+        for (id, model, force) in [
+            (5, "burst5", 2500.),
+            (15, "cotton5", 2490.),
+            (20, "solid5", 2495.),
+        ] {
+            let (policy, fields) = p1141_stock(id, model, 1).unwrap().unwrap();
+            assert_eq!(policy, Era::Origin);
+            assert_eq!(fields["forwardAccel"], force);
+            assert_eq!(fields.len(), 30);
+            assert!(stock_fields(Era::Classic, id, model, 1).unwrap().is_none());
+            assert!(legacy_time_attack_fields("p1616", id, model, 1)
+                .unwrap()
+                .is_none());
+            assert!(p1141_stock(id, model, 3).unwrap().is_none());
+        }
+        assert!(p1141_stock(5, "solid5", 1).unwrap().is_none());
     }
 
     #[test]

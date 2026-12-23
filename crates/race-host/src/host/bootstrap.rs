@@ -539,12 +539,7 @@ fn legacy_time_attack_selector(era: Era, speed: SpeedGrade) -> Option<u8> {
             _ => None,
         };
     }
-    match speed {
-        SpeedGrade::S1 => Some(0),
-        SpeedGrade::S2 => Some(1),
-        SpeedGrade::S3 => Some(2),
-        _ => None,
-    }
+    speed.historical_s_selector()
 }
 
 pub(crate) fn vec3(value: &Value) -> [f64; 3] {
@@ -1556,6 +1551,7 @@ fn race_kart_identity(
     client: &mut Client<'_>,
     kart_id: &str,
     resource_version: &str,
+    selected: Option<&(u16, String)>,
     equipment: Option<&super::race_equipment::ResolvedRaceEquipment>,
 ) -> Result<
     (
@@ -1572,7 +1568,9 @@ fn race_kart_identity(
         .and_then(|equipment| equipment.engine_grade.map(f64::from))
         .or(grade)
         .unwrap_or(0.0);
-    let kart_identity = if let Some(equipment) = equipment {
+    let kart_identity = if let Some(row) = selected {
+        Some(row.clone())
+    } else if let Some(equipment) = equipment {
         Some((equipment.item_id, equipment.internal_id.clone()))
     } else {
         kart_item_identity(client, kart_id)?
@@ -1685,7 +1683,7 @@ fn configure_race_kart(
     grade: f64,
     driving_identity: &KartDrivingIdentity,
     kart_identity: Option<&(u16, String)>,
-    p872_stock: Option<&serde_json::Map<String, Value>>,
+    legacy_stock: Option<&serde_json::Map<String, Value>>,
     equipment: Option<&super::race_equipment::ResolvedRaceEquipment>,
     cosmetics: &super::cosmetics::RaceCosmetics,
     meta: &crate::assets::KartPresentationMetadata,
@@ -1744,22 +1742,26 @@ fn configure_race_kart(
         spec["footprintExtent0"] = half_width.into();
         spec["footprintExtent1"] = half_length.into();
     }
-    if let Some(selector) = legacy_time_attack_selector(stock, speed) {
-        let fields = if stock == Era::Origin {
-            if p872_stock.is_none() {
-                spec["teamBoosterTime"] = 3000.into();
-            }
-            p872_stock.cloned()
+    // Pack-specific rows already have a validated channel. In particular,
+    // early P1141 karts keep Origin controls but use this pack's S grades.
+    let fields = if let Some(fields) = legacy_stock {
+        Some(fields.clone())
+    } else if let Some(selector) = legacy_time_attack_selector(stock, speed) {
+        if stock == Era::Origin {
+            spec["teamBoosterTime"] = 3000.into();
+            None
         } else if let Some((id, internal_id)) = kart_identity {
             parameters::legacy_stock::stock_fields(stock, *id, internal_id, selector)?
         } else {
             None
-        };
-        if let Some(fields) = fields {
-            spec.as_object_mut()
-                .ok_or("missing vehicle parameter object")?
-                .extend(fields);
         }
+    } else {
+        None
+    };
+    if let Some(fields) = fields {
+        spec.as_object_mut()
+            .ok_or("missing vehicle parameter object")?
+            .extend(fields);
     }
     if let Some(row) = equipment.filter(|_| param_tree["body"]["name"].as_str().is_none()) {
         return Err(format!(
@@ -2227,7 +2229,8 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
     start_slot: u8,
     skip_intro: bool,
     previous_best_ms: Option<f64>,
-    p872_stock: Option<&serde_json::Map<String, Value>>,
+    legacy_stock: Option<&serde_json::Map<String, Value>>,
+    selected_kart: Option<&(u16, String)>,
     equipment: Option<&super::race_equipment::ResolvedRaceEquipment>,
     cosmetics: &super::cosmetics::RaceCosmetics,
     track_textures: Option<&[String]>,
@@ -2541,7 +2544,7 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
     let last_section = json_f64(&route["lastSection"], first_section as f64) as usize;
     let kart_id = kart_root.rsplit('/').next().unwrap_or(kart_root);
     let (kart_presentation, kart_identity, engine_grade, driving_identity) =
-        race_kart_identity(client, kart_id, resource_version, equipment)?;
+        race_kart_identity(client, kart_id, resource_version, selected_kart, equipment)?;
     let driving_grade = driving_identity.driving_grade;
     let classic_physics = era.resolve(driving_grade)?.classic_physics();
     let route_start = if route["start"].is_object() {
@@ -2663,7 +2666,7 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
             engine_grade,
             &driving_identity,
             kart_identity.as_ref(),
-            p872_stock,
+            legacy_stock,
             equipment,
             cosmetics,
             &kart_presentation,

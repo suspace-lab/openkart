@@ -251,6 +251,7 @@ pub(super) fn scan(
         None,
         None,
         None,
+        None,
         &RaceCosmetics::default(),
         Some(&directories),
         true,

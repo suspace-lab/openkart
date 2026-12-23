@@ -191,14 +191,28 @@ pub(crate) fn is_complete_data_pack(name: &str, part_ids: &[u32]) -> bool {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PackIndex {
+    P1141Cn,
+    P1616Cn,
     P2626Cn,
     P3563Cn,
     Other,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct LegacyTimeAttack {
+    pub(crate) records: &'static str,
+    pub(crate) era: crate::Era,
+}
+
 impl PackIndex {
     fn identify(digest: &str, region: &str) -> Self {
         match (digest, region) {
+            ("217dcaa43cad4f03acfa9eafcd48f0b22a957f884d5c27e307e21880dc2fbd65", "cn") => {
+                Self::P1141Cn
+            }
+            ("a6cbe7df36ca99713ac140218d54b092d9270c1e4e1c478930c3912a3f831622", "cn") => {
+                Self::P1616Cn
+            }
             ("b825fb27a17ed4e4a3d26478fa9f531d11f8028e844b99d1c0a86ba0cb82bda6", "cn") => {
                 Self::P2626Cn
             }
@@ -418,6 +432,22 @@ impl<'a> Client<'a> {
                 mode,
                 crate::RaceMode::TimeAttack | crate::RaceMode::InfiniteBoost
             )
+    }
+
+    // These indices share the license-era archive and HUD layout. Only the
+    // matching regional time-attack tables can supply their S-series rows.
+    pub(crate) fn legacy_time_attack(&self) -> Option<LegacyTimeAttack> {
+        match (self.index, self.region()) {
+            (PackIndex::P1141Cn, "cn") => Some(LegacyTimeAttack {
+                records: "p1141-cn",
+                era: crate::Era::Classic,
+            }),
+            (PackIndex::P1616Cn, "cn") => Some(LegacyTimeAttack {
+                records: "p1616-cn",
+                era: crate::Era::Wide,
+            }),
+            _ => None,
+        }
     }
 
     pub(crate) fn is_p2626(&self) -> bool {

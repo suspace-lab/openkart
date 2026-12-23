@@ -350,6 +350,8 @@ mod content;
 
 struct LegacyRace {
     pack: RacePack,
+    kart_identity: Option<(u16, String)>,
+    driving_era: Era,
     visuals: Option<VisualAssets>,
     preparation: Option<Box<host::bootstrap::TrainingPreparation>>,
 }
@@ -389,7 +391,7 @@ pub struct Race {
     fixture: bool,
     eligible_by_rules: bool,
     recording_allowed: bool,
-    p872_stock: Option<serde_json::Map<String, serde_json::Value>>,
+    legacy_stock: Option<serde_json::Map<String, serde_json::Value>>,
     p872_baseline: bool,
     ghost_playback: Option<host::ghost::GhostPlayback>,
     equipment: Option<host::race_equipment::ResolvedRaceEquipment>,
@@ -406,7 +408,7 @@ struct RaceBuild {
     record_metadata: host::ghost::RecordMetadata,
     training: bool,
     external_route: bool,
-    p872_stock: Option<serde_json::Map<String, serde_json::Value>>,
+    legacy_stock: Option<serde_json::Map<String, serde_json::Value>>,
     p872_baseline: bool,
     equipment: Option<host::race_equipment::ResolvedRaceEquipment>,
     cosmetics: host::cosmetics::RaceCosmetics,
@@ -861,21 +863,30 @@ impl Race {
             .split_once(':')
             .map_or((track, None), |(id, variant)| (id, Some(variant)));
         let kart_id = assets::kart_model_id(kart);
-        for id in [Some(track_id), variant, Some(kart_id), Some(character)]
+        let valid_token = |id: &str| {
+            !id.is_empty()
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        };
+        for id in [Some(track_id), variant, Some(character)]
             .into_iter()
             .flatten()
         {
-            if id.is_empty()
-                || !id
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-            {
+            if !valid_token(id) {
                 return Err(format!("invalid asset ID: {id:?}"));
             }
         }
         progress(crate::loading_text::get("opening_race_pack"));
         let reuse = training || pack.prepared.is_some();
         let mut client = pack.take_client()?;
+        let series = client.legacy_time_attack();
+        let historical = series.zip(options.speed.historical_s_selector());
+        // Some registered editions have a space in the model ID. Allow it
+        // only when the complete model must also match a stock registration.
+        if !valid_token(kart_id) && !(historical.is_some() && kart_id.split(' ').all(valid_token)) {
+            return Err(format!("invalid asset ID: {kart_id:?}"));
+        }
         if training && grid_track.is_none() && equipment.is_none() {
             client.select_training_kart(kart_id);
         }
@@ -888,6 +899,9 @@ impl Race {
         if client.is_p2626() && !options.speed.p2626_time_attack() {
             return Err("P2626 time attack speed must be standard, s0, s1, s2 or s3".into());
         }
+        if historical.is_some() && options.mode != RaceMode::TimeAttack {
+            return Err("legacy S1–S3 stock is only available in time attack".into());
+        }
         let mut selection = equipment.unwrap_or_default();
         // A shared grid selects its vehicle by model. Attach a pet to that
         // registered stock row without admitting garage overrides from a room.
@@ -899,8 +913,11 @@ impl Race {
             stock.pet_id = None;
             stock.flying_pet_id = None;
             if !stock.uses_explicit_build() {
-                selection.kart_item_id =
-                    host::bootstrap::kart_item_identity(&mut client, kart_id)?.map(|(id, _)| id);
+                selection.kart_item_id = if historical.is_some() {
+                    Some(discovery::unique_legacy_kart(&mut client, kart_id)?.0)
+                } else {
+                    host::bootstrap::kart_item_identity(&mut client, kart_id)?.map(|(id, _)| id)
+                };
             }
         }
         let equipment = if explicit_build {
@@ -928,15 +945,18 @@ impl Race {
                 "--legacy-stock requires peak or origin, a compatible legacy pack and beginner, l3, l2 or l1 speed".into(),
             );
         }
-        let identity = if p872_stock_speed {
-            if let Some(row) = &equipment {
-                Some((row.item_id, row.internal_id.clone()))
-            } else {
-                host::bootstrap::kart_item_identity(&mut client, kart_id)?
-            }
+        // Keep a validated ungraded ID even when cosmetics do not require a
+        // garage build. Re-selecting by name could choose a different row.
+        let item_identity = if let Some(row) = &equipment {
+            Some((row.item_id, row.internal_id.clone()))
+        } else if let Some(id) = selection.kart_item_id.filter(|_| series.is_some()) {
+            Some((id, kart_id.to_owned()))
+        } else if historical.is_some() {
+            Some(discovery::unique_legacy_kart(&mut client, kart_id)?)
         } else {
-            None
+            host::bootstrap::kart_item_identity(&mut client, kart_id)?
         };
+        let identity = item_identity.as_ref().filter(|_| p872_stock_speed);
         let mut external_p872_stock = None;
         if let Some(path) = p872_stock_path {
             let read = |error: String| format!("{}: {error}", path.display());
@@ -949,9 +969,8 @@ impl Race {
                 return Err(read("Legacy stock file exceeds 4 MiB".into()));
             }
             let table = P872Stock::parse(&bytes).map_err(read)?;
-            external_p872_stock = identity
-                .as_ref()
-                .and_then(|(id, model)| table.fields_for(*id, model, selector));
+            external_p872_stock =
+                identity.and_then(|(id, model)| table.fields_for(*id, model, selector));
             if external_p872_stock.is_some() {
                 layout = format!(
                     "p872-stock-{}-{:x}",
@@ -961,27 +980,49 @@ impl Race {
             }
         }
         let embedded_p872_stock = identity
-            .as_ref()
             .map(|(id, model)| {
                 openkart_resources::parameters::legacy_stock::p872_fields(*id, model, selector)
             })
             .transpose()?
             .flatten();
-        let p872_stock = external_p872_stock.or(embedded_p872_stock);
-        let p872_baseline = p872_stock_speed && p872_stock.is_none();
+        let mut legacy_stock = external_p872_stock.or(embedded_p872_stock);
+        let p872_baseline = p872_stock_speed && legacy_stock.is_none();
         if p872_baseline {
             if matches!(options.ghost, GhostMode::Path(_)) {
                 return Err(P872_BASELINE_WARNING.into());
             }
             options.ghost = GhostMode::Off;
         }
-        let item_identity = if p872_stock_speed {
-            identity
-        } else if let Some(equipment) = &equipment {
-            Some((equipment.item_id, equipment.internal_id.clone()))
-        } else {
-            host::bootstrap::kart_item_identity(&mut client, kart_id)?
-        };
+        // Peak remains the public competition policy. Resolve its controls
+        // only after matching this pack's exact stock row. Item grade is not
+        // an engine generation and the archive layout still owns the HUD.
+        let mut driving_era = options.era;
+        if let Some((profile, channel)) = historical {
+            let (id, name) = item_identity
+                .as_ref()
+                .ok_or("missing legacy kart registration")?;
+            use openkart_resources::parameters::legacy_stock;
+            let (policy, fields) = if profile.era == Era::Classic {
+                legacy_stock::p1141_stock(*id, name, channel)?
+            } else {
+                legacy_stock::stock_fields(profile.era, *id, name, channel)?
+                    .map(|fields| (profile.era, fields))
+            }
+            .ok_or_else(|| {
+                format!(
+                    "no {} time-attack stock for kart item {id} ({name}) at {}",
+                    profile.records,
+                    options.speed.as_str()
+                )
+            })?;
+            layout = profile.records.to_owned();
+            if driving_era == Era::Peak {
+                driving_era = policy;
+            }
+            if driving_era == policy || driving_era == profile.era {
+                legacy_stock = Some(fields);
+            }
+        }
         for (slot, selector, reason) in [
             (
                 EquipmentSlot::SpecialKit,
@@ -1129,11 +1170,12 @@ impl Race {
             training,
             external_route,
             p872_baseline,
-            p872_stock,
+            legacy_stock,
             options,
             source: RaceSource::Legacy(Box::new(LegacyRace {
                 pack,
-
+                kart_identity: item_identity,
+                driving_era,
                 preparation: training.then(Default::default),
                 visuals: Some(VisualAssets {
                     track: track_asset,
@@ -1177,7 +1219,7 @@ impl Race {
             record_metadata,
             training,
             external_route,
-            p872_stock,
+            legacy_stock,
             p872_baseline,
             equipment,
             cosmetics,
@@ -1321,7 +1363,7 @@ impl Race {
             fixture: false,
             eligible_by_rules,
             recording_allowed,
-            p872_stock,
+            legacy_stock,
             p872_baseline,
             story: None,
             #[cfg(feature = "desktop")]
@@ -1342,7 +1384,7 @@ impl Race {
     pub fn stock_source(&self) -> &'static str {
         if self.p872_baseline {
             "baseline"
-        } else if self.p872_stock.is_some() {
+        } else if self.legacy_stock.is_some() {
             "legacy"
         } else {
             "pack"
@@ -1421,6 +1463,7 @@ impl Race {
         track_textures: Option<&[String]>,
         extra_grid: &mut [(u8, [f64; 3])],
     ) -> Result<host::BootstrappedRace, String> {
+        let legacy = self.legacy()?;
         host::bootstrap::bootstrap_race(
             engine,
             client,
@@ -1432,12 +1475,13 @@ impl Race {
             visuals.kart.root(),
             self.laps,
             self.speed,
-            self.era,
+            legacy.driving_era,
             self.mode,
             start_slot,
             skip_intro,
             self.previous_best_ms,
-            self.p872_stock.as_ref(),
+            self.legacy_stock.as_ref(),
+            legacy.kart_identity.as_ref(),
             self.equipment.as_ref(),
             &self.cosmetics,
             track_textures,
@@ -1448,7 +1492,7 @@ impl Race {
                     m.items.as_ref().is_some_and(|items| !items.attack),
                 )
             }),
-            self.legacy()?.preparation.as_deref(),
+            legacy.preparation.as_deref(),
             extra_grid,
         )
     }
@@ -1873,7 +1917,7 @@ impl Race {
             physics_source: if self.p872_baseline {
                 Some("legacy_client_baseline")
             } else {
-                self.p872_stock.as_ref().map(|_| "legacy_local_stock")
+                self.legacy_stock.as_ref().map(|_| "legacy_local_stock")
             },
         }
     }
