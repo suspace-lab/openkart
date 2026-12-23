@@ -20,18 +20,25 @@ pub(super) fn part_delta(slot: &str, value: f64) -> f64 {
     })
 }
 
-pub(super) fn progression_points(p: &Value) -> Result<f64> {
+fn progression_budget(p: &Value) -> Result<f64> {
     let level = numeric(p, "level")?;
     if !bounded(level, 0., 5.) {
         return Err("invalid progression level".into());
     }
     let xun = p["kind"] == "xun";
-    let max = if xun {
+    Ok(if xun {
         level * (level + 1.) / 2.
     } else {
         [0., 2., 5., 10., 20., 35.][level as usize]
-    };
-    let points = if xun {
+    })
+}
+
+pub(super) fn progression_points(p: &Value) -> Result<f64> {
+    remaining_points(p, progression_budget(p)?)
+}
+
+fn remaining_points(p: &Value, max: f64) -> Result<f64> {
+    let points = if p["kind"] == "xun" {
         p["skills"]
             .as_array()
             .ok_or("invalid xun skills")?
@@ -49,7 +56,7 @@ pub(super) fn progression_points(p: &Value) -> Result<f64> {
     Ok(max - points.iter().sum::<f64>())
 }
 
-pub(super) fn validate_progression(p: &Value) -> Result<()> {
+fn validate_allocation(p: &Value) -> Result<()> {
     let xun = p["kind"] == "xun";
     if xun {
         let skills = p["skills"].as_array().ok_or("invalid skills")?;
@@ -80,10 +87,27 @@ pub(super) fn validate_progression(p: &Value) -> Result<()> {
     } else {
         return Err("invalid progression family".into());
     }
-    if progression_points(p)? < 0. {
-        return Err("progression point budget exceeded".into());
+    Ok(())
+}
+
+pub(super) fn validate_progression_fields(
+    p: &Value,
+) -> std::result::Result<(), (&'static str, String)> {
+    let allocation = if p["kind"] == "xun" {
+        "skills"
+    } else {
+        "points"
+    };
+    validate_allocation(p).map_err(|e| (allocation, e))?;
+    let max = progression_budget(p).map_err(|e| ("level", e))?;
+    if remaining_points(p, max).map_err(|e| (allocation, e))? < 0. {
+        return Err((allocation, "progression point budget exceeded".into()));
     }
     Ok(())
+}
+
+pub(super) fn validate_progression(p: &Value) -> Result<()> {
+    validate_progression_fields(p).map_err(|(_, e)| e)
 }
 
 pub(super) fn add(out: &mut Value, field: &str, delta: f64) -> Result<()> {

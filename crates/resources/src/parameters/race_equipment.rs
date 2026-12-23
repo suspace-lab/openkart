@@ -303,6 +303,40 @@ pub struct XunProgression {
     pub abilities: Value,
 }
 
+impl ClassicProgression {
+    /// Field and reason for a selection rejected by the race parameter rules.
+    pub fn validate(&self) -> std::result::Result<(), (&'static str, String)> {
+        super::progression_parts::validate_progression_fields(
+            &json!({"kind":"classic","level":self.level,"points":self.points}),
+        )
+    }
+}
+
+impl XunProgressionSelection {
+    /// Validate without constructing a session or allocating unspent points.
+    pub fn validate(&self) -> std::result::Result<(), (&'static str, String)> {
+        self.validated().map(drop)
+    }
+
+    fn validated(&self) -> std::result::Result<Value, (&'static str, String)> {
+        let XunProgressionSelection {
+            level,
+            skills,
+            research,
+        } = self;
+        let progression = json!({"kind": "xun", "level": level, "skills": skills});
+        super::progression_parts::validate_progression_fields(&progression)?;
+        if !(1..=4).contains(research)
+            || skills
+                .iter()
+                .any(|skill| skill.id > 3 && *research != 4 && (skill.id - 1) / 3 + 1 != *research)
+        {
+            return Err(("research", "Xun skill requires an open research row".into()));
+        }
+        Ok(progression)
+    }
+}
+
 impl XunProgression {
     pub fn has_allocated_points(&self) -> bool {
         self.selection.skills.iter().any(|skill| skill.points != 0)
@@ -312,20 +346,7 @@ impl XunProgression {
         if spec["defaultExceedType"].as_f64().unwrap_or(0.) <= 0. {
             return Err("Xun progression requires grade-9 stock".into());
         }
-        let XunProgressionSelection {
-            level,
-            skills,
-            research,
-        } = &self.selection;
-        let progression = json!({"kind": "xun", "level": level, "skills": skills});
-        super::validate_progression(&progression)?;
-        if !(1..=4).contains(research)
-            || skills
-                .iter()
-                .any(|skill| skill.id > 3 && *research != 4 && (skill.id - 1) / 3 + 1 != *research)
-        {
-            return Err("Xun skill requires an open research row".into());
-        }
+        let progression = self.selection.validated().map_err(|(_, e)| e)?;
         let attributes = super::score_tables::xun_skill_attributes(&self.tuning, &self.abilities)?;
         super::apply_progression(
             &json!({"spec": spec, "grade": 9, "progression": progression, "attributes": attributes}),

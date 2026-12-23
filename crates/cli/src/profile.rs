@@ -98,7 +98,11 @@ impl Profile {
         // Fail before opening a window when there is no lower layer that
         // could still supply the missing selector.
         if config.loadout.is_none() && args.race_equipment.is_none() {
-            if args.kart.is_none() && config.kart.is_none() && p.equipment.kart_item_id.is_none() {
+            if args.kart.is_none()
+                && args.kart_item_id.is_none()
+                && config.kart.is_none()
+                && p.equipment.kart_item_id.is_none()
+            {
                 return Err("profile missing kart: set kart or pass --kart".into());
             }
             if args.character.is_none()

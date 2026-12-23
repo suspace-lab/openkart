@@ -23,7 +23,12 @@ pub struct TuneArgs {
     #[arg(id = "tune_kart", long = "kart", global = true, value_name = "KART")]
     kart: Option<String>,
     /// Disambiguate models with multiple catalog rows
-    #[arg(long, global = true)]
+    #[arg(
+        id = "tune_kart_item_id",
+        long = "kart-item-id",
+        global = true,
+        value_name = "KART_ITEM_ID"
+    )]
     kart_item_id: Option<u16>,
     #[command(subcommand)]
     command: TuneCommand,

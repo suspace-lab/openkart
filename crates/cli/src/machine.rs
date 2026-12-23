@@ -7,7 +7,7 @@ pub(crate) mod race;
 mod render;
 mod replay;
 pub(crate) mod settings;
-pub(super) use garage::{edit, EditArgs};
+pub(super) use garage::{edit, race_tuning, EditArgs};
 mod documents;
 mod files;
 use crate::Cli;
@@ -348,7 +348,10 @@ fn schema(name: Option<&str>) -> Result<Value, Failure> {
     }
     let mut args = Vec::new();
     for arg in leaf.get_arguments() {
-        let id = arg.get_id().as_str();
+        let id = match arg.get_id().as_str() {
+            "tune_kart_item_id" => "kart_item_id",
+            other => other,
+        };
         // Only api.config leaves reuse the hidden global as an explicit file argument.
         let explicit_config = id == "config_path" && path.starts_with("api.config.");
         if (arg.is_hide_set() && !explicit_config) || matches!(id, "help" | "version") {
@@ -358,11 +361,12 @@ fn schema(name: Option<&str>) -> Result<Value, Failure> {
             .get_long()
             .map(|s| format!("--{s}"))
             .unwrap_or_else(|| id.to_owned());
+        let equipment_input = id == "race_equipment" && path != "profile.init";
         let kind = if id == "render_fps" {
             "integer"
         } else if id == "rate" {
             "number"
-        } else if machine && id == "input" {
+        } else if (machine && id == "input") || equipment_input || id == "plan" {
             "pathOrStdin"
         } else if !arg.get_action().takes_values() {
             "boolean"
@@ -382,6 +386,7 @@ fn schema(name: Option<&str>) -> Result<Value, Failure> {
                 | "height"
                 | "laps"
                 | "kart_item_id"
+                | "flying_pet"
                 | "rider_color"
                 | "limit"
                 | "offset"
@@ -440,7 +445,7 @@ fn schema(name: Option<&str>) -> Result<Value, Failure> {
         }
         match id {
             "ticks" | "laps" | "width" | "height" | "at_ms" | "rider" | "rider_color"
-            | "kart_item_id" => {
+            | "kart_item_id" | "flying_pet" => {
                 field["minimum"] = json!(u32::from(matches!(
                     id,
                     "ticks" | "laps" | "width" | "height"
@@ -448,7 +453,7 @@ fn schema(name: Option<&str>) -> Result<Value, Failure> {
                 field["maximum"] = json!(match id {
                     "width" | "height" => crate::config::MAX_WINDOW_SIZE,
                     "rider" => 7,
-                    "kart_item_id" => u16::MAX.into(),
+                    "kart_item_id" | "flying_pet" => u16::MAX.into(),
                     _ => u32::MAX,
                 });
             }
@@ -470,7 +475,11 @@ fn schema(name: Option<&str>) -> Result<Value, Failure> {
                 ])
             }
             "replay" => field["requires"] = json!(["--client"]),
-            "plan" => field["requires"] = json!(["--client"]),
+            "plan" | "one_shot" => field["requires"] = json!(["--client"]),
+            "race_equipment" if equipment_input => {
+                field["protocol"] = json!("openkart.race-equipment/1");
+                field["stdin"] = json!({"value":"-","maxBytes":files::LIMIT,"terminal":false});
+            }
             _ => {}
         }
         if path.starts_with("api.catalog.") {
@@ -506,6 +515,19 @@ fn schema(name: Option<&str>) -> Result<Value, Failure> {
     }
     let mut result = json!({"schema":"openkart.cli-command/1","command":path.split('.').collect::<Vec<_>>(),
         "protocol":entry["protocol"],"flags":args});
+    if matches!(path, "run" | "check" | "session" | "share.make") {
+        result["oneShot"] = json!({"flag":"--one-shot","interactive":false,"records":"off","ghost":"off",
+            "config":false,"profile":false,"rememberedChoices":false});
+        result["equipment"] = json!({"protocol":"openkart.race-equipment/1","row":"kartItemId",
+            "rowRequiredFor":["--parts","--level","--flying-pet"],"parts":"top or SLOT=ID,...","level":"max or number"});
+    }
+    if path == "run" {
+        result["strictPlan"] = json!({"protocol":"openkart.cli/1","onlyFlags":["--client","--plan"],
+            "required":["--client","--plan"],"inputSchema":"openkart.race-plan/1",
+            "stdin":{"flag":"--plan","value":"-","maxBytes":files::LIMIT,"terminal":false},
+            "outputSchema":"openkart.race-result/1","errorSchema":"openkart.error/1",
+            "effects":{"reads":["pack","plan"],"writes":[],"records":"off","ghost":"off"}});
+    }
     if machine {
         result["interactive"] = json!(false);
         result["needsPack"] = json!(false);
@@ -787,4 +809,47 @@ pub(super) fn select_profile(
             .unwrap_or("(clear)")
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod race_discovery {
+    use super::*;
+
+    #[test]
+    fn bare_equipment_and_plan_streams_are_distinct() {
+        let eq = contract::protocol("openkart.race-equipment/1").unwrap();
+        let profile = contract::protocol("openkart.profile/1").unwrap();
+        assert_eq!(
+            eq["definition"],
+            profile["definition"]["properties"]["equipment"]
+        );
+        let run = schema(Some("run")).unwrap();
+        assert_eq!(run["protocol"], "legacy");
+        assert_eq!(
+            run["strictPlan"]["onlyFlags"],
+            json!(["--client", "--plan"])
+        );
+        assert_eq!(run["strictPlan"]["stdin"]["maxBytes"], files::LIMIT);
+        for path in ["run", "check", "session", "tune.show", "profile.init"] {
+            let doc = schema(Some(path)).unwrap();
+            let flag = |name: &str| {
+                doc["flags"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|f| f["name"] == name)
+                    .unwrap()
+            };
+            if path == "profile.init" {
+                assert_eq!(flag("--race-equipment")["type"], "path");
+                continue;
+            }
+            assert_eq!(flag("--kart-item-id")["type"], "integer");
+            if path != "tune.show" {
+                assert_eq!(flag("--race-equipment")["protocol"], eq["protocol"]);
+                assert_eq!(flag("--one-shot")["requires"], json!(["--client"]));
+                assert_eq!(doc["oneShot"]["records"], "off");
+            }
+        }
+    }
 }

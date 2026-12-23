@@ -37,7 +37,7 @@ pub enum Kind {
 
 #[derive(Debug, Args, Serialize)]
 pub struct Filter {
-    /// Exactly one ItemTable tag for equipment only.
+    /// One case-sensitive equipment tag, e.g. flyingPet or skidMark. See schema --command api.catalog.list for all tags.
     #[arg(long)]
     category: Option<String>,
     /// Ranked name or ID search.
@@ -250,7 +250,7 @@ impl Rows {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
             {
-                Some(q) => search::ranked(entries, q)
+                Some(q) => search::listed(entries, q)
                     .into_iter()
                     .map(|(rank, e)| (e, Some(rank.0)))
                     .collect(),

@@ -1,3 +1,10 @@
+单局比赛
+
+check / run / session 使用 --one-shot --client DIR 跳过配置、档案、记忆选择、幽灵和个人纪录。
+用 --kart-item-id ROW 指定车型行，--parts top、--level max 和 --flying-pet ID 只影响本局。满级不自动加点。
+--race-equipment FILE 或 - 接收装备对象，字段见 schema --protocol openkart.race-equipment/1。
+严格桌面启动只用 run --client DIR --plan FILE 或 --plan -，传入完整 api race plan 结果。
+
 离线机器接口
 
 用 openkart schema --json 列出命令，用 --command api.profile.patch 查询参数和文档结构。

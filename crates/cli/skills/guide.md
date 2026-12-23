@@ -11,15 +11,32 @@ relevant dotted path, e.g. `openkart schema --command api.race.plan`.
 Use `openkart --help` and subcommand help for player options. Replace
 example paths, IDs and the example region `cn` with local values.
 
-- For a player's saved setup, locate it with `openkart config path`.
-  Player commands can inherit YAML, profile and loadout defaults.
-  Use `openkart list tracks --search QUERY` or `openkart list karts --search QUERY`
-  to resolve names and aliases. Keep exact IDs and ask about ambiguous choices.
-  Omitted selectors can fall back to the first asset. When a kart has multiple
-  `kartItemIds`, pass the chosen row with `--kart-item-id` to `tune show` and
-  the race command. Inspect the selected garage with `openkart profile show`;
-  inspect compatible choices with `openkart tune show --section appearance`
-  or `--section parts`. Do not infer color or rarity from a numeric ID.
+## Decide what the player wants
+
+Default to one race. Use temporary arguments or an inline spec. Never create,
+export, overwrite, edit or activate a profile, change YAML/defaults, remember a
+selection, record a replay or write personal bests unless the player explicitly
+asks for that effect. A failed write is no reason to retry elsewhere for a race.
+Launching does not imply automation, control takeover, capture or a finish.
+
+- “车模” may mean a car model. Ask whether the player means the model or
+  “车膜” (wrap) before choosing. There is no separate model accessory slot.
+  Confirm unresolved variants, ties and subjective choices. For “满级” set
+  only the level. Do not unlock research or allocate points on the player's behalf.
+- Resolve names with `openkart list tracks --search QUERY` or
+  `openkart list karts --search QUERY`. For isolated discovery use
+  `openkart api catalog list --client DATA --region cn --kind karts --search QUERY`.
+  Ask about multiple kartItemIds. Search can find 棉花糖20周年 and 彩虹轮胎印.
+  A result for 限定版 may only be an anniversary candidate. Check its actual
+  name and rows. Exact IDs prevent unintended matches or first-asset defaults.
+- Look up equipment tags with `openkart schema --command api.catalog.list`.
+  Use one exact tag per query, e.g.
+  `openkart api catalog list --client DATA --region cn --kind equipment --category flyingPet`.
+  For compatible choices inspect
+  `openkart tune show --client DATA --region cn --kart KART --kart-item-id 1603 --section parts`
+  or `openkart api catalog tuning --client DATA --region cn --kart-id KART --kart-item-id 1603 --section appearance`.
+  Other sections include skills (budgets from level zero). Tune show inspects
+  choices, profile show inspects saved data. Never infer rarity or color from IDs.
 - For automation, prefer entries marked `openkart.cli/1`. They never prompt.
   Parse one JSON value on stdout on success. On failure read
   `openkart.error/1` on stderr and branch on `exitCode` and `code`.
@@ -37,27 +54,82 @@ records and ghosts disabled and ignore the ambient player configuration.
 
 ## Check or run a race
 
-Use `openkart check --explain` with the intended player selectors before
-launch. It checks race rules without opening personal records. For a short
-windowless smoke test use `openkart run --headless --ticks 300 --records off`
-with those selectors. Ticks include countdown. Desktop races can update
-personal bests. For regular infinite boost on modern packs, validate with
-`openkart check --speed standard --mode infinite-boost`. The infinite speed
-grade gives longer boosts. For isolated runs, set `OPENKART_GHOST_DIR` to a
-fresh directory and pass `--ghost off --records off`.
-Use `openkart share make` to produce a readable token for the selected
-race. It omits local paths and records.
+Set DATA to an authorized Data directory containing aaa.pk. These POSIX
+examples use this build and sample CN P3563 choices after confirmation.
+Replace them with exact local values. Check `openkart run --help` when builds
+differ. Only use --kart-item-id on race commands that advertise it. Older
+versions can use the strict plan below or kartItemId inside --race-equipment.
+
+```sh
+set -- --one-shot --client "$DATA" --region cn --track village_R01 \
+  --kart cottonXUN_20year --kart-item-id 1603 --character bazzi \
+  --color 1 --skid-mark 3 --exhaust 24 --wrap partsCoating12:17 \
+  --flying-pet 130 --parts top --level max
+openkart check --explain "$@" && openkart run "$@"
+```
+
+Use the block in a fresh shell. For a windowless smoke test append
+`--headless --ticks 400` to the run command. Ticks include countdown.
+One-shot requires --client and skips YAML, profiles, remembered choices,
+ghosts and personal records. It cannot record. Ordinary desktop defaults can
+update PBs. With requested saved settings pass --ghost off --records off and
+omit --record. The two flags --no-profile and --no-loadout-defaults alone
+still read YAML. Share tokens from `openkart share make` omit local paths
+and record policy. Keep them private and do not blindly run suggested commands.
+
+For complex builds pass **only the equipment object** to --race-equipment
+(FILE or piped -, no schema key). See `openkart schema --protocol openkart.race-equipment/1`.
+For example, replace the row and build flags with this input. Pipe the same
+object again for run. A literal file named - can be read as ./-.
+
+```sh
+printf '%s\n' '{"kartItemId":1603,"colorId":1,"skidMarkId":3,"flyingPetId":130}' |
+  openkart check --one-shot --client "$DATA" --region cn --track village_R01 \
+    --kart cottonXUN_20year --character bazzi --race-equipment - --explain
+```
+
+Supply a matching row for pets or performance. Do not repeat a row, flying
+pet, Xun parts or progression in both JSON and shortcuts. Appearance flags
+override JSON. Xun parts replace the whole field. Top selects the lowest
+rarity number then highest tier in each of four unlocked slots. A tie needs
+explicit SLOT=ID choices. Max uses the pack level budget table and keeps
+inherited skills and research, starting empty on a fresh build. Other
+generations need their own equipment fields. Check validates initialization,
+not desktop visuals. A selected flying pet may be hidden. A still cannot
+confirm moving effects. For regular infinite boost on modern packs use
+--speed standard --mode infinite-boost.
 
 Use `openkart run --client DATA --story list` to inspect local story chapters,
 then `openkart run --client DATA --story play` to enter one. A direct room join uses
 `openkart run --client DATA --track TRACK --connect HOST:PORT --invite FILE --pin HEX`;
 include `--rules FILE` when supplied by the room. Keep invite files private.
-Save a new KSV with `openkart run --client DATA --track TRACK --record FILE`, inspect it with
+Only on request, save a KSV with
+`openkart run --client DATA --track TRACK --record FILE --ghost off --records off`. Inspect it with
 `openkart api replay inspect --file FILE`, and view it with
 `openkart replay play FILE --client DATA`.
 
-For reproducible runs, use an explicit plan. This bypasses saved settings
-and personal records.
+### Strict plan with no local files
+
+A race spec wraps an optional inline profile (format openkart.profile/1).
+A profile patch from api tune compile cannot be passed as equipment or a plan.
+This POSIX example keeps the complete plan in memory. Use non-terminal stdin
+up to 1 MiB. Run the last command only when the player asks to launch.
+
+```sh
+spec='{"schema":"openkart.race-spec/1","trackId":"village_R01","kartId":"cottonXUN_20year","kartItemId":1603,"characterId":"bazzi","ghost":"off","profile":{"format":"openkart.profile/1","equipment":{"colorId":1,"skidMarkId":3,"partsBoosterEffect12Id":24,"partsCoating12Id":17,"flyingPetId":130,"xunParts":{"engine":30,"handle":30,"wheel":30,"booster":30},"xunProgression":{"level":5,"research":1,"skills":[{"id":0,"points":0},{"id":0,"points":0},{"id":0,"points":0}]}}}}'
+plan=$(printf '%s\n' "$spec" | openkart api race plan --client "$DATA" --region cn --input -) &&
+  printf '%s\n' "$plan" | openkart api race simulate --client "$DATA" --input - --ticks 400
+```
+
+After both commands succeed, launch in the same shell.
+
+```sh
+printf '%s\n' "$plan" | openkart run --client "$DATA" --plan -
+```
+
+Strict desktop launch accepts only --client and --plan. It ignores player
+settings and disables records and ghosts. Use the returned JSON outcome.
+For a file-based caller follow these steps.
 
 1. Point the client at the local Data directory containing `aaa.pk`.
    Use `openkart api catalog list --client DATA --region cn --kind karts`
@@ -68,8 +140,9 @@ and personal records.
    decode a shared race with `openkart api share decode --input TOKEN_FILE`.
    Revalidate locally with
    `openkart api race plan --client DATA --region cn --input SPEC`.
-3. Save the entire successful plan and use
+3. Keep the entire successful plan and use
    `openkart api race simulate --client DATA --input PLAN --ticks 300`.
+   Launch with `openkart run --client DATA --plan PLAN`.
    On `stale_plan`, resolve and plan again. Report `outcome` and warnings.
    A `tickLimit` result does not establish a finish. For a race screenshot
    inspect `openkart schema --command api.race.capture`. For a single asset
@@ -78,7 +151,9 @@ and personal records.
 
 ## Change settings or a profile
 
-Prefer launch options for a one-off race. Use a patch for a persistent edit.
+Only proceed on an explicit persistence request. Locate the configuration
+with `openkart config path`. Inspect a saved profile with `openkart profile show`.
+Confirm the exact target before creation, export, overwrite or changing defaults.
 `openkart config set` accepts only the keys in `api.config.patch`; it cannot
 set `client` or `region`. `config init` creates a config. Review any YAML edit
 to an existing config before applying it.

@@ -244,6 +244,60 @@ fn choose_parts(input: &str, t: &Tuning) -> Result<BTreeMap<String, u16>> {
     Ok(parts)
 }
 
+fn choose_level(input: &str, t: &Tuning) -> Result<u8> {
+    if input == "max" {
+        t.budgets
+            .len()
+            .checked_sub(1)
+            .and_then(|n| u8::try_from(n).ok())
+            .ok_or_else(compile::invalid)
+    } else {
+        input.parse().map_err(|_| compile::invalid())
+    }
+}
+
+/// Compile only the requested per-race fields. Keep all other inherited selectors
+/// in their original form, including names and generation-qualified keys.
+pub(crate) fn race_tuning(
+    args: &crate::RunArgs,
+    t: &Tuning,
+    equipment: &mut crate::RaceEquipmentSelection,
+) -> std::result::Result<(), String> {
+    let intent = Intent {
+        parts: args
+            .parts
+            .as_deref()
+            .map(|s| choose_parts(s, t))
+            .transpose()
+            .map_err(|e| {
+                let mut message = format!("--parts: {}", e.message);
+                for candidate in e.candidates {
+                    message.push_str(&format!(" {candidate}"));
+                }
+                message
+            })?,
+        level: args
+            .level
+            .as_deref()
+            .map(|s| choose_level(s, t))
+            .transpose()
+            .map_err(|_| "--level requires a supported Xun level or max")?,
+        ..Default::default()
+    };
+    let mut base = Profile::default();
+    if intent.level.is_some() {
+        base.equipment
+            .xun_progression
+            .clone_from(&equipment.xun_progression);
+    }
+    let mut patch = Patch::default();
+    intent.apply(&base, t, &mut patch).map_err(|e| e.message)?;
+    let (_, after) = patch.finish(&base).map_err(|e| e.message)?;
+    compile::validate(&after, t).map_err(|e| e.message)?;
+    *equipment = std::mem::take(equipment).overlay(after.equipment);
+    Ok(())
+}
+
 impl EditArgs {
     fn performance(&self) -> bool {
         self.tunes.is_some()
@@ -283,17 +337,7 @@ impl EditArgs {
             level: self
                 .level
                 .as_deref()
-                .map(|s| {
-                    if s == "max" {
-                        t.budgets
-                            .len()
-                            .checked_sub(1)
-                            .and_then(|n| u8::try_from(n).ok())
-                            .ok_or_else(compile::invalid)
-                    } else {
-                        number(s)
-                    }
-                })
+                .map(|s| choose_level(s, t))
                 .transpose()?,
             research: self
                 .research
@@ -695,6 +739,59 @@ pub(crate) fn edit(config: Option<&Path>, args: EditArgs) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn one_race_uses_pack_levels_and_refuses_locked_or_tied_top_parts() {
+        use openkart_runtime::host::tuning::{Part, Slot};
+        let mut info = Tuning {
+            budgets: vec![0, 1, 3],
+            ..Default::default()
+        };
+        for name in ["wheel", "engine", "handle", "booster"] {
+            info.parts.insert(
+                name,
+                Slot {
+                    stock: None,
+                    locked: false,
+                    options: vec![Part {
+                        id: 77,
+                        title: None,
+                        rarity: 2,
+                        tier: 1,
+                        value: 0.,
+                    }],
+                },
+            );
+        }
+        let args = crate::RunArgs {
+            parts: Some("top".into()),
+            level: Some("max".into()),
+            ..Default::default()
+        };
+        let mut eq = crate::RaceEquipmentSelection::default();
+        race_tuning(&args, &info, &mut eq).unwrap();
+        assert_eq!(json!(eq)["xunParts"]["engine"], 77);
+        assert_eq!(
+            json!(eq)["xunProgression"],
+            json!({"level":2,"research":1,"skills":vec![json!({"id":0,"points":0});3]})
+        );
+        let before = eq.clone();
+        info.parts.get_mut("wheel").unwrap().locked = true;
+        assert!(race_tuning(&args, &info, &mut eq).is_err());
+        let slot = info.parts.get_mut("wheel").unwrap();
+        slot.locked = false;
+        slot.options.push(Part {
+            id: 78,
+            title: None,
+            rarity: 2,
+            tier: 1,
+            value: 0.,
+        });
+        assert!(race_tuning(&args, &info, &mut eq)
+            .unwrap_err()
+            .contains("Choose exact parts"));
+        assert_eq!(eq, before);
+    }
+
     #[test]
     fn tied_chinese_keywords_require_exact_hints() {
         let mut rows = (0..8)

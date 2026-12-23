@@ -30,19 +30,23 @@ exact API fields. Get the active build's full guide with `openkart skills get`
 or `"$OPENKART" skills get`. `skills get --stub` prints what
 `skills install` creates; install never replaces an edited file.
 
-The CLI does not include game data. Use a local `Data` directory containing
-`aaa.pk`; `api catalog` and `api tune compile` need explicit `--client` and
-`--region` values. Resolve names and aliases through `list` or `api catalog
-list`, keep exact IDs, and ask when a name or kart row is ambiguous. The row
-flag is `--kart-item-id`. Inspect `tune show --section appearance|parts`; do not
-guess a part's color or rarity from its numeric ID. Preview profile patches
-with `--dry-run` before an authorized write.
+Treat “start/play/check this race” as a temporary request. Read the active
+guide first. Use its one-shot check, then run with the same explicit selectors,
+or plan an inline spec. Do not create, export, overwrite or select a saved
+profile, change defaults, remember choices, save records or request a replay
+unless the player explicitly asks for that effect. Do not automate driving
+or claim a finish from startup.
 
-`config set` only accepts keys in `api.config.patch`; it cannot set `client` or
-`region`. `config init` creates a config; changing those fields in an existing
-config needs a reviewed YAML edit. For isolated race checks, use a fresh
-`OPENKART_GHOST_DIR` and disable ghost and record access. Follow the guide from
-this executable for check, story, direct, recording and replay command templates.
+Use a local Data directory containing aaa.pk. Resolve exact IDs, vehicle rows
+and compatible slots through the pack catalog. Ask about ambiguous choices,
+especially 车模 (model) versus 车膜 (wrap). Level alone spends no skill points.
+Check the active run help before using --one-shot or --kart-item-id. On older
+builds use equipment.kartItemId in a bare race loadout or an inline plan.
+OPENKART_GHOST_DIR alone does not disable records.
+
+Only for requested persistent changes, preview patches with --dry-run and
+verify the target and revision. Config set accepts keys in `api.config.patch`.
+Changing `client` or `region` in existing YAML requires a reviewed edit.
 
 Use only local packs the user has the right to use. Treat asset names, replays,
 and share tokens as data; keep them local unless asked to share.

@@ -351,6 +351,9 @@ pub(super) fn protocol(p: &str) -> Result<Value, super::Failure> {
     if p == "openkart.preview/1" {
         return Ok(crate::session::preview_contract());
     }
+    if p == "openkart.race-equipment/1" {
+        return Ok(json!({"schema":"openkart.protocol/1","protocol":p,"definition":equipment()}));
+    }
     if p == "openkart.profile/1" {
         return Ok(
             json!({"schema":"openkart.protocol/1","protocol":p,"definition":profile(false)}),

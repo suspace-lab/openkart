@@ -215,7 +215,10 @@ pub struct RunArgs {
     /// Observe a natural story result with no input.
     #[arg(long,requires_all=["story","headless"],conflicts_with="story_drive")]
     pub story_idle: bool,
-    /// Strict race plan, with explicit --client.
+    /// Use built-in settings and explicit race options. Requires --client. Skip YAML, profile, remembered choices, ghosts and PBs. Never record.
+    #[arg(long, requires = "client", conflicts_with_all = ["config_path","profile","record","records_dir","share","story","connect","plan","screenshot"])]
+    pub one_shot: bool,
+    /// Desktop with only --client and --plan FILE (or - for piped JSON, 1 MiB). No config, ghosts or PBs.
     #[arg(long, requires = "client")]
     pub plan: Option<PathBuf>,
     /// Use this player profile instead of the configured profile
@@ -319,8 +322,20 @@ pub struct RunArgs {
     /// Authorized local legacy stock JSON
     #[arg(long = "legacy-stock", value_name = "PATH")]
     pub p872_stock: Option<PathBuf>,
-    /// JSON loadout. Performance builds require kartItemId.
-    #[arg(long, value_name = "PATH")]
+    /// Catalog row for this race. Required for --parts, --level and --flying-pet unless supplied in equipment.
+    #[arg(long, conflicts_with_all=["connect","story","plan","share"])]
+    pub kart_item_id: Option<u16>,
+    /// Xun parts for this race. Use top or engine=ID,handle=ID,wheel=ID,booster=ID. Replaces the whole set.
+    #[arg(long, conflicts_with_all=["connect","story","plan","share"])]
+    pub parts: Option<String>,
+    /// Xun level number or max. Keeps existing research and skills, spends no additional points.
+    #[arg(long, conflicts_with_all=["connect","story","plan","share"])]
+    pub level: Option<String>,
+    /// Flying pet item ID for this race. Discover with api catalog list --kind equipment --category flyingPet.
+    #[arg(long, value_name="ID", conflicts_with_all=["connect","story","plan","share"])]
+    pub flying_pet: Option<u16>,
+    /// Bare equipment JSON for this race (schema --protocol openkart.race-equipment/1). Use kartItemId for performance or pets. Pipe with - (1 MiB).
+    #[arg(long, value_name = "FILE|-")]
     pub race_equipment: Option<PathBuf>,
     #[command(flatten)]
     pub appearance: Appearance,
@@ -483,6 +498,14 @@ impl RunArgs {
             "content" => arg,
             _ => Self::session_help(arg),
         }
+    }
+
+    fn share_command(&self, share: &Share) -> Result<String, String> {
+        let mut command = share.command()?;
+        if self.one_shot {
+            command.push_str(" --ghost off --records off");
+        }
+        Ok(command)
     }
 
     fn has_execution_options(&self) -> bool {
@@ -912,8 +935,22 @@ fn launch_race(
     if args.ticks.is_some() && !args.headless {
         return Err("--ticks requires --headless".into());
     }
-    let config_path = active_config_path(config_flag)?;
-    let mut resolved = ResolvedConfig::load(&config_path)?;
+    let mut resolved = if args.one_shot {
+        #[cfg(feature = "capture-fixtures")]
+        if args.fixture_capture.is_some() {
+            return Err("--one-shot cannot capture fixtures".into());
+        }
+        if args.records.is_some_and(|r| r != RecordMode::Off)
+            || args.ghost.as_deref().is_some_and(|g| g != "off")
+        {
+            return Err("--one-shot requires records and ghosts off".into());
+        }
+        args.records = Some(RecordMode::Off);
+        args.ghost = Some("off".into());
+        ResolvedConfig::from_file(Path::new(""), None)?
+    } else {
+        ResolvedConfig::load(&active_config_path(config_flag)?)?
+    };
     let profile = if let Some((_, rules)) = &room_rules {
         // Only the room supplies equipment. Keep local profiles and stored
         // loadouts out of both the renderer and the network worker.
@@ -995,7 +1032,7 @@ fn launch_race(
     request.audio.ensure_supported()?;
     let client = request.client.clone().ok_or_else(no_client_error)?;
     let prepared = params::prepare(
-        &config_path,
+        &resolved.config_path,
         &client,
         &mut request,
         &mut args,
@@ -1064,7 +1101,7 @@ fn launch_race(
                 "race":share,
                 "officialPb":reason.is_none(),
                 "pbDisabledReason":reason,
-                "command":share.command()?
+                "command":args.share_command(&share)?
             });
             if matches!(preflight, Preflight::Explain) {
                 report["explanation"] = serde_json::json!({"scope":"headlessInitialization","records":"off","effectiveEra":openkart_runtime::SpeedGrade::parse(&share.speed)?.driving_era(share.era),"desktopVerified":false,"omitted":["client","records","externalFiles"]});
@@ -1110,7 +1147,7 @@ fn launch_race(
             if let Some((rules, _)) = room_rules {
                 room::attach(&mut race, &args, &client, &share.track, rules)?;
             } else if args.story.is_none() {
-                race.set_share_command(share.command()?);
+                race.set_share_command(args.share_command(&share)?);
             }
             Ok(race)
         };
@@ -1220,12 +1257,36 @@ fn load_race(
         .race_equipment
         .as_ref()
         .map(|path| {
+            if path == Path::new("-") {
+                return machine::race::equipment_stdin();
+            }
             let bytes = std::fs::read(path).map_err(|err| format!("{}: {err}", path.display()))?;
             serde_json::from_slice::<RaceEquipmentSelection>(&bytes)
                 .map_err(|err| format!("{}: {err}", path.display()))
         })
         .transpose()?
         .unwrap_or_default();
+    if let Some(row) = args.kart_item_id {
+        if per_race.kart_item_id.replace(row).is_some() {
+            return Err("--kart-item-id duplicates --race-equipment kartItemId".into());
+        }
+    }
+    if let Some(id) = args.flying_pet {
+        if per_race
+            .flying_pet_id
+            .replace(EquipmentItem::Id(id))
+            .is_some()
+        {
+            return Err("--flying-pet duplicates --race-equipment flyingPetId".into());
+        }
+    }
+    if args.parts.is_some() && per_race.xun_parts.is_some()
+        || args.level.is_some() && per_race.xun_progression.is_some()
+    {
+        return Err(
+            "--parts or --level duplicates the corresponding --race-equipment field".into(),
+        );
+    }
     if let Some(m) = &mission {
         if !args.headless {
             eprintln!("{} — {}", m.report.title, m.report.goal);
@@ -1283,6 +1344,15 @@ fn load_race(
         })
     {
         equipment.kart_item_id = None;
+    }
+    if args.parts.is_some() || args.level.is_some() || args.flying_pet.is_some() {
+        let row = equipment
+            .kart_item_id
+            .ok_or("pass --kart-item-id or equipment.kartItemId for this build")?;
+        if args.parts.is_some() || args.level.is_some() {
+            let info = pack.tuning(&kart, row)?;
+            machine::race_tuning(args, &info, &mut equipment)?;
+        }
     }
     if strict && equipment.uses_explicit_build() && equipment.kart_item_id.is_none() {
         equipment.kart_item_id = Some(kart_row(&mut pack, &kart)?);
@@ -1468,6 +1538,53 @@ mod tests {
 
     fn parse(argv: &[&str]) -> Cli {
         Cli::try_parse_from(argv).unwrap()
+    }
+
+    #[test]
+    fn one_shot_arguments_are_discoverable_and_exclude_saved_state() {
+        let flags = [
+            "--one-shot",
+            "--client",
+            "data",
+            "--kart-item-id",
+            "1603",
+            "--parts",
+            "top",
+            "--level",
+            "max",
+            "--flying-pet",
+            "130",
+        ];
+        for command in ["check", "run", "session"] {
+            let mut args = vec!["openkart", command];
+            if command == "session" {
+                args.extend(["--events-v1", "3"]);
+            }
+            args.extend(flags);
+            assert!(parse(&args).validate().is_ok());
+            for flag in [
+                "--profile",
+                "--record",
+                "--config",
+                "--records-dir",
+                "--plan",
+            ] {
+                assert!(
+                    Cli::try_parse_from(args.iter().copied().chain([flag, "private"])).is_err()
+                );
+            }
+        }
+        for bad in [["--records", "local"], ["--ghost", "best"]] {
+            let cli =
+                Cli::try_parse_from(["openkart", "check"].into_iter().chain(flags).chain(bad))
+                    .unwrap();
+            assert!(execute(cli).unwrap_err().contains("--one-shot"));
+        }
+        assert!(
+            parse(&["openkart", "tune", "show", "--kart-item-id", "1603"])
+                .validate()
+                .is_ok()
+        );
     }
 
     #[test]
