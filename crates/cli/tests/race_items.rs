@@ -8,6 +8,7 @@ use support::TempDir;
 
 enum Scenario {
     Solo,
+    Story(u16, &'static str),
     FlyingPet,
     FlyingPetRestore,
     UfoBonus,
@@ -35,6 +36,10 @@ fn capture(
         .unwrap();
     }
     let mut command = Command::new(env!("CARGO_BIN_EXE_openkart"));
+    let pack = match scenario {
+        Scenario::Story(version, _) => version,
+        _ => 3563,
+    };
     let mission = match scenario {
         Scenario::FlyingPet | Scenario::FlyingPetRestore => {
             if matches!(scenario, Scenario::FlyingPetRestore) {
@@ -48,6 +53,7 @@ fn capture(
                 .env("OPENKART_SHOW_FLYING_PET", "1");
             "Castle_Episode1:5:0"
         }
+        Scenario::Story(_, mission) => mission,
         Scenario::UfoBonus => {
             command.args(["--character", "taki"]);
             "Castle_Episode1:5:0"
@@ -67,7 +73,7 @@ fn capture(
         .arg(temp.path().join("config.yaml"))
         .env("OPENKART_GHOST_DIR", temp.path().join("ghosts"))
         .arg("--client")
-        .arg(std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap())
+        .arg(std::env::var_os(format!("OPENKART_TEST_P{pack}_DATA")).unwrap())
         .args([
             "--story",
             mission,
@@ -139,9 +145,8 @@ fn rendered(log: &str, name: &str) -> Vec<Value> {
     result
 }
 
-fn lift(log: &str, racer: usize, from: u32, to: u32) -> f64 {
-    let heights = log
-        .lines()
+fn heights(log: &str, racer: usize, from: u32, to: u32) -> Vec<f64> {
+    log.lines()
         .filter_map(|line| {
             let (tick, values) = line
                 .strip_prefix("capture item heights tick=")?
@@ -151,8 +156,150 @@ fn lift(log: &str, racer: usize, from: u32, to: u32) -> f64 {
                 .contains(&tick)
                 .then(|| serde_json::from_str::<Vec<f64>>(values).unwrap()[racer])
         })
-        .collect::<Vec<_>>();
+        .collect()
+}
+
+fn assert_water_release(log: &str, last: u32) {
+    let y = heights(log, 0, last, last + 3);
+    assert_eq!(y.len(), 4);
+    assert!(y.windows(2).all(|w| (w[0] - w[1]).abs() < 0.1), "{y:?}");
+    assert!(y[3] < y[1], "gravity must resume: {y:?}");
+}
+
+fn lift(log: &str, racer: usize, from: u32, to: u32) -> f64 {
+    let heights = heights(log, racer, from, to);
     heights.iter().copied().fold(f64::NEG_INFINITY, f64::max) - heights[0]
+}
+
+#[test]
+#[ignore = "requires desktop GPU and at least one supported story pack"]
+fn cemetery_fly_warning_uses_the_pack_texture_roots() {
+    let mut checked = 0;
+    for version in [872, 1141, 1243, 1616, 3563] {
+        if std::env::var_os(format!("OPENKART_TEST_P{version}_DATA")).is_none() {
+            eprintln!("Skipping P{version} fly warning: data directory not configured");
+            continue;
+        }
+        checked += 1;
+        if version == 1616 {
+            assert_six_rider_warning_clearance();
+        }
+        let log = capture(
+            "438:0:Booster,626:3:WaterFly",
+            802,
+            "438:439",
+            "437",
+            "747:748",
+            ["", ""],
+            Scenario::Story(version, "chapter2:19"),
+        );
+        assert!(
+            log.contains("owner=3 target=0 item=WaterFly outcome=Cast"),
+            "P{version}"
+        );
+        assert!(
+            !log.contains("Optional fly warning unavailable"),
+            "P{version}"
+        );
+        assert_eq!(
+            presentation(&log, 747)["insets"]["waterFly"],
+            true,
+            "P{version}"
+        );
+        assert!(!submission(&log, 747).contains("waterFly:1"));
+        assert_eq!(
+            presentation(&log, 802)["insets"]["waterFly"],
+            false,
+            "P{version}"
+        );
+    }
+    assert!(
+        checked > 0,
+        "Set OPENKART_TEST_P<version>_DATA for a story pack"
+    );
+}
+
+fn assert_six_rider_warning_clearance() {
+    let log = capture(
+        "438:0:Booster,626:5:WaterFly",
+        694,
+        "438:439",
+        "437",
+        "",
+        ["", ""],
+        Scenario::Story(1616, "extra1:2:0"),
+    );
+    assert!(log.contains("owner=5 target=0 item=WaterFly outcome=Cast"));
+    let frame = presentation(&log, 694);
+    let rider = &frame["classicRider"];
+    let insets = &frame["insets"];
+    assert_eq!(insets["waterFly"], true);
+    // Player leads. The five 18-unit names follow the portrait.
+    let portrait = &rider["portrait"];
+    let scale = portrait[3].as_f64().unwrap() / 67.;
+    let last = portrait[1].as_f64().unwrap()
+        + portrait[3].as_f64().unwrap()
+        + 5. * (18. + rider["rowGap"].as_f64().unwrap()) * scale;
+    let screen = insets["viewports"][2][3].as_f64().unwrap();
+    let alert = &insets["warningViewport"];
+    let bottom = screen - alert[1].as_f64().unwrap();
+    let top = bottom - alert[3].as_f64().unwrap();
+    assert!(
+        last <= top && top < bottom && bottom <= screen * 2. / 3.,
+        "last row {last}, warning {top}..{bottom}, screen {screen}"
+    );
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA and desktop GPU"]
+fn cemetery_personal_angel_protects_only_the_caster() {
+    for (slot, boost, outcome, effect) in [
+        (1, "438:439", "Hit", "waterFly-hit"),
+        (0, "438:439,710:711", "Blocked", "angel-hit"),
+    ] {
+        let log = capture(
+            &format!("438:0:Booster,626:3:WaterFly,710:{slot}:Angel"),
+            751,
+            boost,
+            "437",
+            "710:712,745:751",
+            ["", ""],
+            Scenario::Story(3563, "chapter2:19"),
+        );
+        assert!(log.contains(&format!(
+            "tick=710 owner={slot} target={slot} item=Angel outcome=Cast"
+        )));
+        assert!(log.contains(&format!(
+            "tick=751 owner=3 target=0 item=WaterFly outcome={outcome}"
+        )));
+        assert_eq!(presentation(&log, 747)["insets"]["waterFly"], true);
+        rendered(submission(&log, 751), effect);
+    }
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA and desktop GPU"]
+fn cemetery_incoming_fly_tracks_the_rider_and_releases_above_ground() {
+    let log = capture(
+        "438:0:Booster,626:3:WaterFly",
+        821,
+        "438:439",
+        "437",
+        "744:752,810:820",
+        ["", ""],
+        Scenario::Story(3563, "chapter2:19"),
+    );
+    assert!(log.contains("tick=751 owner=3 target=0 item=WaterFly outcome=Hit"));
+    assert!(!log.contains("item=Angel outcome=Cast"));
+    let first = rendered(submission(&log, 744), "waterFly");
+    let second = rendered(submission(&log, 747), "waterFly");
+    assert_ne!(first[0]["position"], second[0]["position"]);
+    assert!(!submission(&log, 747).contains("waterFly:1"));
+    assert_eq!(presentation(&log, 747)["insets"]["waterFly"], true);
+    assert_eq!(presentation(&log, 813)["insets"]["waterFly"], false);
+    rendered(submission(&log, 751), "waterFly-hit");
+    assert!(lift(&log, 0, 751, 813) > 2.);
+    assert_water_release(&log, 813);
 }
 
 #[test]
@@ -460,7 +607,7 @@ fn flying_pet_survives_water_bomb_flight_then_switches_inside_the_bubble() {
         951,
         "448:450,491:493",
         "437",
-        "705:706,718:720,735:736,780:781,850:851,900:901,950:951",
+        "705:706,718:720,735:736,780:781,843:847,850:851,900:901,950:951",
         ["869:950", ""],
         Scenario::FlyingPet,
     );
@@ -468,6 +615,7 @@ fn flying_pet_survives_water_bomb_flight_then_switches_inside_the_bubble() {
     rendered(submission(&log, 705), "waterBomb-set");
     rendered(submission(&log, 735), "waterBomb-hit");
     assert!(lift(&log, 0, 719, 780) > 2.);
+    assert_water_release(&log, 843);
     assert_flying_pet(
         &log,
         &[

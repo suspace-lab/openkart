@@ -41,6 +41,8 @@ pub struct ItemView {
     pub taken: Vec<u32>,
     pub allies: [u8; 8],
     pub aims: [Aim; 8],
+    #[serde(default)]
+    pub aiming_rockets: u8,
     #[serde(default, skip_serializing_if = "no_talismans")]
     pub talismans: [Option<Talisman>; 8],
     pub capacity: [u8; 8],
@@ -56,7 +58,7 @@ impl ItemView {
     pub fn aim(&self, slot: usize) -> Option<Option<usize>> {
         match self.aims.get(slot)? {
             Aim::Idle => None,
-            Aim::Seeking => Some(None),
+            Aim::Seeking | Aim::Tracking(..) => Some(None),
             Aim::Locked(target) => Some(Some(*target)),
         }
     }
@@ -92,10 +94,14 @@ impl ItemView {
             .iter()
             .flatten()
             .all(|t| t.settled <= t.matched && t.matched <= 5 && t.keys.iter().all(|k| *k < 4))
-            && self
-                .aims
-                .iter()
-                .all(|a| !matches!(a,Aim::Locked(j) if *j>=count))
+            && self.aims.iter().enumerate().all(|(i, a)| match *a {
+                Aim::Tracking(j, bits) => {
+                    i < count && j < count && i != j && (0.5..1.).contains(&f32::from_bits(bits))
+                }
+                Aim::Locked(j) => i < count && j < count && i != j,
+                Aim::Seeking => i < count,
+                Aim::Idle => self.aiming_rockets & (1 << i) == 0,
+            })
             && self.balloons.iter().all(|b| *b <= 2)
             && self.capacity.iter().all(|n| *n <= 3)
             && self.now == step.saturating_sub(1).saturating_mul(TICK_MS)
@@ -164,6 +170,9 @@ impl ItemState {
             allies: self.allies,
             talismans: std::array::from_fn(|i| self.cars.get(i).and_then(|c| c.talisman)),
             aims: std::array::from_fn(|i| self.cars.get(i).map_or(Aim::Idle, |c| c.aim)),
+            aiming_rockets: self.cars.iter().enumerate().fold(0, |mask, (i, c)| {
+                mask | (u8::from(c.held_item == Some(Item::Rocket)) << i)
+            }),
             scan_mask,
             scanned: if scan_mask == 0 {
                 vec![]

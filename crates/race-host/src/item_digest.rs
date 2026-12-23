@@ -26,6 +26,7 @@ pub(crate) fn rules_fingerprint(rules: &ItemRules, motion: &MotionBank) -> Resul
                 &d.duration,
                 d.radius,
                 d.blast,
+                d.raised_fly_launch,
                 motion.0[name].fingerprint(),
             )
         })

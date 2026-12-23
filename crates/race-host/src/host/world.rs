@@ -691,6 +691,7 @@ pub struct WorldScene {
     diagnostics: bool,
     frame_evidence: Option<serde_json::Value>,
     live_count: usize,
+    story_distances: Vec<f64>,
     primary_slot: usize,
     scanned: Vec<Vec<f64>>,
     insets: insets::Insets,
@@ -976,6 +977,7 @@ impl WorldScene {
                     .map_err(msg)?;
             }
         }
+        self.story_distances.clone_from(&mission.distances);
         self.hud.update_story(mission, now);
         let Some(items) = mission.items.as_mut() else {
             return Ok(());
@@ -1156,6 +1158,7 @@ impl WorldScene {
         if let Some((split, _)) = &mut self.split {
             split.reset();
         }
+        self.story_distances.fill(0.);
         self.reticle.reset();
         self.item_screens.reset();
         self.projection = None;
@@ -1721,11 +1724,50 @@ impl WorldScene {
             .map_race_event_bank(track_event_bank, driving_root)
             .map_err(msg)?;
 
+        let mut driver_name = String::from("Player");
+        let mut actor_names = Vec::new();
         let mut world_ghost = Vec::new();
         let mut item_rivals = Vec::new();
         if live_count > 0 || story.is_some_and(|m| !m.actors.is_empty()) || ghost.is_some() {
             use crate::discovery::{AssetKind, PaintTable};
             let paints = PaintTable::load(uploader.client);
+            if let Some(mission) = story.filter(|m| !m.actors.is_empty()) {
+                let locales = crate::discovery::region_order(
+                    uploader.client.region(),
+                    uploader.client.region_override().is_some(),
+                );
+                let names = crate::discovery::load_item_names(uploader.client, &locales);
+                let title = |id: u32| {
+                    names
+                        .get(&("1".to_owned(), id.to_string()))
+                        .map(String::as_str)
+                        .filter(|s| !s.is_empty())
+                };
+                let model = character_root.rsplit('/').next().unwrap_or_default();
+                if let Some(name) =
+                    super::bootstrap::character_item_identity(uploader.client, model)
+                        .ok()
+                        .flatten()
+                        .and_then(|id| title(id.into()))
+                {
+                    driver_name = name.to_owned();
+                }
+                for (i, actor) in mission.actors.iter().enumerate() {
+                    let id = actor["equipment"]["character"]
+                        .as_u64()
+                        .and_then(|v| u32::try_from(v).ok());
+                    let name = actor["name"]
+                        .as_str()
+                        .filter(|s| !s.is_empty())
+                        .or_else(|| id.and_then(title))
+                        .or_else(|| id.and_then(|n| paints.actor_name(AssetKind::Character, n)));
+                    actor_names.push(
+                        name.map(str::to_owned)
+                            .unwrap_or_else(|| format!("P{}", i + 2)),
+                    );
+                }
+            }
+
             let mount_driver = |uploader: &mut TextureUploader<'_, '_>,
                                 player: &Value,
                                 recorded: Option<&super::ghost::RecordMetadata>,
@@ -2049,6 +2091,7 @@ impl WorldScene {
             super::hud::VehicleDashboard {
                 animal_icon: item_media.and_then(|media| media.animal_icon),
                 story,
+                driver_name: &driver_name,
                 opening_tunes: &boot.opening_tunes,
                 path: boot.tachometer.as_deref(),
                 nine_faces: boot.dashboard_faces,
@@ -2067,6 +2110,7 @@ impl WorldScene {
             &world_ghost
                 .iter()
                 .map(|ghost| ghost.name.clone())
+                .chain(actor_names)
                 .chain(
                     (0..=live_count)
                         .filter(|&slot| slot != primary_slot)
@@ -2171,6 +2215,7 @@ impl WorldScene {
             diagnostics,
             frame_evidence: None,
             live_count,
+            story_distances: story.map(|m| m.distances.clone()).unwrap_or_default(),
             primary_slot,
             scanned: vec![],
             insets: Default::default(),
@@ -2340,6 +2385,9 @@ impl WorldScene {
             ghost
                 .progress
                 .sample(renderer, elapsed_ms, total_laps, &mut progress)?;
+        }
+        for &distance in &self.story_distances {
+            progress.story_driver(distance);
         }
         // Item rivals and peer frames both retain grid order without the focus.
         for (index, frame) in peers.iter().enumerate() {

@@ -32,8 +32,13 @@ impl Opening {
             .map_err(|e| e.to_string())?;
         let scene = table_attr(&panel, "scene").ok_or("Missing slot scene")?;
         let config = json!({"position":position,"stop":false,"loop":false,"playTickMs":0,"delayedPlayMs":0,"near":1.,"far":1000.,"fieldOfViewDegrees":75});
-        let (view, duration) =
-            scene::timed_panel_view(r, c, session, &format!("item/slot/{scene}.1s"), "item/slot")?;
+        let (view, duration) = scene::timed_panel_view(
+            r,
+            c,
+            session,
+            &format!("item/slot/{scene}.1s"),
+            &["item/slot".into()],
+        )?;
         if let Err(e) = r.panel_create(view, &config.to_string(), 0.) {
             let _ = r.remove_view(view);
             return Err(msg(e));

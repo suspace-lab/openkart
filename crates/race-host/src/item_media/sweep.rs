@@ -455,6 +455,7 @@ fn teams_equipment_and_late_baseline() -> Result<(), String> {
     }
     let mut game = ItemState::new(3, 1, 90);
     game.cars[0].slot = Some(Item::Scanning);
+    assert!(bank.rules.defs["waterFly"].raised_fly_launch);
     game.cars[1].slot = Some(Item::WaterFly);
     game.cars[2].slot = Some(Item::TigerGhost);
     cars[0].pressed = true;
@@ -572,7 +573,7 @@ fn aim_release_defense_and_repeated_traps() -> Result<(), String> {
     cars[1].pressed = false;
     game.tick(&bank.rules, &cars, 16, 1, 0, fixed_destination)?;
     assert_eq!(game.presentation().aim(1), Some(Some(0)));
-    assert_eq!(game.cars[1].slot, Some(Item::Rocket));
+    assert_eq!(game.cars[1].slot, None);
     assert!(game.casts.is_empty());
     cars[1].held = false;
     game.tick(&bank.rules, &cars, 32, 2, 0, fixed_destination)?;
@@ -774,6 +775,88 @@ fn test_rules(item: Item) -> ItemRules {
         gear: vec![Default::default(); 3],
         draws: Draws::list(&[]),
     }
+}
+
+#[test]
+fn fly_launch_changes_height_without_shortening_the_approach() -> Result<(), String> {
+    for raised in [false, true] {
+        let mut rules = test_rules(Item::WaterFly);
+        rules.defs.get_mut("waterFly").unwrap().raised_fly_launch = raised;
+        let mut cars = field();
+        let mut game = ItemState::new(3, 0, 90);
+        game.cars[1].slot = Some(Item::WaterFly);
+        cars[1].pressed = true;
+        game.tick(&rules, &cars, 0, 0, 0, fixed_destination)?;
+        let flight = game.casts[0].flight.as_ref().unwrap();
+        let initial = if raised { 1.1808 } else { 0. };
+        assert!((flight.matrix[14] - initial).abs() < 0.00001);
+        cars[1].pressed = false;
+        game.tick(&rules, &cars, 384, 24, 0, fixed_destination)?;
+        game.tick(&rules, &cars, 400, 25, 0, fixed_destination)?;
+        assert!((game.casts[0].flight.as_ref().unwrap().matrix[14] - 2.).abs() < 0.001);
+        game.tick(&rules, &cars, 1488, 93, 0, fixed_destination)?;
+        assert!(!game.casts[0].hit);
+        game.tick(&rules, &cars, 1504, 94, 0, fixed_destination)?;
+        assert_eq!(game.events[0].outcome, Outcome::Hit);
+    }
+    Ok(())
+}
+
+#[test]
+fn aimed_slot_survives_pickups_without_rotating_or_reusing_the_shot() -> Result<(), String> {
+    for item in [Item::Rocket, Item::Magnet] {
+        for teams in [false, true] {
+            let mut rules = test_rules(item);
+            let mut cars = field();
+            if teams {
+                for (car, team) in cars.iter_mut().zip([1, 2, 2]) {
+                    car.team = Some(team);
+                }
+            }
+            cars[2].active = teams;
+            cars[0].pos[0] = 7.;
+            rules.draws = Draws::list(&["booster".into()]);
+            rules.cubes.push(cars[1].pos);
+            rules.cube_ms = 3000;
+            let mut game = ItemState::new(3, 1, 90);
+            game.cars[1].slot = Some(item);
+            game.tick(&rules, &cars, 0, 0, 0, fixed_destination)?;
+            assert_eq!(
+                game.cars[1].names().collect::<Vec<_>>(),
+                [item.name(), "booster"]
+            );
+            cars[1].pressed = true;
+            cars[1].held = true;
+            game.tick(&rules, &cars, 16, 1, 0, fixed_destination)?;
+            let view = game.presentation();
+            assert!(matches!(view.aims[1], game::Aim::Tracking(0, _)));
+            assert_eq!(
+                view.aiming_rockets,
+                if item == Item::Rocket { 2 } else { 0 }
+            );
+            assert_eq!(game.cars[1].names().collect::<Vec<_>>(), ["booster"]);
+            cars[1].pressed = false;
+            cars[1].held = false;
+            let before = game.clone();
+            game.tick(&rules, &cars, 32, 2, 0, fixed_destination)?;
+            assert_eq!(game.events.len(), 1);
+            assert_eq!(game.events[0].outcome, Outcome::Miss);
+            assert_eq!(game.events[0].item, item);
+            assert_eq!(game.cars[1].names().collect::<Vec<_>>(), ["booster"]);
+            assert!(game.casts.is_empty());
+            assert_eq!(game.presentation().aiming_rockets, 0);
+            let mut replay = before.clone();
+            replay.tick(&rules, &cars, 32, 2, 0, fixed_destination)?;
+            assert_eq!(game, replay);
+            cars[1].cancel = true;
+            let mut cancel = before;
+            cancel.tick(&rules, &cars, 32, 2, 0, fixed_destination)?;
+            assert!(cancel.events.is_empty());
+            assert_eq!(cancel.cars[1].names().collect::<Vec<_>>(), ["booster"]);
+            assert_eq!(cancel.presentation().aim(1), None);
+        }
+    }
+    Ok(())
 }
 
 #[test]

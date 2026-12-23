@@ -12,7 +12,6 @@ enum Attach {
     Projectile,
     Screen,
     Beam,
-    Alert,
     Lucci,
 }
 #[derive(Clone)]
@@ -155,7 +154,10 @@ impl RaceItems {
             }
             let (root, index) = variant(&name);
             let doc = table(c, root).map_err(|e| format!("{name}: {e}"))?;
-            let mut d = Definition::default();
+            let mut d = Definition {
+                raised_fly_launch: name == "waterFly" && c.is_p3563(),
+                ..Default::default()
+            };
             let mut docs = vec![(root, index, doc)];
             if name == "waterbombFly" {
                 docs.push(("timeFlyBomb", 0, table(c, "timeFlyBomb")?));
@@ -252,12 +254,8 @@ impl RaceItems {
                 }
             }
             if media {
-                if matches!(root, "waterFly" | "infectedWaterFly" | "snowWaterFly") {
-                    let path = format!("item/{root}/alert.1s");
-                    if c.find_exact(&path).ok().flatten().is_some() {
-                        self.media.add_model(&name, "use", Attach::Alert, path);
-                    }
-                }
+                // The fly's alert belongs to the rear-view HUD. Only its
+                // Use model travels in the world.
                 // Screen effects are separate scenes with a private camera.
                 // Discover their localised filenames from the pack, and prefer
                 // the higher-resolution scene when two versions are present.
@@ -362,7 +360,7 @@ impl ItemMedia {
             _ if self
                 .visuals
                 .get(key)
-                .is_some_and(|v| matches!(v.attach, Attach::Screen | Attach::Alert)) =>
+                .is_some_and(|v| v.attach == Attach::Screen) =>
             {
                 1
             }
@@ -409,14 +407,13 @@ impl ItemMedia {
                     // original impact, even on repeated or late snapshots.
                     && (v.attach != Attach::Lucci
                         || (!self.spectator && row.target == self.focus && now - row.at < 1000))
-                    && (!matches!(v.attach, Attach::Screen | Attach::Alert)
+                    && (v.attach != Attach::Screen
                         || row.target == self.focus)
-                    && (v.attach != Attach::Alert || row.until - now <= 1000)
             })
             .nth(index)?;
         let target = || row.ground.unwrap_or(self.poses[row.target]);
         let mut parent = match v.attach {
-            Attach::Target | Attach::Screen | Attach::Alert | Attach::Lucci => target(),
+            Attach::Target | Attach::Screen | Attach::Lucci => target(),
             Attach::Owner => self.poses[row.owner],
             Attach::Projectile => row.flight.unwrap_or(self.poses[row.owner]),
             // An impact anchor belongs to the target, not to a settled trap.
@@ -437,14 +434,7 @@ impl ItemMedia {
                 *axis *= f64::from(0.65_f32);
             }
         }
-        Some((
-            place_world_matrix(parent),
-            Some(if v.attach == Attach::Alert {
-                row.until.saturating_sub(1000)
-            } else {
-                row.at
-            }),
-        ))
+        Some((place_world_matrix(parent), Some(row.at)))
     }
     pub(crate) fn accept_view(&mut self, view: ItemView, now: u32) {
         for (idx, cube) in self.cubes.iter_mut().enumerate() {

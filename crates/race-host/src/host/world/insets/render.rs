@@ -31,16 +31,20 @@ struct Frame<'a, 'b> {
     time: f64,
     now: u32,
     size: [u32; 2],
+    roster_bottom: u32,
     clear: [f32; 4],
 }
 
+const FLY: usize = 3;
+
 #[derive(Default)]
-pub(super) struct Siren {
-    views: [Option<u32>; 3],
+pub(super) struct WarningPanel {
+    views: [Option<u32>; 4],
+    no_fly: bool,
     draw: Option<[u32; 40]>,
 }
 
-impl Siren {
+impl WarningPanel {
     pub(super) fn dispose(&mut self, renderer: &mut BevyRenderer) {
         for view in self.views.iter_mut().filter_map(Option::take) {
             let _ = renderer.remove_view(view);
@@ -57,21 +61,52 @@ impl Siren {
         let view = if let Some(view) = self.views[index] {
             view
         } else {
-            let path = format!("item/siren/sirenAlert{index:02}.1s");
-            let view =
-                crate::host::hud::panel_view(f.renderer, f.client, f.session, &path, "item/siren")?;
+            let (path, roots) = if index == FLY {
+                let path = "item/waterFly/alert.1s";
+                if self.no_fly || f.client.find_exact(path).ok().flatten().is_none() {
+                    self.no_fly = true;
+                    return Ok(());
+                }
+                // Some clients keep the warning texture beside the scene,
+                // others share it with the rest of the item effects.
+                (
+                    path.to_string(),
+                    vec!["item/waterFly".into(), "item/common".into()],
+                )
+            } else {
+                (
+                    format!("item/siren/sirenAlert{index:02}.1s"),
+                    vec!["item/siren".into()],
+                )
+            };
+            let view = match crate::host::hud::timed_panel_view(
+                f.renderer, f.client, f.session, &path, &roots,
+            ) {
+                Ok((view, _)) => view,
+                Err(e) if index == FLY => {
+                    eprintln!("Optional fly warning unavailable: {e}");
+                    self.no_fly = true;
+                    return Ok(());
+                }
+                Err(e) => return Err(e.into()),
+            };
             self.views[index] = Some(view);
             view
         };
         let [width, height] = f.size;
-        let w = ((width as f32 / 5.12) as u32).max(1);
-        let top = (height as f32 / 2. - 30.).max(0.);
-        let bottom = (top + height as f32 / 6.5) as u32;
-        let h = (bottom - top as u32).max(1);
+        let full_width = ((width as f32 / 5.12) as u32).max(1);
+        let top = (height as f32 / 2. - 30.).max(f.roster_bottom as f32);
+        let mirror_top = (f64::from(height) * crate::host::hud::MIRROR_TOP) as u32;
+        let full_height = ((top + height as f32 / 6.5) as u32 - top as u32).max(1);
+        let h = full_height.min(mirror_top.saturating_sub(top as u32).max(1));
+        // Fit the alert uniformly into the remaining space above the mirror.
+        let w = (full_width * h / full_height).max(1);
+        let x = (full_width - w) / 2;
+        let bottom = top as u32 + h;
         f.renderer
             .prepare_siren_alert(view, age, f64::from(w) / f64::from(h))?;
         let mut row = [0; 40];
-        row[..7].copy_from_slice(&[11, f.target, view, 0, height.saturating_sub(bottom), w, h]);
+        row[..7].copy_from_slice(&[11, f.target, view, x, height.saturating_sub(bottom), w, h]);
         self.draw = Some(row);
         Ok(())
     }
@@ -218,7 +253,7 @@ impl WorldScene {
         let focus = self.primary_slot;
         let pip = &mut self.insets;
         pip.passes = 0;
-        pip.siren.draw = None;
+        pip.warning_panel.draw = None;
         for window in &mut pip.windows {
             window.draw = None
         }
@@ -244,6 +279,7 @@ impl WorldScene {
             time: time.max(0.),
             now,
             size: self.size,
+            roster_bottom: self.hud.classic_roster_bottom(self.size),
             clear: self.clear_color,
         };
         for index in [LEFT, RIGHT] {
@@ -303,8 +339,14 @@ impl WorldScene {
         }
         if !self.video.stress_mirror || obs.phase != 2 {
             pip.alert = Alert::Off;
-        } else if let Some((index, age)) = pip.alert.tick(now, stress.stage == 2 && stress.tagged) {
-            pip.siren.prepare(&mut f, index, age)?;
+            pip.fly = None;
+        } else {
+            let siren = pip.alert.tick(now, stress.stage == 2 && stress.tagged);
+            if let Some(age) = fly_warning(&mut pip.fly, now, stress.warning.fly_remaining) {
+                pip.warning_panel.prepare(&mut f, FLY, age)?;
+            } else if let Some((index, age)) = siren {
+                pip.warning_panel.prepare(&mut f, index, age)?;
+            }
         }
         Ok(())
     }
@@ -314,7 +356,9 @@ impl Insets {
     pub(in crate::host::world) fn evidence(&self) -> serde_json::Value {
         serde_json::json!({
             "stage":self.stress.stage,
-            "siren":self.siren.draw.and_then(|r| self.siren.views.iter().position(|v| *v == Some(r[2]))),
+            "warningViewport": self.warning_panel.draw.map(|r|[r[3],r[4],r[5],r[6]]),
+            "waterFly": self.warning_panel.draw.is_some_and(|r| self.warning_panel.views[FLY]==Some(r[2])),
+            "siren":self.warning_panel.draw.and_then(|r| self.warning_panel.views[..FLY].iter().position(|v| *v == Some(r[2]))),
             "subjects":self.cuts.windows.map(|e|e.map(|(shot,_)|shot.slot)),
             "lenses":self.cuts.windows.map(|e|e.map(|(shot,_)|format!("{:?}",shot.lens))),
             "viewports":self.windows.each_ref().map(|w|w.draw.map(|r|[r[3],r[4],r[5],r[6]])),
@@ -326,7 +370,7 @@ impl Insets {
             .windows
             .iter()
             .filter_map(|w| w.draw)
-            .chain(self.siren.draw)
+            .chain(self.warning_panel.draw)
             .peekable();
         if let Some(draw) = draws.peek() {
             commands.extend(

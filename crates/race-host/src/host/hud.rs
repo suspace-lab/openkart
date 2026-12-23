@@ -126,6 +126,7 @@ struct UiHud {
     classic_rank_digit: Option<[f64; 4]>,
     classic_rank_group: Option<u32>,
     classic_rank_offset: f64,
+    classic_rider_y: f64,
     scan_rows: Vec<ui::ScanRow>,
     rank_board: Option<openkart_race_hud::rank::Board>,
     rank_layout: openkart_race_hud::rank::BoardLayout,
@@ -156,6 +157,7 @@ struct UiHud {
 pub(crate) struct VehicleDashboard<'a> {
     pub animal_icon: Option<u16>,
     pub story: Option<&'a crate::story::Mission>,
+    pub driver_name: &'a str,
     pub opening_tunes: &'a [u16],
     pub path: Option<&'a str>,
     pub nine_faces: Option<[&'static str; 2]>,
@@ -237,6 +239,15 @@ impl ParticipantProgress {
             finish,
             out: false,
         });
+    }
+    pub(crate) fn story_driver(&mut self, distance: f64) {
+        // Fleet drivers break ties in grid order, unlike recorded ghosts.
+        self.rows.push(ProgressRow {
+            distance,
+            finish: None,
+            out: false,
+        });
+        self.markers.push(None);
     }
     pub(crate) fn driver(&mut self, f: &crate::RolloutFrame, hidden: bool) {
         self.rows.push(ProgressRow {
@@ -346,7 +357,23 @@ struct ClassicRider {
     rect: Option<[f64; 4]>,
 }
 
+// The rear mirror starts at the lower third of the race viewport.
+pub(crate) const MIRROR_TOP: f64 = 2. / 3.;
+
 impl HudRenderer {
+    pub(crate) fn classic_roster_bottom(&self, size: [u32; 2]) -> u32 {
+        let Some(ui) = &self.ui else { return 0 };
+        let (Some(list), Some(board)) = (ui.classic_rank_list, &ui.rank_board) else {
+            return 0;
+        };
+        // Reserve the full roster regardless of current order. Insets are
+        // prepared before the HUD, so project with this frame's dimensions.
+        let layout = DisplayLayout::from_metrics(size, 1., ui.logical_size, true);
+        let height = board.rows.iter().map(|row| row.height).sum::<f64>()
+            + board.gap * board.rows.len().saturating_sub(1) as f64;
+        ((layout.origin_y + list[1] + height) * layout.ratio).ceil() as u32
+    }
+
     pub(crate) fn update_story(&mut self, mission: &crate::story::Mission, now: u32) {
         if let Some(ui) = &mut self.ui {
             ui.story.update(mission, now);
@@ -407,7 +434,8 @@ impl HudRenderer {
                 .map_err(msg)?;
             rider.frame = Some(stamp);
         }
-        rider.rect = ui.classic_rank_list.map(|bounds| {
+        rider.rect = ui.classic_rank_list.map(|mut bounds| {
+            bounds[1] += ui.classic_rider_y;
             rider_portrait::bounds_with_offset(bounds, &ui.layout, ui.classic_rank_offset)
         });
         Ok(())
@@ -425,6 +453,7 @@ impl HudRenderer {
             .map(|[x, y, w, h]| ui.layout.project_rect(Rect::new(x, y, w, h), 0.));
         Ok(
             json!({"rankList": ui.classic_rank_list, "myRank": digit, "portrait": rider.rect,
+            "rowGap": ui.rank_board.as_ref().map(|board|board.gap),
             "frame": rider.frame, "motion": renderer.map_actor_state(rider.view, 0, 5).map_err(msg)?}),
         )
     }
@@ -884,7 +913,7 @@ mod item_screens;
 mod panels;
 mod scene;
 pub(crate) use item_screens::ItemScreens;
-pub(crate) use scene::{panel_view, InsetPanel};
+pub(crate) use scene::{timed_panel_view, InsetPanel};
 mod ui;
 mod vector;
 use scene::{load_boost_hud, load_minimap_hud};
