@@ -401,9 +401,6 @@ impl Owner {
                 return Err(err("ITEM_MAP_UNAVAILABLE"));
             }
             let defense = self.modern.defend("local", self.now, ProtectionMode::All);
-            if defense.is_some_and(|p| [10, 18].contains(&p.item)) {
-                self.shields.retain(|row| row.player != "local");
-            }
             return Ok(NativeTask::MapHit(MapHit {
                 source,
                 index,
@@ -711,11 +708,6 @@ impl Owner {
                 for id in &targets {
                     self.modern
                         .protect(id.clone(), item, event_id, self.now, life);
-                    if item == 11 {
-                        set_protection_deadline(&mut self.angels, id.clone(), self.now + life);
-                    } else if item != 36 {
-                        set_protection_deadline(&mut self.shields, id.clone(), self.now + life);
-                    }
                 }
             }
             if item == 12 {
@@ -894,7 +886,6 @@ impl Owner {
                 self.now,
                 life,
             );
-            set_protection_deadline(&mut self.shields, actor.id.clone(), self.now + life);
         }
         let center =
             if item == 9 {
@@ -1312,9 +1303,6 @@ impl Owner {
             event_id: instance,
         }) = defense
         {
-            if [10, 18].contains(&item) {
-                self.shields.retain(|row| row.player != target.id);
-            }
             return Ok(NativeTask::emit(event(
                 StoryAction::Blocked,
                 24,

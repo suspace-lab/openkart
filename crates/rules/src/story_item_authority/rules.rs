@@ -147,6 +147,25 @@ impl State {
         &self.protections
     }
 
+    // Snapshot and telemetry describe the remaining protection, not the
+    // last cast. Keep the first active registration order for each player.
+    pub(super) fn protection_deadlines(&self, now: f64) -> [Vec<(&str, f64)>; 2] {
+        let mut rows: [Vec<(&str, f64)>; 2] = Default::default();
+        for ward in self.protections.iter().filter(|p| now < p.until) {
+            let group = match ward.item {
+                10 | 18 => &mut rows[0],
+                11 => &mut rows[1],
+                _ => continue,
+            };
+            if let Some((_, until)) = group.iter_mut().find(|(id, _)| *id == ward.player) {
+                *until = until.max(ward.until);
+            } else {
+                group.push((&ward.player, ward.until));
+            }
+        }
+        rows
+    }
+
     pub fn protect(&mut self, id: String, item: i32, event: f64, now: f64, life: f64) {
         self.protections.retain(|p| now < p.until);
         if !self

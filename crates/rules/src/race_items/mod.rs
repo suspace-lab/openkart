@@ -1558,9 +1558,7 @@ impl ItemState {
                 }
                 self.phase(c, "set", d.life("set"));
             } else {
-                if !self.blocked(field, c, item, bank) {
-                    self.hit(bank, field, c, actions, "hit");
-                }
+                self.resolve_hit(bank, field, c, item, actions, "hit");
                 return;
             }
         }
@@ -1571,9 +1569,7 @@ impl ItemState {
             self.phase(c, "pre", d.life("pre"));
         }
         if c.phase == "pre" && now >= c.end {
-            if !self.blocked(field, c, item, bank) {
-                self.hit(bank, field, c, actions, "hit");
-            }
+            self.resolve_hit(bank, field, c, item, actions, "hit");
             return;
         }
         // Special protection can interrupt an armed rocket or an active
@@ -1595,9 +1591,7 @@ impl ItemState {
             self.phase(c, "set", d.life("set"));
         }
         if c.phase == "set" && item == Item::SuperMagnet && now >= c.end {
-            if !self.blocked(field, c, item, bank) {
-                self.hit(bank, field, c, actions, "hit");
-            }
+            self.resolve_hit(bank, field, c, item, actions, "hit");
             return;
         }
         if c.phase == "set" && item.barrier() && now >= c.end {
@@ -1739,9 +1733,14 @@ impl ItemState {
                 // any defense rolls, shield consumption or impact rewards.
                 self.emit(owner, p, item, Outcome::Blocked, Some(c.id));
                 self.phase(&mut hit, "empIgnore", d.life("empIgnore"));
-            } else if !self.blocked(field, &mut hit, item, bank) {
-                let phase = if secondary { "sub" } else { "hit" };
-                self.hit(bank, field, &mut hit, actions, phase);
+            } else if self.resolve_hit(
+                bank,
+                field,
+                &mut hit,
+                item,
+                actions,
+                if secondary { "sub" } else { "hit" },
+            ) {
                 // Spin suppresses pair responses until recovery. A kart
                 // resistance retains its independent per-cast latch.
                 if pairs.is_some() {
@@ -1757,6 +1756,24 @@ impl ItemState {
             }
         }
     }
+    // A successful siren contact can repeat after recovery. A resisted
+    // contact stays latched to this cast.
+    fn resolve_hit(
+        &mut self,
+        bank: &ItemRules,
+        field: &[Racer],
+        c: &mut Cast,
+        item: Item,
+        actions: &mut Vec<Action>,
+        phase: &'static str,
+    ) -> bool {
+        if self.blocked(field, c, item, bank) {
+            return false;
+        }
+        self.hit(bank, field, c, actions, phase);
+        true
+    }
+
     fn lockdown_special(&mut self, field: &[Racer], c: &mut Cast, d: &Definition, emp: bool) {
         let phase = if emp { "empSpecial" } else { "rocketSpecial" };
         self.emit(

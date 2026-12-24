@@ -33,7 +33,7 @@ impl Owner {
                     task.next_shot();
                     return Ok(Step::Continue);
                 }
-                if (spatial(shot.item) || timer_bomb(shot.item)) && self.now >= shot.until {
+                if spatial(shot.item) && self.now >= shot.until {
                     task.next_shot();
                     return Ok(Step::Continue);
                 }
@@ -115,17 +115,21 @@ impl Owner {
                 )))
             }
             UpdatePhase::FindTargets => {
-                let mut targets = shot.targets.clone();
-                if shot.area
+                let targets = if shot.area
                     || timer_bomb(item)
                     || !shot.extra.has_follow_target() && water(item)
-                    || [0, 1, 43, 8, 17, 25, 37, 45, 46].contains(&item)
+                    || classification::classes().spatial_extra.contains(&item)
                 {
                     let radius = self.state_size(
                         &item.to_string(),
                         if item == 37 { "Explode" } else { "Set" },
                     );
-                    targets = players
+                    let limit = if matches!(item, 17 | 45 | 46) {
+                        1
+                    } else {
+                        usize::MAX
+                    };
+                    let targets: Vec<_> = players
                         .iter()
                         .filter(|player| {
                             !player.finished
@@ -151,24 +155,18 @@ impl Owner {
                                             })
                                         }))
                         })
+                        .take(limit)
                         .map(|player| player.id.clone())
                         .collect();
-                    // GoItemMine leaves Set at its first valid contact.
-                    if [17, 45].contains(&item) {
-                        targets.truncate(1);
-                    }
-                    if targets.is_empty()
-                        && (shot.area || spatial(item) || timer_bomb(item))
-                        && self.now < shot.until
-                    {
+                    if targets.is_empty() && self.now < shot.until {
                         task.keep.push(shot.clone());
                         task.next_shot();
                         return Ok(Step::Continue);
                     }
-                }
-                if item == 46 {
-                    targets.truncate(1);
-                }
+                    targets
+                } else {
+                    shot.targets.clone()
+                };
                 task.impact = ImpactResults {
                     targets,
                     ..ImpactResults::default()
@@ -235,9 +233,6 @@ impl Owner {
                 if let Some(protection) = protection {
                     impact.blocked.push(id.clone());
                     impact.defenses.insert(id.clone(), protection);
-                    if [10, 18].contains(&protection.item) {
-                        self.shields.retain(|row| row.player != *id);
-                    }
                     task.next_target();
                 } else {
                     task.phase = UpdatePhase::ApplyMitigation;

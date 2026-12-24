@@ -8,11 +8,9 @@
 // serde_json; participant arithmetic stays in the same World. Candidate typed
 // byte commands risk listener patches/optional fields/negative zero; require
 // callback and module A/B plus isolated CPU tails; NOT_MEASURED.
-mod license;
-mod protection;
-mod slots;
-use protection::*;
 mod configuration;
+mod license;
+mod slots;
 use configuration::*;
 mod classification;
 mod collision_body;
@@ -731,8 +729,6 @@ pub struct Owner {
     eaten: Vec<CubeCooldown>,
     shots: Vec<Shot>,
     shot_generation: u64,
-    shields: Vec<ProtectionDeadline>,
-    angels: Vec<ProtectionDeadline>,
     now: f64,
     sequence: u64,
     dead: bool,
@@ -756,8 +752,8 @@ struct StorySnapshot<'a> {
     slots: &'a [i32],
     eaten: &'a [CubeCooldown],
     shots: &'a [Shot],
-    shields: &'a [ProtectionDeadline],
-    angels: &'a [ProtectionDeadline],
+    shields: Vec<(&'a str, f64)>,
+    angels: Vec<(&'a str, f64)>,
     now: f64,
     sequence: u64,
     dead: bool,
@@ -823,8 +819,6 @@ impl Owner {
             eaten: vec![],
             shots: vec![],
             shot_generation: 0,
-            shields: vec![],
-            angels: vec![],
             now: 0.,
             sequence: 0,
             dead: false,
@@ -924,22 +918,24 @@ impl Owner {
     }
 
     pub fn stats(&self) -> [f64; 6] {
+        let [shields, angels] = self.modern.protection_deadlines(self.now);
         [
             self.shots.len() as f64,
             self.eaten.len() as f64,
-            self.shields.len() as f64,
-            self.angels.len() as f64,
+            shields.len() as f64,
+            angels.len() as f64,
             self.runs.len() as f64,
             self.slots.len() as f64,
         ]
     }
     pub fn snapshot(&self) -> Value {
+        let [shields, angels] = self.modern.protection_deadlines(self.now);
         json!(StorySnapshot {
             slots: &self.slots,
             eaten: &self.eaten,
             shots: &self.shots,
-            shields: &self.shields,
-            angels: &self.angels,
+            shields,
+            angels,
             now: self.now,
             sequence: self.sequence,
             dead: self.dead,
@@ -1565,8 +1561,6 @@ impl Owner {
                 {
                     update.queue.clear();
                 }
-                self.shields.clear();
-                self.angels.clear();
                 self.entered.clear();
                 self.steering = false;
                 self.item_uses.clear();
@@ -1621,15 +1615,14 @@ impl Owner {
                     .map(|p| p.id.clone())
                     .collect::<Vec<_>>();
                 if item == 11 {
-                    let deadline = self.now + self.life(item, "Affect");
+                    let life = self.life(item, "Affect");
                     for id in &ids {
-                        set_protection_deadline(&mut self.angels, id.clone(), deadline);
                         self.modern.protect(
                             id.clone(),
                             11,
                             self.sequence as f64 + 1.,
                             self.now,
-                            self.life(11, "Affect"),
+                            life,
                         );
                     }
                 }
@@ -1709,8 +1702,6 @@ impl Owner {
             StoryCommand::Drop => {
                 self.dead = true;
                 self.modern = Default::default();
-                self.shields.clear();
-                self.angels.clear();
                 self.eaten.clear();
                 self.shots.clear();
                 self.runs.clear();

@@ -370,3 +370,179 @@ fn overlapping_ufos_switch_each_cast_to_headband_once() -> Result<(), String> {
     assert_eq!(state, replay);
     Ok(())
 }
+
+#[test]
+fn race_blast_windows_compare_classic_contacts() -> Result<(), String> {
+    use crate::item_vectors::{group, RULES};
+    use serde::Deserialize;
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Blast {
+        id: String,
+        item: u8,
+        cast_at: u32,
+        position: Point,
+        due: Option<u32>,
+        until: Option<u32>,
+        steps: Vec<Sample>,
+    }
+    #[derive(Deserialize)]
+    struct Sample {
+        at: u32,
+        local: Point,
+        enemy: Point,
+        hits: Vec<String>,
+        shots: usize,
+    }
+
+    // The synthetic vectors use the X axis, unchanged by the course transform.
+    impl ItemCourse for Blast {
+        fn ahead(&mut self, _: usize, _: f64) -> Result<Point, &'static str> {
+            Ok(self.position)
+        }
+        fn traps(
+            &mut self,
+            _: usize,
+            _: &Racer,
+            _: Item,
+        ) -> Result<Option<Vec<TrapSite>>, &'static str> {
+            Ok(Some(vec![TrapSite {
+                point: self.position,
+                normal: [0., 0., 1.],
+                launch: None,
+                fixed: None,
+            }]))
+        }
+    }
+
+    let rules: serde_json::Value = serde_json::from_str(RULES).unwrap();
+    let mut checked = 0;
+    for mut case in group::<Blast>("blastWindows") {
+        let item = match case.item {
+            9 => Item::WaterBomb,
+            13 => Item::TimeBomb,
+            20 => Item::CokeBomb,
+            21 => Item::TimeCokeBomb,
+            27 => Item::InfectedBomb,
+            28 => Item::TimeInfectedBomb,
+            34 => Item::SnowBomb,
+            35 => Item::TimeSnowBomb,
+            37 => Item::WaterMine,
+            44 => Item::PumpkinBomb,
+            19 | 22 | 29 => continue, // Rolling projectiles only exist in the old service.
+            other => panic!("unknown blast {other}"),
+        };
+        let mut bank = test_rules(item);
+        let d = bank.defs.get_mut(item.name()).unwrap();
+        let stages = rules["definitions"][case.item.to_string()]["states"]
+            .as_array()
+            .unwrap();
+        let stage = |name: &str| stages.iter().find(|row| row["name"] == name).unwrap();
+        let life = |name: &str| stage(name)["life"].as_u64().unwrap() as u32;
+        d.use_ms = case.due.map_or_else(|| life("Use"), |at| at - case.cast_at);
+        d.radius = stage("Set")["size"].as_f64().unwrap();
+        let set_ms = case
+            .until
+            .map_or_else(|| life("Set"), |until| until - case.due.unwrap());
+        d.duration.insert("set", set_ms);
+        let expires = case.cast_at + d.use_ms + set_ms;
+        if item == Item::WaterMine {
+            d.blast = stage("Explode")["size"].as_f64().unwrap();
+            d.duration.insert("explode", life("Explode"));
+        }
+
+        let mut cars = [racer(0, 0.), racer(1, 0.)];
+        let mut game = ItemState::new(2, 0, 42);
+        game.cars[0].slot = Some(item);
+        cars[0].pressed = true;
+        let start = case.cast_at;
+        game.tick_on_course(&bank, &cars, start, steps(start), 0, &mut case)?;
+        cars[0].pressed = false;
+        for sample in std::mem::take(&mut case.steps) {
+            cars[0].pos = sample.local;
+            cars[1].pos = sample.enemy;
+            let at = sample.at;
+            game.tick_on_course(&bank, &cars, at, steps(at), 0, &mut case)?;
+            let hits: Vec<_> = game
+                .events
+                .iter()
+                .filter(|e| e.outcome == Outcome::Hit)
+                .map(|e| ["local", "enemy"][usize::from(e.target)])
+                .collect();
+            // Race blasts remain after the first contact. The service retired
+            // this one at 1050, before the caster entered the blast at 1100.
+            if case.id == "route-bomb-consumes-the-first-blast" && at == 1100 {
+                assert!(sample.hits.is_empty());
+                assert_eq!(hits, ["local"]);
+            } else {
+                assert_eq!(hits, sample.hits, "{} at {at}", case.id);
+            }
+            let live = game
+                .casts
+                .iter()
+                .filter(|c| !c.hit || matches!(c.phase, "set" | "explode"))
+                .count();
+            let expected = if item.bomb() {
+                usize::from(at < expires)
+            } else {
+                sample.shots
+            };
+            assert_eq!(live, expected, "{} at {at}", case.id);
+        }
+        checked += 1;
+    }
+    assert_eq!(checked, 12);
+    Ok(())
+}
+
+#[test]
+fn area_ufo_compares_classic_refresh_and_expiry() -> Result<(), String> {
+    use crate::item_vectors::{group, AreaContact};
+    for case in group::<AreaContact>("areaContact") {
+        let mut bank = test_rules(Item::AreaUfo);
+        let d = bank.defs.get_mut("areaUfo").unwrap();
+        d.use_ms = 1000;
+        d.affect_ms = case.source_until - d.use_ms;
+        d.duration.insert("area", 1000);
+        d.radius = 10.;
+        let mut cars = field();
+        cars[0].pos = [100., 0., 0.];
+        cars[2].pos = [0.; 3]; // Leader and center.
+        cars[0].pressed = true;
+        let mut game = ItemState::new(3, 0, 42);
+        game.cars[0].slot = Some(Item::AreaUfo);
+        game.tick(&bank, &cars, 0, 0, 0, fixed_destination)?;
+        cars[0].pressed = false;
+        let mut entered = false;
+        for step in case.steps {
+            let at = step.at;
+            cars[1].pos = step.position;
+            cars[1].active = step.active;
+            game.tick(&bank, &cars, at, steps(at), 0, fixed_destination)?;
+            let parents = game.casts.iter().filter(|c| c.phase == "hit").count();
+            assert_eq!(parents, step.parents, "{} at {at}", case.id);
+            let mut children = game.casts.iter().filter(|c| c.phase == "area");
+            let until = children.next().map_or(0, |child| {
+                assert_eq!(child.target, 1);
+                child.end
+            });
+            assert!(children.next().is_none());
+            // At 1099 the service is still inside its 100 ms throttle.
+            let expected = if case.id == "area-refresh-and-parent-expiry" && at == 1099 {
+                assert_eq!(step.child_until, 2000);
+                2099
+            } else {
+                step.child_until
+            };
+            assert_eq!(until, expected, "{} at {at}", case.id);
+            let new_hit = game
+                .events
+                .iter()
+                .any(|event| event.target == 1 && event.outcome == Outcome::Hit);
+            assert_eq!(new_hit, !entered && step.hit, "{} at {at}", case.id);
+            entered = until != 0;
+        }
+    }
+    Ok(())
+}

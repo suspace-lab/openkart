@@ -741,6 +741,29 @@ fn expired_spatial_shots_cannot_hit_on_late_update() {
     assert!(o.shots.is_empty());
 }
 #[test]
+fn protection_summary_follows_live_instances_after_hits_and_expiry() {
+    let mut o = owner();
+    o.modern.protect("enemy".into(), 10, 41., 0., 1000.);
+    o.modern.protect("enemy".into(), 18, 42., 0., 500.);
+    o.modern.protect("enemy".into(), 11, 43., 0., 800.);
+    assert_eq!(o.snapshot()["shields"], json!([["enemy", 1000.]]));
+    assert_eq!(&o.stats()[2..4], &[1., 1.]);
+
+    o.slots[0] = 7;
+    request(&mut o, json!({"action":"use","targetId":"enemy"}), &[]);
+    let events = update(&mut o, 100, &[]);
+    assert_eq!(n(&events[0]["defenseInstances"], "enemy"), 41.);
+    assert_eq!(o.snapshot()["shields"], json!([["enemy", 500.]]));
+    assert_eq!(o.snapshot()["angels"], json!([["enemy", 800.]]));
+    assert!(update(&mut o, 500, &[]).is_empty());
+    assert_eq!(o.snapshot()["shields"], json!([]));
+    assert_eq!(&o.stats()[2..4], &[0., 1.]);
+    assert!(update(&mut o, 800, &[]).is_empty());
+    assert_eq!(o.snapshot()["angels"], json!([]));
+    assert_eq!(&o.stats()[2..4], &[0., 0.]);
+}
+
+#[test]
 fn protections_consume_registered_instance_in_order() {
     let mut o = owner();
     o.modern.protect("enemy".into(), 18, 44., 0., 1000.);

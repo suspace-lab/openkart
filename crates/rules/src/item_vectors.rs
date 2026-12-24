@@ -23,6 +23,25 @@ pub(crate) fn group<T: DeserializeOwned>(name: &str) -> Vec<T> {
     rows
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AreaContact {
+    pub id: String,
+    pub source_until: u32,
+    pub steps: Vec<AreaStep>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AreaStep {
+    pub at: u32,
+    pub position: [f64; 3],
+    pub active: bool,
+    pub parents: usize,
+    pub child_until: u32,
+    pub hit: bool,
+}
+
 #[test]
 fn classic_item_vector_inventory() {
     #[derive(serde::Deserialize)]

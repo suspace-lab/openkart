@@ -124,6 +124,22 @@ P872 普通库存的原版指令分析显示，已核对的获赠和拾取共用
 
 **已退役的重复路径。** [地图接触](../crates/rules/src/story_item_authority/modern.rs)和[飞行命中](../crates/rules/src/story_item_authority/modern/flight.rs)共用 [mitigation 和 fired_gift](../crates/rules/src/story_item_authority/rules.rs)。各入口仍决定何时消耗护盾、向谁发奖和发布什么事件。测试改用服务的装备解析及附魔防御判定，删除单独编码附魔和仅供测试的水系挣脱判定。以上依据来自代码、资源和合成用例，未据此为 P3563 增加新能力。
 
+### A8.7 护盾、持续接触与命中结算
+
+正式比赛沿用 P3563 统一规则。[ItemState::resolve_hit](../crates/rules/src/race_items/mod.rs) 负责普通直击、延迟雷击、超级磁铁和范围接触的共同步骤，先检查防御，未被挡下才结算命中。警笛成功命中后等打转恢复再响应，赛车抵抗则按本次施放去重。导弹的气球判定、雪人缩小和封锁发射者的 EMP 反馈仍由各自入口决定。
+
+旧剧情服务只在 [State::protections](../crates/rules/src/story_item_authority/rules.rs) 登记防护实例。命中仍按登记顺序消耗。快照和统计改为按车汇总尚未到期的实例，`shields` 对应 10、18，`angels` 对应 11，同组取最晚到期时间。消耗一层后仍显示剩余层，到期当刻即移除，即使没有新命中也不会留下过期记录。见[叠盾回归](../crates/rules/src/story_item_authority/tests.rs)的 `protection_summary_follows_live_instances_after_hits_and_expiry`。
+
+[正式接触测试](../crates/rules/src/race_items/tests/area_effects.rs)与[旧服务事件测试](../crates/rules/src/story_item_authority/tests/authority_vectors.rs)共用 14 条合成输入。下表记录两边的预期，不能据此推断原版之间存在版本差异。
+
+| 场景 | 正式比赛 | 保留的旧服务依据 |
+| --- | --- | --- |
+| 定时炸弹、水地雷 | 定时炸弹引爆时固定位置，水地雷区分触发和爆炸半径。爆炸持续期间可命中晚到车辆，同车只计一次，到期当刻不再命中 | 4 条定时炸弹和 1 条水地雷对照逐步命中对象与存续数量，旧事件编号和回调仍由服务验证 |
+| 路线炸弹 | 7 条用例覆盖半径边界和持续时间。`route-bomb-consumes-the-first-blast` 中 1050 ms 命中对手，1100 ms 仍能命中后来进入的施放者 | 首批命中后结束，1100 ms 已无爆炸 |
+| 区域飞碟 | 2 条用例覆盖进出与到期。每个有效步续期，只在新建子效果时报告命中。首次接触后 99 ms 即可将截止时间从 2000 延到 2099 ms | 刷新间隔 100 ms，续期时再次报告命中。两边都允许子效果在区域消失后持续到自身到期 |
+
+旧服务中 19、22、29 的 4 条滚动弹体用例继续保留，正式核心暂无对应弹道。旧服务的地图来源、脚本事件和逐次回调仍需单独验证。
+
 ## 导弹施放与命中
 
 [导弹规则](../crates/rules/src/race_items/rocket.rs) 负责双发条件、抵抗来源与抽取顺序。`tick_items` 负责扣槽、创建弹道和发奖。`blocked` 处理已登记的防护和受击结果，`rocket_impact` 仅在未被挡下后处理气球与封锁倒计时。
@@ -237,8 +253,8 @@ A8.2 已移除 `openkart_rules::item_authority`。[多人赛](../crates/race-eng
 | 路线、投放、受击恢复 | [旧客户端行为记录](#旧客户端行为记录)记录地雷落点部分落空、按下边沿、挣脱次数与延迟、落地输入窗口 | **部分共用**。[几何和恢复回归](#路线落点与恢复回归)已覆盖公共算法。另核对不同受击事件的计数清除、地图道具身份和附着炸弹的挣脱门槛 |
 | 瞄准、库存和换位 | [旧客户端](#旧客户端行为记录)的姿态回退与锁定，[旧服务](../crates/rules/src/story_item_authority/modern.rs)的满槽吃箱、获赠期限、换位保留期限 | **已有正式测试**。[库存时序](#库存时序)与[库存测试](../crates/rules/src/race_items/tests/inventory.rs)覆盖可用时间、瞄准取消、满槽和磁铁获赠。保留事件先后与随机数消耗的反例，单独核对换位卡扣费 |
 | 导弹、装备和附魔 | [装备表规则](../crates/rules/src/story_item_authority/equipment_rules.rs)、[附魔](../crates/rules/src/story_item_authority/enchant_rules.rs)记录双发、抵抗、挣脱、奖励和金币判定 | **部分共用**。[导弹判定](#导弹施放与命中)已抽出共用条件。[装备与防御对照](#a86-旧服务的装备附魔与防御)列出旧服务仍需保留的发奖顺序、附魔输入和金币规则 |
-| 区域飞碟、EMP 和持续接触 | [旧飞行处理](../crates/rules/src/story_item_authority/modern/flight.rs)记录飞碟刷新、爆炸持续期间迟入、逐车去重与过期 | **部分共用**。[区域飞碟回归](#区域飞碟回归)覆盖范围和刷新。迁移时分别比较接触时刻、目标、持续时间与解除顺序 |
-| 盾、警笛、陷阱和地图道具 | [保护登记](../crates/rules/src/story_item_authority/protection.rs)、[事件用例](../crates/rules/src/story_item_authority/tests/authority_vectors.rs)记录实例消耗、地图来源、首次有效命中与奖励顺序 | **待逐项对照**。[正式防御](../crates/rules/src/race_items/tests/defense.rs)和[陷阱](../crates/rules/src/race_items/tests/traps.rs)已有相应用例。地图事件与玩家施放需分开核对 |
+| 区域飞碟、EMP 和持续接触 | [旧飞行处理](../crates/rules/src/story_item_authority/modern/flight.rs)记录飞碟刷新、爆炸持续期间迟入、逐车去重与过期 | **部分共用**。见[接触对照](#a87-护盾持续接触与命中结算)和[区域飞碟回归](#区域飞碟回归)。保留刷新频率和路线炸弹首次命中后的差异 |
+| 盾、警笛、陷阱和地图道具 | [保护登记](../crates/rules/src/story_item_authority/rules.rs)、[事件用例](../crates/rules/src/story_item_authority/tests/authority_vectors.rs)记录实例消耗、地图来源、首次有效命中与奖励顺序 | **已移除重复护盾期限**。[正式防御](../crates/rules/src/race_items/tests/defense.rs)和[陷阱](../crates/rules/src/race_items/tests/traps.rs)已有相应用例。地图事件与玩家施放需分开核对 |
 | 剧情 NPC 和关卡脚本 | [旧服务行为归档](#旧服务行为归档)记录先筛敌车再抽道具、整数抽取与旧距离加权。[脚本](../crates/rules/src/story_item_authority/modern/scenario.rs)保留道具箱原始序号及发射者 | **旧决策已退役**。[正式调度](#正式调度和施放)以 P3563 为准，所有资源包均跳过距离加权。课程专属脚本仍需单独核对 |
 | 驾照目标和重试 | [驾照事件](../crates/rules/src/story_item_authority/license.rs)和[关卡测试](../crates/rules/src/story_item_authority/tests.rs)记录盾防御回执、恶魔触发次序、五个起跑路线落点、水苍蝇后续触发及重试重置 | **保留课程语义**。用 `linked_story_item_flags_preserve_missing_targets_and_used_item_codes` 核对旧服务到课程的传递。独立验证考核结果的缺项与布尔值 |
 | 特殊槽、换位卡与回调 | [特殊槽](../crates/rules/src/special_slot.rs)、[服务测试](../crates/rules/src/story_item_authority/tests.rs)记录尝试次数和持久库存的区别、调用重入与重试只能扣费一次 | **区分玩法与协议**。保留消耗、重试与抽取顺序。暂停回调、旧消息格式和回执序列化留在旧入口，剧情 `AttackSlot` 另行验证 |
@@ -259,7 +275,7 @@ A8.2 已移除 `openkart_rules::item_authority`。[多人赛](../crates/race-eng
 
 #### A8.4 合成向量去向清单
 
-[向量文件](../crates/rules/tests/fixtures/classic-item-authority-vectors.json)有 16 组、178 个唯一 ID。按每条记录所在的组查下表，只有 `equipment` 需要再看 ID。**5 条已迁入规则核心，10 条由核心与剧情服务同时验证，163 条仍只由剧情服务验证。** 这批数据是合成用例，不能单独作为原版行为依据。
+[向量文件](../crates/rules/tests/fixtures/classic-item-authority-vectors.json)有 16 组、178 个唯一 ID。按每条记录所在的组查下表，`equipment` 和 `blastWindows` 还需区分具体用例。**5 条已迁入规则核心，24 条由核心与剧情服务同时验证，149 条仍只由剧情服务验证。** 同时验证表示共用输入，允许各自检查不同字段或明确记录的差异。 这批数据是合成用例，不能单独作为原版行为依据。
 
 [测试读取入口](../crates/rules/src/item_vectors.rs)只在单元测试中编译。`classic_item_vector_inventory` 检查格式版本、组名、各组数量和 ID 非空且全局唯一。它不验证玩法。改动向量时，同步检查对应的行为测试和下表，删除服务前逐组确认接替用例或记录归档原因。
 
@@ -278,8 +294,8 @@ A8.2 已移除 `openkart_rules::item_authority`。[多人赛](../crates/race-eng
 | `timedCast` | 17 | 服务事件 `synthetic_timed_casts_publish_expected_events` | 分开核对盾、水天使、恶魔、飞碟的目标、结算时刻和防御顺序 |
 | `magnetAim` | 5 | 服务事件 `synthetic_magnet_sequences_preserve_held_items_and_slots` | 对照[正式库存](../crates/rules/src/race_items/tests/inventory.rs)的取消、无目标、自身排除和递补 |
 | `mapContact` | 7 | 服务事件 `synthetic_map_contacts_publish_expected_events` | 保留地图来源、力场半径、地雷吃掉与奖励先后 |
-| `areaContact` | 2 | 服务事件 `synthetic_area_ufo_contacts_refresh_and_expire` | 范围算法已共用，仍需核对进出区域、刷新和父效果到期 |
-| `blastWindows` | 16 | 服务事件 `synthetic_blast_windows_preserve_late_contacts_and_expiry` | 按滚动、定时、地雷和路线爆炸分开核对迟入、自击、去重和过期 |
+| `areaContact` | 2 | 2 条共用。核心 `area_ufo_compares_classic_refresh_and_expiry`，服务 `synthetic_area_ufo_contacts_refresh_and_expire` | 对照进出、刷新间隔、命中事件与父子效果到期 |
+| `blastWindows` | 16 | 12 条共用。核心 `race_blast_windows_compare_classic_contacts`，服务 `synthetic_blast_windows_preserve_late_contacts_and_expiry` | 定时、地雷和路线爆炸对照迟入、自击、去重和过期。4 条滚动弹体仅服务验证 |
 | `groundContact` | 3 | 服务事件 `synthetic_ground_mine_uses_first_eligible_racer` | 对照[正式陷阱](../crates/rules/src/race_items/tests/traps.rs)的首个有效目标及越界跳过 |
 
 `rocket_defense_compares_classic_vectors_with_the_common_rules` 使用[合成装备参数](../crates/rules/tests/fixtures/synthetic-item-rules.json)核对 3 个 ID。`pet-rocket-protection` 和 `pet-rocket-boundary` 的抽值 22、23 仍匹配服务结果。`kart-dual-rocket-priority` 保留为差异用例。旧服务用双发参数挡下导弹，正式规则在宠物抽值 99 未通过后再抽一次赛车，缺少独立抵抗列，导弹通过。三条只计入 `equipment` 一次。
@@ -289,6 +305,7 @@ A8.2 已移除 `openkart_rules::item_authority`。[多人赛](../crates/race-eng
 下面的命令分别检查课程与服务的规则、引擎接线和正式比赛。涉及玩法差异时，再按下一节选择真实资源回归。
 
 ```sh
+cargo test --locked -p openkart-rules --lib -- protection area_ufo blast_windows siren
 cargo test --locked -p openkart-rules --lib -- classic_item_vector_inventory lesson:: story_item_authority:: item_presentation:: sight_position_
 cargo test --locked -p openkart-race-engine --lib -- license_targets:: linked_story_item_flags license_target_ordinals rule_advance_ multiplayer_snapshot_ slipstream::
 cargo test --locked -p openkart-rules --lib -- race_items::

@@ -732,34 +732,15 @@ fn synthetic_blast_windows_preserve_late_contacts_and_expiry() {
 
 #[test]
 fn synthetic_area_ufo_contacts_refresh_and_expire() {
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct Vector {
-        id: String,
-        source_until: f64,
-        steps: Vec<AreaStep>,
-    }
-
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct AreaStep {
-        at: u32,
-        position: [f64; 3],
-        active: bool,
-        parents: usize,
-        child_until: f64,
-        hit: bool,
-    }
-
     let authored = synthetic_item_rules();
-    for vector in group::<Vector>("areaContact") {
+    for vector in group::<crate::item_vectors::AreaContact>("areaContact") {
         let mut authority = owner();
         authority.config.rules = authored.clone();
         authority.modern.areas.push(rules::AreaUfo {
             owner: "local".into(),
             target: "center".into(),
             event: 77.,
-            until: vector.source_until,
+            until: vector.source_until.into(),
         });
         let players = authority.diagnostic.as_mut().unwrap();
         players[0].position = [100., 0., 0.];
@@ -793,7 +774,7 @@ fn synthetic_area_ufo_contacts_refresh_and_expire() {
                     .children
                     .get("receiver")
                     .map_or(0., |child| child.until),
-                step.child_until,
+                f64::from(step.child_until),
                 "{} at {}",
                 vector.id,
                 step.at
