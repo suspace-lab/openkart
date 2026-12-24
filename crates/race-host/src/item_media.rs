@@ -215,8 +215,6 @@ impl RaceItems {
     ) -> Result<(Self, RiderTable), String> {
         let ItemTables {
             mode,
-            siren_resistance,
-            rocket_rules,
             bonuses,
             accessories,
             unresolved_rewards,
@@ -287,8 +285,6 @@ impl RaceItems {
                 mode,
                 balloon: None,
                 balloon_lives,
-                siren_resistance,
-                rocket_rules,
                 bonuses,
                 karts,
                 gear: vec![Default::default(); n],
@@ -386,7 +382,7 @@ impl RaceItems {
                 .iter()
                 .map(|(root, index, doc)| Profile::new(root, *index, doc))
                 .collect();
-            let def = definition::parse(&name, &profiles, c.is_p3563())?;
+            let def = definition::parse(&name, &profiles)?;
             if matches!(self.purpose, Purpose::Story | Purpose::Grid) {
                 // The attached bomb supplies the reaction. A borrowed block contributes only its hit.
                 let source = profiles

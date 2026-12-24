@@ -11,8 +11,8 @@ use sha2::{Digest, Sha256};
 /// Revision 2 corrects static collision coverage at negative cells and grid corners.
 pub const PHYSICS_REVISION: u16 = 2;
 pub const CONTACT_REVISION: u16 = 2;
-/// Ordinary double rockets use parameter presence. Defense follows the pack's kart columns.
-pub const ITEM_REVISION: u16 = 40;
+/// Every pack uses P3563 contact rolls and ordinary water-fly launch.
+pub const ITEM_REVISION: u16 = 41;
 pub const TEAM_POINTS: [u8; 8] = [10, 8, 6, 5, 4, 3, 2, 1];
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -68,7 +68,7 @@ fn ordinary_pair_does_not_leak_to_converted_rockets() {
 }
 
 #[test]
-fn shared_rocket_defense_matches_classic_vectors() {
+fn rocket_defense_compares_classic_vectors_with_the_common_rules() {
     use crate::item_vectors::{group, RULES};
     use serde_json::{json, Value};
 
@@ -98,42 +98,43 @@ fn shared_rocket_defense_matches_classic_vectors() {
         let draw = roll(&mut expected_seed, 100);
         assert_eq!(row["draws"], json!([{"limit":100, "value":draw}]), "{id}");
 
-        let block = RocketRules::SharedParameter.block(
-            Item::Rocket,
-            kart.as_ref(),
-            chance("pet", "rocket"),
-            false,
-            &mut seed,
-        );
+        let block = rocket::block(kart.as_ref(), chance("pet", "rocket"), false, &mut seed);
         let source = block.map(|b| match b {
             rocket::Block::Kart => "kart",
             rocket::Block::Pet => "pet",
         });
-        assert_eq!(json!(source), row["expected"]["response"]["source"], "{id}");
+        if id == "kart-dual-rocket-priority" {
+            // The service's shared parameter blocked this draw. The common
+            // rules spend a kart draw after the pet miss, even without rocket.
+            assert_eq!(row["expected"]["response"]["source"], "kart");
+            assert_eq!(source, None);
+            roll(&mut expected_seed, 100);
+        } else {
+            assert_eq!(json!(source), row["expected"]["response"]["source"], "{id}");
+        }
         assert_eq!(seed, expected_seed, "{id} draw count");
     }
 }
 
 #[test]
-fn shared_rocket_protection_precedes_kart_then_pet() -> Result<(), String> {
+fn direct_rockets_check_pet_then_kart_even_under_a_shield() -> Result<(), String> {
     use Item::*;
-    // Impact seed 1800 gives 93, 54. A pet-first check would fail both.
+    // Impact seed 1800 gives 93, 54. The pet misses 40, the kart passes 55.
     for (item, shield, kart, pet, draws) in [
-        (Rocket, true, 100, 100, 0),
+        (Rocket, true, 100, 100, 1),
+        (Rocket, true, 0, 0, 2),
         (Rocket, false, 100, 100, 1),
-        (Rocket, false, 40, 55, 2),
-        (GuideRocket, false, 40, 55, 2),
-        (GoldRocket, false, 100, 100, 1),
-        (Rocket, false, 0, 100, 1),
+        (Rocket, false, 55, 40, 2),
+        (CokeRocket, false, 55, 40, 2),
+        (CokeRocketWorldCup, false, 55, 40, 2),
     ] {
         let mut bank = test_rules(item);
-        bank.rocket_rules = RocketRules::SharedParameter;
         bank.karts[0] = 1;
         bank.bonuses
             .entry(1)
             .or_default()
             .chance
-            .insert("useTwoRocket".into(), kart);
+            .insert("rocket".into(), kart);
         bank.gear[0].pet_rocket = Some(pet);
         let mut cars = [racer(0, 20.), racer(1, 0.)];
         cars[0].balloon = Some((100, 1));
@@ -159,12 +160,8 @@ fn shared_rocket_protection_precedes_kart_then_pet() -> Result<(), String> {
 
 #[test]
 fn gold_skips_pet_and_balloon_and_separate_kart_stat_overrides_pair() -> Result<(), String> {
-    for (profile, item) in [
-        (RocketRules::SharedParameter, Item::GoldRocket),
-        (RocketRules::SeparateResistance, Item::Rocket),
-    ] {
+    for item in [Item::GoldRocket, Item::Rocket] {
         let mut bank = test_rules(item);
-        bank.rocket_rules = profile;
         bank.karts[0] = 1;
         let kart = bank.bonuses.entry(1).or_default();
         if item == Item::GoldRocket {

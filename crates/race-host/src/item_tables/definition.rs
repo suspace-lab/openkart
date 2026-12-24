@@ -8,7 +8,20 @@ pub(crate) fn sources<'a>(
     name: &'a str,
 ) -> Result<Vec<(&'a str, usize, Value)>, String> {
     let (root, index) = variant(name);
-    let doc = table(c, root).map_err(|e| format!("{name}: {e}"))?;
+    // Free NPC draws use Cloud2 even when the pack only supplies the original cloud.
+    // Only fall back for an absent document. A broken definition must still fail.
+    let (root, doc) = if name == "cloud2" {
+        match c.find_exact("item/cloud2/item.bml")? {
+            Some(file) => (
+                root,
+                crate::assets::read_pack_document(&file.bytes)
+                    .map_err(|e| format!("cloud2: {e}"))?,
+            ),
+            None => ("cloud", table(c, "cloud")?),
+        }
+    } else {
+        (root, table(c, root).map_err(|e| format!("{name}: {e}"))?)
+    };
     let mut docs = vec![(root, index, doc)];
     let extra = match name {
         "waterbombFly" => "timeFlyBomb",
@@ -107,16 +120,9 @@ pub(crate) fn phase(name: &str, state: &str) -> Option<&'static str> {
     })
 }
 
-pub(crate) fn parse(
-    name: &str,
-    profiles: &[Profile<'_>],
-    p3563: bool,
-) -> Result<Definition, String> {
+pub(crate) fn parse(name: &str, profiles: &[Profile<'_>]) -> Result<Definition, String> {
     let item = Item::parse(name).ok_or_else(|| format!("unknown item: {name}"))?;
-    let mut d = Definition {
-        raised_fly_launch: name == "waterFly" && p3563,
-        ..Default::default()
-    };
+    let mut d = Definition::default();
     for profile in profiles {
         for (ph, row) in profile.stages(name) {
             d.duration
@@ -171,7 +177,7 @@ mod tests {
         let profile = Profile::new("rocket", 1, &source);
         assert_eq!(number(profile.state("Affect").unwrap(), "life"), Some(700));
         assert!(profile.state("Aim").is_none());
-        let d = parse("guideRocket", &[profile], false).unwrap();
+        let d = parse("guideRocket", &[profile]).unwrap();
         assert_eq!((d.use_ms, d.affect_ms, d.small_ms), (1200, 800, Some(250)));
     }
 
@@ -190,12 +196,11 @@ mod tests {
             ("Warning", "100", ""),
         ]);
         let primary = Profile::new("waterbombFly", 0, &fly);
-        let missing = parse("waterbombFly", std::slice::from_ref(&primary), false);
+        let missing = parse("waterbombFly", std::slice::from_ref(&primary));
         assert!(missing.is_err());
         let d = parse(
             "waterbombFly",
             &[primary, Profile::new("timeFlyBomb", 0, &payload)],
-            false,
         )
         .unwrap();
         assert_eq!(
@@ -221,7 +226,6 @@ mod tests {
                 Profile::new("rocket", 0, &rocket),
                 Profile::new("block", 0, &block),
             ],
-            false,
         )
         .unwrap();
         assert_eq!((d.use_ms, d.affect_ms, d.small_ms), (1300, 750, Some(250)));
@@ -244,7 +248,7 @@ mod tests {
                 (state, "80", ""),
                 ("PostAffect", "500", ""),
             ]);
-            let d = parse("talisman", &[Profile::new("talisman", 0, &t)], false).unwrap();
+            let d = parse("talisman", &[Profile::new("talisman", 0, &t)]).unwrap();
             assert_eq!(d.life("escape"), 80);
         }
     }
@@ -261,13 +265,7 @@ mod tests {
                 ("Shield", "100", ""),
             ])
         };
-        let load = |size| {
-            parse(
-                "areaUfo",
-                &[Profile::new("areaUfo", 0, &source(size))],
-                false,
-            )
-        };
+        let load = |size| parse("areaUfo", &[Profile::new("areaUfo", 0, &source(size))]);
         let d = load("15").unwrap();
         assert_eq!((d.radius, d.blast), (10., 15.));
         assert!(load("0").err().unwrap().contains("radius"));

@@ -207,7 +207,7 @@ impl StoryItems {
         bank.load_gear(c)?;
 
         let mut story = Self::new(bank);
-        if !attack && c.is_p3563() && story.bank.rules.karts.len() > 1 {
+        if !attack && story.bank.rules.karts.len() > 1 {
             let ai = game::StoryAi::new(
                 attr(level, "aiItemLevel")
                     .unwrap_or("0")
@@ -647,7 +647,7 @@ impl StoryItems {
                     [x, z, -y],
                     pose,
                     o["route"]["distance"].as_f64().unwrap_or(0.),
-                    self.initial_ai.is_none() && o["itemActive"] != false,
+                    false,
                     o["routeActor"].as_u64().ok_or("missing AI route")? as u32,
                 )
             };

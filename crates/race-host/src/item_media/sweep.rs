@@ -38,6 +38,64 @@ fn scenario_pool(c: &mut Client<'_>) -> Result<(BTreeSet<String>, BTreeSet<Strin
     }
     Ok((missions, pool))
 }
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P872_DATA and OPENKART_TEST_P3563_DATA"]
+fn story_npc_schedule_loads_all_item_missions() -> Result<(), String> {
+    for (version, total, enabled) in [(872, 39, 32), (3563, 91, 80)] {
+        let path = std::env::var_os(format!("OPENKART_TEST_P{version}_DATA")).unwrap();
+        let (mut pack, _) = RacePack::discover(path.as_ref(), Region::Cn, &mut |_| {})?;
+        let (missions, _) = scenario_pool(pack.prepared.as_mut().unwrap())?;
+        assert_eq!(missions.len(), total);
+        let mut active = 0;
+        let mut free = 0;
+        for id in missions {
+            let mut items = pack
+                .story_mission(&id)
+                .map_err(|e| format!("P{version} {id}: {e}"))?
+                .items
+                .unwrap();
+            let ai = items
+                .game
+                .story_ai
+                .unwrap_or_else(|| panic!("P{version} {id}"));
+            active += usize::from(ai.items().next().is_some());
+            if ai.items().any(|item| item == Item::Cloud2) {
+                // A trailing player and seed 19 select the first free-pool
+                // entry in every pack, including those with only cloud assets.
+                free += 1;
+                let rules = &mut items.bank.rules;
+                rules.cubes.fill([1e6; 3]);
+                let cars: Vec<_> = (0..rules.karts.len())
+                    .map(|i| racer(i as u8, 100. * i as f64))
+                    .collect();
+                items.game.rng = 19;
+                for now in [8, 3016] {
+                    items.game.tick(
+                        rules,
+                        &cars,
+                        now,
+                        u64::from(now / 16),
+                        0,
+                        fixed_destination,
+                    )?;
+                }
+                assert!(
+                    items.game.events.iter().any(|event| event.owner != 0
+                        && event.item == Item::Cloud2
+                        && event.outcome == Outcome::Cast),
+                    "P{version} {id}"
+                );
+            }
+            items.reset();
+            assert_eq!(items.game.story_ai, Some(ai), "P{version} {id}");
+        }
+        assert_eq!(active, enabled, "P{version}");
+        assert_eq!(free, if version == 872 { 29 } else { 59 });
+    }
+    Ok(())
+}
+
 // Validate all three authored references, including optional equipment and
 // defense stages that a clean hit cannot reach. A successful launch alone
 // cannot prove that its impact or the opponent's attachment is wired.
@@ -433,7 +491,6 @@ fn teams_equipment_and_late_baseline() -> Result<(), String> {
     }
     let mut game = ItemState::new(3, 1, 90);
     game.cars[0].slot = Some(Item::Scanning);
-    assert!(bank.rules.defs["waterFly"].raised_fly_launch);
     game.cars[1].slot = Some(Item::WaterFly);
     game.cars[2].slot = Some(Item::TigerGhost);
     cars[0].pressed = true;
@@ -1446,7 +1503,7 @@ mod magnet_rewards_can_strike_during_launch {
                         cars[1].team = Some(2);
                         cars[2].team = Some(2);
                     }
-                    let mut bank = RaceItems::field_for_grid(
+                    let bank = RaceItems::field_for_grid(
                         &mut client,
                         "village_R01",
                         vec![receiver, kart, 1],
@@ -1454,12 +1511,6 @@ mod magnet_rewards_can_strike_during_launch {
                         team,
                         Purpose::Grid,
                     )?;
-                    if receiver == 1 && kart == 856 {
-                        let original = rules_fingerprint(&bank.rules, &bank.motion)?;
-                        bank.rules.siren_resistance = !bank.rules.siren_resistance;
-                        assert_ne!(original, rules_fingerprint(&bank.rules, &bank.motion)?);
-                        bank.rules.siren_resistance = !bank.rules.siren_resistance;
-                    }
                     let rules = &bank.rules;
                     let seed = (1..10000)
                         .find(|&seed| {
@@ -2980,12 +3031,8 @@ mod emp;
 
 #[test]
 #[ignore = "requires OPENKART_TEST_P872_DATA and OPENKART_TEST_P3563_DATA"]
-fn rocket_rules_follow_the_pack_even_without_a_resistant_driver() -> Result<(), String> {
-    use game::RocketRules;
-    for (version, profile) in [
-        (872, RocketRules::SharedParameter),
-        (3563, RocketRules::SeparateResistance),
-    ] {
+fn rocket_pair_never_grants_resistance_in_either_pack() -> Result<(), String> {
+    for version in [872, 3563] {
         let data =
             std::env::var_os(format!("OPENKART_TEST_P{version}_DATA")).ok_or("missing pack")?;
         let mut client = Client::open_with_region(data.as_ref(), Region::Cn)?;
@@ -2999,17 +3046,13 @@ fn rocket_rules_follow_the_pack_even_without_a_resistant_driver() -> Result<(), 
                 Purpose::Grid,
             )?;
             let rules = &mut bank.rules;
-            assert_eq!(rules.rocket_rules, profile);
             assert_eq!(rules.bonuses[&85].chance.get("useTwoRocket"), Some(&100));
             assert!(!rules.bonuses[&85].chance.contains_key("rocket"));
             let original = rules_fingerprint(rules, &bank.motion)?;
-            rules.rocket_rules = if version == 872 {
-                RocketRules::SeparateResistance
-            } else {
-                RocketRules::SharedParameter
-            };
+            let chance = &mut rules.bonuses.get_mut(&85).unwrap().chance;
+            chance.insert("rocket".into(), 100);
             assert_ne!(original, rules_fingerprint(rules, &bank.motion)?);
-            rules.rocket_rules = profile;
+            rules.bonuses.get_mut(&85).unwrap().chance.remove("rocket");
             let mut cars = [racer(0, 20.), racer(1, 0.)];
             if teams {
                 cars[0].team = Some(1);
@@ -3030,15 +3073,10 @@ fn rocket_rules_follow_the_pack_even_without_a_resistant_driver() -> Result<(), 
                 0,
                 &mut game::test_fixtures::NoCourse,
             )?;
-            let expected = if version == 872 {
-                Outcome::Blocked
-            } else {
-                Outcome::Hit
-            };
             assert!(
                 game.events
                     .iter()
-                    .any(|e| e.item == Item::Rocket && e.target == 0 && e.outcome == expected),
+                    .any(|e| e.item == Item::Rocket && e.target == 0 && e.outcome == Outcome::Hit),
                 "P{version}: {:?}",
                 game.events
             );

@@ -1,5 +1,5 @@
 //! One item clock for the whole field. The caller supplies poses, team IDs and
-//! button edges. P3563 story stages can also issue direct NPC casts.
+//! button edges. Story stages can also issue direct NPC casts.
 use crate::item_presentation::{identity_mat4, place_world_matrix, FlightKind, ItemFlightState};
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -14,7 +14,6 @@ mod mine;
 pub use mine::MineMotion;
 pub mod recovery;
 pub(crate) mod rocket;
-pub use rocket::RocketRules;
 mod story_ai;
 pub use story_ai::StoryAi;
 mod talisman;
@@ -47,9 +46,6 @@ pub enum ItemMode {
 /// Prepared input to the shared clock. No asset paths, playback or scene handles.
 pub struct ItemRules {
     pub mode: ItemMode,
-    /// The pack defines a kart resistance check for siren contacts.
-    pub siren_resistance: bool,
-    pub rocket_rules: RocketRules,
     pub cubes: Vec<Point>,
     pub cube_ms: u32,
     pub radius: f64,
@@ -69,7 +65,7 @@ pub struct ItemParameters {
     pub animal_ms: u32,
 }
 impl ItemParameters {
-    /// No inventory on the P3563 stage command path. Neither duration
+    /// No inventory on the stage command path. Neither duration
     /// comes from a kart. AnimalBooster is not a stage candidate.
     pub const STORY_NPC: Self = Self {
         capacity: 0,
@@ -97,7 +93,6 @@ impl ItemParameters {
 
 #[derive(Default)]
 pub struct Definition {
-    pub raised_fly_launch: bool,
     pub use_ms: u32,
     pub affect_ms: u32,
     pub small_ms: Option<u32>,
@@ -1462,7 +1457,7 @@ impl ItemState {
                     now.into(),
                     &field[i].anchor,
                     Some(&field[j].anchor),
-                    d.raised_fly_launch,
+                    item == Item::WaterFly,
                 );
             }
             if item.magnet() && now < c.impact {
@@ -1829,8 +1824,6 @@ impl ItemState {
                 || ((item.siren() || item.placed_mine()) && inv.special_shield_until > self.step)
         };
         let protected = shield || immune;
-        // Shared-parameter rockets resolve active protection, kart, then pet.
-        // Packs with a dedicated rocket column retain pet-first contact rolls.
         let gear = bank.gear[c.target];
         let defense = match item {
             // The area stays live. The recipient gets a separate shield contact.
@@ -1843,9 +1836,12 @@ impl ItemState {
             |rng: &mut u32| bonus.is_some_and(|b| b.resists(&c.name, roll(rng, 100)));
         // Prison bombs bypass ordinary water bomb resistance, but still
         // check water angel on a hit. Protected water attacks skip draws.
-        let resist = if let Some(rule) = bank.rocket_rules.for_contact(item) {
+        let resist = if matches!(
+            item,
+            Item::Rocket | Item::CokeRocket | Item::CokeRocketWorldCup
+        ) {
             let pet = gear.pet_rocket.filter(|_| target.active);
-            match rule.block(item, bonus, pet, protected, &mut self.rng) {
+            match rocket::block(bonus, pet, protected, &mut self.rng) {
                 Some(rocket::Block::Kart) => true,
                 Some(rocket::Block::Pet) => {
                     self.pet_guard(field, c, item, bank, item);
@@ -1870,14 +1866,10 @@ impl ItemState {
             }
         } else if item.siren() {
             // Existing protection bypasses the kart roll and isn't consumed.
-            !protected
-                && bank.siren_resistance
-                && bank.mode != ItemMode::DeathMatchTeam
-                && kart != 0
-                && {
-                    let chance = roll(&mut self.rng, 100);
-                    bonus.is_some_and(|b| b.applies("siren", chance))
-                }
+            !protected && bank.mode != ItemMode::DeathMatchTeam && kart != 0 && {
+                let chance = roll(&mut self.rng, 100);
+                bonus.is_some_and(|b| b.applies("siren", chance))
+            }
         } else if item == Item::ForceZone {
             // The kart first qualifies for a character bonus. Without a
             // bonus, ordinary resistance is a separate kart roll.

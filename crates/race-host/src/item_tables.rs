@@ -3,7 +3,7 @@
 use crate::assets::{
     document, read_pack_document, required, rows, table_attr as attr, token, Client,
 };
-use openkart_rules::race_items::{validation, Bonus, Draws, Item, ItemMode, RocketRules};
+use openkart_rules::race_items::{validation, Bonus, Draws, Item, ItemMode};
 #[cfg(test)]
 use serde_json::json;
 use serde_json::Value;
@@ -17,8 +17,6 @@ pub(crate) use gear::{Rider, RiderTable};
 
 pub(crate) struct ItemTables {
     pub mode: ItemMode,
-    pub siren_resistance: bool,
-    pub rocket_rules: RocketRules,
     pub bonuses: BTreeMap<u16, Bonus>,
     pub accessories: RiderTable,
     pub unresolved_rewards: UnresolvedRewards,
@@ -69,8 +67,6 @@ impl ItemTables {
             },
             // Resistance is a table capability, even if no kart in
             // this particular race has a nonzero chance.
-            siren_resistance: bonuses.values().any(|b| b.chance.contains_key("siren")),
-            rocket_rules: RocketRules::from_table(&bonuses),
             bonuses,
             accessories,
             unresolved_rewards,

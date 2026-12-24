@@ -26,7 +26,6 @@ pub(crate) fn rules_fingerprint(rules: &ItemRules, motion: &MotionBank) -> Resul
                 &d.duration,
                 d.radius,
                 d.blast,
-                d.raised_fly_launch,
                 motion.0[name].fingerprint(),
             )
         })
@@ -38,8 +37,6 @@ pub(crate) fn rules_fingerprint(rules: &ItemRules, motion: &MotionBank) -> Resul
         .collect::<Vec<_>>();
     serde_json::to_vec(&(
         rules.mode,
-        rules.siren_resistance,
-        rules.rocket_rules,
         &rules.draws,
         timings,
         gear,

@@ -3,24 +3,22 @@ use game::{Item::*, Outcome};
 
 #[test]
 #[ignore = "requires OPENKART_TEST_P872_DATA and OPENKART_TEST_P3563_DATA"]
-fn story_npc_schedule_follows_the_pack_and_keeps_the_players_pool_separate() -> Result<(), String> {
+fn story_npc_schedule_keeps_the_players_pool_separate_in_both_packs() -> Result<(), String> {
     for version in [872, 3563] {
         let path = std::env::var_os(format!("OPENKART_TEST_P{version}_DATA")).unwrap();
         let (mut pack, _) = RacePack::discover(path.as_ref(), Region::Cn, &mut |_| {})?;
         // Both packs spell Shield as Shild here. Only the player pool normalizes it.
         let items = pack.story_mission("chapter_nymph:17:0")?.items.unwrap();
         assert!(items.bank.rules.draws.names().any(|name| name == "shield"));
-        if version == 872 {
-            // This mission has aiItemLevel=2, but P872 still uses ordinary inventory.
-            assert_eq!(items.game.story_ai, None);
-            continue;
-        }
         let ai = items.game.story_ai.unwrap();
         assert_eq!(
             ai.items().collect::<Vec<_>>(),
             [Ufo, WaterFly, Rocket, WaterBomb]
         );
 
+        if version == 872 {
+            continue;
+        }
         // Omitted isAiItemFree defaults to true, even for a shorter player list.
         let free = pack.story_mission("mecha_3:9:0")?.items.unwrap();
         assert_eq!(free.game.story_ai, Some(game::StoryAi::new(4, true, "")));

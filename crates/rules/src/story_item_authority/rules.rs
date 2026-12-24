@@ -5,7 +5,6 @@ pub(super) use super::classification::{mode, ProtectionMode};
 use super::enchant_rules::{self, EnchantContext};
 use super::equipment_rules::{CoinKind, Gains, TransformRule};
 use super::*;
-use crate::race_items::rocket::{Block, RocketRules};
 use std::collections::BTreeMap;
 pub(super) fn devil(i: i32) -> bool {
     classes().devil.contains(&i)
@@ -346,14 +345,12 @@ pub(super) fn defense(
     let pet = rules.capabilities.pet(e.pet);
     let kart = rules.capabilities.kart(e.kart);
     if rocket(item) {
-        let pet_chance = pet.rocket.filter(|_| gear_rocket(item));
-        for (block, chance) in RocketRules::SharedParameter.checks(kart.two_rocket, pet_chance) {
-            if (d.pick(100)? as f64) < chance {
-                return Ok(Some(match block {
-                    Block::Kart => EquipmentResponse::kart(ResponsePhase::Shield),
-                    Block::Pet => EquipmentResponse::pet(ResponsePhase::SpecialShield),
-                }));
-            }
+        // The archived service contract has no independent rocket column.
+        if d.succeeds(kart.two_rocket)? {
+            return Ok(Some(EquipmentResponse::kart(ResponsePhase::Shield)));
+        }
+        if gear_rocket(item) && d.succeeds(pet.rocket)? {
+            return Ok(Some(EquipmentResponse::pet(ResponsePhase::SpecialShield)));
         }
     }
     if item == 4 && d.succeeds(pet.waterfly)? || water(item) && d.succeeds(pet.water_bomb)? {

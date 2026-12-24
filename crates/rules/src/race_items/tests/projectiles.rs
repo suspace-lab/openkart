@@ -2,16 +2,14 @@ use super::*;
 
 #[test]
 fn fly_launch_changes_height_without_shortening_the_approach() -> Result<(), String> {
-    for raised in [false, true] {
-        let mut rules = test_rules(Item::WaterFly);
-        rules.defs.get_mut("waterFly").unwrap().raised_fly_launch = raised;
+    for (item, initial) in [(Item::WaterFly, 1.1808), (Item::SnowWaterFly, 0.)] {
+        let rules = test_rules(item);
         let mut cars = field();
         let mut game = ItemState::new(3, 0, 90);
-        game.cars[1].slot = Some(Item::WaterFly);
+        game.cars[1].slot = Some(item);
         cars[1].pressed = true;
         game.tick(&rules, &cars, 0, 0, 0, fixed_destination)?;
         let flight = game.casts[0].flight.as_ref().unwrap();
-        let initial = if raised { 1.1808 } else { 0. };
         assert!((flight.matrix[14] - initial).abs() < 0.00001);
         cars[1].pressed = false;
         game.tick(&rules, &cars, 384, 24, 0, fixed_destination)?;
