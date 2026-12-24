@@ -40,7 +40,6 @@ impl RaceItems {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::item_tables::RiderTable;
     use game::{Accessories, Goggles};
 
     #[cfg(feature = "desktop")]
@@ -221,13 +220,9 @@ mod tests {
             }
         );
         assert_eq!(bank.rules.gear[1], ai);
-        let mut accessories = RiderTable::default();
         let mut client = Client::open_with_region(data.as_ref(), Region::Cn)?;
-        for local in [false, true] {
-            if let Some(table) = crate::host::race_equipment::item_table(&mut client, local)? {
-                accessories.merge(&table);
-            }
-        }
+        let accessories =
+            ItemTables::load(&mut client, "village_R01", "ItemIndi", None)?.accessories;
         let gear = accessories.resolve(Some(16), Some(529));
         assert_eq!(
             gear,

@@ -18,7 +18,7 @@
 
 | 行为 | 比赛判定或写入点 | 输入、差异与消费者 |
 | --- | --- | --- |
-| 装备、道具池、开局赠送 | [item_tables](../crates/race-host/src/item_tables.rs) 装配规则，`grant_opening_items` 发放 | 房间在倒计时触发。玩法输入摘要由 [item_digest](../crates/race-host/src/item_digest.rs) 生成 |
+| [装备](#装备表与比赛参数)、道具池、开局赠送 | [item_tables](../crates/race-host/src/item_tables.rs) 装配规则，`grant_opening_items` 发放 | 房间在倒计时触发。玩法输入摘要由 [item_digest](../crates/race-host/src/item_digest.rs) 生成 |
 | 抢箱、满槽、刷新 | `tick_items` 选择接触者，更新 `ready` | 距离相同按座位裁决。满槽仍消耗箱子，不抽奖 |
 | 抽取与转换 | [Draws::choose](../crates/rules/src/race_items/draw.rs) → `Bonus::convert` | 房间按排名和距离分档，剧情用关卡列表 |
 | 入槽、递补与可用时间 | `Inventory::insert`、`pop`、`front_ready` | 入槽同时写道具和可用时间，递补时两者一起移动。见[库存时序](#库存时序) |
@@ -78,6 +78,19 @@ P872 普通库存的原版指令分析显示，已核对的获赠和拾取共用
 
 时间边界、闪烁、覆盖顺序、贴图和位置参考 P872 普通库存与屏幕面板的原版指令分析。P3563 客户端资源用于核对素材，尚未用原版客户端逐帧核对显示时序。
 
+## 装备表与比赛参数
+
+[房间](../crates/race-host/src/item_media.rs)和[剧情](../crates/race-host/src/story/items.rs)都调用 [ItemTables::load](../crates/race-host/src/item_tables.rs)。它先读转换和奖励表，再按基础表、地区表的顺序装配装备，最后处理赛道差异、房间开局赠送和整张表决定的警笛、导弹抵抗规则。正式比赛直接使用这些结果。
+
+| 查什么 | 负责实现 | 保留的差异 |
+| --- | --- | --- |
+| 装备文件 | [Client::race_equipment_table](../crates/race-host/src/assets.rs) 复用解析缓存和训练车过滤 | 比赛先查 `etc_` 再查 `etc`，每处依次查 KML、XML、BML，取首个匹配。[资源目录](../crates/race-host/src/discovery.rs)会收集多张地区表，同目录下先读 XML |
+| 玩家选装 | [equipment_row](../crates/race-host/src/host/race_equipment.rs) 查车和车牌，[resolve_rows](../crates/race-host/src/host/cosmetics.rs) 查角色和佩饰 | [ItemRow::attr](../crates/resources/src/equipment/catalog.rs) 在地区表将同一 ID 改绑到其他模型时禁止继承旧属性。查车和车牌时，单张表内重复的同类 ID 会报错 |
+| 赛车和剧情对手 | [merge_equipment](../crates/race-host/src/item_tables/gear.rs) 每张表遍历一次，按类别和 ID 逐字段覆盖 | 赛车概率缺失时继承，非法值清除，显式 0 保留。逗号分隔的概率读取首值。冰雪赛道取普通香蕉和冰雪香蕉的较大值，仍只抽一次 |
+| 角色与护目镜 | 同一文件的 `character_fields` 和 `lens` 供玩家与剧情对手共用 | 玩家选装的角色概率非法时报错，剧情对手沿用已有值。护目镜透明度和持续时间分别解析。玩家装备只写入分配给该玩家的席位 |
+
+这些边界描述当前比赛行为。批量装配按 ID 合并，玩家选装还需核对模型身份。两条路径的错误处理不能互换。
+
 ## 导弹施放与命中
 
 [导弹规则](../crates/rules/src/race_items/rocket.rs) 负责双发条件、抵抗来源与抽取顺序。`tick_items` 负责扣槽、创建弹道和发奖。`blocked` 处理已登记的防护和受击结果，`rocket_impact` 仅在未被挡下后处理气球与封锁倒计时。
@@ -91,7 +104,7 @@ P872 普通库存的原版指令分析显示，已核对的获赠和拾取共用
 
 ### 按装备表选择抵抗顺序
 
-[房间与剧情装配](../crates/race-host/src/item_media.rs) 在合并地区表后检查整张赛车表，选择一次 `RocketRules`。切换参赛者或单辆车缺列不会改变规则。该选择进入[房间规则摘要](../crates/race-host/src/item_digest.rs)。普通导弹少一次抽取，后续奖励和道具序列可能变化，[道具规则版本](../crates/race-host/src/match_rules.rs) 升至 40。
+[ItemTables::load](../crates/race-host/src/item_tables.rs) 在合并地区表后检查整张赛车表，选择一次 `RocketRules`。切换参赛者或单辆车缺列不会改变规则。该选择进入[房间规则摘要](../crates/race-host/src/item_digest.rs)。普通导弹少一次抽取，后续奖励和道具序列可能变化，[道具规则版本](../crates/race-host/src/match_rules.rs) 升至 40。
 
 | 装备表 | 接触判定 | 抽取边界 |
 | --- | --- | --- |
@@ -124,6 +137,7 @@ P872 普通库存的原版指令分析显示，已核对的获赠和拾取共用
 | 要核对的行为 | 测试位置 | 验证范围 |
 | --- | --- | --- |
 | 拾取、库存、瞄准、剧情 NPC | [inventory](../crates/rules/src/race_items/tests/inventory.rs) | `slot_timing` 覆盖房间与剧情、499/500/501 ms、HUD、检查点重放、开局赠送、递补、轮转、瞄准、特殊模式、磁铁交换处理顺序、同时发射、同一步腾空、奖励递补和满槽抽取。另测 NPC 直接施放时玩家道具保持不变 |
+| 装备表与地区覆盖 | [gear::tests](../crates/race-host/src/item_tables/gear.rs)、[选车](../crates/race-host/src/host/race_equipment.rs)、[候选路径](../crates/race-host/src/discovery.rs) | 缺失、零值、非法值、同号不同类别、模型改绑、重复 ID 和文件优先级。P3563 另跑 `pack_goggles_and_kart_contact_columns` 和 `story_applies_selected_gear_without_overwriting_opponents` |
 | 导弹双发与受击 | [rockets](../crates/rules/src/race_items/tests/rockets.rs)、[资源包核对](../crates/race-host/src/item_media/sweep.rs) | 参数缺失和数值边界、独立弹体、单次发奖、护盾消耗、宠物和气球、回滚。设置 `OPENKART_TEST_P872_DATA` 与 `OPENKART_TEST_P3563_DATA` 后运行 `rocket_rules_follow_the_pack_even_without_a_resistant_driver`，覆盖两套资源的个人赛与组队赛 |
 | 投射物与磁铁 | [projectiles](../crates/rules/src/race_items/tests/projectiles.rs) | 飞行、牵引结束、气球减伤、封锁导弹各阶段 |
 | 陷阱与地面接触 | [traps](../crates/rules/src/race_items/tests/traps.rs) | 剧情单落点、房间斜坡、碰撞与奖励 |

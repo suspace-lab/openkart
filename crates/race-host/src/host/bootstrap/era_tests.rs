@@ -152,7 +152,7 @@ fn era_pack_equipment_preserves_identity_and_grid() -> Result<(), String> {
     let paint = catalog.items(EquipmentSlot::Color)?[0].id;
     for (kart, alias) in [("g3700", 567), ("vulture", 639)] {
         let (id, stock, words, _) = assembled(kart, Era::Peak, None)?;
-        let base = crate::host::race_equipment::item_table(&mut client, false)?.unwrap();
+        let base = client.race_equipment_table(false)?.unwrap();
         let row = crate::assets::kart_in_table(&base, kart).unwrap();
         assert_eq!(id, table_attr(row, "id").unwrap().parse::<u16>().unwrap());
         assert_eq!(

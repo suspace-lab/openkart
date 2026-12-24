@@ -101,24 +101,23 @@ fn pet_model(
     })
 }
 
-pub(crate) fn item_table(
-    client: &mut Client<'_>,
-    localized: bool,
-) -> Result<Option<std::sync::Arc<Value>>, String> {
-    let name = if localized {
-        format!("itemTable@{}", client.region().to_ascii_lowercase())
-    } else {
-        "itemTable".to_owned()
-    };
-    for root in ["etc_", "etc"] {
-        for extension in ["kml", "xml", "bml"] {
-            let path = format!("{root}/{name}.{extension}");
-            if let Some(table) = client.equipment_table(&path)? {
-                return Ok(Some(table));
-            }
-        }
-    }
-    Ok(None)
+fn optional_tables(client: &mut Client<'_>) -> Result<[std::sync::Arc<Value>; 2], String> {
+    Ok([
+        client.race_equipment_table(false)?.unwrap_or_default(),
+        client.race_equipment_table(true)?.unwrap_or_default(),
+    ])
+}
+
+fn equipment_row<'a>(
+    base: &'a Value,
+    local: &'a Value,
+    kind: &str,
+    id: u16,
+) -> Result<ItemRow<'a>, String> {
+    Ok(ItemRow {
+        base: row_in(base, kind, id)?,
+        localized: row_in(local, kind, id)?,
+    })
 }
 
 /// Automatic arm policy follows the admitted speed race and vehicle identity.
@@ -330,12 +329,8 @@ pub(super) fn fixed_plate_model(
     client: &mut Client<'_>,
     id: u16,
 ) -> Result<Option<String>, String> {
-    let base = item_table(client, false)?.unwrap_or_default();
-    let local = item_table(client, true)?.unwrap_or_default();
-    let row = ItemRow {
-        base: row_in(&base, "plate", id)?,
-        localized: row_in(&local, "plate", id)?,
-    };
+    let [base, local] = optional_tables(client)?;
+    let row = equipment_row(&base, &local, "plate", id)?;
     Ok(row
         .attr("name")
         .filter(|name| plate_stem(name))
@@ -347,12 +342,8 @@ pub(super) fn stock_factory_abilities(
     item_id: u16,
     model: &str,
 ) -> Result<Vec<u16>, String> {
-    let base = item_table(client, false)?.unwrap_or_default();
-    let local = item_table(client, true)?.unwrap_or_default();
-    let row = ItemRow {
-        base: row_in(&base, "kart", item_id)?,
-        localized: row_in(&local, "kart", item_id)?,
-    };
+    let [base, local] = optional_tables(client)?;
+    let row = equipment_row(&base, &local, "kart", item_id)?;
     if row
         .attr("name")
         .is_some_and(|name| name.trim().eq_ignore_ascii_case(model))
@@ -381,12 +372,8 @@ pub(super) fn enchant_table(client: &mut Client<'_>) -> Result<Option<Value>, St
 }
 
 pub(crate) fn validate_kart_id(client: &mut Client<'_>, kart: &str, id: u16) -> Result<(), String> {
-    let base = item_table(client, false)?.unwrap_or_default();
-    let local = item_table(client, true)?.unwrap_or_default();
-    let row = ItemRow {
-        base: row_in(&base, "kart", id)?,
-        localized: row_in(&local, "kart", id)?,
-    };
+    let [base, local] = optional_tables(client)?;
+    let row = equipment_row(&base, &local, "kart", id)?;
     kart_identity(&row, kart, id).map(|_| ())
 }
 
@@ -516,8 +503,10 @@ pub(crate) fn resolve(
     kart: &str,
     selection: RaceEquipmentSelection,
 ) -> Result<ResolvedRaceEquipment, String> {
-    let base = item_table(client, false)?.ok_or("pack has no item table for race equipment")?;
-    let local = item_table(client, true)?.unwrap_or_default();
+    let base = client
+        .race_equipment_table(false)?
+        .ok_or("pack has no item table for race equipment")?;
+    let local = client.race_equipment_table(true)?.unwrap_or_default();
     resolve_with_tables(client, kart, selection, &base, &local)
 }
 
@@ -532,19 +521,23 @@ pub(super) fn resolve_with_tables(
         .kart_item_id
         .ok_or("race equipment with garage or pet options requires kartItemId")?;
     let factory_abilities = selection.factory_abilities.unwrap_or_default();
-    let item = |kind: &str, id| -> Result<ItemRow<'_>, String> {
-        Ok(ItemRow {
-            base: row_in(&base, kind, id)?,
-            localized: row_in(&local, kind, id)?,
-        })
-    };
     // Validate the supplied selector before canonicalizing a localized alias.
     // A reused number must never silently select a different model.
-    kart_identity(&item("kart", kart_item_id)?, kart, kart_item_id)?;
+    let lookup = |id| -> Result<_, String> {
+        let row = equipment_row(base, local, "kart", id)?;
+        let name = kart_identity(&row, kart, id)?;
+        Ok((row, name))
+    };
+    let selected = lookup(kart_item_id)?;
     let registered = crate::assets::registered_kart([base, local], kart);
-    let kart_item_id = registered.map_or(kart_item_id, |(id, _, _)| id);
-    let row = item("kart", kart_item_id)?;
-    let internal_id = kart_identity(&row, kart, kart_item_id)?.to_owned();
+    let canonical = registered.map_or(kart_item_id, |(id, _, _)| id);
+    let (row, internal_id) = if canonical == kart_item_id {
+        selected
+    } else {
+        lookup(canonical)?
+    };
+    let kart_item_id = canonical;
+    let internal_id = internal_id.to_owned();
     let engine_grade = match registered {
         Some((_, _, grade)) => Some(grade),
         None => row
@@ -757,20 +750,20 @@ mod tests {
 
     #[test]
     fn localized_rebinding_cannot_inherit_a_different_model_grade_or_equipment() {
-        let base = json!({"attributes": [
+        let kart = json!({"name":"kart","attributes": [
+            {"name":"id", "value":"7"},
             {"name": "name", "value": "tank1"},
             {"name": "engineGrade", "value": "5"},
             {"name": "enchant", "value": "true"},
         ]});
-        let local = json!({"attributes": [{"name": "name", "value": "formula15"}]});
-        let original = ItemRow {
-            base: Some(&base),
-            localized: None,
-        };
-        let rebound = ItemRow {
-            localized: Some(&local),
-            ..original
-        };
+        let base = json!({"children":[kart]});
+        let local = json!({"children":[{"name":"kart","attributes": [
+            {"name":"id", "value":"7"}, {"name":"name", "value":"formula15"}
+        ]}]});
+        let duplicates = json!({"children":[kart, kart]});
+        assert!(equipment_row(&base, &duplicates, "kart", 7).is_err());
+        assert!(equipment_row(&duplicates, &local, "kart", 7).is_err());
+        let rebound = equipment_row(&base, &local, "kart", 7).unwrap();
         assert_eq!(rebound.attr("name"), Some("formula15"));
         assert_eq!(rebound.attr("engineGrade"), None);
         assert_eq!(rebound.attr("enchant"), None);

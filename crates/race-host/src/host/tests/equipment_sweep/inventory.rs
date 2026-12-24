@@ -1,5 +1,5 @@
 //! Read the expectations independently of the desktop equipment resolver.
-use super::super::{bootstrap::parse_pack_table_root, race_equipment::item_table};
+use super::super::bootstrap::parse_pack_table_root;
 use crate::assets::{table_attr, Client};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -361,10 +361,10 @@ pub(super) struct Inventory {
 
 impl Inventory {
     pub fn load(client: &mut Client<'_>) -> Result<Option<Self>, String> {
-        let Some(base) = item_table(client, false)? else {
+        let Some(base) = client.race_equipment_table(false)? else {
             return Ok(None);
         };
-        let local = item_table(client, true)?.unwrap_or_default();
+        let local = client.race_equipment_table(true)?.unwrap_or_default();
         let locales =
             crate::discovery::region_order(client.region(), client.region_override().is_some());
         let titles = crate::discovery::load_item_names(client, &locales);

@@ -468,26 +468,34 @@ fn track_locale_candidates(locales: &[String]) -> Vec<String> {
     out
 }
 
+fn item_table_paths(
+    locale: Option<&str>,
+    extensions: [&'static str; 3],
+) -> impl Iterator<Item = String> {
+    let suffix = locale.map(|s| format!("@{s}")).unwrap_or_default();
+    ["etc_", "etc"].into_iter().flat_map(move |root| {
+        let stem = format!("{root}/itemTable{suffix}");
+        extensions
+            .into_iter()
+            .map(move |ext| format!("{stem}.{ext}"))
+    })
+}
+
+// Race equipment takes the first matching table, including for the local override.
+pub(crate) fn race_item_table_candidates(locale: Option<&str>) -> impl Iterator<Item = String> {
+    item_table_paths(locale, ["kml", "xml", "bml"])
+}
+
 pub(crate) fn item_table_base_candidates() -> Vec<String> {
-    let mut out = Vec::new();
-    for root in ["etc_", "etc"] {
-        for extension in ["kml", "xml", "bml"] {
-            out.push(format!("{root}/itemTable.{extension}"));
-        }
-    }
-    out
+    race_item_table_candidates(None).collect()
 }
 
 pub(crate) fn item_table_overlay_candidates(locales: &[String]) -> Vec<String> {
-    let mut out = Vec::new();
-    for locale in locales {
-        for root in ["etc_", "etc"] {
-            for extension in ["xml", "kml", "bml"] {
-                out.push(format!("{root}/itemTable@{locale}.{extension}"));
-            }
-        }
-    }
-    out
+    // Discovery collects all overlays, XML first for each locale and root.
+    locales
+        .iter()
+        .flat_map(|locale| item_table_paths(Some(locale), ["xml", "kml", "bml"]))
+        .collect()
 }
 
 fn item_list_candidates(locales: &[String]) -> Vec<String> {
@@ -1125,6 +1133,25 @@ mod tests {
             serde_json::to_string(&entries).unwrap(),
             r#"[{"id":"alpha","name":null}]"#
         );
+    }
+
+    #[test]
+    fn equipment_prefers_kml_while_discovery_collects_xml_first() {
+        let race = race_item_table_candidates(Some("cn")).collect::<Vec<_>>();
+        assert_eq!(
+            race,
+            [
+                "etc_/itemTable@cn.kml",
+                "etc_/itemTable@cn.xml",
+                "etc_/itemTable@cn.bml",
+                "etc/itemTable@cn.kml",
+                "etc/itemTable@cn.xml",
+                "etc/itemTable@cn.bml"
+            ]
+        );
+        let overlays = item_table_overlay_candidates(&["cn".into(), "zz".into()]);
+        assert_eq!(overlays[0], "etc_/itemTable@cn.xml");
+        assert_eq!(overlays[6], "etc_/itemTable@zz.xml");
     }
 
     #[test]

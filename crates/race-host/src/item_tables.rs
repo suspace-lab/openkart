@@ -3,7 +3,7 @@
 use crate::assets::{
     document, read_pack_document, required, rows, table_attr as attr, token, Client,
 };
-use openkart_rules::race_items::{validation, Bonus, Draws, Item, ItemMode};
+use openkart_rules::race_items::{validation, Bonus, Draws, Item, ItemMode, RocketRules};
 #[cfg(test)]
 use serde_json::json;
 use serde_json::Value;
@@ -17,6 +17,7 @@ pub(crate) use gear::{Rider, RiderTable};
 pub(crate) struct ItemTables {
     pub mode: ItemMode,
     pub siren_resistance: bool,
+    pub rocket_rules: RocketRules,
     pub bonuses: BTreeMap<u16, Bonus>,
     pub accessories: RiderTable,
     pub unresolved_rewards: UnresolvedRewards,
@@ -46,58 +47,11 @@ impl ItemTables {
         let unresolved_rewards = gains(&rewards, game_type, &mut bonuses)?;
         let mut accessories = RiderTable::default();
         for local in [false, true] {
-            if let Some(t) = crate::host::race_equipment::item_table(c, local)? {
-                accessories.merge(&t);
-                for r in rows(&t, "kart") {
-                    if let Some(id) = number(r, "id").and_then(|n| u16::try_from(n).ok()) {
-                        let b = bonuses.entry(id).or_default();
-                        if let Some(alpha) = attr(r, "trans").and_then(gear::fraction) {
-                            b.cloud_alpha = Some(alpha);
-                        }
-                        for key in [
-                            "siren",
-                            "mineWithEggMine",
-                            "mineWithKindOfEgg",
-                            "rocket",
-                            "banana",
-                            "iceBanana",
-                            "waterMine",
-                            "mine",
-                            "devil",
-                            "useTwoRocket",
-                            "useTwoGoldRocket",
-                            "waterAngel",
-                            "eatMine",
-                            "eatForceZone",
-                            "forceZone",
-                            "waterflyToWaterBomb",
-                            "waterfly",
-                            "onlyWaterBomb",
-                            "allflyToAllBomb",
-                        ] {
-                            if let Some(raw) = attr(r, key) {
-                                b.chance.remove(key);
-                                if let Some(p) = probability(raw) {
-                                    b.chance.insert(key.into(), p);
-                                }
-                            }
-                        }
-                    }
-                }
+            if let Some(t) = c.race_equipment_table(local)? {
+                gear::merge_equipment(&t, &mut bonuses, &mut accessories);
             }
         }
-        // Both banana checks compare the same roll. Resolve the effective
-        // threshold after regional overrides so the room digest and every
-        // seat use one ordinary banana check, with no extra random draw.
-        let ice = track
-            .split_once('_')
-            .is_some_and(|(theme, _)| theme.eq_ignore_ascii_case("ice"));
-        for bonus in bonuses.values_mut() {
-            if let Some(chance) = bonus.chance.remove("iceBanana").filter(|_| ice) {
-                let normal = bonus.chance.entry("banana".into()).or_default();
-                *normal = (*normal).max(chance);
-            }
-        }
+        apply_track(track, &mut bonuses);
         // Only the item room stages own the countdown grant. A scripted
         // mission can have its own ammo or a restricted draw list.
         if let Some(karts) = opening_karts {
@@ -115,10 +69,26 @@ impl ItemTables {
             // Resistance is a table capability, even if no kart in
             // this particular race has a nonzero chance.
             siren_resistance: bonuses.values().any(|b| b.chance.contains_key("siren")),
+            rocket_rules: RocketRules::from_table(&bonuses),
             bonuses,
             accessories,
             unresolved_rewards,
         })
+    }
+}
+
+fn apply_track(track: &str, bonuses: &mut BTreeMap<u16, Bonus>) {
+    // Both banana checks compare the same roll. Resolve the effective
+    // threshold after regional overrides so the room digest and every
+    // seat use one ordinary banana check, with no extra random draw.
+    let ice = track
+        .split_once('_')
+        .is_some_and(|(theme, _)| theme.eq_ignore_ascii_case("ice"));
+    for bonus in bonuses.values_mut() {
+        if let Some(chance) = bonus.chance.remove("iceBanana").filter(|_| ice) {
+            let normal = bonus.chance.entry("banana".into()).or_default();
+            *normal = (*normal).max(chance);
+        }
     }
 }
 

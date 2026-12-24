@@ -558,7 +558,20 @@ impl<'a> Client<'a> {
             .and_then(|table| table.raw.clone().ok()))
     }
 
-    pub(crate) fn equipment_table(&mut self, path: &str) -> Result<Option<Arc<Value>>, String> {
+    pub(crate) fn race_equipment_table(
+        &mut self,
+        localized: bool,
+    ) -> Result<Option<Arc<Value>>, String> {
+        let locale = localized.then(|| self.region().to_ascii_lowercase());
+        for path in crate::discovery::race_item_table_candidates(locale.as_deref()) {
+            if let Some(table) = self.equipment_table(&path)? {
+                return Ok(Some(table));
+            }
+        }
+        Ok(None)
+    }
+
+    fn equipment_table(&mut self, path: &str) -> Result<Option<Arc<Value>>, String> {
         self.item_table(path)?
             .map(|table| table.equipment.clone())
             .transpose()

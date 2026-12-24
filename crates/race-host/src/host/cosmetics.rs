@@ -1,5 +1,4 @@
 use super::bootstrap::{load_kart_parameter_tree, parse_pack_table_root, table_attr};
-use super::race_equipment::item_table;
 use crate::{assets::Client, discovery, AssetEntry, Region};
 use openkart_resources::equipment::{
     catalog::{EquipmentCatalog, EquipmentRow, EquipmentSlot},
@@ -41,8 +40,10 @@ fn catalog_for_selection(
     }
     let locales = discovery::region_order(client.region(), client.region_override().is_some());
     let catalog = Arc::new(EquipmentCatalog::from_shared_titles(
-        item_table(client, false)?.ok_or("pack has no ItemTable for equipment")?,
-        item_table(client, true)?.unwrap_or_default(),
+        client
+            .race_equipment_table(false)?
+            .ok_or("pack has no ItemTable for equipment")?,
+        client.race_equipment_table(true)?.unwrap_or_default(),
         if titles {
             discovery::load_item_names(client, &locales)
         } else {

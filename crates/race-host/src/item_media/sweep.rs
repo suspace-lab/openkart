@@ -2,7 +2,7 @@
 //! tables from the installed pack. Never copy game data into the fixture.
 use super::*;
 use crate::item_digest::rules_fingerprint;
-use crate::item_tables::{canonical, gains, reachable, Rider, RiderTable};
+use crate::item_tables::{canonical, gains, reachable, Rider};
 use game::test_fixtures::{check_balloon, field, fixed_destination, racer, test_rules};
 use game::Outcome;
 use openkart_race_engine::resources::ResourceAsset;
@@ -1563,10 +1563,7 @@ fn pack_goggles_and_kart_contact_columns() -> Result<(), String> {
     for key in ["mine", "eatMine", "mineWithEggMine", "mineWithKindOfEgg"] {
         assert!(bonuses[&799].applies(key, 99));
     }
-    let mut gear = RiderTable::default();
-    for local in [false, true] {
-        gear.merge(&crate::host::race_equipment::item_table(&mut client, local)?.unwrap());
-    }
+    let gear = ItemTables::load(&mut client, "village_R01", "ItemIndi", None)?.accessories;
     for name in ["cloud", "darkCloud", "rainbowCloud", "cloud2"] {
         bank.load_items(&mut client, vec![name.into()])?;
         assert!(model_columns(&mut client, &bank, name)? > 0);
@@ -1610,7 +1607,8 @@ fn pack_goggles_and_kart_contact_columns() -> Result<(), String> {
 fn pack_reward_sources_keep_normal_grid_pickups() -> Result<(), String> {
     let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
     let mut client = Client::open_with_region(data.as_ref(), Region::Cn)?;
-    let table = crate::host::race_equipment::item_table(&mut client, true)?
+    let table = client
+        .race_equipment_table(true)?
         .ok_or("missing local equipment table")?;
     // A raw reward field alone does not establish a payout or a roll.
     let mut karts = BTreeSet::new();
@@ -1823,10 +1821,7 @@ fn banana_resistance_uses_the_receivers_eat_effect_unless_protected() -> Result<
 fn converted_force_zone_respects_protection_and_character_bonus() -> Result<(), String> {
     let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
     let mut client = Client::open_with_region(data.as_ref(), Region::Cn)?;
-    let mut gear = RiderTable::default();
-    for local in [false, true] {
-        gear.merge(&crate::host::race_equipment::item_table(&mut client, local)?.unwrap());
-    }
+    let gear = ItemTables::load(&mut client, "village_R01", "ItemIndi", None)?.accessories;
     for (sender, receiver) in [(1407, 153), (1551, 154)] {
         let mut cars = field();
         let mut bank = RaceItems::field_for_grid(

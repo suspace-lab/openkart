@@ -74,7 +74,8 @@ pub(super) fn load(c: &mut Client<'_>, ids: &[u16]) -> Result<BTreeMap<u16, Vec<
         .map_err(|e| unavailable(&e))?
         .ok_or_else(|| unavailable("missing CN shop definitions"))?;
     let shop = openkart_resources::text_shop_xml(&bytes).map_err(|e| unavailable(&e))?;
-    let table = crate::host::race_equipment::item_table(c, false)
+    let table = c
+        .race_equipment_table(false)
         .map_err(|e| unavailable(&e))?
         .ok_or_else(|| unavailable("missing kart table"))?;
     selected
@@ -210,7 +211,7 @@ mod tests {
         use Item::*;
         let bytes = c.find("zeta_/cn/shop/data/item.kml")?.unwrap();
         let shop = openkart_resources::text_shop_xml(&bytes)?;
-        let table = crate::host::race_equipment::item_table(&mut c, false)?.unwrap();
+        let table = c.race_equipment_table(false)?.unwrap();
         let mut count = 0;
         for row in rows(&shop, "item").filter(|r| number(r, "itemCatId") == Some(3)) {
             let Some(expected) = attr(row, "itemEffect").and_then(candidates) else {

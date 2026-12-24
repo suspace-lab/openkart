@@ -214,6 +214,7 @@ impl RaceItems {
         let ItemTables {
             mode,
             siren_resistance,
+            rocket_rules,
             bonuses,
             accessories,
             unresolved_rewards,
@@ -285,7 +286,7 @@ impl RaceItems {
                 balloon: None,
                 balloon_lives,
                 siren_resistance,
-                rocket_rules: openkart_rules::race_items::RocketRules::from_table(&bonuses),
+                rocket_rules,
                 bonuses,
                 karts,
                 gear: vec![Default::default(); n],
