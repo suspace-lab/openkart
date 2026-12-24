@@ -35,7 +35,6 @@ use item_definitions::{GearDefinitions, ItemDefinition, ItemState};
 mod modern;
 mod rules;
 use openkart_simulation::app_runtime as core;
-pub(crate) use rules::area_ufo_outside;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;

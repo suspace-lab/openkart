@@ -49,7 +49,14 @@ pub struct ItemView {
     pub scan_mask: u8,
     pub balloons: [u8; 8],
     pub scanned: Vec<Vec<f64>>,
+    /// Ordinary HUD icons and lock flags. Scans use the actual inventory.
     pub slots: Vec<([f64; 3], [bool; 3])>,
+    /// One visible acquisition icon per driver, sampled at the snapshot time.
+    #[serde(default, skip_serializing_if = "no_pickups")]
+    pub pickups: [Option<u8>; 8],
+}
+fn no_pickups(pickups: &[Option<u8>; 8]) -> bool {
+    pickups.iter().all(Option::is_none)
 }
 fn no_talismans(t: &[Option<Talisman>; 8]) -> bool {
     t.iter().all(Option::is_none)
@@ -107,6 +114,7 @@ impl ItemView {
             && self.now == step.saturating_sub(1).saturating_mul(TICK_MS)
             && self.slots.len() == count
             && count <= 8
+            && self.pickups[count..].iter().all(Option::is_none)
             && self.slots.iter().all(|s| {
                 s.0.iter()
                     .all(|x| x.is_finite() && x.fract() == 0. && (-1.0..=255.0).contains(x))
@@ -163,6 +171,17 @@ impl ItemState {
             Some(c) if c.balloon_ready > self.step => 2,
             _ => 0,
         });
+        let mut pickups = [None; 8];
+        let slots = self
+            .cars
+            .iter()
+            .enumerate()
+            .map(|(i, car)| {
+                let (icons, disabled, notice) = car.hud(self.step, self.now);
+                pickups[i] = notice;
+                (icons, disabled)
+            })
+            .collect();
         ItemView {
             now: self.now,
             balloons,
@@ -228,7 +247,8 @@ impl ItemState {
                     }
                 })
                 .collect(),
-            slots: self.cars.iter().map(|c| c.hud(self.step)).collect(),
+            slots,
+            pickups,
         }
     }
 }

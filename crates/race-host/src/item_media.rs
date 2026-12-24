@@ -34,7 +34,7 @@ mod gear;
 #[cfg(test)]
 mod icons;
 #[cfg(test)]
-pub(crate) mod sweep;
+mod sweep;
 mod visuals;
 use visuals::Visual;
 

@@ -147,7 +147,7 @@ pub(crate) fn update<E: RaceEngine>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::item_media::sweep::{fixed_destination, racer};
+    use game::test_fixtures::{fixed_destination, racer};
     use game::{stuns, Item};
     #[test]
     #[ignore = "requires OPENKART_TEST_P3563_DATA"]

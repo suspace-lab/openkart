@@ -1925,7 +1925,7 @@ fn kart_configuration_words(
     write_kart_driving_parameters(&mut a, KartRuntimeParameters::from_spec(spec), items);
     write_kart_mapped_driving_parameters(&mut a, KartMappedDrivingParameters::from_mapped(mapped));
     if items {
-        let profile = openkart_rules::item_authority::hit_recovery_profile(
+        let profile = openkart_rules::race_items::recovery::hit_recovery_profile(
             mapped["itemRecoveryProfile"].as_str(),
             mapped["p872Physics"].as_bool().unwrap_or(false),
             json_switch(&spec["useExtendedAfterBooster"], 0.) != 0.,
@@ -4572,7 +4572,7 @@ mod tests {
 
     #[test]
     fn hit_recovery_uses_the_receiving_kart_for_each_item_mode() {
-        use openkart_rules::item_authority::landing_boost;
+        use openkart_rules::race_items::recovery::landing_boost;
         for team in [false, true] {
             for (grade, extended, more, mine, special, infected) in [
                 (3, 1, 0, true, true, true),

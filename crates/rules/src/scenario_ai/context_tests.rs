@@ -346,6 +346,21 @@ fn force_zone_caches_entry_velocity_and_expires_at_the_affect_deadline() {
     });
 }
 #[test]
+fn item_route_samples_use_native_coordinates() {
+    use crate::race_items::geometry;
+    let mut world = World::new();
+    let _fleet = setup(&mut world);
+    core::with_kernel(&mut world, |kernel| {
+        let expected = [0., -25., 0.];
+        assert_eq!(geometry::route_ahead(kernel, 0, 25.)?, expected);
+        assert_eq!(geometry::cloud_position(kernel, 0, 25.)?, Some(expected));
+        assert_eq!(geometry::stage_route(kernel, [0.; 3], 25.)?, expected);
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
 fn scenario_mines_project_three_lateral_points_onto_the_road() {
     let mut app = World::new();
     let mut fleet = setup(&mut app);

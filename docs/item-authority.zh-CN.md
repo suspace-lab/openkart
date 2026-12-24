@@ -1,0 +1,141 @@
+# 道具行为权威清单
+
+从实际比赛入口定位判定和状态写入点。下表记录当前实现，原版还原程度需要单独验证。道具来源和资源检查见[道具赛核对说明](item-mode.zh-CN.md)。
+
+## 一局比赛由谁推进
+
+| 入口 | 创建与推进 | 状态归属 |
+| --- | --- | --- |
+| 直连个人赛、组队赛 | [configure_grid](../crates/direct/src/room.rs) → [Authority::enable_items](../crates/race-host/src/world_session/authority.rs) → [WorldSession](../crates/race-host/src/world_session.rs) → [items::advance](../crates/race-host/src/world_session/items.rs) → `tick_on_course` | 房间持有一个 `ItemState`，随比赛检查点保存和恢复 |
+| 剧情 AiKart 道具赛 | [Mission::update](../crates/race-host/src/story.rs) → [StoryItems::step](../crates/race-host/src/story/items.rs) → `tick` | 剧情持有一个 `ItemState`，重试时重建 |
+| 剧情 ItemAttack 系列 | [StoryItems::attack_step](../crates/race-host/src/story/items.rs) | `AttackSlot` 管弹药和扳机，任务维护靶标、拾取冷却和命中进度，复用飞行状态 |
+
+前两条路径都进入 [ItemState::tick_items](../crates/rules/src/race_items/mod.rs)。宿主提供车辆、输入、时间和赛道采样，接收动作并驱动车辆。直连端从 [World 快照](../crates/direct/src/world.rs) 和 [feed](../crates/race-host/src/session/feed.rs) 读取显示状态。
+
+## 按行为查找实现
+
+下表中未标路径的函数均位于 [rules/src/race_items/mod.rs](../crates/rules/src/race_items/mod.rs)。
+
+| 行为 | 比赛判定或写入点 | 输入、差异与消费者 |
+| --- | --- | --- |
+| 装备、道具池、开局赠送 | [item_tables](../crates/race-host/src/item_tables.rs) 装配规则，`grant_opening_items` 发放 | 房间在倒计时触发。玩法输入摘要由 [item_digest](../crates/race-host/src/item_digest.rs) 生成 |
+| 抢箱、满槽、刷新 | `tick_items` 选择接触者，更新 `ready` | 距离相同按座位裁决。满槽仍消耗箱子，不抽奖 |
+| 抽取与转换 | [Draws::choose](../crates/rules/src/race_items/draw.rs) → `Bonus::convert` | 房间按排名和距离分档，剧情用关卡列表 |
+| 入槽、递补与可用时间 | `Inventory::insert`、`pop`、`front_ready` | 入槽同时写道具和可用时间，递补时两者一起移动。见[库存时序](#库存时序) |
+| 瞄准、释放、失手 | `aim_at`、`target`、`tick_items` | [MagnetBody](../crates/rules/src/magnet.rs) 计算瞄准分数，比赛选择符合条件的对象 |
+| 剧情 NPC 施放 | [StoryAi::decide](../crates/rules/src/race_items/story_ai.rs) → `tick_items` | P3563 关卡直接施放，跳过普通库存、瞄准和发射奖励。调度使用不同的随机算法，推进同一个 `rng` |
+| 双发、施放与受击奖励 | `tick_items`、`Bonus::applies`、`ItemState::reward` | 发射者和受击者各自读取赛车能力。库存奖励从实际发奖时起等待 500 ms |
+| 路线采样 | [race_items::geometry](../crates/rules/src/race_items/geometry.rs) 的 `route_ahead`、`stage_route`、`cloud_position` | [房间](../crates/race-engine/src/race/lifecycle/orchestrator/grid.rs)、[桌面剧情](../crates/race-engine/src/desktop_api.rs)和[无窗口剧情](../crates/race-engine/src/session_api/race_and_replay.rs)共用前方采样。[脚本](../crates/race-engine/src/race/modes/context.rs)还可从起点采样，云雾沿水平切线放置 |
+| 地面投放与地雷 | [race_items::geometry](../crates/rules/src/race_items/geometry.rs) 的 `ground_item_point`、`room_mine_placements`、`mine_placements`、`school_mine_placements` | 房间保留落点法线和发射轨迹。[剧情 NPC](../crates/rules/src/scenario_ai/mod.rs) 和驾照各自使用对应的投放方式 |
+| 飞行与接触 | `advance_cast`、`contact`、[ItemFlightState](../crates/rules/src/item_presentation/projectile.rs) | 赛道采样提供落点，比赛推进飞行与碰撞 |
+| 区域飞碟 | [area_ufo_outside 与 ItemState::area_ufo_contacts](../crates/rules/src/race_items/area_ufo.rs) | 共享三维范围判定。正式比赛跟随主目标，每辆受影响的车只刷新一个子效果 |
+| 护盾、赛车与宠物抵抗、气球 | `blocked`、`consume_shield`、`rocket_impact` | 防御优先级、随机数消耗和气球冷却会影响后续结果 |
+| 命中与物理反应 | `hit`、`apply_hit` 产生动作，[item_motion](../crates/race-host/src/item_motion.rs) 转为 `ItemReaction` | [剧情 NPC](../crates/race-host/src/story/items/motion.rs) 接收车队命令 |
+| 受击恢复与落地加速 | [race_items::recovery](../crates/rules/src/race_items/recovery.rs) 的 `hit_recovery_profile` 和 `landing_boost` | [装车](../crates/race-host/src/host/bootstrap.rs)时选定车辆恢复档位。`item_motion` 在 `hit` 阶段取得时长和门槛，[车辆模拟](../crates/simulation/src/race_driver/recovery.rs)按受击车辆判定并维护落地时间窗口 |
+| 槽位显示、事件与快照 | `Inventory::hud`、[ItemState::presentation](../crates/rules/src/race_items/view.rs)、`ItemEvent` | 普通槽和取得提示按[显示时序](#显示时序)投影。扫描仍读取实际库存 |
+
+## 库存时序
+
+房间和剧情的玩家库存共用 [Inventory](../crates/rules/src/race_items/mod.rs)。`next_slot` 检查容量，`insert` 写入道具和绝对比赛时间 `usable_at`，0 表示无等待。检查点保存这些时间，恢复时不重新计时。
+
+| 来源 | 写入时间 | 对本次输入的影响 |
+| --- | --- | --- |
+| 普通房间拾取 | `tick_on_course` 传入当前时间加 500 ms | `front_ready` 在到达期限时放行。空槽首次拾取需要新的按键，拾入备用槽或满槽碰箱不妨碍使用原有首槽 |
+| 普通剧情拾取 | `tick` 传入 0 | 空槽首次拾取仍需下一次更新中的新按键 |
+| `CrossoverIndi`、`DeathMatchTeam` 拾取 | 0 | 本次更新碰箱就阻止新按键使用库存，包括满槽接触 |
+| 开局赠送 | 0 | 仅向空库存发放，使用后不会再次发放 |
+| 施放、空发与受击获得的库存奖励 | `reward` 调用 `item_usable_at`，按发奖时的比赛时间加 500 ms | 所有使用玩家库存的模式都检查期限。同一步不能用新奖励，提前按键不排队。备用槽中的奖励不阻止使用原有首槽 |
+| 递补与无目标轮转 | `pop` 保留后续道具各自的期限。可用道具轮到队尾时写 0 | 递补后仍按新首槽的时间判定。已取出瞄准的道具独立释放 |
+
+拾取先查空位，满槽碰箱不抽奖。奖励在容量为零时跳过，有容量且配置了奖励时先抽取概率，再尝试入槽，即使已满也消耗这次随机数。更改顺序会影响后续抽取和回放。
+
+`front_ready` 在比赛时间达到首槽期限时放行。受击、封锁、取消、碰箱和按键检查仍由 `tick_items` 处理。每步 16 ms 的房间中，发奖后 496 ms 仍不可用，512 ms 时可按键使用。等待期间不显示普通槽图标。
+
+### 奖励时序与原版依据
+
+P872 普通库存的原版指令分析显示，已核对的获赠和拾取共用入槽路径，默认等待 500 ms，达到期限时允许选择和移除。[历史服务的 gain](../crates/rules/src/story_item_authority/modern.rs) 也使用 500 ms。P3563 资源测试能验证赛车奖励配置与当前比赛结果，尚无同等的原版计时证据。沿用这条期限及以下同一步结算顺序是 OpenKart 的规则选择。
+
+1. 先处理碰箱和各车输入。已进入瞄准的道具可以独立释放。开局道具、剧情普通拾取、剧情 NPC 直接施放和独立弹药槽沿用各自规则。
+2. 普通磁铁和超级磁铁锁定目标发射后，在所有车手处理完输入、推进弹道之前结算双方获赠。同一步用旧道具腾出的槽位可以收奖。多次发射按发射者座位升序处理，同一次先发射者后接收者。结算时满槽则丢弃，命中时不补发、不重复抽取。
+3. 其他库存奖励仍在原触发点发放。例如香蕉接触时获赠从接触时计时。金币等非库存奖励不走入槽流程。
+
+磁铁获赠概率改在本步输入结束后抽取，多车同时使用道具时可能改变随机数分配。直连房间通过 [ITEM_REVISION 39](../crates/race-host/src/match_rules.rs) 区分此次规则变化。
+
+## 显示时序
+
+[Inventory::hud](../crates/rules/src/race_items/mod.rs) 使用比赛时钟一次算出普通槽、禁用标记和取得提示。[ItemView](../crates/rules/src/race_items/view.rs) 的 `slots` 和 `pickups` 保存本次快照的显示结果。[房间](../crates/race-host/src/session/feed.rs)和[剧情](../crates/race-host/src/story/items.rs)共用投影。漏帧、回滚或重连时直接采用新快照，无需从碰箱音效、事件或本地收包时间推算。
+
+| 入槽后的时间 | 使用时间条件 | 普通槽图标 | 取得提示 |
+| --- | --- | --- | --- |
+| 0 至 499 ms | 等待 | 隐藏 | 剩余毫秒数对 300 取余，小于 200 时显示。刚入槽时隐藏 |
+| 恰好 500 ms | 放行 | 隐藏 | 仍显示，若已使用则随道具移除 |
+| 超过 500 ms | 放行 | 显示 | 消失 |
+
+上表适用于有 500 ms 期限的拾取和获赠。零期限的开局道具和剧情普通拾取直接显示槽图标。每个槽独立判断，最后一个仍在等待显示的槽决定唯一提示，包括闪烁的隐藏阶段。满槽碰箱不产生新提示，扫描、库存容量和输入判定不读显示结果。
+
+[桌面取得提示](../crates/race-host/src/host/hud/item_screens/pickup.rs) 仅显示本地车手的图标，观战、结束和重置时清除。按 800 × 600 画布在水平中心、距顶 200 处绘制 64 × 64 图标，跟随 HUD 缩放。复用[已上传的贴图](../crates/race-host/src/host/hud/ui.rs) `itemd`，动物氮气只用本车的 `animald`，缺图时省略提示。普通槽的动物氮气回退规则不变。
+
+时间边界、闪烁、覆盖顺序、贴图和位置参考 P872 普通库存与屏幕面板的原版指令分析。P3563 客户端资源用于核对素材，尚未用原版客户端逐帧核对显示时序。
+
+## 同名接口与待核对差异
+
+调查基线为 `7bc27fc`。上述房间与剧情 AI 入口均未创建以下两个完整对象。仅引用其中的函数或类型，不能证明比赛运行了对应的服务。
+
+- [ItemAuthority](../crates/rules/src/item_authority/mod.rs) 通过 [multiplayer](../crates/race-engine/src/race/multiplayer/mod.rs) 或 [rule_driver](../crates/race-engine/src/race/lifecycle/orchestrator/rule_driver/native.rs) 的 `item-authority-configure` 创建，处理服务消息、本地输入和效果计时。它从 `race_items` 读取几何与恢复规则，自行[组装道具请求](../crates/rules/src/item_authority/geometry.rs)和[处理输入](../crates/rules/src/item_authority/inputs.rs)。
+- [story_item_authority::Owner](../crates/rules/src/story_item_authority/mod.rs) 由 [story-item-authority 模式](../crates/race-engine/src/race/modes/mod.rs) 创建。桌面构建公开 [race_mode_create](../crates/race-engine/src/cold_runtime.rs)。[服务飞行逻辑](../crates/rules/src/story_item_authority/modern/flight.rs) 也调用 `race_items::area_ufo::area_ufo_outside`，自行管理接触事件和刷新节奏。
+
+以下差异尚未用原版数据裁定，调整玩法前应分别复现。
+
+| 对照点 | 正式比赛 | 历史服务或表现逻辑 |
+| --- | --- | --- |
+| 普通导弹双发 | 按 `useTwoRocket` 数值判定 | [rocket_count](../crates/rules/src/story_item_authority/modern.rs) 检查[字段是否非空](../crates/rules/src/story_item_authority/equipment_rules.rs)或附魔。可用缺失、0、30、100 四组输入区分 |
+| 导弹抵抗 | 普通导弹先检查宠物，再按赛车 `rocket` 判定 | [defense](../crates/rules/src/story_item_authority/rules.rs) 先检查赛车 `two_rocket`，再检查宠物。对照时记录随机数顺序 |
+
+## 按比赛入口选择回归测试
+
+只涉及道具判定的改动，先运行 `openkart-rules`。测试使用[同一组车辆和道具参数](../crates/rules/src/race_items/test_fixtures.rs)，直接调用比赛使用的 `ItemState`。测试数据仅在单元测试或 `test-fixtures` 功能开启时编译。
+
+| 要核对的行为 | 测试位置 | 验证范围 |
+| --- | --- | --- |
+| 拾取、库存、瞄准、剧情 NPC | [inventory](../crates/rules/src/race_items/tests/inventory.rs) | `slot_timing` 覆盖房间与剧情、499/500/501 ms、HUD、检查点重放、开局赠送、递补、轮转、瞄准、特殊模式、磁铁交换处理顺序、同时发射、同一步腾空、奖励递补和满槽抽取。另测 NPC 直接施放时玩家道具保持不变 |
+| 投射物与磁铁 | [projectiles](../crates/rules/src/race_items/tests/projectiles.rs) | 飞行、牵引结束、气球减伤、封锁导弹各阶段 |
+| 陷阱与地面接触 | [traps](../crates/rules/src/race_items/tests/traps.rs) | 剧情单落点、房间斜坡、碰撞与奖励 |
+| 抵抗与保护 | [defense](../crates/rules/src/race_items/tests/defense.rs)、[protection](../crates/rules/src/race_items/tests/protection.rs) | 宠物与赛车判定顺序、护盾消耗、队友保护、重复施放与过期 |
+| 范围效果 | [area_effects](../crates/rules/src/race_items/tests/area_effects.rs) | 云雾、护目镜、符咒、飞碟、EMP 与每辆车的效果刷新 |
+| 取得提示与槽位显示 | [inventory](../crates/rules/src/race_items/tests/inventory.rs)、[pickup](../crates/race-host/src/host/hud/item_screens/pickup.rs)、[ui](../crates/race-host/src/host/hud/ui.rs) | 闪烁边界、ID 0、多槽覆盖、奖励、扫描、快照往返与本地车手过滤。桌面测试使用 `--features desktop -- pickup_notice`，覆盖宽屏、高 DPI 和动物氮气选图 |
+| 房间按键到车辆反应 | [room_item_taps](../crates/race-host/src/world_session/authority/m4c_tests.rs) | 合成车辆帧和真实 `StepInput` 进入 `world_session::items::advance`。拾取后 496 ms 不能使用，512 ms 时仅拾取者按自身配置加速一次 |
+| 赛车获赠时序 | [item_media::sweep](../crates/race-host/src/item_media/sweep.rs) | P3563 的 `magnet_recipient_gets_one_reward_per_attack` 验证磁铁双方 496/512 ms 边界和命中不重复发奖。`automatic_rockets_reward_the_actual_recipient` 验证获赠引导导弹到期后选择目标 |
+| 房间双护盾与回滚 | [two_shields_survive_mixed_room_rollback](../crates/race-host/src/world_session/authority/m4c_tests.rs) | P3563 个人赛和组队赛中，首枚水苍蝇拾取后 400 ms 按键不消耗，512 ms 时可发射。两枚均被格挡，恢复检查点后逐步比对道具状态 |
+| 资源与表现 | [item_media::sweep](../crates/race-host/src/item_media/sweep.rs)、[audio](../crates/race-host/src/item_media/audio.rs)、[gear](../crates/race-host/src/item_media/gear.rs) | 从比赛事件到音效去重、装备和模型装配。读取客户端资源的用例按各自的 `ignore` 说明运行 |
+
+下列两条命令不需要客户端资源。第一条覆盖道具核心，第二条检查房间输入、特殊攻击槽和声音去重。
+
+```sh
+cargo test --locked -p openkart-rules --lib -- race_items::
+cargo test --locked -p openkart-race-host --lib -- \
+  room_item_taps attack_rocket_holds story_attack_slot fly_payloads_deduplicate
+```
+
+以上测试没有加载整局比赛。改动房间装配、剧情关卡读取或重试流程时，另用真实数据运行[房间拾取与回滚](../crates/race-host/src/world_session/authority/m4c_tests.rs)中的 `m4c_unique_pickup_respawn`、`two_shields_survive_mixed_room_rollback` 和[剧情关卡](../crates/race-host/src/story/items/stage_tests.rs)中的 `p3563_stage_items`。这些用例需要 `OPENKART_TEST_P3563_DATA`，房间用例还需将 `OPENKART_GHOST_DIR` 指向独立的测试存档目录。
+
+## 路线、落点与恢复回归
+
+以下用例使用合成赛道与车辆配置，覆盖路线坐标转换、地雷部分落空、落地加速时长以及不同受击车辆的恢复门槛。
+
+```sh
+cargo test --locked -p openkart-rules -p openkart-race-host --lib -- \
+  item_route_samples_use_native_coordinates room_mines_drop_only_the_sites_that_miss_the_road \
+  scenario_mines_project_three_lateral_points_onto_the_road landing_boost_preserves_duration_and_vehicle_gates \
+  hit_recovery_profile_prefers_the_label_over_the_vehicle_fallback hit_recovery_uses_the_receiving_kart_for_each_item_mode
+```
+
+## 区域飞碟回归
+
+在仓库根目录运行以下命令。无需客户端资源的用例覆盖半径边界、多个来源刷新、EMP、服务事件与车辆减速。标为 `ignored` 的资源用例需另备对应客户端数据。
+
+```sh
+cargo test --locked -p openkart-rules -p openkart-race-host -p openkart-simulation --lib -- \
+  area_ufo synthetic_item_authority_vectors npc_area_deadline
+```
+
+核对 [范围向量](../crates/rules/tests/fixtures/classic-item-authority-vectors.json) 的 `ufoRadius`、[房间与剧情共用的规则测试](../crates/rules/src/race_items/tests/area_effects.rs) 和[服务接触测试](../crates/rules/src/story_item_authority/tests/authority_vectors.rs)。半径边界包含在范围内，计算需保留各步单精度舍入。

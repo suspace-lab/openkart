@@ -3,10 +3,7 @@
 use super::*;
 use crate::{engine_frame::Frame, RolloutFrame};
 use bevy::ecs::system::SystemState;
-use openkart_rules::{
-    item_authority::geometry,
-    race_items::{Item, ItemCourse, Point, Racer, TrapSite},
-};
+use openkart_rules::race_items::{geometry, Item, ItemCourse, Point, Racer, TrapSite};
 use openkart_simulation::race_driver::{GridCourse, ItemReaction};
 use std::time::{Duration, Instant};
 

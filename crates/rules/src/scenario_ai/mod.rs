@@ -1364,7 +1364,7 @@ impl ScenarioFleet {
         index: usize,
         kind: PlacementKind,
     ) -> Result<ItemPlacements> {
-        use crate::item_authority::geometry;
+        use crate::race_items::geometry;
         let actors = access.phase(&self.actors)?;
         let actor = actors.get(index).ok_or("Foreign mine actor")?;
         let state = &actor.shared.state;
@@ -1394,7 +1394,7 @@ impl ScenarioFleet {
         access: &mut A,
         world: &ScenarioWorld<'_, K>,
     ) -> Result<Option<SchoolRoadCast>> {
-        use crate::item_authority::geometry;
+        use crate::race_items::geometry;
         let mut actors = access.phase(&self.actors)?;
         let partner = actors.first_mut().ok_or("Missing school teammate")?;
         let Some(entry) = partner.school_roads.front().copied() else {

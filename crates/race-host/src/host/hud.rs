@@ -140,6 +140,8 @@ struct UiHud {
     fonts: FontBank,
     white_image: u32,
     uploaded_images: HashMap<String, (u32, [u32; 2])>,
+    // Non-owning references to the slot textures in uploaded_images.
+    pickup_images: BTreeMap<u8, u32>,
     text_images: ui::TextImages,
     version: u32,
     barriers: u32,

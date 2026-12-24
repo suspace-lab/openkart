@@ -2,6 +2,7 @@
 //! camera. Talisman panels are sprites selected by the accepted key sequence.
 use super::*;
 mod opening;
+mod pickup;
 use crate::assets::{read_pack_document, table_attr};
 use crate::item_media::ItemMedia;
 use openkart_rules::race_items::{Item, Talisman};
@@ -9,6 +10,7 @@ use openkart_rules::race_items::{Item, Talisman};
 #[derive(Default)]
 pub(crate) struct ItemScreens {
     opening: opening::Opening,
+    pickup: Option<u8>,
     panels: [Option<u32>; 3],
     arrows: [[Option<u32>; 4]; 4],
     active: Option<(usize, u32)>,
@@ -69,11 +71,13 @@ impl ItemScreens {
         }
         self.now = view.now;
         self.opening.elapsed = items.opening_elapsed(obs);
+        self.pickup = view.pickups.get(items.focus).copied().flatten();
         self.active = view.cloud_screen(items.focus);
         self.talisman = view.talismans.get(items.focus).copied().flatten();
     }
     pub(crate) fn reset(&mut self) {
         self.opening.elapsed = None;
+        self.pickup = None;
         self.active = None;
         self.playing = None;
         self.talisman = None;

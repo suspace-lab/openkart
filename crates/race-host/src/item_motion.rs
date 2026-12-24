@@ -150,7 +150,7 @@ impl Reactions {
         let id = hit_item(name);
         let escape = WaterEscape::for_item(id).filter(|_| phase != "escape");
         let recovery = (phase == "hit")
-            .then(|| openkart_rules::item_authority::landing_boost(id, self.after_boost_ms))
+            .then(|| openkart_rules::race_items::recovery::landing_boost(id, self.after_boost_ms))
             .flatten();
         ItemReaction::Hit {
             at,

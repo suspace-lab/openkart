@@ -176,15 +176,21 @@ fn load_hud_fonts(
     Ok(fonts)
 }
 
+fn pickup_icon(token: &str, path: &str) -> Option<u8> {
+    let icon = token.strip_prefix("openkart_itemd")?.parse().ok()?;
+    // The ordinary slot can fall back to itemd31. Its notice requires kart art.
+    (icon != 31 || path.rsplit('/').next()?.starts_with("animald")).then_some(icon)
+}
+
 fn resolve_explicit_image_into(
     renderer: &mut BevyRenderer,
     client: &mut Client<'_>,
-    uploaded_images: &mut HashMap<String, (u32, [u32; 2])>,
+    build: &mut UiBuild,
     token: &str,
     candidates: &[String],
 ) -> Result<Option<(u32, [u32; 2])>, String> {
     let key = token.to_ascii_lowercase();
-    if let Some(&hit) = uploaded_images.get(&key) {
+    if let Some(&hit) = build.images.get(&key) {
         return Ok(Some(hit));
     }
     let Some((path, bytes)) = client.find_ui(candidates)? else {
@@ -194,7 +200,10 @@ fn resolve_explicit_image_into(
     let id = renderer
         .port_image(size[0], size[1], &[1001, 1001, 1006, 1006], &rgba, false)
         .map_err(msg)?;
-    uploaded_images.insert(key, (id, size));
+    if let Some(icon) = pickup_icon(&key, &path) {
+        build.pickup_images.insert(icon, id);
+    }
+    build.images.insert(key, (id, size));
     Ok(Some((id, size)))
 }
 
@@ -359,6 +368,7 @@ fn bind_button_art(
 
 #[derive(Default)]
 struct UiBuild {
+    pickup_images: BTreeMap<u8, u32>,
     images: HashMap<String, (u32, [u32; 2])>,
     tree: Option<u32>,
     white: Option<u32>,
@@ -549,16 +559,10 @@ fn build_ui_hud(
     }
     let story = crate::story::hud::Panels::bind(&mut doc.source, &fonts)?;
     let scan_rows = scanner::bind(&doc.source)?;
-    let uploaded_images = &mut build.images;
     let mut assets_map = serde_json::Map::new();
     for image in &doc.images {
-        let result = resolve_explicit_image_into(
-            renderer,
-            client,
-            uploaded_images,
-            &image.token,
-            &image.candidates,
-        );
+        let result =
+            resolve_explicit_image_into(renderer, client, build, &image.token, &image.candidates);
         if let Some((_, [w, h])) = resolve(
             image.requirement,
             &pack,
@@ -574,6 +578,7 @@ fn build_ui_hud(
             );
         }
     }
+    let uploaded_images = &mut build.images;
     for token in &doc.asset_tokens {
         if doc
             .images
@@ -859,6 +864,7 @@ fn build_ui_hud(
         fonts,
         white_image,
         uploaded_images: std::mem::take(uploaded_images),
+        pickup_images: std::mem::take(&mut build.pickup_images),
         text_images: TextImages::default(),
         version: 0,
         barriers: 0,
@@ -1361,6 +1367,23 @@ fn resolve_hud_node_bounds(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pickup_notice_uses_itemd_and_only_kart_specific_animal_art() {
+        assert_eq!(
+            pickup_icon("openkart_itemd0", "item/slot/itemd0.png"),
+            Some(0)
+        );
+        assert_eq!(pickup_icon("openkart_item0", "item/slot/item0.png"), None);
+        assert_eq!(
+            pickup_icon("openkart_itemd31", "item/slot/itemd31.png"),
+            None
+        );
+        assert_eq!(
+            pickup_icon("openkart_itemd31", "item_/slot/animald241.dds"),
+            Some(31)
+        );
+    }
 
     #[test]
     fn hud_node_values_keep_rank_text_and_offsets_together() {

@@ -80,7 +80,7 @@ impl BevyRenderer {
             session,
             race,
             |driver| {
-                openkart_rules::item_authority::geometry::route_ahead(driver.kernel(), actor, ahead)
+                openkart_rules::race_items::geometry::route_ahead(driver.kernel(), actor, ahead)
             },
         )
     }

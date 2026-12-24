@@ -2,6 +2,7 @@
 use super::super::equipment_rules::CubeRank;
 use super::enchant_rules::{self, EnchantContext};
 use super::*;
+use crate::race_items::area_ufo::area_ufo_outside;
 use serde::{Deserialize, Serialize};
 
 const VECTORS: &str = include_str!("../../tests/fixtures/classic-item-authority-vectors.json");

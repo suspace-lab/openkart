@@ -254,14 +254,6 @@ pub(super) fn clear_ufo_targets(item: i32, receivers: &mut Vec<String>, targets:
     }
 }
 
-pub(crate) fn area_ufo_outside(center: [f64; 3], point: [f64; 3], radius: f64) -> bool {
-    let delta = std::array::from_fn::<_, 3, _>(|i| (point[i] - center[i]) as f32 as f64);
-    let distance = (((delta[0] * delta[0]) as f32 as f64 + (delta[1] * delta[1]) as f32 as f64)
-        as f32 as f64
-        + (delta[2] * delta[2]) as f32 as f64) as f32 as f64;
-    (distance.sqrt() as f32) as f64 > radius
-}
-
 pub(super) struct Entropy<'a> {
     pub values: &'a [u32],
     pub cursor: usize,

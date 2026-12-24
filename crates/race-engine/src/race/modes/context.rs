@@ -12,6 +12,7 @@ use crate::story_item_authority::{
 };
 use bevy::ecs::system::SystemParam;
 use core::Kernel as _;
+use openkart_rules::race_items::geometry;
 use openkart_simulation::app_runtime as core;
 
 pub(crate) trait ModeContext: ItemContext {
@@ -224,20 +225,16 @@ impl ItemContext for LegacyModeContext<'_> {
         .map_err(item_context_error)
     }
     fn item_route(&mut self, actor: u32) -> core::Result<[f64; 3]> {
-        core::with_kernel(self.0, |kernel| {
-            crate::race_multiplayer::item_authority::geometry::route(kernel, actor)
-        })
+        core::with_kernel(self.0, |kernel| geometry::route(kernel, actor))
     }
     fn item_stage_route(&mut self, start: [f64; 3], distance: f64) -> core::Result<[f64; 3]> {
         core::with_kernel(self.0, |kernel| {
-            crate::race_multiplayer::item_authority::geometry::stage_route(kernel, start, distance)
+            geometry::stage_route(kernel, start, distance)
         })
     }
     fn item_cloud_position(&mut self, actor: u32, distance: f64) -> core::Result<Option<[f64; 3]>> {
         core::with_kernel(self.0, |kernel| {
-            crate::race_multiplayer::item_authority::geometry::cloud_position(
-                kernel, actor, distance,
-            )
+            geometry::cloud_position(kernel, actor, distance)
         })
     }
     fn item_map_position(&mut self, scene: u32, node: u32) -> Option<[f64; 3]> {
@@ -914,17 +911,13 @@ impl<K: core::Kernel> ItemContext for ModeKernel<'_, '_, '_, '_, K> {
             .map_err(item_context_error)
     }
     fn item_route(&mut self, actor: u32) -> core::Result<[f64; 3]> {
-        crate::race_multiplayer::item_authority::geometry::route(self.kernel, actor)
+        geometry::route(self.kernel, actor)
     }
     fn item_stage_route(&mut self, start: [f64; 3], distance: f64) -> core::Result<[f64; 3]> {
-        crate::race_multiplayer::item_authority::geometry::stage_route(self.kernel, start, distance)
+        geometry::stage_route(self.kernel, start, distance)
     }
     fn item_cloud_position(&mut self, actor: u32, distance: f64) -> core::Result<Option<[f64; 3]>> {
-        crate::race_multiplayer::item_authority::geometry::cloud_position(
-            self.kernel,
-            actor,
-            distance,
-        )
+        geometry::cloud_position(self.kernel, actor, distance)
     }
     fn item_map_position(&mut self, scene: u32, node: u32) -> Option<[f64; 3]> {
         self.kernel

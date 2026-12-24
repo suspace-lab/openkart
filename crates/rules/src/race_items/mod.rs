@@ -3,18 +3,24 @@
 use crate::item_presentation::{identity_mat4, place_world_matrix, FlightKind, ItemFlightState};
 use serde::Serialize;
 use std::collections::BTreeMap;
-mod area_ufo;
+pub(crate) mod area_ufo;
 mod cloud;
 pub use cloud::{Cloud, Goggles};
 mod devil;
 mod draw;
+pub mod geometry;
 mod icons;
 mod mine;
 pub use mine::MineMotion;
+pub mod recovery;
 mod story_ai;
 pub use story_ai::StoryAi;
 mod talisman;
 pub use talisman::Talisman;
+#[cfg(any(test, feature = "test-fixtures"))]
+pub mod test_fixtures;
+#[cfg(test)]
+mod tests;
 pub mod validation;
 mod view;
 pub use draw::Draws;
@@ -22,6 +28,11 @@ pub use icons::slot_icon;
 pub use view::{ItemView, Visible};
 pub type Point = [f64; 3];
 use crate::TICK_MS;
+
+// Ordinary room pickups and all inventory gifts use the same race clock.
+fn item_usable_at(now: u32) -> u32 {
+    now.saturating_add(500)
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 pub enum ItemMode {
@@ -565,17 +576,25 @@ impl Inventory {
     fn count(&self) -> usize {
         usize::from(self.slot.is_some()) + self.reserve.iter().flatten().count()
     }
-    fn add(&mut self, item: Item, capacity: usize) -> bool {
-        let n = self.count();
-        if n >= capacity.clamp(1, 3) {
+    fn next_slot(&self, capacity: usize) -> Option<usize> {
+        let index = self.count();
+        (index < capacity.min(3)).then_some(index)
+    }
+    // Always write the item and its absolute deadline together. Zero is immediate.
+    fn insert(&mut self, item: Item, capacity: usize, usable_at: u32) -> bool {
+        let Some(index) = self.next_slot(capacity) else {
             return false;
-        }
-        if n == 0 {
-            self.slot = Some(item)
+        };
+        if index == 0 {
+            self.slot = Some(item);
         } else {
-            self.reserve[n - 1] = Some(item)
+            self.reserve[index - 1] = Some(item);
         }
+        self.usable_at[index] = usable_at;
         true
+    }
+    fn front_ready(&self, now: u32) -> bool {
+        now >= self.usable_at[0]
     }
     fn pop(&mut self) {
         self.slot = self.reserve[0];
@@ -593,10 +612,20 @@ impl Inventory {
             || self.talisman_until.is_some_and(|t| t > step)
             || self.hit_until > step
     }
-    fn hud(&self, step: u64) -> ([f64; 3], [bool; 3]) {
-        let slots = [self.slot, self.reserve[0], self.reserve[1]]
+    fn hud(&self, step: u64, now: u32) -> ([f64; 3], [bool; 3], Option<u8>) {
+        let mut slots = [self.slot, self.reserve[0], self.reserve[1]]
             .map(|s| s.map_or(-1., |i| slot_icon(i.name())));
-        (slots, slots.map(|s| s >= 0. && self.locked(step)))
+        let mut notice = None;
+        for (icon, deadline) in slots.iter_mut().zip(self.usable_at) {
+            // At equality a press is accepted, but the normal icon still waits.
+            if deadline != 0 && now <= deadline {
+                // Pending slots share one panel. Even the off phase replaces
+                // the previous slot's notice. Cloud (icon 0) is a valid item.
+                notice = (*icon >= 0. && (deadline - now) % 300 < 200).then_some(*icon as u8);
+                *icon = -1.;
+            }
+        }
+        (slots, slots.map(|s| s >= 0. && self.locked(step)), notice)
     }
 }
 
@@ -870,7 +899,7 @@ impl ItemState {
             };
             if !bonus.opening.is_empty() && car.count() == 0 {
                 let index = roll(&mut self.rng, bonus.opening.len() as u32);
-                car.slot = Some(bonus.opening[index as usize]);
+                car.insert(bonus.opening[index as usize], 1, 0);
                 self.opening_given = true;
             }
         }
@@ -948,7 +977,11 @@ impl ItemState {
         }
         if let Some((name, chance)) = entry {
             if roll(&mut self.rng, 100) < *chance
-                && self.cars[who].add(Item::parse(name).unwrap(), car.parameters.capacity)
+                && self.cars[who].insert(
+                    Item::parse(name).unwrap(),
+                    car.parameters.capacity,
+                    item_usable_at(self.now),
+                )
             {
                 self.awards += 1;
             }
@@ -976,8 +1009,11 @@ impl ItemState {
         offset: usize,
         course: &mut dyn ItemCourse,
     ) -> Result<Vec<Action>, &'static str> {
-        // Ordinary room pickups mature independently, unlike story pickups.
-        self.tick_items(bank, field, now, step, offset, course, 500)
+        let pickup_usable_at = match bank.mode {
+            ItemMode::Ordinary => item_usable_at(now),
+            ItemMode::CrossoverIndi | ItemMode::DeathMatchTeam => 0,
+        };
+        self.tick_items(bank, field, now, step, offset, course, pickup_usable_at)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -989,7 +1025,7 @@ impl ItemState {
         step: u64,
         offset: usize,
         course: &mut dyn ItemCourse,
-        pickup_delay_ms: u32,
+        pickup_usable_at: u32,
     ) -> Result<Vec<Action>, &'static str> {
         if step < self.step {
             return Err("Item clock moved backwards");
@@ -1049,19 +1085,16 @@ impl ItemState {
                 // Contact consumes the box even when the winner cannot store
                 // a prize. Only actual grants draw randomness and emit Pickup.
                 let car = &field[i];
-                let index = self.cars[i].count();
-                let prize = if index < car.parameters.capacity.min(3) {
+                let capacity = car.parameters.capacity;
+                let prize = if let Some(index) = self.cars[i].next_slot(capacity) {
                     let (name, chance) = bank.draws.choose(&mut self.rng, field, car);
                     let selected = bank
                         .bonuses
                         .get(&bank.karts[i])
                         .map_or_else(|| name.to_owned(), |b| b.convert(name, chance));
                     let item = Item::parse(&selected).ok_or("Unknown drawn item")?;
-                    self.cars[i].add(item, car.parameters.capacity);
+                    self.cars[i].insert(item, capacity, pickup_usable_at);
                     new_front[i] = index == 0;
-                    if bank.mode == ItemMode::Ordinary && pickup_delay_ms != 0 {
-                        self.cars[i].usable_at[index] = now.saturating_add(pickup_delay_ms);
-                    }
                     self.emit(car, car, item, Outcome::Pickup(j as u32), None);
                     Some(item)
                 } else {
@@ -1072,6 +1105,9 @@ impl ItemState {
                 self.signal_at(prize, "eaten", i, i, now, None);
             }
         }
+        // Resolve magnet gifts after every driver has handled their input. A
+        // recipient may spend an old item and free a slot in this same update.
+        let mut magnet_rewards = Vec::new();
         for (i, car) in field.iter().enumerate() {
             let direct = launch.filter(|l| l.actor == i);
             let previous = std::mem::take(&mut self.cars[i].aim);
@@ -1082,13 +1118,15 @@ impl ItemState {
             if direct.is_none() && (!car.active || car.cancel || self.cars[i].locked(step)) {
                 continue;
             }
-            // Keep the existing empty-to-first edge boundary. Contact alone
-            // cannot invalidate a press on an already occupied ordinary slot.
-            let blocked = match bank.mode {
-                ItemMode::Ordinary => new_front[i] || self.cars[i].usable_at[0] > now,
+            // Even a zero-delay pickup into an empty queue needs a fresh press.
+            let pickup_blocks = match bank.mode {
+                ItemMode::Ordinary => new_front[i],
                 _ => contacted[i],
             };
-            if direct.is_none() && held.is_none() && (!car.pressed || blocked) {
+            if direct.is_none()
+                && held.is_none()
+                && (!car.pressed || pickup_blocks || !self.cars[i].front_ready(now))
+            {
                 continue;
             }
             if direct.is_none() && item.aimed() && car.held {
@@ -1135,7 +1173,8 @@ impl ItemState {
                     self.emit(car, car, item, Outcome::Miss, None);
                 } else if self.cars[i].count() > 1 {
                     self.cars[i].pop();
-                    self.cars[i].add(item, car.parameters.capacity);
+                    // The rotated item was already usable. Keep its cleared deadline.
+                    self.cars[i].insert(item, car.parameters.capacity, 0);
                 }
                 continue;
             };
@@ -1162,7 +1201,14 @@ impl ItemState {
                     _ => false,
                 });
                 self.doubles += u32::from(double);
-                self.reward(i, car, bonus.and_then(|b| b.firing.get(item.name())));
+                let gift = bonus.and_then(|b| b.firing.get(item.name()));
+                if item.magnet() {
+                    if let Some(entry) = gift {
+                        magnet_rewards.push((car.slot, i, entry));
+                    }
+                } else {
+                    self.reward(i, car, gift);
+                }
                 double
             };
             if item.booster() {
@@ -1317,15 +1363,21 @@ impl ItemState {
                 }
                 self.casts.push(cast);
                 if item.magnet() {
-                    self.reward(
-                        k,
-                        &field[k],
-                        bank.bonuses
-                            .get(&bank.karts[k])
-                            .and_then(|b| b.fired.get(item.name())),
-                    );
+                    if let Some(entry) = bank
+                        .bonuses
+                        .get(&bank.karts[k])
+                        .and_then(|b| b.fired.get(item.name()))
+                    {
+                        magnet_rewards.push((car.slot, k, entry));
+                    }
                 }
             }
+        }
+        // Resolve simultaneous launches by stable seat, firing gift before
+        // recipient gift. Still before impacts, with no retry for a full slot.
+        magnet_rewards.sort_by_key(|&(seat, _, _)| seat);
+        for (_, who, entry) in magnet_rewards {
+            self.reward(who, &field[who], Some(entry));
         }
         let mut queue = std::mem::take(&mut self.casts);
         let sources = course.contact_sources();

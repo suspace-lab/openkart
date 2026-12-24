@@ -54,6 +54,7 @@ fs2 = "0.4.3"
 tempfile = "3"
 
 [dev-dependencies]
+openkart-rules = { path = "../rules", features = ["test-fixtures"] }
 openkart-content-tools = { path = "../content-tools" }
 bevy_ecs = { workspace = true }
 openkart-race-engine = { path = "../race-engine", features = ["test-fixtures"] }

@@ -20,6 +20,75 @@ fn tap(t: u64, i: u64) -> StepInput {
     )
     .unwrap()
 }
+#[test]
+fn room_item_taps_respect_pickup_delay_and_the_receivers_boost_duration() -> Result<(), String> {
+    use super::super::items::{advance, Field, ItemState};
+    use openkart_rules::race_items::{test_fixtures::*, Draws, ItemParameters};
+    use openkart_simulation::race_driver::ItemReaction;
+
+    let roster = roster(3);
+    let cars = field();
+    let frames = cars.each_ref().map(|car| RolloutFrame {
+        position: car.pos,
+        right: [1., 0., 0.],
+        forward: [0., 0., 1.],
+        up: [0., 1., 0.],
+        ..Default::default()
+    });
+    for (car, frame) in cars.iter().zip(&frames) {
+        assert_eq!(
+            car.anchor,
+            crate::item_media::kart_pose(frame.position, frame.right, frame.forward, frame.up)
+        );
+    }
+    let mut bank = test_rules(Item::Booster);
+    bank.draws = Draws::list(&[Item::Booster.name().into()]);
+    bank.cubes.push(frames[1].position);
+    bank.cube_ms = 3000;
+    let mut field = Field {
+        seed: 42,
+        bank,
+        parameters: cars.iter().map(|car| car.parameters).collect(),
+        balloons: vec![None; 3],
+        motion: Default::default(),
+    };
+    field.parameters[1] = ItemParameters::new(1., 850., 0.)?;
+    let mut state = ItemState::new(3, 1, field.seed);
+    // The pickup is at step 1. Steps 32 and 33 are 496 and 512 ms later.
+    for step in [1, 32, 33, 34] {
+        let batch = [tap(step, 1), tap(step, 2), tap(step, 3)];
+        let reactions = advance(
+            &mut state,
+            &field,
+            &roster,
+            &batch,
+            &frames,
+            [true; 8],
+            0,
+            [false; 8],
+            &mut NoCourse,
+        )?;
+        let view = state.presentation();
+        assert_eq!(view.pickups[1], (step == 32).then_some(6));
+        assert_eq!(view.slots[1].0, [-1.; 3]);
+        if step == 33 {
+            assert!(matches!(
+                reactions.as_slice(),
+                [(1, ItemReaction::Boost { life_ms: 850 })]
+            ));
+        } else {
+            assert!(reactions.is_empty());
+        }
+        let events: Vec<_> = state.events.iter().map(|e| (e.owner, e.outcome)).collect();
+        match step {
+            1 => assert_eq!(events, [(1, Outcome::Pickup(0))]),
+            33 => assert_eq!(events, [(1, Outcome::Cast)]),
+            _ => assert!(events.is_empty()),
+        }
+    }
+    Ok(())
+}
+
 fn point(p: &mut PreparedRace, n: u8) -> Result<[f64; 3], String> {
     let mut w = p.world_session(roster(n), POLICY, None)?;
     for _ in 0..210 {
@@ -867,7 +936,8 @@ fn two_shields_survive_mixed_room_rollback() -> Result<(), String> {
                 let held = |n| Action {
                     forward: n >= if id == 1 { 204 } else { 195 },
                     swap: if id == 1 {
-                        n == 306 || n == 336
+                        // First water fly at 281. The press at +400 ms is too early.
+                        matches!(n, 306 | 313 | 336)
                     } else {
                         n == 370 || n == 390
                     },
@@ -894,6 +964,15 @@ fn two_shields_survive_mixed_room_rollback() -> Result<(), String> {
         assert_eq!(cars[1].names().collect::<Vec<_>>(), ["shield"; 2]);
         for t in 304..400 {
             advance(&mut a, t)?;
+            if matches!(t, 306 | 313 | 336) {
+                let remaining = a.items().unwrap().cars[0].names().count();
+                let expected = match t {
+                    306 => 2,
+                    313 => 1,
+                    _ => 0,
+                };
+                assert_eq!(remaining, expected, "step={t} teams={teams}");
+            }
         }
         assert_eq!(
             a.items()

@@ -1,7 +1,16 @@
 //! A primary hit follows the leader. Each nearby kart owns one refreshable
 //! child even when several fields overlap or their owners change.
 use super::*;
-use crate::story_item_authority::area_ufo_outside;
+
+/// Both item clocks include the radius itself. Preserve the original f32
+/// rounding after each operation, including the ordered sum and square root.
+pub(crate) fn area_ufo_outside(center: [f64; 3], point: [f64; 3], radius: f64) -> bool {
+    let delta = std::array::from_fn::<_, 3, _>(|i| (point[i] - center[i]) as f32 as f64);
+    let distance = (((delta[0] * delta[0]) as f32 as f64 + (delta[1] * delta[1]) as f32 as f64)
+        as f32 as f64
+        + (delta[2] * delta[2]) as f32 as f64) as f32 as f64;
+    (distance.sqrt() as f32) as f64 > radius
+}
 
 impl ItemState {
     pub(super) fn area_ufo_contacts(
@@ -68,4 +77,13 @@ impl ItemState {
             actions.push(Action::Impact(index));
         }
     }
+}
+
+#[test]
+fn area_ufo_radius_preserves_axis_order_and_rounding() {
+    // Same exact length. Adding the small squares first rounds the final
+    // distance back to 1.0, while adding them separately puts it just outside.
+    let d = 0.00025;
+    assert!(!area_ufo_outside([0.; 3], [d, d, 1.], 1.));
+    assert!(area_ufo_outside([0.; 3], [1., d, d], 1.));
 }

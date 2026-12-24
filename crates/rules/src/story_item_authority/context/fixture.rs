@@ -1,5 +1,5 @@
 use super::*;
-use crate::{item_authority::geometry, scenario_ai::ScenarioFleet};
+use crate::{race_items::geometry, scenario_ai::ScenarioFleet};
 use bevy_ecs::world::World;
 use serde_json::Value;
 

@@ -1,72 +1,27 @@
 //! Authoritative item-game client boundary. Service messages remain
-//! authoritative; this owner orders them and owns local gates/timers/geometry.
+//! authoritative; this owner orders them and owns local gates and timers.
 use crate::wire::{number_or_zero, text_or_empty};
 type Result<T> = core::Result<T>;
 use crate::item_presentation::{
     self, ItemPresentation, ParticipantPoseCache, ParticipantPoseEntry, ReticleProjection,
 };
 use crate::magnet::{Magnet, MagnetBody, MagnetPeer, MagnetState};
+use crate::race_items::recovery::RecoveryProfile;
 use serde::{Deserialize, Serialize};
 #[cfg(test)]
 use serde_json::json;
 use serde_json::Value;
 use std::collections::BTreeMap;
-pub mod geometry;
+mod geometry;
 mod inputs;
 mod wire;
-use inputs::RecoveryProfile;
 use openkart_simulation::{
     app_runtime as core,
-    race_driver::{Driver, DriverKernel, HitRecoveryProfile, RecoveryGrades},
+    race_driver::{Driver, DriverKernel},
 };
 use wire::{AcceptedEvent, ItemAction, ItemCommand, MapSource};
 
 const GROUNDED_SLOT: usize = 222;
-
-/// Resolve the target once during vehicle assembly. Classic mappings predate
-/// profile labels but already use the single extension switch.
-pub fn hit_recovery_profile(
-    label: Option<&str>,
-    classic: bool,
-    extended: bool,
-) -> HitRecoveryProfile {
-    use RecoveryProfile::*;
-    match label.and_then(RecoveryProfile::from_label) {
-        Some(RecoveryV1) => HitRecoveryProfile::Early,
-        Some(RecoveryV1Extended) => HitRecoveryProfile::EarlyExtended,
-        Some(RecoveryV2) => HitRecoveryProfile::Mid,
-        Some(RecoveryV2Extended) => HitRecoveryProfile::MidExtended,
-        None if classic && extended => HitRecoveryProfile::EarlyExtended,
-        None if classic => HitRecoveryProfile::Early,
-        _ => HitRecoveryProfile::Late,
-    }
-}
-
-/// A shared hit command can reach vehicles of different driving generations.
-/// Only the special bombs have a separate late-generation gate. Their recovery
-/// may be implicit (no independent duration row).
-pub fn landing_boost(item: u32, authored_ms: Option<u32>) -> Option<(u32, RecoveryGrades)> {
-    use RecoveryProfile::*;
-    let threshold = |profiles: &[RecoveryProfile]| {
-        profiles
-            .iter()
-            .position(|p| p.accepts_hit(item, false))
-            .map(|i| i as u8)
-    };
-    let late = threshold(&[RecoveryV3, RecoveryV3Extended, RecoveryV3More])?;
-    if matches!(item, 13 | 27 | 34) {
-        Some((
-            authored_ms.unwrap_or(0),
-            RecoveryGrades {
-                early: threshold(&[RecoveryV1, RecoveryV1Extended]),
-                mid: threshold(&[RecoveryV2, RecoveryV2Extended]),
-                late: Some(late),
-            },
-        ))
-    } else {
-        Some((authored_ms?, RecoveryGrades::uniform(late)))
-    }
-}
 
 fn fround(v: f64) -> f64 {
     v as f32 as f64

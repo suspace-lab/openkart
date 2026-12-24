@@ -1,5 +1,6 @@
 //! Flight, ground contacts, and projectile expiry.
 use super::*;
+use crate::race_items::area_ufo::area_ufo_outside;
 
 impl Owner {
     pub(in crate::story_item_authority) fn update_shot_step<C: ItemContext>(

@@ -2489,6 +2489,8 @@ impl WorldScene {
                             && !obs.finished
                             && self.receipt.is_none()
                         {
+                            self.item_screens
+                                .emit_pickup(&self.hud, self.target, commands, bytes);
                             self.item_screens.emit_opening(
                                 renderer,
                                 &self.hud,
