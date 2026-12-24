@@ -8,6 +8,7 @@ mod cloud;
 pub use cloud::{Cloud, Goggles};
 mod devil;
 mod draw;
+pub(crate) mod enchant;
 pub mod geometry;
 mod icons;
 mod mine;

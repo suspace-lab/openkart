@@ -1,8 +1,8 @@
 //! Regression vectors for the item authority using synthetic item rules.
 use super::super::equipment_rules::CubeRank;
-use super::enchant_rules::{self, EnchantContext};
 use super::*;
 use crate::item_vectors::group;
+use crate::race_items::enchant::EnchantContext;
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -17,22 +17,6 @@ fn enchant_context(name: &str) -> EnchantContext {
         ai_game: name.contains("aiGame"),
         boss: name.contains("boss"),
     }
-}
-
-fn enchant_equipment(tunes: &[Value]) -> Equipment {
-    serde_json::from_value(json!({"enchantAbilities": tunes})).unwrap()
-}
-
-#[derive(Default, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-struct EnchantVector {
-    id: String,
-    operation: String,
-    tunes: Vec<Value>,
-    item: i32,
-    context: String,
-    draws: Vec<Draw>,
-    expected: Value,
 }
 
 #[derive(Default, Deserialize)]
@@ -298,45 +282,6 @@ fn state_life(rules: &StoryRules, item: i32, state: &str) -> f64 {
         .map_or(0.0, |row| row.life)
 }
 
-fn run_enchant(
-    operation: &str,
-    rules: &StoryRules,
-    equipment: &Equipment,
-    context: EnchantContext,
-    item: i32,
-    d: &mut Entropy,
-) -> Choice<Value> {
-    use enchant_rules::GainHook;
-    Ok(match operation {
-        "defense" => json!({
-            "phase": defense(item, rules, equipment, false, context, d)?.map(|result| result.phase.name())
-        }),
-        "shield" => json!({
-            "blocked": enchant_rules::defense(&rules.enchant, equipment, item, context, d)?.is_some()
-        }),
-        "waterEscape" => json!({
-            "escaped": enchant_rules::defense(&rules.enchant, equipment, item, context, d)?
-                == Some(enchant_rules::DefenseOutcome::WaterEscape)
-        }),
-        "acquire" => json!({
-            "gain": enchant_rules::gain(&rules.enchant, equipment, GainHook::Acquire, item, context, d)?
-        }),
-        "fired" => json!({
-            "gain": enchant_rules::gain(&rules.enchant, equipment, GainHook::Fired, item, context, d)?
-        }),
-        "firing" => json!({
-            "gain": enchant_rules::gain(&rules.enchant, equipment, GainHook::Firing, item, context, d)?
-        }),
-        "coin" => json!({
-            "coins": enchant_rules::coins(&rules.enchant, equipment, context, d)?
-        }),
-        "twoRocket" => json!({
-            "count": if enchant_rules::two_rocket(&rules.enchant, equipment) { 2 } else { 1 }
-        }),
-        operation => panic!("unknown enchant operation {operation}"),
-    })
-}
-
 #[test]
 fn synthetic_equipment_vectors() {
     let rules = synthetic_item_rules();
@@ -366,58 +311,6 @@ fn synthetic_equipment_vectors() {
             *coins = json!(coins.as_f64().unwrap());
         }
         assert_eq!(actual.unwrap(), expected, "{}", row.id);
-    }
-}
-
-#[test]
-fn synthetic_enchant_vectors() {
-    let rules = synthetic_item_rules();
-    for row in group::<EnchantVector>("enchant") {
-        let equipment = enchant_equipment(&row.tunes);
-        let context = enchant_context(&row.context);
-        let draws: Vec<_> = row.draws.iter().map(|draw| draw.value).collect();
-        for (index, draw) in row.draws.iter().enumerate() {
-            let mut partial = Entropy {
-                values: &draws[..index],
-                cursor: 0,
-            };
-            assert_eq!(
-                run_enchant(
-                    &row.operation,
-                    &rules,
-                    &equipment,
-                    context,
-                    row.item,
-                    &mut partial
-                ),
-                Err(draw.limit),
-                "{} draw {index}",
-                row.id
-            );
-        }
-        let mut d = Entropy {
-            values: &draws,
-            cursor: 0,
-        };
-        let mut expected = row.expected;
-        if let Some(coins) = expected.get_mut("coins") {
-            *coins = json!(coins.as_f64().unwrap());
-        }
-        assert_eq!(
-            run_enchant(
-                &row.operation,
-                &rules,
-                &equipment,
-                context,
-                row.item,
-                &mut d
-            )
-            .unwrap(),
-            expected,
-            "{}",
-            row.id
-        );
-        assert_eq!(d.cursor, draws.len(), "{} total draws", row.id);
     }
 }
 

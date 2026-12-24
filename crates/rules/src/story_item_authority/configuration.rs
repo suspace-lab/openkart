@@ -1,5 +1,6 @@
 //! Authored item configuration, atomic edits, and command decoding.
 use super::*;
+use crate::race_items::enchant::{EnchantContext, EnchantRules};
 
 #[derive(Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -16,7 +17,7 @@ pub(super) struct StoryRules {
     pub(super) fired_gains: equipment_rules::Gains,
     pub(super) gear: equipment_rules::GearRules,
     pub(super) gear_definitions: GearDefinitions,
-    pub(super) enchant: enchant_rules::EnchantRules,
+    pub(super) enchant: EnchantRules,
 }
 
 #[derive(Deserialize)]
@@ -115,8 +116,8 @@ impl StoryConfig {
     /// P872 story/license item races are item games; story AI and license exams
     /// are the `aiGame` contexts. No boss mode exists here yet, so `BossGame`
     /// gated effects stay inert until one is implemented.
-    pub(super) fn enchant_context(&self) -> enchant_rules::EnchantContext {
-        enchant_rules::EnchantContext {
+    pub(super) fn enchant_context(&self) -> EnchantContext {
+        EnchantContext {
             item_game: true,
             ai_game: self.license_exam.is_some() || self.ai_team_special.is_some(),
             boss: false,

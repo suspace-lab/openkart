@@ -1,7 +1,7 @@
 //! Legacy service events yield to listeners before the next decision.
-use super::enchant_rules;
 use super::rules::*;
 use super::*;
+use crate::race_items::enchant::GainHook;
 use crate::scenario_ai::PlacementKind;
 use effect_wire::GearEffect;
 use equipment_rules::GearKind;
@@ -303,7 +303,7 @@ impl Owner {
         let kart = rules.capabilities.kart(p.equipment.kart);
         1 + usize::from(crate::race_items::rocket::ordinary_pair(
             kart.two_rocket,
-            enchant_rules::two_rocket(&rules.enchant, &p.equipment),
+            rules.enchant.two_rocket(p.equipment.enchant),
         ))
     }
     pub(super) fn request_modern<C: ItemContext>(
@@ -954,13 +954,12 @@ impl Owner {
                         d
                     ))
                 };
-                if let Some(gain) = choose!(enchant_rules::gain(
-                    &self.config.rules.enchant,
-                    &local.equipment,
-                    enchant_rules::GainHook::Acquire,
+                if let Some(gain) = choose!(self.config.rules.enchant.gain(
+                    local.equipment.enchant,
+                    GainHook::Acquire,
                     item,
                     context,
-                    d
+                    |limit| d.pick(limit)
                 )) {
                     item = gain;
                 }
@@ -1039,13 +1038,12 @@ impl Owner {
                 if let Some(gift) = gift {
                     self.gain(gift);
                 }
-                if let Some(gift) = choose!(enchant_rules::gain(
-                    &self.config.rules.enchant,
-                    &local.equipment,
-                    enchant_rules::GainHook::Firing,
+                if let Some(gift) = choose!(self.config.rules.enchant.gain(
+                    local.equipment.enchant,
+                    GainHook::Firing,
                     item,
                     self.config.enchant_context(),
-                    entropy
+                    |limit| entropy.pick(limit)
                 )) {
                     self.gain(gift);
                 }

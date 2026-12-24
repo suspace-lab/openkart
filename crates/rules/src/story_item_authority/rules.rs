@@ -2,9 +2,9 @@
 //! time; retrying a decision replays only its recorded draws, never callbacks.
 use super::classification::classes;
 pub(super) use super::classification::{mode, ProtectionMode};
-use super::enchant_rules::{self, EnchantContext};
 use super::equipment_rules::{CoinKind, Gains, TransformRule};
 use super::*;
+use crate::race_items::enchant::{DefenseOutcome, EnchantContext, GainHook};
 use std::collections::BTreeMap;
 pub(super) fn devil(i: i32) -> bool {
     classes().devil.contains(&i)
@@ -407,18 +407,17 @@ pub(super) fn defense(
     }
     // Vehicle enchant shield/water escape runs after the authored kart caps, so
     // P872 behavior without tunes is unchanged.
-    Ok(
-        enchant_rules::defense(&rules.enchant, e, item, context, d)?.map(|outcome| {
+    Ok(rules
+        .enchant
+        .defense(e.enchant, item, context, |limit| d.pick(limit))?
+        .map(|outcome| {
             EquipmentResponse::kart(match outcome {
-                enchant_rules::DefenseOutcome::WaterEscape if item == 29 => ResponsePhase::Affect,
-                enchant_rules::DefenseOutcome::WaterEscape => ResponsePhase::EscapeAffect,
-                enchant_rules::DefenseOutcome::Block if [8, 17, 25].contains(&item) => {
-                    ResponsePhase::Eat
-                }
-                enchant_rules::DefenseOutcome::Block => ResponsePhase::Escape,
+                DefenseOutcome::WaterEscape if item == 29 => ResponsePhase::Affect,
+                DefenseOutcome::WaterEscape => ResponsePhase::EscapeAffect,
+                DefenseOutcome::Block if [8, 17, 25].contains(&item) => ResponsePhase::Eat,
+                DefenseOutcome::Block => ResponsePhase::Escape,
             })
-        }),
-    )
+        }))
 }
 pub(super) fn coins(rules: &StoryRules, e: &Equipment, item: i32, d: &mut Entropy) -> Choice<f64> {
     let kind = CoinKind::from_item(item);
@@ -489,13 +488,12 @@ pub(super) fn fired_gift(
     if let Some(gain) = gift(&config.rules.fired_gains, equipment.kart, item, d)? {
         return Ok(Some(gain));
     }
-    enchant_rules::gain(
-        &config.rules.enchant,
-        equipment,
-        enchant_rules::GainHook::Fired,
+    config.rules.enchant.gain(
+        equipment.enchant,
+        GainHook::Fired,
         item,
         config.enchant_context(),
-        d,
+        |limit| d.pick(limit),
     )
 }
 
@@ -552,7 +550,9 @@ pub(super) fn cube_coins(
     } else {
         0.
     };
-    amount += enchant_rules::coins(&rules.enchant, e, context, d)?;
+    amount += rules
+        .enchant
+        .coins(e.enchant, context, |limit| d.pick(limit))?;
     Ok(amount)
 }
 pub(super) fn balloon(

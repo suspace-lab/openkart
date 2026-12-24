@@ -15,7 +15,6 @@ use configuration::*;
 mod classification;
 mod collision_body;
 mod effect_wire;
-mod enchant_rules;
 mod equipment_rules;
 mod item_definitions;
 use super::special_slot::{Skill, SkillEvent, SkillSource};

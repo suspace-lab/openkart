@@ -1,3 +1,4 @@
+use crate::race_items::enchant::Tunes;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -48,8 +49,7 @@ pub(super) struct Equipment {
     pub(super) head_band: i32,
     pub(super) bonus_card: bool,
     pub(super) present: bool,
-    /// First three valid (group, tier) pairs in authored order. Zero marks an empty slot.
-    pub(super) enchant: [(u8, u8); 3],
+    pub(super) enchant: Tunes,
 }
 
 impl Equipment {
@@ -62,20 +62,6 @@ impl Equipment {
 impl RuleTable for Equipment {
     fn read(wire: &Value) -> Self {
         let code = |key| wire.get(key).and_then(Value::as_f64).unwrap_or(0.) as i32;
-        let mut enchant = [(0, 0); 3];
-        let tunes = wire["enchantAbilities"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|row| {
-                let group = row["groupId"].as_u64()?;
-                let tier = row["tier"].as_u64()?;
-                ((101..=120).contains(&group) && (1..=3).contains(&tier))
-                    .then_some((group as u8, tier as u8))
-            });
-        for (slot, tune) in enchant.iter_mut().zip(tunes) {
-            *slot = tune;
-        }
         Self {
             kart: code("kart"),
             pet: code("pet"),
@@ -84,7 +70,7 @@ impl RuleTable for Equipment {
             head_band: code("headBand"),
             bonus_card: wire["bonusCard"].as_bool().unwrap_or(false),
             present: wire.is_object(),
-            enchant,
+            enchant: Tunes::read(&wire["enchantAbilities"]),
         }
     }
 }

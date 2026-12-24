@@ -826,34 +826,22 @@ fn synthetic_ground_mine_uses_first_eligible_racer() {
 }
 
 #[test]
-fn service_enchant_defense_respects_tune_order_and_slot_limit() {
+fn service_maps_enchant_defenses_to_contact_phases() {
     let rules = synthetic_item_rules();
-    let plain = serde_json::from_value(json!({})).unwrap();
-    let mut empty = rules::Entropy {
-        values: &[],
-        cursor: 0,
-    };
-    assert!(
-        rules::defense(9, &rules, &plain, false, Default::default(), &mut empty)
-            .unwrap()
-            .is_none()
-    );
-    assert!(!enchant_rules::two_rocket(&rules.enchant, &plain));
-
     let equipment: Equipment = serde_json::from_value(json!({"enchantAbilities":[
-        {"groupId":1,"tier":3}, {"groupId":116,"tier":4},
-        {"groupId":101,"tier":2}, {"groupId":116,"tier":1},
-        {"groupId":111,"tier":3}, {"groupId":117,"tier":3}
+        {"groupId":101,"tier":2}, {"groupId":116,"tier":1}
     ]}))
     .unwrap();
-    // Invalid rows use no slots. The fourth valid tune would grant a rocket pair.
-    assert!(!enchant_rules::two_rocket(&rules.enchant, &equipment));
-    for (draws, phase) in [(&[12][..], "Escape"), (&[13, 0][..], "EscapeAffect")] {
+    for (item, draws, phase) in [
+        (9, &[12][..], "Escape"),
+        (9, &[13, 0][..], "EscapeAffect"),
+        (29, &[0][..], "Affect"),
+    ] {
         let mut d = rules::Entropy {
             values: draws,
             cursor: 0,
         };
-        let response = rules::defense(9, &rules, &equipment, false, Default::default(), &mut d)
+        let response = rules::defense(item, &rules, &equipment, false, Default::default(), &mut d)
             .unwrap()
             .unwrap();
         assert_eq!(response.phase.name(), phase);

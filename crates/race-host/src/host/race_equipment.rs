@@ -861,4 +861,70 @@ mod tests {
             (false, false)
         );
     }
+
+    #[test]
+    #[ignore = "requires OPENKART_TEST_P3563_DATA"]
+    fn p3563_item_enchant_groups_are_separate_from_kart_defaults() -> Result<(), String> {
+        use std::collections::BTreeSet;
+        let data = std::env::var_os("OPENKART_TEST_P3563_DATA").expect("P3563 Data directory");
+        let mut client = Client::open_with_region(data.as_ref(), crate::Region::Cn)?;
+        let table = enchant_table(&mut client)?.expect("P3563 enchant table");
+        let mut tiers = BTreeSet::new();
+        let mut effects = BTreeSet::new();
+        for group in table["children"].as_array().unwrap() {
+            let id = table_attr(group, "id").unwrap().parse::<u16>().unwrap();
+            if !(101..=120).contains(&id) {
+                continue;
+            }
+            for tune in group["children"].as_array().unwrap() {
+                let tier = table_attr(tune, "id").unwrap().parse::<u16>().unwrap();
+                assert!(tiers.insert((id, tier)));
+                for effect in tune["children"].as_array().unwrap() {
+                    effects.insert(effect["name"].as_str().unwrap());
+                }
+            }
+        }
+        let expected = (101..=120).flat_map(|id| {
+            let max = match id {
+                104 | 109 | 110 | 112 | 113 | 115 | 116 | 117 => 1,
+                _ => 3,
+            };
+            (1..=max).map(move |tier| (id, tier))
+        });
+        assert_eq!(tiers, expected.collect());
+        assert_eq!(
+            effects,
+            BTreeSet::from([
+                "EnchanterShield",
+                "EnchanterGain",
+                "EnchanterFiredGain",
+                "EnchanterFiringGain",
+                "EnchanterGetLucci",
+                "EnchanterWaterEscape",
+                "EnchanterTwoRocket",
+            ])
+        );
+
+        // Check both source tables, including defaults hidden by localized rows.
+        let mut defaults = BTreeSet::new();
+        for table in optional_tables(&mut client)? {
+            for kart in table["children"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|row| row["name"] == "kart")
+            {
+                defaults.extend(default_factory_abilities(&ItemRow {
+                    base: Some(kart),
+                    localized: None,
+                })?);
+            }
+        }
+        // Code 101 encodes group 1, tier 1. It cannot equip item group 101.
+        assert!(defaults.contains(&101));
+        assert!(defaults
+            .iter()
+            .all(|id| (1..=9).contains(&(id / 100)) && (1..=3).contains(&(id % 100))));
+        Ok(())
+    }
 }
