@@ -2,7 +2,7 @@
 //! time; retrying a decision replays only its recorded draws, never callbacks.
 use super::classification::classes;
 pub(super) use super::classification::{mode, ProtectionMode};
-use super::equipment_rules::{CoinKind, Gains, TransformRule};
+use super::equipment_rules::{CoinKind, Gains};
 use super::*;
 use crate::race_items::enchant::{DefenseOutcome, EnchantContext, GainHook};
 use std::collections::BTreeMap;
@@ -495,46 +495,6 @@ pub(super) fn fired_gift(
         config.enchant_context(),
         |limit| d.pick(limit),
     )
-}
-
-pub(super) fn acquisition(
-    rules: &StoryRules,
-    kart: i32,
-    theme: &str,
-    level: i32,
-    source: i32,
-    d: &mut Entropy,
-) -> Choice<i32> {
-    let mut choose = |rule: Option<TransformRule>| -> Choice<Option<i32>> {
-        let Some(rule) = rule else { return Ok(None) };
-        Ok(d.succeeds(rule.probability)?.then_some(rule.item))
-    };
-    let mut item = source;
-    if item == 0 {
-        let table = &rules.cloud_transforms;
-        let themed = table
-            .themes
-            .get(theme)
-            .and_then(|levels| levels.get(&level))
-            .copied();
-        item = if let Some(item) = choose(themed)? {
-            item
-        } else {
-            choose(table.karts.get(&kart).copied())?.unwrap_or(0)
-        };
-    }
-    if let Some(transformed) = choose(rules.transforms.for_course(item, theme, level))? {
-        item = transformed;
-    }
-    if item == 6 && d.succeeds(rules.animal_boosters.chance(kart))? {
-        item = 31;
-    }
-    if let Some(rule) = rules.transforms.for_kart(item, kart) {
-        if d.succeeds(rule.probability)? {
-            item = rule.item;
-        }
-    }
-    Ok(item)
 }
 
 pub(super) fn cube_coins(

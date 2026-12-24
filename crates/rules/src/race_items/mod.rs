@@ -3,6 +3,7 @@
 use crate::item_presentation::{identity_mat4, place_world_matrix, FlightKind, ItemFlightState};
 use serde::Serialize;
 use std::collections::BTreeMap;
+pub(crate) mod acquisition;
 pub(crate) mod area_ufo;
 mod cloud;
 pub use cloud::{Cloud, Goggles};

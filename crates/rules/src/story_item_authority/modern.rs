@@ -1,6 +1,7 @@
 //! Legacy service events yield to listeners before the next decision.
 use super::rules::*;
 use super::*;
+use crate::race_items::acquisition::Pickup;
 use crate::race_items::enchant::GainHook;
 use crate::scenario_ai::PlacementKind;
 use effect_wire::GearEffect;
@@ -942,27 +943,20 @@ impl Owner {
                 Ok(Step::Continue)
             }
             CollectPhase::Transform(selected) => {
-                let mut item = if fixed.is_some() {
-                    selected
-                } else {
-                    choose!(acquisition(
-                        &self.config.rules,
-                        input.kart,
-                        &self.config.cloud_theme,
-                        self.config.cloud_level,
-                        selected,
-                        d
-                    ))
-                };
-                if let Some(gain) = choose!(self.config.rules.enchant.gain(
-                    local.equipment.enchant,
-                    GainHook::Acquire,
-                    item,
-                    context,
+                let rules = &self.config.rules;
+                let item = choose!(rules.acquisition.resolve(
+                    selected,
+                    Pickup {
+                        fixed: fixed.is_some(),
+                        kart: input.kart,
+                        theme: &self.config.cloud_theme,
+                        level: self.config.cloud_level,
+                        tunes: local.equipment.enchant,
+                        context,
+                    },
+                    &rules.enchant,
                     |limit| d.pick(limit)
-                )) {
-                    item = gain;
-                }
+                ));
                 self.fill_slot(input.empty, item);
                 self.eat_cube(input.cube);
                 task.phase = CollectPhase::Award(item);

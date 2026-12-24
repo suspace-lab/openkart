@@ -1,4 +1,17 @@
 use serde_json::Value;
+use std::collections::BTreeMap;
+
+/// Read non-null rows keyed by canonical decimal IDs.
+pub(crate) fn by_id<T>(wire: &Value, read: impl Fn(&Value) -> T) -> BTreeMap<i32, T> {
+    wire.as_object()
+        .into_iter()
+        .flatten()
+        .filter_map(|(key, value)| {
+            let item: i32 = key.parse().ok()?;
+            (item.to_string() == *key && !value.is_null()).then(|| (item, read(value)))
+        })
+        .collect()
+}
 
 pub(crate) fn err(value: impl ToString) -> String {
     value.to_string()

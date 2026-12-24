@@ -1,12 +1,6 @@
 use super::*;
-use crate::item_vectors::{group, RULES};
+use crate::item_vectors::{check_draws, group, Draw, RULES};
 use serde_json::json;
-
-#[derive(Deserialize)]
-struct Draw {
-    limit: u32,
-    value: u32,
-}
 
 #[derive(Deserialize)]
 struct Vector {
@@ -74,22 +68,9 @@ fn synthetic_enchant_vectors() {
         if let Some(coins) = row.expected.get_mut("coins") {
             *coins = json!(coins.as_f64().unwrap());
         }
-        for prefix in 0..=row.draws.len() {
-            let mut used = 0;
-            let actual = row.run(&rules, |limit| {
-                let draw = row.draws[..prefix].get(used).ok_or(limit)?;
-                assert_eq!(limit, draw.limit, "{}", row.id);
-                assert!(draw.value < limit);
-                used += 1;
-                Ok(draw.value)
-            });
-            assert_eq!(used, prefix, "{}", row.id);
-            if let Some(next) = row.draws.get(prefix) {
-                assert_eq!(actual, Err(next.limit), "{} draw {prefix}", row.id);
-            } else {
-                assert_eq!(actual.unwrap(), row.expected, "{}", row.id);
-            }
-        }
+        check_draws(&row.id, &row.draws, &row.expected, |draw| {
+            row.run(&rules, draw)
+        });
     }
 }
 

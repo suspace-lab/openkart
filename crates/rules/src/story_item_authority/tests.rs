@@ -415,9 +415,14 @@ fn equipment_conversions_and_coins_keep_draw_order() {
         "individual".into(),
         serde_json::from_value(json!([{"id":0,"highrank":1}])).unwrap(),
     );
-    o.config.rules.cloud_transforms = serde_json::from_value(json!({"themes":{"ice":{"1":{"item":1,"probability":100}}},"karts":{"2":{"item":43,"probability":100}}})).unwrap();
-    o.config.rules.transforms =
-        serde_json::from_value(json!({"karts":{"1":{"2":{"item":8,"probability":100}}}})).unwrap();
+    o.config.rules.acquisition = serde_json::from_value(json!({
+        "cloudTransforms": {
+            "themes":{"ice":{"1":{"item":1,"probability":100}}},
+            "karts":{"2":{"item":43,"probability":100}}
+        },
+        "transforms":{"karts":{"1":{"2":{"item":8,"probability":100}}}}
+    }))
+    .unwrap();
     o.config.rules.capabilities =
         serde_json::from_value(json!({"kart":{"2":{"lucciItemCube":100}}})).unwrap();
     o.config.rules.coins = serde_json::from_value(json!({"amounts":{"cube":5}})).unwrap();

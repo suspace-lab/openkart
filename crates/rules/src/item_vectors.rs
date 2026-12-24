@@ -24,6 +24,37 @@ pub(crate) fn group<T: DeserializeOwned>(name: &str) -> Vec<T> {
 }
 
 #[derive(serde::Deserialize)]
+pub(crate) struct Draw {
+    pub limit: u32,
+    pub value: u32,
+}
+
+/// Replay every prefix to verify both the next requested limit and the final result.
+pub(crate) fn check_draws<T: std::fmt::Debug + PartialEq>(
+    id: &str,
+    draws: &[Draw],
+    expected: &T,
+    run: impl Fn(&mut dyn FnMut(u32) -> Result<u32, u32>) -> Result<T, u32>,
+) {
+    for prefix in 0..=draws.len() {
+        let mut used = 0;
+        let actual = run(&mut |limit| {
+            let draw = draws[..prefix].get(used).ok_or(limit)?;
+            assert_eq!(limit, draw.limit, "{id}");
+            assert!(draw.value < limit, "{id}");
+            used += 1;
+            Ok(draw.value)
+        });
+        assert_eq!(used, prefix, "{id}");
+        if let Some(next) = draws.get(prefix) {
+            assert_eq!(actual, Err(next.limit), "{id} draw {prefix}");
+        } else {
+            assert_eq!(&actual.unwrap(), expected, "{id}");
+        }
+    }
+}
+
+#[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct AreaContact {
     pub id: String,

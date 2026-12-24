@@ -64,6 +64,37 @@ mod slot_timing {
         (rules, cars, ItemState::new(3, 1, 90))
     }
 
+    #[test]
+    fn pickup_always_draws_once_for_selection_and_once_for_conversion() -> Result<(), String> {
+        for grid in [false, true] {
+            let (mut rules, cars, game) = setup();
+            let mut after = game.rng;
+            roll(&mut after, 1);
+            let chance = roll(&mut after, 100);
+            for (probability, expected) in [
+                (None, Item::Rocket),
+                (Some(chance), Item::Rocket),
+                (Some(chance + 1), Item::Booster),
+            ] {
+                let mut game = game.clone();
+                if let Some(p) = probability {
+                    let bonus = rules.bonuses.entry(rules.karts[1]).or_default();
+                    bonus
+                        .transforms
+                        .insert("rocket".into(), ("booster".into(), p));
+                    // A successful conversion cannot trigger another one.
+                    bonus
+                        .transforms
+                        .insert("booster".into(), ("shield".into(), 100));
+                }
+                tick(grid, &mut game, &rules, &cars, 0)?;
+                assert_eq!(game.cars[1].slot, Some(expected));
+                assert_eq!(game.rng, after);
+            }
+        }
+        Ok(())
+    }
+
     fn press_at_box(full: bool) -> Result<(), String> {
         for grid in [false, true] {
             let (mut rules, mut cars, mut game) = setup();

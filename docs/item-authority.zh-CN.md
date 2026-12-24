@@ -115,7 +115,7 @@ P872 普通库存的原版指令分析显示，已核对的获赠和拾取共用
 
 | 行为 | 正式核心已覆盖 | 旧服务退役时保留的依据 |
 | --- | --- | --- |
-| 道具箱、赛车转换 | [Draws::choose](../crates/rules/src/race_items/draw.rs) 区分领跑者和三个距离档，拾取时抽出道具及转换概率值，`Bonus::convert` 查已装配的表 | 旧 `CubeProfile` 有三个权重档。[collect_step](../crates/rules/src/story_item_authority/modern.rs) 对固定道具跳过普通转换，仍检查附魔。保留云主题与赛车回退、赛道等级、动物加速器和赛车转换的先后 |
+| 道具箱、赛车转换 | [Draws::choose](../crates/rules/src/race_items/draw.rs) 区分领跑者和三个距离档，拾取时抽出道具及转换概率值，`Bonus::convert` 查已装配的表 | 旧 `CubeProfile` 有三个权重档。选中基础道具后的[拾取转换](#a922-拾取转换)已独立，旧服务保留消箱、入槽与发奖时机 |
 | 发射、受击奖励 | [gains](../crates/race-host/src/item_tables.rs) 合并地区和模式覆盖，零概率移除条目。`ItemState::reward` 负责判定、入槽和期限，见[库存时序](#库存时序) | 旧发射奖励分别检查赛车和附魔，两者可同时触发。受击奖励先查赛车，未获赠才检查附魔。赛车抽中后即使槽满也不补抽 |
 | 导弹、防护和佩饰 | [导弹规则](#导弹施放与命中)按 P3563 分开检查双发与抵抗。`blocked`、`rocket_impact` 和 `hit` 处理盾、宠物、气球、头饰及水天使 | 保留旧防护的玩家与事件编号、重复登记、到期边界和单次消耗。恶魔在防护前检查装备，后续跳过重复检查。气球破裂的金币数和附魔水系挣脱另行保留 |
 | 地雷、力场与金币 | [陷阱测试](../crates/rules/src/race_items/tests/traps.rs)覆盖普通地雷与蛋类、角色奖励、独立抵抗抽取、已有护盾时的奖励 | 旧地图力场跳过吃道具的金币机会，仍检查普通抵抗。保留角色概率与奖励卡共用一次抽取、金币金额、道具箱金币和附魔金币叠加条件。正式比赛的 `awards` 计数不能证明金额一致 |
@@ -171,6 +171,26 @@ P872 普通库存的原版指令分析显示，已核对的获赠和拾取共用
 ```sh
 cargo test --locked -p openkart-rules --lib -- race_items::enchant service_maps_enchant received_gift
 cargo test --locked -p openkart-race-host --lib -- --ignored p3563_item_enchant_groups_are_separate_from_kart_defaults
+```
+
+### A9.2.2 拾取转换
+
+**正式比赛**　[宿主](../crates/race-host/src/item_tables.rs)先读 `item/slot/transformByKart.bml`，再读地区覆盖表。普通转换接受缺省、空或 `no_flag` 的 `gitType`，概率为零时移除该赛车和来源道具的转换。[Draws::choose](../crates/rules/src/race_items/draw.rs) 在有空槽时抽道具索引和一个 0–99 的转换值，即使没有匹配的赛车转换也会抽第二次。[Bonus::convert](../crates/rules/src/race_items/mod.rs)只根据这个值转换一次。房间和剧情 AI 赛沿用此路径。
+
+**旧服务提供的数值表**　[Acquisition::resolve](../crates/rules/src/race_items/acquisition.rs) 接受已选中的道具、赛车、主题、等级、固定标志与附魔输入。每一步都读取上一步的结果。只有旧服务使用这套顺序。
+
+1. 普通云（0）先查 `cloudTransforms.themes` 的主题和等级。没有规则或抽取失败才试赛车云。
+2. 按当前道具查 `transforms.themes`。只有缺行才查 `transforms.levels`，主题行未命中也不会补抽等级行。
+3. 当前道具是加速器（6）时按 `animalBoosters` 检查赛车，命中改成动物加速器（31）。再按当前道具和赛车检查 `transforms.karts`。
+4. 固定道具跳过前三步。两种来源最后都检查一次[拾取附魔](#a921-道具附魔)。普通转换缺少概率或概率非正时不抽，正概率每次抽 0–99，严格小于概率才成功。附魔沿用自己的抽取规则。
+
+[collect_step](../crates/rules/src/story_item_authority/modern.rs) 仍负责选取基础道具，转换完成后写库存、消箱，再抽金币和发布事件。两种路径的表结构和抽取次数不同，直接把旧转换串到正式拾取会改变后续随机结果。旧算法与合成输入只用于保留已实现的行为，未据此推断 P3563 会执行全部步骤。
+
+[核心测试](../crates/rules/src/race_items/acquisition/tests.rs) 独测 17 条 `acquire`，另从 4 条 `cubeCollect` 用例取已选中的基础道具和转换抽值，排除选取与金币抽值。[服务事件测试](../crates/rules/src/story_item_authority/tests/authority_vectors.rs) 仍按完整抽取顺序核对库存与事件。[正式拾取测试](../crates/rules/src/race_items/tests/inventory.rs)检查房间与剧情在无转换、概率边界和成功转换时的最终道具与随机数状态。另用 [P3563 实包拾取](../crates/race-host/src/item_media/sweep.rs) 验证。
+
+```sh
+cargo test --locked -p openkart-rules --lib -- race_items::acquisition synthetic_cube_collect equipment_conversions cube_inventory_is_committed pickup_always_draws
+cargo test --locked -p openkart-race-host --lib -- --ignored unrestricted_conversions_reach_grid_pickups pack_reward_sources_keep_normal_grid_pickups
 ```
 
 ## 导弹施放与命中
@@ -310,21 +330,21 @@ A8.2 已移除 `openkart_rules::item_authority`。[多人赛](../crates/race-eng
 
 #### A8.4 合成向量去向清单
 
-[向量文件](../crates/rules/tests/fixtures/classic-item-authority-vectors.json)有 16 组、178 个唯一 ID。按每条记录所在的组查下表，`equipment` 和 `blastWindows` 还需区分具体用例。**24 条已迁入规则核心，27 条由核心与剧情服务同时验证，127 条仍只由剧情服务验证。** 同时验证表示共用输入，允许各自检查不同字段或明确记录的差异。这批数据是合成用例，不能单独作为原版行为依据。
+[向量文件](../crates/rules/tests/fixtures/classic-item-authority-vectors.json)有 16 组、178 个唯一 ID。按每条记录所在的组查下表，`equipment`、`cubeCollect` 和 `blastWindows` 还需区分具体用例。**41 条已迁入规则核心，31 条由核心与剧情服务同时验证，106 条仍只由剧情服务验证。** 同时验证表示共用输入，允许各自检查不同字段或明确记录的差异。这批数据是合成用例，不能单独作为原版行为依据。
 
 [测试读取入口](../crates/rules/src/item_vectors.rs)只在单元测试中编译。`classic_item_vector_inventory` 检查格式版本、组名、各组数量和 ID 非空且全局唯一。它不验证玩法。改动向量时，同步检查对应的行为测试和下表，删除服务前逐组确认接替用例或记录归档原因。
 
 | 分组 | 条数 | 当前测试 | 迁移边界或待核对项 |
 | --- | ---: | --- | --- |
 | `ufoRadius` | 5 | [核心范围](../crates/rules/src/race_items/tests/area_effects.rs) `area_ufo_radius_matches_classic_vectors` | 已迁移。直接调用 `area_ufo_outside`，覆盖半径相等、单精度下一步、三轴距离和零半径 |
-| `equipment` | 67 | [服务规则](../crates/rules/src/story_item_authority/golden_vectors.rs) `synthetic_equipment_vectors`、[核心导弹](../crates/rules/src/race_items/tests/rockets.rs)和[库存奖励](../crates/rules/src/race_items/tests/inventory.rs) | 3 条导弹和 7 条奖励双测。其余 57 条仅服务读取，含权重 24、转换 17、防御 9、地雷 3、力场 2、金币 2 |
+| `equipment` | 67 | [服务规则](../crates/rules/src/story_item_authority/golden_vectors.rs) `synthetic_equipment_vectors`、[核心导弹](../crates/rules/src/race_items/tests/rockets.rs)和[库存奖励](../crates/rules/src/race_items/tests/inventory.rs) | 17 条[拾取转换](#a922-拾取转换)已迁入核心。3 条导弹和 7 条奖励双测。其余 40 条仅服务验证，含权重 24、防御 9、地雷 3、力场 2、金币 2 |
 | `protection` | 4 | 服务规则 `synthetic_protection_vectors` | 对照[正式护盾](../crates/rules/src/race_items/tests/protection.rs)的登记顺序、到期边界和消耗实例 |
 | `siren` | 3 | 服务规则 `synthetic_siren_vectors` | 区分施放者，核对重叠实例与到期时刻 |
 | `inventoryLock` | 6 | 服务规则 `synthetic_inventory_lock_vectors` | 对照逐实例解除与正式比赛的最晚解锁时间，保留普通水炸弹反例 |
 | `ufoCancel` | 4 | 服务规则 `synthetic_ufo_cancel_vectors` | 核对 EMP 按接收者解除、多个目标和空目标 |
 | `enchant` | 19 | [规则核心](../crates/rules/src/race_items/enchant/tests.rs) `synthetic_enchant_vectors` | 保留附魔等级、适用模式与抽取顺序。正式比赛尚无同等输入 |
 | `specialSlot` | 8 | [服务事件](../crates/rules/src/story_item_authority/tests/authority_vectors.rs) `synthetic_special_slot_casts_and_resolves_in_story_authority` | 保留库存、空目标扣费和技能时序，独立于剧情 `AttackSlot` |
-| `cubeCollect` | 9 | 服务事件 `synthetic_cube_collect_publishes_expected_inventory` | 核对距离分档、道具转换、满槽消箱与抽取次数 |
+| `cubeCollect` | 9 | 服务事件 `synthetic_cube_collect_publishes_expected_inventory`、[核心转换](#a922-拾取转换) `cube_conversions_between_selection_and_coin_draws` | 4 条转换双测，ID 前缀为 `collect-rolled-`、`collect-grove-`、`collect-kart-`。其余 5 条由服务验证距离分档和满槽消箱 |
 | `sirenContact` | 3 | 服务事件 `synthetic_siren_contacts_publish_expected_events` | 对照[正式防御](../crates/rules/src/race_items/tests/defense.rs)的接触、重入与护盾消费 |
 | `timedCast` | 17 | 服务事件 `synthetic_timed_casts_publish_expected_events` | 分开核对盾、水天使、恶魔、飞碟的目标、结算时刻和防御顺序 |
 | `magnetAim` | 5 | 服务事件 `synthetic_magnet_sequences_preserve_held_items_and_slots` | 对照[正式库存](../crates/rules/src/race_items/tests/inventory.rs)的取消、无目标、自身排除和递补 |

@@ -31,10 +31,8 @@ struct EquipmentVector {
     pet: i32,
     character: i32,
     bonus_card: bool,
-    theme: String,
     profile: String,
     rank: Option<CubeRank>,
-    level: i32,
     ice_theme: bool,
     map_placed: bool,
     draws: Vec<Draw>,
@@ -54,8 +52,6 @@ impl EquipmentVector {
             cursor: 0,
         };
         let result = match self.operation.as_str() {
-            "acquire" => acquisition(rules, self.kart, &self.theme, self.level, self.item, &mut d)
-                .map(|item| json!({"item":item})),
             "cubeWeight" => {
                 let rank = self.rank.unwrap();
                 let profile = &rules.weights[&self.profile];
@@ -286,7 +282,10 @@ fn state_life(rules: &StoryRules, item: i32, state: &str) -> f64 {
 fn synthetic_equipment_vectors() {
     let rules = synthetic_item_rules();
 
-    for row in group::<EquipmentVector>("equipment") {
+    for row in group::<EquipmentVector>("equipment")
+        .into_iter()
+        .filter(|row| row.operation != "acquire")
+    {
         let draws: Vec<_> = row
             .draws
             .iter()

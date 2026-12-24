@@ -1,31 +1,11 @@
+use crate::race_items::acquisition::TransformRule;
 use crate::race_items::enchant::Tunes;
+use crate::wire::by_id;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
 type ById<T> = BTreeMap<i32, T>;
-type ByTheme<T> = BTreeMap<String, T>;
-
-fn by_id<T>(wire: &Value, read: impl Fn(&Value) -> T) -> ById<T> {
-    wire.as_object()
-        .into_iter()
-        .flatten()
-        .filter_map(|(key, value)| {
-            let item: i32 = key.parse().ok()?;
-            (item.to_string() == *key && !value.is_null()).then(|| (item, read(value)))
-        })
-        .collect()
-}
-
-fn by_theme<T>(wire: &Value, read: impl Fn(&Value) -> T) -> ByTheme<T> {
-    wire.as_object()
-        .into_iter()
-        .flatten()
-        .filter(|(_, value)| !value.is_null())
-        .map(|(key, value)| (key.clone(), read(value)))
-        .collect()
-}
-
 trait RuleTable {
     fn read(wire: &Value) -> Self;
 }
@@ -119,87 +99,6 @@ impl RuleTable for GearRules {
 }
 
 deserialize_rule_table!(GearRules);
-
-#[derive(Clone, Copy)]
-pub(super) struct TransformRule {
-    pub(super) probability: Option<f64>,
-    pub(super) item: i32,
-    has_fields: bool,
-}
-
-impl TransformRule {
-    fn read(wire: &Value) -> Self {
-        Self {
-            probability: wire["probability"].as_f64(),
-            item: wire["item"].as_f64().unwrap_or(0.) as i32,
-            has_fields: wire.is_object(),
-        }
-    }
-}
-
-#[derive(Clone, Default)]
-pub(super) struct CloudTransforms {
-    pub(super) themes: ByTheme<ById<TransformRule>>,
-    pub(super) karts: ById<TransformRule>,
-}
-
-impl RuleTable for CloudTransforms {
-    fn read(wire: &Value) -> Self {
-        Self {
-            themes: by_theme(&wire["themes"], |theme| by_id(theme, TransformRule::read)),
-            karts: by_id(&wire["karts"], TransformRule::read),
-        }
-    }
-}
-
-#[derive(Clone, Default)]
-pub(super) struct Transforms {
-    themes: ById<ByTheme<ById<TransformRule>>>,
-    levels: ById<ById<TransformRule>>,
-    karts: ById<ById<TransformRule>>,
-}
-
-impl RuleTable for Transforms {
-    fn read(wire: &Value) -> Self {
-        Self {
-            themes: by_id(&wire["themes"], |item| {
-                by_theme(item, |theme| by_id(theme, TransformRule::read))
-            }),
-            levels: by_id(&wire["levels"], |item| by_id(item, TransformRule::read)),
-            karts: by_id(&wire["karts"], |item| by_id(item, TransformRule::read)),
-        }
-    }
-}
-
-impl Transforms {
-    pub(super) fn for_course(&self, item: i32, theme: &str, level: i32) -> Option<TransformRule> {
-        self.themes
-            .get(&item)
-            .and_then(|item| item.get(theme))
-            .and_then(|theme| theme.get(&level))
-            .or_else(|| self.levels.get(&item).and_then(|item| item.get(&level)))
-            .copied()
-    }
-
-    pub(super) fn for_kart(&self, item: i32, kart: i32) -> Option<TransformRule> {
-        self.karts.get(&item)?.get(&kart).copied()
-    }
-}
-
-#[derive(Clone, Default)]
-pub(super) struct AnimalBoosters(ById<TransformRule>);
-
-impl RuleTable for AnimalBoosters {
-    fn read(wire: &Value) -> Self {
-        Self(by_id(wire, TransformRule::read))
-    }
-}
-
-impl AnimalBoosters {
-    pub(super) fn chance(&self, kart: i32) -> Option<f64> {
-        self.0.get(&kart)?.probability
-    }
-}
 
 #[derive(Clone, Default)]
 pub(super) struct FiringGains(Gains);
@@ -397,15 +296,7 @@ impl Coins {
     }
 }
 
-deserialize_rule_table!(
-    CloudTransforms,
-    Transforms,
-    AnimalBoosters,
-    FiringGains,
-    Gains,
-    Capabilities,
-    Coins
-);
+deserialize_rule_table!(FiringGains, Gains, Capabilities, Coins);
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
