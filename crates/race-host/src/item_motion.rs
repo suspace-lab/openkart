@@ -1,8 +1,8 @@
 //! A hit binds the target's firedkart controller, independent of the projectile
 //! or blast model. The same motion can be sampled by several cars at different ages.
 use crate::{
-    assets::{rows, table_attr as attr, Client},
-    item_tables::{model_path, number},
+    assets::Client,
+    item_tables::{definition::Profile, model_path, number},
 };
 use openkart_race_engine::{resources::ResourceAsset, StaticGrid};
 use openkart_rules::race_items::{phase_impact, slot_icon, Impact};
@@ -67,27 +67,24 @@ impl Reactions {
         )
     }
 
-    pub(crate) fn load(c: &mut Client<'_>, root: &str, index: usize, doc: &Value) -> Self {
-        let state = |key: &str| {
-            rows(doc, "state")
-                .filter(|r| attr(r, "name") == Some(key))
-                .nth(index)
-        };
+    pub(crate) fn load(c: &mut Client<'_>, profile: &Profile<'_>) -> Self {
+        let root = profile.root;
         let mut tracks = BTreeMap::new();
         for (phase, names) in [
             ("hit", &["Affect", "AffectMain", "StateAffect"][..]),
             ("small", &["AffectSmall", "Balloon"][..]),
             ("sub", &["AffectSub"][..]),
         ] {
-            if let Some(track) = names
-                .iter()
-                .find_map(|name| state(name).and_then(|row| Track::load(c, root, row)))
-            {
+            if let Some(track) = names.iter().find_map(|name| {
+                profile
+                    .state(name)
+                    .and_then(|row| Track::load(c, root, row))
+            }) {
                 tracks.insert(phase, track);
             }
         }
         // Most water variants bind the same firedkart for Affect and EscapeAffect.
-        if let Some(row) = state("EscapeAffect") {
+        if let Some(row) = profile.state("EscapeAffect") {
             if tracks
                 .get("hit")
                 .is_none_or(|t| Some(&t.path) != model_path(c, root, row, &["fired"]).as_ref())
@@ -99,7 +96,7 @@ impl Reactions {
         }
         Self {
             tracks,
-            after_boost_ms: state("AfterBoost").and_then(|r| number(r, "life")),
+            after_boost_ms: profile.state("AfterBoost").and_then(|r| number(r, "life")),
         }
     }
 

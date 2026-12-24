@@ -1,6 +1,6 @@
 //! Bind the sound of the object, its user and its target independently. The
 //! desktop drains the keys once per update, after all simultaneous casts.
-use super::{attr, rows, BTreeMap, Client, Value};
+use super::{attr, definition, BTreeMap, Client, Profile};
 use crate::host::map_items::sound;
 
 type Sounds = BTreeMap<String, String>;
@@ -31,20 +31,10 @@ pub(super) fn bind(
     client: &mut Client<'_>,
     sounds: &mut Sounds,
     name: &str,
-    root: &str,
-    index: usize,
-    doc: &Value,
+    profile: &Profile<'_>,
 ) {
-    let mut occurrences = BTreeMap::new();
-    for row in rows(doc, "state") {
-        let Some(state) = attr(row, "name") else {
-            continue;
-        };
-        let n = occurrences.entry(state).or_insert(0);
-        *n += 1;
-        if *n != index + 1 {
-            continue;
-        }
+    let root = profile.root;
+    for &(state, row) in &profile.states {
         if state == "Aim" {
             for (i, phase) in ["aiming", "inrange", "ontarget", "misfire"]
                 .iter()
@@ -57,29 +47,17 @@ pub(super) fn bind(
                 }
             }
         }
-        let phase = match state.strip_prefix("State").unwrap_or(state) {
-            "Affect" | "AffectMain" => "hit",
-            "AffectSub" => "sub",
-            "BonusAffect" => "bonus",
-            "BobusAffect" if name == "areaUfo" => "bonus",
-            "AreaAffect" if name == "areaUfo" => "area",
-            "HeadBandAffect" => "headband",
-            "EatBonus" => "eatBonus",
-            "RocketSpecialShield" => "rocketSpecial",
-            "EmpSpecialShield" => "empSpecial",
-            "EmpShield" => "empShield",
-            "EmpIgnore" => "empIgnore",
-            "SetEmp" => "set",
-            "AffectSmall" | "Balloon" => "small",
-            "EscapeAffect" | "EscapeTerm" | "Escape" => "escape",
-            "Shield" | "Defend" | "RocketShield" => "guard",
-            "SpecialShield" => "special",
-            "AfterBoost" if root == "infectedWaterFly" => "post",
-            "Preaffect" => "pre",
-            "PostAffect" | "Postaffect" => "post",
-            "Remove" | "End" => "disappear",
-            "Warning" | "Alert" => "warn",
-            s => &s.to_ascii_lowercase(),
+        // Audio also names cues for states with no rule duration or model.
+        // The numbered coke rocket state retains its literal sound key.
+        let raw = state.strip_prefix("State").unwrap_or(state);
+        let phase = match raw {
+            "Alert" => "warn",
+            "EscapeTerm" => "escape",
+            "5" => "5",
+            _ => match definition::phase(name, state) {
+                Some(phase) => phase,
+                None => &raw.to_ascii_lowercase(),
+            },
         };
         // The receiving kart carries the payload. Its timer and blast
         // belong to that listener, even though the fly retains its owner.

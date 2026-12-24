@@ -18,6 +18,7 @@
 
 | 行为 | 比赛判定或写入点 | 输入、差异与消费者 |
 | --- | --- | --- |
+| [道具定义与资源](#道具定义与资源) | [definition](../crates/race-host/src/item_tables/definition.rs) 选择变体、合并阶段并构建 `Definition`，由 [Definition::validate](../crates/rules/src/race_items/validation.rs) 校验 | 房间、剧情和桌面显示使用同一份状态选择逻辑。模型和音效绑定不能修改规则 |
 | [装备](#装备表与比赛参数)、道具池、开局赠送 | [item_tables](../crates/race-host/src/item_tables.rs) 装配规则，`grant_opening_items` 发放 | 房间在倒计时触发。玩法输入摘要由 [item_digest](../crates/race-host/src/item_digest.rs) 生成 |
 | 抢箱、满槽、刷新 | `tick_items` 选择接触者，更新 `ready` | 距离相同按座位裁决。满槽仍消耗箱子，不抽奖 |
 | 抽取与转换 | [Draws::choose](../crates/rules/src/race_items/draw.rs) → `Bonus::convert` | 房间按排名和距离分档，剧情用关卡列表 |
@@ -77,6 +78,21 @@ P872 普通库存的原版指令分析显示，已核对的获赠和拾取共用
 [桌面取得提示](../crates/race-host/src/host/hud/item_screens/pickup.rs) 仅显示本地车手的图标，观战、结束和重置时清除。按 800 × 600 画布在水平中心、距顶 200 处绘制 64 × 64 图标，跟随 HUD 缩放。复用[已上传的贴图](../crates/race-host/src/host/hud/ui.rs) `itemd`，动物氮气只用本车的 `animald`，缺图时省略提示。普通槽的动物氮气回退规则不变。
 
 时间边界、闪烁、覆盖顺序、贴图和位置参考 P872 普通库存与屏幕面板的原版指令分析。P3563 客户端资源用于核对素材，尚未用原版客户端逐帧核对显示时序。
+
+## 道具定义与资源
+
+[RaceItems::load_gear](../crates/race-host/src/item_media.rs) 根据道具池、赛车转换、开局赠送和奖励确定需要的道具。[剧情](../crates/race-host/src/story/items.rs)可另行加载 NPC 指定道具。两者都调用 `RaceItems::load_items`，跳过已加载的定义和由车辆推进系统处理的两种氮气。
+
+1. [definition::Profile](../crates/race-host/src/item_tables/definition.rs) 按原始状态名分别计数，选中当前变体对应的行，保留文件顺序。选完才合并别名，例如 `Affect` 和 `StateAffect` 都映射为命中。
+2. `definition::parse` 读取时间、半径和水苍蝇发射参数，调用规则核心校验。`waterbombFly` 的飞行时间取自本体，倒计时取自 `timeFlyBomb` 的 `Use`。路障导弹 `blockRocket` 只借用 `block` 的命中阶段。
+3. [item_motion](../crates/race-host/src/item_motion.rs) 读取受击控制器 `firedkart` 和 `AfterBoost`。控制器存放在模型文件中，会改变车辆运动，其内容和节点编号进入[房间摘要](../crates/race-host/src/item_digest.rs)。`waterbombFly` 使用附着炸弹的受击动作，路障导弹使用导弹自己的动作。
+4. [visuals](../crates/race-host/src/item_media/visuals.rs) 绑定模型和屏幕特效，[audio](../crates/race-host/src/item_media/audio.rs) 绑定音效及收听对象。音效还会读取瞄准、预警等专用状态，沿用可乐导弹的数字音效键。
+
+| 装配用途 | 解析并校验道具定义 | 读取受击动作 | 绑定表现资源 |
+| --- | --- | --- | --- |
+| 房间模拟 `Grid` | 是 | 是 | 否 |
+| 剧情 `Story` | 是 | 是 | 是 |
+| 桌面显示 `Display` | 是 | 否 | 是 |
 
 ## 装备表与比赛参数
 
@@ -147,6 +163,7 @@ P872 普通库存的原版指令分析显示，已核对的获赠和拾取共用
 | 房间按键到车辆反应 | [room_item_taps](../crates/race-host/src/world_session/authority/m4c_tests.rs) | 合成车辆帧和真实 `StepInput` 进入 `world_session::items::advance`。拾取后 496 ms 不能使用，512 ms 时仅拾取者按自身配置加速一次 |
 | 赛车获赠时序 | [item_media::sweep](../crates/race-host/src/item_media/sweep.rs) | P3563 的 `magnet_recipient_gets_one_reward_per_attack` 验证磁铁双方 496/512 ms 边界和命中不重复发奖。`automatic_rockets_reward_the_actual_recipient` 验证获赠引导导弹到期后选择目标 |
 | 房间双护盾与回滚 | [two_shields_survive_mixed_room_rollback](../crates/race-host/src/world_session/authority/m4c_tests.rs) | P3563 个人赛和组队赛中，首枚水苍蝇拾取后 400 ms 按键不消耗，512 ms 时可发射。两枚均被格挡，恢复检查点后逐步比对道具状态 |
+| 道具定义与受击动作 | [definition::tests](../crates/race-host/src/item_tables/definition.rs)、[装配对照](../crates/race-host/src/item_media/sweep.rs)、[联机校验](../crates/race-host/src/item_motion/tests.rs) | 合成表覆盖变体、别名、附着炸弹、路障和区域半径。设置 `OPENKART_TEST_P872_DATA` 和 `OPENKART_TEST_P3563_DATA` 后，`optional_media_preserves_definitions_and_hit_motion` 对照同一组输入在 Grid 和 Story 下的规则摘要，加 `--features desktop` 还会核对 Display 的定义和动作加载边界。P3563 的 `motion_changes_reject_admission_but_scene_ids_do_not` 验证受击动作影响入房校验 |
 | 资源与表现 | [item_media::sweep](../crates/race-host/src/item_media/sweep.rs)、[audio](../crates/race-host/src/item_media/audio.rs)、[gear](../crates/race-host/src/item_media/gear.rs) | 从比赛事件到音效去重、装备和模型装配。读取客户端资源的用例按各自的 `ignore` 说明运行 |
 
 下列两条命令不需要客户端资源。第一条覆盖道具核心，第二条检查房间输入、特殊攻击槽和声音去重。

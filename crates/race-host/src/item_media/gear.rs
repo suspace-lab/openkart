@@ -40,7 +40,7 @@ impl RaceItems {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use game::{Accessories, Goggles};
+    use game::{Accessories, Definition, Goggles};
 
     #[cfg(feature = "desktop")]
     #[test]

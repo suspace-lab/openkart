@@ -9,6 +9,7 @@ use serde_json::json;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
+pub(crate) mod definition;
 pub(crate) mod draw;
 mod gear;
 mod opening;

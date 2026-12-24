@@ -23,42 +23,6 @@ pub(super) struct Visual {
     repaint: Option<bool>,
 }
 
-pub(super) fn phase(name: &str, state: &str) -> Option<&'static str> {
-    Some(match state.strip_prefix("State").unwrap_or(state) {
-        "EatBonus" => "eatBonus",
-        "HeadBandAffect" => "headband",
-        "BonusAffect" => "bonus",
-        "BobusAffect" if name == "areaUfo" => "bonus",
-        "AreaAffect" if name == "areaUfo" => "area",
-        "RocketSpecialShield" => "rocketSpecial",
-        "EmpSpecialShield" => "empSpecial",
-        "EmpShield" => "empShield",
-        "EmpIgnore" => "empIgnore",
-        "Escape" => "escape",
-        "5" if name.starts_with("cokeRocket") => "use",
-        "Use" => "use",
-        "Set" | "SetEmp" => "set",
-        "Affect" | "AffectMain" => "hit",
-        "AffectSub" => "sub",
-        "Shield" | "Defend" | "RocketShield" => "guard",
-        "EscapeAffect" => "escape",
-        "AffectSmall" | "Balloon" => "small",
-        "PostAffect" | "Postaffect" => "post",
-        "AfterBoost" if name == "infectedWaterFly" => "post",
-        "Remove" | "Disappear" => "disappear",
-        "Warning" => "warn",
-        "Preaffect" => "pre",
-        "Active" => "active",
-        "End" => "disappear",
-        "Explode" => "explode",
-        "Eat" => "eat",
-        "SpecialShield" => "special",
-        "CountDown" => "countdown",
-        "Siren" => "siren",
-        _ => return None,
-    })
-}
-
 fn overlay_path(c: &mut Client<'_>, root: &str) -> Option<String> {
     let mut paths = c.entries_with_prefix(&format!("item/{root}")).ok()?;
     paths.retain(|p| p.ends_with(".1s"));
@@ -132,182 +96,111 @@ impl ItemMedia {
         self.models.insert(key, path);
     }
 }
-impl RaceItems {
-    pub(crate) fn load_items(
-        &mut self,
-        c: &mut Client<'_>,
-        required: Vec<String>,
-    ) -> Result<(), String> {
-        let media = self.purpose != Purpose::Grid;
-        let guard = media
-            .then(|| table(c, "shield").ok())
-            .flatten()
-            .and_then(|doc| {
-                let row = rows(&doc, "state").find(|r| attr(r, "name") == Some("Shield"))?;
-                model_path(c, "shield", row, &["item", "firing", "fired"])
-            });
-        for name in required {
-            if self.rules.defs.contains_key(&name)
-                || matches!(name.as_str(), "booster" | "animalBooster")
-            {
-                continue;
-            }
-            let (root, index) = variant(&name);
-            let doc = table(c, root).map_err(|e| format!("{name}: {e}"))?;
-            let mut d = Definition {
-                raised_fly_launch: name == "waterFly" && c.is_p3563(),
-                ..Default::default()
-            };
-            let mut docs = vec![(root, index, doc)];
-            if name == "waterbombFly" {
-                docs.push(("timeFlyBomb", 0, table(c, "timeFlyBomb")?));
-            }
-            if name == "blockRocket" {
-                docs.push(("block", 0, table(c, "block")?));
-            }
-            for (r, profile, t) in &docs {
-                if media {
-                    audio::bind(c, &mut self.media.sounds, &name, r, *profile, t);
-                }
-                if *r != "block" && matches!(self.purpose, Purpose::Story | Purpose::Grid) {
-                    self.motion.0.insert(
-                        name.clone(),
-                        crate::item_motion::Reactions::load(c, r, *profile, t),
-                    );
-                }
-                #[cfg(feature = "desktop")]
-                if self.purpose == Purpose::Display && self.media.teams && name == "waterBomb" {
-                    // Only declared team textures bound by the scene can be repainted.
-                    self.media.water_textures.extend(
-                        rows(t, "repaint")
-                            .filter(|row| attr(row, "color").is_none())
-                            .filter_map(|row| attr(row, "texture"))
-                            .filter(|name| !name.is_empty())
-                            .map(str::to_owned),
-                    );
-                }
-                let mut seen = BTreeMap::new();
-                for row in rows(t, "state") {
-                    let Some(state) = attr(row, "name") else {
-                        continue;
-                    };
-                    let n = seen.entry(state).or_insert(0usize);
-                    *n += 1;
-                    if *n != profile + 1 {
-                        continue;
-                    }
-                    let Some(ph) = phase(&name, state) else {
-                        continue;
-                    };
-                    // On contact the receiver starts a separate bomb. Its Use
-                    // times the fuse, while the fly's Use times the flight.
-                    if *r == "timeFlyBomb" && ph == "use" {
-                        d.duration
-                            .insert("countdown", number(row, "life").unwrap_or_default());
-                        continue;
-                    }
-                    if *r == "waterbombFly" && ph == "countdown"
-                        || *r == "timeFlyBomb" && !matches!(ph, "set" | "hit")
-                        || *r == "block" && ph != "hit"
-                    {
-                        continue;
-                    }
-                    let life = number(row, "life").unwrap_or_default();
-                    d.duration.insert(ph, life);
-                    if ph == "explode" || ph == "active" || (name == "areaUfo" && ph == "bonus") {
-                        d.blast = attr(row, "size")
-                            .and_then(|s| s.parse().ok())
-                            .unwrap_or_default();
-                    }
-                    if ph == "set" || (name == "areaUfo" && ph == "hit") {
-                        d.radius = attr(row, "size")
-                            .and_then(|s| s.parse().ok())
-                            .unwrap_or_default();
-                    }
-                    if !media {
-                        continue;
-                    }
-                    for col in ["item", "firing", "fired"] {
-                        let Some(path) = model_path(c, r, row, &[col]) else {
-                            continue;
-                        };
-                        let a = match (col, ph) {
-                            ("item", "bonus") if matches!(name.as_str(), "ufo" | "areaUfo") => {
-                                Attach::Lucci
-                            }
-                            ("firing", "use" | "siren") => Attach::Owner,
-                            ("fired", "use") => Attach::Target,
-                            ("item", "use") if name == "magnet" => Attach::Beam,
-                            ("item", "use") if Item::parse(&name).is_some_and(|i| i.ground()) => {
-                                Attach::Ground
-                            }
-                            ("item", "use") => Attach::Projectile,
-                            (_, "set" | "active" | "explode" | "disappear")
-                                if name != "superMagnet" && name != "shield" =>
-                            {
-                                Attach::Ground
-                            }
-                            _ => Attach::Target,
-                        };
-                        self.media.add_model(&name, ph, a, path);
-                    }
-                }
-            }
-            if media {
-                // The fly's alert belongs to the rear-view HUD. Only its
-                // Use model travels in the world.
-                // Screen effects are separate scenes with a private camera.
-                // Discover their localised filenames from the pack, and prefer
-                // the higher-resolution scene when two versions are present.
-                if matches!(
-                    name.as_str(),
-                    "honeyBee"
-                        | "tigerRocket"
-                        | "lionMaskRocket"
-                        | "dinoClawRocket"
-                        | "deliveryRocket"
-                        | "pantherRocket"
-                        | "oil"
-                ) {
-                    if let Some(path) = overlay_path(c, root) {
-                        self.media
-                            .add_model(&name, "hit", Attach::Screen, path.clone());
-                        if d.life("small") != 0 {
-                            self.media.add_model(&name, "small", Attach::Screen, path);
-                        }
-                    }
-                }
-                // Some attack rows specify a defense duration but no asset.
-                // Use the pack's own shield contact effect on the protected car.
-                if let Some(path) = guard.as_ref() {
-                    for stage in ["guard", "special"] {
-                        if !self
-                            .media
-                            .visuals
-                            .values()
-                            .any(|v| v.name == name && v.phase == stage)
-                        {
-                            self.media
-                                .add_model(&name, stage, Attach::Target, path.clone());
-                        }
-                    }
-                }
-            }
-            #[cfg(feature = "desktop")]
-            if name == "waterBomb" && !self.media.water_textures.is_empty() {
-                self.media.add_water_variants();
-            }
-            d.use_ms = d.life("use");
-            d.affect_ms = d.life("hit");
-            d.small_ms = d.duration.get("small").copied();
-            let item = Item::parse(&name).ok_or_else(|| format!("unknown item: {name}"))?;
-            d.validate(item)?;
-            self.rules.defs.insert(name, d);
-        }
-        Ok(())
-    }
+pub(super) fn guard_model(c: &mut Client<'_>) -> Option<String> {
+    let doc = table(c, "shield").ok()?;
+    let row = rows(&doc, "state").find(|r| attr(r, "name") == Some("Shield"))?;
+    model_path(c, "shield", row, &["item", "firing", "fired"])
 }
 impl ItemMedia {
+    pub(super) fn bind_models(
+        &mut self,
+        c: &mut Client<'_>,
+        name: &str,
+        profile: &Profile<'_>,
+        purpose: Purpose,
+    ) {
+        #[cfg(not(feature = "desktop"))]
+        let _ = purpose;
+        #[cfg(feature = "desktop")]
+        if purpose == Purpose::Display && self.teams && name == "waterBomb" {
+            // Only declared team textures bound by the scene can be repainted.
+            self.water_textures.extend(
+                rows(profile.doc, "repaint")
+                    .filter(|row| attr(row, "color").is_none())
+                    .filter_map(|row| attr(row, "texture"))
+                    .filter(|name| !name.is_empty())
+                    .map(str::to_owned),
+            );
+        }
+
+        for (ph, row) in profile.stages(name) {
+            if profile.root == "timeFlyBomb" && ph == "countdown" {
+                continue;
+            }
+            for col in ["item", "firing", "fired"] {
+                let Some(path) = model_path(c, profile.root, row, &[col]) else {
+                    continue;
+                };
+                let a = match (col, ph) {
+                    ("item", "bonus") if matches!(name, "ufo" | "areaUfo") => Attach::Lucci,
+                    ("firing", "use" | "siren") => Attach::Owner,
+                    ("fired", "use") => Attach::Target,
+                    ("item", "use") if name == "magnet" => Attach::Beam,
+                    ("item", "use") if Item::parse(name).is_some_and(|i| i.ground()) => {
+                        Attach::Ground
+                    }
+                    ("item", "use") => Attach::Projectile,
+                    (_, "set" | "active" | "explode" | "disappear")
+                        if name != "superMagnet" && name != "shield" =>
+                    {
+                        Attach::Ground
+                    }
+                    _ => Attach::Target,
+                };
+                self.add_model(name, ph, a, path);
+            }
+        }
+    }
+
+    pub(super) fn finish_models(
+        &mut self,
+        c: &mut Client<'_>,
+        name: &str,
+        root: &str,
+        has_small: bool,
+        guard: Option<&str>,
+    ) {
+        // The fly's alert belongs to the rear-view HUD. Only its
+        // Use model travels in the world.
+        // Screen effects are separate scenes with a private camera.
+        // Discover their localised filenames from the pack, and prefer
+        // the higher-resolution scene when two versions are present.
+        if matches!(
+            name,
+            "honeyBee"
+                | "tigerRocket"
+                | "lionMaskRocket"
+                | "dinoClawRocket"
+                | "deliveryRocket"
+                | "pantherRocket"
+                | "oil"
+        ) {
+            if let Some(path) = overlay_path(c, root) {
+                self.add_model(name, "hit", Attach::Screen, path.clone());
+                if has_small {
+                    self.add_model(name, "small", Attach::Screen, path);
+                }
+            }
+        }
+        // Some attack rows specify a defense duration but no asset.
+        // Use the pack's own shield contact effect on the protected car.
+        if let Some(path) = guard {
+            for stage in ["guard", "special"] {
+                if !self
+                    .visuals
+                    .values()
+                    .any(|v| v.name == name && v.phase == stage)
+                {
+                    self.add_model(name, stage, Attach::Target, path.to_owned());
+                }
+            }
+        }
+        #[cfg(feature = "desktop")]
+        if name == "waterBomb" && !self.water_textures.is_empty() {
+            self.add_water_variants();
+        }
+    }
+
     #[cfg(feature = "desktop")]
     fn add_water_variants(&mut self) {
         // The thrown balloon and the deployed dome follow the caster.

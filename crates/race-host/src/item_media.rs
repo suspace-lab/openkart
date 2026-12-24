@@ -6,7 +6,9 @@ use crate::assets::{rows, table_attr as attr, Client};
 #[cfg(test)]
 use crate::item_tables::draw;
 use crate::item_tables::{
-    self, model_path, number, table, variant, ItemTables, RiderTable, UnresolvedRewards,
+    self,
+    definition::{self, Profile},
+    model_path, number, table, ItemTables, RiderTable, UnresolvedRewards,
 };
 #[cfg(test)]
 use crate::{
@@ -17,7 +19,7 @@ use openkart_rules::item_presentation::{
     identity_mat4, place_world_matrix,
     projectile::{item_cube_anchor, mat4_set_position},
 };
-use openkart_rules::race_items::{Definition, Draws, Item, ItemRules, ItemView};
+use openkart_rules::race_items::{Draws, Item, ItemRules, ItemView};
 #[cfg(test)]
 use openkart_rules::{
     item_presentation::{FlightKind, ItemFlightState},
@@ -365,6 +367,54 @@ impl RaceItems {
         self.unresolved_rewards.check(&self.rules.karts, &needed)?;
         self.load_items(c, needed.into_iter().collect())
     }
+
+    pub(crate) fn load_items(
+        &mut self,
+        c: &mut Client<'_>,
+        required: Vec<String>,
+    ) -> Result<(), String> {
+        let media = self.purpose != Purpose::Grid;
+        let guard = media.then(|| visuals::guard_model(c)).flatten();
+        for name in required {
+            if self.rules.defs.contains_key(&name)
+                || matches!(name.as_str(), "booster" | "animalBooster")
+            {
+                continue;
+            }
+            let docs = definition::sources(c, &name)?;
+            let profiles: Vec<_> = docs
+                .iter()
+                .map(|(root, index, doc)| Profile::new(root, *index, doc))
+                .collect();
+            let def = definition::parse(&name, &profiles, c.is_p3563())?;
+            if matches!(self.purpose, Purpose::Story | Purpose::Grid) {
+                // The attached bomb supplies the reaction. A borrowed block contributes only its hit.
+                let source = profiles
+                    .iter()
+                    .rfind(|p| p.root != "block")
+                    .ok_or_else(|| format!("{name}: missing hit profile"))?;
+                self.motion
+                    .0
+                    .insert(name.clone(), crate::item_motion::Reactions::load(c, source));
+            }
+            if media {
+                for profile in &profiles {
+                    audio::bind(c, &mut self.media.sounds, &name, profile);
+                    self.media.bind_models(c, &name, profile, self.purpose);
+                }
+                self.media.finish_models(
+                    c,
+                    &name,
+                    profiles[0].root,
+                    def.life("small") != 0,
+                    guard.as_deref(),
+                );
+            }
+            self.rules.defs.insert(name, def);
+        }
+        Ok(())
+    }
+
     pub fn select_kart(&mut self, c: &mut Client<'_>, id: u16) -> Result<(), String> {
         self.rules.karts[0] = id;
         self.load_gear(c)

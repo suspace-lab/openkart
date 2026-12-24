@@ -2,7 +2,7 @@
 //! tables from the installed pack. Never copy game data into the fixture.
 use super::*;
 use crate::item_digest::rules_fingerprint;
-use crate::item_tables::{canonical, gains, reachable, Rider};
+use crate::item_tables::{canonical, gains, reachable, variant, Rider};
 use game::test_fixtures::{check_balloon, field, fixed_destination, racer, test_rules};
 use game::Outcome;
 use openkart_race_engine::resources::ResourceAsset;
@@ -71,7 +71,7 @@ fn model_columns(c: &mut Client<'_>, bank: &RaceItems, name: &str) -> Result<usi
                 }
                 let path = model_path(c, root, row, &[col])
                     .ok_or_else(|| format!("{name} {state} {col} unresolved"))?;
-                let phase = visuals::phase(name, state)
+                let phase = definition::phase(name, state)
                     .ok_or_else(|| format!("{name} {state} unhandled"))?;
                 if !bank.media.visuals.iter().any(|(key, v)| {
                     v.name == name && v.phase == phase && bank.media.models[key] == path
@@ -3030,6 +3030,48 @@ fn rocket_rules_follow_the_pack_even_without_a_resistant_driver() -> Result<(), 
                 "P{version}: {:?}",
                 game.events
             );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P872_DATA and OPENKART_TEST_P3563_DATA"]
+fn optional_media_preserves_definitions_and_hit_motion() -> Result<(), String> {
+    for version in [872, 3563] {
+        let data =
+            std::env::var_os(format!("OPENKART_TEST_P{version}_DATA")).ok_or("missing pack")?;
+        let mut client = Client::open_with_region(data.as_ref(), Region::Cn)?;
+        for teams in [false, true] {
+            let mut load = |purpose| -> Result<_, String> {
+                let mut bank = RaceItems::field_for_grid(
+                    &mut client,
+                    "village_R01",
+                    vec![1; 3],
+                    &[[0.; 3]],
+                    teams,
+                    purpose,
+                )?;
+                if version == 3563 {
+                    bank.load_all_gear(&mut client)?;
+                }
+                Ok(bank)
+            };
+            let grid = load(Purpose::Grid)?;
+            let story = load(Purpose::Story)?;
+            assert!(grid.media.models.is_empty() && grid.media.sounds.is_empty());
+            assert!(!story.media.models.is_empty() && !story.media.sounds.is_empty());
+            let expected = rules_fingerprint(&grid.rules, &grid.motion)?;
+            let actual = rules_fingerprint(&story.rules, &story.motion)?;
+            assert!(expected == actual, "P{version} teams={teams}");
+            #[cfg(feature = "desktop")]
+            {
+                let display = load(Purpose::Display)?;
+                assert!(display.motion.0.is_empty());
+                assert!(!display.media.models.is_empty() && !display.media.sounds.is_empty());
+                // Hold the simulation motion constant while comparing the display's definitions.
+                assert!(expected == rules_fingerprint(&display.rules, &grid.motion)?);
+            }
         }
     }
     Ok(())

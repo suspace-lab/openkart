@@ -166,7 +166,7 @@ fn pack_hit_recovery_rows() -> Result<(), String> {
         for name in ["waterMine", "timeBomb", "infectedBomb", "snowBomb"] {
             let (root, index) = variant(name);
             let doc = table(&mut client, root)?;
-            let bank = Reactions::load(&mut client, root, index, &doc);
+            let bank = Reactions::load(&mut client, &Profile::new(root, index, &doc));
             assert_eq!(
                 bank.after_boost_ms,
                 (version != 872 && name != "infectedBomb").then_some(0),

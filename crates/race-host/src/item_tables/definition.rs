@@ -1,0 +1,275 @@
+//! Select authored item states once for rules, hit motion and optional media.
+//! A variant is the same occurrence of each raw state name, in document order.
+use super::{attr, number, rows, table, variant, BTreeMap, Client, Item, Value};
+use openkart_rules::race_items::Definition;
+
+pub(crate) fn sources<'a>(
+    c: &mut Client<'_>,
+    name: &'a str,
+) -> Result<Vec<(&'a str, usize, Value)>, String> {
+    let (root, index) = variant(name);
+    let doc = table(c, root).map_err(|e| format!("{name}: {e}"))?;
+    let mut docs = vec![(root, index, doc)];
+    let extra = match name {
+        "waterbombFly" => "timeFlyBomb",
+        "blockRocket" => "block",
+        _ => return Ok(docs),
+    };
+    docs.push((extra, 0, table(c, extra)?));
+    Ok(docs)
+}
+
+pub(crate) struct Profile<'a> {
+    pub root: &'a str,
+    pub states: Vec<(&'a str, &'a Value)>,
+    #[cfg(feature = "desktop")]
+    pub doc: &'a Value,
+}
+
+impl<'a> Profile<'a> {
+    pub(crate) fn new(root: &'a str, index: usize, doc: &'a Value) -> Self {
+        let mut seen = BTreeMap::new();
+        let mut states = Vec::new();
+        for row in rows(doc, "state") {
+            let Some(state) = attr(row, "name") else {
+                continue;
+            };
+            let n = seen.entry(state).or_insert(0usize);
+            if *n == index {
+                states.push((state, row));
+            }
+            *n += 1;
+        }
+        Self {
+            root,
+            states,
+            #[cfg(feature = "desktop")]
+            doc,
+        }
+    }
+
+    pub(crate) fn state(&self, key: &str) -> Option<&'a Value> {
+        self.states
+            .iter()
+            .find(|(name, _)| *name == key)
+            .map(|&(_, row)| row)
+    }
+
+    pub(crate) fn stages<'b>(
+        &'b self,
+        name: &'b str,
+    ) -> impl Iterator<Item = (&'static str, &'a Value)> + 'b {
+        self.states.iter().filter_map(move |&(state, row)| {
+            let stage = match (self.root, phase(name, state)?) {
+                // The fly's Use times the flight. The attached bomb's Use times its fuse.
+                ("timeFlyBomb", "use") => "countdown",
+                ("timeFlyBomb", p) if !matches!(p, "set" | "hit") => return None,
+                ("waterbombFly", "countdown") => return None,
+                ("block", p) if p != "hit" => return None,
+                (_, p) => p,
+            };
+            Some((stage, row))
+        })
+    }
+}
+
+pub(crate) fn phase(name: &str, state: &str) -> Option<&'static str> {
+    Some(match state.strip_prefix("State").unwrap_or(state) {
+        "EatBonus" => "eatBonus",
+        "HeadBandAffect" => "headband",
+        "BonusAffect" => "bonus",
+        "BobusAffect" if name == "areaUfo" => "bonus",
+        "AreaAffect" if name == "areaUfo" => "area",
+        "RocketSpecialShield" => "rocketSpecial",
+        "EmpSpecialShield" => "empSpecial",
+        "EmpShield" => "empShield",
+        "EmpIgnore" => "empIgnore",
+        "Escape" | "EscapeAffect" => "escape",
+        "5" if name.starts_with("cokeRocket") => "use",
+        "Use" => "use",
+        "Set" | "SetEmp" => "set",
+        "Affect" | "AffectMain" => "hit",
+        "AffectSub" => "sub",
+        "Shield" | "Defend" | "RocketShield" => "guard",
+        "AffectSmall" | "Balloon" => "small",
+        "PostAffect" | "Postaffect" => "post",
+        "AfterBoost" if name == "infectedWaterFly" => "post",
+        "Remove" | "Disappear" | "End" => "disappear",
+        "Warning" => "warn",
+        "Preaffect" => "pre",
+        "Active" => "active",
+        "Explode" => "explode",
+        "Eat" => "eat",
+        "SpecialShield" => "special",
+        "CountDown" => "countdown",
+        "Siren" => "siren",
+        _ => return None,
+    })
+}
+
+pub(crate) fn parse(
+    name: &str,
+    profiles: &[Profile<'_>],
+    p3563: bool,
+) -> Result<Definition, String> {
+    let item = Item::parse(name).ok_or_else(|| format!("unknown item: {name}"))?;
+    let mut d = Definition {
+        raised_fly_launch: name == "waterFly" && p3563,
+        ..Default::default()
+    };
+    for profile in profiles {
+        for (ph, row) in profile.stages(name) {
+            d.duration
+                .insert(ph, number(row, "life").unwrap_or_default());
+            let size = || {
+                attr(row, "size")
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or_default()
+            };
+            if ph == "explode" || ph == "active" || (name == "areaUfo" && ph == "bonus") {
+                d.blast = size();
+            }
+            if ph == "set" || (name == "areaUfo" && ph == "hit") {
+                d.radius = size();
+            }
+        }
+    }
+    d.use_ms = d.life("use");
+    d.affect_ms = d.life("hit");
+    d.small_ms = d.duration.get("small").copied();
+    d.validate(item)?;
+    Ok(d)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn doc(states: &[(&str, &str, &str)]) -> Value {
+        json!({"children": states.iter().map(|&(state, life, size)| json!({
+            "name":"state", "attributes":[
+                {"name":"name","value":state}, {"name":"life","value":life},
+                {"name":"size","value":size}
+            ]
+        })).collect::<Vec<_>>()})
+    }
+
+    #[test]
+    fn variant_counts_each_raw_name_before_mapping_phases() {
+        let source = doc(&[
+            ("Use", "5", ""),
+            ("Affect", "10", ""),
+            ("Use", "1200", ""),
+            ("StateAffect", "11", ""),
+            ("Affect", "700", ""),
+            ("StateAffect", "800", ""),
+            ("Balloon", "20", ""),
+            ("Balloon", "250", ""),
+            ("Aim", "90", ""),
+        ]);
+        let profile = Profile::new("rocket", 1, &source);
+        assert_eq!(number(profile.state("Affect").unwrap(), "life"), Some(700));
+        assert!(profile.state("Aim").is_none());
+        let d = parse("guideRocket", &[profile], false).unwrap();
+        assert_eq!((d.use_ms, d.affect_ms, d.small_ms), (1200, 800, Some(250)));
+    }
+
+    #[test]
+    fn fly_flight_and_payload_fuse_are_separate() {
+        let fly = doc(&[
+            ("Use", "1200", ""),
+            ("CountDown", "7", ""),
+            ("Affect", "2", ""),
+        ]);
+        let payload = doc(&[
+            ("Use", "3000", ""),
+            ("Set", "200", "8"),
+            ("Affect", "1000", ""),
+            ("CountDown", "5", ""),
+            ("Warning", "100", ""),
+        ]);
+        let primary = Profile::new("waterbombFly", 0, &fly);
+        let missing = parse("waterbombFly", std::slice::from_ref(&primary), false);
+        assert!(missing.is_err());
+        let d = parse(
+            "waterbombFly",
+            &[primary, Profile::new("timeFlyBomb", 0, &payload)],
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            (d.use_ms, d.life("countdown"), d.affect_ms),
+            (1200, 3000, 1000)
+        );
+        assert_eq!((d.life("set"), d.radius), (200, 8.));
+        assert!(!d.duration.contains_key("warn"));
+    }
+
+    #[test]
+    fn block_rocket_borrows_only_the_obstacle_hit() {
+        let rocket = doc(&[("Use", "1300", ""), ("AffectSmall", "250", "")]);
+        let block = doc(&[
+            ("Use", "5", ""),
+            ("Set", "200", "4"),
+            ("Affect", "750", ""),
+            ("Balloon", "30", ""),
+        ]);
+        let d = parse(
+            "blockRocket",
+            &[
+                Profile::new("rocket", 0, &rocket),
+                Profile::new("block", 0, &block),
+            ],
+            false,
+        )
+        .unwrap();
+        assert_eq!((d.use_ms, d.affect_ms, d.small_ms), (1300, 750, Some(250)));
+        assert!(!d.duration.contains_key("set"));
+    }
+
+    #[test]
+    fn end_aliases_all_remove_the_visual() {
+        for state in ["Remove", "StateDisappear", "End"] {
+            assert_eq!(phase("cloud", state), Some("disappear"));
+        }
+    }
+
+    #[test]
+    fn talisman_accepts_both_escape_names() {
+        for state in ["Escape", "StateEscapeAffect"] {
+            let t = doc(&[
+                ("Use", "1200", ""),
+                ("Affect", "600", ""),
+                (state, "80", ""),
+                ("PostAffect", "500", ""),
+            ]);
+            let d = parse("talisman", &[Profile::new("talisman", 0, &t)], false).unwrap();
+            assert_eq!(d.life("escape"), 80);
+        }
+    }
+
+    #[test]
+    fn area_ufo_requires_both_radii_without_any_media() {
+        let source = |size| {
+            doc(&[
+                ("Use", "1500", ""),
+                ("Affect", "3000", "10"),
+                ("BobusAffect", "3000", size),
+                ("AreaAffect", "1000", ""),
+                ("Postaffect", "500", ""),
+                ("Shield", "100", ""),
+            ])
+        };
+        let load = |size| {
+            parse(
+                "areaUfo",
+                &[Profile::new("areaUfo", 0, &source(size))],
+                false,
+            )
+        };
+        let d = load("15").unwrap();
+        assert_eq!((d.radius, d.blast), (10., 15.));
+        assert!(load("0").err().unwrap().contains("radius"));
+    }
+}
