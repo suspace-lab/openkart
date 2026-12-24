@@ -1,6 +1,7 @@
 //! Flight, ground contacts, and projectile expiry.
 use super::*;
 use crate::race_items::area_ufo::area_ufo_outside;
+use crate::race_items::coins::balloon_amount;
 
 impl Owner {
     pub(in crate::story_item_authority) fn update_shot_step<C: ItemContext>(
@@ -318,7 +319,16 @@ impl Owner {
                 if let Some((kind, rule)) = chance {
                     let success = (choose!(d.pick(100)) as f64) < rule.probability;
                     let gear = match kind {
-                        GearKind::Balloon => choose!(balloon(rule.effect, success, d)),
+                        GearKind::Balloon => {
+                            let amount = choose!(
+                                balloon_amount(rule.effect, success, |limit| d.pick(limit))
+                            );
+                            GearEffect::Balloon {
+                                success,
+                                popped: amount.map(|_| true),
+                                lucci: amount.map(Into::into),
+                            }
+                        }
                         GearKind::HeadBand => GearEffect::HeadBand { success },
                     };
                     if gear.starts_balloon_cooldown() {
@@ -353,16 +363,18 @@ impl Owner {
                             })?;
                         }
                     }
-                    if [3, 26].contains(&item)
-                        && !impact
+                    let amount = choose!(self.config.rules.coins.ufo(
+                        item,
+                        impact
                             .gear
                             .get(id)
-                            .is_some_and(GearEffect::successful_head_band)
-                    {
-                        let amount = choose!(coins(&self.config.rules, &player.equipment, 3, d));
-                        if amount > 0. {
-                            impact.bonuses.insert(id.clone(), amount);
-                        }
+                            .is_some_and(GearEffect::successful_head_band),
+                        player.equipment.character,
+                        player.equipment.bonus_card,
+                        |limit| d.pick(limit)
+                    ));
+                    if amount > 0. {
+                        impact.bonuses.insert(id.clone(), amount);
                     }
                     impact.coin_cursor += 1;
                     return Ok(Step::Continue);

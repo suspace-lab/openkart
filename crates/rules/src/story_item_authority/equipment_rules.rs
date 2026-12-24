@@ -1,4 +1,5 @@
 use crate::race_items::acquisition::TransformRule;
+use crate::race_items::coins::KartCoins;
 use crate::race_items::enchant::Tunes;
 use crate::wire::by_id;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -143,9 +144,7 @@ pub(super) struct KartCapabilities {
     pub(super) mine: Option<f64>,
     pub(super) force_zone: Option<f64>,
     pub(super) devil: Option<f64>,
-    pub(super) eat_mine: Option<f64>,
-    pub(super) eat_force_zone: Option<f64>,
-    pub(super) lucci_cube: Option<f64>,
+    pub(super) coins: KartCoins,
 }
 
 impl KartCapabilities {
@@ -158,9 +157,7 @@ impl KartCapabilities {
             mine: wire["mine"].as_f64(),
             force_zone: wire["forceZone"].as_f64(),
             devil: wire["devil"].as_f64(),
-            eat_mine: wire["eatMine"].as_f64(),
-            eat_force_zone: wire["eatForceZone"].as_f64(),
-            lucci_cube: wire["lucciItemCube"].as_f64(),
+            coins: KartCoins::read(wire),
         }
     }
 }
@@ -209,94 +206,7 @@ impl Capabilities {
     }
 }
 
-#[derive(Clone, Copy)]
-pub(super) enum CoinKind {
-    Mine,
-    Ufo,
-    ForceZone,
-}
-
-impl CoinKind {
-    pub(super) fn from_item(item: i32) -> Self {
-        match item {
-            17 => Self::Mine,
-            3 => Self::Ufo,
-            _ => Self::ForceZone,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Default)]
-pub(super) struct CoinChance {
-    pub(super) ordinary: f64,
-    pub(super) bonus_card: f64,
-}
-
-#[derive(Clone, Default)]
-struct CharacterCoins {
-    mine: CoinChance,
-    ufo: CoinChance,
-    force_zone: CoinChance,
-}
-
-impl CharacterCoins {
-    fn read(wire: &Value) -> Self {
-        let chance = |ordinary: &str, bonus: &str| CoinChance {
-            ordinary: wire[ordinary].as_f64().unwrap_or(0.),
-            bonus_card: wire[bonus].as_f64().unwrap_or(0.),
-        };
-        Self {
-            mine: chance("lucciMine", "lucciMineBonusCard"),
-            ufo: chance("lucciUfo", "lucciUfoBonusCard"),
-            force_zone: chance("lucciForceZone", "lucciForceZoneBonusCard"),
-        }
-    }
-}
-
-#[derive(Clone, Default)]
-pub(super) struct Coins {
-    character: ById<CharacterCoins>,
-    mine_amount: f64,
-    ufo_amount: f64,
-    force_zone_amount: f64,
-    pub(super) cube_amount: f64,
-}
-
-impl RuleTable for Coins {
-    fn read(wire: &Value) -> Self {
-        let amount = |key: &str| wire["amounts"][key].as_f64().unwrap_or(0.);
-        Self {
-            character: by_id(&wire["character"], CharacterCoins::read),
-            mine_amount: amount("mine"),
-            ufo_amount: amount("ufo"),
-            force_zone_amount: amount("forceZone"),
-            cube_amount: amount("cube"),
-        }
-    }
-}
-
-impl Coins {
-    pub(super) fn chance(&self, character: i32, kind: CoinKind) -> CoinChance {
-        let Some(chances) = self.character.get(&character) else {
-            return CoinChance::default();
-        };
-        match kind {
-            CoinKind::Mine => chances.mine,
-            CoinKind::Ufo => chances.ufo,
-            CoinKind::ForceZone => chances.force_zone,
-        }
-    }
-
-    pub(super) fn amount(&self, kind: CoinKind) -> f64 {
-        match kind {
-            CoinKind::Mine => self.mine_amount,
-            CoinKind::Ufo => self.ufo_amount,
-            CoinKind::ForceZone => self.force_zone_amount,
-        }
-    }
-}
-
-deserialize_rule_table!(FiringGains, Gains, Capabilities, Coins);
+deserialize_rule_table!(FiringGains, Gains, Capabilities);
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]

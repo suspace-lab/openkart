@@ -963,12 +963,13 @@ impl Owner {
                 Ok(Step::Continue)
             }
             CollectPhase::Award(item) => {
-                let amount = choose!(cube_coins(
-                    &self.config.rules,
-                    input.kart,
-                    &local.equipment,
+                let rules = &self.config.rules;
+                let amount = choose!(rules.coins.cube(
+                    rules.capabilities.kart(input.kart).coins,
+                    &rules.enchant,
+                    local.equipment.enchant,
                     context,
-                    d
+                    |limit| d.pick(limit)
                 ));
                 let position = self.config.cubes[input.cube];
                 task.phase = CollectPhase::Done;

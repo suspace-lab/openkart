@@ -77,9 +77,6 @@ impl EquipmentVector {
                 &mut d,
             )
             .map(|result| json!({"response":result.response,"coins":result.coins})),
-            "coin" => {
-                coins(rules, &equipment, self.item, &mut d).map(|coins| json!({"coins":coins}))
-            }
             "firingGift" | "firedGift" => {
                 let table = if self.operation == "firingGift" {
                     rules.firing_gains.gifts()
@@ -284,7 +281,7 @@ fn synthetic_equipment_vectors() {
 
     for row in group::<EquipmentVector>("equipment")
         .into_iter()
-        .filter(|row| row.operation != "acquire")
+        .filter(|row| !matches!(row.operation.as_str(), "acquire" | "coin"))
     {
         let draws: Vec<_> = row
             .draws

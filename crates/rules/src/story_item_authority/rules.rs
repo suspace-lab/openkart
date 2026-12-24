@@ -2,7 +2,7 @@
 //! time; retrying a decision replays only its recorded draws, never callbacks.
 use super::classification::classes;
 pub(super) use super::classification::{mode, ProtectionMode};
-use super::equipment_rules::{CoinKind, Gains};
+use super::equipment_rules::Gains;
 use super::*;
 use crate::race_items::enchant::{DefenseOutcome, EnchantContext, GainHook};
 use std::collections::BTreeMap;
@@ -419,22 +419,6 @@ pub(super) fn defense(
             })
         }))
 }
-pub(super) fn coins(rules: &StoryRules, e: &Equipment, item: i32, d: &mut Entropy) -> Choice<f64> {
-    let kind = CoinKind::from_item(item);
-    let chances = rules.coins.chance(e.character, kind);
-    let ordinary = chances.ordinary;
-    let card = if e.bonus_card { chances.bonus_card } else { 0. };
-    if ordinary <= 0. && card <= 0. {
-        return Ok(0.);
-    }
-    let roll = d.pick(100)? as f64;
-    Ok(if roll < ordinary || roll < card {
-        rules.coins.amount(kind)
-    } else {
-        0.
-    })
-}
-
 pub(super) fn mitigation(
     item: i32,
     rules: &StoryRules,
@@ -444,19 +428,19 @@ pub(super) fn mitigation(
     context: EnchantContext,
     d: &mut Entropy,
 ) -> Choice<Mitigation> {
-    let chance = match item {
-        17 => rules.capabilities.kart(e.kart).eat_mine,
-        25 if !map => rules.capabilities.kart(e.kart).eat_force_zone,
-        _ => None,
-    };
-    if d.succeeds(chance)? {
-        let amount = coins(rules, e, item, d)?;
-        if amount > 0. {
-            return Ok(Mitigation {
-                response: Some(EquipmentResponse::kart(ResponsePhase::Eat)),
-                coins: amount,
-            });
-        }
+    let amount = rules.coins.trap(
+        item,
+        map,
+        rules.capabilities.kart(e.kart).coins,
+        e.character,
+        e.bonus_card,
+        |limit| d.pick(limit),
+    )?;
+    if amount > 0. {
+        return Ok(Mitigation {
+            response: Some(EquipmentResponse::kart(ResponsePhase::Eat)),
+            coins: amount,
+        });
     }
     Ok(Mitigation {
         response: defense(item, rules, e, ice, context, d)?,
@@ -497,51 +481,6 @@ pub(super) fn fired_gift(
     )
 }
 
-pub(super) fn cube_coins(
-    rules: &StoryRules,
-    kart: i32,
-    e: &Equipment,
-    context: EnchantContext,
-    d: &mut Entropy,
-) -> Choice<f64> {
-    let caps = rules.capabilities.kart(kart);
-    let mut amount = if d.succeeds(caps.lucci_cube)? {
-        rules.coins.cube_amount
-    } else {
-        0.
-    };
-    amount += rules
-        .enchant
-        .coins(e.enchant, context, |limit| d.pick(limit))?;
-    Ok(amount)
-}
-pub(super) fn balloon(
-    effect: i32,
-    success: bool,
-    d: &mut Entropy,
-) -> Choice<effect_wire::GearEffect> {
-    use effect_wire::GearEffect;
-    if !success && effect != 1 {
-        return Ok(GearEffect::Balloon {
-            success,
-            popped: None,
-            lucci: None,
-        });
-    }
-    let amount = match effect {
-        0 => 5,
-        1 => d.pick(6)? as i32,
-        2 => d.pick(5)? as i32 + 1,
-        3 => 10,
-        4 => 88,
-        _ => 0,
-    };
-    Ok(GearEffect::Balloon {
-        success,
-        popped: Some(true),
-        lucci: Some(amount.into()),
-    })
-}
 fn basis_valid(a: &[f64]) -> bool {
     if !a.iter().all(|value| value.is_finite()) {
         return false;

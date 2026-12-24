@@ -2882,6 +2882,11 @@ fn ufo_headband_shortens_drag_then_plays_once() -> Result<(), String> {
             assert_eq!(special.events[0].outcome, Outcome::Blocked);
             assert_eq!(special.cars[1].shield_until, 500);
             assert_eq!(special.awards, 0);
+            // Start the dispel branch with a ready EMP. Replacing the reward
+            // after impact would inherit its 500 ms slot deadline.
+            let mut dispelled = state.clone();
+            dispelled.cars[1].slot = Some(Item::Emp);
+            dispelled.tick(rules, &cars, 1520, 95, 0, fixed_destination)?;
             state.tick(rules, &cars, 1520, 95, 0, fixed_destination)?;
             let phase = if bonus == 100 { "bonus" } else { "hit" };
             let c = &state.casts[0];
@@ -2889,13 +2894,15 @@ fn ufo_headband_shortens_drag_then_plays_once() -> Result<(), String> {
             assert_eq!(c.end - c.impact, if band == 100 { 1701 } else { 3000 });
             assert_eq!(state.cars[1].shield_until, 500);
             assert_eq!(state.cars[1].slot, Some(Item::Shield));
-            // Dispel the UFO during drag. No scheduled headgear effect
-            // should reappear after the EMP clears it.
-            let mut dispelled = state.clone();
-            dispelled.cars[1].slot = Some(Item::Emp);
+            // Dispel the active drag before the scheduled headband effect.
+            assert_eq!(dispelled.casts[0].phase, phase);
             cars[1].pressed = true;
             dispelled.tick(rules, &cars, 1536, 96, 0, fixed_destination)?;
             cars[1].pressed = false;
+            assert!(dispelled
+                .events
+                .iter()
+                .any(|e| e.item == Item::Emp && e.outcome == Outcome::Cast));
             for t in [128, 202] {
                 dispelled.tick(rules, &cars, t * 16, t.into(), 0, fixed_destination)?;
                 assert!(

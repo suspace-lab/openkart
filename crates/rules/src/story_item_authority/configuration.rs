@@ -9,7 +9,7 @@ pub(super) struct StoryRules {
     pub(super) skills: BTreeMap<u8, ItemDefinition>,
     pub(super) weights: BTreeMap<String, CubeProfile>,
     pub(super) capabilities: equipment_rules::Capabilities,
-    pub(super) coins: equipment_rules::Coins,
+    pub(super) coins: crate::race_items::coins::Coins,
     #[serde(flatten)]
     pub(super) acquisition: crate::race_items::acquisition::Acquisition,
     pub(super) firing_gains: equipment_rules::FiringGains,

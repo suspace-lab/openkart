@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 pub(crate) mod acquisition;
 pub(crate) mod area_ufo;
 mod cloud;
+pub(crate) mod coins;
 pub use cloud::{Cloud, Goggles};
 mod devil;
 mod draw;
