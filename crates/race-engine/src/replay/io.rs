@@ -24,7 +24,7 @@ pub(super) trait Access {
         tick: u32,
         suspended: bool,
     ) -> Result<local::MotionSource, String>;
-    fn fleet_item_poses(&self, id: u32) -> Vec<(String, [f64; 3], [[f64; 3]; 3])>;
+    fn fleet_item_poses(&self, id: u32) -> Vec<ItemPoseRow>;
     fn ai_pose(&self, session: u32, actor: u32) -> Option<([f64; 3], [[f64; 3]; 3])>;
 }
 struct Dependencies<'a, 'w, 's, 'dw, 'ds, 'mw, 'ms, K: Kernel> {
@@ -106,7 +106,7 @@ impl<K: Kernel> Access for Dependencies<'_, '_, '_, '_, '_, '_, '_, K> {
             })
             .map_err(diagnostic_text)
     }
-    fn fleet_item_poses(&self, id: u32) -> Vec<(String, [f64; 3], [[f64; 3]; 3])> {
+    fn fleet_item_poses(&self, id: u32) -> Vec<ItemPoseRow> {
         let Some(Owner::Events(handle)) = self.entries.get(&id) else {
             return vec![];
         };

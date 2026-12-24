@@ -1,7 +1,9 @@
 //! Story, license and time-attack orchestration with borrowed gameplay owners.
 mod phases;
 use super::*;
-use openkart_rules::lesson::{LicenseObjective, LicenseObjectiveObservation};
+use openkart_rules::lesson::{
+    LicenseFlags, LicenseObjective, LicenseObjectiveObservation, TargetFlags,
+};
 
 // Optimization note (lifecycle-callback-continuations): callbacks retain exact original
 // synchronous seams, including nested bounded reentry and field setters. Rust
@@ -97,7 +99,7 @@ struct LinkedModes {
     knockout: Option<KnockoutSnapshot>,
     pursuit: Option<ChallengerSnapshot>,
     ai: Option<crate::scenario_ai::ScenarioInfo>,
-    items: Option<crate::story_item_authority::LicenseFlags>,
+    items: Option<LicenseFlags>,
     coins: Option<crate::license_coins::CoinObservation>,
 }
 
@@ -997,7 +999,7 @@ mod license_contact_tests {
             .unwrap();
             story.life.state[0] = 2.;
             story.life.state[2] = 1000.;
-            story.linked_modes.items = Some(crate::story_item_authority::LicenseFlags {
+            story.linked_modes.items = Some(LicenseFlags {
                 targets: vec![],
                 item_uses: vec![5],
                 shield_blocked: None,

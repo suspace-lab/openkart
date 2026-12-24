@@ -3,7 +3,8 @@
 use crate::wire::{number_or_zero, text_or_empty};
 type Result<T> = core::Result<T>;
 use crate::item_presentation::{
-    self, ItemPresentation, ParticipantPoseCache, ParticipantPoseEntry, ReticleProjection,
+    self, ItemPoseRow, ItemPresentation, ParticipantPoseCache, ParticipantPoseEntry,
+    ReticleProjection,
 };
 use crate::magnet::{Magnet, MagnetBody, MagnetPeer, MagnetState};
 use crate::race_items::recovery::RecoveryProfile;
@@ -137,8 +138,6 @@ pub struct ItemParticipants {
     pub poses: Vec<ParticipantPose>,
     pub peers: Vec<MagnetPeer>,
 }
-
-pub type ItemPoseRow = (String, [f64; 3], [[f64; 3]; 3]);
 
 impl ItemParticipants {
     pub fn from_native(rows: Vec<ItemPoseRow>) -> Self {
@@ -1728,7 +1727,7 @@ mod tests {
                     "transitions":[{"action":2,"down":true}]}),
                     &mut driver,
                 )?;
-                driver.input(&[1.,0.,0.,0.,0.])?;
+                driver.input(&[1., 0., 0., 0., 0.])?;
                 put_kernel(&mut driver, 0, 222, &[1.])?;
                 call(json!({"action":"render","time":9999}), &mut driver)?;
                 assert_eq!(get_kernel(&mut driver, 1, 35, 1)?, [0.]);

@@ -24,8 +24,9 @@ mod enchant_rules;
 mod equipment_rules;
 mod item_definitions;
 use super::special_slot::{Skill, SkillEvent, SkillSource};
+use crate::lesson::LicenseFlags;
 use collision_body::CollisionBody;
-pub use context::{ItemContext, TargetFlags, TargetObservation};
+pub use context::ItemContext;
 mod context;
 use effect_wire::{
     CastEffects, EventEffects, GearEffect, LegacyEventEffects, OpaqueReply, ShotEffects,
@@ -806,22 +807,6 @@ pub struct Owner {
     attempt_slot_changer_allowance: Option<u32>,
     slot_changer_count: Option<u32>,
     reorder_receipts: BTreeMap<String, ReorderReceipt>,
-}
-#[derive(Clone, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LicenseFlags {
-    pub targets: Vec<Option<TargetFlags>>,
-    pub item_uses: Vec<i32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub shield_blocked: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub devil_encountered: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub water_sequence_entered: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub item_changed: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub slots_reordered: Option<bool>,
 }
 
 #[derive(Serialize)]

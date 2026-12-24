@@ -8,6 +8,7 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 pub(crate) mod context;
 use openkart_rules::{
+    item_presentation::ItemPoseRow,
     magnet,
     wire::{boolean_or_nonzero, number_or_zero},
 };
@@ -594,13 +595,12 @@ pub(crate) fn scenario_pose(
         _ => None,
     }
 }
-pub(crate) use openkart_rules::item_authority::ItemPoseRow as ItemPose;
 
 pub(crate) fn local_item_poses(
     world: &World,
     targets: Option<u32>,
     scenario: Option<u32>,
-) -> Vec<ItemPose> {
+) -> Vec<ItemPoseRow> {
     let Some(owners) = world.get_resource::<ModeOwners>() else {
         return vec![];
     };

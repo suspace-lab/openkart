@@ -3,19 +3,18 @@
 //! original ECS Resource for the entire simulation and error path.
 use super::*;
 use crate::license_coins::CoinObservation;
-use crate::license_targets::{TargetFlags, TargetObservation};
 use crate::lifecycle_rules::CheckpointSurface;
 use crate::race_ai::AiAccess;
 use crate::scenario_ai::{ScenarioInfo, ScenarioItems, ScenarioObservation};
-use crate::story_item_authority::{
-    ItemContext, LicenseFlags, LicenseSurfaceInput, NativeItemEvent,
-};
+use crate::story_item_authority::{ItemContext, LicenseSurfaceInput, NativeItemEvent};
 use bevy::ecs::system::SystemParam;
 use core::Kernel as _;
+use openkart_rules::lesson::{LicenseFlags, TargetFlags, TargetObservation};
+use openkart_rules::lifecycle_rules::ModeBuffer;
 use openkart_rules::race_items::geometry;
 use openkart_simulation::app_runtime as core;
 
-pub(crate) trait ModeContext: ItemContext {
+pub(crate) trait ModeContext: ModeBuffer {
     fn advance_lesson(
         &mut self,
         id: u32,
@@ -82,7 +81,7 @@ fn strike_license_target(mode: Option<&mut Mode>, index: usize) -> Result<(), Ru
     }
 }
 
-fn license_item_flags<C: ModeContext>(
+fn license_item_flags<C: ItemContext>(
     mode: Option<&Mode>,
     context: &C,
 ) -> Result<LicenseFlags, RuntimeError> {
@@ -146,6 +145,20 @@ impl ModeContext for LegacyModeContext<'_> {
     }
 }
 
+impl ModeBuffer for LegacyModeContext<'_> {
+    fn buffer(
+        &mut self,
+        d: u32,
+        k: u32,
+        id: u32,
+        o: usize,
+        n: usize,
+        v: Option<&[f64]>,
+    ) -> core::Result<Vec<f64>> {
+        core::buffer_in_world(self.0, d, k, id, o, n, v)
+    }
+}
+
 impl ItemContext for LegacyModeContext<'_> {
     fn rule_phase(&self, id: u32) -> Result<u32, String> {
         (|| super::lifecycle_rule(self.0, id).map(crate::lifecycle_rules::Owner::rule_phase))()
@@ -204,17 +217,6 @@ impl ItemContext for LegacyModeContext<'_> {
             result
         })()
         .map_err(item_context_error)
-    }
-    fn buffer(
-        &mut self,
-        d: u32,
-        k: u32,
-        id: u32,
-        o: usize,
-        n: usize,
-        v: Option<&[f64]>,
-    ) -> core::Result<Vec<f64>> {
-        core::buffer_in_world(self.0, d, k, id, o, n, v)
     }
     fn item_driver_state(&mut self, session: u32, race: u32) -> Result<(bool, [f64; 3]), String> {
         (|| {
@@ -843,6 +845,20 @@ impl<K: core::Kernel> ModeContext for ModeKernel<'_, '_, '_, '_, K> {
     }
 }
 
+impl<K: core::Kernel> ModeBuffer for ModeKernel<'_, '_, '_, '_, K> {
+    fn buffer(
+        &mut self,
+        d: u32,
+        k: u32,
+        id: u32,
+        o: usize,
+        n: usize,
+        v: Option<&[f64]>,
+    ) -> core::Result<Vec<f64>> {
+        self.kernel.buffer(d, k, id, o, n, v)
+    }
+}
+
 impl<K: core::Kernel> ItemContext for ModeKernel<'_, '_, '_, '_, K> {
     fn rule_phase(&self, id: u32) -> Result<u32, String> {
         (|| self.frame.rule_phase(id))().map_err(item_context_error)
@@ -894,17 +910,6 @@ impl<K: core::Kernel> ItemContext for ModeKernel<'_, '_, '_, '_, K> {
             })
         })()
         .map_err(item_context_error)
-    }
-    fn buffer(
-        &mut self,
-        d: u32,
-        k: u32,
-        id: u32,
-        o: usize,
-        n: usize,
-        v: Option<&[f64]>,
-    ) -> core::Result<Vec<f64>> {
-        self.kernel.buffer(d, k, id, o, n, v)
     }
     fn item_driver_state(&mut self, _session: u32, _race: u32) -> Result<(bool, [f64; 3]), String> {
         (|| Err(err("Native item phase requires the borrowed Driver facts")))()

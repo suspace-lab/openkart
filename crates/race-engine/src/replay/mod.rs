@@ -5,6 +5,7 @@ use bevy::ecs::{
     world::WorldId,
 };
 use bevy::prelude::*;
+use openkart_rules::item_presentation::ItemPoseRow;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 mod cadence;
@@ -1089,7 +1090,7 @@ pub(crate) fn fleet_magnet_rows(
     fleet::with_params(world, |params| params.magnet_rows(id, time))
 }
 /// Course position and basis from the resident motion owners without ticking.
-pub fn fleet_item_poses(world: &World, id: u32) -> Vec<(String, [f64; 3], [[f64; 3]; 3])> {
+pub fn fleet_item_poses(world: &World, id: u32) -> Vec<ItemPoseRow> {
     let Some(owners) = world.get_resource::<Owners>() else {
         return Vec::new();
     };

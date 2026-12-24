@@ -19,6 +19,20 @@ impl TestContext {
     }
 }
 
+impl ModeBuffer for TestContext {
+    fn buffer(
+        &mut self,
+        d: u32,
+        k: u32,
+        id: u32,
+        o: usize,
+        n: usize,
+        v: Option<&[f64]>,
+    ) -> core::Result<Vec<f64>> {
+        core::in_world(&mut self.world, || core::buffer(d, k, id, o, n, v))
+    }
+}
+
 impl ItemContext for TestContext {
     fn rule_phase(&self, _id: u32) -> Result<u32, String> {
         Err("Unbound test race rule".into())
@@ -53,17 +67,6 @@ impl ItemContext for TestContext {
             .as_mut()
             .ok_or("Missing scenario test fleet")?;
         core::in_world(&mut self.world, || fleet.with_items(run)).map_err(str::to_owned)
-    }
-    fn buffer(
-        &mut self,
-        d: u32,
-        k: u32,
-        id: u32,
-        o: usize,
-        n: usize,
-        v: Option<&[f64]>,
-    ) -> core::Result<Vec<f64>> {
-        core::in_world(&mut self.world, || core::buffer(d, k, id, o, n, v))
     }
     fn item_driver_state(&mut self, _session: u32, _race: u32) -> Result<(bool, [f64; 3]), String> {
         Err("Unbound test driver".into())

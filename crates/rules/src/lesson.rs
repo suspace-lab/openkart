@@ -1,7 +1,44 @@
-use crate::story_item_authority::TargetFlags;
 use crate::wire::{boolean_or_nonzero, err, number_or_zero, text_or_empty, tick};
 use serde::Serialize;
 use serde_json::Value;
+
+/// A target's result as read by the lesson objective.
+#[derive(Clone, Copy, Default, PartialEq, Serialize)]
+pub struct TargetFlags {
+    pub damage: bool,
+    pub hit: bool,
+    pub struck: bool,
+}
+
+/// Target pose and progress sampled by the license runtime.
+#[derive(Serialize)]
+pub struct TargetObservation {
+    pub position: [f64; 3],
+    pub right: [f64; 3],
+    pub up: [f64; 3],
+    pub progress: f64,
+    pub finished: bool,
+    pub damage: bool,
+}
+
+/// Keep missing targets in their original positions. An omitted objective
+/// differs from an active objective whose flag is still false.
+#[derive(Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LicenseFlags {
+    pub targets: Vec<Option<TargetFlags>>,
+    pub item_uses: Vec<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shield_blocked: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub devil_encountered: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub water_sequence_entered: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub item_changed: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub slots_reordered: Option<bool>,
+}
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -288,6 +325,36 @@ impl Lesson {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn license_results_keep_target_indices_and_distinguish_false_from_absent() {
+        let flags = LicenseFlags {
+            targets: vec![
+                None,
+                Some(TargetFlags {
+                    damage: true,
+                    hit: false,
+                    struck: true,
+                }),
+            ],
+            item_uses: vec![5, 7],
+            shield_blocked: Some(false),
+            devil_encountered: None,
+            water_sequence_entered: Some(true),
+            item_changed: None,
+            slots_reordered: Some(false),
+        };
+        assert_eq!(
+            serde_json::to_value(flags).unwrap(),
+            serde_json::json!({
+                "targets": [null, {"damage": true, "hit": false, "struck": true}],
+                "itemUses": [5, 7],
+                "shieldBlocked": false,
+                "waterSequenceEntered": true,
+                "slotsReordered": false
+            })
+        );
+    }
 
     #[test]
     fn p3563_releases_each_direction_after_one_prompt_and_requires_sustained_input() {

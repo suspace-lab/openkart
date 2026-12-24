@@ -141,10 +141,48 @@ P872 普通库存的原版指令分析显示，已核对的获赠和拾取共用
 
 ## 同名接口与待核对差异
 
-调查基线为 `7bc27fc`。上述房间与剧情 AI 入口均未创建以下两个完整对象。仅引用其中的函数或类型，不能证明比赛运行了对应的服务。
+A8.1 以 `78fa595` 为调查基线。仓库内的直连房间与剧情 AI 入口均未创建以下两个完整对象。桌面命令接口仍可创建它们，仓库外的调用情况未知。旧服务的测试只能证明相应服务的行为。需要迁移的依据见[逆向成果保留清单](#逆向成果保留清单)。
 
 - [ItemAuthority](../crates/rules/src/item_authority/mod.rs) 通过 [multiplayer](../crates/race-engine/src/race/multiplayer/mod.rs) 或 [rule_driver](../crates/race-engine/src/race/lifecycle/orchestrator/rule_driver/native.rs) 的 `item-authority-configure` 创建，处理服务消息、本地输入和效果计时。它从 `race_items` 读取几何与恢复规则，自行[组装道具请求](../crates/rules/src/item_authority/geometry.rs)和[处理输入](../crates/rules/src/item_authority/inputs.rs)。
 - [story_item_authority::Owner](../crates/rules/src/story_item_authority/mod.rs) 由 [story-item-authority 模式](../crates/race-engine/src/race/modes/mod.rs) 创建。桌面构建公开 [race_mode_create](../crates/race-engine/src/cold_runtime.rs)。[服务飞行逻辑](../crates/rules/src/story_item_authority/modern/flight.rs) 也调用 `race_items::area_ufo::area_ufo_outside`，自行管理接触事件和刷新节奏。
+
+### 共享数据与旧服务的边界
+
+- [lesson](../crates/rules/src/lesson.rs) 管理靶标结果 `TargetFlags`、位置与进度 `TargetObservation`、驾照考核结果 `LicenseFlags`。[靶标](../crates/race-engine/src/race/license_targets.rs)与[课程判定](../crates/race-engine/src/race/lifecycle_rules/story.rs)直接使用这些类型。旧服务仍负责生成自己那份考核结果。靶标缺失保留原序号，未启用的考核省略字段，已启用但没达成的考核写入 `false`。
+- [item_presentation::ItemPoseRow](../crates/rules/src/item_presentation/mod.rs) 统一表示参与者 ID、世界坐标和基向量。[回放](../crates/race-engine/src/replay/mod.rs)、[剧情车辆](../crates/race-engine/src/race/modes/mod.rs)和驾照靶标提供原始姿态。旧服务的坐标转换、无效锚点处理和磁铁瞄准回退仍在 `ItemParticipants::from_native` 内。
+- [ModeBuffer](../crates/rules/src/lifecycle_rules/mod.rs) 提供模拟数据读写。[ModeContext 和 ItemContext](../crates/race-engine/src/race/modes/context.rs) 分别使用它。尾流和靶标无需实现旧道具服务的地图查询、道具事件和 NPC 控制。旧服务专用的 `ItemCommandFrame`、`LicenseSurfaceInput` 和 `NativeItemEvent` 随对应命令入口保留。
+
+## 逆向成果保留清单
+
+以下按行为记录迁移时需要保留的证据。原版依据以各节注明的资源、指令分析为准。旧实现、注释和合成用例可以帮助发现差异，不能单独证明原版行为。标为“待核对”的项目不改变当前比赛规则。
+
+| 行为 | 需要保留的依据与边界 | 正式比赛覆盖和后续处理 |
+| --- | --- | --- |
+| 路线、投放、受击恢复 | [旧请求几何](../crates/rules/src/item_authority/geometry.rs)和[输入测试](../crates/rules/src/item_authority/inputs.rs)记录地雷落点部分落空、按下边沿、挣脱次数与延迟、落地输入窗口 | **部分共用**。[几何和恢复回归](#路线落点与恢复回归)已覆盖公共算法。另核对不同受击事件的计数清除、地图道具身份和附着炸弹的挣脱门槛 |
+| 瞄准、库存和换位 | [旧客户端](../crates/rules/src/item_authority/mod.rs)的姿态回退与锁定，[旧服务](../crates/rules/src/story_item_authority/modern.rs)的满槽吃箱、获赠期限、换位保留期限 | **已有正式测试**。[库存时序](#库存时序)与[库存测试](../crates/rules/src/race_items/tests/inventory.rs)覆盖可用时间、瞄准取消、满槽和磁铁获赠。保留事件先后与随机数消耗的反例，单独核对换位卡扣费 |
+| 导弹、装备和附魔 | [装备表规则](../crates/rules/src/story_item_authority/equipment_rules.rs)、[附魔](../crates/rules/src/story_item_authority/enchant_rules.rs)记录双发、抵抗、挣脱、奖励和金币判定 | **部分共用**。[导弹判定](#导弹施放与命中)已抽出共用条件。正式比赛未提供同一套附魔输入，保留附魔向量和适用模式，不能按车辆编号推定附魔 |
+| 区域飞碟、EMP 和持续接触 | [旧飞行处理](../crates/rules/src/story_item_authority/modern/flight.rs)记录飞碟刷新、爆炸持续期间迟入、逐车去重与过期 | **部分共用**。[区域飞碟回归](#区域飞碟回归)覆盖范围和刷新。迁移时分别比较接触时刻、目标、持续时间与解除顺序 |
+| 盾、警笛、陷阱和地图道具 | [保护登记](../crates/rules/src/story_item_authority/protection.rs)、[事件用例](../crates/rules/src/story_item_authority/tests/authority_vectors.rs)记录实例消耗、地图来源、首次有效命中与奖励顺序 | **待逐项对照**。[正式防御](../crates/rules/src/race_items/tests/defense.rs)和[陷阱](../crates/rules/src/race_items/tests/traps.rs)已有相应用例。地图事件与玩家施放需分开核对 |
+| 剧情 NPC 和关卡脚本 | [决策](../crates/rules/src/story_item_authority/decision.rs)和[脚本](../crates/rules/src/story_item_authority/modern/scenario.rs)记录先选敌车再抽道具、整数抽取、道具箱原始序号以及脚本发射者 | **待核对**。对照 [StoryAi](../crates/rules/src/race_items/story_ai.rs) 与具体关卡，保留 NPC 直接施放跳过玩家库存的差异 |
+| 驾照目标和重试 | [驾照事件](../crates/rules/src/story_item_authority/license.rs)和[关卡测试](../crates/rules/src/story_item_authority/tests.rs)记录盾防御回执、恶魔触发次序、五个起跑路线落点、水苍蝇后续触发及重试重置 | **保留课程语义**。用 `linked_story_item_flags_preserve_missing_targets_and_used_item_codes` 核对旧服务到课程的传递。独立验证考核结果的缺项与布尔值 |
+| 特殊槽、换位卡与回调 | [特殊槽](../crates/rules/src/special_slot.rs)、[服务测试](../crates/rules/src/story_item_authority/tests.rs)记录尝试次数和持久库存的区别、调用重入与重试只能扣费一次 | **区分玩法与协议**。保留消耗、重试与抽取顺序。暂停回调、旧消息格式和回执序列化留在旧入口，剧情 `AttackSlot` 另行验证 |
+
+### 测试材料与核对方法
+
+A8.1 核对了[合成向量](../crates/rules/tests/fixtures/classic-item-authority-vectors.json)的 16 组、178 条记录。下表列出目前读取每组记录的测试。删除旧服务前，逐组记录接替用例或只适用于旧协议的原因，避免只留下无人执行的数据文件。
+
+| 当前读取位置 | 向量分组 |
+| --- | --- |
+| [规则和装备判定](../crates/rules/src/story_item_authority/golden_vectors.rs) | `equipment`、`protection`、`siren`、`inventoryLock`、`ufoCancel`、`ufoRadius`、`enchant` |
+| [服务请求与事件](../crates/rules/src/story_item_authority/tests/authority_vectors.rs) | `specialSlot`、`cubeCollect`、`sirenContact`、`timedCast`、`magnetAim`、`mapContact`、`areaContact`、`blastWindows`、`groundContact` |
+
+下面的命令分别检查课程与服务的规则、引擎接线和正式比赛。涉及玩法差异时，再按下一节选择真实资源回归。
+
+```sh
+cargo test --locked -p openkart-rules --lib -- lesson:: item_authority:: story_item_authority::
+cargo test --locked -p openkart-race-engine --lib -- license_targets:: linked_story_item_flags local_items_keep_target_ordinals rule_item_advance slipstream::
+cargo test --locked -p openkart-rules --lib -- race_items::
+```
 
 ## 按比赛入口选择回归测试
 

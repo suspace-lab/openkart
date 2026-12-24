@@ -25,6 +25,9 @@ use crate::magnet::Magnet;
 use serde_json::Value;
 use std::collections::BTreeMap;
 
+/// Participant ID, world position and basis before any per-consumer conversion.
+pub type ItemPoseRow = (String, Vec3, [Vec3; 3]);
+
 const IDENTITY_MAT4: Mat4 = [
     1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
 ];

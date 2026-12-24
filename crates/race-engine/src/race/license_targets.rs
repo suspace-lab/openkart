@@ -2,6 +2,8 @@
 //! route identity. Content/model bytes remain the existing resource catalog.
 use crate::{RuntimeError, RuntimeErrorExt};
 use bevy::prelude::*;
+use openkart_rules::item_presentation::ItemPoseRow;
+use openkart_rules::lesson::{TargetFlags, TargetObservation};
 use openkart_rules::wire::{number_or_zero, text_or_empty};
 use serde_json::{json, Value};
 fn err(s: impl ToString) -> RuntimeError {
@@ -26,8 +28,6 @@ struct Target {
     struck: bool,
     route: f64,
 }
-
-pub(crate) use openkart_rules::story_item_authority::{TargetFlags, TargetObservation};
 
 impl Target {
     fn flags(&self) -> TargetFlags {
@@ -135,7 +135,7 @@ impl Owner {
         self.targets.len()
     }
 
-    pub(crate) fn item_poses(&self) -> impl Iterator<Item = crate::race_modes::ItemPose> + '_ {
+    pub(crate) fn item_poses(&self) -> impl Iterator<Item = ItemPoseRow> + '_ {
         self.targets
             .iter()
             .enumerate()
