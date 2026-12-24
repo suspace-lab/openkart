@@ -10,6 +10,8 @@ pub mod flag_race;
 pub mod ghost_pose;
 pub mod input_edge;
 pub mod item_presentation;
+#[cfg(test)]
+mod item_vectors;
 pub mod json_number;
 pub mod lesson;
 pub mod lifecycle_rules;

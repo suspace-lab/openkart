@@ -181,17 +181,37 @@ A8.2 已移除 `openkart_rules::item_authority`。[多人赛](../crates/race-eng
 
 ### 测试材料与核对方法
 
-A8.1 核对了[合成向量](../crates/rules/tests/fixtures/classic-item-authority-vectors.json)的 16 组、178 条记录。下表列出目前读取每组记录的测试。删除剧情服务前，逐组记录接替用例或只适用于旧协议的原因，避免只留下无人执行的数据文件。
+#### A8.4 合成向量去向清单
 
-| 当前读取位置 | 向量分组 |
-| --- | --- |
-| [规则和装备判定](../crates/rules/src/story_item_authority/golden_vectors.rs) | `equipment`、`protection`、`siren`、`inventoryLock`、`ufoCancel`、`ufoRadius`、`enchant` |
-| [服务请求与事件](../crates/rules/src/story_item_authority/tests/authority_vectors.rs) | `specialSlot`、`cubeCollect`、`sirenContact`、`timedCast`、`magnetAim`、`mapContact`、`areaContact`、`blastWindows`、`groundContact` |
+[向量文件](../crates/rules/tests/fixtures/classic-item-authority-vectors.json)有 16 组、178 个唯一 ID。按每条记录所在的组查下表，只有 `equipment` 需要再看 ID。**5 条已迁入规则核心，3 条由核心与剧情服务同时验证，170 条仍只由剧情服务验证。** 这批数据是合成用例，不能单独作为原版行为依据。
+
+[测试读取入口](../crates/rules/src/item_vectors.rs)只在单元测试中编译。`classic_item_vector_inventory` 检查格式版本、组名、各组数量和 ID 非空且全局唯一。它不验证玩法。改动向量时，同步检查对应的行为测试和下表，删除服务前逐组确认接替用例或记录归档原因。
+
+| 分组 | 条数 | 当前测试 | 迁移边界或待核对项 |
+| --- | ---: | --- | --- |
+| `ufoRadius` | 5 | [核心范围](../crates/rules/src/race_items/tests/area_effects.rs) `area_ufo_radius_matches_classic_vectors` | 已迁移。直接调用 `area_ufo_outside`，覆盖半径相等、单精度下一步、三轴距离和零半径 |
+| `equipment` | 67 | [服务规则](../crates/rules/src/story_item_authority/golden_vectors.rs) `synthetic_equipment_vectors` 与[核心导弹](../crates/rules/src/race_items/tests/rockets.rs) `shared_rocket_defense_matches_classic_vectors` | 3 条双测见下文。其余 64 条按权重、转换、防御、陷阱、金币与获赠分别核对抽取顺序 |
+| `protection` | 4 | 服务规则 `synthetic_protection_vectors` | 对照[正式护盾](../crates/rules/src/race_items/tests/protection.rs)的登记顺序、到期边界和消耗实例 |
+| `siren` | 3 | 服务规则 `synthetic_siren_vectors` | 区分施放者，核对重叠实例与到期时刻 |
+| `inventoryLock` | 6 | 服务规则 `synthetic_inventory_lock_vectors` | 对照逐实例解除与正式比赛的最晚解锁时间，保留普通水炸弹反例 |
+| `ufoCancel` | 4 | 服务规则 `synthetic_ufo_cancel_vectors` | 核对 EMP 按接收者解除、多个目标和空目标 |
+| `enchant` | 19 | 服务规则 `synthetic_enchant_vectors` | 保留附魔等级、适用模式与抽取顺序。正式比赛尚无同等输入 |
+| `specialSlot` | 8 | [服务事件](../crates/rules/src/story_item_authority/tests/authority_vectors.rs) `synthetic_special_slot_casts_and_resolves_in_story_authority` | 保留库存、空目标扣费和技能时序，独立于剧情 `AttackSlot` |
+| `cubeCollect` | 9 | 服务事件 `synthetic_cube_collect_publishes_expected_inventory` | 核对距离分档、道具转换、满槽消箱与抽取次数 |
+| `sirenContact` | 3 | 服务事件 `synthetic_siren_contacts_publish_expected_events` | 对照[正式防御](../crates/rules/src/race_items/tests/defense.rs)的接触、重入与护盾消费 |
+| `timedCast` | 17 | 服务事件 `synthetic_timed_casts_publish_expected_events` | 分开核对盾、水天使、恶魔、飞碟的目标、结算时刻和防御顺序 |
+| `magnetAim` | 5 | 服务事件 `synthetic_magnet_sequences_preserve_held_items_and_slots` | 对照[正式库存](../crates/rules/src/race_items/tests/inventory.rs)的取消、无目标、自身排除和递补 |
+| `mapContact` | 7 | 服务事件 `synthetic_map_contacts_publish_expected_events` | 保留地图来源、力场半径、地雷吃掉与奖励先后 |
+| `areaContact` | 2 | 服务事件 `synthetic_area_ufo_contacts_refresh_and_expire` | 范围算法已共用，仍需核对进出区域、刷新和父效果到期 |
+| `blastWindows` | 16 | 服务事件 `synthetic_blast_windows_preserve_late_contacts_and_expiry` | 按滚动、定时、地雷和路线爆炸分开核对迟入、自击、去重和过期 |
+| `groundContact` | 3 | 服务事件 `synthetic_ground_mine_uses_first_eligible_racer` | 对照[正式陷阱](../crates/rules/src/race_items/tests/traps.rs)的首个有效目标及越界跳过 |
+
+导弹双测的三个 ID 为 `kart-dual-rocket-priority`、`pet-rocket-protection`、`pet-rocket-boundary`。两个入口都读取[合成装备参数](../crates/rules/tests/fixtures/synthetic-item-rules.json)。核心测试用固定种子重现向量指定的 99、22、23 三个抽取值，调用 `RocketRules::SharedParameter.block`核对防御来源和随机数消耗。服务测试另外核对请求的抽取上限与返回的效果阶段。三条只计入 `equipment` 一次。
 
 下面的命令分别检查课程与服务的规则、引擎接线和正式比赛。涉及玩法差异时，再按下一节选择真实资源回归。
 
 ```sh
-cargo test --locked -p openkart-rules --lib -- lesson:: story_item_authority:: item_presentation:: sight_position_
+cargo test --locked -p openkart-rules --lib -- classic_item_vector_inventory lesson:: story_item_authority:: item_presentation:: sight_position_
 cargo test --locked -p openkart-race-engine --lib -- license_targets:: linked_story_item_flags license_target_ordinals rule_advance_ multiplayer_snapshot_ slipstream::
 cargo test --locked -p openkart-rules --lib -- race_items::
 ```
@@ -245,7 +265,7 @@ cargo test --locked -p openkart-simulation --lib -- landing_accepts_both repeate
 
 ```sh
 cargo test --locked -p openkart-rules -p openkart-race-host -p openkart-simulation --lib -- \
-  area_ufo synthetic_item_authority_vectors npc_area_deadline
+  area_ufo synthetic_ufo_cancel_vectors npc_area_deadline
 ```
 
 核对 [范围向量](../crates/rules/tests/fixtures/classic-item-authority-vectors.json) 的 `ufoRadius`、[房间与剧情共用的规则测试](../crates/rules/src/race_items/tests/area_effects.rs) 和[服务接触测试](../crates/rules/src/story_item_authority/tests/authority_vectors.rs)。半径边界包含在范围内，计算需保留各步单精度舍入。

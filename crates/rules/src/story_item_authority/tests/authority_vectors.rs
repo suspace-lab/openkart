@@ -1,4 +1,5 @@
 use super::*;
+use crate::item_vectors::group;
 
 #[test]
 fn synthetic_special_slot_casts_and_resolves_in_story_authority() {
@@ -13,13 +14,7 @@ fn synthetic_special_slot_casts_and_resolves_in_story_authority() {
         protection_until: Option<u32>,
         impact_at: Option<u32>,
     }
-    let fixture: Value = serde_json::from_str(include_str!(
-        "../../../tests/fixtures/classic-item-authority-vectors.json"
-    ))
-    .unwrap();
-    let vectors: Vec<Vector> = serde_json::from_value(fixture["specialSlot"].clone()).unwrap();
-    assert!(!vectors.is_empty());
-    for vector in vectors {
+    for vector in group::<Vector>("specialSlot") {
         let mut o = owner();
         o.config.rules = synthetic_item_rules();
         let drivers = ["local", "guest"]
@@ -143,14 +138,8 @@ fn synthetic_cube_collect_publishes_expected_inventory() {
         initial_slots: Vec<i32>,
         steps: Vec<Step>,
     }
-    let fixture: Value = serde_json::from_str(include_str!(
-        "../../../tests/fixtures/classic-item-authority-vectors.json"
-    ))
-    .unwrap();
-    let vectors: Vec<Vector> = serde_json::from_value(fixture["cubeCollect"].clone()).unwrap();
-    assert!(!vectors.is_empty());
     let rules = synthetic_item_rules();
-    for vector in vectors {
+    for vector in group::<Vector>("cubeCollect") {
         let mut authority = owner();
         authority.config.rules = rules.clone();
         authority.config.team_mode = vector.mode == "team";
@@ -225,12 +214,6 @@ fn synthetic_cube_collect_publishes_expected_inventory() {
 fn synthetic_siren_contacts_publish_expected_events() {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
-    struct Fixture {
-        siren_contact: Vec<Vector>,
-    }
-
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
     struct Vector {
         id: String,
         cast_at: u32,
@@ -254,14 +237,9 @@ fn synthetic_siren_contacts_publish_expected_events() {
         until: Option<f64>,
     }
 
-    let fixture: Fixture = serde_json::from_str(include_str!(
-        "../../../tests/fixtures/classic-item-authority-vectors.json"
-    ))
-    .unwrap();
-    assert!(!fixture.siren_contact.is_empty());
     let authored = synthetic_item_rules();
 
-    for vector in fixture.siren_contact {
+    for vector in group::<Vector>("sirenContact") {
         let mut authority = owner();
         authority.config.rules = authored.clone();
         let players = authority.diagnostic.as_mut().unwrap();
@@ -328,12 +306,6 @@ fn synthetic_siren_contacts_publish_expected_events() {
 fn synthetic_timed_casts_publish_expected_events() {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
-    struct Fixture {
-        timed_cast: Vec<Vector>,
-    }
-
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
     struct Vector {
         id: String,
         item: i32,
@@ -362,12 +334,9 @@ fn synthetic_timed_casts_publish_expected_events() {
         value: u32,
     }
 
-    const VECTORS: &str = include_str!("../../../tests/fixtures/classic-item-authority-vectors.json");
-    let fixture: Fixture = serde_json::from_str(VECTORS).unwrap();
-    assert!(!fixture.timed_cast.is_empty());
     let authored = synthetic_item_rules();
 
-    for vector in fixture.timed_cast {
+    for vector in group::<Vector>("timedCast") {
         let mut authority = owner();
         authority.config.rules = authored.clone();
         authority.now = vector.time.into();
@@ -471,12 +440,6 @@ fn synthetic_timed_casts_publish_expected_events() {
 #[test]
 fn synthetic_magnet_sequences_preserve_held_items_and_slots() {
     #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct Fixture {
-        magnet_aim: Vec<Vector>,
-    }
-
-    #[derive(Deserialize)]
     struct Vector {
         id: String,
         steps: Vec<AimStep>,
@@ -490,12 +453,7 @@ fn synthetic_magnet_sequences_preserve_held_items_and_slots() {
         expected: Value,
     }
 
-    let fixture: Fixture = serde_json::from_str(include_str!(
-        "../../../tests/fixtures/classic-item-authority-vectors.json"
-    ))
-    .unwrap();
-    assert!(!fixture.magnet_aim.is_empty());
-    for vector in fixture.magnet_aim {
+    for vector in group::<Vector>("magnetAim") {
         let mut authority = owner();
         authority.slots = vec![5, 10];
         authority.now = 1000.;
@@ -527,12 +485,6 @@ fn synthetic_magnet_sequences_preserve_held_items_and_slots() {
 fn synthetic_map_contacts_publish_expected_events() {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
-    struct Fixture {
-        map_contact: Vec<Vector>,
-    }
-
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
     struct Vector {
         id: String,
         item: i32,
@@ -555,13 +507,8 @@ fn synthetic_map_contacts_publish_expected_events() {
         value: u32,
     }
 
-    let fixture: Fixture = serde_json::from_str(include_str!(
-        "../../../tests/fixtures/classic-item-authority-vectors.json"
-    ))
-    .unwrap();
-    assert!(!fixture.map_contact.is_empty());
     let authored = synthetic_item_rules();
-    for vector in fixture.map_contact {
+    for vector in group::<Vector>("mapContact") {
         let mut authority = owner();
         authority.config.rules = authored.clone();
         authority.now = vector.at;
@@ -625,12 +572,6 @@ fn synthetic_map_contacts_publish_expected_events() {
 fn synthetic_blast_windows_preserve_late_contacts_and_expiry() {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
-    struct Fixture {
-        blast_windows: Vec<Vector>,
-    }
-
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
     struct Vector {
         id: String,
         item: i32,
@@ -664,13 +605,8 @@ fn synthetic_blast_windows_preserve_late_contacts_and_expiry() {
         next_shield: Option<rules::Protection>,
     }
 
-    let fixture: Fixture = serde_json::from_str(include_str!(
-        "../../../tests/fixtures/classic-item-authority-vectors.json"
-    ))
-    .unwrap();
-    assert!(!fixture.blast_windows.is_empty());
     let authored = synthetic_item_rules();
-    for vector in fixture.blast_windows {
+    for vector in group::<Vector>("blastWindows") {
         let mut authority = owner();
         authority.config.rules = authored.clone();
         authority.now = vector.cast_at;
@@ -798,12 +734,6 @@ fn synthetic_blast_windows_preserve_late_contacts_and_expiry() {
 fn synthetic_area_ufo_contacts_refresh_and_expire() {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
-    struct Fixture {
-        area_contact: Vec<Vector>,
-    }
-
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
     struct Vector {
         id: String,
         source_until: f64,
@@ -821,13 +751,8 @@ fn synthetic_area_ufo_contacts_refresh_and_expire() {
         hit: bool,
     }
 
-    let fixture: Fixture = serde_json::from_str(include_str!(
-        "../../../tests/fixtures/classic-item-authority-vectors.json"
-    ))
-    .unwrap();
-    assert!(!fixture.area_contact.is_empty());
     let authored = synthetic_item_rules();
-    for vector in fixture.area_contact {
+    for vector in group::<Vector>("areaContact") {
         let mut authority = owner();
         authority.config.rules = authored.clone();
         authority.modern.areas.push(rules::AreaUfo {
@@ -889,12 +814,6 @@ fn synthetic_area_ufo_contacts_refresh_and_expire() {
 #[test]
 fn synthetic_ground_mine_uses_first_eligible_racer() {
     #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct Fixture {
-        ground_contact: Vec<Vector>,
-    }
-
-    #[derive(Deserialize)]
     struct Vector {
         id: String,
         item: i32,
@@ -903,13 +822,8 @@ fn synthetic_ground_mine_uses_first_eligible_racer() {
         targets: Vec<String>,
     }
 
-    let fixture: Fixture = serde_json::from_str(include_str!(
-        "../../../tests/fixtures/classic-item-authority-vectors.json"
-    ))
-    .unwrap();
-    assert!(!fixture.ground_contact.is_empty());
     let authored = synthetic_item_rules();
-    for vector in fixture.ground_contact {
+    for vector in group::<Vector>("groundContact") {
         let mut authority = owner();
         authority.config.rules = authored.clone();
         authority.slots = vec![10, -1];

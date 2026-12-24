@@ -1,6 +1,27 @@
 use super::*;
 
 #[test]
+fn area_ufo_radius_matches_classic_vectors() {
+    #[derive(serde::Deserialize)]
+    struct UfoRadiusVector {
+        id: String,
+        center: [f64; 3],
+        point: [f64; 3],
+        radius: f64,
+        inside: bool,
+    }
+
+    for vector in crate::item_vectors::group::<UfoRadiusVector>("ufoRadius") {
+        assert_eq!(
+            !area_ufo::area_ufo_outside(vector.center, vector.point, vector.radius),
+            vector.inside,
+            "{}",
+            vector.id,
+        );
+    }
+}
+
+#[test]
 fn cloud_screen_is_a_local_segment_event_independent_of_set() -> Result<(), String> {
     for (profile, item) in [Item::Cloud2, Item::DarkCloud2, Item::RainbowCloud2]
         .into_iter()

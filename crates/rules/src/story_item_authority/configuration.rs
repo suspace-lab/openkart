@@ -448,6 +448,5 @@ impl<'a> StoryCommand<'a> {
 
 #[cfg(test)]
 pub(super) fn synthetic_item_rules() -> StoryRules {
-    serde_json::from_str(include_str!("../../tests/fixtures/synthetic-item-rules.json"))
-        .expect("valid synthetic item rules")
+    serde_json::from_str(crate::item_vectors::RULES).expect("valid synthetic item rules")
 }

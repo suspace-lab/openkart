@@ -68,6 +68,53 @@ fn ordinary_pair_does_not_leak_to_converted_rockets() {
 }
 
 #[test]
+fn shared_rocket_defense_matches_classic_vectors() {
+    use crate::item_vectors::{group, RULES};
+    use serde_json::{json, Value};
+
+    let rules: Value = serde_json::from_str(RULES).unwrap();
+    let equipment = group::<Value>("equipment");
+    // These seeds reproduce the service's single supplied draw using the race RNG.
+    for (id, mut seed) in [
+        ("kart-dual-rocket-priority", 1946),
+        ("pet-rocket-protection", 2539),
+        ("pet-rocket-boundary", 0),
+    ] {
+        let row = equipment.iter().find(|v| v["id"] == id).unwrap();
+        assert_eq!(row["operation"], "defend", "{id}");
+        assert_eq!(row["item"], 7, "{id}");
+        let chance = |kind: &str, key: &str| {
+            row.get(kind).map(|number| {
+                let value = &rules["capabilities"][kind][number.to_string()][key];
+                serde_json::from_value::<u32>(value.clone()).unwrap()
+            })
+        };
+        let kart = chance("kart", "useTwoRocket").map(|percent| {
+            let mut bonus = Bonus::default();
+            bonus.chance.insert("useTwoRocket".into(), percent);
+            bonus
+        });
+        let mut expected_seed = seed;
+        let draw = roll(&mut expected_seed, 100);
+        assert_eq!(row["draws"], json!([{"limit":100, "value":draw}]), "{id}");
+
+        let block = RocketRules::SharedParameter.block(
+            Item::Rocket,
+            kart.as_ref(),
+            chance("pet", "rocket"),
+            false,
+            &mut seed,
+        );
+        let source = block.map(|b| match b {
+            rocket::Block::Kart => "kart",
+            rocket::Block::Pet => "pet",
+        });
+        assert_eq!(json!(source), row["expected"]["response"]["source"], "{id}");
+        assert_eq!(seed, expected_seed, "{id} draw count");
+    }
+}
+
+#[test]
 fn shared_rocket_protection_precedes_kart_then_pet() -> Result<(), String> {
     use Item::*;
     // Impact seed 1800 gives 93, 54. A pet-first check would fail both.

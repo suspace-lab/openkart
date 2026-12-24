@@ -2,26 +2,8 @@
 use super::super::equipment_rules::CubeRank;
 use super::enchant_rules::{self, EnchantContext};
 use super::*;
-use crate::race_items::area_ufo::area_ufo_outside;
+use crate::item_vectors::group;
 use serde::{Deserialize, Serialize};
-
-const VECTORS: &str = include_str!("../../tests/fixtures/classic-item-authority-vectors.json");
-
-#[derive(Deserialize)]
-struct Fixture {
-    schema: u32,
-    equipment: Vec<EquipmentVector>,
-    protection: Vec<ProtectionVector>,
-    siren: Vec<TimingVector<SirenStep>>,
-    #[serde(rename = "inventoryLock")]
-    inventory_lock: Vec<TimingVector<InventoryStep>>,
-    #[serde(rename = "ufoCancel")]
-    ufo_cancel: Vec<UfoCancelVector>,
-    #[serde(rename = "ufoRadius")]
-    ufo_radius: Vec<UfoRadiusVector>,
-    #[serde(default)]
-    enchant: Vec<EnchantVector>,
-}
 
 #[derive(Deserialize)]
 struct Draw {
@@ -329,15 +311,6 @@ impl UfoCancelVector {
     }
 }
 
-#[derive(Deserialize)]
-struct UfoRadiusVector {
-    id: String,
-    center: [f64; 3],
-    point: [f64; 3],
-    radius: f64,
-    inside: bool,
-}
-
 fn state_life(rules: &StoryRules, item: i32, state: &str) -> f64 {
     rules.definitions[&item.to_string()]
         .state(state)
@@ -383,16 +356,10 @@ fn run_enchant(
 }
 
 #[test]
-fn synthetic_item_authority_vectors() {
-    let fixture: Fixture = serde_json::from_str(VECTORS).unwrap();
-    assert_eq!(fixture.schema, 1);
-    assert!(!fixture.equipment.is_empty() && !fixture.protection.is_empty());
-    assert!(!fixture.siren.is_empty() && !fixture.inventory_lock.is_empty());
-    assert!(!fixture.ufo_cancel.is_empty() && !fixture.ufo_radius.is_empty());
-    assert!(!fixture.enchant.is_empty());
+fn synthetic_equipment_vectors() {
     let rules = synthetic_item_rules();
 
-    for row in fixture.equipment {
+    for row in group::<EquipmentVector>("equipment") {
         let draws: Vec<_> = row
             .draws
             .iter()
@@ -418,8 +385,12 @@ fn synthetic_item_authority_vectors() {
         }
         assert_eq!(actual.unwrap(), expected, "{}", row.id);
     }
+}
 
-    for row in fixture.enchant {
+#[test]
+fn synthetic_enchant_vectors() {
+    let rules = synthetic_item_rules();
+    for row in group::<EnchantVector>("enchant") {
         let equipment = enchant_equipment(&row.tunes);
         let context = enchant_context(&row.context);
         let draws: Vec<_> = row.draws.iter().map(|draw| draw.value).collect();
@@ -466,8 +437,11 @@ fn synthetic_item_authority_vectors() {
         );
         assert_eq!(d.cursor, draws.len(), "{} total draws", row.id);
     }
+}
 
-    for vector in fixture.protection {
+#[test]
+fn synthetic_protection_vectors() {
+    for vector in group::<ProtectionVector>("protection") {
         let mut state = State::default();
         for (index, step) in vector.steps.into_iter().enumerate() {
             match step {
@@ -513,7 +487,12 @@ fn synthetic_item_authority_vectors() {
             .collect();
         assert_eq!(retained, vector.expected, "{}", vector.id);
     }
-    for vector in fixture.siren {
+}
+
+#[test]
+fn synthetic_siren_vectors() {
+    let rules = synthetic_item_rules();
+    for vector in group::<TimingVector<SirenStep>>("siren") {
         let mut state = State::default();
         for (index, step) in vector.steps.into_iter().enumerate() {
             match step {
@@ -539,7 +518,12 @@ fn synthetic_item_authority_vectors() {
             }
         }
     }
-    for vector in fixture.inventory_lock {
+}
+
+#[test]
+fn synthetic_inventory_lock_vectors() {
+    let rules = synthetic_item_rules();
+    for vector in group::<TimingVector<InventoryStep>>("inventoryLock") {
         let mut state = State::default();
         for (index, step) in vector.steps.into_iter().enumerate() {
             match step {
@@ -563,15 +547,11 @@ fn synthetic_item_authority_vectors() {
             }
         }
     }
-    for vector in fixture.ufo_cancel {
+}
+
+#[test]
+fn synthetic_ufo_cancel_vectors() {
+    for vector in group::<UfoCancelVector>("ufoCancel") {
         vector.assert_cancellation();
-    }
-    for vector in fixture.ufo_radius {
-        assert_eq!(
-            !area_ufo_outside(vector.center, vector.point, vector.radius),
-            vector.inside,
-            "{}",
-            vector.id,
-        );
     }
 }
